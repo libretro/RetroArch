@@ -382,6 +382,7 @@ enum midi_driver_enum
    MIDI_WINMM               = RECORD_NULL + 1,
    MIDI_ALSA,
    MIDI_COREMIDI,
+   MIDI_PIPEWIRE,
    MIDI_NULL
 };
 
@@ -741,6 +742,8 @@ static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_WINMM;
 static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_COREMIDI;
 #elif defined(HAVE_ALSA) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
 static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_ALSA;
+#elif defined(HAVE_PIPEWIRE) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
+static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_PIPEWIRE;
 #else
 static const enum midi_driver_enum MIDI_DEFAULT_DRIVER = MIDI_NULL;
 #endif
@@ -2134,6 +2137,8 @@ const char *config_get_default_midi(void)
          return "alsa";
       case MIDI_COREMIDI:
          return "coremidi";
+      case MIDI_PIPEWIRE:
+         return "pipewire";
       case MIDI_NULL:
          break;
    }

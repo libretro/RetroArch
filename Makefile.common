@@ -883,6 +883,14 @@ ifeq ($(HAVE_PIPEWIRE), 1)
    OBJ += audio/drivers/pipewire.o \
           audio/common/pipewire.o
 
+   ifneq ($(HAVE_HAKCHI), 1)
+      ifneq ($(HAVE_SEGAM), 1)
+         ifneq ($(DINGUX), 1)
+            OBJ += midi/drivers/pipewire_midi.o
+         endif
+      endif
+   endif
+
    ifeq ($(HAVE_PIPEWIRE_STABLE), 1)
       OBJ += camera/drivers/pipewire.o
    endif

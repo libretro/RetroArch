@@ -1425,6 +1425,10 @@ MIDI
 
 #include "../midi/drivers/fmsynth_midi.c"
 
+#if defined(HAVE_PIPEWIRE) && !defined(HAVE_HAKCHI) && !defined(HAVE_SEGAM) && !defined(DINGUX)
+#include "../midi/drivers/pipewire_midi.c"
+#endif
+
 /*============================================================
 DRIVERS
 ============================================================ */
