@@ -128,7 +128,7 @@ static gfx_display_ctx_driver_t *gfx_display_ctx_drivers[] = {
  * is the size people chose, so it stands in for the DPI.
  * Only a display server knows the logical size, so that is
  * asked for first and straight from it: elsewhere this stops
- * at one call that fails, with no context driver behind it. */
+ * at two calls that fail, with no context driver behind them. */
 static bool gfx_display_get_desktop_scale(float *desktop_scale)
 {
    float logical_w, logical_h, pixel_w, pixel_h;
@@ -142,7 +142,8 @@ static bool gfx_display_get_desktop_scale(float *desktop_scale)
                DISPLAY_METRIC_PIXEL_WIDTH,    &pixel_w)
          || !video_display_server_get_metrics(
                DISPLAY_METRIC_PIXEL_HEIGHT,   &pixel_h))
-      return false;
+      return video_display_server_get_metrics(
+            DISPLAY_METRIC_SCALE, desktop_scale);
 
    /* The longer sides, so a rotated output still matches */
    pixels  = (pixel_w   > pixel_h)   ? pixel_w   : pixel_h;
@@ -280,6 +281,8 @@ static float gfx_display_get_dpi_scale_internal(unsigned dims)
    return scale;
 }
 
+static bool gfx_display_scale_valid;
+
 float gfx_display_get_dpi_scale(
       gfx_display_t *p_disp,
       void *settings_data,
@@ -300,7 +303,6 @@ float gfx_display_get_dpi_scale(
       { NULL, 0, 0.0f, 1.0f }
    };
    static unsigned last_dims;
-   static bool valid;
    static float dpi_scale;
    const gfx_display_scale_policy_t *policy = p_disp->scale_policy;
    const settings_t *settings = (const settings_t*)settings_data;
@@ -326,12 +328,13 @@ float gfx_display_get_dpi_scale(
 #endif
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-   if (valid && !fullscreen && !(is_widget && policy && policy->widget_base)
+   if (gfx_display_scale_valid && !fullscreen && !(is_widget && policy && policy->widget_base)
          && win32_message_modal_active())
       dims = last_dims;
 #endif
 
-   if (entry->dims == dims && entry->factor == factor
+   if (     gfx_display_scale_valid
+         && entry->dims == dims && entry->factor == factor
          && entry->policy == policy)
       return entry->adjusted;
 
@@ -339,11 +342,11 @@ float gfx_display_get_dpi_scale(
       scale = policy->widget_base(dims);
    else
    {
-      if (!valid || dims != last_dims)
+      if (!gfx_display_scale_valid || dims != last_dims)
       {
          dpi_scale = gfx_display_get_dpi_scale_internal(dims);
          last_dims = dims;
-         valid = true;
+         gfx_display_scale_valid = true;
          /* A resolution change refreshes metrics for both clients. */
          cache[!is_widget].dims = dims;
          cache[!is_widget].factor = 0.0f;
@@ -2230,6 +2233,8 @@ bool gfx_display_init_first_driver(gfx_display_t *p_disp,
 {
    unsigned i;
    const char *video_driver = video_driver_get_ident();
+
+   gfx_display_scale_valid  = false;
 
    for (i = 0; gfx_display_ctx_drivers[i]; i++)
    {
