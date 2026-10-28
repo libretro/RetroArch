@@ -247,6 +247,7 @@ enum video_driver_scanline
    SCANLINE_OFFSET,
    SCANLINE_TOTAL,
    SCANLINE_HOLD,
+   SCANLINE_TIME,
    SCANLINE_LAST
 };
 
