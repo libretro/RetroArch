@@ -373,6 +373,9 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
  * size is asked of the file when wanted (vfs_descriptor_size) rather than
  * the position before every write */
 #define RFILE_HINT_SIZE_STALE (1 << 14)
+/* opened only to read: nothing to flush, and bionic's and Apple's
+ * fflush() fail such a stream */
+#define RFILE_HINT_READ_ONLY  (1 << 15)
 
 /* A stream on Windows NT opens a handle of its own rather than a C
  * runtime FILE, keeps its own position and buffers up to 64 KiB.
@@ -1742,6 +1745,8 @@ static libretro_vfs_implementation_file *vfs_file_open(
    if (     mode != RETRO_VFS_FILE_ACCESS_READ
          && mode != RETRO_VFS_FILE_ACCESS_WRITE)
       stream->hints |= RFILE_HINT_UPDATE;
+   else if (mode == RETRO_VFS_FILE_ACCESS_READ)
+      stream->hints |= RFILE_HINT_READ_ONLY;
 
    /* A stable open is a plain file read on the descriptor path; any
     * other mode or scheme opens as it always has */
@@ -4457,6 +4462,104 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file *stream)
    if (fflush(stream->fp) == 0)
       return 0;
    return -1;
+}
+
+/* The consoles' SDKs are not relied on for an fsync(); there a sync
+ * does nothing. */
+#if !defined(_WIN32) && !defined(VITA) && !defined(PSP) && !defined(PS2) \
+      && !defined(ORBIS) && !defined(GEKKO) && !defined(_3DS) \
+      && !defined(WIIU) && !defined(SWITCH) && !defined(__PSL1GHT__) \
+      && !defined(__PS3__)
+#define VFS_HAVE_FSYNC
+#endif
+
+int retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
+{
+   if (!stream)
+      return -1;
+#ifdef HAVE_CDROM
+   if (stream->scheme == VFS_SCHEME_CDROM)
+      return 0;
+#endif
+#ifdef HAVE_SMBCLIENT
+   if (stream->scheme == VFS_SCHEME_SMB)
+      return 0;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (stream->scheme == VFS_SCHEME_NFS)
+      return 0;
+#endif
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return (vfs_native_flush(stream) == 0
+            && FlushFileBuffers(stream->fh)) ? 0 : -1;
+#endif
+   /* A flush keeps an update stream's position */
+   if (     stream->fp
+         && !(stream->hints & RFILE_HINT_READ_ONLY)
+         && retro_vfs_file_flush_impl(stream) != 0)
+      return -1;
+#if defined(_WIN32) && !defined(_XBOX)
+   {
+      HANDLE h;
+      int fd = stream->fp ? _fileno(stream->fp) : stream->fd;
+      if (fd < 0)
+         return -1;
+      h = (HANDLE)_get_osfhandle(fd);
+      if (h == INVALID_HANDLE_VALUE || !FlushFileBuffers(h))
+         return -1;
+   }
+#elif defined(VFS_HAVE_FSYNC)
+   {
+      int ret;
+      int fd = stream->fp ? fileno(stream->fp) : stream->fd;
+      if (fd < 0)
+         return -1;
+#if defined(__linux__)
+      ret = fdatasync(fd);
+#elif defined(F_BARRIERFSYNC)
+      /* Apple's fsync() lets the drive write the data after a later
+       * rename; the barrier keeps the order. */
+      if ((ret = fcntl(fd, F_BARRIERFSYNC)) != 0)
+         ret = fsync(fd);
+#else
+      ret = fsync(fd);
+#endif
+      /* EINVAL and EROFS: a pipe or the like, nothing to sync */
+      if (ret != 0 && errno != EINVAL && errno != EROFS)
+         return -1;
+   }
+#endif
+   return 0;
+}
+
+int retro_vfs_dir_sync_impl(const char *dir)
+{
+#if defined(VFS_HAVE_FSYNC)
+   int fd;
+   int ret;
+
+   if (!dir || !*dir)
+      return -1;
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(dir))
+      return 0;
+#endif
+   if ((fd = open(dir, O_RDONLY)) < 0)
+      return -1;
+#if defined(F_BARRIERFSYNC)
+   if ((ret = fcntl(fd, F_BARRIERFSYNC)) != 0)
+      ret = fsync(fd);
+#else
+   ret = fsync(fd);
+#endif
+   if (ret != 0 && (errno == EINVAL || errno == EROFS))
+      ret = 0;
+   close(fd);
+   return ret == 0 ? 0 : -1;
+#else
+   return 0;
+#endif
 }
 
 int retro_vfs_file_remove_impl(const char *path)

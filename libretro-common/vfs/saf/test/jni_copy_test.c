@@ -26,6 +26,8 @@
  * must come out byte-exact; the Makefile checks the copy debug log for
  * the kernel path having carried them. */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +56,18 @@ static void check(int ok, const char *what)
    printf("%s %s\n", ok ? "[SUCCESS]" : "[FAILED]", what);
    if (!ok)
       failures++;
+}
+
+/* bionic's: a stream not open for writing fails (-Wl,--wrap=fflush) */
+int __real_fflush(FILE *fp);
+int __wrap_fflush(FILE *fp)
+{
+   if (fp && (fcntl(fileno(fp), F_GETFL) & O_ACCMODE) == O_RDONLY)
+   {
+      errno = EBADF;
+      return EOF;
+   }
+   return __real_fflush(fp);
 }
 
 static unsigned char *slurp(const char *path, long *len)
@@ -202,8 +216,32 @@ int main(void)
       RFILE *rf = filestream_open(saf_dst,
             RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
-      check(rf && filestream_close(rf) == 0,
-            "buffered update-existing open on a SAF document");
+      check(rf && filestream_sync(rf) == 0 && filestream_close(rf) == 0,
+            "buffered update-existing open and sync on a SAF document");
+   }
+   {
+      jfieldID       pf  = (*test_env)->GetFieldID(test_env, cls, "provider", "LFakeProvider;");
+      jobject        p   = (*test_env)->GetObjectField(test_env, activity, pf);
+      jclass         pc  = (*test_env)->GetObjectClass(test_env, p);
+      jfieldID       rw  = (*test_env)->GetFieldID(test_env, pc, "refuseReadWrite", "Z");
+      char          *tmp = retro_vfs_path_join_saf(TREE, "synced.bin.tmp");
+      char          *fin = retro_vfs_path_join_saf(TREE, "synced.bin");
+      long           len = 0;
+      unsigned char *got;
+      RFILE         *wf;
+      (*test_env)->SetBooleanField(test_env, p, rw, JNI_TRUE);
+      wf = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      check(wf && filestream_write(wf, "data", 4) == 4 && filestream_close(wf) == 0,
+            "a temporary written where the provider refuses rw");
+      check(filestream_finish_atomic_synced(fin, true) == 0,
+            "a synced finish where the provider refuses rw");
+      got = slurp(BACKING "primary_Tree_synced.bin", &len);
+      check(got && len == 4 && !memcmp(got, "data", 4) && !filestream_exists(tmp),
+            "the synced document holds what was written");
+      (*test_env)->SetBooleanField(test_env, p, rw, JNI_FALSE);
+      free(got);
+      free(tmp);
+      free(fin);
    }
 
    free(saf_src);
