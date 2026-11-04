@@ -44,6 +44,8 @@ final class FakeProvider implements ContentResolver.Provider
    /* With a directory here, files are real files in it and opens hand out real descriptors,
     * as ExternalStorageProvider's do */
    File backing;
+   /* Hands out "r" and "w" descriptors but no "rw" one, as many cloud providers do */
+   boolean refuseReadWrite;
    private final List<Object> lent = new ArrayList<Object>();
 
    File backingFile(String id)
@@ -191,6 +193,8 @@ final class FakeProvider implements ContentResolver.Provider
       final Node node = docs.get(id);
       if (node == null || node.dir)
          throw new FileNotFoundException(uri.toString());
+      if (refuseReadWrite && mode.indexOf('r') >= 0 && mode.indexOf('w') >= 0)
+         throw new FileNotFoundException("Unsupported mode: " + mode);
       if (mode.indexOf('t') >= 0)
          node.size = 0;
       if (backing == null)
@@ -254,17 +258,27 @@ final class FakeProvider implements ContentResolver.Provider
       }
    }
 
+   /* A real file goes with its document, as ExternalStorageProvider's does */
+   private void moveBacking(String from, String to)
+   {
+      if (backing != null)
+         backingFile(from).renameTo(backingFile(to));
+   }
+
    private void moveTree(String from, String to)
    {
       final TreeMap<String, Node> moved = new TreeMap<String, Node>();
       final String prefix = childPrefix(from);
+      moveBacking(from, to);
       moved.put(to, docs.remove(from));
       while (true)
       {
          final String k = docs.ceilingKey(prefix);
          if (k == null || !k.startsWith(prefix))
             break;
-         moved.put(childPrefix(to) + k.substring(prefix.length()), docs.remove(k));
+         final String t = childPrefix(to) + k.substring(prefix.length());
+         moveBacking(k, t);
+         moved.put(t, docs.remove(k));
       }
       docs.putAll(moved);
    }
