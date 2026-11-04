@@ -253,7 +253,7 @@ static void test_save_consoles(void)
          assert(!strcmp(task_save_files->elems[i].data, T "/a.srm"));
       }
    assert(plain == 1 && "a plain memory type is not console 0's alone");
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    assert(file_is(T "/b (P2).srm", 0x22) && file_is(T "/a.srm", 0x11)
          && "each console did not write its own SRAM");
 
@@ -318,11 +318,11 @@ static void test_console_gone(void)
 {
    start_consoles();
    path_init_savefile_rtc_console(1, T "/b (P2).srm");
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    console1_up = false;
    memset(mem0, 0x77, sizeof(mem0));
    memset(mem1, 0x88, sizeof(mem1));
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    assert(file_is(T "/a.srm", 0x77) && file_is(T "/b (P2).srm", 0x22)
          && "a gone console's file was written");
    memset(mem0, 0, sizeof(mem0));
