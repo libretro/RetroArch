@@ -322,7 +322,7 @@ static void test_save_consoles(void)
          assert(!strcmp(task_save_files->elems[i].data, T "/a.srm"));
       }
    assert(plain == 1 && "a plain memory type is not console 0's alone");
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    assert(file_is(T "/b (P2).srm", 0x22) && file_is(T "/a.srm", 0x11)
          && "each console did not write its own SRAM");
 
@@ -424,7 +424,7 @@ static void test_save_during_autosave(void)
 
    /* and event_save_files() is what marks it */
    assert(!current->write_due && st->num == 1);
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    assert(current->superseded && current->write_due);
    path_deinit_savefile();
    stop_save();
@@ -452,7 +452,7 @@ static void test_unreadable_save(void)
       fail_read = true;
       assert(!event_load_save_files(false) && osd_errors == i + 1);
       fail_read = false;
-      assert(event_save_files(true, false, NULL, NULL));
+      assert(event_save_files(true, false, false, NULL, NULL));
       assert(file_is(T "/a.srm", 0));
       filestream_delete(T "/a.srm");
    }
@@ -471,24 +471,24 @@ static void test_unreadable_save(void)
    assert(!event_load_save_files(false));
    assert(autosave_init(false, 1) && !autosave_state.list[0]);
    autosave_deinit();
-   assert(!event_save_files(true, false, NULL, NULL));
+   assert(!event_save_files(true, false, false, NULL, NULL));
    assert((fail_read = false, file_is(T "/a.srm", 0x63))
          && "a save that could not be moved was written over");
    /* Movable by then: moved, and the save made */
    fail_rename = false;
-   assert(event_save_files(true, false, NULL, NULL)
+   assert(event_save_files(true, false, false, NULL, NULL)
          && file_is(T "/a.srm", 0) && file_is(T "/a.srm.unreadable", 0x63));
    filestream_delete(T "/a.srm.unreadable");
 
    /* Loaded again and read: an ordinary save from then on */
    memset(mem0, 0x64, sizeof(mem0));
-   assert(event_save_files(true, false, NULL, NULL));
+   assert(event_save_files(true, false, false, NULL, NULL));
    fail_read = fail_rename = true;
    assert(!event_load_save_files(false));
    fail_read = fail_rename = false;
    assert(event_load_save_files(false));
    memset(mem0, 0x65, sizeof(mem0));
-   assert(event_save_files(true, false, NULL, NULL)
+   assert(event_save_files(true, false, false, NULL, NULL)
          && file_is(T "/a.srm", 0x65)
          && !path_is_valid(T "/a.srm.unreadable"));
 
@@ -520,20 +520,20 @@ static void test_larger_save(void)
 
    assert(filestream_write_file(T "/a.srm", data, len));
    assert(event_load_save_files(false) && !memcmp(mem0, data, sizeof(mem0)));
-   assert(event_save_files(true, false, NULL, NULL));
+   assert(event_save_files(true, false, false, NULL, NULL));
    assert(image_is(T "/a.srm", data, len)
          && !path_is_valid(T "/a.srm.larger")
          && "a save the game left alone was cut");
 
    mem0[7] = '!';
-   assert(event_save_files(true, false, NULL, NULL));
+   assert(event_save_files(true, false, false, NULL, NULL));
    assert(image_is(T "/a.srm", mem0, sizeof(mem0))
          && image_is(T "/a.srm.larger", data, len)
          && "what the save lost was not kept");
 
    /* No more copies of a save that is this core's own */
    mem0[7] = '?';
-   assert(event_save_files(true, false, NULL, NULL)
+   assert(event_save_files(true, false, false, NULL, NULL)
          && image_is(T "/a.srm", mem0, sizeof(mem0))
          && !path_is_valid(T "/a.srm.larger1"));
    filestream_delete(T "/a.srm.larger");
@@ -609,11 +609,11 @@ static void test_console_gone(void)
 {
    start_consoles();
    path_init_savefile_rtc_console(1, T "/b (P2).srm");
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    console1_up = false;
    memset(mem0, 0x77, sizeof(mem0));
    memset(mem1, 0x88, sizeof(mem1));
-   event_save_files(true, false, NULL, NULL);
+   event_save_files(true, false, false, NULL, NULL);
    assert(file_is(T "/a.srm", 0x77) && file_is(T "/b (P2).srm", 0x22)
          && "a gone console's file was written");
    memset(mem0, 0, sizeof(mem0));

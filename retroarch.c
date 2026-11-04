@@ -4241,6 +4241,7 @@ bool command_event(enum event_command cmd, void *data)
 #else
                false,
 #endif
+               data ? *(bool*)data : false,
 #ifdef HAVE_CHEATS
                settings->paths.path_cheat_database,
                settings->paths.path_cheat_user
@@ -7444,7 +7445,8 @@ void retroarch_save_for_suspend(void)
     * cheats, both of which require loaded content. */
    if (runloop_content_loaded())
    {
-      command_event(CMD_EVENT_SAVE_FILES, NULL);
+      bool sync = true;
+      command_event(CMD_EVENT_SAVE_FILES, &sync);
       runloop_runtime_log_save_state_slot(runloop_state_get_ptr(), settings);
    }
 
@@ -11249,7 +11251,11 @@ bool retroarch_main_deinit_begin(void)
 #endif
       command_event(CMD_EVENT_RECORD_DEINIT, NULL);
 
-   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   {
+      /* The session's last save write: worth waiting for the disk. */
+      bool sync = true;
+      command_event(CMD_EVENT_SAVE_FILES, &sync);
+   }
 
 #ifdef HAVE_REWIND
    command_event(CMD_EVENT_REWIND_DEINIT, NULL);
