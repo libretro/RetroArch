@@ -709,6 +709,11 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
    if (string_ends_with(filename, ".tmp"))
        return true;
 
+   /* the old file an atomic write moved aside, or left by one that
+    * never finished (filestream_finish_atomic) */
+   if (string_ends_with(filename, ".prev"))
+       return true;
+
    return false;
 }
 
@@ -989,9 +994,11 @@ static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
       for (i = 0; i < local->size; i++)
       {
          const struct cloud_file *row = &local->list[i];
+         /* an ignored name is never in the listing */
          if (     string_is_empty(row->hash)
                || !task_cloud_sync_key_in_scope(sync_state, row->key)
-               || !string_starts_with(row->key, key))
+               || !string_starts_with(row->key, key)
+               || task_cloud_sync_should_ignore_file(row->key))
             continue;
          while (     s < server->size
                && cloud_manifest_compare(&server->list[s], row) < 0)

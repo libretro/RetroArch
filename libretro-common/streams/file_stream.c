@@ -3313,6 +3313,23 @@ int filestream_commit_atomic(RFILE *file, const char *path, bool ok)
    return filestream_finish_atomic(path, ok);
 }
 
+/* The first aside name of @path (fill_pathname_aside()) that
+ * does not exist.  NULL when all do, or on OOM. */
+static char *filestream_aside_name(const char *path)
+{
+   unsigned n;
+   size_t aside_size = strlen(path) + PATH_ASIDE_SUFFIX_SIZE;
+   char  *aside      = (char*)malloc(aside_size);
+
+   if (!aside)
+      return NULL;
+   for (n = 1; fill_pathname_aside(aside, path, n, aside_size); n++)
+      if (!filestream_exists(aside))
+         return aside;
+   free(aside);
+   return NULL;
+}
+
 int filestream_finish_atomic(const char *path, bool ok)
 {
    int   ret;
@@ -3328,9 +3345,15 @@ int filestream_finish_atomic(const char *path, bool ok)
    return ret;
 }
 
-int filestream_finish_atomic_temp(const char *path, const char *temp_path,
-      bool ok)
+/* @temp_path is @path's temporary file, as its writer named it.  With
+ * @drop_temp, a temporary that is not renamed into place is deleted,
+ * unless the old file could not be put back either: then it holds the
+ * only copy of the new contents. */
+static int filestream_finish_atomic_internal(const char *path,
+      const char *temp_path, bool ok, bool drop_temp)
 {
+   int ret = 1;
+
    if (!path || !*path || !temp_path || !*temp_path)
       return -1;
 
@@ -3347,15 +3370,37 @@ int filestream_finish_atomic_temp(const char *path, const char *temp_path,
     * and puts it back when its replacement cannot be moved in, so a
     * failure there leaves the old file as it was.  A frontend's
     * rename may refuse an existing destination, as the libretro VFS
-    * API allows, so that one needs the target gone first. */
+    * API allows, so the destination is moved aside and put back if
+    * the temporary cannot take its place. */
    if (filestream_rename_cb)
    {
-      filestream_delete(path);
-      if (filestream_rename(temp_path, path) == 0)
-         return 0;
+      char *aside = filestream_aside_name(path);
+
+      if (aside)
+      {
+         if (filestream_rename(path, aside) == 0)
+         {
+            if (filestream_rename(temp_path, path) == 0)
+            {
+               filestream_delete(aside);
+               ret = 0;
+            }
+            else if (filestream_rename(aside, path) != 0)
+               drop_temp = false;
+         }
+         free(aside);
+      }
    }
 
-   return 1;
+   if (ret == 1 && drop_temp)
+      filestream_delete(temp_path);
+   return ret;
+}
+
+int filestream_finish_atomic_temp(const char *path, const char *temp_path,
+      bool ok)
+{
+   return filestream_finish_atomic_internal(path, temp_path, ok, false);
 }
 
 bool filestream_write_file_atomic(const char *path,
@@ -3377,9 +3422,7 @@ bool filestream_write_file_atomic(const char *path,
             RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
    {
       bool ok = filestream_write_and_close(&file, data, size);
-      ret = filestream_finish_atomic_temp(path, temp_path, ok);
-      if (ret == 1)
-         filestream_delete(temp_path);
+      ret = filestream_finish_atomic_internal(path, temp_path, ok, true);
    }
    if (temp_path != local)
       free(temp_path);
