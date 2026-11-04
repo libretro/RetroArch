@@ -242,6 +242,10 @@ CACHE_TEST        := core_info_cache_test
 CACHE_TEST_MAIN   := $(CORE_DIR)/samples/tasks/database/core_info_cache_test.o
 CACHE_TEST_OBJECTS = $(filter-out $(call sample_objs,$(CORE_DIR)/samples/tasks/database/main.o),$(OBJECTS)) \
 	$(CACHE_TEST_MAIN)
+UPDINFO_TEST        := core_updater_info_test
+UPDINFO_TEST_MAIN   := $(CORE_DIR)/samples/tasks/database/core_updater_info_test.o
+UPDINFO_TEST_OBJECTS = $(filter-out $(call sample_objs,$(CORE_DIR)/samples/tasks/database/main.o),$(OBJECTS)) \
+	$(UPDINFO_TEST_MAIN)
 
 OBJOUT   = -o
 LINKOUT  = -o
@@ -319,6 +323,10 @@ $(CLAIM_TEST)$(EXE_EXT): $(CLAIM_TEST_OBJECTS)
 $(CACHE_TEST)$(EXE_EXT): $(CACHE_TEST_OBJECTS)
 	$(LD)  $(LINKOUT)$@ $(SHARED) $(CACHE_TEST_OBJECTS) $(LDFLAGS) $(LIBS)
 
+# Needs a writable dir for the info files it reads.
+$(UPDINFO_TEST)$(EXE_EXT): $(UPDINFO_TEST_OBJECTS)
+	$(LD)  $(LINKOUT)$@ $(SHARED) $(UPDINFO_TEST_OBJECTS) $(LDFLAGS) $(LIBS)
+
 # The scan test runs twice in one root: what a run leaves behind must
 # not decide the next one's checks. A sanitized build gives the budget
 # test its sanitizer's allowance, as CI does.
@@ -329,8 +337,10 @@ $(CACHE_TEST)$(EXE_EXT): $(CACHE_TEST_OBJECTS)
 TEST_ROOT = root=$$(mktemp -d) && \
 	{ ! command -v cygpath >/dev/null 2>&1 || root=$$(cygpath -m "$$root"); }
 check: $(INDEX_TEST)$(EXE_EXT) $(SCAN_TEST)$(EXE_EXT) $(BEGIN_TEST)$(EXE_EXT) \
-	$(CLAIM_TEST)$(EXE_EXT) $(CACHE_TEST)$(EXE_EXT)
+	$(CLAIM_TEST)$(EXE_EXT) $(CACHE_TEST)$(EXE_EXT) $(UPDINFO_TEST)$(EXE_EXT)
 	$(TEST_ROOT) && ./$(INDEX_TEST)$(EXE_EXT) "$$root"; r=$$?; \
+	   rm -rf "$$root"; exit $$r
+	$(TEST_ROOT) && ./$(UPDINFO_TEST)$(EXE_EXT) "$$root"; r=$$?; \
 	   rm -rf "$$root"; exit $$r
 	$(TEST_ROOT) && ./$(CLAIM_TEST)$(EXE_EXT) "$$root"; r=$$?; \
 	   rm -rf "$$root"; exit $$r
@@ -357,8 +367,9 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).cpp
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(OBJECTS) $(INDEX_TEST_MAIN) $(SCAN_TEST_MAIN) $(BEGIN_TEST_MAIN) \
-	      $(CLAIM_TEST_MAIN) $(CACHE_TEST_MAIN) \
+	      $(CLAIM_TEST_MAIN) $(CACHE_TEST_MAIN) $(UPDINFO_TEST_MAIN) \
 	      $(TARGET)$(EXE_EXT) $(INDEX_TEST)$(EXE_EXT) $(SCAN_TEST)$(EXE_EXT) \
-	      $(BEGIN_TEST)$(EXE_EXT) $(CLAIM_TEST)$(EXE_EXT) $(CACHE_TEST)$(EXE_EXT)
+	      $(BEGIN_TEST)$(EXE_EXT) $(CLAIM_TEST)$(EXE_EXT) $(CACHE_TEST)$(EXE_EXT) \
+	      $(UPDINFO_TEST)$(EXE_EXT)
 
 .PHONY: all check clean

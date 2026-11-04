@@ -120,6 +120,12 @@ static void core_updater_list_free_entry(core_updater_list_entry_t *entry)
       entry->description = NULL;
    }
 
+   if (entry->system_name)
+   {
+      free(entry->system_name);
+      entry->system_name = NULL;
+   }
+
    if (entry->licenses)
    {
       free(entry->licenses);
@@ -765,6 +771,12 @@ static bool core_updater_list_set_core_info(
       entry->supported_extensions = NULL;
    }
 
+   if (entry->system_name)
+   {
+      free(entry->system_name);
+      entry->system_name = NULL;
+   }
+
    entry->is_experimental = false;
 
    /* Read core info file
@@ -806,6 +818,10 @@ static bool core_updater_list_set_core_info(
          entry->supported_extensions     = core_info->supported_extensions;
          core_info->supported_extensions = NULL;
       }
+
+      /* system_name: taken over like the strings above */
+      entry->system_name                 = core_info->system_name;
+      core_info->system_name             = NULL;
 
       core_info_free_core_updater_info(core_info);
    }

@@ -124,6 +124,9 @@ typedef struct
    char *description;
    char *licenses;
    char *supported_extensions;
+   /* "<manufacturer> <systemname>", or the system name alone;
+    * NULL when the info file names no system */
+   char *system_name;
    bool is_experimental;
 } core_updater_info_t;
 
