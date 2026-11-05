@@ -140,6 +140,7 @@
 #include "../../../runloop.h"
 #include "../../../core.h"
 #include "../../../msg_hash.h"
+#include "../../../save_backups.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../core_session.h"
 
@@ -440,6 +441,17 @@ unsigned savefile_memory_type(unsigned console, size_t index)
             && !index--)
          break;
    return (unsigned)stub_saves->elems[i].attr.i;
+}
+
+/* The flushes asked for before state loads, and what they owed */
+static unsigned flushes;
+static int flushes_owed;
+void event_flush_save_files(bool sram_used, bool compress_files, int owed)
+{
+   (void)sram_used;
+   (void)compress_files;
+   flushes++;
+   flushes_owed |= owed;
 }
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
@@ -1907,6 +1919,89 @@ static void test_undo_save_restores_file(bool threaded)
 #endif
 
 /* -----------------------------------------------------------------
+ * The user's state loads (a file: hotkey, menu, entry slot, auto-load,
+ * the network command; Undo Load; a load from RAM) ask for a flush
+ * that owes a before-state-load copy. The backup load of a slot about
+ * to be saved over, a failed read, and the direct unserialize run-ahead,
+ * rewind, netplay and replays use do not.
+ * ----------------------------------------------------------------- */
+static void test_state_load_kinds(void)
+{
+   const char *path = "sst_kinds.state";
+   size_t sz        = 4096;
+   void *buf        = NULL;
+   int64_t len      = 0;
+   const int bsl    = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   frontend_reset();
+   core_fill(sz);
+   filestream_delete(path);
+   content_save_state(path, true);
+   pump(1000);
+   flushes      = 0;
+   flushes_owed = 0;
+
+   content_load_state(path, false, false);
+   pump(1000);
+   okf(flushes == 1 && flushes_owed == bsl,
+         "kinds: a load from a file asks one before-state-load flush");
+   content_load_state(path, false, true);
+   pump(1000);
+   okf(flushes == 2, "kinds: the auto-load and entry-slot form flushes");
+   okf(content_undo_load_state() && flushes == 3, "kinds: Undo Load flushes");
+   okf(content_save_state_to_ram() && content_load_state_from_ram()
+         && flushes == 4, "kinds: a load from RAM flushes");
+
+   content_save_state(path, true);
+   pump(1000);
+   okf(flushes == 4, "kinds: the backup load before a save flushed");
+   content_load_state("sst_kinds_missing.state", false, false);
+   pump(1000);
+   okf(flushes == 4, "kinds: a load that read nothing flushed");
+   okf(filestream_read_file(path, &buf, &len)
+         && content_deserialize_state(buf, (size_t)len) && flushes == 4,
+         "kinds: a direct unserialize flushed");
+   free(buf);
+   filestream_delete(path);
+}
+
+/* -----------------------------------------------------------------
+ * A load that puts save RAM back (block_sram_overwrite: from a file
+ * and Undo Load) rolls nothing back and does not flush; a load from RAM
+ * does not put it back. Undo Load with nothing to undo flushes nothing.
+ * ----------------------------------------------------------------- */
+static void test_state_load_guards(void)
+{
+   const char *path = "sst_guards.state";
+   size_t sz        = 4096;
+   const int bsl    = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   frontend_reset();
+   core_fill(sz);
+   filestream_delete(path);
+   content_reset_savestate_backups();
+   flushes = 0;
+   content_undo_load_state();
+   okf(flushes == 0, "guards: Undo Load with nothing to undo flushed");
+
+   content_save_state(path, true);
+   pump(1000);
+   stub_settings.bools.block_sram_overwrite = true;
+   flushes      = 0;
+   flushes_owed = 0;
+   content_load_state(path, false, false);
+   pump(1000);
+   okf(flushes == 0, "guards: a blocked load from a file flushed");
+   okf(content_undo_load_state() && flushes == 0,
+         "guards: a blocked Undo Load flushed");
+   okf(content_save_state_to_ram() && content_load_state_from_ram()
+         && flushes == 1 && flushes_owed == bsl,
+         "guards: a load from RAM owes its copy, blocked or not");
+   stub_settings.bools.block_sram_overwrite = false;
+   filestream_delete(path);
+}
+
+/* -----------------------------------------------------------------
  * Backup ownership.
  *
  *     An undo takes the backup it writes with it when it is pushed,
@@ -2390,6 +2485,8 @@ static int run_default_lane(void)
    test_notify_without_allocation();
    test_overwrite_keeps_slot(false);
    test_load_held_behind_save();
+   test_state_load_kinds();
+   test_state_load_guards();
    test_load_waits_for_frames(false);
    test_pending_file_ownership();
    test_pruned_queued_backup();

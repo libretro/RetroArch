@@ -73,6 +73,11 @@ struct autosave
 {
    void *buffer;
    void *snapshot;
+   /* Copies the main thread made for flushes, written in turn before
+    * any later image; flush_owed[i] is owed once flush_buf[i] is
+    * written. Slot i is the main thread's while flush[i] is 0. */
+   void *flush_buf[2];
+   int flush_owed[2];
    char *path;
    char *tmp_path;
    /* Its file's session state; outlives the handle */
@@ -88,9 +93,14 @@ struct autosave
    retro_eventcount_t ec;
    unsigned interval;
    unsigned type;
+   unsigned flush_fill; /* Main thread only: the slot filled next */
+   unsigned flush_take; /* Worker only: the slot written next */
    /* Only the main thread reads live SRAM. The worker requests a copy
     * and waits until autosave_check() has made it and cleared this. */
    retro_atomic_int_t snapshot_requested;
+   /* AUTOSAVE_FLUSH_FULL, plus what flushes that came while both were
+    * set owe after it */
+   retro_atomic_int_t flush[2];
    retro_atomic_int_t quit;
    /* The worker's last store: the handle is the main thread's after it */
    retro_atomic_int_t exited;
@@ -117,7 +127,9 @@ enum save_file_flags
    SAVE_FILE_CUT_SEEN           = (1 << 5),
    SAVE_FILE_WRITE_FAILED       = (1 << 6),
    SAVE_FILE_WRITE_NOTICED      = (1 << 7),
-   SAVE_FILE_RECOVERY_NOTICED   = (1 << 8)
+   SAVE_FILE_RECOVERY_NOTICED   = (1 << 8),
+   SAVE_FILE_FLUSH_RECOVERED    = (1 << 9),
+   SAVE_FILE_FLUSH_LOST         = (1 << 10)
 };
 
 /* One per entry of task_save_files, for the session. Workers read and
@@ -172,6 +184,13 @@ static void save_file_owe(struct save_file *f,
 {
    if (f)
       retro_atomic_fetch_or_int(&f->owed, 1 << reason);
+}
+
+/* @bits: 1 << enum save_backup_reason each */
+static void save_file_owe_bits(struct save_file *f, int bits)
+{
+   if (f && bits)
+      retro_atomic_fetch_or_int(&f->owed, bits);
 }
 
 /* All 0x00 or all 0xFF */
@@ -265,15 +284,27 @@ static void save_file_notice(enum msg_hash_enums msg, const char *path,
  * "<path>.tmp" and may run while the worker writes. */
 #define AUTOSAVE_TMP_SUFFIX ".auto.tmp"
 
+/* Set in a slot of autosave.flush while its flush waits or is being
+ * written; the bits below it are owed once it is written. */
+#define AUTOSAVE_FLUSH_FULL (1 << 30)
+
 static bool autosave_quitting(autosave_t *save)
 {
    return retro_atomic_load_acquire_int(&save->quit) != 0;
 }
 
-/* Writes the snapshot through the worker's own temporary. False when
+static bool autosave_flush_waiting(autosave_t *save)
+{
+   return ((retro_atomic_load_acquire_int(&save->flush[0])
+         | retro_atomic_load_acquire_int(&save->flush[1]))
+         & AUTOSAVE_FLUSH_FULL) != 0;
+}
+
+/* Writes @image through the worker's own temporary, or in place where
+ * the file can't be renamed (filestream_atomic_in_place()). False when
  * opening, writing, syncing or renaming failed: the file keeps its old
  * contents, unless written in place. */
-static bool autosave_write(autosave_t *save)
+static bool autosave_write(autosave_t *save, const void *image)
 {
    int ret;
    intfstream_t *file = NULL;
@@ -289,7 +320,7 @@ static bool autosave_write(autosave_t *save)
 
    if (file)
    {
-      written = intfstream_write(file, save->snapshot,
+      written = intfstream_write(file, image,
             save->bufsize) == (int64_t)save->bufsize;
       if (intfstream_flush(file) != 0)
          written = false;
@@ -307,6 +338,80 @@ static bool autosave_write(autosave_t *save)
    return ret == 0;
 }
 
+/* A flush's image that could not be written: no later check has it. The
+ * main thread shows the flag; a worker neither logs nor notifies. */
+static void autosave_recover(autosave_t *save, const void *image)
+{
+   char *rec = NULL;
+   bool made = false;
+   if (     save->bufsize
+         && (rec = (char*)malloc(PATH_MAX_LENGTH)))
+      made = save_backups_recover(rec, PATH_MAX_LENGTH, save->path, image,
+            save->bufsize, true) != 0;
+   free(rec);
+   if (save->file)
+      retro_atomic_fetch_or_int(&save->file->flags,
+            made ? SAVE_FILE_FLUSH_RECOVERED : SAVE_FILE_FLUSH_LOST);
+}
+
+/* Writes @image unless it is the last one written, making the copies
+ * the file owes first. On failure the last written image stays as it
+ * was and unwritten stays set, so the next check writes; a @flush
+ * image goes to a recovery file.  Memory erased to 0 bytes empties a
+ * save, but makes none. */
+static void autosave_put(autosave_t *save, const void *image, bool flush)
+{
+   if (     save->unwritten && !save->bufsize
+         && !path_is_valid(save->path))
+   {
+      save->unwritten = false;
+      return;
+   }
+   if (!save->unwritten && !memcmp(save->buffer, image, save->bufsize))
+      return;
+   save->unwritten = true;
+   if (save_file_pay(save->file, save->path, image, save->bufsize,
+            true, true))
+   {
+      if (autosave_write(save, image))
+      {
+         memcpy(save->buffer, image, save->bufsize);
+         save->unwritten = false;
+         return;
+      }
+      if (!flush && save->file)
+         retro_atomic_fetch_or_int(&save->file->flags,
+               SAVE_FILE_WRITE_FAILED);
+   }
+   if (flush)
+      autosave_recover(save, image);
+}
+
+/* Writes the next waiting flush, then owes what came with it. False
+ * when none was waiting. */
+static bool autosave_take_flush(autosave_t *save)
+{
+   int late;
+   unsigned slot = save->flush_take;
+   if (!(retro_atomic_load_acquire_int(&save->flush[slot])
+         & AUTOSAVE_FLUSH_FULL))
+      return false;
+   autosave_put(save, save->flush_buf[slot], true);
+   save_file_owe_bits(save->file, save->flush_owed[slot]);
+   late = retro_atomic_exchange_int(&save->flush[slot], 0);
+   save_file_owe_bits(save->file, late & ~AUTOSAVE_FLUSH_FULL);
+   save->flush_take = !slot;
+   return true;
+}
+
+/* Something for the worker: its copy, a flush, or quit. */
+static bool autosave_woken(autosave_t *save)
+{
+   return   autosave_quitting(save)
+         || !retro_atomic_load_acquire_int(&save->snapshot_requested)
+         || autosave_flush_waiting(save);
+}
+
 static void autosave_thread(void *data)
 {
    autosave_t *save = (autosave_t*)data;
@@ -318,12 +423,10 @@ static void autosave_thread(void *data)
       for (;;)
       {
          int key;
-         if (     autosave_quitting(save)
-               || !retro_atomic_load_acquire_int(&save->snapshot_requested))
+         if (autosave_woken(save))
             break;
          key = retro_eventcount_prepare_wait(&save->ec);
-         if (     autosave_quitting(save)
-               || !retro_atomic_load_acquire_int(&save->snapshot_requested))
+         if (autosave_woken(save))
          {
             retro_eventcount_cancel_wait(&save->ec);
             break;
@@ -331,40 +434,21 @@ static void autosave_thread(void *data)
          retro_eventcount_commit_wait(&save->ec, key);
       }
 
+      /* A flush goes first. Any copy already made is older or no newer
+       * than what the next one holds: ask again. */
+      if (autosave_take_flush(save))
+         continue;
       if (autosave_quitting(save))
          break;
 
-      /* The snapshot remains ours until the next request. Keep the
-       * last written image unchanged if the owed copy or the write
-       * fails, so the next check tries again.  Memory erased to 0
-       * bytes empties a save, but makes none. */
-      if (     save->unwritten && !save->bufsize
-            && !path_is_valid(save->path))
-         save->unwritten = false;
-      else if (save->unwritten ||
-            memcmp(save->buffer, save->snapshot, save->bufsize) != 0)
-      {
-         save->unwritten = true;
-         if (save_file_pay(save->file, save->path, save->snapshot,
-                  save->bufsize, true, true))
-         {
-            if (autosave_write(save))
-            {
-               memcpy(save->buffer, save->snapshot, save->bufsize);
-               save->unwritten = false;
-            }
-            else if (save->file)
-               retro_atomic_fetch_or_int(&save->file->flags,
-                     SAVE_FILE_WRITE_FAILED);
-         }
-      }
+      /* The snapshot remains ours until the next request. */
+      autosave_put(save, save->snapshot, false);
 
-      /* Rest an interval. Nothing but quit notifies while no copy is
-       * asked for, so a wake before it runs out is quit's. */
+      /* Rest an interval; a flush or quit ends it early. */
       if (save->interval)
       {
          int key = retro_eventcount_prepare_wait(&save->ec);
-         if (autosave_quitting(save))
+         if (autosave_quitting(save) || autosave_flush_waiting(save))
             retro_eventcount_cancel_wait(&save->ec);
          else
             retro_eventcount_commit_wait_timeout(&save->ec, key,
@@ -374,8 +458,13 @@ static void autosave_thread(void *data)
                   save->interval * 1000000LL
 #endif
                   );
+         autosave_take_flush(save);
       }
    }
+
+   /* Handed over before the quit: no later check has these. */
+   while (autosave_take_flush(save))
+      ;
 
    retro_atomic_store_release_int(&save->exited, 1);
 }
@@ -412,6 +501,12 @@ static autosave_t *autosave_new(const char *path,
    retro_atomic_int_init(&handle->quit, 0);
    retro_atomic_int_init(&handle->exited, 0);
    retro_atomic_int_init(&handle->snapshot_requested, 0);
+   retro_atomic_int_init(&handle->flush[0], 0);
+   retro_atomic_int_init(&handle->flush[1], 0);
+   handle->flush_owed[0]         = 0;
+   handle->flush_owed[1]         = 0;
+   handle->flush_fill            = 0;
+   handle->flush_take            = 0;
    handle->bufsize               = len;
    handle->interval              = interval;
    handle->type                  = type;
@@ -420,6 +515,8 @@ static autosave_t *autosave_new(const char *path,
    handle->retry_time            = 0;
    handle->buffer                = NULL;
    handle->snapshot              = NULL;
+   handle->flush_buf[0]          = NULL;
+   handle->flush_buf[1]          = NULL;
    handle->prev                  = NULL;
    handle->thread                = NULL;
 
@@ -462,12 +559,17 @@ static autosave_t *autosave_new(const char *path,
    memcpy(handle->buffer, data, handle->bufsize);
 
    handle->snapshot              = malloc(len ? len : 1);
-   if (handle->snapshot)
+   handle->flush_buf[0]          = malloc(len ? len : 1);
+   handle->flush_buf[1]          = malloc(len ? len : 1);
+   if (handle->snapshot && handle->flush_buf[0] && handle->flush_buf[1])
       handle->ec_inited          = retro_eventcount_init(&handle->ec);
 
-   if (!handle->snapshot || !handle->ec_inited)
+   if (     !handle->snapshot || !handle->flush_buf[0]
+         || !handle->flush_buf[1] || !handle->ec_inited)
    {
       free(handle->snapshot);
+      free(handle->flush_buf[0]);
+      free(handle->flush_buf[1]);
       if (handle->ec_inited)
          retro_eventcount_free(&handle->ec);
       free(handle->tmp_path);
@@ -482,6 +584,8 @@ static autosave_t *autosave_new(const char *path,
    if (!handle->thread)
    {
       free(handle->snapshot);
+      free(handle->flush_buf[0]);
+      free(handle->flush_buf[1]);
       retro_eventcount_free(&handle->ec);
       free(handle->tmp_path);
       free(handle->path);
@@ -493,19 +597,56 @@ static autosave_t *autosave_new(const char *path,
    return handle;
 }
 
+/* The notices for what the worker raised: autosave's once per session,
+ * a flush's each time, and with @log in the log too. */
+static void save_file_check_notices(struct save_file *f, const char *path,
+      bool log)
+{
+   int flags;
+   const int raised = SAVE_FILE_BACKUP_FAILED | SAVE_FILE_WRITE_FAILED
+      | SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_FLUSH_LOST;
+   if (     !f
+         || !(retro_atomic_load_acquire_int(&f->flags) & raised))
+      return;
+   flags = retro_atomic_fetch_and_int(&f->flags, ~raised);
+   if (     (flags & SAVE_FILE_BACKUP_FAILED)
+         && !(flags & SAVE_FILE_BACKUP_NOTICED))
+   {
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED);
+      save_file_notice(MSG_SAVE_BACKUP_FAILED, path, false);
+   }
+   if (     (flags & SAVE_FILE_WRITE_FAILED)
+         && !(flags & SAVE_FILE_WRITE_NOTICED))
+   {
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_WRITE_NOTICED);
+      save_file_notice(MSG_SAVE_WRITE_FAILED, path, false);
+   }
+   if (flags & SAVE_FILE_FLUSH_RECOVERED)
+      save_file_notice(MSG_SAVE_WRITE_RECOVERED, path, log);
+   if (flags & SAVE_FILE_FLUSH_LOST)
+      save_file_notice(MSG_SAVE_WRITE_FAILED, path, log);
+}
+
 /**
  * autosave_free:
  * @handle          : pointer to autosave object
+ * @log             : its last flush's failure is logged as well as shown;
+ *                    not from autosave_check()
  *
  * Frees autosave object and all associated resources.
  **/
-static void autosave_free(autosave_t *handle)
+static void autosave_free(autosave_t *handle, bool log)
 {
    retro_atomic_store_release_int(&handle->quit, 1);
    retro_eventcount_notify(&handle->ec);
    sthread_join(handle->thread);
 
+   /* No check runs after the worker's last flush. */
+   save_file_check_notices(handle->file, handle->path, log);
+
    free(handle->snapshot);
+   free(handle->flush_buf[0]);
+   free(handle->flush_buf[1]);
    retro_eventcount_free(&handle->ec);
 
    if (handle->buffer)
@@ -520,13 +661,14 @@ static void autosave_free(autosave_t *handle)
    free(handle);
 }
 
-/* A handle and the retired ones it replaced. */
+/* A handle and the retired ones it replaced, at the end of the session:
+ * its notices may never be seen, so they are logged. */
 static void autosave_free_chain(autosave_t *handle)
 {
    while (handle)
    {
       autosave_t *prev = handle->prev;
-      autosave_free(handle);
+      autosave_free(handle, true);
       handle = prev;
    }
 }
@@ -544,7 +686,7 @@ static void autosave_reap(autosave_t *handle)
       {
          *link     = old->prev;
          old->prev = NULL;
-         autosave_free(old);
+         autosave_free(old, false);
       }
       else
          link = &old->prev;
@@ -649,30 +791,6 @@ void autosave_lock(void)
    autosave_state.depth++;
 }
 
-/* The once-per-session notices for what the worker raised. */
-static void save_file_check_notices(struct save_file *f, const char *path)
-{
-   int flags;
-   if (     !f
-         || !(retro_atomic_load_acquire_int(&f->flags)
-            & (SAVE_FILE_BACKUP_FAILED | SAVE_FILE_WRITE_FAILED)))
-      return;
-   flags = retro_atomic_fetch_and_int(&f->flags,
-         ~(SAVE_FILE_BACKUP_FAILED | SAVE_FILE_WRITE_FAILED));
-   if (     (flags & SAVE_FILE_BACKUP_FAILED)
-         && !(flags & SAVE_FILE_BACKUP_NOTICED))
-   {
-      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED);
-      save_file_notice(MSG_SAVE_BACKUP_FAILED, path, false);
-   }
-   if (     (flags & SAVE_FILE_WRITE_FAILED)
-         && !(flags & SAVE_FILE_WRITE_NOTICED))
-   {
-      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_WRITE_NOTICED);
-      save_file_notice(MSG_SAVE_WRITE_FAILED, path, false);
-   }
-}
-
 void autosave_check(void)
 {
    unsigned i;
@@ -686,7 +804,7 @@ void autosave_check(void)
       autosave_t *handle = autosave_state.list[i];
       if (!handle)
          continue;
-      save_file_check_notices(handle->file, handle->path);
+      save_file_check_notices(handle->file, handle->path, false);
       if (handle->prev)
          autosave_reap(handle);
       mem_info.id        = handle->type;
@@ -711,6 +829,9 @@ void autosave_check(void)
       content_mark_sized(i, &mem_info);
       if (!mem_info.data || mem_info.size != handle->bufsize)
       {
+         /* Retired only while its worker is idle. */
+         if (autosave_flush_waiting(handle))
+            continue;
          /* Its worker is idle, waiting for this copy: it ends without
           * writing again and is joined once it has. */
          retro_atomic_store_release_int(&handle->quit, 1);
@@ -729,6 +850,51 @@ void autosave_unlock(void)
 {
    if (autosave_state.depth && !--autosave_state.depth)
       autosave_check();
+}
+
+/* Hands @data to the worker of @handle to write after any flush out
+ * and before any later image, then @owed. With both slots out, only
+ * @owed is added, to the one filled last. Copies; never waits. */
+static void autosave_flush(autosave_t *handle, const void *data, int owed)
+{
+   unsigned fill = handle->flush_fill;
+   for (;;)
+   {
+      int w;
+      if (!(retro_atomic_load_acquire_int(&handle->flush[fill])
+            & AUTOSAVE_FLUSH_FULL))
+      {
+         memcpy(handle->flush_buf[fill], data, handle->bufsize);
+         handle->flush_owed[fill] = owed;
+         retro_atomic_store_release_int(&handle->flush[fill],
+               AUTOSAVE_FLUSH_FULL);
+         handle->flush_fill = !fill;
+         break;
+      }
+      /* Fails only when the worker has just finished it, and it finished
+       * the other first: the next turn fills. */
+      w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
+      if (     (w & AUTOSAVE_FLUSH_FULL)
+            && retro_atomic_cas_int(&handle->flush[!fill], w, w | owed))
+         break;
+   }
+   retro_eventcount_notify(&handle->ec);
+}
+
+/* Slot @i's live worker, or NULL; its memory in @mem_info. */
+static autosave_t *autosave_flushable(unsigned i,
+      retro_ctx_memory_info_t *mem_info)
+{
+   autosave_t *handle;
+   if (     i >= autosave_state.num
+         || !(handle = autosave_state.list[i])
+         || autosave_quitting(handle))
+      return NULL;
+   mem_info->id = handle->type;
+   core_get_memory(mem_info);
+   if (!mem_info->data || mem_info->size != handle->bufsize)
+      return NULL;
+   return handle;
 }
 
 #endif
@@ -894,13 +1060,15 @@ static void save_file_check_recovery(unsigned slot)
  * @rewrite          : write even if the file matches memory
  * @copy             : whether the safety copies the file owes may be
  *                     made here
+ * @flush            : a state load replaces the image next: if it cannot
+ *                     be written, it goes to a recovery file
  *
  * Save a RAM state from memory to disk.
  * Skips the write if the on-disk content already
  * matches memory (common when autosave has been active).
  */
 static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
-      bool rewrite, bool copy)
+      bool rewrite, bool copy, bool flush)
 {
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
@@ -965,7 +1133,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          return false;
       }
       /* Inside a frame: no recovery file, the image stays in memory. */
-      if (!sync)
+      if (!sync && !flush)
       {
          if (     f
                && !(retro_atomic_fetch_or_int(&f->flags,
@@ -1043,9 +1211,41 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    if (sync)
       save_files_unsynced = false;
    for (i = 0; i < task_save_files->size; i++)
-      if (!content_save_ram_file(i, compress_files, sync, rewrite, copy))
+      if (!content_save_ram_file(i, compress_files, sync, rewrite, copy,
+               false))
          ret = false;
    return ret;
+}
+
+void event_flush_save_files(bool is_sram_used, bool compress_files,
+      int owed)
+{
+   unsigned i;
+   if (!task_save_files || !is_sram_used)
+      return;
+   for (i = 0; i < task_save_files->size; i++)
+   {
+      /* a session's state puts back every console's */
+      int bits = RUNLOOP_MEMORY_TYPE(task_save_files->elems[i].attr.i)
+            == RETRO_MEMORY_SAVE_RAM ? owed : 0;
+#ifdef HAVE_THREADS
+      retro_ctx_memory_info_t mem_info;
+      autosave_t *handle = autosave_flushable(i, &mem_info);
+#endif
+      if (bits)
+         RARCH_LOG("[SRAM] \"%s\" is backed up before its next write.\n",
+               task_save_files->elems[i].data);
+#ifdef HAVE_THREADS
+      if (handle)
+      {
+         autosave_flush(handle, mem_info.data, bits);
+         continue;
+      }
+#endif
+      /* No worker: written here, not synced, owed copies made first. */
+      content_save_ram_file(i, compress_files, false, false, true, true);
+      save_file_owe_bits(save_file_get(i), bits);
+   }
 }
 
 /* Slot @i's file at a load: true when it was read into its memory */
