@@ -117,7 +117,17 @@ bool path_is_valid(const char *path)
    return true;
 }
 
-/* savefile_larger_holds()'s: no save here is longer than its memory */
+/* No copy is ever owed here: the handles have no session state. */
+enum save_backup_result save_backups_copy_file(const char *path,
+      enum save_backup_reason reason, bool sync)
+{
+   (void)path;
+   (void)reason;
+   (void)sync;
+   return SAVE_BACKUP_FAILED;
+}
+
+/* save_file_starts()'s: no save here is longer than its memory */
 RFILE *filestream_open(const char *path, unsigned mode, unsigned hints)
 {
    (void)path;
@@ -140,20 +150,46 @@ int filestream_close(RFILE *stream)
    return -1;
 }
 
-int64_t filestream_get_size(RFILE *stream)
+const char *save_backups_reason_name(enum save_backup_reason reason)
 {
-   (void)stream;
-   return -1;
+   (void)reason;
+   return "";
 }
 
-int filestream_copy(const char *src, const char *dst)
+const char *path_basename_nocompression(const char *path)
 {
-   (void)src;
-   (void)dst;
-   return -1;
+   return path;
 }
 
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{
+   (void)msg;
+   return "";
+}
+
+void runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   (void)msg;
+   (void)len;
+   (void)prio;
+   (void)duration;
+   (void)flush;
+   (void)title;
+   (void)icon;
+   (void)category;
+}
+
+/* save_file_longer_than()'s */
+int64_t path_get_size(const char *path)
+{
+   (void)path;
+   return -1;
+}
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
@@ -192,7 +228,7 @@ static void start_save(bool compress)
 {
    memset(ram, 0, SRAM_SIZE);
    current = autosave_new("unused.srm", ram, SRAM_SIZE, 0, compress,
-         RETRO_MEMORY_SAVE_RAM, false, false);
+         RETRO_MEMORY_SAVE_RAM, false, NULL);
    assert(current);
    autosave_state.list = &current;
    autosave_state.num  = 1;

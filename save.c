@@ -43,6 +43,7 @@
 #include "file_path_special.h"
 #include "msg_hash.h"
 #include "runloop.h"
+#include "save_backups.h"
 #include "verbosity.h"
 #ifdef HAVE_CHEATS
 #include "cheat_manager.h"
@@ -59,137 +60,6 @@ static struct string_list *task_save_files = NULL;
 /* An unsynced write may have left bytes the disk does not hold yet: a
  * synced request writes them again even when they match. */
 static bool save_files_unsynced = false;
-
-/* What is known of an entry's save: its userdata points at the byte its
- * marks count to */
-enum savefile_marks
-{
-   SAVEFILE_UNREAD = (1 << 0), /* there, but could not be read */
-   /* Its memory had a size this session: only then does a drop to 0
-    * bytes empty the save at close */
-   SAVEFILE_SIZED  = (1 << 1),
-   /* Longer than its memory, and not written since */
-   SAVEFILE_LARGER = (1 << 2)
-};
-static const char savefile_marks[SAVEFILE_LARGER << 1];
-
-static int savefile_marked(unsigned slot)
-{
-   const char *mark = (const char*)task_save_files->elems[slot].userdata;
-   return mark ? (int)(mark - savefile_marks) : 0;
-}
-
-static void savefile_mark(unsigned slot, int mark, bool on)
-{
-   int marks = savefile_marked(slot);
-   marks     = on ? (marks | mark) : (marks & ~mark);
-   task_save_files->elems[slot].userdata = marks
-      ? (void*)&savefile_marks[marks] : NULL;
-}
-
-/* @path with @suffix, and a number below @tries where that is taken: a
- * name no file has. */
-static bool savefile_free_name(char *s, size_t len, const char *path,
-      const char *suffix, unsigned tries)
-{
-   unsigned i;
-   size_t _len = strlcpy(s, path, len);
-   if (_len + strlen(suffix) + STRLEN_CONST("99") >= len)
-      return false;
-   _len += strlcpy(s + _len, suffix, len - _len);
-   for (i = 0; i < tries; i++)
-   {
-      if (i)
-         snprintf(s + _len, len - _len, "%u", i);
-      if (!path_is_valid(s))
-         return true;
-   }
-   return false;
-}
-
-/* Moves a save that could not be read out of the way of the one to be
- * written. False when it is still there. */
-static bool savefile_keep_unread(const char *path)
-{
-   char kept[PATH_MAX_LENGTH];
-
-   if (!path_is_valid(path))
-      return true;
-
-   if (     !path_is_directory(path)
-         && savefile_free_name(kept, sizeof(kept), path, ".unreadable", 100)
-         && filestream_rename(path, kept) == 0)
-   {
-      RARCH_WARN("[SRAM] \"%s\" could not be read, and is kept as \"%s\".\n",
-            path, kept);
-      return true;
-   }
-
-   RARCH_ERR("[SRAM] \"%s\" could not be read, nor moved.\n", path);
-   return false;
-}
-
-#if defined(HAVE_COMPRESSION)
-#define savefile_open(path)       rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ)
-#define savefile_size(file)       rzipstream_get_size(file)
-#define savefile_read(file, s, n) rzipstream_read(file, s, n)
-#define savefile_close(file)      rzipstream_close(file)
-typedef rzipstream_t savefile_t;
-#else
-#define savefile_open(path)       filestream_open(path, \
-      RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)
-#define savefile_size(file)       filestream_get_size(file)
-#define savefile_read(file, s, n) filestream_read(file, s, n)
-#define savefile_close(file)      filestream_close(file)
-typedef RFILE savefile_t;
-#endif
-
-/* The save at @path may be larger than the @len bytes the core has for
- * it, as another core's or emulator's is: the core was given its start.
- * True when that start is still @data, and the file is best left as it
- * is. Otherwise what @data is about to cut off is kept in a copy. */
-static bool savefile_larger_holds(const char *path, const void *data,
-      size_t len)
-{
-   uint8_t buf[1024];
-   char kept[PATH_MAX_LENGTH];
-   const uint8_t *mem = (const uint8_t*)data;
-   size_t left        = len;
-   savefile_t *file   = path_is_valid(path) ? savefile_open(path) : NULL;
-   bool larger        = file && savefile_size(file) > (int64_t)len;
-
-   while (larger && left)
-   {
-      size_t n = left < sizeof(buf) ? left : sizeof(buf);
-      if (     savefile_read(file, buf, n) != (int64_t)n
-            || memcmp(buf, mem, n))
-         break;
-      mem  += n;
-      left -= n;
-   }
-   if (file)
-      savefile_close(file);
-   if (!larger)
-      return false;
-   if (!left)
-      return true;
-
-   /* Playing on matters more than the copy: without it the save is cut
-    * as its load said */
-   if (savefile_free_name(kept, sizeof(kept), path, ".larger", 10))
-   {
-      if (filestream_copy(path, kept) == 0)
-      {
-         RARCH_WARN("[SRAM] \"%s\" is larger than the core's, and is kept as \"%s\".\n",
-               path, kept);
-         return false;
-      }
-      filestream_delete(kept);
-   }
-   RARCH_WARN("[SRAM] \"%s\" is larger than the core's, and could not be kept.\n",
-         path);
-   return false;
-}
 
 #ifdef HAVE_THREADS
 typedef struct autosave autosave_t;
@@ -208,6 +78,8 @@ struct autosave
    void *snapshot;
    char *path;
    char *tmp_path;
+   /* Its file's session state; outlives the handle */
+   struct save_file *file;
    /* Retired handles whose workers may not have ended yet */
    autosave_t *prev;
    sthread_t *thread;
@@ -232,21 +104,235 @@ struct autosave
     * thread reads it only while the worker waits for a copy or has
     * ended. */
    bool unwritten;
-   /* The save is longer than bufsize, and not written since; as
-    * unwritten */
-   bool larger;
 };
 
 static struct autosave_st autosave_state;
 
 #endif
 
+enum save_file_flags
+{
+   SAVE_FILE_LOADED_NONBLANK    = (1 << 0),
+   SAVE_FILE_BLANKED_SEEN       = (1 << 1),
+   SAVE_FILE_BACKUP_FAILED      = (1 << 2),
+   SAVE_FILE_BACKUP_NOTICED     = (1 << 3),
+   SAVE_FILE_UNREADABLE_NOTICED = (1 << 4),
+   SAVE_FILE_CUT_SEEN           = (1 << 5),
+   /* Longer than the memory it was loaded into, not written since */
+   SAVE_FILE_LARGER             = (1 << 27)
+};
+
+/* One per entry of task_save_files, for the session. Workers read and
+ * raise these; the main thread makes them, frees them and turns the
+ * raised flags into notices. */
+struct save_file
+{
+   retro_atomic_size_t loaded; /* bytes read at load */
+   retro_atomic_int_t owed;    /* 1 << enum save_backup_reason */
+   retro_atomic_int_t flags;   /* enum save_file_flags */
+};
+
+static struct save_file *save_files = NULL;
+static size_t save_files_num        = 0;
+/* Marks @slot's memory as having had a size this session: only then
+ * does a drop to 0 bytes empty its save at close. */
 static void content_mark_sized(unsigned slot,
       const retro_ctx_memory_info_t *mem_info)
 {
    if (     mem_info->data && mem_info->size
-         && task_save_files && slot < task_save_files->size)
-      savefile_mark(slot, SAVEFILE_SIZED, true);
+         && task_save_files && slot < task_save_files->size
+         && !task_save_files->elems[slot].userdata)
+      task_save_files->elems[slot].userdata = malloc(1);
+}
+
+/* Main thread: made at the first use after the list is built, kept
+ * until path_deinit_savefile(). */
+static struct save_file *save_file_get(unsigned slot)
+{
+   if (!save_files && task_save_files && task_save_files->size)
+   {
+      size_t i;
+      /* With room for the files a session's later consoles bring, two
+       * each: workers hold the states, so they never move */
+      size_t num = MAX(task_save_files->size, 2 * RUNLOOP_CONSOLES);
+      if (!(save_files = (struct save_file*)malloc(
+            num * sizeof(*save_files))))
+         return NULL;
+      save_files_num = num;
+      for (i = 0; i < save_files_num; i++)
+      {
+         retro_atomic_size_init(&save_files[i].loaded, 0);
+         retro_atomic_int_init(&save_files[i].owed, 0);
+         retro_atomic_int_init(&save_files[i].flags, 0);
+      }
+   }
+   return slot < save_files_num ? &save_files[slot] : NULL;
+}
+
+static void save_file_owe(struct save_file *f,
+      enum save_backup_reason reason)
+{
+   if (f)
+      retro_atomic_fetch_or_int(&f->owed, 1 << reason);
+}
+
+/* All 0x00 or all 0xFF */
+static bool save_image_blank(const void *data, size_t len)
+{
+   size_t i;
+   const unsigned char *p = (const unsigned char*)data;
+   if (!len || (p[0] != 0x00 && p[0] != 0xFF))
+      return false;
+   for (i = 1; i < len; i++)
+      if (p[i] != p[0])
+         return false;
+   return true;
+}
+
+/* @path holds more than @len bytes of save, compressed or not */
+static bool save_file_longer_than(const char *path, size_t len)
+{
+#if defined(HAVE_COMPRESSION)
+   int64_t size     = -1;
+   rzipstream_t *in = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   if (in)
+   {
+      size = rzipstream_get_size(in);
+      rzipstream_close(in);
+   }
+   if (size >= 0)
+      return size > (int64_t)len;
+#endif
+   return path_get_size(path) > (int64_t)len;
+}
+
+/* The save at @path, compressed or not, starts with @data */
+static bool save_file_starts(const char *path, const void *data, size_t len)
+{
+   char buf[1024];
+   const char *mem    = (const char*)data;
+#if defined(HAVE_COMPRESSION)
+   rzipstream_t *file = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+#else
+   RFILE *file        = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+#endif
+   if (!file)
+      return false;
+   while (len)
+   {
+      size_t n = len < sizeof(buf) ? len : sizeof(buf);
+#if defined(HAVE_COMPRESSION)
+      if (rzipstream_read(file, buf, n) != (int64_t)n)
+         break;
+#else
+      if (filestream_read(file, buf, n) != (int64_t)n)
+         break;
+#endif
+      if (memcmp(buf, mem, n))
+         break;
+      mem += n;
+      len -= n;
+   }
+#if defined(HAVE_COMPRESSION)
+   rzipstream_close(file);
+#else
+   filestream_close(file);
+#endif
+   return !len;
+}
+
+/* @data, a core's memory, is still what the core was given of the longer
+ * save at @path: a write would only cut the file */
+static bool save_file_holds_more(struct save_file *f, const char *path,
+      const void *data, size_t len)
+{
+   if (     !f
+         || !(retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_LARGER))
+      return false;
+   if (     len
+         && save_file_longer_than(path, len)
+         && save_file_starts(path, data, len))
+      return true;
+   /* What is written now is the save */
+   retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_LARGER);
+   return false;
+}
+
+/* Makes the copies @f owes before @path is written over with @data.
+ * False when one is owed and not made: the file must stay as it is.
+ * Without @copy (a write inside a frame) nothing is copied. */
+static bool save_file_pay(struct save_file *f, const char *path,
+      const void *data, size_t len, bool copy, bool sync)
+{
+   unsigned r;
+   int owed;
+   if (!f)
+      return true;
+   if (     save_image_blank(data, len)
+         && (retro_atomic_load_acquire_int(&f->flags)
+            & SAVE_FILE_LOADED_NONBLANK)
+         && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BLANKED_SEEN)
+            & SAVE_FILE_BLANKED_SEEN))
+      save_file_owe(f, SAVE_BACKUP_BLANKED);
+   /* Shorter than the save as loaded: an old core's partial load, a
+    * shrink or an erase. */
+   if (     len < (size_t)retro_atomic_load_acquire_size(&f->loaded)
+         && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CUT_SEEN)
+            & SAVE_FILE_CUT_SEEN))
+      save_file_owe(f, SAVE_BACKUP_CUT);
+   if (!(owed = retro_atomic_load_acquire_int(&f->owed)))
+      return true;
+   if (!copy)
+      return false;
+   for (r = 0; r < SAVE_BACKUP_REASON_LAST; r++)
+   {
+      enum save_backup_result res;
+      if (!(owed & (1 << r)))
+         continue;
+      res = save_backups_copy_file(path, (enum save_backup_reason)r, sync);
+      if (res == SAVE_BACKUP_FAILED)
+      {
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
+         return false;
+      }
+      /* At most once per reason a load, so a worker may log it. */
+      if (res == SAVE_BACKUP_MADE)
+         RARCH_LOG("[SRAM] Backed up \"%s\" (%s) before writing it.\n",
+               path, save_backups_reason_name((enum save_backup_reason)r));
+      retro_atomic_fetch_and_int(&f->owed, ~(1 << r));
+   }
+   return true;
+}
+
+/* On screen with the file's name; with @log, also in the log with
+ * its path (never from autosave_check()). */
+static void save_file_notice(enum msg_hash_enums msg, const char *path,
+      bool log)
+{
+   char s[256];
+   int _len = snprintf(s, sizeof(s), msg_hash_to_str(msg),
+         path_basename_nocompression(path));
+   if (_len < 0)
+      return;
+   if ((size_t)_len >= sizeof(s))
+      _len = (int)sizeof(s) - 1;
+   /* Wipes no notice that waits. The flush over an empty queue is for
+    * the Qt companion, whose status bar drops a message without one. */
+   runloop_msg_queue_push(s, (size_t)_len, 1, 180,
+         !runloop_state_get_ptr()->notices.count, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   if (log)
+   {
+      size_t len = PATH_MAX_LENGTH + sizeof(s);
+      char *full = (char*)malloc(len);
+      if (full)
+      {
+         snprintf(full, len, msg_hash_to_str(msg), path);
+         RARCH_WARN("[SRAM] %s\n", full);
+         free(full);
+      }
+   }
 }
 
 #ifdef HAVE_THREADS
@@ -257,6 +343,43 @@ static void content_mark_sized(unsigned slot,
 static bool autosave_quitting(autosave_t *save)
 {
    return retro_atomic_load_acquire_int(&save->quit) != 0;
+}
+
+/* Writes the snapshot through the worker's own temporary. False when
+ * opening, writing, syncing or renaming failed: the file keeps its old
+ * contents, unless written in place. */
+static bool autosave_write(autosave_t *save)
+{
+   int ret;
+   intfstream_t *file = NULL;
+   bool written       = false;
+   bool in_place      = filestream_atomic_in_place(save->path);
+   const char *out    = in_place ? save->path : save->tmp_path;
+
+   if (save->compress)
+      file = intfstream_open_rzip_file(out, RETRO_VFS_FILE_ACCESS_WRITE);
+   else
+      file = intfstream_open_file(out,
+            RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+
+   if (file)
+   {
+      written = intfstream_write(file, save->snapshot,
+            save->bufsize) == (int64_t)save->bufsize;
+      if (intfstream_flush(file) != 0)
+         written = false;
+      if (intfstream_close(file) != 0)
+         written = false;
+      free(file);
+   }
+
+   if (in_place)
+      return written;
+   ret = filestream_finish_atomic_suffix(save->path,
+         AUTOSAVE_TMP_SUFFIX, written, true);
+   if (ret == 1)
+      filestream_delete(save->tmp_path);
+   return ret == 0;
 }
 
 static void autosave_thread(void *data)
@@ -287,18 +410,14 @@ static void autosave_thread(void *data)
          break;
 
       /* The snapshot remains ours until the next request. Keep the
-       * last written image unchanged if opening, writing, syncing or
-       * renaming fails; the file keeps its old contents, unless it is
-       * written in place where it can't be renamed
-       * (filestream_atomic_in_place()).  Memory erased to 0 bytes
-       * empties a save, but makes none. */
+       * last written image unchanged if the owed copy or the write
+       * fails, so the next check tries again.  Memory erased to 0
+       * bytes empties a save, but makes none. */
       if (     save->unwritten && !save->bufsize
             && !path_is_valid(save->path))
          save->unwritten = false;
-      else if (save->larger && (save->unwritten
-            || memcmp(save->buffer, save->snapshot, save->bufsize) != 0)
-            && savefile_larger_holds(save->path, save->snapshot,
-               save->bufsize))
+      else if (save_file_holds_more(save->file, save->path,
+               save->snapshot, save->bufsize))
       {
          memcpy(save->buffer, save->snapshot, save->bufsize);
          save->unwritten = false;
@@ -306,44 +425,14 @@ static void autosave_thread(void *data)
       else if (save->unwritten ||
             memcmp(save->buffer, save->snapshot, save->bufsize) != 0)
       {
-         int ret;
-         intfstream_t *file = NULL;
-         bool written       = false;
-         bool in_place      = filestream_atomic_in_place(save->path);
-         const char *out    = in_place ? save->path : save->tmp_path;
-         save->unwritten    = true;
-         save->larger       = false;
-
-         if (save->compress)
-            file = intfstream_open_rzip_file(out,
-                  RETRO_VFS_FILE_ACCESS_WRITE);
-         else
-            file = intfstream_open_file(out,
-                  RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-
-         if (file)
-         {
-            written = intfstream_write(file, save->snapshot,
-                  save->bufsize) == (int64_t)save->bufsize;
-            if (intfstream_flush(file) != 0)
-               written = false;
-            if (intfstream_close(file) != 0)
-               written = false;
-            free(file);
-         }
-
-         if (in_place)
-            ret = written ? 0 : -1;
-         else
-            ret = filestream_finish_atomic_suffix(save->path,
-                  AUTOSAVE_TMP_SUFFIX, written, true);
-         if (ret == 0)
+         save->unwritten = true;
+         if (     save_file_pay(save->file, save->path, save->snapshot,
+                     save->bufsize, true, true)
+               && autosave_write(save))
          {
             memcpy(save->buffer, save->snapshot, save->bufsize);
             save->unwritten = false;
          }
-         else if (ret == 1)
-            filestream_delete(save->tmp_path);
       }
 
       /* Rest an interval. Nothing but quit notifies while no copy is
@@ -375,7 +464,7 @@ static void autosave_thread(void *data)
  * @interval        : interval at which saves should be performed.
  * @type            : the RETRO_MEMORY_* id @data was read from
  * @unwritten       : @data is not on disk yet
- * @larger          : the save is longer than @len
+ * @file            : its file's session state, or NULL
  *
  * Create and initialize autosave object. Logs nothing: it is also
  * called from autosave_check().
@@ -386,7 +475,7 @@ static void autosave_thread(void *data)
 static autosave_t *autosave_new(const char *path,
       const void *data, size_t len,
       unsigned interval, bool compress, unsigned type, bool unwritten,
-      bool larger)
+      struct save_file *file)
 {
    size_t      path_len;
    void       *buf               = NULL;
@@ -403,7 +492,7 @@ static autosave_t *autosave_new(const char *path,
    handle->interval              = interval;
    handle->type                  = type;
    handle->unwritten             = unwritten;
-   handle->larger                = larger;
+   handle->file                  = file;
    handle->retry_time            = 0;
    handle->buffer                = NULL;
    handle->snapshot              = NULL;
@@ -552,7 +641,7 @@ static void autosave_replace(unsigned i,
       || memcmp(old->buffer, mem_info->data, old->bufsize) != 0;
    autosave_t *handle = autosave_new(old->path, mem_info->data,
          mem_info->size, old->interval, old->compress, old->type,
-         unwritten, old->larger && old->bufsize == mem_info->size);
+         unwritten, old->file);
    if (handle)
    {
       handle->prev           = old;
@@ -586,17 +675,12 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
       const char *path    = task_save_files->elems[i].data;
       unsigned    type    = task_save_files->elems[i].attr.i;
 
-      /* Not over a save that could not be read: the close tries again
-       * to move it, or saves elsewhere */
-      if (savefile_marked(i) & SAVEFILE_UNREAD)
-         continue;
-
       mem_info.id         = type;
 
       core_get_memory(&mem_info);
       content_mark_sized(i, &mem_info);
 
-      if (!mem_info.data || mem_info.size == 0)
+      if (mem_info.size == 0)
          continue;
 
       if (!(auto_st = autosave_new(path,
@@ -606,7 +690,7 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
             compress_files,
             type,
             false,
-            (savefile_marked(i) & SAVEFILE_LARGER) != 0)))
+            save_file_get(i))))
       {
          RARCH_WARN("[SRAM] %s\n", msg_hash_to_str(MSG_AUTOSAVE_FAILED));
          continue;
@@ -641,6 +725,22 @@ void autosave_lock(void)
    autosave_state.depth++;
 }
 
+/* The once-per-session notices for what the worker raised. */
+static void save_file_check_notices(struct save_file *f, const char *path)
+{
+   int flags;
+   if (     !f
+         || !(retro_atomic_load_acquire_int(&f->flags)
+            & SAVE_FILE_BACKUP_FAILED))
+      return;
+   flags = retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_BACKUP_FAILED);
+   if (!(flags & SAVE_FILE_BACKUP_NOTICED))
+   {
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED);
+      save_file_notice(MSG_SAVE_BACKUP_FAILED, path, false);
+   }
+}
+
 void autosave_check(void)
 {
    unsigned i;
@@ -654,6 +754,7 @@ void autosave_check(void)
       autosave_t *handle = autosave_state.list[i];
       if (!handle)
          continue;
+      save_file_check_notices(handle->file, handle->path);
       if (handle->prev)
          autosave_reap(handle);
       mem_info.id        = handle->type;
@@ -700,21 +801,6 @@ void autosave_unlock(void)
 
 #endif
 
-/* The save at @path is there but cannot be read. The game starts with
- * none, and what it saves must not take that one's place. */
-static void savefile_unread(unsigned slot, const char *path)
-{
-   char msg[NAME_MAX_LENGTH + 64];
-   size_t _len;
-   savefile_mark(slot, SAVEFILE_UNREAD, !savefile_keep_unread(path));
-   _len = snprintf(msg, sizeof(msg), "%s: \"%s\"",
-         msg_hash_to_str(MSG_FAILED_TO_LOAD_SRAM), path_basename(path));
-   if (_len >= sizeof(msg))
-      _len = sizeof(msg) - 1;
-   runloop_msg_queue_push(msg, _len, 2, 360, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-}
-
 static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
       struct ram_type *ram, unsigned slot)
 {
@@ -742,11 +828,10 @@ static bool content_load_ram_file(unsigned slot)
    int64_t rc;
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
-   void *buf        = NULL;
-   bool success     = false;
-
-   if (!content_get_memory(&mem_info, &ram, slot))
-      return false;
+   void *buf           = NULL;
+   bool success        = false;
+   bool have_memory    = content_get_memory(&mem_info, &ram, slot);
+   struct save_file *f = save_file_get(slot);
 
    /* On first run of content, SRAM file will
     * not exist. This is a common enough occurrence
@@ -755,6 +840,16 @@ static bool content_load_ram_file(unsigned slot)
    if (    (!ram.path || !*ram.path)
        || !path_is_valid(ram.path))
       return false;
+
+   /* Not read now, so copied before anything writes over it. */
+   if (!have_memory)
+   {
+      const char *core = runloop_state_get_ptr()->system.info.library_name;
+      save_file_owe(f, SAVE_BACKUP_NOT_LOADED);
+      RARCH_LOG("[SRAM] %s reported no memory for \"%s\" at load; "
+            "left unread.\n", core ? core : "", ram.path);
+      return false;
+   }
 
 #if defined(HAVE_COMPRESSION)
    /* Always use RZIP interface when reading SRAM
@@ -765,16 +860,31 @@ static bool content_load_ram_file(unsigned slot)
    if (!filestream_read_file(ram.path, &buf, &rc))
 #endif
    {
-      savefile_unread(slot, ram.path);
-      return false;
+      /* rzip reads no header from an empty file */
+      if (!path_get_size(ram.path))
+         rc = 0;
+      else
+      {
+         save_file_owe(f, SAVE_BACKUP_UNREADABLE);
+         if (     f
+               && !(retro_atomic_fetch_or_int(&f->flags,
+                     SAVE_FILE_UNREADABLE_NOTICED)
+                  & SAVE_FILE_UNREADABLE_NOTICED))
+         {
+            save_file_notice(MSG_SAVE_FILE_UNREADABLE, ram.path, true);
+         }
+         return false;
+      }
    }
-   savefile_mark(slot, SAVEFILE_UNREAD, false);
-   savefile_mark(slot, SAVEFILE_LARGER, rc > (ssize_t)mem_info.size);
 
    if (rc > 0)
    {
+      if (f)
+         retro_atomic_store_release_size(&f->loaded, (size_t)rc);
       if (rc > (ssize_t)mem_info.size)
       {
+         if (f)
+            retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_LARGER);
          RARCH_WARN("[SRAM] SRAM is larger than implementation expects, "
                "doing partial load (truncating %u %s %s %u).\n",
                (unsigned)rc,
@@ -785,6 +895,13 @@ static bool content_load_ram_file(unsigned slot)
       }
       memcpy(mem_info.data, buf, (size_t)rc);
       success = true;
+      if (f && !save_image_blank(buf, (size_t)rc))
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_LOADED_NONBLANK);
+   }
+   else
+   {
+      /* What a write killed part-way leaves: loaded as if missing */
+      save_file_notice(MSG_SAVE_FILE_EMPTY, ram.path, true);
    }
 
    if (buf)
@@ -849,30 +966,33 @@ static bool dump_to_file_desperate(const void *data,
  * @compress         : whether to use rzip compression
  * @sync             : wait for the disk before replacing
  * @rewrite          : write even if the file matches memory
+ * @copy             : whether the safety copies the file owes may be
+ *                     made here
  *
  * Save a RAM state from memory to disk.
  * Skips the write if the on-disk content already
  * matches memory (common when autosave has been active).
  */
 static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
-      bool rewrite)
+      bool rewrite, bool copy)
 {
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
+   struct save_file *f;
 
    /* Memory that had a size this session and reports 0 bytes, its
     * pointer kept, was erased: its save is emptied. */
    if (     !content_get_memory(&mem_info, &ram, slot)
          && (     !mem_info.data
-               || !(savefile_marked(slot) & SAVEFILE_SIZED)
+               || !task_save_files->elems[slot].userdata
                || !path_is_valid(ram.path)))
       return false;
+   f = save_file_get(slot);
 
    /* Quick check: if the file already exists and matches
     * current memory contents, skip the write entirely.
     * This is the common case when autosave has been running. */
    if (   ram.path && *ram.path
-       && !rewrite
        &&  path_is_valid(ram.path))
    {
       /* Compared in place rather than slurped, in both lanes.  The
@@ -891,28 +1011,60 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
        * write. */
 #if defined(HAVE_COMPRESSION)
       /* rzip refuses a 0-byte file. */
-      if (     (!mem_info.size && !path_get_size(ram.path))
-            || rzipstream_matches_buf(ram.path, mem_info.data,
-               mem_info.size))
+      if (     save_file_holds_more(f, ram.path, mem_info.data, mem_info.size)
+            || (!rewrite && !mem_info.size && !path_get_size(ram.path))
+            || (!rewrite && rzipstream_matches_buf(ram.path, mem_info.data,
+               mem_info.size)))
 #else
-      if (filestream_matches_buf(ram.path, mem_info.data,
-               mem_info.size))
+      if (     save_file_holds_more(f, ram.path, mem_info.data, mem_info.size)
+            || (!rewrite && filestream_matches_buf(ram.path, mem_info.data,
+               mem_info.size)))
 #endif
       {
          RARCH_LOG("[SRAM] %s \"%s\" (unchanged, skipping write).\n",
                msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
                ram.path);
-         savefile_mark(slot, SAVEFILE_UNREAD, false);
          return true;
       }
    }
 
-   if (     mem_info.size && (savefile_marked(slot) & SAVEFILE_LARGER)
-         && savefile_larger_holds(ram.path, mem_info.data, mem_info.size))
+   if (!save_file_pay(f, ram.path, mem_info.data, mem_info.size,
+            copy, sync))
    {
-      RARCH_LOG("[SRAM] \"%s\" is larger, and starts with the same (unchanged, skipping write).\n",
-            ram.path);
-      return true;
+      char *rec = NULL;
+      if (rewrite)
+         save_files_unsynced = true;
+      if (!copy)
+      {
+         RARCH_LOG("[SRAM] \"%s\" is written once it is backed up.\n",
+               ram.path);
+         return false;
+      }
+      /* Inside a frame: no recovery file, the image stays in memory. */
+      if (!sync)
+      {
+         if (     f
+               && !(retro_atomic_fetch_or_int(&f->flags,
+                     SAVE_FILE_BACKUP_NOTICED)
+                  & SAVE_FILE_BACKUP_NOTICED))
+            save_file_notice(MSG_SAVE_BACKUP_FAILED, ram.path, true);
+         return false;
+      }
+      /* An erase leaves nothing to recover. */
+      if (!mem_info.size)
+         RARCH_WARN("[SRAM] \"%s\" not emptied: it could not be "
+               "backed up.\n", ram.path);
+      else if (     (rec = (char*)malloc(PATH_MAX_LENGTH))
+                 && save_backups_recover(rec, PATH_MAX_LENGTH, ram.path,
+                       mem_info.data, mem_info.size, sync))
+      {
+         save_file_notice(MSG_SAVE_WRITE_RECOVERED, ram.path, true);
+         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+      }
+      else
+         RARCH_ERR("[SRAM] Couldn't back up or keep \"%s\".\n", ram.path);
+      free(rec);
+      return false;
    }
 
    if (!sync)
@@ -923,13 +1075,6 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          RUNLOOP_MEMORY_TYPE(ram.type),
          msg_hash_to_str(MSG_TO),
          ram.path);
-
-   if (savefile_marked(slot) & SAVEFILE_UNREAD)
-   {
-      if (!savefile_keep_unread(ram.path))
-         goto fail;
-      savefile_mark(slot, SAVEFILE_UNREAD, false);
-   }
 
    /* Write via a temporary file, so a crash or power loss mid-save
     * leaves the previous save intact instead of a truncated one. */
@@ -976,7 +1121,8 @@ fail:
 }
 
 bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
-      const char *path_cheat_database, const char *path_cheat_user)
+      bool copy, const char *path_cheat_database,
+      const char *path_cheat_user)
 {
    unsigned i;
    bool ret     = true;
@@ -990,8 +1136,26 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    if (sync)
       save_files_unsynced = false;
    for (i = 0; i < task_save_files->size; i++)
-      if (!content_save_ram_file(i, compress_files, sync, rewrite))
+      if (!content_save_ram_file(i, compress_files, sync, rewrite, copy))
          ret = false;
+   return ret;
+}
+
+/* Slot @i's file at a load: true when it was read into its memory */
+static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
+{
+   bool ret            = false;
+   const char *path    = task_save_files->elems[i].data;
+   struct save_file *f = save_file_get(i);
+
+   if (is_sram_load_disabled)
+   {
+      /* Not loaded on request: copied before anything writes over it. */
+      if (path_is_valid(path))
+         save_file_owe(f, SAVE_BACKUP_NOT_LOADED);
+   }
+   else
+      ret = content_load_ram_file(i);
    return ret;
 }
 
@@ -1000,16 +1164,16 @@ bool event_load_save_files(bool is_sram_load_disabled)
    unsigned i;
    bool ret = false;
 
-   if (!task_save_files || is_sram_load_disabled)
+   if (!task_save_files)
       return false;
 
    /* Report a successful load operation if
     * any type of RAM file is found and
     * processed correctly */
    for (i = 0; i < task_save_files->size; i++)
-      ret |= content_load_ram_file(i);
+      ret |= content_load_slot(i, is_sram_load_disabled);
 
-   return ret;
+   return ret && !is_sram_load_disabled;
 }
 
 /**
@@ -1066,14 +1230,11 @@ void path_deinit_savefile(void)
 {
    runloop_state_get_ptr()->savefile_consoles = false;
    if (task_save_files)
-   {
-      size_t i;
-      /* not the list's to free */
-      for (i = 0; i < task_save_files->size; i++)
-         task_save_files->elems[i].userdata = NULL;
       string_list_free(task_save_files);
-   }
    task_save_files = NULL;
+   free(save_files);
+   save_files      = NULL;
+   save_files_num  = 0;
 }
 
 void path_init_savefile_new(void)
@@ -1131,12 +1292,9 @@ bool event_load_save_files_console(unsigned console,
    unsigned i;
    bool ret = false;
 
-   if (!task_save_files || is_sram_load_disabled)
-      return false;
-
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i) == console)
-         ret |= content_load_ram_file(i);
+         ret |= content_load_slot(i, is_sram_load_disabled);
 
    return ret;
 }

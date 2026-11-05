@@ -830,7 +830,10 @@ jobs:
           make -C samples/runloop/save_e2e
           python3 samples/runloop/save_e2e/run.py --retroarch ./retroarch \
              --run-dir "$RUNNER_TEMP/save_e2e" \
-             --lane autosave_full_disk --lane no_rewrite_at_launch
+             --lane autosave_full_disk --lane no_rewrite_at_launch \
+             --lane unreadable_backed_up --lane late_core_backed_up \
+             --lane noload_save_backed_up --lane explicit_save_copies \
+             --lane cut_copy_old_core
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
