@@ -44,6 +44,12 @@ on:
       - 'runtime_file.c'
       - 'tasks/task_save.c'
       - 'samples/tasks/content_load/**'
+      - 'save_backups.c'
+      - 'save_backups.h'
+      - 'samples/runloop/save_backups/**'
+      - 'samples/runloop/save_paths/**'
+      - 'libretro-common/streams/file_stream.c'
+      - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
       - 'intl/msg_hash_lbl.h'
       - 'msg_hash_lbl_str.h'
@@ -104,6 +110,12 @@ on:
       - 'runtime_file.c'
       - 'tasks/task_save.c'
       - 'samples/tasks/content_load/**'
+      - 'save_backups.c'
+      - 'save_backups.h'
+      - 'samples/runloop/save_backups/**'
+      - 'samples/runloop/save_paths/**'
+      - 'libretro-common/streams/file_stream.c'
+      - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
       - 'intl/msg_hash_lbl.h'
       - 'msg_hash_lbl_str.h'
@@ -695,6 +707,95 @@ jobs:
           set -eu
           make -j$(nproc)
           python3 samples/gfx/hdr_metadata/live.py --retroarch ./retroarch --log-dir /tmp/hdr-metadata-live
+
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: ccache -sv
+
+      - name: Save ccache
+        # Only master's pushes keep a cache: pull requests restore
+        # master's, so one push does not evict the next one's.
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+
+  save-harness:
+    name: Build and run the save harnesses
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential ccache
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-
+
+      - name: Enable ccache
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          ccache -M 250M
+          ccache -z
+
+      - name: Build and run save_backups_test
+        shell: bash
+        run: |
+          set -eu
+          # The safety copies' names, retention and recovery files, with
+          # and without HAVE_THREADS.
+          make -C samples/runloop/save_backups clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
+          make -C samples/runloop/save_backups clean
+
+      - name: Build and run save_paths_test
+        shell: bash
+        run: |
+          set -eu
+          # Where runloop.c puts a game's saves and states, over a real
+          # folder.
+          make -C samples/runloop/save_paths clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
+          make -C samples/runloop/save_paths clean
 
       - name: ccache statistics
         if: ${{ !cancelled() }}
