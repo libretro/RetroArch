@@ -48,6 +48,10 @@ on:
       - 'save_backups.h'
       - 'samples/runloop/save_backups/**'
       - 'samples/runloop/save_paths/**'
+      - 'save.c'
+      - 'autosave.h'
+      - 'samples/runloop/autosave_snapshot/**'
+      - 'samples/runloop/save_e2e/**'
       - 'libretro-common/streams/file_stream.c'
       - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
@@ -114,6 +118,10 @@ on:
       - 'save_backups.h'
       - 'samples/runloop/save_backups/**'
       - 'samples/runloop/save_paths/**'
+      - 'save.c'
+      - 'autosave.h'
+      - 'samples/runloop/autosave_snapshot/**'
+      - 'samples/runloop/save_e2e/**'
       - 'libretro-common/streams/file_stream.c'
       - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
@@ -729,7 +737,7 @@ jobs:
     name: Build and run the save harnesses
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential ccache
+      APT_PKGS: build-essential zlib1g-dev ccache strace
     timeout-minutes: 25
 
     steps:
@@ -778,6 +786,19 @@ jobs:
           ccache -M 250M
           ccache -z
 
+      - name: Build RetroArch headless
+        shell: bash
+        run: |
+          set -eu
+          # The menu harness's build, whose binary the end-to-end lanes
+          # run.
+          ./configure --disable-qt --disable-x11 \
+                      --disable-opengl --disable-opengl_core \
+                      --disable-opengl1 --disable-vulkan \
+                      --disable-cheevos \
+                      --disable-ffmpeg
+          make -j$(nproc)
+
       - name: Build and run save_backups_test
         shell: bash
         run: |
@@ -788,6 +809,29 @@ jobs:
           UBSAN_OPTIONS=halt_on_error=1 \
             make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
           make -C samples/runloop/save_backups clean
+
+      - name: Build and run the autosave tests
+        shell: bash
+        run: |
+          set -eu
+          # save.c's autosave worker and close write, with and without
+          # HAVE_THREADS.
+          make -C samples/runloop/autosave_snapshot clean check-io
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/autosave_snapshot clean check-io SANITIZER=address,undefined
+          make -C samples/runloop/autosave_snapshot clean
+
+      - name: Run the save end-to-end lanes
+        shell: bash
+        run: |
+          set -eu
+          # The binary built above on null drivers; run.py describes the
+          # lanes. autosave_kill_mid_write is run by hand.
+          make -C samples/runloop/save_e2e
+          python3 samples/runloop/save_e2e/run.py --retroarch ./retroarch \
+             --run-dir "$RUNNER_TEMP/save_e2e" \
+             --lane autosave_full_disk --lane no_rewrite_at_launch
+          make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
         shell: bash
