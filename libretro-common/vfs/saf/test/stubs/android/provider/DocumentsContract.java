@@ -14,6 +14,7 @@ public final class DocumentsContract
       public static final String COLUMN_MIME_TYPE = "mime_type";
       public static final String COLUMN_DISPLAY_NAME = "_display_name";
       public static final String COLUMN_SIZE = "_size";
+      public static final String COLUMN_LAST_MODIFIED = "last_modified";
       public static final String MIME_TYPE_DIR = "vnd.android.document/directory";
    }
 
