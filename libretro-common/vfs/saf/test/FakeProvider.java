@@ -26,6 +26,8 @@ final class FakeProvider implements ContentResolver.Provider
    {
       final boolean dir;
       long size;
+      /* milliseconds; 0 for one the provider does not know */
+      long mtime;
 
       Node(boolean dir, long size)
       {
@@ -323,6 +325,8 @@ final class FakeProvider implements ContentResolver.Provider
             return nameOf(id);
          if (c.equals(Document.COLUMN_SIZE))
             return node.dir ? null : Long.valueOf(provider.backing != null ? provider.backingFile(id).length() : node.size);
+         if (c.equals(Document.COLUMN_LAST_MODIFIED))
+            return node.mtime == 0 ? null : Long.valueOf(node.mtime);
          throw new IllegalArgumentException(c);
       }
 

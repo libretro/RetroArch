@@ -658,6 +658,47 @@ public final class VfsImplementationSaf
       }
    }
 
+   private static final String[] QUERY_ARGS_LAST_MODIFIED = {
+      Document.COLUMN_LAST_MODIFIED,
+   };
+
+   /**
+    * The last modification time of a Storage Access Framework file or directory, in milliseconds since 1970,
+    * or Long.MIN_VALUE if it could not be queried or the provider does not know it.
+    * @param content the content resolver returned by getContentResolver()
+    * @param tree the URI returned by the ACTION_OPEN_DOCUMENT_TREE intent action
+    * @param path path of the file or directory, relative to the root directory of the tree
+    */
+   public static long mtimeSaf(ContentResolver content, String tree, String path)
+   {
+      if (Build.VERSION.SDK_INT < 21)
+         return Long.MIN_VALUE;
+      final Uri fileUri = getTree(tree).documentUri(normalizePath(path));
+      if (fileUri == null)
+         return Long.MIN_VALUE;
+      final Cursor cursor;
+      try
+      {
+         cursor = content.query(fileUri, QUERY_ARGS_LAST_MODIFIED, null, null, null);
+      }
+      catch (IllegalArgumentException e)
+      {
+         return Long.MIN_VALUE;
+      }
+      if (cursor == null)
+         return Long.MIN_VALUE;
+      try
+      {
+         if (!cursor.moveToNext() || cursor.isNull(0))
+            return Long.MIN_VALUE;
+         return cursor.getLong(0);
+      }
+      finally
+      {
+         cursor.close();
+      }
+   }
+
    /**
     * Create a Storage Access Framework directory, returning 0 if it succeeded, -1 if it failed or -2 if the directory already exists.
     * @param content the content resolver returned by getContentResolver()
