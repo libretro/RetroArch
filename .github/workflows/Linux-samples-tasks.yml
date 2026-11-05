@@ -2146,9 +2146,8 @@ jobs:
         run: |
           set -eu
           # save.c compiled whole: the autosave thread's SRAM snapshots
-          # against stub streams that stall and fail, then a session's
-          # consoles each writing and loading their own SRAM file
-          # (" (P2)") on disk.
+          # against stub streams that stall and fail. The menu harness
+          # workflow runs the tests beside it, on real files.
           make clean && make -j$(nproc) all
           test -x autosave_snapshot_test
           timeout 120 ./autosave_snapshot_test
