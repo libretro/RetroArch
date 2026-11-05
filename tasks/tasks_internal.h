@@ -623,6 +623,17 @@ bool event_save_files(bool sram_used, bool compress_files, bool sync,
       bool copy, const char *path_cheat_database,
       const char *path_cheat_user);
 
+/* Writes each save file whose memory changed since it was last
+ * written, ahead of anything that changes it: with an autosave worker
+ * the main thread only copies the memory and the worker writes it
+ * before any later image; without one, or for memory that changed size
+ * under one, it is written here, not synced, after the copies the file
+ * owes. An image that cannot be written goes to a recovery file. Then
+ * each save RAM file owes @owed (1 << enum save_backup_reason each; 0
+ * for none). Never waits. */
+void event_flush_save_files(bool sram_used, bool compress_files,
+      int owed);
+
 void path_init_savefile_rtc(const char *savefile_path);
 
 void path_init_savefile_new(void);

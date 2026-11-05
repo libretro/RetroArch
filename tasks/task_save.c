@@ -49,6 +49,7 @@
 #include "../gfx/video_driver.h"
 #include "../msg_hash.h"
 #include "../runloop.h"
+#include "../save_backups.h"
 #include "../verbosity.h"
 #include "../autosave.h"
 #ifdef HAVE_MENU
@@ -518,6 +519,22 @@ typedef struct rastate_size_info
 } rastate_size_info_t;
 
 
+/* A user's state load is about to change save RAM: the save files are
+ * written as they are now, and the next write over each save RAM file
+ * backs it up first. A load that puts save RAM back changes nothing and
+ * skips this; so do run-ahead, rewind, netplay and replays. */
+static void content_flush_saves_before_load(void)
+{
+#if defined(HAVE_COMPRESSION)
+   bool compress = config_get_ptr()->bools.save_file_compression;
+#else
+   bool compress = false;
+#endif
+   event_flush_save_files(
+         (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_USE_SRAM) != 0,
+         compress, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+}
+
 /**
  * undo_load_state:
  * Revert to the state before a state was loaded.
@@ -566,6 +583,9 @@ bool content_undo_load_state(void)
    undo_load_buf.data     = NULL;
    undo_load_buf.size     = 0;
    undo_load_buf.capacity = 0;
+
+   if (restore_data && !config_get_ptr()->bools.block_sram_overwrite)
+      content_flush_saves_before_load();
 
    /* An undo jumps the game's state exactly as a load does. See
     * audio_driver_jump_fade_begin(). */
@@ -1962,6 +1982,9 @@ static void content_load_state_apply(retro_task_t *task,
       return;
    }
 
+   if (!config_get_ptr()->bools.block_sram_overwrite)
+      content_flush_saves_before_load();
+
    blocks = content_backup_sram(&num_blocks);
 
    /* A state load is a discontinuity in the game's own audio, and the work
@@ -2806,6 +2829,9 @@ bool content_load_state_from_ram(void)
          msg_hash_to_str(MSG_LOADING_STATE),
          (unsigned)ram_buf.state_buf.size,
          msg_hash_to_str(MSG_BYTES));
+
+   if (!config_get_ptr()->bools.block_sram_overwrite)
+      content_flush_saves_before_load();
 
    blocks = content_backup_sram(&num_blocks);
 
