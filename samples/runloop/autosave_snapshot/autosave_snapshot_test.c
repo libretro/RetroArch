@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <retro_timers.h>
+/* No busy cap: these lanes change save RAM at consecutive checks. */
+#define AUTOSAVE_BUSY_USEC 0
 #include "../../../save.c"
 
 #define SRAM_SIZE 17
@@ -224,6 +226,13 @@ runloop_state_t *runloop_state_get_ptr(void)
    return &runloop_st;
 }
 
+static video_driver_state_t video_st;
+
+video_driver_state_t *video_state_get_ptr(void)
+{
+   return &video_st;
+}
+
 static void wait_requested(void)
 {
    unsigned i;
@@ -316,6 +325,42 @@ static void test_core_moves_ram(void)
    ram      = old;
    ram_size = SRAM_SIZE;
    free(grown);
+}
+
+/* event_save_files() while the worker writes a copy: the worker's next
+ * is written whatever was last. A copy not yet being written is dropped
+ * (autosave_io_test's lane_suspend_race). */
+static void test_save_during_autosave(void)
+{
+   unsigned i, before;
+   start_save(false);
+   slock_lock(io_lock);
+   hold_write = true;
+   writes     = 0;
+   slock_unlock(io_lock);
+   memset(ram, 0x51, SRAM_SIZE);
+   autosave_check();
+   slock_lock(io_lock);
+   for (i = 0; !writes && i < 5; i++)
+      scond_wait_timeout(io_cond, io_lock, 1000000);
+   assert(writes == 1);
+   slock_unlock(io_lock);
+
+   /* The main thread's write, which the worker's then lands over */
+   assert(autosave_main_write(0) == current);
+   slock_lock(io_lock);
+   memset(disk_image, 0x52, SRAM_SIZE);
+   hold_write = false;
+   scond_signal(io_cond);
+   before = opens;
+   slock_unlock(io_lock);
+   wait_requested();
+   capture_and_wait();
+   assert(opens == before + 1 && bytes_are(disk_image, SRAM_SIZE, 0x51)
+         && "the save was not brought up to date");
+   capture_and_wait();
+   assert(opens == before + 1);
+   stop_save();
 }
 
 int main(void)
@@ -426,6 +471,7 @@ int main(void)
    start_save(false);
    stop_save();
    test_core_moves_ram();
+   test_save_during_autosave();
    assert(!opened_save && "the worker wrote over the save in place");
    scond_free(io_cond);
    slock_free(io_lock);
