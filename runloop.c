@@ -8002,6 +8002,35 @@ bool runloop_event_init_core(
    return true;
 }
 
+void runloop_flush_save_files(void)
+{
+   if (runloop_state.flags & RUNLOOP_FLAG_USE_SRAM)
+   {
+#if defined(HAVE_COMPRESSION)
+      settings_t *settings = config_get_ptr();
+      event_flush_kept_save_files(true,
+            settings->bools.save_file_compression);
+#else
+      event_flush_kept_save_files(true, false);
+#endif
+   }
+}
+
+static retro_atomic_int_t runloop_save_files_request
+   = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+void runloop_request_save_files(void)
+{
+   retro_atomic_store_release_int(&runloop_save_files_request, 1);
+}
+
+/* Main thread, between frames */
+static void runloop_take_save_files_request(void)
+{
+   if (retro_atomic_fetch_and_int(&runloop_save_files_request, 0))
+      runloop_flush_save_files();
+}
+
 void runloop_pause_checks(void)
 {
 #ifdef HAVE_PRESENCE
@@ -8044,6 +8073,8 @@ void runloop_pause_checks(void)
       /* Same idea as the MIDI silence above, for the audio stream: end it on
        * a ramp rather than wherever the waveform happened to be. */
       audio_driver_pause_fade(true);
+
+      runloop_flush_save_files();
 
 #ifdef HAVE_PRESENCE
       userdata.status = PRESENCE_GAME_PAUSED;
@@ -8825,10 +8856,12 @@ static bool display_menu_libretro(
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
+      runloop_st->in_core_frame = true;
       /* Scanline Sync needs the time spent in the core behind the menu. */
       runloop_st->core_run_time = RUNLOOP_NOW(runloop_st, CPU_FEATURES_MARK());
       if (!core_run())
          runloop_st->menu_core_skipped = true;
+      runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
          runloop_core_runtime_tick(runloop_st, slowmotion_ratio, current_time);
@@ -11464,6 +11497,9 @@ int runloop_iterate(void)
    android_input_flush_pending_haptics();
 #endif
 
+   /* A save asked for off the main thread or inside the core's frame */
+   runloop_take_save_files_request();
+
    /* Tick deferred shader compilation (one pass per frame) */
    video_driver_shader_deferred_tick();
    video_driver_screen_shaders_tick();
@@ -11798,7 +11834,7 @@ int runloop_iterate(void)
    video_driver_ff_frameskip_decide(runloop_st->core_run_time);
 
    calendar_time_set_held(runloop_calendar_held());
-
+   runloop_st->in_core_frame = true;
    {
 #ifdef HAVE_RUNAHEAD
       bool run_ahead_enabled            = settings->bools.run_ahead_enabled;
@@ -11843,6 +11879,7 @@ int runloop_iterate(void)
 #endif
          frame_advanced = core_run();
    }
+   runloop_st->in_core_frame = false;
 
    /* Only a retained gameplay frame ages a hold pulse. Speculative
     * frames, extra polls and the core running behind the menu do not. */

@@ -81,6 +81,7 @@ typedef struct
    retro_time_t core_run_time;
    retro_time_t core_runtime_last;
    unsigned flags;
+   bool in_core_frame;
 } test_loop_t;
 typedef struct { unsigned flags; } test_input_t;
 #define INP_FLAG_BLOCK_LIBRETRO_INPUT 1

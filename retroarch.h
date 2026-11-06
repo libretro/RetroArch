@@ -157,6 +157,9 @@ const char* video_shader_get_current_shader_preset(void);
  * back: SRAM, core options and the main config are written now. */
 void retroarch_save_for_suspend(void);
 
+/* Saves written and synced before this returns. */
+void retroarch_save_files_for_suspend(void);
+
 /* Cancels and drains the task queue (bounded) so in-flight tasks
  * retire while the subsystems their callbacks reach are alive.
  * main_exit() runs it first; exposed for the exit-drain harness. */
