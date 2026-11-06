@@ -24,6 +24,7 @@
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
 #ifdef HAVE_THREADS
+#include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <rthreads/retro_eventcount.h>
 #endif
@@ -42,6 +43,7 @@
 #include "runloop.h"
 #include "save_backups.h"
 #include "verbosity.h"
+#include "gfx/video_driver.h"
 #ifdef HAVE_CHEATS
 #include "cheat_manager.h"
 #include <compat/strl.h>
@@ -81,6 +83,9 @@ struct autosave
    /* main_gen when flush_buf[i] and the snapshot were filled */
    int flush_gen[2];
    int snapshot_gen;
+   /* The core's frame count and rate when the snapshot was filled */
+   double snapshot_fps;
+   unsigned snapshot_frames;
    /* Worker only: main_gen of the last image written here */
    int put_gen;
    char *path;
@@ -93,6 +98,8 @@ struct autosave
    size_t bufsize;
    /* Main thread only: retired, when to try a replacement again */
    retro_time_t retry_time;
+   /* Worker only: when it last wrote the file */
+   retro_time_t last_write;
    /* What the worker sleeps on: the copy it asked for, the end of its
     * interval, or quit. */
    retro_eventcount_t ec;
@@ -126,6 +133,19 @@ struct autosave
 
 static struct autosave_st autosave_state;
 
+/* Worker only: autosave_settled()'s state */
+struct autosave_settle
+{
+   /* The first check that saw the snapshot not on disk */
+   retro_time_t since;
+   /* Paid for settled writes, refilled with time */
+   retro_time_t credit;
+   retro_time_t credit_time;
+   /* When a failed write is tried again */
+   retro_time_t retry;
+   unsigned since_frames;
+   bool dirty;
+};
 #endif
 
 enum save_file_flags
@@ -378,6 +398,22 @@ static void save_file_notice(enum msg_hash_enums msg, const char *path,
    (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT | AUTOSAVE_FLUSH_KEPT \
     | AUTOSAVE_FLUSH_PAID)
 
+/* A save that changes at every check is written at most this often. */
+#ifndef AUTOSAVE_BUSY_USEC
+#define AUTOSAVE_BUSY_USEC 60000000
+#endif
+
+/* Save RAM this small, with an interval this short, is checked every
+ * AUTOSAVE_SETTLE_USEC and written once a game's save ends: see
+ * autosave_settled(). */
+#define AUTOSAVE_SETTLE_SIZE     (1 << 20)
+#define AUTOSAVE_SETTLE_INTERVAL 10
+#define AUTOSAVE_SETTLE_USEC     2000000
+/* Frames for a core whose rate is missing or out of range */
+#define AUTOSAVE_SETTLE_FRAMES   120
+#define AUTOSAVE_SETTLE_FPS_MAX  1000.0
+#define AUTOSAVE_SETTLE_BURST    3
+
 static bool autosave_quitting(autosave_t *save)
 {
    return retro_atomic_load_acquire_int(&save->quit) != 0;
@@ -502,8 +538,9 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
       if (written)
       {
          memcpy(save->buffer, image, save->bufsize);
-         save->unwritten = false;
-         save->put_gen   = gen;
+         save->unwritten  = false;
+         save->put_gen    = gen;
+         save->last_write = cpu_features_get_time_usec();
          save_file_keep_stat(save->file, save->path);
          return;
       }
@@ -552,9 +589,79 @@ static bool autosave_woken(autosave_t *save)
          || autosave_flush_waiting(save);
 }
 
+/* AUTOSAVE_SETTLE_USEC of the core's own frames at @fps */
+static unsigned autosave_settle_frames(double fps)
+{
+   if (!(fps >= 1.0 && fps <= AUTOSAVE_SETTLE_FPS_MAX))
+      return AUTOSAVE_SETTLE_FRAMES;
+   return (unsigned)(fps * (AUTOSAVE_SETTLE_USEC / 1000000) + 0.5);
+}
+
+/* Whether the snapshot, @changed since the previous check, is written
+ * now. One not on disk is written at a check that sees it unchanged
+ * once the core has run autosave_settle_frames() since it was first
+ * seen, paid from credit (one write per 3 intervals, bursts of
+ * AUTOSAVE_SETTLE_BURST), or @busy after it was first seen; a write
+ * that failed an interval after it. */
+static bool autosave_settled(autosave_t *save, struct autosave_settle *st,
+      bool changed, retro_time_t now, retro_time_t busy)
+{
+   retro_time_t cost = (retro_time_t)save->interval * 3000000;
+   if (     !save->unwritten
+         && retro_atomic_load_acquire_int(&save->main_gen) == save->put_gen
+         && !memcmp(save->buffer, save->snapshot, save->bufsize))
+   {
+      st->dirty = false;
+      return false;
+   }
+   if (!st->dirty)
+   {
+      st->dirty        = true;
+      st->since        = now;
+      st->since_frames = save->snapshot_frames;
+   }
+   if (save->unwritten)
+      return now >= st->retry;
+   if (now - st->since >= busy)
+      return true;
+   if (     changed
+         || save->snapshot_frames - st->since_frames
+            < autosave_settle_frames(save->snapshot_fps))
+      return false;
+   st->credit     += now - st->credit_time;
+   st->credit_time = now;
+   if (st->credit > AUTOSAVE_SETTLE_BURST * cost)
+      st->credit  = AUTOSAVE_SETTLE_BURST * cost;
+   if (st->credit < cost)
+      return false;
+   st->credit     -= cost;
+   return true;
+}
+
 static void autosave_thread(void *data)
 {
-   autosave_t *save = (autosave_t*)data;
+   autosave_t *save  = (autosave_t*)data;
+   /* Cadence: the previous check's copy, as a CRC */
+   uint32_t prev_crc = encoding_crc32(0,
+         (const uint8_t*)save->buffer, save->bufsize);
+   bool prev_changed = false;
+   retro_time_t busy = (retro_time_t)save->interval * 1000000;
+   retro_time_t rest = busy;
+   struct autosave_settle st;
+   bool settle       =    save->bufsize <= AUTOSAVE_SETTLE_SIZE
+                       && save->interval
+                       && save->interval <= AUTOSAVE_SETTLE_INTERVAL;
+   if (busy < AUTOSAVE_BUSY_USEC)
+      busy = AUTOSAVE_BUSY_USEC;
+   if (settle)
+      rest = AUTOSAVE_SETTLE_USEC;
+   st.since          = 0;
+   st.credit         = (retro_time_t)save->interval * 3000000
+      * AUTOSAVE_SETTLE_BURST;
+   st.credit_time    = cpu_features_get_time_usec();
+   st.retry          = 0;
+   st.since_frames   = 0;
+   st.dirty          = false;
 
    while (!autosave_quitting(save))
    {
@@ -584,11 +691,36 @@ static void autosave_thread(void *data)
       if (retro_atomic_load_acquire_int(&save->snapshot_requested))
          continue;
 
-      /* The snapshot remains ours until the next request. */
-      autosave_put(save, save->snapshot, save->snapshot_gen, false);
+      /* The snapshot remains ours until the next request. Settling,
+       * as autosave_settled() says; otherwise written at the first
+       * check after a quiet one, once it settles, or once per busy
+       * period while it keeps changing; one not yet on disk (a failed
+       * or dropped write) at once. */
+      {
+         uint32_t crc     = encoding_crc32(0,
+               (const uint8_t*)save->snapshot, save->bufsize);
+         bool changed     = crc != prev_crc;
+         retro_time_t now = cpu_features_get_time_usec();
+         bool due         = settle
+            ? autosave_settled(save, &st, changed, now, busy)
+            :    save->unwritten || !changed || !prev_changed
+              || now - save->last_write >= busy;
+         if (due)
+         {
+            autosave_put(save, save->snapshot, save->snapshot_gen, false);
+            if (!save->unwritten)
+               st.dirty = false;
+            st.retry     = now + (retro_time_t)save->interval * 1000000;
+         }
+         prev_crc     = crc;
+         prev_changed = changed;
+      }
       /* The main thread wrote since the copy: a newer one, not a rest */
       if (retro_atomic_load_acquire_int(&save->main_gen) != save->snapshot_gen)
+      {
+         st.retry = 0;
          continue;
+      }
 
       /* Rest an interval; a flush or quit ends it early. */
       if (save->interval)
@@ -597,13 +729,7 @@ static void autosave_thread(void *data)
          if (autosave_quitting(save) || autosave_flush_waiting(save))
             retro_eventcount_cancel_wait(&save->ec);
          else
-            retro_eventcount_commit_wait_timeout(&save->ec, key,
-#if defined(_MSC_VER) && _MSC_VER <= 1200
-                  save->interval * 1000000
-#else
-                  save->interval * 1000000LL
-#endif
-                  );
+            retro_eventcount_commit_wait_timeout(&save->ec, key, rest);
          autosave_take_flush(save);
       }
    }
@@ -656,7 +782,10 @@ static autosave_t *autosave_new(const char *path,
    handle->flush_gen[0]          = 0;
    handle->flush_gen[1]          = 0;
    handle->snapshot_gen          = 0;
+   handle->snapshot_fps          = 0.0;
+   handle->snapshot_frames       = 0;
    handle->put_gen               = 0;
+   handle->last_write            = cpu_features_get_time_usec();
    handle->flush_fill            = 0;
    handle->flush_take            = 0;
    handle->bufsize               = len;
@@ -1001,6 +1130,8 @@ void autosave_check(void)
       }
       memcpy(handle->snapshot, mem_info.data, handle->bufsize);
       handle->snapshot_gen = retro_atomic_load_relaxed_int(&handle->main_gen);
+      handle->snapshot_frames = runloop_state_get_ptr()->core_frames;
+      handle->snapshot_fps    = video_state_get_ptr()->av_info.timing.fps;
       retro_atomic_store_release_int(&handle->snapshot_requested, 0);
       retro_eventcount_notify(&handle->ec);
    }

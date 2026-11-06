@@ -14155,7 +14155,7 @@ MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
 #undef SETTINGS_DEF_STRINGS_PASS
 MSG_HASH(
    MENU_ENUM_LABEL_HELP_AUTOSAVE_INTERVAL,
-   "Autosaves the non-volatile SRAM at a regular interval. This is disabled by default unless set otherwise. The interval is measured in seconds. A value of 0 disables autosave."
+   "Automatically saves the non-volatile SaveRAM at a regular interval, in seconds. The default is 10 seconds. At 10 seconds or less, a save made in the game is also written a few seconds after the game finishes it. A value of 0 turns the interval off; changes are still saved when the menu opens, on pause and at close."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_HELP_SAVESTATE_AUTOMATIC_INTERVAL,

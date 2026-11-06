@@ -150,7 +150,9 @@ unsigned harness_grow_h;
 unsigned harness_grow_rate;
 unsigned harness_geom_w;
 unsigned harness_geom_h;
-/* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
+/* HARNESS_CORE_SRAM: save RAM that the first retro_runs change, for
+ * autosave, which waits for it to settle */
+#define SRAM_RUNS 8
 static int     sram_mode;
 static uint8_t sram[64];
 /* HARNESS_CORE_SESSION without it: save RAM holding the client id and
@@ -822,7 +824,7 @@ void retro_run(void)
     * frame as a duplicate. */
    frame[harness_runs % (W * H)] ^= 0xffff;
    harness_frame[harness_runs % (SESSION_W * SESSION_H)] ^= 0xffff;
-   if (sram_mode)
+   if (sram_mode && harness_runs < SRAM_RUNS)
       sram[harness_runs % sizeof(sram)]++;
    harness_runs++;
    if (session_mode)

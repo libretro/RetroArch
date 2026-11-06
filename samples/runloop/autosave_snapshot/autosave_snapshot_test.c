@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <retro_timers.h>
+/* No busy cap: these lanes change save RAM at consecutive checks. */
+#define AUTOSAVE_BUSY_USEC 0
 #include "../../../save.c"
 
 #define SRAM_SIZE 17
@@ -186,6 +188,13 @@ static runloop_state_t runloop_st;
 runloop_state_t *runloop_state_get_ptr(void)
 {
    return &runloop_st;
+}
+
+static video_driver_state_t video_st;
+
+video_driver_state_t *video_state_get_ptr(void)
+{
+   return &video_st;
 }
 
 static void wait_requested(void)

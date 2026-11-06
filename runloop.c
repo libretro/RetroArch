@@ -8861,6 +8861,8 @@ static bool display_menu_libretro(
       runloop_st->core_run_time = RUNLOOP_NOW(runloop_st, CPU_FEATURES_MARK());
       if (!core_run())
          runloop_st->menu_core_skipped = true;
+      else
+         runloop_st->core_frames++;
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
@@ -11880,6 +11882,8 @@ int runloop_iterate(void)
          frame_advanced = core_run();
    }
    runloop_st->in_core_frame = false;
+   if (frame_advanced)
+      runloop_st->core_frames++;
 
    /* Only a retained gameplay frame ages a hold pulse. Speculative
     * frames, extra polls and the core running behind the menu do not. */

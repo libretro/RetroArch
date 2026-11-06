@@ -340,6 +340,8 @@ struct runloop
     * in use pays one bit test on this hot word - not a call into the
     * product's own translation unit to find out it is idle. */
    unsigned     frame_work;                     /* RUNLOOP_WORK_* bits */
+   /* Frames the core has run, for the autosave; wraps */
+   unsigned     core_frames;
    retro_usec_t frame_time_last;                /* int64_t alignment */
 
    /* Per-frame scalar state. Kept adjacent to the timing block above so the
