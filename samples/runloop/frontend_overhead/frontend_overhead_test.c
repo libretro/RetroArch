@@ -16135,13 +16135,42 @@ static void lane_session_nosave(void)
          && !memcmp(loaded1, session_sram_seed, sizeof(session_sram_seed)),
          "session nosave: console 1's save was not loaded with load-nosave");
 
+#ifdef HAVE_THREADS
+   /* Asked for from the settings, autosave stays off: other content loads
+    * over the session, then over a single game, and no frame after it
+    * copies from a console that is gone */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned n;
+      content_ctx_info_t info = {0};
+      const char *name        = i ? "a.bin" : "c.bin";
+      command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+      CHECK(!(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_AUTOSAVE),
+            "session nosave: autosave started with load-nosave");
+      snprintf(path, sizeof(path), "%s/%s", harness_dir_g, name);
+      task_push_load_content_with_new_core_from_companion_ui(core_path_g,
+            path, NULL, NULL, NULL, &info, NULL, NULL);
+      for (n = 0; n < 600 && (core_session_pending()
+               || strcmp(path_basename(
+                     runloop_state_get_ptr()->runtime_content_path), name));
+            n++)
+         run_loop_frames(1);
+      CHECK(n < 600, "session nosave: the next content did not load");
+      run_loop_frames(60);
+   }
+   snprintf(path, sizeof(path), "%s/saves/c.srm", harness_dir_g);
+   CHECK(!path_is_valid(path),
+         "session nosave: the next game was saved with load-nosave");
+#endif
+
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
    snprintf(path, sizeof(path), "%s/saves/a.srm", harness_dir_g);
    CHECK(lane_session_seeded("b.srm") && !path_is_valid(path),
          "session nosave: the close wrote a save with load-nosave");
    if (failures == had)
-      printf("[pass] session nosave: console 1 loaded its save, the close"
+      printf("[pass] session nosave: console 1 loaded its save, autosave"
+            " asked for stayed off as other content loaded over it, the close"
             " wrote none\n");
 #endif
 }
