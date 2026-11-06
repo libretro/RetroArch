@@ -117,6 +117,19 @@ bool path_is_valid(const char *path)
    return true;
 }
 
+int64_t path_get_size(const char *path)
+{
+   (void)path;
+   return -1;
+}
+
+bool path_get_mtime(const char *path, int64_t *mtime)
+{
+   (void)path;
+   (void)mtime;
+   return false;
+}
+
 /* No copy is ever owed here: the handles have no session state. */
 enum save_backup_result save_backups_copy_file(const char *path,
       enum save_backup_reason reason, bool sync)
@@ -195,13 +208,6 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)title;
    (void)icon;
    (void)category;
-}
-
-/* save_file_longer_than()'s */
-int64_t path_get_size(const char *path)
-{
-   (void)path;
-   return -1;
 }
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
