@@ -116,6 +116,7 @@ struct libretro_vfs_implementation_dir
     bool smb_is_dir;
 #endif
     bool next;
+    bool read_error;
     bool name_valid;   /* name_utf8 is the current entry's name */
 };
 
@@ -1461,6 +1462,7 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     rdir->orig_path  = strdup(name);
     rdir->directory  = INVALID_HANDLE_VALUE;
     rdir->next       = false;
+    rdir->read_error = false;
     rdir->name_valid = false;
 #ifdef HAVE_SMBCLIENT
     rdir->smb_handle = NULL;
@@ -1547,10 +1549,20 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
     rdir->name_valid = false;
 
     if (rdir->next)
-        return (FindNextFileW(rdir->directory, &rdir->entry) != 0);
+    {
+        BOOL found = FindNextFileW(rdir->directory, &rdir->entry);
+        if (!found && GetLastError() != ERROR_NO_MORE_FILES)
+            rdir->read_error = true;
+        return (found != 0);
+    }
 
     rdir->next = true;
     return (rdir->directory != INVALID_HANDLE_VALUE);
+}
+
+bool retro_vfs_dirent_error_impl(libretro_vfs_implementation_dir* rdir)
+{
+    return rdir && rdir->read_error;
 }
 
 const char* retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir* rdir)

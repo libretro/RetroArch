@@ -51,6 +51,7 @@ typedef struct libretro_vfs_implementation_saf_dir
    int     batch_pos;
    bool    batch_is_dir[RETRO_VFS_SAF_DIRENT_BATCH];
    bool    exhausted;
+   bool    error;
    bool    dirent_is_dir;
 } libretro_vfs_implementation_saf_dir;
 
