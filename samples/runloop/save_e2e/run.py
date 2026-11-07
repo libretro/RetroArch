@@ -18,6 +18,8 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
+import zlib
 from pathlib import Path
 
 try:
@@ -776,6 +778,244 @@ def lane_folder_check_override(args, n):
     return lane_folder_check_each_load(args, n, override=True)
 
 
+def lane_archive_member_old_folder(args, n):
+    """Sorted by content, a member in a folder of an archive keeps
+    using the folder named after its folder inside the archive while
+    that folder has its save and the new one has none."""
+    r = Run(args.run_dir, 'archive_member_old_folder-%d' % n)
+    failures = []
+    # No loose game.bin: it would keep the folder by itself
+    r.content.unlink()
+    pack = r.dir / 'pack.zip'
+    with zipfile.ZipFile(pack, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('Disks/game.bin', bytes(16))
+    r.content = '%s#Disks/game.bin' % pack
+    old = r.saves / 'Disks' / 'game.srm'
+    old.parent.mkdir()
+    old.write_bytes(pattern(31))
+    cfg = r.config(sort_savefiles_by_content_enable='true')
+    r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=32))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, old.read_bytes() == pattern(32),
+          'save not written to %s' % old)
+    new = r.saves / r.dir.name
+    check(failures, not new.exists(), 'made %s' % new)
+    return r, failures
+
+
+def lane_archive_member_same_name(args, n):
+    """Members of one archive with one name in different folders
+    keep their folders, each with its own save: beside the archive and
+    sorted by content."""
+    r = Run(args.run_dir, 'archive_member_same_name-%d' % n)
+    failures = []
+    r.content.unlink()
+    pack = r.dir / 'pack.zip'
+    with zipfile.ZipFile(pack, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('USA/game.bin', bytes(16))
+        z.writestr('JPN/game.bin', bytes(16))
+    usa = r.dir / 'USA' / 'game.srm'
+    jpn = r.saves / 'JPN' / 'game.srm'
+    for member, key, seed, srm in (
+            ('USA', 'savefiles_in_content_dir', 32, usa),
+            ('JPN', 'sort_savefiles_by_content_enable', 33, jpn)):
+        cfg = r.config(**{key: 'true'})
+        r.content = '%s#%s/game.bin' % (pack, member)
+        r.start(args, cfg, 60,
+                r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=seed))
+        rc = r.wait(60)
+        check(failures, rc == 0, '%s: retroarch exit %s' % (member, rc))
+        check(failures, srm.is_file() and srm.read_bytes() == pattern(seed),
+              'save not written to %s' % srm)
+    check(failures, not (r.dir / 'game.srm').exists(), 'one save for both')
+    new = r.saves / r.dir.name
+    check(failures, not new.exists(), 'made %s' % new)
+    return r, failures
+
+
+def lane_archive_member_same_name_7z(args, n):
+    """archive_member_same_name through a 7z's listing, with no
+    other file of the name beside it."""
+    r = Run(args.run_dir, 'archive_member_same_name_7z-%d' % n)
+    tool = next(filter(None, map(shutil.which, ('7z', '7zz', '7za', '7zr'))),
+                None)
+    if not tool:
+        return r, ['no 7z tool on the PATH']
+    failures = []
+    r.content.unlink()
+    src = r.dir / 'src'
+    for member in ('USA', 'JPN'):
+        (src / member).mkdir(parents=True)
+        (src / member / 'game.bin').write_bytes(bytes(16))
+    pack = r.dir / 'pack.7z'
+    subprocess.run([tool, 'a', '-bd', str(pack), 'USA', 'JPN'], cwd=src,
+                   check=True, stdout=subprocess.DEVNULL)
+    r.content = '%s#USA/game.bin' % pack
+    cfg = r.config(sort_savefiles_by_content_enable='true')
+    r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=34))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    srm = r.saves / 'USA' / 'game.srm'
+    check(failures, srm.is_file() and srm.read_bytes() == pattern(34),
+          'save not written to %s' % srm)
+    new = r.saves / r.dir.name
+    check(failures, not new.exists(), 'made %s' % new)
+    return r, failures
+
+
+def lane_archive_member_climbs(args, n):
+    """A member whose folder climbs ("../up/game.bin", "../game.bin")
+    saves in a folder named after the archive and its own, with their
+    checksum, alone and as console 2 of a session, however the saves are
+    sorted, and when the ROM folder can't be listed: nothing is made
+    beside the ROM and save folders, not a recovery file's, a player's or
+    a core's folder.  Each member of one file name has a save of its own.  A save already
+    outside is loaded and written there.  Another game's save under the
+    archive's name without its extension is neither loaded nor
+    written."""
+    r = Run(args.run_dir, 'archive_member_climbs-%d' % n)
+    failures = []
+    r.content.unlink()
+    box = r.dir / 'box'
+    saves = box / 'saves'
+    beside = {'savefiles_in_content_dir': 'true'}
+    content = {'sort_savefiles_by_content_enable': 'true'}
+    core = {'sort_savefiles_enable': 'true'}
+
+    def run(name, members, member, want, *, plant=None, listed=True,
+            blocked=False, rom_dir='roms', other=None, loose=None, **cfg):
+        roms = box / rom_dir
+        pack = roms / 'pack.zip'
+        first = roms / 'first.bin'
+        for session in (False, True):
+            what = '%s%s' % (name, ' (session)' if session else '')
+            if box.exists():
+                shutil.rmtree(box)
+            roms.mkdir(parents=True)
+            saves.mkdir()
+            first.write_bytes(b'')
+            with zipfile.ZipFile(pack, 'w', zipfile.ZIP_STORED) as z:
+                for m in members:
+                    z.writestr(m, bytes(16))
+            srm = box / want
+            for path, data in ((loose, b''), (other, pattern(51))):
+                if path:
+                    (box / path).parent.mkdir(parents=True, exist_ok=True)
+                    (box / path).write_bytes(data)
+            there = {rom_dir, 'saves'}
+            if plant:
+                srm.parent.mkdir(parents=True, exist_ok=True)
+                srm.write_bytes(pattern(plant))
+                there |= {p.name for p in box.iterdir()}
+            if blocked:
+                srm.mkdir(parents=True)
+                (srm / 'x').write_bytes(b'')
+            loaded = r.dir / 'loaded'
+            if loaded.exists():
+                loaded.unlink()
+            rom = '%s#%s' % (pack, member)
+            r.content = first if session else rom
+            c = r.config(savefile_directory=saves, **cfg)
+            if not listed:
+                roms.chmod(0o311)
+            r.start(args, c, 60, r.env(SAVE_E2E_TOUCH_FRAME=5,
+                                       SAVE_E2E_SEED=41,
+                                       SAVE_E2E_FIRST_RUN=loaded),
+                    extra=('--session', rom) if session else ())
+            rc = r.wait(60)
+            roms.chmod(0o755)
+            check(failures, rc == 0, '%s: retroarch exit %s' % (what, rc))
+            if blocked:
+                recs = [p.relative_to(box) for p in
+                        box.rglob('game - * - unsaved.srm')]
+                check(failures, len(recs) == 1 and recs[0].parts[0] == 'roms'
+                      and srm.parent.name in recs[0].parts,
+                      '%s: recovery files %s' % (what, recs))
+            else:
+                check(failures, srm.is_file()
+                      and srm.read_bytes() == pattern(41),
+                      '%s: save not written to %s' % (what, srm))
+            if (plant or other) and not session:
+                check(failures, loaded.is_file() and loaded.read_bytes()
+                      == (pattern(plant) if plant else bytes(SIZE)),
+                      '%s: %s not loaded' % (what, srm if plant
+                                             else 'an empty save'))
+            check(failures, not other
+                  or (box / other).read_bytes() == pattern(51),
+                  '%s: %s written' % (what, other))
+            # A save's record, its copies and its player's folder are
+            # beside it
+            if plant:
+                there |= {'backups', 'player2'}
+                files = sorted(str(p.relative_to(box))
+                               for p in saves.rglob('game*')
+                               if p != box / (other or ''))
+                check(failures, not files, '%s: made %s' % (what, files))
+            made = {p.name for p in box.iterdir()} - there
+            check(failures, not made, '%s: made %s' % (what, sorted(made)))
+
+    def named(readable, folder):
+        """The name a climbing folder of pack.zip gets"""
+        return '%s_%08x' % (readable, zlib.crc32(b'pack.zip#' + folder))
+
+    up, top = '../up/game.bin', '../game.bin'
+    up_dir = named('pack_zip____up', b'../up')
+    top_dir = named('pack_zip___', b'..')
+    two = (up, 'JPN/game.bin')
+    run('beside', two, up, 'roms/%s/game.srm' % up_dir, **beside)
+    run('beside, recovery', two, up, 'roms/%s/game.srm' % up_dir,
+        blocked=True, **beside)
+    run('beside, by core', two, up, 'roms/%s/save_e2e/game.srm' % up_dir,
+        **beside, **core)
+    run('beside, by content', two, up,
+        'roms/%s/%s/game.srm' % (up_dir, up_dir), **beside, **content)
+    two = (top, 'game.bin')
+    run('top beside', two, top, 'roms/%s/game.srm' % top_dir, **beside)
+    run('root beside', two, 'game.bin', 'roms/game.srm', **beside)
+    run('top beside, by core', two, top, 'roms/%s/save_e2e/game.srm' % top_dir,
+        **beside, **core)
+    run('top by content', two, top, 'saves/%s/game.srm' % top_dir, **content)
+    run('top by content and core', two, top,
+        'saves/%s/save_e2e/game.srm' % top_dir, **content, **core)
+    # Two members of one file name: the other's save stays as it is
+    up2, top2 = '../../up/game.bin', '../../game.bin'
+    run('twice up', (up, up2), up2,
+        'roms/%s/game.srm' % named('pack_zip_______up', b'../../up'),
+        other='roms/%s/game.srm' % up_dir, **beside)
+    run('read alike', ('../up.x/game.bin', '../up/x/game.bin'),
+        '../up/x/game.bin',
+        'roms/%s/game.srm' % named('pack_zip____up_x', b'../up/x'),
+        other='roms/%s/game.srm' % named('pack_zip____up_x', b'../up.x'),
+        **beside)
+    run('twice up by content', (up, 'up/game.bin'), up,
+        'saves/%s/game.srm' % up_dir, other='saves/up/game.srm', **content)
+    run('twice top by content', (top, top2), top2,
+        'saves/%s/game.srm' % named('pack_zip______', b'../..'),
+        other='saves/%s/game.srm' % top_dir, **content)
+    run('unlisted', (top,), top, 'saves/roms/game.srm', listed=False,
+        **content)
+    run('unlisted beside', (up,), up, 'roms/game.srm', listed=False,
+        **beside)
+    run('old save', (up, 'JPN/game.bin'), up, 'up/game.srm', plant=31,
+        **beside)
+    run('old save by content', two, top, 'game.srm', plant=31, **content)
+
+    for name, plant in (('', None), (', old save', 31)):
+        run('extracted copy' + name, (top, 'JPN/game.bin'), top,
+            'game.srm' if plant else 'roms/%s/game.srm' % top_dir,
+            plant=plant, loose='roms/pack/game.bin',
+            other='roms/pack/game.srm', **beside)
+        run('folder of that name' + name, (top, 'pack/game.bin'), top,
+            'game.srm' if plant else 'roms/%s/game.srm' % top_dir, plant=plant,
+            other='roms/pack/game.srm', **beside)
+        run('ROM folder of that name' + name, two, top,
+            'game.srm' if plant else 'saves/%s/game.srm' % top_dir,
+            plant=plant, rom_dir='pack', other='saves/pack/game.srm',
+            **content)
+    return r, failures
+
+
 LANES = {
     'autosave_full_disk': lane_autosave_full_disk,
     'autosave_kill_mid_write': lane_autosave_kill_mid_write,
@@ -794,13 +1034,18 @@ LANES = {
     'config_keeps_folder': lane_config_keeps_folder,
     'folder_check_each_load': lane_folder_check_each_load,
     'folder_check_override': lane_folder_check_override,
+    'archive_member_old_folder': lane_archive_member_old_folder,
+    'archive_member_same_name': lane_archive_member_same_name,
+    'archive_member_same_name_7z': lane_archive_member_same_name_7z,
+    'archive_member_climbs': lane_archive_member_climbs,
 }
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
                'no_rewrite_at_launch', 'unreadable_backed_up',
                'explicit_save_copies', 'folder_check_each_load',
-               'folder_check_override'}
+               'folder_check_override',
+               'archive_member_same_name_7z'}
 
 
 def main():

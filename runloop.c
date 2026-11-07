@@ -68,6 +68,7 @@
 #include <memalign.h>
 #include <retro_math.h>
 #include <retro_timers.h>
+#include <encodings/crc32.h>
 #include <encodings/utf.h>
 
 #include <libretro.h>
@@ -94,6 +95,9 @@
 #include <queues/message_queue.h>
 #include <lists/dir_list.h>
 #include <time/rtime.h>
+#ifdef HAVE_COMPRESSION
+#include <file/archive_file.h>
+#endif
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
@@ -482,6 +486,30 @@ static bool runloop_netplay_saves_off = false;
  * (runloop_path_set_redirect), and whether that turned saves off. */
 static enum runloop_save_root runloop_save_roots[2];
 static bool runloop_save_folder_off = false;
+/* The content's folders inside its archive ("" if none), which its
+ * kept name and the old-folder lookup use: never out of the archive's
+ * folder (runloop_content_archive_dir()) */
+static char runloop_archive_dir[DIR_MAX_LENGTH];
+/* As they are in the archive when they climb out, else "" */
+static char runloop_archive_outside[DIR_MAX_LENGTH];
+/* Kept in its name instead: its saves would be another game's
+ * without them */
+static bool runloop_archive_kept = false;
+/* Whether they would was not known: a listing failed */
+static bool runloop_archive_unlisted = false;
+
+/* What a content's saves are named after: the running content's are the
+ * ones above, a session's consoles 1+ have their own. */
+struct runloop_save_name
+{
+   const char *content;
+   /* Without its extension */
+   const char *basename;
+   const char *archive_dir;
+   const char *archive_outside;
+   bool archive_kept;
+   bool archive_unlisted;
+};
 
 /* Defined here, before its first user: the SET_MESSAGE_EXT STATUS
  * path in the environment callback defers through this machinery,
@@ -7795,34 +7823,236 @@ static bool runloop_event_load_core(runloop_state_t *runloop_st,
 }
 
 #ifdef HAVE_COMPRESSION
-/* The content is a file inside an archive ("game.zip#track03.bin", which
+/* @content is a file inside an archive ("game.zip#track03.bin", which
  * is how a scanned playlist lists it) and the core takes archives
  * itself: the name everything is filed under is the archive's, not the
- * member's. See runloop_event_init_core(). */
-static void runloop_path_set_basename_to_archive(runloop_state_t *runloop_st)
+ * member's. False, @s as it was, when it is no such file. */
+static bool runloop_archive_basename(char *s, size_t len,
+      const char *content)
 {
-   const char *content = path_get(RARCH_PATH_CONTENT);
    const char *delim   = (content && *content) ? path_get_archive_delim(content) : NULL;
    size_t _len;
    char *dot;
 
    if (!delim)
-      return;
+      return false;
    _len = (size_t)(delim - content);
-   if (_len == 0 || _len >= sizeof(runloop_st->runtime_content_path_basename))
-      return;
-   memcpy(runloop_st->runtime_content_path_basename, content, _len);
-   runloop_st->runtime_content_path_basename[_len] = '\0';
+   if (_len == 0 || _len >= len)
+      return false;
+   memcpy(s, content, _len);
+   s[_len] = '\0';
    /* (without the archive's extension, as runloop_path_set_basename()
     * leaves a path) */
-   if (     (dot = strrchr(runloop_st->runtime_content_path_basename, '.'))
-         && (dot - runloop_st->runtime_content_path_basename > 0)
+   if (     (dot = strrchr(s, '.'))
+         && (dot - s > 0)
          && !strchr(dot, '/')
 #ifdef _WIN32
          && !strchr(dot, '\\')
 #endif
       )
       *dot = '\0';
+   return true;
+}
+
+/* See runloop_event_init_core(). */
+static void runloop_path_set_basename_to_archive(runloop_state_t *runloop_st)
+{
+   if (!runloop_archive_basename(runloop_st->runtime_content_path_basename,
+            sizeof(runloop_st->runtime_content_path_basename),
+            path_get(RARCH_PATH_CONTENT)))
+      return;
+   runloop_archive_dir[0]     = '\0';
+   runloop_archive_outside[0] = '\0';
+   runloop_archive_kept       = false;
+   runloop_archive_unlisted   = false;
+   runloop_path_set_names();
+}
+
+/* Whether @path has a ".." folder */
+static bool runloop_path_climbs(const char *path)
+{
+   const char *s = path;
+   while ((s = strstr(s, "..")))
+   {
+      if (     (s == path || PATH_CHAR_IS_SLASH(s[-1]))
+            && (!s[2] || PATH_CHAR_IS_SLASH(s[2])))
+         return true;
+      s += 2;
+   }
+   return false;
+}
+
+/* Past this many archives beside a member's, none is listed */
+#define RUNLOOP_ARCHIVES_LISTED 32
+
+/* Whether @archive has a member named @name, extension and case aside,
+ * outside the first @dir_len bytes' folder of @member (if any).
+ * *@unlisted: @archive could not be listed. */
+static bool runloop_archive_has_name(const char *archive,
+      const char *name, const char *member, size_t dir_len, bool *unlisted)
+{
+   size_t i;
+   char other[NAME_MAX_LENGTH];
+   const char *entry;
+   bool found               = false;
+   struct file_archive_paths *list = file_archive_read_paths(archive, NULL);
+   if (!list)
+   {
+      if (unlisted)
+         *unlisted = true;
+      return false;
+   }
+   for (i = 0, entry = list->names; i < list->size && !found;
+         i++, entry += strlen(entry) + 1)
+   {
+      const char *ebase = path_basename_nocompression(entry);
+      if (     member
+            && (size_t)(ebase - entry) == dir_len
+            && !strncmp(entry, member, dir_len))
+         continue;
+      strlcpy(other, ebase, sizeof(other));
+      path_remove_extension(other);
+      found = string_is_equal_case_insensitive(name, other);
+   }
+   free(list);
+   return found;
+}
+
+/* Whether @ext is @own or one of @exts ("sfc|smc"), case aside */
+static bool runloop_ext_is_content(const char *ext, const char *own,
+      const char *exts)
+{
+   size_t _len = strlen(ext);
+   if (!_len)
+      return false;
+   if (string_is_equal_case_insensitive(ext, own))
+      return true;
+   while (exts && *exts)
+   {
+      size_t i        = 0;
+      const char *end = strchr(exts, '|');
+      size_t n        = end ? (size_t)(end - exts) : strlen(exts);
+      while (     i < n && i < _len
+            && tolower((unsigned char)exts[i])
+            == tolower((unsigned char)ext[i]))
+         i++;
+      if (i == n && n == _len)
+         return true;
+      exts = end ? end + 1 : NULL;
+   }
+   return false;
+}
+
+/* Whether @file is the member's own archive, named @arc */
+static bool runloop_archive_is_own(const char *file, const char *arc)
+{
+#ifdef _WIN32
+   return string_is_equal_case_insensitive(file, arc);
+#else
+   return string_is_equal(file, arc);
+#endif
+}
+
+/* Whether @path's member, named without its folders in the archive,
+ * would share its saves: with a member of its name in another folder
+ * there, a loose game of its name in @dir, the archive's folder (one
+ * the core takes, @exts, or of the member's extension), or a member of
+ * another archive there, or that archive's own name. Names are
+ * compared without extension, case aside. More than
+ * RUNLOOP_ARCHIVES_LISTED archives there are not listed: it would.
+ * *@unlisted: its own archive, or @dir while there, could not be
+ * listed. */
+static bool runloop_archive_name_shared(const char *path, const char *dir,
+      const char *exts, bool *unlisted)
+{
+   size_t i, dir_len;
+   char name[NAME_MAX_LENGTH];
+   char other[NAME_MAX_LENGTH];
+   char arc[NAME_MAX_LENGTH];
+   struct dir_listing *list;
+   unsigned archives  = 0;
+   bool shared        = false;
+   const char *delim  = path_get_archive_delim(path);
+   const char *base   = path_basename_nocompression(path);
+   const char *own    = path_get_extension(base);
+   const char *s      = path;
+   if (!delim || base <= delim)
+      return false;
+   for (i = 0; path + i < delim; i++)
+      if (PATH_CHAR_IS_SLASH(path[i]))
+         s = path + i + 1;
+   strlcpy(arc, s, MIN(sizeof(arc), (size_t)(delim - s) + 1));
+   dir_len = base - delim - 1;
+   strlcpy(name, base, sizeof(name));
+   path_remove_extension(name);
+   if (!*name)
+      return false;
+   if (runloop_archive_has_name(path, name, delim + 1, dir_len, unlisted))
+      return true;
+   if (!(list = dir_paths_new(dir, NULL, false, false, false, false)))
+   {
+      if (path_is_directory(dir))
+         *unlisted = true;
+      return false;
+   }
+   for (i = 0; i < list->size && !shared; i++)
+   {
+      const char *entry = list->entries[i].name;
+      const char *ebase = path_basename_nocompression(entry);
+      if (path_is_compressed_file(entry))
+      {
+         archives++;
+         if (runloop_archive_is_own(ebase, arc))
+            continue;
+      }
+      else if (!runloop_ext_is_content(path_get_extension(entry), own, exts))
+         continue;
+      strlcpy(other, ebase, sizeof(other));
+      path_remove_extension(other);
+      shared = string_is_equal_case_insensitive(name, other);
+   }
+   if (archives > RUNLOOP_ARCHIVES_LISTED)
+      shared = true;
+   for (i = 0; i < list->size && !shared; i++)
+   {
+      const char *entry = list->entries[i].name;
+      if (     path_is_compressed_file(entry)
+            && !runloop_archive_is_own(path_basename_nocompression(entry), arc))
+         shared = runloop_archive_has_name(entry, name, NULL, 0, NULL);
+   }
+   dir_listing_free(list);
+   return shared;
+}
+
+/* Once the core has said what content it takes (@exts): a member whose
+ * saves, named @s without its folders @archive_dir in the archive, would
+ * be another game's gets them back in @s. */
+static bool runloop_archive_keep_dir(char *s, size_t len,
+      const char *archive_dir, const char *path, const char *exts,
+      bool *unlisted)
+{
+   char dir[DIR_MAX_LENGTH];
+   if (     !*archive_dir
+         || !path
+         || !path_get_archive_delim(path))
+      return false;
+   fill_pathname_basedir(dir, s, sizeof(dir));
+   if (!runloop_archive_name_shared(path, dir, exts, unlisted))
+      return false;
+   runloop_archive_kept_name(s, len, path);
+   return true;
+}
+
+static void runloop_path_set_basename_kept(runloop_state_t *runloop_st,
+      const char *path, const char *exts)
+{
+   if (     runloop_archive_kept
+         || !runloop_archive_keep_dir(
+            runloop_st->runtime_content_path_basename,
+            sizeof(runloop_st->runtime_content_path_basename),
+            runloop_archive_dir, path, exts, &runloop_archive_unlisted))
+      return;
+   runloop_archive_kept = true;
    runloop_path_set_names();
 }
 #endif
@@ -7949,6 +8179,9 @@ bool runloop_event_init_core(
    if (     sys_info->info.block_extract
          && path_is_empty(RARCH_PATH_SUBSYSTEM))
       runloop_path_set_basename_to_archive(runloop_st);
+   else if (path_is_empty(RARCH_PATH_SUBSYSTEM))
+      runloop_path_set_basename_kept(runloop_st,
+            path_get(RARCH_PATH_CONTENT), sys_info->info.valid_extensions);
 #endif
 
 #ifdef HAVE_CONFIGFILE
@@ -13139,8 +13372,14 @@ bool core_run(void)
    /* Until every console is up, as in a content switch */
    if (session && !core_session_poll())
    {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      uint64_t shown                 = video_st->frame_count;
       input_driver_poll_between_frames(input_driver_poll);
       video_driver_cached_frame();
+      /* --max-frames counts the frames the consoles run: how many pass
+       * depends on how long they take to come up */
+      if (runloop_st->max_frames)
+         runloop_st->max_frames += (unsigned)(video_st->frame_count - shown);
       return false;
    }
 #endif
@@ -13314,8 +13553,10 @@ static void runloop_content_basename(char *s, size_t len, const char *path)
     *
     */
    path_basedir_wrapper(s);
+   /* A member's own folders in the archive are left out, unless its
+    * saves would then be another game's (runloop_event_init_core()) */
    if (*s)
-      fill_pathname_dir(s, path, "", len);
+      fill_pathname_dir(s, path_basename_nocompression(path), "", len);
 #endif
 
    /* Truncate path to last dot, but not when the path is
@@ -13325,12 +13566,90 @@ static void runloop_content_basename(char *s, size_t len, const char *path)
       *dst = '\0';
 }
 
+#ifdef HAVE_COMPRESSION
+/* The folders of @path, a file inside an archive, in there; "" if none.
+ * Folders that climb are in @outside as they are (else ""), and @s is one
+ * name made of the archive's and theirs: "pack_zip____up_" and a checksum
+ * for "pack.zip#../up/Game.sfc". The checksum keeps two members apart
+ * whose names read alike or are cut, or they would have one save. Every
+ * slash counts as "/" in it and the archive's name as lower case: a path
+ * may be spelled with either slash, and in another case where that is the
+ * same file. */
+static void runloop_content_archive_dir(char *s, char *outside, size_t len,
+      const char *path)
+{
+   size_t i, n;
+   char *dst;
+   const char *arc;
+   const char *delim;
+   uint32_t crc      = 0;
+   /* A folder's name is under NAME_MAX_LENGTH */
+   const size_t room = NAME_MAX_LENGTH - sizeof("_00000000");
+   *outside = '\0';
+   strlcpy(s, path_basename(path), len);
+   if ((dst = find_last_slash(s)))
+      *dst = '\0';
+   else
+      *s = '\0';
+   if (!runloop_path_climbs(s) || !(delim = path_get_archive_delim(path)))
+      return;
+   strlcpy(outside, s, len);
+   arc = delim;
+   while (arc > path && !PATH_CHAR_IS_SLASH(arc[-1]))
+      arc--;
+   n = path_basename_nocompression(path) - 1 - arc;
+   for (i = 0; i < n; i++)
+   {
+      uint8_t c = PATH_CHAR_IS_SLASH(arc[i]) ? '/' : (uint8_t)arc[i];
+      uint8_t k = arc + i < delim ? (uint8_t)TOLOWER(c) : c;
+      crc       = encoding_crc32(crc, &k, 1);
+      if (i < room)
+         s[i]   = (c == '.' || c == '/' || c == '\\' || c == '#')
+               ? '_' : (char)c;
+   }
+   if (n > room)
+   {
+      /* Not inside a UTF-8 character */
+      for (n = room; n && (arc[n] & 0xC0) == 0x80;)
+         n--;
+   }
+   snprintf(s + n, len - n, "_%08lx", (unsigned long)crc);
+}
+
+void runloop_archive_kept_name(char *s, size_t len, const char *path)
+{
+   char *dot;
+   char dir[DIR_MAX_LENGTH];
+   char outside[DIR_MAX_LENGTH];
+   strlcpy(s, path, len);
+   path_basedir_wrapper(s);
+   runloop_content_archive_dir(dir, outside, sizeof(dir), path);
+   if (*outside)
+   {
+      fill_pathname_join(s, s, dir, len);
+      fill_pathname_join(s, s, path_basename_nocompression(path), len);
+      path_remove_extension(s);
+      return;
+   }
+   fill_pathname_dir(s, path, "", len);
+   if (     (dot = strrchr(s, '.'))
+         && (dot - s > 0))
+      *dot = '\0';
+}
+#endif
+
 void runloop_path_set_basename(const char *path)
 {
    runloop_state_t *runloop_st = &runloop_state;
    path_set(RARCH_PATH_CONTENT, path);
    runloop_content_basename(runloop_st->runtime_content_path_basename,
          sizeof(runloop_st->runtime_content_path_basename), path);
+#ifdef HAVE_COMPRESSION
+   runloop_content_archive_dir(runloop_archive_dir,
+         runloop_archive_outside, sizeof(runloop_archive_dir), path);
+   runloop_archive_kept     = false;
+   runloop_archive_unlisted = false;
+#endif
 }
 
 void runloop_path_set_names(void)
@@ -13392,6 +13711,11 @@ static void runloop_savestate_sort_dir(char *s, size_t len,
 }
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
+static bool runloop_save_dir_name_reserved(const char *name);
+static void runloop_save_dir_old(char *s, size_t len,
+      const struct runloop_save_name *of, const char *root,
+      bool in_content_dir, bool by_content, const char *core, bool states);
+
 /* Whether @path is console 0's save file or a lower console's. Save
  * paths are compared resolved, so a ROM given relative and absolute, or
  * through a link, clashes; @path is resolved once for every compare. */
@@ -13434,24 +13758,71 @@ static bool runloop_console_save_taken(const runloop_state_t *runloop_st,
    return taken;
 }
 
+/* What a console's saves are named after, its name in @s, @archive_dir
+ * and @archive_outside, as runloop_path_set_basename() and
+ * runloop_event_init_core() leave the running content's */
+static void runloop_console_save_name(struct runloop_save_name *of,
+      char *s, size_t len, char *archive_dir, char *archive_outside,
+      size_t dir_len, const char *content)
+{
+#ifdef HAVE_COMPRESSION
+   const struct retro_system_info *info = &runloop_state.system.info;
+#endif
+   of->content          = content;
+   of->basename         = s;
+   of->archive_dir      = archive_dir;
+   of->archive_outside  = archive_outside;
+   of->archive_kept     = false;
+   of->archive_unlisted = false;
+   *archive_dir         = '\0';
+   *archive_outside     = '\0';
+   runloop_content_basename(s, len, content);
+#ifdef HAVE_COMPRESSION
+   if (info->block_extract)
+      runloop_archive_basename(s, len, content);
+   else
+   {
+      runloop_content_archive_dir(archive_dir, archive_outside, dir_len,
+            content);
+      of->archive_kept  = runloop_archive_keep_dir(s, len, archive_dir,
+            content, info->valid_extensions, &of->archive_unlisted);
+   }
+#else
+   (void)dir_len;
+#endif
+}
+
 bool runloop_path_console_save(unsigned console, const char *content_path,
       const char *save_root, bool sort_by_content, bool sort_by_core,
       runloop_console_save_t *out)
 {
    size_t _len;
    bool usable;
+   struct runloop_save_name of;
    char name[NAME_MAX_LENGTH];
    char content_dir_name[NAME_MAX_LENGTH];
+   char archive_dir[DIR_MAX_LENGTH];
+   char archive_outside[DIR_MAX_LENGTH];
    char player[24];
+   bool beside                 = !save_root;
    runloop_state_t *runloop_st = &runloop_state;
    const char *library_name    = runloop_st->system.info.library_name;
 
-   strlcpy(out->save_root, save_root, sizeof(out->save_root));
-   strlcpy(out->savefile_dir, save_root, sizeof(out->savefile_dir));
    /* the content's basename until the name is made */
-   runloop_content_basename(out->savefile, sizeof(out->savefile),
-         content_path);
+   runloop_console_save_name(&of, out->savefile, sizeof(out->savefile),
+         archive_dir, archive_outside, sizeof(archive_dir), content_path);
    strlcpy(name, path_basename(out->savefile), sizeof(name));
+
+   if (beside)
+   {
+      fill_pathname_basedir(out->save_root, out->savefile,
+            sizeof(out->save_root));
+      if (of.archive_kept)
+         path_mkdir(out->save_root);
+   }
+   else
+      strlcpy(out->save_root, save_root, sizeof(out->save_root));
+   strlcpy(out->savefile_dir, out->save_root, sizeof(out->savefile_dir));
 
    /* No folder is made under a root that can't be used: console 0's
     * saves are off then */
@@ -13459,20 +13830,31 @@ bool runloop_path_console_save(unsigned console, const char *content_path,
             && *out->save_root
             && runloop_save_root_usable(out->save_root);
 
-   if (     usable
-         && library_name && *library_name
-         && (sort_by_content || sort_by_core))
+   if (library_name && *library_name)
    {
-      if (sort_by_content)
-         fill_pathname_parent_dir_name(content_dir_name, out->savefile,
-               sizeof(content_dir_name));
-      runloop_savestate_sort_dir(out->savefile_dir,
-            sizeof(out->savefile_dir),
-            sort_by_content ? content_dir_name : NULL,
-            sort_by_core ? library_name : NULL);
-      if (     !path_is_directory(out->savefile_dir)
-            && !path_mkdir(out->savefile_dir))
-         strlcpy(out->savefile_dir, save_root, sizeof(out->savefile_dir));
+      if (!sort_by_content && !sort_by_core)
+         runloop_save_dir_old(out->savefile_dir, sizeof(out->savefile_dir),
+               &of, out->save_root, beside, false, NULL, false);
+      else if (usable)
+      {
+         content_dir_name[0] = '\0';
+         if (sort_by_content)
+            fill_pathname_parent_dir_name(content_dir_name, out->savefile,
+                  sizeof(content_dir_name));
+         if (runloop_save_dir_name_reserved(content_dir_name))
+            content_dir_name[0] = '\0';
+         runloop_savestate_sort_dir(out->savefile_dir,
+               sizeof(out->savefile_dir),
+               *content_dir_name ? content_dir_name : NULL,
+               sort_by_core ? library_name : NULL);
+         runloop_save_dir_old(out->savefile_dir, sizeof(out->savefile_dir),
+               &of, out->save_root, beside, sort_by_content,
+               sort_by_core ? library_name : NULL, false);
+         if (     !path_is_directory(out->savefile_dir)
+               && !path_mkdir(out->savefile_dir))
+            strlcpy(out->savefile_dir, out->save_root,
+                  sizeof(out->savefile_dir));
+      }
    }
 
    fill_pathname_join(out->savefile, out->savefile_dir, name,
@@ -13502,55 +13884,41 @@ bool runloop_path_console_save(unsigned console, const char *content_path,
       || path_mkdir(out->savefile_dir);
 }
 
-/* Consoles 1+ of a pending session. With saves beside content, each
- * beside its own ROM as given: an archive member's beside the archive.
- * Kept out of line, so its locals stay out of runloop_path_set_redirect's
- * frame. */
+/* Consoles 1+ of a pending session, their saves under @save_root, or NULL:
+ * each beside its own ROM. Kept out of line, so its locals stay out of
+ * runloop_path_set_redirect's frame. */
 #if defined(__GNUC__)
 __attribute__((noinline))
 #elif defined(_MSC_VER)
 __declspec(noinline)
 #endif
 static void runloop_path_console_saves(const char *save_root,
-      bool root_is_content, bool sort_by_content, bool sort_by_core)
+      bool sort_by_content, bool sort_by_core)
 {
    unsigned k;
    runloop_state_t *runloop_st = &runloop_state;
    unsigned count              = core_session_pending();
-   struct runloop_console_saves_tmp
-   {
-      runloop_console_save_t out;
-      char content_root[DIR_MAX_LENGTH];
-   } *tmp = (struct runloop_console_saves_tmp*)malloc(sizeof(*tmp));
+   runloop_console_save_t *out =
+      (runloop_console_save_t*)malloc(sizeof(*out));
 
    for (k = 1; k < count && k < RUNLOOP_CONSOLES; k++)
    {
       runloop_console_t *rec = &runloop_st->consoles[k];
-      const char *rom        = core_session_rom(k);
-      const char *root       = save_root;
 
       free(rec->savefile);
       free(rec->savefile_dir);
       rec->savefile          = NULL;
       rec->savefile_dir      = NULL;
-      if (tmp && root_is_content)
+      if (out && runloop_path_console_save(k, core_session_rom(k),
+               save_root, sort_by_content, sort_by_core, out))
       {
-         runloop_content_basename(tmp->out.savefile,
-               sizeof(tmp->out.savefile), rom);
-         fill_pathname_basedir(tmp->content_root, tmp->out.savefile,
-               sizeof(tmp->content_root));
-         root = tmp->content_root;
-      }
-      if (tmp && runloop_path_console_save(k, rom, root, sort_by_content,
-               sort_by_core, &tmp->out))
-      {
-         rec->savefile     = strdup(tmp->out.savefile);
-         rec->savefile_dir = strdup(tmp->out.savefile_dir);
+         rec->savefile     = strdup(out->savefile);
+         rec->savefile_dir = strdup(out->savefile_dir);
       }
       else
          rec->failed       = true;
    }
-   free(tmp);
+   free(out);
 }
 #endif
 
@@ -13570,6 +13938,158 @@ enum runloop_save_root runloop_save_root_check(char *s, size_t len,
    }
    strlcpy(s, dir, len);
    return RUNLOOP_SAVE_ROOT_NONE;
+}
+
+/* Folder names the save root keeps for itself */
+static bool runloop_save_dir_name_reserved(const char *name)
+{
+   return string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_SYSTEM_DIR);
+}
+
+/* Whether @dir has this content's save, or any of its states */
+static bool runloop_save_dir_has_saves(const struct runloop_save_name *of,
+      const char *dir, bool states)
+{
+   size_t i, _len;
+   bool found = false;
+   char path[PATH_MAX_LENGTH];
+   struct dir_listing *list;
+   const char *name = path_basename_nocompression(of->basename);
+
+   _len = fill_pathname_join_special(path, dir, name, sizeof(path));
+   if (_len + STRLEN_CONST(".state.auto") >= sizeof(path))
+      return false;
+   if (!states)
+   {
+      strlcpy(path + _len, FILE_PATH_SRM_EXTENSION, sizeof(path) - _len);
+      return path_is_valid(path);
+   }
+   _len += strlcpy(path + _len, FILE_PATH_STATE_EXTENSION,
+         sizeof(path) - _len);
+   if (path_is_valid(path))
+      return true;
+   strlcpy(path + _len, ".auto", sizeof(path) - _len);
+   if (path_is_valid(path))
+      return true;
+
+   /* Numbered slots: listed, as command_scan_states() finds them */
+   if (!(list = dir_paths_new(dir, NULL, false, true, false, false)))
+      return false;
+   path[_len] = '\0';
+   name       = path_basename_nocompression(path);
+   _len       = strlen(name);
+   for (i = 0; i < list->size && !found; i++)
+   {
+      const char *slot = path_basename_nocompression(list->entries[i].name);
+      if (strncmp(slot, name, _len) || !*(slot += _len))
+         continue;
+      while (*slot >= '0' && *slot <= '9')
+         slot++;
+      found = !*slot;
+   }
+   dir_listing_free(list);
+   return found;
+}
+
+/* Whether @path leads out of the folder it starts in: "../up" does,
+ * "x/../up" does not */
+static bool runloop_path_climbs_out(const char *path)
+{
+   unsigned depth = 0;
+   while (*path)
+   {
+      size_t n = 0;
+      while (path[n] && !PATH_CHAR_IS_SLASH(path[n]))
+         n++;
+      if (n == 2 && path[0] == '.' && path[1] == '.')
+      {
+         if (!depth--)
+            return true;
+      }
+      else if (n > 1 || (n && *path != '.'))
+         depth++;
+      path += path[n] ? n + 1 : n;
+   }
+   return false;
+}
+
+/* The running content's */
+static void runloop_save_name_get(struct runloop_save_name *of)
+{
+   of->content          = path_get(RARCH_PATH_CONTENT);
+   of->basename         = runloop_state.runtime_content_path_basename;
+   of->archive_dir      = runloop_archive_dir;
+   of->archive_outside  = runloop_archive_outside;
+   of->archive_kept     = runloop_archive_kept;
+   of->archive_unlisted = runloop_archive_unlisted;
+}
+
+/* The folder under @root an archive member's saves had while @folders,
+ * its archive_dir or archive_outside, were part of its name; 0 when
+ * there is none */
+static size_t runloop_save_name_old(char *s, size_t len,
+      const struct runloop_save_name *of, const char *folders,
+      const char *root, bool in_content_dir, bool by_content,
+      const char *core)
+{
+   size_t _len;
+   const char *name = path_basename_nocompression(folders);
+   if (     !*of->basename
+         || !*name
+         || (of->archive_kept && folders == of->archive_dir)
+         || (!in_content_dir && !by_content))
+      return 0;
+   /* A kept name's @root is its own folder, not the archive's */
+   if (of->archive_kept && in_content_dir)
+   {
+      strlcpy(s, of->content, len);
+      path_basedir_wrapper(s);
+      root = s;
+   }
+   _len = fill_pathname_join_special_ext(s, root,
+         in_content_dir ? folders : "",
+         by_content ? name : "", "", len);
+   if (!string_is_empty(core))
+      _len = fill_pathname_join(s, s, core, len);
+   return _len;
+}
+
+/* An archive member's folders inside the archive were part of its
+ * name: folders beside the content, and the last one named the folder
+ * sorting by content made. @s, this root's folder now, becomes the
+ * folder that name gave while it has the game's saves and @s has none,
+ * or whenever it is there after a failed listing: it may be a kept
+ * name's. A name that keeps them has no other place: the name without
+ * them is another game's (or may be, past the archive cap). Folders
+ * that climb out once put the saves outside: that folder is there
+ * without them too, so only the game's saves count. */
+static void runloop_save_dir_old(char *s, size_t len,
+      const struct runloop_save_name *of, const char *root,
+      bool in_content_dir, bool by_content, const char *core, bool states)
+{
+   unsigned i;
+   char dir[DIR_MAX_LENGTH];
+   for (i = 0; i < 2; i++)
+   {
+      const char *folders = i ? of->archive_outside : of->archive_dir;
+      const char *name    = path_basename_nocompression(folders);
+      /* With a kept name, a folder of its name inside @root is another
+       * game's: "saves/up" is "up/Game.sfc"'s, not "../up/Game.sfc"'s */
+      if (     (by_content && runloop_save_dir_name_reserved(name))
+            || (i && of->archive_kept
+               && !runloop_path_climbs_out(in_content_dir ? folders : name))
+            || !runloop_save_name_old(dir, sizeof(dir), of, folders, root,
+                  in_content_dir, by_content, core))
+         continue;
+      if (     !string_is_equal(dir, s)
+            && path_is_directory(dir)
+            && (     (of->archive_unlisted && !i)
+               || (   runloop_save_dir_has_saves(of, dir, states)
+                  && !runloop_save_dir_has_saves(of, s, states))))
+         strlcpy(s, dir, len);
+   }
 }
 
 void runloop_savestate_name_for_content(settings_t *settings,
@@ -13653,6 +14173,7 @@ void runloop_path_set_redirect(settings_t *settings,
    char new_savestate_dir[DIR_MAX_LENGTH];
    char intermediate_savefile_dir[DIR_MAX_LENGTH];
    char intermediate_savestate_dir[DIR_MAX_LENGTH];
+   struct runloop_save_name of;
    runloop_state_t *runloop_st       = &runloop_state;
    struct retro_system_info *sysinfo = &runloop_st->system.info;
    bool sort_savefiles               = settings->bools.sort_savefiles_enable;
@@ -13725,12 +14246,7 @@ void runloop_path_set_redirect(settings_t *settings,
       fill_pathname_parent_dir_name(content_dir_name,
             runloop_st->runtime_content_path_basename,
             sizeof(content_dir_name));
-      /* Folder names the save root keeps for itself */
-      if (     string_is_equal_noncase(content_dir_name, SAVE_BACKUPS_DIR)
-            || string_is_equal_noncase(content_dir_name,
-               SAVE_BACKUPS_RECORDS_DIR)
-            || string_is_equal_noncase(content_dir_name,
-               SAVE_BACKUPS_SYSTEM_DIR))
+      if (runloop_save_dir_name_reserved(content_dir_name))
          content_dir_name[0] = '\0';
    }
 
@@ -13738,6 +14254,7 @@ void runloop_path_set_redirect(settings_t *settings,
    if (     !*intermediate_savefile_dir
          || savefiles_in_content_dir)
    {
+      savefiles_in_content_dir = true;
       fill_pathname_basedir(
             intermediate_savefile_dir,
             runloop_st->runtime_content_path_basename,
@@ -13751,12 +14268,22 @@ void runloop_path_set_redirect(settings_t *settings,
    if (     !*intermediate_savestate_dir
          || savestates_in_content_dir)
    {
+      savestates_in_content_dir = true;
       fill_pathname_basedir(intermediate_savestate_dir,
             runloop_st->runtime_content_path_basename,
             sizeof(intermediate_savestate_dir));
 
       if (!*intermediate_savestate_dir)
          RARCH_LOG("[Override] Cannot resolve save state file path.\n");
+   }
+
+   /* A member's folder kept in its name is made beside the archive */
+   if (runloop_archive_kept)
+   {
+      if (savefiles_in_content_dir)
+         path_mkdir(intermediate_savefile_dir);
+      if (savestates_in_content_dir)
+         path_mkdir(intermediate_savestate_dir);
    }
 
    strlcpy(new_savefile_dir, intermediate_savefile_dir,
@@ -13771,6 +14298,8 @@ void runloop_path_set_redirect(settings_t *settings,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE)))
 #endif
       {
+         runloop_save_name_get(&of);
+
          /* Per-core and/or per-content-directory saves, only
           * under a root that is there */
          if (     (sort_savefiles || sort_savefiles_by_content)
@@ -13793,6 +14322,11 @@ void runloop_path_set_redirect(settings_t *settings,
                      sysinfo->library_name,
                      sizeof(new_savefile_dir));
 
+            runloop_save_dir_old(new_savefile_dir,
+                  sizeof(new_savefile_dir), &of, intermediate_savefile_dir,
+                  savefiles_in_content_dir, sort_savefiles_by_content,
+                  sort_savefiles ? sysinfo->library_name : NULL, false);
+
             /* If path doesn't exist, try to create it,
              * if everything fails revert to the original path. */
             if (     !path_is_directory(new_savefile_dir)
@@ -13806,6 +14340,10 @@ void runloop_path_set_redirect(settings_t *settings,
                      sizeof(new_savefile_dir));
             }
          }
+         else if (!sort_savefiles && !sort_savefiles_by_content)
+            runloop_save_dir_old(new_savefile_dir,
+                  sizeof(new_savefile_dir), &of, intermediate_savefile_dir,
+                  savefiles_in_content_dir, false, NULL, false);
 
          /* Per-core and/or per-content-directory savestates */
          if (     (sort_savestates || sort_savestates_by_content)
@@ -13817,6 +14355,11 @@ void runloop_path_set_redirect(settings_t *settings,
                   (sort_savestates_by_content && *content_dir_name)
                   ? content_dir_name : NULL,
                   sort_savestates ? sysinfo->library_name : NULL);
+
+            runloop_save_dir_old(new_savestate_dir,
+                  sizeof(new_savestate_dir), &of, intermediate_savestate_dir,
+                  savestates_in_content_dir, sort_savestates_by_content,
+                  sort_savestates ? sysinfo->library_name : NULL, true);
 
             /* If path doesn't exist, try to create it.
              * If everything fails, revert to the original path. */
@@ -13831,6 +14374,10 @@ void runloop_path_set_redirect(settings_t *settings,
                      sizeof(new_savestate_dir));
             }
          }
+         else if (!sort_savestates && !sort_savestates_by_content)
+            runloop_save_dir_old(new_savestate_dir,
+                  sizeof(new_savestate_dir), &of, intermediate_savestate_dir,
+                  savestates_in_content_dir, false, NULL, true);
       }
    }
 
@@ -13936,8 +14483,8 @@ void runloop_path_set_redirect(settings_t *settings,
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
       if (core_session_pending() >= 2)
-         runloop_path_console_saves(intermediate_savefile_dir,
-               !*old_savefile_dir || savefiles_in_content_dir,
+         runloop_path_console_saves(
+               savefiles_in_content_dir ? NULL : intermediate_savefile_dir,
                sort_savefiles_by_content, sort_savefiles);
 #endif
    }

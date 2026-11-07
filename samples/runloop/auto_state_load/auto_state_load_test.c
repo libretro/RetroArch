@@ -185,6 +185,7 @@ bool content_undo_save_buf_is_empty(void) { return true; }
 bool content_undo_save_disabled(void) { return false; }
 
 retro_time_t cpu_features_get_time_usec(void) { return 1000000; }
+uint64_t cpu_features_get(void) { return 0; }
 const char *path_get(enum rarch_path_type type)
 {
    return type == RARCH_PATH_CONTENT ? "test.gba" : "testcore.so";
@@ -241,6 +242,10 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    return "test";
 }
 
+struct file_archive_paths *file_archive_read_paths(const char *path,
+      const char *valid_exts)
+{ (void)path; (void)valid_exts; return NULL; }
+
 /* A session of three, and a save dir configured elsewhere */
 #define T "console_save_paths_tmp"
 /* core_session.h reads the count itself */
@@ -287,6 +292,12 @@ struct defaults g_defaults;
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
       void *data)
 { (void)enum_idx; (void)data; return false; }
+struct dir_listing *dir_paths_new(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      bool recursive)
+{ (void)dir; (void)ext; (void)include_dirs; (void)include_hidden;
+  (void)include_compressed; (void)recursive; return NULL; }
+void dir_listing_free(struct dir_listing *list) { (void)list; }
 
 char *dir_get_ptr(enum rarch_dir_type type)
 {
