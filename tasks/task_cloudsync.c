@@ -613,13 +613,26 @@ static bool task_cloud_sync_walk_push(task_cloud_sync_state_t *sync_state,
    return true;
 }
 
+/* Ends the sync when a synced folder can't be read to its end: its
+ * files would look deleted, and the diff would delete the server's
+ * copies of them. */
+static void task_cloud_sync_walk_abort(task_cloud_sync_state_t *sync_state,
+      const char *path)
+{
+   RARCH_ERR(CSPFX "Could not read \"%s\".\n", path);
+   RARCH_ERR(CSPFX "Not syncing, the current state of the disk could not be established.\n");
+   task_cloud_sync_walk_free(sync_state);
+   sync_state->failures = true;
+   task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
  * root, recursively, hidden entries included and directories left
- * out; a subdirectory that cannot be opened is skipped as it skips
- * one. */
-static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
+ * out. False when a subdirectory can't be opened or read, which ends
+ * the sync. */
+static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 {
    struct tcs_walk_dir *top  = &sync_state->walk[sync_state->walk_depth - 1];
    char                *path = CS_WALK_PATH(sync_state);
@@ -629,21 +642,27 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 
    if (!retro_readdir(top->dir))
    {
+      if (retro_dirent_error(top->dir))
+      {
+         path[top->len] = '\0';
+         task_cloud_sync_walk_abort(sync_state, path);
+         return false;
+      }
       retro_closedir(top->dir);
       sync_state->walk_depth--;
-      return;
+      return true;
    }
    name = retro_dirent_get_name(top->dir);
    if (     (name[0] == '.' || name[0] == '$')
          && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
-      return;
+      return true;
 
    len = top->len;
    if (len && path[len - 1] != '/' && path[len - 1] != '\\')
       path[len++] = '/';
    len += strlcpy(path + len, name, PATH_MAX_LENGTH - len);
    if (len >= PATH_MAX_LENGTH)
-      return;
+      return true;
 
    is_dir = retro_dirent_is_dir(top->dir, NULL);
 #if TARGET_OS_IPHONE || TARGET_OS_OSX
@@ -660,10 +679,14 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
                sync_state->dirlist[sync_state->walk_root_idx].name,
                name);
          if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
-            return;
+            return true;
       }
-      task_cloud_sync_walk_push(sync_state, len);
-      return;
+      if (!task_cloud_sync_walk_push(sync_state, len))
+      {
+         task_cloud_sync_walk_abort(sync_state, path);
+         return false;
+      }
+      return true;
    }
 
    path_relative_to(CS_WALK_REL(sync_state), path, CS_WALK_ROOT(sync_state),
@@ -672,7 +695,7 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
          sync_state->dirlist[sync_state->walk_root_idx].name,
          CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
    if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
-      return;
+      return true;
 
    /* The "alt" refers to the relative path of whatever we're syncing relative to the retroarch folder
     * whereas the full_path is the absolute disk path of the file. When building the manifest, adhere
@@ -682,12 +705,14 @@ static void task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    if (!cloud_manifest_append(sync_state->current_manifest, path,
             CS_WALK_ALT(sync_state), NULL))
       sync_state->failures = true;
+   return true;
 }
 
 /* Root names are literals; paths must survive changes to the main-thread
- * settings. Store the enabled rows, a sentinel and their paths together. */
+ * settings. Store the enabled rows, a sentinel and their paths together.
+ * An unset folder is left out: not walked, its server keys kept. */
 static struct tcs_root *task_cloud_sync_copy_roots(
-      const struct tcs_root *roots, size_t count)
+      struct tcs_root *roots, size_t count)
 {
    size_t i, n = 0, bytes = sizeof(struct tcs_root);
    struct tcs_root *map;
@@ -695,8 +720,11 @@ static struct tcs_root *task_cloud_sync_copy_roots(
    for (i = 0; i < count; i++)
    {
       size_t len;
-      if (!roots[i].path)
+      if (string_is_empty(roots[i].path))
+      {
+         roots[i].path = NULL;
          continue;
+      }
       len = strlen(roots[i].path) + 1;
       if (len > SIZE_MAX - sizeof(*map) ||
             bytes > SIZE_MAX - sizeof(*map) - len)
@@ -819,7 +847,8 @@ static void task_cloud_sync_build_current_manifest(
    {
       if (sync_state->walk_depth)
       {
-         task_cloud_sync_walk_step(sync_state);
+         if (!task_cloud_sync_walk_step(sync_state))
+            return;
          if (!sync_state->walk_depth)
             sync_state->walk_root_idx++;
          continue;
@@ -841,11 +870,7 @@ static void task_cloud_sync_build_current_manifest(
        * happened. */
       if (!task_cloud_sync_walk_push(sync_state, strlen(CS_WALK_PATH(sync_state))))
       {
-         RARCH_ERR(CSPFX "Could not read \"%s\".\n", CS_WALK_ROOT(sync_state));
-         RARCH_ERR(CSPFX "Not syncing, the current state of the disk could not be established.\n");
-         task_cloud_sync_walk_free(sync_state);
-         sync_state->failures = true;
-         task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+         task_cloud_sync_walk_abort(sync_state, CS_WALK_ROOT(sync_state));
          return;
       }
    }

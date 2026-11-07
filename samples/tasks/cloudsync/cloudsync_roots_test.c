@@ -1,0 +1,407 @@
+/* Whole syncs of the real cloud-sync task over a folder standing in
+ * for the server, threaded tasks on and off: what the sync deletes on
+ * the server when a folder under a root can't be read, and when a
+ * folder is unset.
+ *
+ *   ./cloudsync_roots_test [lane...]   (default: every lane) */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <retro_dirent.h>
+#include <retro_timers.h>
+#include <queues/message_queue.h>
+#include "../../../msg_hash.h"
+
+static struct RDIR *test_opendir(const char *name, bool include_hidden);
+static int test_readdir(struct RDIR *rdir);
+static bool test_dirent_error(struct RDIR *rdir);
+#define retro_opendir_include_hidden test_opendir
+#define retro_readdir test_readdir
+#define retro_dirent_error test_dirent_error
+#include "../../../tasks/task_cloudsync.c"
+#undef retro_opendir_include_hidden
+#undef retro_readdir
+#undef retro_dirent_error
+
+static const char *base = "cloudsync_roots_test_files";
+static char srv[256], assets[256];
+static int failures;
+static unsigned deletes, uploads, fetches, notices, notice_count;
+static int sync_done, sync_failed;
+
+#define CHECK(c) do { if (!(c)) { \
+   fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
+
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
+bool verbosity_is_enabled(void) { return false; }
+settings_t *config_get_ptr(void) { return NULL; }
+/* The save folder for a lane that lists its folders as the frontend
+ * does; the state folder is unset. */
+static char live_saves[256];
+char *dir_get_ptr(enum rarch_dir_type type)
+{
+   static char unset[1];
+   return type == RARCH_DIR_SAVEFILE ? live_saves : unset;
+}
+bool content_savefile_is_live(const char *path) { (void)path; return false; }
+void task_window_progress_cb(retro_task_t *task) { (void)task; }
+size_t fill_pathname_application_special(char *s, size_t len,
+      enum application_special_type type)
+{ (void)s; (void)len; (void)type; return 0; }
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{ (void)msg; return "%u"; }
+void runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush,
+      char *title, enum message_queue_icon icon,
+      enum message_queue_category category)
+{
+   (void)len; (void)prio; (void)duration; (void)flush; (void)title;
+   (void)icon; (void)category;
+   notices++;
+   notice_count = (unsigned)strtoul(msg, NULL, 10);
+}
+
+/* A run of the handler gets a bounded share of the I/O window. */
+static unsigned units;
+void task_nbio_slice_open(nbio_budget_t *b) { b->floor = 1; units = 0; }
+void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
+bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)
+{ (void)ud; (void)avail; (void)len; return ++units <= 64; }
+
+/* Faults in the walk: a folder that can't be opened, and one whose
+ * first read fails. A folder outside the test's own is never opened,
+ * only counted. */
+static const char *fail_open, *fail_read;
+static struct RDIR *read_dir;
+static bool read_failed;
+static unsigned outside_opens;
+
+static struct RDIR *test_opendir(const char *name, bool include_hidden)
+{
+   struct RDIR *d;
+   if (strncmp(name, base, strlen(base)))
+   {
+      outside_opens++;
+      return NULL;
+   }
+   if (fail_open && strstr(name, fail_open))
+      return NULL;
+   d = retro_opendir_include_hidden(name, include_hidden);
+   if (d && fail_read && strstr(name, fail_read))
+   {
+      read_dir    = d;
+      read_failed = false;
+   }
+   return d;
+}
+
+static int test_readdir(struct RDIR *rdir)
+{
+   if (rdir == read_dir)
+   {
+      read_failed = true;
+      return 0;
+   }
+   return retro_readdir(rdir);
+}
+
+static bool test_dirent_error(struct RDIR *rdir)
+{
+   if (rdir == read_dir && read_failed)
+      return true;
+   return retro_dirent_error(rdir);
+}
+
+/* The server: a key's file is <srv>/<key>. */
+static void srv_path(char *s, size_t len, const char *key)
+{
+   fill_pathname_join_special(s, srv, key, len);
+   pathname_conform_slashes_to_os(s);
+}
+
+static bool copy_file(const char *from, const char *to)
+{
+   char    dir[PATH_MAX_LENGTH];
+   void   *buf = NULL;
+   int64_t len = 0;
+   bool    ok;
+   if (!filestream_read_file(from, &buf, &len))
+      return false;
+   fill_pathname_basedir(dir, to, sizeof(dir));
+   path_mkdir(dir);
+   ok = filestream_write_file(to, buf, len);
+   free(buf);
+   return ok;
+}
+
+void cloud_sync_find_driver(const char *drv, const char *prefix, bool verbose)
+{ (void)drv; (void)prefix; (void)verbose; }
+void cloud_sync_capture(void) { }
+void cloud_sync_poll(cloud_sync_poll_budget_t within, void *budget)
+{ (void)within; (void)budget; }
+void cloud_sync_wake_set(uint32_t ident) { (void)ident; }
+bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *ud)
+{ cb(ud, NULL, true, NULL); return true; }
+bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
+{ cb(ud, NULL, true, NULL); return true; }
+
+bool cloud_sync_read(const char *path, const char *file,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   char   s[PATH_MAX_LENGTH];
+   RFILE *f = NULL;
+   srv_path(s, sizeof(s), path);
+   if (!path_is_valid(s))
+   {
+      cb(ud, path, true, NULL);
+      return true;
+   }
+   if (copy_file(s, file))
+      f = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (f && !string_is_equal(path, MANIFEST_FILENAME_SERVER))
+      fetches++;
+   cb(ud, path, f != NULL, f);
+   return true;
+}
+
+/* Through the stream, as the drivers read it: what the task wrote
+ * through it may not be in the file yet */
+static bool copy_stream(RFILE *from, const char *to)
+{
+   char    buf[1024];
+   char    dir[PATH_MAX_LENGTH];
+   int64_t n;
+   RFILE  *out;
+   fill_pathname_basedir(dir, to, sizeof(dir));
+   path_mkdir(dir);
+   if (!(out = filestream_open(to, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      return false;
+   while ((n = filestream_read(from, buf, sizeof(buf))) > 0)
+      if (filestream_write(out, buf, n) != n)
+         break;
+   return filestream_close(out) == 0 && n == 0;
+}
+
+bool cloud_sync_update(const char *path, RFILE *file,
+      cloud_sync_complete_handler_t cb, void *ud)
+{
+   char s[PATH_MAX_LENGTH];
+   bool ok;
+   srv_path(s, sizeof(s), path);
+   ok = copy_stream(file, s);
+   if (ok && !string_is_equal(path, MANIFEST_FILENAME_SERVER))
+      uploads++;
+   cb(ud, path, ok, file);
+   return true;
+}
+
+bool cloud_sync_free(const char *path, cloud_sync_complete_handler_t cb,
+      void *ud)
+{
+   char s[PATH_MAX_LENGTH];
+   srv_path(s, sizeof(s), path);
+   deletes++;
+   cb(ud, path, filestream_delete(s) == 0, NULL);
+   return true;
+}
+
+static void remove_tree(const char *dir)
+{
+   struct dir_listing *l = dir_paths_new(dir, NULL, true, true, false, true);
+   unsigned pass;
+   size_t i;
+   if (!l)
+      return;
+   for (i = 0; i < l->size; i++)
+      if (!path_is_directory(l->entries[i].name))
+         filestream_delete(l->entries[i].name);
+   for (pass = 0; pass < 8; pass++)
+      for (i = 0; i < l->size; i++)
+         if (path_is_directory(l->entries[i].name))
+            filestream_delete(l->entries[i].name);
+   dir_listing_free(l);
+   filestream_delete(dir);
+}
+
+static void put(const char *root, const char *rel, const char *text)
+{
+   char path[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH];
+   fill_pathname_join_special(path, root, rel, sizeof(path));
+   pathname_conform_slashes_to_os(path);
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   path_mkdir(dir);
+   CHECK(filestream_write_file(path, text, strlen(text)));
+}
+
+static void on_done(retro_task_t *task, void *data, void *ud,
+      const char *error)
+{
+   (void)task; (void)data; (void)ud;
+   sync_done   = 1;
+   sync_failed = error != NULL;
+}
+
+/* One sync of the folders in @dirlist, which it takes; true when it
+ * finished clean. */
+static bool sync_list(bool threaded, struct tcs_root *dirlist)
+{
+   retro_task_t            *task = task_init();
+   task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   unsigned i;
+   st->dirlist = dirlist;
+   strlcpy(st->dir_core_assets, assets, sizeof(st->dir_core_assets));
+   retro_atomic_int_init(&st->waiting, 0);
+   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_BEGIN);
+   st->cb      = on_done;
+   task_cloud_sync_task_setup(task, st, "Cloud Sync");
+   sync_done   = 0;
+   sync_failed = 0;
+   deletes = uploads = fetches = notices = notice_count = outside_opens = 0;
+   task_queue_init(threaded, NULL);
+   task_queue_push(task);
+   for (i = 0; i < 5000 && !sync_done; i++)
+   {
+      task_queue_check();
+      retro_sleep(1);
+   }
+   task_queue_deinit();
+   CHECK(sync_done);
+   return sync_done && !sync_failed;
+}
+
+static struct tcs_root *test_roots(const char *saves, const char *states)
+{
+   struct tcs_root roots[] = { { "saves", NULL }, { "states", NULL } };
+   roots[0].path = saves;
+   roots[1].path = states;
+   return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
+}
+
+/* One sync of "saves" from @saves_root. */
+static bool sync_saves(bool threaded, const char *saves_root)
+{
+   return sync_list(threaded, test_roots(saves_root, NULL));
+}
+
+/* A fresh server, core assets folder and local root for a lane. */
+static void lane_dirs(const char *lane, bool threaded, char *root,
+      size_t len)
+{
+   char dir[192];
+   snprintf(dir, sizeof(dir), "%s/%s-%d", base, lane, threaded ? 1 : 0);
+   remove_tree(dir);
+   snprintf(srv, sizeof(srv), "%s/server", dir);
+   snprintf(assets, sizeof(assets), "%s/assets", dir);
+   snprintf(root, len, "%s/saves", dir);
+   CHECK(path_mkdir(srv));
+   CHECK(path_mkdir(assets));
+   CHECK(path_mkdir(root));
+}
+
+static const char *snes[] = { "Snes9x/a.srm", "Snes9x/b.srm", "Snes9x/c.srm" };
+
+/* A folder under the root that can't be opened, or read to its
+ * end, says nothing about its files: the sync stops. */
+static void unreadable_lane(bool threaded, bool open_fails)
+{
+   char     root[256];
+   unsigned i;
+   lane_dirs(open_fails ? "unreadable" : "readdir", threaded, root,
+         sizeof(root));
+   for (i = 0; i < 3; i++)
+      put(root, snes[i], "s");
+   put(root, "top1.srm", "t");
+   put(root, "top2.srm", "t");
+   CHECK(sync_saves(threaded, root));
+   CHECK(uploads == 5);
+   if (open_fails)
+      fail_open = "Snes9x";
+   else
+      fail_read = "Snes9x";
+   CHECK(!sync_saves(threaded, root));
+   fail_open = fail_read = NULL;
+   read_dir  = NULL;
+   CHECK(deletes == 0);
+   CHECK(uploads == 0);
+}
+
+/* An unset folder is left out of the sync: nothing outside the
+ * test's folder is opened, its keys on the server stay and the other
+ * folders still sync. */
+static void empty_root_lane(bool threaded)
+{
+   char        root[256], sys[256], kept[PATH_MAX_LENGTH];
+   settings_t *settings = (settings_t*)calloc(1, sizeof(*settings));
+   lane_dirs("empty", threaded, root, sizeof(root));
+   snprintf(sys, sizeof(sys), "%s/system-%d", base, threaded ? 1 : 0);
+   strlcpy(live_saves, root, sizeof(live_saves));
+   put(root, "a.srm", "s");
+   put(sys, "bios.bin", "b");
+   settings->bools.cloud_sync_sync_save_files = true;
+   settings->bools.cloud_sync_sync_save_states = true;
+   settings->bools.cloud_sync_sync_system = true;
+   strlcpy(settings->paths.directory_system, sys,
+         sizeof(settings->paths.directory_system));
+   CHECK(sync_list(threaded, task_cloud_sync_directory_map_new(settings)));
+   CHECK(uploads == 2);
+
+   settings->paths.directory_system[0] = '\0';
+   put(root, "b.srm", "s");
+   CHECK(sync_list(threaded, task_cloud_sync_directory_map_new(settings)));
+   CHECK(outside_opens == 0);
+   CHECK(uploads == 1);
+   CHECK(deletes == 0);
+   srv_path(kept, sizeof(kept), "system/bios.bin");
+   CHECK(path_is_valid(kept));
+   live_saves[0] = '\0';
+   free(settings);
+}
+
+struct lane
+{
+   const char *name;
+   void (*run)(bool threaded);
+};
+
+static void unreadable_subfolder(bool threaded) { unreadable_lane(threaded, true); }
+static void readdir_error(bool threaded)        { unreadable_lane(threaded, false); }
+
+static const struct lane lanes[] = {
+   { "sync_unreadable_subfolder", unreadable_subfolder },
+   { "sync_readdir_error",        readdir_error },
+   { "sync_empty_root",           empty_root_lane },
+};
+
+int main(int argc, char **argv)
+{
+   size_t   i;
+   unsigned t;
+#if defined(HAVE_THREADS) && !defined(TCS_LOCK_FREE)
+   tcs_manifest_lock = slock_new();
+#endif
+   remove_tree(base);
+   CHECK(path_mkdir(base));
+   for (i = 0; i < sizeof(lanes) / sizeof(lanes[0]); i++)
+   {
+      int a, wanted = argc < 2;
+      for (a = 1; a < argc; a++)
+         if (string_is_equal(argv[a], lanes[i].name))
+            wanted = 1;
+      if (!wanted)
+         continue;
+      for (t = 0; t < 2; t++)
+      {
+         int before = failures;
+         lanes[i].run(t != 0);
+         printf("%s %s (%s)\n", failures == before ? "PASS" : "FAIL",
+               lanes[i].name, t ? "threaded" : "no threads");
+      }
+   }
+   remove_tree(base);
+   puts(failures ? "FAIL cloudsync_roots_test" : "PASS cloudsync_roots_test");
+   return failures ? 1 : 0;
+}
