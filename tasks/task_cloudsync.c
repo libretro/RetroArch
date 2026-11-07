@@ -169,9 +169,8 @@ typedef struct
    /* The task's, for task_queue_wake() */
    uint32_t ident;
    retro_time_t start_time;
-   /* Captured on the main thread when the task is pushed: the handler
-    * runs on the threaded task queue's worker, and a worker takes what
-    * it needs as arguments rather than reading the settings mid-sync. */
+   /* Captured when the task is pushed, so a sync keeps the settings it
+    * started with. */
    bool destructive;
    char dir_core_assets[DIR_MAX_LENGTH];
    /* The directory map for this sync, built at push. Per task rather
@@ -1067,11 +1066,12 @@ static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
             APPLICATION_SPECIAL_DIRECTORY_CONFIG);
       roots[0].path = dir;
    }
+   /* the main config's, not an override's or the command line's */
    if (settings->bools.cloud_sync_sync_save_files &&
-         !(roots[1].path = dir_get_ptr(RARCH_DIR_SAVEFILE)))
+         !(roots[1].path = dir_get_ptr(RARCH_DIR_SAVEFILE_BASE)))
       return NULL;
    if (settings->bools.cloud_sync_sync_save_states &&
-         !(roots[2].path = dir_get_ptr(RARCH_DIR_SAVESTATE)))
+         !(roots[2].path = dir_get_ptr(RARCH_DIR_SAVESTATE_BASE)))
       return NULL;
    if (settings->bools.cloud_sync_sync_thumbs)
       roots[3].path = settings->paths.directory_thumbnails;
@@ -3002,7 +3002,7 @@ static bool task_cloud_sync_task_finder(retro_task_t *task, void *user_data)
           && !(task_get_flags(task) & RETRO_TASK_FLG_FINISHED);
 }
 
-/* Set while a save or state root is a fallback (main thread) */
+/* Set while a main config save or state folder is missing (main thread) */
 static bool tcs_paused = false;
 
 void task_cloud_sync_set_paused(bool paused)
@@ -3024,7 +3024,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
 
    if (tcs_paused)
    {
-      RARCH_WARN(CSPFX "Paused: the save folder is a temporary one.\n");
+      RARCH_WARN(CSPFX "Paused: the save or state folder is missing.\n");
       return false;
    }
 
