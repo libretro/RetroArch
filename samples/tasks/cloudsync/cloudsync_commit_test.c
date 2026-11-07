@@ -289,6 +289,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    filestream_delete(local_path);
    snprintf(manifest, sizeof(manifest), "%s/manifest.local", directory);
    filestream_delete(manifest);
+   snprintf(manifest, sizeof(manifest), "%s/manifest.local.roots", directory);
+   filestream_delete(manifest);
 }
 
 /* The transfer the sync waits for lands at the third check. */
@@ -361,8 +363,9 @@ static void walk_lane(void)
    for (i = 0; i < 3; i++)
    {
       snprintf(paths[i], sizeof(paths[i]), "%s/walk/%s", directory, roots[i]);
-      map[i].name = roots[i];
-      map[i].path = paths[i];
+      map[i].name  = roots[i];
+      map[i].path  = paths[i];
+      map[i].flags = 0;
    }
    st->dirlist = task_cloud_sync_copy_roots(map, 3);
    for (i = 0; i < sizeof(walk_files) / sizeof(walk_files[0]); i++)
