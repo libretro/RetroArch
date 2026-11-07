@@ -118,7 +118,9 @@ jobs:
         # hung), and a cloud file that could not be loaded or a local
         # file that could not be read reported twice. With iCloud
         # unavailable, read and delete reported success. Also covers
-        # the ordinary read, missing file, upload and delete paths.
+        # the ordinary read, missing file, upload and delete paths, and
+        # that with destructive sync off a delete or an upload keeps the
+        # old file under deleted/, or fails.
         cd samples/network/icloud_drive
         make clean check SANITIZER=address,undefined
 
