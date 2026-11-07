@@ -1570,12 +1570,16 @@ void content_saves_elsewhere_check(void)
  * costs nothing beyond leaving a file alone for one more round, while
  * a false negative is the data loss this exists to prevent.
  *
+ * The content's auto state is owned as long: the one saved at the close
+ * replaces it.
+ *
  * Returns: true if a loaded core owns @path.
  **/
 bool content_savefile_is_live(const char *path)
 {
    size_t i;
    unsigned console;
+   const char *state;
    struct savefile_list **files;
 
    if (!task_save_files || string_is_empty(path))
@@ -1587,7 +1591,10 @@ bool content_savefile_is_live(const char *path)
             if (string_is_equal_noncase(savefile_list_path(*files, i), path))
                return true;
 
-   return false;
+   state = runloop_state_get_ptr()->name.savestate;
+   return   *state
+         && string_starts_with_case_insensitive(path, state)
+         && string_is_equal_noncase(path + strlen(state), ".auto");
 }
 
 void path_init_savefile_rtc(const char *savefile_path)

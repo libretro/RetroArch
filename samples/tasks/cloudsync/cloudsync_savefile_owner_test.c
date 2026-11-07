@@ -44,8 +44,9 @@
  *      the state that makes the next diff miss the difference.
  *
  * content_savefile_is_live() reads save.c's file-static lists, every
- * session console's, so the predicate is copied verbatim below rather
- * than linked.  If save.c amends it, the copy here must follow.
+ * session console's, so the predicate is copied below rather than
+ * linked, with the state name a stand-in.  If save.c amends it, the copy
+ * here must follow.
  * cloud_manifest_search() is the real one.
  */
 
@@ -83,11 +84,15 @@ static struct savefile_list **save_console_files(unsigned console)
    return console ? &console_save_files[console] : &task_save_files;
 }
 
-/* Verbatim copy of save.c::content_savefile_is_live(). */
+/* Stands in for runloop_state_get_ptr()->name.savestate. */
+static const char *name_savestate = "/home/u/states/foo.state";
+
+/* Copy of save.c::content_savefile_is_live(). */
 static bool content_savefile_is_live(const char *path)
 {
    size_t i;
    unsigned console;
+   const char *state;
    struct savefile_list **files;
 
    if (!task_save_files || string_is_empty(path))
@@ -99,7 +104,10 @@ static bool content_savefile_is_live(const char *path)
             if (string_is_equal_noncase(savefile_list_path(*files, i), path))
                return true;
 
-   return false;
+   state = name_savestate;
+   return   *state
+         && string_starts_with_case_insensitive(path, state)
+         && string_is_equal_noncase(path + strlen(state), ".auto");
 }
 
 static int failures = 0;
@@ -146,6 +154,16 @@ static void test_ownership_window(void)
    check(!content_savefile_is_live("/home/u/states/foo.state"),
          "save states are not owned");
    check(!content_savefile_is_live(""), "an empty path is not owned");
+   check(content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "the content's auto state is owned");
+   check(content_savefile_is_live("/home/u/STATES/foo.state.AUTO"),
+         "the auto state differing only in case is owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state1.auto"),
+         "another state's auto file is not owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto2"),
+         "the auto state extended is not owned");
+   check(!content_savefile_is_live("/home/u/states/foo"),
+         "a prefix of the state name is not owned");
 
    /* The deinit chain writes save RAM out and then frees the list, which
     * is what releases the files to the next sync. */
@@ -154,6 +172,8 @@ static void test_ownership_window(void)
 
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
          "ownership is released once the list is torn down");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "the auto state is released with it");
 }
 
 static void test_console_saves(void)
