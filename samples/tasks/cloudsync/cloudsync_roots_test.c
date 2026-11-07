@@ -88,6 +88,12 @@ char *dir_get_ptr(enum rarch_dir_type type)
    return unset;
 }
 bool content_savefile_is_live(const char *path) { (void)path; return false; }
+unsigned content_savefile_lifetime(void) { return 0; }
+unsigned content_save_writes(void) { return 0; }
+/* a state file left its place */
+static unsigned states_moved;
+void runloop_savestate_files_changed(void) { states_moved++; }
+bool content_save_state_in_progress(void *data) { (void)data; return false; }
 void task_window_progress_cb(retro_task_t *task) { (void)task; }
 size_t fill_pathname_application_special(char *s, size_t len,
       enum application_special_type type)

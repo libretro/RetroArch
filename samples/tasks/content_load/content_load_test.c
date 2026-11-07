@@ -4770,6 +4770,59 @@ static void lane_one_at_a_time(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Lane: cloud backups left to the sync                                */
+/* ------------------------------------------------------------------ */
+
+/* A content load lists nothing under <core assets>/cloud_backups: the
+ * temps unfinished cloud sync copies left there go at the next sync,
+ * a few entries a frame. */
+static void lane_cloud_backups_left(const char *dir)
+{
+   struct load_frame log[LOAD_FRAMES];
+   char saved[DIR_MAX_LENGTH];
+   char assets[600], sub[700], tmp[800];
+   int64_t mtime        = 0;
+   unsigned n;
+   unsigned had         = failures;
+   settings_t *settings = config_get_ptr();
+
+   snprintf(assets, sizeof(assets), "%s/cloud_assets", dir);
+   snprintf(sub, sizeof(sub), "%s/cloud_backups/saves", assets);
+   CHECK(path_mkdir(sub), "could not make %s", sub);
+   snprintf(tmp, sizeof(tmp),
+         "%s/save - 2026-11-07 09-00-00 - cloud-sync - deleted.srm.tmp", sub);
+   CHECK(filestream_write_file(tmp, "x", 1), "could not write %s", tmp);
+   /* Left by an earlier process */
+   CHECK(path_get_mtime(tmp, &mtime) && path_set_mtime(tmp, mtime - 3600),
+         "could not date %s", tmp);
+   strlcpy(saved, settings->paths.directory_core_assets, sizeof(saved));
+   strlcpy(settings->paths.directory_core_assets, assets,
+         sizeof(settings->paths.directory_core_assets));
+
+   open_menu();
+   hook_install();
+   CHECK(task_push_load_contentless_core_from_menu(core_path),
+         "the reload was not started");
+   n = run_load(log, LOAD_FRAMES);
+   CHECK(n < LOAD_FRAMES && !runloop_is_content_switching(),
+         "the load did not finish within %u frames", LOAD_FRAMES);
+   runloop_iterate();
+   CHECK(core_is_up(), "no core after the load");
+   CHECK(path_is_valid(tmp), "the content load swept cloud_backups");
+
+   strlcpy(settings->paths.directory_core_assets, saved,
+         sizeof(settings->paths.directory_core_assets));
+   filestream_delete(tmp);
+   path_rmdir(sub);
+   snprintf(sub, sizeof(sub), "%s/cloud_backups", assets);
+   path_rmdir(sub);
+   path_rmdir(assets);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] cloud-backups-left lane\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* Lane: reinit deferred                                               */
 /* ------------------------------------------------------------------ */
 
@@ -9076,6 +9129,7 @@ int main(int argc, char *argv[])
 #endif
 #endif
    lane_one_at_a_time();
+   lane_cloud_backups_left(dir);
 #if defined(HAVE_DYNAMIC) && defined(HAVE_THREADS)
    lane_core_preloaded();
 #endif
