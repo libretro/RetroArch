@@ -738,6 +738,7 @@ public final class VfsImplementationSaf
 
       private int prefixLength;
       private Cursor cursor = null;
+      private boolean failed = false;
       private static final byte[] EMPTY_BATCH = new byte[0];
       private byte[] scratch = EMPTY_BATCH;
 
@@ -753,7 +754,11 @@ public final class VfsImplementationSaf
             return;
          final Tree t = getTree(tree);
          if (t.isDocument || t.documentId == null)
+         {
+            // a single document is not a folder to list
+            failed = true;
             return;
+         }
          path = normalizePath(path);
          final String documentId = path.length() == 1 ? t.documentId : t.documentId.concat(path);
          prefixLength = documentId.length();
@@ -763,6 +768,8 @@ public final class VfsImplementationSaf
          }
          catch (IllegalArgumentException e)
          {}
+         // a folder that can't be listed is not an empty one
+         failed = cursor == null;
       }
 
       @Override
@@ -779,20 +786,27 @@ public final class VfsImplementationSaf
        * Drain up to max children into one byte array, so the native side copies a whole batch in one JNI call:
        * per child, 1 for a directory or 0 for a file, its name in modified UTF-8 (the encoding GetStringUTFChars
        * produces, which never contains a zero byte) and a terminating 0. Fewer than max children means the
-       * directory is exhausted, and an empty array that there are none left.
+       * directory is exhausted, and an empty array that there are none left; null means its children could not
+       * be queried.
        */
       public byte[] readdirBatch(int max)
       {
          // Older native libraries expect an independent, exact-sized array.
          final int length = fillBatch(max);
+         if (length < 0)
+            return null;
          return length == 0 ? EMPTY_BATCH : Arrays.copyOf(scratch, length);
       }
 
-      // JNI reads this many bytes from scratch before the next fill.
+      // JNI reads this many bytes from scratch before the next fill; -1
+      // means the children could not be queried.
       private int fillBatch(int max)
       {
          int length = 0;
          int n = 0;
+
+         if (failed)
+            return -1;
 
          if (cursor == null)
             return 0;
