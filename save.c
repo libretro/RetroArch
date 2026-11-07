@@ -241,6 +241,12 @@ static char *save_files_rec_dir;
 static bool save_files_rec_more;
 static bool save_files_rec_log;
 
+/* Changes at every content load and unload, and as a session's console
+ * brings its files. Main thread only. */
+static unsigned content_savefile_lifetimes = 0;
+static unsigned content_save_write_count   = 0;
+static unsigned content_state_fetch_count  = 0;
+
 /* Marks @slot's memory as having had a size this session: only then
  * does a drop to 0 bytes empty its save at close. */
 static void content_mark_sized(unsigned slot,
@@ -2033,6 +2039,7 @@ static bool content_save_image(struct save_file *f, const char *path,
                & (SAVE_FILE_OWED_REASONS << SAVE_FILE_OWED_PAYING)))
       {
          autosave_flush(worker, data, 0, false);
+         content_save_written();
          return true;
       }
 #endif
@@ -2125,6 +2132,7 @@ static bool content_save_image(struct save_file *f, const char *path,
    }
 
    save_file_keep_stat(f, path);
+   content_save_written();
 #ifdef HAVE_THREADS
    autosave_main_written(live, data, len);
 #endif
@@ -2204,6 +2212,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       if ((handle = autosave_flushable(slot, &live)))
       {
          autosave_flush(handle, live.data, 0, false);
+         content_save_written();
          return true;
       }
       /* A worker of the old size still writing: the next check retires
@@ -2291,6 +2300,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
       if (handle)
       {
          autosave_flush(handle, mem_info.data, bits, kept);
+         content_save_written();
          continue;
       }
 #endif
@@ -2507,6 +2517,33 @@ void path_deinit_savefile(void)
 void path_init_savefile_new(void)
 {
    task_save_files = string_list_new();
+   content_savefile_lifetimes++;
+}
+
+unsigned content_savefile_lifetime(void)
+{
+   return content_savefile_lifetimes;
+}
+
+void content_save_written(void)
+{
+   content_save_write_count++;
+}
+
+unsigned content_save_writes(void)
+{
+   return content_save_write_count;
+}
+
+void content_state_fetched(void)
+{
+   content_state_fetch_count++;
+   runloop_savestate_files_changed();
+}
+
+unsigned content_state_fetches(void)
+{
+   return content_state_fetch_count;
 }
 
 void savefile_add(const char *path, unsigned type)
@@ -2551,6 +2588,7 @@ void path_init_savefile_rtc_console(unsigned console,
       task_save_files->elems[i].attr.i = RUNLOOP_CONSOLE_MEMORY(console,
             task_save_files->elems[i].attr.i);
    runloop_state_get_ptr()->savefile_consoles = true;
+   content_savefile_lifetimes++;
 }
 
 bool event_load_save_files_console(unsigned console,
