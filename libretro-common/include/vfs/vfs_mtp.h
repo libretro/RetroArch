@@ -24,6 +24,7 @@ struct vfs_mtp_file;
 
 struct vfs_mtp_dir *vfs_mtp_opendir(const char *path, bool hidden);
 bool vfs_mtp_next(struct vfs_mtp_dir *dir);
+bool vfs_mtp_dir_error(struct vfs_mtp_dir *dir);
 const char *vfs_mtp_name(struct vfs_mtp_dir *dir);
 bool vfs_mtp_is_dir(struct vfs_mtp_dir *dir);
 void vfs_mtp_closedir(struct vfs_mtp_dir *dir);
