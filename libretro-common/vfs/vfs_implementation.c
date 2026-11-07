@@ -7773,14 +7773,22 @@ static bool vfs_native_readdir(libretro_vfs_implementation_dir *rdir)
 {
 #ifdef VFS_HAVE_MTP
    if (rdir->mtp)
-      return vfs_mtp_next(rdir->mtp);
+   {
+      if (vfs_mtp_next(rdir->mtp))
+         return true;
+      rdir->read_error = vfs_mtp_dir_error(rdir->mtp);
+      return false;
+   }
 #endif
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
    {
       struct smbc_dirent *de = retro_vfs_readdir_smb(rdir->smb_handle);
       if (!de)
+      {
+         rdir->read_error = rdir->smb_handle->error;
          return false;
+      }
       rdir->smb_is_dir = (de->type == RETRO_SMB_DIRENT_DIR);
       return true;
    }
@@ -7793,7 +7801,10 @@ static bool vfs_native_readdir(libretro_vfs_implementation_dir *rdir)
    {
       struct nfs_dirent *de = retro_vfs_readdir_nfs(rdir->nfs_handle);
       if (!de)
+      {
+         rdir->read_error = rdir->nfs_handle->error;
          return false;
+      }
       rdir->nfs_name   = de->name;
       rdir->nfs_is_dir = (de->type == RETRO_NFS_DIRENT_DIR);
       return true;
