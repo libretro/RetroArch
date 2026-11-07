@@ -282,6 +282,11 @@ bool core_session_link_interface(unsigned console, void *data)
    return false;
 }
 void video_driver_session_present(void) {}
+/* runloop_path_set_redirect(), which no lane runs */
+struct defaults g_defaults;
+bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
+      void *data)
+{ (void)enum_idx; (void)data; return false; }
 
 char *dir_get_ptr(enum rarch_dir_type type)
 {
@@ -640,6 +645,8 @@ static void test_console_save_paths(void)
    reset(0, false);
    runloop_state.system.info.library_name = "Harness";
    session_pending = 3;
+   /* the load has checked the root: none is made here past one level */
+   CHECK_CONSOLE(path_mkdir(T "/saves"), "console paths: no save folder");
 
    CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/LeafGreen.gba",
             T "/saves", false, false, out)
