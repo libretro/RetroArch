@@ -218,6 +218,9 @@ static bool notice_dir_unchecked;
 static unsigned copies(const char *dir, enum save_backup_reason reason,
       char *newest, size_t len);
 
+static unsigned state_changes;
+void runloop_savestate_files_changed(void) { state_changes++; }
+
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
@@ -7327,6 +7330,18 @@ static void lane_backup_logged(void)
    clean();
 }
 
+/* A state a cloud sync fetched is one more state file change for the
+ * menu's slots, and one the state limit's check tells apart. */
+static void lane_state_fetched(void)
+{
+   unsigned fetches = content_state_fetches();
+   state_changes    = 0;
+   content_state_fetched();
+   CHECK(state_changes == 1, "state_fetched: the slots were not told");
+   CHECK(content_state_fetches() == fetches + 1,
+         "state_fetched: not counted");
+}
+
 /* A session's consoles 0 and 1, BIG bytes of save RAM each */
 #define SAVE_P2 "game (P2).srm"
 static unsigned char session_ram[2][BIG];
@@ -7359,12 +7374,16 @@ static void lane_session_saves(void)
 {
    static unsigned char disk[BIG], ram[BIG];
    size_t i;
+   unsigned lifetime;
    unsigned plain = 0;
 
    session_begin();
    CHECK(!runloop_st.savefile_consoles,
          "session: one console's types read as a session's");
+   lifetime = content_savefile_lifetime();
    path_init_savefile_rtc_console(1, SAVE_P2);
+   CHECK(content_savefile_lifetime() != lifetime,
+         "session: a sync's move cannot tell that its files came up");
    CHECK(runloop_st.savefile_consoles, "session: its types read as plain");
    CHECK(   content_savefile_is_live("GAME (P2).SRM")
          && content_savefile_is_live("game (P2).rtc")
@@ -7545,6 +7564,7 @@ int main(int argc, char **argv)
    LANE(lane_flush_points_sync);
    LANE(lane_flush_points_sync_noworker);
    LANE(lane_flush_in_place_noworker);
+   LANE(lane_state_fetched);
    LANE(lane_session_saves);
    LANE(lane_session_console_gone);
 #ifdef HAVE_THREADS
