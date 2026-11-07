@@ -9,6 +9,8 @@
 #include <retro_timers.h>
 #include <retro_atomic.h>
 #include <queues/task_queue.h>
+#include <vfs/vfs_implementation.h>
+#include <vfs/vfs_implementation_file.h>
 
 /* The sync's own allocations off the content thread */
 static retro_atomic_int_t worker_allocs;
@@ -19,21 +21,8 @@ static void *test_malloc(size_t size)
    return malloc(size);
 }
 
-/* Whether a rename into the backup directory fails as one across
- * volumes does, or out of a SAF tree on Android. */
-static int across_volumes;
-#include <streams/file_stream.h>
-static int test_rename(const char *old_path, const char *new_path)
-{
-   if (across_volumes && strstr(new_path, "cloud_backups"))
-      return -1;
-   return filestream_rename(old_path, new_path);
-}
-
 #define malloc test_malloc
-#define filestream_rename test_rename
 #include "../../../tasks/task_cloudsync.c"
-#undef filestream_rename
 #undef malloc
 
 static const char *directory = "cloudsync_commit_test_files";
@@ -42,6 +31,12 @@ static retro_atomic_int_t off_main, ownership_checks;
 static int live, retired, failures, expect_old, expect_failure, wait_checks;
 static unsigned polls;
 static void *pending_fetch;
+/* 1: moving the save into its backups fails, as across drives;
+ * 2: deleting it fails too; 3: the delete removes it but reports a
+ * failure, as a network drive can */
+static retro_atomic_int_t refuse_move, refused;
+/* syncs of a backup, and how many came before the save was deleted */
+static retro_atomic_int_t backup_syncs, syncs_at_delete;
 
 #define CHECK(c) do { if (!(c)) { \
    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
@@ -60,6 +55,41 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
 }
 settings_t *config_get_ptr(void) { return NULL; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
+int __real_filestream_rename(const char *old_path, const char *new_path);
+int __wrap_filestream_rename(const char *old_path, const char *new_path)
+{
+   if (     retro_atomic_load_relaxed_int(&refuse_move)
+         && string_is_equal(old_path, local_path))
+   {
+      retro_atomic_inc_int(&refused);
+      return -1;
+   }
+   return __real_filestream_rename(old_path, new_path);
+}
+int __real_filestream_delete(const char *path);
+int __wrap_filestream_delete(const char *path)
+{
+   if (     string_is_equal(path, local_path)
+         && retro_atomic_load_relaxed_int(&syncs_at_delete) < 0)
+      retro_atomic_store_relaxed_int(&syncs_at_delete,
+            retro_atomic_load_relaxed_int(&backup_syncs));
+   if (     retro_atomic_load_relaxed_int(&refuse_move) >= 2
+         && string_is_equal(path, local_path))
+   {
+      if (retro_atomic_load_relaxed_int(&refuse_move) == 3)
+         __real_filestream_delete(path);
+      return -1;
+   }
+   return __real_filestream_delete(path);
+}
+int __real_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream);
+int __wrap_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
+{
+   if (     stream && stream->orig_path
+         && strstr(stream->orig_path, SAVE_BACKUPS_CORE_CLOUD_SYNC))
+      retro_atomic_inc_int(&backup_syncs);
+   return __real_retro_vfs_file_sync_impl(stream);
+}
 bool content_savefile_is_live(const char *path)
 {
    retro_atomic_inc_int(&ownership_checks);
@@ -99,6 +129,14 @@ static void add(cloud_manifest_t *list, const char *path, const char *hash)
    size_t at = list->size;
    cloud_manifest_append(list, path, "saves/save.srm", NULL);
    list->list[at].hash = hash ? strdup(hash) : NULL;
+}
+
+static struct tcs_root *test_roots(const char *saves, const char *states)
+{
+   struct tcs_root roots[] = { { "saves", NULL }, { "states", NULL } };
+   roots[0].path = saves;
+   roots[1].path = states;
+   return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
 }
 
 static bool holds(const char *path, const char *text)
@@ -145,13 +183,17 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    unsigned i;
    char manifest[160], backup_dir[160];
    struct dir_listing *backups;
-   struct tcs_root root = { "saves", NULL };
+   int mode = retro_atomic_load_relaxed_int(&refuse_move);
+   /* a save that can't be deleted is kept, its copy undone */
+   bool keep = mode == 2;
    retired = 0;
    live = 0;
-   expect_old = owned;
-   expect_failure = 0;
+   expect_old = owned || keep;
+   expect_failure = keep;
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
+   retro_atomic_store_relaxed_int(&backup_syncs, 0);
+   retro_atomic_store_relaxed_int(&syncs_at_delete, -1);
    CHECK(filestream_write_file(local_path, "old", 3));
    st->server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
    st->local_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
@@ -159,9 +201,10 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
    st->updated_local_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
    st->destructive = destructive;
-   root.path = directory;
-   st->dirlist = task_cloud_sync_copy_roots(&root, 1);
-   strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+   st->dirlist = test_roots(directory, NULL);
+   snprintf(st->dir_core_assets, sizeof(st->dir_core_assets), "%s/assets",
+         directory);
+   CHECK(path_mkdir(st->dir_core_assets));
    add(st->server_manifest, NULL, deletion ? NULL : "new");
    add(st->local_manifest, NULL, "old");
    add(st->current_manifest, local_path, "old");
@@ -198,6 +241,11 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    CHECK(retired == 1);
    CHECK(retro_atomic_load_relaxed_int(&off_main) == 0);
    CHECK(retro_atomic_load_relaxed_int(&ownership_checks) > 0);
+   /* a rename is not synced; a copy is, before the save goes */
+   if (!mode)
+      CHECK(retro_atomic_load_relaxed_int(&backup_syncs) == 0);
+   else
+      CHECK(retro_atomic_load_relaxed_int(&syncs_at_delete) > 0);
    if (expect_old)
       CHECK(holds(local_path, "old"));
    else if (!deletion)
@@ -205,27 +253,38 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    else
       CHECK(!path_is_valid(local_path));
    CHECK(!path_is_valid(fetching_path));
-   snprintf(backup_dir, sizeof(backup_dir), "%s/cloud_backups/saves", directory);
+   snprintf(backup_dir, sizeof(backup_dir), "%s/backups/cloud-sync/saves", directory);
    backups = dir_paths_new(backup_dir, NULL, false, false, true, true);
    if (!destructive && !expect_old)
    {
       CHECK(backups && backups->size == 1);
       if (backups && backups->size)
+      {
+         struct save_backup_name name;
          CHECK(holds(backups->entries[0].name, "old"));
+         CHECK(save_backups_parse(path_basename(backups->entries[0].name), &name)
+               && name.reason == (deletion
+                  ? SAVE_BACKUP_DELETED : SAVE_BACKUP_REPLACED));
+      }
    }
    else
       CHECK(!backups || backups->size == 0);
+   snprintf(backup_dir, sizeof(backup_dir), "%s/assets/cloud_backups", directory);
+   CHECK(!path_is_valid(backup_dir));
    if (backups)
    {
-      for (i = 0; i < backups->size; i++)
-         filestream_delete(backups->entries[i].name);
+      /* left in place, copies would pile up over the mode's syncs */
+      if (!keep)
+         for (i = 0; i < backups->size; i++)
+            filestream_delete(backups->entries[i].name);
       dir_listing_free(backups);
    }
    task_queue_deinit();
    filestream_delete(local_path);
-   snprintf(manifest, sizeof(manifest), "%s/manifest.local", directory);
+   snprintf(manifest, sizeof(manifest), "%s/assets/manifest.local", directory);
    filestream_delete(manifest);
-   snprintf(manifest, sizeof(manifest), "%s/manifest.local.roots", directory);
+   snprintf(manifest, sizeof(manifest), "%s/assets/manifest.local.roots",
+         directory);
    filestream_delete(manifest);
 }
 
@@ -253,6 +312,84 @@ static void wait_lane(bool threaded)
    task_queue_wait(sync_pending, st);
    CHECK(retired == 1);
    task_queue_deinit();
+}
+
+/* Two backups of one key in one second are told apart by number; with
+ * no synced save folder they go under the core assets' cloud_backups. */
+static void backup_location_lane(void)
+{
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   struct cloud_file item = {0};
+   struct dir_listing *list = NULL;
+   struct save_backup_name a, b;
+   char dir[256];
+   unsigned i, tries;
+   item.key  = (char*)"saves/Snes9x/save.srm";
+   item.path = local_path;
+   st->dirlist = test_roots(directory, NULL);
+   snprintf(st->dir_core_assets, sizeof(st->dir_core_assets), "%s/assets",
+         directory);
+   snprintf(dir, sizeof(dir), "%s/backups/cloud-sync/saves/Snes9x", directory);
+   for (tries = 0; tries < 3; tries++)
+   {
+      time_t start = time(NULL);
+      for (i = 0; i < 2; i++)
+      {
+         CHECK(filestream_write_file(local_path, i ? "two" : "one", 3));
+         CHECK(task_cloud_sync_backup_file(st, &item, SAVE_BACKUP_REPLACED));
+         CHECK(!path_is_valid(local_path));
+      }
+      list = dir_paths_new(dir, NULL, false, false, false, false);
+      if (time(NULL) == start)
+         break;
+      /* the clock turned between the two: again */
+      for (i = 0; list && i < list->size; i++)
+         filestream_delete(list->entries[i].name);
+      dir_listing_free(list);
+      list = NULL;
+   }
+   CHECK(list && list->size == 2);
+   if (list && list->size == 2)
+   {
+      dir_paths_sort(list, true);
+      CHECK(save_backups_parse(path_basename(list->entries[0].name), &a));
+      CHECK(save_backups_parse(path_basename(list->entries[1].name), &b));
+      CHECK(a.reason == SAVE_BACKUP_REPLACED && b.reason == SAVE_BACKUP_REPLACED);
+      CHECK(!memcmp(a.time, b.time, sizeof(a.time)));
+      CHECK(a.seq == 1 && b.seq == 2);
+      CHECK(!strncmp(path_basename(list->entries[0].name) + a.core_off,
+               "cloud-sync", a.core_len) && a.core_len == 10);
+      CHECK(holds(list->entries[0].name, "one"));
+      CHECK(holds(list->entries[1].name, "two"));
+   }
+   for (i = 0; list && i < list->size; i++)
+      filestream_delete(list->entries[i].name);
+   dir_listing_free(list);
+
+   free(st->dirlist);
+   st->dirlist = test_roots(NULL, NULL);
+   CHECK(filestream_write_file(local_path, "three", 5));
+   CHECK(task_cloud_sync_backup_file(st, &item, SAVE_BACKUP_DELETED));
+   snprintf(dir, sizeof(dir), "%s/assets/cloud_backups/saves/Snes9x", directory);
+   list = dir_paths_new(dir, NULL, false, false, false, false);
+   CHECK(list && list->size == 1);
+   if (list && list->size == 1)
+   {
+      CHECK(save_backups_parse(path_basename(list->entries[0].name), &a)
+            && a.reason == SAVE_BACKUP_DELETED);
+      CHECK(holds(list->entries[0].name, "three"));
+      filestream_delete(list->entries[0].name);
+   }
+   dir_listing_free(list);
+   path_rmdir(dir);
+   snprintf(dir, sizeof(dir), "%s/assets/cloud_backups/saves", directory);
+   path_rmdir(dir);
+   snprintf(dir, sizeof(dir), "%s/assets/cloud_backups", directory);
+   path_rmdir(dir);
+   snprintf(dir, sizeof(dir), "%s/assets", directory);
+   path_rmdir(dir);
+   free(st->dirlist);
+   free(st);
 }
 
 static const char *walk_files[] = {
@@ -390,6 +527,7 @@ static void park_lane(void)
 int main(void)
 {
    unsigned t;
+   int m;
    retro_atomic_int_init(&off_main, 0);
    retro_atomic_int_init(&ownership_checks, 0);
    retro_atomic_int_init(&worker_allocs, 0);
@@ -412,11 +550,20 @@ int main(void)
       lane(t != 0, false, true, false);
       lane(t != 0, true, true, false);
       lane(t != 0, true, false, false);
-      across_volumes = 1;
-      lane(t != 0, false, false, false);
-      lane(t != 0, true, false, false);
-      across_volumes = 0;
    }
+   /* across drives the move is a copy, then the delete */
+   for (m = 1; m <= 3; m++)
+   {
+      retro_atomic_store_relaxed_int(&refuse_move, m);
+      for (t = 0; t < 2; t++)
+      {
+         lane(t != 0, false, false, false);
+         lane(t != 0, true, false, false);
+      }
+   }
+   retro_atomic_store_relaxed_int(&refuse_move, 0);
+   CHECK(retro_atomic_load_relaxed_int(&refused) == 12);
+   backup_location_lane();
    walk_lane();
    puts(failures ? "FAIL cloudsync_commit_test" : "PASS cloudsync_commit_test");
    return failures ? 1 : 0;
