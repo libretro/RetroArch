@@ -2592,6 +2592,7 @@ void path_deinit_savefile(void)
    free(save_file_slots);
    save_file_slots     = NULL;
    save_file_slots_num = 0;
+   content_savefile_lifetimes++;
 }
 
 void path_init_savefile_new(void)
