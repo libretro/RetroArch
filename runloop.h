@@ -1306,8 +1306,10 @@ core_option_manager_t *runloop_core_options_new(const void *defs,
 
 /* Console @console's save names as a single game of @content_path would
  * have them from @save_root; a name console 0 or a lower console has
- * takes the console's suffix. Reads no settings. False when the save
- * folder cannot be made, or the suffixed name is taken too. */
+ * takes the console's suffix. Reads no settings. With no root to save in
+ * no folder is made, and the names are the root's. False when the
+ * console's own folder cannot be made in one, or the suffixed name is
+ * taken too. */
 bool runloop_path_console_save(unsigned console, const char *content_path,
       const char *save_root, bool sort_by_content, bool sort_by_core,
       runloop_console_save_t *out);
@@ -1466,6 +1468,19 @@ bool runloop_get_replay_path(char *path, size_t len, int slot);
 void runloop_state_free(runloop_state_t *runloop_st);
 
 void runloop_path_set_redirect(settings_t *settings, const char *a, const char *b);
+
+enum runloop_save_root
+{
+   RUNLOOP_SAVE_ROOT_CONFIGURED = 0,
+   RUNLOOP_SAVE_ROOT_FALLBACK,
+   RUNLOOP_SAVE_ROOT_NONE
+};
+
+/* The folder to save in for a configured save or state root ("" is
+ * the default @def): the configured one, made when only it is missing;
+ * else @def for this session; NONE when neither can be used. */
+enum runloop_save_root runloop_save_root_check(char *s, size_t len,
+      const char *configured, const char *def);
 
 void runloop_path_set_special(const char *const *argv, unsigned num_content);
 

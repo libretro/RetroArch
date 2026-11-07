@@ -8785,6 +8785,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    char* libretro_video_filter_directory           = NULL;
    char* libretro_video_shader_directory           = NULL;
    static bool first_load                          = true;
+   bool save_dir_missing                           = false;
    unsigned msg_color                              = 0;
    char override_username[sizeof(settings->paths.username)];
    bool override_username_set                      = false;
@@ -9619,7 +9620,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
                sizeof(runloop_st->name.savefile));
       }
       else
+      {
          RARCH_WARN("[Config] \"savefile_directory\" is not a directory, ignoring...\n");
+         save_dir_missing = true;
+      }
    }
 
    if (    !without_overrides
@@ -9647,8 +9651,16 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          core_session_names();
       }
       else
+      {
          RARCH_WARN("[Config] \"savestate_directory\" is not a directory, ignoring...\n");
+         save_dir_missing = true;
+      }
    }
+#ifdef HAVE_CLOUDSYNC
+   /* Until a content load checks the folders again */
+   if (!without_overrides)
+      task_cloud_sync_set_paused(save_dir_missing);
+#endif
 
    config_read_keybinds_conf(conf);
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
