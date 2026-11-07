@@ -88,6 +88,7 @@ void verbosity_disable(void) { }
 void verbosity_set_log_level(unsigned level) { }
 void video_views_xr_reset(video_screen_xr_t *screens, unsigned count) { }
 void video_views_xr_normalize(video_screen_xr_t *screen) { }
+void dir_clear(enum rarch_dir_type type) { *dir_get_ptr(type) = '\0'; }
 
 static settings_t settings;
 static int failures = 0;

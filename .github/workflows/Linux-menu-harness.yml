@@ -835,7 +835,8 @@ jobs:
              --lane cut_copy_old_core --lane recovery_announced \
              --lane state_load_copy \
              --lane changed_elsewhere \
-             --lane nosave_netplay_disconnect --lane flush_points
+             --lane nosave_netplay_disconnect --lane flush_points \
+             --lane config_keeps_folder
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
