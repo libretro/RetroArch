@@ -50,6 +50,9 @@ void RARCH_ERR(const char *fmt, ...)  { (void)fmt; }
 bool verbosity_is_enabled(void)       { return false; }
 settings_t *config_get_ptr(void)      { return NULL; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
+bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
+      void *data) { (void)enum_idx; (void)data; return false; }
+uint32_t runloop_get_flags(void) { return 0; }
 bool content_savefile_is_live(const char *path) { (void)path; return false; }
 void task_window_progress_cb(retro_task_t *task) { (void)task; }
 size_t fill_pathname_application_special(char *s, size_t len,

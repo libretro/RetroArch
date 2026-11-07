@@ -106,6 +106,9 @@ bool verbosity_is_enabled(void)       { return false; }
 static settings_t *test_settings;
 settings_t *config_get_ptr(void)      { return test_settings; }
 char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
+bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
+      void *data) { (void)enum_idx; (void)data; return false; }
+uint32_t runloop_get_flags(void) { return 0; }
 /* The file a running core owns, if any. */
 static char live_path[256];
 bool content_savefile_is_live(const char *path)

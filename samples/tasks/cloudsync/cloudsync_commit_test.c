@@ -159,7 +159,16 @@ void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
 settings_t *config_get_ptr(void) { return NULL; }
-char *dir_get_ptr(enum rarch_dir_type type) { (void)type; return NULL; }
+/* The save directory, and whether the command line or an override set it */
+static char *save_dir;
+static bool save_dir_set, overridden;
+char *dir_get_ptr(enum rarch_dir_type type)
+{ return type == RARCH_DIR_SAVEFILE ? save_dir : NULL; }
+bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
+      void *data)
+{ (void)data; return save_dir_set && enum_idx == RARCH_OVERRIDE_SETTING_SAVE_PATH; }
+uint32_t runloop_get_flags(void)
+{ return overridden ? RUNLOOP_FLAG_OVERRIDES_ACTIVE : 0; }
 /* A save the running core has, besides */
 static const char *live_path;
 static const char *recorded_to;
@@ -259,6 +268,9 @@ bool cloud_sync_read(const char *path, const char *file,
 enum { SERVER_AWAY = 0, SERVER_REFUSES, SERVER_OK };
 static int server;
 static char sent[256], deleted[256];
+/* The journal as the last upload was asked for, where that is wanted */
+static char noted[512];
+static bool want_noted;
 /* The version each upload of a save was to replace; the one the server
  * names for what it stored; and the save it refuses as not that version */
 static char asked[256];
@@ -279,6 +291,16 @@ bool cloud_sync_update(const char *path, RFILE *file,
       return false;
    if (strcmp(path, CLOUD_SYNC_SERVER_MANIFEST))
    {
+      if (want_noted)
+      {
+         char    journal[160];
+         void   *buf = NULL;
+         int64_t len = 0;
+         snprintf(journal, sizeof(journal), "%s/" CS_JOURNAL_FILENAME, directory);
+         CHECK(filestream_read_file(journal, &buf, &len));
+         strlcpy(noted, buf ? (char*)buf : "", sizeof(noted));
+         free(buf);
+      }
       strlcat(sent, path, sizeof(sent));
       strlcat(sent, " ", sizeof(sent));
       asked_for(asked, sizeof(asked), path, version);
@@ -655,6 +677,7 @@ static void diff_done(retro_task_t *task, void *data, void *ud, const char *erro
    task_cloud_sync_fold_manifest_adds(st);
    if (st->updated_server_manifest)
    {
+      task_cloud_sync_forget_root(st->updated_local_manifest, CS_RECORD, NULL);
       check_manifest((const char*)ud, st->updated_server_manifest, want_server);
       check_manifest((const char*)ud, st->updated_local_manifest, want_local);
    }
@@ -730,6 +753,10 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
 
 /* What a sync that was cut off had sent */
 static const struct entry *journaled;
+/* Which directory is synced, and whether the local manifest is the one
+ * the last sync wrote */
+static const char *synced = "disk";
+static bool        wrote;
 
 /* Syncs the files under directory/disk as "saves" */
 /* What the local manifest says of every file's size and date */
@@ -745,20 +772,24 @@ static void diff(const char *name, const struct entry *on_server,
 {
    unsigned i;
    char root_path[160], manifest[160];
-   struct tcs_root root    = { "saves", NULL };
+   static settings_t settings;
    retro_task_t *task      = task_init();
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
-   snprintf(root_path, sizeof(root_path), "%s/disk", directory);
-   root.path               = root_path;
-   st->dirlist             = task_cloud_sync_copy_roots(&root, 1);
+   snprintf(root_path, sizeof(root_path), "%s/%s", directory, synced);
+   save_dir                = root_path;
+   settings.bools.cloud_sync_sync_save_files = true;
+   st->dirlist             = task_cloud_sync_directory_map_new(&settings);
    st->server_unlisted     = unlisted != NULL;
    if (!unlisted)
       st->server_manifest  = manifest_of(on_server);
-   st->local_manifest      = manifest_of(on_local);
-   for (i = 0; known_mtime && i < st->local_manifest->size; i++)
+   if (on_local)
    {
-      st->local_manifest->list[i].bytes = known_bytes;
-      st->local_manifest->list[i].mtime = known_mtime;
+      st->local_manifest = manifest_of(on_local);
+      for (i = 0; known_mtime && i < st->local_manifest->size; i++)
+      {
+         st->local_manifest->list[i].bytes = known_bytes;
+         st->local_manifest->list[i].mtime = known_mtime;
+      }
    }
    if (journaled)
    {
@@ -774,7 +805,9 @@ static void diff(const char *name, const struct entry *on_server,
    st->local_date          = synced_at;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
-   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
+   retro_atomic_int_init(&st->phase, on_local
+         ? CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST
+         : CLOUD_SYNC_PHASE_READ_LOCAL_MANIFEST);
    st->cb                  = diff_done;
    st->cb_data             = (void*)name;
    retired                 = 0;
@@ -802,7 +835,8 @@ static void diff(const char *name, const struct entry *on_server,
    CHECK(retired == 1);
    task_queue_deinit();
    snprintf(manifest, sizeof(manifest), "%s/manifest.local", directory);
-   filestream_delete(manifest);
+   if (!wrote)
+      filestream_delete(manifest);
    snprintf(manifest, sizeof(manifest), "%s/%s", directory, CLOUD_SYNC_SERVER_MANIFEST);
    filestream_delete(manifest);
 }
@@ -810,7 +844,7 @@ static void diff(const char *name, const struct entry *on_server,
 static void put(const char *name, const char *text)
 {
    char path[160], dir[160];
-   snprintf(path, sizeof(path), "%s/disk/%s", directory, name);
+   snprintf(path, sizeof(path), "%s/%s/%s", directory, synced, name);
    fill_pathname_basedir(dir, path, sizeof(dir));
    path_mkdir(dir);
    if (text)
@@ -1218,6 +1252,192 @@ static void emptied_folder_lanes(void)
    put("a.srm", NULL);
    put("b.srm", NULL);
    put("c.srm", NULL);
+}
+
+/* Another directory than at the last sync, with an older copy of one file
+ * and without the other */
+static void moved_lanes(void)
+{
+   static const struct entry both[]    = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_only[]  = {
+      { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry unknown[] = { { "saves/a.srm", ONE },
+      { "saves/b.srm", TWO }, { "sync-root/states", ONE }, { NULL, NULL } };
+   static const struct stored files[]  = {
+      { "saves/a.srm", "one" }, { "saves/b.srm", "two" }, { NULL, NULL } };
+   char one[33], other[33];
+   int i;
+
+   server = SERVER_OK;
+   served = files;
+   put("a.srm", "one");
+   put("b.srm", "two");
+   wrote  = true;
+   WANT(both, both, false);
+   diff("moved, before", both, both, 0);
+
+   synced = "other";
+   put("a.srm", "new");
+   WANT(both, b_only, true);
+   diff("moved", both, NULL, 0);
+   CHECK(!*sent && !*deleted && fetches == 1);
+   /* and synced from there as any from then on */
+   put("a.srm", "one");
+   {
+      static const struct entry b_gone[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", "" }, { NULL, NULL } };
+      WANT(both, both, false);
+      diff("moved, settled", both, NULL, 0);
+      CHECK(!*sent && !fetches);
+      put("b.srm", NULL);
+      WANT(b_gone, b_gone, false);
+      wrote = false;
+      diff("moved, a delete there", both, NULL, 0);
+      CHECK(!strcmp(deleted, "saves/b.srm "));
+   }
+
+   /* Nobody recorded where this one was */
+   put("a.srm", "new");
+   WANT(both, b_only, true);
+   diff("moved, not known from where", both, unknown, 0);
+   CHECK(!*sent && !*deleted && fetches == 1);
+   /* An older version's manifest: as it was synced then */
+   put("a.srm", "one");
+   put("b.srm", "two");
+   WANT(both, both, false);
+   diff("moved, no record", both, both, 0);
+
+   /* A sync that got no answer, and left no manifest either, has noted what
+    * it sent: this device's own from the same directory, and from another
+    * no more than any file there */
+   for (i = 0; i < 2; i++)
+   {
+      static const struct entry a_new[] = {
+         { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { NULL, NULL } };
+      static const struct entry a_two[] = {
+         { "saves/a.srm", TWO }, { "saves/b.srm", TWO }, { NULL, NULL } };
+      synced = "disk";
+      put("a.srm", "new");
+      put("b.srm", "two");
+      server = SERVER_REFUSES;
+      WANT(both, both, true);
+      diff("moved, no answer", both, both, 0);
+      server = SERVER_OK;
+      if (i)
+         synced = "other";
+      put("a.srm", "two");
+      if (i)
+         WANT(a_new, b_only, true);
+      else
+         WANT(a_two, a_two, false);
+      diff(i ? "moved, its notes" : "moved, notes of the same", a_new, NULL, 0);
+      CHECK(!strcmp(sent, i ? "" : "saves/a.srm ") && !*deleted && !fetches);
+   }
+   /* Written anew with an older note and cut off at the first directory: no
+    * note is left that does not say where it is from */
+   synced = "disk";
+   put("a.srm", "new");
+   server = SERVER_REFUSES;
+   wrote  = true;
+   WANT(both, both, true);
+   diff("moved, one note", both, both, 0);
+   put("b.srm", "new");
+   wrote      = false;
+   want_noted = true;
+   diff("moved, two notes", both, NULL, 0);
+   want_noted = false;
+   server     = SERVER_OK;
+   {
+      static const struct entry a_new[] = {
+         { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { NULL, NULL } };
+      char  path[160];
+      char *cut = strstr(noted, " " CS_RECORD);
+      CHECK(cut && strstr(noted, " saves/a.srm\n") && strstr(noted, " saves/b.srm\n"));
+      while (cut && cut > noted && cut[-1] != '\n')
+         cut--;
+      snprintf(path, sizeof(path), "%s/" CS_JOURNAL_FILENAME, directory);
+      filestream_delete(path);
+      if (cut && cut > noted)
+         CHECK(filestream_write_file(path, noted, cut - noted));
+      synced = "other";
+      put("a.srm", "two");
+      put("b.srm", "two");
+      WANT(a_new, b_only, true);
+      diff("moved, notes cut off", a_new, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+   }
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   synced = "disk";
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   served = NULL;
+
+   task_cloud_sync_dir_id(one, "/x/saves");
+   task_cloud_sync_dir_id(other, "/x/saves/");
+   CHECK(!strcmp(one, other));
+   task_cloud_sync_dir_id(other, "/x/save");
+   CHECK(strcmp(one, other));
+}
+
+/* A directory of this run or of this game only is left out */
+static void temporary_lanes(void)
+{
+   static const struct entry both[]  = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry a_new[] = {
+      { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   int i;
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "two");
+   wrote  = true;
+   WANT(both, both, false);
+   diff("temporary, before", both, both, 0);
+
+   synced = "other";
+   put("c.srm", "new");
+   for (i = 0; i < 2; i++)
+   {
+      save_dir_set = !i;
+      overridden   = i;
+      WANT(both, both, false);
+      diff(i ? "temporary, an override" : "temporary, the command line",
+            both, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+   }
+   put("c.srm", NULL);
+
+   /* The other one is where it was; a flag alone leaves nothing out */
+   synced = "disk";
+   put("a.srm", "new");
+   WANT(a_new, a_new, false);
+   diff("temporary, the same directory", both, NULL, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted && !fetches);
+   overridden = false;
+   wrote      = false;
+   WANT(a_new, a_new, false);
+   diff("temporary, after", a_new, NULL, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+
+   /* An older version's manifest does not say that it is another: what is
+    * not there is no delete */
+   synced       = "other";
+   save_dir_set = true;
+   put("a.srm", "one");
+   {
+      static const struct entry a_only[] = { { "saves/a.srm", ONE }, { NULL, NULL } };
+      WANT(both, a_only, true);
+      diff("temporary, no record", both, both, 0);
+      CHECK(!*sent && !*deleted && fetches == 1);
+   }
+   put("a.srm", NULL);
+   save_dir_set = false;
+   synced       = "disk";
 }
 
 /* A server without a manifest is asked for the files themselves */
@@ -2888,6 +3108,8 @@ int main(void)
    lineage_lanes();
    emptied_lanes();
    emptied_folder_lanes();
+   moved_lanes();
+   temporary_lanes();
    full_disk_lanes();
    recording_lane();
    memory_lanes();
