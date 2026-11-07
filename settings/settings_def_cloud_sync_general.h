@@ -29,12 +29,12 @@ S_BOOL(cloud_sync_sync_save_files, CLOUD_SYNC_SYNC_SAVE_FILES,
       "cloud_sync_sync_save_files",
       true, SD_FLAG_NONE, 0, 0,
       "Sync: Save Files",
-      "When enabled, save files will be synced to cloud.")
+      "When enabled, the save folder set in the main configuration is synced to cloud; a folder set by an override or the command line is not.")
 S_BOOL(cloud_sync_sync_save_states, CLOUD_SYNC_SYNC_SAVE_STATES,
       "cloud_sync_sync_save_states",
       true, SD_FLAG_NONE, 0, 0,
       "Sync: Save States",
-      "When enabled, save states will be synced to cloud.")
+      "When enabled, the state folder set in the main configuration is synced to cloud; a folder set by an override or the command line is not.")
 #endif
 /* Descriptor and configuration rows are #ifdef HAVE_CLOUDSYNC; the string
  * tables always carry this row via the strings pass. */

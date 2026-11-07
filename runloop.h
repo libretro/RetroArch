@@ -1543,6 +1543,12 @@ void runloop_save_root_set_config(const char *path);
  * no content or core folder right under a root takes one */
 bool runloop_save_dir_name_reserved(const char *name);
 
+#ifdef HAVE_CLOUDSYNC
+/* Cloud sync, which walks only the main config's save and state
+ * folders, is paused while one is set but is not a directory. */
+void runloop_save_base_check(void);
+#endif
+
 void runloop_path_set_special(const char *const *argv, unsigned num_content);
 
 void runloop_path_set_session_names(const char *const *roms,
