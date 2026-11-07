@@ -1654,8 +1654,8 @@ static bool task_cloud_sync_hash_step(tcs_hash_t *h, uint8_t *buf,
  * over several runs of the handler instead of holding up one - the
  * frame loop's, with Threaded Tasks off. True once the diff step can
  * run: the hash is in ->hash, or there is no current file, or it
- * could not be opened and the step that needs it will find that out
- * itself. False when the budget ran out first. */
+ * could not be opened or read and the step that needs it will find that
+ * out itself. False when the budget ran out first. */
 static bool task_cloud_sync_hash_current(task_cloud_sync_state_t *sync_state,
       nbio_budget_t *b)
 {
@@ -2165,8 +2165,12 @@ static void task_cloud_sync_move_finish(task_cloud_sync_state_t *sync_state,
    {
       task_cloud_sync_moved_away(mv->key);
       if (!fetch_state)
+      {
+         task_cloud_sync_add_to_updated_manifest(sync_state, mv->key,
+               NULL, true);
          task_cloud_sync_add_to_updated_manifest(sync_state, mv->key,
                server_hash, false);
+      }
       else if (task_cloud_sync_fetch_place(fetch_state, mv->key,
                mv->fetching))
          task_cloud_sync_fetched(sync_state, fetch_state->server_file,
@@ -2635,8 +2639,12 @@ static void task_cloud_sync_resolve_conflict(
       if (!string_is_empty(CS_FILE_HASH(server_file)))
          task_cloud_sync_fetch_server_file(sync_state);
       else if (task_cloud_sync_delete_current_file(sync_state))
+      {
+         task_cloud_sync_add_to_updated_manifest(sync_state,
+               CS_FILE_KEY(server_file), NULL, true);
          task_cloud_sync_add_to_updated_manifest(sync_state,
                CS_FILE_KEY(server_file), CS_FILE_HASH(server_file), false);
+      }
    }
    else
    {
@@ -2840,7 +2848,10 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
    else if (!string_is_empty(CS_FILE_HASH(server_file)))
       task_cloud_sync_fetch_server_file(sync_state);
    else if (task_cloud_sync_delete_current_file(sync_state))
+   {
+      task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file), NULL, true);
       task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file), CS_FILE_HASH(server_file), false);
+   }
 }
 
 static void task_cloud_sync_delete_cb(void *user_data, const char *path, bool success, RFILE *file)
