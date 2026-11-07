@@ -23,6 +23,7 @@ struct mtp_entry
 struct vfs_mtp_dir
 {
    struct mtp_entry *first, *current;
+   bool error;
 };
 
 /* Do not require WPD, Vista shell exports or a version helper DLL.
@@ -289,6 +290,11 @@ bool vfs_mtp_next(struct vfs_mtp_dir *dir)
    return dir->current != NULL;
 }
 
+bool vfs_mtp_dir_error(struct vfs_mtp_dir *dir)
+{
+   return dir->error;
+}
+
 const char *vfs_mtp_name(struct vfs_mtp_dir *dir)
 {
    return dir->current ? dir->current->name : NULL;
@@ -326,7 +332,8 @@ struct vfs_mtp_dir *vfs_mtp_opendir(const char *path, bool hidden)
       if (items)
       {
          LPITEMIDLIST id;
-         while (dir && IEnumIDList_Next(items, 1, &id, NULL) == S_OK)
+         HRESULT next = S_FALSE;
+         while (dir && (next = IEnumIDList_Next(items, 1, &id, NULL)) == S_OK)
          {
             struct mtp_entry *item = mtp_describe(folder, id, !path[6]);
             if (item)
@@ -336,6 +343,9 @@ struct vfs_mtp_dir *vfs_mtp_opendir(const char *path, bool hidden)
             }
             CoTaskMemFree(id);
          }
+         /* S_FALSE is the end; anything else cut the listing short. */
+         if (dir && next != S_FALSE)
+            dir->error = true;
          IEnumIDList_Release(items);
       }
       IShellFolder_Release(folder);

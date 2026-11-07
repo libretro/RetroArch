@@ -63,6 +63,7 @@
 #define STATUS_MORE_PROCESSING_REQUIRED 0xc0000016
 #define STATUS_END_OF_FILE              0xc0000011
 #define STATUS_NO_MORE_FILES            0x80000006
+#define STATUS_NO_SUCH_FILE             0xc000000f
 #define STATUS_OBJECT_NAME_NOT_FOUND    0xc0000034
 #define STATUS_OBJECT_NAME_COLLISION    0xc0000035
 #define STATUS_OBJECT_PATH_NOT_FOUND    0xc000003a
@@ -3283,7 +3284,9 @@ static int rsmb_query_dir(struct rsmb_ctx *c, struct rsmb_dir *d)
    smb_put16(b + 32, '*');
    if (rsmb_call(c, 34, &r, &rlen, 0) != 0)
       return -1;
-   if (c->status == STATUS_NO_MORE_FILES)
+   /* an empty folder may answer its first query with NO_SUCH_FILE */
+   if (     c->status == STATUS_NO_MORE_FILES
+         || (c->status == STATUS_NO_SUCH_FILE && !d->buf_len))
    {
       d->done = 1;
       return 0;
