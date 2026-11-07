@@ -20,7 +20,7 @@ void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 static bool     fe_threaded;
 static bool     fe_mutes[2];
 static unsigned fe_language;
-static char     fe_dirs[RARCH_DIR_SAVESTATE + 1 > 8 ? RARCH_DIR_SAVESTATE + 1 : 8][DIR_MAX_LENGTH];
+static char     fe_dirs[RARCH_DIR_SAVESTATE_CONFIGURED + 1][DIR_MAX_LENGTH];
 static unsigned fe_writes;
 
 bool *audio_get_bool_ptr(enum audio_action action)
@@ -240,8 +240,11 @@ int main(void)
    fe_mutes[0] = true;
    fe_mutes[1] = true;
    fe_language = 5;
-   strlcpy(fe_dirs[RARCH_DIR_SAVEFILE],  "/saves",  sizeof(fe_dirs[0]));
-   strlcpy(fe_dirs[RARCH_DIR_SAVESTATE], "/states", sizeof(fe_dirs[0]));
+   /* The folders in use stand in for configured ones that are gone */
+   strlcpy(fe_dirs[RARCH_DIR_SAVEFILE],  "/used_saves",  sizeof(fe_dirs[0]));
+   strlcpy(fe_dirs[RARCH_DIR_SAVESTATE], "/used_states", sizeof(fe_dirs[0]));
+   strlcpy(fe_dirs[RARCH_DIR_SAVEFILE_CONFIGURED],  "/saves",  sizeof(fe_dirs[0]));
+   strlcpy(fe_dirs[RARCH_DIR_SAVESTATE_CONFIGURED], "/states", sizeof(fe_dirs[0]));
    strlcpy(rec->output_dir, "/rec_out", sizeof(rec->output_dir));
    strlcpy(rec->config_dir, "/rec_cfg", sizeof(rec->config_dir));
    fe_writes = 0;
@@ -252,8 +255,10 @@ int main(void)
    expect(fe_threaded == !DEFAULT_VIDEO_THREADED, "the save reset the threaded flag");
    expect(fe_mutes[0] && fe_mutes[1], "the save unmuted");
    expect(fe_language == 5, "the save reset the language");
-   expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/saves"), "the save cleared the save directory");
-   expect(!strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/states"), "the save cleared the state directory");
+   expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE], "/used_saves"), "the save cleared the save directory");
+   expect(!strcmp(fe_dirs[RARCH_DIR_SAVESTATE], "/used_states"), "the save cleared the state directory");
+   expect(!strcmp(fe_dirs[RARCH_DIR_SAVEFILE_CONFIGURED], "/saves"), "the save cleared the configured save directory");
+   expect(!strcmp(fe_dirs[RARCH_DIR_SAVESTATE_CONFIGURED], "/states"), "the save cleared the configured state directory");
    expect(!strcmp(rec->output_dir, "/rec_out"), "the save cleared the recording directory");
    expect(!strcmp(rec->config_dir, "/rec_cfg"), "the save cleared the recording config directory");
 
@@ -271,8 +276,8 @@ int main(void)
    fe_mutes[0] = false;
    fe_mutes[1] = false;
    fe_language = 0;
-   *fe_dirs[RARCH_DIR_SAVEFILE]  = '\0';
-   *fe_dirs[RARCH_DIR_SAVESTATE] = '\0';
+   *fe_dirs[RARCH_DIR_SAVEFILE_CONFIGURED]  = '\0';
+   *fe_dirs[RARCH_DIR_SAVESTATE_CONFIGURED] = '\0';
    *rec->output_dir = '\0';
    *rec->config_dir = '\0';
 
