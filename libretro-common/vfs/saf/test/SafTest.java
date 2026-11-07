@@ -244,8 +244,8 @@ public final class SafTest
             modifiedUtf8 = true;
       check(modifiedUtf8, "a NUL in a name is C0 80, as GetStringUTFChars has it");
 
-      final byte[] empty = new VfsImplementationSaf.SafDirectory(c, TREE, "/missing").readdirBatch(256);
-      check(empty.length == 0, "readdir of a missing directory is empty");
+      final byte[] missing = new VfsImplementationSaf.SafDirectory(c, TREE, "/missing").readdirBatch(256);
+      check(missing == null, "readdir of a missing directory is null, not an empty listing");
    }
 
    public static void main(String[] args)
