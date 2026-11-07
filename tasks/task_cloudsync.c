@@ -628,13 +628,29 @@ static void task_cloud_sync_walk_key(task_cloud_sync_state_t *sync_state)
          CS_WALK_REL(sync_state), PATH_MAX_LENGTH);
 }
 
+/* Leaves what is under CS_WALK_PATH(sync_state) out of the diff, a
+ * directory that could not be read to its end. False when it could not
+ * be noted. */
+static bool task_cloud_sync_walk_unread(task_cloud_sync_state_t *sync_state)
+{
+   RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n",
+         CS_WALK_PATH(sync_state));
+   sync_state->failures = true;
+   task_cloud_sync_walk_key(sync_state);
+   pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+   return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
+            < PATH_MAX_LENGTH
+         && cloud_manifest_append(sync_state->unread, NULL,
+               CS_WALK_ALT(sync_state), NULL);
+}
+
 /* One entry of the walk: the next name in the deepest open directory,
  * which adds a file to current_manifest or opens a subdirectory, or
  * the end of that directory. Lists what dir_list_new() lists for the
  * root, recursively, hidden entries included and directories left
- * out; a subdirectory that cannot be opened is noted in unread. False
- * when an entry could not be: a file missing from current_manifest is
- * one the diff takes for deleted. */
+ * out; a subdirectory that cannot be opened, or read to its end, is noted
+ * in unread. False when an entry could not be, and for the root itself: a
+ * file missing from current_manifest is one the diff takes for deleted. */
 static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 {
    struct tcs_walk_dir *top  = &sync_state->walk[sync_state->walk_depth - 1];
@@ -645,6 +661,18 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 
    if (!retro_readdir(top->dir))
    {
+      if (retro_dirent_error(top->dir))
+      {
+         path[top->len] = '\0';
+         if (sync_state->walk_depth == 1)
+         {
+            RARCH_ERR(CSPFX "Could not read \"%s\".\n", path);
+            return false;
+         }
+         retro_closedir(top->dir);
+         sync_state->walk_depth--;
+         return task_cloud_sync_walk_unread(sync_state);
+      }
       retro_closedir(top->dir);
       sync_state->walk_depth--;
       return true;
@@ -678,16 +706,8 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
          if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
             return true;
       }
-      if (task_cloud_sync_walk_push(sync_state, len))
-         return true;
-      RARCH_ERR(CSPFX "Could not read \"%s\", leaving what is in it alone.\n", path);
-      sync_state->failures = true;
-      task_cloud_sync_walk_key(sync_state);
-      pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
-      return strlcat(CS_WALK_ALT(sync_state), "/", PATH_MAX_LENGTH)
-               < PATH_MAX_LENGTH
-            && cloud_manifest_append(sync_state->unread, NULL,
-                  CS_WALK_ALT(sync_state), NULL);
+      return task_cloud_sync_walk_push(sync_state, len)
+         || task_cloud_sync_walk_unread(sync_state);
    }
 
    task_cloud_sync_walk_key(sync_state);
@@ -704,9 +724,10 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 }
 
 /* Root names are literals; paths must survive changes to the main-thread
- * settings. Store the enabled rows, a sentinel and their paths together. */
+ * settings. Store the enabled rows, a sentinel and their paths together.
+ * An unset folder is left out: not walked, its server keys kept. */
 static struct tcs_root *task_cloud_sync_copy_roots(
-      const struct tcs_root *roots, size_t count)
+      struct tcs_root *roots, size_t count)
 {
    size_t i, n = 0, bytes = sizeof(struct tcs_root);
    struct tcs_root *map;
@@ -714,9 +735,11 @@ static struct tcs_root *task_cloud_sync_copy_roots(
    for (i = 0; i < count; i++)
    {
       size_t len;
-      /* "" is a directory that is not set, and not one to sync */
       if (string_is_empty(roots[i].path))
+      {
+         roots[i].path = NULL;
          continue;
+      }
       len = strlen(roots[i].path) + 1;
       if (len > SIZE_MAX - sizeof(*map) ||
             bytes > SIZE_MAX - sizeof(*map) - len)

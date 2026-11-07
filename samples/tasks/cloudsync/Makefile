@@ -13,6 +13,9 @@
 #  - cloudsync_async_test: a blocking driver's calls run on a worker
 #    and complete through cloud_sync_poll() on the caller's thread
 #    (network/cloud_sync_driver.c).
+#  - cloudsync_roots_test: whole syncs over a folder standing in for
+#    the server; what reaches the server's delete when a folder can't
+#    be read (tasks/task_cloudsync.c, #included by the test).
 #  - stack-check: no frame in tasks/task_cloudsync.c over the tree's
 #    4 KiB ceiling (CODING-GUIDELINES); its handler runs on a worker.
 #
@@ -63,6 +66,7 @@ ADDS_SOURCES := cloudsync_manifest_adds_test.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
 PACING_TARGET := cloudsync_pacing_test
 COMMIT_TARGET := cloudsync_commit_test
+ROOTS_TARGET  := cloudsync_roots_test
 
 ASYNC_TARGET  := cloudsync_async_test
 ASYNC_SOURCES := cloudsync_async_test.c \
@@ -100,7 +104,7 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET) $(PATH_TARGET) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET)
+all: $(TARGET) $(PATH_TARGET) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET) $(ROOTS_TARGET)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -129,6 +133,9 @@ $(ASYNC_TARGET): $(ASYNC_SOURCES) $(CORE_DIR)/network/cloud_sync_driver.h
 $(COMMIT_TARGET): cloudsync_commit_test.c $(filter-out cloudsync_manifest_adds_test.c,$(ADDS_SOURCES)) $(CORE_DIR)/tasks/task_cloudsync.c $(CORE_DIR)/tasks/task_cloudsync_manifest.h
 	$(CC) -o $@ cloudsync_commit_test.c $(filter-out cloudsync_manifest_adds_test.c,$(ADDS_SOURCES)) $(filter-out -pedantic,$(CFLAGS)) $(ADDS_DEFS) $(LDFLAGS) -lpthread
 
+$(ROOTS_TARGET): cloudsync_roots_test.c $(filter-out cloudsync_manifest_adds_test.c,$(ADDS_SOURCES)) $(CORE_DIR)/tasks/task_cloudsync.c $(CORE_DIR)/tasks/task_cloudsync_manifest.h
+	$(CC) -o $@ cloudsync_roots_test.c $(filter-out cloudsync_manifest_adds_test.c,$(ADDS_SOURCES)) $(filter-out -pedantic,$(CFLAGS)) $(ADDS_DEFS) $(LDFLAGS) -lpthread
+
 STACK_LIMIT := 4096
 stack-check:
 	$(CC) -c -o task_cloudsync_stack.o $(CORE_DIR)/tasks/task_cloudsync.c \
@@ -136,17 +143,19 @@ stack-check:
 	awk -F'\t' '$$2 > $(STACK_LIMIT) { print "over $(STACK_LIMIT): " $$1 " " $$2; bad = 1 } END { exit bad }' \
 	   task_cloudsync_stack.su
 
-check: $(TARGET) $(PATH_TARGET) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET)
+check: $(TARGET) $(PATH_TARGET) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET) $(ROOTS_TARGET)
 	./$(TARGET)
 	./$(PATH_TARGET)
 	./$(ADDS_TARGET)
 	./$(PACING_TARGET)
 	./$(ASYNC_TARGET)
 	./$(COMMIT_TARGET)
+	./$(ROOTS_TARGET)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(OBJS) $(PATH_TARGET) $(PATH_OBJS) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET) $(COMMIT_TARGET).exe \
+	rm -f $(TARGET) $(OBJS) $(PATH_TARGET) $(PATH_OBJS) $(ADDS_TARGET) $(PACING_TARGET) $(ASYNC_TARGET) $(COMMIT_TARGET) $(COMMIT_TARGET).exe $(ROOTS_TARGET) $(ROOTS_TARGET).exe \
 	   task_cloudsync_stack.o task_cloudsync_stack.su
+	rm -rf cloudsync_roots_test_files
 
 .PHONY: all check clean stack-check
