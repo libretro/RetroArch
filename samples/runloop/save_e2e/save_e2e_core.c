@@ -5,6 +5,7 @@
  *    run.py expects (seed SAVE_E2E_SEED) and creates SAVE_E2E_MARK.
  * SAVE_E2E_FRAME_MS: sleeps that long each frame, so frames take time
  *    with the null drivers.
+ * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there.
  * SAVE_E2E_LATE=n: reports no save RAM before frame n. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,8 +107,21 @@ static void touch_list(void)
    }
 }
 
+static void first_run(void)
+{
+   const char *path = getenv("SAVE_E2E_FIRST_RUN");
+   FILE *f;
+   if (path && *path && (f = fopen(path, "wb")))
+   {
+      fwrite(sram, 1, sram_size, f);
+      fclose(f);
+   }
+}
+
 RETRO_API void retro_run(void)
 {
+   if (!frame)
+      first_run();
    touch_list();
    if (frame == touch_frame)
    {

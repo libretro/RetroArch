@@ -1305,11 +1305,11 @@ core_option_manager_t *runloop_core_options_new(const void *defs,
       unsigned kind);
 
 /* Console @console's save names as a single game of @content_path would
- * have them from @save_root; a name console 0 or a lower console has
- * takes the console's suffix. Reads no settings. With no root to save in
- * no folder is made, and the names are the root's. False when the
- * console's own folder cannot be made in one, or the suffixed name is
- * taken too. */
+ * have them from @save_root (NULL: the content's folder); a name console 0
+ * or a lower console has takes the console's suffix. Reads no settings.
+ * With no root to save in no folder is made, and the names are the root's.
+ * False when the console's own folder cannot be made in one, or the
+ * suffixed name is taken too. */
 bool runloop_path_console_save(unsigned console, const char *content_path,
       const char *save_root, bool sort_by_content, bool sort_by_core,
       runloop_console_save_t *out);
@@ -1425,6 +1425,13 @@ void runloop_msg_queue_deinit(void);
 void runloop_msg_queue_init(void);
 
 void runloop_path_set_basename(const char *path);
+
+#ifdef HAVE_COMPRESSION
+/* The name @path, a file inside an archive, has when its folders in there
+ * are part of it: without its extension, in the archive's folder, never
+ * outside it. */
+void runloop_archive_kept_name(char *s, size_t len, const char *path);
+#endif
 
 void runloop_path_set_names(void);
 

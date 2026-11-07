@@ -736,7 +736,7 @@ jobs:
     name: Build and run the save harnesses
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential zlib1g-dev ccache strace
+      APT_PKGS: build-essential zlib1g-dev ccache strace p7zip-full
     timeout-minutes: 25
 
     steps:
@@ -837,7 +837,11 @@ jobs:
              --lane changed_elsewhere \
              --lane nosave_netplay_disconnect --lane flush_points \
              --lane config_keeps_folder --lane folder_check_each_load \
-             --lane folder_check_override
+             --lane folder_check_override \
+             --lane archive_member_old_folder \
+             --lane archive_member_same_name \
+             --lane archive_member_same_name_7z \
+             --lane archive_member_climbs
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test

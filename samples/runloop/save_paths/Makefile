@@ -5,7 +5,9 @@ SOURCES := save_paths_test.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
            $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
+           $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
+           $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
            $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
@@ -18,7 +20,8 @@ SOURCES := save_paths_test.c \
            $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 CFLAGS += -O2 -g1 -std=gnu89 -Wall -flto \
           -ffunction-sections -fdata-sections \
-          -DHAVE_NETWORKING \
+          -DHAVE_NETWORKING -DHAVE_COMPRESSION \
+          -DHAVE_RUNAHEAD -DHAVE_DYNAMIC \
           -I$(ROOT) -I$(ROOT)/menu -I$(LIBRETRO_COMM_DIR)/include $(EXTRA_CFLAGS)
 LDFLAGS += -flto -Wl,--gc-sections -lpthread
 ifneq ($(SANITIZER),)
