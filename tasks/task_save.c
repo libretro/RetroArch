@@ -1402,6 +1402,10 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
  **/
 bool content_undo_save_state(void)
 {
+   /* Not while a backup read or an undo is pending: the backup is
+    * lent or moved to it */
+   if (content_undo_save_buf_in_use())
+      return false;
    if (content_undo_save_buf_is_empty())
       return false;
    if (core_info_current_supports_savestate())
@@ -2803,6 +2807,16 @@ bool content_undo_save_buf_is_empty(void)
 {
    return undo_save_buf.data == NULL || undo_save_buf.size == 0
       || !string_is_equal(undo_save_buf.path, undo_save_last_path);
+}
+
+bool content_undo_save_buf_in_use(void)
+{
+   const save_task_state_t *state;
+   for (state = state_tasks_pending; state; state = state->next)
+      if (state->flags & (SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF
+               | SAVE_TASK_FLAG_UNDO_SAVE))
+         return true;
+   return false;
 }
 
 bool content_undo_save_disabled(void)
