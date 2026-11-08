@@ -2,11 +2,11 @@
  * for the server, threaded tasks on and off: what the sync deletes on
  * the server when a folder under a root can't be read, when a folder
  * is unset, when a root moved, when most of a root's files are
- * missing, and when Keep Local resolves a file deleted here; what the
- * manifests keep of a delete the server refuses, of one taken from it
- * and of an upload or a download that does not happen; that a save
- * which can't be read or hashed fails the sync; and which save folder
- * it walks.
+ * missing, when Keep Local resolves a file deleted here, and when a
+ * state is only renamed aside for a moment; what the manifests keep
+ * of a delete the server refuses, of one taken from it and of an
+ * upload or a download that does not happen; that a save which can't
+ * be read or hashed fails the sync; and which save folder it walks.
  *
  *   ./cloudsync_roots_test [lane...]   (default: every lane) */
 #include <stdio.h>
@@ -202,6 +202,8 @@ bool content_savefile_is_live(const char *path)
 { return live_save && string_ends_with(path, live_save); }
 unsigned content_savefile_lifetime(void) { return 0; }
 unsigned content_save_writes(void) { return 0; }
+static unsigned state_fetches;
+void content_state_fetched(void) { state_fetches++; }
 /* a state file left its place */
 static unsigned states_moved;
 void runloop_savestate_files_changed(void) { states_moved++; }
@@ -238,6 +240,10 @@ static const char *fail_open, *fail_read;
 static struct RDIR *read_dir;
 static bool read_failed;
 static unsigned outside_opens;
+/* Runs once the walk has read this folder (with its slash) to its end */
+static const char *walked_at;
+static void (*walked)(void);
+static struct RDIR *walked_dir;
 
 static struct RDIR *test_opendir(const char *name, bool include_hidden)
 {
@@ -255,17 +261,27 @@ static struct RDIR *test_opendir(const char *name, bool include_hidden)
       read_dir    = d;
       read_failed = false;
    }
+   if (     d && walked_at && string_starts_with(name, walked_at)
+         && strlen(name) == strlen(walked_at) + 1)
+      walked_dir = d;
    return d;
 }
 
 static int test_readdir(struct RDIR *rdir)
 {
+   int more;
    if (rdir == read_dir)
    {
       read_failed = true;
       return 0;
    }
-   return retro_readdir(rdir);
+   more = retro_readdir(rdir);
+   if (!more && rdir == walked_dir)
+   {
+      walked_dir = NULL;
+      walked();
+   }
+   return more;
 }
 
 static bool test_dirent_error(struct RDIR *rdir)
@@ -2055,6 +2071,215 @@ static void keep_server_deleted(bool threaded)
    keep_deleted_lane(threaded, 2, true);
 }
 
+/* A save moves "G.state.auto" aside for a moment, into backups/ or to
+ * its held name, and the walk lands in between. @left: the held name
+ * (1), the auto save's temp (2) or a state task's (3) stays and the
+ * file is not back; otherwise the file is back by the diff. Nothing is
+ * deleted on the server, the manifests keep it and the held name never
+ * uploads. */
+static char aside_states[264];
+static void aside_back(void)
+{
+   put(aside_states, "G.state.auto", "2");
+}
+
+static void auto_aside_lane(bool threaded, int left)
+{
+   char saves[256];
+   const char *name = left == 1 ? "G.state.auto.not-loaded.prev"
+                    : left == 2 ? "G.state.auto.auto.tmp"
+                                : "G.state.auto.tmp";
+   lane_dirs(left == 1 ? "aside_held" : left == 2 ? "aside_temp"
+         : left ? "aside_task_temp" : "aside_back",
+         threaded, saves, sizeof(saves));
+   snprintf(aside_states, sizeof(aside_states), "%s-st", saves);
+   remove_tree(aside_states);
+   put(saves, "a.srm", "a");
+   put(aside_states, "G.state.auto", "1");
+   put(aside_states, "K.state", "k");
+   CHECK(sync_two(threaded, saves, aside_states));
+   CHECK(uploads == 3);
+
+   if (left)
+   {
+      drop(aside_states, "G.state.auto");
+      put(aside_states, name, left == 1 ? "1" : "2");
+   }
+   else
+   {
+      drop(aside_states, "G.state.auto");
+      put(aside_states, "backups/G - not-loaded.state.auto", "1");
+      walked_at = aside_states;
+      walked    = aside_back;
+   }
+   /* an upload rewrites the server manifest in the same sync */
+   put(saves, "b.srm", "b");
+   CHECK(sync_two(threaded, saves, aside_states));
+   walked_at = NULL;
+   CHECK(deletes == 0);
+   CHECK(uploads == 1);
+   CHECK(holds(srv, "states/G.state.auto", "1"));
+   CHECK(server_entry("states/G.state.auto") == 2);
+   CHECK(local_entry("states/G.state.auto") == 2);
+   CHECK(server_entry("states/G.state.auto.not-loaded.prev") == 0);
+   CHECK(!path_is_valid(srv_key("states/G.state.auto.not-loaded.prev")));
+
+   CHECK(sync_two(threaded, saves, aside_states));
+   CHECK(deletes == 0);
+   if (!left)
+   {
+      /* the new state goes up as a change */
+      CHECK(uploads == 1);
+      CHECK(holds(srv, "states/G.state.auto", "2"));
+      CHECK(local_entry("states/G.state.auto") == 2);
+      remove_tree(aside_states);
+      return;
+   }
+   CHECK(uploads == 0);
+   CHECK(holds(srv, "states/G.state.auto", "1"));
+
+   /* gone for good: deleted */
+   drop(aside_states, name);
+   CHECK(sync_two(threaded, saves, aside_states));
+   CHECK(deletes == 1);
+   CHECK(server_entry("states/G.state.auto") == 1);
+   CHECK(local_entry("states/G.state.auto") == 1);
+   remove_tree(aside_states);
+}
+
+static void auto_aside_back(bool threaded) { auto_aside_lane(threaded, 0); }
+static void auto_aside_held(bool threaded) { auto_aside_lane(threaded, 1); }
+static void auto_aside_temp(bool threaded) { auto_aside_lane(threaded, 2); }
+static void auto_aside_task_temp(bool threaded) { auto_aside_lane(threaded, 3); }
+
+/* Another device's "G.state.auto" is on the server, and the walk here
+ * misses this one's: by the diff it is back, or still in @name, the
+ * RAM state's temp, moved in before the next sync. It is not fetched
+ * over; the next sync meets it as a conflict, which by default moves
+ * nothing.
+ * @resurrected: this device synced its delete before; otherwise it
+ * never had the file. */
+static char back_states[264];
+static const char *back_name;
+static void auto_back(void)
+{
+   put(back_states, back_name, "2");
+}
+
+static void auto_back_lane(bool threaded, bool resurrected,
+      const char *name)
+{
+   char saves[256], saves_b[264], states_b[264];
+   lane_dirs(resurrected ? "back_resurrected"
+         : string_is_equal(name, "G.state.auto") ? "back_new" : "back_ram",
+         threaded, saves, sizeof(saves));
+   snprintf(back_states, sizeof(back_states), "%s-st", saves);
+   snprintf(saves_b, sizeof(saves_b), "%s-b", saves);
+   snprintf(states_b, sizeof(states_b), "%s-st-b", saves);
+   remove_tree(back_states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+   CHECK(path_mkdir(back_states));
+   CHECK(path_mkdir(saves_b));
+   CHECK(path_mkdir(states_b));
+   put(saves, "a.srm", "a");
+   if (resurrected)
+   {
+      put(back_states, "G.state.auto", "1");
+      put(back_states, "K.state", "k");
+      CHECK(sync_two(threaded, saves, back_states));
+      drop(back_states, "G.state.auto");
+      CHECK(sync_two(threaded, saves, back_states));
+      CHECK(deletes == 1);
+      CHECK(local_entry("states/G.state.auto") == 1);
+   }
+   else
+      CHECK(sync_two(threaded, saves, back_states));
+
+   other_device(true);
+   put(states_b, "G.state.auto", "3");
+   conflict_mode = 1;
+   CHECK(sync_two(threaded, saves_b, states_b));
+   conflict_mode = 0;
+   other_device(false);
+   CHECK(holds(srv, "states/G.state.auto", "3"));
+
+   /* an upload rewrites the server manifest in the same sync */
+   put(saves, "b.srm", "b");
+   back_name = name;
+   walked_at = back_states;
+   walked    = auto_back;
+   CHECK(sync_two(threaded, saves, back_states));
+   walked_at = NULL;
+   CHECK(fetches == 0 && uploads == 1);
+   CHECK(holds(back_states, name, "2"));
+   CHECK(server_entry("states/G.state.auto") == 2);
+   CHECK(local_entry("states/G.state.auto") == (resurrected ? 1 : 0));
+   if (!string_is_equal(name, "G.state.auto"))
+   {
+      drop(back_states, name);
+      put(back_states, "G.state.auto", "2");
+   }
+
+   sync_two(threaded, saves, back_states);
+   CHECK(fetches == 0 && uploads == 0 && deletes == 0);
+   CHECK(holds(back_states, "G.state.auto", "2"));
+   CHECK(holds(srv, "states/G.state.auto", "3"));
+   remove_tree(back_states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+}
+
+static void auto_back_resurrected(bool threaded)
+{
+   auto_back_lane(threaded, true, "G.state.auto");
+}
+static void auto_back_new(bool threaded)
+{
+   auto_back_lane(threaded, false, "G.state.auto");
+}
+static void auto_back_ram_temp(bool threaded)
+{
+   auto_back_lane(threaded, false, "G.state.auto.ram.tmp");
+}
+
+/* Slot 0's "G.state" is missing here and another device's is on the
+ * server. "G.state.auto.tmp", the Auto slot's state task temp, is not
+ * slot 0's: slot 0 comes down. */
+static void slot0_auto_task_temp(bool threaded)
+{
+   char saves[256], states[264], saves_b[264], states_b[264];
+   lane_dirs("slot0_auto_temp", threaded, saves, sizeof(saves));
+   snprintf(states, sizeof(states), "%s-st", saves);
+   snprintf(saves_b, sizeof(saves_b), "%s-b", saves);
+   snprintf(states_b, sizeof(states_b), "%s-st-b", saves);
+   remove_tree(states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+   CHECK(path_mkdir(states));
+   CHECK(path_mkdir(saves_b));
+   CHECK(path_mkdir(states_b));
+   put(saves, "a.srm", "a");
+   CHECK(sync_two(threaded, saves, states));
+
+   other_device(true);
+   put(states_b, "G.state", "3");
+   conflict_mode = 1;
+   CHECK(sync_two(threaded, saves_b, states_b));
+   conflict_mode = 0;
+   other_device(false);
+   CHECK(holds(srv, "states/G.state", "3"));
+
+   put(states, "G.state.auto.tmp", "x");
+   CHECK(sync_two(threaded, saves, states));
+   CHECK(fetches == 1);
+   CHECK(holds(states, "G.state", "3"));
+   CHECK(holds(states, "G.state.auto.tmp", "x"));
+   remove_tree(states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+}
+
 struct lane
 {
    const char *name;
@@ -2063,6 +2288,80 @@ struct lane
 
 static void unreadable_subfolder(bool threaded) { unreadable_lane(threaded, true); }
 static void readdir_error(bool threaded)        { unreadable_lane(threaded, false); }
+
+/* A state that comes down is counted for the state limit's check
+ * across a save; a save that comes down is not. */
+static void fetch_state_written(bool threaded)
+{
+   char saves[256], states[264], saves_b[264], states_b[264];
+   char roots[PATH_MAX_LENGTH], json[1200];
+   lane_dirs("fetch_written", threaded, saves, sizeof(saves));
+   snprintf(states, sizeof(states), "%s-st", saves);
+   snprintf(saves_b, sizeof(saves_b), "%s-b", saves);
+   snprintf(states_b, sizeof(states_b), "%s-st-b", saves);
+   remove_tree(states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+   CHECK(path_mkdir(saves_b));
+   CHECK(path_mkdir(states_b));
+   put(saves, "a.srm", "1");
+   put(states, "a.state", "2");
+   CHECK(sync_two(threaded, saves, states));
+   CHECK(uploads == 2);
+   roots_path(roots, sizeof(roots));
+   snprintf(json, sizeof(json), "{\"saves\": \"%s\", \"states\": \"%s\"}\n",
+         saves, states);
+   CHECK(filestream_write_file(roots, json, strlen(json)));
+   state_fetches = 0;
+   CHECK(sync_two(threaded, saves_b, states_b));
+   CHECK(fetches == 2);
+   CHECK(holds(saves_b, "a.srm", "1"));
+   CHECK(holds(states_b, "a.state", "2"));
+   CHECK(state_fetches == 1);
+   remove_tree(states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+}
+
+/* A state another device deleted goes here too, and the menu's slots hear
+ * of it; a save that goes is none of theirs. */
+static void state_deleted(bool threaded)
+{
+   char saves[256], states[264], saves_b[264], states_b[264];
+   char path[PATH_MAX_LENGTH];
+   lane_dirs("state_deleted", threaded, saves, sizeof(saves));
+   snprintf(states, sizeof(states), "%s-st", saves);
+   snprintf(saves_b, sizeof(saves_b), "%s-b", saves);
+   snprintf(states_b, sizeof(states_b), "%s-st-b", saves);
+   remove_tree(states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+   CHECK(path_mkdir(saves_b));
+   CHECK(path_mkdir(states_b));
+   put(saves, "a.srm", "1");
+   put(saves, "b.srm", "1");
+   put(states, "a.state", "2");
+   put(states, "b.state", "2");
+   CHECK(sync_two(threaded, saves, states));
+   other_device(true);
+   CHECK(sync_two(threaded, saves_b, states_b));
+   drop(saves_b, "a.srm");
+   drop(states_b, "a.state");
+   CHECK(sync_two(threaded, saves_b, states_b));
+   CHECK(deletes == 2);
+   other_device(false);
+
+   states_moved = 0;
+   CHECK(sync_two(threaded, saves, states));
+   fill_pathname_join_special(path, states, "a.state", sizeof(path));
+   CHECK(!path_is_valid(path));
+   fill_pathname_join_special(path, saves, "a.srm", sizeof(path));
+   CHECK(!path_is_valid(path));
+   CHECK(states_moved == 1);
+   remove_tree(states);
+   remove_tree(saves_b);
+   remove_tree(states_b);
+}
 
 static const struct lane lanes[] = {
    { "sync_unreadable_subfolder", unreadable_subfolder },
@@ -2100,6 +2399,16 @@ static const struct lane lanes[] = {
    { "sync_hash_read_error",      hash_read_error },
    { "sync_fetch_hash_held",      fetch_hash_held },
    { "sync_new_hash_fails",       new_hash_fails },
+   { "sync_fetch_state_written",  fetch_state_written },
+   { "sync_state_deleted",        state_deleted },
+   { "sync_auto_aside_back",      auto_aside_back },
+   { "sync_auto_aside_held",      auto_aside_held },
+   { "sync_auto_aside_temp",      auto_aside_temp },
+   { "sync_auto_aside_task_temp", auto_aside_task_temp },
+   { "sync_auto_back_resurrected", auto_back_resurrected },
+   { "sync_auto_back_new",        auto_back_new },
+   { "sync_auto_back_ram_temp",   auto_back_ram_temp },
+   { "sync_slot0_auto_task_temp", slot0_auto_task_temp },
 };
 
 int main(int argc, char **argv)
