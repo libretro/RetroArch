@@ -32,7 +32,12 @@ runloop_state_t *runloop_state_get_ptr(void) { return &runloop; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 bool content_state_file_in_use(const char *path) { (void)path; return false; }
+unsigned content_save_writes(void) { return 0; }
+unsigned content_state_fetches(void) { return 0; }
+void runloop_savestate_files_changed(void) {}
+bool content_save_state_in_progress(void *data) { (void)data; return false; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "test"; }
 
 
@@ -49,16 +54,31 @@ static void set_base(const char *base)
          "%s/%s", directory, base);
 }
 
-static void add_file(const char *name)
+static void add_path(const char *path)
 {
    FILE *file;
    assert(created_count < 64);
-   snprintf(created[created_count], sizeof(created[0]), "%s/%s", directory, name);
+   strlcpy(created[created_count], path, sizeof(created[0]));
    file = fopen(created[created_count], "wb");
    assert(file);
    assert(fputc(0x5a, file) != EOF);
    assert(fclose(file) == 0);
    created_count++;
+}
+
+static void add_file(const char *name)
+{
+   char path[256];
+   snprintf(path, sizeof(path), "%s/%s", directory, name);
+   add_path(path);
+}
+
+/* A slot save's write: the state file appears */
+bool content_ram_state_to_file(const char *path)
+{
+   if (!path_is_valid(path))
+      add_path(path);
+   return true;
 }
 
 static void slot_path(char *path, size_t size, int slot)
@@ -165,15 +185,17 @@ static void test_retention(void)
       for (write = 0; write < 40; write++)
       {
          int slot = command_event_get_next_savestate_auto_index(&settings);
-         add_slot((unsigned)slot);
          slot_path(path, sizeof(path), slot);
-         command_event_set_savestate_garbage_collect(path, slot, limit, true);
+         assert(command_event_ram_state_to_file(path));
          choose(limit, -1, slot, true);
          assert(file_count() == (write + 1 < limit ? write + 1 : limit));
       }
    }
 }
 
+/* A save prunes only for a slot state of its own name: not for an
+ * alias, an .auto or another file, nor with the limit or auto-index
+ * off. */
 static void test_prune_path(void)
 {
    unsigned i;
@@ -183,24 +205,33 @@ static void test_prune_path(void)
    for (i = 0; i <= 10; i++)
       add_slot(i);
    slot_path(path, sizeof(path), 10);
-   command_event_set_savestate_garbage_collect(NULL, 10, 10, true);
-   command_event_set_savestate_garbage_collect(path, -1, 10, true);
-   command_event_set_savestate_garbage_collect(path, 10, 0, true);
-   assert(file_count() == 11);
-   command_event_set_savestate_garbage_collect(path, 9, 10, true);
+   settings.uints.savestate_max_keep = 0;
+   assert(command_event_ram_state_to_file(path));
+   settings.uints.savestate_max_keep = 10;
+   settings.bools.savestate_auto_index = false;
+   assert(command_event_ram_state_to_file(path));
+   settings.bools.savestate_auto_index = true;
    assert(file_count() == 11);
    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
    {
       snprintf(path, sizeof(path), "%s/%s", directory, invalid[i]);
-      command_event_set_savestate_garbage_collect(path, 1, 10, true);
-      assert(file_count() == 11);
+      assert(command_event_ram_state_to_file(path));
+      assert(file_count() == 12 + i);
    }
    set_base("custom");
    for (i = 0; i <= 10; i++)
       add_slot(i);
    slot_path(path, sizeof(path), 10);
-   command_event_set_savestate_garbage_collect(path, 10, 10, true);
+   assert(command_event_ram_state_to_file(path));
    assert(file_count() == 11);
+   /* past the limit, the slot after the one written goes */
+   set_base("game.state");
+   for (i = 0; i <= 10; i++)
+      add_slot(i);
+   slot_path(path, sizeof(path), 4);
+   assert(command_event_ram_state_to_file(path));
+   slot_path(path, sizeof(path), 5);
+   assert(!path_is_valid(path) && file_count() == 10);
 }
 
 /* Replays number slot 0 as "0" and keep counting from the highest
