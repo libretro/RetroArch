@@ -2123,7 +2123,7 @@ static void start(void *ram, size_t len, bool compress)
 static void stop(void)
 {
    joining_all         = true;
-   autosave_free_chain(slots[0]);
+   autosave_free_chain(slots[0], NULL);
    joining_all         = false;
    slots[0]            = NULL;
    autosave_state.list = NULL;
@@ -6680,6 +6680,125 @@ static void stop_listed(void)
    joining_all = false;
    slots[0]    = NULL;
 }
+
+/* An interval change (CMD_EVENT_AUTOSAVE_INIT): a change the old worker
+ * took but had not written (pass 0) or was not served (pass 1) is on
+ * disk once the new worker has checked, as at a kill there. The close
+ * reads no memory for it. */
+static void lane_interval_unwritten(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   unsigned c, reads, top;
+
+   for (c = 0; c < 2; c++)
+   {
+      clean();
+      top = files_in(".");
+      fill(disk, BIG, 39);
+      put(SAVE, disk, BIG);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      use_test_vfs(true);
+      CHECK(event_load_save_files(false), "interval_unwritten: no load");
+      autosave_deinit_carry();
+      CHECK(autosave_init(false, 1), "interval_unwritten: no autosave");
+      start_listed();
+      ram[0] ^= 1;
+      capture_and_wait();
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture_and_wait();
+      CHECK(holds(SAVE, ram, BIG),
+            "interval_unwritten: the first change not written");
+      ram[1] ^= 1;
+      if (!c)
+      {
+         capture_and_wait();
+         CHECK(!holds(SAVE, ram, BIG),
+               "interval_unwritten: a busy change written at once");
+      }
+      joining_all = true;
+      autosave_deinit_carry();
+      joining_all = false;
+      CHECK(autosave_init(false, 2),
+            "interval_unwritten: no autosave at the new interval");
+      start_listed();
+      capture_and_wait();
+      capture_and_wait();
+      CHECK(holds(SAVE, ram, BIG),
+            "interval_unwritten: the change not on disk at a kill point");
+      reads = memory_reads;
+      stop_listed();
+      CHECK(memory_reads == reads, "interval_unwritten: the close read memory");
+      CHECK(holds(SAVE, ram, BIG) && !files_in("backups")
+            && !files_in("cfg/recovery") && files_in(".") == top + 1
+            && !notice_num,
+            "interval_unwritten: a copy, recovery file, temporary or notice");
+      use_test_vfs(false);
+      path_deinit_savefile();
+   }
+   clean();
+}
+
+/* Autosave started from off after the load's own start (netplay's end,
+ * a disk append) writes each file once at its first check, so a change
+ * made while off is on disk at a kill point there. The load's own start
+ * writes nothing. Pass 1: off since the load (netplay on); pass 2: no
+ * change while off. */
+static void lane_enable_unwritten(void)
+{
+   static unsigned char disk[BIG], ram[BIG], img[BIG];
+   unsigned c, before, top;
+
+   for (c = 0; c < 3; c++)
+   {
+      clean();
+      top = files_in(".");
+      fill(disk, BIG, 40);
+      put(SAVE, disk, BIG);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      use_test_vfs(true);
+      CHECK(event_load_save_files(false), "enable: no load");
+      before = get_write_opens();
+      /* The load's own CMD_EVENT_AUTOSAVE_INIT; netplay on: no init */
+      autosave_deinit_carry();
+      if (c != 1)
+      {
+         CHECK(autosave_init(false, 1), "enable: no autosave at the load");
+         start_listed();
+         capture_and_wait();
+         capture_and_wait();
+         CHECK(get_write_opens() == before,
+               "enable: the load's own start wrote");
+         stop_listed();
+      }
+      if (c != 2)
+         ram[0] ^= 1;
+      memcpy(img, ram, BIG);
+      autosave_deinit_carry();
+      CHECK(autosave_init(false, 1), "enable: no autosave from off");
+      start_listed();
+      capture_and_wait();
+      capture_and_wait();
+      CHECK(holds(SAVE, img, BIG),
+            "enable: a change made while off not on disk at a kill point");
+      CHECK(get_write_opens() == before + 1, "enable: not one write");
+      stop_listed();
+      CHECK(holds(SAVE, img, BIG) && !files_in("backups")
+            && !files_in("cfg/recovery") && files_in(".") == top + 1
+            && !notice_num,
+            "enable: a copy, recovery file, temporary or notice");
+      use_test_vfs(false);
+      path_deinit_savefile();
+   }
+   clean();
+}
 #endif
 
 /* An autosave that keeps failing is shown once a session; each
@@ -7416,6 +7535,33 @@ static void lane_session_saves(void)
    session_end();
 }
 
+/* Console 1 comes up while the saves are held: its save loads once
+ * nothing holds them, and the shorter one that came meanwhile is not laid
+ * over the older. */
+static void lane_session_console_held(void)
+{
+   static unsigned char disk[BIG], want[BIG];
+
+   session_begin();
+   memcpy(want, session_ram[1], BIG);
+   fill(disk, BIG, 65);
+   put(SAVE_P2, disk, BIG);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC
+      | SAVE_LOAD_HOLD_PENDING;
+   path_init_savefile_rtc_console(1, SAVE_P2);
+   CHECK(!event_load_save_files_console(1, false)
+         && !memcmp(session_ram[1], want, BIG),
+         "session_console_held: its save loaded while held");
+   fill(disk, BIG, 66);
+   put(SAVE_P2, disk, BIG / 2);
+   memcpy(want, disk, BIG / 2);
+   runloop_st.save_load_hold = 0;
+   CHECK(event_load_save_files(false)
+         && !memcmp(session_ram[1], want, BIG),
+         "session_console_held: not the save alone once nothing held it");
+   session_end();
+}
+
 /* Console 1 unloads first: console 0's close leaves its file alone */
 static void lane_session_console_gone(void)
 {
@@ -7566,6 +7712,7 @@ int main(int argc, char **argv)
    LANE(lane_flush_in_place_noworker);
    LANE(lane_state_fetched);
    LANE(lane_session_saves);
+   LANE(lane_session_console_held);
    LANE(lane_session_console_gone);
 #ifdef HAVE_THREADS
    retro_atomic_int_init(&wait_entries, 0);
@@ -7623,6 +7770,8 @@ int main(int argc, char **argv)
    LANE(lane_state_load_copy_settle);
    LANE(lane_autosave_full_disk);
    LANE(lane_no_rewrite_at_launch);
+   LANE(lane_interval_unwritten);
+   LANE(lane_enable_unwritten);
    LANE(lane_pointer_requery);
    LANE(lane_resize_unwritten);
    LANE(lane_resize_extent);

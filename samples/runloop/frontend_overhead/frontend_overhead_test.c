@@ -90,6 +90,7 @@
 #include "../../../autosave.h"
 #include "../../../core.h"
 #include <file/file_path.h>
+#include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <boolean.h>
 #include <features/features_cpu.h>
@@ -15876,8 +15877,7 @@ static void lane_session_fail(unsigned shown)
    char want[128];
    const struct runloop_notice *entry;
 #ifdef HAVE_THREADS
-   bool autosave_on            = (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
-         != 0;
+   bool autosave_on            = false;
 #endif
 #ifdef HARNESS_INSTANCE_LANE
    const void *unload0;
@@ -15894,6 +15894,11 @@ static void lane_session_fail(unsigned shown)
       if (!unload1 && runloop_st->consoles[1].lib_handle)
          lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
                &unload1, NULL);
+#endif
+#ifdef HAVE_THREADS
+      /* from the frame console 0's saves load in */
+      if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
+         autosave_on = true;
 #endif
       runloop_iterate();
       task_queue_check();
@@ -16172,6 +16177,58 @@ static void lane_session_nosave(void)
       printf("[pass] session nosave: console 1 loaded its save, autosave"
             " asked for stayed off as other content loaded over it, the close"
             " wrote none\n");
+#endif
+}
+
+/* The held run, --session a.bin b.bin with its saves held, as a startup
+ * sync or the save search holds them: no console comes up meanwhile, and
+ * console 1 loads the save that is there once the hold ends. */
+static void lane_session_held(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session held: no sessions in this build\n");
+#else
+   unsigned had = failures;
+   unsigned i;
+   uint8_t synced[8];
+   char path[600];
+   const uint8_t *loaded1;
+   const runloop_console_t *rec = &runloop_state_get_ptr()->consoles[1];
+
+   runloop_save_load_hold(SAVE_LOAD_HOLD_CLOUD_SYNC);
+   /* console 1's copy of the core has landed: the hold alone keeps it */
+   runahead_wait_tasks();
+   for (i = 0; i < 20; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(   core_session_pending() == 2
+         && !(rec->core.flags & RETRO_CORE_FLAG_GAME_LOADED),
+         "session held: console 1 came up with the saves held");
+
+   memset(synced, 0xC3, sizeof(synced));
+   snprintf(path, sizeof(path), "%s/saves/b.srm", harness_dir_g);
+   CHECK(filestream_write_file(path, synced, sizeof(synced)),
+         "session held: no save to load");
+   runloop_save_load_release(SAVE_LOAD_HOLD_CLOUD_SYNC);
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session held: console 1 did not come up");
+   if (!core_session_up())
+      return;
+   loaded1 = (const uint8_t*)lane_session_sym(1, "harness_sram_loaded");
+   CHECK(loaded1 && !memcmp(loaded1, synced, sizeof(synced)),
+         "session held: console 1 loaded its save before the hold ended");
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+   if (failures == had)
+      printf("[pass] session held: the consoles came up and loaded their"
+            " saves after the hold\n");
 #endif
 }
 
@@ -18478,7 +18535,8 @@ int main(int argc, char *argv[])
     * b.bin, the saves written again once console 1 is gone; shutdown: a.bin
     * b.bin a.bin, console 2 asks for SHUTDOWN; savedir: a.bin b.bin,
     * console 2's save folder cannot be made; saveclash: a.bin
-    * "a (P3).bin" a.bin, console 3's suffixed save name taken; link: the
+    * "a (P3).bin" a.bin, console 3's suffixed save name taken; held:
+    * a.bin b.bin with the saves held as the consoles come up; link: the
     * link test core, the case HARNESS_LINK names (lane_link_cases) */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
@@ -18498,6 +18556,8 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "nosave");
    bool        session_gone  = session_mode
          && !strcmp(session_env, "gone");
+   bool        session_held  = session_mode
+         && !strcmp(session_env, "held");
    bool        session_shutdown = session_mode
          && !strcmp(session_env, "shutdown");
    bool        session_savedir = session_mode
@@ -18533,10 +18593,11 @@ int main(int argc, char *argv[])
       if (     !session_run && !session_fail && !session_early
             && !session_gpu && !session_guard && !session_nosave
             && !session_gone && !session_shutdown && !session_savedir && !session_saveclash
-            && !session_npwait && !session_npwait_guard && !session_link)
+            && !session_held && !session_npwait && !session_npwait_guard
+            && !session_link)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, gone, shutdown, savedir, saveclash, npwait,"
+               " nosave, gone, shutdown, savedir, saveclash, held, npwait,"
                " npwait_guard or link\n");
          return 1;
       }
@@ -18676,7 +18737,7 @@ int main(int argc, char *argv[])
       }
 #endif
       if (     session_fail || session_run || session_nosave || session_gone
-            || session_savedir || session_saveclash)
+            || session_savedir || session_saveclash || session_held)
       {
          char saves[512];
          FILE *f;
@@ -18737,7 +18798,7 @@ int main(int argc, char *argv[])
          fprintf(cfg, "rewind_granularity = \"2\"\n");
       }
       if (     session_fail || session_run || session_nosave || session_gone
-            || session_savedir || session_saveclash)
+            || session_savedir || session_saveclash || session_held)
       {
          /* autosave on, its files where the lanes look */
          fprintf(cfg, "autosave_interval = \"1\"\n");
@@ -18925,6 +18986,8 @@ int main(int argc, char *argv[])
       lane_session_gpu();
    else if (session_shutdown)
       lane_session_shutdown();
+   else if (session_held)
+      lane_session_held();
    else
    {
       run_frames(5);

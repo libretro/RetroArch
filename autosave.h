@@ -69,11 +69,16 @@ void path_init_savefile_rtc_console(unsigned console,
 bool event_load_save_files_console(unsigned console,
       bool is_sram_load_disabled);
 
+/* autosave_deinit() before an autosave_init(): it starts unwritten each
+ * slot whose worker's last write was not memory and, from off after the
+ * load's own start, every slot. */
+void autosave_deinit_carry(void);
 void savefile_add(const char *path, unsigned type);
 size_t savefile_count_console(unsigned console);
 /* index must be below savefile_count_console(console); the slot's
  * memory id, its console in the top bits (RUNLOOP_CONSOLE_MEMORY) */
 unsigned savefile_memory_type(unsigned console, size_t index);
+
 RETRO_END_DECLS
 
 #endif
