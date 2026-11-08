@@ -7150,6 +7150,14 @@ static bool event_init_content(
    }
 #endif
    {
+      /* A not-loaded .auto an earlier session left held */
+      char *auto_path = (char*)malloc(PATH_MAX_LENGTH);
+      if (auto_path && runloop_get_savestate_path(auto_path,
+               PATH_MAX_LENGTH, -1))
+         content_auto_state_sweep(auto_path);
+      free(auto_path);
+   }
+   {
       /* The folders in use go in save_folders.json, with a note of a
        * fallback */
       size_t i = runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_CONFIGURED

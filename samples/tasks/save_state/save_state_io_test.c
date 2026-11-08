@@ -126,6 +126,7 @@
 #include <stdint.h>
 #include <assert.h>
 #include <stdarg.h>
+#include <time.h>
 #include <compat/strl.h>
 
 #include <retro_common_api.h>
@@ -133,7 +134,9 @@
 #include <queues/message_queue.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
+#include <file/file_path.h>
 #include <lists/dir_list.h>
+#include <string/stdstring.h>
 #include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
 
@@ -481,9 +484,11 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+static unsigned errors_logged;
 static unsigned load_errors;
 void RARCH_ERR(const char *fmt, ...)
 {
+   errors_logged++;
    if (strcmp(fmt, "[State] %s \"%s\".\n") == 0)
       load_errors++;
 }
@@ -511,10 +516,126 @@ bool take_screenshot(const char *screenshot_dir, const char *path,
    return true;
 }
 
+static unsigned msgs_pushed;
 static void msg_push_stub(retro_task_t *task, const char *msg,
       unsigned prio, unsigned dur, bool flush)
 {
-   (void)task; (void)msg; (void)prio; (void)dur; (void)flush;
+   (void)task; (void)prio; (void)dur; (void)flush;
+   /* Every finished task pushes, an empty one when it says nothing */
+   if (msg && *msg)
+      msgs_pushed++;
+}
+
+/* Renames refused at the VFS: the .auto's move into its backups, as
+ * across drives; a copy landing there; the new state over the .auto;
+ * a held name put back. */
+#define REFUSE_MOVE   1
+#define REFUSE_LAND   2
+#define REFUSE_FINISH 4
+#define REFUSE_BACK   8
+static int      refuse_renames;
+static unsigned file_syncs;
+/* Holds or refuses a rename as the lane asks; false to refuse */
+static bool rename_allowed(const char *old_path, const char *new_path)
+{
+   int    refuse = __atomic_load_n(&refuse_renames, __ATOMIC_RELAXED);
+   size_t _len   = strlen(old_path);
+   bool   temp   = _len > 4 && !strcmp(old_path + _len - 4, ".tmp");
+   bool   into   = strstr(new_path, "backups") != NULL;
+   bool   held   = _len > 5 && !strcmp(old_path + _len - 5, ".prev");
+   if (     ((refuse & REFUSE_MOVE)   &&  into && !temp)
+         || ((refuse & REFUSE_LAND)   &&  into &&  temp)
+         || ((refuse & REFUSE_FINISH) && !into &&  temp)
+         || ((refuse & REFUSE_BACK)   && !into &&  held))
+      return false;
+   return true;
+}
+int __real_retro_vfs_file_rename_impl(const char *old_path,
+      const char *new_path);
+int __wrap_retro_vfs_file_rename_impl(const char *old_path,
+      const char *new_path)
+{
+   if (!rename_allowed(old_path, new_path))
+      return -1;
+   return __real_retro_vfs_file_rename_impl(old_path, new_path);
+}
+/* A synced write's rename (a threaded queue) */
+int __real_retro_vfs_file_rename_synced_impl(const char *old_path,
+      const char *new_path);
+int __wrap_retro_vfs_file_rename_synced_impl(const char *old_path,
+      const char *new_path)
+{
+   if (!rename_allowed(old_path, new_path))
+      return -1;
+   return __real_retro_vfs_file_rename_synced_impl(old_path, new_path);
+}
+int __real_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream);
+int __wrap_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
+{
+   __atomic_fetch_add(&file_syncs, 1, __ATOMIC_RELAXED);
+   return __real_retro_vfs_file_sync_impl(stream);
+}
+
+static const char *keep_read_path;
+enum keep_read_fault
+{
+   KEEP_READ_NORMAL = 0,
+   KEEP_READ_EARLY_EOF,
+   KEEP_READ_ERROR,
+   KEEP_READ_UNKNOWN_SIZE,
+   KEEP_READ_ERROR_AT_EOF,
+   KEEP_READ_EXTRA_BYTE
+};
+static enum keep_read_fault keep_read_fault;
+static bool keep_read_injected(libretro_vfs_implementation_file *stream)
+{
+   const char *path = __atomic_load_n(&keep_read_path, __ATOMIC_ACQUIRE);
+   return path && string_is_equal(retro_vfs_file_get_path_impl(stream), path);
+}
+int64_t __real_retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
+      void *buf, uint64_t len);
+int64_t __wrap_retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
+      void *buf, uint64_t len)
+{
+   if (len && keep_read_injected(stream))
+   {
+      int64_t pos = retro_vfs_file_tell_impl(stream);
+      switch (keep_read_fault)
+      {
+         case KEEP_READ_EARLY_EOF:
+            if (pos > 0)
+               return 0;
+            len = 1;
+            break;
+         case KEEP_READ_ERROR:
+            if (pos > 0)
+               return -1;
+            len = 1;
+            break;
+         case KEEP_READ_UNKNOWN_SIZE:
+            len = 1;
+            break;
+         case KEEP_READ_ERROR_AT_EOF:
+            return -1;
+         case KEEP_READ_EXTRA_BYTE:
+            if (pos == 3)
+            {
+               *(char*)buf = '!';
+               return 1;
+            }
+            break;
+         default:
+            break;
+      }
+   }
+   return __real_retro_vfs_file_read_impl(stream, buf, len);
+}
+int64_t __real_retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream);
+int64_t __wrap_retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream)
+{
+   if (keep_read_injected(stream) && keep_read_fault == KEEP_READ_UNKNOWN_SIZE)
+      return -1;
+   return __real_retro_vfs_file_size_impl(stream);
 }
 
 static void frontend_reset(void)
@@ -2718,6 +2839,479 @@ static void test_auto_state(void)
 }
 
 /* -----------------------------------------------------------------
+ * A not-loaded .auto that cannot move into its backups (across drives)
+ * waits beside itself under a held name while a task copies it there.
+ * ----------------------------------------------------------------- */
+#define KEEP_DIR   "sst_keep"
+#define KEEP_AUTO  "sst_keep/Game.state.auto"
+#define KEEP_AUTO2 "sst_keep/Other.state.auto"
+
+static void keep_held(char *s, size_t len, const char *path, unsigned n)
+{
+   char base[256];
+   snprintf(base, sizeof(base), "%s.not-loaded", path);
+   fill_pathname_aside(s, base, n, len);
+}
+
+static bool keep_holds(const char *path, const char *text)
+{
+   return filestream_matches_buf(path, text, strlen(text));
+}
+
+static void keep_put(const char *path, const char *text)
+{
+   filestream_write_file(path, text, (int64_t)strlen(text));
+}
+
+static void keep_reset(void)
+{
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   auto_state_clear(KEEP_DIR);
+   retro_vfs_mkdir_impl(KEEP_DIR);
+   save_backups_set_roots(NULL, KEEP_DIR, NULL, NULL, NULL, NULL, "Core");
+   stub_runloop.system.info.library_name   = "Core";
+   stub_settings.bools.savestate_auto_load = true;
+   __atomic_store_n(&refuse_renames, REFUSE_MOVE, __ATOMIC_RELAXED);
+}
+
+/* Files in the backups whose names end ".tmp" */
+static unsigned keep_temps(void)
+{
+   unsigned i, n = 0;
+   struct dir_listing *list = dir_paths_new(KEEP_DIR "/backups", NULL,
+         false, true, false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (string_ends_with(list->entries[i].name, ".tmp"))
+         n++;
+   if (list)
+      dir_listing_free(list);
+   return n;
+}
+
+/* The not-loaded copy of @path holding @text, into @s */
+static bool keep_copy(char *s, size_t len, const char *path,
+      const char *text)
+{
+   unsigned i;
+   bool found = false;
+   char dir[256];
+   struct dir_listing *list;
+   if (!save_backups_dir(dir, sizeof(dir), path)
+         || !(list = dir_paths_new(dir, NULL, false, true, false, false)))
+      return false;
+   for (i = 0; !found && i < list->size; i++)
+      if (     !string_ends_with(list->entries[i].name, ".tmp")
+            && keep_holds(list->entries[i].name, text))
+      {
+         strlcpy(s, list->entries[i].name, len);
+         found = true;
+      }
+   dir_listing_free(list);
+   return found;
+}
+
+/* Every file in the backups a minute old */
+static void keep_age(void)
+{
+   unsigned i;
+   struct dir_listing *list = dir_paths_new(KEEP_DIR "/backups", NULL,
+         false, true, false, false);
+   for (i = 0; list && i < list->size; i++)
+      path_set_mtime(list->entries[i].name, (int64_t)time(NULL) - 61);
+   if (list)
+      dir_listing_free(list);
+}
+
+static bool keep_count_task(retro_task_t *t, void *ud)
+{
+   (void)t;
+   (*(unsigned*)ud)++;
+   return false;
+}
+
+static unsigned keep_tasks(void)
+{
+   unsigned n = 0;
+   task_finder_data_t fd;
+   fd.func     = keep_count_task;
+   fd.userdata = &n;
+   task_queue_find(&fd);
+   return n;
+}
+
+static void test_auto_state_keep(void)
+{
+   int claim = -1;
+   unsigned k;
+   int ticks;
+   unsigned syncs, errors, msgs, finish_errors;
+   bool once;
+   char h[SAVE_BACKUPS_HELD_MAX + 1][256];
+   char copy[256], name[256], dir[256];
+   char *big = (char*)malloc(4 * TEST_SAVE_STATE_CHUNK + 2);
+
+   for (k = 1; k <= SAVE_BACKUPS_HELD_MAX; k++)
+      keep_held(h[k], sizeof(h[k]), KEEP_AUTO, k);
+   memset(big, 'b', 4 * TEST_SAVE_STATE_CHUNK + 1);
+   big[4 * TEST_SAVE_STATE_CHUNK + 1] = '\0';
+
+   /* across drives: the new state at once, the old one held beside it
+    * and copied on a task, which counts it in the newest 10 */
+   keep_reset();
+   retro_vfs_mkdir_impl(KEEP_DIR "/backups");
+   for (k = 0; k < 10; k++)
+   {
+      char text[4];
+      snprintf(name, sizeof(name), KEEP_DIR "/backups/Game - 2000-01-01 "
+            "00-00-0%u - Core - not-loaded.state.auto", k);
+      snprintf(text, sizeof(text), "p%u", k);
+      keep_put(name, text);
+   }
+   keep_put(KEEP_AUTO, "old");
+   syncs  = file_syncs;
+   errors = errors_logged;
+   msgs   = msgs_pushed;
+   okf(content_auto_save_state(KEEP_AUTO)
+         && file_size(KEEP_AUTO) > (long)core_len,
+       "keep: across drives, the new state is written at once");
+   okf(keep_holds(h[1], "old") && auto_backups(KEEP_AUTO, "old") == 0
+         && stub_runloop.auto_state_owned && keep_tasks() == 1,
+       "keep: the old one is held beside it, its copy on a task");
+   pump(100);
+   okf(keep_copy(copy, sizeof(copy), KEEP_AUTO, "old")
+         && auto_backups(KEEP_AUTO, NULL) == 10
+         && !path_is_valid(KEEP_DIR "/backups/Game - 2000-01-01 00-00-00 "
+            "- Core - not-loaded.state.auto"),
+       "keep: the copy lands, counted in the newest 10");
+   okf(keep_holds(h[1], "old") && file_syncs == syncs,
+       "keep: unthreaded, no sync, and the held one stays");
+   okf(errors_logged == errors && msgs_pushed == msgs && !keep_temps(),
+       "keep: nothing logged or shown, no temp left");
+
+   /* one piece a tick */
+   for (k = 0; k < 2; k++)
+   {
+      keep_reset();
+      keep_put(KEEP_AUTO, big);
+      clock_step = k ? TEST_TICK_BUDGET_US : 0;
+      content_auto_save_state(KEEP_AUTO);
+      ticks = pump(100);
+      okf(auto_backups(KEEP_AUTO, big) == 1 && (k ? ticks >= 7 : ticks <= 4),
+          k ? "keep: a spent budget copies one piece a tick"
+            : "keep: an open budget copies it in one tick");
+   }
+
+   /* a failed copy: the held one stays, the error logged, no notice */
+   keep_reset();
+   keep_put(KEEP_AUTO, "old");
+   __atomic_store_n(&refuse_renames, REFUSE_MOVE | REFUSE_LAND,
+         __ATOMIC_RELAXED);
+   errors = errors_logged;
+   msgs   = msgs_pushed;
+   content_auto_save_state(KEEP_AUTO);
+   pump(100);
+   okf(keep_holds(h[1], "old") && auto_backups(KEEP_AUTO, NULL) == 0
+         && !keep_temps(),
+       "keep: a failed copy keeps the held one");
+   okf(errors_logged > errors && msgs_pushed == msgs,
+       "keep: a failed copy is logged, not shown");
+
+   /* the new state could not take its place: the old one goes back */
+   keep_reset();
+   keep_put(KEEP_AUTO, "old");
+   __atomic_store_n(&refuse_renames, REFUSE_MOVE | REFUSE_FINISH,
+         __ATOMIC_RELAXED);
+   errors = errors_logged;
+   okf(!content_auto_save_state(KEEP_AUTO) && keep_holds(KEEP_AUTO, "old")
+         && !path_is_valid(h[1]) && !stub_runloop.auto_state_owned
+         && !keep_tasks(),
+       "keep: a failed finish puts the held one back");
+   finish_errors = errors_logged - errors;
+
+   /* nor put back: logged, held for the next load */
+   keep_reset();
+   keep_put(KEEP_AUTO, "old");
+   __atomic_store_n(&refuse_renames, REFUSE_MOVE | REFUSE_FINISH
+         | REFUSE_BACK, __ATOMIC_RELAXED);
+   errors = errors_logged;
+   okf(!content_auto_save_state(KEEP_AUTO) && keep_holds(h[1], "old")
+         && !path_is_valid(KEEP_AUTO) && !stub_runloop.auto_state_owned
+         && errors_logged - errors == finish_errors + 1,
+       "keep: a failed put-back is logged, the held one kept");
+
+   /* the first free held name; all nine taken, an inline copy */
+   keep_reset();
+   keep_put(h[1], "held1");
+   keep_put(KEEP_AUTO, "old");
+   content_auto_save_state(KEEP_AUTO);
+   okf(keep_holds(h[1], "held1") && keep_holds(h[2], "old"),
+       "keep: a held name in use, the next one");
+   pump(100);
+   okf(auto_backups(KEEP_AUTO, "held1") == 1
+         && auto_backups(KEEP_AUTO, "old") == 1,
+       "keep: both held ones copied");
+   keep_reset();
+   for (k = 1; k <= SAVE_BACKUPS_HELD_MAX; k++)
+      keep_put(h[k], "held");
+   keep_put(KEEP_AUTO, "old");
+   okf(content_auto_save_state(KEEP_AUTO)
+         && file_size(KEEP_AUTO) > (long)core_len
+         && auto_backups(KEEP_AUTO, "old") == 1 && !keep_tasks()
+         && keep_holds(h[SAVE_BACKUPS_HELD_MAX], "held"),
+       "keep: all nine taken, copied inline and written");
+
+   /* one task at a time; a path asked for twice is copied once */
+   keep_reset();
+   keep_put(KEEP_AUTO, "old1");
+   keep_put(KEEP_AUTO2, "old2");
+   content_auto_save_state(KEEP_AUTO);
+   stub_runloop.auto_state_owned = false;
+   content_auto_save_state(KEEP_AUTO2);
+   content_auto_state_keep(KEEP_AUTO);
+   okf(keep_tasks() == 1, "keep: a second path waits its turn");
+   pump(100);
+   /* the folder's not-loaded copies, of either game */
+   okf(auto_backups(KEEP_AUTO, NULL) == 2
+         && auto_backups(KEEP_AUTO, "old1") == 1
+         && auto_backups(KEEP_AUTO2, "old2") == 1,
+       "keep: each copied once");
+
+   /* exit cancels: the temp goes, the held one stays */
+   keep_reset();
+   keep_put(KEEP_AUTO, big);
+   clock_step = TEST_TICK_BUDGET_US;
+   content_auto_save_state(KEEP_AUTO);
+   task_queue_check();
+   task_queue_check();
+   okf(keep_temps() == 1, "keep: cancel, the copy under way");
+   keep_held(name, sizeof(name), KEEP_AUTO2, 1);
+   keep_put(name, "old2");
+   content_auto_state_keep(KEEP_AUTO2);
+   task_queue_reset();
+   pump(100);
+   okf(!keep_temps() && !auto_backups(KEEP_AUTO, NULL)
+         && keep_holds(h[1], big),
+       "keep: cancel, the temp goes and the held one stays");
+   okf(keep_holds(name, "old2") && !keep_tasks(),
+       "keep: cancel, the path owed waits for its next load");
+
+   /* content load: nothing held, no task */
+   keep_reset();
+   content_auto_state_sweep(KEEP_AUTO);
+   okf(!keep_tasks(), "keep: nothing held, nothing to do");
+
+   /* left held, no copy; the .auto gone and never put back */
+   keep_put(h[1], "old");
+   content_auto_state_sweep(KEEP_AUTO);
+   pump(100);
+   okf(keep_copy(copy, sizeof(copy), KEEP_AUTO, "old")
+         && keep_holds(h[1], "old") && !path_is_valid(KEEP_AUTO),
+       "keep: a load copies one left held, never back as the .auto");
+
+   /* left held with its copy made: kept until that copy is a minute
+    * old, unthreaded, then deleted without another copy */
+   content_auto_state_sweep(KEEP_AUTO);
+   pump(100);
+   okf(keep_holds(h[1], "old") && auto_backups(KEEP_AUTO, NULL) == 1,
+       "keep: its copy too new, the held one stays");
+   path_set_mtime(copy, (int64_t)time(NULL) - 61);
+   content_auto_state_sweep(KEEP_AUTO);
+   pump(100);
+   okf(!path_is_valid(h[1]) && auto_backups(KEEP_AUTO, NULL) == 1,
+       "keep: its copy a minute old, the held one goes, no new copy");
+
+   /* a partial copy: its temp goes, a fresh copy */
+   snprintf(name, sizeof(name), KEEP_DIR "/backups/Game - 2001-01-01 "
+         "00-00-00 - Core - not-loaded.state.auto.tmp");
+   keep_put(name, "part");
+   keep_put(KEEP_DIR "/backups/Other - 2001-01-01 00-00-00 - Core - "
+         "not-loaded.state.auto.tmp", "part");
+   keep_put(h[1], "old2");
+   content_auto_state_sweep(KEEP_AUTO);
+   pump(100);
+   okf(!path_is_valid(name) && keep_temps() == 1
+         && keep_copy(copy, sizeof(copy), KEEP_AUTO, "old2"),
+       "keep: a partial copy's temp goes, copied afresh");
+
+   /* two left held: the one its newest copy holds goes, the other is
+    * copied */
+   path_set_mtime(copy, (int64_t)time(NULL) - 61);
+   keep_put(h[2], "new2");
+   content_auto_state_sweep(KEEP_AUTO);
+   pump(100);
+   okf(!path_is_valid(h[1]) && auto_backups(KEEP_AUTO, "old2") == 1
+         && auto_backups(KEEP_AUTO, "new2") == 1 && keep_holds(h[2], "new2"),
+       "keep: two left held, each taken in turn");
+
+   /* the lower held name newer than the higher, over several loads:
+    * each compared with all its copies, so none copied twice and both
+    * go once their copies are a minute old */
+   keep_reset();
+   retro_vfs_mkdir_impl(KEEP_DIR "/backups");
+   keep_put(KEEP_DIR "/backups/Game - 2000-01-01 00-00-00 - Core - "
+         "not-loaded.state.auto", "Y");
+   keep_put(h[1], "Z");
+   keep_put(h[2], "Y");
+   once = true;
+   for (k = 0; k < 4; k++)
+   {
+      keep_age();
+      content_auto_state_sweep(KEEP_AUTO);
+      pump(100);
+      if (     auto_backups(KEEP_AUTO, "Y") != 1
+            || auto_backups(KEEP_AUTO, "Z") != 1)
+         once = false;
+   }
+   okf(once, "keep: held ones older and newer, none copied twice");
+   okf(!path_is_valid(h[1]) && !path_is_valid(h[2]),
+       "keep: held ones older and newer, both go");
+
+   /* a longer copy that starts the same is no copy of it */
+   keep_reset();
+   retro_vfs_mkdir_impl(KEEP_DIR "/backups");
+   keep_put(KEEP_DIR "/backups/Game - 2000-01-01 00-00-00 - Core - "
+         "not-loaded.state.auto", "YY");
+   keep_put(h[1], "Y");
+   keep_age();
+   content_auto_state_sweep(KEEP_AUTO);
+   pump(100);
+   okf(auto_backups(KEEP_AUTO, "Y") == 1 && keep_holds(h[1], "Y"),
+       "keep: a longer copy that starts the same is no copy");
+
+   /* named as the copy starts, after a compare: never over a copy made
+    * meanwhile */
+   keep_reset();
+   retro_vfs_mkdir_impl(KEEP_DIR "/backups");
+   keep_put(KEEP_DIR "/backups/Game - 2000-01-01 00-00-00 - Core - "
+         "not-loaded.state.auto", big);
+   big[4 * TEST_SAVE_STATE_CHUNK] = 'c';
+   keep_put(h[1], big);
+   clock_step = TEST_TICK_BUDGET_US;
+   content_auto_state_sweep(KEEP_AUTO);
+   task_queue_check();
+   task_queue_check();
+   okf(save_backups_dir(dir, sizeof(dir), KEEP_AUTO)
+         && save_backups_name_copy(name, sizeof(name), dir, KEEP_AUTO,
+            "Core", SAVE_BACKUP_NOT_LOADED, &claim) == SAVE_BACKUP_MADE,
+       "keep: a copy named meanwhile");
+   keep_put(name, "made");
+   save_backups_unclaim(claim);
+   pump(100);
+   clock_step = 0;
+   okf(keep_holds(name, "made") && auto_backups(KEEP_AUTO, big) == 1,
+       "keep: the copy named as it starts, not over one made meanwhile");
+   big[4 * TEST_SAVE_STATE_CHUNK] = 'b';
+
+   __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+   clock_step = 0;
+   auto_state_clear(KEEP_DIR);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   free(big);
+}
+
+/* Threaded: the copy is synced, then the held one goes. Asserted only
+ * once the queue has drained, or on what the worker cannot touch. */
+static void test_auto_state_keep_threaded(void)
+{
+   unsigned syncs;
+   char h1[256];
+
+   keep_held(h1, sizeof(h1), KEEP_AUTO, 1);
+   keep_reset();
+   keep_put(KEEP_AUTO, "old");
+   syncs = __atomic_load_n(&file_syncs, __ATOMIC_RELAXED);
+   okf(content_auto_save_state(KEEP_AUTO)
+         && file_size(KEEP_AUTO) > (long)core_len,
+       "threaded keep: the new state is written at once");
+   pump_threaded();
+   okf(auto_backups(KEEP_AUTO, "old") == 1 && !path_is_valid(h1)
+         && __atomic_load_n(&file_syncs, __ATOMIC_RELAXED) > syncs,
+       "threaded keep: the copy synced, the held one gone");
+
+   /* left held with its copy made by an unthreaded session */
+   keep_put(h1, "old");
+   syncs = __atomic_load_n(&file_syncs, __ATOMIC_RELAXED);
+   content_auto_state_sweep(KEEP_AUTO);
+   pump_threaded();
+   okf(!path_is_valid(h1) && auto_backups(KEEP_AUTO, NULL) == 1
+         && __atomic_load_n(&file_syncs, __ATOMIC_RELAXED) > syncs,
+       "threaded keep: its copy synced, the held one gone, no new copy");
+
+   __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+   auto_state_clear(KEEP_DIR);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void test_auto_state_keep_read_fault(bool threaded)
+{
+   static const struct
+   {
+      const char *previous;
+      const char *held;
+      const char *name;
+      enum keep_read_fault fault;
+      bool read_copy;
+      bool settles;
+   } lanes[] = {
+      { "previous", "old", "keep read: early EOF aborts copy",
+         KEEP_READ_EARLY_EOF, false, false },
+      { "previous", "old", "keep read: I/O error aborts copy",
+         KEEP_READ_ERROR, false, false },
+      { "old", "old", "keep read: early EOF aborts comparison",
+         KEEP_READ_EARLY_EOF, false, false },
+      { "old", "old", "keep read: I/O error aborts comparison",
+         KEEP_READ_ERROR, true, false },
+      { "old", "old", "keep read: short reads compare through clean EOF",
+         KEEP_READ_UNKNOWN_SIZE, true, true },
+      { "", "", "keep read: error at backup EOF prevents settling",
+         KEEP_READ_ERROR_AT_EOF, true, false },
+      { "", "", "keep read: matching empty files settle",
+         KEEP_READ_NORMAL, true, true },
+      { "old", "old", "keep read: extra byte at backup EOF prevents settling",
+         KEEP_READ_EXTRA_BYTE, true, false }
+   };
+   char held[256], copy[256];
+   unsigned lane;
+
+   keep_held(held, sizeof(held), KEEP_AUTO, 1);
+   for (lane = 0; lane < ARRAY_SIZE(lanes); lane++)
+   {
+      keep_reset();
+      keep_put(held, lanes[lane].previous);
+      content_auto_state_keep(KEEP_AUTO);
+      if (threaded)
+         pump_threaded();
+      else
+         pump(1000);
+      if (!keep_copy(copy, sizeof(copy), KEEP_AUTO, lanes[lane].previous))
+      {
+         okf(false, "keep read: prior backup exists");
+         continue;
+      }
+      keep_age();
+      keep_put(held, lanes[lane].held);
+      keep_read_fault = lanes[lane].fault;
+      __atomic_store_n(&keep_read_path, lanes[lane].read_copy ? copy : held,
+            __ATOMIC_RELEASE);
+      content_auto_state_keep(KEEP_AUTO);
+      if (threaded)
+         pump_threaded();
+      else
+         pump(1000);
+      __atomic_store_n(&keep_read_path, NULL, __ATOMIC_RELEASE);
+      okf((lanes[lane].settles ? !path_is_valid(held)
+               : keep_holds(held, lanes[lane].held))
+            && keep_holds(copy, lanes[lane].previous)
+            && auto_backups(KEEP_AUTO, NULL) == 1 && !keep_temps(),
+            lanes[lane].name);
+   }
+   __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+   auto_state_clear(KEEP_DIR);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+/* -----------------------------------------------------------------
  * Backup ownership.
  *
  *     An undo takes the backup it writes with it when it is pushed,
@@ -3254,6 +3848,8 @@ static int run_default_lane(void)
    test_undo_save_during_backup();
    test_undo_save_not_backed_up();
    test_auto_state();
+   test_auto_state_keep();
+   test_auto_state_keep_read_fault(false);
    test_load_waits_for_frames(false);
    test_pending_file_ownership();
    test_pruned_queued_backup();
@@ -3289,6 +3885,8 @@ static int run_threaded_lane(void)
    task_queue_init(true, msg_push_stub);
 
    test_threaded_roundtrip();
+   test_auto_state_keep_threaded();
+   test_auto_state_keep_read_fault(true);
    test_load_waits_for_frames(true);
    test_overwrite_keeps_slot(true);
    test_close_with_pending_load(true);
