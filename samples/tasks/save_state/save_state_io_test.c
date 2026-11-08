@@ -141,6 +141,7 @@
 #include "../../../core.h"
 #include "../../../msg_hash.h"
 #include "../../../save_backups.h"
+#include "../../../tasks/tasks_internal.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../core_session.h"
 
@@ -1773,6 +1774,58 @@ static void test_undo_save_during_backup(void)
    filestream_delete(ref);
 }
 
+/* -----------------------------------------------------------------
+ * A save over a slot that backs nothing up (its backup read fails, or
+ * the core turned undo off) leaves nothing to undo: the buffer holds
+ * the file from before an earlier save, an older state.
+ * ----------------------------------------------------------------- */
+static void test_undo_save_not_backed_up(void)
+{
+   const char *path = "sst_undo_stale.state";
+   int k;
+
+   for (k = 0; k < 2; k++)
+   {
+      void   *last   = NULL;
+      int64_t n_last = -1;
+
+      frontend_reset();
+      content_reset_savestate_backups();
+      filestream_delete(path);
+      core_fill(4096);
+      content_save_state(path, true);
+      pump(1000);
+      memset(core_mem, 0x33, core_len);
+      content_save_state(path, true);
+      pump(1000);
+
+      memset(core_mem, 0x44, core_len);
+      if (k)
+         set_save_state_disable_undo(true);
+      content_save_state(path, true);
+      /* the backup read finds no file */
+      if (!k)
+         filestream_delete(path);
+      pump(1000);
+      set_save_state_disable_undo(false);
+      if (!filestream_read_file(path, &last, &n_last))
+         n_last = -1;
+
+      okf(content_undo_save_buf_is_empty(),
+          k ? "undo stale: after a save with undo off, nothing to undo"
+            : "undo stale: after a failed backup read, nothing to undo");
+      okf(!content_undo_save_state(),
+          k ? "undo stale: undo off, the undo is refused"
+            : "undo stale: failed read, the undo is refused");
+      pump(1000);
+      okf(n_last > 0 && !written_into(path, last, n_last),
+          k ? "undo stale: undo off, the slot keeps the last save"
+            : "undo stale: failed read, the slot keeps the last save");
+      free(last);
+   }
+   filestream_delete(path);
+}
+
 static void test_pending_file_ownership(void)
 {
    char paths[6][64];
@@ -2774,6 +2827,48 @@ static void test_session_sram_kept(void)
    filestream_delete(path);
 }
 
+/* -----------------------------------------------------------------
+ * skip_backup_undo: an overwrite whose held backup read is skipped,
+ * its file gone meanwhile, replaced nothing, so there is nothing for
+ * Undo Save to put back.
+ * ----------------------------------------------------------------- */
+static void test_skip_backup_undo(void)
+{
+   const char *path  = "sst_skip_undo.state";
+   const char *other = "sst_skip_other.state";
+   bool undone;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   filestream_delete(path);
+   filestream_delete(other);
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(other, true);
+   pump(1000);
+   content_save_state(path, true);
+   pump(1000);
+   memset(core_mem, 0x22, core_len);
+   content_save_state(path, true);
+   pump(1000);
+   stub_video.frame_count = 1;
+   okf(content_load_state(other, false, false), "skip: a load waits for frame two");
+   memset(core_mem, 0x33, core_len);
+   okf(content_save_state(path, true), "skip: the overwrite is held behind it");
+   filestream_delete(path);
+   stub_video.frame_count = 2;
+   pump(10000);
+   undone = content_undo_save_state();
+   pump(1000);
+   memset(core_mem, 0x88, core_len);
+   content_load_state(path, false, false);
+   pump(1000);
+   okf(!undone && core_mem[0] == 0x33,
+         "skip: the last save replaced nothing, so nothing is undone");
+   filestream_delete(path);
+   filestream_delete(other);
+}
+
 static int run_default_lane(void)
 {
    printf("== task_save.c I/O regression oracle ==\n");
@@ -2811,9 +2906,11 @@ static int run_default_lane(void)
    test_undo_save_count();
    test_undo_save_twice();
    test_undo_save_during_backup();
+   test_undo_save_not_backed_up();
    test_load_waits_for_frames(false);
    test_pending_file_ownership();
    test_pruned_queued_backup();
+   test_skip_backup_undo();
    test_queued_conversion_failure();
    test_close_with_pending_load(false);
    test_close_after_backup(false);

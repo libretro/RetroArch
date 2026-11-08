@@ -481,6 +481,8 @@ static void state_tasks_release(void)
          bool queued;
          state_task_forget(state);
          load_state_tasks_pending--;
+         /* Nothing backs up what this save replaces */
+         undo_save_buf.path[0] = '\0';
          queued = task_push_save_state(state->path, state->undo_data,
                state->undo_size, state->flags & SAVE_TASK_FLAG_AUTOSAVE,
                true, state->state_slot, state->done_cb, task->user_data);
@@ -2013,6 +2015,10 @@ error:
    RARCH_ERR("[State] %s \"%s\".\n",
          msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE),
          load_data->path);
+   /* The save goes ahead without a backup: what the buffer holds is
+    * older. */
+   if (load_data->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
+      undo_save_buf.path[0] = '\0';
    if (load_data->done_cb)
    {
       char msg[PATH_MAX_LENGTH + 64];
@@ -2533,6 +2539,8 @@ bool content_save_state_notify(const char *path, bool save_to_disk,
       return task_push_load_and_save_state(path, data, _len, true, false,
             cb, user_data);
    }
+   /* Nothing backs up the file this replaces: the buffer is older */
+   undo_save_buf.path[0] = '\0';
    return task_push_save_state(path, data, _len, false, false,
          config_get_ptr()->ints.state_slot, cb, user_data);
 }
