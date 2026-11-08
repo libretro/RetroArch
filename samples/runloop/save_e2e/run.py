@@ -1796,6 +1796,84 @@ def lane_unload_bypass_after_held(args, n):
         info='display_name = "save_e2e"\nsavestate = "false"\n')
 
 
+def lane_close_while_held(args, n):
+    """A close or quit while the content's saves are held (a cloud sync
+    still running at the load) waits for nothing and writes no .auto;
+    a network SAVE_FILES or LOAD_FILES before it says the saves wait.
+    The sync's server takes the connection and never answers. The
+    command line's launch waits for the sync on the dummy core, so the
+    game is loaded by command, as from the menu."""
+    failures = []
+    server = socket.socket()
+    server.bind(('127.0.0.1', 0))
+    server.listen(8)
+    conns = []
+
+    def accept():
+        while True:
+            try:
+                conns.append(server.accept()[0])
+            except OSError:
+                return
+    threading.Thread(target=accept, daemon=True).start()
+    for i, close in enumerate((b'UNLOAD_CORE', b'QUIT')):
+        port = free_port()
+        r = Run(args.run_dir, 'close_while_held-%d-%d' % (n, i))
+        cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
+                       savestate_auto_save='true',
+                       savestate_auto_load='true',
+                       cloud_sync_enable='true', cloud_sync_driver='webdav',
+                       webdav_url='http://127.0.0.1:%d/' %
+                       server.getsockname()[1])
+        auto = r.dir / 'states' / 'game.state.auto'
+        # The dummy core's frames are unpaced: no frame limit it can reach
+        r.start(args, cfg, 1000000000, r.env(SAVE_E2E_FRAME_MS=10))
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        load = ('LOAD_CONTENT %s|%s' % (args.core, r.content)).encode()
+        deadline, held, sent = time.time() + 30, False, 0.0
+        while not held and r.proc.poll() is None \
+                and time.time() < deadline:
+            held = 'before loading saves' in log_text(r) \
+                and len(conns) > i
+            # Again until it lands: the command port may not be open yet
+            if not held and time.time() - sent > 1.0:
+                sock.sendto(load, ('127.0.0.1', port))
+                sent = time.time()
+            time.sleep(0.05)
+        check(failures, held, '%s: the saves were not held' % close)
+        c = Commands(r, port)
+        reply = c.ask(b'SAVE_FILES').strip()
+        load_reply = c.ask(b'LOAD_FILES').strip()
+        c.sock.close()
+        check(failures, reply == 'SAVE_FILES ERROR Waiting for cloud sync '
+              'before loading saves...',
+              '%s: SAVE_FILES reply %r' % (close, reply))
+        check(failures, load_reply == 'LOAD_FILES ERROR Waiting for cloud '
+              'sync before loading saves...',
+              '%s: LOAD_FILES reply %r' % (close, load_reply))
+        time.sleep(0.5)
+        sock.sendto(close, ('127.0.0.1', port))
+        sock.close()
+        if close == b'QUIT':
+            done = r.wait(30) is not None
+        else:
+            # The dummy core may wait on the sync; the close does not.
+            deadline, done = time.time() + 30, False
+            while not done and time.time() < deadline:
+                done = '[Core] Unloading game' in log_text(r)
+                if r.proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+        r.kill()
+        r.drain.join()
+        check(failures, done, '%s: the close waited for the hold' % close)
+        check(failures, not auto.exists(), '%s: the .auto was written' % close)
+    server.close()
+    for c in conns:
+        c.close()
+    return r, failures
+
+
 AUTO_STATE_CFG = dict(savestate_auto_save='true', savestate_auto_load='true',
                       savestate_file_compression='false',
                       savestate_thumbnail_enable='false',
@@ -2090,6 +2168,7 @@ LANES = {
     'quit_after_held_state': lane_quit_after_held_state,
     'unload_after_held_state': lane_unload_after_held_state,
     'load_after_held_state': lane_load_after_held_state,
+    'close_while_held': lane_close_while_held,
     'quit_during_unload': lane_quit_during_unload,
     'quit_during_unload_override': lane_quit_during_unload_override,
     'unload_override_kept': lane_unload_override_kept,

@@ -1473,8 +1473,9 @@ static void runloop_update_runtime_log(
    /* Update play count */
    runtime_log->play_count++;
 
-   /* Update state slot */
-   runtime_log->state_slot = config_get_ptr()->ints.state_slot;
+   /* Update state slot, once the saves' load has set it */
+   if (!(runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING))
+      runtime_log->state_slot = config_get_ptr()->ints.state_slot;
 
    /* Save runtime log file */
    runtime_log_save(runtime_log);
@@ -1489,6 +1490,9 @@ void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,
       settings_t *settings)
 {
    unsigned i;
+   /* None is set before the saves load */
+   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING)
+      return;
    for (i = 0; i < 2; i++)
    {
       runtime_log_t *runtime_log;
@@ -1507,12 +1511,22 @@ void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,
    }
 }
 
+/* @slot, or -1 when, with auto-index, its file under @name_savestate
+ * is gone */
+static int runloop_state_slot_on_disk(settings_t *settings,
+      const char *name_savestate, int slot)
+{
+   if (     slot >= 0
+         && settings->bools.savestate_auto_index
+         && !runloop_savestate_name_exists(name_savestate, slot))
+      return -1;
+   return slot;
+}
+
 /* The remembered slot from the log the exit writes first (per-core,
- * else aggregate); -1 when there is none or, with auto-index, its
- * file under @name_savestate is gone. */
-int runloop_runtime_log_state_slot(settings_t *settings,
-      const char *content_path, const char *core_path,
-      const char *name_savestate)
+ * else aggregate); -1 when there is none. */
+static int runloop_runtime_log_read_state_slot(settings_t *settings,
+      const char *content_path, const char *core_path)
 {
    int slot = -1;
    runtime_log_t *runtime_log;
@@ -1525,13 +1539,29 @@ int runloop_runtime_log_state_slot(settings_t *settings,
          settings->bools.content_runtime_log)))
       return -1;
    if (     runtime_log->state_slot < 1000
-         && path_is_valid(runtime_log->path)
-         && (     !settings->bools.savestate_auto_index
-               || runloop_savestate_name_exists(name_savestate,
-                     (int)runtime_log->state_slot)))
+         && path_is_valid(runtime_log->path))
       slot = (int)runtime_log->state_slot;
    free(runtime_log);
    return slot;
+}
+
+/* The remembered slot; -1 when there is none or, with auto-index, its
+ * file under @name_savestate is gone. */
+int runloop_runtime_log_state_slot(settings_t *settings,
+      const char *content_path, const char *core_path,
+      const char *name_savestate)
+{
+   return runloop_state_slot_on_disk(settings, name_savestate,
+         runloop_runtime_log_read_state_slot(settings, content_path,
+            core_path));
+}
+
+/* A checked remembered @slot, unless an entry slot was asked for */
+static void runloop_runtime_log_slot_set(runloop_state_t *runloop_st,
+      settings_t *settings, int slot)
+{
+   if (runloop_st->entry_state_slot < 0 && slot >= 0)
+      configuration_set_int(settings, settings->ints.state_slot, slot);
 }
 
 void runloop_runtime_log_deinit(
@@ -6738,8 +6768,9 @@ void runloop_event_deinit_core(void)
 #ifdef HAVE_NETWORKING
    netplay_driver_ctl(RARCH_NETPLAY_CTL_SET_CORE_PACKET_INTERFACE, NULL);
 #endif
-   runloop_st->save_load_hold = 0;
-   runloop_st->core_run_held  = false;
+   runloop_st->save_load_hold   = 0;
+   runloop_st->core_run_held    = false;
+   runloop_st->save_load_rescan = false;
 }
 
 static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
@@ -6980,8 +7011,31 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
 #endif
    bool entry_state_load                        = runloop_st->entry_state_slot > -1;
    bool auto_state_wait                         = false;
+   bool held                                    =
+      (runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING) != 0;
+   /* Held, the content load set the slots from the folders: set again
+    * only when the hold may have changed them */
+   bool rescan                                  = !held
+      || runloop_st->save_load_rescan;
+   bool state_picked                            = held
+      && settings->ints.state_slot  != runloop_st->held_state_slot;
+   bool replay_picked                           = held
+      && settings->ints.replay_slot != runloop_st->held_replay_slot;
 
    runloop_st->save_load_hold                   = 0;
+   runloop_st->save_load_rescan                 = false;
+
+   /* So the slots follow the folders as a startup sync left them,
+    * unless one was picked meanwhile */
+   if (rescan && !state_picked)
+   {
+      command_event_set_savestate_auto_index(settings);
+      if (runloop_st->entry_state_slot > -1)
+         configuration_set_int(settings, settings->ints.state_slot,
+               runloop_st->entry_state_slot);
+   }
+   if (rescan && !replay_picked)
+      command_event_set_replay_auto_index(settings);
 
    if (!event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED))
       RARCH_LOG("[SRAM] %s\n", msg_hash_to_str(MSG_SKIPPING_SRAM_LOAD));
@@ -7034,6 +7088,16 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
       }
    }
 
+   /* After the entry state's load, which drops a slot it fails on */
+   if (runloop_st->runtime_log_slot > -1)
+   {
+      if (!state_picked)
+         runloop_runtime_log_slot_set(runloop_st, settings,
+               runloop_state_slot_on_disk(settings,
+                  runloop_st->name.savestate, runloop_st->runtime_log_slot));
+      runloop_st->runtime_log_slot = -1;
+   }
+
    /* Automatic state saves wait for the auto-load */
    if (!auto_state_wait)
       runloop_st->auto_state_save_ready = true;
@@ -7066,6 +7130,21 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
 void runloop_save_load_hold(uint8_t bit)
 {
    runloop_state.save_load_hold |= bit | SAVE_LOAD_HOLD_PENDING;
+   /* A sync may download states or replays */
+   if (bit & SAVE_LOAD_HOLD_CLOUD_SYNC)
+      runloop_state.save_load_rescan = true;
+}
+
+/* The slots shown while the saves are held, once the content load has
+ * set them; one changed by the time they load was picked */
+static void runloop_save_load_note_slots(runloop_state_t *runloop_st,
+      settings_t *settings)
+{
+   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING)
+   {
+      runloop_st->held_state_slot  = settings->ints.state_slot;
+      runloop_st->held_replay_slot = settings->ints.replay_slot;
+   }
 }
 
 void runloop_save_load_release(uint8_t bit)
@@ -7084,6 +7163,8 @@ static bool event_init_content(
    runloop_reset_auto_state_load(runloop_st);
    runloop_st->save_load_hold                   = 0;
    runloop_st->core_run_held                    = false;
+   runloop_st->save_load_rescan                 = false;
+   runloop_st->runtime_log_slot                 = -1;
 
    if (current_core_type == CORE_TYPE_PLAIN)
       runloop_st->flags |=  RUNLOOP_FLAG_USE_SRAM;
@@ -7127,9 +7208,6 @@ static bool event_init_content(
 #endif
       return false;
    }
-
-   command_event_set_savestate_auto_index(settings);
-   command_event_set_replay_auto_index(settings);
 
    runloop_path_init_savefile(runloop_st);
    runloop_set_save_backup_roots(runloop_st, settings);
@@ -7199,8 +7277,31 @@ static bool event_init_content(
          configuration_set_int(settings, settings->ints.state_slot, runloop_st->entry_state_slot);
    }
 
+#ifdef HAVE_CLOUDSYNC
+   /* A sync in flight may replace these saves: they load once it ends
+    * (task_cloud_sync_cb), and the frame loop runs meanwhile. */
+   if (task_cloud_sync_in_progress())
+   {
+      const char *_msg = msg_hash_to_str(MSG_CLOUD_SYNC_WAITING);
+      RARCH_LOG("[CloudSync] %s\n", _msg);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      runloop_save_load_hold(SAVE_LOAD_HOLD_CLOUD_SYNC);
+   }
+#endif
+
    if (!runloop_st->save_load_hold)
       runloop_content_saves_ready(runloop_st);
+   else
+   {
+      /* Shown while held, as without a hold; set again once the saves
+       * load */
+      command_event_set_savestate_auto_index(settings);
+      command_event_set_replay_auto_index(settings);
+      if (runloop_st->entry_state_slot > -1)
+         configuration_set_int(settings, settings->ints.state_slot,
+               runloop_st->entry_state_slot);
+   }
 
    return true;
 }
@@ -7248,13 +7349,30 @@ static void runloop_runtime_log_init(runloop_state_t *runloop_st)
    if (     (content_path && *content_path)
          && (core_path && *core_path))
    {
-      int slot = runloop_runtime_log_state_slot(settings,
+      int slot = runloop_runtime_log_read_state_slot(settings,
             runloop_st->runtime_content_path,
-            runloop_st->runtime_core_path,
-            runloop_st->name.savestate);
-      if (runloop_st->entry_state_slot < 0 && slot >= 0)
-         configuration_set_int(settings, settings->ints.state_slot, slot);
+            runloop_st->runtime_core_path);
+      /* Held, it is checked again once the saves load: the hold's sync
+       * may still change the state folder */
+      if (runloop_st->save_load_hold)
+         runloop_st->runtime_log_slot = (int16_t)slot;
+      runloop_runtime_log_slot_set(runloop_st, settings,
+            runloop_state_slot_on_disk(settings,
+               runloop_st->name.savestate, slot));
    }
+}
+
+/* Init runtime log and read current state slot; the slots held content
+ * shows are noted once both have set them */
+static void runloop_content_slots_init(runloop_state_t *runloop_st,
+      settings_t *settings)
+{
+   runloop_runtime_log_init(runloop_st);
+
+   if (runloop_st->entry_state_slot > -1)
+      configuration_set_int(settings, settings->ints.state_slot, runloop_st->entry_state_slot);
+
+   runloop_save_load_note_slots(runloop_st, settings);
 }
 
 /* The facts the pace decision reads, from this iteration's state, as
@@ -8369,11 +8487,7 @@ bool runloop_event_init_core(
    runloop_st->frame_limit_anchor_ns    = (int64_t)cpu_features_get_time_usec()
       * 1000;
 
-   /* Init runtime log and read current state slot */
-   runloop_runtime_log_init(runloop_st);
-
-   if (runloop_st->entry_state_slot > -1)
-      configuration_set_int(settings, settings->ints.state_slot, runloop_st->entry_state_slot);
+   runloop_content_slots_init(runloop_st, settings);
 
    return true;
 }

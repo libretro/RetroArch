@@ -4012,11 +4012,12 @@ void task_content_load_no_park(bool (*refused)(const char *core_path))
    job->parked  = NULL;
 }
 
-void task_content_load_refused(const char *core_path)
+bool task_content_load_refused(const char *core_path)
 {
    struct content_load_job *job = &content_load_job;
-   if (job->stage != CONTENT_LOAD_STAGE_NONE && job->refused)
-      job->refused(core_path);
+   return   job->stage != CONTENT_LOAD_STAGE_NONE
+         && job->refused
+         && job->refused(core_path);
 }
 
 #ifdef HAVE_MENU
@@ -4445,9 +4446,9 @@ static bool content_load_session(content_ctx_info_t *info,
    job->staged    = staged;
    job->stage     = CONTENT_LOAD_STAGE_DEINIT;
 #ifdef HAVE_MENU
-   /* Unstaged, the core and the config are not read yet: the tell
-    * checks them when the load is through */
-   if (!staged)
+   /* From the command line, the core and the config are not read yet:
+    * the tell checks them when the load is through */
+   if (!staged || (after & CONTENT_LOAD_AFTER_HISTORY_CLI))
       job->firmware_tell = true;
    else if (     config_get_ptr()->bools.core_firmware_notification_enable
             && !(after & CONTENT_LOAD_AFTER_FIRMWARE_ASKED))
@@ -5516,6 +5517,7 @@ static bool task_load_content_internal_session(
       bool loading_from_cli,
       bool loading_from_companion_ui,
       unsigned after,
+      bool staged,
       const char *session_core,
       char **session_roms,
       unsigned session_count,
@@ -5542,8 +5544,8 @@ static bool task_load_content_internal_session(
 #endif
 
    /* Loads content into currently selected core.  From the command
-    * line this is startup itself: no frame loop runs yet to advance
-    * a staged load, so it runs in one go. */
+    * line at startup no frame loop runs yet to advance a staged load,
+    * so it runs in one go. */
    if (session_core)
       /* The reservation passes to the staged job on this thread. */
       content_load_validation = NULL;
@@ -5553,8 +5555,8 @@ static bool task_load_content_internal_session(
          | (loading_from_cli          ? CONTENT_LOAD_AFTER_HISTORY_CLI : 0)
          | (loading_from_companion_ui ? CONTENT_LOAD_AFTER_HISTORY_UI  : 0)
          | after,
-          !loading_from_cli, session_core, session_roms, session_count,
-          session_block, cb, user_data);
+         staged, session_core, session_roms, session_count,
+         session_block, cb, user_data);
 
    return ret;
 }
@@ -5564,11 +5566,12 @@ static bool task_load_content_internal(
       bool loading_from_menu,
       bool loading_from_cli,
       bool loading_from_companion_ui,
-      unsigned after)
+      unsigned after,
+      bool staged)
 {
    return task_load_content_internal_session(content_info,
          loading_from_menu, loading_from_cli, loading_from_companion_ui,
-          after, NULL, NULL, 0, NULL, NULL, NULL);
+          after, staged, NULL, NULL, 0, NULL, NULL, NULL);
 }
 
 static bool task_load_content_internal_wrap(
@@ -5581,7 +5584,7 @@ static bool task_load_content_internal_wrap(
 
    /* Load content; the Quick Menu once it is through. */
    if (task_load_content_internal(content_info, true, false,
-             load_from_companion_ui, after))
+             load_from_companion_ui, after, true))
       return true;
 
 #ifdef HAVE_MENU
@@ -5665,7 +5668,32 @@ bool task_push_load_content_from_cli(
       retro_task_callback_t cb,
       void *user_data)
 {
-   return task_load_content_internal(content_info, true, true, false, 0);
+   return task_load_content_internal(content_info, true, true, false, 0,
+         false);
+}
+
+#ifdef HAVE_CORE_LOAD_CHECK
+/* The content is known only now: the core stage parsed the command line */
+static bool content_load_cli_refused(const char *core_path)
+{
+   bool parked;
+   core_load_check_set_startup(true);
+   parked = task_content_park_startup(core_path,
+         path_get(RARCH_PATH_CONTENT));
+   core_load_check_set_startup(false);
+   return parked;
+}
+#endif
+
+bool task_push_load_content_from_cli_staged(content_ctx_info_t *content_info)
+{
+   if (!task_load_content_internal(content_info, true, true, false,
+            CONTENT_LOAD_AFTER_MENU_ON_FAIL, true))
+      return false;
+#ifdef HAVE_CORE_LOAD_CHECK
+   task_content_load_no_park(content_load_cli_refused);
+#endif
+   return true;
 }
 
 bool task_push_start_builtin_core(
@@ -5914,7 +5942,7 @@ static void content_session_validation_done(retro_task_t *task,
          if (task_load_content_internal_session(&load->info,
                   true, false, false, CONTENT_LOAD_AFTER_QUICK_MENU
                   | CONTENT_LOAD_AFTER_MENU_ON_FAIL
-                  | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL,
+                  | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL, true,
                   load->core_path, load->roms, load->count,
                   &load->core_path, load->cb, load->user_data))
             return;
