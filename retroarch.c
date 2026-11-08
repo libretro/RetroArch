@@ -4769,6 +4769,8 @@ bool command_event(enum event_command cmd, void *data)
          /* a replay holds console 0's input alone */
          if (core_session_pending())
             return false;
+         if (command_state_held())
+            return false;
          /* TODO: Consider extending the current replay if we start recording during a playback */
          if (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
             res = false;
@@ -4799,6 +4801,8 @@ bool command_event(enum event_command cmd, void *data)
          input_driver_state_t *input_st = input_state_get_ptr();
          int replay_slot                = settings->ints.replay_slot;
          if (core_session_pending())
+            return false;
+         if (command_state_held())
             return false;
          if (settings->bools.replay_auto_index)
             replay_slot += 1;
@@ -5290,6 +5294,13 @@ bool command_event(enum event_command cmd, void *data)
 #endif
             if (rewind_enable)
             {
+               /* Held: the buffer starts from the saves, once loaded */
+               if (runloop_st->save_load_hold)
+               {
+                  runloop_st->rewind_st.flags |=
+                     STATE_MGR_REWIND_ST_FLAG_INIT_PENDING;
+                  return false;
+               }
 #ifdef HAVE_NETWORKING
                /* Only enable state manager if netplay is not underway
                   TODO/FIXME: Add a setting for these tweaks */
@@ -5335,7 +5346,7 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_THREADS
          if (!(runloop_st->flags & RUNLOOP_FLAG_USE_SRAM))
             break;
-         autosave_deinit();
+         autosave_deinit_carry();
          {
 #ifdef HAVE_NETWORKING
             unsigned autosave_interval =
@@ -6440,6 +6451,9 @@ bool command_event(enum event_command cmd, void *data)
          if (core_session_netplay_refused(true))
             return false;
          {
+            if (command_state_held())
+               return false;
+
             /* Ask the lobby server for the tunnel address now.
              *
              * This is the point where the user has committed to

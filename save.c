@@ -77,6 +77,15 @@ struct autosave_st
    autosave_t **list;
    unsigned num;
    unsigned depth;
+   /* For the autosave_init() after autosave_deinit_carry(): per slot,
+    * its joined worker's last write was not its memory. */
+   bool *carry;
+   unsigned carry_num;
+   /* That init starts from off after the load's own start: memory may
+    * have changed meanwhile, so each file is written once. */
+   bool every;
+   bool load_started;
+   bool loaded; /* The content load read the files, until their list goes */
 };
 
 struct autosave
@@ -1332,9 +1341,11 @@ static void save_file_check_notices(struct save_file *f, const char *path,
  * @log             : its last flush's failure is logged as well as shown;
  *                    not from autosave_check()
  *
+ * @carry           : if not NULL, whether its last write was not memory
+ *
  * Frees autosave object and all associated resources.
  **/
-static void autosave_free(autosave_t *handle, bool log)
+static void autosave_free(autosave_t *handle, bool log, bool *carry)
 {
    retro_atomic_store_release_int(&handle->quit, 1);
    retro_eventcount_notify(&handle->ec);
@@ -1342,6 +1353,16 @@ static void autosave_free(autosave_t *handle, bool log)
 
    /* No check runs after the worker's last flush. */
    save_file_check_notices(handle->file, handle->path, log);
+
+   if (carry)
+   {
+      retro_ctx_memory_info_t mem_info;
+      mem_info.id = handle->type;
+      core_get_memory(&mem_info);
+      *carry =  handle->unwritten
+             || !mem_info.data || mem_info.size != handle->bufsize
+             || memcmp(handle->buffer, mem_info.data, handle->bufsize);
+   }
 
    free(handle->snapshot);
    free(handle->flush_buf[0]);
@@ -1361,14 +1382,16 @@ static void autosave_free(autosave_t *handle, bool log)
 }
 
 /* A handle and the retired ones it replaced, at the end of the session:
- * its notices may never be seen, so they are logged. */
-static void autosave_free_chain(autosave_t *handle)
+ * its notices may never be seen, so they are logged. @carry as for
+ * autosave_free() of @handle. */
+static void autosave_free_chain(autosave_t *handle, bool *carry)
 {
    while (handle)
    {
       autosave_t *prev = handle->prev;
-      autosave_free(handle, true);
+      autosave_free(handle, true, carry);
       handle = prev;
+      carry  = NULL;
    }
 }
 
@@ -1385,7 +1408,7 @@ static void autosave_reap(autosave_t *handle)
       {
          *link     = old->prev;
          old->prev = NULL;
-         autosave_free(old, false);
+         autosave_free(old, false, NULL);
       }
       else
          link = &old->prev;
@@ -1417,18 +1440,28 @@ static void autosave_replace(unsigned i,
          + (retro_time_t)old->interval * 1000000;
 }
 
+static void autosave_carry_drop(void)
+{
+   free(autosave_state.carry);
+   autosave_state.carry     = NULL;
+   autosave_state.carry_num = 0;
+   autosave_state.every     = false;
+}
+
 bool autosave_init(bool compress_files, unsigned autosave_interval)
 {
    unsigned i;
    autosave_t **list          = NULL;
 
-   if (autosave_interval < 1 || !task_save_files)
+   if (     autosave_interval < 1
+         || !task_save_files
+         || runloop_state_get_ptr()->save_load_hold
+         || !(list = (autosave_t**)
+            calloc(task_save_files->size, sizeof(*autosave_state.list))))
+   {
+      autosave_carry_drop();
       return false;
-
-   if (!(list = (autosave_t**)
-      calloc(task_save_files->size,
-            sizeof(*autosave_state.list))))
-      return false;
+   }
 
    autosave_state.list = list;
    autosave_state.num  = (unsigned)task_save_files->size;
@@ -1454,7 +1487,8 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
             autosave_interval,
             compress_files,
             type,
-            false,
+               autosave_state.every
+            || (i < autosave_state.carry_num && autosave_state.carry[i]),
             save_file_get(i))))
       {
          RARCH_WARN("[SRAM] %s\n", msg_hash_to_str(MSG_AUTOSAVE_FAILED));
@@ -1464,10 +1498,11 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
       autosave_state.list[i] = auto_st;
    }
 
+   autosave_carry_drop();
    return true;
 }
 
-void autosave_deinit(void)
+static void autosave_deinit_slots(bool *carry)
 {
    unsigned i;
 
@@ -1475,7 +1510,7 @@ void autosave_deinit(void)
    {
       autosave_t *handle = autosave_state.list[i];
       if (handle)
-         autosave_free_chain(handle);
+         autosave_free_chain(handle, carry ? &carry[i] : NULL);
       autosave_state.list[i] = NULL;
    }
 
@@ -1483,6 +1518,27 @@ void autosave_deinit(void)
 
    autosave_state.list     = NULL;
    autosave_state.num      = 0;
+}
+
+void autosave_deinit(void)
+{
+   autosave_deinit_slots(NULL);
+   autosave_carry_drop();
+}
+
+void autosave_deinit_carry(void)
+{
+   bool *carry = NULL;
+   bool off    = !autosave_state.list;
+   bool after  = autosave_state.load_started;
+   autosave_carry_drop();
+   if (!off)
+      carry = (bool*)calloc(autosave_state.num, sizeof(*carry));
+   autosave_state.carry_num    = carry ? autosave_state.num : 0;
+   autosave_deinit_slots(carry);
+   autosave_state.carry        = carry;
+   autosave_state.every        = after && !carry;
+   autosave_state.load_started = true;
 }
 
 void autosave_lock(void)
@@ -2261,7 +2317,9 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    cheat_manager_save_game_specific_cheats(path_cheat_database,
          path_cheat_user);
 #endif
-   if (!task_save_files || !is_sram_used)
+   if (     !task_save_files
+         || !is_sram_used
+         || runloop_state_get_ptr()->save_load_hold)
       return false;
    if (sync)
       save_files_unsynced = false;
@@ -2281,7 +2339,9 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
       int owed, bool kept)
 {
    unsigned i;
-   if (!task_save_files || !is_sram_used)
+   if (     !task_save_files
+         || !is_sram_used
+         || runloop_state_get_ptr()->save_load_hold)
       return;
    save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
@@ -2351,7 +2411,7 @@ void event_seed_recovered_save_files(void)
 void event_recover_save_files(bool sync)
 {
    unsigned i;
-   if (!task_save_files)
+   if (!task_save_files || runloop_state_get_ptr()->save_load_hold)
       return;
    for (i = 0; i < task_save_files->size; i++)
    {
@@ -2433,6 +2493,12 @@ bool event_load_save_files(bool is_sram_load_disabled)
    unsigned i;
    bool ret = false;
 
+#ifdef HAVE_THREADS
+   /* The next autosave start is the load's own, not a LOAD_FILES' */
+   if (!autosave_state.loaded)
+      autosave_state.load_started = false;
+   autosave_state.loaded = true;
+#endif
    if (!task_save_files)
       return false;
 
@@ -2469,7 +2535,10 @@ bool content_savefile_is_live(const char *path)
 {
    size_t i;
 
-   if (!task_save_files || string_is_empty(path))
+   /* Held (save_load_hold): nothing was loaded, nothing writes them. */
+   if (     !task_save_files
+         || string_is_empty(path)
+         || runloop_state_get_ptr()->save_load_hold)
       return false;
 
    for (i = 0; i < task_save_files->size; i++)
@@ -2498,6 +2567,9 @@ void path_init_savefile_rtc(const char *savefile_path)
 void path_deinit_savefile(void)
 {
    runloop_state_get_ptr()->savefile_consoles = false;
+#ifdef HAVE_THREADS
+   autosave_state.loaded = false;
+#endif
    if (task_save_files)
       string_list_free(task_save_files);
    task_save_files = NULL;
@@ -2596,6 +2668,10 @@ bool event_load_save_files_console(unsigned console,
 {
    unsigned i;
    bool ret = false;
+
+   /* event_load_save_files() loads them once nothing holds the saves */
+   if (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_PENDING)
+      return false;
 
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i) == console)

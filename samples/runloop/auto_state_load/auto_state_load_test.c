@@ -81,6 +81,11 @@ void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
+/* core_run() loads held saves (runloop_content_saves_ready) */
+bool event_load_save_files(bool is_sram_load_disabled)
+{ (void)is_sram_load_disabled; return true; }
+bool command_event(enum event_command cmd, void *data)
+{ (void)cmd; (void)data; return true; }
 bool core_info_current_supports_savestate(void) { return true; }
 
 static void mock_run(void) { runs++; }
