@@ -39,6 +39,10 @@ static void *pending_fetch;
  * failure, as a network drive can; 4: the copy fails, a full card;
  * 5: the copy reads a byte, then gets premature EOF */
 static retro_atomic_int_t refuse_move, refused;
+/* states_lane(): moving a state into its backups fails */
+static retro_atomic_int_t refuse_states;
+/* copies held before they start while copy_gate is set */
+static retro_atomic_int_t copy_gate, at_copy_gate;
 /* syncs of a backup, and how many came before the save was deleted */
 static retro_atomic_int_t backup_syncs, syncs_at_delete;
 /* syncs of a backup on the main thread; copies held at their sync
@@ -93,6 +97,9 @@ int __wrap_filestream_rename(const char *old_path, const char *new_path)
       retro_atomic_inc_int(&refused);
       return -1;
    }
+   if (     retro_atomic_load_relaxed_int(&refuse_states)
+         && string_ends_with(old_path, ".state"))
+      return -1;
    return __real_filestream_rename(old_path, new_path);
 }
 int __real_filestream_delete(const char *path);
@@ -143,6 +150,18 @@ int __wrap_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
    }
    return __real_retro_vfs_file_sync_impl(stream);
 }
+bool __real_save_backups_copy_synced(const char *path, const char *to);
+bool __wrap_save_backups_copy_synced(const char *path, const char *to)
+{
+   if (!task_is_on_main_thread())
+   {
+      retro_atomic_inc_int(&at_copy_gate);
+      while (retro_atomic_load_acquire_int(&copy_gate))
+         retro_sleep(1);
+      retro_atomic_dec_int(&at_copy_gate);
+   }
+   return __real_save_backups_copy_synced(path, to);
+}
 int __real_filestream_close(RFILE *stream);
 int __wrap_filestream_close(RFILE *stream)
 {
@@ -175,6 +194,8 @@ bool content_savefile_is_live(const char *path)
 }
 unsigned content_savefile_lifetime(void) { return lifetime; }
 unsigned content_save_writes(void) { return writes; }
+static unsigned state_fetches;
+void content_state_fetched(void) { state_fetches++; }
 static unsigned states_moved;
 void runloop_savestate_files_changed(void) { states_moved++; }
 bool content_save_state_in_progress(void *data)
@@ -606,6 +627,163 @@ static void wait_lane(bool threaded)
    task_queue_wait(sync_pending, st);
    CHECK(retired == 1);
    task_queue_deinit();
+}
+
+/* Two states whose backups are copies, as with the states folder on
+ * another drive than the saves: one sync places both, the first copy
+ * held until the second is queued. @cut: 1 both names cut alike, the
+ * copies held before they start; 2 and the second state deleted
+ * meanwhile. */
+static void states_lane(bool threaded, int cut)
+{
+   retro_task_t *task = task_init();
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   char saves[160], states[160], path[320], key[192], manifest[160];
+   char name_a[160], name_b[160];
+   char *names[2];
+   struct dir_listing *backups;
+   unsigned i, k, queued = 0;
+   retro_atomic_int_t *held = cut ? &copy_gate : &gate;
+   names[0] = name_a;
+   names[1] = name_b;
+   for (k = 0; k < 2; k++)
+   {
+      /* past what a copy's name keeps of a game */
+      size_t n = cut ? 136 : 0;
+      memset(names[k], 'x', n);
+      strlcpy(names[k] + n, k ? "b.state" : "a.state", sizeof(name_a) - n);
+   }
+   retired = 0;
+   live = 0;
+   expect_old = 0;
+   expect_failure = 0;
+   state_fetches = 0;
+   states_moved  = 0;
+   state_writing = false;
+   snprintf(saves, sizeof(saves), "%s/owed-saves", directory);
+   snprintf(states, sizeof(states), "%s/owed-states", directory);
+   CHECK(path_mkdir(saves));
+   CHECK(path_mkdir(states));
+   st->server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->local_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->current_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_local_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->dirlist = test_roots(saves, states);
+   snprintf(st->dir_core_assets, sizeof(st->dir_core_assets), "%s/assets",
+         directory);
+   CHECK(path_mkdir(st->dir_core_assets));
+   for (k = 0; k < 2; k++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", states, names[k]);
+      pathname_conform_slashes_to_os(path);
+      snprintf(key, sizeof(key), "states/%s", names[k]);
+      CHECK(filestream_write_file(path, "old", 3));
+      add_key(st->server_manifest, NULL, "new", key);
+      add_key(st->local_manifest, NULL, "old", key);
+      add_key(st->current_manifest, path, "old", key);
+   }
+   retro_atomic_int_init(&st->waiting, 0);
+   retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_END);
+   st->cb = done;
+   task_cloud_sync_task_setup(task, st, "Cloud Sync");
+   task_queue_init(threaded, NULL);
+   for (k = 0; k < 2; k++)
+   {
+      RFILE *f;
+      st->server_idx = k;
+      pending_fetch  = NULL;
+      task_cloud_sync_fetch_server_file(st);
+      CHECK(pending_fetch != NULL);
+      snprintf(path, sizeof(path), "%s/%s.rafetching", states, names[k]);
+      pathname_conform_slashes_to_os(path);
+      CHECK(filestream_write_file(path, "new", 3));
+      f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      CHECK(f != NULL);
+      snprintf(key, sizeof(key), "states/%s", names[k]);
+      if (pending_fetch)
+         task_cloud_sync_fetch_cb(pending_fetch, key, true, f);
+   }
+   retro_atomic_store_relaxed_int(&refuse_states, 1);
+   retro_atomic_store_release_int(held, 1);
+   releases = 0;
+   task_queue_push(task);
+   for (i = 0; i < 2000 && !retired; i++)
+   {
+      task_queue_check();
+#if defined(TCS_MOVE_WORKER)
+      if (     retro_atomic_load_acquire_int(held)
+            && retro_atomic_load_acquire_int(cut ? &at_copy_gate : &at_gate))
+      {
+         tcs_move_t *mv;
+         unsigned n = 0;
+         for (mv = st->moves; mv; mv = mv->next)
+            n++;
+         if (n == 2)
+         {
+            queued = n;
+            /* gone before its copy starts */
+            if (cut == 2)
+            {
+               snprintf(path, sizeof(path), "%s/%s", states, names[1]);
+               pathname_conform_slashes_to_os(path);
+               CHECK(filestream_delete(path) == 0);
+            }
+            retro_atomic_store_release_int(held, 0);
+         }
+      }
+#else
+      queued = 2;
+      retro_atomic_store_release_int(held, 0);
+#endif
+      if (i == 1000)
+         retro_atomic_store_release_int(held, 0);
+      retro_sleep(1);
+   }
+   CHECK(queued == 2);
+   CHECK(retired == 1);
+   CHECK(releases == 1);
+   retro_atomic_store_relaxed_int(&refuse_states, 0);
+   for (k = 0; k < 2; k++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", states, names[k]);
+      pathname_conform_slashes_to_os(path);
+      if (cut == 2 && k == 1)
+         CHECK(!path_is_valid(path));
+      else
+         CHECK(holds(path, "new"));
+      filestream_delete(path);
+      snprintf(path, sizeof(path), "%s/%s.rafetching", states, names[k]);
+      pathname_conform_slashes_to_os(path);
+      CHECK(!path_is_valid(path));
+   }
+   CHECK(state_fetches == (cut == 2 ? 1u : 2u));
+   CHECK(states_moved == state_fetches);
+   snprintf(path, sizeof(path), "%s/backups/cloud-sync/states", saves);
+   backups = dir_paths_new(path, NULL, false, false, true, true);
+   /* names cut alike still name two copies, and no temporary is left */
+   CHECK(backups && backups->size == (cut == 2 ? 1u : 2u));
+   for (i = 0; backups && i < backups->size; i++)
+   {
+      CHECK(!string_ends_with(backups->entries[i].name, CS_TEMP_SUFFIX));
+      CHECK(holds(backups->entries[i].name, "old"));
+      filestream_delete(backups->entries[i].name);
+   }
+   dir_listing_free(backups);
+   path_rmdir(path);
+   snprintf(path, sizeof(path), "%s/backups/cloud-sync", saves);
+   path_rmdir(path);
+   snprintf(path, sizeof(path), "%s/backups", saves);
+   path_rmdir(path);
+   path_rmdir(saves);
+   path_rmdir(states);
+   task_queue_deinit();
+   snprintf(manifest, sizeof(manifest), "%s/assets/manifest.local", directory);
+   filestream_delete(manifest);
+   snprintf(manifest, sizeof(manifest), "%s/assets/manifest.local.roots",
+         directory);
+   filestream_delete(manifest);
 }
 
 /* Two backups of one key in one second are told apart by number; with
@@ -1059,6 +1237,9 @@ int main(void)
    retro_atomic_int_init(&at_gate, 0);
    retro_atomic_int_init(&max_piece, 0);
    retro_atomic_int_init(&vanishing, 0);
+   retro_atomic_int_init(&refuse_states, 0);
+   retro_atomic_int_init(&copy_gate, 0);
+   retro_atomic_int_init(&at_copy_gate, 0);
    retro_atomic_int_init(&worker_allocs, 0);
 #if defined(HAVE_THREADS) && !defined(TCS_LOCK_FREE)
    tcs_manifest_lock = slock_new();
@@ -1127,6 +1308,14 @@ int main(void)
       budget_lane(tiny, 5, 3, true);
    }
 #endif
+   for (t = 0; t < 2; t++)
+   {
+      states_lane(t != 0, 0);
+      states_lane(t != 0, 1);
+#if defined(TCS_MOVE_WORKER)
+      states_lane(t != 0, 2);
+#endif
+   }
    two_syncs_lane();
    sweep_lane();
    backup_location_lane();

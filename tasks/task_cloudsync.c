@@ -1737,6 +1737,9 @@ static bool task_cloud_sync_fetch_place(
       sync_state->failures = true;
       return false;
    }
+   /* the state limit's check across a save (command.c) */
+   if (string_starts_with_case_insensitive(key, "states/"))
+      content_state_fetched();
    return true;
 }
 
@@ -2848,6 +2851,38 @@ static void task_cloud_sync_hold_delete(task_cloud_sync_state_t *sync_state)
          hash ? strdup(hash) : NULL;
 }
 
+/* Whether @key's file is here after all. A save renames a state aside
+ * and back, and the walk can land in between: the file is back by now,
+ * still held (save_backups_held()), or in a writer's temp. */
+static bool task_cloud_sync_still_here(
+      const task_cloud_sync_state_t *sync_state, int root, const char *key)
+{
+   /* A state task's, the RAM state's, and for an ".auto" alone the
+    * synchronous auto save's: "G.state.auto.tmp" is not slot 0's */
+   static const char *const temps[] = { ".tmp", ".ram.tmp", ".auto.tmp" };
+   char        local[PATH_MAX_LENGTH];
+   const char *path = cloud_sync_manifest_key_path(key);
+   size_t      _len;
+   size_t      i, n;
+
+   if (root < 0 || !path)
+      return false;
+   fill_pathname_join_special(local,
+         sync_state->dirlist[root].path,
+         path, sizeof(local));
+   pathname_conform_slashes_to_os(local);
+   if (path_is_valid(local) || save_backups_held(local))
+      return true;
+   _len = strlen(local);
+   n    = string_ends_with(local, ".auto") ? 3 : 2;
+   for (i = 0; i < n; i++)
+      if (     strlcpy(local + _len, temps[i], sizeof(local) - _len)
+                  < sizeof(local) - _len
+            && path_is_valid(local))
+         return true;
+   return false;
+}
+
 static void task_cloud_sync_held_notice(task_cloud_sync_state_t *sync_state)
 {
    char msg[128];
@@ -2904,7 +2939,17 @@ static void task_cloud_sync_diff_next(task_cloud_sync_state_t *sync_state)
       {
          /* the server has a file we don't have, we check the hash */
          if (!string_is_empty(CS_FILE_HASH(server_file)))
-            task_cloud_sync_fetch_server_file(sync_state);
+         {
+            /* not over a file the walk missed: a conflict next time */
+            if (task_cloud_sync_still_here(sync_state,
+                     task_cloud_sync_key_root(sync_state->dirlist,
+                        CS_FILE_KEY(server_file)),
+                     CS_FILE_KEY(server_file)))
+               task_cloud_sync_carry_manifests_forward(sync_state,
+                     CS_FILE_KEY(server_file), CS_FILE_HASH(server_file));
+            else
+               task_cloud_sync_fetch_server_file(sync_state);
+         }
          else
          {
             /* it's deleted on the server, remember that and mark the sync of the delete */
@@ -2951,17 +2996,29 @@ static void task_cloud_sync_diff_next(task_cloud_sync_state_t *sync_state)
          /* the file has been deleted locally */
          if (!string_is_empty(CS_FILE_HASH(server_file)))
          {
+            int root = task_cloud_sync_key_root(sync_state->dirlist,
+                  CS_FILE_KEY(server_file));
             if (string_is_empty(CS_FILE_HASH(local_file)))
-               /* previously saw the delete, now it's resurrected */
-               task_cloud_sync_fetch_server_file(sync_state);
+            {
+               /* previously saw the delete, now it's resurrected; not
+                * over a file the walk missed: a conflict next time */
+               if (task_cloud_sync_still_here(sync_state, root,
+                        CS_FILE_KEY(server_file)))
+                  task_cloud_sync_carry_manifests_forward(sync_state,
+                        CS_FILE_KEY(server_file), CS_FILE_HASH(server_file));
+               else
+                  task_cloud_sync_fetch_server_file(sync_state);
+            }
             else if (   string_is_equal(CS_FILE_HASH(server_file), CS_FILE_HASH(local_file))
                      || sync_state->conflict_resolution == 1)
             {
-               int root = task_cloud_sync_key_root(sync_state->dirlist,
-                     CS_FILE_KEY(server_file));
                /* server didn't change, or Keep Local keeps the
                 * delete: delete from the server */
-               if (root >= 0 && (sync_state->dirlist[root].flags
+               if (task_cloud_sync_still_here(sync_state, root,
+                        CS_FILE_KEY(server_file)))
+                  task_cloud_sync_carry_manifests_forward(sync_state,
+                        CS_FILE_KEY(server_file), CS_FILE_HASH(server_file));
+               else if (root >= 0 && (sync_state->dirlist[root].flags
                         & CS_ROOT_HELD))
                   task_cloud_sync_hold_delete(sync_state);
                else
