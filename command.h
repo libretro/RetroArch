@@ -513,12 +513,10 @@ void command_event_set_savestate_auto_index(
 size_t command_event_savestate_slot_mtimes(const char *name_savestate,
       int64_t *mtimes, uint8_t *png_bits, int count);
 
-/* Scan without changing the selected slot, e.g. for a playlist preview. */
+/* Scan without changing the selected slot, e.g. for a playlist preview:
+ * UINT_MAX when the folder could not be listed. */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path);
-
-void command_event_set_savestate_garbage_collect(const char *path,
-      int slot, unsigned max_keep, bool show_hidden_files);
 
 int command_event_get_next_savestate_auto_index(
       settings_t *settings);
@@ -1528,6 +1526,9 @@ bool command_event_reinit(const int flags);
 
 bool command_event_main_state(unsigned cmd);
 void command_event_refresh_savestate_thumbnail(void);
+
+/* content_ram_state_to_file(), under the state limit as a slot save */
+bool command_event_ram_state_to_file(const char *path);
 
 /* True, with the waiting notice, while the content's saves wait
  * (save_load_hold): no state, replay or netplay host may start then. */

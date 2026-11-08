@@ -1,10 +1,37 @@
 /* Include the shipping loop to exercise its private deferred dispatcher. */
-#define runloop_msg_queue_push auto_state_msg_queue_push
 #include "../../../runloop.c"
-#undef runloop_msg_queue_push
 #include <assert.h>
 #include <limits.h>
 #include "../../../runtime_file.h"
+#include <file/file_path.h>
+#include <lists/dir_list.h>
+#include <streams/file_stream.h>
+#include <vfs/vfs_implementation.h>
+
+/* A listing's read fails after this many entries; -1 for none.
+ * retro_dirent.c is compiled in here to read through these. */
+static int  fail_read_after = -1;
+static bool read_failed;
+static bool test_readdir(libretro_vfs_implementation_dir *rdir)
+{
+   if (fail_read_after == 0)
+   {
+      read_failed = true;
+      return false;
+   }
+   if (fail_read_after > 0)
+      fail_read_after--;
+   return retro_vfs_readdir_impl(rdir);
+}
+static bool test_dirent_error(libretro_vfs_implementation_dir *rdir)
+{
+   return read_failed || retro_vfs_dirent_error_impl(rdir);
+}
+#define retro_vfs_readdir_impl      test_readdir
+#define retro_vfs_dirent_error_impl test_dirent_error
+#include "../../../libretro-common/file/retro_dirent.c"
+#undef retro_vfs_readdir_impl
+#undef retro_vfs_dirent_error_impl
 
 static settings_t test_settings;
 static video_driver_state_t test_video;
@@ -16,11 +43,6 @@ static unsigned runtime_slot;
 static runtime_log_t saved_runtime;
 static unsigned runtime_saves, runtime_adds, runtime_dates;
 static bool runtime_open_fail, runtime_write_fail;
-static unsigned file_count;
-static char files[32][256];
-static retro_task_callback_t save_done;
-static void *save_userdata;
-static char saved_path[256];
 static char loaded_path[256];
 static bool accept_save = true;
 static bool accept_ram_save = true;
@@ -34,22 +56,6 @@ static unsigned rolling_failures;
       rolling_failures++; \
    } \
 } while (0)
-
-static bool has_file(const char *path)
-{
-   unsigned i;
-   for (i = 0; i < file_count; i++)
-      if (!strcmp(files[i], path))
-         return true;
-   return false;
-}
-
-static void add_file(const char *path)
-{
-   assert(file_count < 32);
-   if (!has_file(path))
-      strlcpy(files[file_count++], path, sizeof(files[0]));
-}
 #ifdef HAVE_NETWORKING
 static bool allow_frame = true;
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
@@ -80,13 +86,18 @@ void audio_driver_publish_runloop(void) {}
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
+size_t msg_queue_size(msg_queue_t *queue) { (void)queue; return 0; }
+void msg_queue_clear(msg_queue_t *queue) { (void)queue; }
+/* each runloop_msg_queue_push() */
+void ui_companion_driver_msg_queue_push(const char *msg, unsigned priority,
+      unsigned duration, bool flush)
+{ (void)msg; (void)priority; (void)duration; (void)flush; }
 bool verbosity_is_enabled(void) { return false; }
 /* core_run() loads held saves (runloop_content_saves_ready) */
 bool event_load_save_files(bool is_sram_load_disabled)
 { (void)is_sram_load_disabled; return true; }
 bool command_event(enum event_command cmd, void *data)
 { (void)cmd; (void)data; return true; }
-bool core_info_current_supports_savestate(void) { return true; }
 
 static void mock_run(void) { runs++; }
 static size_t mock_size(void)
@@ -99,8 +110,8 @@ bool content_load_state(const char *path, bool load_to_backup, bool autoload)
 {
    if (rolling)
    {
-      strlcpy(loaded_path, path, sizeof(loaded_path));
-      return has_file(path);
+      strlcpy(loaded_path, path_basename(path), sizeof(loaded_path));
+      return filestream_exists(path);
    }
    assert(strcmp(path, "test.auto") == 0);
    assert(!load_to_backup && autoload);
@@ -110,77 +121,110 @@ bool content_load_state(const char *path, bool load_to_backup, bool autoload)
 
 bool path_is_valid(const char *path)
 {
-   if (rolling)
-      return !strcmp(path, "test.lrtl") ? runtime_present : has_file(path);
-   assert(strcmp(path, "test.auto") == 0);
+   if (rolling && !strcmp(path, "test.lrtl"))
+      return runtime_present;
+   if (strcmp(path, "test.auto"))
+      return filestream_exists(path);
    path_checks++;
    return true;
 }
 
-/* The state scan reads the same fixture entry by entry. */
-struct RDIR { unsigned next; };
-static struct RDIR dirent_cursor;
-struct RDIR *retro_opendir_include_hidden(const char *path, bool hidden)
+/* file_path_io.c's, which would bring its own path_is_valid() */
+int64_t path_get_size(const char *path)
 {
-   (void)path;
-   (void)hidden;
-   dirent_cursor.next = 0;
-   return &dirent_cursor;
+   int64_t size = 0;
+   return retro_vfs_stat_64_impl(path, &size) ? size : -1;
 }
-bool retro_dirent_error(struct RDIR *rdir) { (void)rdir; return false; }
-int retro_readdir(struct RDIR *rdir)
+/* 0: the file's; 1: none, as smb, nfs and SAF can report; 2: 0, as a
+ * stat that leaves st_mtime unset does */
+static int mtime_mode;
+bool path_get_mtime(const char *path, int64_t *mtime)
 {
-   return rdir->next++ < file_count;
-}
-const char *retro_dirent_get_name(struct RDIR *rdir)
-{
-   return path_basename(files[rdir->next - 1]);
-}
-bool retro_dirent_is_dir(struct RDIR *rdir, const char *unused)
-{
-   (void)rdir;
-   (void)unused;
-   return false;
-}
-void retro_closedir(struct RDIR *rdir) { (void)rdir; }
-
-
-int filestream_delete(const char *path)
-{
-   unsigned i;
-   if (delete_failure && !strcmp(delete_failure, path))
-      return -1;
-   for (i = 0; i < file_count; i++)
-      if (!strcmp(files[i], path))
-      {
-         memmove(files[i], files[i + 1],
-               (file_count - i - 1) * sizeof(files[0]));
-         file_count--;
-         return 0;
-      }
-   return -1;
+   if (mtime_mode == 1)
+      return false;
+   if (mtime_mode == 2)
+   {
+      *mtime = 0;
+      return true;
+   }
+   return retro_vfs_get_mtime_impl(path, mtime) == 0;
 }
 
-bool content_save_state_notify(const char *path, bool disk,
-      retro_task_callback_t cb, void *userdata)
+/* The frontend's save writes, bumped where task_save.c bumps them */
+static unsigned writes, in_flight;
+unsigned content_save_writes(void) { return writes; }
+/* Cloud sync's state downloads */
+static unsigned fetches;
+unsigned content_state_fetches(void) { return fetches; }
+bool content_save_state_in_progress(void *data)
 {
-   assert(disk && !save_done);
+   (void)data;
+   return in_flight != 0;
+}
+
+/* Slot saves: the save task is the test's */
+static retro_task_callback_t save_done;
+static void *save_user;
+static char saved_path[PATH_MAX_LENGTH];
+static unsigned saves;
+bool content_save_state(const char *path, bool save_to_disk)
+{
+   (void)save_to_disk;
    if (!accept_save)
       return false;
    strlcpy(saved_path, path, sizeof(saved_path));
+   saves++;
+   return true;
+}
+bool content_save_state_notify(const char *path, bool save_to_disk,
+      retro_task_callback_t cb, void *user_data)
+{
+   assert(save_to_disk && !save_done);
+   if (!content_save_state(path, save_to_disk))
+      return false;
    save_done = cb;
-   save_userdata = userdata;
+   save_user = user_data;
+   in_flight++;
    return true;
 }
 
-bool content_save_state(const char *path, bool disk)
+/* The 3DS RAM state: written to its file at close */
+static bool ram_pending;
+/* written beside it, as the in-flight save's worker renames its file */
+static const char *ram_meanwhile;
+bool content_save_state_to_ram(void)
 {
-   return content_save_state_notify(path, disk, NULL, NULL);
+   if (!accept_ram_save)
+      return false;
+   ram_pending = true;
+   return true;
 }
-bool content_save_state_to_ram(void) { return accept_ram_save; }
+bool content_ram_state_to_file(const char *path)
+{
+   const char *name = path_basename(path);
+   if (!ram_pending)
+      return false;
+   ram_pending = false;
+   if (ram_meanwhile)
+      assert(filestream_write_file(ram_meanwhile, path_basename(ram_meanwhile),
+            (int64_t)strlen(path_basename(ram_meanwhile))));
+   if (!filestream_write_file(path, name, (int64_t)strlen(name)))
+      return false;
+   writes++;
+   return true;
+}
+bool core_info_current_supports_savestate(void) { return true; }
+
+/* Deletes go through here, so a lane can fail one */
+static int RETRO_CALLCONV test_remove(const char *path)
+{
+   if (delete_failure && !strcmp(path_basename(path), delete_failure))
+      return -1;
+   return retro_vfs_file_remove_impl(path);
+}
 bool content_state_file_in_use(const char *path)
 {
-   return pending_path && !strcmp(pending_path, path);
+   return pending_path && !strcmp(pending_path, path_basename(path));
 }
 bool content_load_state_from_ram(void) { return true; }
 bool content_undo_load_state(void) { return false; }
@@ -232,21 +276,13 @@ void runtime_log_add_runtime_usec(runtime_log_t *log, retro_time_t usec)
 void runtime_log_set_last_played_now(runtime_log_t *log)
 { (void)log; runtime_dates++; }
 
-void runloop_msg_queue_push(const char *msg, size_t len,
-      unsigned priority, unsigned duration, bool flush,
-      char *title, enum message_queue_icon icon,
-      enum message_queue_category category)
-{
-   (void)msg; (void)len; (void)priority; (void)duration;
-   (void)flush; (void)title; (void)icon; (void)category;
-}
-
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    (void)msg;
    return "test";
 }
 
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 struct file_archive_paths *file_archive_read_paths(const char *path,
       const char *valid_exts)
 { (void)path; (void)valid_exts; return NULL; }
@@ -297,13 +333,6 @@ struct defaults g_defaults;
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
       void *data)
 { (void)enum_idx; (void)data; return false; }
-struct dir_listing *dir_paths_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive)
-{ (void)dir; (void)ext; (void)include_dirs; (void)include_hidden;
-  (void)include_compressed; (void)recursive; return NULL; }
-void dir_listing_free(struct dir_listing *list) { (void)list; }
-void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 
 char *dir_get_ptr(enum rarch_dir_type type)
 {
@@ -356,13 +385,398 @@ static void reset(unsigned frames, bool quirk)
    initialize_after = frames;
 }
 
+#define STATES "asl_states"
+/* Older than any write the test makes, so a rewrite of the same size
+ * still differs */
+#define OLD_MTIME 1000000000
+
+static void write_state(const char *name, const char *data, int64_t mtime)
+{
+   char path[PATH_MAX_LENGTH];
+   fill_pathname_join(path, STATES, name, sizeof(path));
+   assert(filestream_write_file(path, data, (int64_t)strlen(data)));
+   if (mtime)
+      assert(retro_vfs_set_mtime_impl(path, mtime) == 0);
+}
+
+static void put(const char *name) { write_state(name, name, 0); }
+static void put_old(const char *name) { write_state(name, name, OLD_MTIME); }
+
+static bool there(const char *name)
+{
+   char path[PATH_MAX_LENGTH];
+   fill_pathname_join(path, STATES, name, sizeof(path));
+   return filestream_exists(path);
+}
+
+/* Whether the menu's cached slot dates have @slot */
+static bool slot_listed(int slot)
+{
+   return runloop_state_slot_mtimes(runloop_state.name.savestate, 3,
+         NULL)[slot + 1] != 0;
+}
+
+static void states_clear(void)
+{
+   unsigned i;
+   struct dir_listing *list = dir_paths_new(STATES, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      filestream_delete(list->entries[i].name);
+   dir_listing_free(list);
+}
+
+static void states_reset(const char *game)
+{
+   states_clear();
+   retro_vfs_mkdir_impl(STATES);
+   reset(0, false);
+   fill_pathname_join(runloop_state.name.savestate, STATES, game,
+         sizeof(runloop_state.name.savestate));
+   strlcat(runloop_state.name.savestate, ".state",
+         sizeof(runloop_state.name.savestate));
+   test_settings.bools.savestate_auto_index = true;
+   test_settings.uints.savestate_max_keep   = 2;
+   test_settings.ints.state_slot            = 0;
+   save_done     = NULL;
+   save_user     = NULL;
+   saves         = 0;
+   in_flight     = 0;
+   ram_pending   = false;
+   ram_meanwhile = NULL;
+}
+
+/* The RAM state written to @name now, as at close */
+static void ram_write(const char *name)
+{
+   char path[PATH_MAX_LENGTH];
+   fill_pathname_join(path, STATES, name, sizeof(path));
+   ram_pending = true;
+   assert(content_ram_state_to_file(path));
+}
+
+/* Ends the slot save the command pushed, once, as the task does */
+static void save_finished(const char *error)
+{
+   retro_task_callback_t cb = save_done;
+   save_done = NULL;
+   if (in_flight)
+      in_flight--;
+   writes++;
+   if (cb)
+      cb(NULL, saved_path, save_user, error);
+   save_user = NULL;
+}
+
+/* max_keep_on_success: nothing goes before the save is written */
+static void lane_max_keep_on_success(void)
+{
+   states_reset("Game");
+   put("Game.state1");
+   put("Game.state2");
+   put("Game.state1.png");
+   assert(slot_listed(1) && slot_listed(2));
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   assert(saves == 1);
+   assert(there("Game.state1") && there("Game.state2"));
+   save_finished("failed");
+   assert(there("Game.state1") && there("Game.state2"));
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   put("Game.state");
+   save_finished(NULL);
+   assert(there("Game.state") && !there("Game.state1")
+         && !there("Game.state1.png") && there("Game.state2"));
+   assert(slot_listed(0) && !slot_listed(1) && slot_listed(2));
+}
+
+/* max_keep_not_target: never the slot just written */
+static void lane_max_keep_not_target(void)
+{
+   /* the lowest */
+   states_reset("Game");
+   put("Game.state");
+   put("Game.state1");
+   put("Game.state2");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   save_finished(NULL);
+   assert(there("Game.state") && !there("Game.state1")
+         && there("Game.state2"));
+
+   /* over a slot, under the limit without it */
+   states_reset("Game");
+   test_settings.uints.savestate_max_keep = 3;
+   test_settings.ints.state_slot          = 2;
+   put("Game.state");
+   put("Game.state2");
+   put("Game.state3");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state2")
+         && there("Game.state3"));
+}
+
+/* max_keep_victim_rewritten: the RAM state written at close lands in
+ * the slot picked while the save was in flight */
+static void lane_max_keep_victim_rewritten(void)
+{
+   states_reset("Game");
+   test_settings.ints.state_slot = 2;
+   put_old("Game.state");
+   put_old("Game.state1");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   ram_write("Game.state");
+   put("Game.state2");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+}
+
+/* max_keep_victim_fetched: a sync downloads the slot picked, the same
+ * size, while the save is in flight */
+static void lane_max_keep_victim_fetched(void)
+{
+   states_reset("Game");
+   put_old("Game.state1");
+   put_old("Game.state2");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   write_state("Game.state1", "Game.state9", 0);
+   fetches++;
+   put("Game.state");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+}
+
+/* max_keep_victim_resized: a download into the slot picked, keeping
+ * the old mtime */
+static void lane_max_keep_victim_resized(void)
+{
+   states_reset("Game");
+   put_old("Game.state1");
+   put_old("Game.state2");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   write_state("Game.state1", "Game.state1 from the server", OLD_MTIME);
+   put("Game.state");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+}
+
+/* max_keep_refused: a save the hold turns away deletes nothing, now
+ * or at a later save */
+static void lane_max_keep_refused(void)
+{
+   states_reset("Game");
+   put("Game.state1");
+   put("Game.state2");
+   runloop_state.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   assert(!command_event_main_state(CMD_EVENT_SAVE_STATE));
+   assert(saves == 0 && !save_done);
+   assert(there("Game.state1") && there("Game.state2"));
+   runloop_state.save_load_hold = 0;
+   test_settings.uints.savestate_max_keep = 3;
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   put("Game.state");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+
+   /* max_keep_off_meanwhile: turned off before the save lands */
+   states_reset("Game");
+   put("Game.state1");
+   put("Game.state2");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   test_settings.uints.savestate_max_keep = 0;
+   put("Game.state");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+
+   /* max_keep_raised_meanwhile: picked under the old limit */
+   states_reset("Game");
+   put("Game.state1");
+   put("Game.state2");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   test_settings.uints.savestate_max_keep = 10;
+   put("Game.state");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+}
+
+/* ram_state_max_keep: the RAM state's file keeps the limit too */
+static void lane_ram_state_max_keep(void)
+{
+   char path[PATH_MAX_LENGTH];
+
+   states_reset("Game");
+   put_old("Game.state1");
+   put_old("Game.state2");
+   put_old("Game.state1.png");
+   runloop_get_current_savestate_path(path, sizeof(path));
+   assert(!command_event_ram_state_to_file(path));
+   assert(!there("Game.state") && there("Game.state1")
+         && there("Game.state1.png"));
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
+   assert(saves == 0);
+   assert(!slot_listed(0) && slot_listed(1));
+   assert(command_event_ram_state_to_file(path));
+   assert(there("Game.state") && !there("Game.state1")
+         && !there("Game.state1.png") && there("Game.state2"));
+   assert(slot_listed(0) && !slot_listed(1));
+
+   /* closed while a disk save is in flight */
+   states_reset("Game");
+   test_settings.ints.state_slot = 2;
+   put_old("Game.state");
+   put_old("Game.state1");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   test_settings.ints.state_slot = 0;
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
+   runloop_get_current_savestate_path(path, sizeof(path));
+   assert(command_event_ram_state_to_file(path));
+   put("Game.state2");
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+
+   /* the in-flight save lands in the slot the RAM state picked */
+   states_reset("Game");
+   test_settings.ints.state_slot = 1;
+   put_old("Game.state1");
+   put_old("Game.state2");
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   test_settings.ints.state_slot = 0;
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
+   runloop_get_current_savestate_path(path, sizeof(path));
+   ram_meanwhile = saved_path;
+   assert(command_event_ram_state_to_file(path));
+   save_finished(NULL);
+   assert(there("Game.state") && there("Game.state1")
+         && there("Game.state2"));
+}
+
+/* max_keep_exact_name: two names sharing their first 127 chars */
+static void lane_max_keep_exact_name(void)
+{
+   char game[160];
+
+   memset(game, 'T', 140);
+   strcpy(game + 140, " (A)");
+   states_reset(game);
+   strcpy(game + 140, " (B).state");
+   put(game);
+   strcpy(game + 140, " (B).state1");
+   put(game);
+   strcpy(game + 140, " (B).state2");
+   put(game);
+   strcpy(game + 140, " (A).state1");
+   put(game);
+   strcpy(game + 140, " (A).state2");
+   put(game);
+   strcpy(game + 140, " (A).state.auto");
+   put(game);
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   strcpy(game + 140, " (A).state");
+   put(game);
+   save_finished(NULL);
+   strcpy(game + 140, " (A).state1");
+   assert(!there(game));
+   strcpy(game + 140, " (A).state2");
+   assert(there(game));
+   strcpy(game + 140, " (A).state.auto");
+   assert(there(game));
+   strcpy(game + 140, " (B).state");
+   assert(there(game));
+   strcpy(game + 140, " (B).state1");
+   assert(there(game));
+   strcpy(game + 140, " (B).state2");
+   assert(there(game));
+}
+
+/* state_auto_index_unlisted: a state folder read only part-way keeps
+ * the slot, so the next save goes over no state */
+static void test_state_auto_index_unlisted(void)
+{
+   states_reset("Game");
+   test_settings.uints.savestate_max_keep = 0;
+   put("Game.state1");
+   put("Game.state2");
+   put("Game.state3");
+   command_event_set_savestate_auto_index(&test_settings);
+   assert(test_settings.ints.state_slot == 3);
+
+   fail_read_after = 1;
+   command_event_set_savestate_auto_index(&test_settings);
+   assert(read_failed);
+   fail_read_after = -1;
+   read_failed     = false;
+   assert(test_settings.ints.state_slot == 3);
+   /* the advance CMD_EVENT_SAVE_STATE makes first (retroarch.c) */
+   test_settings.ints.state_slot =
+      command_event_get_next_savestate_auto_index(&test_settings);
+   assert(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   assert(string_ends_with(saved_path, "Game.state4"));
+   save_finished(NULL);
+   assert(there("Game.state1") && there("Game.state2")
+         && there("Game.state3"));
+   puts("state auto-index tests passed");
+}
+
+/* replay_prune_unlisted: a replay folder read only part-way prunes
+ * nothing, as a lower slot may be among those not listed */
+static void test_replay_prune_unlisted(void)
+{
+   char path[PATH_MAX_LENGTH];
+   states_reset("Game");
+   put("Game.replay0");
+   put("Game.replay1");
+   put("Game.replay2");
+   put("Game.replay3");
+   put("Game.replay4");
+   put("Game.replay5");
+   fill_pathname_join(path, STATES, "Game.replay5", sizeof(path));
+   /* at least three of them listed, whatever the order */
+   fail_read_after = 5;
+   command_event_replay_prune(path, 1, true);
+   assert(read_failed);
+   fail_read_after = -1;
+   read_failed     = false;
+   assert(there("Game.replay0") && there("Game.replay1")
+         && there("Game.replay2") && there("Game.replay3")
+         && there("Game.replay4") && there("Game.replay5"));
+   command_event_replay_prune(path, 1, true);
+   assert(!there("Game.replay0") && there("Game.replay1"));
+   states_clear();
+   puts("replay prune read error tests passed");
+}
+
+/* The rolling lanes name a state by its file name or its path */
+static bool has_file(const char *path)
+{
+   return there(path_basename(path));
+}
+
+static void add_file(const char *path)
+{
+   put(path_basename(path));
+}
+
+static unsigned state_files(void)
+{
+   unsigned n;
+   struct dir_listing *list = dir_paths_new(STATES, NULL, false, true,
+         false, false);
+   n = list ? (unsigned)list->size : 0;
+   dir_listing_free(list);
+   return n;
+}
+
 static void rolling_reset(void)
 {
-   reset(0, false);
+   states_reset("test");
+   runloop_state.entry_state_slot = -1;
    rolling = true;
-   file_count = 0;
-   save_done = NULL;
-   save_userdata = NULL;
    saved_path[0] = loaded_path[0] = '\0';
    accept_save = true;
    accept_ram_save = true;
@@ -372,8 +786,6 @@ static void rolling_reset(void)
    memset(&saved_runtime, 0, sizeof(saved_runtime));
    runtime_saves = runtime_adds = runtime_dates = 0;
    runtime_open_fail = runtime_write_fail = false;
-   strcpy(runloop_state.name.savestate, "test.state");
-   runloop_state.entry_state_slot = -1;
    test_settings.bools.savestate_auto_index = true;
    test_settings.bools.content_runtime_log = true;
    test_settings.uints.savestate_max_keep = 10;
@@ -395,14 +807,9 @@ static void fill_ring(void)
 
 static void finish_save(bool success)
 {
-   retro_task_callback_t cb = save_done;
-   void *userdata = save_userdata;
-   save_done = NULL;
-   save_userdata = NULL;
    if (success)
       add_file(saved_path);
-   if (cb)
-      cb(NULL, saved_path, userdata, success ? NULL : "write failed");
+   save_finished(success ? NULL : "write failed");
 }
 
 static void test_suspend_slot(void)
@@ -534,8 +941,9 @@ static void test_rolling_states(void)
    CHECK_ROLLING(command_event_get_next_savestate_auto_index(&test_settings) == 0);
 
    rolling_reset();
-   memset(runloop_state.name.savestate, 'g', 150);
-   strcpy(runloop_state.name.savestate + 150, ".state");
+   strcpy(runloop_state.name.savestate, STATES "/");
+   memset(runloop_state.name.savestate + sizeof(STATES), 'g', 150);
+   strcpy(runloop_state.name.savestate + sizeof(STATES) + 150, ".state");
    add_slot(3);
    command_event_set_savestate_auto_index(&test_settings);
    CHECK_ROLLING(test_settings.ints.state_slot == 3);
@@ -546,43 +954,43 @@ static void test_rolling_states(void)
    fill_ring();
    test_settings.ints.state_slot = 10;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
-   CHECK_ROLLING(has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 10);
    test_settings.ints.state_slot = 4;
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && has_file("test.state10"));
-   CHECK_ROLLING(file_count == 10 && test_settings.ints.state_slot == 4);
+   CHECK_ROLLING(state_files() == 10 && test_settings.ints.state_slot == 4);
 
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
    finish_save(false);
-   CHECK_ROLLING(has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 10);
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && has_file("test.state10"));
-   CHECK_ROLLING(file_count == 10);
+   CHECK_ROLLING(state_files() == 10);
 
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 9;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
    finish_save(true);
-   CHECK_ROLLING(has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 10);
    command_event_set_savestate_auto_index(&test_settings);
    CHECK_ROLLING(test_settings.ints.state_slot == 9);
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
-   CHECK_ROLLING(has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 10);
    accept_ram_save = false;
    CHECK_ROLLING(!command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
    CHECK_ROLLING(test_settings.ints.state_slot == 9);
-   CHECK_ROLLING(has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 10);
    accept_ram_save = true;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE_TO_RAM));
-   CHECK_ROLLING(test_settings.ints.state_slot == 9 && file_count == 10);
+   CHECK_ROLLING(test_settings.ints.state_slot == 9 && state_files() == 10);
    accept_save = false;
    CHECK_ROLLING(!command_event_main_state(CMD_EVENT_SAVE_STATE));
-   CHECK_ROLLING(has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 10);
    rolling_reset();
    fill_ring();
    add_file("test.state.png");
@@ -596,32 +1004,49 @@ static void test_rolling_states(void)
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && !has_file("test.state.png"));
-   CHECK_ROLLING(file_count == 10);
+   CHECK_ROLLING(state_files() == 10);
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
    pending_path = "test.state";
    finish_save(true);
-   CHECK_ROLLING(has_file("test.state") && file_count == 11);
+   CHECK_ROLLING(has_file("test.state") && state_files() == 11);
    test_settings.ints.state_slot = 0;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_LOAD_STATE));
    pending_path = NULL;
    test_settings.ints.state_slot = 10;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
    finish_save(true);
-   CHECK_ROLLING(!has_file("test.state") && file_count == 10);
+   CHECK_ROLLING(!has_file("test.state") && state_files() == 10);
+   /* The name and slot changed while the save was pending: the prune
+    * follows the save that was written */
    rolling_reset();
    fill_ring();
    test_settings.ints.state_slot = 10;
    CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
-   strcpy(runloop_state.name.savestate, "other.state");
-   test_settings.uints.savestate_max_keep = 100;
+   fill_pathname_join(runloop_state.name.savestate, STATES, "other.state",
+         sizeof(runloop_state.name.savestate));
    test_settings.ints.state_slot = 2;
    add_slot(0);
    add_slot(1);
    finish_save(true);
    CHECK_ROLLING(!has_file("test.state") && has_file("test.state10"));
+   CHECK_ROLLING(has_file("other.state") && has_file("other.state1"));
+   CHECK_ROLLING(test_settings.ints.state_slot == 2);
+   rolling_reset();
+   fill_ring();
+   test_settings.ints.state_slot = 10;
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   fill_pathname_join(runloop_state.name.savestate, STATES, "other.state",
+         sizeof(runloop_state.name.savestate));
+   test_settings.uints.savestate_max_keep = 100;
+   test_settings.ints.state_slot = 2;
+   add_slot(0);
+   add_slot(1);
+   finish_save(true);
+   /* Max Keep changed while the save was pending: nothing deleted */
+   CHECK_ROLLING(has_file("test.state") && has_file("test.state10"));
    CHECK_ROLLING(has_file("other.state") && has_file("other.state1"));
    CHECK_ROLLING(test_settings.ints.state_slot == 2);
    CHECK_ROLLING(test_settings.uints.savestate_max_keep == 100);
@@ -729,6 +1154,32 @@ static void test_console_save_paths(void)
 int main(void)
 {
    unsigned i;
+   struct retro_vfs_interface vfs;
+   struct retro_vfs_interface_info vfs_info;
+   memset(&vfs, 0, sizeof(vfs));
+   vfs.remove                          = test_remove;
+   vfs_info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   vfs_info.iface                      = &vfs;
+   filestream_vfs_init(&vfs_info);
+   for (mtime_mode = 0; mtime_mode < 3; mtime_mode++)
+   {
+      printf("max_keep, mtime mode %d\n", mtime_mode);
+      fflush(stdout);
+      lane_max_keep_on_success();
+      lane_max_keep_not_target();
+      lane_max_keep_victim_rewritten();
+      lane_max_keep_victim_fetched();
+      lane_max_keep_victim_resized();
+      lane_max_keep_refused();
+      lane_ram_state_max_keep();
+      lane_max_keep_exact_name();
+   }
+   mtime_mode = 0;
+   states_clear();
+   filestream_delete(STATES);
+   puts("max_keep tests passed");
+   test_state_auto_index_unlisted();
+   test_replay_prune_unlisted();
    test_suspend_slot();
    reset(3, true);
    assert(command_event_load_auto_state());
@@ -823,6 +1274,8 @@ int main(void)
       puts("console-path failures");
       return 1;
    }
+   states_clear();
+   filestream_delete(STATES);
    puts(rolling_failures ? "rolling-state failures" : "auto-state and rolling-state tests passed");
    return rolling_failures ? 1 : 0;
 }
