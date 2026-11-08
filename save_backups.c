@@ -43,6 +43,8 @@
 #define SAVE_BACKUPS_TIME_LEN    19
 /* A copy is written through "<path>.tmp" */
 #define SAVE_BACKUPS_TEMP_LEN    4
+/* A copy of a file is read and written this much at a time. */
+#define SAVE_BACKUPS_COPY_PIECE  (1024 * 1024)
 /* Ends a game cut to fit its path, so retention can tell, wherever the
  * copy is later. */
 #define SAVE_BACKUPS_CUT_MARK    '~'
@@ -84,6 +86,25 @@ static const char *const save_backups_reasons[SAVE_BACKUP_REASON_LAST] =
 
 static char *save_backups_roots[SAVE_BACKUPS_ROOT_LAST];
 
+/* The copies of a file in a folder, as a copy's name and retention
+ * read them */
+struct save_backups_copies
+{
+   struct dir_listing *list;
+   struct save_backup_name *names;
+   bool *mine;
+   char *field;
+   const char *base;
+   const char *ext;
+   size_t base_len;
+   size_t game_len;
+   size_t newest;   /* (size_t)-1 when none */
+   long dir_units;
+   unsigned number; /* the first free in this second */
+   bool mark;
+   char stamp[SAVE_BACKUPS_TIME_LEN + 1];
+};
+
 enum save_folders_key
 {
    SAVE_FOLDERS_SAVES = 0,
@@ -121,6 +142,115 @@ static bool save_backups_write_file(const char *path,
    if (sync)
       return filestream_write_file_atomic_synced(path, data, len);
    return filestream_write_file_atomic(path, data, len);
+}
+
+bool save_backups_copy_synced_if(const char *path, const char *to,
+      bool (*publish)(void *), void *userdata)
+{
+   int ret;
+   int64_t got;
+   bool ok      = false;
+   void *buf    = malloc(SAVE_BACKUPS_COPY_PIECE);
+   /* First: it may hold the name already */
+   RFILE *out   = filestream_open_atomic(to);
+   RFILE *in    = buf && out ? filestream_open(path,
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK) : NULL;
+   if (out)
+   {
+      if (in)
+      {
+         int64_t left = filestream_get_size(in);
+         bool known   = left >= 0;
+         /* An unavailable size already sets the error flag. These
+          * fresh streams report read errors in the read result. */
+         while ((got = filestream_read(in, buf, SAVE_BACKUPS_COPY_PIECE)) >= 0)
+         {
+            if (known && (filestream_error(in) || got > left))
+               break;
+            if (!got)
+            {
+               ok = !known || left == 0;
+               break;
+            }
+            if (filestream_write(out, buf, got) != got)
+               break;
+            if (known)
+               left -= got;
+         }
+         if (filestream_close(in) != 0)
+            ok = false;
+      }
+      if (ok && publish && filestream_sync(out) != 0)
+         ok = false;
+      if (filestream_close(out) != 0)
+         ok = false;
+      if (ok && publish)
+         ok = publish(userdata);
+      ret = publish ? filestream_finish_atomic_rename_synced(to, ".tmp", ok)
+                    : filestream_finish_atomic_synced(to, ok);
+      /* Written but not renamed into place */
+      if (ret == 1)
+      {
+         size_t _len = strlen(to) + SAVE_BACKUPS_TEMP_LEN + 1;
+         char *temp  = (char*)malloc(_len);
+         if (temp && filestream_atomic_temp_name(temp, _len, to))
+            filestream_delete(temp);
+         free(temp);
+      }
+      ok = ret == 0;
+   }
+   free(buf);
+   return ok;
+}
+
+bool save_backups_copy_synced(const char *path, const char *to)
+{
+   return save_backups_copy_synced_if(path, to, NULL, NULL);
+}
+
+bool save_backups_move_finish(const char *path, const char *to)
+{
+   if (filestream_delete(path) != 0 && path_is_valid(path))
+   {
+      filestream_delete(to);
+      return false;
+   }
+   return true;
+}
+
+size_t save_backups_held_name(char *s, size_t len, const char *path,
+      unsigned n)
+{
+   size_t _len;
+   char *base;
+   if (n < 1 || n > SAVE_BACKUPS_HELD_MAX || !len
+         || !(base = (char*)malloc(len)))
+      return 0;
+   _len = strlcpy(base, path, len);
+   if (_len < len)
+      _len += strlcpy(base + _len, ".not-loaded", len - _len);
+   _len = _len < len ? fill_pathname_aside(s, base, n, len) : 0;
+   free(base);
+   return _len;
+}
+
+bool save_backups_held(const char *path)
+{
+   unsigned n;
+   char *s;
+   bool found = false;
+   size_t _len = strlen(path);
+   if (     _len < STRLEN_CONST(".state.auto")
+         || !string_is_equal(path + _len - STRLEN_CONST(".state.auto"),
+            ".state.auto")
+         || !(s = (char*)malloc(PATH_MAX_LENGTH)))
+      return false;
+   for (n = 1; !found && n <= SAVE_BACKUPS_HELD_MAX; n++)
+      found =    save_backups_held_name(s, PATH_MAX_LENGTH, path, n)
+              && path_is_valid(s);
+   free(s);
+   return found;
 }
 
 void save_backups_set_roots(const char *savefile_dir,
@@ -570,132 +700,273 @@ static bool save_backups_of(const char *name, struct save_backup_name *out,
       && string_is_equal(name + out->ext_off, ext);
 }
 
-/* Writes @data as a copy of @path into @dir, its path in @s. With
- * @skip_same, nothing is written when the newest copy holds it. */
-static enum save_backup_result save_backups_write_copy(char *s, size_t len,
-      const char *dir, const char *path, const char *core,
-      enum save_backup_reason reason, const void *data, size_t data_len,
-      bool skip_same, bool sync)
+/* Lists the copies of @path in @dir, named with @core (NULL: the
+ * roots' core). save_backups_free_copies() after, whatever it returns. */
+static bool save_backups_list_copies(struct save_backups_copies *c,
+      const char *dir, const char *path, const char *core)
 {
-   size_t i, _len, base_len, game_len, name_off;
-   long dir_units;
-   bool mark;
-   char stamp[SAVE_BACKUPS_TIME_LEN + 1];
+   size_t i;
    time_t now;
    struct tm tm_;
-   unsigned number                 = 1;
-   size_t newest                   = (size_t)-1;
-   struct dir_listing *list        = NULL;
-   struct save_backup_name *names  = NULL;
-   bool *mine                      = NULL;
-   enum save_backup_result result  = SAVE_BACKUP_FAILED;
-   const char *base                = path_basename_nocompression(path);
-   const char *ext                 = save_backups_ext(base);
-   char *field                     = save_backups_core_field(
-         core ? core : save_backups_roots[SAVE_BACKUPS_ROOT_CORE]);
 
-   s[0] = '\0';
-   if (!field || string_is_empty(dir))
-      goto end;
-   base_len  = (size_t)(ext - base);
-   dir_units = save_backups_dir_units(dir);
-   game_len  = save_backups_game_fit(dir_units, base, base_len, field, ext,
-         &mark);
+   memset(c, 0, sizeof(*c));
+   c->newest = (size_t)-1;
+   c->number = 1;
+   c->base   = path_basename_nocompression(path);
+   c->ext    = save_backups_ext(c->base);
+   c->field  = save_backups_core_field(
+         core ? core : save_backups_roots[SAVE_BACKUPS_ROOT_CORE]);
+   if (!c->field || string_is_empty(dir))
+      return false;
+   c->base_len  = (size_t)(c->ext - c->base);
+   c->dir_units = save_backups_dir_units(dir);
+   c->game_len  = save_backups_game_fit(c->dir_units, c->base, c->base_len,
+         c->field, c->ext, &c->mark);
 
    /* rtime_localtime leaves tm_ unwritten when localtime() fails */
    memset(&tm_, 0, sizeof(tm_));
    time(&now);
    rtime_localtime(&now, &tm_);
-   if (!strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &tm_))
+   if (!strftime(c->stamp, sizeof(c->stamp), "%Y-%m-%d %H-%M-%S", &tm_))
+      return false;
+
+   if ((c->list = dir_paths_new(dir, NULL, false, true, false, false))
+         && c->list->size)
+   {
+      c->names = (struct save_backup_name*)malloc(
+            c->list->size * sizeof(*c->names));
+      c->mine  = (bool*)calloc(c->list->size, sizeof(*c->mine));
+      if (!c->names || !c->mine)
+         return false;
+   }
+   for (i = 0; c->names && i < c->list->size; i++)
+   {
+      const char *name = path_basename_nocompression(c->list->entries[i].name);
+      if (!save_backups_of(name, &c->names[i], c->base, c->game_len,
+               c->mark, c->ext))
+         continue;
+      c->mine[i] = true;
+      if (c->newest == (size_t)-1
+            || save_backups_cmp(&c->names[i], &c->names[c->newest]) > 0)
+         c->newest = i;
+      if (     !memcmp(c->names[i].time, c->stamp, SAVE_BACKUPS_TIME_LEN)
+            && c->names[i].number >= c->number)
+         c->number = c->names[i].number + 1;
+   }
+   return true;
+}
+
+static void save_backups_free_copies(struct save_backups_copies *c)
+{
+   free(c->names);
+   free(c->mine);
+   if (c->list)
+      dir_listing_free(c->list);
+   free(c->field);
+}
+
+/* The first free name in @dir for a copy for @reason into @s, the
+ * folder made */
+static bool save_backups_free_name(char *s, size_t len, const char *dir,
+      const struct save_backups_copies *c, enum save_backup_reason reason)
+{
+   size_t _len, name_off;
+   unsigned number = c->number;
+   if (!path_mkdir(dir))
+      return false;
+   name_off = fill_pathname_join(s, dir, "", len);
+   if (name_off + c->game_len + (c->mark ? 1 : 0) >= len)
+      return false;
+   memcpy(s + name_off, c->base, c->game_len);
+   _len    = name_off + c->game_len;
+   if (c->mark)
+      s[_len++] = SAVE_BACKUPS_CUT_MARK;
+   s[_len] = '\0';
+   /* Never over another file, whatever its name's case, nor over a
+    * copy still being written to that name. */
+   for (;; number++)
+   {
+      size_t name_len;
+      if (number > 1)
+         snprintf(s + _len, len - _len, " - %s-%u - %s - %s%s", c->stamp,
+               number, c->field, save_backups_reasons[reason], c->ext);
+      else
+         snprintf(s + _len, len - _len, " - %s - %s - %s%s", c->stamp,
+               c->field, save_backups_reasons[reason], c->ext);
+      if ((name_len = strlen(s)) + SAVE_BACKUPS_TEMP_LEN + 1 >= len)
+         return false;
+#ifdef SAVE_BACKUPS_PATH_MAX
+      if (     c->dir_units >= 0
+            &&   (size_t)c->dir_units + SAVE_BACKUPS_TEMP_LEN
+               + save_backups_units(s + name_off, strlen(s + name_off))
+               > SAVE_BACKUPS_PATH_MAX)
+         return false;
+#endif
+      if (!path_is_valid(s))
+      {
+         bool writing;
+         memcpy(s + name_len, ".tmp", SAVE_BACKUPS_TEMP_LEN + 1);
+         writing     = path_is_valid(s);
+         s[name_len] = '\0';
+         if (!writing)
+            return true;
+      }
+   }
+}
+
+/* Whether @reason's copies are pruned to SAVE_BACKUPS_KEEP. A cut name
+ * may be another file's too. */
+static bool save_backups_retained(const struct save_backups_copies *c,
+      enum save_backup_reason reason)
+{
+   return c->names
+      && c->game_len == c->base_len
+      && (  reason == SAVE_BACKUP_BEFORE_STATE_LOAD
+         || reason == SAVE_BACKUP_CHANGED_ELSEWHERE
+         || (  reason == SAVE_BACKUP_NOT_LOADED
+            && string_is_equal(c->ext, ".state.auto")));
+}
+
+/* Writes @data as a copy of @path into @dir, its path in @s; with
+ * @move, renames @path there instead, or names the copy owed when that
+ * fails. With @skip_same, nothing is written when the newest copy
+ * holds it. */
+static enum save_backup_result save_backups_write_copy(char *s, size_t len,
+      const char *dir, const char *path, const char *core,
+      enum save_backup_reason reason, const void *data, size_t data_len,
+      bool move, bool skip_same, bool sync)
+{
+   struct save_backups_copies c;
+   enum save_backup_result result = SAVE_BACKUP_FAILED;
+
+   s[0] = '\0';
+   if (!save_backups_list_copies(&c, dir, path, core))
       goto end;
 
-   if ((list = dir_paths_new(dir, NULL, false, true, false, false))
-         && list->size)
-   {
-      names = (struct save_backup_name*)malloc(
-            list->size * sizeof(*names));
-      mine  = (bool*)calloc(list->size, sizeof(*mine));
-      if (!names || !mine)
-         goto end;
-   }
-   for (i = 0; names && i < list->size; i++)
-   {
-      const char *name = path_basename_nocompression(list->entries[i].name);
-      if (!save_backups_of(name, &names[i], base, game_len, mark, ext))
-         continue;
-      mine[i] = true;
-      if (newest == (size_t)-1
-            || save_backups_cmp(&names[i], &names[newest]) > 0)
-         newest = i;
-      if (     !memcmp(names[i].time, stamp, SAVE_BACKUPS_TIME_LEN)
-            && names[i].number >= number)
-         number = names[i].number + 1;
-   }
-
    if (     skip_same
-         && newest != (size_t)-1
-         && filestream_matches_buf(list->entries[newest].name, data, data_len))
+         && c.newest != (size_t)-1
+         && filestream_matches_buf(c.list->entries[c.newest].name, data,
+            data_len))
    {
-      strlcpy(s, list->entries[newest].name, len);
+      strlcpy(s, c.list->entries[c.newest].name, len);
       result = SAVE_BACKUP_MADE;
       goto end;
    }
 
-   if (!path_mkdir(dir))
+   if (!save_backups_free_name(s, len, dir, &c, reason))
       goto end;
-   name_off = fill_pathname_join(s, dir, "", len);
-   if (name_off + game_len + (mark ? 1 : 0) >= len)
-      goto end;
-   memcpy(s + name_off, base, game_len);
-   _len    = name_off + game_len;
-   if (mark)
-      s[_len++] = SAVE_BACKUPS_CUT_MARK;
-   s[_len] = '\0';
-   /* Never over another file, whatever its name's case. */
-   for (;; number++)
-   {
-      if (number > 1)
-         snprintf(s + _len, len - _len, " - %s-%u - %s - %s%s", stamp,
-               number, field, save_backups_reasons[reason], ext);
-      else
-         snprintf(s + _len, len - _len, " - %s - %s - %s%s", stamp,
-               field, save_backups_reasons[reason], ext);
-      if (strlen(s) + 1 >= len)
-         goto end;
-#ifdef SAVE_BACKUPS_PATH_MAX
-      if (     dir_units >= 0
-            &&   (size_t)dir_units + SAVE_BACKUPS_TEMP_LEN
-               + save_backups_units(s + name_off, strlen(s + name_off))
-               > SAVE_BACKUPS_PATH_MAX)
-         goto end;
-#endif
-      if (!path_is_valid(s))
-         break;
-   }
 
-   if (!save_backups_write_file(s, data, (int64_t)data_len, sync))
+   if (move)
+   {
+      if (filestream_rename(path, s) != 0)
+      {
+         result = SAVE_BACKUP_COPY_OWED;
+         goto end;
+      }
+   }
+   else if (!save_backups_write_file(s, data, (int64_t)data_len, sync))
    {
       s[0] = '\0';
       goto end;
    }
    result = SAVE_BACKUP_MADE;
 
-   /* A cut name may be another file's too */
-   if (     names
-         && game_len == base_len
-         && (  reason == SAVE_BACKUP_BEFORE_STATE_LOAD
-            || reason == SAVE_BACKUP_CHANGED_ELSEWHERE))
-      save_backups_retain(list, names, mine, reason, strlen(ext));
+   if (save_backups_retained(&c, reason))
+      save_backups_retain(c.list, c.names, c.mine, reason, strlen(c.ext));
 
 end:
-   if (result != SAVE_BACKUP_MADE)
+   if (result != SAVE_BACKUP_MADE && result != SAVE_BACKUP_COPY_OWED)
       s[0] = '\0';
-   free(names);
-   free(mine);
-   if (list)
-      dir_listing_free(list);
-   free(field);
+   save_backups_free_copies(&c);
    return result;
+}
+
+enum save_backup_result save_backups_name_copy(char *s, size_t len,
+      const char *dir, const char *path, const char *core,
+      enum save_backup_reason reason)
+{
+   struct save_backups_copies c;
+   enum save_backup_result result = SAVE_BACKUP_FAILED;
+   if (     save_backups_list_copies(&c, dir, path, core)
+         && save_backups_free_name(s, len, dir, &c, reason))
+      result = SAVE_BACKUP_MADE;
+   else
+      s[0] = '\0';
+   save_backups_free_copies(&c);
+   return result;
+}
+
+struct string_list *save_backups_delete_temps(const char *dir,
+      const char *path, const char *core, enum save_backup_reason reason)
+{
+   size_t i;
+   struct save_backups_copies c;
+   struct string_list *copies = NULL;
+   if (     save_backups_list_copies(&c, dir, path, core)
+         && (copies = string_list_new()))
+   {
+      union string_list_elem_attr attr;
+      attr.i = 0;
+      for (i = 0; c.list && i < c.list->size; i++)
+      {
+         struct save_backup_name parsed;
+         char        name[256];
+         const char *base = path_basename_nocompression(
+               c.list->entries[i].name);
+         size_t      _len = strlen(base);
+         if (     _len <= SAVE_BACKUPS_TEMP_LEN
+               || _len - SAVE_BACKUPS_TEMP_LEN >= sizeof(name)
+               || !string_is_equal(base + _len - SAVE_BACKUPS_TEMP_LEN,
+                  ".tmp"))
+            continue;
+         _len -= SAVE_BACKUPS_TEMP_LEN;
+         memcpy(name, base, _len);
+         name[_len] = '\0';
+         if (     save_backups_of(name, &parsed, c.base, c.game_len, c.mark,
+                  c.ext)
+               && parsed.reason == reason)
+            filestream_delete(c.list->entries[i].name);
+      }
+      /* Newest first */
+      for (;;)
+      {
+         size_t newest = (size_t)-1;
+         for (i = 0; c.names && i < c.list->size; i++)
+            if (     c.mine[i] && c.names[i].reason == reason
+                  && (newest == (size_t)-1
+                     || save_backups_cmp(&c.names[i], &c.names[newest]) > 0))
+               newest = i;
+         if (newest == (size_t)-1)
+            break;
+         if (!string_list_append(copies, c.list->entries[newest].name, attr))
+         {
+            string_list_free(copies);
+            copies = NULL;
+            break;
+         }
+         c.mine[newest] = false;
+      }
+   }
+   save_backups_free_copies(&c);
+   return copies;
+}
+
+void save_backups_retain_made(const char *dir, const char *path,
+      const char *core, enum save_backup_reason reason, const char *made)
+{
+   size_t i;
+   struct save_backups_copies c;
+   if (     save_backups_list_copies(&c, dir, path, core)
+         && save_backups_retained(&c, reason))
+   {
+      const char *name = path_basename_nocompression(made);
+      for (i = 0; i < c.list->size; i++)
+         if (string_is_equal(
+                  path_basename_nocompression(c.list->entries[i].name), name))
+            c.mine[i] = false;
+      save_backups_retain(c.list, c.names, c.mine, reason, strlen(c.ext));
+   }
+   save_backups_free_copies(&c);
 }
 
 enum save_backup_result save_backups_copy_to(const char *dir,
@@ -724,8 +995,37 @@ enum save_backup_result save_backups_copy_to(const char *dir,
       len  = (size_t)n;
    }
    result = save_backups_write_copy(made, PATH_MAX_LENGTH, dir, path,
-         core, reason, data, len, true, sync);
+         core, reason, data, len, false, true, sync);
    free(buf);
+   free(made);
+   return result;
+}
+
+enum save_backup_result save_backups_move_begin(const char *dir,
+      const char *path, const char *core, enum save_backup_reason reason,
+      char *s, size_t len)
+{
+   if (!path_is_valid(path))
+      return SAVE_BACKUP_NO_FILE;
+   return save_backups_write_copy(s, len, dir, path, core, reason,
+         NULL, 0, true, false, false);
+}
+
+enum save_backup_result save_backups_move_to(const char *dir,
+      const char *path, const char *core, enum save_backup_reason reason)
+{
+   enum save_backup_result result;
+   char *made;
+   if (!path_is_valid(path))
+      return SAVE_BACKUP_NO_FILE;
+   if (!(made = (char*)malloc(PATH_MAX_LENGTH)))
+      return SAVE_BACKUP_FAILED;
+   result = save_backups_write_copy(made, PATH_MAX_LENGTH, dir, path,
+         core, reason, NULL, 0, true, false, false);
+   if (result == SAVE_BACKUP_COPY_OWED)
+      result = (  save_backups_copy_synced(path, made)
+               && save_backups_move_finish(path, made))
+         ? SAVE_BACKUP_MADE : SAVE_BACKUP_FAILED;
    free(made);
    return result;
 }
@@ -770,9 +1070,7 @@ static bool save_backups_recovered(char *s, size_t len, const char *path,
    path_set_mtime(s, (int64_t)time(NULL));
    if (!sync)
       return true;
-   file = filestream_open(s,
-         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   file = filestream_open_for_sync(s);
    ok   = file && filestream_sync(file) == 0;
    if (file && filestream_close(file) != 0)
       ok = false;
@@ -800,7 +1098,7 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
       return 0;
    if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
       made = save_backups_write_copy(s, len, dir, path, NULL,
-            SAVE_BACKUP_UNSAVED, data, data_len, false, sync)
+            SAVE_BACKUP_UNSAVED, data, data_len, false, false, sync)
          == SAVE_BACKUP_MADE;
    for (i = SAVE_BACKUPS_ROOT_CONFIG;
          !made && i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
@@ -810,7 +1108,7 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
       fill_pathname_join(dir, save_backups_roots[i],
             SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
       made = save_backups_write_copy(s, len, dir, path, NULL,
-            SAVE_BACKUP_UNSAVED, data, data_len, false, sync)
+            SAVE_BACKUP_UNSAVED, data, data_len, false, false, sync)
          == SAVE_BACKUP_MADE;
    }
    free(dir);

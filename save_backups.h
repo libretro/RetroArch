@@ -20,6 +20,7 @@
 
 #include <retro_common_api.h>
 #include <boolean.h>
+#include <lists/string_list.h>
 
 RETRO_BEGIN_DECLS
 
@@ -37,12 +38,16 @@ RETRO_BEGIN_DECLS
 #define SAVE_BACKUPS_CORE_CLOUD_SYNC "cloud-sync"
 /* Copies kept per file for each repeating reason. */
 #define SAVE_BACKUPS_KEEP            10
+/* Held names a not-loaded automatic state has beside itself. */
+#define SAVE_BACKUPS_HELD_MAX        9
 
 enum save_backup_result
 {
    SAVE_BACKUP_MADE = 0,
    SAVE_BACKUP_NO_FILE,
-   SAVE_BACKUP_FAILED
+   SAVE_BACKUP_FAILED,
+   /* save_backups_move_begin(): the rename failed, the copy is owed */
+   SAVE_BACKUP_COPY_OWED
 };
 
 /* The reason word in a copy's name. Fixed English, never translated. */
@@ -101,6 +106,65 @@ const char *save_backups_reason_name(enum save_backup_reason reason);
 enum save_backup_result save_backups_copy_to(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason,
       const void *data, size_t len, bool sync);
+
+/* Moves the file at @path into @dir under the name
+ * save_backups_copy_to() would give its copy: a rename, or across
+ * drives a synced copy and then the delete, undone when the original
+ * stays. */
+enum save_backup_result save_backups_move_to(const char *dir,
+      const char *path, const char *core, enum save_backup_reason reason);
+
+/* save_backups_move_to() up to the copy: renames @path into @dir, or
+ * when that fails returns COPY_OWED with the copy's path in @s and
+ * nothing written. */
+enum save_backup_result save_backups_move_begin(const char *dir,
+      const char *path, const char *core, enum save_backup_reason reason,
+      char *s, size_t len);
+
+/* Copies @path to @to a piece at a time, synced and renamed into place
+ * as an atomic synced write is. Its temporary is opened first and goes
+ * on any later failure; one made beforehand to hold @to's name that
+ * can't be opened stays for the next sync's sweep. Reads no roots:
+ * safe off the main thread. */
+bool save_backups_copy_synced(const char *path, const char *to);
+
+/* As save_backups_copy_synced(), but @publish must approve the rename
+ * after the temporary is synced and closed. A refusal discards it. */
+bool save_backups_copy_synced_if(const char *path, const char *to,
+      bool (*publish)(void *), void *userdata);
+
+/* Held name @n (1 to SAVE_BACKUPS_HELD_MAX) of @path, in its own
+ * folder: "<path>.not-loaded.prev", then "<path>.not-loaded.<n>.prev".
+ * A not-loaded automatic state that cannot move into its backups waits
+ * there, on its own volume, until its copy is made. Returns its
+ * length, 0 when it does not fit. */
+size_t save_backups_held_name(char *s, size_t len, const char *path,
+      unsigned n);
+
+/* Whether a ".state.auto" @path has a held name in use. */
+bool save_backups_held(const char *path);
+
+/* The name save_backups_copy_to() would give a copy of @path into @s.
+ * Writes no file. */
+enum save_backup_result save_backups_name_copy(char *s, size_t len,
+      const char *dir, const char *path, const char *core,
+      enum save_backup_reason reason);
+
+/* Deletes the temporary files of @path's @reason copies in @dir: copies
+ * that never finished. Returns the copies themselves, newest first,
+ * in a new list; NULL on failure. */
+struct string_list *save_backups_delete_temps(const char *dir,
+      const char *path, const char *core, enum save_backup_reason reason);
+
+/* Retention for a copy of @path at @made, put there by its own copy:
+ * as save_backups_copy_to() runs it, @made counted and kept. */
+void save_backups_retain_made(const char *dir, const char *path,
+      const char *core, enum save_backup_reason reason, const char *made);
+
+/* Deletes @path once its copy at @to is made. A delete that fails
+ * deletes the copy and returns false, unless the original went all the
+ * same (a network drive's lost reply). */
+bool save_backups_move_finish(const char *path, const char *to);
 
 /* save_backups_copy_to() into save_backups_dir() of @path. */
 enum save_backup_result save_backups_copy_image(const char *path,
