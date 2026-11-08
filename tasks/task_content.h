@@ -48,6 +48,10 @@ bool task_push_load_content_with_current_core_from_companion_ui(
       retro_task_callback_t cb,
       void *user_data);
 
+/* The command line's content, staged: its launch waited for the
+ * startup cloud sync on the dummy core. */
+bool task_push_load_content_from_cli_staged(content_ctx_info_t *content_info);
+
 bool task_push_load_content_from_cli(
       const char *core_path,
       const char *fullpath,
@@ -137,8 +141,8 @@ bool task_content_core_refused_notify(const char *core_path);
  * starts in its place, and the load is not parked */
 void task_content_load_no_park(bool (*refused)(const char *core_path));
 /* A load's core init failed, before its dummy core starts: hands a
- * marked load's refused core to its refused() */
-void task_content_load_refused(const char *core_path);
+ * marked load's refused core to its refused(). True when that took it. */
+bool task_content_load_refused(const char *core_path);
 /* A startup load refused, or waiting for the first run's seed: runs
  * again from the dummy core, as a menu load, or with no menu as a
  * staged load that quits RetroArch if it fails */

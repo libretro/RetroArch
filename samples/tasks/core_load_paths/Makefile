@@ -8,7 +8,8 @@ MODES  := startup startup-always startup-outside startup-cached \
           cli-detect-one cli-detect-many null-cli-detect-many \
           cli-session-auto cli-session-explicit \
           cli-session-auto-once cli-session-explicit-once cli-session-auto-cancel \
-          null-seed null-refused staged staged-threaded staged-moved \
+          null-seed null-refused staged staged-cli staged-cli-cancel \
+          staged-threaded staged-moved \
           staged-verbatim-dot playlist subsystem subsystem-cancel \
           playlist-sub netplay-sub netplay-join netplay-join-cached \
           probe load-core-start \
