@@ -7934,6 +7934,42 @@ void command_event_set_replay_auto_index(settings_t *settings)
             max_idx);
 }
 
+bool command_event_free_replay_slot(int *slot)
+{
+   int i;
+   char path[PATH_MAX_LENGTH];
+   for (i = *slot; i <= 999; i++)
+   {
+      if (!runloop_get_replay_path(path, sizeof(path), i))
+         return false;
+      if (!path_is_valid(path))
+      {
+         *slot = i;
+         return true;
+      }
+   }
+   return false;
+}
+
+void command_event_set_replay_record_slot(settings_t *settings,
+      int asked, int slot)
+{
+   if (slot != asked && !settings->bools.replay_auto_index)
+   {
+      char msg[128];
+      if (asked < 0)
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_REPLAY_SLOT_TAKEN_AUTO), slot);
+      else
+         snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_REPLAY_SLOT_TAKEN),
+               slot, asked);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   if (slot != settings->ints.replay_slot)
+      configuration_set_int(settings, settings->ints.replay_slot, slot);
+}
+
 /* After a recording to the replay slot @path has started: when more
  * than @max_keep slots of its name are on disk, the lowest-numbered
  * one other than @path is deleted - one per recording, as a state

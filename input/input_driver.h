@@ -2633,9 +2633,10 @@ bool movie_start_playback_notify(input_driver_state_t *input_st, char *path,
 bool movie_playback_start_in_progress(void *data);
 bool movie_start_record(input_driver_state_t *input_st, char *path);
 /* As movie_start_playback_notify(), told once recording has started:
- * task_data is the replay's path. */
+ * task_data is the replay's path. @fresh: a name the frontend chose,
+ * refused rather than recorded over when a file is there. */
 bool movie_start_record_notify(input_driver_state_t *input_st, char *path,
-      retro_task_callback_t cb, void *user_data);
+      bool fresh, retro_task_callback_t cb, void *user_data);
 bool movie_stop_playback(input_driver_state_t *input_st);
 bool movie_stop_record(input_driver_state_t *input_st);
 bool movie_stop(input_driver_state_t *input_st);
