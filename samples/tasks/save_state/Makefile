@@ -5,8 +5,8 @@ TARGET := save_state_io_test
 # Path back to the repo root from this sample dir.  The unit under
 # test is compiled from the tree rather than copied - the shipping
 # tasks/task_save.c - so the oracle exercises the translation unit
-# that ships.  RARCH_INTERNAL stays undefined so it builds without
-# the frontend behind it.
+# that ships.  RARCH_INTERNAL is defined, as the frontend builds it, for
+# path_resolve_realpath().
 #
 # features/features_cpu.c is deliberately NOT linked: the test
 # provides cpu_features_get_time_usec() itself, as a deterministic
@@ -71,6 +71,7 @@ endif
 # Session consoles, as the shipping build has them
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
            -DHAVE_THREADS -DHAVE_RUNAHEAD -DHAVE_DYNAMIC \
+           -DHAVE_SCREENSHOTS -DRARCH_INTERNAL \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include
 
