@@ -850,6 +850,12 @@ jobs:
              --lane archive_member_same_name \
              --lane archive_member_same_name_7z \
              --lane archive_member_climbs \
+             --lane quit_after_held_state --lane unload_after_held_state \
+             --lane load_after_held_state \
+             --lane quit_during_unload --lane quit_during_unload_override \
+             --lane unload_override_kept \
+             --lane unload_override_after_held \
+             --lane unload_bypass_after_held \
              --lane owed_copy_fails_then_kill
           make -C samples/runloop/save_e2e clean
 
