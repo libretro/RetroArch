@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise production screenshot snapshot, rotation and ownership code."""
+"""Exercise production screenshot snapshot, rotation and ownership code,
+and the screenshot task's dropped state thumbnails."""
 from pathlib import Path
 import os
 import shlex
@@ -387,3 +388,256 @@ with tempfile.TemporaryDirectory(prefix='screenshot-snapshot-') as tmp:
         flags += ['-g', '-fsanitize='+sanitizer, '-fno-omit-frame-pointer']
     subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + flags + [str(src), '-o', str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get('RUNNER', '')) + [str(exe)] + sys.argv[1:], check=True)
+
+# The screenshot task itself, with a stand-in encoder: a state's
+# thumbnail dropped by content_drop_thumbnail() against the shots of
+# the same slot taken after it.
+start = source.index('enum screenshot_task_flags\n')
+end = source.index('\n}\n', source.index('void take_screenshot_cancel(const char *path)')) + 3
+internal = (root / 'tasks/tasks_internal.h').read_text()
+result = internal.index('struct screenshot_result\n')
+result = internal[result:internal.index('#define SCREENSHOT_IMAGE_MAX', result)]
+result += '#define SCREENSHOT_IMAGE_MAX (4 * 1024 * 1024)\n'
+task_program = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <boolean.h>
+#include <retro_miscellaneous.h>
+#include <retro_atomic.h>
+#include <libretro.h>
+#include <compat/strl.h>
+#include <file/file_path.h>
+#include <string/stdstring.h>
+#include <streams/file_stream.h>
+#include <streams/interface_stream.h>
+#include <encodings/base64.h>
+#include <features/features_cpu.h>
+#include <queues/task_queue.h>
+#include <queues/message_queue.h>
+#include <gfx/scaler/scaler.h>
+#include <gfx/video_frame.h>
+#include <formats/rpng.h>
+#include "gfx/video_defines.h"
+#define HAVE_RPNG
+#define MSG_FAILED_TO_TAKE_SCREENSHOT 0
+''' + result + r'''
+typedef struct { int unused; } nbio_budget_t;
+static unsigned notices;
+static void task_nbio_slice_open(nbio_budget_t *b) { (void)b; }
+static void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
+static bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)
+{
+   return true;
+}
+static const char *msg_hash_to_str(int msg) { return "screenshot failed"; }
+static void runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   notices++;
+}
+char *base64(const void *data, int len, int *flen) { return NULL; }
+size_t base64_inplace(uint8_t *data, size_t len, size_t capacity)
+{
+   return (size_t)-1;
+}
+retro_time_t cpu_features_get_time_usec(void)
+{
+   static retro_time_t now;
+   return now += 1000;
+}
+uint64_t cpu_features_get(void) { return 0; }
+static void runloop_savestate_files_changed(void) { }
+/* The encoder: writes "s1", or "t1" for a scaled thumbnail, then each step
+ * returns step_result, after running during_step once */
+struct rpng_encoder { int unused; };
+static int step_result;
+static void (*during_step)(void);
+rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
+      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
+      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr)
+{
+   if (intfstream_write(intf_s, "s1", 2) != 2)
+      return NULL;
+   return (rpng_encoder_t*)calloc(1, sizeof(struct rpng_encoder));
+}
+rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
+      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
+      enum rpng_pixfmt fmt, unsigned out_width, unsigned out_height)
+{
+   if (intfstream_write(intf_s, "t1", 2) != 2)
+      return NULL;
+   return (rpng_encoder_t*)calloc(1, sizeof(struct rpng_encoder));
+}
+int rpng_encode_step(rpng_encoder_t *e,
+      bool (*within)(void *userdata), void *userdata)
+{
+   if (during_step)
+   {
+      void (*f)(void) = during_step;
+      during_step = NULL;
+      f();
+   }
+   return step_result;
+}
+void rpng_encode_free(rpng_encoder_t *e) { free(e); }
+''' + source[start:end] + r'''
+#define PNG "ss_drop.state1.png"
+static unsigned failures;
+static retro_task_t *shot;
+static screenshot_task_state_t *shot_state;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); failures++; } } while (0)
+static bool holds(const char *path, const char *text)
+{
+   void *data  = NULL;
+   int64_t len = 0;
+   bool ok     =    filestream_read_file(path, &data, &len)
+                 && len == (int64_t)strlen(text)
+                 && !memcmp(data, text, (size_t)len);
+   free(data);
+   return ok;
+}
+/* A state's thumbnail on a task, as screenshot_dump() pushes one */
+static void shot_start(const char *old)
+{
+   static const uint8_t frame[2 * 2 * 4];
+   retro_task_t *task = task_init_with_state(sizeof(screenshot_task_state_t));
+   screenshot_task_state_t *state = (screenshot_task_state_t*)task->state;
+   memset(state, 0, sizeof(*state));
+   filestream_write_file(PNG, old, strlen(old));
+   state->frame             = frame;
+   state->dims              = VIDEO_SCALE_PACK(2, 2);
+   state->out_dims          = state->dims;
+   state->pitch             = 8;
+   state->pixel_format_type = RETRO_PIXEL_FORMAT_XRGB8888;
+   state->flags             = SS_TASK_FLAG_SAVESTATE | SS_TASK_FLAG_SILENCE;
+   state->suffix            = ".tmp";
+   strlcpy(state->filename, PNG, sizeof(state->filename));
+   task->handler            = task_screenshot_handler;
+   task->callback           = task_screenshot_callback;
+   CHECK(retro_atomic_cas_int(&screenshot_file_claim, 0, 1), "claim taken");
+   state->flags            |= SS_TASK_FLAG_CLAIM;
+   CHECK(task_queue_push(task), "push");
+   shot       = task;
+   shot_state = state;
+   notices    = 0;
+}
+static void run(void)
+{
+   unsigned i;
+   for (i = 0; i < 20; i++)
+      task_queue_check();
+   shot       = NULL;
+   shot_state = NULL;
+}
+/* content_drop_thumbnail(): the slot's shots cancelled, its file gone */
+static void drop(void)
+{
+   take_screenshot_cancel(PNG);
+   filestream_delete(PNG);
+}
+/* The same from the main thread while a step runs, as the cancel
+ * finder does, and the next save's shot written after it */
+static void drop_during_step(void)
+{
+   shot_state->dropped = true;
+   task_set_flags(shot, RETRO_TASK_FLG_CANCELLED, true);
+   filestream_delete(PNG);
+   filestream_write_file(PNG, "new", 3);
+}
+int main(void)
+{
+   task_queue_init(false, NULL);
+
+   step_result = 0;
+   shot_start("old");
+   task_queue_check();
+   drop();
+   filestream_write_file(PNG, "new", 3);
+   run();
+   CHECK(holds(PNG, "new"), "a dropped thumbnail deleted the one after it");
+   CHECK(!path_is_valid(PNG ".tmp"), "a dropped thumbnail left its temp");
+
+   step_result = 1;
+   during_step = drop_during_step;
+   shot_start("old");
+   run();
+   CHECK(holds(PNG, "new"),
+         "a thumbnail dropped as it finished replaced the one after it");
+   CHECK(!path_is_valid(PNG ".tmp"), "a dropped thumbnail left its temp");
+   CHECK(!notices, "a dropped thumbnail told of a failure");
+
+   step_result = -1;
+   shot_start("old");
+   run();
+   CHECK(!path_is_valid(PNG), "a failed thumbnail left an older one");
+
+   step_result = 0;
+   shot_start("old");
+   task_queue_check();
+   task_set_flags(shot, RETRO_TASK_FLG_CANCELLED, true);
+   run();
+   CHECK(!path_is_valid(PNG), "a thumbnail cancelled at exit left an older one");
+
+   step_result = 1;
+   shot_start("old");
+   run();
+   CHECK(holds(PNG, "s1"), "a thumbnail not written");
+
+   shot_start("old");
+   shot_state->out_dims = VIDEO_SCALE_PACK(1, 1);
+   task_queue_check();
+   CHECK(holds(PNG, "t1"), "a scaled thumbnail not written");
+   run();
+
+   step_result = 0;
+   shot_start("old");
+   shot_state->out_dims = VIDEO_SCALE_PACK(1, 1);
+   task_queue_check();
+   CHECK(holds(PNG, "old"), "a scaled thumbnail written in place");
+   drop();
+   filestream_write_file(PNG, "new", 3);
+   run();
+   CHECK(holds(PNG, "new"), "a dropped scaled thumbnail deleted the one after it");
+
+   CHECK(!path_is_valid(PNG ".tmp"), "a temp left");
+   filestream_delete(PNG);
+   task_queue_deinit();
+   if (failures)
+      return 1;
+   puts("PASS: a dropped state thumbnail keeps the shots after it");
+   return 0;
+}
+'''
+with tempfile.TemporaryDirectory(prefix='screenshot-task-') as tmp:
+    tmp = Path(tmp)
+    src = tmp / 'task.c'
+    src.write_text(task_program)
+    exe = tmp / 'task.exe'
+    lrc = root / 'libretro-common'
+    cc = shlex.split(os.environ.get('CC', 'cc'))
+    flags = ['-O1', '-std=gnu89', '-I'+str(root), '-I'+str(lrc/'include')]
+    sanitizer = os.environ.get('SANITIZER')
+    if sanitizer:
+        flags += ['-g', '-fsanitize='+sanitizer, '-fno-omit-frame-pointer']
+    subprocess.run(cc + flags + ['-Wall', '-Wextra', '-Werror',
+                   '-Wno-unused-parameter', '-Wno-unused-function',
+                   '-Wdeclaration-after-statement', '-c', str(src),
+                   '-o', str(tmp/'task.o')], check=True)
+    libs = ['queues/task_queue.c', 'streams/file_stream.c',
+            'streams/interface_stream.c', 'streams/memory_stream.c',
+            'vfs/vfs_implementation.c', 'file/file_path.c',
+            'file/file_path_io.c', 'compat/compat_strl.c',
+            'compat/compat_posix_string.c', 'compat/fopen_utf8.c',
+            'encodings/encoding_utf.c', 'string/stdstring.c',
+            'time/rtime.c', 'string/rstrtod.c',
+            'encodings/encoding_crc32.c', 'gfx/scaler/scaler.c',
+            'gfx/scaler/scaler_int.c', 'gfx/scaler/pixconv.c',
+            'gfx/scaler/scaler_filter.c']
+    subprocess.run(cc + flags + [str(tmp/'task.o')]
+                   + [str(lrc/f) for f in libs] + ['-lm', '-o', str(exe)],
+                   check=True)
+    subprocess.run(shlex.split(os.environ.get('RUNNER', '')) + [str(exe)],
+                   check=True, cwd=str(tmp))

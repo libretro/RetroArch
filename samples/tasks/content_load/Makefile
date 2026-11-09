@@ -35,7 +35,7 @@ check-no-menu:
 
 clean:
 	rm -f $(TARGET) no_menu_unload_test harness_core.so harness_core.dll harness_core_noinit.so harness_core_nohw.so harness_core_bx.so \
-	      retroarch_nomain.o harness_main.o \
-	      retroarch_nomain.d harness_main.d
+	      retroarch_nomain.o harness_main.o task_nbio_slice_clock.o \
+	      retroarch_nomain.d harness_main.d task_nbio_slice_clock.d
 
 .PHONY: all check check-no-menu clean
