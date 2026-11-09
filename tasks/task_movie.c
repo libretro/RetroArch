@@ -311,7 +311,8 @@ error:
    return NULL;
 }
 
-static bool bsv_movie_start_record(input_driver_state_t * input_st, char *path)
+static bool bsv_movie_start_record(input_driver_state_t * input_st, char *path,
+      bool fresh)
 {
    size_t _len;
    char msg[128];
@@ -321,7 +322,12 @@ static bool bsv_movie_start_record(input_driver_state_t * input_st, char *path)
    /* this should trigger a start recording task which on failure or
       success prints a message and on success sets the
       input_st->bsv_movie_state_handle. */
-   if (!(state = bsv_movie_init_internal(path, RARCH_MOVIE_RECORD)))
+   /* A name the frontend chose is never recorded over */
+   if (fresh && path_is_valid(path))
+      RARCH_ERR("[Replay] Not recording over \"%s\".\n", path);
+   else
+      state = bsv_movie_init_internal(path, RARCH_MOVIE_RECORD);
+   if (!state)
    {
       const char *_msg = msg_hash_to_str(MSG_FAILED_TO_START_MOVIE_RECORD);
       runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
@@ -382,6 +388,7 @@ typedef struct
 {
    struct bsv_state bsv;
    retro_task_callback_t cb; /* the caller's */
+   bool fresh;
 } moviectl_task_state_t;
 
 /* True from the push of a playback-start task until its main-thread
@@ -458,7 +465,8 @@ static void moviectl_start_record_cb(retro_task_t *task,
   input_driver_state_t *input_st = input_state_get_ptr();
   bool started;
   input_st->bsv_movie_state      = state->bsv;
-  started = bsv_movie_start_record(input_st, state->bsv.movie_start_path);
+  started = bsv_movie_start_record(input_st, state->bsv.movie_start_path,
+        state->fresh);
   if (state->cb)
      state->cb(task, state->bsv.movie_start_path, user_data, error ? error
            : started ? NULL : msg_hash_to_str(MSG_FAILED_TO_START_MOVIE_RECORD));
@@ -593,11 +601,11 @@ bool movie_start_playback_notify(input_driver_state_t *input_st, char *path,
 
 bool movie_start_record(input_driver_state_t *input_st, char*path)
 {
-   return movie_start_record_notify(input_st, path, NULL, NULL);
+   return movie_start_record_notify(input_st, path, false, NULL, NULL);
 }
 
 bool movie_start_record_notify(input_driver_state_t *input_st, char *path,
-      retro_task_callback_t cb, void *user_data)
+      bool fresh, retro_task_callback_t cb, void *user_data)
 {
    const char *_msg              = msg_hash_to_str(MSG_STARTING_MOVIE_RECORD_TO);
    retro_task_t *task = task_init_with_state(sizeof(moviectl_task_state_t));
@@ -608,6 +616,7 @@ bool movie_start_record_notify(input_driver_state_t *input_st, char *path,
       char msg[128];
       state->bsv                 = input_st->bsv_movie_state;
       state->cb                  = cb;
+      state->fresh               = fresh;
       strlcpy(state->bsv.movie_start_path, path, sizeof(state->bsv.movie_start_path));
 
       snprintf(msg, sizeof(msg), "%s \"%s\".", _msg, path);

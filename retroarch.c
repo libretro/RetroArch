@@ -4162,24 +4162,34 @@ bool command_event_later(enum event_command cmd, const int *arg)
 }
 
 #ifdef HAVE_BSV_MOVIE
-struct replay_record_prune
+/* A Record Replay waiting for its recording to start */
+typedef struct
 {
-   retro_task_callback_t cb;
-   void *user_data;
+   task_notify_t notify;
+   int asked;
+   int slot;
+   /* Replay Max Keep when this request prunes, else 0 */
    unsigned max_keep;
    bool show_hidden_files;
-};
+} replay_record_t;
 
-static void replay_record_prune_cb(retro_task_t *task, void *task_data,
-      void *user_data, const char *error)
+/* Only a recording that started moves the replay slot setting, and
+ * then the oldest slot past the limit goes */
+static void command_event_record_replay_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
 {
-   struct replay_record_prune *prune = (struct replay_record_prune*)user_data;
-   if (!error && task_data)
-      command_event_replay_prune((const char*)task_data, prune->max_keep,
-            prune->show_hidden_files);
-   if (prune->cb)
-      prune->cb(task, task_data, prune->user_data, error);
-   free(prune);
+   replay_record_t *rec = (replay_record_t*)user_data;
+   if (!error)
+   {
+      command_event_set_replay_record_slot(config_get_ptr(),
+            rec->asked, rec->slot);
+      if (rec->max_keep && task_data)
+         command_event_replay_prune((const char*)task_data, rec->max_keep,
+               rec->show_hidden_files);
+   }
+   if (rec->notify.cb)
+      rec->notify.cb(task, task_data, rec->notify.user_data, error);
+   free(rec);
 }
 #endif
 
@@ -4854,34 +4864,34 @@ bool command_event(enum event_command cmd, void *data)
             res = false;
          else if (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_PLAYBACK)
             res = movie_stop(input_st);
+         /* Never over a replay: the next free number */
+         if (res && !command_event_free_replay_slot(&replay_slot))
+            res = false;
          if (!runloop_get_replay_path(replay_path, sizeof(replay_path), replay_slot))
             res = false;
          if (res)
          {
             const task_notify_t *n = (const task_notify_t*)data;
-            struct replay_record_prune *prune = NULL;
-            /* Past the limit, the oldest slot goes once the new one
-             * has started, by the policy of this request */
-            if (     settings->bools.replay_auto_index
-                  && settings->uints.replay_max_keep > 0
-                  && (prune = (struct replay_record_prune*)
-                     malloc(sizeof(*prune))))
-            {
-               prune->cb                = n ? n->cb : NULL;
-               prune->user_data         = n ? n->user_data : NULL;
-               prune->max_keep          = settings->uints.replay_max_keep;
-               prune->show_hidden_files = settings->bools.show_hidden_files;
-               res = movie_start_record_notify(input_st, replay_path,
-                     replay_record_prune_cb, prune);
-               if (!res)
-                  free(prune);
-            }
+            replay_record_t *rec   = (replay_record_t*)malloc(sizeof(*rec));
+            RARCH_LOG("[Replay] Recording to slot %d.\n", replay_slot);
+            if (!rec)
+               res = false;
             else
-               res = movie_start_record_notify(input_st, replay_path,
-                     n ? n->cb : NULL, n ? n->user_data : NULL);
+            {
+               rec->notify.cb         = n ? n->cb        : NULL;
+               rec->notify.user_data  = n ? n->user_data : NULL;
+               rec->asked             = settings->ints.replay_slot;
+               rec->slot              = replay_slot;
+               /* Past the limit, the oldest slot goes once the new one
+                * has started, by the policy of this request */
+               rec->max_keep          = settings->bools.replay_auto_index
+                  ? settings->uints.replay_max_keep : 0;
+               rec->show_hidden_files = settings->bools.show_hidden_files;
+               if (!(res = movie_start_record_notify(input_st, replay_path,
+                     true, command_event_record_replay_done, rec)))
+                  free(rec);
+            }
          }
-         if (res && settings->bools.replay_auto_index)
-            configuration_set_int(settings, settings->ints.replay_slot, replay_slot);
          if (!res)
          {
             const char *_msg = msg_hash_to_str(MSG_FAILED_TO_START_MOVIE_RECORD);

@@ -524,6 +524,15 @@ int command_event_get_next_savestate_auto_index(
 void command_event_set_replay_auto_index(
       settings_t *settings);
 
+/* @slot becomes the first replay slot from @slot up with no replay
+ * in it; false when there is none */
+bool command_event_free_replay_slot(int *slot);
+
+/* Record Replay asked for @asked started in @slot: the replay slot
+ * setting follows it, with a notice when it passed over a replay */
+void command_event_set_replay_record_slot(settings_t *settings,
+      int asked, int slot);
+
 /* Deletes the oldest replay slot past @max_keep, after a recording to
  * the slot @path started. */
 void command_event_replay_prune(const char *path, unsigned max_keep,
