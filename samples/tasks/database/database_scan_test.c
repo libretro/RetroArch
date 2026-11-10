@@ -206,6 +206,8 @@ settings_t *config_get_ptr(void)
 static bool invalid_content_pushed = false;
 /* How often a refused scan or chain said why. */
 static unsigned busy_pushed = 0;
+/* While set, the folder walks break off part-way. */
+static bool dir_walk_cut;
 /* Set when a message equal to push_watch is pushed. */
 static const char *push_watch;
 static bool        push_seen;
@@ -4181,8 +4183,9 @@ static void use_db(const char *db_dir)
          sizeof(config_get_ptr()->paths.path_content_database));
 }
 
-/* A scan with no database to look in, or a DAT it cannot load, says
- * it failed. */
+/* A scan with no database to look in, a DAT it cannot load, or an
+ * overwriting one of a folder it cannot read to the end, says it
+ * failed. */
 static void failed_lane(const char *root, const char *pl_dir,
       const char *db_dir, uint32_t crc_a, uint32_t sz_a)
 {
@@ -4204,6 +4207,9 @@ static void failed_lane(const char *root, const char *pl_dir,
    sprintf(res_pl, "%s/scan_failed_pl",   root);
    path_mkdir(dir);
    path_mkdir(res_pl);
+   /* An earlier run's: the last scan here is to add its entry. */
+   sprintf(p, "%s/scan_failed.lpl", res_pl);
+   filestream_delete(p);
 
    sprintf(p, "%s/01_alpha.bin", dir);
    if (!write_content(p, crc_a, sz_a))
@@ -4243,6 +4249,21 @@ static void failed_lane(const char *root, const char *pl_dir,
          manual_content_scan_get_dat_file_path_size());
    run_scan(dir);
    check_result("a DAT that does not load fails the scan", 0, 0, 0, 0, true);
+
+   manual_content_scan_set_menu_scan_use_db(
+         MANUAL_CONTENT_SCAN_USE_DB_STRICT);
+   *manual_content_scan_get_overwrite_playlist_ptr() = true;
+   dir_walk_cut           = true;
+   invalid_content_pushed = false;
+   run_scan(dir);
+   check_result("a folder read only part-way fails an overwriting scan",
+         0, 0, 0, 0, true);
+   check(invalid_content_pushed, "and is told",
+         invalid_content_pushed ? "told" : "not told");
+   *manual_content_scan_get_overwrite_playlist_ptr() = false;
+   run_scan(dir);
+   dir_walk_cut           = false;
+   check_result("any other scan adds what was read", 1, 0, 0, 0, false);
 
    manual_content_scan_get_dat_file_path_ptr()[0] = '\0';
    manual_content_scan_set_menu_scan_use_db(
@@ -12286,6 +12307,14 @@ dir_list_iter_t *__wrap_scan_paths_walk(const char *dir, const char *ext,
        && retro_atomic_load_acquire_int(&lpl_walk_fail))
       lpl_fail_iter = iter;
    return iter;
+}
+
+/* Linked with --wrap: any walk is cut short while dir_walk_cut is
+ * set. */
+bool __real_dir_list_iter_incomplete(const dir_list_iter_t *iter);
+bool __wrap_dir_list_iter_incomplete(const dir_list_iter_t *iter)
+{
+   return dir_walk_cut || __real_dir_list_iter_incomplete(iter);
 }
 
 /* Linked with --wrap: the playlist folder walk fails as out of

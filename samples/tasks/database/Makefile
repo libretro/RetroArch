@@ -298,6 +298,7 @@ SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=task_nbio_slice_within_budget \
 	-Wl,--wrap=fill_pathname_join_delim \
 	-Wl,--wrap=scan_paths_walk -Wl,--wrap=dir_list_iter_step \
+	-Wl,--wrap=dir_list_iter_incomplete \
 	-Wl,--wrap=playlist_parse_begin_header -Wl,--wrap=task_init -Wl,--wrap=task_init_with_state \
 	-Wl,--wrap=path_stat -Wl,--wrap=path_is_valid \
 	-Wl,--wrap=path_is_directory -Wl,--wrap=path_get_size \
