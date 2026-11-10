@@ -1598,12 +1598,19 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          ram.path);
 
    /* Write via a temporary file, so a crash or power loss mid-save
-    * leaves the previous save intact instead of a truncated one. */
+    * leaves the previous save intact instead of a truncated one; in
+    * place where there is no rename (filestream_atomic_in_place()). */
 #if defined(HAVE_COMPRESSION)
    if (compress)
    {
       char tmp_path[PATH_MAX_LENGTH];
-      if (     !filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), ram.path)
+      if (filestream_atomic_in_place(ram.path))
+      {
+         if (!rzipstream_write_file(ram.path, mem_info.data, mem_info.size))
+            goto fail;
+      }
+      else if (     !filestream_atomic_temp_name(tmp_path,
+                        sizeof(tmp_path), ram.path)
             || !content_finish_tmp(ram.path, rzipstream_write_file(
                   tmp_path, mem_info.data, mem_info.size), sync))
          goto fail;
