@@ -8770,9 +8770,10 @@ static void config_set_save_dir_configured(enum rarch_dir_type type,
 
 /* Reads @conf, which config_open_file() opened from @path, into
  * @settings and frees it. @without_overrides leaves the active
- * overrides out, for a comparison with them. */
+ * overrides out, for a comparison with them. @reread: the same
+ * configuration again, as an override comes or goes. */
 static bool config_load_conf(config_file_t *conf, const char *path,
-      settings_t *settings, bool without_overrides)
+      settings_t *settings, bool without_overrides, bool reread)
 {
    unsigned i;
    char tmp_str[PATH_MAX_LENGTH];
@@ -8925,6 +8926,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    /* the controllers' own players, the main config's; each override's
     * go over them by controller as it is appended */
    input_plays_as_read(conf);
+
+   /* Only a load: Save As changes the path without one */
+   if (!reread)
+      runloop_save_root_set_config(path_get(RARCH_PATH_CONFIG));
 
    if (!path_is_empty(RARCH_PATH_CONFIG_OVERRIDE) && !without_overrides)
    {
@@ -9606,6 +9611,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          && !retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL)
          && config_get_path(conf, "savefile_directory", tmp_str, sizeof(tmp_str)))
    {
+      runloop_save_root_resolve(tmp_str, sizeof(tmp_str));
       if (config_save_dir_is_default(tmp_str, "saves"))
          dir_set(RARCH_DIR_SAVEFILE, g_defaults.dirs[DEFAULT_DIR_SRAM]);
       else if (path_is_directory(tmp_str))
@@ -9630,6 +9636,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          && !retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL)
          && config_get_path(conf, "savestate_directory", tmp_str, sizeof(tmp_str)))
    {
+      runloop_save_root_resolve(tmp_str, sizeof(tmp_str));
       if (config_save_dir_is_default(tmp_str, "states"))
          dir_set(RARCH_DIR_SAVESTATE, g_defaults.dirs[DEFAULT_DIR_SAVESTATE]);
       else if (path_is_directory(tmp_str))
@@ -9806,9 +9813,11 @@ static bool config_load_conf(config_file_t *conf, const char *path,
  * Loads a config file and reads all the values into memory.
  *
  */
-static bool config_load_file(const char *path, settings_t *settings)
+static bool config_load_file(const char *path, settings_t *settings,
+      bool reread)
 {
-   return config_load_conf(config_open_file(path), path, settings, false);
+   return config_load_conf(config_open_file(path), path, settings, false,
+         reread);
 }
 
 /* A core's screens file, named as validate_per_core_options names its
@@ -10111,11 +10120,11 @@ bool config_load_override(void *data)
 #ifdef HAVE_VIDEO_WINDOWS
    config_hdr_displays_held = true;
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
-         settings);
+         settings, true);
    config_hdr_displays_held = false;
 #else
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
-         settings);
+         settings, true);
 #endif
    if (!loaded)
       return false;
@@ -10160,11 +10169,11 @@ bool config_load_override_file(const char *config_path)
 #ifdef HAVE_VIDEO_WINDOWS
    config_hdr_displays_held = true;
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
-         settings);
+         settings, true);
    config_hdr_displays_held = false;
 #else
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
-         settings);
+         settings, true);
 #endif
    if (!loaded)
       return false;
@@ -10218,7 +10227,7 @@ bool config_unload_override(void)
    if (settings->bools.config_save_minimal)
       config_set_defaults(config_st);
 
-   loaded = config_load_file(path_get(RARCH_PATH_CONFIG), config_st);
+   loaded = config_load_file(path_get(RARCH_PATH_CONFIG), config_st, true);
 #ifdef HAVE_VIDEO_WINDOWS
    config_hdr_displays_held = false;
 #endif
@@ -10399,7 +10408,7 @@ static void config_parse_file(void)
    }
 #endif
 
-   if (!config_load_file(config_path, config_st))
+   if (!config_load_file(config_path, config_st, false))
    {
       RARCH_ERR("[Config] Config not found at: \"%s\".\n",
             config_path);
@@ -12370,7 +12379,7 @@ int8_t config_save_overrides(enum override_type type,
    /* Read before the load merges anything into it, and frees it */
    if (base_conf)
    {
-      if (!config_load_conf(base_conf, path_config, settings, true))
+      if (!config_load_conf(base_conf, path_config, settings, true, true))
       {
          config_file_free(conf);
          ret = -1;
@@ -12378,7 +12387,7 @@ int8_t config_save_overrides(enum override_type type,
       }
    }
    else
-      config_load_conf(NULL, path_config, settings, true);
+      config_load_conf(NULL, path_config, settings, true, true);
    savefile_cmdline  = retroarch_override_setting_is_set(
          RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
    savestate_cmdline = retroarch_override_setting_is_set(

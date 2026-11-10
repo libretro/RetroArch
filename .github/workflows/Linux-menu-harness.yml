@@ -838,6 +838,9 @@ jobs:
              --lane nosave_netplay_disconnect --lane flush_points \
              --lane config_keeps_folder --lane folder_check_each_load \
              --lane folder_check_override \
+             --lane relative_paths \
+             --lane relative_config_no_folder \
+             --lane relative_default_config \
              --lane archive_member_old_folder \
              --lane archive_member_same_name \
              --lane archive_member_same_name_7z \
