@@ -1,6 +1,10 @@
 /* retro_dirent_error() once retro_readdir() has returned false: true
  * when the folder could not be read to its end, false at its end.
  *
+ *   dir_list_midway_error - a folder whose read fails part-way is not
+ *                           listed: dir_paths_new() returns NULL, and
+ *                           the resumable walk fails.
+ *
  * Built with -DPS2 (vfs_readdir_error_test_ps2) a folder read to its
  * end is never an error, whatever errno says there.
  *
@@ -35,10 +39,14 @@ static struct dirent *test_readdir(DIR *dir)
 #define readdir test_readdir
 #endif
 
+/* dir_list reads through the wrapper below */
+#define retro_vfs_readdir_impl test_real_readdir
 #include "../../../vfs/vfs_implementation.c"
+#undef retro_vfs_readdir_impl
 
 #include <retro_dirent.h>
 #include <file/file_path.h>
+#include <lists/dir_list.h>
 #include <streams/file_stream.h>
 
 static int failures;
@@ -64,6 +72,17 @@ static void break_handle(struct RDIR *rdir)
 #endif
 }
 
+/* The read before which the wrapper breaks the handle; -1 for none */
+static int break_at = -1;
+static int reads;
+
+bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
+{
+   if (reads++ == break_at)
+      break_handle((struct RDIR*)rdir);
+   return test_real_readdir(rdir);
+}
+
 static unsigned read_all(struct RDIR *rdir)
 {
    unsigned n = 0;
@@ -74,10 +93,11 @@ static unsigned read_all(struct RDIR *rdir)
 
 int main(void)
 {
-   struct RDIR *rdir;
-   unsigned     i;
-#if !defined(PS2)
-#endif
+   struct RDIR        *rdir;
+   struct dir_listing *list;
+   struct dir_listing  walk = {0};
+   dir_list_iter_t    *iter;
+   unsigned            i;
 
    path_mkdir(dir_name);
    for (i = 0; i < 3; i++)
@@ -109,7 +129,36 @@ int main(void)
       retro_closedir(rdir);
    }
 
+   /* dir_list_midway_error: as above, under dir_list */
+#if defined(_WIN32)
+   break_at = 1;
+#else
+   break_at = 0;
 #endif
+   reads = 0;
+   list  = dir_paths_new(dir_name, NULL, false, true, false, false);
+   CHECK(!list);
+   dir_listing_free(list);
+   reads = 0;
+   CHECK(!dir_paths_initialize(&walk, dir_name, NULL, false, true,
+         false, false));
+   dir_listing_clear(&walk);
+   reads = 0;
+   iter  = dir_paths_iter_new(dir_name, NULL, false, true, false, false, &walk);
+   CHECK(iter && dir_list_iter_step(iter, NULL, NULL) == -1);
+   dir_list_iter_free(iter);
+   dir_listing_clear(&walk);
+   break_at = -1;
+#endif
+   list = dir_paths_new(dir_name, NULL, false, true, false, false);
+   CHECK(list && list->size == 3);
+   dir_listing_free(list);
+   iter = dir_paths_iter_new(dir_name, NULL, false, true, false, false, &walk);
+   CHECK(iter && dir_list_iter_step(iter, NULL, NULL) == 1
+         && walk.size == 3);
+   dir_list_iter_free(iter);
+   dir_listing_clear(&walk);
+
    for (i = 0; i < 3; i++)
       filestream_delete(files[i]);
    filestream_delete(dir_name);
