@@ -281,6 +281,8 @@ jobs:
           # copy and on the PATCH each refreshing the token once (the
           # PATCH retry repeating only the PATCH, not the backup), and
           # destructive sync, a new file and the manifest skipping it.
+          # With duplicate folders (#19244), lookups search every
+          # same-named folder; copies and new files go in the oldest.
           make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
           test -x gdrive_backup_test
           ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1 \

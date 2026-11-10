@@ -98,7 +98,7 @@ static const char *gdrive_client_secret(void)
 typedef struct
 {
    char path[PATH_MAX_LENGTH]; /* dir path, e.g. "config/Beetle Lynx" */
-   char id[256];               /* Google Drive folder ID */
+   char id[256];               /* Google Drive folder IDs (a list) */
 } gdrive_folder_entry_t;
 
 typedef struct gdrive_pending_folder_entry gdrive_pending_folder_entry_t;
@@ -123,7 +123,7 @@ typedef struct
    char path[PATH_MAX_LENGTH];
    char file[PATH_MAX_LENGTH];
    char file_id[256];
-   char parent_id[256];
+   char parent_ids[256];       /* every same-named folder (a list) */
    cloud_sync_complete_handler_t cb;
    void *user_data;
    RFILE *rfile;
@@ -144,17 +144,17 @@ typedef struct gdrive_folder_walk
 {
    char dir_path[PATH_MAX_LENGTH]; /* full dir path being resolved */
    const char *remaining;          /* pointer into dir_path: next segment */
-   char current_parent[256];       /* folder ID resolved so far */
+   char current_parent[256];       /* folder IDs resolved so far */
    gdrive_cb_state_t *cb_st;
    gdrive_op_fn_t op_fn;           /* operation to call when done */
    struct gdrive_folder_walk *next_waiter;
 } gdrive_folder_walk_t;
 
-/* parent_id and segment are lent by the walk that issued the create:
+/* parent_ids and segment are lent by the walk that issued the create:
  * it stays on the waiter list for as long as the entry exists. */
 struct gdrive_pending_folder_entry
 {
-   const char *parent_id;
+   const char *parent_ids;
    const char *segment;
    size_t segment_len;
    gdrive_folder_walk_t *waiters;
@@ -308,6 +308,42 @@ static size_t gdrive_url_put_name(char *dest, size_t dest_size,
    }
 
    dest[pos] = '\0';
+   return pos;
+}
+
+/*
+ * Write "('A'+in+parents+or+'B'+in+parents)" for the list "A,B", then
+ * end, into a query URL. An ID whose clause does not fit whole before
+ * end is left out, with the ones after it. Returns the bytes written,
+ * excluding the terminator.
+ */
+static size_t gdrive_url_put_parents(char *dest, size_t dest_size,
+      const char *ids, const char *end)
+{
+   size_t pos     = 0;
+   size_t end_len = strlen(end);
+
+   while (*ids)
+   {
+      size_t id_len = strcspn(ids, ",");
+      /* "(" or "+or+", the quoted ID, "+in+parents" and the ")" */
+      if (pos + (pos ? 4 : 1) + id_len + 14 + end_len >= dest_size)
+         break;
+      pos += snprintf(dest + pos, dest_size - pos, "%s'%.*s'+in+parents",
+            pos ? "+or+" : "(", (int)id_len, ids);
+      ids += id_len;
+      if (*ids == ',')
+         ids++;
+   }
+   if (pos)
+      dest[pos++] = ')';
+   if (pos + end_len < dest_size)
+   {
+      memcpy(dest + pos, end, end_len);
+      pos += end_len;
+   }
+   if (dest_size)
+      dest[pos] = '\0';
    return pos;
 }
 
@@ -491,13 +527,31 @@ static bool gdrive_json_int(const char *json_data, size_t json_len,
    return false;
 }
 
+/* Folder IDs are kept as lists: every folder of one name, oldest
+ * first, separated by commas.  Lookups search them all and new files
+ * and folders go in the first, so racing clients that each created a
+ * folder (#19244) converge and neither one's files hide.  A name in
+ * several of them is the file modified last.  An ID that does not fit
+ * whole is left out. */
+static void gdrive_list_add(char *list, size_t list_size, const char *id)
+{
+   size_t _len = strlen(list);
+   size_t sep  = _len ? 1 : 0;
+   if (_len + sep + strlen(id) >= list_size)
+      return;
+   if (sep)
+      list[_len++] = ',';
+   strlcpy(list + _len, id, list_size - _len);
+}
+
 /*
- * Extract the ID of the first file from a Google Drive file list response.
- * Sets id_out to empty string if the files array is empty.  False when the
+ * Extract the IDs from a Google Drive file list response as a list,
+ * in order: only the first unless all is set.
+ * Sets ids_out to empty string if the files array is empty.  False when the
  * response holds no complete list: that does not say there is no such file.
  */
-static bool gdrive_extract_first_id(const char *data, size_t len,
-      char *id_out, size_t id_size)
+static bool gdrive_extract_ids(const char *data, size_t len,
+      char *ids_out, size_t ids_size, bool all)
 {
    rjson_t *json;
    enum rjson_type type;
@@ -507,8 +561,8 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
    bool is_key      = true;
    char key[64];
 
-   id_out[0] = '\0';
-   key[0]    = '\0';
+   ids_out[0] = '\0';
+   key[0]     = '\0';
 
    if (!data || !len)
       return false;
@@ -529,8 +583,12 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
             depth--;
             if (in_file_obj && depth == 2)
             {
-               rjson_free(json);
-               return true;
+               if (!all)
+               {
+                  rjson_free(json);
+                  return true;
+               }
+               in_file_obj = false;
             }
             is_key = true;
             break;
@@ -560,7 +618,7 @@ static bool gdrive_extract_first_id(const char *data, size_t len,
             else
             {
                if (in_file_obj && string_is_equal(key, "id"))
-                  strlcpy(id_out, str, id_size);
+                  gdrive_list_add(ids_out, ids_size, str);
                is_key = true;
             }
             break;
@@ -712,8 +770,8 @@ static void gdrive_find_folder_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (!gdrive_extract_first_id(data->data, data->len,
-         gdrive_st.folder_id, sizeof(gdrive_st.folder_id)))
+   if (!gdrive_extract_ids(data->data, data->len,
+         gdrive_st.folder_id, sizeof(gdrive_st.folder_id), true))
    {
       RARCH_WARN(GDPFX "No list of files in the answer to the folder search\n");
       gdrive_st.folder_id[0] = '\0';
@@ -741,7 +799,7 @@ static void gdrive_find_folder(gdrive_begin_ctx_t *ctx)
          "q=name='" GDRIVE_FOLDER_NAME "'"
          "+and+mimeType='application/vnd.google-apps.folder'"
          "+and+trashed=false"
-         "&fields=files(id,name)",
+         "&fields=files(id,name)&orderBy=createdTime&pageSize=10",
          true, NULL, headers, gdrive_find_folder_cb, ctx))
    {
       RARCH_WARN(GDPFX "Could not search for folder\n");
@@ -852,12 +910,12 @@ static size_t gdrive_walk_cache_len(const gdrive_folder_walk_t *walk)
    return _len;
 }
 
-/* The current segment is folder_id: advance and continue. folder_id
- * may be a cached ID; it is copied before anything else runs. */
+/* The current segment is folder_ids: advance and continue. folder_ids
+ * may be a cached list; it is copied before anything else runs. */
 static void gdrive_folder_walk_enter(gdrive_folder_walk_t *walk,
-      const char *folder_id)
+      const char *folder_ids)
 {
-   strlcpy(walk->current_parent, folder_id,
+   strlcpy(walk->current_parent, folder_ids,
          sizeof(walk->current_parent));
 
    gdrive_walk_advance(walk);
@@ -865,8 +923,8 @@ static void gdrive_folder_walk_enter(gdrive_folder_walk_t *walk,
    if (!walk->remaining)
    {
       /* All segments resolved */
-      strlcpy(walk->cb_st->parent_id, walk->current_parent,
-            sizeof(walk->cb_st->parent_id));
+      strlcpy(walk->cb_st->parent_ids, walk->current_parent,
+            sizeof(walk->cb_st->parent_ids));
       walk->op_fn(walk->cb_st);
       free(walk);
       return;
@@ -877,24 +935,27 @@ static void gdrive_folder_walk_enter(gdrive_folder_walk_t *walk,
 
 /* Called after a folder is found or created: cache, advance, continue */
 static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
-      const char *folder_id)
+      const char *folder_ids)
 {
    gdrive_folder_cache_add(walk->dir_path,
-         gdrive_walk_cache_len(walk), folder_id);
-   gdrive_folder_walk_enter(walk, folder_id);
+         gdrive_walk_cache_len(walk), folder_ids);
+   gdrive_folder_walk_enter(walk, folder_ids);
 }
 
-/* Pending creates are keyed by the Drive parent ID and the raw child name.
+/* Pending creates are keyed by the Drive folder the create goes in (the
+ * first of the parent IDs) and the raw child name.
  * They are separate from the completed-folder cache: an entry owns every
  * walk waiting for the one in-flight POST for that key. */
 static gdrive_pending_folder_entry_t *gdrive_pending_folder_find(
-      const char *parent_id, const char *segment, size_t segment_len)
+      const char *parent_ids, const char *segment, size_t segment_len)
 {
    gdrive_pending_folder_entry_t *entry;
+   size_t parent_len = strcspn(parent_ids, ",");
    for (entry = gdrive_st.pending_folders; entry; entry = entry->next)
       if (     entry->segment_len == segment_len
             && !memcmp(entry->segment, segment, segment_len)
-            && string_is_equal(entry->parent_id, parent_id))
+            && strcspn(entry->parent_ids, ",") == parent_len
+            && !memcmp(entry->parent_ids, parent_ids, parent_len))
          return entry;
    return NULL;
 }
@@ -987,7 +1048,7 @@ static GDRIVE_NOINLINE void gdrive_folder_create(gdrive_folder_walk_t *walk,
       return;
    }
 
-   pending->parent_id        = walk->current_parent;
+   pending->parent_ids       = walk->current_parent;
    pending->segment          = walk->remaining;
    pending->segment_len      = segment_len;
    pending->waiters          = walk;
@@ -1000,8 +1061,8 @@ static GDRIVE_NOINLINE void gdrive_folder_create(gdrive_folder_walk_t *walk,
    snprintf(json + pos, sizeof(json) - pos,
          "\","
          "\"mimeType\":\"application/vnd.google-apps.folder\","
-         "\"parents\":[\"%s\"]}",
-         walk->current_parent);
+         "\"parents\":[\"%.*s\"]}",
+         (int)strcspn(walk->current_parent, ","), walk->current_parent);
 
    headers = gdrive_get_headers("Content-Type: application/json\r\n");
    if (!task_push_http_post_transfer_with_headers(
@@ -1023,7 +1084,7 @@ static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
    const gdrive_folder_entry_t *cached;
    gdrive_pending_folder_entry_t *pending;
    size_t segment_len;
-   char folder_id[256];
+   char folder_ids[256];
 
    if (!data || data->status < 200 || data->status >= 300)
    {
@@ -1051,16 +1112,16 @@ static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (!gdrive_extract_first_id(data->data, data->len,
-         folder_id, sizeof(folder_id)))
+   if (!gdrive_extract_ids(data->data, data->len,
+         folder_ids, sizeof(folder_ids), true))
    {
       RARCH_WARN(GDPFX "No list of files in the answer to the folder search\n");
       gdrive_walk_fail(walk);
       return;
    }
 
-   if (folder_id[0])
-      gdrive_folder_walk_resolved(walk, folder_id);
+   if (folder_ids[0])
+      gdrive_folder_walk_resolved(walk, folder_ids);
    else
       gdrive_folder_create(walk, segment_len);
 }
@@ -1083,12 +1144,12 @@ static GDRIVE_NOINLINE void gdrive_folder_walk_next(
    pos  = strlcpy(url, GDRIVE_API_BASE "/files?q=name='", sizeof(url));
    pos += gdrive_url_put_name(url + pos, sizeof(url) - pos,
          walk->remaining, segment_len);
-   snprintf(url + pos, sizeof(url) - pos,
-         "'+and+'%s'+in+parents"
+   pos += strlcpy(url + pos, "'+and+", sizeof(url) - pos);
+   gdrive_url_put_parents(url + pos, sizeof(url) - pos,
+         walk->current_parent,
          "+and+mimeType='application/vnd.google-apps.folder'"
          "+and+trashed=false"
-         "&fields=files(id)&pageSize=1",
-         walk->current_parent);
+         "&fields=files(id)&orderBy=createdTime&pageSize=10");
 
    headers = gdrive_get_headers(NULL);
    if (!task_push_http_transfer_with_headers(url, true, NULL,
@@ -1103,7 +1164,7 @@ static GDRIVE_NOINLINE void gdrive_folder_walk_next(
 
 /*
  * Resolve the parent folder for a file path, creating directories as needed.
- * When done, sets cb_st->parent_id and calls op_fn(cb_st).
+ * When done, sets cb_st->parent_ids and calls op_fn(cb_st).
  */
 static void gdrive_resolve_parent(const char *path,
       gdrive_op_fn_t op_fn, gdrive_cb_state_t *cb_st)
@@ -1116,8 +1177,8 @@ static void gdrive_resolve_parent(const char *path,
    if (!last_slash)
    {
       /* No directory component — file is in root folder */
-      strlcpy(cb_st->parent_id, gdrive_st.folder_id,
-            sizeof(cb_st->parent_id));
+      strlcpy(cb_st->parent_ids, gdrive_st.folder_id,
+            sizeof(cb_st->parent_ids));
       op_fn(cb_st);
       return;
    }
@@ -1130,7 +1191,7 @@ static void gdrive_resolve_parent(const char *path,
    /* Check cache */
    if ((cached = gdrive_folder_cache_find(path, dir_len)))
    {
-      strlcpy(cb_st->parent_id, cached->id, sizeof(cb_st->parent_id));
+      strlcpy(cb_st->parent_ids, cached->id, sizeof(cb_st->parent_ids));
       op_fn(cb_st);
       return;
    }
@@ -1176,8 +1237,9 @@ static void gdrive_resolve_parent(const char *path,
 
 /* ========== Per-File Search ========== */
 
+/* The file of that name modified last, in any of the folders. */
 static bool gdrive_search_file(const char *name,
-      const char *parent_id,
+      const char *parent_ids,
       retro_task_callback_t cb, void *user_data)
 {
    bool pushed;
@@ -1188,10 +1250,10 @@ static bool gdrive_search_file(const char *name,
    pos  = strlcpy(url, GDRIVE_API_BASE "/files?q=name='", sizeof(url));
    pos += gdrive_url_put_name(url + pos, PATH_MAX_LENGTH,
          name, strlen(name));
-   snprintf(url + pos, sizeof(url) - pos,
-         "'+and+'%s'+in+parents+and+trashed=false"
-         "&fields=files(id)&pageSize=1",
-         parent_id);
+   pos += strlcpy(url + pos, "'+and+", sizeof(url) - pos);
+   gdrive_url_put_parents(url + pos, sizeof(url) - pos, parent_ids,
+         "+and+trashed=false"
+         "&fields=files(id)&orderBy=modifiedTime+desc&pageSize=10");
 
    headers = gdrive_get_headers(NULL);
    pushed  = (task_push_http_transfer_with_headers(url, true, NULL,
@@ -1585,8 +1647,8 @@ static void gdrive_read_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id)))
+   if (!gdrive_extract_ids(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id), false))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -1619,7 +1681,7 @@ static void gdrive_do_read_impl(gdrive_cb_state_t *cb_st)
 {
    cb_st->file_id[0] = '\0';
    if (!gdrive_search_file(path_basename(cb_st->path),
-         cb_st->parent_id, gdrive_read_search_cb, cb_st))
+         cb_st->parent_ids, gdrive_read_search_cb, cb_st))
    {
       RARCH_WARN(GDPFX "Could not search for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -1780,9 +1842,9 @@ static void gdrive_create_cb(retro_task_t *task, void *task_data,
 /* With destructive sync off, a delete keeps the server's copy - renamed
  * in place to <name>-<yymmdd-hhmmss> - but an upload replaced its
  * content outright.  Before the PATCH, copy the file (files.copy, done
- * by Drive itself) to that name in the same folder, so an upload keeps
- * the copy a delete would have.  The server manifest is rewritten every
- * sync and is not backed up. */
+ * by Drive itself) to that name in the oldest of its same-named
+ * folders, so an upload keeps the copy a delete would have.  The
+ * server manifest is rewritten every sync and is not backed up. */
 static bool gdrive_wants_backup(const char *path)
 {
    settings_t *settings = config_get_ptr();
@@ -1840,7 +1902,8 @@ static GDRIVE_NOINLINE void gdrive_backup_then_patch(
    pos += strftime(json + pos, sizeof(json) - pos,
          "-%y%m%d-%H%M%S", &tm_);
    snprintf(json + pos, sizeof(json) - pos,
-         "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
+         "\",\"parents\":[\"%.*s\"]}",
+         (int)strcspn(cb_st->parent_ids, ","), cb_st->parent_ids);
    snprintf(url, sizeof(url),
          GDRIVE_API_BASE "/files/%s/copy", cb_st->file_id);
 
@@ -1868,7 +1931,8 @@ static GDRIVE_NOINLINE void gdrive_create_file(gdrive_cb_state_t *cb_st)
    pos += gdrive_json_escape_n(json + pos, PATH_MAX_LENGTH,
          name, strlen(name));
    snprintf(json + pos, sizeof(json) - pos,
-         "\",\"parents\":[\"%s\"]}", cb_st->parent_id);
+         "\",\"parents\":[\"%.*s\"]}",
+         (int)strcspn(cb_st->parent_ids, ","), cb_st->parent_ids);
 
    headers = gdrive_get_headers("Content-Type: application/json\r\n");
 
@@ -1902,8 +1966,8 @@ static void gdrive_update_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id)))
+   if (!gdrive_extract_ids(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id), false))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -1922,7 +1986,7 @@ static void gdrive_do_update_impl(gdrive_cb_state_t *cb_st)
 {
    cb_st->file_id[0] = '\0';
    if (!gdrive_search_file(path_basename(cb_st->path),
-         cb_st->parent_id, gdrive_update_search_cb, cb_st))
+         cb_st->parent_ids, gdrive_update_search_cb, cb_st))
    {
       RARCH_WARN(GDPFX "Could not search for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -2005,8 +2069,8 @@ static void gdrive_delete_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
-   if (!gdrive_extract_first_id(data->data, data->len,
-         cb_st->file_id, sizeof(cb_st->file_id)))
+   if (!gdrive_extract_ids(data->data, data->len,
+         cb_st->file_id, sizeof(cb_st->file_id), false))
    {
       RARCH_WARN(GDPFX "No list of files in the answer for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
@@ -2074,7 +2138,7 @@ static void gdrive_do_delete_impl(gdrive_cb_state_t *cb_st)
 {
    cb_st->file_id[0] = '\0';
    if (!gdrive_search_file(path_basename(cb_st->path),
-         cb_st->parent_id, gdrive_delete_search_cb, cb_st))
+         cb_st->parent_ids, gdrive_delete_search_cb, cb_st))
    {
       RARCH_WARN(GDPFX "Could not search for %s\n", cb_st->path);
       gdrive_cb_state_finish(cb_st, false);
