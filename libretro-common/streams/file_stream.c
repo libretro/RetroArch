@@ -3504,22 +3504,37 @@ int filestream_finish_atomic_suffix(const char *path, const char *suffix,
       : filestream_finish_atomic_suffix_internal(path, suffix, ok, false);
 }
 
+bool filestream_atomic_in_place(const char *path)
+{
+   return string_starts_with_size(path, "smb://", STRLEN_CONST("smb://"))
+      ||  string_starts_with_size(path, "nfs://", STRLEN_CONST("nfs://"));
+}
+
 static bool filestream_write_file_atomic_internal(const char *path,
       const void *data, int64_t size, bool sync)
 {
    int    ret;
    bool   ok;
+   bool   in_place;
    RFILE  file;
    char   local[FILESTREAM_TEMP_CAP];
-   char  *temp_path;
+   char  *temp_path = NULL;
 
    if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
       return false;
-   if (!path || !*path
-         || !(temp_path = filestream_atomic_temp_path(path, local)))
+   if (!path || !*path)
       return false;
-   if (!filestream_init(&file, temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
+   if ((in_place = filestream_atomic_in_place(path)))
+      ok = filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   else
+   {
+      if (!(temp_path = filestream_atomic_temp_path(path, local)))
+         return false;
+      ok = filestream_init(&file, temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   }
+   if (!ok)
    {
       if (temp_path != local)
          free(temp_path);
@@ -3527,6 +3542,8 @@ static bool filestream_write_file_atomic_internal(const char *path,
    }
 
    ok = filestream_write_and_close(&file, data, size, sync);
+   if (in_place)
+      return ok;
    if ((ret = filestream_finish_atomic_internal(path, temp_path, ok, sync,
                true)) == 0 && sync)
       filestream_sync_parent(path);
