@@ -30,6 +30,9 @@ BENCH_CRT     := vfs_native_bench
 BENCH_NATIVE  := vfs_native_bench_native
 TARGET_TEST26 := filestream_atomic_test
 TARGET_TEST27 := vfs_readdir_error_test
+TARGET_TEST28 := vfs_rename_replace_test_3ds
+TARGET_TEST29 := vfs_rename_replace_test_wiiu
+TARGET_TEST30 := vfs_rename_replace_test_ps2
 TARGET_TEST31 := vfs_readdir_error_test_ps2
 
 LIBRETRO_COMM_DIR := ../../..
@@ -101,6 +104,15 @@ HOOK_OBJS    := $(filter-out %/vfs_implementation.o,$(COMMON_OBJS)) \
 RENAME_VFS_OBJ := vfs_implementation_gekko.o
 RENAME_OBJS    := $(filter-out %/vfs_implementation.o,$(COMMON_OBJS)) \
 	$(RENAME_VFS_OBJ)
+
+# vfs_rename_replace_test_3ds, _wiiu and _ps2 run the same lanes on a
+# VFS built with -D_3DS, -DWIIU or -DPS2, under a rename() that
+# replaces an existing name, as libctru's does by deleting it first
+# and PFS on a PS2 hard disk does.
+RENAME_REPLACES_OBJ := vfs_rename_replace_test_replaces.o
+RENAME_3DS_OBJ      := vfs_implementation_3ds.o
+RENAME_WIIU_OBJ     := vfs_implementation_wiiu.o
+RENAME_PS2_OBJ      := vfs_implementation_ps2.o
 
 # vfs_close_result_test runs the descriptor path PS2 takes for whole-file
 # reads and writes, so that one target links its own
@@ -191,7 +203,8 @@ endif
 # branch would be compiled ahead of the GEKKO one, so the console
 # rename target is built on Linux only.
 ifeq ($(UNAME_S),Linux)
-   RENAME_TARGET := $(TARGET_TEST7) $(TARGET_TEST31)
+   RENAME_TARGET := $(TARGET_TEST7) $(TARGET_TEST28) $(TARGET_TEST29) \
+	$(TARGET_TEST30) $(TARGET_TEST31)
 endif
 
 all: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) \
@@ -398,6 +411,31 @@ $(RENAME_VFS_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 $(TARGET_TEST7): vfs_rename_replace_test.o $(RENAME_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS) -Wl,--wrap=rename,--wrap=remove,--wrap=stat
 
+$(RENAME_REPLACES_OBJ): vfs_rename_replace_test.c
+	$(CC) -c -o $@ $< $(CFLAGS) -DRENAME_REPLACES
+
+$(RENAME_3DS_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
+	$(CC) -c -o $@ $< $(filter-out -DHAVE_MMAP,$(CFLAGS)) -D_3DS
+
+$(RENAME_WIIU_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
+	$(CC) -c -o $@ $< $(filter-out -DHAVE_MMAP,$(CFLAGS)) -DWIIU
+
+$(TARGET_TEST28): $(RENAME_REPLACES_OBJ) $(RENAME_3DS_OBJ) \
+		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS) -Wl,--wrap=rename,--wrap=remove,--wrap=stat
+
+$(TARGET_TEST29): $(RENAME_REPLACES_OBJ) $(RENAME_WIIU_OBJ) \
+		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS) -Wl,--wrap=rename,--wrap=remove,--wrap=stat
+
+$(RENAME_PS2_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
+	$(CC) -c -o $@ $< $(filter-out -DHAVE_MMAP,$(CFLAGS)) -DPS2 \
+		-DRETRO_ATOMIC_FORCE_VOLATILE
+
+$(TARGET_TEST30): $(RENAME_REPLACES_OBJ) $(RENAME_PS2_OBJ) \
+		$(filter-out %/vfs_implementation.o,$(COMMON_OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS) -Wl,--wrap=rename,--wrap=remove,--wrap=stat
+
 $(CLOSE_VFS_OBJ): $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c close_hook.h
 	$(CC) -c -o $@ $< $(filter-out -DHAVE_MMAP,$(CFLAGS)) -DPS2 \
 		-DRETRO_ATOMIC_FORCE_VOLATILE -I. -include close_hook.h
@@ -451,8 +489,10 @@ clean:
 	$(TARGET_TEST25) vfs_header_hygiene_test.o \
 	$(BENCH_CRT) $(BENCH_NATIVE) vfs_positional_wide.o \
 	vfs_native_bench.o vfs_native_bench_crt.o $(CRT_VFS_OBJ) $(CLOSE_VFS_OBJ) \
-	$(TARGET_TEST26) $(TARGET_TEST27) $(TARGET_TEST31) vfs_readdir_error_test_ps2.o \
-		$(OBJS) $(FAULT_FS_OBJ) $(RENAME_VFS_OBJ) \
+	$(TARGET_TEST26) $(TARGET_TEST27) $(TARGET_TEST28) $(TARGET_TEST29) \
+	$(TARGET_TEST30) $(TARGET_TEST31) vfs_readdir_error_test_ps2.o \
+		$(OBJS) $(FAULT_FS_OBJ) $(RENAME_VFS_OBJ) $(RENAME_REPLACES_OBJ) \
+		$(RENAME_3DS_OBJ) $(RENAME_WIIU_OBJ) $(RENAME_PS2_OBJ) \
 		$(RA_VFS_OBJ) $(HOOK_VFS_OBJ) rthreads_ra.o retro_eventcount_ra.o \
 		$(NOMMAP_VFS_OBJ) vfs_positional_required.o $(OFF32_VFS_OBJ) \
 		$(PATHREOPEN_VFS_OBJ) $(NTVERIFY_VFS_OBJ)
@@ -461,7 +501,7 @@ clean:
 	rm -f large_3gib.bin large_5gib.bin seek_small.bin seek_4gib.bin
 	rm -f rbuf_fault.txt vfs_readahead_fixture.bin vfs_prefetch_offthread.bin
 	rm -f vfs_view_fixture.bin vfs_view_update.bin vfs_view_empty.bin
-	rm -f rename_replace.bin rename_replace.bin.old rename_replace.bin.old2 rename_replace.bin.tmp RENAME_REPLACE.BIN.OLD
+	rm -f rename_replace.bin rename_replace.bin.old* rename_replace.bin.tmp RENAME_REPLACE.BIN.OLD
 	rm -f close_result.bin close_result_w.bin
 	rm -f atomic.bin atomic.bin.prev atomic.bin.*.prev atomic.bin.tmp
 	rm -rf readdir_error_dir
