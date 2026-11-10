@@ -85,20 +85,50 @@ public final class SafTest
       final ContentResolver c = new ContentResolver(p);
       p.mkdir("primary:Tree/saves");
       p.file("primary:Tree/saves/game", 1);
-      p.file("primary:Tree/saves/game.old", 2);
-      p.file("primary:Tree/saves/game.old2", 3);
-      check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/game.old", "/saves/game")
+      p.file("primary:Tree/saves/game.prev", 2);
+      p.file("primary:Tree/saves/game.2.prev", 3);
+      check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/game.prev", "/saves/game")
             && VfsImplementationSaf.statSaf(c, TREE, "/saves/game", true) == (2 << 1)
-            && p.children("primary:Tree/saves").size() == 1,
-            "restoring .old clears a stale .old2 without deleting the source");
+            && p.has("primary:Tree/saves/game.2.prev")
+            && p.docs.get("primary:Tree/saves/game.2.prev").size == 3
+            && p.children("primary:Tree/saves").size() == 2,
+            "restoring .prev keeps a stale .2.prev and leaves nothing else");
 
-      p.file("primary:Tree/saves/temp.old", 4);
-      p.mkdir("primary:Tree/saves/game.old2");
+      p.file("primary:Tree/saves/temp.prev", 4);
       final int before = p.transactions;
-      check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/temp.old", "/saves/game")
+      check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/temp.prev", "/saves/game")
             && p.transactions - before == 4
-            && VfsImplementationSaf.statSaf(c, TREE, "/saves/game", true) == (4 << 1),
-            "an unrelated .old source uses the ordinary four-call replacement");
+            && VfsImplementationSaf.statSaf(c, TREE, "/saves/game", true) == (4 << 1)
+            && p.has("primary:Tree/saves/game.2.prev"),
+            "an unrelated .prev source uses the ordinary four-call replacement");
+   }
+
+   /* A leftover aside can be the only copy a cut short replace left */
+   static void leftoverAsideIsKept()
+   {
+      final FakeProvider p = provider();
+      final ContentResolver c = new ContentResolver(p);
+      p.mkdir("primary:Tree/saves");
+      p.file("primary:Tree/saves/game.old", 2);
+      p.file("primary:Tree/saves/game.prev", 3);
+      for (int size = 4; size < 6; ++size)
+      {
+         p.file("primary:Tree/saves/temp", size);
+         check(VfsImplementationSaf.renameSafFile(c, TREE, "/saves/temp", "/saves/game")
+               && p.docs.get("primary:Tree/saves/game").size == size, "a replace beside a leftover aside");
+      }
+      check(p.has("primary:Tree/saves/game.old") && p.docs.get("primary:Tree/saves/game.old").size == 2
+            && p.docs.get("primary:Tree/saves/game.prev").size == 3
+            && p.children("primary:Tree/saves").size() == 3,
+            "keeps it and leaves nothing else");
+
+      for (int n = 2; n <= 99; ++n)
+         p.file("primary:Tree/saves/game." + n + ".prev", 1);
+      p.file("primary:Tree/saves/temp", 6);
+      check(!VfsImplementationSaf.renameSafFile(c, TREE, "/saves/temp", "/saves/game")
+            && p.docs.get("primary:Tree/saves/game").size == 5
+            && p.docs.get("primary:Tree/saves/temp").size == 6,
+            "with every aside name taken the replace fails and both files are kept");
    }
 
    static void pathsStayInsideTheTree()
@@ -257,6 +287,7 @@ public final class SafTest
       openRenamedByProvider();
       deleteKeepsExisting();
       replaceSave();
+      leftoverAsideIsKept();
       pathsStayInsideTheTree();
       statInOneQuery();
       openExistingIsOneCall();
