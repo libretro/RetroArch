@@ -761,12 +761,14 @@ int retro_vfs_restrict_permissions_impl(const char* path)
 /* MoveFileFromAppW cannot replace an existing file, so a destination in
  * the way is moved aside, the source moved into place, and the moved-aside
  * copy deleted only then - or put back if the source could not be moved.
- * A leftover aside from an interrupted run is removed only when it is in
- * the way, and never if it is the source being restored. */
+ * The aside is "<new>.old".  A file already there may be the only copy
+ * left by an interrupted run, or the user's own, so it is never deleted:
+ * the first free of "<new>.old2" ... "<new>.old99" is taken instead. */
 static bool uwp_move_file_replacing(const wchar_t *old_path,
       const wchar_t *new_path)
 {
     WIN32_FILE_ATTRIBUTE_DATA target_info;
+    WIN32_FILE_ATTRIBUTE_DATA aside_info;
     wchar_t *aside = NULL;
 
     /* Names differing only in case are one file here: moving it aside
@@ -779,27 +781,37 @@ static bool uwp_move_file_replacing(const wchar_t *old_path,
           && !(target_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
     {
         size_t new_len = wcslen(new_path);
+        unsigned n     = 1;
 
-        /* The name, ".old", a "2" where that is the source, and the end */
-        if (!(aside = (wchar_t*)malloc((new_len + 6) * sizeof(wchar_t))))
+        /* The name, ".old", two digits and the end */
+        if (!(aside = (wchar_t*)malloc((new_len + 7) * sizeof(wchar_t))))
             return false;
 
         memcpy(aside, new_path, new_len * sizeof(wchar_t));
         memcpy(aside + new_len, L".old", 5 * sizeof(wchar_t));
 
-        if (_wcsicmp(aside, old_path) == 0)
+        /* Both return nonzero on success. */
+        if (!MoveFileFromAppW(new_path, aside))
         {
-            aside[new_len + 4] = L'2';
-            aside[new_len + 5] = L'\0';
-        }
-
-        /* All three return nonzero on success. */
-        if (     !MoveFileFromAppW(new_path, aside)
-              && (     !DeleteFileFromAppW(aside)
-                    || !MoveFileFromAppW(new_path, aside)))
-        {
-            free(aside);
-            return false;
+            /* A free name is looked for only when "<new>.old" is taken */
+            while (GetFileAttributesExFromAppW(aside,
+                     GetFileExInfoStandard, &aside_info))
+            {
+                wchar_t *digit = aside + new_len + 4;
+                if (++n > 99)
+                    break;
+                if (n > 9)
+                    *digit++ = (wchar_t)(L'0' + n / 10);
+                *digit++     = (wchar_t)(L'0' + n % 10);
+                *digit       = L'\0';
+            }
+            if (     n == 1
+                  || n > 99
+                  || !MoveFileFromAppW(new_path, aside))
+            {
+                free(aside);
+                return false;
+            }
         }
     }
 
@@ -882,6 +894,11 @@ static int uwp_move_dir(const wchar_t *old_path, const wchar_t *new_path)
 
     RemoveDirectoryFromAppW(old_path);
     return 0;
+}
+
+bool retro_vfs_rename_leaves_aside_impl(void)
+{
+    return true;
 }
 
 int retro_vfs_file_rename_impl(const char* old_path, const char* new_path)

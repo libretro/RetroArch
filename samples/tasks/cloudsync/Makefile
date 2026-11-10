@@ -93,6 +93,10 @@ ADDS_DEFS    := -DHAVE_THREADS -DRARCH_INTERNAL -DHAVE_CLOUDSYNC \
 ifneq ($(FORCE_LOCK),)
    ADDS_DEFS += -DTASK_CLOUDSYNC_FORCE_LOCK
 endif
+# OLD_ASIDES=1: skipping ".old" names, as where a rename leaves them
+ifneq ($(OLD_ASIDES),)
+   ADDS_DEFS += -DOLD_ASIDES
+endif
 
 CFLAGS += -Wall -pedantic -std=gnu99 -g1 -O1 -fno-omit-frame-pointer \
           -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR)

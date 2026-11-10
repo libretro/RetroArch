@@ -30,6 +30,7 @@
  *    synced directory in one run, and lists what dir_paths_new() listed:
  *    nested and hidden files, ignored names left out, two roots; a root
  *    that cannot be read still stops the sync;
+ *  - an ignored name on the server only is not fetched;
  *  - pushed on the task queue and run to its end, the sync releases
  *    everything it held (LeakSanitizer): the state used to be left
  *    behind by every sync, because it was freed from a callback that
@@ -44,6 +45,11 @@
 
 #include <rthreads/rthreads.h>
 #include <retro_timers.h>
+#include <vfs/vfs_implementation.h>
+
+#ifdef OLD_ASIDES
+#define retro_vfs_rename_leaves_aside_impl() true
+#endif
 
 #include "../../../tasks/task_cloudsync.c"
 
@@ -259,6 +265,15 @@ static void list_add(cloud_manifest_t *list, const char *key, const char *path,
    list->list[idx].hash = hash;
 }
 
+static int in_manifest(cloud_manifest_t *list, const char *key)
+{
+   size_t i;
+   for (i = 0; list && i < list->size; i++)
+      if (!strcmp(list->list[i].key, key))
+         return 1;
+   return 0;
+}
+
 /* A sync at the diff with @n files of @size bytes, all unchanged on the
  * server since the last sync. Runs the handler until the diff ends and
  * returns the number of runs. */
@@ -397,6 +412,44 @@ static void fetch_lane(void)
 
    fetch_size = 0;
    free(want);
+   unlink(path);
+   task_cloud_sync_cleanup(task);
+   free(task->title);
+   free(task);
+}
+
+/* A leftover aside on the server only: kept there, never fetched. */
+static void server_aside_lane(const char *key)
+{
+   task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   retro_task_t            *task = task_init();
+   char     path[128];
+   unsigned i;
+
+   st->dirlist                 = test_roots(dir, NULL);
+   st->server_manifest         = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->local_manifest          = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->current_manifest        = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_local_manifest  = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->destructive             = true;
+   strlcpy(st->dir_core_assets, dir, sizeof(st->dir_core_assets));
+   retro_atomic_int_init(&st->waiting, 0);
+   retro_atomic_int_init(&st->phase, (int)CLOUD_SYNC_PHASE_DIFF);
+   list_add(st->server_manifest, key, NULL, strdup("0123456789abcdef"));
+
+   task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
+   grant = 3; transfers = 0; fetch_size = 0;
+   for (i = 0; i < 5000 && (task_cloud_sync_phase_get(st) == CLOUD_SYNC_PHASE_DIFF
+            || task_cloud_sync_waiting_get(st) > 0); i++)
+      task_cloud_sync_task_handler(task);
+   task_cloud_sync_fold_manifest_adds(st);
+   snprintf(path, sizeof(path), "%s/%s", dir, key + STRLEN_CONST("saves/"));
+   check("server aside: not fetched",
+         transfers == 0 && st->downloads == 0 && access(path, F_OK) != 0);
+   check("server aside: kept in the server manifest",
+         in_manifest(st->updated_server_manifest, key));
+
    unlink(path);
    task_cloud_sync_cleanup(task);
    free(task->title);
@@ -563,6 +616,15 @@ static void walk_lane(void)
    snprintf(path, sizeof(path), "%s/core2/p.srm.tmp", a);        write_file(path, 4, 1);
    snprintf(path, sizeof(path), "%s/core2/p.srm.prev", a);       write_file(path, 4, 1);
    snprintf(path, sizeof(path), "%s/core2/p.srm.2.prev", a);     write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/p.srm.old", a);        write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/p.srm.old2", a);       write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/p.srm.old17", a);      write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/Game.old.srm", a);     write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/x.oldy", a);           write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/x.old2a", a);          write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/x.old1", a);           write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/x.old02", a);          write_file(path, 4, 1);
+   snprintf(path, sizeof(path), "%s/core2/notes.old2024", a);    write_file(path, 4, 1);
    snprintf(path, sizeof(path), "%s/.DS_Store", b);          write_file(path, 4, 1);
 
    nkeys = reference_keys(a, "saves", keys, 0);
@@ -590,6 +652,24 @@ static void walk_lane(void)
             || strstr(keys[i], ".tmp") || strstr(keys[i], ".prev"))
          same = 0;
    check("walk: ignored names left out", same);
+#ifdef OLD_ASIDES
+   check("walk: .old, .old2 and .old17 left out",
+            !in_manifest(st->current_manifest, "saves/core2/p.srm.old")
+         && !in_manifest(st->current_manifest, "saves/core2/p.srm.old2")
+         && !in_manifest(st->current_manifest, "saves/core2/p.srm.old17"));
+#else
+   check("walk: .old, .old2 and .old17 synced where no rename makes them",
+            in_manifest(st->current_manifest, "saves/core2/p.srm.old")
+         && in_manifest(st->current_manifest, "saves/core2/p.srm.old2")
+         && in_manifest(st->current_manifest, "saves/core2/p.srm.old17"));
+#endif
+   check("walk: other names with .old in them synced",
+            in_manifest(st->current_manifest, "saves/core2/Game.old.srm")
+         && in_manifest(st->current_manifest, "saves/core2/x.oldy")
+         && in_manifest(st->current_manifest, "saves/core2/x.old2a")
+         && in_manifest(st->current_manifest, "saves/core2/x.old1")
+         && in_manifest(st->current_manifest, "saves/core2/x.old02")
+         && in_manifest(st->current_manifest, "saves/core2/notes.old2024"));
    task_cloud_sync_cleanup(task);
    free(task->title);
    free(task);
@@ -793,6 +873,10 @@ int main(void)
          "fetch: a download cut off part-way leaves the save as it was",
          "fetch: ... and is fetched again next sync");
    walk_lane();
+   server_aside_lane("saves/x.srm.prev");
+#ifdef OLD_ASIDES
+   server_aside_lane("saves/x.srm.old2");
+#endif
    queue_lane();
    begin_lane();
    followup_lane();
