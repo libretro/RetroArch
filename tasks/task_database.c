@@ -6189,17 +6189,12 @@ static bool manual_scan_begin_dir_list(retro_task_t *task,
 
       if (r < 0)
       {
-         /* Allocation failure mid-walk: the same terminal the old
-          * code took when dir_list_new() returned NULL. */
-#ifdef HAVE_LIBRETRODB
-         if (!is_db_scan)
-#endif
-         {
-            const char *_msg = msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_INVALID_CONTENT);
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,\
-                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-            manual_scan->fail_msg = _msg;
-         }
+         /* Out of memory, or the folder read only part-way: the same
+          * terminal as when dir_list_new() returns NULL. */
+         const char *_msg = msg_hash_to_str(MSG_MANUAL_CONTENT_SCAN_INVALID_CONTENT);
+         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         manual_scan->fail_msg = _msg;
          return true;
       }
    }
