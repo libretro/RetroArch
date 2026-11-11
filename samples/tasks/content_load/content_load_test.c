@@ -7585,7 +7585,7 @@ static void lane_thumbnail_dropped(void)
             "the first thumbnail was done before %s", what[i]);
       if (i)
          CHECK(content_save_state_to_ram()
-               && content_ram_state_to_file(state),
+               && content_ram_state_to_file(state, false),
                "%s was not written", what[i]);
       else
       {
@@ -7639,7 +7639,7 @@ static void lane_thumbnail_dropped(void)
          "the other shot was not taken");
    CHECK(take_screenshot("", thumb, true, false, true, true),
          "the slot's shot was not taken");
-   CHECK(content_ram_state_to_file(state),
+   CHECK(content_ram_state_to_file(state, false),
          "the threaded RAM state was not written");
    task_queue_wait_timeout(ss_tasks_live, &live, 10000000);
    CHECK(!task_queue_find(&live), "the threaded shots did not retire");

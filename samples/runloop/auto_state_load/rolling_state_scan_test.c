@@ -74,8 +74,9 @@ static void add_file(const char *name)
 }
 
 /* A slot save's write: the state file appears */
-bool content_ram_state_to_file(const char *path)
+bool content_ram_state_to_file(const char *path, bool sync)
 {
+   (void)sync;
    if (!path_is_valid(path))
       add_path(path);
    return true;
@@ -186,7 +187,7 @@ static void test_retention(void)
       {
          int slot = command_event_get_next_savestate_auto_index(&settings);
          slot_path(path, sizeof(path), slot);
-         assert(command_event_ram_state_to_file(path));
+         assert(command_event_ram_state_to_file(path, true));
          choose(limit, -1, slot, true);
          assert(file_count() == (write + 1 < limit ? write + 1 : limit));
       }
@@ -206,30 +207,30 @@ static void test_prune_path(void)
       add_slot(i);
    slot_path(path, sizeof(path), 10);
    settings.uints.savestate_max_keep = 0;
-   assert(command_event_ram_state_to_file(path));
+   assert(command_event_ram_state_to_file(path, true));
    settings.uints.savestate_max_keep = 10;
    settings.bools.savestate_auto_index = false;
-   assert(command_event_ram_state_to_file(path));
+   assert(command_event_ram_state_to_file(path, true));
    settings.bools.savestate_auto_index = true;
    assert(file_count() == 11);
    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
    {
       snprintf(path, sizeof(path), "%s/%s", directory, invalid[i]);
-      assert(command_event_ram_state_to_file(path));
+      assert(command_event_ram_state_to_file(path, true));
       assert(file_count() == 12 + i);
    }
    set_base("custom");
    for (i = 0; i <= 10; i++)
       add_slot(i);
    slot_path(path, sizeof(path), 10);
-   assert(command_event_ram_state_to_file(path));
+   assert(command_event_ram_state_to_file(path, true));
    assert(file_count() == 11);
    /* past the limit, the slot after the one written goes */
    set_base("game.state");
    for (i = 0; i <= 10; i++)
       add_slot(i);
    slot_path(path, sizeof(path), 4);
-   assert(command_event_ram_state_to_file(path));
+   assert(command_event_ram_state_to_file(path, true));
    slot_path(path, sizeof(path), 5);
    assert(!path_is_valid(path) && file_count() == 10);
 }

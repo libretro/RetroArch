@@ -720,11 +720,14 @@ static void content_drop_thumbnail(const char *path, bool shots)
 }
 #endif
 
-/* As content_finish_tmp(), unsynced, for "<path><suffix>" */
+/* As content_finish_tmp(), for "<path><suffix>". @synced: its writer
+ * synced it, and the rename is synced too. */
 static bool content_finish_state_tmp(const char *path, const char *tmp_path,
-      const char *suffix, bool ok)
+      const char *suffix, bool ok, bool synced)
 {
-   int ret = filestream_finish_atomic_suffix(path, suffix, ok, false);
+   int ret = synced
+      ? filestream_finish_atomic_rename_synced(path, suffix, ok)
+      : filestream_finish_atomic_suffix(path, suffix, ok, false);
    if (ret == 1 && path_is_valid(path))
       filestream_delete(tmp_path);
    return ret == 0;
@@ -803,8 +806,19 @@ size_t content_write_target(char *s, size_t len, const char *path)
    return _len;
 }
 
+/* A slot's write target. The .auto is moved aside by name, so a link
+ * there is replaced as it is. */
+static const char *content_state_write_target(char *s, const char *path)
+{
+   if (     s
+         && !content_is_auto_state(path)
+         && content_write_target(s, PATH_MAX_LENGTH, path))
+      return s;
+   return path;
+}
+
 static bool content_auto_state_move_aside(const char *path, unsigned *held,
-      char *moved, size_t len);
+      char *moved, size_t len, bool sync);
 static void content_auto_state_put_back(const char *path, unsigned n,
       const char *moved);
 
@@ -835,7 +849,7 @@ static bool content_save_state_aside(retro_task_t *task,
       return false;
    }
    if (content_auto_state_move_aside(state->path, &state->held, moved,
-            PATH_MAX_LENGTH))
+            PATH_MAX_LENGTH, sync))
       return true;
    snprintf(msg, sizeof(msg), "%s \"%s\".",
          msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO),
@@ -889,8 +903,10 @@ static void task_save_handler_finished(retro_task_t *task,
     * on success, discard it otherwise. */
    {
       char tmp_path[PATH_MAX_LENGTH];
+      char *target     = (char*)malloc(PATH_MAX_LENGTH);
+      const char *to   = content_state_write_target(target, state->path);
 
-      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), to))
       {
          /* Nothing was written: the open refused the same path. */
          if (!task_get_error(task))
@@ -899,6 +915,7 @@ static void task_save_handler_finished(retro_task_t *task,
       }
       else
       {
+         bool landed;
          bool ok     = !task_get_error(task);
          /* Off the frame loop only on the threaded queue. */
          bool sync   = task_queue_is_threaded();
@@ -910,7 +927,12 @@ static void task_save_handler_finished(retro_task_t *task,
             ok    = content_save_state_aside(task, state, tmp_path, moved,
                   sync);
          }
-         if (!content_finish_tmp(state->path, ok, sync) && ok)
+         /* A synced aside synced the temporary */
+         landed = (moved && sync)
+            ? content_finish_state_tmp(state->path, tmp_path, ".tmp", ok,
+                  true)
+            : content_finish_tmp(to, ok, sync);
+         if (!landed && ok)
          {
             task_set_error(task, strdup(
                   msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
@@ -926,6 +948,7 @@ static void task_save_handler_finished(retro_task_t *task,
          }
          free(moved);
       }
+      free(target);
    }
 
    /* The file is in place, or the old one still is: either way the
@@ -1433,12 +1456,14 @@ static void task_save_handler(retro_task_t *task)
    if (!state->file)
    {
       char tmp_path[PATH_MAX_LENGTH];
+      char *target = (char*)malloc(PATH_MAX_LENGTH);
 
       /* Write to "<path>.tmp"; task_save_handler_finished moves it
        * into place on success or deletes it on failure or cancel.
        * A path too long to take the suffix is refused rather than
        * written in place. */
-      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path),
+               content_state_write_target(target, state->path)))
          state->file   = NULL;
       else if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
          state->file   = intfstream_open_rzip_file(
@@ -1447,6 +1472,7 @@ static void task_save_handler(retro_task_t *task)
          state->file   = intfstream_open_file(
                tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      free(target);
 
       if (!state->file)
       {
@@ -3050,9 +3076,10 @@ static void content_auto_state_unhold(const char *path, unsigned n,
 
 /* Moves @path to the backups, its copy's name into @moved; across
  * drives holds it beside itself, as @held, until a task copies it
- * there. Files only, for any thread. */
+ * there. @sync: a move or copy into the backups is on the disk before
+ * the slot's folder is. Files only, for any thread. */
 static bool content_auto_state_move_aside(const char *path, unsigned *held,
-      char *moved, size_t len)
+      char *moved, size_t len, bool sync)
 {
    enum save_backup_result result = SAVE_BACKUP_FAILED;
    char *dir = (char*)malloc(2 * PATH_MAX_LENGTH);
@@ -3065,14 +3092,19 @@ static bool content_auto_state_move_aside(const char *path, unsigned *held,
       result = save_backups_move_begin(dir, path, NULL,
             SAVE_BACKUP_NOT_LOADED, dir + PATH_MAX_LENGTH,
             PATH_MAX_LENGTH, NULL, NULL, NULL);
-      if (result == SAVE_BACKUP_MADE && len)
-         strlcpy(moved, dir + PATH_MAX_LENGTH, len);
+      if (result == SAVE_BACKUP_MADE)
+      {
+         if (len)
+            strlcpy(moved, dir + PATH_MAX_LENGTH, len);
+         if (sync)
+            retro_vfs_dir_sync_impl(dir);
+      }
       else if (     result == SAVE_BACKUP_COPY_OWED
             && content_auto_state_hold(path, held))
          result = SAVE_BACKUP_MADE;
-      else if (result != SAVE_BACKUP_MADE)
+      else
          result = save_backups_copy_to(dir, path, NULL,
-               SAVE_BACKUP_NOT_LOADED, NULL, 0, false);
+               SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
    }
    free(dir);
    if (result != SAVE_BACKUP_MADE)
@@ -3088,7 +3120,7 @@ static bool content_auto_state_move_aside(const char *path, unsigned *held,
  * netplay, a replay, an entry slot) goes to the backups before the
  * first write over it: held as @held, or moved as @moved. */
 static bool content_auto_state_set_aside(const char *path, unsigned *held,
-      char *moved, size_t len)
+      char *moved, size_t len, bool sync)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    settings_t *settings        = config_get_ptr();
@@ -3097,22 +3129,15 @@ static bool content_auto_state_set_aside(const char *path, unsigned *held,
          && (   runloop_st->auto_state_wanted
              || settings->bools.savestate_auto_load)
          && path_is_valid(path)
-         && !content_auto_state_move_aside(path, held, moved, len))
+         && !content_auto_state_move_aside(path, held, moved, len, sync))
       return false;
    runloop_st->auto_state_owned = true;
    return true;
 }
 
-/**
- * content_auto_save_state:
- * @path      : path of saved state that shall be written to.
- * Save a state from memory to disk. This is used for automatic saving right
- * before a core unload/deinit or content closing. The save is a blocking
- * operation (does not use the task queue).
- *
- * Returns: true if successful, false otherwise.
- **/
-bool content_auto_save_state(const char *path)
+/* The close's Auto save (@closing: synced) or the interval's. A
+ * blocking write, not a task. */
+static bool content_auto_state_write(const char *path, bool closing)
 {
    size_t _len;
    int _close_ret;
@@ -3169,13 +3194,17 @@ bool content_auto_save_state(const char *path)
    free(serial_data);
    free(file);
 
-   /* No room to record a move: one could not be put back */
+   /* No room to record a move: one could not be put back. At a close
+    * the new one is synced before the old one moves, as Save State. */
    moved = (char*)calloc(1, PATH_MAX_LENGTH);
    if (     _close_ret == 0
-         && (!moved || !content_auto_state_set_aside(path, &held, moved,
-               PATH_MAX_LENGTH)))
+         && (   !moved
+             || (closing && !content_sync_file(tmp_path))
+             || !content_auto_state_set_aside(path, &held, moved,
+               PATH_MAX_LENGTH, closing)))
       _close_ret = -1;
-   if (!content_finish_state_tmp(path, tmp_path, suffix, _close_ret == 0))
+   if (!content_finish_state_tmp(path, tmp_path, suffix, _close_ret == 0,
+            closing))
    {
       /* The old one back in its slot, the new one gone */
       if (held || (moved && *moved))
@@ -3205,6 +3234,20 @@ bool content_auto_save_state(const char *path)
    }
 #endif
    return true;
+}
+
+/**
+ * content_auto_save_state:
+ * @path      : path of saved state that shall be written to.
+ * Save a state from memory to disk. This is used for automatic saving right
+ * before a core unload/deinit or content closing. The save is a blocking
+ * operation (does not use the task queue).
+ *
+ * Returns: true if successful, false otherwise.
+ **/
+bool content_auto_save_state(const char *path)
+{
+   return content_auto_state_write(path, true);
 }
 
 /**
@@ -3723,12 +3766,13 @@ bool content_save_state_to_ram(void)
 /**
  * content_ram_state_to_file:
  * @path             : path of RAM state that shall be written to.
+ * @sync             : synced, as at a close.
  *
  * Save a RAM state from memory to disk.
  *
  * @return true if successful, false otherwise.
  **/
-bool content_ram_state_to_file(const char *path)
+bool content_ram_state_to_file(const char *path, bool sync)
 {
    if (     path
          && ram_buf.state_buf.data
@@ -3737,6 +3781,11 @@ bool content_ram_state_to_file(const char *path)
       /* Write via a temporary file, so a crash or power loss mid-save
        * leaves the previous file intact instead of a truncated one. */
       bool written       = false;
+      unsigned held      = 0;
+      char *moved        = NULL;
+      /* As Save State: an .auto the session does not own is kept first */
+      bool aside         = !runloop_state_get_ptr()->auto_state_owned
+         && content_is_auto_state(path);
       const char *suffix = RAM_STATE_TMP_SUFFIX;
       char tmp_path[PATH_MAX_LENGTH];
       intfstream_t *file = content_open_state_tmp(tmp_path,
@@ -3754,13 +3803,40 @@ bool content_ram_state_to_file(const char *path)
          if (intfstream_close(file) != 0)
             written = false;
          free(file);
-         written = content_finish_state_tmp(path, tmp_path, suffix,
-               written);
+         if (written && sync && !content_sync_file(tmp_path))
+            written = false;
+         /* No room to record a move: one could not be put back */
+         if (     written && aside && path_is_valid(path)
+               && (   !(moved = (char*)calloc(1, PATH_MAX_LENGTH))
+                   || !content_auto_state_move_aside(path, &held, moved,
+                     PATH_MAX_LENGTH, sync)))
+            written = false;
+         if (!content_finish_state_tmp(path, tmp_path, suffix, written,
+                  sync))
+         {
+            /* The old one back in its slot, the new one gone */
+            if (held || (moved && *moved))
+            {
+               content_auto_state_put_back(path, held, moved);
+               if (path_is_valid(path))
+                  filestream_delete(tmp_path);
+            }
+            written = false;
+         }
+         free(moved);
          runloop_savestate_files_changed();
       }
 
       if (written)
+      {
+         if (aside)
+         {
+            runloop_state_get_ptr()->auto_state_owned = true;
+            if (held)
+               content_auto_state_keep(path);
+         }
          goto success;
+      }
    }
 
    return false;
@@ -3846,5 +3922,5 @@ bool content_save_state_automatic(retro_time_t now_us)
    /* Update the last savestate time, rinse/repeat */
    last_savestate_automatic_time = now_us;
    
-   return content_auto_save_state(savestate_path);
+   return content_auto_state_write(savestate_path, false);
 }
