@@ -6,7 +6,9 @@
  * state is only renamed aside for a moment; what the manifests keep
  * of a delete the server refuses, of one taken from it and of an
  * upload or a download that does not happen; that a save which can't
- * be read or hashed fails the sync; and which save folder it walks.
+ * be read or hashed fails the sync; which save folder it walks; and
+ * what a server that lost its manifest or a file, a download unlike
+ * its manifest and a fetch cut short leave behind.
  *
  *   ./cloudsync_roots_test [lane...]   (default: every lane) */
 #include <stdio.h>
@@ -334,6 +336,8 @@ bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
 /* Downloads of this key fail, at the call with fail_fetch_call */
 static const char *fail_fetch;
 static bool fail_fetch_call;
+/* The core takes this save while its download is read */
+static const char *live_on_read;
 
 bool cloud_sync_read(const char *path, const char *file,
       cloud_sync_complete_handler_t cb, void *ud)
@@ -358,6 +362,8 @@ bool cloud_sync_read(const char *path, const char *file,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
    if (f && !string_is_equal(path, MANIFEST_FILENAME_SERVER))
       fetches++;
+   if (f && live_on_read && string_ends_with(path, live_on_read))
+      live_save = live_on_read;
    cb(ud, path, f != NULL, f);
    return true;
 }
@@ -2363,6 +2369,393 @@ static void state_deleted(bool threaded)
    remove_tree(states_b);
 }
 
+/* The server lost its manifest, or a file it lists: A uploads only
+ * what changed here since its last sync, so B's newer save is not
+ * replaced by A's unchanged older one, and Upload Local puts B's back.
+ * A sync that holds files back says so once; one that doesn't, never. */
+static void server_lost_lane(bool threaded, bool file_only)
+{
+   char root_a[256], root_b[264];
+   lane_dirs(file_only ? "server_missing" : "manifest_lost", threaded,
+         root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   put(root_a, "a.srm", "1");
+   put(root_a, "b.srm", "b1");
+   put(root_a, "c.srm", "c1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   put(root_b, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(root_a, "c.srm", "c2");
+   if (file_only)
+      CHECK(filestream_delete(srv_key("saves/a.srm")) == 0);
+   else
+      CHECK(filestream_delete(srv_key(MANIFEST_FILENAME_SERVER)) == 0);
+   sync_saves(threaded, root_a);
+   sync_saves(threaded, root_a);
+   CHECK(uploads == 0);
+   CHECK(notices == 1);
+   CHECK(holds(root_a, "a.srm", "1"));
+   CHECK(holds(srv, "saves/c.srm", "c2"));
+   CHECK(file_only ? !path_is_valid(srv_key("saves/a.srm"))
+                   : holds(srv, "saves/a.srm", "2"));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(uploads == 0);
+   CHECK(notices == 1);
+   conflict_mode = 3;
+   CHECK(sync_saves(threaded, root_b));
+   conflict_mode = 0;
+   CHECK(uploads == (file_only ? 1u : 2u));
+   CHECK(notices == 0);
+   CHECK(holds(srv, "saves/a.srm", "2"));
+   other_device(false);
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(notices == 0);
+   CHECK(holds(root_a, "a.srm", "2"));
+}
+
+static void manifest_lost(bool threaded)  { server_lost_lane(threaded, false); }
+static void server_missing(bool threaded) { server_lost_lane(threaded, true); }
+
+/* A download that is not what the server manifest says, at two syncs,
+ * or an empty one over a save (@listed: the manifest lists it empty),
+ * does not replace B's save: a conflict, met again next sync. Keep
+ * Server takes the first, never the second; Keep Local puts B's back. */
+static void download_kept_out_lane(bool threaded, const char *body,
+      bool listed)
+{
+   char root_a[256], root_b[264];
+   bool empty = !*body;
+   lane_dirs(listed ? "empty_listed" : empty ? "empty_download"
+         : "hash_mismatch", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   put(root_a, "a.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(root_a, "a.srm", listed ? body : "2");
+   CHECK(sync_saves(threaded, root_a));
+   if (!listed)
+      put(srv, "saves/a.srm", body);
+   other_device(true);
+   if (!empty)
+   {
+      /* looked at once more first */
+      CHECK(sync_saves(threaded, root_b));
+      CHECK(holds(root_b, "a.srm", "1"));
+   }
+   CHECK(!sync_saves(threaded, root_b));
+   CHECK(holds(root_b, "a.srm", "1"));
+   CHECK(!sync_saves(threaded, root_b));
+   CHECK(fetches == 0);
+   CHECK(holds(root_b, "a.srm", "1"));
+   conflict_mode = 2;
+   sync_saves(threaded, root_b);
+   CHECK(holds(root_b, "a.srm", empty ? "1" : body));
+   if (empty)
+   {
+      conflict_mode = 1;
+      CHECK(sync_saves(threaded, root_b));
+      CHECK(holds(srv, "saves/a.srm", "1"));
+   }
+   conflict_mode = 0;
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 0 && uploads == 0);
+   CHECK(holds(root_b, "a.srm", empty ? "1" : body));
+   other_device(false);
+}
+
+static void hash_mismatch(bool threaded)
+{ download_kept_out_lane(threaded, "X", false); }
+static void empty_download(bool threaded)
+{ download_kept_out_lane(threaded, "", false); }
+static void empty_listed(bool threaded)
+{ download_kept_out_lane(threaded, "", true); }
+
+/* A's save is on the server before the manifest that lists it. B's sync
+ * meets it there twice, each time at another listed hash: no conflict,
+ * and once the manifest is there B gets it. With an older manifest put
+ * back over A's last two, A's own sync mends it. */
+static void manifest_behind(bool threaded)
+{
+   char root_a[256], root_b[264], old[PATH_MAX_LENGTH], now[PATH_MAX_LENGTH];
+   lane_dirs("manifest_behind", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   srv_path(now, sizeof(now), MANIFEST_FILENAME_SERVER);
+   srv_path(old, sizeof(old), "manifest.old");
+   put(root_a, "a.srm", "1");
+   put(root_a, "b.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(root_a, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(copy_file(now, old));
+   put(srv, "saves/a.srm", "3");
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 1);
+   CHECK(holds(root_b, "a.srm", "1"));
+   other_device(false);
+   put(root_a, "a.srm", "3");
+   CHECK(sync_saves(threaded, root_a));
+   put(root_a, "a.srm", "4");
+   CHECK(copy_file(now, old));
+   CHECK(sync_saves(threaded, root_a));
+   put(root_a, "b.srm", "2");
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(copy_file(old, now));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 1);
+   CHECK(holds(root_b, "a.srm", "1"));
+   other_device(false);
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(fetches == 2 && uploads == 0);
+   CHECK(holds(root_a, "a.srm", "4"));
+   CHECK(holds(root_a, "b.srm", "2"));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(holds(root_b, "a.srm", "4"));
+   CHECK(holds(root_b, "b.srm", "2"));
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 0);
+   other_device(false);
+}
+
+/* The manifest that lists A's save is there before the save: B meets
+ * the copy it has, but did not send it over the one listed. A's entry
+ * stays, and B's next change is a conflict, not put over A's save. */
+static void manifest_first(bool threaded)
+{
+   char root_a[256], root_b[264];
+   lane_dirs("manifest_first", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   put(root_a, "a.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(root_a, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_a));
+   put(srv, "saves/a.srm", "1");
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 1);
+   put(srv, "saves/a.srm", "2");
+   put(root_b, "a.srm", "5");
+   CHECK(!sync_saves(threaded, root_b));
+   CHECK(uploads == 0);
+   CHECK(holds(srv, "saves/a.srm", "2"));
+   other_device(false);
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(fetches == 0);
+   CHECK(holds(root_a, "a.srm", "2"));
+}
+
+/* A and B change the save and sync at once: A's file goes up first and
+ * its manifest last. B's file is the one there, but A's is listed: B is
+ * told, and A keeps its save. */
+static void changed_on_both(bool threaded)
+{
+   char root_a[256], root_b[264];
+   char old[PATH_MAX_LENGTH], now[PATH_MAX_LENGTH], a_s[PATH_MAX_LENGTH];
+   lane_dirs("changed_on_both", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   srv_path(now, sizeof(now), MANIFEST_FILENAME_SERVER);
+   srv_path(old, sizeof(old), "manifest.old");
+   srv_path(a_s, sizeof(a_s), "manifest.a");
+   put(root_a, "a.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   CHECK(copy_file(now, old));
+   put(root_a, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(copy_file(now, a_s));
+   CHECK(copy_file(old, now));
+   other_device(true);
+   put(root_b, "a.srm", "5");
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(uploads == 1);
+   CHECK(copy_file(a_s, now));
+   /* looked at once more first */
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 1);
+   other_device(false);
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(fetches == 0);
+   CHECK(holds(root_a, "a.srm", "2"));
+   other_device(true);
+   CHECK(!sync_saves(threaded, root_b));
+   CHECK(holds(root_b, "a.srm", "5"));
+   other_device(false);
+}
+
+/* That download on a device with no copy of its own is placed there,
+ * but the server manifest keeps what it listed, also once the device
+ * has that copy: the devices holding the listed copy keep it. */
+static void mismatch_not_spread(bool threaded)
+{
+   char root_a[256], root_b[264], root_c[264];
+   lane_dirs("mismatch_spread", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   snprintf(root_c, sizeof(root_c), "%s-c", root_a);
+   CHECK(path_mkdir(root_b));
+   CHECK(path_mkdir(root_c));
+   put(root_a, "a.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(srv, "saves/a.srm", "X");
+   third_device(true);
+   CHECK(sync_saves(threaded, root_c));
+   CHECK(holds(root_c, "a.srm", "X"));
+   CHECK(!sync_saves(threaded, root_c));
+   third_device(false);
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 0);
+   CHECK(holds(root_b, "a.srm", "1"));
+   other_device(false);
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(fetches == 0);
+   CHECK(holds(root_a, "a.srm", "1"));
+}
+
+/* Killed after A's copy went to its backups and before the download
+ * was moved in: the next sync finishes the download, no conflict. */
+static void rafetching_here(bool threaded)
+{
+   char root_a[256], root_b[264], left[PATH_MAX_LENGTH];
+   lane_dirs("rafetching", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   put(root_a, "a.srm", "1");
+   put(root_a, "b.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   put(root_b, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   drop(root_a, "a.srm");
+   put(root_a, "a.srm.rafetching", "2");
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(holds(root_a, "a.srm", "2"));
+   fill_pathname_join_special(left, root_a, "a.srm.rafetching", sizeof(left));
+   CHECK(!path_is_valid(left));
+}
+
+/* The same cut, of a file new here: the leftover does not stop it
+ * being fetched. */
+static void rafetching_new(bool threaded)
+{
+   char root_a[256], root_b[264], left[PATH_MAX_LENGTH];
+   lane_dirs("rafetching_new", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   put(root_a, "b.srm", "b1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   put(root_b, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(root_a, "a.srm.rafetching", "x");
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(holds(root_a, "a.srm", "2"));
+   fill_pathname_join_special(left, root_a, "a.srm.rafetching", sizeof(left));
+   CHECK(!path_is_valid(left));
+}
+
+/* A cut fetch whose file is still here, or back: the leftover goes at
+ * the next sync, so a later delete of the file reaches the server. */
+static void rafetching_beside(bool threaded)
+{
+   char root_a[256], left[PATH_MAX_LENGTH];
+   lane_dirs("rafetching_beside", threaded, root_a, sizeof(root_a));
+   put(root_a, "a.srm", "1");
+   put(root_a, "b.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   put(root_a, "a.srm.rafetching", "x");
+   CHECK(sync_saves(threaded, root_a));
+   fill_pathname_join_special(left, root_a, "a.srm.rafetching", sizeof(left));
+   CHECK(!path_is_valid(left));
+   drop(root_a, "a.srm");
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(deletes == 1);
+}
+
+/* The download finishing a cut fetch fails, or (@live) the core takes
+ * the save during it: the next sync tries again, and meanwhile neither
+ * a sync nor Keep Local takes the file for deleted here. */
+static void rafetching_retry_lane(bool threaded, bool keep_local, bool live)
+{
+   char root_a[256], root_b[264], left[PATH_MAX_LENGTH], lane[32];
+   snprintf(lane, sizeof(lane), "rafetching_%s%s", live ? "live" : "retry",
+         keep_local ? "_kl" : "");
+   lane_dirs(lane, threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   CHECK(path_mkdir(root_b));
+   put(root_a, "a.srm", "1");
+   put(root_a, "b.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   put(root_b, "a.srm", "2");
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   drop(root_a, "a.srm");
+   put(root_a, "a.srm.rafetching", "x");
+   if (live)
+   {
+      live_on_read = "a.srm";
+      sync_saves(threaded, root_a);
+      live_on_read = NULL;
+   }
+   else
+   {
+      fail_fetch = "saves/a.srm";
+      CHECK(!sync_saves(threaded, root_a));
+      fail_fetch = NULL;
+   }
+   if (keep_local || live)
+   {
+      conflict_mode = keep_local ? 1 : 0;
+      CHECK(sync_saves(threaded, root_a));
+      conflict_mode = 0;
+      CHECK(holds(srv, "saves/a.srm", "2"));
+   }
+   live_save = NULL;
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(holds(root_a, "a.srm", "2"));
+   CHECK(holds(srv, "saves/a.srm", "2"));
+   fill_pathname_join_special(left, root_a, "a.srm.rafetching", sizeof(left));
+   CHECK(!path_is_valid(left));
+}
+
+static void rafetching_retry(bool threaded)
+{ rafetching_retry_lane(threaded, false, false); }
+static void rafetching_retry_kl(bool threaded)
+{ rafetching_retry_lane(threaded, true, false); }
+static void rafetching_live(bool threaded)
+{ rafetching_retry_lane(threaded, false, true); }
+static void rafetching_live_kl(bool threaded)
+{ rafetching_retry_lane(threaded, true, true); }
+
 static const struct lane lanes[] = {
    { "sync_unreadable_subfolder", unreadable_subfolder },
    { "sync_readdir_error",        readdir_error },
@@ -2409,6 +2802,22 @@ static const struct lane lanes[] = {
    { "sync_auto_back_new",        auto_back_new },
    { "sync_auto_back_ram_temp",   auto_back_ram_temp },
    { "sync_slot0_auto_task_temp", slot0_auto_task_temp },
+   { "sync_server_manifest_lost", manifest_lost },
+   { "sync_server_missing_no_upload", server_missing },
+   { "sync_hash_mismatch_conflict", hash_mismatch },
+   { "sync_empty_download_kept_out", empty_download },
+   { "sync_rafetching_counts_as_here", rafetching_here },
+   { "sync_empty_listed_kept_out", empty_listed },
+   { "sync_mismatch_new_device_not_spread", mismatch_not_spread },
+   { "sync_manifest_behind",      manifest_behind },
+   { "sync_manifest_first",       manifest_first },
+   { "sync_changed_on_both",      changed_on_both },
+   { "sync_rafetching_new_fetched", rafetching_new },
+   { "sync_rafetching_beside_file", rafetching_beside },
+   { "sync_rafetching_retried",   rafetching_retry },
+   { "sync_rafetching_retried_keep_local", rafetching_retry_kl },
+   { "sync_rafetching_live_deferred", rafetching_live },
+   { "sync_rafetching_live_deferred_keep_local", rafetching_live_kl },
 };
 
 int main(int argc, char **argv)

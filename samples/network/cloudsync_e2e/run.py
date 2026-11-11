@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -666,6 +667,53 @@ def server_dies_mid_sync(srv, a, b):
     cli_ok(b)
     for i, key in enumerate(keys):
         check(get(b.key(key)) == sram(0x20 + i), "B: %s" % key)
+
+
+@lane(1)
+def overlapping_syncs(srv, a, b):
+    """B syncs while A's has sent its save and not yet its manifest: no
+    conflict, and B's next sync gets the save."""
+    first_sync(a, b)
+    put(a.save(), sram(0xA2))
+    cli_ok(a)
+    state2 = "states/%s/%s.state2" % (CORE_DIR, GAME)
+    put(a.save(), sram(0xA3))
+    put(a.key(state2), b"state two")
+    srv.state.delay = {"Game.state2": 4.0}
+    res = []
+    t = threading.Thread(target=lambda: res.append(a.cli_sync()))
+    t.start()
+    deadline = time.time() + SYNC_S
+    while srv.data(SRM) != sram(0xA3) and time.time() < deadline:
+        time.sleep(0.02)
+    rc, log = b.cli_sync()
+    during = t.is_alive()
+    t.join()
+    srv.state.delay = {}
+    check(during, "B's sync did not overlap A's")
+    check(res[0][0] == 0, "A's sync failed")
+    check("Not replacing" in log, "B did not meet A's save ahead of its manifest")
+    check(rc == 0, "B's sync reported %d" % rc)
+    check(get(b.save()) == sram(0xA1), "B's save changed during A's sync")
+    cli_ok(b)
+    check(get(b.save()) == sram(0xA3), "B did not get A's save")
+
+
+@lane(1)
+def manifests_cross(srv, a, b):
+    """A and B sent files from one manifest, B's last, so it lists A's
+    save as it was before: A's next sync mends that, with no conflict."""
+    first_sync(a, b)
+    before = get(srv.path("manifest.server"))
+    put(a.save(), sram(0xA2))
+    cli_ok(a)
+    put(srv.path("manifest.server"), before)
+    put(b.key("states/%s/%s.state2" % (CORE_DIR, GAME)), b"state two")
+    cli_ok(b)
+    cli_ok(a)
+    check(get(a.save()) == sram(0xA2), "A's save changed")
+    cli_ok(b)
+    check(get(b.save()) == sram(0xA2), "B did not get A's save")
 
 
 @lane(1)
