@@ -18,10 +18,35 @@
 #define __RARCH_AUTOSAVE_H
 
 #include <stddef.h>
+#include <string.h>
 
+#include <file/file_path.h>
 #include <retro_common_api.h>
+#include <retro_inline.h>
+#include <string/stdstring.h>
 
 RETRO_BEGIN_DECLS
+
+/* The autosave worker's own temporary: a SAVE_FILES on the main thread
+ * uses "<path>.tmp" and may run while the worker writes. The short one
+ * is no longer than that. */
+#define AUTOSAVE_TMP_SUFFIX ".auto.tmp"
+#define AUTOSAVE_TMP_SHORT  ".atm"
+
+/* The one @path has room for: 255 bytes a name and, on Windows,
+ * MAX_PATH. Bytes, as no fewer than the UTF-16 units a file system may
+ * count. */
+static INLINE const char *autosave_tmp_suffix(const char *path)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   if (strlen(path) + STRLEN_CONST(AUTOSAVE_TMP_SUFFIX) > 259)
+      return AUTOSAVE_TMP_SHORT;
+#endif
+   if (     strlen(path_basename_nocompression(path))
+         + STRLEN_CONST(AUTOSAVE_TMP_SUFFIX) > 255)
+      return AUTOSAVE_TMP_SHORT;
+   return AUTOSAVE_TMP_SUFFIX;
+}
 
 /* Main-thread SRAM scopes may nest; the outermost unlock publishes
  * a requested snapshot after core execution and post-frame updates. */

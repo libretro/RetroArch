@@ -495,7 +495,8 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
 /* takes the filename in manifest format, e.g. "config/retroarch.cfg" */
 static bool task_cloud_sync_should_ignore_file(const char *filename)
 {
-   size_t len;
+   const char *base;
+   size_t      len;
 
    if (string_starts_with(filename, "config/"))
    {
@@ -536,6 +537,17 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
    /* a save, state or disk index still being written, or left by one
     * that never finished (filestream_atomic_temp_name) */
    if (string_ends_with(filename, ".tmp"))
+       return true;
+
+   /* autosave's, where ".auto.tmp" makes a name longer than 255 bytes
+    * or, on Windows, a path, not known here (autosave_tmp_suffix) */
+   base = strrchr(filename, '/');
+   base = base ? base + 1 : filename;
+   if (     string_ends_with(base, ".atm")
+#ifndef _WIN32
+         && strlen(base) + STRLEN_CONST(".auto") > 255
+#endif
+      )
        return true;
 
    /* the old file an atomic write moved aside, or left by one that

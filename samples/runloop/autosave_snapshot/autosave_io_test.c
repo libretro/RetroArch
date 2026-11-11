@@ -47,6 +47,10 @@ retro_time_t cpu_features_get_time_usec(void);
 #define SAVE        "game.srm"
 #define WORKER_TEMP SAVE ".auto.tmp"
 #define CLOSE_TEMP  SAVE ".tmp"
+/* A save name with room for ".tmp" in a name's 255 bytes, and none
+ * for ".auto.tmp" */
+#define LONG_SAVE_LEN 250
+#define NAME_LEN_MAX  255
 #define BIG         8192
 
 static int failures;
@@ -247,6 +251,14 @@ static struct retro_vfs_file_handle *open_files[MAX_OPEN];
 static int64_t open_written[MAX_OPEN];
 static int64_t cut_at;
 static bool refuse_rename;
+/* Every open of the save's files for writing refused, as in a folder
+ * that takes no writes; the main thread's still counted */
+static bool unwritable;
+/* The save the test VFS watches and its temporaries: SAVE's, or a
+ * long-named lane's (long_save()) */
+static char save_name[NAME_LEN_MAX + 1]    = SAVE;
+static char worker_temp[NAME_LEN_MAX + 16] = WORKER_TEMP;
+static char close_temp[NAME_LEN_MAX + 16]  = CLOSE_TEMP;
 static unsigned write_opens;
 /* What reached the save, in order: each image's first byte. */
 static char put_log[16];
@@ -274,7 +286,7 @@ static void stall_here(int mode)
 
 static bool save_own(const char *path)
 {
-   return !strncmp(path_basename(path), SAVE, strlen(SAVE));
+   return !strncmp(path_basename(path), save_name, strlen(save_name));
 }
 
 static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
@@ -284,9 +296,22 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    struct retro_vfs_file_handle *h;
 #ifdef HAVE_THREADS
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && string_is_equal(path_basename(path), WORKER_TEMP))
+         && string_is_equal(path_basename(path), worker_temp))
       stall_here(2);
 #endif
+   if ((mode & RETRO_VFS_FILE_ACCESS_WRITE) && save_own(path))
+   {
+      bool refuse;
+      VFS_LOCK();
+      refuse = unwritable;
+#ifdef HAVE_THREADS
+      if (refuse && sthread_get_current_thread_id() == main_thread)
+         main_write_opens++;
+#endif
+      VFS_UNLOCK();
+      if (refuse)
+         return NULL;
+   }
    h = retro_vfs_file_open_impl(path, mode, hints);
    if (!h || !(mode & RETRO_VFS_FILE_ACCESS_WRITE) || !save_own(path))
       return h;
@@ -376,7 +401,7 @@ static int RETRO_CALLCONV test_rename(const char *old_path,
       put_log[put_num++] = (char)first;
    VFS_UNLOCK();
 #ifdef HAVE_THREADS
-   if (string_is_equal(path_basename(old_path), WORKER_TEMP))
+   if (string_is_equal(path_basename(old_path), worker_temp))
       stall_here(3);
    if (     sthread_get_current_thread_id() == main_thread
          && !ret && main_renamed)
@@ -395,7 +420,7 @@ static int RETRO_CALLCONV fat_get_mtime(const char *path, int64_t *mtime)
 {
    int ret;
 #ifdef HAVE_THREADS
-   if (string_is_equal(path_basename(path), SAVE))
+   if (string_is_equal(path_basename(path), save_name))
       stall_here(1);
 #endif
    ret = retro_vfs_get_mtime_impl(path, mtime);
@@ -437,8 +462,9 @@ static void use_test_vfs(bool on)
 static void set_vfs(int64_t cut, bool refuse)
 {
    VFS_LOCK();
-   cut_at        = cut;
-   refuse_rename = refuse;
+   cut_at             = cut;
+   refuse_rename      = refuse;
+   unwritable         = false;
    VFS_UNLOCK();
 }
 
@@ -550,11 +576,39 @@ static void clear_dir(const char *dir)
       dir_listing_free(list);
 }
 
+/* The lanes' save from here on: a name of @name_len bytes, or SAVE
+ * with 0. False where no such name can be made. */
+static bool long_save(size_t name_len)
+{
+   size_t len = 0;
+#ifdef _WIN32
+   /* Its path is past MAX_PATH first */
+   if (name_len)
+      return false;
+#endif
+   if (name_len)
+   {
+      len = name_len - STRLEN_CONST(".srm");
+      memset(save_name, 'g', len);
+   }
+   strlcpy(save_name + len, name_len ? ".srm" : SAVE,
+         sizeof(save_name) - len);
+   strlcpy(worker_temp, save_name, sizeof(worker_temp));
+   strlcat(worker_temp, name_len > NAME_LEN_MAX - STRLEN_CONST(".auto.tmp")
+         ? ".atm" : ".auto.tmp", sizeof(worker_temp));
+   strlcpy(close_temp, save_name, sizeof(close_temp));
+   strlcat(close_temp, ".tmp", sizeof(close_temp));
+   return true;
+}
+
 static void clean(void)
 {
    remove(SAVE);
    remove(WORKER_TEMP);
    remove(CLOSE_TEMP);
+   remove(save_name);
+   remove(worker_temp);
+   remove(close_temp);
    remove("game.rtc");
    clear_dir("backups");
    clear_dir("blk");
@@ -1404,6 +1458,32 @@ static bool requested(void)
          && retro_atomic_load_acquire_int(&slots[0]->snapshot_requested);
 }
 
+/* Where a stalled run's worker is */
+static void tell_worker(void)
+{
+   autosave_t *s = slots[0];
+   int in        = retro_atomic_load_acquire_int(&wait_entries)
+      - retro_atomic_load_acquire_int(&wait_leaves);
+   if (!s)
+      return;
+   VFS_LOCK();
+   put_log[put_num] = '\0';
+   fprintf(stderr, "   worker %s; asked %d, flush %#x %#x, "
+         "committing %d, main_gen %d, stall %d (%d), quit %d, exited %d, "
+         "written \"%s\"\n",
+         in ? "in a wait" : "in no wait",
+         retro_atomic_load_acquire_int(&s->snapshot_requested),
+         (unsigned)retro_atomic_load_acquire_int(&s->flush[0]),
+         (unsigned)retro_atomic_load_acquire_int(&s->flush[1]),
+         retro_atomic_load_acquire_int(&s->committing),
+         retro_atomic_load_acquire_int(&s->main_gen),
+         retro_atomic_load_acquire_int(&stall_mode),
+         retro_atomic_load_acquire_int(&stalled),
+         retro_atomic_load_acquire_int(&s->quit),
+         retro_atomic_load_acquire_int(&s->exited), put_log);
+   VFS_UNLOCK();
+}
+
 /* The worker asks before it waits, so its wait's entry wakes this
  * however busy the machine is. The bound only ends a stalled run: a
  * minute with no worker wait at all. */
@@ -1423,6 +1503,7 @@ static void wait_requested(void)
       else if (++idle >= 60)
       {
          CHECK(0, "snapshot request timed out");
+         tell_worker();
          return;
       }
    }
@@ -1453,7 +1534,7 @@ static void start_at(const char *path, void *ram, size_t len,
 
 static void start(void *ram, size_t len, bool compress)
 {
-   start_at(SAVE, ram, len, compress);
+   start_at(save_name, ram, len, compress);
 }
 
 static void stop(void)
@@ -1581,12 +1662,12 @@ static void lane_state_load_copy_worker(void)
 static void flush_lane_begin(const void *disk, void *ram)
 {
    clean();
-   put(SAVE, disk, BIG);
+   put(save_name, disk, BIG);
    memset(ram, 0, BIG);
    core_data = ram;
    core_size = BIG;
    path_init_savefile_new();
-   path_init_savefile_rtc(SAVE);
+   path_init_savefile_rtc(save_name);
    CHECK(event_load_save_files(false), "flush lane: no load");
    use_test_vfs(true);
    main_thread      = sthread_get_current_thread_id();
@@ -1621,7 +1702,7 @@ static void start_parked_at(const char *path, void *ram)
 
 static void start_parked(void *ram)
 {
-   start_parked_at(SAVE, ram);
+   start_parked_at(save_name, ram);
 }
 
 /* With a worker and FAT mtimes: the worker's stat after its own
@@ -2711,6 +2792,212 @@ static void lane_resized_paid_dropped(void)
             "resized_paid: a write that was made told as failed");
       flush_lane_end();
    }
+}
+
+/* The worker stopped in a write. */
+static bool wait_parked(void)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&stalled))
+         return true;
+      retro_sleep(1);
+   }
+   return false;
+}
+
+/* Until the worker asks for a copy. It asks before it takes a flush:
+ * until that is written too. */
+static bool serve_until_requested(void)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (     retro_atomic_load_acquire_int(&slots[0]->snapshot_requested)
+            && !autosave_flush_waiting(slots[0]))
+         return true;
+      retro_sleep(1);
+   }
+   return false;
+}
+
+/* A save name with no room for ".auto.tmp": the worker writes it through
+ * ".atm", the frame loop nothing. A suspend's write beside it is not
+ * torn, stays the last, and takes neither a notice nor a copy. */
+static void lane_long_name(void)
+{
+   static unsigned char disk[BIG], ram[BIG], s1[BIG], s3[BIG], m5[BIG];
+
+   fill_id(disk, BIG, 81, 'D');
+   fill_id(s1, BIG, 82, 'A');
+   fill_id(s3, BIG, 83, 'C');
+   fill_id(m5, BIG, 84, 'F');
+   if (!long_save(LONG_SAVE_LEN))
+      return;
+   flush_lane_begin(disk, ram);
+   start(ram, BIG, false);
+
+   synced_writes = 0;
+   memcpy(ram, s1, BIG);
+   autosave_check();
+   wait_requested();
+   CHECK(holds(save_name, s1, BIG),
+         "long name: not written without another check");
+   CHECK(main_write_opens == 0 && synced_writes == 0,
+         "long name: written in the frame loop");
+   CHECK(!exists(worker_temp) && !exists(close_temp),
+         "long name: a temporary left");
+
+   memcpy(ram, s3, BIG);
+   stall(2);
+   autosave_check();
+   CHECK(wait_parked(), "long name: the worker did not stop");
+   memcpy(ram, m5, BIG);
+   event_save_files(true, false, true, true, NULL, NULL);
+   CHECK(holds(save_name, m5, BIG),
+         "long name: the suspend's write not made");
+   stall(0);
+   CHECK(serve_until_requested(), "long name: the worker did not ask again");
+   autosave_check();
+   wait_requested();
+   CHECK(holds(save_name, m5, BIG), "long name: the suspend's write lost");
+   CHECK(!copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "long name: a write of its own taken for another program's");
+   CHECK(!notice_num, "long name: told");
+   CHECK(!exists(worker_temp) && !exists(close_temp),
+         "long name: a temporary left");
+   flush_lane_end();
+   long_save(0);
+}
+
+/* A write of a long-named save that stops part-way, as at a full disk:
+ * the save keeps its old image, by the worker and at a close, and takes
+ * the new one once there is room. From 252 bytes no temporary fits: the
+ * save is not written, which is told. */
+static void lane_long_name_cut(void)
+{
+   static const unsigned lens[] = { 246, 247, 250, 251, 252, 255 };
+   static unsigned char disk[BIG], ram[BIG];
+   char msg[96];
+   unsigned i, close;
+
+   fill_id(disk, BIG, 85, 'D');
+   for (i = 0; i < 2 * ARRAY_SIZE(lens); i++)
+   {
+      unsigned len = lens[i / 2];
+      unsigned n;
+      close        = i & 1;
+      if (!long_save(len))
+         break;
+      flush_lane_begin(disk, ram);
+      start(ram, BIG, false);
+      if (close)
+         stop();
+      set_vfs(BIG / 4, false);
+      fill_id(ram, BIG, 86, 'A');
+      for (n = 0; n < 2; n++)
+      {
+         if (close)
+            event_save_files(true, false, true, true, NULL, NULL);
+         else
+         {
+            autosave_check();
+            CHECK(serve_until_requested(), "long name cut: no answer");
+            /* Where a failed write is told */
+            autosave_check();
+            CHECK(serve_until_requested(), "long name cut: no answer");
+         }
+         snprintf(msg, sizeof(msg), "long name cut: %u bytes, %s: %s", len,
+               close ? "close" : "autosave",
+               n ? "not as it should be with room again"
+                 : "the old save not kept");
+         CHECK(holds(save_name, n && len < 252 ? ram : disk, BIG), msg);
+         if (!n)
+         {
+            snprintf(msg, sizeof(msg), "long name cut: %u bytes, %s: "
+                  "not told", len, close ? "close" : "autosave");
+            CHECK(notice_num, msg);
+         }
+         CHECK(!exists(worker_temp) && !exists(close_temp),
+               "long name cut: a temporary left");
+         set_vfs(0, false);
+      }
+      if (close)
+         start(ram, BIG, false);
+      flush_lane_end();
+   }
+   long_save(0);
+}
+
+/* A save folder that takes no writes (no write access, a read-only or
+ * lost mount): the worker's writes fail as any other and are told; the
+ * main thread opens nothing for them. */
+static void lane_unwritable_folder(void)
+{
+   static unsigned char disk[BIG], ram[BIG], s1[BIG];
+
+   fill_id(disk, BIG, 111, 'D');
+   fill_id(s1, BIG, 112, 'A');
+   flush_lane_begin(disk, ram);
+   start(ram, BIG, false);
+   VFS_LOCK();
+   unwritable = true;
+   VFS_UNLOCK();
+
+   memcpy(ram, s1, BIG);
+   autosave_check();
+   CHECK(serve_until_requested(), "unwritable: the worker did not ask again");
+   autosave_check();
+   CHECK(serve_until_requested(), "unwritable: the worker did not ask again");
+   CHECK(main_write_opens == 0, "unwritable: the main thread opened the save");
+   CHECK(holds(SAVE, disk, BIG), "unwritable: the save changed");
+   CHECK(notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 1,
+         "unwritable: not told once");
+   flush_lane_end();
+}
+
+/* At a quit: state loads' images of a long-named save queued when
+ * the main thread joins the worker are written by it, in order; none
+ * goes to a recovery file. */
+static void lane_long_name_at_quit(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], p2[BIG], l1[BIG];
+   char newest[PATH_MAX_LENGTH];
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   fill_id(disk, BIG, 94, 'D');
+   fill_id(p1, BIG, 95, 'P');
+   fill_id(p2, BIG, 96, 'Q');
+   fill_id(l1, BIG, 97, 'L');
+   if (!long_save(LONG_SAVE_LEN))
+      return;
+   flush_lane_begin(disk, ram);
+   start_parked(ram);
+   memcpy(ram, p1, BIG);
+   event_flush_save_files(true, false, bsl);
+   memcpy(ram, p2, BIG);
+   event_flush_save_files(true, false, bsl);
+   memcpy(ram, l1, BIG);
+   autosave_check();
+
+   stop();
+   CHECK(holds(save_name, p2, BIG),
+         "long name at quit: the newest not written");
+   CHECK(written_in_order("PQ"), "long name at quit: not those in order");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 1 && holds(newest, p1, BIG),
+         "long name at quit: the first image is not in a copy");
+   CHECK(quiet(), "long name at quit: a recovery file, notice or warning");
+   CHECK(!exists(worker_temp) && !exists(close_temp),
+         "long name at quit: a temporary left");
+   gate_next = false;
+   gate_ec   = NULL;
+   set_vfs(0, false);
+   use_test_vfs(false);
+   path_deinit_savefile();
+   clean();
+   long_save(0);
 }
 
 /* Beside state loads, the worker parked: a flush of memory that
@@ -4865,6 +5152,9 @@ int main(void)
    lane_flush_points_worker();
    lane_suspend_race();
    lane_resized_write_landed_over();
+   lane_long_name();
+   lane_long_name_cut();
+   lane_long_name_at_quit();
    lane_flush_points_queue();
    lane_main_write_pays_waiting();
    lane_main_write_pays_landed();
@@ -4885,6 +5175,7 @@ int main(void)
    lane_retire_bounded();
    lane_no_join_running();
    lane_create_retry();
+   lane_unwritable_folder();
    lane_session_console_late();
    lane_resized_paid_dropped();
    slock_free(vfs_lock);
