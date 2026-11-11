@@ -10,6 +10,7 @@ on:
       - '!samples/**'
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
+      - 'samples/network/cloudsync_e2e/**'
       - '.github/workflows/Linux-core-signatures.yml'
     # ci_paths: end
   pull_request:
@@ -21,6 +22,7 @@ on:
       - '!samples/**'
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
+      - 'samples/network/cloudsync_e2e/**'
       - '.github/workflows/Linux-core-signatures.yml'
     # ci_paths: end
 
@@ -113,7 +115,7 @@ jobs:
   test-key: # The public test key compiled in, as real-binary tests build it
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential zlib1g-dev libfreetype-dev libsdl2-dev ccache
+      APT_PKGS: build-essential zlib1g-dev libfreetype-dev libsdl2-dev python3 ccache
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -170,6 +172,18 @@ jobs:
 
       - name: Build
         run: make -j$(nproc)
+
+      - name: A refused core on the command line, after the startup cloud sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C samples/network/cloudsync_e2e
+          # A [SKIP] fails this step: the build has the test key
+          timeout 300 make -C samples/network/cloudsync_e2e check \
+             RETROARCH=$PWD/retroarch \
+             RUN_ARGS="--lane cli_launch_untrusted_core" \
+             | tee /dev/stderr | grep '^\[PASS\]'
+          make -C samples/network/cloudsync_e2e clean
 
       - name: ccache statistics
         if: ${{ !cancelled() }}
