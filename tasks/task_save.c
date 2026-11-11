@@ -665,6 +665,24 @@ bool content_finish_tmp(const char *path, bool ok, bool sync)
    return ret == 0;
 }
 
+size_t content_write_target(char *s, size_t len, const char *path)
+{
+   const char *url = strstr(path, "://");
+   size_t _len     = strlcpy(s, path, len);
+   if (_len >= len)
+      return 0;
+   /* A share's or Android storage's, which Windows resolves as a
+    * relative path; not a drive's "C://" */
+   if (     url && url - path > 1
+         && strcspn(path, "/\\") == (size_t)(url - path) + 1)
+      return _len;
+   /* A resolved name cut to fit names another file: the path as given */
+   if (     path_resolve_realpath(s, len, true)
+         && (_len = strlen(s)) + 1 >= len)
+      _len = strlcpy(s, path, len);
+   return _len;
+}
+
 /**
  * task_save_handler_finished:
  * @task : the task to finish

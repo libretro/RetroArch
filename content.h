@@ -54,6 +54,10 @@ bool content_finish_tmp(const char *path, bool ok, bool sync);
 
 /* Save a ram state from memory to disk. */
 bool content_ram_state_to_file(const char *path);
+/* The file a write of @path replaces, into @s: a symbolic link's
+ * target, so the link stays. @path as given when it can't be
+ * resolved or is a URL ("smb://"). 0 when @path does not fit. */
+size_t content_write_target(char *s, size_t len, const char *path);
 
 /* Load a state from disk to memory. */
 bool content_load_state(const char* path, bool load_to_backup_buffer, bool autoload);

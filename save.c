@@ -90,7 +90,10 @@ struct autosave
    /* Worker only: main_gen of the last image written here */
    int put_gen;
    char *path;
+   /* The target and its autosave_tmp_suffix(), then the target:
+    * content_write_target() */
    char *tmp_path;
+   const char *target;
    /* Its file's session state; outlives the handle */
    struct save_file *file;
    /* Retired handles whose workers may not have ended yet */
@@ -454,8 +457,8 @@ static bool autosave_write(autosave_t *save, const void *image)
 
    if (in_place)
       return written;
-   ret = filestream_finish_atomic_suffix(save->path,
-         autosave_tmp_suffix(save->path), written, true);
+   ret = filestream_finish_atomic_suffix(save->target,
+         autosave_tmp_suffix(save->target), written, true);
    if (ret == 1)
       filestream_delete(save->tmp_path);
    return ret == 0;
@@ -762,6 +765,8 @@ static autosave_t *autosave_new(const char *path,
    size_t      path_len, suffix_len;
    const char *suffix;
    void       *buf               = NULL;
+   char       *target            = NULL;
+   const char *to                = path;
    autosave_t *handle            = (autosave_t*)malloc(sizeof(*handle));
    if (!handle)
       return NULL;
@@ -812,17 +817,25 @@ static autosave_t *autosave_new(const char *path,
       return NULL;
    }
 
-   path_len                      = strlen(path);
-   suffix                        = autosave_tmp_suffix(path);
+   if (     (target = (char*)malloc(PATH_MAX_LENGTH))
+         && content_write_target(target, PATH_MAX_LENGTH, path))
+      to = target;
+   path_len                      = strlen(to);
+   suffix                        = autosave_tmp_suffix(to);
    suffix_len                    = strlen(suffix) + 1;
-   if (!(handle->tmp_path = (char*)malloc(path_len + suffix_len)))
+   /* One block, freed as tmp_path */
+   if (!(handle->tmp_path = (char*)malloc(2 * path_len + suffix_len + 1)))
    {
+      free(target);
       free(handle->path);
       free(handle);
       return NULL;
    }
-   memcpy(handle->tmp_path, path, path_len);
+   memcpy(handle->tmp_path, to, path_len);
    memcpy(handle->tmp_path + path_len, suffix, suffix_len);
+   handle->target = handle->tmp_path + path_len + suffix_len;
+   memcpy(handle->tmp_path + path_len + suffix_len, to, path_len + 1);
+   free(target);
 
    /* At least a byte: malloc(0) may return NULL. */
    if (!(buf = malloc(len ? len : 1)))
@@ -1223,8 +1236,9 @@ static autosave_t *autosave_main_write(unsigned i)
 /* Main thread, before it writes the file of @handle itself: a state
  * load's image still in a slot is backed up from the image, oldest
  * first, as the worker would once it had written it. The slot is then
- * marked, unless a copy failed. */
-static void autosave_main_pay(autosave_t *handle, bool sync)
+ * marked. False when a copy failed: the file, which may hold that
+ * image with its copy not yet owed, must stay as it is. */
+static bool autosave_main_pay(autosave_t *handle, bool sync)
 {
    unsigned n;
    for (n = 0; n < 2; n++)
@@ -1252,7 +1266,7 @@ static void autosave_main_pay(autosave_t *handle, bool sync)
                   save_backups_reason_name((enum save_backup_reason)r));
       }
       if (r < SAVE_BACKUP_REASON_LAST)
-         continue;
+         return false;
       /* Retried when the worker takes the image; ends when it has
        * written it and owed the copies, which the file write makes. */
       while (     (w & AUTOSAVE_FLUSH_FULL)
@@ -1260,6 +1274,7 @@ static void autosave_main_pay(autosave_t *handle, bool sync)
                   (w & AUTOSAVE_FLUSH_BITS) | AUTOSAVE_FLUSH_PAID))
          w = retro_atomic_load_acquire_int(&handle->flush[slot]);
    }
+   return true;
 }
 
 /* Main thread, after autosave_main_pay() and before its own write of
@@ -1485,6 +1500,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    retro_ctx_memory_info_t mem_info;
    struct save_file *f;
    bool changed;
+   bool paid = true;
 #ifdef HAVE_THREADS
    bool landing       = false;
    autosave_t *handle;
@@ -1499,9 +1515,30 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       return false;
    f = save_file_get(slot);
 #ifdef HAVE_THREADS
-   handle = autosave_main_write(slot);
-   if (handle && copy)
-      autosave_main_pay(handle, sync);
+   /* Written in place (no rename): while its worker lives only the
+    * worker writes it, this image after its own and recovered if that
+    * fails. */
+   if (filestream_atomic_in_place(ram.path))
+   {
+      retro_ctx_memory_info_t live;
+      if ((handle = autosave_flushable(slot, &live)))
+      {
+         autosave_flush(handle, live.data, 0, false);
+         return true;
+      }
+      /* A worker of the old size still writing: the next check retires
+       * it, and its replacement writes this memory at once. A state
+       * load's image, which that memory won't hold, is recovered. */
+      if (autosave_main_write(slot))
+      {
+         if (flush)
+            save_file_recover(ram.path, mem_info.data, mem_info.size,
+                  sync);
+         return !flush;
+      }
+   }
+   else if ((handle = autosave_main_write(slot)) && copy)
+      paid = autosave_main_pay(handle, sync);
    landing = handle && autosave_may_land(handle);
 #endif
 
@@ -1553,8 +1590,9 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    }
 
    changed = save_file_changed(f, ram.path);
-   if (!save_file_pay(f, ram.path, mem_info.data, mem_info.size,
-            copy, sync))
+   if (     !paid
+         || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
+               copy, sync))
    {
       if (rewrite)
          save_files_unsynced = true;
@@ -1598,29 +1636,34 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    /* Write via a temporary file, so a crash or power loss mid-save
     * leaves the previous save intact instead of a truncated one; in
     * place where there is no rename (filestream_atomic_in_place()). */
+   {
+      bool written;
+      char *target   = (char*)malloc(PATH_MAX_LENGTH);
+      const char *to = target
+         && content_write_target(target, PATH_MAX_LENGTH, ram.path)
+         ? target : ram.path;
 #if defined(HAVE_COMPRESSION)
-   if (compress)
-   {
-      char tmp_path[PATH_MAX_LENGTH];
-      if (filestream_atomic_in_place(ram.path))
+      if (compress)
       {
-         if (!rzipstream_write_file(ram.path, mem_info.data, mem_info.size))
-            goto fail;
+         char tmp_path[PATH_MAX_LENGTH];
+         if (filestream_atomic_in_place(ram.path))
+            written = rzipstream_write_file(ram.path, mem_info.data,
+                  mem_info.size);
+         else
+            written =    filestream_atomic_temp_name(tmp_path,
+                           sizeof(tmp_path), to)
+                      && content_finish_tmp(to, rzipstream_write_file(
+                           tmp_path, mem_info.data, mem_info.size), sync);
       }
-      else if (     !filestream_atomic_temp_name(tmp_path,
-                        sizeof(tmp_path), ram.path)
-            || !content_finish_tmp(ram.path, rzipstream_write_file(
-                  tmp_path, mem_info.data, mem_info.size), sync))
-         goto fail;
-   }
-   else
+      else
 #endif
-   {
-      if (!(sync
+         written = sync
             ? filestream_write_file_atomic_synced(
-                  ram.path, mem_info.data, mem_info.size)
+                  to, mem_info.data, mem_info.size)
             : filestream_write_file_atomic(
-                  ram.path, mem_info.data, mem_info.size)))
+                  to, mem_info.data, mem_info.size);
+      free(target);
+      if (!written)
          goto fail;
    }
 
