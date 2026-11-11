@@ -789,6 +789,7 @@ void task_cloud_sync_set_paused(bool paused);
 bool task_cloud_sync_in_progress(void);
 void task_push_cloud_sync_resolve_keep_local(void);
 void task_push_cloud_sync_resolve_keep_server(void);
+void task_push_cloud_sync_upload_all(void);
 
 RETRO_END_DECLS
 
