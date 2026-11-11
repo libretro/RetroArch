@@ -85,7 +85,8 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
 # --wrap=retro_vfs_file_rename_impl and its synced twin so a lane can
 # refuse a rename, as a move across drives fails, and
 # --wrap=retro_vfs_file_sync_impl and retro_vfs_dir_sync_impl so it can
-# count the syncs.
+# count the syncs, and the opendir, mkdir and stat ones so it can count
+# what a thread does to folders.
 LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc \
            -Wl,--wrap=retro_vfs_file_rename_impl \
            -Wl,--wrap=retro_vfs_file_rename_synced_impl \
@@ -93,6 +94,9 @@ LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc \
            -Wl,--wrap=retro_vfs_file_read_impl \
            -Wl,--wrap=retro_vfs_file_size_impl \
            -Wl,--wrap=retro_vfs_dir_sync_impl \
+           -Wl,--wrap=retro_vfs_opendir_impl \
+           -Wl,--wrap=retro_vfs_mkdir_impl \
+           -Wl,--wrap=retro_vfs_stat_64_impl \
            -lpthread -lm
 
 # Extra flags for the caller; CFLAGS= on the command line would replace

@@ -60,9 +60,12 @@ static unsigned rolling_failures;
 } while (0)
 #ifdef HAVE_NETWORKING
 static bool allow_frame = true;
+static bool netplay_on;
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
 {
    (void)data;
+   if (state == RARCH_NETPLAY_CTL_IS_ENABLED)
+      return netplay_on;
    return state == RARCH_NETPLAY_CTL_PRE_FRAME ? allow_frame : false;
 }
 #endif
@@ -114,6 +117,8 @@ static retro_task_callback_t load_done;
 static bool load_refused;
 /* Load State on the Auto slot, rather than the auto-load */
 static bool manual_load;
+/* An entry slot's state, loaded instead of the .auto */
+static const char *entry_path;
 bool content_load_state_notify(const char *path, bool load_to_backup,
       bool autoload, retro_task_callback_t cb, void *user_data)
 {
@@ -122,7 +127,8 @@ bool content_load_state_notify(const char *path, bool load_to_backup,
       strlcpy(loaded_path, path_basename(path), sizeof(loaded_path));
       return filestream_exists(path);
    }
-   assert(strcmp(path, "test.auto") == 0);
+   assert(strcmp(path, "test.auto") == 0
+         || (entry_path && strcmp(path, entry_path) == 0));
    assert(!load_to_backup && autoload == !manual_load);
    (void)user_data;
    load_done = cb;
@@ -1046,6 +1052,81 @@ static void test_content_load_sweep(void)
    puts("content load sweep tests passed");
 }
 
+/* The close saves; the .auto is not the session's, so the writer sets
+ * the old one aside first (save_state_io_test, auto_state_policy) */
+static void policy_close(void)
+{
+   assert(runloop_state.auto_state_save_ready);
+   assert(   runloop_state.auto_state_wanted
+          && !runloop_state.auto_state_owned
+          && !runloop_state.auto_state_kept);
+   assert(command_event_save_auto_state() > 0 && auto_saves == 1);
+}
+
+/* auto_state_policy: an auto-load skipped by policy (an entry slot,
+ * netplay, hardcore) stops no automatic save. A replay's skip, not
+ * built here, is save_e2e's. */
+static void test_auto_state_policy(void)
+{
+   unsigned i;
+
+   reset(1, false);
+   entry_path = "test2.entry";
+   assert(filestream_write_file(entry_path, "e", 1));
+   runloop_state.entry_state_slot = 2;
+   runloop_content_saves_ready(&runloop_state);
+   assert(loads == 1 && runloop_state.entry_state_slot == 2);
+   policy_close();
+   filestream_delete(entry_path);
+   entry_path = NULL;
+#ifdef HAVE_NETWORKING
+   reset(1, false);
+   netplay_on = true;
+   runloop_content_saves_ready(&runloop_state);
+   assert(loads == 0);
+   policy_close();
+   netplay_on = false;
+#endif
+#ifdef HAVE_CHEEVOS
+   reset(1, false);
+   test_settings.bools.cheevos_enable               = true;
+   test_settings.bools.cheevos_hardcore_mode_enable = true;
+   runloop_content_saves_ready(&runloop_state);
+   assert(loads == 0);
+   policy_close();
+   /* on by the deferred auto-load */
+   reset(3, true);
+   runloop_content_saves_ready(&runloop_state);
+   hardcore = true;
+   for (i = 0; i < 3; i++)
+   {
+      core_run();
+      runloop_load_deferred_auto_state();
+   }
+   assert(loads == 0);
+   policy_close();
+   hardcore = false;
+#endif
+   (void)i;
+
+   /* a failed load, or Auto Load State off: the close saves */
+   reset(1, false);
+   runloop_content_saves_ready(&runloop_state);
+   load_finished("failed");
+   assert(command_event_save_auto_state() > 0 && auto_saves == 1);
+   reset(1, false);
+   test_settings.bools.savestate_auto_load = false;
+   entry_path = "test2.entry";
+   assert(filestream_write_file(entry_path, "e", 1));
+   runloop_state.entry_state_slot = 2;
+   runloop_content_saves_ready(&runloop_state);
+   assert(loads == 1);
+   assert(command_event_save_auto_state() > 0 && auto_saves == 1);
+   filestream_delete(entry_path);
+   entry_path = NULL;
+   puts("auto-state policy tests passed");
+}
+
 static void test_auto_slot_owned(void)
 {
    reset(0, false);
@@ -1505,6 +1586,7 @@ int main(void)
    test_replay_slots();
    test_replay_prune_unlisted();
    test_auto_slot_owned();
+   test_auto_state_policy();
    test_auto_state_order();
    test_content_load_sweep();
    test_suspend_slot();
