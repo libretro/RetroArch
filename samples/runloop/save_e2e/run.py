@@ -1796,8 +1796,76 @@ def lane_unload_bypass_after_held(args, n):
         info='display_name = "save_e2e"\nsavestate = "false"\n')
 
 
+def lane_symlink_save_kept(args, n):
+    """A .srm and a .state1 that are links to files in another folder:
+    an autosave, a state save and the close write the files they point
+    to, and the links stay."""
+    r = Run(args.run_dir, 'symlink_save_kept-%d' % n)
+    port = free_port()
+    shared = r.dir / 'shared'
+    shared.mkdir()
+    srm, state = shared / 'real.srm', shared / 'real.state1'
+    srm.write_bytes(pattern(91))
+    state.write_bytes(b'OLD STATE')
+    link_state = r.dir / 'states' / 'game.state1'
+    os.symlink(srm, r.srm)
+    os.symlink(state, link_state)
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
+                   savestate_file_compression='false',
+                   savestate_thumbnail_enable='false',
+                   sort_savestates_enable='false',
+                   sort_savestates_by_content_enable='false')
+    env = r.env(SAVE_E2E_TOUCHES='30:92,1000:93', SAVE_E2E_FRAME_MS=10)
+    r.start(args, cfg, 1000000000, env)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    failures = []
+
+    def holds(path, data, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline and r.proc.poll() is None:
+            if path.exists() and data in path.read_bytes():
+                return True
+            time.sleep(0.05)
+        return path.exists() and data in path.read_bytes()
+
+    def send(cmd):
+        sock.sendto(cmd, ('127.0.0.1', port))
+
+    check(failures, r.wait_for(r.dir / 'touched-92'), 'no first touch')
+    check(failures, holds(srm, pattern(92)), 'the autosave missed the target')
+    check(failures, r.srm.is_symlink(), 'the autosave replaced the .srm link')
+    send(b'STATE_SLOT_PLUS')
+    time.sleep(0.3)
+    send(b'SAVE_STATE')
+    check(failures, holds(state, pattern(92)),
+          'the state save missed the target')
+    check(failures, link_state.is_symlink(),
+          'the state save replaced the .state1 link')
+    check(failures, r.wait_for(r.dir / 'touched-93'), 'no second touch')
+    send(b'QUIT')
+    rc = r.wait(60)
+    sock.close()
+    log = log_text(r)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, r.srm.is_symlink() and link_state.is_symlink(),
+          'a link was replaced at the close')
+    check(failures, srm.read_bytes() == pattern(93),
+          'the close did not write the target')
+    for d in (r.saves, r.dir / 'states', shared):
+        check(failures, not [p for p in d.iterdir()
+                             if p.name.endswith('.tmp')],
+              'a temp was left in %s' % d.name)
+    rec = r.dir / 'config' / 'recovery'
+    check(failures, not rec.is_dir() or not any(rec.rglob('*')),
+          'a recovery file was made')
+    check(failures, 'Unsaved progress' not in log
+          and "Couldn't" not in log, 'a failure notice')
+    return r, failures
+
+
 LANES = {
     'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
+    'symlink_save_kept': lane_symlink_save_kept,
     'autosave_full_disk': lane_autosave_full_disk,
     'autosave_kill_mid_write': lane_autosave_kill_mid_write,
     'no_rewrite_at_launch': lane_no_rewrite_at_launch,
@@ -1846,7 +1914,7 @@ HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
-               'owed_copy_fails_then_kill',
+               'symlink_save_kept', 'owed_copy_fails_then_kill',
                'no_rewrite_at_launch', 'unreadable_backed_up',
                'explicit_save_copies', 'folder_check_each_load',
                'folder_check_override', 'folder_off_recovers',
