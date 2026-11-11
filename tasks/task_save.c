@@ -2319,6 +2319,7 @@ static void save_state_cb(retro_task_t *task,
    if ((state->flags & SAVE_TASK_FLAG_AUTO_ASIDE) && !error)
    {
       runloop_state_get_ptr()->auto_state_owned = true;
+      runloop_state_get_ptr()->auto_state_kept  = true;
       if (state->held)
          content_auto_state_keep(state->path);
    }
@@ -2639,6 +2640,7 @@ typedef struct
    char held[PATH_MAX_LENGTH];
    char made[PATH_MAX_LENGTH];
    char compared[PATH_MAX_LENGTH];
+   char recovery[2][PATH_MAX_LENGTH]; /* where no name fits in dir */
 } auto_state_keep_t;
 
 /* How old an unsynced copy is before it is taken to be on the disk */
@@ -2670,6 +2672,11 @@ static void auto_state_keep_close(auto_state_keep_t *keep)
  * False when none is left. */
 static bool auto_state_keep_begin(auto_state_keep_t *keep)
 {
+   /* Where the set-aside went: off the main thread, it lists them */
+   if (!keep->n)
+      save_backups_recovery_pick(keep->dir, sizeof(keep->dir),
+            keep->recovery[0], keep->recovery[1], keep->path, keep->core,
+            SAVE_BACKUP_NOT_LOADED);
    while (++keep->n <= SAVE_BACKUPS_HELD_MAX)
       if (     save_backups_held_name(keep->held, sizeof(keep->held),
                   keep->path, keep->n)
@@ -3000,6 +3007,10 @@ void content_auto_state_keep(const char *path)
       memcpy(keep->core, core, core_len);
    strlcpy(keep->path, path, sizeof(keep->path));
    attr.i = 0;
+   save_backups_recovery_folder(keep->recovery[0],
+         sizeof(keep->recovery[0]), path, false);
+   save_backups_recovery_folder(keep->recovery[1],
+         sizeof(keep->recovery[1]), path, true);
    if (save_backups_dir(keep->dir, sizeof(keep->dir), path))
    {
       if (!auto_state_keep_tasks)
@@ -3076,10 +3087,37 @@ static void content_auto_state_unhold(const char *path, unsigned n,
    runloop_state_get_ptr()->auto_state_owned = false;
 }
 
-/* Moves @path to the backups, its copy's name into @moved; across
- * drives holds it beside itself, as @held, until a task copies it
- * there. @sync: a move or copy into the backups is on the disk before
- * the slot's folder is. Files only, for any thread. */
+/* content_auto_state_move_aside() into @dir, of PATH_MAX_LENGTH and
+ * as much again after it. */
+static enum save_backup_result content_auto_state_move_into(char *dir,
+      const char *path, unsigned *held, char *moved, size_t len, bool sync)
+{
+   /* A rename, else held for a task, else an unsynced copy the new
+    * state's rename replaces: no synced copy inside the frame. */
+   enum save_backup_result result = save_backups_move_begin(dir, path,
+         NULL, SAVE_BACKUP_NOT_LOADED, dir + PATH_MAX_LENGTH,
+         PATH_MAX_LENGTH, NULL, NULL, NULL);
+   if (result == SAVE_BACKUP_MADE)
+   {
+      if (len)
+         strlcpy(moved, dir + PATH_MAX_LENGTH, len);
+      if (sync)
+         retro_vfs_dir_sync_impl(dir);
+   }
+   else if (     result == SAVE_BACKUP_COPY_OWED
+         && content_auto_state_hold(path, held))
+      result = SAVE_BACKUP_MADE;
+   else
+      result = save_backups_copy_to(dir, path, NULL,
+            SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
+   return result;
+}
+
+/* Moves @path to the backups, or where no name fits there to its
+ * recovery folder, its copy's name into @moved; across drives holds it
+ * beside itself, as @held, until a task copies it there. @sync: a move
+ * or copy into the backups is on the disk before the slot's folder is.
+ * Files only, for any thread. */
 static bool content_auto_state_move_aside(const char *path, unsigned *held,
       char *moved, size_t len, bool sync)
 {
@@ -3087,27 +3125,14 @@ static bool content_auto_state_move_aside(const char *path, unsigned *held,
    char *dir = (char*)malloc(2 * PATH_MAX_LENGTH);
    if (len)
       moved[0] = '\0';
-   /* A rename, else held for a task, else an unsynced copy the new
-    * state's rename replaces: no synced copy inside the frame. */
    if (dir && save_backups_dir(dir, PATH_MAX_LENGTH, path))
-   {
-      result = save_backups_move_begin(dir, path, NULL,
-            SAVE_BACKUP_NOT_LOADED, dir + PATH_MAX_LENGTH,
-            PATH_MAX_LENGTH, NULL, NULL, NULL);
-      if (result == SAVE_BACKUP_MADE)
-      {
-         if (len)
-            strlcpy(moved, dir + PATH_MAX_LENGTH, len);
-         if (sync)
-            retro_vfs_dir_sync_impl(dir);
-      }
-      else if (     result == SAVE_BACKUP_COPY_OWED
-            && content_auto_state_hold(path, held))
-         result = SAVE_BACKUP_MADE;
-      else
-         result = save_backups_copy_to(dir, path, NULL,
-               SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
-   }
+      result = content_auto_state_move_into(dir, path, held, moved, len,
+            sync);
+   if (     result != SAVE_BACKUP_MADE && dir
+         && save_backups_recovery_dir(dir, PATH_MAX_LENGTH, path, NULL,
+            SAVE_BACKUP_NOT_LOADED))
+      result = content_auto_state_move_into(dir, path, held, moved, len,
+            sync);
    free(dir);
    if (result != SAVE_BACKUP_MADE)
    {
@@ -3118,11 +3143,41 @@ static bool content_auto_state_move_aside(const char *path, unsigned *held,
    return true;
 }
 
-/* An .auto the session wanted and did not load (load failed, hardcore,
- * netplay, a replay, an entry slot) goes to the backups before the
- * first write over it: held as @held, or moved as @moved. */
-static bool content_auto_state_set_aside(const char *path, unsigned *held,
-      char *moved, size_t len, bool sync)
+/* Copies @path to the backups, or where no name fits there to its
+ * recovery folder. Files only, for any thread. */
+static bool content_auto_state_copy_aside(const char *path, bool sync)
+{
+   enum save_backup_result result = SAVE_BACKUP_FAILED;
+   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   if (dir && save_backups_dir(dir, PATH_MAX_LENGTH, path))
+      result = save_backups_copy_to(dir, path, NULL,
+            SAVE_BACKUP_PREVIOUS_SESSION, NULL, 0, sync);
+   if (     result == SAVE_BACKUP_FAILED && dir
+         && save_backups_recovery_dir(dir, PATH_MAX_LENGTH, path, NULL,
+            SAVE_BACKUP_PREVIOUS_SESSION))
+      result = save_backups_copy_to(dir, path, NULL,
+            SAVE_BACKUP_PREVIOUS_SESSION, NULL, 0, sync);
+   free(dir);
+   return result != SAVE_BACKUP_FAILED;
+}
+
+/* @path holds @data: size first, then bytes. */
+static bool content_auto_state_same(const char *path, const void *data,
+      size_t len)
+{
+#if defined(HAVE_COMPRESSION)
+   return rzipstream_matches_buf(path, data, len);
+#else
+   return filestream_matches_buf(path, data, len);
+#endif
+}
+
+/* With auto load on, an .auto that is not the session's (its load was
+ * skipped or failed, or an undo let go of it) goes to the backups before
+ * the first write over it: held as @held, or moved as @moved. @data is
+ * the state about to be written. */
+static bool content_auto_state_set_aside(const char *path, const void *data,
+      size_t data_len, unsigned *held, char *moved, size_t len, bool sync)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    settings_t *settings        = config_get_ptr();
@@ -3134,6 +3189,18 @@ static bool content_auto_state_set_aside(const char *path, unsigned *held,
          && !content_auto_state_move_aside(path, held, moved, len, sync))
       return false;
    runloop_st->auto_state_owned = true;
+   /* A load the core reported and ignored leaves the old one only on
+    * disk: a copy before the session's first automatic save over it,
+    * unless it holds that state */
+   if (     !runloop_st->auto_state_kept
+         && !content_auto_state_same(path, data, data_len)
+         && !content_auto_state_copy_aside(path, sync))
+   {
+      RARCH_ERR("[State] Could not keep \"%s\": not saving over it.\n",
+            path);
+      return false;
+   }
+   runloop_st->auto_state_kept  = true;
    return true;
 }
 
@@ -3231,12 +3298,6 @@ static bool content_auto_state_write(const char *path, bool closing)
    /* A failed close (rzip's last chunk, a full disk) is a failed save. */
    _close_ret = intfstream_close(file);
    free(file);
-   /* Kept for a recovery file at a close only */
-   if (!closing)
-   {
-      free(serial_data);
-      serial_data = NULL;
-   }
 
    /* No room to record a move: one could not be put back. At a close
     * the new one is synced before the old one moves, as Save State. */
@@ -3244,9 +3305,15 @@ static bool content_auto_state_write(const char *path, bool closing)
    if (     _close_ret == 0
          && (   !moved
              || (closing && !content_sync_file(tmp_path))
-             || !content_auto_state_set_aside(path, &held, moved,
-               PATH_MAX_LENGTH, closing)))
+             || !content_auto_state_set_aside(path, serial_data, _len,
+               &held, moved, PATH_MAX_LENGTH, closing)))
       _close_ret = -1;
+   /* Kept for a recovery file at a close only */
+   if (!closing)
+   {
+      free(serial_data);
+      serial_data = NULL;
+   }
    if (!content_finish_state_tmp(path, tmp_path, suffix, _close_ret == 0,
             closing))
    {
@@ -3891,6 +3958,7 @@ bool content_ram_state_to_file(const char *path, bool sync)
          if (aside)
          {
             runloop_state_get_ptr()->auto_state_owned = true;
+            runloop_state_get_ptr()->auto_state_kept  = true;
             if (held)
                content_auto_state_keep(path);
          }

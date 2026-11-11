@@ -859,7 +859,9 @@ jobs:
              --lane unload_override_kept \
              --lane unload_override_after_held \
              --lane unload_bypass_after_held \
-             --lane symlink_save_kept \
+             --lane auto_load_ignored --lane auto_state_same \
+             --lane auto_state_policy \
+             --lane content_switch_auto_save --lane symlink_save_kept \
              --lane owed_copy_fails_then_kill
           make -C samples/runloop/save_e2e clean
 

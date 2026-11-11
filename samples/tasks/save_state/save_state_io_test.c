@@ -131,6 +131,7 @@
 
 #include <retro_common_api.h>
 #include <compat/strl.h>
+#include <encodings/crc32.h>
 #include <queues/message_queue.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
@@ -139,6 +140,7 @@
 #include <string/stdstring.h>
 #include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
+#include <rthreads/rthreads.h>
 
 #include "../../../content.h"
 #include "../../../configuration.h"
@@ -572,6 +574,11 @@ static int      refuse_renames;
 static unsigned file_syncs;
 /* The next temp move in waits here: 1 armed, 2 waiting, 0 let go */
 static int      hold_temp_move;
+/* Set: at the first rename of a temp over it, how many "not-loaded"
+ * copies holding "old" its backups have; -1 before */
+static const char *land_watch;
+static int         land_kept;
+static unsigned auto_backups(const char *auto_path, const char *want);
 /* Holds or refuses a rename as the lane asks; false to refuse */
 static bool rename_allowed(const char *old_path, const char *new_path)
 {
@@ -592,6 +599,9 @@ static bool rename_allowed(const char *old_path, const char *new_path)
          || ((refuse & REFUSE_FINISH) && !into &&  temp)
          || ((refuse & REFUSE_BACK)   && !into && (held || out)))
       return false;
+   if (land_watch && land_kept < 0 && temp
+         && string_ends_with(new_path, land_watch))
+      land_kept = (int)auto_backups(land_watch, "old");
    return true;
 }
 int __real_retro_vfs_file_rename_impl(const char *old_path,
@@ -699,6 +709,48 @@ int64_t __wrap_retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream
    if (keep_read_injected(stream) && keep_read_fault == KEEP_READ_UNKNOWN_SIZE)
       return -1;
    return __real_retro_vfs_file_size_impl(stream);
+}
+
+/* Listings, mkdirs and stats made on the thread fs_watch() started */
+static int       fs_watching;
+static uintptr_t fs_watcher;
+static unsigned  fs_calls;
+static void fs_count(void)
+{
+   if (     __atomic_load_n(&fs_watching, __ATOMIC_ACQUIRE)
+         && sthread_get_current_thread_id() == fs_watcher)
+      fs_calls++;
+}
+/* Starts counting on this thread; stopped, returns the count */
+static unsigned fs_watch(bool on)
+{
+   if (on)
+   {
+      fs_calls   = 0;
+      fs_watcher = sthread_get_current_thread_id();
+   }
+   __atomic_store_n(&fs_watching, on, __ATOMIC_RELEASE);
+   return fs_calls;
+}
+libretro_vfs_implementation_dir *__real_retro_vfs_opendir_impl(
+      const char *dir, bool include_hidden);
+libretro_vfs_implementation_dir *__wrap_retro_vfs_opendir_impl(
+      const char *dir, bool include_hidden)
+{
+   fs_count();
+   return __real_retro_vfs_opendir_impl(dir, include_hidden);
+}
+int __real_retro_vfs_mkdir_impl(const char *dir);
+int __wrap_retro_vfs_mkdir_impl(const char *dir)
+{
+   fs_count();
+   return __real_retro_vfs_mkdir_impl(dir);
+}
+int __real_retro_vfs_stat_64_impl(const char *path, int64_t *size);
+int __wrap_retro_vfs_stat_64_impl(const char *path, int64_t *size)
+{
+   fs_count();
+   return __real_retro_vfs_stat_64_impl(path, size);
 }
 
 static void frontend_reset(void)
@@ -2845,16 +2897,14 @@ static void test_writes_counted(void)
  * an .auto the session wanted and did not load goes to the backups
  * before the first write over it.
  * ----------------------------------------------------------------- */
-/* NULL @want: any content */
-static unsigned auto_backups(const char *auto_path, const char *want)
+/* Not-loaded copies in @dir holding @want; NULL @want: any content */
+static unsigned auto_backups_in(const char *dir, const char *want,
+      enum save_backup_reason reason)
 {
-   char dir[PATH_MAX_LENGTH];
    unsigned i, n = 0;
    struct dir_listing *list;
    struct save_backup_name name;
 
-   if (!save_backups_dir(dir, sizeof(dir), auto_path))
-      return 0;
    if (!(list = dir_paths_new(dir, NULL, false, true, false, false)))
       return 0;
    for (i = 0; i < list->size; i++)
@@ -2862,7 +2912,7 @@ static unsigned auto_backups(const char *auto_path, const char *want)
       void   *data = NULL;
       int64_t len  = 0;
       if (     save_backups_parse(path_basename(list->entries[i].name), &name)
-            && name.reason == SAVE_BACKUP_NOT_LOADED
+            && name.reason == reason
             && (  !want
                || (  filestream_read_file(list->entries[i].name, &data, &len)
                   && len == (int64_t)strlen(want)
@@ -2872,6 +2922,22 @@ static unsigned auto_backups(const char *auto_path, const char *want)
    }
    dir_listing_free(list);
    return n;
+}
+
+static unsigned auto_backups(const char *auto_path, const char *want)
+{
+   char dir[PATH_MAX_LENGTH];
+   if (!save_backups_dir(dir, sizeof(dir), auto_path))
+      return 0;
+   return auto_backups_in(dir, want, SAVE_BACKUP_NOT_LOADED);
+}
+
+static unsigned session_backups(const char *auto_path, const char *want)
+{
+   char dir[PATH_MAX_LENGTH];
+   if (!save_backups_dir(dir, sizeof(dir), auto_path))
+      return 0;
+   return auto_backups_in(dir, want, SAVE_BACKUP_PREVIOUS_SESSION);
 }
 
 static void auto_state_clear(const char *dir)
@@ -2956,19 +3022,37 @@ static void test_auto_state(void)
        "auto state: turned on, once a session");
    stub_settings.bools.savestate_auto_load = false;
 
-   /* loaded, or Auto Load State off: written over as it is */
+   /* loaded (the core may have ignored it), or Auto Load State off:
+    * copied before the session's first automatic save over it */
    auto_state_clear(dir);
    retro_vfs_mkdir_impl(dir);
    stub_runloop.auto_state_owned = false;
    stub_runloop.auto_state_wanted = false;
+   stub_runloop.auto_state_kept  = false;
    filestream_write_file(path, "old", 3);
-   okf(content_auto_save_state(path) && auto_backups(path, "old") == 0,
-       "auto state: no copy without Auto Load State");
+   okf(content_auto_save_state(path) && session_backups(path, "old") == 1
+         && auto_backups(path, NULL) == 0,
+       "auto state: copied without Auto Load State");
    stub_runloop.auto_state_owned = true;
    stub_runloop.auto_state_wanted = true;
-   filestream_write_file(path, "old", 3);
-   okf(content_auto_save_state(path) && auto_backups(path, "old") == 0,
-       "auto state: no copy of the one loaded");
+   stub_runloop.auto_state_kept  = false;
+   filestream_write_file(path, "old2", 4);
+   okf(content_auto_save_state(path) && session_backups(path, "old2") == 1,
+       "auto state: the one loaded is copied");
+   filestream_write_file(path, "old3", 4);
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2,
+       "auto state: the one loaded, once a session");
+   stub_runloop.auto_state_kept  = false;
+   filestream_write_file(path, "old2", 4);
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2,
+       "auto state: the one loaded, not when a copy holds it");
+   stub_runloop.auto_state_kept  = false;
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2
+         && stub_runloop.auto_state_kept,
+       "auto state: not when it holds the state written");
+   filestream_write_file(path, "old4", 4);
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2,
+       "auto state: none later in a session it held the state");
 
    /* no backups folder to keep it in: the unloaded one stays */
    auto_state_clear(dir);
@@ -2978,9 +3062,88 @@ static void test_auto_state(void)
    filestream_write_file(path, "old", 3);
    okf(!content_auto_save_state(path) && file_size(path) == 3,
        "auto state: not kept, not written over");
+   stub_runloop.auto_state_owned = true;
+   stub_runloop.auto_state_kept  = false;
+   okf(!content_auto_save_state(path) && file_size(path) == 3,
+       "auto state: the one loaded not kept, not written over");
 
    auto_state_clear(dir);
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void deep_rm(const char *dir)
+{
+   unsigned i;
+   struct dir_listing *list = dir_paths_new(dir, NULL, true, true, false,
+         false);
+   for (i = 0; list && i < list->size; i++)
+   {
+      if (path_is_directory(list->entries[i].name))
+         deep_rm(list->entries[i].name);
+      else
+         filestream_delete(list->entries[i].name);
+   }
+   if (list)
+      dir_listing_free(list);
+   path_rmdir(dir);
+}
+
+/* auto_not_loaded_no_room: an .auto so deep that no copy name fits in
+ * its backups is set aside in its own folder in <config>/recovery */
+static void test_auto_state_no_room(void)
+{
+   unsigned k;
+   size_t _len;
+   static char path[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH];
+   static char held[PATH_MAX_LENGTH];
+
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   deep_rm("sst_deep");
+   deep_rm("sst_deepcfg");
+   _len = strlcpy(path, "sst_deep", sizeof(path));
+   for (k = 0; k < 9; k++)
+   {
+      path[_len++] = '/';
+      memset(path + _len, 'd', 220);
+      _len        += 220;
+      path[_len]   = '\0';
+   }
+   path_mkdir(path);
+   strlcpy(path + _len, "/Game.state.auto", sizeof(path) - _len);
+   snprintf(dir, sizeof(dir), "sst_deepcfg/recovery/%08lx", (unsigned long)
+         encoding_crc32(0, (const uint8_t*)path, strlen(path)));
+   save_backups_set_roots(NULL, "sst_deep", NULL, NULL, "sst_deepcfg", NULL,
+         "Core");
+   stub_runloop.auto_state_owned  = false;
+   stub_runloop.auto_state_wanted = true;
+   filestream_write_file(path, "old", 3);
+   okf(content_auto_save_state(path) && file_size(path) > (long)core_len,
+       "auto state: no room, the save is written");
+   okf(auto_backups_in(dir, "old", SAVE_BACKUP_NOT_LOADED) == 1,
+       "auto state: no room, the unloaded one is in its recovery folder");
+
+   /* the new one not moved in: the old one back from there */
+   deep_rm("sst_deepcfg");
+   stub_runloop.auto_state_owned = false;
+   filestream_write_file(path, "old", 3);
+   __atomic_store_n(&refuse_renames, REFUSE_FINISH, __ATOMIC_RELAXED);
+   okf(!content_auto_save_state(path) && file_size(path) == 3
+         && auto_backups_in(dir, NULL, SAVE_BACKUP_NOT_LOADED) == 0,
+       "auto state: no room, a failed finish puts it back from there");
+   __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+
+   /* held beside it: its task copies it there */
+   deep_rm("sst_deepcfg");
+   save_backups_held_name(held, sizeof(held), path, 1);
+   filestream_write_file(held, "held", 4);
+   content_auto_state_keep(path);
+   pump(100);
+   okf(auto_backups_in(dir, "held", SAVE_BACKUP_NOT_LOADED) == 1,
+       "auto state: no room, a held one is copied to its recovery folder");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   deep_rm("sst_deep");
+   deep_rm("sst_deepcfg");
 }
 
 /* auto_state_close_synced: the close's Auto save, the move of an
@@ -3435,6 +3598,63 @@ static void test_manual_auto_slot_sets_aside(void)
 }
 
 /* -----------------------------------------------------------------
+ * auto_state_manual_chain: twelve sessions, Auto Load State off, each
+ * with a save to the Auto slot by hand, or a RAM state written to it,
+ * before its automatic save: one copy a session, so the ten kept are
+ * the last ten sessions' states.
+ * ----------------------------------------------------------------- */
+static void test_auto_state_manual_chain(void)
+{
+   unsigned ram, i, kept;
+   char name[32];
+   const char *dir  = "sst_auto";
+   const char *path = "sst_auto/x.state.auto";
+
+   frontend_reset();
+   save_backups_set_roots(NULL, dir, NULL, NULL, NULL, NULL, "Core");
+   auto_slot_path = path;
+   for (ram = 0; ram < 2; ram++)
+   {
+      auto_state_clear(dir);
+      retro_vfs_mkdir_impl(dir);
+      filestream_write_file(path, "s0", 2);
+      for (i = 1; i <= 12; i++)
+      {
+         stub_runloop.auto_state_owned  = false;
+         stub_runloop.auto_state_wanted = false;
+         stub_runloop.auto_state_kept   = false;
+         core_fill(TEST_SAVE_STATE_CHUNK + i);
+         if (ram)
+         {
+            content_save_state_to_ram();
+            content_ram_state_to_file(path, false);
+         }
+         else
+         {
+            content_save_state(path, true);
+            pump(1000);
+         }
+         core_fill(2 * TEST_SAVE_STATE_CHUNK + i);
+         content_auto_save_state(path);
+         /* Told apart by session */
+         snprintf(name, sizeof(name), "s%u", i);
+         filestream_write_file(path, name, (int64_t)strlen(name));
+      }
+      for (kept = 0, i = 2; i < 12; i++)
+      {
+         snprintf(name, sizeof(name), "s%u", i);
+         kept += auto_backups(path, name);
+      }
+      okf(kept == 10 && !session_backups(path, NULL), ram
+            ? "manual auto (RAM): the last ten sessions' states are kept"
+            : "manual auto: the last ten sessions' states are kept");
+   }
+   auto_slot_path = NULL;
+   auto_state_clear(dir);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+/* -----------------------------------------------------------------
  * Undo Save or Undo Load of the .auto hands it back: the next
  * automatic save keeps it again. An undo of another slot does not.
  * ----------------------------------------------------------------- */
@@ -3681,6 +3901,127 @@ static unsigned keep_tasks(void)
    fd.userdata = &n;
    task_queue_find(&fd);
    return n;
+}
+
+/* A session of @dir's whose auto-load policy skipped (hardcore, netplay,
+ * a replay, an entry slot), its .auto holding "old" */
+static void policy_session(const char *dir, const char *path)
+{
+   auto_state_clear(dir);
+   retro_vfs_mkdir_impl(dir);
+   content_reset_savestate_backups();
+   filestream_write_file(path, "old", 3);
+   stub_runloop.auto_state_save_ready       = true;
+   stub_runloop.auto_state_interval_started = false;
+   stub_runloop.auto_state_owned            = false;
+   stub_runloop.auto_state_kept             = false;
+   stub_runloop.auto_state_wanted           = true;
+}
+
+/* One automatic save: a close's, or with @now the interval's */
+static bool policy_save(const char *path, retro_time_t *now)
+{
+   if (!now)
+      return content_auto_save_state(path);
+   *now += 1000000;
+   return content_save_state_automatic(*now);
+}
+
+/* -----------------------------------------------------------------
+ * auto_state_policy: an auto-load skipped by policy stops no automatic
+ * save. At a close and at the interval, the old .auto is in the backups
+ * before the first one lands, and once a session; with nowhere to keep
+ * it, it is not written over. A save to the Auto slot by hand sets it
+ * aside, and no later save copies the session's own state.
+ * ----------------------------------------------------------------- */
+static void test_auto_state_policy(void)
+{
+   unsigned i, notices;
+   const char *dir  = "sst_auto";
+   const char *path = "sst_auto/x.state.auto";
+
+   frontend_reset();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   save_backups_set_roots(NULL, dir, NULL, NULL, NULL, NULL, "Core");
+   auto_slot_path = path;
+   stub_settings.uints.savestate_automatic_interval = 1;
+   for (i = 0; i < 2; i++)
+   {
+      retro_time_t at   = 10000000;
+      retro_time_t *now = i ? &at : NULL;
+
+      policy_session(dir, path);
+      content_save_state_automatic(at);
+      land_kept  = -1;
+      land_watch = path;
+      okf(policy_save(path, now) && file_size(path) > (long)core_len, i
+            ? "policy: the interval saves" : "policy: the close saves");
+      okf(land_kept == 1, i
+            ? "policy: the interval's lands after the old one's copy"
+            : "policy: the close's lands after the old one's copy");
+      land_watch = NULL;
+      core_fill(2 * TEST_SAVE_STATE_CHUNK);
+      okf(policy_save(path, now) && auto_backups(path, "old") == 1
+            && auto_backups(path, NULL) == 1 && !session_backups(path, NULL),
+            i ? "policy: one copy a session, not one an interval"
+              : "policy: one copy a session");
+
+      policy_session(dir, path);
+      content_save_state_automatic(at);
+      filestream_write_file("sst_auto/backups", "file", 4);
+      notices = notices_pushed;
+      okf(     !policy_save(path, now)
+            && filestream_matches_buf(path, "old", 3)
+            && notices_pushed == notices + 1, i
+            ? "policy: not kept, the interval writes nothing, shown"
+            : "policy: not kept, the close writes nothing, shown");
+
+      policy_session(dir, path);
+      content_save_state_automatic(at);
+      content_save_state(path, true);
+      pump(1000);
+      core_fill(TEST_SAVE_STATE_CHUNK);
+      okf(policy_save(path, now) && auto_backups(path, "old") == 1
+            && auto_backups(path, NULL) == 1 && !session_backups(path, NULL),
+            i ? "policy: saved by hand, no copy of it at the interval"
+              : "policy: saved by hand, no copy of it at the close");
+   }
+   auto_slot_path = NULL;
+   content_reset_savestate_backups();
+   auto_state_clear(dir);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+/* keep_push_names_only: a held .auto's copy, pushed on the main thread,
+ * only names folders there: the task lists, makes and reads them,
+ * however full the backups */
+static void test_auto_state_keep_push(void)
+{
+   unsigned k, calls;
+   char h[256], name[256], copy[256];
+
+   keep_reset();
+   save_backups_set_roots(NULL, KEEP_DIR, NULL, NULL, KEEP_DIR "/cfg", NULL,
+         "Core");
+   retro_vfs_mkdir_impl(KEEP_DIR "/backups");
+   for (k = 0; k < 200; k++)
+   {
+      snprintf(name, sizeof(name), KEEP_DIR "/backups/Other %u - 2000-01-01 "
+            "00-00-00 - Core - not-loaded.state.auto", k);
+      keep_put(name, "x");
+   }
+   keep_held(h, sizeof(h), KEEP_AUTO, 1);
+   keep_put(h, "old");
+   fs_watch(true);
+   content_auto_state_keep(KEEP_AUTO);
+   calls = fs_watch(false);
+   okf(calls == 0,
+       "keep: the push lists, makes and reads no folder on the main thread");
+   pump(100);
+   okf(keep_copy(copy, sizeof(copy), KEEP_AUTO, "old"),
+       "keep: the task copies it into the backups");
+   auto_state_clear(KEEP_DIR);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 static void test_auto_state_keep(void)
@@ -5316,14 +5657,18 @@ static int run_default_lane(void)
    test_undo_save_during_backup();
    test_undo_save_not_backed_up();
    test_auto_state();
+   test_auto_state_no_room();
    test_auto_state_close_synced();
    test_auto_state_close_fail_notice();
    test_ram_state_close_fail();
+   test_auto_state_manual_chain();
    test_auto_state_undo();
    test_manual_auto_slot_sets_aside();
    test_auto_state_skip_tick();
+   test_auto_state_keep_push();
    test_auto_state_keep();
    test_auto_state_keep_read_fault(false);
+   test_auto_state_policy();
    test_thumbnail_on_success();
    test_thumbnail_fails();
    test_states_changed();

@@ -6450,6 +6450,7 @@ static void runloop_reset_auto_state_load(runloop_state_t *runloop_st)
    runloop_st->auto_state_load_core_ran  = false;
    runloop_st->auto_state_load_asked     = false;
    runloop_st->auto_state_save_ready     = false;
+   runloop_st->auto_state_kept           = false;
    runloop_st->auto_state_owned          = false;
    runloop_st->auto_state_wanted         = false;
    runloop_st->auto_state_bypass         = false;
