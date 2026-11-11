@@ -671,7 +671,8 @@ jobs:
           # startup -L answered from the menu (Load Once, Always Trust,
           # outside the cores folder, there with its probe cached, with
           # content, a core that needs content, a core changed before
-          # Load Once) or refused with no menu; staged loads (task
+          # Load Once) or refused with no menu; staged loads (the
+          # command line's after the startup cloud sync, task
           # worker, a core changed before its open); playlist and
           # subsystem loads, playlist and netplay subsystem refusals and
           # netplay lobby joins, probe cached or not; a quiet probe;

@@ -131,6 +131,8 @@ class Device:
         self.retroarch = retroarch
         self.proc      = None
         self.runs      = 0
+        self.card      = None
+        self.fail_load = False
         for d in self.DIRS:
             os.makedirs(os.path.join(self.dir, d), exist_ok=True)
         self.cfg      = os.path.join(self.dir, "config", "retroarch.cfg")
@@ -223,6 +225,8 @@ class Device:
             "XDG_STATE_HOME": os.path.join(home, ".local", "state"),
             "CLOUDSYNC_E2E_LOG": self.core_log,
             "CLOUDSYNC_E2E_FILL": fill or "",
+            "CLOUDSYNC_E2E_CARD": self.card or "",
+            "CLOUDSYNC_E2E_FAIL_LOAD": "1" if self.fail_load else "",
         })
         return env
 
@@ -241,12 +245,14 @@ class Device:
         self.last_log = log
         return rc, get(log).decode(errors="replace")
 
-    def start(self, content=False, fill=None, extra_args=()):
+    def start(self, content=False, fill=None, extra_args=(), session=()):
+        """@session: the content of consoles 1+, for a --session launch."""
         check(self.proc is None, "%s already running" % self.name)
         self.last_log = self._log_path()
         args = [self.retroarch, "-v", "-c", self.cfg] + list(extra_args)
         if content:
-            args += ["-L", self.core, self.content]
+            args += ["-L", self.core] + (["--session"] if session else [])
+            args += [self.content] + list(session)
         self.out  = open(self.last_log, "w")
         self.proc = subprocess.Popen(args, env=self.env(fill),
                                      stdout=self.out, stderr=subprocess.STDOUT)
@@ -1019,6 +1025,248 @@ def cli_launch_keeps_running(srv, a, b):
     check(answered is not None and not synced_at,
           "nothing answered while the launch sync ran (first answer %s s)"
           % (answered and "%.1f" % answered))
+
+
+@lane(2)
+def cli_launch_session(srv, a, b):
+    """A --session launch waits for the startup sync as a single game
+    does, then starts every console, each with the save the sync
+    fetched."""
+    rom = os.path.join(a.dir, "content", "Second.bin")
+    srm = "saves/%s/Second.srm" % CORE_DIR
+    put(rom, b"cloudsync e2e content\n")
+    put(a.key(srm), sram(0xC1))
+    first_sync(a, b)
+    put(b.save(), sram(0xB2))
+    put(b.key(srm), sram(0xD2))
+    cli_ok(b)
+    srv.state.delay = {"manifest.server": 2.0}
+    a.start(content=True, session=(rom,))
+    both = a.wait_core("loaded", count=2)
+    rc = a.stop()
+    if "Sessions are not available" in a.log():
+        raise LaneSkipped("a build without sessions")
+    check("Waiting for cloud sync before starting the content" in a.log(),
+          "the launch did not wait for the sync")
+    check(both, "the consoles did not start:\n" + tail(a))
+    check(a.core_notes("loaded") == ["b2" * 8, "d2" * 8],
+          "the consoles did not start with the server's saves: %s"
+          % a.core_notes("loaded"))
+    sizes = re.findall(r"\[Core\] Geometry: (\d+x\d+)", a.log())
+    check(sizes[:1] == ["320x240"],
+          "the wait was shown in a session's frame: %s" % sizes)
+    check(rc == 0, "A exited %s" % rc)
+
+
+@lane(2)
+def cli_launch_session_user_content_wins(srv, a, b):
+    """Content started while a --session launch waits for the startup
+    sync runs alone, not as that session's first console."""
+    first_sync(a, b)
+    rom   = os.path.join(a.dir, "content", "Second.bin")
+    other = os.path.join(a.dir, "content", "Other.bin")
+    for path in (rom, other):
+        put(path, b"other content\n")
+    srv.state.delay = {"manifest.server": 6.0}
+    a.start(content=True, session=(rom,))
+    ready = a.wait_commands()
+    if "Sessions are not available" in a.log():
+        raise LaneSkipped("a build without sessions")
+    check(ready, "A takes no commands")
+    a.cmd("LOAD_CONTENT %s|%s" % (a.core, other), reply=False)
+    check(a.wait_core("run"), "the other game did not run:\n" + tail(a))
+    check(len(a.core_notes("loaded")) == 1,
+          "the other game ran in a session of %d consoles"
+          % len(a.core_notes("loaded")))
+    check(a.stop() == 0, "A did not quit cleanly")
+
+
+@lane(2)
+def cli_launch_core_file(srv, a, b):
+    """A core that reads a save file of its own at load (a memory card)
+    reads the one the startup sync fetched, and its close sends no older
+    card back."""
+    put(a.key("saves/%s/Game.mcd" % CORE_DIR), b"\xa1" * 8)
+    first_sync(a, b)
+    put(b.key("saves/%s/Game.mcd" % CORE_DIR), b"\xb3" * 8)
+    cli_ok(b)
+    srv.state.delay = {"manifest.server": 2.0}
+    a.card = a.key("saves/%s/Game.mcd" % CORE_DIR)
+    a.start(content=True, fill=None)
+    check(a.wait_core("loaded"), "the game did not start")
+    a.cmd("CLOSE_CONTENT")
+    check(a.wait_log(r"\[CloudSync\] Finished after", count=2),
+          "no sync after the game closed")
+    check(a.stop() == 0, "A did not quit cleanly")
+    check(a.core_notes("card")[0] == "b3" * 8,
+          "the game read the card it had before the sync: %s"
+          % a.core_notes("card"))
+    on_server = [get(os.path.join(r, f)) for r, _, fs in os.walk(srv.root)
+                 for f in fs if f == "Game.mcd" and "deleted" not in r]
+    check(on_server == [b"\xb3" * 8],
+          "the server's card was replaced: %s" % on_server)
+
+
+@lane(2)
+def cli_launch_quit_while_waiting(srv, a, b):
+    """Quitting while a command-line launch waits for the startup sync
+    quits without starting the game."""
+    first_sync(a, b)
+    srv.state.delay = {"manifest.server": 5.0}
+    a.card = a.key("saves/%s/Game.mcd" % CORE_DIR)
+    a.start(content=True, fill=None)
+    check(a.wait_commands(), "A takes no commands")
+    check(not re.search(r"\[CloudSync\] Finished after", a.log()),
+          "the sync ended before the quit")
+    check("Waiting for cloud sync before starting the content" in a.log(),
+          "no waiting notice")
+    check(a.stop() == 0, "A did not quit cleanly")
+    check(not a.core_notes("card"),
+          "the game started as A quit: %s" % a.core_notes("card"))
+
+
+@lane(2)
+def cli_launch_user_content_wins(srv, a, b):
+    """Content started and closed while a command-line launch waits for
+    the startup sync drops the command line's load."""
+    first_sync(a, b)
+    other = os.path.join(a.dir, "content", "Other.bin")
+    put(other, b"other content\n")
+    srv.state.delay = {"manifest.server": 6.0}
+    a.card = a.key("saves/%s/Game.mcd" % CORE_DIR)
+    a.start(content=True, fill=None)
+    check(a.wait_commands(), "A takes no commands")
+    a.cmd("LOAD_CONTENT %s|%s" % (a.core, other), reply=False)
+    check(a.wait_core("card"), "the other game did not start")
+    a.cmd("CLOSE_CONTENT")
+    check(not re.search(r"\[CloudSync\] Finished after", a.log()),
+          "the sync ended before the other game closed")
+    check(a.wait_log(r"\[CloudSync\] Finished after"), "the sync did not end")
+    time.sleep(3)
+    check(len(a.core_notes("card")) == 1,
+          "the command line's game started after the other one closed: %s"
+          % a.core_notes("card"))
+    check(a.stop() == 0, "A did not quit cleanly")
+
+
+@lane(2)
+def cli_launch_failed_load(srv, a, b):
+    """A command-line game that fails to load after the wait quits as a
+    failed load does without cloud sync; with --load-menu-on-error the
+    menu stays up."""
+    first_sync(a, b)
+    a.fail_load = True
+    codes = []
+    for sync in ("false", "true"):
+        a.write_config(cloud_sync_enable=sync)
+        srv.state.delay = {"manifest.server": 2.0}
+        a.start(content=True, fill=None)
+        deadline = time.time() + SYNC_S
+        while a.proc.poll() is None and time.time() < deadline:
+            time.sleep(0.1)
+        codes.append(a.stop())
+    check(len(a.core_notes("refused")) == 2
+          and "Waiting for cloud sync before starting the content" in a.log(),
+          "the load did not wait for the sync")
+    check(codes[0] not in (0, None) and codes[1] == codes[0],
+          "a failed load quits with %s, after the sync with %s"
+          % tuple(codes))
+    srv.state.delay = {"manifest.server": 2.0}
+    a.start(content=True, fill=None, extra_args=("--load-menu-on-error",))
+    check(a.wait_core("refused", timeout=SYNC_S, count=3),
+          "the load after the sync was not tried")
+    time.sleep(1)
+    check(a.proc.poll() is None and a.wait_commands(),
+          "A quit with --load-menu-on-error")
+    check(a.stop() == 0, "A did not quit cleanly")
+
+
+@lane(2)
+def cli_launch_untrusted_core(srv, a, b):
+    """A core the load check refuses after the wait is asked about, as
+    without cloud sync."""
+    first_sync(a, b)
+    for sync in ("false", "true"):
+        a.write_config(cloud_sync_enable=sync)
+        srv.state.delay = {"manifest.server": 1.0}
+        a.start(content=True, fill=None)
+        # The Security Warning takes no command
+        asked = False
+        deadline = time.time() + SYNC_S
+        while (not asked and a.proc.poll() is None
+               and not a.core_notes("loaded") and time.time() < deadline):
+            asked = "only the user can answer" in (a.cmd("MENU open", 0.3) or "")
+        if a.core_notes("loaded"):
+            raise LaneSkipped("needs a build with keys "
+                              "(--enable-core_signing_test_key)")
+        check(asked, "no Security Warning with cloud sync %s (exit %s)"
+              % ("on" if sync == "true" else "off", a.proc.poll()))
+        time.sleep(0.5)
+        check(a.proc.poll() is None, "A quit under its Security Warning")
+        a.stop()
+
+
+@lane(2)
+def cli_launch_quits_on_close(srv, a, b):
+    """Quit on Close Content set to CLI quits after a game that waited for
+    the sync, as after one that did not."""
+    first_sync(a, b)
+    for n, sync in enumerate(("false", "true")):
+        a.write_config(cloud_sync_enable=sync, quit_on_close_content="2")
+        srv.state.delay = {"manifest.server": 1.0}
+        a.start(content=True, fill=None)
+        check(a.wait_core("loaded", count=n + 1), "the game did not start")
+        check(a.wait_commands(), "A takes no commands")
+        srv.state.delay = {}
+        a.cmd("CLOSE_CONTENT", reply=False)
+        deadline = time.time() + 20
+        while a.proc.poll() is None and time.time() < deadline:
+            time.sleep(0.1)
+        check(a.proc.poll() == 0, "Close Content did not quit with cloud sync %s"
+              % ("on" if sync == "true" else "off"))
+        a.stop()
+
+
+@lane(2)
+def cli_launch_missing_firmware(srv, a, b):
+    """A missing required file is told once the game runs, not asked
+    about after the wait, as without cloud sync."""
+    first_sync(a, b)
+    cores = a.p("cores")
+    put(os.path.join(cores, os.path.basename(a.core)), get(a.core))
+    a.core = os.path.join(cores, os.path.basename(a.core))
+    put(os.path.join(a.p("info"), "cloudsync_e2e_libretro.info"),
+        b'display_name = "e2e"\ncorename = "cloudsync_e2e"\n'
+        b'supported_extensions = "bin"\nsupports_no_game = "true"\n'
+        b'firmware_count = 1\nfirmware0_desc = "nofile.bin"\n'
+        b'firmware0_path = "nofile.bin"\nfirmware0_opt = "false"\n')
+    for n, sync in enumerate(("false", "true")):
+        a.write_config(cloud_sync_enable=sync, libretro_info_path=a.p("info"),
+                       libretro_directory=cores,
+                       core_firmware_notification_enable="true")
+        srv.state.delay = {"manifest.server": 1.0}
+        a.start(content=True, fill=None)
+        check(a.wait_core("loaded", count=n + 1),
+              "the game did not start with cloud sync %s"
+              % ("on" if sync == "true" else "off"))
+        check(a.wait_log("Required firmware is missing", timeout=10),
+              "the missing file was not told with cloud sync %s"
+              % ("on" if sync == "true" else "off"))
+        a.stop()
+
+
+@lane(2)
+def cli_launch_max_frames(srv, a, b):
+    """--max-frames counts the game's frames, not those of the wait."""
+    first_sync(a, b)
+    a.write_config()
+    srv.state.delay = {"manifest.server": 3.0}
+    a.start(content=True, fill=None, extra_args=("--max-frames", "120"))
+    deadline = time.time() + SYNC_S
+    while a.proc.poll() is None and time.time() < deadline:
+        time.sleep(0.1)
+    check(a.stop() == 0, "A did not quit by itself")
+    check(len(a.core_notes("run")) > 0, "the game did not run")
 
 
 @lane(2)
