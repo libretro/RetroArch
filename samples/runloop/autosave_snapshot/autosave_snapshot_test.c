@@ -7,6 +7,16 @@
 #define AUTOSAVE_BUSY_USEC 0
 #include "../../../save.c"
 
+/* The lanes' saves are plain files: written where they are */
+size_t content_write_target(char *s, size_t len, const char *path)
+{
+   size_t _len = strlen(path);
+   if (_len >= len)
+      return 0;
+   memcpy(s, path, _len + 1);
+   return _len;
+}
+
 #define SRAM_SIZE 17
 
 static slock_t *io_lock;
