@@ -502,18 +502,6 @@ void RARCH_ERR(const char *fmt, ...)
       load_errors++;
 }
 
-/* What the user is told beside the tasks' own titles */
-static unsigned osd_errors;
-void runloop_msg_queue_push(const char *msg, size_t len,
-      unsigned prio, unsigned duration, bool flush, char *title,
-      enum message_queue_icon icon, enum message_queue_category category)
-{
-   (void)msg; (void)len; (void)prio; (void)duration; (void)flush;
-   (void)title; (void)icon;
-   if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
-      osd_errors++;
-}
-
 /* A thumbnail: "<state>.png" holding "new"; none when @shot_fails.
  * @png_at_shot: whether the slot still had one when it was taken. */
 static unsigned shots;
@@ -557,6 +545,20 @@ static void msg_push_stub(retro_task_t *task, const char *msg,
       msgs_pushed++;
       strlcpy(msg_last, msg, sizeof(msg_last));
    }
+}
+
+/* The frontend's own notices, and the errors among them */
+static unsigned notices_pushed;
+static unsigned osd_errors;
+void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
+      unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   (void)msg; (void)len; (void)prio; (void)duration; (void)flush;
+   (void)title; (void)icon;
+   notices_pushed++;
+   if (category == MESSAGE_QUEUE_CATEGORY_ERROR)
+      osd_errors++;
 }
 
 /* Renames refused at the VFS: the .auto's move into its backups, as
@@ -3063,6 +3065,118 @@ static void test_auto_state_close_synced(void)
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
+/* The "unsaved" recovery files of @path holding a whole state */
+static unsigned unsaved_states(const char *path)
+{
+   char dir[PATH_MAX_LENGTH];
+   unsigned i, n = 0;
+   struct dir_listing *list;
+   struct save_backup_name name;
+   if (     !save_backups_dir(dir, sizeof(dir), path)
+         || !(list = dir_paths_new(dir, NULL, false, true, false, false)))
+      return 0;
+   for (i = 0; i < list->size; i++)
+      if (     save_backups_parse(path_basename(list->entries[i].name), &name)
+            && name.reason == SAVE_BACKUP_UNSAVED
+            && file_size(list->entries[i].name) > (long)core_len)
+         n++;
+   dir_listing_free(list);
+   return n;
+}
+
+/* auto_state_close_fail_notice: an interval or close Auto save that
+ * cannot be written keeps the old .auto and is shown once a session;
+ * at a close the new state goes to a recovery file */
+static void test_auto_state_close_fail_notice(void)
+{
+   const char *dir  = "sst_auto";
+   const char *path = "sst_auto/Game.state.auto";
+   unsigned notices;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   core_fill(TEST_SAVE_STATE_CHUNK);
+   auto_state_clear(dir);
+   retro_vfs_mkdir_impl(dir);
+   save_backups_set_roots(NULL, dir, NULL, NULL, NULL, NULL, "Core");
+   auto_slot_path = path;
+   filestream_write_file(path, "old", 3);
+
+   stub_settings.uints.savestate_automatic_interval = 1;
+   stub_runloop.auto_state_save_ready = true;
+   stub_runloop.auto_state_owned      = true;
+   __atomic_store_n(&refuse_renames, REFUSE_FINISH, __ATOMIC_RELAXED);
+   content_save_state_automatic(10000000);
+   notices = notices_pushed;
+   okf(     !content_save_state_automatic(11000000)
+         && filestream_matches_buf(path, "old", 3) && notices_pushed == notices + 1
+         && !unsaved_states(path),
+       "close fail: the interval's failure is shown, the old one kept");
+   okf(     !content_save_state_automatic(12000000)
+         && notices_pushed == notices + 1,
+       "close fail: shown once a session");
+
+   /* the close, before the session's end resets: its recovery file is
+    * shown all the same */
+   okf(     !content_auto_save_state(path) && filestream_matches_buf(path, "old", 3)
+         && unsaved_states(path) == 1 && notices_pushed == notices + 2,
+       "close fail: the close's state goes to a recovery file, shown");
+   __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+
+   auto_slot_path = NULL;
+   content_reset_savestate_backups();
+   auto_state_clear(dir);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+/* ram_state_close_fail: a RAM state a close could not write goes to a
+ * recovery file, shown also after an Auto save's failure was, and is
+ * written no second time; with no room for one, the loss is shown */
+static void test_ram_state_close_fail(void)
+{
+   const char *dir  = "sst_auto";
+   const char *path = "sst_auto/Game.state1";
+   unsigned notices, c;
+
+   for (c = 0; c < 2; c++)
+   {
+      frontend_reset();
+      content_reset_savestate_backups();
+      core_fill(TEST_SAVE_STATE_CHUNK);
+      auto_state_clear(dir);
+      retro_vfs_mkdir_impl(dir);
+      save_backups_set_roots(NULL, dir, NULL, NULL, NULL, NULL, "Core");
+      if (c)
+         filestream_write_file("sst_auto/backups", "x", 1);
+      filestream_write_file(path, "old", 3);
+      stub_settings.uints.savestate_automatic_interval = 1;
+      stub_runloop.auto_state_save_ready = true;
+      stub_runloop.auto_state_owned      = true;
+      auto_slot_path = "sst_auto/Game.state.auto";
+      __atomic_store_n(&refuse_renames, REFUSE_FINISH, __ATOMIC_RELAXED);
+      content_save_state_automatic(10000000);
+      content_save_state_automatic(11000000);
+
+      notices = notices_pushed;
+      okf(content_save_state_to_ram()
+            && !content_ram_state_to_file(path, true),
+          "ram close fail: not written");
+      content_ram_state_recover(path);
+      okf(filestream_matches_buf(path, "old", 3)
+            && unsaved_states(path) == !c,
+          "ram close fail: in a recovery file, the old one kept");
+      okf(notices_pushed == notices + 1, "ram close fail: shown");
+      okf(!content_ram_state_pending(), "ram close fail: not tried again");
+      __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+
+      filestream_delete("sst_auto/backups");
+      auto_slot_path = NULL;
+      content_reset_savestate_backups();
+      auto_state_clear(dir);
+      save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   }
+}
+
 /* -----------------------------------------------------------------
  * manual_auto_slot_sets_aside: Save State to the Auto slot over an
  * .auto the session did not load keeps that one in the backups
@@ -5203,6 +5317,8 @@ static int run_default_lane(void)
    test_undo_save_not_backed_up();
    test_auto_state();
    test_auto_state_close_synced();
+   test_auto_state_close_fail_notice();
+   test_ram_state_close_fail();
    test_auto_state_undo();
    test_manual_auto_slot_sets_aside();
    test_auto_state_skip_tick();

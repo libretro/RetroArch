@@ -3451,8 +3451,9 @@ static void ram_state_to_file(void)
    state_path[0] = '\0';
 
    /* At a close: synced */
-   if (runloop_get_current_savestate_path(state_path, sizeof(state_path)))
-      command_event_ram_state_to_file(state_path, true);
+   if (     runloop_get_current_savestate_path(state_path, sizeof(state_path))
+         && !command_event_ram_state_to_file(state_path, true))
+      content_ram_state_recover(state_path);
 }
 
 enum rarch_content_type path_is_media_type(const char *path)
