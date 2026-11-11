@@ -485,6 +485,8 @@ static bool runloop_netplay_saves_off = false;
  * (runloop_path_set_redirect), and whether that turned saves off. */
 static enum runloop_save_root runloop_save_roots[2];
 static bool runloop_save_folder_off = false;
+/* Seed the recovery CRC at the next frame */
+static bool runloop_save_folder_seed = false;
 /* The main config file's folder, as last loaded */
 static char runloop_save_config_dir[PATH_MAX_LENGTH];
 /* The content's folders inside its archive ("" if none), which its
@@ -6879,7 +6881,9 @@ static void runloop_path_init_savefile(runloop_state_t *runloop_st)
    runloop_save_folder_notice();
 
 #ifdef HAVE_NETWORKING
-   if (runloop_netplay_saves_off)
+   /* With no save root, the folder's notice said so */
+   if (     runloop_netplay_saves_off
+         && runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE)
    {
       const char *_msg = msg_hash_to_str(MSG_NETPLAY_SAVES_OFF);
       RARCH_WARN("[SRAM] %s\n", _msg);
@@ -8312,6 +8316,24 @@ void runloop_flush_save_files(void)
       event_flush_kept_save_files(true, false);
 #endif
    }
+   else
+      runloop_recover_save_files(true);
+}
+
+void runloop_recover_save_files(bool sync)
+{
+   if (runloop_save_folder_off)
+      event_recover_save_files(sync);
+}
+
+bool runloop_save_files_recovered(void)
+{
+   return runloop_save_folder_off && event_save_files_recovered();
+}
+
+bool runloop_save_files_off(void)
+{
+   return runloop_save_folder_off;
 }
 
 static retro_atomic_int_t runloop_save_files_request
@@ -12195,6 +12217,12 @@ int runloop_iterate(void)
 
    runloop_load_deferred_auto_state();
 
+   if (frame_advanced && runloop_save_folder_seed)
+   {
+      runloop_save_folder_seed = false;
+      event_seed_recovered_save_files();
+   }
+
 #ifdef HAVE_COMMAND
    if (frame_advanced && (runloop_st->frame_work & RUNLOOP_WORK_RUN_FRAMES))
       command_run_frames_tick();
@@ -13783,7 +13811,7 @@ bool runloop_path_console_save(unsigned console, const char *content_path,
    strlcpy(out->savefile_dir, out->save_root, sizeof(out->savefile_dir));
 
    /* No folder is made under a root that can't be used: console 0's
-    * saves are off then */
+    * saves are off then, and every console's go to recovery files */
    usable =    runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
             && *out->save_root
             && runloop_save_root_usable(out->save_root);
@@ -14199,6 +14227,7 @@ void runloop_path_set_redirect(settings_t *settings,
    if (runloop_save_folder_off)
    {
       runloop_save_folder_off  = false;
+      runloop_save_folder_seed = false;
       runloop_st->flags       &= ~RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
    }
    runloop_save_roots[0] = RUNLOOP_SAVE_ROOT_CONFIGURED;
@@ -14216,6 +14245,7 @@ void runloop_path_set_redirect(settings_t *settings,
             && !(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED))
       {
          runloop_save_folder_off  = true;
+         runloop_save_folder_seed = true;
          runloop_st->flags       |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
       }
    }
@@ -14380,6 +14410,17 @@ void runloop_path_set_redirect(settings_t *settings,
 
 
 #ifdef HAVE_NETWORKING
+   /* A netplay client's save RAM is the host's: no recovery files */
+   if (      runloop_save_folder_off
+         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
+         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+   {
+      runloop_save_folder_off   = false;
+      runloop_save_folder_seed  = false;
+      runloop_netplay_saves_off = true;
+   }
+
    /* Special save directory for netplay clients. */
    if (      runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
          &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)

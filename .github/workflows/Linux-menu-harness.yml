@@ -838,7 +838,8 @@ jobs:
              --lane changed_elsewhere \
              --lane nosave_netplay_disconnect --lane flush_points \
              --lane config_keeps_folder --lane folder_check_each_load \
-             --lane folder_check_override \
+             --lane folder_check_override --lane folder_off_recovers \
+             --lane folder_off_unchanged --lane folder_off_session \
              --lane relative_paths \
              --lane relative_config_no_folder \
              --lane relative_default_config \

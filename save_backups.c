@@ -1341,7 +1341,7 @@ enum save_backup_result save_backups_copy_file(const char *path,
  * @data. @sync: it may not have been synced when written, so it is now,
  * and false if that fails. */
 static bool save_backups_recovered(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync)
+      const void *data, size_t data_len, bool sync, bool beside)
 {
    bool ok;
    char *dir;
@@ -1349,8 +1349,10 @@ static bool save_backups_recovered(char *s, size_t len, const char *path,
    if (     !save_backups_find_recovery(s, len, path, INT64_MIN)
          || !filestream_matches_buf(s, data, data_len))
       return false;
-   /* Newer than the save again, so it is announced */
-   path_set_mtime(s, (int64_t)time(NULL));
+   /* Newer than the save again, so it is announced. Away from a missing
+    * folder there is no save to be newer than. */
+   if (beside)
+      path_set_mtime(s, (int64_t)time(NULL));
    if (!sync)
       return true;
    file = filestream_open_for_sync(s);
@@ -1368,18 +1370,18 @@ static bool save_backups_recovered(char *s, size_t len, const char *path,
    return ok;
 }
 
-size_t save_backups_recover(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync)
+static size_t save_backups_recover_in(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside)
 {
    unsigned i;
    char *dir;
    bool made = false;
-   if (save_backups_recovered(s, len, path, data, data_len, sync))
+   if (save_backups_recovered(s, len, path, data, data_len, sync, beside))
       return strlen(s);
    s[0] = '\0';
    if (!(dir = (char*)malloc(PATH_MAX_LENGTH)))
       return 0;
-   if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
+   if (beside && save_backups_dir(dir, PATH_MAX_LENGTH, path))
       made = save_backups_write_copy(s, len, dir, path, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
             NULL, NULL)
@@ -1398,6 +1400,18 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
    }
    free(dir);
    return made ? strlen(s) : 0;
+}
+
+size_t save_backups_recover(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover_in(s, len, path, data, data_len, sync, true);
+}
+
+size_t save_backups_recover_away(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false);
 }
 
 /* The newest recovery file of @base in @dir changed after *@newest.
