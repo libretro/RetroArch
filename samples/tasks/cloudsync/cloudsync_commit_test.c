@@ -283,6 +283,7 @@ static void walk_lane(void)
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    struct tcs_root map[3];
    char paths[3][256];
+   char longest[STRLEN_CONST("saves/") + 247 + sizeof(".atm")];
    char path[256];
    unsigned i;
    for (i = 0; i < 3; i++)
@@ -321,6 +322,18 @@ static void walk_lane(void)
    CHECK(!task_cloud_sync_should_ignore_file("saves/Snes9x/backups/y.srm"));
    CHECK(!task_cloud_sync_should_ignore_file("saves/backupsx/a.srm"));
    CHECK(!task_cloud_sync_should_ignore_file("system/backups/a.bin"));
+   /* autosave's temporary where the save's name, here of 247 bytes, has
+    * no room for ".auto.tmp"; else a save's own name */
+   memset(longest, 'g', sizeof(longest));
+   memcpy(longest, "saves/", STRLEN_CONST("saves/"));
+   strlcpy(longest + STRLEN_CONST("saves/") + 247, ".atm",
+         sizeof(longest) - STRLEN_CONST("saves/") - 247);
+   CHECK(task_cloud_sync_should_ignore_file(longest));
+#ifndef _WIN32
+   memcpy(longest + 1, "saves/", STRLEN_CONST("saves/"));
+   CHECK(!task_cloud_sync_should_ignore_file(longest + 1));
+   CHECK(!task_cloud_sync_should_ignore_file("saves/a.atm"));
+#endif
    task_cloud_sync_cleanup(task);
    free(task->title);
    free(task);

@@ -88,6 +88,25 @@ int filestream_finish_atomic_suffix(const char *path, const char *suffix,
    return ok ? 0 : -1;
 }
 
+bool filestream_write_file_atomic_synced(const char *path, const void *data,
+      int64_t size)
+{
+   (void)path;
+   (void)data;
+   (void)size;
+   return false;
+}
+
+bool filestream_atomic_temp_name(char *s, size_t len, const char *path)
+{
+   size_t path_len = strlen(path);
+   if (path_len + sizeof(".tmp") > len)
+      return false;
+   memcpy(s, path, path_len);
+   memcpy(s + path_len, ".tmp", sizeof(".tmp"));
+   return true;
+}
+
 bool filestream_atomic_in_place(const char *path)
 {
    (void)path;
@@ -151,6 +170,12 @@ const char *save_backups_reason_name(enum save_backup_reason reason)
 const char *path_basename_nocompression(const char *path)
 {
    return path;
+}
+
+const char *path_basename(const char *path)
+{
+   const char *slash = strrchr(path, '/');
+   return slash ? slash + 1 : path;
 }
 
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }

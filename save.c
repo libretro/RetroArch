@@ -36,6 +36,7 @@
 #include "config.h"
 #endif
 
+#include "autosave.h"
 #include "content.h"
 #include "core.h"
 #include "core_info.h"
@@ -377,10 +378,6 @@ static void save_file_notice(enum msg_hash_enums msg, const char *path,
 }
 
 #ifdef HAVE_THREADS
-/* The worker's own temporary: a SAVE_FILES on the main thread uses
- * "<path>.tmp" and may run while the worker writes. */
-#define AUTOSAVE_TMP_SUFFIX ".auto.tmp"
-
 /* Set in a slot of autosave.flush while its flush waits or is being
  * written; the bits below KEPT are owed once it is written. */
 #define AUTOSAVE_FLUSH_FULL (1 << 30)
@@ -458,7 +455,7 @@ static bool autosave_write(autosave_t *save, const void *image)
    if (in_place)
       return written;
    ret = filestream_finish_atomic_suffix(save->path,
-         AUTOSAVE_TMP_SUFFIX, written, true);
+         autosave_tmp_suffix(save->path), written, true);
    if (ret == 1)
       filestream_delete(save->tmp_path);
    return ret == 0;
@@ -762,7 +759,8 @@ static autosave_t *autosave_new(const char *path,
       unsigned interval, bool compress, unsigned type, bool unwritten,
       struct save_file *file)
 {
-   size_t      path_len;
+   size_t      path_len, suffix_len;
+   const char *suffix;
    void       *buf               = NULL;
    autosave_t *handle            = (autosave_t*)malloc(sizeof(*handle));
    if (!handle)
@@ -815,16 +813,16 @@ static autosave_t *autosave_new(const char *path,
    }
 
    path_len                      = strlen(path);
-   if (!(handle->tmp_path = (char*)malloc(path_len
-               + sizeof(AUTOSAVE_TMP_SUFFIX))))
+   suffix                        = autosave_tmp_suffix(path);
+   suffix_len                    = strlen(suffix) + 1;
+   if (!(handle->tmp_path = (char*)malloc(path_len + suffix_len)))
    {
       free(handle->path);
       free(handle);
       return NULL;
    }
    memcpy(handle->tmp_path, path, path_len);
-   memcpy(handle->tmp_path + path_len, AUTOSAVE_TMP_SUFFIX,
-         sizeof(AUTOSAVE_TMP_SUFFIX));
+   memcpy(handle->tmp_path + path_len, suffix, suffix_len);
 
    /* At least a byte: malloc(0) may return NULL. */
    if (!(buf = malloc(len ? len : 1)))
