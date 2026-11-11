@@ -720,6 +720,8 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 #define ONE "f97c5d29941bfb1b2fdab0874906ab82"
 #define TWO "b8a9f715dbb64fd5c56e7783c6820a61"
 #define NEW "22af645d1859cb5ca6da0c484f1f37ea"
+/* and of nothing */
+#define NONE "d41d8cd98f00b204e9800998ecf8427e"
 #define OLD "00000000000000000000000000000000"
 
 /* The files of a server that has lost its manifest: set, @on_server is
@@ -731,6 +733,7 @@ static const struct stored *unlisted;
 /* The same for a server with a manifest, and what one that refused an
  * upload has in the file's place */
 static const struct stored *served, *there;
+static bool resume_wrong;
 
 static void answer(task_cloud_sync_fetch_state_t *fetch)
 {
@@ -760,7 +763,14 @@ static void answer(task_cloud_sync_fetch_state_t *fetch)
    }
    if (f->key)
    {
-      CHECK(filestream_write_file(fetch->fetching, f->text, 3));
+      const char *text = f->text;
+      if (resume_wrong && fetch->version.keep)
+      {
+         resume_wrong = false;
+         fetch->version.resumed = true;
+         text = "bad";
+      }
+      CHECK(filestream_write_file(fetch->fetching, text, strlen(text)));
       file = filestream_open(fetch->fetching, RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE);
       names(&fetch->version, f->tag);
@@ -2674,6 +2684,77 @@ static void other_server_lanes(void)
    free(settings);
 }
 
+/* An empty file on the server, whatever its manifest says of it */
+static void empty_lanes(void)
+{
+   static const struct entry one[]    = { { "saves/a.srm", ONE }, { NULL, NULL } };
+   static const struct entry two[]    = { { "saves/a.srm", TWO }, { NULL, NULL } };
+   static const struct entry news[]   = { { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct entry empty[]  = { { "saves/a.srm", NONE }, { NULL, NULL } };
+   static const struct entry none[]   = { { NULL, NULL } };
+   static const struct stored files[] = { { "saves/a.srm", "" }, { NULL, NULL } };
+   static const struct stored whole[] = { { "saves/a.srm", "new" }, { NULL, NULL } };
+   char path[160];
+   int  i;
+
+   snprintf(path, sizeof(path), "%s/disk/a.srm", directory);
+   server = SERVER_OK;
+   drop_backups();
+   for (i = 0; i < 2; i++)
+   {
+      const struct entry *on_server = i ? empty : two;
+      served = files;
+      put("a.srm", "one");
+      WANT(one, one, true);
+      memcpy(want_server, on_server, sizeof(two));
+      diff("empty, changed there", on_server, one, 0);
+      CHECK(fetches == 1 && holds(path, "one"));
+      WANT(one, one, false);
+      diff("empty, keep local", on_server, one, 1);
+      CHECK(!strcmp(sent, "saves/a.srm ") && holds(path, "one"));
+      /* Only what the manifest too says is empty is taken as that */
+      if (i)
+      {
+         WANT(empty, empty, false);
+         diff("empty, keep server", empty, one, 2);
+         CHECK(holds(path, "") && drop_backups() == 1);
+         put("a.srm", "one");
+      }
+      else
+      {
+         WANT(two, one, true);
+         diff("empty by mistake, keep server", two, one, 2);
+         CHECK(holds(path, "one") && !drop_backups());
+      }
+      /* Another device's whole one ends it */
+      served = whole;
+      WANT(news, news, false);
+      diff("empty, then whole", news, one, 0);
+      CHECK(holds(path, "new") && drop_backups() == 1);
+   }
+   /* A wrong resumed copy is retried whole once, but the empty answer
+    * still must not replace the local save. */
+   put("a.srm", "one");
+   served = files;
+   server_id = "server-a";
+   resume_wrong = true;
+   WANT(two, one, true);
+   diff("wrong partial, then empty", two, one, 2);
+   CHECK(!resume_wrong && fetches == 2 && holds(path, "one")
+         && !drop_backups() && !count_beside());
+   resume_wrong = false;
+   server_id = "";
+
+   /* There is nothing to lose where there is no file */
+   served = files;
+   put("a.srm", NULL);
+   WANT(empty, empty, false);
+   diff("empty, not here", empty, none, 0);
+   CHECK(holds(path, ""));
+   put("a.srm", NULL);
+   served = NULL;
+}
+
 /* A server without a manifest is asked for the files themselves */
 static void unlisted_lanes(void)
 {
@@ -4369,6 +4450,7 @@ int main(void)
    moved_lanes();
    temporary_lanes();
    other_server_lanes();
+   empty_lanes();
    full_disk_lanes();
    recording_lane();
    memory_lanes();

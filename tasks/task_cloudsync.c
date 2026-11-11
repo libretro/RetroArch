@@ -107,6 +107,9 @@
 #define CS_TITLE_KEY       34
 #define CS_TITLE_KEY_COUNT 20
 
+/* MD5 of an empty file */
+#define CS_HASH_EMPTY "d41d8cd98f00b204e9800998ecf8427e"
+
 #define CS_FILE_HASH(row) ((row) ? (row)->hash : NULL)
 #define CS_FILE_KEY(row) ((row) ? (row)->key : NULL)
 
@@ -3045,6 +3048,29 @@ static bool task_cloud_sync_fetch_commit(
       /* Both sides have a change of their own */
       RARCH_WARN(CSPFX "Conflicting change of %s: it was written to during the fetch.\n", key);
       filestream_delete(tmp);
+      task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
+      sync_state->conflicts = true;
+      return false;
+   }
+   /* Another device's upload cut short, say: a conflict until a whole one
+    * is there. The player can keep this device's file, or the server's if
+    * its manifest has it as empty. */
+   if (     path_get_size(tmp) == 0 && path_get_size(fetch_state->local) > 0
+         && (  sync_state->conflict_resolution != 2
+            || !string_is_equal(server_hash, CS_HASH_EMPTY)))
+   {
+      const struct cloud_file *mine = sync_state->conflict_resolution == 1
+         ? cloud_manifest_find(sync_state->current_manifest, key) : NULL;
+      RARCH_WARN(CSPFX "The server's \"%s\" is empty, keeping this device's.\n", key);
+      filestream_delete(tmp);
+      if (mine)
+      {
+         size_t at               = sync_state->current_idx;
+         sync_state->current_idx = (size_t)(mine - sync_state->current_manifest->list);
+         task_cloud_sync_upload_current_file(sync_state);
+         sync_state->current_idx = at;
+         return false;
+      }
       task_cloud_sync_carry_manifests_forward(sync_state, key, server_hash);
       sync_state->conflicts = true;
       return false;
