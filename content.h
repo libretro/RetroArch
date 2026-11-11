@@ -60,6 +60,10 @@ size_t content_write_target(char *s, size_t len, const char *path);
 /* Save a ram state from memory to disk; @sync, as at a close. */
 bool content_ram_state_to_file(const char *path, bool sync);
 
+/* At a close, the ram state @path could not be given goes to a recovery
+ * file, and the user is told. */
+void content_ram_state_recover(const char *path);
+
 /* Load a state from disk to memory. */
 bool content_load_state(const char* path, bool load_to_backup_buffer, bool autoload);
 
