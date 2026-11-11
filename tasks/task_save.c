@@ -746,8 +746,21 @@ static void undo_save_state_cb(retro_task_t *task,
       content_drop_thumbnail(state->path, true);
 #endif
 
-   /* The undo took the backup with it at its push; whatever
-    * undo_save_buf holds now is a later save's */
+   /* A failed undo gives the backup back, as a lent spare is, unless
+    * a later save has made another */
+   if (state->data)
+   {
+      if (error && !undo_save_buf.data)
+      {
+         undo_save_buf.data     = state->data;
+         undo_save_buf.size     = state->size;
+         undo_save_buf.capacity = state->capacity;
+         strlcpy(undo_save_buf.path, state->path,
+               sizeof(undo_save_buf.path));
+      }
+      else
+         free(state->data);
+   }
    state_tasks_release();
 }
 
@@ -845,8 +858,11 @@ static void task_save_handler_finished(retro_task_t *task,
    runloop_savestate_files_changed();
 
    /* An undo's data was moved out of undo_save_buf at its push, so
-    * every save owns what it writes */
-   if (state->data)
+    * every save owns what it writes. A failed undo keeps it for its
+    * callback, on the main thread, to give back. */
+   if (     state->data
+         && !(   (state->flags & SAVE_TASK_FLAG_UNDO_SAVE)
+              && task_get_error(task)))
    {
       free(state->data);
       state->data = NULL;
@@ -1472,10 +1488,12 @@ static void task_save_handler(retro_task_t *task)
  * @path : file path of the save state
  * @data : the save state data to write
  * @size : the total size of the save state
+ * @capacity : bytes allocated at @data
  *
  * Create a new task to undo the last save of the content state.
  **/
-static bool task_push_undo_save_state(const char *path, void *data, size_t len)
+static bool task_push_undo_save_state(const char *path, void *data, size_t len,
+      size_t capacity)
 {
    retro_task_t *task = state_task_new();
 
@@ -1487,6 +1505,7 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
       strlcpy(state->path, path, sizeof(state->path));
       state->data           = data;
       state->size           = len;
+      state->capacity       = capacity;
       state->flags         |= SAVE_TASK_FLAG_UNDO_SAVE;
       state->state_slot     = settings->ints.state_slot;
       if (video_driver_cached_frame_is_hw_render())
@@ -1549,7 +1568,7 @@ bool content_undo_save_state(void)
          return false;
       undo_save_buf.data     = NULL;
       if (task_push_undo_save_state(undo_save_buf.path, data,
-               undo_save_buf.size))
+               undo_save_buf.size, undo_save_buf.capacity))
       {
          undo_save_buf.size     = 0;
          undo_save_buf.capacity = 0;
@@ -3322,7 +3341,9 @@ bool content_load_state_notify(const char *path,
    /* Held behind a state task in flight rather than dropped: Load State
     * pressed while a save was still writing did nothing. */
    if (state_task_push(task))
+   {
       load_state_tasks_pending++;
+   }
    else
    {
       /* The hold is full. No callback will run for this task, so the
