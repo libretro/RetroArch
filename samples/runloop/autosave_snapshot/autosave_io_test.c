@@ -16,6 +16,23 @@
 #define filestream_write_file_atomic_synced test_write_atomic_synced
 #define filestream_atomic_in_place test_atomic_in_place
 #ifdef HAVE_THREADS
+/* save.c's owing goes through these, so a worker can stop just before
+ * it owes a copy: see stall_owing(). */
+#include <retro_atomic.h>
+static int real_fetch_or(retro_atomic_int_t *p, int v)
+{
+   return retro_atomic_fetch_or_int(p, v);
+}
+static int real_cas(retro_atomic_int_t *p, int expected, int desired)
+{
+   return retro_atomic_cas_int(p, expected, desired);
+}
+static int test_fetch_or(retro_atomic_int_t *p, int v);
+static int test_cas(retro_atomic_int_t *p, int expected, int desired);
+#undef retro_atomic_fetch_or_int
+#undef retro_atomic_cas_int
+#define retro_atomic_fetch_or_int(p, v) test_fetch_or((p), (v))
+#define retro_atomic_cas_int(p, e, d) test_cas((p), (e), (d))
 #define sthread_create test_sthread_create
 #define sthread_join test_sthread_join
 #define cpu_features_get_time_usec test_time_usec
@@ -327,6 +344,30 @@ static void stall_here(int mode)
    retro_atomic_store_release_int(&stalled, 1);
    while (retro_atomic_load_acquire_int(&stall_mode) == mode)
       retro_sleep(1);
+}
+
+/* The owed word stall modes 8 and 9 watch */
+static retro_atomic_int_t *stall_owed;
+
+static void stall_owing(retro_atomic_int_t *p, int bits)
+{
+   int mode = retro_atomic_load_acquire_int(&stall_mode);
+   if (     (     (mode == 8 && (bits & (1 << SAVE_BACKUP_CUT)))
+               || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED))))
+         && p == stall_owed)
+      stall_here(mode);
+}
+
+static int test_fetch_or(retro_atomic_int_t *p, int v)
+{
+   stall_owing(p, v);
+   return real_fetch_or(p, v);
+}
+
+static int test_cas(retro_atomic_int_t *p, int expected, int desired)
+{
+   stall_owing(p, desired & ~expected);
+   return real_cas(p, expected, desired);
 }
 #endif
 
@@ -3363,6 +3404,54 @@ static void lane_main_write_pays_landed(void)
    flush_lane_end();
 }
 
+/* The worker about to owe the copy for @r (cut or blanked) when a
+ * write on the main thread finds the same: the old save is copied
+ * once, before either writes over it. */
+static void owed_by_both(int mode, enum save_backup_reason r, size_t len)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   fill(disk, BIG, 39);
+   put(SAVE, disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = len;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "owed by both: no load");
+   main_thread = sthread_get_current_thread_id();
+   stall_owed  = &save_file_get(0)->owed;
+   start(ram, len, false);
+   if (r == SAVE_BACKUP_CUT)
+      fill(ram, len, 40);
+   else
+      memset(ram, 0, len);
+   stall(mode);
+   autosave_check();
+   CHECK(wait_stalled(), "owed by both: the worker did not stop");
+   event_save_files(true, false, true, true, NULL, NULL);
+   stall(0);
+   wait_requested();
+   stop();
+   stall_owed = NULL;
+   CHECK(copies("backups", r, newest, sizeof(newest)) == 1
+         && holds(newest, disk, BIG),
+         "owed by both: the copy is not the old save");
+   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "owed by both: another copy");
+   CHECK(holds(SAVE, ram, len), "owed by both: the memory not written");
+   path_deinit_savefile();
+   clean();
+}
+
+static void lane_owed_by_both(void)
+{
+   owed_by_both(8, SAVE_BACKUP_CUT, 2048);
+   owed_by_both(9, SAVE_BACKUP_BLANKED, BIG);
+}
+
 /* Both slots hold a state load's image and no check follows the
  * write, as on Android in the background: neither image lands over
  * it, and each is backed up. */
@@ -3392,6 +3481,37 @@ static void lane_main_write_pays_both(void)
    CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
             sizeof(newest)) == 2 && holds(newest, p2, BIG),
          "pays both: the pre-load images not both backed up");
+   flush_lane_end();
+}
+
+/* Compression on, a state load's image backed up from the image and
+ * from the file it was written to, as when the main thread pays it
+ * while the worker owes it: one copy, raw and rzip being the same. */
+static void lane_state_load_copy_once_compressed(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   fill_id(disk, BIG, 104, 'D');
+   fill_id(p1, BIG, 105, 'P');
+   fill_id(l1, BIG, 106, 'L');
+   flush_lane_begin(disk, ram);
+   start_parked(ram);
+   memcpy(ram, p1, BIG);
+   event_flush_save_files(true, true, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   /* The worker's write of the image, and its copy owed */
+   CHECK(rzipstream_write_file(SAVE, p1, BIG), "copy once: not written");
+   save_file_keep_stat(save_file_get(0), SAVE);
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   memcpy(ram, l1, BIG);
+   event_save_files(true, true, true, true, NULL, NULL);
+   retro_atomic_store_release_int(&gate_open, 1);
+   wait_flushed();
+   wait_requested();
+   CHECK(reads_as(SAVE, l1, BIG), "copy once: the save is not the memory");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 1 && reads_as(newest, p1, BIG),
+         "copy once: the pre-load save not backed up once");
    flush_lane_end();
 }
 
@@ -5429,6 +5549,8 @@ int main(void)
    lane_main_write_pays_landed();
    lane_main_write_pay_fails_landed();
    lane_main_write_pays_both();
+   lane_owed_by_both();
+   lane_state_load_copy_once_compressed();
    lane_main_write_no_rest();
    lane_main_write_pays_failed();
    lane_main_write_paid_taken();
