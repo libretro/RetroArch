@@ -2786,7 +2786,7 @@ static void auto_state_keep_land(auto_state_keep_t *keep, bool ok)
       return;
    }
    save_backups_retain_made(keep->dir, keep->path, keep->core,
-         SAVE_BACKUP_NOT_LOADED, keep->made);
+         SAVE_BACKUP_NOT_LOADED, keep->made, NULL);
    if (sync)
       filestream_delete(keep->held);
 }
