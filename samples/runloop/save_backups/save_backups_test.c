@@ -899,7 +899,8 @@ static void backup_held(void)
    set_time(9, 0, 0);
    CHECK(name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    put(s, "made");
-   save_backups_retain_made(dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED, s);
+   save_backups_retain_made(dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED, s,
+         NULL);
    CHECK(count_files(dir) == 10 && holds(s, "made"));
    CHECK(!path_is_valid(first));
    CHECK(holds(ROOT "/holding/backups/Game - 2026-11-03 15-01-01 - 0002-kqmz - Snes9x - not-loaded.state.auto", "c1"));
@@ -922,7 +923,7 @@ static void backup_held(void)
          SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    put(s, "solo");
    save_backups_retain_made(dir, ROOT "/holding/Solo.state.auto", "Snes9x",
-         SAVE_BACKUP_NOT_LOADED, s);
+         SAVE_BACKUP_NOT_LOADED, s, NULL);
    CHECK(holds(s, "solo") && count_files(dir) == 11);
 
    /* this file's not-loaded temps go, of whichever core */

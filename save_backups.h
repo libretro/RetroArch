@@ -185,10 +185,12 @@ struct string_list *save_backups_delete_temps(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason);
 
 /* Retention for a copy of @path at @made, put there by its own copy:
- * as save_backups_copy_to() runs it, @made counted and kept. False
- * when a copy due to go stays or @dir can't be listed. */
+ * as save_backups_copy_to() runs it, @made counted and kept. @due as in
+ * save_backups_move_begin(). False when a copy due to go stays or @dir
+ * can't be listed. */
 bool save_backups_retain_made(const char *dir, const char *path,
-      const char *core, enum save_backup_reason reason, const char *made);
+      const char *core, enum save_backup_reason reason, const char *made,
+      struct string_list **due);
 
 /* Deletes @path once its copy at @to is made. A delete that fails
  * deletes the copy and returns false, unless the original went all the

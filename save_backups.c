@@ -1255,7 +1255,8 @@ struct string_list *save_backups_delete_temps(const char *dir,
 }
 
 bool save_backups_retain_made(const char *dir, const char *path,
-      const char *core, enum save_backup_reason reason, const char *made)
+      const char *core, enum save_backup_reason reason, const char *made,
+      struct string_list **due)
 {
    size_t i;
    struct save_backups_copies c;
@@ -1268,7 +1269,7 @@ bool save_backups_retain_made(const char *dir, const char *path,
                   path_basename_nocompression(c.list->entries[i].name), name))
             c.mine[i] = false;
       ok = save_backups_retain(c.list, c.names, c.mine, reason,
-            strlen(c.ext), 0, c.device, NULL);
+            strlen(c.ext), 0, c.device, due);
    }
    save_backups_free_copies(&c);
    return ok;
@@ -1350,7 +1351,8 @@ enum save_backup_result save_backups_move_to(const char *dir,
          ? SAVE_BACKUP_MADE : SAVE_BACKUP_FAILED;
       save_backups_unclaim(claim);
       if (     result == SAVE_BACKUP_MADE
-            && !save_backups_retain_made(dir, path, core, reason, made)
+            && !save_backups_retain_made(dir, path, core, reason, made,
+               NULL)
             && unpruned)
          *unpruned = true;
    }
