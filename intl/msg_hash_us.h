@@ -34416,7 +34416,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_WRITE_RECOVERED,
-   "Couldn't save %s; your progress is kept in a recovery file."
+   "Couldn't save %s; your progress is in %s."
+   )
+MSG_HASH(
+   MSG_SAVES_WRITE_RECOVERED,
+   "Couldn't save %s and other saves; your progress is in %s."
    )
 MSG_HASH(
    MSG_SAVE_WRITE_FAILED,
@@ -34424,11 +34428,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_RECOVERY_NEWER,
-   "Unsaved progress for %s was found."
+   "Unsaved progress for %s is in %s."
    )
 MSG_HASH(
    MSG_SAVE_CHANGED_ELSEWHERE,
-   "%s changed outside RetroArch; that version was kept."
+   "%s changed outside RetroArch; that version is in %s."
    )
 MSG_HASH(
    MSG_NETPLAY_SAVES_OFF,

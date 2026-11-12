@@ -6891,7 +6891,7 @@ static void runloop_save_folder_notice(void)
          RARCH_WARN("[SRAM] %s\n", msg);
       else
          RARCH_WARN("[SRAM] %s (\"%s\" -> \"%s\")\n", msg, configured, dir);
-      /* As save_file_notice() */
+      /* As save_file_notice_in() */
       runloop_msg_queue_push(msg, strlen(msg), 1, 180,
             !runloop_state.notices.count, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
@@ -6922,7 +6922,7 @@ static void runloop_path_init_savefile(runloop_state_t *runloop_st)
    {
       const char *_msg = msg_hash_to_str(MSG_NETPLAY_SAVES_OFF);
       RARCH_WARN("[SRAM] %s\n", _msg);
-      /* As save_file_notice() */
+      /* As save_file_notice_in() */
       runloop_msg_queue_push(_msg, strlen(_msg), 1, 180,
             !runloop_st->notices.count, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);

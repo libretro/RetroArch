@@ -74,26 +74,43 @@ retro_time_t cpu_features_get_time_usec(void);
 #define BIG         8192
 
 static int failures;
+/* Main thread only, between lanes */
+static const char *lane_now = "start-up";
+static const char *lane_only;
 
 #define CHECK(cond, msg) \
    do { \
       if (!(cond)) \
       { \
-         fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, msg); \
+         fprintf(stderr, "FAIL %s:%d: %s: %s\n", __FILE__, __LINE__, \
+               lane_now, msg); \
          failures++; \
       } \
    } while (0)
 
-/* What the core reports for RETRO_MEMORY_SAVE_RAM; RTC has none. */
+/* With an argument, only the lanes whose name has it in */
+#define LANE(fn) \
+   do { \
+      if (!lane_only || strstr(#fn, lane_only)) \
+      { \
+         lane_now = #fn; \
+         fn(); \
+      } \
+   } while (0)
+
+/* What the core reports for RETRO_MEMORY_SAVE_RAM and RETRO_MEMORY_RTC */
 static void  *core_data;
 static size_t core_size;
+static void  *rtc_data;
+static size_t rtc_size;
 /* And a session's console 1 for its save RAM; NULL while it is not up */
 static void  *console1_data;
+/* Main thread only */
+static unsigned memory_reads;
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
-   info->data = info->id == RETRO_MEMORY_SAVE_RAM ? core_data : NULL;
-   info->size = info->id == RETRO_MEMORY_SAVE_RAM ? core_size : 0;
+   memory_reads++;
    if (RUNLOOP_MEMORY_CONSOLE(info->id))
    {
       info->data = RUNLOOP_MEMORY_TYPE(info->id) == RETRO_MEMORY_SAVE_RAM
@@ -101,6 +118,10 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
       info->size = info->data ? BIG : 0;
       return true;
    }
+   info->data = info->id == RETRO_MEMORY_SAVE_RAM ? core_data
+      : info->id == RETRO_MEMORY_RTC ? rtc_data : NULL;
+   info->size = info->id == RETRO_MEMORY_SAVE_RAM ? core_size
+      : info->id == RETRO_MEMORY_RTC ? rtc_size : 0;
    return true;
 }
 
@@ -166,19 +187,36 @@ static unsigned logged(char level, const char *text)
    return n;
 }
 
-/* Each message is "msg<n> %s", so a notice tells which it was. */
+/* The notices that name the folder their file is in */
+static bool notice_names_dir(int msg)
+{
+   return msg == MSG_SAVE_WRITE_RECOVERED || msg == MSG_SAVES_WRITE_RECOVERED
+      || msg == MSG_SAVE_RECOVERY_NEWER
+      || msg == MSG_SAVE_CHANGED_ELSEWHERE;
+}
+
+/* Each message is "msg<n> %s", so a notice tells which it was; one
+ * naming a folder is "msg<n> %s|%s". */
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    static char ring[8][32];
    static unsigned next;
    char *s = ring[next++ & 7];
-   snprintf(s, sizeof(ring[0]), "msg%d %%s", (int)msg);
+   snprintf(s, sizeof(ring[0]), notice_names_dir((int)msg)
+         ? "msg%d %%s|%%s" : "msg%d %%s", (int)msg);
    return s;
 }
 
 #define MAX_NOTICES 32
 static int notice_ids[MAX_NOTICES];
 static unsigned notice_num;
+/* Notices naming a folder without their file in it */
+static unsigned notice_dir_wrong;
+/* The last notice; with notice_dir_unchecked its folder isn't checked */
+static char notice_last[64];
+static bool notice_dir_unchecked;
+static unsigned copies(const char *dir, enum save_backup_reason reason,
+      char *newest, size_t len);
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -193,6 +231,20 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)category;
    if (notice_num < MAX_NOTICES)
       notice_ids[notice_num++] = atoi(msg + 3);
+   strlcpy(notice_last, msg, sizeof(notice_last));
+   if (notice_names_dir(atoi(msg + 3)) && !notice_dir_unchecked)
+   {
+      const char *dir = strchr(msg, '|');
+      if (     !dir || !dir[1]
+            || !copies(dir + 1, atoi(msg + 3) == MSG_SAVE_CHANGED_ELSEWHERE
+               ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED,
+               NULL, 0))
+      {
+         fprintf(stderr, "notice names the wrong folder: %s: %s\n",
+               lane_now, msg);
+         notice_dir_wrong++;
+      }
+   }
 }
 
 static unsigned notices(enum msg_hash_enums msg)
@@ -274,10 +326,16 @@ bool test_atomic_in_place(const char *path)
          || filestream_atomic_in_place(path);
 }
 
+/* A recovery file already made can't be written again: set only while
+ * the worker waits for its next image. */
+static bool refuse_recovery_rewrite;
+
 bool test_write_atomic_synced(const char *path, const void *data,
       int64_t size)
 {
    synced_writes++;
+   if (refuse_recovery_rewrite && strstr(path, "recovery"))
+      return false;
    if (in_place_saves && test_atomic_in_place(path))
    {
       RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
@@ -330,9 +388,12 @@ static unsigned worker_save_opens;
 
 /* The worker stops in its stat of the save (1), in opening its
  * temporary (2), after renaming it (3), after its first open of the
- * save itself for writing (6) or a later one (7), or just before it
- * owes the first save its cut (8) or blanked (9) copy, until
- * stall_mode changes; the main thread never stops. */
+ * save itself for writing (6) or a later one (7), just before it
+ * owes the first save its cut (8) or blanked (9) copy, before it
+ * opens the save to read it (10), just before it claims the first
+ * save's cut copy (11), before it opens a recovery file to write it
+ * (12), or just before it owes the first save its changed-elsewhere
+ * copy (13), until stall_mode changes; the main thread never stops. */
 static retro_atomic_int_t stall_mode;
 static retro_atomic_int_t stalled;
 
@@ -353,7 +414,11 @@ static void stall_owing(retro_atomic_int_t *p, int bits)
 {
    int mode = retro_atomic_load_acquire_int(&stall_mode);
    if (     (     (mode == 8 && (bits & (1 << SAVE_BACKUP_CUT)))
-               || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED))))
+               || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED)))
+               || (mode == 11 && (bits
+                  & (1 << (SAVE_BACKUP_CUT + SAVE_FILE_OWED_PAYING))))
+               || (mode == 13 && (bits
+                  & (1 << SAVE_BACKUP_CHANGED_ELSEWHERE))))
          && p == stall_owed)
       stall_here(mode);
 }
@@ -385,6 +450,12 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
          && string_is_equal(path_basename(path), worker_temp))
       stall_here(2);
+   if (     !(mode & RETRO_VFS_FILE_ACCESS_WRITE)
+         && string_is_equal(path_basename(path), save_name))
+      stall_here(10);
+   if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
+         && strstr(path, "recovery"))
+      stall_here(12);
 #endif
    if ((mode & RETRO_VFS_FILE_ACCESS_WRITE) && save_own(path))
    {
@@ -489,8 +560,14 @@ static int64_t RETRO_CALLCONV test_write(struct retro_vfs_file_handle *h,
    return room == (int64_t)len ? room : -1;
 }
 
+#ifdef HAVE_THREADS
+/* The main thread's renames of the save land 30 s back, as a write in
+ * another second than the worker's would */
+static bool age_main_renames;
 /* Run once on the main thread just after its rename of the save */
 static void (*main_renamed)(void);
+#endif
+
 static int RETRO_CALLCONV test_rename(const char *old_path,
       const char *new_path)
 {
@@ -518,6 +595,13 @@ static int RETRO_CALLCONV test_rename(const char *old_path,
 #ifdef HAVE_THREADS
    if (string_is_equal(path_basename(old_path), worker_temp))
       stall_here(3);
+   if (     !ret && age_main_renames
+         && sthread_get_current_thread_id() == main_thread)
+   {
+      int64_t mtime = 0;
+      if (retro_vfs_get_mtime_impl(new_path, &mtime) == 0)
+         retro_vfs_set_mtime_impl(new_path, mtime - 30);
+   }
    if (     sthread_get_current_thread_id() == main_thread
          && !ret && main_renamed)
    {
@@ -530,6 +614,8 @@ static int RETRO_CALLCONV test_rename(const char *old_path,
 }
 
 static bool fat_mtime;
+/* Every recovery file in one second: the newest is the last named */
+static bool recovery_one_second;
 
 static int RETRO_CALLCONV fat_get_mtime(const char *path, int64_t *mtime)
 {
@@ -541,6 +627,8 @@ static int RETRO_CALLCONV fat_get_mtime(const char *path, int64_t *mtime)
    ret = retro_vfs_get_mtime_impl(path, mtime);
    if (!ret && fat_mtime)
       *mtime &= ~(int64_t)1;
+   if (!ret && recovery_one_second && strstr(path_basename(path), "unsaved"))
+      *mtime = 1;
    return ret;
 }
 
@@ -887,6 +975,173 @@ static void lane_changed_elsewhere_close(void)
    clean();
 }
 
+/* No save at load; another program renames one in while the game
+ * runs: the close write backs it up first and says so. */
+static void lane_changed_elsewhere_appeared(void)
+{
+   static unsigned char ram[BIG], other[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(!event_load_save_files(false), "appeared: loaded with no file");
+   fill(other, BIG, 95);
+   put("game.other", other, BIG);
+   CHECK(!rename("game.other", SAVE), "appeared: cannot rename one in");
+   fill(ram, BIG, 96);
+   event_save_files(true, false, true, true, NULL, NULL);
+   CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+            sizeof(newest)) == 1 && holds(newest, other, BIG),
+         "appeared: the file that appeared was not backed up");
+   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "appeared: another copy");
+   CHECK(holds(SAVE, ram, BIG), "appeared: not written after the copy");
+   CHECK(notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1,
+         "appeared: not one notice");
+   path_deinit_savefile();
+   remove("game.other");
+   clean();
+}
+
+#if defined(_WIN32) && !defined(_XBOX)
+/* save_backups.c's MAX_PATH, in the full path */
+static long deep_save_want(const char *dir, size_t len)
+{
+   static char full[PATH_MAX_LENGTH];
+   strlcpy(full, dir, sizeof(full));
+   path_resolve_realpath(full, sizeof(full), false);
+   return (long)len + 259 - 29 - (long)strlen(full);
+}
+#endif
+
+/* A save so deep that no copy name fits beside it, while it and its
+ * temporaries do: its copies go to its folder in <config>/recovery. */
+static void deep_save(char *path, size_t len)
+{
+   static char dir[PATH_MAX_LENGTH];
+   long want;
+   size_t _len = strlcpy(dir, "nr", sizeof(dir));
+#if defined(_WIN32) && !defined(_XBOX)
+   path_mkdir(dir);
+   want = deep_save_want(dir, _len);
+#else
+   want = PATH_MAX_LENGTH - 60;
+#endif
+   while ((long)_len + 2 < want)
+   {
+      size_t k = (size_t)(want - (long)_len - 1);
+      if (k > 200)
+         k = 200;
+      dir[_len++] = '/';
+      memset(dir + _len, 'd', k);
+      _len += k;
+   }
+   dir[_len] = '\0';
+   path_mkdir(dir);
+   fill_pathname_join(path, dir, SAVE, len);
+}
+
+static void deep_save_remove(const char *path)
+{
+   static char dir[PATH_MAX_LENGTH];
+   char *slash;
+   remove(path);
+   save_backups_place_dir(dir, sizeof(dir), path,
+         SAVE_BACKUPS_PLACE_CONFIG, true);
+   clear_dir(dir);
+   path_rmdir(dir);
+   save_backups_dir(dir, sizeof(dir), path);
+   clear_dir(dir);
+   path_rmdir(dir);
+   strlcpy(dir, path, sizeof(dir));
+   while ((slash = find_last_slash(dir)))
+   {
+      *slash = '\0';
+      path_rmdir(dir);
+   }
+}
+
+/* Whether an outside change to deep_save()'s @path left one copy in
+ * its folder in <config>/recovery, none beside it, and one notice
+ * naming that folder. */
+static bool no_room_copy_told(const char *path, const void *other,
+      unsigned wrong)
+{
+   static char dir[PATH_MAX_LENGTH], newest[PATH_MAX_LENGTH];
+   bool ok;
+   save_backups_place_dir(dir, sizeof(dir), path,
+         SAVE_BACKUPS_PLACE_CONFIG, true);
+   ok = copies(dir, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+         sizeof(newest)) == 1 && holds(newest, other, BIG);
+   save_backups_dir(dir, sizeof(dir), path);
+   return ok && !copies(dir, SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1
+         && notice_dir_wrong == wrong;
+}
+
+/* Another program's write, with no worker and no copy name fitting
+ * beside the save: the close write's notice names the folder its copy
+ * went to. */
+static void lane_changed_elsewhere_no_room_close(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG];
+   static char path[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+   unsigned wrong = notice_dir_wrong;
+
+   clean();
+   deep_save(path, sizeof(path));
+   fill(disk, BIG, 71);
+   put(path, disk, BIG);
+   CHECK(path_get_mtime(path, &mtime) && path_set_mtime(path, mtime - 60),
+         "no_room_close: cannot age the save");
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   use_test_vfs(true);
+   fat_mtime = true;
+   path_init_savefile_new();
+   path_init_savefile_rtc(path);
+   CHECK(event_load_save_files(false), "no_room_close: no load");
+
+   fill(other, BIG, 72);
+   put_elsewhere(path, other, BIG, 4);
+   fill(ram, BIG, 73);
+   event_save_files(true, false, true, true, NULL, NULL);
+   CHECK(holds(path, ram, BIG), "no_room_close: not written after the copy");
+   CHECK(no_room_copy_told(path, other, wrong),
+         "no_room_close: the copy or its notice not in its recovery folder");
+   fat_mtime = false;
+   use_test_vfs(false);
+   path_deinit_savefile();
+   deep_save_remove(path);
+   clean();
+}
+
+/* A notice whose folder's full name can't be built names the folder
+ * alone: no config folder, or no path. */
+static void lane_place_notice_no_name(void)
+{
+   clean();
+   notice_dir_unchecked = true;
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, SAVE,
+         SAVE_BACKUPS_PLACE_CONFIG, true, false);
+   CHECK(string_ends_with(notice_last, "|" SAVE_BACKUPS_RECOVERY_DIR),
+         "place_notice_no_name: recovery folder not named");
+   save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, "",
+         SAVE_BACKUPS_PLACE_COPIES, true, false);
+   CHECK(string_ends_with(notice_last, "|" SAVE_BACKUPS_DIR),
+         "place_notice_no_name: backups folder not named");
+   CHECK(notice_num == 2, "place_notice_no_name: not two notices");
+   notice_dir_unchecked = false;
+   clean();
+}
+
 /* With no worker: the flush before a state load writes the
  * save here, after the copy it owes; the next write after the load
  * backs up what the flush wrote, once per load. */
@@ -1085,6 +1340,7 @@ static bool holds_as(const char *path, const void *data, size_t len,
 static void lane_flush_points_sync_noworker(void)
 {
    static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
    unsigned c, synced;
 
    for (c = 0; c < 2; c++)
@@ -1114,7 +1370,8 @@ static void lane_flush_points_sync_noworker(void)
       path_deinit_savefile();
    }
 
-   /* Its owed copy fails: the image stays in memory, no recovery file. */
+   /* Its owed copy fails: the image stays in memory and in one
+    * recovery file, replaced as it changes and named once. */
    clean();
    path_mkdir("blk");
    fill(disk, BIG, 68);
@@ -1130,9 +1387,17 @@ static void lane_flush_points_sync_noworker(void)
    event_flush_kept_save_files(true, false);
    CHECK(holds("blk/game.srm", disk, BIG),
          "flush_noworker: written without its copy");
-   CHECK(!copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
-         "flush_noworker: a recovery file for memory that stays");
-   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 1,
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "flush_noworker: the image is not in one recovery file");
+   fill(ram, BIG, 70);
+   event_flush_kept_save_files(true, false);
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "flush_noworker: the recovery file not replaced");
+   CHECK(holds("blk/game.srm", disk, BIG),
+         "flush_noworker: written without its copy, later");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1,
          "flush_noworker: a failed copy not told once");
    path_deinit_savefile();
    clean();
@@ -2019,6 +2284,45 @@ static void lane_changed_elsewhere_worker(void)
    clean();
 }
 
+/* lane_changed_elsewhere_no_room_close() with a worker: its notice
+ * names that folder too. */
+static void lane_changed_elsewhere_no_room_worker(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG];
+   static char path[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+   unsigned wrong = notice_dir_wrong;
+
+   clean();
+   deep_save(path, sizeof(path));
+   fill(disk, BIG, 74);
+   put(path, disk, BIG);
+   CHECK(path_get_mtime(path, &mtime) && path_set_mtime(path, mtime - 60),
+         "no_room_worker: cannot age the save");
+   memset(ram, 0, BIG);
+   use_test_vfs(true);
+   fat_mtime = true;
+   path_init_savefile_new();
+   path_init_savefile_rtc(path);
+   CHECK(event_load_save_files(false), "no_room_worker: no load");
+   start_at(path, ram, BIG, false);
+
+   fill(other, BIG, 75);
+   put_elsewhere(path, other, BIG, 4);
+   ram[0] = 9;
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(holds(path, ram, BIG), "no_room_worker: not written after the copy");
+   CHECK(no_room_copy_told(path, other, wrong),
+         "no_room_worker: the copy or its notice not in its recovery folder");
+   stop();
+   fat_mtime = false;
+   use_test_vfs(false);
+   path_deinit_savefile();
+   deep_save_remove(path);
+   clean();
+}
+
 /* A flush and a filled snapshot pending together, whichever came
  * first: the flush is written and the snapshot, which the next check
  * makes again, is not. */
@@ -2372,7 +2676,9 @@ static void flush_failing(void *ram, const void *image)
 
 /* The same memory flushed again into a failing save: one recovery file,
  * in whichever folder the chain reached, each flush told. Only the
- * newest recovery file is compared, not a newer copy nor an older one. */
+ * newest recovery file is compared, not a newer copy nor an older one.
+ * Newest by mtime: in one second, so the held file, rewritten by each
+ * check, is never newer than the flushes' (lane_held_named_flush). */
 static void lane_flush_same_image(void)
 {
    static unsigned char cut[BIG * 2], disk[BIG], ram[BIG], p1[BIG], p2[BIG];
@@ -2407,17 +2713,19 @@ static void lane_flush_same_image(void)
       log_num = 0;
       LOG_UNLOCK();
       use_test_vfs(true);
+      recovery_one_second = true;
       set_vfs(4096, false);
       start_at(save, ram, BIG, false);
 
-      /* Besides one notice per flush: once a session, the copy that
-       * cannot be made, or else the autosave write that failed. */
+      /* Besides one notice per flush, once a session: the autosave
+       * write that failed, or else the session's recovery file the
+       * checks replace. The copy that cannot be made is logged. */
       flush_failing(ram, p1);
       CHECK(copies(dir, SAVE_BACKUP_UNSAVED, newest, sizeof(newest)) == 1
             && holds(newest, p1, BIG),
             "same: the image is not in one recovery file");
       CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
-            && notice_num == 1 + c, "same: not told");
+            && notice_num == 1, "same: not told");
       if (!c)
          CHECK(copies(dir, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
                "same: no newer copy to skip over");
@@ -2427,7 +2735,7 @@ static void lane_flush_same_image(void)
             && holds(newest, p1, BIG),
             "same: the same image made another file");
       CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2
-            && notice_num == 3, "same: the same image not told");
+            && notice_num == 3 - c, "same: the same image not told");
 
       flush_failing(ram, p2);
       flush_failing(ram, p1);
@@ -2437,7 +2745,7 @@ static void lane_flush_same_image(void)
       flush_failing(ram, p1);
       CHECK(copies(dir, SAVE_BACKUP_UNSAVED, NULL, 0) == 3,
             "same: the newest not compared");
-      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 5
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 5 + c
             && notice_num == 6, "same: not one notice each");
 
       /* The chain's first folder works again: the newest is still in
@@ -2449,14 +2757,17 @@ static void lane_flush_same_image(void)
          CHECK(!copies("blk/backups", SAVE_BACKUP_UNSAVED, NULL, 0)
                && copies(dir, SAVE_BACKUP_UNSAVED, NULL, 0) == 3,
                "same: the newest in another folder not compared");
-         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 6 && notice_num == 7,
+         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 7 && notice_num == 7,
                "same: the other folder's not told");
       }
       capture_and_wait();
       CHECK(holds(save, c ? cut : disk, c ? (size_t)cut_len : BIG),
             "same: the save changed");
-      CHECK(!logged('W', "") && !logged('E', ""), "same: the worker logged");
+      CHECK(logged('W', "Couldn't back up") == (c ? 5u : 0u)
+            && logged('W', "") == (c ? 5u : 0u) && !logged('E', ""),
+            "same: the worker logged other than its failed copies");
       stop();
+      recovery_one_second = false;
       set_vfs(0, false);
       use_test_vfs(false);
       path_deinit_savefile();
@@ -2466,9 +2777,13 @@ static void lane_flush_same_image(void)
    clean();
 }
 
+static void stall(int mode);
+static bool wait_stalled(void);
+
 /* A flush whose owed copy cannot be made: the save stays and the image
  * goes to one recovery file; both notices, each once. Later checks
- * only retry; the close's image is a recovery file of its own. */
+ * hold their image in the session's one recovery file, named once,
+ * where the close's image goes too. */
 static void lane_flush_copy_fails(void)
 {
    static unsigned char cut[BIG * 2], ram[BIG], p1[BIG], l1[BIG];
@@ -2492,10 +2807,17 @@ static void lane_flush_copy_fails(void)
    path_init_savefile_rtc(save);
    CHECK(!event_load_save_files(false), "flush_copy: a cut rzip loaded");
    notice_num = 0;
+   use_test_vfs(true);
    start_at(save, ram, BIG, false);
 
+   /* No notice before the image is kept, then only where it is */
    memcpy(ram, p1, BIG);
+   stall(12);
    event_flush_save_files(true, false, bsl);
+   CHECK(wait_stalled(), "flush_copy: the image never kept");
+   autosave_check();
+   CHECK(!notice_num, "flush_copy: told before the image was kept");
+   stall(0);
    wait_flushed();
    memcpy(ram, l1, BIG);
    wait_requested();
@@ -2507,26 +2829,33 @@ static void lane_flush_copy_fails(void)
 
    for (i = 0; i < 3; i++)
       capture_and_wait();
-   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
-         "flush_copy: not one recovery notice");
-   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
-         "flush_copy: not one backup notice");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+         "flush_copy: not one recovery notice each");
+   CHECK(!notices(MSG_SAVE_BACKUP_FAILED),
+         "flush_copy: a backup notice besides where the save went");
    CHECK(notice_num == 2, "flush_copy: another notice");
+   CHECK(logged('W', "Couldn't back up") == 1,
+         "flush_copy: the failed copy not logged");
    CHECK(!logged('W', "Unsaved progress"), "flush_copy: the worker logged");
-   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
-         "flush_copy: a check made a recovery file");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 2 && holds(newest, l1, BIG),
+         "flush_copy: the checks' image is not in one recovery file");
    CHECK(holds(save, cut, (size_t)cut_len), "flush_copy: written after");
    stop();
 
+   fill(ram, BIG, 97);
    event_save_files(true, false, true, true, NULL, NULL);
    CHECK(holds(save, cut, (size_t)cut_len), "flush_copy: written at close");
    CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
-            sizeof(newest)) == 2 && holds(newest, l1, BIG),
-         "flush_copy: the close's image is not in a recovery file");
-   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2,
-         "flush_copy: the close not shown");
+            sizeof(newest)) == 2 && holds(newest, ram, BIG),
+         "flush_copy: the close's image is not in the session's file");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2 && notice_num == 2,
+         "flush_copy: the close named it again");
+   CHECK(logged('W', "Couldn't back up") == 2,
+         "flush_copy: the close's failed copy not logged");
    CHECK(logged('W', "Unsaved progress") == 1,
          "flush_copy: the close not logged");
+   use_test_vfs(false);
    path_deinit_savefile();
    clean();
 }
@@ -2567,6 +2896,8 @@ static void lane_flush_unrecoverable(void)
    autosave_check();
    CHECK(notices(MSG_SAVE_WRITE_FAILED) == 2,
          "unrecoverable: the second not shown");
+   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 3,
+         "unrecoverable: the lost image's failed copy not shown");
    CHECK(!notices(MSG_SAVE_WRITE_RECOVERED),
          "unrecoverable: told it was recovered");
    CHECK(holds(save, disk, BIG), "unrecoverable: the save changed");
@@ -2582,8 +2913,9 @@ static void lane_flush_unrecoverable(void)
    event_flush_save_files(true, false, bsl);
    stop();
    CHECK(notices(MSG_SAVE_WRITE_FAILED) == 3, "unrecoverable: not shown at exit");
-   CHECK(logged_msg(MSG_SAVE_WRITE_FAILED) == 1 && logged('W', "") == 1,
-         "unrecoverable: not one log line at exit");
+   CHECK(logged_msg(MSG_SAVE_WRITE_FAILED) == 1
+         && logged('W', "Couldn't back up") == 2 && logged('W', "") == 3,
+         "unrecoverable: not one log line at exit and each failed copy");
    set_vfs(0, false);
    use_test_vfs(false);
    path_deinit_savefile();
@@ -2660,10 +2992,11 @@ static void lane_flush_fails_at_quit(void)
             sizeof(newest)) == 1 && holds(newest, p1, BIG),
          "fails_at_quit: the image is not in one recovery file, copy failed");
    CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
-         && notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 2,
-         "fails_at_quit: not one notice each, copy failed");
-   CHECK(logged_msg(MSG_SAVE_WRITE_RECOVERED) == 1 && logged('W', "") == 1,
-         "fails_at_quit: not one log line, copy failed");
+         && !notices(MSG_SAVE_BACKUP_FAILED) && notice_num == 1,
+         "fails_at_quit: not one notice, copy failed");
+   CHECK(logged_msg(MSG_SAVE_WRITE_RECOVERED) == 1
+         && logged('W', "Couldn't back up") == 1 && logged('W', "") == 2,
+         "fails_at_quit: not one log line each, copy failed");
    gate_next = false;
    gate_ec   = NULL;
    path_deinit_savefile();
@@ -2693,6 +3026,7 @@ static void lane_flush_fails_at_quit(void)
 static void lane_flush_reap_no_log(void)
 {
    static unsigned char disk[BIG], ram[BIG], big[BIG + 64];
+   static char rec[PATH_MAX_LENGTH];
    unsigned i;
    autosave_t *held;
 
@@ -2710,6 +3044,8 @@ static void lane_flush_reap_no_log(void)
       retro_sleep(1);
    CHECK(retro_atomic_load_acquire_int(&held->exited),
          "reap: the retired worker did not end");
+   CHECK(save_backups_recover(rec, sizeof(rec), SAVE, big, BIG, false),
+         "reap: no recovery file made");
    retro_atomic_fetch_or_int(&held->file->flags, SAVE_FILE_FLUSH_RECOVERED);
    autosave_reap(slots[0]);
    CHECK(!slots[0]->prev, "reap: not joined");
@@ -2835,6 +3171,68 @@ static bool wait_stalled(void)
       retro_sleep(1);
    }
    return false;
+}
+
+/* Another program writes the save, then removes it between the
+ * worker's stat and its copy: nothing to copy, so no notice names a
+ * folder; a later change is still copied and told. */
+static void lane_changed_elsewhere_vanished_worker(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+   unsigned wrong = notice_dir_wrong;
+   const enum save_backup_reason ce = SAVE_BACKUP_CHANGED_ELSEWHERE;
+
+   clean();
+   fill(disk, BIG, 76);
+   put(SAVE, disk, BIG);
+   CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
+         "vanished_worker: cannot age the save");
+   memset(ram, 0, BIG);
+   use_test_vfs(true);
+   fat_mtime = true;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "vanished_worker: no load");
+   main_thread = sthread_get_current_thread_id();
+   stall_owed  = &save_file_get(0)->owed;
+   start(ram, BIG, false);
+
+   fill(other, BIG, 77);
+   put_elsewhere(SAVE, other, BIG, 4);
+   ram[0] = 9;
+   stall(13);
+   autosave_check();
+   CHECK(wait_stalled(), "vanished_worker: the worker did not stop");
+   remove(SAVE);
+   stall(0);
+   wait_requested();
+   capture_and_wait();
+   CHECK(holds(SAVE, ram, BIG), "vanished_worker: the memory not written");
+   CHECK(!copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "vanished_worker: a copy or recovery file of nothing");
+   CHECK(notice_dir_wrong == wrong && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+         "vanished_worker: told of a copy that was never made");
+
+   put_elsewhere(SAVE, other, BIG, 4);
+   ram[0] = 10;
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("backups", ce, newest, sizeof(newest)) == 1
+         && holds(newest, other, BIG),
+         "vanished_worker: a later change not backed up");
+   CHECK(notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1
+         && notice_dir_wrong == wrong,
+         "vanished_worker: a later change not told once");
+   stop();
+   stall_owed = NULL;
+   CHECK(holds(SAVE, ram, BIG), "vanished_worker: not written at the end");
+   fat_mtime = false;
+   use_test_vfs(false);
+   path_deinit_savefile();
+   clean();
 }
 
 /* Suspend writes on the main thread, synced, while the
@@ -3109,6 +3507,8 @@ static void lane_long_name_cut(void)
    char msg[96];
    unsigned i, close;
 
+   /* A notice is cut, and the end of such a name with it */
+   notice_dir_unchecked = true;
    fill_id(disk, BIG, 85, 'D');
    for (i = 0; i < 2 * ARRAY_SIZE(lens); i++)
    {
@@ -3154,6 +3554,7 @@ static void lane_long_name_cut(void)
          start(ram, BIG, false);
       flush_lane_end();
    }
+   notice_dir_unchecked = false;
    long_save(0);
 }
 
@@ -3290,6 +3691,74 @@ static void lane_in_place_write_fails(void)
          "in place fails: not told it was recovered");
    flush_lane_end();
    in_place_saves = false;
+}
+
+/* A write in place that fails part-way, by the worker (passes 0, 1) or
+ * the main thread (2, 3): its image is in a recovery file, and the next
+ * write takes what it left for its own, not another program's. Once
+ * another program writes the save after it (1, 3), that is copied and
+ * told. */
+static void lane_in_place_failed_then(void)
+{
+   static unsigned char disk[BIG], ram[BIG], m1[BIG], m2[BIG], o1[BIG];
+   char rec[PATH_MAX_LENGTH];
+   unsigned pass;
+
+   fill_id(disk, BIG, 130, 'D');
+   fill_id(m1, BIG, 131, 'A');
+   fill_id(m2, BIG, 132, 'B');
+   fill_id(o1, BIG, 133, 'O');
+   for (pass = 0; pass < 4; pass++)
+   {
+      bool worker = pass < 2;
+      flush_lane_begin(disk, ram);
+      in_place_saves = true;
+      if (worker)
+         start(ram, BIG, false);
+      set_vfs(BIG / 2, false);
+      memcpy(ram, m1, BIG);
+      event_save_files(true, false, true, true, NULL, NULL);
+      if (worker)
+      {
+         wait_flushed();
+         wait_requested();
+         autosave_check();
+         wait_requested();
+      }
+      CHECK(copies("backups", SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+            && holds(rec, m1, BIG),
+            "in place failed then: the image not in a recovery file");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "in place failed then: not told it was recovered");
+      set_vfs(0, false);
+      if (pass & 1)
+         put_elsewhere(SAVE, o1, BIG, 4);
+      memcpy(ram, m2, BIG);
+      event_save_files(true, false, true, true, NULL, NULL);
+      if (worker)
+      {
+         wait_flushed();
+         wait_requested();
+         autosave_check();
+         wait_requested();
+      }
+      CHECK(holds(SAVE, m2, BIG), "in place failed then: not written");
+      if (pass & 1)
+      {
+         char newest[PATH_MAX_LENGTH];
+         CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+                  sizeof(newest)) == 1 && holds(newest, o1, BIG)
+               && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+               "in place failed then: another program's write not told");
+      }
+      else
+         CHECK(!copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
+               && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+               "in place failed then: what it left taken for another "
+               "program's");
+      flush_lane_end();
+      in_place_saves = false;
+   }
 }
 
 /* At a quit: state loads' images of a long-named save queued when
@@ -3479,6 +3948,123 @@ static void lane_main_write_pays_landed(void)
    flush_lane_end();
 }
 
+/* The same with the save aged, so the worker's rename always changes
+ * its stat: a main thread's write while the worker has not yet kept it
+ * takes the change for the worker's, not another program's. So does
+ * the next, made once the worker is done (pass 0) or while it opens its
+ * next temporary (1): the worker kept the stat of what the main thread
+ * wrote, in another second, not of its own temporary. */
+static void lane_main_write_landed_own(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG], l2[BIG];
+   unsigned pass;
+
+   fill_id(disk, BIG, 122, 'D');
+   fill_id(p1, BIG, 123, 'P');
+   fill_id(l1, BIG, 124, 'L');
+   fill_id(l2, BIG, 129, 'M');
+   for (pass = 0; pass < 2; pass++)
+   {
+      int64_t mtime = 0;
+      clean();
+      put(SAVE, disk, BIG);
+      CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
+            "landed own: cannot age the save");
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      CHECK(event_load_save_files(false), "landed own: no load");
+      use_test_vfs(true);
+      main_thread      = sthread_get_current_thread_id();
+      main_write_opens = 0;
+      age_main_renames = true;
+      start(ram, BIG, false);
+      memcpy(ram, p1, BIG);
+      stall(3);
+      event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      CHECK(wait_stalled(), "landed own: the worker did not stop after "
+            "its rename");
+      memcpy(ram, l1, BIG);
+      event_save_files(true, false, true, true, NULL, NULL);
+      if (pass)
+      {
+         stall(2);
+         CHECK(wait_stalled(), "landed own: the worker did not stop in "
+               "its next write");
+      }
+      else
+      {
+         stall(0);
+         wait_flushed();
+         wait_requested();
+         CHECK(holds(SAVE, l1, BIG),
+               "landed own: the save is not the memory");
+      }
+      memcpy(ram, l2, BIG);
+      event_save_files(true, false, true, true, NULL, NULL);
+      stall(0);
+      wait_flushed();
+      wait_requested();
+      autosave_check();
+      wait_requested();
+      CHECK(holds(SAVE, l2, BIG), "landed own: the next write not made");
+      CHECK(!copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
+            && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+            "landed own: the worker's write taken for another program's");
+      age_main_renames = false;
+      flush_lane_end();
+   }
+}
+
+/* As lane_main_write_landed_own() pass 0, with another program's write
+ * landing after the worker's rename: the main thread's write copies it
+ * and says so. */
+static void lane_main_write_outside_landed(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG], o1[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+
+   fill_id(disk, BIG, 125, 'D');
+   fill_id(p1, BIG, 126, 'P');
+   fill_id(l1, BIG, 127, 'L');
+   fill_id(o1, BIG, 128, 'O');
+   clean();
+   put(SAVE, disk, BIG);
+   CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
+         "outside landed: cannot age the save");
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "outside landed: no load");
+   use_test_vfs(true);
+   main_thread      = sthread_get_current_thread_id();
+   main_write_opens = 0;
+   start(ram, BIG, false);
+   memcpy(ram, p1, BIG);
+   stall(3);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(wait_stalled(), "outside landed: the worker did not stop after "
+         "its rename");
+   put_elsewhere(SAVE, o1, BIG, 4);
+   memcpy(ram, l1, BIG);
+   event_save_files(true, false, true, true, NULL, NULL);
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   CHECK(holds(SAVE, l1, BIG), "outside landed: the save is not the memory");
+   CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+            sizeof(newest)) == 1 && holds(newest, o1, BIG),
+         "outside landed: no copy of the other program's save");
+   CHECK(notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+         "outside landed: not told it changed elsewhere");
+   flush_lane_end();
+}
+
 /* The worker about to owe the copy for @r (cut or blanked) when a
  * write on the main thread finds the same: the old save is copied
  * once, before either writes over it. */
@@ -3525,6 +4111,57 @@ static void lane_owed_by_both(void)
 {
    owed_by_both(8, SAVE_BACKUP_CUT, 2048);
    owed_by_both(9, SAVE_BACKUP_BLANKED, BIG);
+}
+
+/* The worker about to claim the cut copy (11) or making it (10) when a
+ * write on the main thread finds it owed: the old save is copied once,
+ * and the main thread's memory lands after it. */
+static void cut_paid_once(int mode)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   fill(disk, BIG, 41);
+   put(SAVE, disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = 2048;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "cut paid once: no load");
+   use_test_vfs(true);
+   main_thread = sthread_get_current_thread_id();
+   stall_owed  = &save_file_get(0)->owed;
+   start(ram, 2048, false);
+   fill(ram, 2048, 42);
+   stall(mode);
+   autosave_check();
+   CHECK(wait_stalled(), "cut paid once: the worker did not stop");
+   fill(ram, 2048, 43);
+   event_save_files(true, false, true, true, NULL, NULL);
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   stop();
+   stall_owed = NULL;
+   CHECK(copies("backups", SAVE_BACKUP_CUT, newest, sizeof(newest)) == 1
+         && holds(newest, disk, BIG),
+         "cut paid once: not one copy, of the old save");
+   CHECK(holds(SAVE, ram, 2048), "cut paid once: the memory not written");
+   CHECK(     !notice_num
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !copies("backups", SAVE_BACKUP_UNSAVED, NULL, 0),
+         "cut paid once: a recovery file or notice");
+   use_test_vfs(false);
+   path_deinit_savefile();
+   clean();
+}
+
+static void lane_cut_paid_once(void)
+{
+   cut_paid_once(10);
+   cut_paid_once(11);
 }
 
 /* Both slots hold a state load's image and no check follows the
@@ -3668,6 +4305,37 @@ static void lane_main_write_pays_failed(void)
    CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
             sizeof(newest)) == 1 && holds(newest, disk, BIG),
          "pays failed: the copy is not the pre-load save");
+   flush_lane_end();
+}
+
+/* As above, at an explicit save: it tells its caller the memory is
+ * only in memory, and the next check writes it after the image. */
+static void lane_main_write_unpaid_said(void)
+{
+   static unsigned char disk[BIG], ram[BIG], l1[BIG];
+
+   fill_id(disk, BIG, 134, 'D');
+   fill_id(l1, BIG, 135, 'L');
+   flush_lane_begin(disk, ram);
+   start_parked(ram);
+   refuse_copies(true);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   memcpy(ram, l1, BIG);
+   CHECK(   !event_save_files(true, false, false, true, NULL, NULL)
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "unpaid said: not said only in memory");
+   refuse_copies(false);
+   CHECK(   holds(SAVE, disk, BIG)
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "unpaid said: the write made or the memory held");
+   retro_atomic_store_release_int(&gate_open, 1);
+   wait_flushed();
+   wait_requested();
+   autosave_check();
+   wait_requested();
+   stop();
+   CHECK(holds(SAVE, l1, BIG) && written_in_order("DL"),
+         "unpaid said: the memory not written after the image");
    flush_lane_end();
 }
 
@@ -3876,6 +4544,16 @@ static void cadence_start(unsigned char *ram, long long busy_usec,
    cadence_start_len(ram, BIG, busy_usec, interval);
 }
 
+/* As the default: 2 s checks with 121 frames each at 60 Hz, a 60 s
+ * cap. */
+static void settle_start(unsigned char *ram, unsigned interval)
+{
+   cadence_start(ram, 60000000, interval);
+   cadence_step   = AUTOSAVE_SETTLE_USEC;
+   cadence_frames = 121;
+   video_st.av_info.timing.fps = 60.0;
+}
+
 /* One check, save RAM changed first if @change: the writes it made. */
 static unsigned cadence_check(unsigned char *ram, bool change)
 {
@@ -3887,6 +4565,18 @@ static unsigned cadence_check(unsigned char *ram, bool change)
    runloop_st.core_frames += cadence_frames;
    capture_and_wait();
    return get_write_opens() - opens;
+}
+
+static void cadence_end(void)
+{
+   test_busy_usec = 0;
+   rest_fast      = false;
+   cadence_step   = 0;
+   cadence_frames = 0;
+   video_st.av_info.timing.fps = 0.0;
+   set_vfs(0, false);
+   use_test_vfs(false);
+   clean();
 }
 
 /* The autosave cadence, one check at a time: a change after a quiet
@@ -3969,9 +4659,281 @@ static void lane_autosave_cadence(void)
          "cadence: a failed write not tried again at the next check");
    stop();
 
-   test_busy_usec = 0;
-   use_test_vfs(false);
+   cadence_end();
+}
+
+/* A check for each of @changes, 'c' changing save RAM first: in @out,
+ * the writes each made, as digits. */
+static const char *settle_run(unsigned char *ram, const char *changes,
+      char *out)
+{
+   unsigned i;
+   for (i = 0; changes[i]; i++)
+      out[i] = (char)('0' + cadence_check(ram, changes[i] == 'c'));
+   out[i] = '\0';
+   return out;
+}
+
+/* Save RAM of up to 1 MiB with an interval of 10 s or less: checked
+ * every 2 s; written once a check sees it unchanged 2 s of the core's
+ * frames (120 for a rate it can't have) after the first change not on
+ * disk, at most 3 times in a row and
+ * then once per 3 intervals; while it keeps changing, once a busy
+ * period after that first change; a failed write an interval later. */
+static void lane_autosave_cadence_settle(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   static char got[128];
+   unsigned char *big;
+   unsigned i, w;
+
    clean();
+   fill(disk, BIG, 82);
+   put(SAVE, disk, BIG);
+   memcpy(ram, disk, BIG);
+   use_test_vfs(true);
+
+   /* A save over 3 checks: written once, at the quiet check after. */
+   settle_start(ram, 10);
+   CHECK(!strcmp(settle_run(ram, "ccc..", got), "00010"),
+         "settle: a burst not written once, at the quiet check after");
+   CHECK(holds(SAVE, ram, BIG), "settle: the burst's last image not on disk");
+   CHECK(rest_asked == AUTOSAVE_SETTLE_USEC, "settle: not a 2 s check");
+   stop();
+
+   /* A minute quiet, then a save: nothing written while it changes. */
+   settle_start(ram, 10);
+   for (i = w = 0; i < 31; i++)
+      w += cadence_check(ram, false);
+   CHECK(w == 0, "settle: an unchanged save written");
+   CHECK(!strcmp(settle_run(ram, "ccc.", got), "0001"),
+         "settle: written mid-save after a long quiet");
+   stop();
+
+   /* Changing at every check: once per busy period, counted from the
+    * first change not on disk. */
+   settle_start(ram, 10);
+   for (i = 0; i < 62; i++)
+      got[i] = 'c';
+   got[62] = '\0';
+   settle_run(ram, got, got);
+   CHECK(!strcmp(got, "00000000000000000000000000000010"
+                      "000000000000000000000000000001"),
+         "settle: a save changing at every check not written once per "
+         "busy period from its first change");
+   stop();
+
+   /* A save every 4 s: 3 in a row, then once per 30 s. */
+   settle_start(ram, 10);
+   for (i = 0; i < 48; i++)
+      got[i] = (i & 1) ? '.' : 'c';
+   got[48] = '\0';
+   settle_run(ram, got, got);
+   CHECK(!strcmp(got, "010101000000000001000000000000010000000000000001"),
+         "settle: a periodic save not held to 3 in a row, then 1 per 30 s");
+   stop();
+
+   /* The core paused: no write while its frames stand still; slowed
+    * to 30 frames a check, once 120 have run since the change. */
+   settle_start(ram, 10);
+   cadence_frames = 0;
+   CHECK(!strcmp(settle_run(ram, "c.....", got), "000000"),
+         "settle: written with no frames run");
+   cadence_frames = 30;
+   CHECK(!strcmp(settle_run(ram, "....", got), "0001"),
+         "settle: not written once 120 frames ran from the change");
+   stop();
+
+   /* 2 s of the core's own frames: 100 at 50 Hz, 120 at 60 Hz, at the
+    * rate of the check that writes; slowed, still held. */
+   settle_start(ram, 10);
+   video_st.av_info.timing.fps = 50.0;
+   cadence_frames = 99;
+   CHECK(!strcmp(settle_run(ram, "c..", got), "001"),
+         "settle: 50 Hz written before 100 frames");
+   cadence_frames = 100;
+   CHECK(!strcmp(settle_run(ram, "c.", got), "01"),
+         "settle: 50 Hz not written at the quiet check after 100 frames");
+   stop();
+   settle_start(ram, 10);
+   video_st.av_info.timing.fps = 59.94;
+   cadence_frames = 119;
+   CHECK(!strcmp(settle_run(ram, "c..", got), "001"),
+         "settle: 60 Hz written before 120 frames");
+   cadence_frames = 120;
+   CHECK(!strcmp(settle_run(ram, "c.", got), "01"),
+         "settle: 60 Hz not written after 120 frames");
+   stop();
+   settle_start(ram, 10);
+   video_st.av_info.timing.fps = 50.0;
+   cadence_frames = 25;
+   CHECK(!strcmp(settle_run(ram, "c.....", got), "000010"),
+         "settle: 50 Hz slowed not held to 100 frames");
+   stop();
+   settle_start(ram, 10);
+   cadence_frames = 100;
+   CHECK(!strcmp(settle_run(ram, "c", got), "0"), "settle: 60 Hz wrote");
+   video_st.av_info.timing.fps = 50.0;
+   CHECK(!strcmp(settle_run(ram, ".", got), "1"),
+         "settle: not written at the rate the core changed to (50 Hz)");
+   CHECK(!strcmp(settle_run(ram, "c", got), "0"), "settle: 50 Hz wrote");
+   video_st.av_info.timing.fps = 60.0;
+   CHECK(!strcmp(settle_run(ram, "..", got), "01"),
+         "settle: not held at the rate the core changed to (60 Hz)");
+   stop();
+
+   /* A rate the core can't have: 120 frames. */
+   {
+      static const double rates[] = { 0.0, -60.0, 0.5, 1e30 };
+      volatile double zero = 0.0;
+      for (i = 0; i <= sizeof(rates) / sizeof(rates[0]); i++)
+      {
+         settle_start(ram, 10);
+         video_st.av_info.timing.fps = i < sizeof(rates) / sizeof(rates[0])
+            ? rates[i] : zero / zero;
+         cadence_frames = 100;
+         CHECK(!strcmp(settle_run(ram, "c..", got), "001"),
+               "settle: a rate the core can't have not 120 frames");
+         stop();
+      }
+   }
+
+   /* A refused write: tried again 10 s later, not at each check. */
+   settle_start(ram, 10);
+   set_vfs(0, true);
+   CHECK(!strcmp(settle_run(ram, "c.", got), "01")
+         && !holds(SAVE, ram, BIG), "settle: no refused write");
+   CHECK(!strcmp(settle_run(ram, ".....", got), "00001"),
+         "settle: a failed write not tried again after the interval");
+   set_vfs(0, false);
+   CHECK(!strcmp(settle_run(ram, ".....", got), "00001")
+         && holds(SAVE, ram, BIG),
+         "settle: a failed write not written after the interval");
+   stop();
+
+   /* Above 10 s, checks at the interval itself, with no settling. */
+   settle_start(ram, 11);
+   CHECK(!strcmp(settle_run(ram, "c", got), "1")
+         && rest_asked == 11000000,
+         "settle: on with an interval over 10 s");
+   stop();
+
+   /* Up to 1 MiB, 2 s checks; over, checks at the interval itself. */
+   if ((big = (unsigned char*)calloc(1, AUTOSAVE_SETTLE_SIZE + 1)))
+   {
+      cadence_start_len(big, AUTOSAVE_SETTLE_SIZE, 60000000, 10);
+      cadence_step   = AUTOSAVE_SETTLE_USEC;
+      cadence_frames = 121;
+      CHECK(!strcmp(settle_run(big, "c.", got), "01")
+            && rest_asked == AUTOSAVE_SETTLE_USEC,
+            "settle: off at 1 MiB");
+      stop();
+      cadence_start_len(big, AUTOSAVE_SETTLE_SIZE + 1, 60000000, 10);
+      CHECK(!strcmp(settle_run(big, "c", got), "1")
+            && rest_asked == 10000000,
+            "settle: on over 1 MiB");
+      stop();
+      free(big);
+   }
+   else
+      CHECK(0, "settle: no memory");
+
+   cadence_end();
+}
+
+/* A worker settling at 2 s checks with the session state: a written
+ * image is not written again by the flush after it. */
+static void lane_settle_then_flush(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG];
+   char got[8];
+
+   fill(disk, BIG, 83);
+   fill(p1, BIG, 84);
+   flush_lane_begin(disk, ram);
+   memcpy(ram, disk, BIG);
+   rest_fast = true;
+   slots[0]  = autosave_new(SAVE, ram, BIG, 10, false,
+         RETRO_MEMORY_SAVE_RAM, false, save_file_get(0));
+   CHECK(slots[0] != NULL, "settle_flush: autosave_new failed");
+   autosave_state.list = slots;
+   autosave_state.num  = 1;
+   wait_requested();
+   cadence_step   = AUTOSAVE_SETTLE_USEC;
+   cadence_frames = 121;
+
+   memcpy(ram, p1, BIG);
+   CHECK(!strcmp(settle_run(ram, "..", got), "01")
+         && holds(SAVE, p1, BIG), "settle_flush: the save not written");
+   {
+      unsigned opens = get_write_opens();
+      event_flush_save_files(true, false, 0);
+      wait_flushed();
+      wait_requested();
+      CHECK(get_write_opens() == opens,
+            "settle_flush: the flush wrote the same image again");
+   }
+   flush_lane_end();
+   rest_fast      = false;
+   cadence_step   = 0;
+   cadence_frames = 0;
+}
+
+/* As lane_state_load_copy_worker, settling: each load is written at
+ * the quiet check after it, with the one copy of the pre-load save it
+ * owes. */
+static void lane_state_load_copy_settle(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG], p2[BIG];
+   char newest[PATH_MAX_LENGTH];
+   char got[8];
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   fill(disk, BIG, 85);
+   fill(p1, BIG, 86);
+   fill(l1, BIG, 87);
+   fill(p2, BIG, 88);
+   flush_lane_begin(disk, ram);
+   rest_fast = true;
+   slots[0]  = autosave_new(SAVE, ram, BIG, 10, false,
+         RETRO_MEMORY_SAVE_RAM, false, save_file_get(0));
+   CHECK(slots[0] != NULL, "state_load_settle: autosave_new failed");
+   autosave_state.list = slots;
+   autosave_state.num  = 1;
+   wait_requested();
+   cadence_step   = AUTOSAVE_SETTLE_USEC;
+   cadence_frames = 121;
+
+   memcpy(ram, p1, BIG);
+   event_flush_save_files(true, false, bsl);
+   wait_flushed();
+   CHECK(holds(SAVE, p1, BIG), "state_load_settle: the flush not written");
+   memcpy(ram, l1, BIG);
+   CHECK(!strcmp(settle_run(ram, ".", got), "0")
+         && !copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "state_load_settle: written or copied at the load's check");
+   CHECK(!strcmp(settle_run(ram, "...", got), "100")
+         && holds(SAVE, l1, BIG),
+         "state_load_settle: the load not written once settled");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 1 && holds(newest, p1, BIG),
+         "state_load_settle: not one copy of the pre-load save");
+
+   memcpy(ram, p2, BIG);
+   event_flush_save_files(true, false, bsl);
+   wait_flushed();
+   CHECK(holds(SAVE, p2, BIG), "state_load_settle: second flush not written");
+   memcpy(ram, l1, BIG);
+   CHECK(!strcmp(settle_run(ram, "....", got), "0100")
+         && holds(SAVE, l1, BIG),
+         "state_load_settle: second load not written once settled");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 2 && holds(newest, p2, BIG),
+         "state_load_settle: not one copy for the second load");
+   flush_lane_end();
+   rest_fast      = false;
+   cadence_step   = 0;
+   cadence_frames = 0;
 }
 
 /* A full disk or a refused rename keeps the old save whole and
@@ -4580,9 +5542,8 @@ static void lane_changed_elsewhere_copy_fails(void)
       CHECK(holds(save, other, BIG),
             "changed_fails: the other's save written over");
       CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
-               sizeof(newest)) == !worker
-            && (worker || holds(newest, ram, BIG)),
-            "changed_fails: not one recovery file of the close");
+               sizeof(newest)) == 1 && holds(newest, ram, BIG),
+            "changed_fails: not one recovery file");
       CHECK(!notices(MSG_SAVE_CHANGED_ELSEWHERE) && notice_num == 1
             && !logged_msg(MSG_SAVE_CHANGED_ELSEWHERE),
             "changed_fails: told it is in Save Backups");
@@ -4654,6 +5615,55 @@ static void lane_unreadable_backed_up(void)
    CHECK(holds(SAVE, ram, BIG), "unreadable: not written after the copy");
    CHECK(notices(MSG_SAVE_FILE_UNREADABLE) == 1, "unreadable: notices");
    path_deinit_savefile();
+   clean();
+}
+
+/* An empty save, as a write killed part-way leaves one, counts as
+ * missing: told at a load, never unreadable, older than any recovery
+ * file, and what another program writes over it is copied first.
+ * Pass 1 has noload-save. */
+static void lane_empty_file_at_load(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG];
+   char rec[PATH_MAX_LENGTH], newest[PATH_MAX_LENGTH];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      int64_t mtime = 0;
+      bool noload   = pass == 1;
+      clean();
+      put(SAVE, "", 0);
+      fill(disk, BIG, 91);
+      CHECK(save_backups_recover(rec, sizeof(rec), SAVE, disk, BIG, false)
+            && path_get_mtime(SAVE, &mtime)
+            && path_set_mtime(rec, mtime - 60),
+            "empty_at_load: no older recovery file");
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      CHECK(!event_load_save_files(noload), "empty_at_load: loaded");
+      CHECK(notices(MSG_SAVE_FILE_EMPTY) == (unsigned)!noload
+            && logged_msg(MSG_SAVE_FILE_EMPTY) == (unsigned)!noload,
+            "empty_at_load: not told once at a load");
+      CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1
+            && notice_num == 2u - noload,
+            "empty_at_load: an older recovery file not announced");
+      fill(other, BIG, 92);
+      if (!noload)
+         put_elsewhere(SAVE, other, BIG, 4);
+      fill(ram, BIG, 93);
+      event_save_files(true, false, true, true, NULL, NULL);
+      CHECK(noload || (copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE,
+               newest, sizeof(newest)) == 1 && holds(newest, other, BIG)),
+            "empty_at_load: what was written over it not copied");
+      CHECK(!copies("backups", SAVE_BACKUP_UNREADABLE, NULL, 0),
+            "empty_at_load: copied as unreadable");
+      CHECK(holds(SAVE, ram, BIG), "empty_at_load: not written");
+      path_deinit_savefile();
+   }
    clean();
 }
 
@@ -4749,8 +5759,9 @@ static void lane_blanked_backed_up(void)
 }
 
 /* A copy that cannot be made (a file where its folder goes) keeps the
- * save as it was all session, with one notice and a try at each
- * check; at close the image goes to a recovery file. */
+ * save as it was all session, with a try at each check; the image goes
+ * to one recovery file, replaced as it changes, named once; at close
+ * the image goes there too. */
 static void lane_owed_copy_fails(void)
 {
    static unsigned char cut[BIG * 2], ram[BIG];
@@ -4781,10 +5792,15 @@ static void lane_owed_copy_fails(void)
                & SAVE_FILE_BACKUP_FAILED, "owed_fails: no copy tried");
          CHECK(holds(save, cut, (size_t)cut_len),
                "owed_fails: written without its copy");
+         CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+                  sizeof(newest)) == 1 && holds(newest, ram, BIG),
+               "owed_fails: the image is not in one recovery file");
       }
       capture_and_wait();
-      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
-            "owed_fails: not one backup notice");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVE_BACKUP_FAILED), "owed_fails: not one notice");
+      CHECK(!logged('W', "Unsaved progress"),
+            "owed_fails: the worker logged");
       stop();
    }
 #endif
@@ -4792,12 +5808,637 @@ static void lane_owed_copy_fails(void)
    event_save_files(true, false, true, true, NULL, NULL);
    CHECK(holds(save, cut, (size_t)cut_len), "owed_fails: written at close");
    CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
-            sizeof(newest)) == 1, "owed_fails: no recovery file");
+            sizeof(newest)) == 1, "owed_fails: not one recovery file");
    CHECK(holds(newest, ram, BIG), "owed_fails: the recovery is not the image");
-   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
          "owed_fails: not one recovery notice");
+   CHECK(logged('W', "Unsaved progress") == 1,
+         "owed_fails: the close not logged");
    path_deinit_savefile();
    clean();
+}
+
+/* The held file can't take a newer image: that image is only in
+ * memory, so "Couldn't back up" is shown, once, though the held file's
+ * notice came before; the held file keeps the image it has. */
+static void lane_held_rewrite_fails(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG], first[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len = 0;
+   unsigned i, base;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 31);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "held_rewrite: a cut rzip loaded");
+   start_at(save, ram, BIG, false);
+   base = notice_num;
+   fill(ram, BIG, 32);
+   memcpy(first, ram, BIG);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, NULL, 0) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == base + 1,
+         "held_rewrite: the first image not held and told");
+
+   refuse_recovery_rewrite = true;
+   for (i = 0; i < 2; i++)
+   {
+      fill(ram, BIG, 33 + i);
+      capture_and_wait();
+      capture_and_wait();
+      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+            "held_rewrite: the image only in memory not told once");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == base + 2,
+            "held_rewrite: another notice");
+      CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+               sizeof(newest)) == 1 && holds(newest, first, BIG),
+            "held_rewrite: the held file changed or another made");
+   }
+   refuse_recovery_rewrite = false;
+
+   fill(ram, BIG, 35);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "held_rewrite: the held file did not take the image again");
+   CHECK(notice_num == base + 2, "held_rewrite: told when held again");
+   stop();
+   fill(ram, BIG, 36);
+   event_save_files(true, false, true, true, NULL, NULL);
+   CHECK(holds(save, cut, (size_t)cut_len), "held_rewrite: save written");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "held_rewrite: the close not in the one recovery file");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == base + 2,
+         "held_rewrite: another file or notice at the close");
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
+/* An explicit save's image held while a worker runs: its notice names
+ * the folder and no check tells it again as only in memory. */
+static void lane_explicit_held_worker(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len = 0;
+   unsigned base;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 37);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "explicit_held: a cut rzip loaded");
+   start_at(save, ram, BIG, false);
+   base = notice_num;
+   fill(ram, BIG, 38);
+   event_save_files(true, false, false, true, NULL, NULL);
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "explicit_held: the image not held");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == base + 1,
+         "explicit_held: not told where it is");
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(!notices(MSG_SAVE_BACKUP_FAILED) && notice_num == base + 1,
+         "explicit_held: a check told it as only in memory");
+   stop();
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
+/* An explicit save whose copy fails tells its caller the image is
+ * held; the next one, which writes, does not. */
+static void lane_explicit_held_said(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   path_mkdir("blk");
+   fill(disk, BIG, 39);
+   put("blk/game.srm", disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc("blk/game.srm");
+   CHECK(event_load_save_files(false), "held_said: no load");
+   put("blk/backups", "x", 1);
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   fill(ram, BIG, 40);
+   CHECK(   !event_save_files(true, false, false, true, NULL, NULL)
+         && event_save_files_held(), "held_said: not said held");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "held_said: the image not held");
+   filestream_delete("blk/backups");
+   fill(ram, BIG, 41);
+   event_save_files(true, false, false, true, NULL, NULL);
+   CHECK(   holds("blk/game.srm", ram, BIG) && !event_save_files_held(),
+         "held_said: written and said held");
+   path_deinit_savefile();
+   clear_dir("blk/backups");
+   path_rmdir("blk/backups");
+   clean();
+}
+
+/* An explicit save whose copy fails with nowhere to hold its image
+ * tells its caller the image is only in memory; the next one, which
+ * writes, does not. */
+static void lane_explicit_memory_said(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+
+   clean();
+   path_mkdir("blk");
+   fill(disk, BIG, 42);
+   put("blk/game.srm", disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc("blk/game.srm");
+   CHECK(event_load_save_files(false), "memory_said: no load");
+   put("blk/backups", "x", 1);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   fill(ram, BIG, 43);
+   CHECK(   !event_save_files(true, false, false, true, NULL, NULL)
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "memory_said: not said only in memory");
+   CHECK(   holds("blk/game.srm", disk, BIG)
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "memory_said: the save written or the image held");
+   filestream_delete("blk/backups");
+   fill(ram, BIG, 44);
+   event_save_files(true, false, false, true, NULL, NULL);
+   CHECK(   holds("blk/game.srm", ram, BIG) && !event_save_files_in_memory(),
+         "memory_said: written and said only in memory");
+   path_deinit_savefile();
+   clear_dir("blk/backups");
+   path_rmdir("blk/backups");
+   clean();
+}
+
+/* A state load's flush that the session's recovery file already holds
+ * keeps that file: the image after the load goes to another. */
+static void lane_held_flush_kept(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len = 0;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 28);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "held_flush: a cut rzip loaded");
+   start_at(save, ram, BIG, false);
+   fill(ram, BIG, 29);
+   capture_and_wait();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
+         "held_flush: the image is not held");
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_flushed();
+   fill(ram, BIG, 30);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 2 && holds(newest, ram, BIG),
+         "held_flush: the flush's image written over");
+   CHECK(holds(save, cut, (size_t)cut_len), "held_flush: the save written");
+   stop();
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
+/* Copies that fail with nowhere to hold the image: the backup notice,
+ * once, is all that tells it; a state load's flush or a close write adds
+ * that it was not saved. */
+static void lane_copy_fails_nowhere(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG];
+   int64_t cut_len  = 0;
+   const char *save = "blk/game.srm";
+   unsigned i;
+
+   for (i = 0; i < 3; i++)
+   {
+      clean();
+      save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(ram, BIG, 31);
+      put_cut_rzip(save, ram, BIG, cut, &cut_len);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(!event_load_save_files(false), "nowhere: a cut rzip loaded");
+      notice_num = 0;
+      start_at(save, ram, BIG, false);
+      fill(ram, BIG, 32);
+      if (i == 2)
+      {
+         /* On the main thread; autosave's last check tells the copy */
+         event_save_files(true, false, true, true, NULL, NULL);
+         stop();
+         CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1
+               && notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 2,
+               "nowhere: the close not shown as not saved and not backed up");
+         CHECK(holds(save, cut, (size_t)cut_len),
+               "nowhere: the close wrote the save");
+         CHECK(logged('W', "Couldn't back up") == 1,
+               "nowhere: the close's failed copy not logged");
+         path_deinit_savefile();
+         continue;
+      }
+      if (i)
+      {
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         wait_flushed();
+         autosave_check();
+         CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1
+               && notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 2,
+               "nowhere: the flush not shown as not saved and not backed up");
+      }
+      capture_and_wait();
+      ram[0]++;
+      capture_and_wait();
+      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+            "nowhere: the backup notice not shown once");
+      CHECK(notices(MSG_SAVE_WRITE_FAILED) == i && notice_num == 1 + i,
+            "nowhere: another notice");
+      CHECK(!notices(MSG_SAVE_WRITE_RECOVERED), "nowhere: told recovered");
+      CHECK(holds(save, cut, (size_t)cut_len), "nowhere: the save written");
+      stop();
+      path_deinit_savefile();
+   }
+   clean();
+#endif
+}
+
+#ifdef HAVE_THREADS
+static unsigned files_in(const char *dir)
+{
+   struct dir_listing *list = dir_paths_new(dir, NULL, false, true,
+         false, false);
+   unsigned n = list ? (unsigned)list->size : 0;
+   if (list)
+      dir_listing_free(list);
+   return n;
+}
+#endif
+
+/* A flush's image in a recovery file, then a check's failed copy whose
+ * image no recovery file can take: that one is shown, as it is only in
+ * memory and the flush's file holds an older image. */
+static void lane_flush_then_unheld(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG], a[BIG], b[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len  = 0;
+   const char *save = "blk/game.srm";
+   unsigned top;
+
+   clean();
+   top = files_in(".");
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 36);
+   fill(a, BIG, 37);
+   fill(b, BIG, 38);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "unheld: a cut rzip loaded");
+   notice_num = 0;
+
+   memcpy(ram, a, BIG);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, a, BIG),
+         "unheld: the flush's image not in one recovery file");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1,
+         "unheld: the flush not told");
+
+   /* No recovery folder any more */
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   start_at(save, ram, BIG, false);
+   memcpy(ram, b, BIG);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 2,
+         "unheld: the image only in memory not told");
+   stop();
+   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 2,
+         "unheld: told again at the end");
+   CHECK(holds(save, cut, (size_t)cut_len), "unheld: the save written");
+   CHECK(files_in("cfg/recovery") == 1
+         && copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, a, BIG),
+         "unheld: the flush's recovery file changed or another made");
+   CHECK(files_in("blk") == 2 && files_in(".") == top,
+         "unheld: another file");
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
+/* Files in @dir holding @data */
+static unsigned holding(const char *dir, const void *data, size_t len)
+{
+   size_t i;
+   unsigned n = 0;
+   struct dir_listing *list = dir_paths_new(dir, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (holds(list->entries[i].name, data, len))
+         n++;
+   if (list)
+      dir_listing_free(list);
+   return n;
+}
+
+/* Memory shrunk while a copy fails: its shorter image does not cut the
+ * held one, but is told as only in memory and goes to a recovery file
+ * of its own at the close; written by explicit saves (pass 0) or a
+ * worker (pass 1). */
+static void lane_held_shrink(void)
+{
+   static unsigned char disk[BIG], ram[BIG], first[BIG];
+   unsigned pass;
+   const char *save = "blk/game.srm";
+
+   for (pass = 0; pass < 2; pass++)
+   {
+#ifndef HAVE_THREADS
+      if (pass)
+         break;
+#endif
+      clean();
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(disk, BIG, 44);
+      put(save, disk, BIG);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(event_load_save_files(false), "held_shrink: no load");
+      save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+      if (pass)
+         start_at(save, ram, BIG, false);
+#endif
+      fill(ram, BIG, 45);
+      memcpy(first, ram, BIG);
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         capture_and_wait();
+         capture_and_wait();
+      }
+      else
+#endif
+         event_save_files(true, false, false, true, NULL, NULL);
+      CHECK(holding("cfg/recovery", first, BIG) == 1,
+            "held_shrink: the image not held");
+      core_size = BIG / 2;
+      fill(ram, BIG / 2, 46);
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         autosave_lock();
+         autosave_unlock();
+         wait_requested();
+         capture_and_wait();
+         capture_and_wait();
+      }
+      else
+#endif
+         event_save_files(true, false, false, true, NULL, NULL);
+      CHECK(holding("cfg/recovery", first, BIG) == 1,
+            "held_shrink: the held image cut");
+#ifdef HAVE_THREADS
+      if (pass)
+         stop();
+#endif
+      event_save_files(true, false, true, true, NULL, NULL);
+      CHECK(holds(save, disk, BIG), "held_shrink: written without its copy");
+      CHECK(     holding("cfg/recovery", first, BIG) == 1
+            &&   holding("cfg/recovery", ram, BIG / 2) == 1,
+            "held_shrink: an image not kept at the close");
+      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+            "held_shrink: the shorter image not told once");
+      path_deinit_savefile();
+      clean();
+   }
+}
+
+#define RTC_SAVE "blk/game.rtc"
+
+/* A held file named once: a state load's flush of its image lands in
+ * it, not told again, from the main thread (pass 0) or a worker (pass
+ * 1). */
+static void lane_held_named_flush(void)
+{
+   static unsigned char cut[BIG * 2], ram[BIG], a[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len  = 0;
+   const char *save = "blk/game.srm";
+   unsigned pass;
+
+   fill(a, BIG, 46);
+   for (pass = 0; pass < 2; pass++)
+   {
+#ifndef HAVE_THREADS
+      if (pass)
+         break;
+#endif
+      clean();
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(ram, BIG, 45);
+      put_cut_rzip(save, ram, BIG, cut, &cut_len);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(!event_load_save_files(false),
+            "held_named_flush: a cut rzip loaded");
+      notice_num = 0;
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         start_at(save, ram, BIG, false);
+         memcpy(ram, a, BIG);
+         capture_and_wait();
+         capture_and_wait();
+      }
+      else
+#endif
+      {
+         memcpy(ram, a, BIG);
+         event_save_files(true, false, false, true, NULL, NULL);
+      }
+      CHECK(     copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+                  sizeof(newest)) == 1 && holds(newest, a, BIG)
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1,
+            "held_named_flush: not held, or not told");
+      event_flush_save_files(true, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+      if (pass)
+         wait_flushed();
+#endif
+      CHECK(     holds(save, cut, (size_t)cut_len)
+            && copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+                  sizeof(newest)) == 1 && holds(newest, a, BIG),
+            "held_named_flush: the flush not in the held file");
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         capture_and_wait();
+         stop();
+      }
+#endif
+      CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1
+            && logged('W', "Unsaved progress") <= 1,
+            "held_named_flush: named again");
+      path_deinit_savefile();
+      clean();
+   }
+}
+
+/* A .srm and its .rtc recovered in one save, held (pass 0) or at a
+ * close (pass 1): one notice names both. Then the .srm's held file
+ * can't take its newer image, only in memory: that shows; the .rtc's
+ * held file takes its own, not named again. */
+static void lane_ram_rtc_one_notice(void)
+{
+   static unsigned char cut[BIG * 2], rcut[BIG * 2], ram[BIG], rtc[BIG];
+   char held[PATH_MAX_LENGTH], inner[PATH_MAX_LENGTH + 2];
+   struct dir_listing *list;
+   int64_t cut_len  = 0;
+   int64_t rcut_len = 0;
+   const char *save = "blk/game.srm";
+   size_t i;
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      clean();
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(ram, BIG, 50);
+      fill(rtc, BIG, 51);
+      put_cut_rzip(save, ram, BIG, cut, &cut_len);
+      put_cut_rzip(RTC_SAVE, rtc, BIG, rcut, &rcut_len);
+      memset(ram, 0, BIG);
+      memset(rtc, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      rtc_data  = rtc;
+      rtc_size  = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(!event_load_save_files(false), "ram_rtc: cut rzips loaded");
+      notice_num = 0;
+      fill(ram, BIG, 52);
+      fill(rtc, BIG, 53);
+      event_save_files(true, false, pass == 1, true, NULL, NULL);
+      CHECK(     holds(save, cut, (size_t)cut_len)
+            && holds(RTC_SAVE, rcut, (size_t)rcut_len)
+            && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 2
+            && holding("cfg/recovery", ram, BIG) == 1
+            && holding("cfg/recovery", rtc, BIG) == 1,
+            "ram_rtc: not both recovered");
+      CHECK(     notices(MSG_SAVES_WRITE_RECOVERED) == 1 && notice_num == 1
+            && strstr(notice_last, " game.srm|")
+            && logged_msg(MSG_SAVES_WRITE_RECOVERED) == 1,
+            "ram_rtc: not one notice for both");
+      if (!pass)
+      {
+         held[0] = '\0';
+         list    = dir_paths_new("cfg/recovery", NULL, false, true, false,
+               false);
+         for (i = 0; list && i < list->size; i++)
+            if (holds(list->entries[i].name, ram, BIG))
+               strlcpy(held, list->entries[i].name, sizeof(held));
+         if (list)
+            dir_listing_free(list);
+         /* A folder in its place, not empty: no rename can take it */
+         filestream_delete(held);
+         path_mkdir(held);
+         snprintf(inner, sizeof(inner), "%s/x", held);
+         put(inner, "x", 1);
+         fill(ram, BIG, 54);
+         fill(rtc, BIG, 55);
+         event_save_files(true, false, false, true, NULL, NULL);
+         CHECK(     holds(save, cut, (size_t)cut_len)
+               && holds(RTC_SAVE, rcut, (size_t)rcut_len)
+               && holding("cfg/recovery", rtc, BIG) == 1
+               && !holding("cfg/recovery", ram, BIG)
+               && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0)
+                  == 1,
+               "ram_rtc: the .rtc's held file not replaced");
+         CHECK(     notices(MSG_SAVE_BACKUP_FAILED) == 1
+               && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+               && !notices(MSG_SAVE_WRITE_RECOVERED) && notice_num == 2,
+               "ram_rtc: the image only in memory not told, or named again");
+         filestream_delete(inner);
+         path_rmdir(held);
+      }
+      rtc_data = NULL;
+      rtc_size = 0;
+      path_deinit_savefile();
+      clean();
+   }
 }
 
 /* The .rtc beside a save in a dotted folder, then a subsystem's
@@ -4829,6 +6470,126 @@ static void lane_savefile_slot_growth(void)
          "slot_growth: the first two moved");
    path_deinit_savefile();
 }
+
+/* A .srm and its .rtc held by different saves: a notice each. */
+static void lane_ram_rtc_two_saves(void)
+{
+   static unsigned char cut[BIG * 2], ram[BIG], rtc[BIG], other[BIG];
+   int64_t cut_len  = 0;
+   int64_t mtime    = 0;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 56);
+   fill(rtc, BIG, 57);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   put(RTC_SAVE, rtc, BIG);
+   CHECK(     path_get_mtime(RTC_SAVE, &mtime)
+         && path_set_mtime(RTC_SAVE, mtime - 60),
+         "rtc_two_saves: cannot age the .rtc");
+   memset(ram, 0, BIG);
+   memset(rtc, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   rtc_data  = rtc;
+   rtc_size  = BIG;
+   use_test_vfs(true);
+   fat_mtime = true;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   event_load_save_files(false);
+   notice_num = 0;
+   fill(ram, BIG, 58);
+   fill(rtc, BIG, 59);
+   event_save_files(true, false, false, true, NULL, NULL);
+   CHECK(     holds(RTC_SAVE, rtc, BIG) && holding("cfg/recovery", ram, BIG) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1
+         && strstr(notice_last, " game.srm|"),
+         "rtc_two_saves: the .srm not held and told alone");
+   fill(other, BIG, 60);
+   put_elsewhere(RTC_SAVE, other, BIG, 4);
+   fill(rtc, BIG, 61);
+   event_save_files(true, false, false, true, NULL, NULL);
+   CHECK(     holds(RTC_SAVE, other, BIG)
+         && holding("cfg/recovery", rtc, BIG) == 1
+         && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 2,
+         "rtc_two_saves: the .rtc not held");
+   CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 2
+         && !notices(MSG_SAVES_WRITE_RECOVERED) && notice_num == 2
+         && strstr(notice_last, " game.rtc|"),
+         "rtc_two_saves: not a notice each");
+   fat_mtime = false;
+   use_test_vfs(false);
+   rtc_data  = NULL;
+   rtc_size  = 0;
+   path_deinit_savefile();
+   clean();
+}
+
+/* One explicit save whose .rtc goes to its recovery file and whose
+ * .srm stays only in memory (a shorter image would cut its held one)
+ * tells its caller both. */
+static void lane_explicit_both_said(void)
+{
+   static unsigned char disk[BIG], rdisk[BIG], ram[BIG], rtc[BIG];
+
+   clean();
+   path_mkdir("blk");
+   fill(disk, BIG, 62);
+   fill(rdisk, BIG, 63);
+   put("blk/game.srm", disk, BIG);
+   put(RTC_SAVE, rdisk, BIG);
+   memset(ram, 0, BIG);
+   memset(rtc, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   rtc_data  = rtc;
+   rtc_size  = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc("blk/game.srm");
+   CHECK(event_load_save_files(false), "both_said: no load");
+   put("blk/backups", "x", 1);
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   save_file_owe(save_file_get(1), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   fill(ram, BIG, 64);
+   CHECK(   !event_save_files(true, false, false, true, NULL, NULL)
+         && event_save_files_held() && !event_save_files_in_memory()
+         && holding("cfg/recovery", ram, BIG) == 1,
+         "both_said: the .srm not held");
+   core_size = BIG / 2;
+   fill(rtc, BIG, 65);
+   CHECK(   !event_save_files(true, false, false, true, NULL, NULL)
+         && event_save_files_held() && event_save_files_in_memory(),
+         "both_said: not said held and only in memory");
+   CHECK(   holds("blk/game.srm", disk, BIG) && holds(RTC_SAVE, rdisk, BIG)
+         && holding("cfg/recovery", rtc, BIG) == 1
+         && holding("cfg/recovery", ram, BIG) == 1,
+         "both_said: a save written, or not the .rtc held");
+   rtc_data = NULL;
+   rtc_size = 0;
+   path_deinit_savefile();
+   clean();
+}
+
+#ifdef HAVE_THREADS
+/* The worker for slot 0 of autosave_init(), once it asks for a copy */
+static void start_listed(void)
+{
+   slots[0] = autosave_state.list ? autosave_state.list[0] : NULL;
+   CHECK(slots[0] != NULL, "no worker for save RAM");
+   wait_requested();
+}
+
+static void stop_listed(void)
+{
+   joining_all = true;
+   autosave_deinit();
+   joining_all = false;
+   slots[0]    = NULL;
+}
+#endif
 
 /* An autosave that keeps failing is shown once a session; each
  * close or flush write that fails is shown. No recovery file can be
@@ -5396,10 +7157,12 @@ static void lane_rewrite_after_failed_copy(void)
 }
 
 /* An explicit request (not synced) whose owed copy fails, twice: the
- * save stays, one notice on screen and in the log, no recovery file. */
+ * save stays, the image in one recovery file, one notice on screen and
+ * in the log. */
 static void lane_explicit_copy_fails(void)
 {
    static unsigned char cut[BIG * 2], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
    char line[64];
    int64_t cut_len = 0;
    const char *save = "blk/game.srm";
@@ -5420,15 +7183,15 @@ static void lane_explicit_copy_fails(void)
    event_save_files(true, false, false, true, NULL, NULL);
    CHECK(holds(save, cut, (size_t)cut_len),
          "explicit_fails: written without its copy");
-   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
          "explicit_fails: not one notice");
-   snprintf(line, sizeof(line), "msg%d %s", (int)MSG_SAVE_BACKUP_FAILED,
+   snprintf(line, sizeof(line), "msg%d %s", (int)MSG_SAVE_WRITE_RECOVERED,
          save);
    CHECK(logged('W', line) == 1, "explicit_fails: not logged once");
-   CHECK(copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 0,
-         "explicit_fails: a recovery file");
-   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 0,
-         "explicit_fails: a recovery notice");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "explicit_fails: the image is not in one recovery file");
    path_deinit_savefile();
    clean();
 }
@@ -5492,15 +7255,6 @@ static void session_begin(void)
    path_init_savefile_new();
    path_init_savefile_rtc(SAVE);
 }
-
-#ifdef HAVE_THREADS
-static void stop_listed(void)
-{
-   joining_all = true;
-   autosave_deinit();
-   joining_all = false;
-}
-#endif
 
 static void session_end(void)
 {
@@ -5636,105 +7390,142 @@ static void lane_session_console_late(void)
 }
 #endif
 
-int main(void)
+int main(int argc, char **argv)
 {
+#if defined(_WIN32) && !defined(_XBOX)
+   if (deep_save_want("nr", 2) <= 2 + 2)
+   {
+      puts("FAIL autosave_io_test: run folder too long");
+      return 1;
+   }
+#endif
+   if (argc > 1)
+      lane_only = argv[1];
 #ifdef HAVE_THREADS
    if (!(vfs_lock = slock_new()) || !(log_lock = slock_new()))
       return 2;
 #endif
-   lane_close_full_disk();
-   lane_close_unchanged();
-   lane_close_sync();
-   lane_close_erased();
-   lane_late_core();
-   lane_unreadable_backed_up();
-   lane_blanked_backed_up();
-   lane_owed_copy_fails();
-   lane_savefile_slot_growth();
-   lane_write_failed_notice();
-   lane_recovery_announced();
-   lane_recovery_announced_after_write();
-   lane_recovery_reused_announced();
-   lane_recovery_elsewhere();
-   lane_recovery_no_mtime();
-   lane_changed_no_mtime();
-   lane_noload_save();
-   lane_explicit_request();
-   lane_cut_copy_old_core();
-   lane_erase_copy_fails();
-   lane_rewrite_after_failed_copy();
-   lane_explicit_copy_fails();
-   lane_backup_logged();
-   lane_state_load_copy_sync();
-   lane_state_load_keeps_first_sync();
-   lane_flush_copy_fails_sync();
-   lane_flush_write_fails_sync();
-   lane_flush_same_image_sync();
-   lane_changed_elsewhere_close();
-   lane_changed_elsewhere_copy_fails();
-   lane_flush_points_sync();
-   lane_flush_points_sync_noworker();
-   lane_flush_in_place_noworker();
-   lane_erased_reload();
-   lane_session_saves();
-   lane_session_console_gone();
+   LANE(lane_close_full_disk);
+   LANE(lane_close_unchanged);
+   LANE(lane_close_sync);
+   LANE(lane_close_erased);
+   LANE(lane_late_core);
+   LANE(lane_unreadable_backed_up);
+   LANE(lane_empty_file_at_load);
+   LANE(lane_erased_reload);
+   LANE(lane_blanked_backed_up);
+   LANE(lane_owed_copy_fails);
+   LANE(lane_held_flush_kept);
+   LANE(lane_copy_fails_nowhere);
+   LANE(lane_flush_then_unheld);
+   LANE(lane_held_rewrite_fails);
+   LANE(lane_explicit_held_worker);
+   LANE(lane_explicit_held_said);
+   LANE(lane_explicit_memory_said);
+   LANE(lane_held_named_flush);
+   LANE(lane_held_shrink);
+   LANE(lane_ram_rtc_one_notice);
+   LANE(lane_ram_rtc_two_saves);
+   LANE(lane_savefile_slot_growth);
+   LANE(lane_explicit_both_said);
+   LANE(lane_write_failed_notice);
+   LANE(lane_recovery_announced);
+   LANE(lane_recovery_announced_after_write);
+   LANE(lane_recovery_reused_announced);
+   LANE(lane_recovery_elsewhere);
+   LANE(lane_recovery_no_mtime);
+   LANE(lane_changed_no_mtime);
+   LANE(lane_noload_save);
+   LANE(lane_explicit_request);
+   LANE(lane_cut_copy_old_core);
+   LANE(lane_erase_copy_fails);
+   LANE(lane_rewrite_after_failed_copy);
+   LANE(lane_explicit_copy_fails);
+   LANE(lane_backup_logged);
+   LANE(lane_state_load_copy_sync);
+   LANE(lane_state_load_keeps_first_sync);
+   LANE(lane_flush_copy_fails_sync);
+   LANE(lane_flush_write_fails_sync);
+   LANE(lane_flush_same_image_sync);
+   LANE(lane_changed_elsewhere_close);
+   LANE(lane_changed_elsewhere_appeared);
+   LANE(lane_changed_elsewhere_no_room_close);
+   LANE(lane_place_notice_no_name);
+   LANE(lane_changed_elsewhere_copy_fails);
+   LANE(lane_flush_points_sync);
+   LANE(lane_flush_points_sync_noworker);
+   LANE(lane_flush_in_place_noworker);
+   LANE(lane_session_saves);
+   LANE(lane_session_console_gone);
 #ifdef HAVE_THREADS
    retro_atomic_int_init(&wait_entries, 0);
    retro_atomic_int_init(&wait_leaves, 0);
    if (!retro_eventcount_init(&wait_ec))
       return 2;
-   lane_state_load_copy_worker();
-   lane_changed_elsewhere_worker();
-   lane_flush_with_snapshot();
-   lane_flush_queue();
-   lane_flush_retire_guard();
-   lane_flush_at_quit();
-   lane_flush_size_changed();
-   lane_flush_write_fails();
-   lane_flush_copy_fails();
-   lane_flush_unrecoverable();
-   lane_flush_fails_at_quit();
-   lane_flush_reap_no_log();
-   lane_flush_zero_bytes();
-   lane_flush_same_image();
-   lane_flush_points_worker();
-   lane_suspend_race();
-   lane_resized_write_landed_over();
-   lane_long_name();
-   lane_long_name_cut();
-   lane_long_name_at_quit();
-   lane_in_place_save_files();
-   lane_in_place_resized();
-   lane_in_place_write_fails();
-   lane_flush_points_queue();
-   lane_main_write_pays_waiting();
-   lane_main_write_pays_landed();
-   lane_main_write_pay_fails_landed();
-   lane_main_write_pays_both();
-   lane_owed_by_both();
-   lane_state_load_copy_once_compressed();
-   lane_main_write_no_rest();
-   lane_main_write_pays_failed();
-   lane_main_write_paid_taken();
-   lane_main_write_replaces_paid();
-   lane_main_write_paid_out_fails();
-   lane_main_write_paid_dropped();
-   lane_autosave_cadence();
-   lane_autosave_full_disk();
-   lane_no_rewrite_at_launch();
-   lane_pointer_requery();
-   lane_resize_unwritten();
-   lane_resize_extent();
-   lane_resize_erased();
-   lane_retire_bounded();
-   lane_no_join_running();
-   lane_create_retry();
-   lane_unwritable_folder();
-   lane_session_console_late();
-   lane_resized_paid_dropped();
+   LANE(lane_state_load_copy_worker);
+   LANE(lane_changed_elsewhere_worker);
+   LANE(lane_changed_elsewhere_no_room_worker);
+   LANE(lane_changed_elsewhere_vanished_worker);
+   LANE(lane_flush_with_snapshot);
+   LANE(lane_flush_queue);
+   LANE(lane_flush_retire_guard);
+   LANE(lane_flush_at_quit);
+   LANE(lane_flush_size_changed);
+   LANE(lane_flush_write_fails);
+   LANE(lane_flush_copy_fails);
+   LANE(lane_flush_unrecoverable);
+   LANE(lane_flush_fails_at_quit);
+   LANE(lane_flush_reap_no_log);
+   LANE(lane_flush_zero_bytes);
+   LANE(lane_flush_same_image);
+   LANE(lane_flush_points_worker);
+   LANE(lane_suspend_race);
+   LANE(lane_resized_write_landed_over);
+   LANE(lane_resized_paid_dropped);
+   LANE(lane_long_name);
+   LANE(lane_long_name_cut);
+   LANE(lane_long_name_at_quit);
+   LANE(lane_unwritable_folder);
+   LANE(lane_in_place_save_files);
+   LANE(lane_in_place_resized);
+   LANE(lane_in_place_write_fails);
+   LANE(lane_in_place_failed_then);
+   LANE(lane_flush_points_queue);
+   LANE(lane_main_write_pays_waiting);
+   LANE(lane_main_write_pays_landed);
+   LANE(lane_main_write_landed_own);
+   LANE(lane_main_write_outside_landed);
+   LANE(lane_main_write_pay_fails_landed);
+   LANE(lane_main_write_pays_both);
+   LANE(lane_owed_by_both);
+   LANE(lane_cut_paid_once);
+   LANE(lane_state_load_copy_once_compressed);
+   LANE(lane_main_write_no_rest);
+   LANE(lane_main_write_pays_failed);
+   LANE(lane_main_write_unpaid_said);
+   LANE(lane_main_write_paid_taken);
+   LANE(lane_main_write_replaces_paid);
+   LANE(lane_main_write_paid_out_fails);
+   LANE(lane_main_write_paid_dropped);
+   LANE(lane_autosave_cadence);
+   LANE(lane_autosave_cadence_settle);
+   LANE(lane_settle_then_flush);
+   LANE(lane_state_load_copy_settle);
+   LANE(lane_autosave_full_disk);
+   LANE(lane_no_rewrite_at_launch);
+   LANE(lane_pointer_requery);
+   LANE(lane_resize_unwritten);
+   LANE(lane_resize_extent);
+   LANE(lane_resize_erased);
+   LANE(lane_retire_bounded);
+   LANE(lane_no_join_running);
+   LANE(lane_create_retry);
+   LANE(lane_session_console_late);
    slock_free(vfs_lock);
    slock_free(log_lock);
 #endif
+   lane_now = "end";
+   CHECK(!notice_dir_wrong, "a notice names a folder its file is not in");
    if (failures)
    {
       printf("autosave io: %d failure(s)\n", failures);

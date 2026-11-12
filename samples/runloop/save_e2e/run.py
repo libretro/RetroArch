@@ -261,6 +261,54 @@ def lane_autosave_full_disk(args, n):
     return r, failures
 
 
+def lane_owed_copy_fails_then_kill(args, n):
+    """A save whose copy can't be made (a file where the backups folder
+    goes) stays as it is; each autosave's image replaces one recovery
+    file in config/recovery, named once, and a kill leaves the newest
+    there."""
+    r = Run(args.run_dir, 'owed_copy_fails_then_kill-%d' % n)
+    old = pattern(91)
+    r.srm.write_bytes(old)
+    os.chmod(r.srm, 0)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    env = r.env(SAVE_E2E_FRAME_MS=10, SAVE_E2E_TOUCHES='30:92,1000:93')
+    r.start(args, r.config(), 1000000000, env)
+    failures = []
+
+    def held(seed):
+        deadline = time.time() + 20
+        while time.time() < deadline and r.proc.poll() is None:
+            got = r.copies('unsaved', rec)
+            if len(got) == 1 and got[0].read_bytes() == pattern(seed):
+                break
+            time.sleep(0.05)
+        return r.copies('unsaved', rec)
+
+    check(failures, r.wait_for(r.dir / 'touched-92'), 'no first touch')
+    os.chmod(r.srm, 0o644)
+    got1 = held(92)
+    check(failures, len(got1) == 1 and got1[0].read_bytes() == pattern(92),
+          'the first image is not in one recovery file: %s' % got1)
+    check(failures, r.wait_for(r.dir / 'touched-93'), 'no second touch')
+    got2 = held(93)
+    r.kill()
+    r.drain.join()
+    log = log_text(r)
+    told = [l for l in log.splitlines() if "Couldn't" in l
+            and r.srm.name in l]
+    check(failures, len(got2) == 1 and got2[0].read_bytes() == pattern(93),
+          'the second image is not in one recovery file: %s' % got2)
+    check(failures, got1 == got2, 'not the same recovery file')
+    check(failures, r.srm.read_bytes() == old, '.srm changed')
+    check(failures, not r.temps(), 'temporaries left: %s' % r.temps())
+    # The recovery file's notice is on screen only (the autosave lanes
+    # count it); the log has the load's notice and nothing else.
+    check(failures, len(told) == 1 and "Couldn't read" in told[0],
+          'notices: %s' % told)
+    return r, failures
+
+
 def lane_autosave_kill_mid_write(args, n):
     """Killed in the middle of an autosave write, the save is
     the old image or the new one, never a part."""
@@ -435,6 +483,137 @@ def lane_explicit_save_copies(args, n):
     return r, failures
 
 
+def lane_explicit_save_copy_fails(args, n):
+    """The network command's SAVE_FILES when the copy the save owes
+    can't be made (a file where the backups folder goes): the image
+    goes to a recovery file and the reply says so.  A core with no
+    save RAM gets the reply that nothing was saved."""
+    r = Run(args.run_dir, 'explicit_save_copy_fails-%d' % n)
+    old = pattern(91)
+    r.srm.write_bytes(old)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Not loaded: the core reports its save RAM from frame 5 on.
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_LATE=5, SAVE_E2E_TOUCH_FRAME=30,
+                                    SAVE_E2E_SEED=92, SAVE_E2E_FRAME_MS=10))
+    failures = []
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 0: no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'run 0: no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+          "file; progress kept in a recovery file",
+          'run 0: SAVE_FILES reply %r' % reply)
+    recs = r.copies('unsaved', rec)
+    check(failures, len(recs) == 1 and recs[0].read_bytes() == pattern(92),
+          'run 0: the image is not in one recovery file: %s' % recs)
+    check(failures, r.srm.read_bytes() == old, 'run 0: .srm changed')
+    rc = c.quit()
+    check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
+
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_SRAM=0, SAVE_E2E_FRAME_MS=10))
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 1: no network commands')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == 'SAVE_FILES ERROR nothing to save: no content '
+          'is loaded, or the core has no save for RetroArch to write',
+          'run 1: SAVE_FILES reply %r' % reply)
+    rc = c.quit()
+    check(failures, rc == 0, 'run 1: retroarch exit %s' % rc)
+    return r, failures
+
+
+def lane_explicit_save_hold_fails(args, n):
+    """The network command's SAVE_FILES when neither the copy the save
+    owes nor a recovery file can be made (files where their folders
+    go): the reply says the progress is only in memory, and the close
+    still recovers it once a recovery folder can be used."""
+    r = Run(args.run_dir, 'explicit_save_hold_fails-%d' % n)
+    old = pattern(93)
+    r.srm.write_bytes(old)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    rec.write_bytes(b'x')
+    away = r.dir / ('appdata' if WINDOWS else 'xdg-config/retroarch')
+    away.mkdir(parents=True, exist_ok=True)
+    (away / 'recovery').write_bytes(b'x')
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Not loaded: the core reports its save RAM from frame 5 on.
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_LATE=5, SAVE_E2E_TOUCH_FRAME=30,
+                                    SAVE_E2E_SEED=94, SAVE_E2E_FRAME_MS=10))
+    failures = []
+    c = Commands(r, port)
+    check(failures, c.ready(), 'no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+          "file; progress kept in memory only",
+          'SAVE_FILES reply %r' % reply)
+    check(failures, r.srm.read_bytes() == old, '.srm changed')
+    rec.unlink()
+    rc = c.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    recs = r.copies('unsaved', rec)
+    check(failures, len(recs) == 1 and recs[0].read_bytes() == pattern(94),
+          'the close did not recover the memory: %s' % recs)
+    check(failures, r.srm.read_bytes() == old, '.srm changed at the close')
+    return r, failures
+
+
+def lane_explicit_save_held_and_memory(args, n):
+    """One SAVE_FILES that leaves the .rtc's image in its recovery file
+    and the .srm's only in memory (a folder where its recovery file was):
+    the reply names both."""
+    r = Run(args.run_dir, 'explicit_save_held_and_memory-%d' % n)
+    old, rtc_old = pattern(95), pattern(96, 64)
+    rtc = r.saves / 'game.rtc'
+    r.srm.write_bytes(old)
+    rtc.write_bytes(rtc_old)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Not loaded: the core reports its memory from frame 5 on.
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_LATE=5, SAVE_E2E_TOUCH_FRAME=30,
+                                    SAVE_E2E_SEED=97, SAVE_E2E_RTC=64,
+                                    SAVE_E2E_FRAME_MS=10))
+    failures = []
+    c = Commands(r, port)
+    check(failures, c.ready(), 'no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+          "file; progress kept in a recovery file",
+          'first SAVE_FILES reply %r' % reply)
+    held = r.copies('unsaved', rec)
+    check(failures, len(held) == 1, 'the .srm not held: %s' % held)
+    if held:
+        held[0].unlink()
+        held[0].mkdir()
+        (held[0] / 'x').write_bytes(b'x')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up save "
+          "files; progress kept in a recovery file and in memory",
+          'second SAVE_FILES reply %r' % reply)
+    check(failures, r.srm.read_bytes() == old, '.srm changed')
+    check(failures, rtc.read_bytes() == rtc_old, '.rtc changed')
+    if held:
+        (held[0] / 'x').unlink()
+        held[0].rmdir()
+    rc = c.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    return r, failures
+
+
 def lane_cut_copy_old_core(args, n):
     """A save longer than the core's memory (an old core's partial
     load) is copied before the first shorter write over it."""
@@ -585,8 +764,9 @@ def lane_changed_elsewhere(args, n):
                    if p not in copies) if backups.is_dir() else []
     check(failures, not extra, 'other copies or recovery files %s' % extra)
     check(failures, r.srm.read_bytes() == pattern(74), '.srm not written')
-    check(failures, log.count('changed outside RetroArch') == (0 if worker
-                                                                else 1),
+    told = 'changed outside RetroArch; that version is in %s.' % (
+        copies[0].parent if copies else backups)
+    check(failures, log.count(told) == (0 if worker else 1),
           'changed-elsewhere log lines')
     check(failures, 'changed outside RetroArch' not in
           other.log.read_text(errors='replace'), 'the other told')
@@ -604,7 +784,7 @@ def lane_recovery_announced(args, n):
     old = time.time() - 120
     os.utime(r.srm, (old, old))
     cfg = r.config()
-    notice = 'Unsaved progress for %s was found.' % r.srm
+    notice = 'Unsaved progress for %s is in %s.' % (r.srm, rec.parent)
     failures = []
     for i, seed in enumerate((73, 74)):
         env = r.env(SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=seed,
@@ -642,7 +822,6 @@ def lane_recovery_announced_after_write(args, n):
                 SAVE_E2E_FRAME_MS=10, LD_PRELOAD=args.shim,
                 SAVE_E2E_STALL=r.dir / 'config' / 'recovery',
                 SAVE_E2E_STALL_MARK=held, SAVE_E2E_STALL_RELEASE=release)
-    notice = 'Unsaved progress for %s was found.' % r.srm
     failures = []
     r.start(args, cfg, 1200, env)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -663,6 +842,8 @@ def lane_recovery_announced_after_write(args, n):
     release.write_bytes(b'')
     rc = r.wait(60)
     recs = sorted(r.dir.rglob('game - * - unsaved.srm'))
+    notice = 'Unsaved progress for %s is in %s.' % (
+        r.srm, recs[0].parent if recs else '(no recovery file)')
     check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
     check(failures, len(recs) == 1
           and recs[0].read_bytes() == pattern(102, 2048),
@@ -761,7 +942,7 @@ def lane_windows_locked_close(args, n):
               key=lambda t: t.count("Couldn't save"))
     recs = r.copies('unsaved')
     notices = [l for l in log.splitlines() if "Couldn't save" in l
-               and 'your progress is kept in a recovery file' in l]
+               and 'your progress is in %s.' % (r.saves / 'backups') in l]
     failures = []
     check(failures, (r.dir / 'touched').exists(), 'core never touched save RAM')
     check(failures, rc == 0, 'retroarch exit %s' % rc)
@@ -1042,8 +1223,8 @@ def lane_folder_off_recovers(args, n):
     check(failures, not gone.exists(), 'run 1: made %s' % gone)
 
     (gone / 'saves').mkdir(parents=True)
-    notice = 'Unsaved progress for %s was found.' % (
-        gone / 'saves' / 'game.srm')
+    notice = 'Unsaved progress for %s is in %s.' % (
+        gone / 'saves' / 'game.srm', rec_dir)
     for i in (2, 3):
         r.start(args, cfg, 60, r.env())
         rc = r.wait(60)
@@ -1089,8 +1270,7 @@ def lane_folder_off_session(args, n):
     check(failures, rc == 0, 'run 1: retroarch exit %s' % rc)
     for name in ('game', 'second'):
         srm = gone / 'saves' / (name + '.srm')
-        check(failures,
-              log.count('Unsaved progress for %s was found.' % srm) == 1,
+        check(failures, log.count('Unsaved progress for %s is in ' % srm) == 1,
               'run 1: %s.srm: not announced once' % name)
     return r, failures
 
@@ -1404,7 +1584,12 @@ def lane_archive_member_climbs(args, n):
     return r, failures
 
 
+def log_text(r):
+    return r.log.read_text(errors='replace') if r.log.exists() else ''
+
+
 LANES = {
+    'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'autosave_full_disk': lane_autosave_full_disk,
     'autosave_kill_mid_write': lane_autosave_kill_mid_write,
     'no_rewrite_at_launch': lane_no_rewrite_at_launch,
@@ -1412,6 +1597,9 @@ LANES = {
     'late_core_backed_up': lane_late_core_backed_up,
     'noload_save_backed_up': lane_noload_save_backed_up,
     'explicit_save_copies': lane_explicit_save_copies,
+    'explicit_save_copy_fails': lane_explicit_save_copy_fails,
+    'explicit_save_hold_fails': lane_explicit_save_hold_fails,
+    'explicit_save_held_and_memory': lane_explicit_save_held_and_memory,
     'cut_copy_old_core': lane_cut_copy_old_core,
     'recovery_announced': lane_recovery_announced,
     'recovery_announced_after_write': lane_recovery_announced_after_write,
