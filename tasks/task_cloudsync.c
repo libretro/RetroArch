@@ -204,6 +204,8 @@ typedef struct
    unsigned held_count;
    /* Folders whose missing files are held, as "saves/Snes9x/" */
    struct string_list *held_dirs;
+   /* task_cloud_sync_find_shadowed() */
+   struct string_list *shadowed;
    /* Keys whose file on the server was not the one its manifest lists,
     * each with the listed hash as userdata: this sync's, and the last
     * one's from its roots file */
@@ -636,6 +638,80 @@ static bool task_cloud_sync_same_dir(const char *a, const char *b)
    return la == lb && !memcmp(a, b, la);
 }
 
+#define CS_IS_SEP(c) ((c) == '/' || (c) == '\\')
+
+/* The next folder name in @p, past separators of either kind and "."
+ * names; its length in @len, 0 at the end. */
+static const char *task_cloud_sync_next_name(const char *p, size_t *len)
+{
+   for (;;)
+   {
+      size_t n = 0;
+      while (CS_IS_SEP(*p))
+         p++;
+      while (p[n] && !CS_IS_SEP(p[n]))
+         n++;
+      if (n == 1 && *p == '.')
+      {
+         p++;
+         continue;
+      }
+      *len = n;
+      return p;
+   }
+}
+
+/* Where @dir goes on below @root, name by name: 0 when it is @root
+ * itself, -1 when it is not under it, else the offset of its first
+ * name below @root. */
+static int task_cloud_sync_dir_within(const char *root, const char *dir)
+{
+   const char *r = root;
+   const char *d = dir;
+   size_t      rn;
+   size_t      dn;
+   for (;;)
+   {
+      r = task_cloud_sync_next_name(r, &rn);
+      d = task_cloud_sync_next_name(d, &dn);
+      if (!rn)
+         return dn ? (int)(d - dir) : 0;
+      if (rn != dn || memcmp(r, d, rn))
+         return -1;
+      r += rn;
+      d += dn;
+   }
+}
+
+/* Whether @key lies under another root's folder within its own root
+ * (task_cloud_sync_find_shadowed()) */
+static bool task_cloud_sync_key_shadowed(
+      const task_cloud_sync_state_t *sync_state, const char *key)
+{
+   const struct string_list *shadowed = sync_state->shadowed;
+   size_t                    i;
+   for (i = 0; shadowed && i < shadowed->size; i++)
+      if (string_starts_with(key, shadowed->elems[i].data))
+         return true;
+   return false;
+}
+
+/* Whether @key is a copy save_backups made (a numbered name with a
+ * device tag) in a backups/ folder at any depth: it stays on its
+ * device, whichever save or state folder was in use for it. */
+static bool task_cloud_sync_key_is_copy(const char *key)
+{
+   struct save_backup_name name;
+   const char *base = strrchr(key, '/');
+   const char *p;
+   if (!base)
+      return false;
+   for (p = key; p < base; p = strchr(p, '/') + 1)
+      if (string_starts_with_case_insensitive(p, SAVE_BACKUPS_DIR "/"))
+         return save_backups_parse(base + 1, &name) && name.device[0];
+   return false;
+}
+
 /* The dirlist root @key lies under, or -1 */
 static int task_cloud_sync_key_root(const struct tcs_root *dirlist,
       const char *key)
@@ -998,6 +1074,11 @@ static bool task_cloud_sync_should_ignore_file(const char *filename)
    return false;
 }
 
+/* Each overlap of synced folders is told once a session: the same
+ * folder twice (main thread), one inside another (the sync's handler) */
+static bool tcs_told_same_dir   = false;
+static bool tcs_told_nested_dir = false;
+
 /* A directory open in the walk, and the length of its path. */
 struct tcs_walk_dir
 {
@@ -1144,6 +1225,23 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
 #endif
    if (is_dir)
    {
+      /* another root's folder syncs once, as that root: the rule
+       * task_cloud_sync_key_in_scope() keeps for its keys */
+      if (sync_state->shadowed)
+      {
+         task_cloud_sync_walk_key(sync_state);
+         fill_pathname_slash(CS_WALK_ALT(sync_state), PATH_MAX_LENGTH);
+         pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+         if (task_cloud_sync_key_shadowed(sync_state,
+                  CS_WALK_ALT(sync_state)))
+         {
+            if (!tcs_told_nested_dir)
+               RARCH_WARN(CSPFX "\"%s\" syncs once, as its own folder, not as \"%s\".\n",
+                     path, CS_WALK_ALT(sync_state));
+            tcs_told_nested_dir = true;
+            return true;
+         }
+      }
       /* a folder the sync ignores is not walked */
       if (sync_state->walk_depth == 1)
       {
@@ -1169,17 +1267,21 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
     * to a portable standard, but use that as the portable representation of paths. While the actual
     * "manifest" is comprised of full, local-style paths associated with "alt"s which are portable. */
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
+   /* out of scope (task_cloud_sync_key_in_scope()) */
+   if (task_cloud_sync_key_is_copy(CS_WALK_ALT(sync_state)))
+      return true;
    return cloud_manifest_append(sync_state->current_manifest, path,
          CS_WALK_ALT(sync_state), NULL);
 }
 
 /* Root names are literals; paths must survive changes to the main-thread
  * settings. Store the enabled rows, a sentinel and their paths together.
- * An unset folder is left out: not walked, its server keys kept. */
+ * An unset folder is left out: not walked, its server keys kept; and so
+ * is a folder an earlier root syncs. */
 static struct tcs_root *task_cloud_sync_copy_roots(
       struct tcs_root *roots, size_t count)
 {
-   size_t i, n = 0, bytes = sizeof(struct tcs_root);
+   size_t i, j, n = 0, bytes = sizeof(struct tcs_root);
    struct tcs_root *map;
    char *out;
    for (i = 0; i < count; i++)
@@ -1188,6 +1290,19 @@ static struct tcs_root *task_cloud_sync_copy_roots(
       if (string_is_empty(roots[i].path))
       {
          roots[i].path = NULL;
+         continue;
+      }
+      for (j = 0; j < i; j++)
+         if (     roots[j].path
+               && !task_cloud_sync_dir_within(roots[j].path, roots[i].path))
+            break;
+      if (j < i)
+      {
+         if (!tcs_told_same_dir)
+            RARCH_WARN(CSPFX "\"%s\" is the same folder as \"%s\": syncing it once, as \"%s\".\n",
+                  roots[i].name, roots[j].name, roots[j].name);
+         tcs_told_same_dir = true;
+         roots[i].path     = NULL;
          continue;
       }
       len = strlen(roots[i].path) + 1;
@@ -1247,17 +1362,83 @@ static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
    return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
 }
 
-/* True when @key lies under one of the directories this sync covers, and
- * not under one of those it could not read. */
-static bool task_cloud_sync_key_in_scope(
+/* Keys of one root under another root's folder, as "config/saves/":
+ * that folder syncs once, as its own root, and what the outer root
+ * sent of it before is left alone, as keys out of scope are. False
+ * when out of memory. */
+static bool task_cloud_sync_find_shadowed(task_cloud_sync_state_t *sync_state)
+{
+   struct tcs_root *dirlist = sync_state->dirlist;
+   char            *prefix  = CS_WALK_ALT(sync_state);
+   size_t           o;
+   size_t           i;
+
+   for (o = 0; dirlist[o].name; o++)
+      for (i = 0; dirlist[i].name; i++)
+      {
+         union string_list_elem_attr attr;
+         const char *inner = dirlist[i].path;
+         int         at    = task_cloud_sync_dir_within(
+               dirlist[o].path, inner);
+         size_t      len;
+         size_t      n;
+         if (at <= 0)
+            continue;
+         /* its names below the outer root, as the walk names them */
+         len    = strlcpy(prefix, dirlist[o].name, PATH_MAX_LENGTH);
+         inner += at;
+         for (;;)
+         {
+            inner = task_cloud_sync_next_name(inner, &n);
+            if (!n || len + n + 2 >= PATH_MAX_LENGTH)
+               break;
+            prefix[len++] = '/';
+            memcpy(prefix + len, inner, n);
+            len   += n;
+            inner += n;
+         }
+         if (n)
+            continue;
+         prefix[len++] = '/';
+         prefix[len]   = '\0';
+         attr.i = 0;
+         if (     !sync_state->shadowed
+               && !(sync_state->shadowed = string_list_new()))
+            return false;
+         if (!string_list_append(sync_state->shadowed, prefix, attr))
+            return false;
+      }
+   return true;
+}
+
+/* Whether @key is in a folder this sync leaves alone */
+static bool task_cloud_sync_key_unread(
       const task_cloud_sync_state_t *sync_state, const char *key)
 {
    size_t i;
-   const struct tcs_root *dirlist = sync_state->dirlist;
    if (sync_state->unread)
       for (i = 0; i < sync_state->unread->size; i++)
-         if (string_starts_with(key, sync_state->unread->list[i].key))
-            return false;
+         if (string_starts_with_case_insensitive(key,
+                  sync_state->unread->list[i].key))
+            return true;
+   return false;
+}
+
+/* True when @key lies under one of the directories this sync covers,
+ * not under another root's folder within it nor under one of those it
+ * could not read, and is not a safety copy (task_cloud_sync_key_is_copy())
+ * nor a file the sync ignores: what is left out keeps its records in both
+ * manifests, so a sync that covers it again knows what each side had. */
+static bool task_cloud_sync_key_in_scope(
+      const task_cloud_sync_state_t *sync_state, const char *key)
+{
+   const struct tcs_root *dirlist = sync_state->dirlist;
+   size_t                 i;
+   if (     task_cloud_sync_key_shadowed(sync_state, key)
+         || task_cloud_sync_key_is_copy(key)
+         || task_cloud_sync_should_ignore_file(key)
+         || task_cloud_sync_key_unread(sync_state, key))
+      return false;
    for (i = 0; dirlist[i].name; i++)
       if (string_starts_with(key, dirlist[i].name))
          return true;
@@ -1495,7 +1676,8 @@ static void task_cloud_sync_mark_held_dirs(task_cloud_sync_state_t *sync_state)
       }
       if (     i == local->size
             || string_is_empty(CS_FILE_HASH(&local->list[i]))
-            || task_cloud_sync_key_root(sync_state->dirlist, key) < 0)
+            || task_cloud_sync_key_root(sync_state->dirlist, key) < 0
+            || !task_cloud_sync_key_in_scope(sync_state, key))
          continue;
 
       cmp = 1;
@@ -1574,7 +1756,8 @@ static void task_cloud_sync_build_current_manifest(
             || !(sync_state->updated_server_manifest = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->updated_local_manifest  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->unread                  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
-            || !(sync_state->walk_bufs               = (char*)malloc(4 * PATH_MAX_LENGTH)))
+            || !(sync_state->walk_bufs               = (char*)malloc(4 * PATH_MAX_LENGTH))
+            || !task_cloud_sync_find_shadowed(sync_state))
       {
          task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
          return;
@@ -4101,6 +4284,7 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
    string_list_free(sync_state->roots);
    string_list_free(sync_state->held);
    string_list_free(sync_state->held_dirs);
+   string_list_free(sync_state->shadowed);
    string_list_free(sync_state->unlisted);
    string_list_free(sync_state->unlisted_before);
    string_list_free(sync_state->sent);
