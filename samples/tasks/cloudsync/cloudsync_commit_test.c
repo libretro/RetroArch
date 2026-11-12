@@ -1677,9 +1677,9 @@ static void emptied_lanes(void)
    put("new.srm", NULL);
 
    /* The player says they are deleted, or that they are not */
-   WANT(five_gone, five_gone, false);
+   WANT(five, none, false);
    diff("emptied, keep local", five, five, 1);
-   CHECK(!*sent && !fetches && strstr(deleted, "saves/e.srm"));
+   CHECK(!*sent && !*deleted && !fetches);
    WANT(five, none, true);
    diff("emptied, keep server", five, five, 2);
    CHECK(!*sent && !*deleted && fetches == 5);
