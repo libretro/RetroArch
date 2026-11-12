@@ -757,6 +757,7 @@ static const struct entry *journaled;
  * the last sync wrote */
 static const char *synced = "disk";
 static bool        wrote;
+static const char *server_id = "";
 
 /* Syncs the files under directory/disk as "saves" */
 /* What the local manifest says of every file's size and date */
@@ -804,6 +805,7 @@ static void diff(const char *name, const struct entry *on_server,
    st->destructive         = destructive;
    st->local_date          = synced_at;
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
+   strlcpy(st->server_id, server_id, sizeof(st->server_id));
    retro_atomic_int_init(&st->waiting, 0);
    retro_atomic_int_init(&st->phase, on_local
          ? CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST
@@ -1438,6 +1440,118 @@ static void temporary_lanes(void)
    put("a.srm", NULL);
    save_dir_set = false;
    synced       = "disk";
+}
+
+/* Another server, with another copy of one file */
+static void other_server_lanes(void)
+{
+   static const struct entry both[]   = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry other[]  = {
+      { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry b_only[] = {
+      { "saves/b.srm", TWO }, { NULL, NULL } };
+   static const struct entry none[]   = { { NULL, NULL } };
+   settings_t *settings = (settings_t*)calloc(1, sizeof(*settings));
+   char id[33], again[33];
+   int i;
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "two");
+   wrote     = true;
+   server_id = "1";
+   WANT(both, both, false);
+   diff("other server, before", both, both, 0);
+   /* The first to be named is the one it was */
+   diff("other server, the same", both, NULL, 0);
+   server_id = "2";
+   WANT(other, b_only, true);
+   diff("other server", other, NULL, 0);
+   CHECK(!fetches && !*sent && !*deleted);
+   /* With the choice made, it is the one synced with */
+   WANT(both, both, false);
+   diff("other server, keep local", other, NULL, 1);
+   CHECK(!strcmp(sent, "saves/a.srm "));
+   wrote     = false;
+   diff("other server, settled", both, NULL, 0);
+   CHECK(!fetches && !*sent && !*deleted);
+
+   /* What a sync that got no answer sent to the one is not this device's
+    * own on the other */
+   for (i = 1; i < 3; i++)
+   {
+      static const struct entry a_two[] = {
+         { "saves/a.srm", TWO }, { "saves/b.srm", TWO }, { NULL, NULL } };
+      server_id = ONE;
+      put("a.srm", "new");
+      server = SERVER_REFUSES;
+      WANT(both, both, true);
+      diff("other server, no answer", both, both, 0);
+      server = SERVER_OK;
+      put("a.srm", "two");
+      if (i > 1)
+      {
+         server_id = TWO;
+         WANT(other, b_only, true);
+      }
+      else
+         WANT(a_two, a_two, false);
+      diff(i > 1 ? "other server, the notes" : "other server, notes of the same",
+            other, NULL, 0);
+      CHECK(!strcmp(sent, i > 1 ? "" : "saves/a.srm ") && !*deleted && !fetches);
+   }
+   /* What a sync with another that was cut off has put here is no change
+    * since the last one with this, then or later */
+   {
+      char    path[160];
+      void   *buf = NULL;
+      int64_t len = 0;
+      snprintf(path, sizeof(path), "%s/manifest.local", directory);
+      server_id = ONE;
+      put("a.srm", "one");
+      wrote     = true;
+      WANT(both, both, false);
+      diff("other server, back before", both, both, 0);
+      CHECK(filestream_read_file(path, &buf, &len));
+      server_id = TWO;
+      put("b.srm", "new");
+      server    = SERVER_REFUSES;
+      WANT(both, both, true);
+      diff("other server, cut off", both, both, 0);
+      CHECK(filestream_write_file(path, buf, len));
+      free(buf);
+      server_id = ONE;
+      put("a.srm", "new");
+      put("b.srm", "one");
+      WANT(both, none, true);
+      diff("other server, back", both, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+      server    = SERVER_OK;
+      wrote     = false;
+      diff("other server, back again", both, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+   }
+   server_id = "";
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+
+   strlcpy(settings->arrays.cloud_sync_driver, "webdav", sizeof(settings->arrays.cloud_sync_driver));
+   strlcpy(settings->arrays.webdav_url, "http://h/a", sizeof(settings->arrays.webdav_url));
+   strlcpy(settings->arrays.webdav_username, "u", sizeof(settings->arrays.webdav_username));
+   task_cloud_sync_server_id(id, settings);
+   strlcpy(settings->arrays.webdav_url, "http://h/a/", sizeof(settings->arrays.webdav_url));
+   strlcpy(settings->arrays.webdav_password, "p", sizeof(settings->arrays.webdav_password));
+   task_cloud_sync_server_id(again, settings);
+   CHECK(!strcmp(id, again));
+   strlcpy(settings->arrays.webdav_username, "v", sizeof(settings->arrays.webdav_username));
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   strlcpy(settings->arrays.webdav_username, "u", sizeof(settings->arrays.webdav_username));
+   strlcpy(settings->arrays.webdav_url, "http://h/b", sizeof(settings->arrays.webdav_url));
+   task_cloud_sync_server_id(again, settings);
+   CHECK(strcmp(id, again));
+   free(settings);
 }
 
 /* A server without a manifest is asked for the files themselves */
@@ -3110,6 +3224,7 @@ int main(void)
    emptied_folder_lanes();
    moved_lanes();
    temporary_lanes();
+   other_server_lanes();
    full_disk_lanes();
    recording_lane();
    memory_lanes();

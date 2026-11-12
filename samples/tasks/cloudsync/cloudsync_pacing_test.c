@@ -551,10 +551,12 @@ static void partial_lane(void)
    {
       task_cloud_sync_state_t *st   = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
       retro_task_t            *task = task_init();
+      task_cloud_sync_fetch_state_t *rec;
       char path[300], part[340];
 
       snprintf(path, sizeof(path), "%s/p.state", dir);
-      snprintf(part, sizeof(part), "%s.01234567.rafetching", path);
+      pathname_conform_slashes_to_os(path);
+      strlcpy(st->server_id, "server-a", sizeof(st->server_id));
       st->dirlist                 = test_roots(dir, NULL);
       st->server_manifest         = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
       st->local_manifest          = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
@@ -565,6 +567,9 @@ static void partial_lane(void)
       retro_atomic_int_init(&st->waiting, 0);
       retro_atomic_int_init(&st->phase, (int)CLOUD_SYNC_PHASE_DIFF);
       list_add(st->server_manifest, "saves/p.state", NULL, strdup(hash));
+      rec = task_cloud_sync_fetch_beside(st, dir, "p.state", st->server_manifest->list);
+      strlcpy(part, rec->fetching, sizeof(part));
+      free(rec);
       task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
       grant         = 50;
       transfers     = 0;
@@ -587,7 +592,8 @@ static void partial_lane(void)
       if (k < 2)
       {
          check("partial: named for the hash it is to have, and to be kept",
-               fetch_kept && !strcmp(fetch_file, part));
+               fetch_kept && !strcmp(fetch_file, part)
+               && string_starts_with(part, path) && string_ends_with(part, ".rafetching"));
          check(k ? "partial: a small one goes" : "partial: what came is left there",
                (path_get_size(part) == (k ? -1 : 150 * 1024)) && st->failures);
          unlink(part);
@@ -611,11 +617,57 @@ static void partial_lane(void)
    }
 }
 
+/* Only another read of the same file can continue a partial. */
+static void partial_scope_lane(void)
+{
+   static const char hash[] = "0123456789abcdef0123456789abcdef";
+   task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
+   task_cloud_sync_fetch_state_t *first, *same, *server, *file, *version, *folder;
+   struct cloud_file row = {0};
+   char child[160];
+
+   snprintf(child, sizeof(child), "%s/sub", dir);
+   row.key  = (char*)"saves/sub/p.state";
+   row.hash = (char*)hash;
+   strlcpy(st->server_id, "server-a", sizeof(st->server_id));
+   first = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   same  = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   folder = task_cloud_sync_fetch_beside(st, child, "p.state", &row);
+   strlcpy(st->server_id, "server-b", sizeof(st->server_id));
+   server = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   strlcpy(st->server_id, "server-a", sizeof(st->server_id));
+   row.key = (char*)"states/sub/p.state";
+   file = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   row.key = (char*)"saves/sub/p.state";
+   row.hash = (char*)"0123456789abcdef0123456789abcdee";
+   version = task_cloud_sync_fetch_beside(st, dir, "sub/p.state", &row);
+   check("partial: the same file can be resumed on the same server",
+         first && same && first->version.keep && same->version.keep
+         && !strcmp(first->fetching, same->fetching));
+   check("partial: another server cannot resume this download",
+         first && server && strcmp(first->fetching, server->fetching));
+   check("partial: another server key cannot resume this download",
+         first && file && strcmp(first->fetching, file->fetching));
+   check("partial: a different sync root cannot resume, even at the same local path",
+         first && folder && !strcmp(first->local, folder->local)
+         && strcmp(first->fetching, folder->fetching));
+   check("partial: a different hash with the same prefix starts from scratch",
+         first && version && strcmp(first->fetching, version->fetching));
+   free(version);
+   free(folder);
+   free(file);
+   free(server);
+   free(same);
+   free(first);
+   free(st);
+   rmdir(child);
+}
+
 /* A partial is there for a week as long as the server has the file */
 static void leftover_lane(void)
 {
    static const char *const names[] = {
-      "a.state.01234567.rafetching",  /* as the server's */
+      NULL,                         /* as the server's */
       "a.state.89abcdef.rafetching",  /* another version */
       "b.state.01234567.rafetching",  /* no such file */
       "a.state.rafetching" };
@@ -626,25 +678,32 @@ static void leftover_lane(void)
    {
       int is = 0;
       task_cloud_sync_state_t st;
+      task_cloud_sync_fetch_state_t *rec;
       memset(&st, 0, sizeof(st));
+      strlcpy(st.server_id, "server-a", sizeof(st.server_id));
       st.server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
       list_add(st.server_manifest, "saves/a.state", NULL,
             strdup("0123456789abcdef0123456789abcdef"));
+      rec = task_cloud_sync_fetch_beside(&st, dir, "a.state", st.server_manifest->list);
       for (i = 0; i < 4; i++)
       {
-         char path[300], key[64];
+         char path[300], key[80];
          struct utimbuf t;
-         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
-         snprintf(key, sizeof(key), "saves/%s", names[i]);
+         if (names[i])
+            snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+         else
+            strlcpy(path, rec->fetching, sizeof(path));
+         snprintf(key, sizeof(key), "saves/%s", path_basename_nocompression(path));
          write_file(path, 10, 1);
          t.actime = t.modtime = time(NULL) - days[k] * 86400;
          utime(path, &t);
-         task_cloud_sync_drop_unfinished(&st, path, key);
+         task_cloud_sync_drop_unfinished(&st, dir, path, key);
          if (access(path, F_OK) == 0)
             is |= 1 << i;
          unlink(path);
       }
       check("leftovers: gone with their age, one of use after a week", is == left[k]);
+      free(rec);
       cloud_manifest_free(st.server_manifest);
    }
 }
@@ -1173,6 +1232,7 @@ int main(void)
          "fetch: a download cut off part-way leaves the save as it was",
          "fetch: ... and is fetched again next sync");
    partial_lane();
+   partial_scope_lane();
    leftover_lane();
    walk_lane();
    server_aside_lane("saves/x.srm.prev");

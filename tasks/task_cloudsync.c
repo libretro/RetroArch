@@ -71,7 +71,7 @@
  * space and its key. A sync that is cut off leaves it, for the next one to
  * know such a file on the server for this device's own, whatever has been
  * played since: it is not another's change. The records below come first,
- * as the notes are of those directories alone. */
+ * as the notes are of that server and those directories alone. */
 #define CS_JOURNAL_FILENAME "cloudsync.journal"
 #define CS_JOURNAL_GONE     "-"
 
@@ -80,6 +80,8 @@
  * (task_cloud_sync_dir_id()). */
 #define CS_RECORD      "sync-"
 #define CS_RECORD_ROOT CS_RECORD "root/"
+/* and the server it was synced with (task_cloud_sync_server_id()) */
+#define CS_RECORD_SERVER CS_RECORD "server"
 
 #define CS_FILE_HASH(row) ((row) ? (row)->hash : NULL)
 #define CS_FILE_KEY(row) ((row) ? (row)->key : NULL)
@@ -239,6 +241,8 @@ typedef struct
     * it needs as arguments rather than reading the settings mid-sync. */
    bool destructive;
    char dir_core_assets[DIR_MAX_LENGTH];
+   /* task_cloud_sync_server_id() */
+   char server_id[33];
    /* The directory map for this sync, built at push. Per task rather
     * than a process-wide cache: a fresh list per sync is a handful of
     * strdups, and it cannot go stale against the sync toggles. */
@@ -772,6 +776,7 @@ static void task_cloud_sync_journal_settle(task_cloud_sync_state_t *sync_state)
 
 static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_state)
 {
+   const struct cloud_file *last;
    char manifest_path[PATH_MAX_LENGTH];
 
    task_cloud_sync_manifest_filename(manifest_path, sizeof(manifest_path), false,
@@ -820,6 +825,17 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
       }
    }
    task_cloud_sync_journal_read(sync_state);
+
+   /* A sync with another server was cut off since: what it put here is no
+    * change to the files of this one */
+   last = cloud_manifest_find(sync_state->journal, CS_RECORD_SERVER);
+   if (     last && sync_state->local_manifest && *sync_state->server_id
+         && !string_is_equal(last->hash, sync_state->server_id))
+   {
+      cloud_manifest_free(sync_state->local_manifest);
+      sync_state->local_manifest = NULL;
+      filestream_delete(manifest_path);
+   }
 
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
 }
@@ -999,9 +1015,33 @@ static const struct cloud_file *task_cloud_sync_same_name(
    return row && string_is_equal(row->key, key) ? row : NULL;
 }
 
-/* <file>.<the first 8 digits of its hash>.rafetching: a download that can be
- * gone on with, since the name says of what */
-#define CS_PARTIAL_DIGITS 8
+/* <file>.<tag>.rafetching: only the same server, root, key and version's
+ * bytes can go on with the download. */
+#define CS_PARTIAL_DIGITS 32
+static void task_cloud_sync_dir_id(char *s, const char *path);
+static void task_cloud_sync_md5_hex(char *hash, MD5_CTX *md5);
+
+static bool task_cloud_sync_partial_tag(char *tag,
+      const task_cloud_sync_state_t *sync_state, const char *dir,
+      const struct cloud_file *row)
+{
+   char root[33];
+   MD5_CTX md5;
+   if (     !*sync_state->server_id || !row || !row->hash
+         || strlen(row->hash) != 32
+         || strspn(row->hash, "0123456789abcdef") != 32)
+      return false;
+   task_cloud_sync_dir_id(root, dir);
+   MD5_Init(&md5);
+   MD5_Update(&md5, sync_state->server_id,
+         (unsigned long)strlen(sync_state->server_id) + 1);
+   MD5_Update(&md5, root, sizeof(root));
+   MD5_Update(&md5, row->hash, 32);
+   MD5_Update(&md5, row->key, (unsigned long)strlen(row->key));
+   task_cloud_sync_md5_hex(tag, &md5);
+   return true;
+}
+
 static bool task_cloud_sync_is_partial(const char *path)
 {
    size_t i, len = strlen(path);
@@ -1022,19 +1062,22 @@ static bool task_cloud_sync_is_partial(const char *path)
 #define CS_PARTIAL_AGE     (7 * 24 * 60 * 60)
 #define CS_PARTIAL_MIN     (64 * 1024)
 static void task_cloud_sync_drop_unfinished(
-      const task_cloud_sync_state_t *sync_state, const char *path, char *key)
+      const task_cloud_sync_state_t *sync_state, const char *dir,
+      const char *path, char *key)
 {
    int64_t written;
    int64_t age = CS_UNFINISHED_AGE;
-   if (task_cloud_sync_is_partial(path))
+   if (task_cloud_sync_is_partial(key))
    {
       /* and for as long as it is what the server has */
       size_t i = strlen(key) - STRLEN_CONST(CS_FETCHING_SUFFIX) - CS_PARTIAL_DIGITS;
       const struct cloud_file *row;
+      char tag[CS_PARTIAL_DIGITS + 1];
       key[i - 1] = '\0';
       row        = task_cloud_sync_same_name(sync_state->server_manifest, key);
       key[i - 1] = '.';
-      if (row && row->hash && !strncmp(row->hash, key + i, CS_PARTIAL_DIGITS))
+      if (     task_cloud_sync_partial_tag(tag, sync_state, dir, row)
+            && !strncmp(tag, key + i, CS_PARTIAL_DIGITS))
          age = CS_PARTIAL_AGE;
    }
    if (     string_ends_with(path, CS_FETCHING_SUFFIX)
@@ -1149,7 +1192,9 @@ static bool task_cloud_sync_walk_step(task_cloud_sync_state_t *sync_state)
    pathname_make_slashes_portable(CS_WALK_ALT(sync_state));
    if (task_cloud_sync_should_ignore_file(CS_WALK_ALT(sync_state)))
    {
-      task_cloud_sync_drop_unfinished(sync_state, path, CS_WALK_ALT(sync_state));
+      task_cloud_sync_drop_unfinished(sync_state,
+            sync_state->dirlist[sync_state->walk_root_idx].path,
+            path, CS_WALK_ALT(sync_state));
       return true;
    }
    if (!cloud_manifest_append(sync_state->current_manifest, path,
@@ -1364,16 +1409,25 @@ static void task_cloud_sync_leave_temporary(task_cloud_sync_state_t *sync_state)
 /* A root that is another directory than at the last sync has nothing to
  * do with what that one left. Its files leave the local manifest and are
  * synced as for the first time: sent, fetched or a conflict, and never
- * deleted. So do the notes of it leave the journal: a file they name on the
- * server is not what this directory's was made from. A @list without any
+ * deleted. So does every file where the server is another. The notes in the
+ * journal go the same way: a file they name on the server is not what this
+ * directory's was made from, or not on this server. A @list without any
  * record is an older version's, and says nothing about it. */
 static void task_cloud_sync_check_moved(
       task_cloud_sync_state_t *sync_state, cloud_manifest_t *list)
 {
-   const struct tcs_root *root;
-   size_t                *sorted = list == sync_state->journal
+   const struct cloud_file *server = cloud_manifest_find(list, CS_RECORD_SERVER);
+   const struct tcs_root   *root;
+   size_t                  *sorted = list == sync_state->journal
       ? &sync_state->journal_was : NULL;
-   size_t                 i      = 0;
+   size_t                   i      = 0;
+
+   if (     server && *sync_state->server_id
+         && !string_is_equal(server->hash, sync_state->server_id))
+   {
+      RARCH_WARN(CSPFX "Another server than at the last sync, syncing as for the first time.\n");
+      task_cloud_sync_forget_root(list, "", sorted);
+   }
 
    while (     list && i < list->size
             && !string_starts_with(list->list[i].key, CS_RECORD_ROOT))
@@ -1399,15 +1453,21 @@ static void task_cloud_sync_check_moved(
    }
 }
 
-/* Records where this sync's roots are in @list, the manifest about to be
- * written or the journal; the others keep the record they had. False when
- * out of memory. */
+/* Records the server and where this sync's roots are in @list, the manifest
+ * about to be written or the journal; the other roots keep the record they
+ * had. False when out of memory. */
 static bool task_cloud_sync_record_roots(
       task_cloud_sync_state_t *sync_state, cloud_manifest_t *list)
 {
    const struct tcs_root *root;
    size_t                *sorted = list == sync_state->journal
       ? &sync_state->journal_was : NULL;
+   if (*sync_state->server_id)
+   {
+      task_cloud_sync_forget_root(list, CS_RECORD_SERVER, sorted);
+      if (!cloud_manifest_append(list, NULL, CS_RECORD_SERVER, sync_state->server_id))
+         return false;
+   }
    for (root = sync_state->dirlist; root && root->name; root++)
    {
       char   key[48], id[33];
@@ -3008,6 +3068,7 @@ static task_cloud_sync_fetch_state_t *task_cloud_sync_fetch_beside(
    task_cloud_sync_fetch_state_t *rec = (task_cloud_sync_fetch_state_t*)calloc(1,
          sizeof(*rec) + 2 * cap + STRLEN_CONST(CS_FETCHING_SUFFIX)
          + CS_PARTIAL_DIGITS + 1);
+   char tag[CS_PARTIAL_DIGITS + 1];
 
    if (!rec)
       return NULL;
@@ -3024,16 +3085,15 @@ static task_cloud_sync_fetch_state_t *task_cloud_sync_fetch_beside(
    fill_pathname_basedir(rec->fetching, rec->local, cap);
    path_mkdir(rec->fetching);
    memcpy(rec->fetching, rec->local, _len);
-   if (     row && row->hash && strlen(row->hash) == 32
-         && strspn(row->hash, "0123456789abcdef") == 32
-         && _len + CS_PARTIAL_DIGITS + 1
+   if (     _len + CS_PARTIAL_DIGITS + 1
                + STRLEN_CONST(CS_FETCHING_SUFFIX) < PATH_MAX_LENGTH
          && strlen(path_basename_nocompression(rec->local)) + CS_PARTIAL_DIGITS + 1
-               + STRLEN_CONST(CS_FETCHING_SUFFIX) <= CS_NAME_MAX)
+               + STRLEN_CONST(CS_FETCHING_SUFFIX) <= CS_NAME_MAX
+         && task_cloud_sync_partial_tag(tag, sync_state, dir, row))
    {
       cloud_sync_version_t *v = &rec->version;
       rec->fetching[_len++]   = '.';
-      memcpy(rec->fetching + _len, row->hash, CS_PARTIAL_DIGITS);
+      memcpy(rec->fetching + _len, tag, CS_PARTIAL_DIGITS);
       _len    += CS_PARTIAL_DIGITS;
       v->keep  = true;
       v->known = !string_is_empty(row->version)
@@ -4965,6 +5025,64 @@ static bool task_cloud_sync_task_finder(retro_task_t *task, void *user_data)
           && !(task_get_flags(task) & RETRO_TASK_FLG_FINISHED);
 }
 
+/* One part of the server's address into @md5, its slashes one way and
+ * none at either end, as the drivers join it into their paths */
+static void task_cloud_sync_id_part(MD5_CTX *md5, const char *s)
+{
+   size_t i, len;
+   while (*s == '/' || *s == '\\')
+      s++;
+   for (len = strlen(s); len && (s[len - 1] == '/' || s[len - 1] == '\\');)
+      len--;
+   for (i = 0; i < len; i++)
+      MD5_Update(md5, s[i] == '\\' ? "/" : s + i, 1);
+   MD5_Update(md5, "", 1);
+}
+
+/* The server and account the settings name, hashed into @s (33 bytes).
+ * Passwords, keys and tokens are left out: a new one is no other server.
+ * Google Drive and iCloud have no account in the settings, so another one
+ * there is not told apart. */
+static void task_cloud_sync_server_id(char *s, const settings_t *settings)
+{
+   const char *driver = settings->arrays.cloud_sync_driver;
+   MD5_CTX     md5;
+
+   MD5_Init(&md5);
+   task_cloud_sync_id_part(&md5, driver);
+   if (string_is_equal(driver, "webdav"))
+   {
+      task_cloud_sync_id_part(&md5, settings->arrays.webdav_url);
+      task_cloud_sync_id_part(&md5, settings->arrays.webdav_username);
+   }
+#ifdef HAVE_S3
+   else if (string_is_equal(driver, "s3"))
+      task_cloud_sync_id_part(&md5, settings->arrays.s3_url);
+#endif
+#ifdef HAVE_SMBCLIENT
+   else if (string_is_equal(driver, "smb"))
+   {
+      task_cloud_sync_id_part(&md5, settings->arrays.smb_client_server_address);
+      task_cloud_sync_id_part(&md5, settings->arrays.smb_client_share);
+      task_cloud_sync_id_part(&md5, settings->arrays.smb_client_subdir);
+      task_cloud_sync_id_part(&md5, settings->arrays.smb_client_username);
+   }
+#endif
+#ifdef HAVE_NFSCLIENT
+   else if (string_is_equal(driver, "nfs"))
+   {
+      task_cloud_sync_id_part(&md5, settings->arrays.nfs_server);
+      task_cloud_sync_id_part(&md5, settings->arrays.nfs_export);
+      /* as network/cloud_sync/nfs.c picks it */
+      task_cloud_sync_id_part(&md5,
+            string_is_empty(settings->arrays.cloud_sync_nfs_subdir)
+            ? settings->arrays.nfs_subdir
+            : settings->arrays.cloud_sync_nfs_subdir);
+   }
+#endif
+   task_cloud_sync_md5_hex(s, &md5);
+}
+
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       retro_task_callback_t cb, void *cb_data)
 {
@@ -5007,6 +5125,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       strlcpy(sync_state->dir_core_assets,
             settings->paths.directory_core_assets,
             sizeof(sync_state->dir_core_assets));
+      task_cloud_sync_server_id(sync_state->server_id, settings);
       sync_state->dirlist     = task_cloud_sync_directory_map_new(settings);
    }
    cloud_sync_capture();
