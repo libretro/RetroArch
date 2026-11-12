@@ -6,7 +6,9 @@
  * SAVE_E2E_FRAME_MS: sleeps that long each frame, so frames take time
  *    with the null drivers.
  * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there.
- * SAVE_E2E_LATE=n: reports no save RAM before frame n. */
+ * SAVE_E2E_LATE=n: reports no save RAM before frame n.
+ * SAVE_E2E_RTC=n: an RTC of n bytes (seed SAVE_E2E_SEED + 1), reported
+ *    with save RAM. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +19,8 @@
 static retro_environment_t env_cb;
 static retro_video_refresh_t video_cb;
 static retro_input_poll_t poll_cb;
-static unsigned char *sram;
-static size_t sram_size;
+static unsigned char *sram, *rtc;
+static size_t sram_size, rtc_size;
 static long frame, touch_frame = -1, late_frame;
 static unsigned frame_ms, seed;
 static unsigned fb[16 * 16];
@@ -173,6 +175,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    frame_ms    = (unsigned)env_long("SAVE_E2E_FRAME_MS", 0);
    seed        = (unsigned)env_long("SAVE_E2E_SEED", 1);
    late_frame  = env_long("SAVE_E2E_LATE", 0);
+   rtc_size    = (size_t)env_long("SAVE_E2E_RTC", 0);
+   if (rtc_size)
+   {
+      if (!(rtc = (unsigned char*)malloc(rtc_size)))
+         return false;
+      fill(rtc, rtc_size, seed + 1);
+   }
    {
       const char *t = getenv("SAVE_E2E_TOUCHES");
       char *end;
@@ -203,17 +212,25 @@ RETRO_API bool retro_load_game_special(unsigned type,
 RETRO_API void retro_unload_game(void)
 {
    free(sram);
+   free(rtc);
    sram = NULL;
+   rtc  = NULL;
 }
 
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 
 RETRO_API void *retro_get_memory_data(unsigned id)
 {
-   return id == RETRO_MEMORY_SAVE_RAM && frame >= late_frame ? sram : NULL;
+   if (frame < late_frame)
+      return NULL;
+   return id == RETRO_MEMORY_SAVE_RAM ? sram
+      : id == RETRO_MEMORY_RTC ? rtc : NULL;
 }
 
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
-   return id == RETRO_MEMORY_SAVE_RAM && frame >= late_frame ? sram_size : 0;
+   if (frame < late_frame)
+      return 0;
+   return id == RETRO_MEMORY_SAVE_RAM ? sram_size
+      : id == RETRO_MEMORY_RTC ? rtc_size : 0;
 }

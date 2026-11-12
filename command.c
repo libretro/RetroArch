@@ -2637,6 +2637,18 @@ bool command_save_savefiles(command_t *cmd, const char* arg)
       else if (runloop_save_files_off())
          command_reply_error(cmd, "SAVE_FILES",
                "saving is off for this session");
+      else if (event_save_files_held() && event_save_files_in_memory())
+         command_reply_error(cmd, "SAVE_FILES",
+               "couldn't back up save files; progress kept in a "
+               "recovery file and in memory");
+      else if (event_save_files_held())
+         command_reply_error(cmd, "SAVE_FILES",
+               "couldn't back up a save file; progress kept in a "
+               "recovery file");
+      else if (event_save_files_in_memory())
+         command_reply_error(cmd, "SAVE_FILES",
+               "couldn't back up a save file; progress kept in memory "
+               "only");
       else
          command_reply_error(cmd, "SAVE_FILES",
                "nothing to save: no content is loaded, or the core has no "

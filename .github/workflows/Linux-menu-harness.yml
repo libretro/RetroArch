@@ -832,6 +832,9 @@ jobs:
              --lane autosave_full_disk --lane no_rewrite_at_launch \
              --lane unreadable_backed_up --lane late_core_backed_up \
              --lane noload_save_backed_up --lane explicit_save_copies \
+             --lane explicit_save_copy_fails \
+             --lane explicit_save_hold_fails \
+             --lane explicit_save_held_and_memory \
              --lane cut_copy_old_core --lane recovery_announced \
              --lane recovery_announced_after_write \
              --lane state_load_copy \
@@ -846,7 +849,8 @@ jobs:
              --lane archive_member_old_folder \
              --lane archive_member_same_name \
              --lane archive_member_same_name_7z \
-             --lane archive_member_climbs
+             --lane archive_member_climbs \
+             --lane owed_copy_fails_then_kill
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
