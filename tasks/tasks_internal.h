@@ -791,9 +791,13 @@ bool task_push_cloud_sync(retro_task_callback_t cb, void *user_data);
 void task_cloud_sync_set_paused(bool paused);
 /* A sync was pushed and has not called back yet. Main thread. */
 bool task_cloud_sync_in_progress(void);
+/* The files the last sync to write its roots file kept on the server,
+ * in this session or an earlier one. Main thread. */
+unsigned task_cloud_sync_held(void);
 void task_push_cloud_sync_resolve_keep_local(void);
 void task_push_cloud_sync_resolve_keep_server(void);
 void task_push_cloud_sync_upload_all(void);
+void task_push_cloud_sync_delete_missing(void);
 
 RETRO_END_DECLS
 

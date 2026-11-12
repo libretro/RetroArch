@@ -5,10 +5,11 @@
  * missing, when Keep Local resolves a file deleted here, and when a
  * state is only renamed aside for a moment; what the manifests keep
  * of a delete the server refuses, of one taken from it and of an
- * upload or a download that does not happen; that a save which can't
- * be read or hashed fails the sync; which save folder it walks; and
- * what a server that lost its manifest or a file, a download unlike
- * its manifest and a fetch cut short leave behind.
+ * upload or a download that does not happen; that a synced save which
+ * can't be read or hashed fails the sync; which save folder it walks;
+ * what an emptied folder keeps until the player picks a side; and what
+ * a server that lost its manifest or a file, a download unlike its
+ * manifest and a fetch cut short leave behind.
  *
  *   ./cloudsync_roots_test [lane...]   (default: every lane) */
 #include <stdio.h>
@@ -177,7 +178,9 @@ void RARCH_WARN(const char *fmt, ...)
 }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
-settings_t *config_get_ptr(void) { return NULL; }
+/* NULL but in a lane that reads the settings */
+static settings_t *test_settings;
+settings_t *config_get_ptr(void) { return test_settings; }
 /* For a lane that lists its folders as the frontend does: the main
  * config's save and state folders and the ones in use. */
 static char main_saves[256], live_saves[256];
@@ -1211,6 +1214,118 @@ static void nested_roots(bool threaded)
    free(settings);
 }
 
+/* Resolve Kept Files: one sync deletes on the server what any hold
+ * would keep, a whole folder's and a mass deletion's; the sync after
+ * holds again. */
+static void delete_missing(bool threaded)
+{
+   static const char *dirs[] = {
+      "Snes9x/a.srm", "Snes9x/b.srm", "Snes9x/c.srm",
+      "Gamb/p.srm", "Gamb/q.srm", "Gamb/r.srm" };
+   char     root[256], name[32];
+   unsigned i;
+   lane_dirs("delete_missing", threaded, root, sizeof(root));
+   for (i = 0; i < 12; i++)
+   {
+      name_file(name, sizeof(name), i);
+      put(root, name, name);
+   }
+   for (i = 0; i < 6; i++)
+      put(root, dirs[i], dirs[i]);
+   put(root, "zz.srm", "zz");
+   CHECK(sync_saves(threaded, root));
+   CHECK(uploads == 19);
+   for (i = 0; i < 11; i++)
+   {
+      name_file(name, sizeof(name), i);
+      drop(root, name);
+   }
+   for (i = 0; i < 3; i++)
+      drop(root, dirs[i]);
+   conflict_mode = 4;
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 14);
+   CHECK(notices == 0);
+   CHECK(!path_is_valid(srv_key("saves/Snes9x/a.srm")));
+   CHECK(!path_is_valid(srv_key("saves/f10.srm")));
+   for (i = 3; i < 6; i++)
+      drop(root, dirs[i]);
+   CHECK(sync_saves(threaded, root));
+   CHECK(deletes == 0);
+   CHECK(notices == 1);
+   CHECK(notice_count == 3);
+   CHECK(holds(srv, "saves/Gamb/p.srm", "Gamb/p.srm"));
+}
+
+/* Resolve Kept Files after the sync that kept them: those files go on
+ * the server, nothing comes back down, and the sync after is quiet. */
+static void delete_missing_after_hold(bool threaded)
+{
+   static const char *files[] = {
+      "Snes9x/a.srm", "Snes9x/b.srm", "Snes9x/c.srm", "t1.srm", "t2.srm" };
+   char     root[256];
+   unsigned i;
+   lane_dirs("delete_after_hold", threaded, root, sizeof(root));
+   for (i = 0; i < 5; i++)
+      put(root, files[i], files[i]);
+   CHECK(sync_saves(threaded, root));
+   for (i = 0; i < 3; i++)
+      drop(root, files[i]);
+   CHECK(sync_saves(threaded, root));
+   CHECK(deletes == 0);
+   CHECK(notices == 1);
+   conflict_mode = 4;
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 3);
+   CHECK(fetches == 0);
+   CHECK(!path_is_valid(srv_key("saves/Snes9x/a.srm")));
+   CHECK(!holds(root, "Snes9x/a.srm", "Snes9x/a.srm"));
+   CHECK(holds(srv, "saves/t1.srm", "t1.srm"));
+   CHECK(sync_saves(threaded, root));
+   CHECK(deletes == 0);
+   CHECK(fetches == 0);
+   CHECK(uploads == 0);
+   CHECK(notices == 0);
+}
+
+static bool sync_two(bool threaded, const char *saves, const char *states);
+
+/* Resolve Kept Files with the kept folder's sync off: its held keys
+ * stay out of the record, so a later sync with it on fetches them
+ * rather than deleting them on the server. */
+static void delete_missing_root_off(bool threaded)
+{
+   static const char *files[] = {
+      "Snes9x/a.srm", "Snes9x/b.srm", "Snes9x/c.srm", "t1.srm" };
+   char     saves[256], states[256];
+   unsigned i;
+   lane_dirs("delete_root_off", threaded, saves, sizeof(saves));
+   fill_pathname_basedir(states, saves, sizeof(states));
+   strlcat(states, "states", sizeof(states));
+   CHECK(path_mkdir(states));
+   put(saves, "s.srm", "s");
+   for (i = 0; i < 4; i++)
+      put(states, files[i], files[i]);
+   CHECK(sync_two(threaded, saves, states));
+   for (i = 0; i < 3; i++)
+      drop(states, files[i]);
+   CHECK(sync_two(threaded, saves, states));
+   CHECK(deletes == 0);
+   CHECK(notices == 1);
+   conflict_mode = 4;
+   CHECK(sync_saves(threaded, saves));
+   conflict_mode = 0;
+   CHECK(deletes == 0);
+   put(states, files[0], files[0]);
+   CHECK(sync_two(threaded, saves, states));
+   CHECK(deletes == 0);
+   CHECK(fetches == 2);
+   CHECK(holds(srv, "states/Snes9x/b.srm", "Snes9x/b.srm"));
+   CHECK(holds(states, "Snes9x/c.srm", "Snes9x/c.srm"));
+}
+
 static bool sync_two(bool threaded, const char *saves, const char *states)
 {
    return sync_list(threaded, test_roots(saves, states));
@@ -1284,6 +1399,99 @@ static void held_no_memory(bool threaded)
    CHECK(notices == 1);
    CHECK(notice_count == 20);
    CHECK(path_is_valid(srv_key("saves/f05.srm")));
+   CHECK(task_cloud_sync_held() == 20);
+}
+
+/* 20 of 30 files missing here: held. The count the menu reads is 20
+ * once the sync called back, and 0 after Resolve Kept Files deleted
+ * them on the server. */
+static void held_count_sync(bool threaded, const char *lane, char *root,
+      size_t len)
+{
+   char     name[32];
+   unsigned i;
+   lane_dirs(lane, threaded, root, len);
+   for (i = 0; i < 30; i++)
+   {
+      name_file(name, sizeof(name), i);
+      put(root, name, name);
+   }
+   CHECK(sync_saves(threaded, root));
+   for (i = 0; i < 20; i++)
+   {
+      name_file(name, sizeof(name), i);
+      drop(root, name);
+   }
+   CHECK(sync_saves(threaded, root));
+   CHECK(notices == 1);
+   CHECK(notice_count == 20);
+   CHECK(task_cloud_sync_held() == 20);
+}
+
+static void held_count_published(bool threaded)
+{
+   char root[256];
+   held_count_sync(threaded, "heldcount", root, sizeof(root));
+   conflict_mode = 4;
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 20);
+   CHECK(roots_name("\"held_at\": []"));
+   CHECK(task_cloud_sync_held() == 0);
+}
+
+/* A sync that fails leaves the count the last one published */
+static void held_count_failed_sync(bool threaded)
+{
+   char root[256];
+   held_count_sync(threaded, "heldfail", root, sizeof(root));
+   fail_fetch = MANIFEST_FILENAME_SERVER;
+   CHECK(!sync_saves(threaded, root));
+   fail_fetch = NULL;
+   CHECK(task_cloud_sync_held() == 20);
+}
+
+/* After a restart, before any sync: the count the roots file keeps */
+static void held_count_restart(bool threaded)
+{
+   static settings_t settings;
+   char root[256];
+   held_count_sync(threaded, "heldrestart", root, sizeof(root));
+   tcs_held       = 0;
+   tcs_held_known = false;
+   strlcpy(settings.paths.directory_core_assets, assets,
+         sizeof(settings.paths.directory_core_assets));
+   test_settings = &settings;
+   CHECK(task_cloud_sync_held() == 20);
+   test_settings = NULL;
+}
+
+/* Pointed at another server, before a sync with it: none of the last
+ * server's, after a restart too; that server again: its count */
+static void held_count_server_changed(bool threaded)
+{
+   static settings_t settings;
+   char root[256];
+   strlcpy(settings.paths.directory_core_assets, assets,
+         sizeof(settings.paths.directory_core_assets));
+   strlcpy(settings.arrays.cloud_sync_driver, "webdav",
+         sizeof(settings.arrays.cloud_sync_driver));
+   strlcpy(settings.arrays.webdav_url, "https://a.example/dav/",
+         sizeof(settings.arrays.webdav_url));
+   task_cloud_sync_server_id(server_id, &settings);
+   test_settings = &settings;
+   held_count_sync(threaded, "heldserver", root, sizeof(root));
+   strlcpy(settings.arrays.webdav_url, "https://b.example/dav/",
+         sizeof(settings.arrays.webdav_url));
+   CHECK(task_cloud_sync_held() == 0);
+   tcs_held       = 0;
+   tcs_held_known = false;
+   CHECK(task_cloud_sync_held() == 0);
+   strlcpy(settings.arrays.webdav_url, "https://a.example/dav/",
+         sizeof(settings.arrays.webdav_url));
+   CHECK(task_cloud_sync_held() == 20);
+   test_settings = NULL;
+   server_id[0]  = '\0';
 }
 
 /* In the manifest at @path: 0 when @key is absent, 1 when it is
@@ -1388,7 +1596,7 @@ static void copies_any_backups(bool threaded)
 }
 
 /* Copies an older sync sent stay on the server with their records,
- * here or pruned, and no other device fetches them. */
+ * here or pruned, in every mode, and no other device fetches them. */
 static void server_copies_kept(bool threaded)
 {
    static const char *keys[] = {
@@ -1424,6 +1632,10 @@ static void server_copies_kept(bool threaded)
    CHECK(sync_two(threaded, root, states));
    CHECK(deletes == 0);
    CHECK(notices == 0);
+   conflict_mode = 4;
+   CHECK(sync_two(threaded, root, states));
+   conflict_mode = 0;
+   CHECK(deletes == 0);
    other_device(true);
    CHECK(sync_two(threaded, root, states));
    CHECK(fetches == 0);
@@ -1544,6 +1756,45 @@ static void server_respelled(bool threaded)
    CHECK(fetches == 0);
    server_id[0] = '\0';
    free(settings);
+}
+
+/* Resolve Kept Files after another device saved one of the kept files
+ * on the server: that one is a conflict, not deleted; the rest go. */
+static void delete_missing_changed_there(bool threaded)
+{
+   static const char *files[] = {
+      "Snes9x/a.srm", "Snes9x/b.srm", "Snes9x/c.srm", "t1.srm", "t2.srm" };
+   char     root[256], root_b[264];
+   unsigned i;
+   lane_dirs("delete_changed_there", threaded, root, sizeof(root));
+   snprintf(root_b, sizeof(root_b), "%s-b", root);
+   remove_tree(root_b);
+   for (i = 0; i < 5; i++)
+   {
+      put(root, files[i], files[i]);
+      put(root_b, files[i], files[i]);
+   }
+   CHECK(sync_saves(threaded, root));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   for (i = 0; i < 3; i++)
+      drop(root, files[i]);
+   CHECK(sync_saves(threaded, root));
+   CHECK(notices == 1);
+   other_device(true);
+   put(root_b, "Snes9x/a.srm", "newer");
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(uploads == 1);
+   other_device(false);
+   conflict_mode = 4;
+   CHECK(!sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 2);
+   CHECK(fetches == 0);
+   CHECK(holds(srv, "saves/Snes9x/a.srm", "newer"));
+   CHECK(!path_is_valid(srv_key("saves/Snes9x/b.srm")));
+   remove_tree(root_b);
 }
 
 /* Another device changes "a.srm" on the server, and this one has
@@ -3130,6 +3381,246 @@ static void mismatch_not_spread(bool threaded)
    CHECK(holds(root_a, "a.srm", "1"));
 }
 
+static void put_files(const char *root, unsigned from, unsigned to)
+{
+   char name[32];
+   for (; from < to; from++)
+   {
+      name_file(name, sizeof(name), from);
+      put(root, name, name);
+   }
+}
+
+static void drop_files(const char *root, unsigned from, unsigned to)
+{
+   char name[32];
+   for (; from < to; from++)
+   {
+      name_file(name, sizeof(name), from);
+      drop(root, name);
+   }
+}
+
+/* Under a quarter of @n synced files, @left, still here: the folder is
+ * left alone on both sides and the sync reports it once, as a conflict.
+ * Mounted again, it syncs as if nothing had been. */
+static void emptied_lane(bool threaded, unsigned n, unsigned left)
+{
+   char     root[256];
+   unsigned i;
+   lane_dirs("emptied", threaded, root, sizeof(root));
+   put_files(root, 0, n);
+   for (i = 0; i < 3; i++)
+      put(root, snes[i], snes[i]);
+   CHECK(sync_saves(threaded, root));
+   drop_files(root, left, n);
+   for (i = 0; i < 3; i++)
+      drop(root, snes[i]);
+   put(root, "new.srm", "n");
+   CHECK(!sync_saves(threaded, root));
+   CHECK(deletes == 0 && uploads == 0 && fetches == 0);
+   CHECK(notices == 0);
+   CHECK(task_cloud_sync_held() == 0);
+   CHECK(server_entry("saves/Snes9x/a.srm") == 2);
+   CHECK(local_entry("saves/Snes9x/a.srm") == 2);
+   put_files(root, left, n);
+   for (i = 0; i < 3; i++)
+      put(root, snes[i], snes[i]);
+   CHECK(sync_saves(threaded, root));
+   CHECK(deletes == 0 && uploads == 1 && fetches == 0);
+}
+
+static void emptied_left_alone(bool threaded)
+{
+   emptied_lane(threaded, 5, 1);
+   emptied_lane(threaded, 17, 4);
+   emptied_lane(threaded, 20, 0);
+}
+
+/* A quarter or more left is not emptied: what goes missing is still
+ * held, 11 of 20 files and a whole folder in a large one. */
+static void held_behind_emptied(bool threaded)
+{
+   char     root[256];
+   unsigned i;
+   mass_lane(threaded, 20, 11, true);
+   lane_dirs("held_behind", threaded, root, sizeof(root));
+   put_files(root, 0, 40);
+   for (i = 0; i < 3; i++)
+      put(root, snes[i], snes[i]);
+   CHECK(sync_saves(threaded, root));
+   for (i = 0; i < 3; i++)
+      drop(root, snes[i]);
+   CHECK(sync_saves(threaded, root));
+   CHECK(deletes == 0);
+   CHECK(notices == 1);
+   CHECK(notice_count == 3);
+}
+
+/* Files kept by one sync, whose folder the next leaves alone as
+ * unreadable or emptied: they stay noted, told once, and Resolve Kept
+ * Files still finds them. So does what the roots file says of the files
+ * sent. */
+static void left_alone_keeps_notes(bool threaded, bool emptied)
+{
+   char     root[256];
+   unsigned i;
+   lane_dirs(emptied ? "notes_emptied" : "notes_unread", threaded, root,
+         sizeof(root));
+   put_files(root, 0, 7);
+   for (i = 0; i < 3; i++)
+      put(root, snes[i], snes[i]);
+   CHECK(sync_saves(threaded, root));
+   for (i = 0; i < 3; i++)
+      drop(root, snes[i]);
+   put(root, "f00.srm", "changed");
+   CHECK(sync_saves(threaded, root));
+   CHECK(notices == 1);
+   CHECK(task_cloud_sync_held() == 3);
+
+   if (emptied)
+      drop_files(root, 0, 7);
+   else
+      fail_open = "Snes9x";
+   for (i = 0; i < 2; i++)
+   {
+      CHECK(!sync_saves(threaded, root));
+      CHECK(deletes == 0 && uploads == 0 && fetches == 0);
+      CHECK(notices == 0);
+      CHECK(task_cloud_sync_held() == 3);
+      CHECK(roots_name("\"held_at\": [\"saves/Snes9x/a.srm\""));
+      CHECK(roots_name("\"sent_at\": [\"saves/f00.srm\""));
+   }
+   /* not what Resolve Kept Files was asked */
+   conflict_mode = 4;
+   CHECK(!sync_saves(threaded, root));
+   CHECK(deletes == 0);
+   CHECK(task_cloud_sync_held() == 3);
+
+   fail_open = NULL;
+   if (emptied)
+   {
+      put_files(root, 0, 7);
+      put(root, "f00.srm", "changed");
+   }
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 3 && uploads == 0 && fetches == 0);
+   CHECK(task_cloud_sync_held() == 0);
+}
+
+static void unread_keeps_notes(bool threaded)  { left_alone_keeps_notes(threaded, false); }
+static void emptied_keeps_notes(bool threaded) { left_alone_keeps_notes(threaded, true); }
+
+/* The same of a file whose body the server's manifest does not list */
+static void emptied_keeps_unlisted(bool threaded)
+{
+   char root[256], root_b[264];
+   lane_dirs("notes_unlisted", threaded, root, sizeof(root));
+   snprintf(root_b, sizeof(root_b), "%s-b", root);
+   CHECK(path_mkdir(root_b));
+   put(root, "a.srm", "1");
+   CHECK(sync_saves(threaded, root));
+   put(srv, "saves/a.srm", "X");
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(roots_name("\"unlisted_at\": [\"saves/a.srm\""));
+   drop(root_b, "a.srm");
+   CHECK(!sync_saves(threaded, root_b));
+   CHECK(roots_name("\"unlisted_at\": [\"saves/a.srm\""));
+   other_device(false);
+   remove_tree(root_b);
+}
+
+/* A save folder emptied and asked about, a state folder with files kept
+ * from the last sync and with others gone since. Keep Local (@mode 1)
+ * deletes the server's saves; Keep Server fetches them. Both fetch the
+ * kept states back, and hold those gone since. */
+static void emptied_pick_lane(bool threaded, int mode)
+{
+   static const char *late[] = { "mGBA/a.srm", "mGBA/b.srm", "mGBA/c.srm" };
+   char     saves[256], states[256];
+   unsigned i;
+   lane_dirs("emptied_pick", threaded, saves, sizeof(saves));
+   fill_pathname_basedir(states, saves, sizeof(states));
+   strlcat(states, "states", sizeof(states));
+   put_files(saves, 0, 12);
+   put_files(states, 0, 4);
+   for (i = 0; i < 3; i++)
+   {
+      put(states, snes[i], snes[i]);
+      put(states, late[i], late[i]);
+   }
+   CHECK(sync_two(threaded, saves, states));
+   drop_files(saves, 0, 12);
+   for (i = 0; i < 3; i++)
+      drop(states, snes[i]);
+   CHECK(!sync_two(threaded, saves, states));
+   CHECK(deletes == 0 && fetches == 0);
+   CHECK(notices == 1);
+   CHECK(notice_count == 3);
+   for (i = 0; i < 3; i++)
+      drop(states, late[i]);
+
+   conflict_mode = mode;
+   CHECK(sync_two(threaded, saves, states));
+   conflict_mode = 0;
+   CHECK(deletes == (mode == 1 ? 12 : 0));
+   CHECK(fetches == (mode == 1 ? 3 : 15));
+   CHECK(notices == 1);
+   CHECK(notice_count == 3);
+   CHECK(path_is_valid(srv_key("saves/f00.srm")) == (mode != 1));
+   CHECK(path_is_valid(srv_key("states/mGBA/a.srm")));
+   CHECK(holds(states, snes[0], snes[0]));
+
+   CHECK(sync_two(threaded, saves, states));
+   CHECK(deletes == 0 && fetches == 3);
+   CHECK(holds(states, late[0], late[0]));
+}
+
+static void emptied_keep_local(bool threaded)  { emptied_pick_lane(threaded, 1); }
+static void emptied_keep_server(bool threaded) { emptied_pick_lane(threaded, 2); }
+
+/* Keep Local, asked for something else, meets an emptied folder nothing
+ * was asked about, or one emptied, asked about and mounted again with
+ * another folder gone from it: held, for Resolve Kept Files. */
+static void emptied_untold(bool threaded)
+{
+   char     root[256];
+   unsigned i;
+   lane_dirs("emptied_untold", threaded, root, sizeof(root));
+   put_files(root, 0, 12);
+   CHECK(sync_saves(threaded, root));
+   drop_files(root, 0, 12);
+   conflict_mode = 1;
+   CHECK(sync_saves(threaded, root));
+   CHECK(deletes == 0);
+   CHECK(notices == 1);
+   CHECK(notice_count == 12);
+   conflict_mode = 4;
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 12);
+   CHECK(task_cloud_sync_held() == 0);
+
+   lane_dirs("emptied_back", threaded, root, sizeof(root));
+   put_files(root, 0, 12);
+   for (i = 0; i < 3; i++)
+      put(root, snes[i], snes[i]);
+   CHECK(sync_saves(threaded, root));
+   drop_files(root, 0, 12);
+   for (i = 0; i < 3; i++)
+      drop(root, snes[i]);
+   CHECK(!sync_saves(threaded, root));
+   put_files(root, 0, 12);
+   conflict_mode = 1;
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 0);
+   CHECK(notices == 1);
+   CHECK(notice_count == 3);
+}
+
 /* Killed after A's copy went to its backups and before the download
  * was moved in: the next sync finishes the download, no conflict. */
 static void rafetching_here(bool threaded)
@@ -3265,6 +3756,10 @@ static const struct lane lanes[] = {
    { "sync_main_folder_only",     main_folder_only },
    { "sync_mass_held",            mass_held },
    { "sync_held_no_memory",       held_no_memory },
+   { "sync_held_count_published", held_count_published },
+   { "sync_held_count_failed_sync", held_count_failed_sync },
+   { "sync_held_count_restart",   held_count_restart },
+   { "sync_held_count_server_changed", held_count_server_changed },
    { "sync_subfolder_gone_held",  subfolder_gone },
    { "sync_ignored_not_missing",  ignored_not_missing },
    { "sync_ignored_keeps_records", ignored_keeps_records },
@@ -3273,6 +3768,10 @@ static const struct lane lanes[] = {
    { "sync_copies_any_backups",   copies_any_backups },
    { "sync_server_copies_kept",   server_copies_kept },
    { "sync_nested_roots_walked_once", nested_roots },
+   { "sync_delete_missing_once",  delete_missing },
+   { "sync_delete_missing_after_hold", delete_missing_after_hold },
+   { "sync_delete_missing_changed_there", delete_missing_changed_there },
+   { "sync_delete_missing_root_off", delete_missing_root_off },
    { "sync_keep_local_deleted",   keep_local_deleted },
    { "sync_keep_local_other",     keep_local_other },
    { "sync_keep_local_held",      keep_local_held },
@@ -3323,6 +3822,14 @@ static const struct lane lanes[] = {
    { "sync_rafetching_retried_keep_local", rafetching_retry_kl },
    { "sync_rafetching_live_deferred", rafetching_live },
    { "sync_rafetching_live_deferred_keep_local", rafetching_live_kl },
+   { "sync_emptied_left_alone",   emptied_left_alone },
+   { "sync_held_behind_emptied",  held_behind_emptied },
+   { "sync_unread_keeps_notes",   unread_keeps_notes },
+   { "sync_emptied_keeps_notes",  emptied_keeps_notes },
+   { "sync_emptied_keeps_unlisted", emptied_keeps_unlisted },
+   { "sync_emptied_keep_local",   emptied_keep_local },
+   { "sync_emptied_keep_server",  emptied_keep_server },
+   { "sync_emptied_untold_held",  emptied_untold },
 };
 
 int main(int argc, char **argv)

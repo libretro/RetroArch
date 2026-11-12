@@ -1489,6 +1489,9 @@ static cloud_manifest_t *manifest_of(const struct entry *e)
 #define TWO "b8a9f715dbb64fd5c56e7783c6820a61"
 #define OLD "00000000000000000000000000000000"
 
+/* The last sync left "saves" alone and asked about it */
+static bool asked;
+
 /* Syncs the files under directory/disk as "saves" */
 static void diff(const char *name, const struct entry *on_server,
       const struct entry *on_local, int resolution)
@@ -1504,6 +1507,8 @@ static void diff(const char *name, const struct entry *on_server,
    st->server_manifest     = manifest_of(on_server);
    st->local_manifest      = manifest_of(on_local);
    st->conflict_resolution = resolution;
+   if (asked)
+      task_cloud_sync_note_key(st, &st->emptied_before, "saves", NULL);
    strlcpy(st->dir_core_assets, directory, sizeof(st->dir_core_assets));
    retro_atomic_int_init(&st->waiting, 0);
    retro_atomic_int_init(&st->phase, CLOUD_SYNC_PHASE_BUILD_CURRENT_MANIFEST);
@@ -1677,9 +1682,11 @@ static void emptied_lanes(void)
    put("new.srm", NULL);
 
    /* The player says they are deleted, or that they are not */
-   WANT(five, none, false);
+   WANT(five_gone, five_gone, false);
+   asked = true;
    diff("emptied, keep local", five, five, 1);
-   CHECK(!*sent && !*deleted && !fetches);
+   asked = false;
+   CHECK(!*sent && !fetches && strstr(deleted, "saves/e.srm"));
    WANT(five, none, true);
    diff("emptied, keep server", five, five, 2);
    CHECK(!*sent && !*deleted && fetches == 5);
