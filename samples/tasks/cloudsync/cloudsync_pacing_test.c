@@ -98,6 +98,7 @@ static unsigned transfers;
 
 /* --- what the task links against and this test never reaches ---------- */
 
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...)  { (void)fmt; }

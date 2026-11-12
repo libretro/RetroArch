@@ -44885,3 +44885,11 @@ MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PLAYLIST_VIEW_NO_FOLDER,
    "No Content Folder"
    )
+MSG_HASH(
+   MSG_CLOUD_SYNC_FILES_MISSING,
+   "Files missing from %s, folder left alone"
+   )
+MSG_HASH(
+   MSG_CLOUD_SYNC_FILES_MISSING_MORE,
+   "Files missing from %s and %u more, folders left alone"
+   )

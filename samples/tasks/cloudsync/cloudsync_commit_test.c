@@ -154,11 +154,24 @@ static unsigned pending_count, fetches;
 #define CHECK(c) do { if (!(c)) { \
    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
+/* The last sync's title */
+static char title[256];
+const char *msg_hash_to_str(enum msg_hash_enums msg)
+{
+   switch (msg)
+   {
+      case MSG_CLOUD_SYNC_FILES_MISSING:      return "gone: %s";
+      case MSG_CLOUD_SYNC_FILES_MISSING_MORE: return "gone: %s +%u";
+      default:                                return "";
+   }
+}
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
-settings_t *config_get_ptr(void) { return NULL; }
+/* NULL but for the lane that pushes real syncs */
+static settings_t *pushed;
+settings_t *config_get_ptr(void) { return pushed; }
 /* The save directory, and whether the command line or an override set it */
 static char *save_dir;
 static bool save_dir_set, overridden;
@@ -192,7 +205,12 @@ void cloud_sync_find_driver(const char *drv, const char *prefix, bool verbose)
 { (void)drv; (void)prefix; (void)verbose; }
 void cloud_sync_capture(void) { }
 bool cloud_sync_begin(cloud_sync_complete_handler_t cb, void *ud)
-{ (void)cb; (void)ud; return false; }
+{
+   if (!pushed)
+      return false;
+   cb(ud, NULL, true, NULL);
+   return true;
+}
 bool cloud_sync_end(cloud_sync_complete_handler_t cb, void *ud)
 { cb(ud, NULL, true, NULL); return true; }
 /* The server's manifest as the sync finds it before replacing it, JSON;
@@ -610,7 +628,7 @@ static void park_lane(void)
 
 struct entry { const char *key, *hash, *version, *was; };
 
-static struct entry want_server[8], want_local[8];
+static struct entry want_server[24], want_local[24];
 static bool want_failure;
 
 /* What such a sync wrote */
@@ -674,6 +692,7 @@ static void diff_done(retro_task_t *task, void *data, void *ud, const char *erro
       return;
    }
    CHECK((error != NULL) == want_failure);
+   strlcpy(title, task->title ? task->title : "", sizeof(title));
    task_cloud_sync_fold_manifest_adds(st);
    if (st->updated_server_manifest)
    {
@@ -1125,6 +1144,9 @@ static void emptied_lanes(void)
    static const struct entry five_gone[] = {
       { "saves/a.srm", "" }, { "saves/b.srm", "" }, { "saves/c.srm", "" },
       { "saves/d.srm", "" }, { "saves/e.srm", "" }, { NULL, NULL } };
+   static const struct entry four[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE },
+      { "saves/d.srm", ONE }, { NULL, NULL } };
    static const struct entry none[] = { { NULL, NULL } };
    static const struct entry two_left[] = {
       { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", "" },
@@ -1142,14 +1164,16 @@ static void emptied_lanes(void)
    /* one of them begun anew, and a new one */
    put("a.srm", "two");
    put("new.srm", "two");
+   wrote = true;
    diff("emptied, a new save", five, five, 0);
+   wrote = false;
    CHECK(!*sent && !*deleted && !fetches);
    put("a.srm", NULL);
    put("new.srm", NULL);
 
    /* The player says they are deleted, or that they are not */
    WANT(five_gone, five_gone, false);
-   diff("emptied, keep local", five, five, 1);
+   diff("emptied, keep local", five, NULL, 1);
    CHECK(!*sent && !fetches && strstr(deleted, "saves/e.srm"));
    WANT(five, none, true);
    diff("emptied, keep server", five, five, 2);
@@ -1169,6 +1193,9 @@ static void emptied_lanes(void)
    put("b.srm", NULL);
    WANT(five, five, true);
    diff("one left of five", five, five, 0);
+   CHECK(!*sent && !*deleted);
+   WANT(four, four, true);
+   diff("one left of four", four, four, 0);
    CHECK(!*sent && !*deleted);
 
    /* Names synced before they were ignored have not gone */
@@ -1205,10 +1232,12 @@ static void emptied_folder_lanes(void)
    /* Empty since before the last sync, which had files there */
    synced_at = now + 60;
    WANT(five, five, true);
+   wrote = true;
    diff("emptied folder", five, five, 0);
+   wrote = false;
    CHECK(!*sent && !*deleted && !fetches);
    WANT(sub_gone, sub_gone, false);
-   diff("emptied folder, keep local", five, five, 1);
+   diff("emptied folder, keep local", five, NULL, 1);
    CHECK(!*sent && !fetches
          && !strcmp(deleted, "saves/sub/d.srm saves/sub/e.srm "));
    WANT(five, three, true);
@@ -1254,6 +1283,1072 @@ static void emptied_folder_lanes(void)
    put("a.srm", NULL);
    put("b.srm", NULL);
    put("c.srm", NULL);
+}
+
+/* One directory of a root lost, and most of a root */
+static void lost_lanes(void)
+{
+   static const struct entry all[]  = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+      { "saves/snes/x.srm", ONE }, { "saves/snes/y.srm", ONE },
+      { "saves/snes/Z/z.srm", ONE }, { "saves/t.srm", ONE }, { NULL, NULL } };
+   static const struct entry kept[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+      { "saves/t.srm", ONE }, { NULL, NULL } };
+   static const struct entry gone[] = {
+      { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+      { "saves/snes/x.srm", "" }, { "saves/snes/y.srm", "" },
+      { "saves/snes/Z/z.srm", "" }, { "saves/t.srm", ONE }, { NULL, NULL } };
+   static const struct entry a_new[] = {
+      { "saves/a.srm", NEW }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+      { "saves/snes/x.srm", ONE }, { "saves/snes/y.srm", ONE },
+      { "saves/snes/Z/z.srm", ONE }, { "saves/t.srm", ONE }, { NULL, NULL } };
+   struct entry many[24], many_gone[24];
+   char         names[23][24];
+   unsigned     i;
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "two");
+   put("c.srm", "one");
+   put("t.srm", "one");
+
+   /* What it had stays on the server, and the rest syncs */
+   put("a.srm", "new");
+   WANT(a_new, a_new, true);
+   diff("lost directory", all, all, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted && !fetches);
+   CHECK(!strcmp(title, "gone: saves/snes"));
+   put("a.srm", "one");
+   /* nor is a save begun in it since sent */
+   put("snes/w.srm", "new");
+   WANT(all, all, true);
+   diff("lost directory, a new save", all, all, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   put("snes/w.srm", NULL);
+   /* Keep Local deletes it once the player was told, not before */
+   wrote = true;
+   WANT(all, all, true);
+   diff("lost directory, keep local, not told", all, all, 1);
+   CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/snes"));
+   wrote = false;
+   WANT(gone, gone, false);
+   diff("lost directory, keep local", all, NULL, 1);
+   CHECK(!*sent && strstr(deleted, "saves/snes/Z/z.srm"));
+   CHECK(!strcmp(title, "Cloud Sync finished"));
+   WANT(all, kept, true);
+   diff("lost directory, keep server", all, all, 2);
+   CHECK(!*sent && !*deleted && fetches == 3);
+
+   /* Two left of it, and only one under it lost */
+   put("snes/x.srm", "one");
+   put("snes/y.srm", "one");
+   {
+      static const struct entry z_gone[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { "saves/snes/x.srm", ONE }, { "saves/snes/y.srm", ONE },
+         { "saves/snes/Z/z.srm", "" }, { "saves/t.srm", ONE }, { NULL, NULL } };
+      WANT(z_gone, z_gone, false);
+      diff("one file deleted", all, all, 0);
+      CHECK(!strcmp(deleted, "saves/snes/Z/z.srm "));
+   }
+   put("snes/x.srm", NULL);
+   put("snes/y.srm", NULL);
+
+   /* A second one lost after the player was told of the first */
+   {
+      static const struct entry was[]  = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { "saves/gb/x.srm", ONE }, { "saves/gb/y.srm", ONE },
+         { "saves/gb/z.srm", ONE }, { "saves/snes/x.srm", ONE },
+         { "saves/snes/y.srm", ONE }, { "saves/snes/z.srm", ONE },
+         { "saves/t.srm", ONE }, { NULL, NULL } };
+      static const struct entry snes[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { "saves/gb/x.srm", ONE }, { "saves/gb/y.srm", ONE },
+         { "saves/gb/z.srm", ONE }, { "saves/snes/x.srm", "" },
+         { "saves/snes/y.srm", "" }, { "saves/snes/z.srm", "" },
+         { "saves/t.srm", ONE }, { NULL, NULL } };
+      put("gb/x.srm", "one");
+      put("gb/y.srm", "one");
+      put("gb/z.srm", "one");
+      wrote = true;
+      WANT(was, was, true);
+      diff("two directories, the first", was, was, 0);
+      put("gb/x.srm", NULL);
+      put("gb/y.srm", NULL);
+      put("gb/z.srm", NULL);
+      WANT(snes, snes, true);
+      diff("two directories, keep local", was, NULL, 1);
+      CHECK(!*sent && strstr(deleted, "saves/snes/x.srm") && !strstr(deleted, "gb"));
+      CHECK(!strcmp(title, "gone: saves/gb"));
+      wrote = false;
+      WANT(snes, snes, true);
+      diff("two directories, no choice", snes, NULL, 0);
+      CHECK(!*sent && !*deleted);
+   }
+
+   /* The title counts what is held: a directory with all in it once */
+   {
+      static const struct entry three[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { "saves/gb/x.srm", ONE }, { "saves/gb/y.srm", ONE },
+         { "saves/gb/z.srm", ONE }, { "saves/nes/x.srm", ONE },
+         { "saves/nes/y.srm", ONE }, { "saves/nes/z.srm", ONE },
+         { "saves/snes/x.srm", ONE }, { "saves/snes/Z/1.srm", ONE },
+         { "saves/snes/Z/2.srm", ONE }, { "saves/snes/Z/3.srm", ONE },
+         { "saves/t.srm", ONE }, { NULL, NULL } };
+      static const struct entry two[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { "saves/gb/x.srm", ONE }, { "saves/gb/y.srm", ONE },
+         { "saves/gb/z.srm", ONE }, { "saves/snes/x.srm", ONE },
+         { "saves/snes/Z/1.srm", ONE }, { "saves/snes/Z/2.srm", ONE },
+         { "saves/snes/Z/3.srm", ONE }, { "saves/t.srm", ONE }, { NULL, NULL } };
+      WANT(three, three, true);
+      diff("three directories", three, three, 0);
+      CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/gb +2"));
+      WANT(two, two, true);
+      diff("two directories", two, two, 0);
+      CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/gb +1"));
+   }
+   /* and a long name leaves room for the rest of it */
+#define LONG "saves/Nintendo - Super Nintendo Entertainment System/"
+   {
+      static const struct entry two[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { LONG "x.srm", ONE }, { LONG "y.srm", ONE }, { LONG "z.srm", ONE },
+         { "saves/snes/x.srm", ONE }, { "saves/snes/y.srm", ONE },
+         { "saves/snes/z.srm", ONE }, { "saves/t.srm", ONE }, { NULL, NULL } };
+      static const struct entry one[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { LONG "x.srm", ONE }, { LONG "y.srm", ONE }, { LONG "z.srm", ONE },
+         { "saves/t.srm", ONE }, { NULL, NULL } };
+      WANT(two, two, true);
+      diff("two directories, a long name", two, two, 0);
+      CHECK(!strcmp(title, "gone: Nintendo - Super Nin +1"));
+      WANT(one, one, true);
+      diff("a directory with a long name", one, one, 0);
+      CHECK(!strcmp(title, "gone: Nintendo - Super Nintendo Entertai"));
+   }
+#undef LONG
+   /* which is a matter of characters, not of bytes. The "n" sorts it: Windows
+    * has the others before all letters. */
+#define KANA "saves/n\343\202\262\343\202\262\343\202\262\343\202\262" \
+      "\343\202\262\343\202\262\343\202\262\343\202\262\343\202\262" \
+      "\343\202\262\343\202\262\343\202\262"
+   {
+      static const struct entry one[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { KANA "/x.srm", ONE }, { KANA "/y.srm", ONE }, { KANA "/z.srm", ONE },
+         { "saves/t.srm", ONE }, { NULL, NULL } };
+      WANT(one, one, true);
+      diff("a directory with a name of many bytes", one, one, 0);
+      CHECK(!strcmp(title, "gone: " KANA));
+   }
+#undef KANA
+
+   /* A directory of names synced before they were ignored is not lost */
+   {
+      static const struct entry asides[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE },
+         { "saves/snes/x.srm.2.prev", ONE }, { "saves/snes/x.srm.3.prev", ONE },
+         { "saves/snes/x.srm.prev", ONE }, { "saves/t.srm", ONE }, { NULL, NULL } };
+      WANT(asides, asides, false);
+      diff("a directory of ignored names", asides, asides, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+   }
+
+   /* The files of one save slot, deleted in the game: more than a quarter
+    * is left, and with less it cannot be told from a loss */
+   {
+      static const struct entry was[]  = {
+         { "saves/a.srm", ONE }, { "saves/PSP/SAVEDATA/A/1", ONE },
+         { "saves/PSP/SAVEDATA/A/2", ONE }, { "saves/PSP/SAVEDATA/A/3", ONE },
+         { "saves/PSP/SAVEDATA/B/1", ONE }, { "saves/PSP/SAVEDATA/B/2", ONE },
+         { NULL, NULL } };
+      static const struct entry slot[] = {
+         { "saves/a.srm", ONE }, { "saves/PSP/SAVEDATA/A/1", "" },
+         { "saves/PSP/SAVEDATA/A/2", "" }, { "saves/PSP/SAVEDATA/A/3", "" },
+         { "saves/PSP/SAVEDATA/B/1", ONE }, { "saves/PSP/SAVEDATA/B/2", ONE },
+         { NULL, NULL } };
+      static const struct entry four[] = {
+         { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/PSP/SAVEDATA/A/1", ONE },
+         { "saves/PSP/SAVEDATA/A/2", ONE }, { "saves/PSP/SAVEDATA/A/3", ONE },
+         { "saves/PSP/SAVEDATA/B/1", ONE }, { NULL, NULL } };
+      put("c.srm", NULL);
+      put("t.srm", NULL);
+      put("PSP/SAVEDATA/B/1", "one");
+      WANT(four, four, true);
+      diff("a quarter left", four, four, 0);
+      CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/PSP"));
+      put("b.srm", NULL);
+      put("PSP/SAVEDATA/B/2", "one");
+      WANT(slot, slot, false);
+      diff("a slot deleted", was, was, 0);
+      CHECK(!*sent && strstr(deleted, "saves/PSP/SAVEDATA/A/3"));
+      put("PSP/SAVEDATA/B/1", NULL);
+      put("PSP/SAVEDATA/B/2", NULL);
+      put("a.srm", NULL);
+   }
+
+   /* A directory lost, and one game in it begun anew before any sync: the
+    * others come back with Keep Server, and that one is a conflict */
+   {
+#define TOP { "saves/a.srm", ONE }, { "saves/b.srm", TWO }, { "saves/c.srm", ONE }
+      static const struct entry was[]  = { TOP, { "saves/snes/w.srm", ONE },
+         { "saves/snes/x.srm", ONE }, { "saves/snes/y.srm", ONE },
+         { "saves/snes/z.srm", ONE }, { NULL, NULL } };
+      static const struct entry no_w[] = { TOP, { "saves/snes/x.srm", ONE },
+         { "saves/snes/y.srm", ONE }, { "saves/snes/z.srm", ONE }, { NULL, NULL } };
+#undef TOP
+      static const struct stored ones[] = { { "saves/snes/x.srm", "one" },
+         { "saves/snes/y.srm", "one" }, { "saves/snes/z.srm", "one" }, { NULL, NULL } };
+      put("a.srm", "one");
+      put("b.srm", "two");
+      put("c.srm", "one");
+      put("snes/w.srm", "new");
+      WANT(was, was, true);
+      diff("lost directory, one begun anew", was, was, 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
+      served = ones;
+      WANT(was, no_w, true);
+      diff("lost directory, one begun anew, keep server", was, was, 2);
+      CHECK(!*sent && !*deleted && fetches == 3
+            && !strcmp(title, "Cloud Sync finished with conflicts"));
+      served = NULL;
+      put("a.srm", NULL);
+      put("b.srm", NULL);
+      put("c.srm", NULL);
+      put("snes/w.srm", NULL);
+      put("snes/x.srm", NULL);
+      put("snes/y.srm", NULL);
+      put("snes/z.srm", NULL);
+   }
+
+   /* Of 21 files in directories of two, 11 gone and then 10 */
+   memset(many, 0, sizeof(many));
+   for (i = 0; i < 21; i++)
+   {
+      snprintf(names[i], sizeof(names[i]), "saves/%c/%c.srm", 'a' + i / 2, 'a' + i);
+      many[i].key  = names[i];
+      many[i].hash = ONE;
+      put(names[i] + STRLEN_CONST("saves/"), i < 11 ? NULL : "one");
+   }
+   WANT(many, many, true);
+   diff("most of a root", many, many, 0);
+   CHECK(!*sent && !*deleted);
+   put("f/k.srm", "one");
+   memcpy(many_gone, many, sizeof(many));
+   for (i = 0; i < 10; i++)
+      many_gone[i].hash = "";
+   WANT(many_gone, many_gone, false);
+   diff("not most of a root", many, many, 0);
+   CHECK(!*sent && strstr(deleted, "saves/e/j.srm"));
+   for (i = 0; i < 21; i++)
+      put(names[i] + STRLEN_CONST("saves/"), NULL);
+}
+
+static void date_manifest(int64_t date)
+{
+   char path[160];
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   CHECK(path_set_mtime(path, date));
+}
+
+static unsigned recorded_held(void)
+{
+   char              path[160];
+   unsigned          i, n = 0;
+   RFILE            *f;
+   cloud_manifest_t *m    = NULL;
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   if ((f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+   {
+      m = task_cloud_sync_create_manifest(f, NULL);
+      filestream_close(f);
+   }
+   for (i = 0; m && i < m->size; i++)
+      if (string_starts_with(m->list[i].key, CS_RECORD_HELD))
+         n++;
+   cloud_manifest_free(m);
+   return n;
+}
+
+/* A drive that was mounted at a directory with too few files for
+ * lost_lanes(), and at one that has enough */
+static void mounted_lanes(void)
+{
+#define TOP { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE }
+   static const struct entry had[3][6]  = {
+      { TOP, { "saves/sub/d.srm", ONE }, { "saves/sub/e.srm", ONE }, { NULL, NULL } },
+      { TOP, { "saves/x/y/z/d.srm", ONE }, { "saves/x/y/z/e.srm", ONE }, { NULL, NULL } },
+      { TOP, { "saves/one/d.srm", ONE }, { NULL, NULL } } };
+   static const struct entry gone[3][6] = {
+      { TOP, { "saves/sub/d.srm", "" }, { "saves/sub/e.srm", "" }, { NULL, NULL } },
+      { TOP, { "saves/x/y/z/d.srm", "" }, { "saves/x/y/z/e.srm", "" }, { NULL, NULL } },
+      { TOP, { "saves/one/d.srm", "" }, { NULL, NULL } } };
+   static const struct entry top[]      = { TOP, { NULL, NULL } };
+   static const struct entry snes[]     = { TOP, { "saves/snes/x.srm", ONE },
+      { "saves/snes/y.srm", ONE }, { "saves/snes/z.srm", ONE }, { NULL, NULL } };
+   static const struct entry in_snes[]  = { TOP, { "saves/snes/x.srm", ONE },
+      { "saves/snes/y.srm", ONE }, { "saves/snes/Z/z.srm", ONE }, { NULL, NULL } };
+#undef TOP
+   static const struct stored ones[]    = {
+      { "saves/one/d.srm", "one" },
+      { "saves/sub/d.srm", "one" }, { "saves/sub/e.srm", "one" },
+      { "saves/x/y/z/d.srm", "one" }, { "saves/x/y/z/e.srm", "one" }, { NULL, NULL } };
+   static const char *files[]  = { "sub/d.srm", "x/y/z/d.srm", "one/d.srm" };
+   static const char *titles[] = {
+      "gone: saves/sub", "gone: saves/x/y/z", "gone: saves/one" };
+   static const char *lost[]   = { "saves/sub/d.srm saves/sub/e.srm ",
+      "saves/x/y/z/d.srm saves/x/y/z/e.srm ", "saves/one/d.srm " };
+   int64_t  later = (int64_t)time(NULL) + 60;
+   unsigned i;
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "one");
+   put("c.srm", "one");
+   wrote  = true;
+   for (i = 0; i < 3; i++)
+   {
+      put(files[i], "one");
+      put(files[i], NULL);
+
+      /* Not deleted for a choice that was made before this was told of */
+      synced_at = later;
+      WANT(had[i], had[i], true);
+      diff("mounted, keep local, not told", had[i], had[i], 1);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, titles[i]));
+      date_manifest(later);
+      /* nor is the directory let go for what is begun in it since */
+      if (i < 2)
+      {
+         put(files[i], "new");
+         diff("mounted, one begun anew", had[i], NULL, 0);
+         CHECK(!*sent && !*deleted && !fetches && !strcmp(title, titles[i]));
+         put(files[i], NULL);
+         date_manifest(later);
+      }
+      WANT(gone[i], gone[i], false);
+      diff("mounted, keep local", had[i], NULL, 1);
+      CHECK(!*sent && !fetches && !strcmp(deleted, lost[i]));
+      CHECK(!strcmp(title, "Cloud Sync finished") && !recorded_held());
+
+      /* What the server has lost too is not for any choice */
+      synced_at = later;
+      WANT(gone[i], had[i], false);
+      diff("mounted, gone there too, keep local", gone[i], had[i], 1);
+      CHECK(!*sent && !*deleted && !fetches);
+      CHECK(!strcmp(title, "Cloud Sync finished") && !recorded_held());
+
+      synced_at = later;
+      WANT(had[i], had[i], true);
+      diff("mounted", had[i], had[i], 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, titles[i]));
+      date_manifest(later);
+      served = ones;
+      WANT(had[i], had[i], false);
+      diff("mounted, keep server", had[i], NULL, 2);
+      CHECK(!*sent && !*deleted && fetches == (i < 2 ? 2 : 1));
+      CHECK(!strcmp(title, "Cloud Sync finished") && !recorded_held());
+      served = NULL;
+      put("one/d.srm", NULL);
+      put("sub/d.srm", NULL);
+      put("sub/e.srm", NULL);
+      put("x/y/z/d.srm", NULL);
+      put("x/y/z/e.srm", NULL);
+   }
+
+   /* The only one begun anew is a conflict, and not sent */
+   synced_at = later;
+   WANT(had[2], had[2], true);
+   diff("mounted, one file", had[2], had[2], 0);
+   put("one/d.srm", "new");
+   WANT(had[2], top, true);
+   diff("mounted, one file begun anew", had[2], NULL, 0);
+   CHECK(!*sent && !*deleted && !fetches
+         && !strcmp(title, "Cloud Sync finished with conflicts"));
+   put("one/d.srm", NULL);
+
+   /* Lost by the count as well: held, and told of, once */
+   put("snes/x.srm", "one");
+   put("snes/x.srm", NULL);
+   synced_at = later;
+   WANT(snes, snes, true);
+   diff("mounted, and lost", snes, snes, 0);
+   CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
+   CHECK(recorded_held() == 1);
+   put("snes/Z/z.srm", "one");
+   put("snes/Z/z.srm", NULL);
+   WANT(in_snes, in_snes, true);
+   diff("mounted in one that is lost", in_snes, in_snes, 0);
+   CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/snes"));
+   CHECK(recorded_held() == 1);
+
+   synced_at = 0;
+   wrote     = false;
+   {
+      char path[160];
+      snprintf(path, sizeof(path), "%s/manifest.local", directory);
+      filestream_delete(path);
+   }
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
+}
+
+/* Directories whose names differ only in case, where those are two: one that
+ * is empty says nothing of the other's files */
+static void cased_lanes(void)
+{
+   static const struct entry had[]  = {
+      { "saves/a.srm", ONE }, { "saves/gb/x.srm", ONE },
+      { "saves/gb/y.srm", ONE }, { "saves/gb/z.srm", ONE }, { NULL, NULL } };
+   static const struct entry gone[] = {
+      { "saves/a.srm", ONE }, { "saves/gb/x.srm", ONE },
+      { "saves/gb/y.srm", ONE }, { "saves/gb/z.srm", "" }, { NULL, NULL } };
+   static const struct entry both[] = {
+      { "saves/a.srm", ONE }, { "saves/GB/b.srm", ONE },
+      { "saves/gb/x.srm", ONE }, { "saves/gb/y.srm", ONE }, { NULL, NULL } };
+   char path[160];
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("GB/b.srm", "one");
+   snprintf(path, sizeof(path), "%s/disk/gb/b.srm", directory);
+   if (!path_is_valid(path))
+   {
+      put("GB/b.srm", NULL);
+      put("gb/x.srm", "one");
+      put("gb/y.srm", "one");
+      synced_at = (int64_t)time(NULL) + 60;
+      WANT(gone, gone, false);
+      diff("another case, one deleted", had, had, 0);
+      CHECK(!*sent && !fetches && !strcmp(deleted, "saves/gb/z.srm "));
+      WANT(both, both, true);
+      diff("another case, its own lost", both, both, 0);
+      CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: saves/GB"));
+      synced_at = 0;
+      put("gb/x.srm", NULL);
+      put("gb/y.srm", NULL);
+   }
+   put("GB/b.srm", NULL);
+   put("a.srm", NULL);
+}
+
+/* What is held stays held until all of it is back, or the player chooses */
+static void held_lanes(void)
+{
+#define TOP(h) { "saves/a.srm", h }, { "saves/b.srm", ONE }, \
+      { "saves/c.srm", ONE }, { "saves/d.srm", ONE }
+#define SNES(w, x, y, z) { "saves/snes/w.srm", w }, { "saves/snes/x.srm", x }, \
+      { "saves/snes/y.srm", y }, { "saves/snes/Z/z.srm", z }
+   static const struct entry was[]      = {
+      TOP(ONE), SNES(ONE, ONE, ONE, ONE), { NULL, NULL } };
+   static const struct entry no_x[]     = { TOP(ONE), { "saves/snes/w.srm", ONE },
+      { "saves/snes/y.srm", ONE }, { "saves/snes/Z/z.srm", ONE }, { NULL, NULL } };
+   static const struct entry x_new[]    = {
+      TOP(ONE), SNES(ONE, NEW, ONE, ONE), { NULL, NULL } };
+   static const struct entry x_z_gone[] = {
+      TOP(ONE), SNES(ONE, NEW, ONE, ""), { NULL, NULL } };
+   static const struct entry x_only[]   = {
+      TOP(ONE), SNES("", NEW, "", ""), { NULL, NULL } };
+   static const struct entry a_new[]    = {
+      TOP(NEW), SNES(ONE, ONE, ONE, ONE), { NULL, NULL } };
+   static const struct entry a_w[]      = {
+      TOP(NEW), { "saves/snes/w.srm", ONE }, { NULL, NULL } };
+   static const struct entry five[]     = {
+      TOP(ONE), { "saves/e.srm", ONE }, { NULL, NULL } };
+   static const struct stored w_only[]  = {
+      { "saves/snes/w.srm", "one" }, { "saves/snes/x.srm", NULL },
+      { "saves/snes/y.srm", NULL }, { "saves/snes/Z/z.srm", NULL }, { NULL, NULL } };
+   static const struct stored lost[]    = { { NULL, NULL } };
+   static const struct stored ones[]    = {
+      { "saves/a.srm", "one" }, { "saves/b.srm", "one" }, { "saves/c.srm", "one" },
+      { "saves/d.srm", "one" }, { "saves/e.srm", "one" }, { NULL, NULL } };
+   static const struct entry a_only[]   = { { "saves/a.srm", NEW }, { NULL, NULL } };
+   static const struct entry five_new[] = {
+      TOP(NEW), { "saves/e.srm", ONE }, { NULL, NULL } };
+   static const struct entry no_a[]     = {
+      { "saves/b.srm", ONE }, { "saves/c.srm", ONE }, { "saves/d.srm", ONE },
+      { "saves/e.srm", ONE }, { NULL, NULL } };
+#undef SNES
+#undef TOP
+   const char *top_names[] = { "a.srm", "b.srm", "c.srm", "d.srm" };
+   const int64_t date = 1700000000;
+   unsigned    i;
+#define HELD(dir) CHECK(!*sent && !*deleted && !fetches && !strcmp(title, "gone: " dir))
+
+   server = SERVER_OK;
+   for (i = 0; i < 4; i++)
+   {
+      char path[160];
+      put(top_names[i], "one");
+      snprintf(path, sizeof(path), "%s/%s/%s", directory, synced, top_names[i]);
+      CHECK(path_set_mtime(path, date));
+   }
+   wrote = true;
+   WANT(was, was, true);
+   known_bytes = 3;
+   known_mtime = date;
+   diff("held", was, was, 0);
+   known_bytes = known_mtime = 0;
+   HELD("saves/snes");
+   {
+      char path[160];
+      RFILE *f;
+      cloud_manifest_t *saved;
+      const struct cloud_file *present, *held;
+      snprintf(path, sizeof(path), "%s/manifest.local", directory);
+      f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      CHECK(f != NULL);
+      if (f)
+      {
+         saved = task_cloud_sync_create_manifest(f, NULL);
+         filestream_close(f);
+         present = task_cloud_sync_same_name(saved, "saves/a.srm");
+         held = task_cloud_sync_same_name(saved, "saves/snes/x.srm");
+         CHECK(present && present->bytes == 3 && present->mtime == date);
+         CHECK(held && held->bytes == 3 && held->mtime == date);
+         cloud_manifest_free(saved);
+      }
+   }
+
+   /* One game played since, then all files back but one, then a directory
+    * that cannot be read, in it and it itself */
+   put("snes/x.srm", "new");
+   diff("held, one begun anew", was, NULL, 0);
+   HELD("saves/snes");
+   put("snes/w.srm", "one");
+   put("snes/y.srm", "one");
+   diff("held, one still missing", was, NULL, 0);
+   HELD("saves/snes");
+   put("snes/Z/z.srm", "one");
+   no_dir = "snes/Z";
+   diff("held, some not read", was, NULL, 0);
+   HELD("saves/snes");
+   put("snes/Z/z.srm", NULL);
+   no_dir = "snes";
+   diff("held, not read", was, NULL, 0);
+   HELD("saves/snes");
+   no_dir = NULL;
+   diff("held, read again", was, NULL, 0);
+   HELD("saves/snes");
+   /* All back: over, for good, and the one begun anew is a conflict */
+   put("snes/Z/z.srm", "one");
+   WANT(was, no_x, true);
+   diff("held, all back", was, NULL, 0);
+   CHECK(!*sent && !*deleted && !fetches);
+   CHECK(!strcmp(title, "Cloud Sync finished with conflicts"));
+   WANT(x_new, x_new, false);
+   diff("held, all back, keep local", was, NULL, 1);
+   CHECK(!strcmp(sent, "saves/snes/x.srm ") && !*deleted);
+   put("snes/Z/z.srm", NULL);
+   WANT(x_z_gone, x_z_gone, false);
+   diff("held, over", x_new, NULL, 0);
+   CHECK(!*sent && !strcmp(deleted, "saves/snes/Z/z.srm "));
+
+   /* The player's word ends it too */
+   put("snes/w.srm", NULL);
+   put("snes/x.srm", NULL);
+   put("snes/y.srm", NULL);
+   WANT(was, was, true);
+   diff("held again", was, was, 0);
+   HELD("saves/snes");
+   put("snes/x.srm", "new");
+   WANT(x_only, x_only, false);
+   diff("held, keep local", was, NULL, 1);
+   CHECK(!strcmp(sent, "saves/snes/x.srm ") && strstr(deleted, "saves/snes/Z/z.srm"));
+   diff("held, answered", x_only, NULL, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "Cloud Sync finished"));
+
+   /* A sync that could not finish has told nobody, and leaves word of what
+    * it found */
+   put("snes/x.srm", NULL);
+   put("a.srm", "new");
+   manifest_again = NULL;
+   WANT(a_new, a_new, true);
+   diff("held, cut short", was, was, 0);
+   put("snes/x.srm", "new");
+   diff("held, cut short twice", was, NULL, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted);
+   manifest_again = "";
+   diff("held, keep local after that", was, NULL, 1);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted);
+   CHECK(!strcmp(title, "gone: saves/snes"));
+   /* also the one that was to bring the files back */
+   put("snes/x.srm", NULL);
+   served         = w_only;
+   manifest_again = NULL;
+   WANT(a_new, a_w, true);
+   diff("held, keep server cut short", was, was, 2);
+   CHECK(!*deleted && fetches == 4);
+   served         = NULL;
+   manifest_again = "";
+   WANT(a_new, a_new, true);
+   diff("held, some brought back", was, NULL, 0);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted);
+   put("snes/w.srm", NULL);
+   put("a.srm", "one");
+
+   /* A root: none left, and then two of five begun anew */
+   for (i = 0; i < 4; i++)
+      put(top_names[i], NULL);
+   put("a.srm", "new");
+   /* Keep Local asks a server that has no manifest which of them it has */
+   unlisted = ones;
+   WANT(five, five, true);
+   diff("held root, no manifest", NULL, five, 1);
+   CHECK(!*sent && !*deleted && fetches == 5 && !strcmp(title, "gone: saves"));
+   {
+      static const struct entry a_left[] = {
+         { "saves/a.srm", NEW }, { "saves/b.srm", "" }, { "saves/c.srm", "" },
+         { "saves/d.srm", "" }, { "saves/e.srm", "" }, { NULL, NULL } };
+      static const struct stored two_a[] = {
+         { "saves/a.srm", "two" }, { NULL, NULL } };
+      /* and deletes them once the player has been told */
+      WANT(a_left, a_left, false);
+      diff("held root, no manifest, keep local", NULL, NULL, 1);
+      CHECK(!strcmp(sent, "saves/a.srm ")
+            && !strcmp(deleted, "saves/b.srm saves/c.srm saves/d.srm saves/e.srm ")
+            && fetches == 5 && !strcmp(title, "Cloud Sync finished"));
+      /* or settles a conflict when the server too has lost the others */
+      unlisted = two_a;
+      WANT(a_only, a_only, false);
+      diff("held root, gone on the server too, keep local", NULL, five, 1);
+      CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted && fetches == 5
+            && !strcmp(title, "Cloud Sync finished"));
+   }
+   /* and has nothing to hold where that is none */
+   unlisted = lost;
+   WANT(a_only, a_only, false);
+   diff("held root, nothing on the server", NULL, five, 1);
+   CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted
+         && !strcmp(title, "Cloud Sync finished"));
+   unlisted = NULL;
+   put("a.srm", NULL);
+   WANT(five, five, true);
+   diff("held root", five, five, 0);
+   HELD("saves");
+   put("a.srm", "new");
+   put("b.srm", "new");
+   diff("held root, two begun anew", five, NULL, 0);
+   HELD("saves");
+   for (i = 0; i < 4; i++)
+      put(top_names[i], "one");
+   put("e.srm", "one");
+   WANT(five, five, false);
+   wrote = false;
+   diff("held root, all back", five, NULL, 0);
+   CHECK(!*sent && !*deleted && !strcmp(title, "Cloud Sync finished"));
+
+   /* What a sync that got no answer sent before the loss is not this
+    * device's own to replace with a save begun after it, then or later */
+   put("a.srm", "new");
+   server = SERVER_REFUSES;
+   wrote  = true;
+   WANT(five, five, true);
+   diff("held, no answer", five, five, 0);
+   server = SERVER_OK;
+   for (i = 0; i < 4; i++)
+      put(top_names[i], NULL);
+   put("e.srm", NULL);
+   WANT(five_new, five, true);
+   diff("held, sent before", five_new, NULL, 0);
+   HELD("saves");
+   for (i = 0; i < 4; i++)
+      put(top_names[i], i ? "one" : "two");
+   put("e.srm", "one");
+   for (i = 0; i < 2; i++)
+   {
+      wrote = !i;
+      WANT(five_new, no_a, true);
+      diff("held, sent before, all back", five_new, NULL, 0);
+      CHECK(!*sent && !*deleted && !fetches);
+   }
+   for (i = 0; i < 4; i++)
+      put(top_names[i], NULL);
+   put("e.srm", NULL);
+#undef HELD
+}
+
+/* Directories that lost files only the journal knows of: a sync has sent
+ * them, and was cut off before it wrote the local manifest */
+static void noted_lanes(void)
+{
+#define TOP { "saves/a.srm", ONE }, { "saves/b.srm", ONE }
+#define XY { "saves/snes/x.srm", ONE }, { "saves/snes/y.srm", ONE }
+   static const struct entry none[]    = { { NULL, NULL } };
+   static const struct entry top[]     = { TOP, { NULL, NULL } };
+   static const struct entry top_w[]   = {
+      TOP, { "saves/snes/w.srm", ONE }, { NULL, NULL } };
+   static const struct entry all[]     = {
+      TOP, { "saves/snes/w.srm", ONE }, XY, { NULL, NULL } };
+   static const struct entry a_new[]   = { { "saves/a.srm", NEW },
+      { "saves/b.srm", ONE }, { "saves/snes/w.srm", ONE }, XY, { NULL, NULL } };
+   static const struct entry no_w[]    = { TOP, XY, { NULL, NULL } };
+   static const struct entry no_a[]    = { { "saves/b.srm", ONE },
+      { "saves/snes/w.srm", ONE }, XY, { NULL, NULL } };
+   static const struct entry cores[]   = {
+      { "saves/gb/p.srm", ONE }, { "saves/gba/q.srm", ONE },
+      { "saves/md/r.srm", ONE }, { "saves/snes/w.srm", ONE }, { NULL, NULL } };
+   static const struct entry no_p[]    = { { "saves/gba/q.srm", ONE },
+      { "saves/md/r.srm", ONE }, { "saves/snes/w.srm", ONE }, { NULL, NULL } };
+#undef XY
+#undef TOP
+   static const struct stored empty[]  = { { NULL, NULL } };
+   static const struct stored ones[]   = {
+      { "saves/a.srm", "one" }, { "saves/b.srm", "one" },
+      { "saves/gb/p.srm", "one" }, { "saves/gba/q.srm", "one" },
+      { "saves/md/r.srm", "one" }, { "saves/snes/w.srm", "one" },
+      { "saves/snes/x.srm", "one" }, { "saves/snes/y.srm", "one" }, { NULL, NULL } };
+   static const char *saves[]          = {
+      "a.srm", "b.srm", "snes/w.srm", "snes/x.srm", "snes/y.srm" };
+   static const char *core_saves[]     = {
+      "gb/p.srm", "gba/q.srm", "md/r.srm", "snes/w.srm" };
+   /* Of the first sync's files, those from @from to @to are lost and one is
+    * begun anew */
+   static const struct {
+      const char *name, **files;
+      const struct entry *server, *local;
+      const char *anew, *sent;
+      unsigned count, from, to;
+   } lanes[] = {
+      { "noted, one directory lost", saves, all, no_w, "snes/w.srm", "", 5, 2, 5 },
+      { "noted, all lost", saves, all, no_a, "a.srm", "", 5, 0, 5 },
+      { "noted, all lost, one in each directory", core_saves, cores, no_p,
+         "gb/p.srm", "", 4, 0, 4 },
+      /* One deleted says nothing of a save played in another directory */
+      { "noted, one deleted, another played", saves, a_new, a_new, "a.srm",
+         "saves/a.srm ", 5, 3, 4 } };
+   unsigned i, n;
+
+   for (n = 0; n < sizeof(lanes) / sizeof(lanes[0]); n++)
+   {
+      for (i = 0; i < lanes[n].count; i++)
+         put(lanes[n].files[i], "one");
+      unlisted = empty;
+      server   = SERVER_REFUSES;
+      WANT(none, none, true);
+      diff("noted, first sync cut off", NULL, none, 0);
+      server   = SERVER_OK;
+      unlisted = ones;
+      for (i = lanes[n].from; i < lanes[n].to; i++)
+         put(lanes[n].files[i], NULL);
+      put(lanes[n].anew, "new");
+      memset(want_server, 0, sizeof(want_server));
+      memset(want_local, 0, sizeof(want_local));
+      for (i = 0; lanes[n].server[i].key; i++)
+         want_server[i] = lanes[n].server[i];
+      for (i = 0; lanes[n].local[i].key; i++)
+         want_local[i]  = lanes[n].local[i];
+      want_failure = !*lanes[n].sent;
+      diff(lanes[n].name, NULL, NULL, 0);
+      CHECK(!strcmp(sent, lanes[n].sent) && !*deleted);
+      unlisted = NULL;
+      for (i = 0; i < lanes[n].count; i++)
+         put(lanes[n].files[i], NULL);
+   }
+
+   /* A directory that is new on a synced device */
+   for (i = 0; i < 5; i++)
+      put(saves[i], "one");
+   server = SERVER_REFUSES;
+   wrote  = true;
+   WANT(top, top, true);
+   diff("noted, new directory cut off", top, top, 0);
+   server = SERVER_OK;
+   wrote  = false;
+   for (i = 3; i < 5; i++)
+      put(saves[i], NULL);
+   put("snes/w.srm", "new");
+   refuse = "saves/snes/w.srm";
+   there  = ones;
+   WANT(top_w, top, true);
+   diff("noted, new directory lost", top, NULL, 0);
+   CHECK(!strcmp(sent, "saves/snes/w.srm ") && !*deleted);
+   refuse = NULL;
+   there  = NULL;
+   for (i = 0; i < 5; i++)
+      put(saves[i], NULL);
+}
+
+/* Deletes the backups made so far, and says how many there were */
+static unsigned drop_backups(void)
+{
+   char                dir[160];
+   unsigned            i, n = 0;
+   struct dir_listing *backups;
+   snprintf(dir, sizeof(dir), "%s/cloud_backups/saves", directory);
+   backups = dir_paths_new(dir, NULL, false, false, true, true);
+   for (i = 0; backups && i < backups->size; i++, n++)
+      filestream_delete(backups->entries[i].name);
+   dir_listing_free(backups);
+   return n;
+}
+
+/* What another device deletes while a directory is held is deleted here once
+ * it is back, and not sent again: also after a choice, and where there was
+ * none to make any more */
+static void followed_lanes(void)
+{
+#define TOP { "saves/a.srm", ONE }, { "saves/b.srm", ONE }, { "saves/c.srm", ONE }
+#define USB(w, y, was) { "saves/usb/w.srm", w }, { "saves/usb/x.srm", w }, \
+      { "saves/usb/y.srm", y, NULL, was }, { "saves/usb/z.srm", y, NULL, was }, { NULL, NULL }
+   static const struct entry had[]       = { TOP, USB(ONE, ONE, NULL) };
+   static const struct entry some[]      = { TOP, USB(ONE, "", NULL) };
+   static const struct entry some_lost[] = { TOP, USB(ONE, "", ONE) };
+   static const struct entry none[]      = { TOP, USB("", "", NULL) };
+   static const struct entry none_lost[] = { TOP, USB("", "", ONE) };
+#undef USB
+#undef TOP
+   static const struct stored ones[]     = {
+      { "saves/usb/w.srm", "one" }, { "saves/usb/x.srm", "one" }, { NULL, NULL } };
+   static const char *names[] = { "usb/w.srm", "usb/x.srm", "usb/y.srm", "usb/z.srm" };
+   char     path[160];
+   unsigned i, k;
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "one");
+   put("c.srm", "one");
+   /* Held for how many are gone, as the directory is not empty */
+   put("usb/w.tmp", "one");
+   wrote = destructive = true;
+   for (i = 0; i < 4; i++)
+   {
+      int before = failures;
+      WANT(had, had, true);
+      diff("followed, held", had, had, 0);
+      CHECK(!*sent && !*deleted && !strcmp(title, "gone: saves/usb"));
+      served = ones;
+      if (i == 0)
+         WANT(some, had, true);
+      else if (i == 1)
+         WANT(none, none_lost, false);
+      else if (i == 2)
+         WANT(some, some_lost, false);
+      else
+         WANT(none, none_lost, false);
+      diff("followed, deleted there", i == 3 ? none : some, NULL, i == 3 ? 0 : (int)i);
+      CHECK(!*sent && !strcmp(deleted, i == 1 ? "saves/usb/w.srm saves/usb/x.srm " : ""));
+      CHECK(recorded_held() == !i);
+      diff("followed, again", i % 2 ? none : some, NULL, 0);
+      CHECK(!*sent && !*deleted);
+      /* What Keep Local deleted there is new again, and no matter here */
+      for (k = i == 1 ? 2 : 0; k < 4; k++)
+         put(names[k], "one");
+      if (i % 2)
+         WANT(none, none, false);
+      else
+         WANT(some, some, false);
+      diff("followed, back", i % 2 ? none : some, NULL, 0);
+      CHECK(!*sent && !*deleted);
+      for (k = 0; k < 4; k++)
+      {
+         snprintf(path, sizeof(path), "%s/disk/%s", directory, names[k]);
+         CHECK(path_is_valid(path) == (!(i % 2) && k < 2));
+         put(names[k], NULL);
+      }
+      if (failures != before)
+         fprintf(stderr, "  in \"followed\", %u\n", i);
+   }
+   served = NULL;
+   wrote  = destructive = false;
+   snprintf(path, sizeof(path), "%s/manifest.local", directory);
+   filestream_delete(path);
+   put("usb/w.tmp", NULL);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   put("c.srm", NULL);
+}
+
+/* What a choice does with files that are back in a held directory: nobody
+ * was told of a conflict in those */
+static void unheld_lanes(void)
+{
+#define FILES(a, x) { "saves/a.srm", a }, { "saves/b.srm", ONE }, \
+      { "saves/snes/x.srm", x }, YZ
+#define YZ { "saves/snes/y.srm", ONE }, { "saves/snes/z.srm", ONE }
+   static const struct entry was[]   = { FILES(ONE, ONE), { NULL, NULL } };
+   static const struct entry a_new[] = { FILES(NEW, ONE), { NULL, NULL } };
+   static const struct entry x_two[] = { FILES(ONE, TWO), { NULL, NULL } };
+   static const struct entry x_new[] = { FILES(ONE, NEW), { NULL, NULL } };
+   static const struct entry no_x[]  = { { "saves/a.srm", ONE },
+      { "saves/b.srm", ONE }, YZ, { NULL, NULL } };
+   static const struct entry a_no_x[] = { { "saves/a.srm", NEW },
+      { "saves/b.srm", ONE }, YZ, { NULL, NULL } };
+#undef YZ
+#undef FILES
+   static const struct stored ones[] = { { "saves/snes/x.srm", "one" },
+      { "saves/snes/y.srm", "one" }, { "saves/snes/z.srm", "one" }, { NULL, NULL } };
+   static const struct stored twos[] = { { "saves/snes/x.srm", "two" }, { NULL, NULL } };
+   int i;
+#define SNES(x, y, z) do { put("snes/x.srm", x); put("snes/y.srm", y); \
+      put("snes/z.srm", z); } while (0)
+#define LOST(name) do { SNES(NULL, NULL, NULL); WANT(was, was, true); \
+      diff(name, was, was, 0); CHECK(!strcmp(title, "gone: saves/snes")); } while (0)
+#define CONFLICT(n) CHECK(!*deleted && fetches == (n) \
+      && !strcmp(title, "Cloud Sync finished with conflicts"))
+
+   server = SERVER_OK;
+   put("a.srm", "one");
+   put("b.srm", "one");
+   wrote  = true;
+   served = ones;
+
+   /* Keep Server brings back the missing one, and the next one is for the
+    * other */
+   LOST("unheld");
+   SNES("new", "one", NULL);
+   WANT(was, no_x, true);
+   diff("unheld, keep server", was, NULL, 2);
+   CONFLICT(1);
+   CHECK(!*sent);
+   WANT(was, was, false);
+   diff("unheld, keep server again", was, NULL, 2);
+   CHECK(!*sent && !*deleted && fetches == 1);
+
+   LOST("unheld, all back");
+   SNES("new", "one", "one");
+   WANT(was, no_x, true);
+   diff("unheld, all back, keep server", was, NULL, 2);
+   CONFLICT(0);
+   CHECK(!*sent);
+
+   /* Keep Local was told of the directory */
+   LOST("unheld, all back again");
+   SNES("new", "one", "one");
+   WANT(x_new, x_new, false);
+   diff("unheld, all back, keep local", was, NULL, 1);
+   CHECK(!strcmp(sent, "saves/snes/x.srm ") && !*deleted && !fetches);
+
+   /* One that only another device changed is that device's, whatever the
+    * choice */
+   served = twos;
+   for (i = 0; i < 3; i++)
+   {
+      LOST("unheld, changed there");
+      SNES("one", "one", "one");
+      WANT(x_two, x_two, false);
+      diff("unheld, changed there, all back", x_two, NULL, i);
+      CHECK(!*sent && !*deleted && fetches == 1);
+   }
+
+   /* nor for a hold that no sync had told of */
+   SNES(NULL, NULL, NULL);
+   put("a.srm", "new");
+   manifest_again = NULL;
+   WANT(a_new, a_new, true);
+   diff("unheld, cut short", was, was, 0);
+   SNES("new", "one", "one");
+   manifest_again = "";
+   WANT(a_new, a_no_x, true);
+   wrote = false;
+   diff("unheld, not told, keep local", was, NULL, 1);
+   CONFLICT(0);
+   CHECK(!strcmp(sent, "saves/a.srm "));
+
+   SNES(NULL, NULL, NULL);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   served = NULL;
+   /* What the downloads replaced */
+   CHECK(drop_backups() == 4);
+#undef CONFLICT
+#undef LOST
+#undef SNES
+}
+
+static void note_title(retro_task_t *task, const char *msg, unsigned prio,
+      unsigned duration, bool flush)
+{
+   (void)prio; (void)duration; (void)flush;
+   if (task->title && msg)
+      strlcpy(title, task->title, sizeof(title));
+}
+
+/* Keep Local pressed for a.srm, a conflict, while the sync runs that finds
+ * a directory lost: it is for what the player knew of */
+static void choice_lane(void)
+{
+#define ROW(k, h) "{\"path\":\"saves/" k "\",\"hash\":\"" h "\"}"
+#define ROWS(h) "[" ROW("a.srm", h) "," ROW("b.srm", ONE) "," \
+      ROW("c.srm", ONE) "," ROW("snes/x.srm", ONE) "," ROW("snes/y.srm", ONE) "," ROW("snes/z.srm", ONE) "]"
+   static const char *names[]   = { "a.srm", "b.srm", "snes/x.srm",
+      "snes/y.srm", "snes/z.srm", "c.srm" };
+   char     root_path[160], manifest[160];
+   unsigned i, step;
+
+   server          = SERVER_OK;
+   manifest_again  = ROWS(ONE);
+   pushed          = (settings_t*)calloc(1, sizeof(*pushed));
+   CHECK(pushed != NULL);
+   if (!pushed)
+      return;
+   pushed->bools.cloud_sync_enable          = true;
+   pushed->bools.cloud_sync_sync_save_files = true;
+   strlcpy(pushed->paths.directory_core_assets, directory,
+         sizeof(pushed->paths.directory_core_assets));
+   snprintf(root_path, sizeof(root_path), "%s/disk", directory);
+   save_dir = root_path;
+   for (i = 0; i < 6; i++)
+      put(names[i], i ? "one" : "new");
+
+   task_queue_init(false, note_title);
+   for (step = 0; step < 3; step++)
+   {
+      *sent = *deleted = *title = '\0';
+      if (step == 1)
+         for (i = 2; i < 5; i++)
+            put(names[i], NULL);
+      if (step < 2)
+         CHECK(task_push_cloud_sync(NULL, NULL));
+      if (step)
+         task_push_cloud_sync_resolve_keep_local();
+      CHECK(tcs_followup_mode == (step == 1 ? 1 : -1));
+      for (i = 0; i < 1000; i++)
+         task_queue_check();
+      CHECK(tcs_followup_mode == -1);
+      if (step == 0)
+         CHECK(!*sent && !*deleted && !strcmp(title, "Cloud Sync finished with conflicts"));
+      if (step == 1)
+         CHECK(!strcmp(sent, "saves/a.srm ") && !*deleted && !strcmp(title, "gone: saves/snes"));
+      manifest_again = step ? ROWS(NEW) : ROWS(ONE);
+      /* and pressed again once told */
+      if (step == 2)
+         CHECK(strstr(deleted, "saves/snes/x.srm ") && !strcmp(title, "Cloud Sync finished"));
+   }
+
+   /* The files are back, one begun anew, and Keep Server is pressed twice:
+    * that one was no conflict yet at either */
+   for (step = 0; step < 3; step++)
+   {
+      for (i = 2; i < 5; i++)
+         put(names[i], step == 1 ? NULL : step == 2 && i == 2 ? "new" : "one");
+      if (step < 2)
+         CHECK(task_push_cloud_sync(NULL, NULL));
+      for (i = 0; step == 2 && i < 2; i++)
+         task_push_cloud_sync_resolve_keep_server();
+      for (i = 0; i < 1000; i++)
+         task_queue_check();
+      CHECK(!pending_count && !strcmp(title, step == 0 ? "Cloud Sync finished"
+            : step == 1 ? "gone: saves/snes" : "Cloud Sync finished with conflicts"));
+   }
+   task_queue_deinit();
+
+   for (i = 0; i < 6; i++)
+      put(names[i], NULL);
+   snprintf(manifest, sizeof(manifest), "%s/manifest.local", directory);
+   filestream_delete(manifest);
+   snprintf(manifest, sizeof(manifest), "%s/%s", directory, CLOUD_SYNC_SERVER_MANIFEST);
+   filestream_delete(manifest);
+   free(pushed);
+   pushed         = NULL;
+   manifest_again = "";
+#undef ROWS
+#undef ROW
 }
 
 /* Another directory than at the last sync, with an older copy of one file
@@ -1374,6 +2469,20 @@ static void moved_lanes(void)
    synced = "disk";
    put("a.srm", NULL);
    put("b.srm", NULL);
+   /* Nor was the new directory ever held */
+   wrote = true;
+   WANT(both, both, true);
+   diff("moved, held before", both, both, 0);
+   CHECK(!strcmp(title, "gone: saves"));
+   synced = "other";
+   put("a.srm", "new");
+   wrote = false;
+   WANT(both, both, false);
+   diff("moved, held", both, NULL, 2);
+   CHECK(!*sent && !*deleted && fetches == 2 && drop_backups() == 1);
+   put("a.srm", NULL);
+   put("b.srm", NULL);
+   synced = "disk";
    served = NULL;
 
    task_cloud_sync_dir_id(one, "/x/saves");
@@ -1433,9 +2542,20 @@ static void temporary_lanes(void)
    put("a.srm", "one");
    {
       static const struct entry a_only[] = { { "saves/a.srm", ONE }, { NULL, NULL } };
+      static const struct entry held[]   = { { "saves/a.srm", ONE },
+         { "saves/b.srm", TWO }, { "sync-held/saves/", "new" }, { NULL, NULL } };
+      static const struct stored files[] = {
+         { "saves/a.srm", "one" }, { "saves/b.srm", "two" }, { NULL, NULL } };
       WANT(both, a_only, true);
       diff("temporary, no record", both, both, 0);
       CHECK(!*sent && !*deleted && fetches == 1);
+      served = files;
+      put("a.srm", "new");
+      WANT(both, both, false);
+      diff("temporary, held", both, held, 2);
+      CHECK(!*sent && !*deleted && fetches == 2 && drop_backups() == 1);
+      served = NULL;
+      put("b.srm", NULL);
    }
    put("a.srm", NULL);
    save_dir_set = false;
@@ -3147,6 +4267,19 @@ static void title_lanes(void)
    server_is = CLOUD_SYNC_SERVER_OK;
 }
 
+/* The folders that a run before this one left here: a root with some in it
+ * is not empty */
+static void drop_empty_dirs(void)
+{
+   size_t              i;
+   struct dir_listing *in = dir_paths_new(directory, NULL, true, true, false, true);
+   for (i = 0; in && i < in->size; i++)
+      if (     path_is_directory(in->entries[i].name)
+            && filestream_delete(in->entries[i].name) != 0)
+         remove(in->entries[i].name);
+   dir_listing_free(in);
+}
+
 int main(void)
 {
    unsigned t;
@@ -3157,6 +4290,7 @@ int main(void)
    tcs_manifest_lock = slock_new();
 #endif
    CHECK(path_mkdir(directory));
+   drop_empty_dirs();
    snprintf(local_path, sizeof(local_path), "%s/save.srm", directory);
    pathname_conform_slashes_to_os(local_path);
    snprintf(fetching_path, sizeof(fetching_path), "%s.rafetching", local_path);
@@ -3222,6 +4356,16 @@ int main(void)
    lineage_lanes();
    emptied_lanes();
    emptied_folder_lanes();
+   lost_lanes();
+   mounted_lanes();
+   cased_lanes();
+   for (hashed_ahead = 0; hashed_ahead < 2; hashed_ahead++)
+      held_lanes();
+   hashed_ahead = 0;
+   followed_lanes();
+   noted_lanes();
+   unheld_lanes();
+   choice_lane();
    moved_lanes();
    temporary_lanes();
    other_server_lanes();

@@ -12,6 +12,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <encodings/utf.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
@@ -34,6 +35,7 @@
 
 #include "../configuration.h"
 #include "../file_path_special.h"
+#include "../msg_hash.h"
 #include "../network/cloud_sync_driver.h"
 #include "../paths.h"
 #include "../retroarch.h"
@@ -82,6 +84,28 @@
 #define CS_RECORD_ROOT CS_RECORD "root/"
 /* and the server it was synced with (task_cloud_sync_server_id()) */
 #define CS_RECORD_SERVER CS_RECORD "server"
+/* and under this and its key each directory that was held
+ * (task_cloud_sync_check_emptied()), with one of these for a hash: found by
+ * a sync that has not ended yet, told of as the last one did, or before */
+#define CS_RECORD_HELD   CS_RECORD "held/"
+#define CS_HELD_FOUND "found"
+#define CS_HELD_NEW   "new"
+#define CS_HELD_TOLD  "told"
+/* and one that has all its files again, which is not recorded */
+#define CS_HELD_BACK  "back"
+/* nor is an empty one that the server has nothing of to lose */
+#define CS_HELD_AWAY  "away"
+
+/* task_cloud_sync_check_emptied(): how many files gone count, of a root and
+ * of a directory in it, and how many levels of those are looked at. Below
+ * them only one that is empty or held is. */
+#define CS_GONE_ROOT  10
+#define CS_GONE_DIR   3
+#define CS_GONE_DEPTH 3
+/* The characters the title has for the directory's key, alone and with a
+ * count: a title is one line, and cut at the end of the screen */
+#define CS_TITLE_KEY       34
+#define CS_TITLE_KEY_COUNT 20
 
 #define CS_FILE_HASH(row) ((row) ? (row)->hash : NULL)
 #define CS_FILE_KEY(row) ((row) ? (row)->key : NULL)
@@ -114,6 +138,28 @@ struct tcs_root
    const char *path;
    /* From the command line or an override, not where the player keeps it */
    bool temporary;
+};
+
+/* A directory in task_cloud_sync_check_emptied(), the first @len of @key:
+ * the files both the last sync and the server have in it, and how many of
+ * those are here */
+struct tcs_emptied
+{
+   const char *key;
+   size_t      len;
+   size_t      known;
+   size_t      left;
+   /* CS_HELD_*, where it is recorded as held */
+   const char *held;
+   /* Some of them are where the walk could not read */
+   bool        unread;
+   /* The one of task_cloud_sync_walk_empty()'s that it is, and whether files
+    * are gone from that very name: the counts take in one whose name differs
+    * only in case */
+   const char *empty;
+   bool        lost;
+   /* Files are gone here that the server has deleted as well */
+   bool        gone_there;
 };
 
 typedef struct
@@ -196,12 +242,18 @@ typedef struct
    char *walk_bufs;
    /* The directories the walk could not open, or that lost their files
     * (task_cloud_sync_check_emptied()), as keys ending in a slash. What
-    * is under them is left out of the diff. */
+    * is under them is left out of the diff. Those that are a conflict have
+    * a hash: what was recorded of them, or "". */
    cloud_manifest_t *unread;
    /* The empty ones in the walk that nothing was deleted from since the
     * last sync, and when that was */
    cloud_manifest_t *emptied;
    int64_t local_date;
+   /* Those held until this sync, or until the one this was asked for
+    * during (@followup). A file changed here in one is a conflict,
+    * and waits for the next choice: the player was told of missing files,
+    * not of this one. */
+   cloud_manifest_t *unheld;
    /* What to ask a server without a manifest for, and how far that is
     * (task_cloud_sync_find_server_files()) */
    cloud_manifest_t *find;
@@ -230,6 +282,8 @@ typedef struct
    const char *fatal_error;
    /* Conflict resolution mode: 0=none, 1=keep_local, 2=keep_server */
    int conflict_resolution;
+   /* Asked for while the last sync ran, which had yet to tell what it held */
+   bool followup;
    uint32_t uploads;
    uint32_t downloads;
    /* The task's, for task_queue_wake() */
@@ -340,6 +394,8 @@ static void task_cloud_sync_follow_delete(task_cloud_sync_state_t *sync_state);
 /* Defined below task_cloud_sync_write_updated_manifest(), used above it
  * by the server-manifest upload callback. */
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state);
+static bool task_cloud_sync_write_local_manifest(
+      const task_cloud_sync_state_t *sync_state, cloud_manifest_t *manifest);
 struct tcs_fetch;
 static bool task_cloud_sync_refused(struct tcs_fetch *rec, bool there, const char *hash);
 static void task_cloud_sync_see_refused(struct tcs_fetch *rec);
@@ -1280,6 +1336,31 @@ static struct tcs_root *task_cloud_sync_directory_map_new(settings_t *settings)
    return task_cloud_sync_copy_roots(roots, ARRAY_SIZE(roots));
 }
 
+/* False when @key lies under one of the first @count of @unread, or is
+ * one of its files */
+static bool task_cloud_sync_key_read(const cloud_manifest_t *unread,
+      size_t count, const char *key)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      /* A directory ends in a slash; the rest are files */
+      const char *left = unread->list[i].key;
+      size_t      len  = strlen(left);
+      if (     string_starts_with_case_insensitive(key, left)
+            && (key[len] == '\0' || (len && left[len - 1] == '/')))
+         return false;
+   }
+   return true;
+}
+
+/* True when @key lies under a directory held until this sync */
+static bool task_cloud_sync_was_held(const task_cloud_sync_state_t *sync_state,
+      const char *key)
+{
+   return !task_cloud_sync_key_read(sync_state->unheld, sync_state->unheld->size, key);
+}
+
 /* True when @key lies under one of the directories this sync covers, and
  * not under one of those it could not read, nor is a file in use. */
 static bool task_cloud_sync_key_in_scope(
@@ -1287,16 +1368,9 @@ static bool task_cloud_sync_key_in_scope(
 {
    size_t i;
    const struct tcs_root *dirlist = sync_state->dirlist;
-   if (sync_state->unread)
-      for (i = 0; i < sync_state->unread->size; i++)
-      {
-         /* A directory ends in a slash; the rest are files */
-         const char *left = sync_state->unread->list[i].key;
-         size_t      len  = strlen(left);
-         if (     string_starts_with(key, left)
-               && (key[len] == '\0' || (len && left[len - 1] == '/')))
-            return false;
-      }
+   if (     sync_state->unread
+         && !task_cloud_sync_key_read(sync_state->unread, sync_state->unread->size, key))
+      return false;
    for (i = 0; dirlist[i].name; i++)
       if (string_starts_with(key, dirlist[i].name))
          return true;
@@ -1333,7 +1407,7 @@ static size_t task_cloud_sync_forget_root(cloud_manifest_t *list,
    for (i = 0; i < list->size; i++)
    {
       struct cloud_file row = list->list[i];
-      if (row.key && string_starts_with(row.key, root))
+      if (row.key && string_starts_with_case_insensitive(row.key, root))
       {
          if (i < was)
             (*sorted)--;
@@ -1389,8 +1463,11 @@ static void task_cloud_sync_leave_temporary(task_cloud_sync_state_t *sync_state)
       task_cloud_sync_dir_id(id, root->path);
       if (root->temporary && !row)
       {
-         _len = strlcpy(key, root->name, sizeof(key));
+         _len  = strlcpy_lit(key, CS_RECORD_HELD, sizeof(key));
+         _len += strlcpy(key + _len, root->name, sizeof(key) - _len);
          strlcpy_lit(key + _len, "/", sizeof(key) - _len);
+         task_cloud_sync_forget_root(sync_state->local_manifest,
+               key + STRLEN_CONST(CS_RECORD_HELD), NULL);
          task_cloud_sync_forget_root(sync_state->local_manifest, key, NULL);
       }
       if (!root->temporary || !row || string_is_equal(row->hash, id))
@@ -1445,12 +1522,35 @@ static void task_cloud_sync_check_moved(
       task_cloud_sync_dir_id(id, root->path);
       if (row && string_is_equal(row->hash, id))
          continue;
-      _len = strlcpy(key, root->name, sizeof(key));
+      _len  = strlcpy_lit(key, CS_RECORD_HELD, sizeof(key));
+      _len += strlcpy(key + _len, root->name, sizeof(key) - _len);
       strlcpy_lit(key + _len, "/", sizeof(key) - _len);
-      if (task_cloud_sync_forget_root(list, key, sorted))
+      task_cloud_sync_forget_root(list, key, sorted);
+      if (task_cloud_sync_forget_root(list,
+               key + STRLEN_CONST(CS_RECORD_HELD), sorted))
          RARCH_WARN(CSPFX "\"%s\" was not synced from \"%s\" before, syncing it as for the first time.\n",
                root->name, root->path);
    }
+}
+
+/* Records the directory @key as held in @list; false when out of memory */
+static bool task_cloud_sync_add_held(cloud_manifest_t *list,
+      const char *key, const char *held)
+{
+   struct cloud_file *row;
+   size_t             cap = STRLEN_CONST(CS_RECORD_HELD) + strlen(key) + 1;
+   if (!cloud_manifest_append(list, NULL, NULL, held))
+      return false;
+   row = &list->list[list->size - 1];
+   if (!(row->key = (char*)malloc(cap)))
+   {
+      cloud_manifest_pop(list);
+      return false;
+   }
+   strlcpy_lit(row->key, CS_RECORD_HELD, cap);
+   strlcpy(row->key + STRLEN_CONST(CS_RECORD_HELD), key,
+         cap - STRLEN_CONST(CS_RECORD_HELD));
+   return true;
 }
 
 /* Records the server and where this sync's roots are in @list, the manifest
@@ -1481,106 +1581,419 @@ static bool task_cloud_sync_record_roots(
    return true;
 }
 
-/* A directory that opens and has next to nothing of what the last sync
- * left there is more likely a card or a share that is not mounted than
- * one its files were deleted from, and the diff would delete the
- * server's. With less than a quarter left it is a conflict: left alone on
- * both sides until the player keeps the local side, which deletes them,
- * or the server's, which brings them back. @key is the directory's, with
- * its slash, and @path what to call it. One that is empty and @away is no
- * conflict where the server has lost what was in it too, but is left alone
- * as well: taken for known here, those deletes would not be followed when
- * it is back, and its files sent again. False when out of memory. */
-static bool task_cloud_sync_check_emptied_dir(
-      task_cloud_sync_state_t *sync_state, const char *key, const char *path,
-      bool away)
+/* Records what this sync leaves held in the manifest about to be written.
+ * The roots it does not cover keep their records. False when out of
+ * memory. */
+static bool task_cloud_sync_record_held(task_cloud_sync_state_t *sync_state)
 {
-   const cloud_manifest_t *server  = sync_state->server_manifest;
-   const cloud_manifest_t *current = sync_state->current_manifest;
-   cloud_manifest_t       *local   = sync_state->local_manifest;
-   size_t i, s = 0, c = 0, known = 0, left = 0;
-   bool   gone = false;
-
-   /* All three are sorted */
-   for (i = 0; i < local->size; i++)
+   const struct tcs_root *root;
+   size_t                 i;
+   for (root = sync_state->dirlist; root && root->name; root++)
    {
-      const struct cloud_file *row = &local->list[i];
-      /* an ignored name is never in the listing */
+      char   key[48];
+      size_t _len = strlcpy_lit(key, CS_RECORD_HELD, sizeof(key));
+      _len += strlcpy(key + _len, root->name, sizeof(key) - _len);
+      strlcpy_lit(key + _len, "/", sizeof(key) - _len);
+      task_cloud_sync_forget_root(sync_state->updated_local_manifest, key, NULL);
+   }
+   for (i = 0; sync_state->unread && i < sync_state->unread->size; i++)
+   {
+      const struct cloud_file *dir = &sync_state->unread->list[i];
+      if (dir->hash && !task_cloud_sync_add_held(
+               sync_state->updated_local_manifest, dir->key,
+                  string_is_equal(dir->hash, CS_HELD_NEW)
+               || string_is_equal(dir->hash, CS_HELD_TOLD)
+               ? CS_HELD_TOLD : CS_HELD_NEW))
+         return false;
+   }
+   return true;
+}
+
+/* Records what check_emptied() found from @i on, before anything is done
+ * about it: a sync cut short would leave no word of it, and a file begun
+ * anew would hide the loss from the next one. */
+static bool task_cloud_sync_record_found(task_cloud_sync_state_t *sync_state,
+      size_t i)
+{
+   const cloud_manifest_t *unread = sync_state->unread;
+   cloud_manifest_t       *local  = sync_state->local_manifest;
+   size_t                  size   = local->size;
+   for (; i < unread->size; i++)
+      if (     !*unread->list[i].hash
+            && !task_cloud_sync_add_held(local, unread->list[i].key, CS_HELD_FOUND))
+         return false;
+   if (local->size == size)
+      return true;
+   cloud_manifest_sort(local);
+   return task_cloud_sync_write_local_manifest(sync_state, local);
+}
+
+/* Takes what is under the directories of unread from @i on and not here out
+ * of the local manifest, but for what the server has deleted: that is
+ * settled by task_cloud_sync_lost_hash(). All are sorted. */
+static void task_cloud_sync_forget_held(task_cloud_sync_state_t *sync_state,
+      size_t i)
+{
+   const cloud_manifest_t *unread = sync_state->unread;
+   cloud_manifest_t       *local  = sync_state->local_manifest;
+   size_t                  r, n   = 0;
+   for (r = 0; r < local->size; r++)
+   {
+      struct cloud_file        row   = local->list[r];
+      const struct cloud_file *there;
+      int                      cmp   = -1;
+      while (  row.key && i < unread->size
+            && (cmp = strncasecmp(row.key, unread->list[i].key,
+                  strlen(unread->list[i].key))) > 0)
+         i++;
+      there = cmp ? NULL : cloud_manifest_find(sync_state->server_manifest, row.key);
+      if (     cmp || cloud_manifest_find(sync_state->current_manifest, row.key)
+            || (there && string_is_empty(there->hash)))
+         local->list[n++] = row;
+      else
+      {
+         free(row.path);
+         free(row.key);
+         free(row.hash);
+         free(row.version);
+         free(row.was);
+      }
+   }
+   local->size = n;
+}
+
+/* The row of @list that is @record and then the first @len of @key, or NULL.
+ * @r is how far it was looked at: both come sorted. */
+static const struct cloud_file *task_cloud_sync_dir_row(
+      const cloud_manifest_t *list, size_t *r, const char *record,
+      const char *key, size_t len)
+{
+   size_t _len = strlen(record);
+   for (; *r < list->size
+         && string_starts_with(list->list[*r].key, record); (*r)++)
+   {
+      const char *dir = list->list[*r].key + _len;
+      int         cmp = strncasecmp(dir, key, len);
+      if (!cmp && !dir[len])
+         return &list->list[*r];
+      if (cmp >= 0)
+         break;
+   }
+   return NULL;
+}
+
+/* Starts on the directory that is the first @len of @key. @r and @e are
+ * task_cloud_sync_dir_row()'s, of the held ones in @rows and the empty. */
+static void task_cloud_sync_open_emptied(
+      const task_cloud_sync_state_t *sync_state, struct tcs_emptied *dir,
+      const char *key, size_t len, const cloud_manifest_t *rows,
+      size_t *r, size_t *e)
+{
+   const struct cloud_file *held  = task_cloud_sync_dir_row(rows, r,
+         CS_RECORD_HELD, key, len);
+   const struct cloud_file *empty = task_cloud_sync_dir_row(
+         sync_state->emptied, e, "", key, len);
+   memset(dir, 0, sizeof(*dir));
+   dir->key   = key;
+   dir->len   = len;
+   dir->held  = CS_FILE_HASH(held);
+   dir->empty = CS_FILE_KEY(empty);
+}
+
+/* One held before stays held until all its files are back */
+static bool task_cloud_sync_still_held(const struct tcs_emptied *dir)
+{
+   return dir->held && (dir->left < dir->known || dir->unread);
+}
+
+/* Keep Local is only for what the player had been told of by then */
+static bool task_cloud_sync_held_told(const task_cloud_sync_state_t *sync_state,
+      const char *held)
+{
+   return   string_is_equal(held, CS_HELD_TOLD)
+         || (!sync_state->followup && string_is_equal(held, CS_HELD_NEW));
+}
+
+/* Notes @dir in @out if it is @gone or still held, or as back if it was, in
+ * place of those under it that are past @first. A Keep Local that knew of
+ * the hold has settled one that is back. One with nothing for the server to
+ * lose is only noted where it is empty and had nothing deleted. */
+static bool task_cloud_sync_note_emptied(const task_cloud_sync_state_t *sync_state,
+      cloud_manifest_t *out, size_t first, const struct tcs_emptied *dir, bool gone)
+{
+   const char *held = dir->held ? dir->held : "";
+   if (!gone && !task_cloud_sync_still_held(dir))
+   {
+      bool away = !dir->known && dir->gone_there;
+      if (away ? !dir->empty : (!dir->held
+            || (  sync_state->conflict_resolution == 1
+               && task_cloud_sync_held_told(sync_state, held))))
+         return true;
+      held = away ? CS_HELD_AWAY : CS_HELD_BACK;
+   }
+   while (     out->size > first
+            && !strncasecmp(out->list[out->size - 1].key, dir->key, dir->len))
+      cloud_manifest_pop(out);
+   if (!cloud_manifest_append(out, NULL, dir->key, held))
+      return false;
+   out->list[out->size - 1].key[dir->len] = '\0';
+   return true;
+}
+
+/* Not only with none left: a save begun since does not hide the loss. Where
+ * nothing was deleted, one file gone is enough. */
+static bool task_cloud_sync_mostly_gone(const struct tcs_emptied *dir)
+{
+   return   (dir->empty && dir->left < dir->known && (dir->lost || !dir->left))
+         || (  dir->known - dir->left >= CS_GONE_DIR
+            && dir->left * 4 <= dir->known);
+}
+
+/* Closes the directories in @dirs that @key is not under, but the root's,
+ * and notes each that is mostly gone, still held or back */
+static bool task_cloud_sync_close_emptied(const task_cloud_sync_state_t *sync_state,
+      cloud_manifest_t *out, size_t first, const struct tcs_emptied *dirs,
+      size_t *depth, const char *key)
+{
+   while (     *depth > 1
+            && strncasecmp(key, dirs[*depth - 1].key, dirs[*depth - 1].len))
+   {
+      const struct tcs_emptied *d = &dirs[--*depth];
+      if (!task_cloud_sync_note_emptied(sync_state, out, first, d,
+               task_cloud_sync_mostly_gone(d)))
+         return false;
+   }
+   return true;
+}
+
+/* Counts which of @rows are here, in the root that @dirs[0] is set to and
+ * the directories in it, and appends to @out each that has lost its files:
+ * with CS_GONE_DIR or more gone and at most a quarter left, and the root
+ * also with fewer gone and less than a quarter left, or with more than
+ * CS_GONE_ROOT gone and those more than half; and each that is empty but had
+ * nothing deleted, at any depth. Rows the walk could not read,
+ * by the first @unread_dirs of the list, do not count, nor with @server
+ * those that it has not. All are sorted. False when out of memory. */
+static bool task_cloud_sync_find_emptied(const task_cloud_sync_state_t *sync_state,
+      const cloud_manifest_t *rows, const cloud_manifest_t *server,
+      size_t unread_dirs, const char *root, struct tcs_emptied *dirs,
+      cloud_manifest_t *out)
+{
+   const cloud_manifest_t  *current = sync_state->current_manifest;
+   const struct cloud_file *last    = NULL;
+   size_t                   i, d, gone, s = 0, c = 0, r = 0, depth = 1;
+   size_t                   e       = 0;
+   size_t                   first   = out->size;
+
+   while (     r < rows->size
+            && !string_starts_with(rows->list[r].key, CS_RECORD_HELD))
+      r++;
+   task_cloud_sync_open_emptied(sync_state, &dirs[0], root, strlen(root),
+         rows, &r, &e);
+
+   for (i = 0; i < rows->size; i++)
+   {
+      const struct cloud_file *row = &rows->list[i];
+      const char              *slash;
+      bool                     here, readable, deleted = false;
+      /* an ignored name is never in the listing, and the journal can have
+       * one file more than once */
       if (     string_is_empty(row->hash)
-            || !string_starts_with(row->key, key)
-            || !task_cloud_sync_key_in_scope(sync_state, row->key)
-            || task_cloud_sync_should_ignore_file(row->key))
+            || string_is_equal(row->hash, CS_JOURNAL_GONE)
+            || !string_starts_with(row->key, root)
+            || task_cloud_sync_should_ignore_file(row->key)
+            || (last && cloud_manifest_compare(last, row) == 0))
          continue;
-      while (     s < server->size
+      while (     server && s < server->size
             && cloud_manifest_compare(&server->list[s], row) < 0)
          s++;
-      /* only what the server could lose */
-      if (     s >= server->size
-            || cloud_manifest_compare(&server->list[s], row) != 0)
-         continue;
-      if (string_is_empty(server->list[s].hash))
+      if (server)
       {
-         gone = true;
-         continue;
+         if (     s >= server->size
+               || cloud_manifest_compare(&server->list[s], row) != 0)
+            continue;
+         deleted = string_is_empty(server->list[s].hash);
       }
-      known++;
       while (     c < current->size
             && cloud_manifest_compare(&current->list[c], row) < 0)
          c++;
-      if (     c < current->size
-            && cloud_manifest_compare(&current->list[c], row) == 0)
-         left++;
+      here     =    c < current->size
+            && cloud_manifest_compare(&current->list[c], row) == 0;
+      if (deleted && here)
+         continue;
+      readable = task_cloud_sync_key_read(sync_state->unread, unread_dirs, row->key);
+      last     = row;
+
+      if (!task_cloud_sync_close_emptied(sync_state, out, first, dirs, &depth, row->key))
+         return false;
+      for (slash = strchr(row->key + dirs[depth - 1].len, '/');
+            slash && depth <= CS_GONE_DEPTH; slash = strchr(slash + 1, '/'))
+      {
+         task_cloud_sync_open_emptied(sync_state, &dirs[depth], row->key,
+               (size_t)(slash + 1 - row->key), rows, &r, &e);
+         if (depth < CS_GONE_DEPTH || dirs[depth].empty || dirs[depth].held)
+            depth++;
+      }
+      for (d = 0; d < depth; d++)
+      {
+         if (!readable)
+            dirs[d].unread = true;
+         else if (deleted)
+            dirs[d].gone_there = true;
+         else
+         {
+            dirs[d].known++;
+            if (here)
+               dirs[d].left++;
+            else if (dirs[d].empty && string_starts_with(row->key, dirs[d].empty))
+               dirs[d].lost = true;
+         }
+      }
    }
 
-   if (left * 4 >= known)
-   {
-      if (known || !gone || !away)
-         return true;
-      RARCH_LOG(CSPFX "The server has deleted what was in \"%s\", which is empty here. Is it mounted?\n",
-            path);
-      return cloud_manifest_append(sync_state->unread, NULL, key, NULL);
-   }
-
-   if (sync_state->conflict_resolution == 2)
-   {
-      RARCH_LOG(CSPFX "%u of %u files are gone from \"%s\", keeping the server's.\n",
-            (unsigned)(known - left), (unsigned)known, path);
-      /* Never synced, as far as the diff knows: the server has them */
-      task_cloud_sync_forget_root(local, key, NULL);
-      return true;
-   }
-
-   RARCH_WARN(CSPFX "%u of %u files are gone from \"%s\", leaving the server's alone. Is it mounted?\n",
-         (unsigned)(known - left), (unsigned)known, path);
-   sync_state->conflicts = true;
-   return cloud_manifest_append(sync_state->unread, NULL, key, NULL);
+   gone = dirs[0].known - dirs[0].left;
+   return   task_cloud_sync_close_emptied(sync_state, out, first, dirs, &depth, "")
+         && task_cloud_sync_note_emptied(sync_state, out, first, &dirs[0],
+               dirs[0].left * 4 < dirs[0].known
+            || task_cloud_sync_mostly_gone(&dirs[0])
+            || (gone > CS_GONE_ROOT && gone * 2 > dirs[0].known));
 }
 
+/* A directory that opens and has next to nothing of what the last sync
+ * left there is more likely a card or a share that is not mounted, or one
+ * lost by mistake, than one its files were deleted from, and the diff
+ * would delete the server's. It is a conflict: held, which leaves it alone
+ * on both sides until the player keeps the local side, which deletes them,
+ * or the server's, which brings them back. The local side only for what
+ * the player had been told of when choosing it.
+ * A game played since makes a new save there, which says nothing of the
+ * others: what is held stays so until all of them are back. One changed
+ * since is a conflict then, as it can have been begun anew. False when that
+ * cannot be recorded. */
 static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
 {
-   const struct tcs_root *root;
-   size_t i;
+   struct tcs_emptied      dirs[CS_GONE_DEPTH + 1];
+   cloud_manifest_t       *local   = sync_state->local_manifest;
+   cloud_manifest_t       *unread  = sync_state->unread;
+   const struct tcs_root  *root;
+   size_t                  unread_dirs = unread->size;
 
-   if (     !sync_state->server_manifest || !sync_state->local_manifest
-         || sync_state->conflict_resolution == 1)
+   if (!local)
       return true;
 
-   for (root = sync_state->dirlist; root->name; root++)
+   for (root = sync_state->dirlist; root && root->name; root++)
+   {
+      char   key[32];
+      size_t i, n, gone, first = unread->size;
+      size_t _len = strlcpy(key, root->name, sizeof(key));
+      strlcpy_lit(key + _len, "/", sizeof(key) - _len);
+      /* only what the server could lose, which without its manifest is
+       * anything (Keep Local, before it looks) */
+      if (!task_cloud_sync_find_emptied(sync_state, local,
+               sync_state->server_manifest, unread_dirs, key, dirs, unread))
+         return false;
+      if (!sync_state->server_manifest)
+      {
+         if (unread->size > first)
+            return true;
+         continue;
+      }
+      gone = dirs[0].known - dirs[0].left;
+      if (!task_cloud_sync_record_found(sync_state, first))
+         return false;
+
+      for (i = first; i < unread->size; i++)
+         if (     (  string_is_equal(unread->list[i].hash, CS_HELD_BACK)
+                  || (  sync_state->conflict_resolution == 2
+                     && !string_is_equal(unread->list[i].hash, CS_HELD_AWAY)))
+               && !cloud_manifest_append(sync_state->unheld, NULL,
+                  unread->list[i].key, NULL))
+            return false;
+      /* Never synced, as far as the diff knows: the server has them */
+      if (sync_state->conflict_resolution == 2)
+         task_cloud_sync_forget_held(sync_state, first);
+      for (i = n = first; i < unread->size; i++)
+      {
+         struct cloud_file dir = unread->list[i];
+         if (string_is_equal(dir.hash, CS_HELD_BACK))
+            RARCH_LOG(CSPFX "Nothing is missing from \"%s\" any more.\n", dir.key);
+         /* Left alone without a conflict: taken for known here, those
+          * deletes would not be followed when it is back, and its files
+          * sent again */
+         else if (string_is_equal(dir.hash, CS_HELD_AWAY))
+         {
+            RARCH_LOG(CSPFX "The server has deleted what was in \"%s\", which is empty here. Is it mounted?\n",
+                  dir.key);
+            free(dir.hash);
+            dir.hash          = NULL;
+            unread->list[n++] = dir;
+            continue;
+         }
+         else if (sync_state->conflict_resolution == 2
+               || (sync_state->conflict_resolution == 1
+                  && task_cloud_sync_held_told(sync_state, dir.hash)))
+            RARCH_LOG(CSPFX "Files are gone from \"%s\" (%u of %u in \"%s\"), %s.\n",
+                  dir.key, (unsigned)gone, (unsigned)dirs[0].known, root->path,
+                  sync_state->conflict_resolution == 2
+                  ? "keeping the server's" : "deleting the server's");
+         else
+         {
+            RARCH_WARN(CSPFX "Files are gone from \"%s\" (%u of %u in \"%s\"), leaving the server's alone. Is it mounted?\n",
+                  dir.key, (unsigned)gone, (unsigned)dirs[0].known, root->path);
+            sync_state->conflicts = true;
+            unread->list[n++]     = dir;
+            continue;
+         }
+         free(dir.key);
+         free(dir.hash);
+      }
+      unread->size = n;
+   }
+   return true;
+}
+
+/* What a sync sent before it was cut off is only known from the journal.
+ * Where such a file is gone, what else is there can be begun anew since, and
+ * is not this device's own to replace: the notes of its directory go, and
+ * those of any that task_cloud_sync_find_emptied() has for lost, as a file
+ * can be alone in its own. False when out of memory. */
+static bool task_cloud_sync_forget_lost_notes(task_cloud_sync_state_t *sync_state)
+{
+   struct tcs_emptied     dirs[CS_GONE_DEPTH + 1];
+   const struct tcs_root *root;
+   size_t                 i;
+   bool                   ret  = true;
+   cloud_manifest_t      *lost = (cloud_manifest_t*)calloc(1, sizeof(*lost));
+   if (!lost)
+      return false;
+   for (root = sync_state->dirlist; ret && root && root->name; root++)
    {
       char   key[32];
       size_t _len = strlcpy(key, root->name, sizeof(key));
       strlcpy_lit(key + _len, "/", sizeof(key) - _len);
-      if (!task_cloud_sync_check_emptied_dir(sync_state, key, root->path, false))
-         return false;
+      ret = task_cloud_sync_find_emptied(sync_state, sync_state->journal, NULL,
+            sync_state->unread->size, key, dirs, lost);
    }
-
-   for (i = 0; i < sync_state->emptied->size; i++)
+   for (i = 0; ret && i < sync_state->journal->size; i++)
    {
-      const char *key = CS_FILE_KEY(&sync_state->emptied->list[i]);
-      if (!task_cloud_sync_check_emptied_dir(sync_state, key, key, true))
-         return false;
+      const struct cloud_file *item = &sync_state->journal->list[i];
+      const char              *name = strrchr(item->key, '/');
+      const char              *last = lost->size ? lost->list[lost->size - 1].key : "";
+      size_t                   len  = name ? (size_t)(name + 1 - item->key) : 0;
+      if (     !len || string_is_equal(item->hash, CS_JOURNAL_GONE)
+            || !task_cloud_sync_key_in_scope(sync_state, item->key)
+            || cloud_manifest_find(sync_state->current_manifest, item->key)
+            || cloud_manifest_find(sync_state->local_manifest, item->key)
+            || (strlen(last) == len && !strncasecmp(last, item->key, len)))
+         continue;
+      if ((ret = cloud_manifest_append(lost, NULL, item->key, NULL)))
+         lost->list[lost->size - 1].key[len] = '\0';
    }
-   return true;
+   for (i = 0; ret && i < lost->size; i++)
+      task_cloud_sync_forget_root(sync_state->journal, lost->list[i].key,
+            &sync_state->journal_was);
+   cloud_manifest_free(lost);
+   return ret;
 }
 
 /**
@@ -1596,7 +2009,28 @@ static bool task_cloud_sync_check_emptied(task_cloud_sync_state_t *sync_state)
 /* All three states are known: what is left to settle before the diff */
 static void task_cloud_sync_diff_begin(task_cloud_sync_state_t *sync_state)
 {
+   size_t i, unread = sync_state->unread->size;
    if (!task_cloud_sync_check_emptied(sync_state))
+   {
+      sync_state->failures = true;
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+      return;
+   }
+   /* Keep Local has to know which of the held files that server has */
+   if (!sync_state->server_manifest && sync_state->unread->size > unread)
+   {
+      while (sync_state->unread->size > unread)
+         cloud_manifest_pop(sync_state->unread);
+      sync_state->conflicts = false;
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_FIND_SERVER_FILES);
+      return;
+   }
+   /* What was sent before the loss may be all there is of a file that was
+    * begun anew since: no longer this device's own to replace */
+   for (i = 0; i < sync_state->unheld->size; i++)
+      task_cloud_sync_forget_root(sync_state->journal,
+            sync_state->unheld->list[i].key, &sync_state->journal_was);
+   if (!task_cloud_sync_forget_lost_notes(sync_state))
    {
       sync_state->failures = true;
       task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
@@ -1650,6 +2084,12 @@ static bool task_cloud_sync_find_list(task_cloud_sync_state_t *sync_state)
                string_is_empty(sync_state->local_manifest->list[i].hash) ? NULL
                : sync_state->local_manifest->list[i].hash))
          return false;
+   /* and what a sync that was cut off has sent */
+   for (i = 0; !sync_state->listed && i < sync_state->journal->size; i++)
+      if (     !string_is_equal(sync_state->journal->list[i].hash, CS_JOURNAL_GONE)
+            && !string_starts_with(sync_state->journal->list[i].key, CS_RECORD)
+            && !cloud_manifest_append(find, NULL, sync_state->journal->list[i].key, "-"))
+         return false;
    cloud_manifest_sort(find);
    return true;
 }
@@ -1674,6 +2114,8 @@ static void task_cloud_sync_build_current_manifest(
             || !(sync_state->updated_local_manifest  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->unread                  = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
             || !(sync_state->emptied                 = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t)))
+            || (  !sync_state->unheld
+               && !(sync_state->unheld               = (cloud_manifest_t *)calloc(1, sizeof(cloud_manifest_t))))
             || !(sync_state->walk_bufs               = (char*)malloc(4 * PATH_MAX_LENGTH)))
       {
          sync_state->failures = true;
@@ -1740,6 +2182,7 @@ static void task_cloud_sync_build_current_manifest(
 
    task_cloud_sync_walk_free(sync_state);
    cloud_manifest_sort(sync_state->current_manifest);
+   cloud_manifest_sort(sync_state->emptied);
    RARCH_LOG(CSPFX "Created in-memory manifest of current disk state with %u files.\n", (unsigned)sync_state->current_manifest->size);
    task_cloud_sync_ahead_begin(sync_state);
    if (!sync_state->server_unlisted || sync_state->conflict_resolution == 1)
@@ -3219,8 +3662,10 @@ static void task_cloud_sync_resolve_conflict(
       task_cloud_sync_state_t *sync_state, bool deleted)
 {
    struct cloud_file *server_file = &sync_state->server_manifest->list[sync_state->server_idx];
+   int                resolution  = task_cloud_sync_was_held(sync_state,
+         CS_FILE_KEY(server_file)) ? 0 : sync_state->conflict_resolution;
 
-   if (sync_state->conflict_resolution == 1)
+   if (resolution == 1)
    {
       /* Keep local: upload local file to server */
       RARCH_LOG(CSPFX "Conflict on %s, keeping local.\n", CS_FILE_KEY(server_file));
@@ -3229,7 +3674,7 @@ static void task_cloud_sync_resolve_conflict(
       else
          task_cloud_sync_upload_current_file(sync_state);
    }
-   else if (sync_state->conflict_resolution == 2)
+   else if (resolution == 2)
    {
       /* Keep server: download server file */
       RARCH_LOG(CSPFX "Conflict on %s, keeping server.\n", CS_FILE_KEY(server_file));
@@ -3715,7 +4160,13 @@ static void task_cloud_sync_check_server_current(task_cloud_sync_state_t *sync_s
    server_changed  = !string_is_equal(CS_FILE_HASH(local_file), CS_FILE_HASH(server_file));
    current_changed = !string_is_equal(CS_FILE_HASH(local_file), CS_FILE_HASH(current_file));
 
-   if (server_changed && current_changed)
+   /* Back after it was lost with its directory: deleted since */
+   if (     string_is_empty(CS_FILE_HASH(server_file))
+         && string_is_empty(CS_FILE_HASH(local_file))
+         && string_is_equal(local_file->was, CS_FILE_HASH(current_file)))
+      task_cloud_sync_follow_delete(sync_state);
+   else if (current_changed
+         && (server_changed || task_cloud_sync_was_held(sync_state, CS_FILE_KEY(server_file))))
       task_cloud_sync_resolve_conflict(sync_state, false);
    else if (current_changed)
       task_cloud_sync_upload_current_file(sync_state);
@@ -4097,6 +4548,24 @@ static void task_cloud_sync_maybe_ignore(task_cloud_sync_state_t *sync_state)
    }
 }
 
+/* The hash by which the file of @row, gone here and deleted on the server,
+ * is known when it is back, or NULL: one lost with its directory, and not
+ * deleted by the player, is not to be sent as a new one. */
+static const char *task_cloud_sync_lost_hash(
+      const task_cloud_sync_state_t *sync_state, const struct cloud_file *row)
+{
+   const cloud_manifest_t *local = sync_state->local_manifest;
+   size_t                  i;
+   if (string_is_empty(row->hash))
+      return row->was;
+   for (i = 0; i < local->size; i++)
+      if (     string_starts_with(local->list[i].key, CS_RECORD_HELD)
+            && string_starts_with_case_insensitive(row->key,
+               local->list[i].key + STRLEN_CONST(CS_RECORD_HELD)))
+         return row->hash;
+   return NULL;
+}
+
 static void task_cloud_sync_diff_next(task_cloud_sync_state_t *sync_state)
 {
    int server_local_key_cmp;
@@ -4205,7 +4674,8 @@ static void task_cloud_sync_diff_next(task_cloud_sync_state_t *sync_state)
          {
             /* already deleted, oh well */
             task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file), NULL, true);
-            task_cloud_sync_add_to_updated_manifest(sync_state, CS_FILE_KEY(server_file), NULL, false);
+            task_cloud_sync_add_server_row(sync_state, CS_FILE_KEY(server_file), NULL, NULL,
+                  task_cloud_sync_lost_hash(sync_state, local_file), false);
             /* we don't mark need_manifest_uploaded here, nothing has changed */
          }
          sync_state->local_idx++;
@@ -4376,21 +4846,57 @@ static RFILE *task_cloud_sync_write_updated_manifest(cloud_manifest_t *manifest,
    return file;
 }
 
-/**
- * task_cloud_sync_commit_local_manifest:
- *
- * Writes the "what this device had at the end of the last sync" record.
- *
- * Deliberately not called before the server manifest upload has
- * completed.  It used to be written first, unconditionally, and a
- * failed server upload then left the local manifest asserting hashes
- * the server had never been told about.  The next sync reads that as
- * local == current and local != server, concludes the server changed,
- * and fetches - so a transient upload failure could pull an older
- * server copy over a newer local file.  Leaving the local manifest
- * behind instead means the next sync re-examines the same files and
- * re-uploads, which is wasteful and safe rather than quiet and lossy.
- */
+/* Replaces the local manifest with @manifest; when false, the old one is
+ * still there. */
+static bool task_cloud_sync_write_local_manifest(
+      const task_cloud_sync_state_t *sync_state, cloud_manifest_t *manifest)
+{
+   /* both paths in one heap block: the task runs on small stacks */
+   char  *manifest_path = (char*)malloc(2 * PATH_MAX_LENGTH);
+   char  *tmp_path      = manifest_path + PATH_MAX_LENGTH;
+   RFILE *file;
+
+   if (!manifest_path)
+      return false;
+
+   task_cloud_sync_manifest_filename(manifest_path, PATH_MAX_LENGTH, false,
+         sync_state->dir_core_assets);
+
+   /* Write the new manifest beside the old one and rename it into
+    * place.  Written in place, a crash, full disk or power cut part
+    * way through left an empty or truncated manifest.local, which the
+    * next sync can only throw away (see
+    * task_cloud_sync_read_local_manifest()).  With the rename, the old
+    * manifest stays intact until the new one is complete, and keeping
+    * the old one is the safe outcome described below. */
+   if (strlcpy(tmp_path, manifest_path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
+         || strlcat(tmp_path, ".tmp", PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+   {
+      RARCH_ERR(CSPFX "Local manifest path too long.\n");
+      free(manifest_path);
+      return false;
+   }
+
+   if ((file = task_cloud_sync_write_updated_manifest(manifest, tmp_path)))
+   {
+      if (     filestream_close(file) == 0
+            && path_sync(tmp_path)
+            && filestream_rename(tmp_path, manifest_path) == 0)
+      {
+         free(manifest_path);
+         return true;
+      }
+      RARCH_ERR(CSPFX "Failed to replace \"%s\" with \"%s\".\n",
+            manifest_path, tmp_path);
+   }
+   else
+      RARCH_ERR(CSPFX "Failed to write local manifest to \"%s\".\n", tmp_path);
+
+   filestream_delete(tmp_path);
+   free(manifest_path);
+   return false;
+}
+
 /* Notes the size and date of each file that the updated local manifest has
  * the hash of. Those of a file written to as late as this sync say nothing:
  * dates are in whole seconds, two on some disks, and it may be written to
@@ -4418,66 +4924,36 @@ static void task_cloud_sync_note_stats(task_cloud_sync_state_t *sync_state)
    }
 }
 
+/**
+ * task_cloud_sync_commit_local_manifest:
+ *
+ * Writes the "what this device had at the end of the last sync" record.
+ *
+ * Deliberately not called before the server manifest upload has
+ * completed.  It used to be written first, unconditionally, and a
+ * failed server upload then left the local manifest asserting hashes
+ * the server had never been told about.  The next sync reads that as
+ * local == current and local != server, concludes the server changed,
+ * and fetches - so a transient upload failure could pull an older
+ * server copy over a newer local file.  Leaving the local manifest
+ * behind instead means the next sync re-examines the same files and
+ * re-uploads, which is wasteful and safe rather than quiet and lossy.
+ */
 static void task_cloud_sync_commit_local_manifest(task_cloud_sync_state_t *sync_state)
 {
-   /* both paths in one heap block: the task runs on small stacks */
-   char  *manifest_path = (char*)malloc(2 * PATH_MAX_LENGTH);
-   char  *tmp_path      = manifest_path + PATH_MAX_LENGTH;
-   RFILE *file;
-
-   if (!manifest_path)
+   if (     !task_cloud_sync_record_roots(sync_state, sync_state->updated_local_manifest)
+         || !task_cloud_sync_record_held(sync_state))
    {
       sync_state->failures = true;
-      return;
-   }
-
-   task_cloud_sync_manifest_filename(manifest_path, PATH_MAX_LENGTH, false,
-         sync_state->dir_core_assets);
-
-   /* Write the new manifest beside the old one and rename it into
-    * place.  Written in place, a crash, full disk or power cut part
-    * way through left an empty or truncated manifest.local, which the
-    * next sync can only throw away (see
-    * task_cloud_sync_read_local_manifest()).  With the rename, the old
-    * manifest stays intact until the new one is complete, and keeping
-    * the old one is the safe outcome described above. */
-   if (strlcpy(tmp_path, manifest_path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
-         || strlcat(tmp_path, ".tmp", PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
-   {
-      RARCH_ERR(CSPFX "Local manifest path too long.\n");
-      sync_state->failures = true;
-      free(manifest_path);
-      return;
-   }
-
-   if (!task_cloud_sync_record_roots(sync_state, sync_state->updated_local_manifest))
-   {
-      sync_state->failures = true;
-      free(manifest_path);
       return;
    }
    cloud_manifest_sort(sync_state->updated_local_manifest);
    task_cloud_sync_note_stats(sync_state);
-   if ((file = task_cloud_sync_write_updated_manifest(
-               sync_state->updated_local_manifest, tmp_path)))
-   {
-      if (     filestream_close(file) == 0
-            && path_sync(tmp_path)
-            && filestream_rename(tmp_path, manifest_path) == 0)
-      {
-         task_cloud_sync_journal_settle(sync_state);
-         free(manifest_path);
-         return;
-      }
-      RARCH_ERR(CSPFX "Failed to replace \"%s\" with \"%s\".\n",
-            manifest_path, tmp_path);
-   }
+   if (!task_cloud_sync_write_local_manifest(sync_state,
+            sync_state->updated_local_manifest))
+      sync_state->failures = true;
    else
-      RARCH_ERR(CSPFX "Failed to write local manifest to \"%s\".\n", tmp_path);
-
-   filestream_delete(tmp_path);
-   sync_state->failures = true;
-   free(manifest_path);
+      task_cloud_sync_journal_settle(sync_state);
 }
 
 static void task_cloud_sync_manifest_again_cb(void *user_data, const char *path,
@@ -4726,6 +5202,32 @@ static void task_cloud_sync_update_manifests(task_cloud_sync_state_t *sync_state
    task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
 }
 
+/* The title of a sync that held directories names the first one, by its
+ * last part where the whole key is long, and counts the others */
+static void task_cloud_sync_held_title(const task_cloud_sync_state_t *sync_state,
+      char *s, size_t len)
+{
+   char        dir[64];
+   size_t      i, _len, max;
+   unsigned    held = 0;
+   const char *beg, *key = NULL;
+   for (i = 0; sync_state->unread && i < sync_state->unread->size; i++)
+      if (sync_state->unread->list[i].hash && !held++)
+         key = sync_state->unread->list[i].key;
+   if (!key)
+      return;
+   max = held > 1 ? CS_TITLE_KEY_COUNT : CS_TITLE_KEY;
+   beg = key;
+   if (utf8len(key) > max + 1 || strlen(key) > sizeof(dir))
+      for (beg = key + strlen(key) - 1; beg > key && beg[-1] != '/'; beg--) { }
+   _len = utf8cpy(dir, sizeof(dir), beg, max);
+   while (_len && (dir[_len - 1] == '/' || dir[_len - 1] == ' '))
+      dir[--_len] = '\0';
+   snprintf(s, len, msg_hash_to_str(held > 1
+            ? MSG_CLOUD_SYNC_FILES_MISSING_MORE
+            : MSG_CLOUD_SYNC_FILES_MISSING), dir, held - 1);
+}
+
 static void task_cloud_sync_end_handler(void *user_data, const char *path, bool success, RFILE *file)
 {
    retro_task_t            *task       = (retro_task_t *)user_data;
@@ -4737,7 +5239,7 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
 
    if ((sync_state = (task_cloud_sync_state_t *)task->state))
    {
-      char title[128];
+      char title[256];
       bool lost = sync_state->failures
          && cloud_sync_server_status() == CLOUD_SYNC_SERVER_LOST;
       if (lost && sync_state->fatal_error)
@@ -4763,6 +5265,7 @@ static void task_cloud_sync_end_handler(void *user_data, const char *path, bool 
             _len += strlcpy_lit(title + _len, " and ", sizeof(title) - _len);
          if (sync_state->conflicts)
             strlcpy_lit(title + _len, "conflicts", sizeof(title) - _len);
+         task_cloud_sync_held_title(sync_state, title, sizeof(title));
       }
       task_cloud_sync_title(task, title);
 
@@ -4913,8 +5416,9 @@ static void task_cloud_sync_task_handler(retro_task_t *task)
  * task's callback run there. */
 static int tcs_followup_mode = -1;
 
+/* @after: the sync it was asked for during, or NULL */
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
-      retro_task_callback_t cb, void *cb_data);
+      task_cloud_sync_state_t *after, retro_task_callback_t cb, void *cb_data);
 
 static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
@@ -4932,7 +5436,7 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
    {
       int mode          = tcs_followup_mode;
       tcs_followup_mode = -1;
-      task_push_cloud_sync_with_mode(mode, NULL, NULL);
+      task_push_cloud_sync_with_mode(mode, sync_state, NULL, NULL);
    }
 }
 
@@ -4978,6 +5482,8 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
       cloud_manifest_free(sync_state->unread);
    if (sync_state->emptied)
       cloud_manifest_free(sync_state->emptied);
+   if (sync_state->unheld)
+      cloud_manifest_free(sync_state->unheld);
    if (sync_state->find)
       cloud_manifest_free(sync_state->find);
    free(sync_state->dirlist);
@@ -5084,7 +5590,7 @@ static void task_cloud_sync_server_id(char *s, const settings_t *settings)
 }
 
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
-      retro_task_callback_t cb, void *cb_data)
+      task_cloud_sync_state_t *after, retro_task_callback_t cb, void *cb_data)
 {
    task_finder_data_t       find_data;
    task_cloud_sync_state_t *sync_state = NULL;
@@ -5154,6 +5660,12 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
    sync_state->start_time          = cpu_features_get_time_usec();
    sync_state->start_date          = (int64_t)time(NULL);
    sync_state->conflict_resolution = conflict_resolution;
+   if (after)
+   {
+      sync_state->followup         = true;
+      sync_state->unheld           = after->unheld;
+      after->unheld                = NULL;
+   }
    sync_state->cb                  = cb;
    sync_state->cb_data             = cb_data;
 
@@ -5165,7 +5677,7 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
 
 bool task_push_cloud_sync(retro_task_callback_t cb, void *cb_data)
 {
-   return task_push_cloud_sync_with_mode(0, cb, cb_data);
+   return task_push_cloud_sync_with_mode(0, NULL, cb, cb_data);
 }
 
 void task_push_cloud_sync_update_driver(void)
@@ -5188,11 +5700,11 @@ void task_push_cloud_sync_update_driver(void)
 void task_push_cloud_sync_resolve_keep_local(void)
 {
    RARCH_LOG(CSPFX "Starting sync with conflict resolution: keep local.\n");
-   task_push_cloud_sync_with_mode(1, NULL, NULL);
+   task_push_cloud_sync_with_mode(1, NULL, NULL, NULL);
 }
 
 void task_push_cloud_sync_resolve_keep_server(void)
 {
    RARCH_LOG(CSPFX "Starting sync with conflict resolution: keep server.\n");
-   task_push_cloud_sync_with_mode(2, NULL, NULL);
+   task_push_cloud_sync_with_mode(2, NULL, NULL, NULL);
 }

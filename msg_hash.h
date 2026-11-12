@@ -36437,6 +36437,8 @@ enum msg_hash_enums
    MSG_PROFILE_QR_APPLIED,
    MSG_PROFILE_QR_UNDO,
    MSG_PROFILE_QR_CHANGED,
+   MSG_CLOUD_SYNC_FILES_MISSING,
+   MSG_CLOUD_SYNC_FILES_MISSING_MORE,
    MSG_LAST,
 
    /* Ensure sizeof(enum) == sizeof(int) */
