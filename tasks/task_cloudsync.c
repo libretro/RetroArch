@@ -40,6 +40,9 @@
 #include "../save_backups.h"
 #include "../tasks/tasks_internal.h"
 #include "../verbosity.h"
+#ifdef HAVE_MENU
+#include "../menu/menu_driver.h"
+#endif
 #include <compat/strl.h>
 
 #include "task_cloudsync_path.h"
@@ -173,7 +176,8 @@ typedef struct
    bool conflicts;
    const char *fatal_error;
    /* Conflict resolution mode: 0=none, 1=keep_local, 2=keep_server,
-    * 3=upload_all (files the server lost, changed here or not) */
+    * 3=upload_all (files the server lost, changed here or not),
+    * 4=delete_missing (as 0, nothing held) */
    int conflict_resolution;
    uint32_t uploads;
    uint32_t downloads;
@@ -198,10 +202,15 @@ typedef struct
     * short when out of memory. */
    struct string_list *held;
    unsigned held_count;
+   /* The roots file took the held list: held_count is what the server
+    * keeps now */
+   bool held_written;
    /* Folders whose missing files are held, as "saves/Snes9x/" */
    struct string_list *held_dirs;
    /* task_cloud_sync_find_shadowed() */
    struct string_list *shadowed;
+   /* Mode 4: the last sync's held list, from its roots file */
+   struct string_list *held_before;
    /* Keys whose file on the server was not the one its manifest lists,
     * each with the listed hash as userdata: this sync's, and the last
     * one's from its roots file */
@@ -507,13 +516,13 @@ static void task_cloud_sync_roots_filename(char *s, size_t len,
 
 /* The roots file in @out, NULL when there is none or it can't be
  * read, and then @unreadable; the server it names in @server (33
- * bytes), its unlisted keys in @unlisted, and with @sent those it
- * sent. False when out of memory. */
+ * bytes), its unlisted keys in @unlisted, with @held the keys it held
+ * and with @sent those it sent. @path, @path_len long, is the caller's
+ * buffer for its name. False when out of memory. */
 static bool task_cloud_sync_read_roots(const char *dir_core_assets,
-      struct string_list **out, char *server,
+      struct string_list **out, char *server, struct string_list **held,
       struct string_list **unlisted, struct string_list **sent,
-      bool *unreadable,
-      char *path, size_t path_len)
+      bool *unreadable, char *path, size_t path_len)
 {
    void               *buf   = NULL;
    int64_t             len   = 0;
@@ -546,7 +555,9 @@ static bool task_cloud_sync_read_roots(const char *dir_core_assets,
       {
          /* each key, then the server's hash of it */
          struct string_list **list = NULL;
-         if (name && string_is_equal(name, "unlisted_at"))
+         if (name && string_is_equal(name, "held_at"))
+            list = held;
+         else if (name && string_is_equal(name, "unlisted_at"))
             list = unlisted;
          else if (name && string_is_equal(name, "sent_at"))
             list = sent;
@@ -610,6 +621,11 @@ error:
    if (json)
       rjson_free(json);
    string_list_free(roots);
+   if (held)
+   {
+      string_list_free(*held);
+      *held = NULL;
+   }
    string_list_free(*unlisted);
    *unlisted = NULL;
    if (sent)
@@ -895,8 +911,54 @@ static void task_cloud_sync_write_roots(task_cloud_sync_state_t *sync_state)
       RARCH_ERR(CSPFX "Failed to write \"%s\".\n", path);
       sync_state->failures = true;
    }
+   else
+      sync_state->held_written = true;
    if (writer)
       rjsonwriter_free(writer);
+}
+
+/* Mode 4: the keys the last sync held back in the local manifest at
+ * the server's hash they were held at, so the diff takes them as
+ * deleted here: deleted on the server where it still has that copy, a
+ * conflict where another device has changed it since. False when out
+ * of memory. */
+static bool task_cloud_sync_restore_held(task_cloud_sync_state_t *sync_state)
+{
+   cloud_manifest_t         *local   = sync_state->local_manifest;
+   const struct string_list *held    = sync_state->held_before;
+   const struct tcs_root    *dirlist = sync_state->dirlist;
+   /* sorted on key up to here: a binary search for each key */
+   size_t                    sorted  = local->size;
+   size_t                    i;
+
+   for (i = 0; i < held->size; i++)
+   {
+      const char *key  = held->elems[i].data;
+      const char *hash = (const char*)held->elems[i].userdata;
+      size_t      lo   = 0;
+      size_t      hi   = sorted;
+      /* a folder this sync leaves out keeps no record */
+      if (     string_is_empty(hash) || !dirlist
+            || task_cloud_sync_key_root(dirlist, key) < 0)
+         continue;
+      while (lo < hi)
+      {
+         size_t mid = lo + (hi - lo) / 2;
+         int    cmp = strcasecmp(local->list[mid].key, key);
+         if (!cmp)
+            break;
+         if (cmp < 0)
+            lo = mid + 1;
+         else
+            hi = mid;
+      }
+      if (lo < hi)
+         continue;
+      if (!cloud_manifest_append(local, NULL, key, hash))
+         return false;
+   }
+   cloud_manifest_sort(local);
+   return true;
 }
 
 static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_state)
@@ -942,8 +1004,10 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
 
    server[0] = '\0';
    if (!task_cloud_sync_read_roots(sync_state->dir_core_assets,
-            &sync_state->roots, server, &sync_state->unlisted_before,
-            &sync_state->sent, &unreadable,
+            &sync_state->roots, server,
+            sync_state->conflict_resolution == 4
+            ? &sync_state->held_before : NULL,
+            &sync_state->unlisted_before, &sync_state->sent, &unreadable,
             manifest_path, sizeof(manifest_path)))
    {
       sync_state->failures = true;
@@ -964,10 +1028,20 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
       sync_state->local_manifest = NULL;
       string_list_free(sync_state->roots);
       sync_state->roots          = NULL;
+      string_list_free(sync_state->held_before);
+      sync_state->held_before    = NULL;
       string_list_free(sync_state->unlisted_before);
       sync_state->unlisted_before = NULL;
       string_list_free(sync_state->sent);
       sync_state->sent           = NULL;
+   }
+
+   if (     sync_state->held_before && sync_state->local_manifest
+         && !task_cloud_sync_restore_held(sync_state))
+   {
+      sync_state->failures = true;
+      task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
+      return;
    }
 
    /* A missing roots file, or a root it does not name, is unchanged */
@@ -1452,7 +1526,7 @@ static void task_cloud_sync_mark_held_roots(task_cloud_sync_state_t *sync_state)
    cloud_manifest_t   *server  = sync_state->server_manifest;
    size_t              r;
 
-   if (!local || !server)
+   if (!local || !server || sync_state->conflict_resolution == 4)
       return;
 
    for (r = 0; dirlist[r].name; r++)
@@ -1541,7 +1615,7 @@ static void task_cloud_sync_mark_held_dirs(task_cloud_sync_state_t *sync_state)
    size_t              s       = 0;
    size_t              i;
 
-   if (!local || !server)
+   if (!local || !server || sync_state->conflict_resolution == 4)
       return;
 
    for (i = 0; i <= local->size; i++)
@@ -4093,6 +4167,12 @@ static int tcs_followup_mode = -1;
  * queue, where a content load runs. Frame thread only. */
 static unsigned tcs_in_flight = 0;
 
+/* task_cloud_sync_held(), known once read from the roots file or set by
+ * a sync, and the server it counts on. Frame thread only. */
+static unsigned tcs_held       = 0;
+static bool     tcs_held_known = false;
+static char     tcs_held_server[33];
+
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       retro_task_callback_t cb, void *cb_data);
 
@@ -4106,6 +4186,23 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       if (!error && (sync_state->failures || sync_state->conflicts))
          error = task->title ? task->title : "Cloud Sync failed";
       sync_state->cb(task, NULL, sync_state->cb_data, error);
+   }
+
+   /* A sync that did not write its roots file leaves the last count */
+   if (sync_state && sync_state->held_written)
+   {
+      tcs_held_known = true;
+      if (     tcs_held != sync_state->held_count
+            || !string_is_equal(tcs_held_server, sync_state->server_id))
+      {
+         tcs_held = sync_state->held_count;
+         strlcpy(tcs_held_server, sync_state->server_id,
+               sizeof(tcs_held_server));
+#ifdef HAVE_MENU
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                      | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+      }
    }
 
    if (tcs_in_flight)
@@ -4154,6 +4251,7 @@ static void task_cloud_sync_cleanup(retro_task_t *task)
    string_list_free(sync_state->held);
    string_list_free(sync_state->held_dirs);
    string_list_free(sync_state->shadowed);
+   string_list_free(sync_state->held_before);
    string_list_free(sync_state->unlisted);
    string_list_free(sync_state->unlisted_before);
    string_list_free(sync_state->sent);
@@ -4381,6 +4479,39 @@ bool task_cloud_sync_in_progress(void)
    return tcs_in_flight > 0;
 }
 
+unsigned task_cloud_sync_held(void)
+{
+   /* Before a sync of this process: as an earlier one left it */
+   if (!tcs_held_known)
+   {
+      char                path[PATH_MAX_LENGTH];
+      struct string_list *roots      = NULL;
+      struct string_list *held       = NULL;
+      struct string_list *unlisted   = NULL;
+      bool                unreadable = false;
+      tcs_held_known = true;
+      if (     task_cloud_sync_read_roots(
+                  config_get_ptr()->paths.directory_core_assets, &roots,
+                  tcs_held_server, &held, &unlisted, NULL, &unreadable,
+                  path, sizeof(path))
+            && held)
+         tcs_held = (unsigned)held->size;
+      string_list_free(roots);
+      string_list_free(held);
+      string_list_free(unlisted);
+   }
+   /* Another server's: a sync drops them
+    * (task_cloud_sync_read_local_manifest) */
+   if (*tcs_held_server)
+   {
+      char server[33];
+      task_cloud_sync_server_id(server, config_get_ptr());
+      if (!string_is_equal(server, tcs_held_server))
+         return 0;
+   }
+   return tcs_held;
+}
+
 bool task_push_cloud_sync(retro_task_callback_t cb, void *cb_data)
 {
    return task_push_cloud_sync_with_mode(0, cb, cb_data);
@@ -4419,4 +4550,10 @@ void task_push_cloud_sync_upload_all(void)
 {
    RARCH_LOG(CSPFX "Starting sync uploading every file the server lost.\n");
    task_push_cloud_sync_with_mode(3, NULL, NULL);
+}
+
+void task_push_cloud_sync_delete_missing(void)
+{
+   RARCH_LOG(CSPFX "Starting sync deleting on the server every file missing here.\n");
+   task_push_cloud_sync_with_mode(4, NULL, NULL);
 }
