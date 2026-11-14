@@ -8,14 +8,20 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include <file/file_path.h>
 #include <lists/dir_list.h>
 #include <vfs/vfs_implementation.h>
 #include <errno.h>
 #include <retro_timers.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
-/* Mallocs of fail_malloc_size bytes, save.c's callocs and reallocs
- * and save_items.c's reallocs fail while these are set. */
+/* Mallocs of fail_malloc_size bytes (all but the first fail_malloc_after),
+ * save.c's callocs and reallocs and save_items.c's reallocs fail while
+ * these are set. */
 static size_t fail_malloc_size;
+static unsigned fail_malloc_after;
 static bool fail_callocs;
 static bool fail_save_reallocs;
 static bool fail_items_reallocs;
@@ -25,7 +31,11 @@ static size_t fail_realloc_size;
 static void *io_test_malloc(size_t len)
 {
    if (fail_malloc_size && len == fail_malloc_size)
-      return NULL;
+   {
+      if (!fail_malloc_after)
+         return NULL;
+      fail_malloc_after--;
+   }
    return malloc(len);
 }
 
@@ -48,6 +58,21 @@ static void *io_test_items_realloc(void *ptr, size_t len)
    if (fail_items_reallocs)
       return NULL;
    return realloc(ptr, len);
+}
+
+/* Main thread: names save.c resolved */
+static unsigned resolves;
+
+static char *io_test_realpath(char *s, size_t len, bool symlinks)
+{
+   resolves++;
+   return path_resolve_realpath(s, len, symlinks);
+}
+
+static char *io_test_realpath_weak(char *s, size_t len)
+{
+   resolves++;
+   return path_resolve_realpath_weak(s, len);
 }
 
 #ifdef HAVE_THREADS
@@ -105,8 +130,15 @@ static sthread_t *io_test_sthread_create(void (*fn)(void*), void *data)
 /* Set at each join: the close has reached its join. */
 static retro_atomic_int_t thread_joined = RETRO_ATOMIC_INT_INITIALIZER(0);
 
+/* Run once, before the next join */
+static void (*join_before)(void);
+
 static void io_test_sthread_join(sthread_t *t)
 {
+   void (*before)(void) = join_before;
+   join_before          = NULL;
+   if (before)
+      before();
    retro_atomic_store_release_int(&thread_joined, 1);
    sthread_join(t);
 }
@@ -115,6 +147,8 @@ static void io_test_sthread_join(sthread_t *t)
 #define malloc io_test_malloc
 #define calloc io_test_calloc
 #define realloc io_test_save_realloc
+#define path_resolve_realpath io_test_realpath
+#define path_resolve_realpath_weak io_test_realpath_weak
 #define filestream_atomic_in_place test_atomic_in_place
 #define filestream_write_file_atomic_synced test_write_atomic_synced
 #ifdef HAVE_THREADS
@@ -160,6 +194,8 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
    io_test_cas((p), (expected), (desired))
 #endif
 #include "../../../save.c"
+#undef path_resolve_realpath
+#undef path_resolve_realpath_weak
 #ifdef HAVE_THREADS
 #undef sthread_create
 #endif
@@ -360,7 +396,7 @@ size_t content_write_target(char *s, size_t len, const char *path)
          && strcspn(path, "/\\") == (size_t)(url - path) + 1)
       return _len;
    /* A resolved name cut to fit names another file: the path as given */
-   if (     path_resolve_realpath(s, len, true)
+   if (     io_test_realpath(s, len, true)
          && (_len = strlen(s)) + 1 >= len)
       _len = strlcpy(s, path, len);
    return _len;
@@ -674,6 +710,15 @@ static struct retro_save_item card_item(const char *id, const char *path)
    return it;
 }
 
+static struct retro_save_item core_item(const char *id, const char *path)
+{
+   struct retro_save_item it = card_item(id, path);
+   it.storage                = RETRO_SAVE_STORAGE_CORE_FILE;
+   it.segments               = NULL;
+   it.num_segments           = 0;
+   return it;
+}
+
 static struct retro_save_item blob_item(const char *id, const char *path)
 {
    struct retro_save_item it;
@@ -799,6 +844,7 @@ static void relaunch(void)
    blob_reregister   = false;
    core_calls_in_set = 0;
    fail_malloc_size  = 0;
+   fail_malloc_after = 0;
    fail_callocs      = false;
    card_seg.data  = card;
    card_seg.size  = sizeof(card);
@@ -2370,7 +2416,7 @@ static void test_left_out_item_gives_back(void)
  * taken: blob_save fails (pass 0, and 3 with saves off), it is over its
  * max_size (1) or empty (2). The failure is logged once, and save RAM is
  * given back at once. Pass 4: an item at the .srm, which a core file
- * item now names, keeps save RAM retired. */
+ * item now names, keeps save RAM retired, its image in the file. */
 static void test_left_out_no_image(void)
 {
    const save_items_state_t *st = save_items_state_get_ptr();
@@ -2398,6 +2444,7 @@ static void test_left_out_no_image(void)
          items[1].segments      = NULL;
          items[1].num_segments  = 0;
          items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+         runloop_st.flags      |= RUNLOOP_FLAG_USE_SRAM;
       }
       register_items(items, 1);
       event_load_save_files(false);
@@ -2434,6 +2481,9 @@ static void test_left_out_no_image(void)
       }
       else if (pass == 4)
       {
+         runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+         CHECK(holds(srm_path, image(), 12),
+               "left_out_no_image: the image not in the core's file");
          put(srm_path, "CORE!!!", 7);
          save_files();
          CHECK(     holds(srm_path, "CORE!!!", 7)
@@ -3664,7 +3714,8 @@ static void test_orphans(void)
 }
 
 /* A card whose folder a core folder item now selects: the card's last
- * image is dropped, logged, and never written over the core's file. */
+ * image is in its file for the core, and never over what the core
+ * writes there. */
 static void test_orphan_core_folder(void)
 {
    char dir[PATH_MAX_LENGTH];
@@ -3677,6 +3728,7 @@ static void test_orphan_core_folder(void)
    fill_pathname_join(dir, dir_s, "cards", sizeof(dir));
    fill_pathname_join(file, dir, "card.bin", sizeof(file));
    start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
    clear_dir(dir);
    path_mkdir(dir);
    put(file, "ABCDEF", 6);
@@ -3694,9 +3746,9 @@ static void test_orphan_core_folder(void)
    core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    w = logged('W', "");
    register_items(core, 1);
-   CHECK(     !save_item_files.num_orphans
-         && logged('W', "") == w + 1 && logged('W', "core-owned") == 1,
-         "orphan_core_folder: kept, or dropped unlogged");
+   CHECK(     !save_item_files.num_orphans && holds(file, "zBCDEF", 6)
+         && logged('W', "") == w,
+         "orphan_core_folder: the last image not in the core's file");
    put(file, "CORE!!!", 7);
    CHECK(save_files() && holds(file, "CORE!!!", 7) && notice_num == 0,
          "orphan_core_folder: written over the core's file");
@@ -3705,6 +3757,7 @@ static void test_orphan_core_folder(void)
    path_rmdir(file);
    clear_dir(dir);
    path_rmdir(dir);
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
 }
 
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -3762,10 +3815,10 @@ static void test_orphan_core_other_case(void)
 #endif
 
 /* A core-owned item registered after the card left, before the card's
- * last image is written: the image is dropped and logged, at the same
- * file (pass 0) or in a folder selecting it (1). Names that differ by
- * case (2, 3) are one file on Windows, two where case keeps them apart,
- * and there the image is written. */
+ * last image is written: the image is in the file for the core, at the
+ * same file (pass 0) or in a folder selecting it (1). Names that differ
+ * by case (2, 3) are one file on Windows, two where case keeps them
+ * apart, and there the image is written at the next save. */
 static void test_orphan_core_after_close(void)
 {
    char dir[PATH_MAX_LENGTH];
@@ -3792,10 +3845,11 @@ static void test_orphan_core_after_close(void)
    fill_pathname_join(other, dir, "card.bin", sizeof(other));
    for (pass = 0; pass < passes; pass++)
    {
-      bool dropped = pass < 2 || !apart;
+      bool taken = pass < 2 || !apart;
       fill_pathname_join(file, dir, pass == 2 ? "Card.bin" : "card.bin",
             sizeof(file));
       start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
       clear_dir(dir);
       path_mkdir(dir);
       put(file, "ABCDEF", 6);
@@ -3817,14 +3871,16 @@ static void test_orphan_core_after_close(void)
       core[0].include       = (pass & 1) ? inc : NULL;
       core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
       register_items(core, 1);
-      if (dropped)
+      CHECK(holds(file, taken ? "zBCDEF" : "ABCDEF", 6),
+            "orphan_core_after: not in the core's file, or in another");
+      if (taken)
          put(file, "CORE!!!", 7);
       save_files();
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
       CHECK(!save_item_files.num_orphans,
             "orphan_core_after: the image still waits");
-      if (dropped)
-         CHECK(     holds(file, "CORE!!!", 7)
-               && logged('W', "core-owned") == 1,
+      if (taken)
+         CHECK(holds(file, "CORE!!!", 7) && !logged('W', "core-owned"),
                "orphan_core_after: written over the core's file");
       else
          CHECK(     holds(file, "zBCDEF", 6)
@@ -3838,11 +3894,14 @@ static void test_orphan_core_after_close(void)
    }
 
    /* The memory a left-out item's image retired: given back, unless its
-    * own file is the core's now */
-   for (pass = 0; pass < 2; pass++)
+    * own file is the core's now; also with the saves off at the
+    * registration (passes 2, 3) */
+   for (pass = 0; pass < 4; pass++)
    {
-      const char *path = pass ? srm_path : a_sav;
+      const char *path = (pass & 1) ? srm_path : a_sav;
       start();
+      if (pass < 2)
+         runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
       legacy_size = 12;
       path_init_savefile_rtc(srm_path);
       items[0]               = buffer_item("srm", path);
@@ -3863,6 +3922,7 @@ static void test_orphan_core_after_close(void)
       core[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
       core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
       register_items(core, 1);
+      runloop_st.flags     &= ~RUNLOOP_FLAG_USE_SRAM;
       put(path, "CORE!!!", 7);
       memset(legacy_ram, 9, 12);
       save_files();
@@ -3870,10 +3930,10 @@ static void test_orphan_core_after_close(void)
       CHECK(holds(path, "CORE!!!", 7),
             "orphan_core_after: the memory's image over the core's file");
       CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
-                  == (pass == 1)
+                  == ((pass & 1) != 0)
             && !logged('W', "reported only now"),
             "orphan_core_after: the memory's retirement");
-      if (!pass)
+      if (!(pass & 1))
          CHECK(holds(srm_path, legacy_ram, 12),
                "orphan_core_after: the memory not given back");
    }
@@ -8899,6 +8959,392 @@ static void wait_stat_held(void)
 }
 #endif
 
+/* What the core saves in a file it took */
+static const unsigned char core_save[6] = {5, 5, 5, 5, 5, 5};
+/* The name it takes card2_path's file by: test_core_takes_by_link() runs
+ * the lanes that read this again */
+static const char *taken_as = card2_path;
+
+/* Copies and recovery files */
+static unsigned kept_files(void)
+{
+   return copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) + recovered();
+}
+
+/* An item at card2_path, autosave off, leaves after a change: its image
+ * waits */
+static void leave_waiting(unsigned char *last)
+{
+   struct retro_save_item items[1];
+   items[0] = card_item("b", card2_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_items_fill(false);
+   event_save_items_ran();
+   card[0]  = 0xa1;
+   memcpy(last, card, sizeof(card));
+   register_items(NULL, 0);
+}
+
+/* The core takes a file an item's last image waits for: the image is in
+ * it before the registration returns, and never lands on what the core
+ * saves there, also once the core's item has left. The item left at an
+ * earlier registration (pass 0) or leaves at this one (1). The image
+ * lands raw on a compressed file (2), and at a name spelled with
+ * another separator (3). */
+static void test_core_takes_waiting(void)
+{
+   char again[PATH_MAX_LENGTH];
+   unsigned char last[6];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   snprintf(again, sizeof(again), "%s//card2.bin", dir_s);
+   for (pass = 0; pass < 4; pass++)
+   {
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+#ifdef HAVE_COMPRESSION
+      if (pass == 2)
+         rzipstream_write_file(card2_path, "ABCDEF", 6);
+#endif
+      if (pass == 1)
+      {
+         items[0] = card_item("b", card2_path);
+         register_items(items, 1);
+         event_load_save_files(false);
+         card[0]  = 0xa1;
+         memcpy(last, card, sizeof(last));
+      }
+      else
+         leave_waiting(last);
+      items[0] = core_item("b", pass == 3 ? again : taken_as);
+      register_items(items, 1);
+      CHECK(holds(card2_path, last, sizeof(last)),
+            "core_takes: not the newest in the file for the core to read");
+      CHECK(!save_item_files.num_orphans && !logged('W', "core-owned"),
+            "core_takes: the image still waits, or was dropped");
+      put(card2_path, core_save, sizeof(core_save));
+      register_items(NULL, 0);
+      save_files();
+      CHECK(holds(card2_path, core_save, sizeof(core_save)),
+            "core_takes: an older image over the core's save");
+      CHECK(!kept_files() && !notice_num,
+            "core_takes: a needless copy or notice");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* As above with the image kept from the file: the saves held (pass 0),
+ * off (1), or the write failing (2). It goes to one recovery file, and
+ * an item that takes the file back is filled from the core's save. */
+static void test_core_takes_unwritten(void)
+{
+   unsigned char last[6];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      leave_waiting(last);
+      if (pass != 1)
+         runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass == 0)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      if (pass == 2)
+         refuse_rename(card2_path);
+      items[0] = core_item("b", taken_as);
+      register_items(items, 1);
+      runloop_st.save_load_hold    = 0;
+      if (pass == 2)
+         refuse_rename(NULL);
+      CHECK(!exists(card2_path), "core_takes_unwritten: written");
+      put(card2_path, core_save, sizeof(core_save));
+      items[0] = card_item("c", card2_path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(!memcmp(card, core_save, sizeof(card)),
+            "core_takes_unwritten: filled from an image older than the file");
+      save_files();
+      save_files();
+      CHECK(     holds(card2_path, core_save, sizeof(core_save))
+            && !save_item_files.num_orphans,
+            "core_takes_unwritten: over the core's save, or still waiting");
+      CHECK(     kept_files() == 1
+            && holding(BACKUPS, last, sizeof(last))
+               + holding("cfg/recovery", last, sizeof(last)) == 1,
+            "core_takes_unwritten: not in one recovery file");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* An image the game never changed makes no file, copy or notice, with
+ * the saves held (passes 1 and 2), and with a file of its bytes (2). */
+static void test_core_takes_untouched(void)
+{
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass == 2)
+         put(card2_path, "ABCDEF", 6);
+      items[0] = card_item("b", card2_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_ran();
+      register_items(NULL, 0);
+      if (pass)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      items[0] = core_item("b", taken_as);
+      register_items(items, 1);
+      runloop_st.save_load_hold    = 0;
+      CHECK(pass == 2 ? holds(card2_path, "ABCDEF", 6)
+            : !exists(card2_path), "core_takes_untouched: a file made");
+      put(card2_path, core_save, sizeof(core_save));
+      save_files();
+      CHECK(     holds(card2_path, core_save, sizeof(core_save))
+            && !save_item_files.num_orphans && !kept_files() && !notice_num,
+            "core_takes_untouched: a needless file or notice");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* Another program wrote the file since: its save is copied, as before
+ * any write, and the image lands. */
+static void test_core_takes_changed_elsewhere(void)
+{
+   unsigned char last[6];
+   struct retro_save_item items[1];
+
+   start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   put(card2_path, "ABCDEF", 6);
+   leave_waiting(last);
+   put(card2_path, "elsewhere", 9);
+   items[0] = core_item("b", taken_as);
+   register_items(items, 1);
+   CHECK(     holds(card2_path, last, sizeof(last))
+         && copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0) == 1
+         && holding(BACKUPS, "elsewhere", 9) == 1 && kept_files() == 1,
+         "core_takes_changed: not in the file, or the other save not kept");
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+
+/* A blob refused the image waiting for its file (pass 0) or the file
+ * itself (1), which owes a copy before its next write: it is made
+ * before the core, which writes the file next, takes it. What the file
+ * owes for another reason (2) is not. */
+static void test_core_takes_refused(void)
+{
+   unsigned char last[6];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass)
+      {
+         memcpy(last, "ABCDEF", sizeof(last));
+         put(card2_path, last, sizeof(last));
+      }
+      else
+         leave_waiting(last);
+      blob_refuse = true;
+      items[0]    = blob_item("c", card2_path);
+      register_items(items, 1);
+      if (pass)
+         event_load_save_files(false);
+      else
+         event_save_items_fill(false);
+      blob_refuse = false;
+      CHECK(notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+            "core_takes_refused: not refused");
+      if (pass == 2)
+         save_file_owe(save_file_at(card2_path), SAVE_BACKUP_NOT_LOADED);
+      items[0]    = core_item("c", taken_as);
+      register_items(items, 1);
+      CHECK(     holds(card2_path, last, sizeof(last))
+            && !save_item_files.num_orphans,
+            "core_takes_refused: not in the file for the core to read");
+      CHECK(pass != 2 || (retro_atomic_load_acquire_int(
+                  &save_file_at(card2_path)->owed)
+               & (1 << SAVE_BACKUP_NOT_LOADED)),
+            "core_takes_refused: another copy made too");
+      put(card2_path, core_save, sizeof(core_save));
+      register_items(items, 1);
+      save_files();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1
+            && holding(BACKUPS, last, sizeof(last)) == 1
+            && kept_files() == 1, "core_takes_refused: not copied once");
+      CHECK(holds(card2_path, core_save, sizeof(core_save)),
+            "core_takes_refused: over the core's save");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* Save RAM's item left, and its file already holds its last image, which
+ * owes that file a copy before the memory given back writes there. The
+ * core takes the file while the saves are held and writes it first: the
+ * image goes to one recovery file. */
+static void test_core_takes_owed(void)
+{
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   legacy_size       = 12;
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_items_ran();
+   wram[0] = 1;
+   memcpy(last, image(), 12);
+   register_items(NULL, 0);
+   put(srm_path, last, 12);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   items[0]               = core_item("c", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   runloop_st.save_load_hold = 0;
+   put(srm_path, core_save, sizeof(core_save));
+   save_files();
+   CHECK(holds(srm_path, core_save, sizeof(core_save)),
+         "core_takes_owed: over the core's save");
+   CHECK(     kept_files() == 1
+         && holding(BACKUPS, last, 12)
+            + holding("cfg/recovery", last, 12) == 1,
+         "core_takes_owed: the image not in one recovery file");
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+
+/* An item takes save RAM whose bytes are no newer than the .srm: from
+ * loaded() while the content loads (pass 0), from inside a state load
+ * whose save RAM is put back after it (1), or save RAM that had no size
+ * at the load (2). The core takes the .srm (kind 0), or the frontend
+ * fills an item from it (1), or from it as an earlier name (2). The
+ * .srm keeps the save, and nothing else is made. */
+static void test_core_takes_older_memory(void)
+{
+   const char *legacy[2];
+   struct retro_save_item items[2];
+   unsigned pass, kind;
+
+   legacy[0] = srm_path;
+   legacy[1] = NULL;
+   for (pass = 0; pass < 3; pass++)
+      for (kind = 0; kind < 3; kind++)
+      {
+         const char *save  = pass == 1 ? "NEWEST-SAVE!" : "ABCDEFGHIJKL";
+         start();
+         runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+         legacy_size       = pass == 2 ? 0 : 12;
+         path_init_savefile_rtc(srm_path);
+         put(srm_path, "ABCDEFGHIJKL", 12);
+         items[0]               = card_item("b", card2_path);
+         items[1]               = kind == 0 ? core_item("c", srm_path)
+                                : buffer_item("srm",
+                                     kind == 1 ? srm_path : a_sav);
+         items[1].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+         if (kind == 2)
+            items[1].legacy_paths = legacy;
+         if (pass == 0)
+         {
+            register_items(items, 1);
+            rereg_items       = items;
+            rereg_n           = 2;
+            loaded_reregister = true;
+         }
+         event_load_save_files(false);
+         if (pass)
+            runloop_st.core_frames++;
+         if (pass == 1)
+         {
+            memcpy(legacy_ram, save, 12);
+            save_files();
+            event_save_items_back_begin(true);
+            event_flush_save_items(true, false,
+                  1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+            event_save_items_back_take();
+            memcpy(legacy_ram, "STATE-OLDER!", 12);
+            register_items(items, 2);
+            memcpy(legacy_ram, save, 12);
+            event_save_items_back_put(true);
+         }
+         else if (pass == 2)
+         {
+            memset(legacy_ram, 0xff, sizeof(legacy_ram));
+            legacy_size = 12;
+            register_items(items, 2);
+         }
+         event_save_items_fill(false);
+         CHECK(holds(srm_path, save, 12),
+               "core_takes_older: the save written over");
+         CHECK(!kind || !memcmp(image(), save, 12),
+               "core_takes_older: the item not filled from the save");
+         CHECK(!kept_files() && !notice_num,
+               "core_takes_older: a needless copy or notice");
+         runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      }
+   relaunch();
+}
+
+/* Loading off: save RAM that has a size at the load and none at the
+ * close was not erased by the game. */
+static void test_not_loaded_unsized_close(void)
+{
+   start();
+   legacy_size = 12;
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, "ABCDEFGHIJKL", 12);
+   event_load_save_files(true);
+   legacy_size = 0;
+   save_files();
+   CHECK(holds(srm_path, "ABCDEFGHIJKL", 12) && !kept_files(),
+         "not_loaded_unsized: the save emptied");
+   relaunch();
+}
+
+/* The core registers from inside blob_load(), which reads the image
+ * waiting for the file it takes. */
+static void test_core_takes_in_blob_load(void)
+{
+   unsigned char last[6];
+   struct retro_save_item items[1], again[1];
+
+   start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   leave_waiting(last);
+   items[0]        = blob_item("b", card2_path);
+   again[0]        = core_item("b", taken_as);
+   register_items(items, 1);
+   rereg_items     = again;
+   rereg_n         = 1;
+   blob_reregister = true;
+   event_save_items_fill(false);
+   CHECK(     blob_len == sizeof(last)
+         && !memcmp(blob_state, last, sizeof(last))
+         && holds(card2_path, last, sizeof(last))
+         && !save_item_files.num_orphans,
+         "core_takes_blob: not read whole, or not in its file");
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+
 static void upper(char *s)
 {
    for (; *s; s++)
@@ -13390,6 +13836,139 @@ static void retired_release(void)
    worker_rename(NULL, 0);
 }
 
+static void rename_let_go(void)
+{
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+}
+
+/* The core takes a file an item's writer, held at its rename until the
+ * registration waits for it, still writes: the newest image is in it
+ * before the registration returns, and none lands on what the core saves
+ * there. The item left at an earlier registration (pass 0), also with
+ * the saves held at this one (1), or leaves at this one, changed since
+ * the writer's image (2); or it came back meanwhile, changed, and left
+ * again, its image waiting behind the writer (3). */
+static void test_core_takes_from_writer(void)
+{
+   unsigned char newest[6];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 4; pass++)
+   {
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      items[0]          = card_item("b", card2_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      worker_rename(card2_path, 2);
+      card[0]           = 7;
+      if (pass == 2)
+      {
+         autosave_lock();
+         autosave_unlock();
+      }
+      else
+         register_items(NULL, 0);
+      wait_rename_held();
+      if (pass == 1)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      if (pass == 3)
+      {
+         register_items(items, 1);
+         event_save_items_fill(false);
+      }
+      if (pass > 1)
+         card[0]        = 8;
+      memcpy(newest, card, sizeof(newest));
+      if (pass == 3)
+         register_items(NULL, 0);
+      items[0]          = core_item("b", taken_as);
+      join_before       = rename_let_go;
+      register_items(items, 1);
+      join_before       = NULL;
+      runloop_st.save_load_hold = 0;
+      CHECK(holds(card2_path, newest, sizeof(newest)),
+            "core_takes_writer: not the newest in the file for the core");
+      put(card2_path, core_save, sizeof(core_save));
+      retired_release();
+      save_files();
+      CHECK(holds(card2_path, core_save, sizeof(core_save)),
+            "core_takes_writer: an older image over the core's save");
+      CHECK(!kept_files() && !notice_num,
+            "core_takes_writer: a needless copy or notice");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* A set dropped and registered again frames later, while the item's
+ * writer still writes its last image, which save RAM holds too: no copy
+ * is kept of it. */
+static void test_item_back_beside_writer(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   legacy_size       = 12;
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   memcpy(legacy_ram, image(), 12);
+   register_items(NULL, 0);
+   wait_rename_held();
+   runloop_st.core_frames += 3;
+   register_items(items, 1);
+   CHECK(!kept_files() && !notice_num,
+         "item_back_beside_writer: a needless copy or notice");
+   retired_release();
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+
+/* As test_core_takes_in_blob_load(), reading a writer's last image */
+static void test_core_takes_in_final_load(void)
+{
+   unsigned char last[6];
+   struct retro_save_item items[1], again[1];
+
+   start();
+   items[0]        = card_item("b", card2_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(card2_path, 2);
+   card[0]         = 7;
+   memcpy(last, card, sizeof(last));
+   register_items(NULL, 0);
+   wait_rename_held();
+   items[0]        = blob_item("b", card2_path);
+   again[0]        = core_item("b", taken_as);
+   register_items(items, 1);
+   rereg_items     = again;
+   rereg_n         = 1;
+   blob_reregister = true;
+   join_before     = rename_let_go;
+   event_save_items_fill(false);
+   join_before     = NULL;
+   CHECK(     blob_len == sizeof(last)
+         && !memcmp(blob_state, last, sizeof(last))
+         && holds(card2_path, last, sizeof(last)),
+         "core_takes_final: not read whole, or not in its file");
+   retired_release();
+   relaunch();
+}
+
 /* An item filled from its file's retired writer's last image: the
  * first cap of its next worker backs that image up. */
 static void test_settle_cap_backup_took_image(void)
@@ -15297,9 +15876,10 @@ static void test_given_back_autosave(void)
    retired_release();
    CHECK(holds(srm_path, last, 12),
          "given_back_autosave: the last image not written");
-   /* Busy: written once it settles */
-   capture(r);
-   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   autosave_check();
+   r = autosave_state.list[0];
+   wait_requested(r);
+   r->interval = 0;
    capture(r);
    CHECK(holds(srm_path, legacy_ram, 12) && !errors(),
          "given_back_autosave: save RAM not written after");
@@ -26463,6 +27043,684 @@ static void test_given_back_close(void)
 
 #endif
 
+/* @name made a link to @to; false, said, where there are none */
+static bool link_make(const char *to, const char *name)
+{
+#ifdef _WIN32
+   (void)to;
+   (void)name;
+   puts("[skip] a lane with a symbolic link: none made on Windows");
+   return false;
+#else
+   bool made;
+   filestream_delete(name);
+   made = symlink(to, name) == 0;
+   CHECK(made, "no symbolic link made");
+   return made;
+#endif
+}
+
+/* A link to the save folder, outside it, and @file by it */
+static bool link_folder(char *link, char *name, const char *file, size_t len)
+{
+   path_mkdir("cfg");
+   strlcpy(link, dir_s, len);
+   path_basedir(link);
+   strlcat(link, "cfg/link", len);
+   fill_pathname_join(name, link, file, len);
+   return link_make(dir_s, link);
+}
+
+/* An item takes the file a card left by another name of it: a link to
+ * the file (passes 0, 1) or to its folder, with no file there yet (2, 3).
+ * The card's last image waits, or its writer is at the rename (1, 3). The
+ * card itself goes on from that image; the core finds it in the file, and
+ * no older one lands on what it saves. */
+static void test_taken_by_link(bool core)
+{
+   static const unsigned char first[6]  = {1, 0, 0, 0, 0, 0};
+   static const unsigned char newest[6] = {1, 7, 0, 0, 0, 0};
+   static const unsigned char played[6] = {1, 7, 9, 0, 0, 0};
+   char link[PATH_MAX_LENGTH];
+   char by_dir[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 4; pass++)
+   {
+      bool slow        = (pass & 1) != 0;
+      const char *name = pass < 2 ? b_sav : by_dir;
+#ifndef HAVE_THREADS
+      if (slow)
+         continue;
+#endif
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass < 2)
+         put(a_sav, first, sizeof(first));
+      if (!(pass < 2 ? link_make(a_sav, b_sav)
+            : link_folder(link, by_dir, "a.sav", sizeof(link))))
+         break;
+      items[0] = card_item("card", a_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_ran();
+#ifdef HAVE_THREADS
+      if (slow && !start_autosave(false))
+         return;
+      if (slow)
+         worker_rename(a_sav, 2);
+#endif
+      memcpy(card, newest, sizeof(card));
+#ifdef HAVE_THREADS
+      if (slow)
+      {
+         autosave_lock();
+         autosave_unlock();
+         wait_rename_held();
+         join_before = rename_let_go;
+      }
+#endif
+      items[0] = core ? core_item("card", name) : card_item("card", name);
+      register_items(items, 1);
+#ifdef HAVE_THREADS
+      join_before = NULL;
+#endif
+      if (core)
+      {
+         CHECK(holds(a_sav, newest, sizeof(newest)),
+               "taken_by_link: not the newest in the file for the core");
+         put(name, core_save, sizeof(core_save));
+      }
+      else
+      {
+         memset(card, 0, sizeof(card));
+         event_save_items_fill(false);
+         CHECK(!memcmp(card, newest, sizeof(newest)),
+               "taken_by_link: not filled from the newest image");
+         memcpy(card, played, sizeof(card));
+      }
+#ifdef HAVE_THREADS
+      if (slow)
+         retired_release();
+#endif
+      save_files();
+#ifdef HAVE_THREADS
+      autosave_deinit();
+#endif
+      save_files();
+      CHECK(holds(a_sav, core ? core_save : played, sizeof(played)),
+            "taken_by_link: not the last save in the file");
+      CHECK(!kept_files() && !notice_num,
+            "taken_by_link: a needless copy or notice");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      filestream_delete(pass < 2 ? b_sav : link);
+   }
+   relaunch();
+}
+
+/* As test_core_takes_unwritten(), the card taking its own file by a link:
+ * filled from the file, with its last image in one recovery file */
+static void test_link_unwritten(void)
+{
+   static const unsigned char first[6]  = {1, 0, 0, 0, 0, 0};
+   static const unsigned char newest[6] = {1, 7, 0, 0, 0, 0};
+   static const unsigned char played[6] = {1, 0, 9, 0, 0, 0};
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      put(a_sav, first, sizeof(first));
+      if (!link_make(a_sav, b_sav))
+         break;
+      items[0] = card_item("card", a_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_ran();
+      memcpy(card, newest, sizeof(card));
+      if (pass != 1)
+         runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass == 0)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      if (pass == 2)
+         refuse_rename(a_sav);
+      items[0] = card_item("card", b_sav);
+      register_items(items, 1);
+      runloop_st.save_load_hold    = 0;
+      if (pass == 2)
+         refuse_rename(NULL);
+      event_save_items_fill(false);
+      CHECK(!memcmp(card, first, sizeof(first)),
+            "link_unwritten: not filled from the file");
+      memcpy(card, played, sizeof(card));
+      save_files();
+      save_files();
+      CHECK(     holds(a_sav, played, sizeof(played))
+            && !save_item_files.num_orphans,
+            "link_unwritten: over the card's save, or still waiting");
+      CHECK(     kept_files() == 1
+            && holding(BACKUPS, newest, sizeof(newest))
+               + holding("cfg/recovery", newest, sizeof(newest)) == 1,
+            "link_unwritten: not in one recovery file");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      filestream_delete(b_sav);
+   }
+   relaunch();
+}
+
+/* A core folder that is a link to the card's */
+static void test_link_core_folder(void)
+{
+   static const char *const inc[] = {"*.bin", NULL};
+   char link[PATH_MAX_LENGTH];
+   char name[PATH_MAX_LENGTH];
+   unsigned char last[6];
+   struct retro_save_item items[1];
+
+   start();
+   if (!link_folder(link, name, "card2.bin", sizeof(link)))
+      return;
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   leave_waiting(last);
+   items[0]          = core_item("cards", link);
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[0].include  = inc;
+   register_items(items, 1);
+   CHECK(holds(card2_path, last, sizeof(last)),
+         "link_core_folder: not in the file for the core");
+   put(name, core_save, sizeof(core_save));
+   save_files();
+   CHECK(     holds(card2_path, core_save, sizeof(core_save))
+         && !kept_files() && !notice_num,
+         "link_core_folder: over the core's save, or a copy or notice");
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   filestream_delete(link);
+   relaunch();
+}
+
+/* The card's file taken from loaded(), during the content load: by its own
+ * name (passes 0, 1) or a link to it (2, 3), by the core (1, 3) or the
+ * card. The save it was filled from stays, and is what is read. */
+static void test_taken_in_loaded(void)
+{
+   struct retro_save_item items[1], again[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 4; pass++)
+   {
+      const char *name = pass & 2 ? b_sav : a_sav;
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      put(a_sav, "FIRST!", 6);
+      if ((pass & 2) && !link_make(a_sav, b_sav))
+         break;
+      legacy_size       = 12;
+      path_init_savefile_rtc(srm_path);
+      put(srm_path, "ABCDEFGHIJKL", 12);
+      items[0]          = card_item("card", a_sav);
+      again[0]          = pass & 1 ? core_item("card", name)
+                                   : card_item("card", name);
+      rereg_items       = again;
+      rereg_n           = 1;
+      loaded_reregister = true;
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_fill(false);
+      CHECK(!loaded_reregister && !memcmp(card, "FIRST!", 6),
+            "taken_in_loaded: not filled from the file");
+      save_files();
+      CHECK(     holds(a_sav, "FIRST!", 6)
+            && holds(srm_path, "ABCDEFGHIJKL", 12)
+            && !kept_files() && !notice_num,
+            "taken_in_loaded: a save changed, or a copy or notice");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      filestream_delete(b_sav);
+   }
+   relaunch();
+}
+
+/* As above from retro_unserialize(), the state's older bytes being in the
+ * card by then: the newest save is in one place, its file or a copy or a
+ * recovery file, whichever name takes it, and the card goes on from its
+ * file. It leaves in the load, or before it, its write refused (4 to 7). */
+static void test_taken_in_unserialize(void)
+{
+   static const unsigned char newest[6] = {1, 7, 0, 0, 0, 0};
+   static const unsigned char state[6]  = {1, 2, 0, 0, 0, 0};
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 8; pass++)
+   {
+      const char *name = pass & 2 ? b_sav : a_sav;
+      bool left        = pass >= 4;
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      put(a_sav, "FIRST!", 6);
+      if ((pass & 2) && !link_make(a_sav, b_sav))
+         break;
+      items[0] = card_item("card", a_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_ran();
+      memcpy(card, newest, sizeof(card));
+      if (left)
+      {
+         register_items(NULL, 0);
+         refuse_rename(a_sav);
+      }
+      event_save_items_back_begin(true);
+      event_flush_save_items(true, RETRO_SAVE_COMPRESSION_OFF,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      event_save_items_back_take();
+      refuse_rename(NULL);
+      memcpy(card, state, sizeof(card));
+      items[0] = pass & 1 ? core_item("card", name) : card_item("card", name);
+      register_items(items, 1);
+      event_save_items_back_put(true);
+      event_save_items_fill(false);
+      CHECK(  holds(a_sav, newest, sizeof(newest))
+            + holding(BACKUPS, newest, sizeof(newest))
+            + holding("cfg/recovery", newest, sizeof(newest)) == 1,
+            "taken_in_unserialize: the newest save not in one place");
+      /* Pass 0: the same card, at its file, as it was */
+      CHECK(!pass || (pass & 1) || holds(a_sav, card, sizeof(card)),
+            "taken_in_unserialize: not filled from the file");
+      CHECK(kept_files() == (pass ? 1 : 0),
+            "taken_in_unserialize: a needless copy");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      filestream_delete(b_sav);
+   }
+   relaunch();
+}
+
+/* A name is resolved only at a registration that takes a new one while an
+ * image waits: once each */
+/* An item at the .srm by a link, registered before the save file list is
+ * made (pass 0) or after the load (1), the memory never named: the item's
+ * save is the one in the file. Once it left, the memory goes over it with
+ * a copy kept. A core's folder that holds the .srm by a link leaves it to
+ * the memory (2). */
+static void test_slot_linked(void)
+{
+   static const unsigned char mine[6] = {5, 6, 7, 8, 9, 1};
+   unsigned char last[6];
+   char link[PATH_MAX_LENGTH];
+   char name[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      if (!link_folder(link, name, "game.srm", sizeof(link)))
+         break;
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      legacy_size       = 12;
+      put(srm_path, "FIRST!", 6);
+      items[0]          = card_item("card", name);
+      if (pass == 2)
+      {
+         items[0]         = core_item("cards", link);
+         items[0].storage = RETRO_SAVE_STORAGE_CORE_FOLDER;
+      }
+      if (pass != 1)
+         register_items(items, 1);
+      path_init_savefile_rtc(srm_path);
+      event_load_save_files(false);
+      event_save_items_ran();
+      if (pass == 1)
+      {
+         register_items(items, 1);
+         event_save_items_fill(false);
+      }
+      CHECK(pass == 2 || !memcmp(card, "FIRST!", 6),
+            "slot_linked: not filled from the .srm");
+      memcpy(card, mine, sizeof(card));
+      legacy_ram[0]     = 9;
+      save_files();
+      CHECK(holds(srm_path, pass == 2 ? legacy_ram : mine,
+               pass == 2 ? 12 : sizeof(mine)),
+            "slot_linked: not the save of the file's owner");
+      save_files();
+      CHECK(holds(srm_path, pass == 2 ? legacy_ram : mine,
+               pass == 2 ? 12 : sizeof(mine)) && !kept_files()
+            && !notice_num,
+            "slot_linked: written over later, or a copy or notice");
+      if (pass != 2)
+      {
+         card[0]        = 6;
+         memcpy(last, card, sizeof(last));
+         register_items(NULL, 0);
+         legacy_ram[0]  = 10;
+         save_files();
+         CHECK(holds(srm_path, legacy_ram, 12),
+               "slot_linked: the memory given back is not saved");
+         CHECK(holding(BACKUPS, last, sizeof(last))
+                  + holding("cfg/recovery", last, sizeof(last)) == 1,
+               "slot_linked: not one copy of the item's last save");
+      }
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      filestream_delete(link);
+   }
+   relaunch();
+}
+
+/* A close: the save of the files, retro_unload_game(), where the core
+ * writes @data to @path itself unless NULL, and the last write */
+static void close_content(const char *path, const void *data, unsigned len)
+{
+#ifdef HAVE_THREADS
+   autosave_deinit();
+#endif
+   save_files();
+   event_save_items_unloading(true, false);
+   if (path)
+      put(path, data, len);
+   event_save_items_final(true, false, false);
+}
+
+/* Content whose .srm, or .rtc with @rtc, an item has: by its own name, or
+ * by a link with @linked. No item names the memory, which the core reports
+ * only after the load, blank (@when 0), by the load but after the
+ * registration (1), or first (2); at 3 the item comes after the load.
+ * The memory, or NULL where no link can be made; @path is its file. */
+static unsigned char *slot_kept_start(bool rtc, bool linked, unsigned when,
+      char *path)
+{
+   static char link[PATH_MAX_LENGTH];
+   static char name[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned char *mem = rtc ? rtc_ram : legacy_ram;
+   size_t len         = rtc ? sizeof(rtc_ram) : 12;
+
+   start();
+   strlcpy(path, srm_path, PATH_MAX_LENGTH);
+   if (rtc)
+   {
+      path_remove_extension(path);
+      strlcat(path, ".rtc", PATH_MAX_LENGTH);
+   }
+   strlcpy(name, path, sizeof(name));
+   if (linked && !link_folder(link, name, path_basename(path), sizeof(link)))
+      return NULL;
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   legacy_size       = 12;
+   no_ram            = rtc || when < 2;
+   late_rtc          = rtc && when >= 2;
+   put(path, "ABCDEFGHIJKL", (unsigned)len);
+   path_init_savefile_rtc(srm_path);
+   items[0]          = buffer_item("b", name);
+   if (when != 3)
+      register_items(items, 1);
+   if (when)
+   {
+      no_ram         = rtc;
+      late_rtc       = rtc;
+   }
+   event_load_save_files(false);
+   event_save_items_ran();
+   no_ram            = rtc;
+   late_rtc          = rtc;
+   if (when == 3)
+   {
+      register_items(items, 1);
+      event_save_items_fill(false);
+   }
+   else if (!when)
+      memset(mem, 0, len);
+   CHECK(!when || !memcmp(mem, "ABCDEFGHIJKL", len),
+         "slot_kept: not loaded");
+   return mem;
+}
+
+static void slot_kept_end(void)
+{
+   char link[PATH_MAX_LENGTH];
+   relaunch();
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   strlcpy(link, dir_s, sizeof(link));
+   path_basedir(link);
+   strlcat(link, "cfg/link", sizeof(link));
+   filestream_delete(link);
+}
+
+/* A LOAD_FILES that reads nothing, loading being off (pass 1) or the file
+ * gone (2), leaves what was played to be recovered */
+static void test_slot_kept_load_files(void)
+{
+   char path[PATH_MAX_LENGTH];
+   unsigned pass;
+   for (pass = 0; pass < 6; pass++)
+   {
+      unsigned char now[12];
+      if (!slot_kept_start(false, pass >= 3, 1, path))
+         return;
+      legacy_ram[0] = 9;
+      memcpy(now, legacy_ram, 12);
+      if (pass % 3 == 1)
+         event_load_save_files(true);
+      else if (pass % 3 == 2)
+      {
+         filestream_delete(srm_path);
+         event_load_save_files(false);
+      }
+      close_content(NULL, NULL, 0);
+      CHECK(     holding(BACKUPS, now, 12) + holding("cfg/recovery", now, 12)
+               == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "slot_kept_load_files: what was played is lost");
+      slot_kept_end();
+   }
+}
+
+/* The item's own last image goes to a recovery file too, as no copy of
+ * its file can be made (pass 0), nor at first with other bytes than the
+ * memory (1), or as the write fails (2): neither takes the other's place */
+static void test_slot_kept_beside(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(other, sizeof(other), 0xd0);
+   for (pass = 0; pass < 6; pass++)
+   {
+      start();
+      path_mkdir(BLK);
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      no_ram      = true;
+      legacy_size = 12;
+      put(blk_srm, file, sizeof(file));
+      path_init_savefile_rtc(blk_srm);
+      items[0]    = buffer_item("b", blk_srm);
+      if (pass >= 3)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_ran();
+      no_ram      = false;
+      if (pass % 3 == 2)
+         refuse_rename(blk_srm);
+      else
+      {
+         put(blk_srm, other, sizeof(other));
+         block_copies(true);
+      }
+      wram[0]     = 1;
+      memcpy(legacy_ram, image(), 12);
+      if (pass % 3 == 0)
+         save_unsynced();
+      legacy_ram[1] ^= 0x55;
+      wram[2]     = 3;
+      close_content(NULL, NULL, 0);
+      CHECK(     holding("cfg/recovery", image(), 12)
+                  + holding(BLK "/backups", image(), 12)
+            && holding("cfg/recovery", legacy_ram, 12)
+                  + holding(BLK "/backups", legacy_ram, 12),
+            "slot_kept_beside: the item's or the memory's image lost");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED), "slot_kept_beside: not told");
+      refuse_rename(NULL);
+      block_copies(false);
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* Saves off (pass 0, 1): the item's image and that memory go to a file
+ * each, once, also when a save retired the memory before (1). Held (2),
+ * or before the first frame (3), neither does. */
+static void test_slot_kept_saves_off(void)
+{
+   char path[PATH_MAX_LENGTH];
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned want = pass < 2 ? 1 : 0;
+      if (!slot_kept_start(false, false, 1, path))
+         return;
+      if (pass == 1)
+         save_files();
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+      if (pass < 2)
+         event_seed_recovered_save_files();
+      else if (pass == 2)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      wram[0]           = 0x51;
+      legacy_ram[0]     = 9;
+      event_recover_save_files(true);
+      event_save_items_unloading(pass == 2, pass != 2);
+      event_save_items_final(pass == 2, false, pass != 2);
+      runloop_st.save_load_hold = 0;
+      CHECK(     holding("cfg/recovery", image(), 12) == want
+            && holding("cfg/recovery", legacy_ram, 12) == want
+            && recovered() == 2 * want && !holding(BACKUPS, legacy_ram, 12)
+            && !holds(path, legacy_ram, 12) && !holds(path, image(), 12),
+            "slot_kept_saves_off: not a file each, or a needless one");
+      slot_kept_end();
+   }
+}
+
+/* No memory to look for the link at the registration, from each of its
+ * names in turn, the item's and the slot's: the next finds it, so save RAM
+ * is not written over the core's own save */
+static void test_slot_link_no_memory(void)
+{
+   char link[PATH_MAX_LENGTH];
+   char name[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+   unsigned left = 0;
+   for (pass = 0; !left; pass++)
+   {
+      start();
+      if (!link_folder(link, name, "game.srm", sizeof(link)))
+         return;
+      runloop_st.flags     |= RUNLOOP_FLAG_USE_SRAM;
+      legacy_size           = 12;
+      put(srm_path, "ABCDEFGHIJKL", 12);
+      path_init_savefile_rtc(srm_path);
+      event_load_save_files(false);
+      items[0]              = card_item("c", name);
+      items[0].storage      = RETRO_SAVE_STORAGE_CORE_FILE;
+      items[0].segments     = NULL;
+      items[0].num_segments = 0;
+      fail_malloc_after     = pass;
+      fail_malloc_size      = PATH_MAX_LENGTH;
+      register_items(items, 1);
+      left                  = fail_malloc_after;
+      fail_malloc_size      = 0;
+      register_items(items, 1);
+      put(srm_path, "CORECORECORE", 12);
+      legacy_ram[0]         = 9;
+      save_files();
+      CHECK(holds(srm_path, "CORECORECORE", 12),
+            "slot_link_no_memory: save RAM written over the core's save");
+      slot_kept_end();
+   }
+   CHECK(pass > 2, "slot_link_no_memory: the slot's name not looked up");
+}
+
+/* A list made anew holds other files: the item's link is looked for again,
+ * and is not that of the slot now in its place */
+static void test_slot_link_new_list(void)
+{
+   char link[PATH_MAX_LENGTH];
+   char name[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      if (!link_folder(link, name, "game.srm", sizeof(link)))
+         return;
+      fill_pathname_join(other, dir_s, "other.srm", sizeof(other));
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      legacy_size       = 12;
+      path_init_savefile_rtc(pass ? other : srm_path);
+      items[0]          = buffer_item("b", name);
+      register_items(items, 1);
+      path_deinit_savefile();
+      path_init_savefile_new();
+      path_init_savefile_rtc(pass ? srm_path : other);
+      event_load_save_files(false);
+      wram[0]           = 5;
+      legacy_ram[0]     = 9;
+      save_files();
+      CHECK(holds(srm_path, image(), 12),
+            "slot_link_new_list: the item's file is not the item's");
+      CHECK(pass || holds(other, legacy_ram, 12),
+            "slot_link_new_list: the new slot not written");
+      slot_kept_end();
+   }
+}
+
+/* The last image of a netplay session's item, whose folder the first
+ * write makes, is in the file for a core that names it by a link */
+static void test_session_folder_linked(void)
+{
+   static const unsigned char newest[6] = {1, 7, 0, 0, 0, 0};
+   static const char *const file        = ".netplay/outside/0badf00d/x.sav";
+   char link[PATH_MAX_LENGTH];
+   char name[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   if (!link_folder(link, name, file, sizeof(link)))
+      return;
+   fill_pathname_join(path, dir_s, file, sizeof(path));
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   items[0]          = card_item("card", path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_items_ran();
+   memcpy(card, newest, sizeof(card));
+   items[0]          = core_item("card", name);
+   register_items(items, 1);
+   CHECK(holds(path, newest, sizeof(newest)),
+         "session_folder: the last image not in the file for the core");
+   put(name, core_save, sizeof(core_save));
+   save_files();
+   CHECK(     holds(path, core_save, sizeof(core_save))
+         && !kept_files() && !notice_num,
+         "session_folder: over the core's save, or a copy or notice");
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   filestream_delete(path);
+   while (strlen(path) > strlen(dir_s) + 1)
+   {
+      path_rmdir(path);
+      path_parent_dir(path, strlen(path));
+      path[strlen(path) - 1] = '\0';
+   }
+   filestream_delete(link);
+   relaunch();
+}
+
 static void test_set_home(const char *home)
 {
 #ifdef _WIN32
@@ -26499,6 +27757,68 @@ static void test_session_name_home(void)
    free(path[1]);
 }
 
+static void test_names_resolved(void)
+{
+   struct retro_save_item items[2];
+
+   start();
+   put(a_sav, "FIRST!", 6);
+   put(b_sav, "SECOND", 6);
+   items[0] = card_item("card", a_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   resolves = 0;
+   items[1] = core_item("core", card2_path);
+   register_items(items, 2);
+   CHECK(!resolves, "names_resolved: with nothing waiting");
+   items[0].path = b_sav;
+   register_items(items, 2);
+   CHECK(resolves == 2 && save_item_files.num_orphans == 1,
+         "names_resolved: not once for the card and its new name");
+   resolves = 0;
+   register_items(items, 2);
+   event_save_items_fill(false);
+   CHECK(!resolves && !memcmp(card, "SECOND", 6),
+         "names_resolved: with no new name, or in a fill");
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0] = card_item("card", a_sav);
+   register_items(items, 2);
+   event_load_save_files(false);
+   resolves = 0;
+   register_items(items, 2);
+   CHECK(!save_item_slot_held(0) && !resolves,
+         "names_resolved: again for the .srm");
+   relaunch();
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+/* Two files whose names differ by case: with the saves held as the core
+ * takes one, the other's image still reaches its own file */
+static void test_other_case_held(void)
+{
+   char other[PATH_MAX_LENGTH];
+   unsigned char last[6];
+   struct retro_save_item items[1];
+
+   fill_pathname_join(other, dir_s, "CARD2.BIN", sizeof(other));
+   start();
+   runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+   put(other, "OTHER", 5);
+   leave_waiting(last);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   items[0]                  = core_item("core", other);
+   register_items(items, 1);
+   runloop_st.save_load_hold = 0;
+   save_files();
+   CHECK(     holds(card2_path, last, sizeof(last))
+         && holds(other, "OTHER", 5) && !kept_files() && !notice_num,
+         "other_case_held: not in its own file, or a copy or notice");
+   runloop_st.flags         &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+#endif
 
 int main(void)
 {
@@ -26609,6 +27929,15 @@ int main(void)
    test_orphan_core_other_case();
 #endif
    test_orphan_core_after_close();
+   test_core_takes_waiting();
+   test_core_takes_unwritten();
+   test_core_takes_untouched();
+   test_core_takes_changed_elsewhere();
+   test_core_takes_refused();
+   test_core_takes_owed();
+   test_core_takes_older_memory();
+   test_not_loaded_unsized_close();
+   test_core_takes_in_blob_load();
    test_late_fill();
    test_orphan_no_memory();
    test_orphan_waits_for_copy();
@@ -26782,6 +28111,9 @@ int main(void)
    test_start_late_unwritten();
    test_item_save_files_mid_worker_write();
    test_item_writer_retired_at_set();
+   test_core_takes_from_writer();
+   test_item_back_beside_writer();
+   test_core_takes_in_final_load();
    test_item_worker_flush();
    test_fill_beside_flush();
    test_refused_final_progress();
@@ -27018,7 +28350,24 @@ int main(void)
    test_close_orphan_and_record_owe_copy();
    test_given_back_close();
 #endif
+   test_taken_by_link(false);
+   test_taken_by_link(true);
+   test_link_unwritten();
+   test_link_core_folder();
+   test_slot_linked();
+   test_slot_kept_load_files();
+   test_slot_kept_beside();
+   test_slot_kept_saves_off();
+   test_slot_link_no_memory();
+   test_slot_link_new_list();
+   test_session_folder_linked();
    test_session_name_home();
+   test_taken_in_loaded();
+   test_taken_in_unserialize();
+   test_names_resolved();
+#if !defined(_WIN32) && !defined(__APPLE__)
+   test_other_case_held();
+#endif
 
    save_items_clear();
    event_save_items_deinit();
