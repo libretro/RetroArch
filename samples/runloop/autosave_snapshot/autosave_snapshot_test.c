@@ -161,6 +161,20 @@ enum save_backup_result save_backups_copy_file_at(const char *path,
    return SAVE_BACKUP_FAILED;
 }
 
+enum save_backup_result save_backups_copy_image_at(const char *path,
+      enum save_backup_reason reason, const void *data, size_t len,
+      bool sync, unsigned *seq, enum save_backups_place *place)
+{
+   (void)path;
+   (void)reason;
+   (void)data;
+   (void)len;
+   (void)sync;
+   (void)seq;
+   *place = SAVE_BACKUPS_PLACE_COPIES;
+   return SAVE_BACKUP_FAILED;
+}
+
 enum save_backups_place save_backups_place_of(const char *file)
 {
    (void)file;

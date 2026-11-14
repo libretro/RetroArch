@@ -31,6 +31,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <retro_timers.h>
 
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
@@ -184,6 +185,52 @@ static bool mode_ran(void)
       && strstr(core_log() + log_mark, "run\n") != NULL;
 }
 
+
+static unsigned copies_holding(const char *folder, const char *path,
+      enum save_backup_reason reason, const unsigned char *data,
+      size_t len);
+
+/* copies_holding() once @n are there, 10 s at most: an unsynced save's
+ * item copies are made by copy jobs. */
+static unsigned copies_holding_wait(const char *folder, const char *path,
+      enum save_backup_reason reason, const unsigned char *data,
+      size_t len, unsigned n)
+{
+   unsigned i;
+   unsigned got = 0;
+   for (i = 0; i < 10000; i++)
+   {
+      if ((got = copies_holding(folder, path, reason, data, len)) >= n)
+         break;
+      retro_sleep(1);
+   }
+   return got;
+}
+
+/* file_holds() once it does, 10 s at most: an unsynced save owing a
+ * copy is written by its copy job. */
+static void file_holds_wait(const char *path, const unsigned char *data,
+      size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 10000 && !file_holds(path, data, len); i++)
+      retro_sleep(1);
+}
+
+/* SAVE_FILES until @path holds @data, 10 s at most: a save refused
+ * while the file's copy job still writes is handed again by the next. */
+static void save_files_wait(const char *path, const unsigned char *data,
+      size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 10000; i++)
+   {
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+      if (file_holds(path, data, len))
+         break;
+      retro_sleep(1);
+   }
+}
 
 /* Copies of @path in @folder for @reason, or with
  * SAVE_BACKUP_REASON_LAST for any reason but "unsaved", holding @data
@@ -1854,10 +1901,11 @@ static void lane_replay_seek(void)
    mem[0] = 0x50;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(pre, mem, sizeof(pre));
+   file_holds_wait(eepf, pre, EEP_SIZE);
    replay_play_once(bak, eepf, pre, "replay_seek");
    mem[0] = 0x60;
-   command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(again, mem, sizeof(again));
+   save_files_wait(eepf, again, EEP_SIZE);
    CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, pre,
             EEP_SIZE) == 1,
          "replay_seek: no copy of the save from before the replay");
@@ -2161,8 +2209,8 @@ static void lane_roots(void)
    core_wram()[2] = 0x77;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    fill_pathname_join(p, sub, SAVE_BACKUPS_DIR, sizeof(p));
-   CHECK(copies_holding(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
-            SRM_SIZE) == 1, "roots: no copy in the content's folder");
+   CHECK(copies_holding_wait(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE, 1) == 1, "roots: no copy in the content's folder");
    folder_clear(p);
    fill_pathname_join(p, dir, SAVE_BACKUPS_DIR, sizeof(p));
    fill_pathname_join(p, p, "roots", sizeof(p));
@@ -2210,8 +2258,8 @@ static void lane_initname(void)
    core_wram()[2] = 0x77;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    fill_pathname_join(p, sub, SAVE_BACKUPS_DIR, sizeof(p));
-   CHECK(copies_holding(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
-            SRM_SIZE) == 1, "initname: no copy of the file");
+   CHECK(copies_holding_wait(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE, 1) == 1, "initname: no copy of the file");
    folder_clear(p);
    switch_to(idle_bin);
    filestream_delete(bin);
@@ -2271,6 +2319,48 @@ static void lane_held(void)
    printf("[%s] held\n", failures == before ? "ok" : "FAIL");
 }
 #endif
+
+/* A core that stops registering the item in save RAM's place: the
+ * next save writes the item's last image, then save RAM, given back,
+ * over it, the longer image copied first (cut); the not-loaded copy
+ * save RAM's first write owes after the leave is that same file. Later
+ * saves and the close write save RAM, as without an item. */
+static void lane_depart(void)
+{
+   static char b[PATH_MAX_LENGTH];
+   static char bin[PATH_MAX_LENGTH];
+   unsigned char last[SRM_SIZE];
+   unsigned char ram[32];
+   unsigned before = failures;
+
+   lane_file(b, "depart", "srm");
+   filestream_write_file(b, pattern, SRM_SIZE);
+   mode_start("depart", bin);
+   memcpy(last, pattern, SRM_SIZE);
+   last[1]        = 0x44;
+   core_wram()[2] = 0x77;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(copied(b, SAVE_BACKUP_CUT, last, SRM_SIZE),
+         "depart: no copy of the last image");
+   CHECK(file_holds(b, core_wram(), 32), "depart: save RAM not saved");
+   CHECK(log_count("(cut) before writing it") == 1,
+         "depart: the copy not logged once");
+   CHECK(log_count("(not-loaded) before writing it") == 1,
+         "depart: save RAM's first write not owed a copy");
+   core_wram()[3] = 0x33;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(file_holds(b, core_wram(), 32), "depart: a later save not saved");
+   core_wram()[4] = 0x55;
+   memcpy(ram, core_wram(), sizeof(ram));
+   switch_to(idle_bin);
+   CHECK(file_holds(b, ram, sizeof(ram)), "depart: the close not saved");
+   CHECK(copied(b, SAVE_BACKUP_CUT, last, SRM_SIZE),
+         "depart: the copy changed");
+   CHECK(lane_files(b, SAVE_BACKUP_REASON_LAST, 1, 0), "depart: files");
+   filestream_delete(b);
+   filestream_delete(bin);
+   printf("[%s] depart\n", failures == before ? "ok" : "FAIL");
+}
 
 /* Quitting with item workers running: the last images are written,
  * and (under SANITIZER) nothing reads a save file's record or an item
@@ -2492,6 +2582,7 @@ int main(int argc, char *argv[])
 #ifndef _WIN32
    lane_initname();
 #endif
+   lane_depart();
 #ifdef HAVE_CLOUDSYNC
    lane_held();
 #endif

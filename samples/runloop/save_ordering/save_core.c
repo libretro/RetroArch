@@ -69,6 +69,8 @@ static int moved;
 static int grown;
 /* dropset: two items with one id; then the full set again. */
 static int dup_id;
+/* depart: the srm item has left the set. */
+static int departed;
 /* Refused: version 0. */
 static int no_version;
 static int again;
@@ -301,6 +303,8 @@ static void register_items(unsigned n)
       items[1].path         = moved ? "eep2" : "eep";
    }
    items[2]               = items[1];
+   if (departed)
+      items[0]            = items[1];
    items[2].id            = "card";
    items[2].path          = card_path;
    items[2].root          = RETRO_SAVE_ROOT_ABSOLUTE;
@@ -420,6 +424,12 @@ void retro_run(void)
          wram[1] = 0x44;
       moved = 1;
       register_items(2);
+   }
+   if (!ran && !strcmp(mode, "depart"))
+   {
+      wram[1]  = 0x44;
+      departed = 1;
+      register_items(1);
    }
    if (!ran && (!strcmp(mode, "dropset") || !strcmp(mode, "dropnow")))
    {
@@ -550,6 +560,7 @@ bool retro_load_game(const struct retro_game_info *game)
    eep_ready   = 0;
    moved       = 0;
    grown       = 0;
+   departed    = 0;
    late_frames = -1;
    late_run    = 0;
    mode[0]     = '\0';
