@@ -438,10 +438,25 @@ static int test_fetch_or(retro_atomic_int_t *p, int v)
    return real_fetch_or(p, v);
 }
 
+/* Run once on the main thread just after it claims the changed-elsewhere
+ * copy of the save stall_owed watches, while it makes that copy */
+static void (*claimed_ce)(void);
+
 static int test_cas(retro_atomic_int_t *p, int expected, int desired)
 {
+   int ret;
    stall_owing(p, desired & ~expected);
-   return real_cas(p, expected, desired);
+   ret = real_cas(p, expected, desired);
+   if (     sthread_get_current_thread_id() == main_thread
+         && ret && claimed_ce && p == stall_owed
+         && ((desired & ~expected)
+            & (1 << (SAVE_BACKUP_CHANGED_ELSEWHERE + SAVE_FILE_PAYING))))
+   {
+      void (*fn)(void) = claimed_ce;
+      claimed_ce       = NULL;
+      fn();
+   }
+   return ret;
 }
 #endif
 
@@ -4749,6 +4764,57 @@ static void lane_main_write_paid_dropped(void)
    flush_lane_end();
 }
 
+/* claimed_ce: the stalled worker goes on, and its flush ends while the
+ * main thread's copy is under way */
+static void flush_during_main_copy(void)
+{
+   unsigned i;
+   stall(0);
+   for (i = 0; i < 5000 && autosave_flush_waiting(slots[0]); i++)
+      retro_sleep(1);
+}
+
+/* Another program's save, owed its copy, which the main thread's save
+ * makes while the worker has a state load's image: the worker that
+ * meets that copy under way raises no backup failure. */
+static void lane_main_write_copy_met(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG], p1[BIG], l1[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   fill_id(disk, BIG, 119, 'D');
+   fill_id(other, BIG, 120, 'O');
+   fill_id(p1, BIG, 121, 'P');
+   fill_id(l1, BIG, 122, 'L');
+   flush_lane_begin(disk, ram);
+   stall_owed = &save_file_get(0)->owed;
+   start(ram, BIG, false);
+   put_elsewhere(SAVE, other, BIG, 4);
+   memcpy(ram, p1, BIG);
+   stall(1);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(wait_stalled(), "copy met: the worker did not stop in its stat");
+   claimed_ce = flush_during_main_copy;
+   memcpy(ram, l1, BIG);
+   event_save_files(true, false, true, true, NULL, NULL);
+   CHECK(!claimed_ce, "copy met: the main thread made no copy of the "
+         "change");
+   claimed_ce = NULL;
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   stop();
+   stall_owed = NULL;
+   CHECK(holds(SAVE, l1, BIG), "copy met: the save is not the memory");
+   CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+            sizeof(newest)) == 1 && holds(newest, other, BIG),
+         "copy met: not one copy of the other program's save");
+   CHECK(!notices(MSG_SAVE_BACKUP_FAILED)
+         && !logged('W', "Couldn't back up"),
+         "copy met: a backup failure told");
+   flush_lane_end();
+}
+
 /* Before each cadence check, the clock and the core's frame count move
  * on this much. */
 static retro_time_t cadence_step;
@@ -7988,6 +8054,7 @@ int main(int argc, char **argv)
    LANE(lane_main_write_replaces_paid);
    LANE(lane_main_write_paid_out_fails);
    LANE(lane_main_write_paid_dropped);
+   LANE(lane_main_write_copy_met);
    LANE(lane_autosave_cadence);
    LANE(lane_autosave_cadence_settle);
    LANE(lane_settle_then_flush);
