@@ -284,15 +284,18 @@ static bool rzipstream_read_file_header(rzipstream_t *stream)
       return false;
 
    /* Get total uncompressed data size - next 8 bytes */
-   if ((stream->size = (
-                      (uint64_t)header_bytes[19] << 56)
-                   | ((uint64_t)header_bytes[18] << 48)
-                   | ((uint64_t)header_bytes[17] << 40)
-                   | ((uint64_t)header_bytes[16] << 32)
-                   | ((uint64_t)header_bytes[15] << 24)
-                   | ((uint64_t)header_bytes[14] << 16)
-                   | ((uint64_t)header_bytes[13] <<  8)
-                   |  (uint64_t)header_bytes[12]) == 0)
+   stream->size = ((uint64_t)header_bytes[19] << 56)
+                | ((uint64_t)header_bytes[18] << 48)
+                | ((uint64_t)header_bytes[17] << 40)
+                | ((uint64_t)header_bytes[16] << 32)
+                | ((uint64_t)header_bytes[15] << 24)
+                | ((uint64_t)header_bytes[14] << 16)
+                | ((uint64_t)header_bytes[13] <<  8)
+                |  (uint64_t)header_bytes[12];
+
+   /* An empty file, as the writer leaves one, is the header alone */
+   if (     !stream->size
+         && filestream_get_size(stream->file) != RZIP_HEADER_SIZE)
       return false;
 
    /* Partial reads and views need at most one decoded chunk, or

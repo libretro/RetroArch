@@ -5,6 +5,7 @@ TARGET_TEST  := rzip_chunk_size_test
 TARGET_TEST2 := rzip_matches_buf_test
 TARGET_TEST3 := rzip_codec_test
 TARGET_TEST4 := rzip_parallel_test
+TARGET_TEST5 := rzip_empty_test
 
 LIBRETRO_COMM_DIR := ../../..
 LIBRETRO_DEPS_DIR := ../../../../deps
@@ -67,12 +68,14 @@ SOURCES_TEST := rzip_chunk_size_test.c $(COMMON_SOURCES)
 SOURCES_TEST2 := rzip_matches_buf_test.c $(COMMON_SOURCES)
 SOURCES_TEST3 := rzip_codec_test.c $(COMMON_SOURCES)
 SOURCES_TEST4 := rzip_parallel_test.c $(COMMON_SOURCES)
+SOURCES_TEST5 := rzip_empty_test.c $(COMMON_SOURCES)
 
 OBJS      := $(call sample_objs,$(SOURCES:.c=.o))
 OBJS_TEST := $(call sample_objs,$(SOURCES_TEST:.c=.o))
 OBJS_TEST2 := $(call sample_objs,$(SOURCES_TEST2:.c=.o))
 OBJS_TEST3 := $(call sample_objs,$(SOURCES_TEST3:.c=.o))
 OBJS_TEST4 := $(call sample_objs,$(SOURCES_TEST4:.c=.o))
+OBJS_TEST5 := $(call sample_objs,$(SOURCES_TEST5:.c=.o))
 
 INCLUDE_DIRS += -I$(LIBRETRO_COMM_DIR)/include
 CFLAGS += -DHAVE_COMPRESSION -DHAVE_RZSTD -DHAVE_THREADS -Wall -pedantic -std=gnu99 $(INCLUDE_DIRS)
@@ -98,7 +101,7 @@ else
 	CFLAGS += -O2 -DNDEBUG
 endif
 
-all: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4)
+all: $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(TARGET_TEST5)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -119,6 +122,9 @@ $(TARGET_TEST2): $(OBJS_TEST2)
 $(TARGET_TEST3): $(OBJS_TEST3)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+$(TARGET_TEST5): $(OBJS_TEST5)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
 # The pool sizes itself from cpu_features_get_core_amount(); the test
 # picks the width, so that one symbol is wrapped for this target only.
 $(TARGET_TEST4): $(OBJS_TEST4)
@@ -126,6 +132,6 @@ $(TARGET_TEST4): $(OBJS_TEST4)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(OBJS) $(OBJS_TEST) $(OBJS_TEST2) $(OBJS_TEST3) $(OBJS_TEST4)
+	rm -f $(TARGET) $(TARGET_TEST) $(TARGET_TEST2) $(TARGET_TEST3) $(TARGET_TEST4) $(TARGET_TEST5) $(OBJS) $(OBJS_TEST) $(OBJS_TEST2) $(OBJS_TEST3) $(OBJS_TEST4) $(OBJS_TEST5)
 
 .PHONY: clean
