@@ -331,6 +331,104 @@ static void reserved_rom_folder(void)
    CHECK(!path_is_directory(ROOT "/states/Cloud-Sync"));
 }
 
+/* A core named as a folder the roots keep gets no folder of its own
+ * under them, as a content folder of that name does not; under a
+ * content folder its name is free. */
+static void reserved_core_name(void)
+{
+   static const char *const names[] = { "System", "backups", "RECORDS",
+      "Cloud-Sync" };
+   static const char *const no_folder[] = { "/roms/backups/Game", "/Game" };
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(names); i++)
+   {
+      char dir[PATH_MAX_LENGTH];
+      memset(&runloop_state, 0, sizeof(runloop_state));
+      memset(&test_settings, 0, sizeof(test_settings));
+      test_settings.bools.sort_savefiles_enable  = true;
+      test_settings.bools.sort_savestates_enable = true;
+      runloop_state.system.info.library_name     = names[i];
+      strlcpy(runloop_state.runtime_content_path_basename,
+            "/roms/snes/Game",
+            sizeof(runloop_state.runtime_content_path_basename));
+      runloop_path_set_redirect(&test_settings, ROOT "/saves",
+            ROOT "/states");
+      CHECK(same_path(runloop_state.name.savefile, ROOT "/saves/Game.srm"));
+      CHECK(same_path(runloop_state.name.savestate,
+            ROOT "/states/Game.state"));
+      fill_pathname_join(dir, ROOT "/saves", names[i], sizeof(dir));
+      CHECK(!path_is_directory(dir));
+      fill_pathname_join(dir, ROOT "/states", names[i], sizeof(dir));
+      CHECK(!path_is_directory(dir));
+   }
+
+   /* Sorted by content too, with no content folder to go under */
+   for (i = 0; i < ARRAY_SIZE(no_folder); i++)
+   {
+      memset(&runloop_state, 0, sizeof(runloop_state));
+      memset(&test_settings, 0, sizeof(test_settings));
+      test_settings.bools.sort_savefiles_by_content_enable  = true;
+      test_settings.bools.sort_savestates_by_content_enable = true;
+      test_settings.bools.sort_savefiles_enable             = true;
+      test_settings.bools.sort_savestates_enable            = true;
+      runloop_state.system.info.library_name = "System";
+      strlcpy(runloop_state.runtime_content_path_basename, no_folder[i],
+            sizeof(runloop_state.runtime_content_path_basename));
+      runloop_path_set_redirect(&test_settings, ROOT "/saves",
+            ROOT "/states");
+      CHECK(same_path(runloop_state.name.savefile, ROOT "/saves/Game.srm"));
+      CHECK(same_path(runloop_state.name.savestate,
+            ROOT "/states/Game.state"));
+   }
+   CHECK(!path_is_directory(ROOT "/saves/System"));
+   CHECK(!path_is_directory(ROOT "/states/System"));
+
+   memset(&runloop_state, 0, sizeof(runloop_state));
+   memset(&test_settings, 0, sizeof(test_settings));
+   test_settings.bools.sort_savefiles_by_content_enable  = true;
+   test_settings.bools.sort_savestates_by_content_enable = true;
+   test_settings.bools.sort_savefiles_enable             = true;
+   test_settings.bools.sort_savestates_enable            = true;
+   runloop_state.system.info.library_name = "System";
+   strlcpy(runloop_state.runtime_content_path_basename, "/roms/snes/Game",
+         sizeof(runloop_state.runtime_content_path_basename));
+   runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
+   CHECK(same_path(runloop_state.name.savefile,
+         ROOT "/saves/snes/System/Game.srm"));
+   CHECK(same_path(runloop_state.name.savestate,
+         ROOT "/states/snes/System/Game.state"));
+
+   /* Beside the content; an archive member's old folder there is
+    * looked for where its saves now go, with no core folder */
+   CHECK(path_mkdir(ROOT "/roms/Disks/System"));
+   CHECK(filestream_write_file(ROOT "/roms/Disks/Game.srm", "x", 1));
+   CHECK(filestream_write_file(ROOT "/roms/Disks/Game.state", "x", 1));
+   CHECK(filestream_write_file(ROOT "/roms/Disks/System/Game.srm", "x", 1));
+   CHECK(filestream_write_file(ROOT "/roms/Disks/System/Game.state",
+         "x", 1));
+   memset(&runloop_state, 0, sizeof(runloop_state));
+   memset(&test_settings, 0, sizeof(test_settings));
+   test_settings.bools.savefiles_in_content_dir  = true;
+   test_settings.bools.savestates_in_content_dir = true;
+   test_settings.bools.sort_savefiles_enable     = true;
+   test_settings.bools.sort_savestates_enable    = true;
+   runloop_state.system.info.library_name = "System";
+   runloop_path_set_basename(ROOT "/roms/snes/Game.sfc");
+   runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/roms/snes/Game.srm"));
+   CHECK(same_path(runloop_state.name.savestate,
+         ROOT "/roms/snes/Game.state"));
+   CHECK(!path_is_directory(ROOT "/roms/snes/System"));
+   runloop_path_set_basename(ROOT "/roms/pack.7z#Disks/Game.sfc");
+   runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/roms/Disks/Game.srm"));
+   CHECK(same_path(runloop_state.name.savestate,
+         ROOT "/roms/Disks/Game.state"));
+   CHECK(!path_is_directory(ROOT "/roms/System"));
+   runloop_path_set_basename("");
+   rm_tree(ROOT "/roms");
+}
+
 /* A content load: the paths, then the save list. */
 static void load(const char *content)
 {
@@ -1877,6 +1975,7 @@ int main(void)
    strlcpy(cfg_saves, ROOT "/saves", sizeof(cfg_saves));
    strlcpy(cfg_states, ROOT "/states", sizeof(cfg_states));
    reserved_rom_folder();
+   reserved_core_name();
    netplay_no_folder();
    folder_check_each_load();
    archive_member_folder();

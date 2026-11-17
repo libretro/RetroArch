@@ -237,8 +237,30 @@ static char g_dir_savestate[256];
 void stub_dir_savestate_set(const char *d)
 { snprintf(g_dir_savestate, sizeof(g_dir_savestate), "%s", d ? d : ""); }
 char *dir_get_ptr(unsigned t) { (void)t; return g_dir_savestate; }
+/* Sorting states by core and by content folder, and the core loaded */
+extern const size_t settings_layout_sort_states_off;
+extern const size_t settings_layout_sort_states_by_content_off;
+extern int layout_savestate_core_set(void *runloop_blob,
+      size_t runloop_size, const char *core);
+int stub_savestate_sort_set(const char *core, int by_core, int by_content)
+{
+   g_settings[settings_layout_sort_states_off]            = by_core ? 1 : 0;
+   g_settings[settings_layout_sort_states_by_content_off] = by_content ? 1 : 0;
+   return layout_savestate_core_set(g_runloop_blob, sizeof(g_runloop_blob),
+         core);
+}
 void runloop_path_set_redirect(void *a, char *b, char *c)
 { (void)a; (void)b; (void)c; }
+/* runloop.c's rule, on the names save_backups.h gives */
+#include <string/stdstring.h>
+#include "../../../save_backups.h"
+bool runloop_save_dir_name_reserved(const char *name)
+{
+   return string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_SYSTEM_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
+}
 void dir_set(unsigned t, const char *p) { (void)t; (void)p; }
 void *playlist_get_cached(void)
 { return g_playlist_entry ? (void*)&g_playlist_entry : NULL; }

@@ -15,6 +15,10 @@ const size_t settings_layout_gfx_thumbnails_off =
       offsetof(settings_t, uints.gfx_thumbnails);
 const size_t settings_layout_dir_thumbnails_off =
       offsetof(settings_t, paths.directory_thumbnails);
+const size_t settings_layout_sort_states_off =
+      offsetof(settings_t, bools.sort_savestates_enable);
+const size_t settings_layout_sort_states_by_content_off =
+      offsetof(settings_t, bools.sort_savestates_by_content_enable);
 
 /* The menu, runloop and playlist entry gfx_savestate_thumbnail_get_path
  * reads when the menu is on a playlist entry and no core is running,
@@ -23,6 +27,8 @@ const size_t settings_layout_dir_thumbnails_off =
  * small for its struct. */
 #include <string.h>
 #include <compat/strl.h>
+#include <encodings/crc32.h>
+#include <file/file_path.h>
 #include "menu/menu_driver.h"
 #include "runloop.h"
 #include "playlist.h"
@@ -50,6 +56,41 @@ const void *layout_savestate_entry_setup(void *menu_blob, size_t menu_size,
    strlcpy(runloop_st->savestate_dir, savestate_dir,
          sizeof(runloop_st->savestate_dir));
    return &entry;
+}
+
+/* The core loaded, whose name states sort by */
+int layout_savestate_core_set(void *runloop_blob, size_t runloop_size,
+      const char *core)
+{
+   if (runloop_size < sizeof(runloop_state_t))
+      return 0;
+   ((runloop_state_t*)runloop_blob)->system.info.library_name = core;
+   return 1;
+}
+
+/* runloop.c's runloop_archive_kept_name(): folders that climb and the
+ * archive's name are one folder's, a "_" for each ".", "/", "\\" and "#",
+ * then their checksum */
+void runloop_archive_kept_name(char *s, size_t len, const char *path)
+{
+   const char *part  = path_get_archive_delim(path) + 1;
+   bool climbs       = !strncmp(part, "../", 3) || strstr(part, "/../");
+   char *arc;
+   strlcpy(s, path, len);
+   s[part - 1 - path] = '\0';
+   arc = (char*)path_basename(s);
+   strlcpy(arc, climbs ? path + (arc - s) : part, len - (arc - s));
+   if (climbs)
+   {
+      char *end    = strrchr(arc, '/');
+      uint32_t crc = encoding_crc32(0, (const uint8_t*)arc, end - arc);
+      for (; arc < end; arc++)
+         if (strchr("./\\#", *arc))
+            *arc = '_';
+      snprintf(end, len - (end - s), "_%08lx/%s", (unsigned long)crc,
+            path_basename_nocompression(path));
+   }
+   path_remove_extension(s);
 }
 
 void layout_savestate_options(bool block, bool by_folder, bool by_core)
