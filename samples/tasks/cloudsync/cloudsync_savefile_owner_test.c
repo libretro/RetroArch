@@ -70,11 +70,13 @@ static struct string_list *task_save_files = NULL;
 static char name_savestate[64] = "/home/u/states/foo.state";
 /* Stands in for runloop_state_get_ptr()->save_load_hold. */
 static bool save_load_hold = false;
-/* Stand in for a registered item's file, one the core writes itself
- * and a departed item's file (save.c's orphan list). */
+/* Stand in for a registered item's file, one the core writes itself,
+ * a departed item's file (save.c's orphan list) and one its retired
+ * writer still writes (save_file_open()). */
 static const char *item_file   = NULL;
 static const char *core_file   = NULL;
 static const char *orphan_file = NULL;
+static const char *writer_file = NULL;
 
 static bool save_items_core_path_is_live(const char *path)
 {
@@ -90,7 +92,8 @@ static bool save_items_path_is_live(const char *path)
 static bool save_items_path_or_pending_is_live(const char *path)
 {
    return   save_items_path_is_live(path)
-         || (orphan_file && string_is_equal_noncase(orphan_file, path));
+         || (orphan_file && string_is_equal_noncase(orphan_file, path))
+         || (writer_file && string_is_equal_noncase(writer_file, path));
 }
 
 /* Copy of save.c::content_savefile_is_live(), the state, the hold and
@@ -205,6 +208,9 @@ static void test_items_and_hold(void)
          "a file the core writes itself is owned");
    check(content_savefile_is_live(orphan_file),
          "a departed item's file is owned until its last image is written");
+   writer_file = "/home/u/saves/old.sav";
+   check(content_savefile_is_live(writer_file),
+         "a departed item's file is owned until its writer is freed");
 
    task_save_files = string_list_new();
    string_list_append(task_save_files, "/home/u/saves/foo.srm", attr);
@@ -226,6 +232,7 @@ static void test_items_and_hold(void)
    item_file       = NULL;
    core_file       = NULL;
    orphan_file     = NULL;
+   writer_file     = NULL;
 }
 
 static void test_console_saves(void)

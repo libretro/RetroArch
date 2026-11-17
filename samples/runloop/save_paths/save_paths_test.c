@@ -472,6 +472,7 @@ static void netplay_no_folder(void)
    CHECK(runloop_state.flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
    CHECK(!(runloop_state.flags & RUNLOOP_FLAG_USE_SRAM));
    CHECK(saves_off_notices == 1);
+   CHECK(!runloop_netplay_dir);
 
    /* The next content, not under netplay, saves again. */
    netplay_client = false;
@@ -497,7 +498,12 @@ static void netplay_no_folder(void)
    CHECK(path_is_directory(ROOT "/saves/snes/.netplay"));
    CHECK(!(runloop_state.flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED));
    CHECK(saves_off_notices == 1);
+   /* In use until the next load, connected or not */
+   CHECK(runloop_netplay_dir);
    netplay_client       = false;
+   CHECK(runloop_netplay_dir);
+   load("/roms/snes/Game");
+   CHECK(!runloop_netplay_dir);
 }
 
 /* The configured roots are checked at each load: a missing folder is

@@ -197,10 +197,17 @@ struct save_items_paths
    /* The disk control index; NULL when the frontend keeps none. */
    const char *disk_index;
    bool savefile_dir_is_dir;
+   /* savefile_dir is a netplay session's folder, for every file the
+    * frontend writes. */
+   bool session;
    /* By memory type: the core reports RETRO_MEMORY_SAVE_RAM or
     * RETRO_MEMORY_RTC, so the frontend writes its file unless retired. */
    bool legacy_live[2];
 };
+
+/* In a session's folder: a folder for each of the player's elsewhere */
+#define SAVE_ITEMS_SESSION_DIR \
+   PATH_DEFAULT_SLASH() "outside" PATH_DEFAULT_SLASH()
 
 save_items_state_t *save_items_state_get_ptr(void);
 

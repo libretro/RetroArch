@@ -483,6 +483,8 @@ static unsigned runloop_mmap_generation;
  * netplay block of runloop_path_set_redirect(), not by --sram-mode. */
 static bool runloop_netplay_saves_off = false;
 #endif
+/* This content's saves go to .netplay, also once the link is lost */
+static bool runloop_netplay_dir = false;
 /* How this content's save and state roots were found
  * (runloop_path_set_redirect), and whether that turned saves off. */
 static enum runloop_save_root runloop_save_roots[2];
@@ -2773,6 +2775,7 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
       ? runloop_st->system.disk_control.index_record.file_path : NULL;
    paths->savefile_dir_is_dir = paths->subsystem
       && path_is_directory(runloop_st->savefile_dir);
+   paths->session             = runloop_netplay_dir;
    for (i = 0; i < 2; i++)
    {
       retro_ctx_memory_info_t mem;
@@ -9554,7 +9557,10 @@ static bool display_menu_libretro(
       if (!core_run())
          runloop_st->menu_core_skipped = true;
       else
+      {
          runloop_st->core_frames++;
+         event_save_items_ran(video_st->av_info.timing.fps);
+      }
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
@@ -12583,7 +12589,10 @@ int runloop_iterate(void)
    }
    runloop_st->in_core_frame = false;
    if (frame_advanced)
+   {
       runloop_st->core_frames++;
+      event_save_items_ran(video_st->av_info.timing.fps);
+   }
 
    /* Only a retained gameplay frame ages a hold pulse. Speculative
     * frames, extra polls and the core running behind the menu do not. */
@@ -14785,6 +14794,7 @@ void runloop_path_set_redirect(settings_t *settings,
    strlcpy(intermediate_savestate_dir, old_savestate_dir, sizeof(intermediate_savestate_dir));
 
 #ifdef HAVE_NETWORKING
+   runloop_netplay_dir = false;
    if (runloop_netplay_saves_off)
    {
       runloop_netplay_saves_off  = false;
@@ -15019,6 +15029,8 @@ void runloop_path_set_redirect(settings_t *settings,
             runloop_st->flags         |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
          }
       }
+      else
+         runloop_netplay_dir = true;
    }
 #endif
 

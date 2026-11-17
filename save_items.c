@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include <compat/strl.h>
+#include <encodings/crc32.h>
 #include <file/file_path.h>
 #include <retro_atomic.h>
 #include <retro_miscellaneous.h>
@@ -1283,17 +1284,26 @@ static bool save_items_path_equal(const char *a, const char *b)
    return save_items_path_starts(a, b) && !a[strlen(b)];
 }
 
+static bool save_items_session_name(char **path, const char *dir, char *buf);
+
+/* Whether frontend-owned item @i of @set held its file at the previous
+ * call, in a session by its name in folder @dir. */
 static bool save_items_held(const save_items_set_t *set, unsigned i,
-      const save_items_set_t *cur)
+      const save_items_set_t *cur, const char *dir)
 {
    unsigned j;
-   for (j = 0; cur && j < cur->num_items; j++)
-      if (     string_is_equal(cur->items[j].item.id, set->items[i].item.id)
+   bool held  = false;
+   char *path = strdup(set->items[i].path);
+   char *buf  = dir ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   if (path && buf)
+      save_items_session_name(&path, dir, buf);
+   for (j = 0; path && cur && !held && j < cur->num_items; j++)
+      held =   string_is_equal(cur->items[j].item.id, set->items[i].item.id)
             && cur->items[j].path
-            && string_is_equal_noncase(cur->items[j].path,
-               set->items[i].path))
-         return true;
-   return false;
+            && save_items_path_equal(cur->items[j].path, path);
+   free(path);
+   free(buf);
+   return held;
 }
 
 /* @path is inside folder @dir. */
@@ -1505,6 +1515,35 @@ static bool save_items_backups_beside(const save_items_dirs_t *dirs,
    return which < 0 || (which == 3 && !roots[0]);
 }
 
+/* @path is in a folder a netplay session keeps in the save directories
+ * for the frontend's files from elsewhere. Only what follows the inner
+ * one counts: a save folder may be in an earlier session's itself. */
+static bool save_items_in_session(const save_items_dirs_t *dirs,
+      const char *path)
+{
+   const char *dir = NULL;
+   if (dirs->save_dir && save_items_rest(path, dirs->save_dir))
+      dir = dirs->save_dir;
+   if (     dirs->savefile_dir
+         && save_items_rest(path, dirs->savefile_dir)
+         && (!dir || strlen(dirs->savefile_dir) > strlen(dir)))
+      dir = dirs->savefile_dir;
+   if (!dir)
+      return false;
+   path += strlen(dir);
+   /* A session's own save directory */
+   if (string_is_equal(path_basename_nocompression(dir), ".netplay"))
+      path -= STRLEN_CONST(".netplay");
+   while (!save_items_path_starts(path, ".netplay" SAVE_ITEMS_SESSION_DIR))
+   {
+      while (*path && !PATH_CHAR_IS_SLASH(*path))
+         path++;
+      if (!*path++)
+         return false;
+   }
+   return true;
+}
+
 /* The folder the frontend keeps that @path is in, as save_backups.c
  * writes its copies and records there: one the save root or the save
  * directory keeps, the "backups" folder of the savestate root or the
@@ -1514,6 +1553,8 @@ static const char *save_items_kept_folder(const save_items_dirs_t *dirs,
       const char *path)
 {
    const char *kept;
+   if (save_items_in_session(dirs, path))
+      return ".netplay";
    if (     (kept = save_items_reserved_in(dirs, path, dirs->save_dir))
          || (kept = save_items_reserved_in(dirs, path,
                dirs->savefile_dir)))
@@ -1583,6 +1624,8 @@ static void save_items_check_files(save_items_check_t *c,
    unsigned i, j, k;
    char *buf  = (char*)malloc(3 * PATH_MAX_LENGTH);
    char *temp = buf ? buf + 2 * PATH_MAX_LENGTH : NULL;
+   const char *session = paths->session
+      ? save_items_st.dirs.savefile_dir : NULL;
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *a = &set->items[i];
@@ -1636,9 +1679,9 @@ static void save_items_check_files(save_items_check_t *c,
                   == (     other == RETRO_SAVE_STORAGE_CORE_FILE
                         || other == RETRO_SAVE_STORAGE_CORE_FOLDER);
             }
-            else if (save_items_held(set, i, cur)
-                  != save_items_held(set, j, cur))
-               a_loses = save_items_held(set, j, cur);
+            else if (save_items_held(set, i, cur, session)
+                  != save_items_held(set, j, cur, session))
+               a_loses = save_items_held(set, j, cur, session);
             else
                a_loses = i > j;
             if (a_loses)
@@ -2159,6 +2202,66 @@ static void save_items_resolve_set(save_items_set_t *set,
       save_items_strv_free((const char *const *)it->legacy);
       it->legacy      = buf
          ? save_items_resolve_legacy(&it->item, paths, buf) : NULL;
+   }
+   free(buf);
+}
+
+/* Names *@path, the player's file, in session folder @dir unless it is
+ * there, by the CRC of its folder, so files of one name don't meet. False
+ * without memory or room for the name. @buf holds PATH_MAX_LENGTH. */
+static bool save_items_session_name(char **path, const char *dir, char *buf)
+{
+   int len;
+   uint32_t crc;
+   char *name = NULL;
+   if (save_items_inside(*path, dir))
+      return true;
+   /* The app's folder or the home may be elsewhere next time */
+   fill_pathname_abbreviate_special(buf, *path, PATH_MAX_LENGTH);
+#ifdef _WIN32
+   for (name = buf; *name; name++)
+      *name = PATH_CHAR_IS_SLASH(*name)
+         ? '/' : (char)tolower((unsigned char)*name);
+#endif
+   crc = encoding_crc32(0, (const uint8_t*)buf,
+         (size_t)(path_basename_nocompression(buf) - buf));
+   len = snprintf(buf, PATH_MAX_LENGTH, "%s" SAVE_ITEMS_SESSION_DIR "%08x%s%s",
+         dir, (unsigned)crc, PATH_DEFAULT_SLASH(),
+         path_basename_nocompression(*path));
+   if (len < 0 || len >= PATH_MAX_LENGTH || !(name = strdup(buf)))
+      return false;
+   free(*path);
+   *path = name;
+   return true;
+}
+
+/* The frontend's items and their earlier names go to session folder
+ * @dir, once the player's own names are checked. */
+static void save_items_enter_session(save_items_check_t *c,
+      save_items_set_t *set, const char *dir)
+{
+   unsigned i;
+   char *buf = (char*)malloc(PATH_MAX_LENGTH);
+   for (i = 0; i < set->num_items; i++)
+   {
+      char **s, **to;
+      save_item_t *it = &set->items[i];
+      if (it->left_out || !it->path || !save_items_frontend_owned(it))
+         continue;
+      it->left_out    = !buf || !dir
+         || !save_items_session_name(&it->path, dir, buf);
+      /* No session wrote one there is no room for */
+      for (s = to = it->legacy; s && *s; s++)
+         if (!it->left_out && save_items_session_name(s, dir, buf))
+            *to++     = *s;
+         else
+            free(*s);
+      if (to)
+         *to          = NULL;
+      if (it->left_out)
+         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+               RETRO_SAVE_VERDICT_LEFT_OUT, NULL, "\"%s\": the netplay "
+               "session's folder has no room for its name", it->path);
    }
    free(buf);
 }
@@ -2717,6 +2820,8 @@ bool save_items_register(const struct retro_save_interface *iface,
    save_items_check_legacy(&c, set, paths);
    save_items_check_frontend_files(&c, set, paths);
    save_items_check_given_back(&c, set, paths);
+   if (paths->session)
+      save_items_enter_session(&c, set, save_items_st.dirs.savefile_dir);
    for (i = 0; i < set->num_items; i++)
       if (!set->items[i].left_out && set->items[i].legacy_unreported)
       {

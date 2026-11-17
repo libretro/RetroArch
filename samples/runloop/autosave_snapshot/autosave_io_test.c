@@ -425,7 +425,7 @@ static void stall_owing(retro_atomic_int_t *p, int bits)
    if (     (     (mode == 8 && (bits & (1 << SAVE_BACKUP_CUT)))
                || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED)))
                || (mode == 11 && (bits
-                  & (1 << (SAVE_BACKUP_CUT + SAVE_FILE_OWED_PAYING))))
+                  & (1 << (SAVE_BACKUP_CUT + SAVE_FILE_PAYING))))
                || (mode == 13 && (bits
                   & (1 << SAVE_BACKUP_CHANGED_ELSEWHERE))))
          && p == stall_owed)

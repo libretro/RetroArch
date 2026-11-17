@@ -7,7 +7,9 @@ SOURCES := save_items_test.c $(ROOT)/save_items.c \
            $(ROOT)/libretro-common/lists/string_list.c \
            $(ROOT)/libretro-common/compat/compat_strl.c \
            $(ROOT)/libretro-common/compat/compat_posix_string.c \
+           $(ROOT)/libretro-common/encodings/encoding_crc32.c \
            $(ROOT)/libretro-common/encodings/encoding_utf.c \
+           $(ROOT)/libretro-common/features/features_cpu.c \
            $(ROOT)/libretro-common/time/rtime.c
 # save_items_io_test: save.c's item reads and writes over real files;
 # it includes save.c and save_items.c.

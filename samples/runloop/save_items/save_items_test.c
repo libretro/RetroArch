@@ -13,6 +13,7 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
+#include <string/stdstring.h>
 
 #include "../../../save_items.h"
 
@@ -3888,6 +3889,345 @@ static void test_legacy_case(void)
    save_items_clear();
 }
 
+#ifdef _WIN32
+/* Names apart by separator and case are one file: the content's, an earlier
+ * name's, the .srm's, one held before and one that waits to be written */
+static void test_windows_spellings(void)
+{
+   static const char *const old[]   = { "x\\old.sav", NULL };
+   static const char *const waits[] = { "C:\\saves\\cards\\a.sav" };
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+
+   p.content = "C:\\roms\\Game.v1.2.nes";
+   items[0]  = buffer_at("a", RETRO_SAVE_ROOT_ABSOLUTE,
+         "c:/ROMS/game.v1.2.nes");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "it is the content file"));
+
+   p                     = plain_paths();
+   items[0]              = buffer_at("a", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav");
+   items[0].legacy_paths = old;
+   items[1]              = buffer_at("b", RETRO_SAVE_ROOT_SAVE_DIR,
+         "X/OLD.sav");
+   register_fresh(items, 2, &p);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT,
+         "an earlier name is the file of"));
+
+   p.savefile            = "/saves/sub/Game.v1.2.srm";
+   items[0]              = clean_item("x");
+   items[0].storage      = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+   items[0].segments     = NULL;
+   items[0].num_segments = 0;
+   items[0].flags        = 0;
+   items[0].base_hash    = NULL;
+   items[0].root         = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path         = "SUB\\game.v1.2.SRM";
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_fresh(items, 1, &p);
+   assert(found(0, RETRO_SAVE_VERDICT_IGNORED, "the frontend writes "
+         "RETRO_MEMORY_SAVE_RAM raw there"));
+
+   p        = plain_paths();
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SAVE_DIR, "x\\cart.sav");
+   register_fresh(items, 1, &p);
+   items[0] = buffer_at("b", RETRO_SAVE_ROOT_SAVE_DIR, "x/cart.sav");
+   items[1] = buffer_at("a", RETRO_SAVE_ROOT_SAVE_DIR, "X/CART.sav");
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+
+   save_items_pending(waits, 1);
+   assert(save_items_path_or_pending_is_live("c:/SAVES/cards/A.sav"));
+   save_items_pending(NULL, 0);
+   save_items_clear();
+}
+#endif
+
+/* @i's file in the session's folder, for the player's file there */
+static bool in_session(unsigned i, const char *dir, const char *name)
+{
+   const char *path = cur()->items[i].path;
+   size_t len       = strlen(dir);
+   return   path && !strncmp(path, dir, len)
+         && !strncmp(path + len, SAVE_ITEMS_SESSION_DIR,
+            strlen(SAVE_ITEMS_SESSION_DIR))
+         && string_is_equal(path_basename(path), name)
+         && strlen(path) == len + strlen(SAVE_ITEMS_SESSION_DIR) + 9
+            + strlen(name);
+}
+
+/* In a netplay session's folder every file the frontend writes is named
+ * in it, whatever its root, and never at another's name. */
+static void test_session_names(void)
+{
+   static const char *const old[] = { "old.sav", NULL };
+   struct retro_save_item items[9];
+   struct save_items_paths p = plain_paths();
+   char kept[3][PATH_MAX_LENGTH];
+   unsigned i, j;
+
+   p.savefile     = "/saves/.netplay/Game.v1.2.srm";
+   p.savefile_dir = "/saves/.netplay";
+   p.session      = true;
+   items[0] = buffer_at("sys", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   items[1] = buffer_at("rom", RETRO_SAVE_ROOT_CONTENT_DIR, "cart.sav");
+   items[2] = buffer_at("abs", RETRO_SAVE_ROOT_ABSOLUTE, "/cards/cart.sav");
+   items[3] = buffer_at("dir", RETRO_SAVE_ROOT_SAVE_DIR, "cart.sav");
+   items[4] = buffer_at("ext", RETRO_SAVE_ROOT_FRONTEND, "sav");
+   /* The .srm's and the .rtc's names, elsewhere */
+   items[5] = buffer_at("srm", RETRO_SAVE_ROOT_SYSTEM_DIR,
+         "Game.v1.2.srm");
+   items[6] = buffer_at("rtc", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/saves/Game.v1.2.rtc");
+   /* From GET_SAVE_DIRECTORY, so in the folder already */
+   items[7] = buffer_at("got", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/saves/.netplay/sub/cart.sav");
+   items[8] = clean_item("core");
+   items[8].storage      = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[8].segments     = NULL;
+   items[8].num_segments = 0;
+   items[8].flags        = 0;
+   items[8].base_hash    = NULL;
+   items[8].root         = RETRO_SAVE_ROOT_SYSTEM_DIR;
+   items[8].path         = "core.sav";
+   items[0].legacy_paths = old;
+   items[3].legacy_paths = old;
+   register_fresh(items, 9, &p);
+   for (i = 0; i < 9; i++)
+   {
+      assert(!cur()->items[i].left_out);
+      for (j = 0; j < i; j++)
+         assert(!string_is_equal_noncase(cur()->items[i].path,
+               cur()->items[j].path));
+   }
+   for (i = 0; i < 3; i++)
+   {
+      assert(in_session(i, "/saves/.netplay", "cart.sav"));
+      strlcpy(kept[i], cur()->items[i].path, sizeof(kept[i]));
+   }
+   assert(string_is_equal(cur()->items[3].path, "/saves/.netplay/cart.sav"));
+   assert(string_is_equal(cur()->items[4].path,
+         "/saves/.netplay/Game.v1.2.sav"));
+   assert(in_session(5, "/saves/.netplay", "Game.v1.2.srm"));
+   assert(in_session(6, "/saves/.netplay", "Game.v1.2.rtc"));
+   assert(string_is_equal(cur()->items[7].path,
+         "/saves/.netplay/sub/cart.sav"));
+   assert(string_is_equal(cur()->items[8].path, "/bios/core.sav"));
+   /* An earlier name is no way to the player's file either */
+   assert(!strncmp(cur()->items[0].legacy[0], kept[0],
+         strlen(kept[0]) - STRLEN_CONST("cart.sav")));
+   assert(string_is_equal(path_basename(cur()->items[0].legacy[0]),
+         "old.sav") && !cur()->items[0].legacy[1]);
+   assert(string_is_equal(cur()->items[3].legacy[0],
+         "/saves/.netplay/old.sav"));
+
+   /* The next session, another spelling, another game's folder */
+   items[0].path = "x/../cart.sav";
+   items[2].path = "/cards//./cart.sav";
+   register_fresh(items, 3, &p);
+   for (i = 0; i < 3; i++)
+      assert(string_is_equal(cur()->items[i].path, kept[i]));
+   p.content = "/roms/nes/hacks/Game.v1.2.nes";
+   register_fresh(items, 3, &p);
+   assert(in_session(1, "/saves/.netplay", "cart.sav"));
+   assert(!string_is_equal(cur()->items[1].path, kept[1]));
+   p.content = "/roms/NES/Game.v1.2.nes";
+   register_fresh(items, 3, &p);
+#ifdef _WIN32
+   assert(string_is_equal(cur()->items[1].path, kept[1]));
+#else
+   assert(!string_is_equal(cur()->items[1].path, kept[1]));
+#endif
+
+#ifdef _WIN32
+   p.savefile     = "C:\\ra\\saves\\.netplay\\Game.v1.2.srm";
+   p.savefile_dir = "C:\\ra\\saves\\.netplay";
+   p.content      = "D:\\roms\\Game.v1.2.nes";
+   p.system_dir   = "C:\\ra\\system";
+   items[0].path  = "cart.sav";
+   items[2].path  = "D:\\ra\\system\\cart.sav";
+   register_fresh(items, 3, &p);
+   for (i = 0; i < 3; i++)
+   {
+      assert(in_session(i, "C:\\ra\\saves\\.netplay", "cart.sav"));
+      assert(!strchr(cur()->items[i].path + 2, ':'));
+      strlcpy(kept[i], cur()->items[i].path, sizeof(kept[i]));
+   }
+   assert(!string_is_equal(kept[0], kept[2]));
+   p.system_dir   = "c:/RA/system";
+   items[2].path  = "d:/ra\\system/cart.sav";
+   register_fresh(items, 3, &p);
+   for (i = 0; i < 3; i++)
+      assert(string_is_equal(cur()->items[i].path, kept[i]));
+#endif
+
+   /* Without one, the player's */
+   p         = plain_paths();
+   items[0].path = "cart.sav";
+   register_fresh(items, 1, &p);
+   assert(string_is_equal(cur()->items[0].path, "/bios/cart.sav"));
+   save_items_clear();
+}
+
+/* The player's names decide who writes a file, in a session too. */
+static void test_session_writers(void)
+{
+   static const char *const long_old[] = { "a much longer name.sav",
+      "old.sav", NULL };
+   static const char *const sav[] = { "*.sav", NULL };
+   struct retro_save_interface iface;
+   struct retro_save_item items[3];
+   struct save_items_paths p = plain_paths();
+   char dir[PATH_MAX_LENGTH];
+
+   p.savefile     = "/saves/.netplay/Game.v1.2.srm";
+   p.savefile_dir = "/saves/.netplay";
+   p.session      = true;
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_ABSOLUTE, "/bios/cart.sav");
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && cur()->items[1].left_out);
+   assert(found(1, RETRO_SAVE_VERDICT_LEFT_OUT, "the file of"));
+
+   /* It keeps its file when the newcomer is listed first */
+   items[2] = items[0];
+   items[0] = items[1];
+   items[1] = items[2];
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+
+   /* One moved there from a file of the same name did not hold it, and
+    * one that stayed did, also at the third call */
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_ABSOLUTE, "/cards/cart.sav");
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_ABSOLUTE, "/cards/cart.sav");
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!cur()->items[0].left_out && cur()->items[1].left_out);
+
+   /* The core's own file and folder, and the content */
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_ABSOLUTE, "/bios/cart.sav");
+   items[1].storage      = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].segments     = NULL;
+   items[1].num_segments = 0;
+   items[1].flags        = 0;
+   items[1].base_hash    = NULL;
+   register_fresh(items, 2, &p);
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+   items[1] = folder_item("b", RETRO_SAVE_ROOT_ABSOLUTE, "/bios/mc");
+   items[0].path = "mc/cart.sav";
+   register_fresh(items, 2, &p);
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_CONTENT_DIR, "Game.v1.2.nes");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   /* A folder of the core's in the save directory does not hold it */
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
+   items[1] = folder_item("b", RETRO_SAVE_ROOT_SAVE_DIR, "outside");
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
+   /* Nor does one of the save directory, whose files it selects */
+   items[1]         = folder_item("b", RETRO_SAVE_ROOT_ABSOLUTE, "/saves");
+   items[1].include = sav;
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
+   assert(!save_items_core_written_live(cur()->items[0].path));
+   assert(!save_items_core_path_is_live(cur()->items[0].path));
+   assert(save_items_core_path_is_live("/saves/x/cart.sav"));
+
+   /* No room for the name: not saved, never the player's file */
+   memset(dir, 'd', sizeof(dir));
+   dir[0]                    = '/';
+   dir[sizeof(dir) - 24]     = '\0';
+   p.savefile                = "/saves/.netplay/Game.v1.2.srm";
+   p.savefile_dir            = dir;
+   items[0].path             = "cart.sav";
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "has no room"));
+   dir[sizeof(dir) - 40]     = '\0';
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   /* An earlier name without room was never written: only it is dropped */
+   items[0].legacy_paths     = long_old;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(string_is_equal(path_basename(cur()->items[0].legacy[0]),
+         "old.sav") && !cur()->items[0].legacy[1]);
+   save_items_clear();
+}
+
+/* A core's folder leaves out the files a netplay session keeps in the
+ * save directory, and nothing else: not all of a save folder that is in
+ * an earlier session's folder itself. */
+static void test_session_folder_kept(void)
+{
+   static const char *const sav[]   = { "*.sav", NULL };
+   static const char *const roots[] = { "/saves",
+      "/x/.netplay/outside/0badf00d/saves" };
+   struct retro_save_item items[1];
+   struct save_items_paths p;
+   char dir[64], path[96];
+   unsigned i;
+
+   /* The save folder (0), one in a session's folder (1), and each in a
+    * session (2, 3) */
+   for (i = 0; i < 4; i++)
+   {
+      const char *root = roots[i & 1];
+      p                = plain_paths();
+      snprintf(dir, sizeof(dir), "%s%s", root, i < 2 ? "" : "/.netplay");
+      snprintf(path, sizeof(path), "%s/Game.v1.2.srm", dir);
+      p.savefile       = path;
+      p.savefile_dir   = dir;
+      p.save_root      = root;
+      p.session        = i >= 2;
+      items[0]         = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, root);
+      items[0].include = sav;
+      register_fresh(items, 1, &p);
+      assert(!cur()->items[0].left_out);
+      snprintf(path, sizeof(path), "%s/cards/a.sav", root);
+      assert(save_items_core_path_is_live(path));
+      snprintf(path, sizeof(path), "%s/.netplay/outsider/a.sav", root);
+      assert(save_items_core_path_is_live(path));
+      snprintf(path, sizeof(path), "%s/.netplay/outside/0badf00d/a.sav",
+            root);
+      assert(!save_items_core_path_is_live(path));
+#ifdef _WIN32
+      snprintf(path, sizeof(path), "%s\\.netplay\\outside/0badf00d\\a.sav",
+            root);
+      assert(!save_items_core_path_is_live(path));
+#endif
+   }
+
+   /* The save folder is the one a session made in the save directory */
+   p                = plain_paths();
+   p.savefile       = "/saves/.netplay/outside/0badf00d/Game.v1.2.srm";
+   p.savefile_dir   = "/saves/.netplay/outside/0badf00d";
+   items[0]         = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/saves");
+   items[0].include = sav;
+   register_fresh(items, 1, &p);
+   assert(save_items_core_path_is_live(
+         "/saves/.netplay/outside/0badf00d/a.sav"));
+   assert(!save_items_core_path_is_live(
+         "/saves/.netplay/outside/00000001/a.sav"));
+   save_items_clear();
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -3941,6 +4281,12 @@ int main(void)
    test_item_min_size();
    test_root_folder_spellings();
    test_legacy_case();
+#ifdef _WIN32
+   test_windows_spellings();
+#endif
+   test_session_names();
+   test_session_writers();
+   test_session_folder_kept();
    printf("save_items_test: OK\n");
    return 0;
 }
