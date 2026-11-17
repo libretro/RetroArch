@@ -53,6 +53,7 @@ on:
       - 'config.def.h'
       - 'samples/runloop/autosave_snapshot/**'
       - 'samples/runloop/save_e2e/**'
+      - 'samples/runloop/save_ordering/**'
       - 'libretro-common/streams/file_stream.c'
       - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
@@ -128,6 +129,7 @@ on:
       - 'config.def.h'
       - 'samples/runloop/autosave_snapshot/**'
       - 'samples/runloop/save_e2e/**'
+      - 'samples/runloop/save_ordering/**'
       - 'libretro-common/streams/file_stream.c'
       - 'libretro-common/vfs/vfs_implementation.c'
       - 'samples/menu/network_settings/**'
@@ -278,7 +280,9 @@ jobs:
           # menu reaches a frame or more later.  The real retroarch.c,
           # a core with save RAM, and task_push_cloud_sync wrapped at
           # link time to record what the save file held when the sync
-          # was asked for.  No server is contacted.
+          # was asked for.  No server is contacted.  With a core whose
+          # saves are save items, none is filled while the startup sync
+          # runs, and the synced file fills them before the core runs.
           #
           # Shares the non-Qt build made above.
           samples/runloop/cloudsync_unload/build.sh
@@ -798,14 +802,27 @@ jobs:
         shell: bash
         run: |
           set -eu
-          # The menu harness's build, whose binary the end-to-end lanes
-          # run.
+          # The menu harness's build: the harnesses below link its
+          # objects and the end-to-end lanes run its binary.
           ./configure --disable-qt --disable-x11 \
                       --disable-opengl --disable-opengl_core \
                       --disable-opengl1 --disable-vulkan \
                       --disable-cheevos \
                       --disable-ffmpeg
           make -j$(nproc)
+
+      - name: Build and run save_ordering_test
+        shell: bash
+        run: |
+          set -eu
+          # When save items are filled and written; the sanitizer run looks
+          # for reads after the close frees them. Shares the build above.
+          samples/runloop/save_ordering/build.sh
+          ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering"
+          SANITIZER=address,undefined samples/runloop/save_ordering/build.sh
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering_asan"
+          make -C samples/runloop/save_ordering clean
 
       - name: Build and run save_backups_test
         shell: bash
@@ -857,6 +874,7 @@ jobs:
              --lane relative_config_no_folder \
              --lane relative_default_config \
              --lane archive_member_old_folder \
+             --lane archive_member_old_folder_item \
              --lane archive_member_same_name \
              --lane archive_member_same_name_7z \
              --lane archive_member_climbs \
