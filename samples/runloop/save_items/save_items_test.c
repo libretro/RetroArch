@@ -1039,100 +1039,148 @@ static void test_dropped(void)
    assert(save_items_state_get_ptr()->num_retired == 0);
 }
 
-/* Registers @was, then @now; whether @now's one item is marked. */
-static bool type_changed(const struct retro_save_item *was,
-      const struct retro_save_item *now)
+static save_item_t held_item(const char *id, const char *format,
+      unsigned num_segments, unsigned storage)
 {
-   struct retro_save_interface iface;
-   struct save_items_paths p = plain_paths();
-   save_items_clear();
-   iface_of(&iface, was, 1);
-   assert(save_items_register(&iface, &p));
-   assert(!cur()->items[0].type_changed);
-   iface_of(&iface, now, 1);
-   assert(save_items_register(&iface, &p));
-   return cur()->items[0].type_changed;
+   save_item_t it;
+   memset(&it, 0, sizeof(it));
+   it.item              = item_named(id);
+   it.item.format       = format;
+   it.item.num_segments = num_segments;
+   it.item.storage      = storage;
+   return it;
 }
 
-/* A new id at a file the replaced set used with another format, or,
- * either untagged, another size, owes a copy; the same id, or the same
- * format and size (a Transfer Pak cart moving port), does not. */
-static void test_type_change(void)
+/* The type a file holds against the item that takes it, and what the
+ * file holds after an item of the same type took it. */
+static void test_held_type(void)
 {
-   struct retro_save_item was = item_named("a");
-   struct retro_save_item now;
+   enum
+   {
+      BUF  = RETRO_SAVE_STORAGE_FRONTEND_BUFFER,
+      BLOB = RETRO_SAVE_STORAGE_FRONTEND_BLOB
+   };
+   static const struct
+   {
+      const char *id;
+      const char *format;
+      unsigned num;
+      unsigned storage;
+      const char *now_id;
+      const char *now_format;
+      unsigned now_num;
+      unsigned now_storage;
+      bool other;
+   } cases[] = {
+      /* Another storage kind */
+      { "a", "core:a",      2, BUF, "a", "core:a",      2, BLOB, true  },
+      /* Both tagged, neither an extension of the other */
+      { "a", "core:a",      2, BUF, "a", "core:b",      2, BUF,  true  },
+      { "a", "core:a",      2, BUF, "b", "core:b",      2, BUF,  true  },
+      { "a", "core:a+card", 2, BUF, "a", "core:a+rtc",  2, BUF,  true  },
+      /* A moved id keeping the file the same way */
+      { "a", "core:a",      2, BUF, "b", "core:a",      2, BUF,  false },
+      { "a", NULL,          2, BUF, "b", "core:a",      2, BUF,  false },
+      { "a", "core:a",      2, BUF, "b", NULL,          2, BUF,  false },
+      /* Another id, another tag or size */
+      { "a", "core:a",      2, BUF, "b", "core:a+card", 2, BUF,  true  },
+      { "a", "core:a",      2, BUF, "b", "core:a",      1, BUF,  true  },
+      { "a", NULL,          2, BUF, "b", NULL,          1, BUF,  true  },
+      /* The same id appending or cutting */
+      { "a", "core:a",      1, BUF, "a", "core:a+card", 2, BUF,  false },
+      { "a", "core:a+card", 2, BUF, "a", "core:a",      1, BUF,  false },
+      /* The same id and tag: one layout, one size */
+      { "a", "core:a",      2, BUF, "a", "core:a",      2, BUF,  false },
+      { "a", "core:a",      2, BUF, "a", "core:a",      1, BUF,  true  },
+      /* The same id, either untagged */
+      { "a", NULL,          2, BUF, "a", NULL,          1, BUF,  false },
+      { "a", "core:a",      2, BUF, "a", NULL,          1, BUF,  false },
+      { "a", NULL,          2, BUF, "a", "core:a",      1, BUF,  false }
+   };
+   unsigned i;
+   size_t one, two;
+   save_item_t it;
+   save_items_held_t held;
 
-   was.legacy_paths = NULL;
-   now              = was;
-   now.id           = "b";
-   assert(!type_changed(&was, &now));
-   now.format       = "nes:wram";
-   assert(type_changed(&was, &now));
+   memset(&held, 0, sizeof(held));
+   it = held_item("a", "core:a", 2, BUF);
+   assert(!save_items_held_other(&held, &it));
 
-   /* The same tag at another size. */
-   now.format       = was.format;
-   now.num_segments = 1;
-   assert(type_changed(&was, &now));
-   now.num_segments = 2;
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      it = held_item(cases[i].id, cases[i].format, cases[i].num,
+            cases[i].storage);
+      save_items_held_set(&held, &it);
+      it = held_item(cases[i].now_id, cases[i].now_format, cases[i].now_num,
+            cases[i].now_storage);
+      assert(save_items_held_other(&held, &it) == cases[i].other);
+      save_items_held_free(&held);
+   }
 
-   /* The same id keeps its record, whatever its tag. */
-   now.id           = "a";
-   assert(!type_changed(&was, &now));
+   it = held_item("a", NULL, 1, BUF);
+   save_items_held_follow(&held, &it);
+   assert(held.known && !held.format);
+   one = held.size;
+   save_items_held_free(&held);
+   it = held_item("a", NULL, 2, BUF);
+   save_items_held_set(&held, &it);
+   two = held.size;
+   assert(one < two);
 
-   /* Another file is not a change. */
-   now.id           = "b";
-   now.path         = "eep";
-   assert(!type_changed(&was, &now));
+   /* Untagged, the size follows the item */
+   it = held_item("a", NULL, 1, BUF);
+   save_items_held_follow(&held, &it);
+   assert(!held.format && held.size == one);
+   save_items_held_free(&held);
 
-   /* Untagged: the size decides. */
-   now              = was;
-   now.id           = "b";
-   now.format       = NULL;
-   assert(!type_changed(&was, &now));
-   now.num_segments = 1;
-   assert(type_changed(&was, &now));
-   was.format       = NULL;
-   now.num_segments = 2;
-   now.format       = "nes:wram";
-   assert(!type_changed(&was, &now));
+   /* An untagged item leaves the tag and its size */
+   it = held_item("a", "core:a", 2, BUF);
+   save_items_held_set(&held, &it);
+   it = held_item("a", NULL, 1, BUF);
+   save_items_held_follow(&held, &it);
+   assert(!strcmp(held.format, "core:a") && held.size == two);
+   save_items_held_free(&held);
 
-   /* Another storage kind is another type. */
-   now              = was;
-   now.id           = "b";
-   now.storage      = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
-   assert(type_changed(&was, &now));
+   /* An append takes the longer tag and size */
+   it = held_item("a", "core:a", 1, BUF);
+   save_items_held_set(&held, &it);
+   it = held_item("a", "core:a+card", 2, BUF);
+   save_items_held_follow(&held, &it);
+   assert(!strcmp(held.format, "core:a+card") && held.size == two);
+   save_items_held_free(&held);
 
-   /* A core file the frontend now writes, in another case. */
-   was              = item_named("cart");
-   was.legacy_paths = NULL;
-   was.storage      = RETRO_SAVE_STORAGE_CORE_FILE;
-   was.root         = RETRO_SAVE_ROOT_ABSOLUTE;
-   was.path         = "/abs/cart.sav";
-   now              = item_named("sav");
-   now.legacy_paths = NULL;
-   now.root         = RETRO_SAVE_ROOT_ABSOLUTE;
-   now.path         = "/abs/CART.sav";
-   assert(type_changed(&was, &now));
+   /* The shortest cut decides what a memory appended after it loads */
+   it = held_item("a", "core:a+b+c", 2, BUF);
+   save_items_held_set(&held, &it);
+   it = held_item("a", "core:a", 1, BUF);
+   save_items_held_cut(&held, &it);
+   it = held_item("a", "core:a+b", 2, BUF);
+   save_items_held_cut(&held, &it);
+   it = held_item("a", "core:a+rtc", 2, BUF);
+   assert(save_items_held_kept(&held, &it) == one);
+   it = held_item("a", "core:b+rtc", 2, BUF);
+   assert(!save_items_held_kept(&held, &it));
+   it = held_item("a", "core:a+b+c", 2, BUF);
+   assert(!save_items_held_kept(&held, &it));
+   save_items_held_free(&held);
 
-   /* A Transfer Pak cart moving from port 1 to port 2. */
-   was              = item_named("tpak1");
-   was.legacy_paths = NULL;
-   was.root         = RETRO_SAVE_ROOT_ABSOLUTE;
-   was.path         = "/abs/cart.sav";
-   was.format       = "gb:sram";
-   was.num_segments = 1;
-   was.port         = 1;
-   now              = was;
-   now.id           = "tpak2";
-   now.port         = 2;
-   assert(!type_changed(&was, &now));
+   /* A cut leaves its bytes in the file, and so the longer tag */
+   it = held_item("a", "core:a+card", 2, BUF);
+   save_items_held_set(&held, &it);
+   it = held_item("a", "core:a", 1, BUF);
+   save_items_held_follow(&held, &it);
+   assert(!strcmp(held.format, "core:a+card") && held.size == two);
 
-   save_items_clear();
+   /* Unless the item gives them up */
+   it.item.flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+   save_items_held_follow(&held, &it);
+   assert(!strcmp(held.format, "core:a") && held.size == one);
+   save_items_held_free(&held);
 }
 
 /* A new id at the file of a replaced item whose id is gone, kept the
  * same way, is linked to it as a kept id is (a Transfer Pak cart moving
- * port); another tag or size at that file is marked instead. */
+ * port); another tag or size at that file is not linked. */
 static void test_port_move(void)
 {
    struct retro_save_interface iface;
@@ -1149,30 +1197,27 @@ static void test_port_move(void)
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
 
-   /* The cart moves to port 2: linked, not marked. */
+   /* The cart moves to port 2: linked. */
    items[0].id   = "tpak2";
    items[0].port = 2;
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == 0 && prev()->items[0].next == 0);
-   assert(!cur()->items[0].type_changed);
 
-   /* Another tag at that file: marked, not linked. */
+   /* Another tag at that file: not linked. */
    items[0].id     = "tpak1";
    items[0].format = "gb:rtc";
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
    assert(prev()->items[0].next == SAVE_ITEMS_NONE);
-   assert(cur()->items[0].type_changed);
 
-   /* The same tag at another size: marked, not linked. */
+   /* The same tag at another size: not linked. */
    items[0].id           = "tpak2";
    items[0].num_segments = 1;
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
-   assert(cur()->items[0].type_changed);
 
    /* Untagged, the same size: linked. */
    items[0].id     = "tpak1";
@@ -1180,18 +1225,16 @@ static void test_port_move(void)
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == 0);
-   assert(!cur()->items[0].type_changed);
 
-   /* A new id at a new file: neither. */
+   /* A new id at a new file: not linked. */
    items[0].id   = "tpak2";
    items[0].path = "/abs/other.sav";
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
-   assert(!cur()->items[0].type_changed);
 
    /* The id is kept at another file: a kept id wins, so the new id at
-    * its old file is neither linked nor marked. */
+    * its old file is not linked. */
    items[1]      = items[0];
    items[0].path = "/abs/x.sav";
    items[1].id   = "tpak1";
@@ -1199,7 +1242,6 @@ static void test_port_move(void)
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == 0);
    assert(cur()->items[1].prev == SAVE_ITEMS_NONE);
-   assert(!cur()->items[1].type_changed);
 
    /* After a refusal nothing is replaced, so nothing is linked. */
    items[1].id = "tpak2";
@@ -1214,9 +1256,8 @@ static void test_port_move(void)
    save_items_clear();
 }
 
-/* A kept id at a file another item of the replaced set kept another
- * way is marked as a new id is; at its own file, or swapping files
- * kept the same way, it is not. */
+/* A kept id stays linked wherever it moves; at its own file a format
+ * changed other than by appending or cutting is logged. */
 static void test_kept_move(void)
 {
    unsigned i;
@@ -1241,38 +1282,36 @@ static void test_kept_move(void)
    items[0].path = "/abs/rtc.sav";
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
-   assert(cur()->items[0].prev == 0 && cur()->items[0].type_changed);
+   assert(cur()->items[0].prev == 0);
 
    /* It moves back, to a file no item had; the rtc comes back new. */
    items[0].path = "/abs/cart.sav";
    iface_of(&iface, items, 2);
    assert(save_items_register(&iface, &p));
-   assert(!cur()->items[0].type_changed && cur()->items[1].type_changed);
 
-   /* Two kept ids swap files of different types: both marked. */
+   /* Two kept ids swap files of different types. */
    items[0].path = "/abs/rtc.sav";
    items[1].path = "/abs/cart.sav";
    iface_of(&iface, items, 2);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == 0 && cur()->items[1].prev == 1);
-   assert(cur()->items[0].type_changed && cur()->items[1].type_changed);
 
-   /* Kept at their own files, a format grown by "+<memory>": not
-    * marked. */
+   /* Kept at their own files, a format grown by "+<memory>": no
+    * finding. */
    items[0].format = "gb:sram+rtc";
    items[1].format = "gb:rtc";
    iface_of(&iface, items, 2);
    assert(save_items_register(&iface, &p));
-   assert(!cur()->items[0].type_changed && !cur()->items[1].type_changed);
+   for (i = 0; i < save_items_state_get_ptr()->num_issues; i++)
+      assert(save_items_state_get_ptr()->issues[i].field
+            != RETRO_SAVE_FIELD_FORMAT);
 
-   /* Any other format change there is a new layout: marked, and
-    * logged. */
+   /* Any other format change there is a new layout: logged. */
    items[0].format = "gb:rtc";
    items[1].format = "gb:sram";
    iface_of(&iface, items, 2);
    logs_clear();
    assert(save_items_register(&iface, &p));
-   assert(cur()->items[0].type_changed && cur()->items[1].type_changed);
    assert(logged_once('W', "TestCore: save item 0 \"cart\" (\"Battery "
          "RAM\"): format = \"gb:rtc\": it was \"gb:sram+rtc\" at this file, and a layout "
          "changes only by a trailing \"+<memory>\"; a copy of the file is "
@@ -1285,7 +1324,7 @@ static void test_kept_move(void)
    assert(i < save_items_state_get_ptr()->num_issues);
    assert(save_items_state_get_ptr()->issues[i].item == 0);
 
-   /* Swapping files kept the same way: not marked. */
+   /* Swapping files kept the same way: linked. */
    items[0].path   = "/abs/cart.sav";
    items[0].format = "gb:sram";
    items[1].path   = "/abs/rtc.sav";
@@ -1293,7 +1332,6 @@ static void test_kept_move(void)
    iface_of(&iface, items, 2);
    assert(save_items_register(&iface, &p));
    assert(cur()->items[0].prev == 0 && cur()->items[1].prev == 1);
-   assert(!cur()->items[0].type_changed && !cur()->items[1].type_changed);
 
    save_items_clear();
 }
@@ -3902,7 +3940,7 @@ int main(void)
    test_legacy_names();
    test_conflict();
    test_dropped();
-   test_type_change();
+   test_held_type();
    test_port_move();
    test_kept_move();
    test_rules();

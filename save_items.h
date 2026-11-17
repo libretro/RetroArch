@@ -82,10 +82,6 @@ typedef struct save_item
    unsigned prev;
    /* Index of the same id in the set that replaced this one. */
    unsigned next;
-   /* New to the set or moved, at a file another item of the replaced
-    * set used with another format or size: a safety copy is owed
-    * before its first write. */
-   bool type_changed;
    /* Left out for a finding: described only, with no path, and it
     * retires no legacy memory. */
    bool left_out;
@@ -362,6 +358,9 @@ typedef struct save_items_held
    char *id;
    char *format;
    size_t size;
+   /* The shortest cut named over it, and the bytes that cut keeps */
+   char *cut_format;
+   size_t cut_size;
    unsigned storage;
    bool known;
 } save_items_held_t;
@@ -373,6 +372,12 @@ bool save_items_held_other(const save_items_held_t *held,
 void save_items_held_set(save_items_held_t *held, const save_item_t *it);
 /* @it, no other type by save_items_held_other(), takes the file. */
 void save_items_held_follow(save_items_held_t *held, const save_item_t *it);
+/* @it, not taking the file, names a cut of what it holds. */
+void save_items_held_cut(save_items_held_t *held, const save_item_t *it);
+/* The bytes @it may load when it appends another memory after a cut;
+ * 0 when it may load them all. */
+size_t save_items_held_kept(const save_items_held_t *held,
+      const save_item_t *it);
 void save_items_held_free(save_items_held_t *held);
 
 RETRO_END_DECLS
