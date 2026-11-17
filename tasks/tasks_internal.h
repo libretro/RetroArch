@@ -644,6 +644,20 @@ bool event_save_files(bool sram_used, bool compress_files, bool sync,
 void event_flush_save_files(bool sram_used, bool compress_files,
       int owed);
 
+/* As event_flush_save_files() for the save items alone, before a state
+ * load that puts save RAM back */
+void event_flush_save_items(bool sram_used, bool compress_files,
+      int owed);
+
+/* A user's state load puts back each frontend-owned item of a shared
+ * scope, and with @game per-game and unstated ones too: armed before
+ * its flush, which takes their images, taken after it, put back after
+ * retro_unserialize() with each item told, or freed when it failed
+ * (@loaded false). Never for run-ahead, rewind or netplay. */
+void event_save_items_back_begin(bool game);
+void event_save_items_back_take(void);
+void event_save_items_back_put(bool loaded);
+
 /* As event_flush_save_files() with nothing owed, for memory that stays
  * as it is (the game stopped running): an image that cannot be written
  * is left to the next write rather than recovered, and with a worker a
@@ -664,8 +678,7 @@ bool event_save_files_recovered(void);
  * in a recovery file */
 bool event_save_files_held(void);
 
-/* The last event_save_files() failed a copy and kept that save's image
- * only in memory */
+/* The last event_save_files() left a save's image only in memory */
 bool event_save_files_in_memory(void);
 
 /* After each registration of save items, and a refused one that ended
@@ -682,8 +695,15 @@ bool event_save_items_fill_pending(void);
  * does not fill them again. */
 bool event_save_items_loaded(void);
 
-/* After each frame the core ran, at its frame rate */
-void event_save_items_ran(double fps);
+/* After each frame the core ran */
+void event_save_items_ran(void);
+
+/* Just before retro_unload_game() */
+void event_save_items_unloading(bool is_sram_used, bool saves_off);
+
+/* After retro_unload_game(), before event_save_items_deinit() */
+void event_save_items_final(bool is_sram_used, bool compress_files,
+      bool saves_off);
 
 /* At content unload, before the set is cleared */
 void event_save_items_deinit(void);

@@ -308,6 +308,10 @@ bool save_items_copy_out(const save_items_set_t *set, unsigned i,
 bool save_items_copy_out_head(const save_items_set_t *set, unsigned i,
       void *buf, size_t len);
 
+/* encoding_crc32() of what save_items_copy_out() gives buffer item @i,
+ * read in place */
+uint32_t save_items_crc(const save_items_set_t *set, unsigned i);
+
 /* Loads @len bytes into item @i: the leading segments of a buffer (a
  * short image leaves the rest as it is, a long one is cut), or the
  * whole image through blob_load(), which may refuse. */

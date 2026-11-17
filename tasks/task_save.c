@@ -538,18 +538,37 @@ typedef struct rastate_size_info
 
 /* A user's state load is about to change save RAM: the save files are
  * written as they are now, and the next write over each save RAM file
- * backs it up first. A load that puts save RAM back changes nothing and
- * skips this; so do run-ahead, rewind, netplay and replays. */
-static void content_flush_saves_before_load(void)
+ * backs it up first. A load that puts save RAM back (@srm false) leaves
+ * it alone and does this for the save items only. With @back, the
+ * images of the items event_save_items_back_put() puts back are taken
+ * here. A replay's first load does this too; run-ahead, rewind, netplay,
+ * ROLLBACK_STATE and a replay's other loads (its checkpoints, as it plays
+ * on or seeks) skip it. */
+static void content_flush_saves_before_load(bool srm, bool back)
 {
+   settings_t *settings = config_get_ptr();
 #if defined(HAVE_COMPRESSION)
-   bool compress = config_get_ptr()->bools.save_file_compression;
+   bool compress        = settings->bools.save_file_compression;
 #else
-   bool compress = false;
+   bool compress        = false;
 #endif
-   event_flush_save_files(
-         (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_USE_SRAM) != 0,
-         compress, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   bool used            =
+      (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
+   if (back)
+      event_save_items_back_begin(settings->bools.block_sram_overwrite);
+   if (srm)
+      event_flush_save_files(used, compress,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   else
+      event_flush_save_items(used, compress,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   if (back)
+      event_save_items_back_take();
+}
+
+void content_flush_saves_before_replay_load(void)
+{
+   content_flush_saves_before_load(true, false);
 }
 
 static bool content_is_auto_state(const char *path)
@@ -612,8 +631,9 @@ bool content_undo_load_state(void)
    undo_load_buf.size     = 0;
    undo_load_buf.capacity = 0;
 
-   if (restore_data && !config_get_ptr()->bools.block_sram_overwrite)
-      content_flush_saves_before_load();
+   if (restore_data)
+      content_flush_saves_before_load(
+            !config_get_ptr()->bools.block_sram_overwrite, true);
 
    /* An undo jumps the game's state exactly as a load does. See
     * audio_driver_jump_fade_begin(). */
@@ -624,6 +644,7 @@ bool content_undo_load_state(void)
    captured               = content_save_state("RAM", false);
 
    ret = content_deserialize_state(restore_data, restore_size);
+   event_save_items_back_put(ret);
 
    audio_driver_jump_fade_end(ramped);
 
@@ -2288,8 +2309,8 @@ static void content_load_state_apply(retro_task_t *task,
       return;
    }
 
-   if (!config_get_ptr()->bools.block_sram_overwrite)
-      content_flush_saves_before_load();
+   content_flush_saves_before_load(
+         !config_get_ptr()->bools.block_sram_overwrite, true);
 
    blocks = content_backup_sram(&num_blocks);
 
@@ -2305,6 +2326,7 @@ static void content_load_state_apply(retro_task_t *task,
          undo_load_auto = content_is_auto_state(load_data->path);
 
       ret = content_deserialize_state(buf, _len);
+      event_save_items_back_put(ret);
 
       audio_driver_jump_fade_end(ramped);
    }
@@ -3852,8 +3874,8 @@ bool content_load_state_from_ram(void)
          (unsigned)ram_buf.state_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   if (!config_get_ptr()->bools.block_sram_overwrite)
-      content_flush_saves_before_load();
+   content_flush_saves_before_load(
+         !config_get_ptr()->bools.block_sram_overwrite, true);
 
    blocks = content_backup_sram(&num_blocks);
 
@@ -3865,6 +3887,7 @@ bool content_load_state_from_ram(void)
    content_save_state("RAM", false);
 
    ret = content_deserialize_state(ram_buf.state_buf.data, ram_buf.state_buf.size);
+   event_save_items_back_put(ret);
 
    audio_driver_jump_fade_end(ramped);
 
