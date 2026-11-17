@@ -1642,6 +1642,94 @@ static void lane_flush_write_fails_sync(void)
    clean();
 }
 
+/* Two entries naming one file share its state: a copy owed through one
+ * is made before the other writes the file. */
+static void lane_save_file_by_path(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   union string_list_elem_attr attr;
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   fill(disk, BIG, 40);
+   put(SAVE, disk, BIG);
+   fill(ram, BIG, 41);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   attr.i = RETRO_MEMORY_SAVE_RAM;
+   string_list_append(task_save_files, SAVE, attr);
+   CHECK(save_file_get(0) && save_file_get(0) == save_file_get(2),
+         "by_path: one file, two states");
+   CHECK(save_file_get(1) && save_file_get(1) != save_file_get(0),
+         "by_path: two files, one state");
+   save_file_owe(save_file_get(2), SAVE_BACKUP_NOT_LOADED);
+   CHECK(content_save_ram_file(0, false, true, false, true, false, false),
+         "by_path: not written");
+   CHECK(copies("backups", SAVE_BACKUP_NOT_LOADED, newest,
+            sizeof(newest)) == 1 && holds(newest, disk, BIG),
+         "by_path: written over without the copy owed");
+   CHECK(holds(SAVE, ram, BIG), "by_path: the save is not the memory");
+   path_deinit_savefile();
+   clean();
+}
+
+/* Names that differ only in case: one file where the file system
+ * usually ignores case, else two, neither written over without the
+ * copy it owes. On Windows either separator names one file. */
+static void lane_save_file_case(void)
+{
+   static unsigned char disk[BIG], other[BIG], ram[BIG];
+   union string_list_elem_attr attr;
+
+   clean();
+   fill(disk, BIG, 42);
+   fill(other, BIG, 43);
+   fill(ram, BIG, 44);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   attr.i = RETRO_MEMORY_SAVE_RAM;
+   string_list_append(task_save_files, "GAME.SRM", attr);
+#ifdef _WIN32
+   string_list_append(task_save_files, "sub/Game.srm", attr);
+   string_list_append(task_save_files, "SUB\\game.srm", attr);
+#endif
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+   CHECK(save_file_get(0) && save_file_get(0) == save_file_get(2),
+         "by_case: two spellings, two states");
+#ifdef _WIN32
+   CHECK(save_file_get(3) && save_file_get(3) == save_file_get(4),
+         "by_case: two separators, two states");
+   CHECK(save_file_same_path("sub/Game.srm", "SUB\\game.srm"),
+         "by_case: one recovery file, two names");
+#endif
+#else
+   {
+      char newest[PATH_MAX_LENGTH];
+      put(SAVE, disk, BIG);
+      put("GAME.SRM", other, BIG);
+      CHECK(save_file_get(0) && save_file_get(2)
+            && save_file_get(0) != save_file_get(2),
+            "by_case: two files, one state");
+      save_file_owe(save_file_get(2), SAVE_BACKUP_NOT_LOADED);
+      CHECK(content_save_ram_file(0, false, true, false, true, false, false),
+            "by_case: game.srm not written");
+      CHECK(content_save_ram_file(2, false, true, false, true, false, false),
+            "by_case: GAME.SRM not written");
+      CHECK(copies("backups", SAVE_BACKUP_NOT_LOADED, newest,
+               sizeof(newest)) == 1 && holds(newest, other, BIG),
+            "by_case: GAME.SRM written over without its copy");
+      CHECK(holds("GAME.SRM", ram, BIG), "by_case: GAME.SRM not the memory");
+      filestream_delete("GAME.SRM");
+   }
+#endif
+   path_deinit_savefile();
+   clean();
+}
+
 /* A core that reports no save RAM at load: the file is copied
  * before the close writes over it; no notice. */
 static void lane_late_core(void)
@@ -7409,6 +7497,8 @@ int main(int argc, char **argv)
    LANE(lane_close_unchanged);
    LANE(lane_close_sync);
    LANE(lane_close_erased);
+   LANE(lane_save_file_by_path);
+   LANE(lane_save_file_case);
    LANE(lane_late_core);
    LANE(lane_unreadable_backed_up);
    LANE(lane_empty_file_at_load);
