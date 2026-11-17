@@ -216,6 +216,11 @@ enum save_backups_place
    SAVE_BACKUPS_PLACE_APP_DATA
 };
 
+/* save_backups_copy_image(); the copy's place in @place, unless NULL */
+enum save_backup_result save_backups_copy_image_at(const char *path,
+      enum save_backup_reason reason, const void *data, size_t len,
+      bool sync, unsigned *seq, enum save_backups_place *place);
+
 /* save_backups_copy_image() of @path's file; the copy's place in
  * @place, unless NULL */
 enum save_backup_result save_backups_copy_file_at(const char *path,

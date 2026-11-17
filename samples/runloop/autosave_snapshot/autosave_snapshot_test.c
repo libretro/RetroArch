@@ -242,6 +242,12 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    return "";
 }
 
+/* runloop.c's notice of a left-out save item */
+void runloop_save_items_notice(const char *name)
+{
+   (void)name;
+}
+
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)

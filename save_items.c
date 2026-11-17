@@ -21,8 +21,12 @@
 
 #include <compat/strl.h>
 #include <file/file_path.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
 
 #include "autosave.h"
 #include "file_path_special.h"
@@ -32,6 +36,31 @@
 
 /* Main-thread data: every call arrives on the core's thread. */
 static save_items_state_t save_items_st;
+
+/* What save_items_path_is_live() and the like read, on any thread: a
+ * copy of the registered items' paths, storage and patterns, of the
+ * directories and of the pending files, never changed once published.
+ * Cloud sync asks from its own thread while the main thread replaces
+ * and frees what the copy was made from. */
+typedef struct save_items_view
+{
+   struct save_items_view *next;
+   save_item_t *items;
+   const char *const *pending;
+   save_items_dirs_t dirs;
+   unsigned num_items;
+} save_items_view_t;
+
+/* The published view, 0 for none; &save_items_all, which holds every
+ * file, when there was no memory for one. */
+static retro_atomic_size_t save_items_published;
+static save_items_view_t save_items_all;
+/* Readers inside a view, and the views replaced but not yet freed */
+static retro_atomic_int_t save_items_readers;
+static save_items_view_t *save_items_dead;
+/* save_items_pending()'s files; unknown when they could not be listed */
+static const char *const *save_items_pending_files;
+static bool save_items_pending_unknown;
 
 /* Lines one registration logs; the rest are counted. */
 #define SAVE_ITEMS_MAX_LINES 32
@@ -191,6 +220,117 @@ static void save_items_set_free(save_items_set_t *set)
    free(set->items);
    free(set->legacy_names);
    free(set);
+}
+
+static void save_items_view_free(save_items_view_t *v)
+{
+   unsigned i;
+   for (i = 0; i < v->num_items; i++)
+   {
+      free(v->items[i].path);
+      save_items_strv_free(v->items[i].item.include);
+      save_items_strv_free(v->items[i].item.exclude);
+   }
+   free(v->items);
+   save_items_strv_free(v->pending);
+   free(v->dirs.savefile_dir);
+   free(v->dirs.state_dir);
+   free(v->dirs.content_dir);
+   free(v->dirs.system_dir);
+   free(v->dirs.save_dir);
+   free(v);
+}
+
+static char *save_items_view_dup(const char *s, bool *ok)
+{
+   char *copy;
+   if (!s)
+      return NULL;
+   if (!(copy = strdup(s)))
+      *ok = false;
+   return copy;
+}
+
+/* The registry as it is now; NULL without the memory. The set a
+ * registration replaced counts until it is dropped: its leaving items
+ * are pending only once event_save_items_registered() has run. */
+static save_items_view_t *save_items_view_new(void)
+{
+   unsigned i;
+   bool ok                     = true;
+   const save_items_set_t *set = save_items_st.current;
+   const save_items_set_t *old = save_items_st.previous;
+   unsigned num_set            = set ? set->num_items : 0;
+   unsigned num                = num_set + (old ? old->num_items : 0);
+   save_items_view_t *v        = (save_items_view_t*)calloc(1, sizeof(*v));
+   if (!v || save_items_pending_unknown)
+   {
+      free(v);
+      return NULL;
+   }
+   if (num && !(v->items = (save_item_t*)calloc(num, sizeof(*v->items))))
+      ok = false;
+   for (i = 0; ok && i < num; i++)
+   {
+      const save_item_t *it = i < num_set
+            ? &set->items[i] : &old->items[i - num_set];
+      save_item_t *copy;
+      if (!it->path)
+         continue;
+      copy               = &v->items[v->num_items++];
+      copy->item.storage = it->item.storage;
+      copy->path         = save_items_view_dup(it->path, &ok);
+      if (it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER)
+      {
+         copy->item.include = save_items_strv_dup(it->item.include, &ok);
+         copy->item.exclude = save_items_strv_dup(it->item.exclude, &ok);
+      }
+   }
+   v->pending           = save_items_strv_dup(save_items_pending_files, &ok);
+   v->dirs.savefile_dir = save_items_view_dup(
+         save_items_st.dirs.savefile_dir, &ok);
+   v->dirs.state_dir    = save_items_view_dup(
+         save_items_st.dirs.state_dir, &ok);
+   v->dirs.content_dir  = save_items_view_dup(
+         save_items_st.dirs.content_dir, &ok);
+   v->dirs.system_dir   = save_items_view_dup(
+         save_items_st.dirs.system_dir, &ok);
+   v->dirs.save_dir     = save_items_view_dup(
+         save_items_st.dirs.save_dir, &ok);
+   if (ok)
+      return v;
+   save_items_view_free(v);
+   return NULL;
+}
+
+/* Publishes the registry as it is now. A view it replaces is freed
+ * once no reader is inside one: the count is read by an exchange after
+ * the store, so a reader it does not count finds the new view. */
+static void save_items_publish(void)
+{
+   save_items_view_t *old = (save_items_view_t*)
+      retro_atomic_load_acquire_size(&save_items_published);
+   save_items_view_t *v   = save_items_view_new();
+   if (!v)
+   {
+      RARCH_ERR("[SRAM] No memory to copy the save items for other "
+            "threads: every file counts as live.\n");
+      v = &save_items_all;
+   }
+   retro_atomic_store_release_size(&save_items_published, (size_t)v);
+   if (old && old != &save_items_all)
+   {
+      old->next       = save_items_dead;
+      save_items_dead = old;
+   }
+   if (retro_atomic_fetch_add_int(&save_items_readers, 0))
+      return;
+   while (save_items_dead)
+   {
+      save_items_view_t *dead = save_items_dead;
+      save_items_dead         = dead->next;
+      save_items_view_free(dead);
+   }
 }
 
 /* Item i of the core's array, read at the core's stride; members its
@@ -1276,10 +1416,10 @@ static const char *save_items_rest(const char *path, const char *dir)
 /* The folder save_items_reserved() names that @path, inside @dir, is
  * in; NULL when none, or when the system directory is in that folder
  * and holds @path: its copies go where the system directory's do. */
-static const char *save_items_reserved_in(const char *path,
-      const char *dir)
+static const char *save_items_reserved_in(const save_items_dirs_t *dirs,
+      const char *path, const char *dir)
 {
-   const char *sys = save_items_st.system_dir;
+   const char *sys = dirs->system_dir;
    const char *rest;
    if (!dir || !(rest = save_items_rest(path, dir)))
       return NULL;
@@ -1313,7 +1453,8 @@ static bool save_items_root_holds(const char *path, size_t len,
  * under none of its roots, which it picks as save_backups_dir() does:
  * the longest that holds the file, the system directory only with a
  * save root. */
-static bool save_items_backups_beside(const char *path)
+static bool save_items_backups_beside(const save_items_dirs_t *dirs,
+      const char *path)
 {
    unsigned k;
    size_t start;
@@ -1334,10 +1475,10 @@ static bool save_items_backups_beside(const char *path)
                SAVE_BACKUPS_DIR))
       return false;
    start--;
-   roots[0] = save_items_st.save_dir;
-   roots[1] = save_items_st.state_dir;
-   roots[2] = save_items_st.content_dir;
-   roots[3] = save_items_st.system_dir;
+   roots[0] = dirs->save_dir;
+   roots[1] = dirs->state_dir;
+   roots[2] = dirs->content_dir;
+   roots[3] = dirs->system_dir;
    for (k = 0; k < ARRAY_SIZE(roots); k++)
       if (     save_items_root_holds(path, start, roots[k])
             && strlen(roots[k]) > root_len)
@@ -1353,18 +1494,19 @@ static bool save_items_backups_beside(const char *path)
  * directory keeps, the "backups" folder of the savestate root or the
  * content's directory, or one beside a file under none of those. NULL
  * when none. */
-static const char *save_items_kept_folder(const char *path)
+static const char *save_items_kept_folder(const save_items_dirs_t *dirs,
+      const char *path)
 {
    const char *kept;
-   if (     (kept = save_items_reserved_in(path, save_items_st.save_dir))
-         || (kept = save_items_reserved_in(path,
-               save_items_st.savefile_dir)))
+   if (     (kept = save_items_reserved_in(dirs, path, dirs->save_dir))
+         || (kept = save_items_reserved_in(dirs, path,
+               dirs->savefile_dir)))
       return kept;
-   if (     string_is_equal(save_items_reserved_in(path,
-               save_items_st.state_dir), SAVE_BACKUPS_DIR)
-         || string_is_equal(save_items_reserved_in(path,
-               save_items_st.content_dir), SAVE_BACKUPS_DIR)
-         || save_items_backups_beside(path))
+   if (     string_is_equal(save_items_reserved_in(dirs, path,
+               dirs->state_dir), SAVE_BACKUPS_DIR)
+         || string_is_equal(save_items_reserved_in(dirs, path,
+               dirs->content_dir), SAVE_BACKUPS_DIR)
+         || save_items_backups_beside(dirs, path))
       return SAVE_BACKUPS_DIR;
    return NULL;
 }
@@ -1373,7 +1515,7 @@ static const char *save_items_kept_folder(const char *path)
 static bool save_items_holds(const save_item_t *f, const char *path,
       char *buf)
 {
-   return   f->path && !save_items_kept_folder(path)
+   return   f->path && !save_items_kept_folder(&save_items_st.dirs, path)
          && save_items_inside(path, f->path)
          && save_items_selects(f, path + strlen(f->path) + 1, buf);
 }
@@ -2134,6 +2276,75 @@ static bool save_items_tags_unrelated(const char *a, const char *b)
    return strncmp(a, b, len) || (b[len] && b[len] != '+');
 }
 
+void save_items_held_free(save_items_held_t *held)
+{
+   free(held->id);
+   free(held->format);
+   memset(held, 0, sizeof(*held));
+}
+
+static size_t save_items_held_size(const save_item_t *it)
+{
+   return it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+      ? save_items_buffer_size(&it->item) : 0;
+}
+
+void save_items_held_set(save_items_held_t *held, const save_item_t *it)
+{
+   save_items_held_free(held);
+   held->id      = it->item.id ? strdup(it->item.id) : NULL;
+   held->format  = it->item.format ? strdup(it->item.format) : NULL;
+   held->size    = save_items_held_size(it);
+   held->storage = it->item.storage;
+   held->known   = true;
+}
+
+bool save_items_held_other(const save_items_held_t *held,
+      const save_item_t *it)
+{
+   const char *f = it->item.format;
+   size_t size   = save_items_held_size(it);
+   bool tagged   = held->format && f;
+   if (!held->known)
+      return false;
+   if (held->storage != it->item.storage)
+      return true;
+   if (tagged && save_items_tags_unrelated(held->format, f))
+      return true;
+   /* Another id keeps the file the same way or is another type */
+   if (!held->id || !it->item.id || strcmp(held->id, it->item.id))
+      return (tagged && strcmp(held->format, f)) || held->size != size;
+   /* A tag names exactly one layout */
+   return tagged && !strcmp(held->format, f) && held->size != size;
+}
+
+void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
+{
+   const char *f = it->item.format;
+   char *id;
+   if (!held->known)
+   {
+      save_items_held_set(held, it);
+      return;
+   }
+   id = it->item.id ? strdup(it->item.id) : NULL;
+   free(held->id);
+   held->id = id;
+   /* The file keeps a cut's bytes, and so its longer tag */
+   if (     f && held->format && strlen(f) < strlen(held->format)
+         && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         && !(it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
+      return;
+   if (f)
+   {
+      free(held->format);
+      held->format = strdup(f);
+      held->size   = save_items_held_size(it);
+   }
+   else if (!held->format)
+      held->size = save_items_held_size(it);
+}
+
 /* Marks each frontend-owned item of @set, new or kept, whose file an
  * item of @cur other than its own kept another way, or whose own kept
  * id there changed its format other than by appending or cutting. */
@@ -2203,6 +2414,7 @@ static bool save_items_refuse(save_items_set_t *set)
    save_items_st.current  = NULL;
    save_items_st.refused  = true;
    save_items_st.dropped  = cur != NULL;
+   save_items_publish();
    return false;
 }
 
@@ -2362,16 +2574,16 @@ static void save_items_keep_dir(char **s, const char *dir, const char *in,
 static void save_items_set_dirs(const struct save_items_paths *paths)
 {
    char *buf = (char*)malloc(PATH_MAX_LENGTH);
-   save_items_keep_dir(&save_items_st.save_dir, paths->save_root,
+   save_items_keep_dir(&save_items_st.dirs.save_dir, paths->save_root,
          paths->content, buf);
-   save_items_keep_dir(&save_items_st.savefile_dir, paths->savefile_dir,
+   save_items_keep_dir(&save_items_st.dirs.savefile_dir,
+         paths->savefile_dir, NULL, buf);
+   save_items_keep_dir(&save_items_st.dirs.state_dir, paths->state_root,
          NULL, buf);
-   save_items_keep_dir(&save_items_st.state_dir, paths->state_root, NULL,
-         buf);
-   save_items_keep_dir(&save_items_st.content_dir, NULL, paths->content,
-         buf);
-   save_items_keep_dir(&save_items_st.system_dir, paths->system_dir, NULL,
-         buf);
+   save_items_keep_dir(&save_items_st.dirs.content_dir, NULL,
+         paths->content, buf);
+   save_items_keep_dir(&save_items_st.dirs.system_dir, paths->system_dir,
+         NULL, buf);
    free(buf);
 }
 
@@ -2384,16 +2596,17 @@ static void save_items_check_kept(save_items_check_t *c,
 {
    unsigned i;
    char *buf       = (char*)malloc(PATH_MAX_LENGTH);
-   const char *dir = save_items_st.savefile_dir;
+   const char *dir = save_items_st.dirs.savefile_dir;
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *it      = &set->items[i];
       const char *reserved = NULL;
       if (it->left_out || !it->path)
          continue;
-      if (!(reserved = save_items_reserved_in(it->path,
-               save_items_st.save_dir)))
-         reserved = save_items_reserved_in(it->path, dir);
+      if (!(reserved = save_items_reserved_in(&save_items_st.dirs,
+               it->path, save_items_st.dirs.save_dir)))
+         reserved = save_items_reserved_in(&save_items_st.dirs, it->path,
+               dir);
       if (reserved)
       {
          save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
@@ -2405,7 +2618,8 @@ static void save_items_check_kept(save_items_check_t *c,
       }
       else if (buf
             && it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-            && (   string_is_equal_noncase(it->path, save_items_st.save_dir)
+            && (   string_is_equal_noncase(it->path,
+                      save_items_st.dirs.save_dir)
                 || string_is_equal_noncase(it->path, dir))
             && !save_items_names_own_root(&it->item, buf))
       {
@@ -2564,6 +2778,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    save_items_set_free(save_items_st.previous);
    save_items_st.previous = cur;
    save_items_st.current  = set;
+   save_items_publish();
    return true;
 }
 
@@ -2612,6 +2827,7 @@ bool save_items_check_reported(unsigned i, const bool *live)
    save_items_strv_free((const char *const *)it->legacy);
    it->legacy             = NULL;
    it->item.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   save_items_publish();
    return true;
 }
 
@@ -2637,9 +2853,13 @@ bool save_items_check(const struct retro_save_interface *iface,
 
 void save_items_drop_previous(void)
 {
-   save_items_set_free(save_items_st.previous);
-   save_items_st.previous = NULL;
-   save_items_st.dropped  = false;
+   save_items_set_t *previous = save_items_st.previous;
+   save_items_st.previous     = NULL;
+   save_items_st.dropped      = false;
+   if (!previous)
+      return;
+   save_items_set_free(previous);
+   save_items_publish();
 }
 
 bool save_items_legacy_retired(unsigned memory_type)
@@ -2683,6 +2903,18 @@ unsigned save_items_check_memory(unsigned memory_type, const char *path)
    if (held != SAVE_ITEMS_NONE)
       save_items_retire(memory_type);
    return held;
+}
+
+void save_items_unretire(unsigned memory_type)
+{
+   unsigned i;
+   for (i = 0; i < save_items_st.num_retired; i++)
+      if (save_items_st.retired[i] == memory_type)
+      {
+         save_items_st.retired[i] =
+            save_items_st.retired[--save_items_st.num_retired];
+         return;
+      }
 }
 
 bool save_items_frontend_owned(const save_item_t *it)
@@ -2798,19 +3030,20 @@ void save_items_loading(void)
 
 void save_items_clear(void)
 {
-   free(save_items_st.save_dir);
-   free(save_items_st.savefile_dir);
-   free(save_items_st.state_dir);
-   free(save_items_st.content_dir);
-   free(save_items_st.system_dir);
-   save_items_st.save_dir     = NULL;
-   save_items_st.savefile_dir = NULL;
-   save_items_st.state_dir    = NULL;
-   save_items_st.content_dir  = NULL;
-   save_items_st.system_dir   = NULL;
+   free(save_items_st.dirs.save_dir);
+   free(save_items_st.dirs.savefile_dir);
+   free(save_items_st.dirs.state_dir);
+   free(save_items_st.dirs.content_dir);
+   free(save_items_st.dirs.system_dir);
+   save_items_st.dirs.save_dir     = NULL;
+   save_items_st.dirs.savefile_dir = NULL;
+   save_items_st.dirs.state_dir    = NULL;
+   save_items_st.dirs.content_dir  = NULL;
+   save_items_st.dirs.system_dir   = NULL;
    save_items_drop_previous();
    save_items_set_free(save_items_st.current);
    save_items_st.current       = NULL;
+   save_items_publish();
    free(save_items_st.retired);
    save_items_st.retired       = NULL;
    save_items_st.num_retired   = 0;
@@ -3032,14 +3265,24 @@ size_t save_items_grow_from_tail(unsigned i, size_t from)
    return n;
 }
 
-bool save_items_path_is_live(const char *path)
+/* The first @n characters differ by case on a filesystem that keeps
+ * such names apart. */
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+#define SAVE_ITEMS_CASE_APART(a, b, n) false
+#else
+#define SAVE_ITEMS_CASE_APART(a, b, n) (strncmp(a, b, n) != 0)
+#endif
+
+/* With @exact, names the filesystem keeps apart are different files. */
+static bool save_items_live(const save_item_t *items, unsigned num_items,
+      const save_items_dirs_t *dirs, const char *path, bool core_only,
+      bool exact)
 {
    unsigned i;
-   char *buf                   = NULL;
-   char *tidied                = NULL;
-   bool live                   = false;
-   const save_items_set_t *set = save_items_st.current;
-   if (!set || string_is_empty(path))
+   char *buf    = NULL;
+   char *tidied = NULL;
+   bool live    = false;
+   if (!num_items || string_is_empty(path))
       return false;
    /* Spelled as item paths are; as given without the memory */
    if ((tidied = (char*)malloc(PATH_MAX_LENGTH)))
@@ -3048,25 +3291,31 @@ bool save_items_path_is_live(const char *path)
       save_items_tidy_path(tidied);
       path = tidied;
    }
-   for (i = 0; !live && i < set->num_items; i++)
+   for (i = 0; !live && i < num_items; i++)
    {
       size_t len;
-      const save_item_t *it = &set->items[i];
+      const save_item_t *it = &items[i];
       if (!it->path)
          continue;
       switch (it->item.storage)
       {
          case RETRO_SAVE_STORAGE_FRONTEND_BUFFER:
          case RETRO_SAVE_STORAGE_FRONTEND_BLOB:
+            if (core_only)
+               break;
+            /* fall through */
          case RETRO_SAVE_STORAGE_CORE_FILE:
-            live = string_is_equal_case_insensitive(it->path, path);
+            live =    string_is_equal_case_insensitive(it->path, path)
+                   && !(exact
+                      && SAVE_ITEMS_CASE_APART(it->path, path, strlen(path)));
             break;
          case RETRO_SAVE_STORAGE_CORE_FOLDER:
             /* The folder, and the files in it its patterns select;
              * without memory to match, every file. */
             len = strlen(it->path);
-            if (     !len || save_items_kept_folder(path)
-                  || !string_starts_with_case_insensitive(path, it->path))
+            if (     !len || save_items_kept_folder(dirs, path)
+                  || !string_starts_with_case_insensitive(path, it->path)
+                  || (exact && SAVE_ITEMS_CASE_APART(path, it->path, len)))
                break;
             if (!path[len])
                live = true;
@@ -3092,3 +3341,75 @@ bool save_items_path_is_live(const char *path)
    return live;
 }
 
+/* In the published view; with @pending, among the pending files too,
+ * both from that one view. */
+static bool save_items_view_live(const char *path, bool core_only,
+      bool pending)
+{
+   bool live = false;
+   const save_items_view_t *v;
+   retro_atomic_fetch_add_int(&save_items_readers, 1);
+   v = (const save_items_view_t*)
+      retro_atomic_load_acquire_size(&save_items_published);
+   if (!v || string_is_empty(path))
+      live = false;
+   else if (v == &save_items_all)
+      live = true;
+   else
+   {
+      const char *const *f;
+      live = save_items_live(v->items, v->num_items, &v->dirs, path,
+            core_only, false);
+      for (f = pending ? v->pending : NULL; !live && f && *f; f++)
+         live = string_is_equal_noncase(*f, path);
+   }
+   retro_atomic_fetch_sub_int(&save_items_readers, 1);
+   return live;
+}
+
+static bool save_items_set_live(const char *path, bool exact)
+{
+   const save_items_set_t *set = save_items_st.current;
+   return set && save_items_live(set->items, set->num_items,
+         &save_items_st.dirs, path, true, exact);
+}
+
+bool save_items_path_is_live(const char *path)
+{
+   return save_items_view_live(path, false, false);
+}
+
+bool save_items_core_path_is_live(const char *path)
+{
+   return save_items_view_live(path, true, false);
+}
+
+bool save_items_path_or_pending_is_live(const char *path)
+{
+   return save_items_view_live(path, false, true);
+}
+
+void save_items_pending(const char *const *paths, unsigned num)
+{
+   unsigned i;
+   bool ok     = true;
+   char **copy = NULL;
+   if (paths && !(copy = (char**)calloc(num + 1, sizeof(*copy))))
+      ok = false;
+   for (i = 0; ok && copy && i < num; i++)
+      copy[i] = save_items_view_dup(paths[i], &ok);
+   save_items_strv_free(save_items_pending_files);
+   save_items_pending_files   = (const char *const *)copy;
+   save_items_pending_unknown = !ok || (!paths && num);
+   save_items_publish();
+}
+
+bool save_items_core_written_live(const char *path)
+{
+   return save_items_set_live(path, false);
+}
+
+bool save_items_core_written_file(const char *path)
+{
+   return save_items_set_live(path, true);
+}

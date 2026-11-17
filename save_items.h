@@ -107,6 +107,21 @@ typedef struct save_items_set
    char *legacy_names;
 } save_items_set_t;
 
+/* The directories the folders the frontend keeps are found from,
+ * tidied; NULL when not known. */
+typedef struct save_items_dirs
+{
+   /* GET_SAVE_DIRECTORY, the savestate root, the content's directory
+    * and GET_SYSTEM_DIRECTORY */
+   char *savefile_dir;
+   char *state_dir;
+   char *content_dir;
+   char *system_dir;
+   /* The save root: the folders the frontend keeps in it hold no
+    * item's files. */
+   char *save_dir;
+} save_items_dirs_t;
+
 typedef struct save_items_state
 {
    /* RETRO_SAVE_FEATURE_* the primary instance negotiated. */
@@ -148,16 +163,7 @@ typedef struct save_items_state
    bool unloading;
    /* The core's name, for the lines save.c logs. */
    char *core;
-   /* GET_SAVE_DIRECTORY, the savestate root, the content's directory
-    * and GET_SYSTEM_DIRECTORY, tidied, for the folders the frontend
-    * keeps; NULL when not known. */
-   char *savefile_dir;
-   char *state_dir;
-   char *content_dir;
-   char *system_dir;
-   /* The save root, tidied: the folders the frontend keeps in it hold
-    * no item's files. NULL when not known. */
-   char *save_dir;
+   save_items_dirs_t dirs;
    /* The blob_size, blob_save, get_generation or can_snapshot call in
     * progress, by name; NULL when none. */
    const char *callback;
@@ -225,6 +231,10 @@ bool save_items_legacy_retired(unsigned memory_type);
  * keeps the file, and the memory is retired. Returns that item's index;
  * SAVE_ITEMS_NONE when none, or when the memory was retired already. */
 unsigned save_items_check_memory(unsigned memory_type, const char *path);
+
+/* A left-out item's last image reached its file: the memory it retired
+ * goes back to the frontend's own saving. */
+void save_items_unretire(unsigned memory_type);
 
 /* Whether the frontend loads and writes this item's file. */
 bool save_items_frontend_owned(const save_item_t *it);
@@ -318,8 +328,52 @@ size_t save_items_grow_from_tail(unsigned i, size_t from);
 
 /* Whether @path is the file of a registered item: a frontend-owned
  * file, a core file, or a core folder or a file in it that its
- * patterns select. */
+ * patterns select. Any thread: the registry as of its last change. */
 bool save_items_path_is_live(const char *path);
+
+/* As save_items_path_is_live(), for the files the core writes itself:
+ * a core file, or a core folder or a file in it its patterns select.
+ * Any thread. */
+bool save_items_core_path_is_live(const char *path);
+
+/* As save_items_path_is_live(), or one of the files
+ * save_items_pending() last named, both from the same copy. Any
+ * thread. */
+bool save_items_path_or_pending_is_live(const char *path);
+
+/* The files still written for items that left the set, which
+ * save_items_path_or_pending_is_live() answers for, copied; @paths
+ * NULL with @num not 0 when they could not be listed: every file
+ * counts. */
+void save_items_pending(const char *const *paths, unsigned num);
+
+/* As save_items_core_path_is_live(), from the registry as it is. Main
+ * thread. */
+bool save_items_core_written_live(const char *path);
+
+/* As save_items_core_written_live(), with names that differ by case
+ * different files where the filesystem keeps them apart. Main
+ * thread. */
+bool save_items_core_written_file(const char *path);
+
+/* The type of what a save file holds. Main thread. */
+typedef struct save_items_held
+{
+   char *id;
+   char *format;
+   size_t size;
+   unsigned storage;
+   bool known;
+} save_items_held_t;
+
+/* @it would replace what @held says the file holds with another type */
+bool save_items_held_other(const save_items_held_t *held,
+      const save_item_t *it);
+/* The file holds @it's type, exactly. */
+void save_items_held_set(save_items_held_t *held, const save_item_t *it);
+/* @it, no other type by save_items_held_other(), takes the file. */
+void save_items_held_follow(save_items_held_t *held, const save_item_t *it);
+void save_items_held_free(save_items_held_t *held);
 
 RETRO_END_DECLS
 

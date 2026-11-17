@@ -1217,6 +1217,9 @@ void runloop_frame_work_set(unsigned bit, bool on);
  * iterate. */
 void runloop_msg_queue_drain_deferred(void);
 
+/* A refused save setup, or the left-out save item @name */
+void runloop_save_items_notice(const char *name);
+
 RETRO_BEGIN_DECLS
 
 bool runloop_notices_init(struct runloop_notices *notices);

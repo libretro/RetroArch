@@ -1494,6 +1494,14 @@ enum save_backup_result save_backups_copy_image(const char *path,
          data ? len : 0, sync, seq, NULL);
 }
 
+enum save_backup_result save_backups_copy_image_at(const char *path,
+      enum save_backup_reason reason, const void *data, size_t len,
+      bool sync, unsigned *seq, enum save_backups_place *place)
+{
+   return save_backups_copy_any(path, reason, data ? data : "",
+         data ? len : 0, sync, seq, place);
+}
+
 enum save_backup_result save_backups_copy_file_at(const char *path,
       enum save_backup_reason reason, bool sync, unsigned *seq,
       enum save_backups_place *place)

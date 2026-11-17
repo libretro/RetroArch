@@ -3140,12 +3140,13 @@ static void test_live_spellings(void)
    items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/core");
    items[1] = buffer_at("b", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/Game.v1.2.sav");
    register_fresh(items, 2, &p);
-   assert(save_items_path_is_live("/saves/core/card.bin"));
-   assert(save_items_path_is_live("/saves//core/./card.bin"));
-   assert(save_items_path_is_live("/saves/x/../core/card.bin"));
+   assert(save_items_core_written_live("/saves/core/card.bin"));
+   assert(save_items_core_written_live("/saves//core/./card.bin"));
+   assert(save_items_core_written_file("/saves/x/../core/card.bin"));
    assert(save_items_path_is_live("/saves/Game.v1.2.sav"));
    assert(save_items_path_is_live("/saves/./Game.v1.2.sav"));
    assert(save_items_path_is_live("/saves//Game.v1.2.sav"));
+   assert(!save_items_core_written_live("/saves//Game.v1.2.sav"));
    save_items_clear();
 }
 

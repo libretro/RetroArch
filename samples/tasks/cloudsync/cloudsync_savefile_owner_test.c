@@ -34,7 +34,10 @@
  *   1. Ownership tracks the save file list exactly - nothing is owned
  *      before the list exists or after the deinit chain frees it, and
  *      matching ignores case so a path that differs only in case still
- *      reads as owned.  A false negative here is the data loss.
+ *      reads as owned.  A false negative here is the data loss.  Save
+ *      items' files are owned too, and a departed item's until its
+ *      last image is written; while the load is held for a sync, only
+ *      the files a core writes itself are.
  *
  *   2. cloud_manifest_search() resolves a full portable manifest key to its
  *      own entry even where a longer key shares it as a prefix.  The
@@ -65,15 +68,45 @@
 static struct string_list *task_save_files = NULL;
 /* Stands in for runloop_state_get_ptr()->name.savestate. */
 static char name_savestate[64] = "/home/u/states/foo.state";
+/* Stands in for runloop_state_get_ptr()->save_load_hold. */
+static bool save_load_hold = false;
+/* Stand in for a registered item's file, one the core writes itself
+ * and a departed item's file (save.c's orphan list). */
+static const char *item_file   = NULL;
+static const char *core_file   = NULL;
+static const char *orphan_file = NULL;
 
-/* Copy of save.c::content_savefile_is_live(), the state name read from
- * the stand-in above. */
+static bool save_items_core_path_is_live(const char *path)
+{
+   return core_file && string_is_equal_noncase(core_file, path);
+}
+
+static bool save_items_path_is_live(const char *path)
+{
+   return   save_items_core_path_is_live(path)
+         || (item_file && string_is_equal_noncase(item_file, path));
+}
+
+static bool save_items_path_or_pending_is_live(const char *path)
+{
+   return   save_items_path_is_live(path)
+         || (orphan_file && string_is_equal_noncase(orphan_file, path));
+}
+
+/* Copy of save.c::content_savefile_is_live(), the state, the hold and
+ * the save items read from the stand-ins above. */
 static bool content_savefile_is_live(const char *path)
 {
    size_t i, _len;
    const char *state;
 
-   if (!task_save_files || string_is_empty(path))
+   if (string_is_empty(path))
+      return false;
+   if (save_load_hold)
+      return save_items_core_path_is_live(path);
+   if (save_items_path_or_pending_is_live(path))
+      return true;
+   if (!task_save_files)
       return false;
 
    for (i = 0; i < task_save_files->size; i++)
@@ -153,6 +186,46 @@ static void test_ownership_window(void)
          "ownership is released once the list is torn down");
    check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
          "the auto state is released with it");
+}
+
+static void test_items_and_hold(void)
+{
+   union string_list_elem_attr attr;
+
+   attr.i = 0;
+
+   printf("save items and the load hold\n");
+
+   item_file   = "/home/u/saves/foo.flash";
+   core_file   = "/home/u/saves/foo/card.mcd";
+   orphan_file = "/home/u/saves/old.eep";
+   check(content_savefile_is_live("/home/u/SAVES/FOO.FLASH"),
+         "a save item's file is owned");
+   check(content_savefile_is_live(core_file),
+         "a file the core writes itself is owned");
+   check(content_savefile_is_live(orphan_file),
+         "a departed item's file is owned until its last image is written");
+
+   task_save_files = string_list_new();
+   string_list_append(task_save_files, "/home/u/saves/foo.srm", attr);
+   save_load_hold = true;
+   check(!content_savefile_is_live("/home/u/saves/foo.srm"),
+         "held: save RAM is not owned, nothing loaded it");
+   check(!content_savefile_is_live(item_file),
+         "held: a save item's file the frontend loads is not owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "held: the auto state is not owned");
+   check(content_savefile_is_live(core_file),
+         "held: a file the core writes itself is owned");
+   save_load_hold = false;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "save RAM is owned once the hold ends");
+
+   string_list_free(task_save_files);
+   task_save_files = NULL;
+   item_file       = NULL;
+   core_file       = NULL;
+   orphan_file     = NULL;
 }
 
 static void test_console_saves(void)
@@ -265,6 +338,7 @@ int main(void)
 {
    test_ownership_window();
    test_console_saves();
+   test_items_and_hold();
    test_manifest_key_lookup();
    test_unlistable_directory_is_not_empty();
 
