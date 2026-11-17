@@ -89,6 +89,7 @@ typedef struct { unsigned flags; } test_input_t;
 #define RUNLOOP_NOW(st, mark) t_now
 #define video_driver_ff_frameskip_decide(t) ((void)(t))
 #define calendar_time_set_held(x) ((void)0)
+#define event_save_items_fill(x) ((void)0)
 static void test_video_sample(test_loop_t *runloop_st, retro_time_t new_time);
 #include "scanline_wait_driver.h"
 

@@ -2696,9 +2696,13 @@ bool command_load_savefiles(command_t *cmd, const char* arg)
    }
    if (!command_event(CMD_EVENT_LOAD_FILES, NULL))
    {
-      command_reply_error(cmd, "LOAD_FILES",
-            "nothing to load: no content is loaded, or the core has no "
-            "save files");
+      if (event_save_items_loaded())
+         command_reply_error(cmd, "LOAD_FILES",
+               "the core's save items are loaded only with the content");
+      else
+         command_reply_error(cmd, "LOAD_FILES",
+               "nothing to load: no content is loaded, or the core has no "
+               "save files");
       return false;
    }
    cmd->replier(cmd, "OK\n", 3);

@@ -625,7 +625,8 @@ static void member_load(const char *content, bool per_core)
    test_settings.bools.sort_savefiles_by_content_enable  = true;
    test_settings.bools.sort_savestates_by_content_enable = true;
    test_settings.bools.sort_savefiles_enable             = per_core;
-   runloop_state.system.info.library_name = "Snes9x";
+   runloop_state.system.info.library_name     = "Snes9x";
+   runloop_state.system.info.valid_extensions = member_exts;
    runloop_path_set_basename(content);
    runloop_path_set_basename_kept(&runloop_state, content, member_exts);
    runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
@@ -714,6 +715,36 @@ static void archive_member_old_folder(void)
    CHECK(path_mkdir(ROOT "/states"));
 }
 
+/* A save item's file named after the game (ROOT_FRONTEND) keeps the
+ * old folder in use as a .srm does; a state, a name with more than one
+ * extension and another game's file do not. */
+static void archive_member_old_folder_item(void)
+{
+   const char *member = ROOT "/roms/snes/pack.7z#Disks/Game.sfc";
+   rm_tree(ROOT "/saves");
+   rm_tree(ROOT "/states");
+   CHECK(path_mkdir(ROOT "/saves/Disks"));
+   CHECK(path_mkdir(ROOT "/states"));
+   strlcpy(cfg_saves, ROOT "/saves", sizeof(cfg_saves));
+   strlcpy(cfg_states, ROOT "/states", sizeof(cfg_states));
+
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.state", "x", 1));
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.flash.bak", "x", 1));
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game2.flash", "x", 1));
+   member_load(member, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/saves/snes/Game.srm"));
+
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.flash", "x", 1));
+   member_load(member, false);
+   CHECK(same_path(runloop_state.name.savefile,
+            ROOT "/saves/Disks/Game.srm"));
+
+   rm_tree(ROOT "/saves");
+   rm_tree(ROOT "/states");
+   CHECK(path_mkdir(ROOT "/saves"));
+   CHECK(path_mkdir(ROOT "/states"));
+}
+
 static void member_load_beside(const char *content, bool by_content,
       bool per_core)
 {
@@ -725,10 +756,225 @@ static void member_load_beside(const char *content, bool by_content,
    test_settings.bools.sort_savestates_by_content_enable = by_content;
    test_settings.bools.sort_savefiles_enable             = per_core;
    test_settings.bools.sort_savestates_enable            = per_core;
-   runloop_state.system.info.library_name = "Snes9x";
+   runloop_state.system.info.library_name     = "Snes9x";
+   runloop_state.system.info.valid_extensions = member_exts;
    runloop_path_set_basename(content);
    runloop_path_set_basename_kept(&runloop_state, content, member_exts);
    runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
+}
+
+/* What shares the game's name beside the content is no save: the
+ * archive, a playlist, a cue sheet or art. A core's own file is. */
+static void archive_named_after_game(void)
+{
+   const char *member = ROOT "/probe/Game.zip#Disks/Game.sfc";
+   rm_tree(ROOT "/probe");
+   CHECK(path_mkdir(ROOT "/probe/Disks"));
+   CHECK(filestream_write_file(ROOT "/probe/Disks/Game.srm", "x", 1));
+   CHECK(filestream_write_file(ROOT "/probe/Game.zip", "PK", 2));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.m3u", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.CUE", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.png", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.jpg", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+
+   /* Another kind of save in the new folder does not take over */
+   CHECK(filestream_write_file(ROOT "/probe/Game.flash", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_delete(ROOT "/probe/Game.flash") == 0);
+
+   /* A game of that name in the old folder is no save there: by the
+    * core's extensions, and by the member's own */
+   CHECK(filestream_delete(ROOT "/probe/Disks/Game.srm") == 0);
+   CHECK(filestream_write_file(ROOT "/probe/Disks/Game.smc", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
+   CHECK(filestream_delete(ROOT "/probe/Disks/Game.smc") == 0);
+   CHECK(filestream_write_file(ROOT "/probe/Disks/Game.sfc", "x", 1));
+   member_exts = NULL;
+   member_load_beside(member, false, false);
+   member_exts = "sfc|smc";
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
+   rm_tree(ROOT "/probe");
+}
+
+#define KIND_OLD ROOT "/kind/Disks/"
+#define KIND_NEW ROOT "/kind/"
+
+/* Game.<ext> in @dir for each of @exts ("srm|flash") */
+static void kind_put(const char *dir, const char *exts)
+{
+   size_t i;
+   char path[PATH_MAX_LENGTH];
+   struct string_list *list = string_split(exts, "|");
+   CHECK(list != NULL);
+   for (i = 0; list && i < list->size; i++)
+   {
+      snprintf(path, sizeof(path), "%sGame.%s", dir, list->elems[i].data);
+      CHECK(filestream_write_file(path, path, (int64_t)strlen(path)));
+   }
+   string_list_free(list);
+}
+
+static void kind_reset(void)
+{
+   rm_tree(ROOT "/kind");
+   CHECK(path_mkdir(ROOT "/kind/Disks"));
+   CHECK(filestream_write_file(ROOT "/kind/Game.zip", "PK", 2));
+}
+
+static bool kind_uses(const char *expected)
+{
+   member_load_beside(ROOT "/kind/Game.zip#Disks/Game.sfc", false, false);
+   return same_path(runloop_state.name.savefile, expected);
+}
+
+/* The folder the member's save goes to, with these files in each */
+#define KIND_ROW(olds, news, where) do { \
+   kind_reset(); \
+   kind_put(KIND_OLD, olds); \
+   kind_put(KIND_NEW, news); \
+   if (!kind_uses(where "Game.srm")) { \
+      fprintf(stderr, "FAIL line %d: old [%s] new [%s] should use %s\n", \
+            __LINE__, olds, news, where); \
+      failures++; } } while (0)
+
+/* Spellings differing in case are one file only where names ignore case */
+#define KIND_ROW_CASE(olds, news) do { \
+   if (srm_opens) KIND_ROW(olds, news, KIND_NEW); \
+   else KIND_ROW(olds, news, KIND_OLD); } while (0)
+
+static bool kind_srm_opens_any_case(void)
+{
+   kind_reset();
+   CHECK(filestream_write_file(KIND_NEW "Game.SRM", "x", 1));
+   return path_is_valid(KIND_NEW "Game.srm");
+}
+
+/* The new folder takes over with a .srm, or a save of a kind the old
+ * folder has. What comes with a game is no save on either side. */
+static void archive_same_kind_saves(void)
+{
+   static const char *const companions[] = {
+      "ips", "bps", "ups", "xdelta", "txt", "nfo", "pdf", "xml", "sfv",
+      "md5", "png", "jpg", "jpeg", "bmp", "webp", "tga", "cht", "lpl",
+      "ldci", "replay", "replay3", "cue", "m3u", "IPS", "Txt", "REPLAY7"
+   };
+   /* Any of these can be a core's save */
+   static const char *const kinds[] = {
+      "flash", "eep", "rtc", "sav", "bin", "img", "iso", "sub", "dat"
+   };
+   /* An archive, and what the core takes as content */
+   static const char *const skipped[] = { "7z", "zip", "smc", "sfc" };
+   char olds[32];
+   char news[32];
+   size_t i;
+   bool srm_opens = kind_srm_opens_any_case();
+
+   KIND_ROW("srm", "srm", KIND_NEW);
+   KIND_ROW("flash", "srm", KIND_NEW);
+   KIND_ROW("srm|flash", "srm", KIND_NEW);
+   KIND_ROW_CASE("flash", "SRM");
+   KIND_ROW_CASE("srm", "SRM");
+   KIND_ROW_CASE("SRM", "SRM");
+
+   KIND_ROW("srm|flash", "flash", KIND_NEW);
+   KIND_ROW("flash", "flash", KIND_NEW);
+   KIND_ROW_CASE("FLASH", "flash");
+   KIND_ROW_CASE("flash", "FLASH");
+   KIND_ROW_CASE("srm|flash", "FLASH");
+
+   KIND_ROW("srm", "flash", KIND_OLD);
+   KIND_ROW("eep", "flash", KIND_OLD);
+
+   for (i = 0; i < ARRAY_SIZE(companions); i++)
+   {
+      snprintf(olds, sizeof(olds), "srm|%s", companions[i]);
+      KIND_ROW("srm", companions[i], KIND_OLD);
+      KIND_ROW(olds, companions[i], KIND_OLD);
+      snprintf(olds, sizeof(olds), "flash|%s", companions[i]);
+      KIND_ROW(olds, companions[i], KIND_OLD);
+      KIND_ROW(companions[i], "", KIND_NEW);
+   }
+
+   for (i = 0; i < ARRAY_SIZE(kinds); i++)
+   {
+      KIND_ROW(kinds[i], kinds[i], KIND_NEW);
+      snprintf(olds, sizeof(olds), "srm|%s", kinds[i]);
+      KIND_ROW(olds, kinds[i], KIND_NEW);
+      /* Both orders: a listing may follow either */
+      snprintf(news, sizeof(news), "SRM|%s", kinds[i]);
+      KIND_ROW(kinds[i], news, KIND_NEW);
+      snprintf(news, sizeof(news), "%s|SRM", kinds[i]);
+      KIND_ROW(kinds[i], news, KIND_NEW);
+   }
+
+   /* Alike or not, one kind is one kind */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.flash", "same", 4));
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "same", 4));
+   CHECK(kind_uses(KIND_NEW "Game.srm"));
+
+   /* A folder of that name is no save */
+   kind_reset();
+   kind_put(KIND_OLD, "srm");
+   CHECK(path_mkdir(KIND_NEW "Game.srm"));
+   CHECK(kind_uses(KIND_OLD "Game.srm"));
+
+   /* Another game's, or not a save's name */
+   kind_reset();
+   kind_put(KIND_OLD, "flash");
+   CHECK(filestream_write_file(KIND_NEW "Gaem.flash", "new", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game-flash", "new", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game2.srm", "new", 3));
+   CHECK(kind_uses(KIND_OLD "Game.srm"));
+
+   /* What the old folder's scan skips is no kind */
+   KIND_ROW("flash|flash.bak", "flash.bak", KIND_OLD);
+   KIND_ROW("flash|state1", "state1", KIND_OLD);
+   KIND_ROW("state1", "", KIND_NEW);
+
+   /* A state's name is lower case on every platform */
+   KIND_ROW("flash|STATE1", "STATE1", KIND_NEW);
+   KIND_ROW("STATE1", "", KIND_OLD);
+   rm_tree(ROOT "/kind");
+
+   /* Away from the content, where these name no other game */
+   for (i = 0; i < ARRAY_SIZE(skipped); i++)
+   {
+      rm_tree(ROOT "/saves");
+      CHECK(path_mkdir(ROOT "/saves/Disks"));
+      CHECK(path_mkdir(ROOT "/saves/snes"));
+      snprintf(olds, sizeof(olds), "flash|%s", skipped[i]);
+      kind_put(ROOT "/saves/Disks/", olds);
+      kind_put(ROOT "/saves/snes/", skipped[i]);
+      member_load(ROOT "/roms/snes/pack.7z#Disks/Game.sfc", false);
+      CHECK(same_path(runloop_state.name.savefile,
+               ROOT "/saves/Disks/Game.srm"));
+   }
+
+   /* The .srm counts even in an extension the core takes as content */
+   rm_tree(ROOT "/saves");
+   CHECK(path_mkdir(ROOT "/saves/Disks"));
+   CHECK(path_mkdir(ROOT "/saves/snes"));
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.flash", "x", 1));
+   CHECK(filestream_write_file(ROOT "/saves/snes/Game.srm", "x", 1));
+   member_exts = "sfc|smc|srm";
+   member_load(ROOT "/roms/snes/pack.7z#Disks/Game.sfc", false);
+   member_exts = "sfc|smc";
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/saves/snes/Game.srm"));
+   rm_tree(ROOT "/saves");
+   CHECK(path_mkdir(ROOT "/saves"));
 }
 
 /* Beside the content, a member's folders were folders there too, with
@@ -1931,7 +2177,8 @@ static void archive_member_climbs_unlisted(void)
 }
 
 /* A save a climbing folder once put outside stays in use there, kept name
- * or not, until the new folder has one. States go by their own. */
+ * or not, until the new folder has one; what else is there, also of the
+ * game's name, does not count. States go by their own. */
 static void archive_member_climbs_old(void)
 {
    const char *rom = ROOT "/roms/pack.7z#../Game.sfc";
@@ -1945,15 +2192,20 @@ static void archive_member_climbs_old(void)
       archive_members[1] = clash;
       CHECK(path_mkdir(ROOT "/up"));
       CHECK(filestream_write_file(ROOT "/up/Other.srm", "x", 1));
+      CHECK(filestream_write_file(ROOT "/up/Game.gba", "x", 1));
       CHECK(filestream_write_file(ROOT "/up/Game.state", "x", 1));
       CHECK(climb_case(up, false, false, true,
                clash ? ROOT "/roms/pack_7z____up_@" : ROOT "/roms"));
+      CHECK(!path_is_directory(ROOT "/up/player2"));
       member_load_beside(up, false, false);
       CHECK(same_path(runloop_state.name.savestate,
                ROOT "/roms/../up/Game.state"));
       CHECK(same_path(runloop_state.name.savefile, climb_path(clash
                ? ROOT "/roms/pack_7z____up_@/Game.srm"
                : ROOT "/roms/Game.srm", up)));
+      CHECK(filestream_write_file(ROOT "/up/Game.rtc", "x", 1));
+      CHECK(climb_case(up, false, false, true, ROOT "/roms/../up"));
+      CHECK(filestream_delete(ROOT "/up/Game.rtc") == 0);
       CHECK(filestream_write_file(ROOT "/up/Game.srm", "x", 1));
       CHECK(climb_case(up, false, false, true, ROOT "/roms/../up"));
       CHECK(path_mkdir(ROOT "/up/Snes9x"));
@@ -2135,7 +2387,10 @@ int main(void)
    folder_check_each_load();
    archive_member_folder();
    archive_member_old_folder();
+   archive_member_old_folder_item();
    archive_member_old_folder_beside();
+   archive_named_after_game();
+   archive_same_kind_saves();
    archive_member_same_name();
    archive_member_name_beside();
    archive_member_name_climbs();

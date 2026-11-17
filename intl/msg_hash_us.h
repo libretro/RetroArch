@@ -35331,6 +35331,30 @@ MSG_HASH(
    "Blocking SRAM Overwrite"
    )
 MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_SIZE,
+   "Loaded the older save \"%s\"; its size differs, so check the game's save."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_NEWER,
+   "\"%s\", this game's earlier save file, has newer progress; it was not loaded."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_REFUSED,
+   "The core could not convert \"%s\"; it is kept as it was."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_LEGACY_UNREADABLE,
+   "Couldn't read \"%s\", this game's earlier save file; it is kept as it was."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_TYPE_CHANGED,
+   "The save type of \"%s\" changed; a copy is kept in \"%s\"."
+   )
+MSG_HASH(
+   MSG_SAVE_RAM_CUT_COPIED,
+   "\"%s\" is longer than this core's save memory; a copy is kept in \"%s\"."
+   )
+MSG_HASH(
    MSG_SAVE_ITEMS_REFUSED,
    "The core's save setup was refused; its saves may not be written."
    )
