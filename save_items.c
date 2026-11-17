@@ -2399,6 +2399,7 @@ void save_items_held_free(save_items_held_t *held)
 {
    free(held->id);
    free(held->format);
+   free(held->cut_format);
    memset(held, 0, sizeof(*held));
 }
 
@@ -2434,7 +2435,41 @@ bool save_items_held_other(const save_items_held_t *held,
    if (!held->id || !it->item.id || strcmp(held->id, it->item.id))
       return (tagged && strcmp(held->format, f)) || held->size != size;
    /* A tag names exactly one layout */
-   return tagged && !strcmp(held->format, f) && held->size != size;
+   return tagged
+      && (     (!strcmp(held->format, f) && held->size != size)
+            || (     held->cut_format && !strcmp(held->cut_format, f)
+                  && held->cut_size != size));
+}
+
+void save_items_held_cut(save_items_held_t *held, const save_item_t *it)
+{
+   const char *f = it->item.format;
+   size_t size   = save_items_held_size(it);
+   if (     !f || !held->format
+         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || held->storage    != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || strlen(f) >= strlen(held->format)
+         || save_items_tags_unrelated(held->format, f)
+         || (held->cut_format && held->cut_size <= size))
+      return;
+   free(held->cut_format);
+   held->cut_format = strdup(f);
+   held->cut_size   = held->cut_format ? size : 0;
+}
+
+size_t save_items_held_kept(const save_items_held_t *held,
+      const save_item_t *it)
+{
+   const char *f = it->item.format;
+   size_t len;
+   if (     !held->cut_format || !f
+         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || !save_items_held_other(held, it))
+      return 0;
+   len = strlen(held->cut_format);
+   if (strncmp(f, held->cut_format, len) || f[len] != '+')
+      return 0;
+   return held->cut_size;
 }
 
 void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
@@ -2453,49 +2488,48 @@ void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
    if (     f && held->format && strlen(f) < strlen(held->format)
          && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
          && !(it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
+   {
+      save_items_held_cut(held, it);
       return;
+   }
    if (f)
    {
       free(held->format);
       held->format = strdup(f);
       held->size   = save_items_held_size(it);
+      /* An EXACT_SIZE cut gave those bytes up */
+      if (     held->cut_format && strlen(held->cut_format) > strlen(f)
+            && held->size < held->cut_size)
+      {
+         free(held->cut_format);
+         held->cut_format = NULL;
+         held->cut_size   = 0;
+      }
    }
    else if (!held->format)
       held->size = save_items_held_size(it);
 }
 
-/* Marks each frontend-owned item of @set, new or kept, whose file an
- * item of @cur other than its own kept another way, or whose own kept
- * id there changed its format other than by appending or cutting. */
-static void save_items_mark_type_changes(save_items_check_t *c,
-      save_items_set_t *set, const save_items_set_t *cur)
+/* Finds each frontend-owned item of @set whose own kept id changed its
+ * format at its file other than by appending or cutting. */
+static void save_items_find_format_changes(save_items_check_t *c,
+      const save_items_set_t *set, const save_items_set_t *cur)
 {
-   unsigned i, j;
+   unsigned i;
    for (i = 0; i < set->num_items; i++)
    {
-      save_item_t *it = &set->items[i];
-      if (!save_items_frontend_owned(it))
-         continue;
-      if (     it->prev != SAVE_ITEMS_NONE
+      const save_item_t *it = &set->items[i];
+      if (     save_items_frontend_owned(it)
+            && it->prev != SAVE_ITEMS_NONE
             && string_is_equal(cur->items[it->prev].path, it->path)
             && save_items_tags_unrelated(cur->items[it->prev].item.format,
                   it->item.format))
-      {
-         it->type_changed = true;
          save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_FORMAT,
                RETRO_SAVE_VERDICT_IGNORED,
                "SET_SAVE_INTERFACE, \"Layout changes\"",
                "\"%s\": it was \"%s\" at this file, and a layout changes "
                "only by a trailing \"+<memory>\"; a copy of the file is "
                "kept", it->item.format, cur->items[it->prev].item.format);
-      }
-      for (j = 0; j < cur->num_items; j++)
-         if (     j != it->prev
-               && cur->items[j].path
-               && string_is_equal_case_insensitive(cur->items[j].path,
-                     it->path)
-               && !save_items_same_type(&cur->items[j].item, &it->item))
-            it->type_changed = true;
    }
 }
 
@@ -2890,7 +2924,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    if (cur)
    {
       save_items_match_moves(set, cur);
-      save_items_mark_type_changes(&c, set, cur);
+      save_items_find_format_changes(&c, set, cur);
    }
 
    save_items_check_end(&c);

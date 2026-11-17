@@ -6612,6 +6612,7 @@ static void runloop_reset_auto_state_load(runloop_state_t *runloop_st)
    runloop_st->auto_state_load_attempted = false;
    runloop_st->auto_state_load_ready     = false;
    runloop_st->auto_state_load_core_ran  = false;
+   runloop_st->auto_state_load_waits     = 0;
    runloop_st->auto_state_load_asked     = false;
    runloop_st->auto_state_save_ready     = false;
    runloop_st->auto_state_kept           = false;
@@ -13681,6 +13682,9 @@ void core_reset(void)
 #endif
 }
 
+/* Frames the deferred auto-load waits at most for items' fills */
+#define AUTO_STATE_LOAD_FILL_FRAMES 10
+
 static void runloop_load_deferred_auto_state(void)
 {
    runloop_state_t *runloop_st = &runloop_state;
@@ -13719,6 +13723,15 @@ static void runloop_load_deferred_auto_state(void)
    /* A core may need several frames before serialization is available. */
    if (!runloop_st->auto_state_load_core_ran || !core_serialize_size())
       return;
+
+   /* Items the core registered are filled from their files at the next
+    * frame start; the state goes over them after. */
+   if (     runloop_st->auto_state_load_waits < AUTO_STATE_LOAD_FILL_FRAMES
+         && event_save_items_fill_pending())
+   {
+      runloop_st->auto_state_load_waits++;
+      return;
+   }
 
    runloop_st->auto_state_load_pending   = false;
    runloop_st->auto_state_load_attempted = true;
