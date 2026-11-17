@@ -101,8 +101,10 @@ struct autosave_st
     * have written: their first copy is written, changed or not */
    unsigned given_back;
    bool compress;
-   /* Slot i, given back later, starts then */
-   bool *waits;
+   /* Slot i has no worker yet: 1, given back later, starts then; 2,
+    * its memory had no size, is looked at when unsized_retry is due */
+   unsigned char *waits;
+   retro_time_t unsized_retry;
 };
 
 struct autosave
@@ -1948,8 +1950,7 @@ static void autosave_carry_drop(void)
 }
 
 /* Slot @i's worker; with @unwritten, its first copy is written,
- * changed or not. A waiting slot whose memory reports no size waits
- * on. */
+ * changed or not. A slot whose memory reports no size waits. */
 static void autosave_start_slot(unsigned i, bool unwritten)
 {
    retro_ctx_memory_info_t mem_info;
@@ -1960,10 +1961,14 @@ static void autosave_start_slot(unsigned i, bool unwritten)
    core_get_memory(&mem_info);
    content_mark_sized(i, &mem_info);
 
-   if (mem_info.size == 0)
+   if (!mem_info.data || mem_info.size == 0)
+   {
+      if (!autosave_state.waits[i])
+         autosave_state.waits[i] = 2;
       return;
+   }
 
-   autosave_state.waits[i] = false;
+   autosave_state.waits[i] = 0;
    if (!(auto_st = autosave_new(task_save_files->elems[i].data,
          mem_info.data,
          mem_info.size,
@@ -1984,7 +1989,7 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
 {
    unsigned i;
    autosave_t **list          = NULL;
-   bool *waits                = NULL;
+   unsigned char *waits       = NULL;
 
    if (     autosave_interval < 1
          || !task_save_files
@@ -1995,7 +2000,8 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
       autosave_carry_drop();
       return false;
    }
-   if (!(waits = (bool*)calloc(task_save_files->size, sizeof(*waits))))
+   if (!(waits = (unsigned char*)calloc(task_save_files->size,
+               sizeof(*waits))))
    {
       free(list);
       autosave_carry_drop();
@@ -2012,7 +2018,7 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
    {
       unsigned type = task_save_files->elems[i].attr.i;
       if (save_item_slot_held(i))
-         autosave_state.waits[i] = true;
+         autosave_state.waits[i] = 1;
       else
          autosave_start_slot(i,
                   autosave_state.every
@@ -2076,9 +2082,16 @@ void autosave_lock(void)
 void autosave_check(void)
 {
    unsigned i;
+   bool unsized_due;
+   retro_time_t now;
 
    if (autosave_state.depth)
       return;
+   /* A core may report a save's size only once the game runs */
+   now         = runloop_state_get_ptr()->iter_time;
+   unsized_due = now >= autosave_state.unsized_retry;
+   if (unsized_due)
+      autosave_state.unsized_retry = now + AUTOSAVE_SETTLE_USEC;
 
    for (i = 0; i < autosave_state.num; i++)
    {
@@ -2087,8 +2100,12 @@ void autosave_check(void)
       if (!handle)
       {
          /* Given back: once no other writer or waiting image has the
-          * file */
-         if (     autosave_state.waits[i] && task_save_files
+          * file, and at each check until its memory has a size. One
+          * whose memory had no size at its start: at most once each
+          * AUTOSAVE_SETTLE_USEC, so it costs no call a frame. */
+         if (     task_save_files
+               && (   autosave_state.waits[i] == 1
+                   || (autosave_state.waits[i] && unsized_due))
                && !save_item_slot_held(i))
             autosave_start_slot(i, true);
          continue;

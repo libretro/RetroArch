@@ -7445,6 +7445,32 @@ static void test_late_memory_no_worker(void)
    autosave_deinit();
 }
 
+/* The same with save RAM reporting no size until after autosave
+ * starts, and no other slot without a size: held by the item, it is
+ * looked at once when due and not again at the next check. */
+static void test_late_memory_unsized_start(void)
+{
+   struct retro_save_item items[1];
+   start();
+   path_init_savefile_rtc(srm_path);
+   set_savefile = srm_path;
+   late_rtc     = true;
+   items[0]     = buffer_item("srm", srm_path);
+   no_ram       = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "late_unsized: autosave_init");
+   no_ram                = false;
+   runloop_st.iter_time += AUTOSAVE_SETTLE_USEC;
+   autosave_check();
+   CHECK(     !autosave_state.list[0]
+         && logged('W', "reported only now") == 1,
+         "late_unsized: a save RAM worker, or not logged once");
+   CHECK(autosave_state.unsized_retry > runloop_st.iter_time,
+         "late_unsized: held, looked at again at every check");
+   autosave_deinit();
+}
+
 /* Item 0 at the .srm leaves while its worker is held renaming its
  * last image (@last), and is registered and filled again. */
 static autosave_t *retire_held(struct retro_save_item *items,
@@ -11260,6 +11286,7 @@ int main(void)
    test_worker_beside_other_copy();
    test_worker_warns_once();
    test_late_memory_no_worker();
+   test_late_memory_unsized_start();
    test_retire_without_join();
    test_retire_no_memory();
    test_retired_then_new_item();

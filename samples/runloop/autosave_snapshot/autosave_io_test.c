@@ -5445,6 +5445,82 @@ static void lane_resize_erased(void)
    clean();
 }
 
+/* Memory with no size at autosave_init() gets its worker once it has
+ * one, also when a save of the files saw the size first or an earlier
+ * start did. Until then it is looked at once each AUTOSAVE_SETTLE_USEC,
+ * never at every check; the worker writes its first copy. */
+static void lane_unsized_start(void)
+{
+   static unsigned char ram[128];
+   unsigned i, reads;
+
+   clean();
+   fill(ram, 128, 14);
+   core_data   = ram;
+   core_size   = 0;
+   main_thread = sthread_get_current_thread_id();
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "unsized: autosave_init failed");
+   CHECK(!autosave_state.list[0], "unsized: memory with no size got a worker");
+   /* Past any look earlier lanes left due */
+   runloop_st.iter_time += AUTOSAVE_SETTLE_USEC;
+   reads                 = memory_reads;
+   autosave_lock();
+   autosave_unlock();
+   CHECK(memory_reads != reads && !autosave_state.list[0],
+         "unsized: not looked at when due");
+   /* A size without its memory is none yet */
+   core_data             = NULL;
+   core_size             = 128;
+   runloop_st.iter_time += AUTOSAVE_SETTLE_USEC;
+   autosave_lock();
+   autosave_unlock();
+   CHECK(!autosave_state.list[0], "unsized: a worker without memory");
+   core_data             = ram;
+   reads                 = memory_reads;
+   runloop_st.iter_time += AUTOSAVE_SETTLE_USEC - 1;
+   for (i = 0; i < 10; i++)
+   {
+      autosave_lock();
+      autosave_unlock();
+   }
+   CHECK(memory_reads == reads && !autosave_state.list[0],
+         "unsized: looked at before it was due");
+   event_flush_kept_save_files(true, false);
+   CHECK(holds(SAVE, ram, 128), "unsized: not flushed");
+   fill(ram, 128, 15);
+   runloop_st.iter_time += 1;
+   autosave_lock();
+   autosave_unlock();
+   CHECK(autosave_state.list[0] != NULL,
+         "unsized: no worker once it had a size");
+   if ((slots[0] = autosave_state.list[0]))
+   {
+      wait_requested();
+      capture_and_wait();
+   }
+   CHECK(holds(SAVE, ram, 128), "unsized: its first copy was not written");
+   slots[0]    = NULL;
+   core_size   = 0;
+   joining_all = true;
+   autosave_deinit();
+   joining_all = false;
+   CHECK(autosave_init(false, 1), "unsized: not started again");
+   core_size             = 128;
+   runloop_st.iter_time += AUTOSAVE_SETTLE_USEC;
+   autosave_lock();
+   autosave_unlock();
+   CHECK(autosave_state.list[0] != NULL,
+         "unsized: no worker when it had a size before the start");
+   joining_all = true;
+   autosave_deinit();
+   joining_all = false;
+   path_deinit_savefile();
+   clean();
+}
+
 /* Resizes again and again leave no retired handles behind once their
  * workers have ended. */
 static void lane_retire_bounded(void)
@@ -7787,6 +7863,7 @@ int main(int argc, char **argv)
    LANE(lane_resize_unwritten);
    LANE(lane_resize_extent);
    LANE(lane_resize_erased);
+   LANE(lane_unsized_start);
    LANE(lane_retire_bounded);
    LANE(lane_no_join_running);
    LANE(lane_create_retry);
