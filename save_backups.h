@@ -64,6 +64,8 @@ enum save_backup_reason
    SAVE_BACKUP_UNSAVED,
    SAVE_BACKUP_REPLACED,
    SAVE_BACKUP_DELETED,
+   SAVE_BACKUP_PREVIOUS_SESSION,
+   SAVE_BACKUP_MID_SAVE,
    SAVE_BACKUP_REASON_LAST
 };
 
@@ -96,6 +98,11 @@ void save_backups_set_roots(const char *savefile_dir,
       const char *system_dir, const char *config_dir,
       const char *app_data_dir, const char *core);
 
+/* Until a save_folders.json gave this device's tag, reads it from
+ * @config_dir's: copies made before any content load are named with
+ * it too. Main thread. */
+void save_backups_device_load(const char *config_dir);
+
 /* The folder copies of the file at @path go to. Returns its length,
  * 0 when there is none. */
 size_t save_backups_dir(char *s, size_t len, const char *path);
@@ -120,16 +127,23 @@ enum save_backup_result save_backups_copy_to(const char *dir,
 /* Moves the file at @path into @dir under the name
  * save_backups_copy_to() would give its copy: a rename, or across
  * drives a synced copy and then the delete, undone when the original
- * stays. */
+ * stays. Retention follows as for a copy; *@unpruned, unless NULL, is
+ * set when a copy due to go stays. */
 enum save_backup_result save_backups_move_to(const char *dir,
-      const char *path, const char *core, enum save_backup_reason reason);
+      const char *path, const char *core, enum save_backup_reason reason,
+      bool *unpruned);
 
 /* save_backups_move_to() up to the copy: renames @path into @dir, or
  * when that fails returns COPY_OWED with the copy's path in @s and
- * nothing written. */
+ * nothing written, its name held by *@claim (let go here with NULL)
+ * until save_backups_unclaim(), once the copy's temporary is there.
+ * With @due, the copies retention would delete after a rename go into
+ * *@due (a new list when NULL) for the caller to delete; only those it
+ * can't take are deleted here. */
 enum save_backup_result save_backups_move_begin(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason,
-      char *s, size_t len);
+      char *s, size_t len, struct string_list **due, bool *unpruned,
+      int *claim);
 
 /* Copies @path to @to a piece at a time, synced and renamed into place
  * as an atomic synced write is. Its temporary is opened first and goes
@@ -155,10 +169,14 @@ size_t save_backups_held_name(char *s, size_t len, const char *path,
 bool save_backups_held(const char *path);
 
 /* The name save_backups_copy_to() would give a copy of @path into @s.
- * Writes no file. */
+ * Writes no file. No other writer of this process takes the name until
+ * *@claim goes to save_backups_unclaim(), once its file or temporary
+ * exists. */
 enum save_backup_result save_backups_name_copy(char *s, size_t len,
       const char *dir, const char *path, const char *core,
-      enum save_backup_reason reason);
+      enum save_backup_reason reason, int *claim);
+
+void save_backups_unclaim(int claim);
 
 /* Deletes the temporary files of @path's @reason copies in @dir: copies
  * that never finished. Returns the copies themselves, newest first,
@@ -167,8 +185,9 @@ struct string_list *save_backups_delete_temps(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason);
 
 /* Retention for a copy of @path at @made, put there by its own copy:
- * as save_backups_copy_to() runs it, @made counted and kept. */
-void save_backups_retain_made(const char *dir, const char *path,
+ * as save_backups_copy_to() runs it, @made counted and kept. False
+ * when a copy due to go stays or @dir can't be listed. */
+bool save_backups_retain_made(const char *dir, const char *path,
       const char *core, enum save_backup_reason reason, const char *made);
 
 /* Deletes @path once its copy at @to is made. A delete that fails
@@ -179,15 +198,34 @@ bool save_backups_move_finish(const char *path, const char *to);
 /* save_backups_copy_to() into save_backups_dir() of @path, or when no
  * name fits there, into @path's own folder where save_backups_recover()
  * writes. With @seq: in, a copy retention keeps (0: none); out, the
- * copy that holds the data (0: none), with 0 in never a copy with
- * no number. A copy
- * is held by its number; at the last number, which copies share, by a
- * value above every number made from its time. */
+ * copy that holds the data (0: none), with 0 in never a copy with no
+ * number. A copy is held by its number; at the last number, which
+ * copies share, by a value above every number made from its time. */
 enum save_backup_result save_backups_copy_image(const char *path,
       enum save_backup_reason reason, const void *data, size_t len,
       bool sync, unsigned *seq);
 enum save_backup_result save_backups_copy_file(const char *path,
       enum save_backup_reason reason, bool sync, unsigned *seq);
+
+/* @path's own folder where save_backups_recover() writes, under
+ * <config>, or with @app_data under <app data>, into @s ("" and false
+ * when that root is not set). Builds the name only. */
+bool save_backups_recovery_folder(char *s, size_t len, const char *path,
+      bool app_data);
+
+/* When no name of a copy of @path for @reason, named with @core,
+ * fits in the folder @dir: the first of @config_rec and @app_rec
+ * (save_backups_recovery_folder(); "" skipped) that can be made and
+ * one fits in, into @dir. False, @dir as it was, otherwise. Lists the
+ * folders; reads no roots when @core is set. */
+bool save_backups_recovery_pick(char *dir, size_t len,
+      const char *config_rec, const char *app_rec, const char *path,
+      const char *core, enum save_backup_reason reason);
+
+/* save_backups_recovery_pick() from save_backups_dir() of @path, into
+ * @s. */
+bool save_backups_recovery_dir(char *s, size_t len, const char *path,
+      const char *core, enum save_backup_reason reason);
 
 /* Writes @data, meant for @path, as a new "unsaved" file: in the copy
  * folder, else <config>/recovery, else <app data>/recovery. When the
@@ -201,10 +239,50 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync);
 
+/* As save_backups_recover_away(), always in a file of its own */
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync);
+
+/* Whether the caller may take the recovery file @file */
+typedef bool (*save_backups_mine_t)(const char *file, void *data);
+
+/* As save_backups_recover_away(), where only a file @mine takes (any
+ * without) serves; *@existing: the file already held @data, so is not
+ * the caller's to replace */
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing,
+      save_backups_mine_t mine, void *mine_data);
+
+/* As save_backups_recover(), or without @beside
+ * save_backups_recover_away(), where only a file @mine takes serves */
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data);
+
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
  * any), from where save_backups_recover() writes; its length, or 0. */
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,
       int64_t mtime);
+
+/* As save_backups_find_recovery(), of the files @mine takes */
+size_t save_backups_find_mine(char *s, size_t len, const char *path,
+      int64_t mtime, save_backups_mine_t mine, void *mine_data);
+
+/* Recovery file @s, as save_backups_recover() leaves one. @sync: it
+ * may not have been synced when written, so it is now, and false if
+ * that fails. @beside: it is made newer than the save. */
+bool save_backups_recovery_settle(const char *s, bool sync, bool beside);
+
+/* Whether the newest recovery file of @path that @mine takes (any
+ * without), its path in @s, holds @data; then
+ * save_backups_recovery_settle() of it. */
+bool save_backups_recovered(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data);
+
+/* Whether recovery files of @a and @b can go by one name: in a folder
+ * both are looked for in, a cut leaves the same game and extension */
+bool save_backups_recovery_alike(const char *a, const char *b);
 
 #define SAVE_BACKUPS_FOLDERS_FILE "save_folders.json"
 
