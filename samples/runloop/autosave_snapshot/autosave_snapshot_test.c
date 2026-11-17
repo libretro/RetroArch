@@ -233,8 +233,14 @@ const char *path_basename(const char *path)
    return slash ? slash + 1 : path;
 }
 
+bool path_is_absolute(const char *path)
+{
+   return path && path[0] == '/';
+}
+
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
+void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
