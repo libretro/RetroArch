@@ -14,6 +14,8 @@ on:
       - state_manager.h
       - runahead.c
       - runahead.h
+      - save_items.c
+      - save_items.h
       - runloop.h
       - core_load_check.h
       - core_instance.c
@@ -33,6 +35,8 @@ on:
       - state_manager.h
       - runahead.c
       - runahead.h
+      - save_items.c
+      - save_items.h
       - runloop.h
       - core_load_check.h
       - core_instance.c
