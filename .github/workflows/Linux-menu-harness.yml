@@ -83,6 +83,7 @@ on:
       - 'qb/config.params.sh'
       - 'tasks/task_netplay_find_content.c'
       - 'samples/settings/packed_rows/**'
+      - 'samples/runloop/save_items/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
       - '.github/workflows/Linux-menu-harness.yml'
@@ -154,6 +155,7 @@ on:
       - 'qb/config.params.sh'
       - 'tasks/task_netplay_find_content.c'
       - 'samples/settings/packed_rows/**'
+      - 'samples/runloop/save_items/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
       - '.github/workflows/Linux-menu-harness.yml'
@@ -876,6 +878,15 @@ jobs:
           UBSAN_OPTIONS=halt_on_error=1 \
             make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
           make -C samples/runloop/save_paths clean
+
+      - name: Build and run the save_items harness
+        shell: bash
+        run: |
+          set -eu
+          # libretro.h's save item interface, compiled alone as C89.
+          make -C samples/runloop/save_items clean
+          make -C samples/runloop/save_items check
+          make -C samples/runloop/save_items clean
 
       - name: ccache statistics
         if: ${{ !cancelled() }}
