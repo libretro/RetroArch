@@ -418,6 +418,33 @@ def lane_late_core_backed_up(args, n):
     return r, failures
 
 
+def lane_late_core_autosaved(args, n):
+    """A core that reports save RAM only after the load is autosaved:
+    killed a few intervals after its change, the save holds it, and
+    the old save is copied before the first write over it."""
+    r = Run(args.run_dir, 'late_core_autosaved-%d' % n)
+    old, new = pattern(43), pattern(44)
+    r.srm.write_bytes(old)
+    env = r.env(SAVE_E2E_LATE=50, SAVE_E2E_TOUCH_FRAME=100,
+                SAVE_E2E_SEED=44, SAVE_E2E_FRAME_MS=10)
+    r.start(args, r.config(), 1000000000, env)
+    failures = []
+    check(failures, r.wait_for(r.dir / 'touched'),
+          'core never touched save RAM')
+    deadline = time.time() + 10
+    while r.srm.read_bytes() != new and r.proc.poll() is None \
+            and time.time() < deadline:
+        time.sleep(0.01)
+    written = r.srm.read_bytes() == new
+    r.kill()
+    r.drain.join()
+    copies = r.copies('not-loaded')
+    check(failures, written, 'not autosaved 10 intervals after the change')
+    check(failures, len(copies) == 1 and copies[0].read_bytes() == old,
+          '%d not-loaded copies, want 1 holding the old save'
+          % len(copies))
+    return r, failures
+
 def lane_noload_save_backed_up(args, n):
     """--sram-mode noload-save: the save is not loaded, so it is copied
     before the first write over it."""
@@ -2139,6 +2166,7 @@ LANES = {
     'no_rewrite_at_launch': lane_no_rewrite_at_launch,
     'unreadable_backed_up': lane_unreadable_backed_up,
     'late_core_backed_up': lane_late_core_backed_up,
+    'late_core_autosaved': lane_late_core_autosaved,
     'noload_save_backed_up': lane_noload_save_backed_up,
     'explicit_save_copies': lane_explicit_save_copies,
     'explicit_save_copy_fails': lane_explicit_save_copy_fails,

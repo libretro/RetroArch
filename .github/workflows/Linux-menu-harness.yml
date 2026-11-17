@@ -840,6 +840,7 @@ jobs:
              --run-dir "$RUNNER_TEMP/save_e2e" \
              --lane autosave_full_disk --lane no_rewrite_at_launch \
              --lane unreadable_backed_up --lane late_core_backed_up \
+             --lane late_core_autosaved \
              --lane noload_save_backed_up --lane explicit_save_copies \
              --lane explicit_save_copy_fails \
              --lane explicit_save_hold_fails \
