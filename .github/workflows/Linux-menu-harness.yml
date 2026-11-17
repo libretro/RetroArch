@@ -83,6 +83,9 @@ on:
       - 'qb/config.params.sh'
       - 'tasks/task_netplay_find_content.c'
       - 'samples/settings/packed_rows/**'
+      - 'save.c'
+      - 'save_items.c'
+      - 'save_items.h'
       - 'samples/runloop/save_items/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
@@ -155,6 +158,9 @@ on:
       - 'qb/config.params.sh'
       - 'tasks/task_netplay_find_content.c'
       - 'samples/settings/packed_rows/**'
+      - 'save.c'
+      - 'save_items.c'
+      - 'save_items.h'
       - 'samples/runloop/save_items/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
@@ -883,9 +889,11 @@ jobs:
         shell: bash
         run: |
           set -eu
-          # libretro.h's save item interface, compiled alone as C89.
+          # A core's save items: the registry and their files. Builds on
+          # its own, not from the build above.
           make -C samples/runloop/save_items clean
-          make -C samples/runloop/save_items check
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_items SANITIZER=address,undefined check
           make -C samples/runloop/save_items clean
 
       - name: ccache statistics

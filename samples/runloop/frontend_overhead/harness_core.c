@@ -70,6 +70,9 @@ char harness_game_path[256];
 bool harness_save_dir_ok;
 char harness_save_dir[256];
 unsigned harness_max_users;
+/* HARNESS_CORE_SAVE_API: bit 0, GET_SAVE_FRONTEND_INTERFACE was answered at
+ * load; bit 1, a SET_SAVE_INTERFACE that takes the save RAM over was */
+unsigned harness_save_api = ~0u;
 /* HARNESS_CORE_BIG: given b.bin, the max is 400x300, as for a core whose
  * max depends on its content */
 static int session_big;
@@ -1108,6 +1111,38 @@ void retro_run(void)
    harness_in_run = 0;
 }
 
+/* As a core moved to the Save API asks: its save RAM as an item */
+static void harness_core_save_api(void)
+{
+   static struct retro_save_segment seg;
+   static struct retro_save_item item;
+   struct retro_save_frontend_interface front;
+   struct retro_save_interface iface;
+
+   memset(&front, 0, sizeof(front));
+   memset(&iface, 0, sizeof(iface));
+   memset(&item, 0, sizeof(item));
+   front.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   seg.data                = session_sram;
+   seg.size                = sizeof(session_sram);
+   item.id                 = "srm";
+   item.path               = "srm";
+   item.storage            = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+   item.root               = RETRO_SAVE_ROOT_FRONTEND;
+   item.segments           = &seg;
+   item.num_segments       = 1;
+   item.legacy_memory      = RETRO_MEMORY_SAVE_RAM;
+   iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   iface.num_items         = 1;
+   iface.item_size         = sizeof(item);
+   iface.items             = &item;
+   harness_save_api        = 0;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &front))
+      harness_save_api    |= 1;
+   if (environ_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface))
+      harness_save_api    |= 2;
+}
+
 void   harness_core_describe(void);
 /* the buttons are described at load, as a core describes them */
 bool   retro_load_game(const struct retro_game_info *game)
@@ -1124,6 +1159,8 @@ bool   retro_load_game(const struct retro_game_info *game)
       if (harness_save_dir_ok && save_dir)
          strncpy(harness_save_dir, save_dir, sizeof(harness_save_dir) - 1);
       environ_cb(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &harness_max_users);
+      if (getenv("HARNESS_CORE_SAVE_API"))
+         harness_core_save_api();
       strncpy(harness_game_path, game->path, sizeof(harness_game_path) - 1);
       base = game->path + strlen(game->path);
       while (base > game->path && base[-1] != '/' && base[-1] != '\\')

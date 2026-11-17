@@ -1671,6 +1671,8 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SAVESTATE_LIFETIME):
       case CORE_SESSION_ENV_BASE(
             RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER):
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE):
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE):
          return false;
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS):
          return video_driver_session_set_views(console,
