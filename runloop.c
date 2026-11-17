@@ -6502,7 +6502,9 @@ static bool core_unload_game(void)
 
    if ((runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED))
    {
+      bool use_sram = (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
       RARCH_LOG("[Core] Unloading game...\n");
+      event_save_items_unloading(use_sram, runloop_save_folder_off);
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
@@ -6513,6 +6515,13 @@ static bool core_unload_game(void)
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
+      event_save_items_final(use_sram,
+#if defined(HAVE_COMPRESSION)
+            config_get_ptr()->bools.save_file_compression,
+#else
+            false,
+#endif
+            runloop_save_folder_off);
 #ifdef HAVE_WEBMPLAYER
       if (runloop_st->current_core_type == CORE_TYPE_WEBM)
       {
@@ -9484,7 +9493,7 @@ static bool display_menu_libretro(
       else
       {
          runloop_st->core_frames++;
-         event_save_items_ran(video_st->av_info.timing.fps);
+         event_save_items_ran();
       }
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
@@ -12516,7 +12525,7 @@ int runloop_iterate(void)
    if (frame_advanced)
    {
       runloop_st->core_frames++;
-      event_save_items_ran(video_st->av_info.timing.fps);
+      event_save_items_ran();
    }
 
    /* Only a retained gameplay frame ages a hold pulse. Speculative

@@ -120,6 +120,8 @@ input_driver_state_t *input_state_get_ptr(void) { return &input_st; }
 /* the replay is over: the frontend's call for it, on the state above */
 void bsv_movie_set_end(void) { input_st.bsv_movie_state.flags |= BSV_FLAG_MOVIE_END; }
 bool content_load_state_in_progress(void *data) { (void)data; return false; }
+/* There are no save files to write here. */
+void content_flush_saves_before_replay_load(void) { }
 void input_keyboard_event_core(bool down, unsigned code, uint32_t character,
       uint16_t mod, bool replayed) { (void)down; (void)code; (void)character; (void)mod; (void)replayed; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "msg"; }

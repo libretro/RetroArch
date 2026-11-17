@@ -97,7 +97,9 @@ SAVE_ITEMS_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
+	$(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
 	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
 	$(LIBRETRO_COMM_DIR)/time/rtime.c
 runahead_secondary_env_test: runahead_secondary_env_test.c runahead_secondary_env_fragment.c $(SAVE_ITEMS_SOURCES) $(CORE_DIR)/save_items.h
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -o $@ runahead_secondary_env_test.c $(SAVE_ITEMS_SOURCES) $(LDFLAGS)

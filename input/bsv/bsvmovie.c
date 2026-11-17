@@ -22,6 +22,7 @@
 #include "../../retroarch.h"
 #include "../../state_manager.h"
 #include "../../tasks/task_content.h"
+#include "../../content.h"
 #include "../../libretro-db/rmsgpack.h"
 #include "../../verbosity.h"
 #ifdef HAVE_STATESTREAM
@@ -102,6 +103,7 @@ static bool bsv_movie_seek_to_pos_impl(bsv_movie_t *movie, int64_t pos)
       2. fix under "some previous replay" while recording
     */
    int64_t movie_pos;
+   bool ret;
    if (!movie || movie->version == 0)
       return false;
    movie_pos = intfstream_tell(movie->file);
@@ -119,7 +121,9 @@ static bool bsv_movie_seek_to_pos_impl(bsv_movie_t *movie, int64_t pos)
       bsv_movie_reset_playback(movie);
    if (pos != movie_pos)
       bsv_movie_scan_to(movie, pos);
-   return bsv_movie_read_next_events(movie, REPLAY_CPBEHAVIOR_DESERIALIZE, false);
+   ret = bsv_movie_read_next_events(movie, REPLAY_CPBEHAVIOR_DESERIALIZE, false);
+   movie->checkpoint_jump = movie->checkpoint_ready;
+   return ret;
 }
 
 static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64_t *len)
@@ -413,6 +417,11 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
          correct. So we just give a warning if they don't match up. */
       serial_info.data_const = lent;
       serial_info.size       = state_size;
+      if (!handle->saves_backed_up)
+      {
+         handle->saves_backed_up = true;
+         content_flush_saves_before_replay_load();
+      }
       core_unserialize(&serial_info);
       if (info_size != state_size)
          RARCH_WARN("[Replay] %s\n",
@@ -464,6 +473,7 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
       if (!bsv_movie_load_checkpoint(handle, scheme[0], scheme[1],
                REPLAY_CPBEHAVIOR_DESERIALIZE))
          return false;
+      handle->checkpoint_jump = handle->checkpoint_ready;
    }
    /* A recording halted before its first frame is a header and a
     * checkpoint with no frame after it.  That is what the recorder
@@ -620,6 +630,7 @@ void bsv_movie_frame_rewind(input_driver_state_t *input_st)
       else
          bsv_movie_read_next_events(handle, REPLAY_CPBEHAVIOR_DESERIALIZE, true);
    }
+   handle->checkpoint_jump = handle->checkpoint_ready;
 
    if (intfstream_tell(handle->file) <= (long)handle->min_file_pos)
    {
@@ -907,6 +918,7 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    if (checkpoint_behavior != REPLAY_CPBEHAVIOR_DESERIALIZE)
       goto exit;
    handle->checkpoint_ready = true;
+   handle->checkpoint_jump  = false;
  exit:
    /* Nothing here is freed: cur_save and the scratch buffers are the
     * handle's, and bytes lent by the stream are the stream's, read
@@ -1109,6 +1121,11 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
    if (handle->checkpoint_ready)
    {
       handle->checkpoint_ready = false;
+      if (handle->checkpoint_jump && !handle->saves_backed_up)
+      {
+         handle->saves_backed_up = true;
+         content_flush_saves_before_replay_load();
+      }
       if (!bsv_movie_checkpoint_to_core(handle))
       {
          RARCH_ERR("[Replay] Failed to deserialize checkpoint\n");
@@ -1275,6 +1292,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
                handle->cur_save_size = size;
             }
             handle->checkpoint_ready = true;
+            handle->checkpoint_jump  = false;
          }
       }
       else if (next_frame_type == REPLAY_TOKEN_CHECKPOINT2_FRAME)
