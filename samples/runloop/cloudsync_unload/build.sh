@@ -7,7 +7,8 @@
 # asks for, and what the save file holds at that moment, without a
 # server; cloud_sync_begin, so a real sync task can be held in
 # flight; and runloop_msg_queue_push, so a lane can read the notice a
-# command shows.  The core it loads (sram_core.so) is built here too.
+# command shows.  The cores it loads are built here too: sram_core.so,
+# and save_ordering's save_core.so, whose saves are save items.
 #
 # Requires a completed NON-Qt build, from the repo root:
 #
@@ -60,5 +61,7 @@ sed -e "s#obj-unix/release/retroarch\.o#$out/retroarch_nomain.o $out/harness_mai
 core_cc=$(sed 's/ .*//' "$cc_line")
 $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include \
    -o $out/sram_core.so $out/sram_core.c
+$core_cc -O1 -g -shared -fPIC -Ilibretro-common/include \
+   -o $out/save_core.so samples/runloop/save_ordering/save_core.c
 
-echo "built $out/cloudsync_unload_test and $out/sram_core.so"
+echo "built $out/cloudsync_unload_test, $out/sram_core.so and $out/save_core.so"
