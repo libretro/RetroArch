@@ -61,8 +61,15 @@ static bool write_in_place(const char *path, const void *data,
    return ok && !write_fails;
 }
 
+/* Runs once inside the next plain write, its name already taken */
+static void (*in_write)(void);
+
 static bool test_write(const char *path, const void *data, int64_t len)
 {
+   void (*run)(void) = in_write;
+   in_write          = NULL;
+   if (run)
+      run();
    plain_writes++;
    if (test_in_place(path))
       return write_in_place(path, data, len);
@@ -155,6 +162,34 @@ static struct dir_listing *test_dir_paths_new(const char *dir,
    return l;
 }
 
+/* Runs once just after the look at a first copy's name */
+static void (*in_look)(void);
+
+static bool test_path_is_valid(const char *path)
+{
+   bool valid        = path_is_valid(path);
+   void (*run)(void) = strstr(path, " - 0001-") ? in_look : NULL;
+   if (run)
+   {
+      in_look = NULL;
+      run();
+   }
+   return valid;
+}
+
+/* Runs once just before a copy's temporary opens */
+static void (*in_open)(void);
+
+static RFILE *test_open_atomic(const char *path)
+{
+   void (*run)(void) = in_open;
+   in_open           = NULL;
+   if (run)
+      run();
+   return filestream_open_atomic(path);
+}
+
+#define path_is_valid test_path_is_valid
 #define rtime_localtime test_localtime
 #define strftime test_strftime
 #define filestream_write_file_atomic test_write
@@ -167,6 +202,7 @@ static struct dir_listing *test_dir_paths_new(const char *dir,
 #define filestream_sync test_sync
 #define retro_vfs_dir_sync_impl test_dir_sync
 #define dir_paths_new test_dir_paths_new
+#define filestream_open_atomic test_open_atomic
 #if defined(SAVE_BACKUPS_PATH_MAX) && !defined(_WIN32)
 /* Win32's limit as from a run folder no deeper than RUN_UNITS: main()
  * adds what this one has past that, so the lanes pass from any folder.
@@ -177,6 +213,7 @@ static long path_max = SAVE_BACKUPS_PATH_MAX;
 #define SAVE_BACKUPS_PATH_MAX path_max
 #endif
 #include "../../../save_backups.c"
+#undef path_is_valid
 #undef rtime_localtime
 #undef strftime
 #undef filestream_write_file_atomic
@@ -189,6 +226,7 @@ static long path_max = SAVE_BACKUPS_PATH_MAX;
 #undef filestream_sync
 #undef retro_vfs_dir_sync_impl
 #undef dir_paths_new
+#undef filestream_open_atomic
 
 #define ROOT "save_backups_test_files"
 
@@ -732,7 +770,7 @@ static void backup_retention_not_loaded(void)
       snprintf(text, sizeof(text), "a%u", k);
       put(ROOT "/notloaded/Game.state.auto", text);
       CHECK(save_backups_move_to(dir, ROOT "/notloaded/Game.state.auto",
-            NULL, SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
+            NULL, SAVE_BACKUP_NOT_LOADED, NULL) == SAVE_BACKUP_MADE);
       snprintf(text, sizeof(text), "s%u", k);
       CHECK(save_backups_copy_to(dir, ROOT "/notloaded/Game.srm", NULL,
             SAVE_BACKUP_NOT_LOADED, text, strlen(text), false)
@@ -743,6 +781,42 @@ static void backup_retention_not_loaded(void)
    CHECK(!path_is_valid(ROOT "/notloaded/backups/Game - 2026-11-03 14-00-01 - 0002-kqmz - Snes9x - not-loaded.state.auto"));
    CHECK(holds(ROOT "/notloaded/backups/Game - 2026-11-03 14-00-02 - 0003-kqmz - Snes9x - not-loaded.state.auto", "a2"));
    CHECK(holds(ROOT "/notloaded/backups/Game - 2026-11-03 14-00-00 - 0001-kqmz - Snes9x - not-loaded.srm", "s0"));
+}
+
+/* previous-session keeps the newest 10 copies */
+static void backup_retention_previous_session(void)
+{
+   unsigned k;
+   char text[8];
+   struct save_backup_name name;
+   char dir[] = ROOT "/prevsession/backups";
+   save_backups_set_roots(ROOT "/prevsession", NULL, NULL, NULL, NULL,
+         NULL, "Snes9x");
+   for (k = 0; k < 12; k++)
+   {
+      set_time(15, 0, (int)k);
+      snprintf(text, sizeof(text), "p%u", k);
+      CHECK(save_backups_copy_to(dir, ROOT "/prevsession/Game.state.auto",
+            NULL, SAVE_BACKUP_PREVIOUS_SESSION, text, strlen(text), false)
+            == SAVE_BACKUP_MADE);
+   }
+   CHECK(count_files(dir) == 10);
+   CHECK(!path_is_valid(ROOT "/prevsession/backups/Game - 2026-11-03 15-00-01 - 0002-kqmz - Snes9x - previous-session.state.auto"));
+   CHECK(holds(ROOT "/prevsession/backups/Game - 2026-11-03 15-00-02 - 0003-kqmz - Snes9x - previous-session.state.auto", "p2"));
+   CHECK(save_backups_parse("Game - 2026-11-03 15-00-02 - 0003-kqmz - Snes9x - previous-session.state.auto", &name)
+         && name.reason == SAVE_BACKUP_PREVIOUS_SESSION);
+}
+
+/* A name its caller writes at once */
+static enum save_backup_result name_copy(char *s, size_t len,
+      const char *dir, const char *path, const char *core,
+      enum save_backup_reason reason)
+{
+   int claim;
+   enum save_backup_result result = save_backups_name_copy(s, len, dir, path,
+         core, reason, &claim);
+   save_backups_unclaim(claim);
+   return result;
 }
 
 /* A not-loaded automatic state held beside itself while a task copies
@@ -789,14 +863,14 @@ static void backup_held(void)
 
    /* naming writes nothing */
    set_time(15, 0, 0);
-   CHECK(save_backups_name_copy(first, sizeof(first), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
+   CHECK(name_copy(first, sizeof(first), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    CHECK(same_path(first, ROOT "/holding/backups/Game - 2026-11-03 15-00-00 - 0001-kqmz - Snes9x - not-loaded.state.auto"));
    CHECK(count_files(dir) == 0);
    CHECK((copies = save_backups_delete_temps(dir, autop, "Snes9x",
          SAVE_BACKUP_NOT_LOADED)) && !copies->size);
    string_list_free(copies);
    put(first, "c0");
-   CHECK(save_backups_name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
+   CHECK(name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    CHECK(same_path(s, ROOT "/holding/backups/Game - 2026-11-03 15-00-00 - 0002-kqmz - Snes9x - not-loaded.state.auto"));
    CHECK(count_files(dir) == 1);
 
@@ -805,11 +879,11 @@ static void backup_held(void)
    {
       set_time(15, 1, (int)k);
       snprintf(text, sizeof(text), "c%u", k);
-      CHECK(save_backups_name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
+      CHECK(name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
       put(s, text);
    }
    set_time(9, 0, 0);
-   CHECK(save_backups_name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
+   CHECK(name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    put(s, "made");
    save_backups_retain_made(dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED, s);
    CHECK(count_files(dir) == 10 && holds(s, "made"));
@@ -830,7 +904,7 @@ static void backup_held(void)
    /* held names are no copies */
    CHECK(holds(ROOT "/holding/Game.state.auto.not-loaded.3.prev", "h3"));
    /* the only copy */
-   CHECK(save_backups_name_copy(s, sizeof(s), dir, ROOT "/holding/Solo.state.auto", "Snes9x",
+   CHECK(name_copy(s, sizeof(s), dir, ROOT "/holding/Solo.state.auto", "Snes9x",
          SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    put(s, "solo");
    save_backups_retain_made(dir, ROOT "/holding/Solo.state.auto", "Snes9x",
@@ -853,7 +927,7 @@ static void backup_held(void)
    /* nor the name of a copy in flight */
    set_time(15, 2, 0);
    put(ROOT "/holding/backups/Game - 2026-11-03 15-02-00 - 0012-kqmz - Snes9x - not-loaded.state.auto.tmp", "w");
-   CHECK(save_backups_name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
+   CHECK(name_copy(s, sizeof(s), dir, autop, "Snes9x", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE);
    CHECK(same_path(s, ROOT "/holding/backups/Game - 2026-11-03 15-02-00 - 0013-kqmz - Snes9x - not-loaded.state.auto"));
 }
 
@@ -1178,6 +1252,36 @@ static void retention_mixed_names(void)
    CHECK(save_backups_cmp(&b, &a) < 0 && save_backups_cmp(&a, &b) > 0);
    CHECK(save_backups_parse("G - 2026-11-03 23-00-00 - 0001-abcd - S - cut.srm", &b));
    CHECK(save_backups_cmp(&b, &a) < 0 && save_backups_cmp(&a, &b) > 0);
+}
+
+/* How many files in @dir are named "... - <reason>.srm" */
+static size_t count_reason(const char *dir, const char *reason)
+{
+   size_t i, n = 0;
+   char end[32];
+   struct dir_listing *l = dir_paths_new(dir, NULL, false, true, false, false);
+   snprintf(end, sizeof(end), " - %s.srm", reason);
+   for (i = 0; l && i < l->size; i++)
+      if (string_ends_with(l->entries[i].name, end))
+         n++;
+   if (l)
+      dir_listing_free(l);
+   return n;
+}
+
+/* How many files in @dir are named "... - <reason>.state.auto" */
+static size_t count_state_reason(const char *dir, const char *reason)
+{
+   size_t i, n = 0;
+   char end[40];
+   struct dir_listing *l = dir_paths_new(dir, NULL, false, true, false, false);
+   snprintf(end, sizeof(end), " - %s.state.auto", reason);
+   for (i = 0; l && i < l->size; i++)
+      if (string_ends_with(l->entries[i].name, end))
+         n++;
+   if (l)
+      dir_listing_free(l);
+   return n;
 }
 
 /* Two devices' copies in one folder (a sync tool): one that was
@@ -1817,6 +1921,32 @@ static void backup_no_room_recovery_dir(void)
          true, NULL) == SAVE_BACKUP_NO_FILE);
 }
 
+/* A copy that fails in a recovery folder leaves no folder behind; a
+ * recovery folder that can't be made gives way to the next root's. */
+static void backup_no_room_recovery_fallbacks(void)
+{
+   static char dir[512], path[PATH_MAX_LENGTH];
+   static char s[PATH_MAX_LENGTH], t[256], u[256];
+   set_time(23, 30, 0);
+   roots();
+   CHECK(deep_dir(dir, sizeof(dir), "noroom3", SAVE_BACKUPS_PATH_MAX - 29));
+   fill_pathname_join(path, dir, "Game.srm", sizeof(path));
+   recovery_folder(t, sizeof(t), path);
+   snprintf(u, sizeof(u), ROOT "/appdata/recovery/%s", path_basename(t));
+   write_fails = true;
+   CHECK(save_backups_copy_image(path, SAVE_BACKUP_CUT, "f", 1, false, NULL)
+         == SAVE_BACKUP_FAILED);
+   write_fails = false;
+   CHECK(!path_is_valid(t) && !path_is_valid(u));
+
+   put(ROOT "/rfile/recovery", "file");
+   save_backups_set_roots(ROOT "/saves", ROOT "/states", ROOT "/roms",
+         ROOT "/system", ROOT "/rfile", ROOT "/appdata", "Snes9x");
+   CHECK(save_backups_recovery_dir(s, sizeof(s), path, NULL,
+         SAVE_BACKUP_NOT_LOADED));
+   CHECK(same_path(s, u));
+}
+
 /* Two saves of one name, both too deep for a copy name beside them,
  * each past retention: one's copies never prune the other's. */
 static void backup_no_room_own_folder(void)
@@ -2156,6 +2286,80 @@ static void recovery_held_sync(void)
    CHECK(count_files(ROOT "/held/backups") == 2);
 }
 
+static char second_copy[PATH_MAX_LENGTH];
+static const char *second_path;
+
+static void copy_meanwhile(void)
+{
+   CHECK(save_backups_recover(second_copy, sizeof(second_copy), second_path,
+         "second", 6, false));
+}
+
+/* A writer naming a copy while another writes one, or looks at the
+ * name: each keeps its own name, whatever its case, and a name is free
+ * again once written. */
+static void names_taken_once(void)
+{
+   char first[PATH_MAX_LENGTH];
+   char third[PATH_MAX_LENGTH];
+   save_backups_set_roots(ROOT "/nest", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+   set_time(17, 0, 0);
+   second_path = ROOT "/nest/Game.srm";
+   in_write    = copy_meanwhile;
+   CHECK(save_backups_recover(first, sizeof(first), ROOT "/nest/Game.srm",
+         "first", 5, false));
+   CHECK(!same_path(first, second_copy));
+   CHECK(holds(first, "first"));
+   CHECK(holds(second_copy, "second"));
+   CHECK(count_files(ROOT "/nest/backups") == 2);
+   CHECK(save_backups_recover(third, sizeof(third), ROOT "/nest/Game.srm",
+         "third", 5, false));
+   CHECK(holds(third, "third"));
+   CHECK(count_files(ROOT "/nest/backups") == 3);
+
+   second_path = ROOT "/look/Game.srm";
+   in_look     = copy_meanwhile;
+   CHECK(save_backups_recover(first, sizeof(first), ROOT "/look/Game.srm",
+         "first", 5, false));
+   CHECK(!in_look);
+   CHECK(holds(first, "first"));
+   CHECK(holds(second_copy, "second"));
+   CHECK(count_files(ROOT "/look/backups") == 2);
+
+   second_path = ROOT "/case/GAME.srm";
+   in_write    = copy_meanwhile;
+   CHECK(save_backups_recover(first, sizeof(first), ROOT "/case/Game.srm",
+         "first", 5, false));
+   CHECK(strstr(first, " - 0001-") && !strstr(second_copy, " - 0001-"));
+}
+
+static void copy_owed_meanwhile(void)
+{
+   CHECK(save_backups_copy_to(ROOT "/owed/backups",
+         ROOT "/owed/Game.state.auto", NULL, SAVE_BACKUP_NOT_LOADED,
+         "second", 6, false) == SAVE_BACKUP_MADE);
+}
+
+/* A copy a failed rename owes holds its name until its temporary is
+ * there: a writer meanwhile takes another */
+static void owed_copy_name_held(void)
+{
+   save_backups_set_roots(ROOT "/owed", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+   set_time(17, 30, 0);
+   put(ROOT "/owed/Game.state.auto", "first");
+   rename_fails = true;
+   in_open      = copy_owed_meanwhile;
+   CHECK(save_backups_move_to(ROOT "/owed/backups",
+         ROOT "/owed/Game.state.auto", NULL, SAVE_BACKUP_NOT_LOADED, NULL)
+         == SAVE_BACKUP_MADE);
+   rename_fails = false;
+   CHECK(!in_open);
+   CHECK(!path_is_valid(ROOT "/owed/Game.state.auto"));
+   CHECK(count_state_reason(ROOT "/owed/backups", "not-loaded") == 2);
+}
+
 /* No copy without its time in its name. */
 static void backup_no_time(void)
 {
@@ -2480,6 +2684,7 @@ int main(void)
    skip_other_device();
    backup_retention();
    backup_retention_not_loaded();
+   backup_retention_previous_session();
    backup_held();
    backup_retention_cut();
    backup_retention_long();
@@ -2504,6 +2709,7 @@ int main(void)
    backup_no_room();
    backup_no_room_recovery_dir();
    backup_no_room_own_folder();
+   backup_no_room_recovery_fallbacks();
    backup_moved();
    backup_dir_units();
 #endif
@@ -2513,6 +2719,8 @@ int main(void)
    recovery_newest_tie();
    backup_sync();
    recovery_held_sync();
+   names_taken_once();
+   owed_copy_name_held();
    backup_no_time();
    folders_list();
    folders_alternate();
