@@ -230,6 +230,7 @@ bool android_get_vfs_authorized_locations(
 #include "defaults.h"
 #include "msg_hash.h"
 #include "paths.h"
+#include "save_items.h"
 #include "file_path_special.h"
 #include "save_backups.h"
 #include "ui/ui_companion_driver.h"
@@ -2698,6 +2699,86 @@ bool runloop_set_system_av_info(const struct retro_system_av_info *info)
    return false;
 }
 
+/* GET_SYSTEM_DIRECTORY's answer; logs nothing. */
+static const char *runloop_system_dir(settings_t *settings)
+{
+   size_t _len;
+   char *tmp_path;
+   const char *fullpath;
+   const char *dir_system = settings->paths.directory_system;
+
+   if (     (dir_system && *dir_system)
+         && !settings->bools.systemfiles_in_content_dir)
+      return dir_system;
+
+   fullpath = path_get(RARCH_PATH_CONTENT);
+   /* If content path is empty, fall back to global system dir path */
+   if (     !fullpath || !*fullpath
+         || !(tmp_path = (char*)malloc(PATH_MAX_LENGTH)))
+      return dir_system;
+
+   _len = fill_pathname_basedir(tmp_path, fullpath, PATH_MAX_LENGTH);
+   /* Removes trailing slash (unless root dir) */
+   if (string_count_occurrences_single_character(tmp_path, PATH_DEFAULT_SLASH_C()) > 1
+         && tmp_path[_len - 1] == PATH_DEFAULT_SLASH_C())
+      tmp_path[_len - 1] = '\0';
+
+   dir_set(RARCH_DIR_SYSTEM, tmp_path);
+   free(tmp_path);
+   return dir_get_ptr(RARCH_DIR_SYSTEM);
+}
+
+/* What a save item's root names, as the core was told it. */
+static void runloop_save_items_paths(runloop_state_t *runloop_st,
+      struct save_items_paths *paths)
+{
+   unsigned i;
+   paths->core                = runloop_st->system.info.library_name;
+   paths->subsystem           = path_is_empty(RARCH_PATH_SUBSYSTEM)
+      ? NULL : runloop_st->subsystem_fullpaths;
+   paths->savefile            = runloop_st->name.savefile;
+   paths->savefile_dir        = runloop_st->savefile_dir;
+   paths->save_root           = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   paths->state_root          = dir_get_ptr(RARCH_DIR_SAVESTATE);
+   paths->system_dir          = runloop_system_dir(config_get_ptr());
+   paths->content             = path_get(RARCH_PATH_CONTENT);
+   paths->savestate           = runloop_st->name.savestate;
+   paths->replay              = runloop_st->name.replay;
+   paths->disk_index          = runloop_st->system.disk_control.record_enabled
+      ? runloop_st->system.disk_control.index_record.file_path : NULL;
+   paths->savefile_dir_is_dir = paths->subsystem
+      && path_is_directory(runloop_st->savefile_dir);
+   for (i = 0; i < 2; i++)
+   {
+      retro_ctx_memory_info_t mem;
+      mem.id                = i;
+      mem.data              = NULL;
+      mem.size              = 0;
+      paths->legacy_live[i] = core_get_memory(&mem) && mem.data && mem.size;
+   }
+}
+
+/* A refused registration, or the left-out item @name; the log has
+ * the details while logging is on. */
+static void runloop_save_items_notice(const char *name)
+{
+   char msg[512];
+   if (name)
+      snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SAVE_ITEM_LEFT_OUT),
+            name);
+   else
+      strlcpy(msg, msg_hash_to_str(MSG_SAVE_ITEMS_REFUSED), sizeof(msg));
+   if (verbosity_is_enabled())
+   {
+      strlcat(msg, " ", sizeof(msg));
+      strlcat(msg, msg_hash_to_str(MSG_SAVE_ITEMS_DETAILS_IN_LOG),
+            sizeof(msg));
+   }
+   RARCH_WARN("[SRAM] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
 #ifndef HAVE_MICROPHONE
 /* The microphone interface's version 2 get_mic_status, in a build
  * without microphone support */
@@ -3346,44 +3427,17 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 
       case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
          {
-            const char *dir_system          = settings->paths.directory_system;
-            bool systemfiles_in_content_dir = settings->bools.systemfiles_in_content_dir;
+            const char *dir_system = settings->paths.directory_system;
+            const char *fullpath   = path_get(RARCH_PATH_CONTENT);
 
             if (     (!dir_system || !*dir_system)
-                  || systemfiles_in_content_dir)
-            {
-               const char *fullpath = path_get(RARCH_PATH_CONTENT);
+                  && (fullpath && *fullpath))
+               RARCH_WARN("[Environ] SYSTEM DIR is empty, assume CONTENT DIR \"%s\".\n",
+                          fullpath);
 
-               if (fullpath && *fullpath)
-               {
-                  size_t _len;
-                  char tmp_path[PATH_MAX_LENGTH];
-
-                  if (!dir_system || !*dir_system)
-                     RARCH_WARN("[Environ] SYSTEM DIR is empty, assume CONTENT DIR \"%s\".\n",
-                                fullpath);
-
-                  _len = fill_pathname_basedir(tmp_path, fullpath, sizeof(tmp_path));
-                  /* Removes trailing slash (unless root dir) */
-                  if (string_count_occurrences_single_character(tmp_path, PATH_DEFAULT_SLASH_C()) > 1
-                        && tmp_path[_len - 1] == PATH_DEFAULT_SLASH_C())
-                           tmp_path[_len - 1] = '\0';
-
-                  dir_set(RARCH_DIR_SYSTEM, tmp_path);
-                  *(const char**)data = dir_get_ptr(RARCH_DIR_SYSTEM);
-               }
-               else /* If content path is empty, fall back to global system dir path */
-                  *(const char**)data = dir_system;
-
-               RARCH_LOG("[Environ] GET_SYSTEM_DIRECTORY: \"%s\".\n",
-                     *(const char**)data);
-            }
-            else
-            {
-               *(const char**)data = dir_system;
-               RARCH_LOG("[Environ] GET_SYSTEM_DIRECTORY: \"%s\".\n",
-                         dir_system);
-            }
+            *(const char**)data = runloop_system_dir(settings);
+            RARCH_LOG("[Environ] GET_SYSTEM_DIRECTORY: \"%s\".\n",
+                  *(const char**)data);
          }
          break;
 
@@ -4554,6 +4608,52 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             return true;
 #endif
          return false;
+      }
+
+      case RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* the registry is one content's: every console keeps its .srm */
+         if (core_session_pending())
+            return false;
+#endif
+         return save_items_get_frontend_interface(
+               (struct retro_save_frontend_interface*)data,
+               RETRO_SAVE_INSTANCE_PRIMARY);
+
+      case RETRO_ENVIRONMENT_SET_SAVE_INTERFACE:
+      {
+         struct save_items_paths paths;
+         const char *left_out;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         if (core_session_pending())
+            return false;
+#endif
+         if (!save_items_can_register())
+            return false;
+#ifdef HAVE_THREADS
+         save_items_check_caller(runloop_st->system.info.library_name,
+               runloop_msg_queue_off_main(runloop_st));
+#else
+         save_items_check_caller(runloop_st->system.info.library_name,
+               false);
+#endif
+         /* Inside retro_unload_game() (libretro.h) or retro_deinit():
+          * changes nothing */
+         if (save_items_state_get_ptr()->unloading)
+            return true;
+         runloop_save_items_paths(runloop_st, &paths);
+         if (!save_items_register(
+                  (const struct retro_save_interface*)data, &paths))
+         {
+            if (save_items_take_refusal())
+               runloop_save_items_notice(NULL);
+            save_items_drop_previous();
+            return false;
+         }
+         while ((left_out = save_items_take_left_out()))
+            runloop_save_items_notice(left_out);
+         save_items_drop_previous();
+         break;
       }
 
       case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
@@ -6422,6 +6522,8 @@ static bool core_unload_game(void)
    }
 
    calendar_time_clear();
+
+   save_items_clear();
 
    /* A staged switch keeps the device running until its driver stage
     * sets it aside or closes it, so the menu's audio and its sounds
@@ -8401,6 +8503,8 @@ bool runloop_event_init_core(
 
    /* Set save redirection paths */
    runloop_path_set_redirect(settings, old_savefile_dir, old_savestate_dir);
+
+   save_items_loading();
 
    /* Set core environment.  A core declares no-game support from
     * retro_set_environment, so the flag starts clear for this one. */

@@ -101,6 +101,7 @@
 #endif
 #include <retro_timers.h>
 #include "../../../runloop.h"
+#include "../../../save_items.h"
 #include "../../../runahead.h"
 #ifdef HAVE_NETWORKING
 #include "../../../network/netplay/netplay.h"
@@ -12778,6 +12779,8 @@ static void lane_session_env(void)
       LANE_SESSION_REFUSED(EXEC_MEM_ALLOC),
       LANE_SESSION_REFUSED(EXEC_MEM_FREE),
       LANE_SESSION_REFUSED(SET_SAVESTATE_LIFETIME),
+      LANE_SESSION_REFUSED(GET_SAVE_FRONTEND_INTERFACE),
+      LANE_SESSION_REFUSED(SET_SAVE_INTERFACE),
       LANE_SESSION_REFUSED(GET_CURRENT_SOFTWARE_FRAMEBUFFER)
    };
    static const struct retro_controller_description lane_pad[1] = {
@@ -13678,6 +13681,17 @@ static void lane_session_start(void)
             "session start: console 0 was given the audio callback, the"
             " fast-forward override or the frame lend");
    }
+   /* Every console asked at its load; each saves its save RAM */
+   for (i = 0; i < 3; i++)
+   {
+      const unsigned *asked = (const unsigned*)lane_session_sym(i,
+            "harness_save_api");
+      CHECK(asked && !*asked,
+            "session start: a console was given the Save API");
+   }
+   CHECK(!save_items_state_get_ptr()->current
+         && !save_items_state_get_ptr()->asked,
+         "session start: a console's save items were registered");
 #ifdef CORE_SESSION_BUS
    {
       struct retro_link_interface li;
@@ -18528,6 +18542,8 @@ int main(int argc, char *argv[])
       setenv("HARNESS_CORE_SESSION", "1", 1);
       if (session_fail || session_savedir || session_saveclash)
          setenv("HARNESS_CORE_SRAM", "1", 1);
+      if (session_run)
+         setenv("HARNESS_CORE_SAVE_API", "1", 1);
       if (session_gpu)
          setenv("HARNESS_CORE_HW_RENDER", "1", 1);
       if (session_guard)
