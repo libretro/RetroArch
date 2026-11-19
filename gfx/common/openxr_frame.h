@@ -37,6 +37,8 @@
 
 RETRO_BEGIN_DECLS
 
+struct font_renderer_driver;
+
 /* Layers the input may add to the screens: the laser's dots, kept
  * where the screens must make room, then edit mode's outlines and the
  * menu's handle, then its hinges' lines, each hand's, then up to
@@ -160,9 +162,27 @@ typedef struct openxr_frame
    /* The hands; may be NULL. */
    bool (*locate_hands)(void *user, XrSpace base, XrTime time,
          struct retro_vr_controller_poses *out);
-   /* The laser's dot the host made for the input's layers, start to
-    * stop; the frame loop reads it. */
+   /* The laser's dot the host made for the input's layers, until stop;
+    * the frame loop reads it, and remakes its image in place. */
    XrSwapchain cursor;
+   /* The host's: the dot's image index made again, on the frame loop's
+    * thread, with the screen names now, their stamp in names_baked;
+    * false keeps the image for a later frame. May be NULL. */
+   bool (*cursor_remake)(void *user, uint32_t index);
+   void *cursor_user;
+   int names_baked;                /* the frame loop's */
+   XrTime cursor_retry_time;       /* the frame loop's: no remake before */
+   /* The frame loop's: the image a remake holds until it is filled; the
+    * host clears them with the dot. */
+   uint32_t cursor_index;
+   bool cursor_acquired;
+   bool cursor_waited;
+   /* The tags' font, loaded with the session's first dot and kept for
+    * its remakes until openxr_frame_cursor_font_free() */
+   const struct font_renderer_driver *tag_drv;
+   void *tag_font;
+   unsigned tag_size;
+   bool tag_font_tried;
    /* From the input's attach to its detach. */
    bool input_attached;
    sthread_t *thread;
@@ -405,9 +425,14 @@ const char *openxr_frame_cursor_parts(const openxr_frame_t *f);
  * wide, as openxr_frame_cursor_w says, in px's VIDEO_XR_CURSOR_W by
  * VIDEO_XR_CURSOR_H texels; from VIDEO_XR_CURSOR_TAGGED_W wide with
  * edit mode's tags written in the default font and the interface
- * language as it is now; bottom_up for an image whose rows run bottom
- * up, as GL's. Without a font, the tags stay clear. */
-void openxr_frame_cursor_pixels(uint8_t *px, unsigned w, bool bottom_up);
+ * language as it is now, a screen's tag holding its name where names
+ * (may be NULL) gives one; bottom_up for an image whose rows run
+ * bottom up, as GL's. Without a font, the tags stay clear. The font is
+ * @f's, loaded on its first call; with a NULL @f, one for this call. */
+void openxr_frame_cursor_pixels(openxr_frame_t *f, uint8_t *px,
+      unsigned w, bool bottom_up, const video_views_names_t *names);
+/* The font the tags were drawn in goes, with the session's dot. */
+void openxr_frame_cursor_font_free(openxr_frame_t *f);
 
 RETRO_END_DECLS
 

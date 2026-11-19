@@ -84,7 +84,7 @@ bool openxr_swapchains_load(openxr_swapchains_t *sc,
 void openxr_swapchains_list_formats(openxr_swapchains_t *sc);
 bool openxr_swapchains_supports(const openxr_swapchains_t *sc,
       int64_t format);
-/* An image that never changes, as the laser's dot: a swapchain in the
+/* An image that seldom changes, as the laser's dot: a swapchain in the
  * first of formats the session lists, filled once and released. The
  * session's lock is held around the runtime's calls, not the fill.
  * XR_NULL_HANDLE, nothing of it left, on a failure *step names, with
