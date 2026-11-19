@@ -9262,11 +9262,16 @@ static void d3d11_window_request(d3d11_video_t *d3d11,
 static bool d3d11_window_make(d3d11_video_t *d3d11,
       const video_windows_frame_t *f, unsigned w)
 {
+   video_views_names_t names;
    video_window_request_t request;
    struct d3d11_window *win = &d3d11->windows.win[w];
 
    memset(win, 0, sizeof(*win));
    d3d11_window_request(d3d11, f, w, &request);
+   /* Read once: a rename shows when the window is made again */
+   video_driver_get_screen_names(&names);
+   strlcpy(request.name, names.name[video_window_title_screen(&request)],
+         sizeof(request.name));
    request.generation = video_driver_window_generation();
    if (     !request.generation
          || !win32_video_window_create(d3d11, &request, &win->native))

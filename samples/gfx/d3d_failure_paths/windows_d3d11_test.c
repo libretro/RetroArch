@@ -6,7 +6,7 @@
  * window, a resize unbinds and remakes its target, a window whose
  * swapchain can't be made goes again, a view whose preset chain the
  * main window ran is not run again, and the layout drawn is the slot it
- * is published from. */
+ * is published from; a window is titled with its screen's name. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -276,6 +276,7 @@ static struct
    unsigned attached;
    unsigned closed;
    unsigned created, shown, kept, destroyed, swept;
+   video_window_request_t request;
    bool create_ok;
    unsigned retire, create, update;
    /* What the pick gives each view, and what the render was handed */
@@ -353,6 +354,7 @@ static bool win32_video_window_create(void *owner,
       const video_window_request_t *request, video_window_native_t *window)
 {
    fe.created++;
+   fe.request = *request;
    mark('c');
    if (!fe.create_ok)
       return false;
@@ -441,6 +443,36 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    fe.rendered_layout = layout;
    memcpy(fe.rendered, chains, sizeof(fe.rendered));
 }
+
+/* The core's names, and the screen a title names as video_windows.c
+ * picks it */
+int video_driver_get_screen_names(video_views_names_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   strcpy(out->name[0], "Top");
+   strcpy(out->name[1], "Bottom");
+   return 1;
+}
+unsigned video_window_title_screen(const video_window_request_t *request)
+{
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      if (request->screens & (1u << s))
+         return s;
+   return request->screen;
+}
+static size_t test_strlcpy(char *dst, const char *src, size_t size)
+{
+   size_t len = strlen(src);
+   if (size)
+   {
+      size_t n = (len < size) ? len : size - 1;
+      memcpy(dst, src, n);
+      dst[n] = '\0';
+   }
+   return len;
+}
+#define strlcpy test_strlcpy
 
 #include "windows.inc"
 
@@ -597,6 +629,11 @@ int main(void)
    run_frame(true, main_chains, true);
    CHECK(fe.rendered[0] == &a && fe.rendered[1] == &b);
    main_chains[0] = NULL;
+
+   /* Titled with its screen's name */
+   reset(0);
+   run_frame(true, main_chains, true);
+   CHECK(!strcmp(fe.request.name, "Bottom"));
 
    /* Without views in the main window it is made but not drawn */
    reset(0);
