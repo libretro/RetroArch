@@ -28,6 +28,7 @@
 #include "openxr_frame.h"
 
 #include "../video_defines.h"
+#include "../video_driver.h"
 #include "../font_driver.h"
 #include "../../msg_hash.h"
 
@@ -591,6 +592,22 @@ static void openxr_frame_ask_rate(openxr_frame_t *f)
             (int)res);
 }
 
+/* The dot made again once the screen names have moved past those its
+ * tags show: only in edit mode, where they show, and at most once a
+ * second of the last frame's display time, since a core may rename its
+ * screens every frame. */
+static void openxr_frame_cursor_due(openxr_frame_t *f)
+{
+   XrTime now = f->tracked.predicted_time;
+   if (     !f->cursor || !f->cursor_remake || !f->grabs.editing
+         || video_driver_screen_names_stamp() == f->names_baked
+         || openxr_frame_cursor_w(f) < VIDEO_XR_CURSOR_TAGGED_W
+         || now < f->cursor_retry_time)
+      return;
+   f->cursor_retry_time = now + 1000000000;
+   f->cursor_remake(f->cursor_user);
+}
+
 /* xrWaitFrame and what every headset frame keeps, then xrBeginFrame
  * under the graphics lock, which keep_lock leaves held for the end. */
 static bool openxr_frame_wait_begin(openxr_frame_t *f,
@@ -603,6 +620,7 @@ static bool openxr_frame_wait_begin(openxr_frame_t *f,
    XrFrameBeginInfo begin_info;
 
    memset(b, 0, sizeof(*b));
+   openxr_frame_cursor_due(f);
    wait_info.type = XR_TYPE_FRAME_WAIT_INFO;
    wait_info.next = NULL;
    state.type = XR_TYPE_FRAME_STATE;
@@ -1064,6 +1082,7 @@ bool openxr_frame_start(openxr_frame_t *f)
    f->asked_perf    = -1;
    f->perf_applied  = 0;
    f->perf_retry_usec = 0;
+   f->cursor_retry_time = 0;
    f->frame_failed  = false;
    retro_atomic_store_release_int(&f->thread_started, 0);
    retro_atomic_store_release_int(&f->quit, 0);
@@ -1124,6 +1143,7 @@ bool openxr_frame_start_inline(openxr_frame_t *f)
    f->asked_perf     = -1;
    f->perf_applied   = 0;
    f->perf_retry_usec = 0;
+   f->cursor_retry_time = 0;
    f->frame_failed   = false;
    f->pace_anchor_ns = 0;
    f->inline_host    = true;
@@ -1484,67 +1504,106 @@ static void openxr_frame_tag_line(const font_renderer_driver_t *drv,
 #include "../font_layout.h"
 }
 
-/* Tag tag's words: the laser's, a screen's by number, the menu's. */
-static void openxr_frame_tag_text(unsigned tag, char *s, size_t len)
+/* Tag tag's words: the laser's, a screen's name or number, the
+ * menu's. */
+static void openxr_frame_tag_text(unsigned tag,
+      const video_views_names_t *names, char *s, size_t len)
 {
    if (!tag)
       strlcpy(s, msg_hash_to_str(MSG_OPENXR_EDIT_TAG_LASER), len);
    else if (tag == VIDEO_XR_MENU_SLOT + 1)
       strlcpy(s, msg_hash_to_str(MSG_OPENXR_EDIT_TAG_MENU), len);
+   else if (names && *names->name[tag - 1])
+      strlcpy(s, names->name[tag - 1], len);
    else
       snprintf(s, len, msg_hash_to_str(MSG_OPENXR_EDIT_TAG_SCREEN), tag);
 }
 
-/* Edit mode's tags into px, in the default font. */
-static void openxr_frame_cursor_tags(uint8_t *px, bool bottom_up)
+/* The tags' default font, drawn smaller where its line is taller than
+ * the rows, so no descender is cut. */
+static void *openxr_frame_tag_font(const font_renderer_driver_t **drv,
+      unsigned *size)
+{
+   int asc, desc;
+   void *font = NULL;
+   *size      = VIDEO_XR_TAG_FONT;
+   if (!font_renderer_create_default(drv, &font, NULL, *size,
+            FONT_ATLAS_FORMAT_A8))
+      return NULL;
+   openxr_frame_tag_metrics(*drv, font, *size, &asc, &desc);
+   if (asc + desc <= VIDEO_XR_TAG_TEXT_ROWS)
+      return font;
+   if ((*drv)->free)
+      (*drv)->free(font);
+   font  = NULL;
+   *size = VIDEO_XR_TAG_FONT * VIDEO_XR_TAG_TEXT_ROWS / (asc + desc);
+   if (!*size || !font_renderer_create_default(drv, &font, NULL, *size,
+            FONT_ATLAS_FORMAT_A8))
+      return NULL;
+   return font;
+}
+
+void openxr_frame_cursor_font_free(openxr_frame_t *f)
+{
+   if (f->tag_font && f->tag_drv && f->tag_drv->free)
+      f->tag_drv->free(f->tag_font);
+   f->tag_font       = NULL;
+   f->tag_drv        = NULL;
+   f->tag_font_tried = false;
+}
+
+/* Edit mode's tags into px, in the default font: @f's, loaded once and
+ * kept, so a remake loads none; with no @f, one for this call. */
+static void openxr_frame_cursor_tags(openxr_frame_t *f, uint8_t *px,
+      bool bottom_up, const video_views_names_t *names)
 {
    unsigned i;
    int asc, desc;
    uint8_t *cov                      = NULL;
    void *font                        = NULL;
    const font_renderer_driver_t *drv = NULL;
-   unsigned size                     = VIDEO_XR_TAG_FONT;
-   if (!font_renderer_create_default(&drv, &font, NULL, size,
-            FONT_ATLAS_FORMAT_A8))
+   unsigned size                     = 0;
+   if (f && !f->tag_font_tried)
+   {
+      f->tag_font_tried = true;
+      f->tag_font       = openxr_frame_tag_font(&f->tag_drv, &f->tag_size);
+   }
+   if (f)
+   {
+      drv  = f->tag_drv;
+      font = f->tag_font;
+      size = f->tag_size;
+   }
+   else
+      font = openxr_frame_tag_font(&drv, &size);
+   if (!font)
       return;
    openxr_frame_tag_metrics(drv, font, size, &asc, &desc);
-   /* A font whose line is taller than the rows is drawn smaller, so no
-    * descender is cut. */
-   if (asc + desc > VIDEO_XR_TAG_TEXT_ROWS)
-   {
-      if (drv->free)
-         drv->free(font);
-      font = NULL;
-      size = VIDEO_XR_TAG_FONT * VIDEO_XR_TAG_TEXT_ROWS / (asc + desc);
-      if (!size || !font_renderer_create_default(&drv, &font, NULL, size,
-               FONT_ATLAS_FORMAT_A8))
-         return;
-      openxr_frame_tag_metrics(drv, font, size, &asc, &desc);
-   }
    if ((cov = (uint8_t*)malloc(VIDEO_XR_TAG_COLS * VIDEO_XR_TAG_ROWS)))
    {
       for (i = 0; i < VIDEO_XR_TAGS; i++)
       {
          char text[64];
-         openxr_frame_tag_text(i, text, sizeof(text));
+         openxr_frame_tag_text(i, names, text, sizeof(text));
          memset(cov, 0, VIDEO_XR_TAG_COLS * VIDEO_XR_TAG_ROWS);
          openxr_frame_tag_line(drv, font, asc, desc, text, cov);
          video_xr_tag_pixels(px, i, cov, bottom_up);
       }
       free(cov);
    }
-   if (drv->free)
+   if (!f && drv->free)
       drv->free(font);
 }
 
-void openxr_frame_cursor_pixels(uint8_t *px, unsigned w, bool bottom_up)
+void openxr_frame_cursor_pixels(openxr_frame_t *f, uint8_t *px,
+      unsigned w, bool bottom_up, const video_views_names_t *names)
 {
    unsigned i;
    video_xr_cursor_pixels(px);
    if (w == VIDEO_XR_CURSOR_W)
       video_xr_cut_pixels(px, bottom_up);
    if (w >= VIDEO_XR_CURSOR_TAGGED_W)
-      openxr_frame_cursor_tags(px, bottom_up);
+      openxr_frame_cursor_tags(f, px, bottom_up, names);
    if (w < VIDEO_XR_CURSOR_W)
       for (i = 1; i < VIDEO_XR_CURSOR_H; i++)
          memmove(px + (size_t)i * w * 4,
