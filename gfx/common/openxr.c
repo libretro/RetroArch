@@ -49,18 +49,6 @@ static int openxr_host_sessions;
 /* The last stopped host's, for the next to start after a reinit. */
 static openxr_host_kept_t openxr_host_record;
 
-/* The seqlock's copy holds the largest thing it publishes. */
-#define OPENXR_SEQ_WORDS \
-   ((OPENXR_WORDS(openxr_grabs_t) > OPENXR_WORDS(video_xr_quad_set_t)) \
-    ? OPENXR_WORDS(openxr_grabs_t) : OPENXR_WORDS(video_xr_quad_set_t))
-
-typedef char openxr_seq_fits[
-      (   OPENXR_WORDS(openxr_tracked_t)    <= OPENXR_SEQ_WORDS
-       && OPENXR_WORDS(openxr_screens_t)    <= OPENXR_SEQ_WORDS
-       && OPENXR_WORDS(openxr_projection_t) <= OPENXR_SEQ_WORDS
-       && OPENXR_WORDS(openxr_aims_t)       <= OPENXR_SEQ_WORDS)
-      ? 1 : -1];
-
 /* A new session's frame loop holds nothing, whatever the input does:
  * its own copy is cleared and what is published now is passed over,
  * the main thread staying the one writer of the grabs. */
@@ -1645,68 +1633,16 @@ void openxr_swapchains_drop_old(openxr_swapchains_t *sc)
 
 /* ---- openxr_frame ---- */
 
-/* A latched seqlock: two copies of the words, one writer, any number
- * of readers. The writer stamps odd and stores copy 0, stamps even and
- * stores copy 1; a reader reads the copy the stamp says is not being
- * stored - copy 1 while it is odd, copy 0 while it is even - so a
- * writer stopped part way through holds no reader up. A reader starts
- * over only when the writer has got through a whole copy during its
- * read, which is the writer going on, never waiting for it. */
-static void openxr_seq_store(retro_atomic_int_t *words,
-      const int *tmp, size_t n)
-{
-   size_t i;
-   for (i = 0; i < n; i++)
-      retro_atomic_store_relaxed_int(&words[i], tmp[i]);
-}
-
-static void openxr_seq_publish(retro_atomic_int_t *seq,
-      retro_atomic_int_t *words, const void *src, size_t len)
-{
-   int tmp[OPENXR_SEQ_WORDS];
-   size_t n = (len + sizeof(int) - 1) / sizeof(int);
-   int s    = retro_atomic_load_relaxed_int(seq);
-
-   tmp[n - 1] = 0;
-   memcpy(tmp, src, len);
-   retro_atomic_store_release_int(seq, (int)((unsigned)s + 1u));
-   retro_atomic_thread_fence_release();
-   openxr_seq_store(words, tmp, n);
-   retro_atomic_store_release_int(seq, (int)((unsigned)s + 2u));
-   retro_atomic_thread_fence_release();
-   openxr_seq_store(words + n, tmp, n);
-}
-
-static void openxr_seq_read(retro_atomic_int_t *seq,
-      retro_atomic_int_t *words, void *dst, size_t len)
-{
-   int tmp[OPENXR_SEQ_WORDS];
-   size_t n = (len + sizeof(int) - 1) / sizeof(int);
-   for (;;)
-   {
-      size_t i;
-      int s1                         = retro_atomic_load_acquire_int(seq);
-      const retro_atomic_int_t *copy = words + ((s1 & 1) ? n : 0);
-      for (i = 0; i < n; i++)
-         tmp[i] = retro_atomic_load_relaxed_int(
-               (retro_atomic_int_t*)&copy[i]);
-      retro_atomic_thread_fence_acquire();
-      if (retro_atomic_load_relaxed_int(seq) == s1)
-         break;
-   }
-   memcpy(dst, tmp, len);
-}
-
 static void openxr_frame_publish_tracked(openxr_frame_t *f)
 {
-   openxr_seq_publish(&f->tracked_seq, f->tracked_words,
+   retro_seqlatch_publish(&f->tracked_seq, f->tracked_words,
          &f->tracked, sizeof(f->tracked));
 }
 
 static void openxr_frame_read_tracked(openxr_frame_t *f,
       openxr_tracked_t *out)
 {
-   openxr_seq_read(&f->tracked_seq, f->tracked_words,
+   retro_seqlatch_read(&f->tracked_seq, f->tracked_words,
          out, sizeof(*out));
 }
 
@@ -1883,7 +1819,7 @@ static unsigned openxr_frame_layers(openxr_frame_t *f, XrTime time,
    unsigned n                 = 0;
    bool seen                  = false;
    video_xr_quad_set_t *quads = &f->shown;
-   openxr_seq_read(&f->quads_seq, f->quads_words,
+   retro_seqlatch_read(&f->quads_seq, f->quads_words,
          quads, sizeof(*quads));
    openxr_frame_hold(f, time, quads);
    f->backs      = 0;
@@ -1985,7 +1921,7 @@ static bool openxr_frame_projection(openxr_frame_t *f,
    openxr_projection_t p;
    openxr_slot_t *slot       = &f->sc->slots[OPENXR_PROJECTION_SLOT];
    const openxr_track_t *t   = f->track;
-   openxr_seq_read(&f->proj_seq, f->proj_words, &p, sizeof(p));
+   retro_seqlatch_read(&f->proj_seq, f->proj_words, &p, sizeof(p));
    if (     !p.active
          || !(chains = openxr_frame_chains(slot, &dims, &count))
          || count < 2
@@ -2099,7 +2035,7 @@ static void openxr_frame_place_screens(openxr_frame_t *f, XrTime time)
    /* Outside edit mode nothing is published: no copy. */
    if (grabs != f->grabs_read)
    {
-      openxr_seq_read(&f->grabs_seq, f->grabs_words, &f->grabs,
+      retro_seqlatch_read(&f->grabs_seq, f->grabs_words, &f->grabs,
             sizeof(f->grabs));
       f->grabs_read = grabs;
    }
@@ -2147,7 +2083,7 @@ static void openxr_frame_place_screens(openxr_frame_t *f, XrTime time)
       f->lazy_time    = time;
       f->screens.pose = f->lazy;
    }
-   openxr_seq_publish(&f->screens_seq, f->screens_words,
+   retro_seqlatch_publish(&f->screens_seq, f->screens_words,
          &f->screens, sizeof(f->screens));
 }
 
@@ -2614,11 +2550,11 @@ void openxr_frame_session_created(openxr_frame_t *f)
    f->lazy_valid   = false;
    f->track        = NULL;
    openxr_frame_publish_tracked(f);
-   openxr_seq_publish(&f->screens_seq, f->screens_words,
+   retro_seqlatch_publish(&f->screens_seq, f->screens_words,
          &f->screens, sizeof(f->screens));
    f->grabs      = openxr_frame_no_grabs;
    f->grabs_read = retro_atomic_load_acquire_int(&f->grabs_seq);
-   openxr_seq_publish(&f->aims_seq, f->aims_words,
+   retro_seqlatch_publish(&f->aims_seq, f->aims_words,
          &openxr_frame_no_aims, sizeof(openxr_frame_no_aims));
    retro_atomic_store_release_int(&f->recenter, 0);
    openxr_frame_list_rates(f);
@@ -2853,7 +2789,7 @@ void openxr_frame_clear_quads(openxr_frame_t *f)
 {
    video_xr_quad_set_t none;
    memset(&none, 0, sizeof(none));
-   openxr_seq_publish(&f->quads_seq, f->quads_words, &none, sizeof(none));
+   retro_seqlatch_publish(&f->quads_seq, f->quads_words, &none, sizeof(none));
 }
 
 XrTime openxr_frame_predicted_time(openxr_frame_t *f)
@@ -2982,30 +2918,30 @@ void openxr_frame_request_rate(openxr_frame_t *f, float hz)
 
 void openxr_frame_publish(openxr_frame_t *f, const video_xr_quad_set_t *set)
 {
-   openxr_seq_publish(&f->quads_seq, f->quads_words, set, sizeof(*set));
+   retro_seqlatch_publish(&f->quads_seq, f->quads_words, set, sizeof(*set));
 }
 
 void openxr_frame_publish_grabs(openxr_frame_t *f, const openxr_grabs_t *g)
 {
-   openxr_seq_publish(&f->grabs_seq, f->grabs_words, g, sizeof(*g));
+   retro_seqlatch_publish(&f->grabs_seq, f->grabs_words, g, sizeof(*g));
 }
 
 void openxr_frame_publish_aims(openxr_frame_t *f, const openxr_aims_t *a)
 {
-   openxr_seq_publish(&f->aims_seq, f->aims_words, a, sizeof(*a));
+   retro_seqlatch_publish(&f->aims_seq, f->aims_words, a, sizeof(*a));
 }
 
 void openxr_frame_publish_projection(openxr_frame_t *f,
       const openxr_projection_t *p)
 {
-   openxr_seq_publish(&f->proj_seq, f->proj_words, p, sizeof(*p));
+   retro_seqlatch_publish(&f->proj_seq, f->proj_words, p, sizeof(*p));
 }
 
 void openxr_frame_clear_projection(openxr_frame_t *f)
 {
    openxr_projection_t none;
    memset(&none, 0, sizeof(none));
-   openxr_seq_publish(&f->proj_seq, f->proj_words, &none, sizeof(none));
+   retro_seqlatch_publish(&f->proj_seq, f->proj_words, &none, sizeof(none));
 }
 
 void openxr_frame_get_anchor(openxr_frame_t *f, video_xr_pose_t *anchor)
@@ -3017,7 +2953,7 @@ void openxr_frame_get_anchor(openxr_frame_t *f, video_xr_pose_t *anchor)
 
 void openxr_frame_get_quads(openxr_frame_t *f, video_xr_quad_set_t *out)
 {
-   openxr_seq_read(&f->quads_seq, f->quads_words, out, sizeof(*out));
+   retro_seqlatch_read(&f->quads_seq, f->quads_words, out, sizeof(*out));
 }
 
 void openxr_frame_set_placement(openxr_frame_t *f, unsigned placement)
@@ -3031,7 +2967,7 @@ void openxr_frame_get_shown_quads(openxr_frame_t *f,
    unsigned i;
    openxr_screens_t at;
    openxr_frame_get_quads(f, out);
-   openxr_seq_read(&f->screens_seq, f->screens_words, &at, sizeof(at));
+   retro_seqlatch_read(&f->screens_seq, f->screens_words, &at, sizeof(at));
    for (i = 0; i < out->num_quads; i++)
       video_xr_compose(&at.pose, &out->quads[i].pose,
             &out->quads[i].pose);
@@ -3042,14 +2978,14 @@ void openxr_frame_get_screens(openxr_frame_t *f, video_xr_pose_t *pose,
       XrSpace *space)
 {
    openxr_screens_t at;
-   openxr_seq_read(&f->screens_seq, f->screens_words, &at, sizeof(at));
+   retro_seqlatch_read(&f->screens_seq, f->screens_words, &at, sizeof(at));
    *pose  = at.pose;
    *space = at.view ? f->session->view_space : f->session->local_space;
 }
 
 void openxr_frame_get_aims(openxr_frame_t *f, openxr_aims_t *out)
 {
-   openxr_seq_read(&f->aims_seq, f->aims_words, out, sizeof(*out));
+   retro_seqlatch_read(&f->aims_seq, f->aims_words, out, sizeof(*out));
 }
 
 void openxr_frame_request_recenter(openxr_frame_t *f)
