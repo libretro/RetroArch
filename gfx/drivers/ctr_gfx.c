@@ -1916,7 +1916,7 @@ static void ctr_views_quads(ctr_video_t *ctr, const video_views_map_t *map,
          if (p->view >= map->num_views)
             continue;
          k = video_views_find(map, map->views[p->view].screen, eyes[e]);
-         if (k >= 0)
+         if (k >= 0 && !(p->flags & VIDEO_VIEWS_PLACEMENT_BLANK))
             ctr_views_quad(&q[(*n)++], ctr->rotation, &p->dst,
                   &map->views[k]);
       }
