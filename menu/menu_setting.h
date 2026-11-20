@@ -144,15 +144,16 @@ size_t menu_setting_video_hdr_outcome(unsigned word, unsigned ask,
 int menu_setting_video_hdr_outcome_plain(unsigned word, unsigned ask,
       bool held);
 
-#ifdef HAVE_VIDEO_WINDOWS
 /* Rebuilds the display rows' values: Auto, then each listed display's
- * key. App thread; the list is built from it. */
+ * key; Auto and Off without the screens' windows. App thread; the list
+ * is built from it. */
 void menu_setting_video_screen_display_values(void);
 
 /* The screens the menu lists: Game Screens 1 and 2, and each further one
  * the core has */
 unsigned menu_setting_video_screens(void);
 
+#ifdef HAVE_VIDEO_WINDOWS
 /* " (model WxH)", or what of it is known, for the display @displays
  * lists under @key; nothing for one not listed */
 size_t menu_setting_video_display_suffix(
