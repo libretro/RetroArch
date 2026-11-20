@@ -5172,10 +5172,11 @@ def check_edit_stick(res):
 
 def check_edit_reset(menu=True):
     def check(res):
-        """Screen 1 from its offsets, grabbed and moved, then reset as
-        Reset Screen does, and the menu with it; the menu taken by its
-        handle and moved, screen 1 staying, then back in front of screen
-        1 on its own reset, unplaced."""
+        """Screen 1 from its global offsets, grabbed and moved, then
+        reset as Reset Screen does: at the built-in spot, kept in the
+        core's file with the global offsets as given, and the menu with
+        it; the menu taken by its handle and moved, screen 1 staying,
+        then back in front of screen 1 on its own reset, unplaced."""
         errors = edit_log_errors(res, ['on', 'off'])
         errors += pose_errors('screen 1 at its offsets',
                               [last_before(res, 'offset', screen1_left)],
@@ -5206,6 +5207,15 @@ def check_edit_reset(menu=True):
                 MENU_SPOT, ID, (MENU_W, MENU_H))
             if saved(res).get('video_openxr_menu_placed') != 'false':
                 errors.append('the menu\'s reset left it placed')
+        core = saved_core(res)
+        held = [core.get('video_screen1_xr_' + k) for k in XR_PLACE]
+        shown = core.get('video_screen1_xr_visible')
+        if shown != 'true' or any(
+                v is None or abs(float(v) - (k == 'scale')) > 1e-6
+                for k, v in zip(XR_PLACE, held)):
+            errors.append('the core\'s file holds %s and visible %s for '
+                          'screen 1, want the default placement, shown'
+                          % (held, shown))
         return errors + saved_errors(res, 'screen 1', 'video_screen1_xr_',
                                      S0, (S0, ID), (1.6, 0.96),
                                      screen1_left(late[-1]) if late
@@ -7212,7 +7222,8 @@ EDIT_CASES += [
          ('mark', 'grown'), ('script', aim_line(*A0)), ('wait', 1),
          ('mark', 'off'), ('send', EDIT), ('wait', 1)],
      'check': check_edit_stick},
-    # Screen 1 from 0.25,0.1,-1.5, the menu following it until the reset.
+    # Screen 1 from the global 0.25,0.1,-1.5, the menu following it until
+    # the reset, which puts it at the built-in spot for this core.
     {'name': 'edit-reset', 'map': '3ds', 'settings': dict(SAVE,
                                                           **EDIT_OFFSET),
      'steps': edit_start(edit_aim(0.25, 0.1), 1) + [

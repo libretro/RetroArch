@@ -1851,9 +1851,9 @@ struct video_screen_xr;
 /* Edit Screens' reads and writes of a screen's place, or the menu's,
  * as the Headset rows keep them. A write normalises, marks
  * the settings modified (a views core's screen: its own store) and
- * leaves Visible alone; NULL resets a screen as Reset Screen does, or
- * puts the menu back in front of screen 1. The menu's read is false
- * while it follows screen 1. */
+ * leaves Visible alone; NULL writes a screen's built-in placement and
+ * Visible, as Reset Screen does, or puts the menu back in front of
+ * screen 1. The menu's read is false while it follows screen 1. */
 void config_get_video_screen_xr(unsigned screen, struct video_screen_xr *out);
 bool config_get_video_menu_xr(struct video_screen_xr *out);
 void config_set_video_screen_xr(unsigned screen,
