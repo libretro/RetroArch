@@ -407,6 +407,8 @@ bool video_views_select_screens(const video_views_map_t *map,
    out->num_screens = count;
    out->no_input    = (map->no_input >> first) & mask;
    out->viewless    = (map->viewless >> first) & mask;
+   out->left_out    = (map->left_out >> first) & mask;
+   out->blank       = (map->blank    >> first) & mask;
    return true;
 }
 
@@ -636,11 +638,11 @@ static unsigned video_views_auto_layout(const video_views_extent_t *e,
 }
 
 /* A merged map's consoles as the grid's items, each console's screens
- * arranged by the layout within its item; Auto takes the arrangement
- * the grid shows bigger, a tie to Column. */
+ * not in @skip_screens arranged by the layout within its item; Auto
+ * takes the arrangement the grid shows bigger, a tie to Column. */
 static void video_views_fit_units(const video_views_layout_params_t *p,
-      unsigned cdims, const double *disp_w, const double *disp_h,
-      video_views_rect_t *fit)
+      unsigned cdims, unsigned skip_screens, const double *disp_w,
+      const double *disp_h, video_views_rect_t *fit)
 {
    unsigned s, u, a;
    /* [0] stacks a console's screens, [1] lines them up */
@@ -662,7 +664,7 @@ static void video_views_fit_units(const video_views_layout_params_t *p,
    }
    for (s = 0; s < map->num_screens; s++)
    {
-      if (p->exclude_screens & (1u << s))
+      if (skip_screens & (1u << s))
          continue;
       u     = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
       skip &= ~(1u << u);
@@ -693,7 +695,7 @@ static void video_views_fit_units(const video_views_layout_params_t *p,
    {
       int x0, y0;
       double sx, sy, x, y, w, h;
-      if (p->exclude_screens & (1u << s))
+      if (skip_screens & (1u << s))
          continue;
       u  = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
       sx = VIDEO_SCALE_W(item[u].dims) / unit_w[a][u];
@@ -736,7 +738,7 @@ static void video_views_fit(const video_views_layout_params_t *p,
    unsigned cw   = VIDEO_SCALE_W(cdims);
    unsigned ch   = VIDEO_SCALE_H(cdims);
    bool vertical = (p->screen_layout != VIDEO_SCREEN_LAYOUT_HORIZONTAL);
-   unsigned skip = p->exclude_screens | map->viewless;
+   unsigned skip = p->exclude_screens | map->viewless | map->left_out;
 
    if (count == 1 && p->stretch && !p->scale_integer)
    {
@@ -785,7 +787,7 @@ static void video_views_fit(const video_views_layout_params_t *p,
 
    if (map->num_units >= 2)
    {
-      video_views_fit_units(p, cdims, disp_w, disp_h, fit);
+      video_views_fit_units(p, cdims, skip, disp_w, disp_h, fit);
       return;
    }
 
@@ -875,7 +877,7 @@ void video_views_layout(const video_views_layout_params_t *p,
    if (!map || !map->num_views || !w || !h)
       return;
 
-   skip = p->exclude_screens | map->viewless;
+   skip = p->exclude_screens | map->viewless | map->left_out;
    for (s = 0; s < map->num_screens; s++)
       if (!(skip & (1u << s)))
       {
@@ -940,6 +942,8 @@ void video_views_layout(const video_views_layout_params_t *p,
          pl = &out->placements[out->num_placements++];
          pl->view = (unsigned)video_views_find(map, s, eye);
          pl->area = a;
+         if (map->blank & (1u << s))
+            pl->flags = VIDEO_VIEWS_PLACEMENT_BLANK;
          video_views_place(&fit[s], cdims, &out->areas[a], &pl->dst);
       }
    }
