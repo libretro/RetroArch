@@ -11828,7 +11828,7 @@ static void d3d12_window_request(d3d12_video_t *d3d12,
 {
    memset(out, 0, sizeof(*out));
    out->screen     = w;
-   out->screens    = f->window_screens[w];
+   out->screens    = f->window_screens[w] & ~f->core.over;
    out->generation = d3d12->windows.win[w].native.generation;
    out->settings   = f->settings[w];
    out->display    = f->display;

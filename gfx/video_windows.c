@@ -40,6 +40,9 @@ void video_windows_plan(const video_views_map_t *map,
          continue;
       if (map->left_out & bit)
          out->hidden_mask |= bit;
+      /* An inset goes with its base */
+      else if (map->over & bit)
+         continue;
       else if (!enabled || (!route && !s))
          out->main_mask |= bit;
       else if (mode == VIDEO_WINDOW_HIDDEN)
@@ -521,6 +524,13 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
             && !strcmp(in->screen_display[s], VIDEO_WINDOW_DISPLAY_BOTH))
          r->both |= 1u << s;
    }
+   /* An inset goes on its base's display, not on Auto's by its number */
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+   {
+      unsigned b = VIDEO_VIEWS_NIBBLE(in->base, s);
+      if (want[s] && (in->over & (1u << s)) && b < RETRO_VIDEO_VIEWS_MAX)
+         want[s] = want[b];
+   }
    for (s = 0; s < screens; s++)
       r->target[s] = want[s];
    /* A game without a map is shown even when its screen is Off */
@@ -767,6 +777,8 @@ static bool video_windows_placed_same(const video_windows_host_t *host,
          || in->overlay       != host->placed.overlay
          || in->fixed         != host->placed.fixed
          || in->switching     != host->placed.switching
+         || in->over          != host->placed.over
+         || in->base          != host->placed.base
          || !in->displays
          || in->count > VIDEO_WINDOW_DISPLAYS_MAX
          || memcmp(in->displays, host->placed.displays,
@@ -817,6 +829,8 @@ static void video_windows_placed_keep(video_windows_host_t *host,
    host->placed.overlay       = in->overlay;
    host->placed.fixed         = in->fixed;
    host->placed.switching     = in->switching;
+   host->placed.over          = in->over;
+   host->placed.base          = in->base;
    host->placed.valid         = true;
 }
 
@@ -1325,7 +1339,7 @@ static void video_windows_held_made(video_windows_held_t *held,
 {
    unsigned bit           = 1u << w;
    held->made[w]          = frame->settings[w];
-   held->made_screens[w]  = frame->window_screens[w];
+   held->made_screens[w]  = frame->window_screens[w] & ~frame->core.over;
    held->made_known      |= bit;
    held->made_named       = (held->made_named & ~bit)
       | (frame->window_named & bit);
@@ -1345,7 +1359,8 @@ static enum video_windows_change video_windows_made_change(
    const video_window_settings_t *a = &held->made[w];
    const video_window_settings_t *b = &frame->settings[w];
    if (     a->mode != b->mode
-         || held->made_screens[w] != frame->window_screens[w])
+         ||    held->made_screens[w]
+            != (frame->window_screens[w] & ~frame->core.over))
       return VIDEO_WINDOWS_REMAKE;
    if (a->edit != b->edit)
    {
