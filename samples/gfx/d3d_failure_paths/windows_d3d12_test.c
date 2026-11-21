@@ -10,7 +10,8 @@
  * a window let go of goes behind the frame; its canvas takes a target
  * of its own heap; a view whose preset chain the main window ran is
  * not run again; the layout drawn is the slot it is published from;
- * and a window is titled with its screen's name. */
+ * and a window is titled with its screen's name and asks for no inset
+ * over it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -833,10 +834,14 @@ int main(void)
    CHECK(fe.rendered[0] == &a && fe.rendered[1] == &b);
    main_chains[0] = NULL;
 
-   /* Titled with its screen's name */
+   /* Titled with its screen's name; an inset over that screen goes with
+    * the window, but neither names it nor is asked for */
    reset();
+   frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.core.over         = 1u << 0;
    run_frame(true, main_chains, true, false);
    CHECK(!strcmp(fe.request.name, "Bottom"));
+   CHECK(fe.request.screens == (1u << 1));
 
    /* Without views in the main window it is made but not drawn */
    reset();

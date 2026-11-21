@@ -2269,6 +2269,46 @@ static void test_place_list_held(void)
    CHECK(placed(2, 0u, 0u, PLACE_MENU | PLACE_NOTE, 0) && place_r.menu == 2);
 }
 
+/* An inset is placed as its base: no display or Presentation of its
+ * own, its Auto its base's */
+static void test_place_inset(void)
+{
+   /* The core's Game Screen 2 over Game Screen 1 on the panels: both in
+    * the main window, the bottom panel left to blank */
+   place_reset(1, 2);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(2, false);
+   place_in.over   = 0x2u;
+   place_in.base   = 0u;
+   place_at(0);
+   CHECK(placed(0, 0u, 3u, 0u, 0));
+   CHECK(place_r.target[0] == 1 && place_r.target[1] == 1);
+   CHECK(video_windows_blank_ids(place_d, 2, place_r.display, NULL) == 1);
+   /* The user's Game Screen 1 over Game Screen 2: RetroArch goes where
+    * Game Screen 2 is */
+   place_reset(1, 2);
+   place_game(2, false);
+   place_in.over   = 0x1u;
+   place_in.base   = 1u;
+   place_at(0);
+   CHECK(placed(0, 0u, 3u, 0u, 2));
+   CHECK(place_r.target[0] == 2 && place_r.target[1] == 2);
+   place_own(2);
+   place_at(100000);
+   CHECK(placed(0, 0u, 3u, 0u, 0) && !place_host.moving);
+   /* ... and stays off a monitor Game Screen 1 alone would have had */
+   place_reset(1, 3);
+   place_d[2].type = VIDEO_WINDOW_TYPE_EXTERNAL;
+   place_game(2, false);
+   place_in.over   = 0x1u;
+   place_in.base   = 1u;
+   place_at(0);
+   CHECK(placed(0, 0u, 3u, 0u, 0));
+   CHECK(place_r.target[0] == 1 && place_r.target[1] == 1);
+   CHECK(!place_host.make && !place_host.moving);
+}
+
 /* The Thor as Android 12 and later types it, with its display ids */
 static void blank_thor(video_window_display_t *d, unsigned own)
 {
@@ -3818,6 +3858,98 @@ static void test_plan_left_out(void)
    CHECK(plan.separate_mask == 0u);
 }
 
+/* @num_screens screens of a view each, screen 1 Separate */
+static void plan_inset_map(video_views_map_t *map,
+      video_window_settings_t *screens, unsigned num_screens)
+{
+   struct retro_video_view v[3];
+   struct retro_video_views in;
+   unsigned i;
+   memset(v, 0, sizeof(v));
+   memset(&in, 0, sizeof(in));
+   memset(screens, 0, RETRO_VIDEO_VIEWS_MAX * sizeof(*screens));
+   for (i = 0; i < num_screens; i++)
+   {
+      v[i].y      = i * 100;
+      v[i].width  = v[i].height = 100;
+      v[i].screen = i;
+   }
+   in.views     = v;
+   in.num_views = num_screens;
+   CHECK(video_views_validate_map(&in, map, NULL));
+   CHECK(map->num_screens == num_screens);
+   screens[1].mode = VIDEO_WINDOW_SEPARATE;
+}
+
+/* An inset goes in no mask, and screen 0 stays in the main window only
+ * while it is a root */
+static void test_plan_inset(void)
+{
+   video_views_map_t map;
+   video_window_settings_t screens[RETRO_VIDEO_VIEWS_MAX];
+   video_windows_plan_t plan;
+   plan_inset_map(&map, screens, 2);
+   map.over = 0x2u;
+   map.base = 0u;
+   video_windows_plan(&map, screens, true, true, 0, NULL, &plan);
+   CHECK(plan.separate_mask == 0u && plan.main_mask == 0x1u);
+   CHECK(plan.hidden_mask == 0u);
+   map.over = 0x1u;
+   map.base = 1u;
+   video_windows_plan(&map, screens, true, true, 0, NULL, &plan);
+   CHECK(plan.separate_mask == 0x2u && plan.main_mask == 0u);
+   CHECK(plan.hidden_mask == 0u);
+}
+
+/* A window forced back to the main window takes its base's inset in
+ * with it, and out again */
+static void test_plan_inset_forced_attached(void)
+{
+   video_views_map_t map;
+   video_window_settings_t screens[RETRO_VIDEO_VIEWS_MAX];
+   video_windows_plan_t plan;
+   plan_inset_map(&map, screens, 3);
+   /* As routed: with its base's value */
+   screens[2].mode = VIDEO_WINDOW_SEPARATE;
+   map.over        = 0x4u;
+   map.base        = 1u << 8;
+   video_windows_plan(&map, screens, true, true, 0x2u, NULL, &plan);
+   CHECK(plan.main_mask == 0x3u && plan.separate_mask == 0u);
+   CHECK(video_views_with_insets(&map, plan.main_mask) == 0x7u);
+   video_windows_plan(&map, screens, true, true, 0, NULL, &plan);
+   CHECK(plan.main_mask == 0x1u && plan.separate_mask == 0x2u);
+   CHECK(video_views_with_insets(&map, plan.main_mask) == 0x1u);
+   CHECK(video_views_with_insets(&map, plan.separate_mask) == 0x6u);
+}
+
+/* An inset joining a window keeps it: it was made for its roots */
+static void test_windows_steps_inset(void)
+{
+   video_windows_frame_t frame;
+   video_windows_held_t held;
+   unsigned retire, create;
+   memset(&frame, 0, sizeof(frame));
+   memset(&held, 0, sizeof(held));
+   frame.monitors          = true;
+   frame.core.num_screens  = 3;
+   frame.core.over         = 0x4u;
+   frame.core.base         = 1u << 8;
+   frame.window_screens[1] = 0x6u;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0 && create == 0x2u);
+   CHECK(held.made_screens[1] == 0x2u);
+   held.live               = 0x2u;
+   /* ... and leaving it */
+   frame.core.over         = 0;
+   frame.window_screens[1] = 0x2u;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0 && create == 0);
+   /* Another root is another window */
+   frame.window_screens[1] = 0x6u;
+   video_windows_steps(&held, &frame, &retire, &create);
+   CHECK(retire == 0x2u);
+}
+
 int main(void)
 {
    test_windows_policy();
@@ -3852,6 +3984,7 @@ int main(void)
    test_place_monitor_unplug_own();
    test_place_monitor_unplug_two_screen();
    test_place_list_held();
+   test_place_inset();
    test_blank_wanted();
    test_blank_ids();
    test_blank_state();
@@ -3872,6 +4005,9 @@ int main(void)
    test_window_ui_drawn();
    test_plan_viewless();
    test_plan_left_out();
+   test_plan_inset();
+   test_plan_inset_forced_attached();
+   test_windows_steps_inset();
    if (failures)
       return 1;
    puts("video_windows: ok");
