@@ -89,6 +89,11 @@ static retro_atomic_int_t dplane_grid_period;
       } \
    } while (0)
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* The frames' layout settings */
+static video_views_layout_settings_t wlent_settings;
+#endif
+
 /* ------------------------------------------------------------------ */
 
 /* calloc() through the link's --wrap (build.sh, everywhere but Apple's
@@ -8781,8 +8786,8 @@ static void wlent_round(const video_windows_frame_t *f, unsigned screens,
    video_driver_state_t *video_st = video_state_get_ptr();
    video_window_layouts_t *box    = &video_st->window_layouts[0];
    video_window_layout_t *slot    = &box->slot[box->next];
-   video_views_layout_t *l        = video_driver_window_layout_lent(f, 1,
-         screens, dims);
+   video_views_layout_t *l        = video_driver_window_layout_lent(f,
+         &wlent_settings, 1, screens, dims);
    *laid   = l->areas[1].dims != WLENT_SENTINEL;
    *copied = slot->core_map.views[RETRO_VIDEO_VIEWS_MAX - 1].x
       != WLENT_SENTINEL;
@@ -8829,7 +8834,8 @@ static void lane_window_layout_lent(void)
    video_views_validate(v, 2, &f.core);
    f.core_dims   = VIDEO_SCALE_PACK(64, 32);
    f.core_gen    = 1;
-   f.stereo_mode = VIDEO_STEREO_MODE_2D;
+   memset(&wlent_settings, 0, sizeof(wlent_settings));
+   wlent_settings.stereo_mode = VIDEO_STEREO_MODE_2D;
 
    /* Every slot laid out once, and the map taken into each */
    wlent_rounds(&f, 3, dims, &laid, &copied);
@@ -8842,12 +8848,12 @@ static void lane_window_layout_lent(void)
    CHECK(laid, "window lent lane: other screens kept the old layout");
    wlent_rounds(&f, 2, VIDEO_SCALE_PACK(320, 480), &laid, &copied);
    CHECK(laid, "window lent lane: another size kept the old layout");
-   f.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   wlent_settings.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
    wlent_rounds(&f, 3, dims, &laid, &copied);
    wlent_rounds(&f, 3, dims, &laid, &copied);
    CHECK(!laid && !copied,
          "window lent lane: a settled frame was laid out again");
-   f.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   wlent_settings.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
    wlent_rounds(&f, 3, dims, &laid, &copied);
    CHECK(laid && !copied,
          "window lent lane: Screen Layout's change (laid %d, copied %d)",

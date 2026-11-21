@@ -6510,8 +6510,9 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
             || !gl3_window_ready(gl, f, w)
             /* Laid out in the slot it is published in: no copy of it,
              * nor a layout again while it is laid out from the same */
-            || !(win->layout = video_driver_window_layout_lent(f, w,
-                  f->window_screens[w], dims)))
+            || !(win->layout = video_driver_window_layout_lent(f,
+                  &video_info->views_settings, w, f->window_screens[w],
+                  dims)))
          continue;
       if (win->layout->offscreen && !gl->views.blend_tried)
          gl3_views_init_blend(gl);
@@ -7715,7 +7716,7 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
    p.width         = video_info->headset_width;
    p.px_per_rad    = gl_openxr_pixels_per_radian(xr);
    p.max_dim       = gl_openxr_max_dim(xr);
-   p.screen_layout = video_info->screen_layout;
+   p.screen_layout = video_info->views_settings.screen_layout;
    p.rotation      = gl->rotation_raw;
    p.ui_dims       = ui_dims;
    p.swap_eyes     = video_info->stereo_swap_eyes;

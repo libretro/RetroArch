@@ -9324,8 +9324,8 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    }
    /* Laid out in the slot it is published in: no copy of it, nor a
     * layout again while it is laid out from the same */
-   if (!(layout = video_driver_window_layout_lent(f, w,
-         f->window_screens[w], dims)))
+   if (!(layout = video_driver_window_layout_lent(f,
+         &video_info->views_settings, w, f->window_screens[w], dims)))
       return false;
    blend = layout->offscreen
       && d3d11_vv_target_ensure(d3d11, &win->canvas_target, &win->canvas,

@@ -2038,9 +2038,11 @@ static void ctr_bottom_setup(ctr_video_t *ctr,
  * Presentation shown and the bottom screen's touches map through it.
  * Withdrawn once the route gives the bottom screen back. */
 static void ctr_bottom_publish(ctr_video_t *ctr,
-      const video_windows_frame_t *f)
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings)
 {
    video_views_layout_t *layout;
+   video_views_layout_settings_t flat;
    unsigned dims = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
          CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
 
@@ -2057,8 +2059,13 @@ static void ctr_bottom_publish(ctr_video_t *ctr,
    }
    layout = video_driver_lend_window_layout(VIDEO_WINDOWS_PRESENTATION);
    if (ctr->views.bottom)
-      video_driver_window_layout_screens(f,
+   {
+      /* Flat, as the top screen's: this driver's own eyes */
+      flat             = *settings;
+      flat.stereo_mode = VIDEO_STEREO_MODE_2D;
+      video_driver_window_layout_screens(f, &flat,
             f->window_screens[VIDEO_WINDOWS_PRESENTATION], dims, layout);
+   }
    else
    {
       /* Its touches map off-screen */
@@ -2567,7 +2574,8 @@ static bool ctr_frame(void* data, const void* frame,
    views = ctr_views_setup(ctr, &video_info->views);
    ctr_bottom_setup(ctr, video_info, views);
 #ifdef HAVE_VIDEO_WINDOWS
-   ctr_bottom_publish(ctr, video_info->windows);
+   ctr_bottom_publish(ctr, video_info->windows,
+         &video_info->views_settings);
 #endif
    /* Placement's Presentation takes the bottom screen and its touches:
     * drawn and shown every frame. */
