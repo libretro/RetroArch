@@ -52,8 +52,9 @@ static void sdl_vv_draw_placements(sdl_video_t *vid,
       const video_views_rect_t *r = &layout->placements[i].dst;
       for (y = 0; y < (unsigned)VIDEO_SCALE_H(r->dims); y++)
          for (x = 0; x < (unsigned)VIDEO_SCALE_W(r->dims); x++)
-            ((uint32_t*)(d->pixels + (size_t)(VIDEO_POS_Y(r->pos) + y)
-               * d->stride))[VIDEO_POS_X(r->pos) + x] = i + 1;
+            ((uint32_t*)((uint8_t*)d->target->pixels
+               + (size_t)(VIDEO_POS_Y(r->pos) + y)
+               * d->target->pitch))[VIDEO_POS_X(r->pos) + x] = i + 1;
    }
 }
 /* The anaglyph and interlaced blend into the window: not under test */
