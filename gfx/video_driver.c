@@ -5355,8 +5355,8 @@ static void video_driver_screens_resolve(video_driver_state_t *video_st,
 {
    unsigned s;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
-      video_driver_screen_resolve(video_st, settings, s,
-            &video_st->screens_resolved[s]);
+      video_st->screens_defaults[s] = video_driver_screen_resolve(video_st,
+            settings, s, &video_st->screens_resolved[s]);
 }
 
 unsigned video_driver_screen_get(unsigned screen, video_screen_values_t *out)
@@ -5435,8 +5435,8 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
       settings->flags |= SETTINGS_FLG_MODIFIED;
    }
    /* A write within a frame, as a bounds take is, reaches its windows */
-   video_driver_screen_resolve(video_st, settings, screen,
-         &video_st->screens_resolved[screen]);
+   video_st->screens_defaults[screen] = video_driver_screen_resolve(
+         video_st, settings, screen, &video_st->screens_resolved[screen]);
 }
 
 int video_driver_get_screen_names(video_views_names_t *out)
@@ -6674,6 +6674,45 @@ static VIDEO_NOINLINE const video_views_map_t *video_driver_views_split(
    return &video_st->views_split;
 }
 
+/* @from's masks and arrangement, without its views */
+static void video_driver_views_take_arrangement(video_views_map_t *to,
+      const video_views_map_t *from)
+{
+   to->no_input = from->no_input;
+   to->viewless = from->viewless;
+   to->left_out = from->left_out;
+   to->blank    = from->blank;
+   to->over     = from->over;
+   to->base     = from->base;
+   to->anchor   = from->anchor;
+   memcpy(to->opacity, from->opacity, sizeof(to->opacity));
+   memcpy(to->size,    from->size,    sizeof(to->size));
+}
+
+/* Main thread: views_core's masks and arrangement for this frame, which
+ * the screens' settings can move on any frame, and views_frame's copy;
+ * views_core_gen moves when they do. Not in views, which set_views
+ * compares each map with. Not inlined: the frame's stack has no room to
+ * spare. */
+static VIDEO_NOINLINE void video_driver_views_arrange(
+      video_driver_state_t *video_st)
+{
+   video_views_map_t was;
+   video_views_map_t *core = &video_st->views_core;
+   video_driver_views_take_arrangement(&was, core);
+   video_screen_prefs_arrange(video_st->screens_resolved,
+         video_st->screens_defaults, &video_st->views_screens, core);
+   if (     was.left_out != core->left_out
+         || was.blank    != core->blank
+         || was.over     != core->over
+         || was.base     != core->base
+         || was.anchor   != core->anchor
+         || memcmp(was.opacity, core->opacity, sizeof(was.opacity))
+         || memcmp(was.size,    core->size,    sizeof(was.size)))
+      video_st->views_core_gen++;
+   video_driver_views_take_arrangement(&video_st->views_frame, core);
+}
+
 /* Fills the frame's views and layout. A repeated frame (no data), or one
  * that will not be presented (frameskip), reuses the last map, since the
  * driver's last presented (or repeated) textures still match it. @now
@@ -6736,24 +6775,8 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
          video_st->views_snap_valid = true;
       }
       presented = video_st->views_snap_ok;
-      /* Not in views, which set_views compares each map with; the
-       * screens' settings can move them on any frame */
       if (presented)
-      {
-         unsigned left_out, blank;
-         video_views_map_t *core = &video_st->views_core;
-         video_screen_prefs_masks(video_st->screens_resolved,
-               &video_st->views_screens, core->num_screens,
-               &left_out, &blank);
-         if (left_out != core->left_out || blank != core->blank)
-         {
-            core->left_out = left_out;
-            core->blank    = blank;
-            video_st->views_core_gen++;
-         }
-         video_st->views_frame.left_out = left_out;
-         video_st->views_frame.blank    = blank;
-      }
+         video_driver_views_arrange(video_st);
    }
 #ifdef HAVE_VIDEO_WINDOWS
    if (!redraw)
