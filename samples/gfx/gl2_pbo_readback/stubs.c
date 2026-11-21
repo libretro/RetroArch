@@ -96,15 +96,18 @@ void video_driver_update_viewport(struct video_viewport *vp, bool force_full,
 { (void)vp; (void)force_full; (void)keep_aspect; (void)y_down; }
 unsigned video_driver_window_generation(void) { return 0; }
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
-      unsigned screens, unsigned dims, video_views_layout_t *out)
-{ (void)frame; (void)screens; (void)dims; (void)out; }
+      const video_views_layout_settings_t *settings, unsigned screens,
+      unsigned dims, video_views_layout_t *out)
+{ (void)frame; (void)settings; (void)screens; (void)dims; (void)out; }
 video_views_layout_t *video_driver_window_layout_lent(
-      const video_windows_frame_t *frame, unsigned window, unsigned screens,
-      unsigned dims)
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims)
 {
    video_views_layout_t *out = video_driver_lend_window_layout(window);
    if (out)
-      video_driver_window_layout_screens(frame, screens, dims, out);
+      video_driver_window_layout_screens(frame, settings, screens, dims,
+            out);
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,

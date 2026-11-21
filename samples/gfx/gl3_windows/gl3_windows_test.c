@@ -71,6 +71,7 @@ typedef struct
    const char *stat_text;
    video_views_map_t views;
    video_views_layout_t views_layout;
+   video_views_layout_settings_t views_settings;
    struct font_params osd_stat_params;
    size_t stat_text_len;
    unsigned dims;
@@ -279,7 +280,8 @@ void video_driver_publish_window_layout(unsigned w, unsigned generation,
    fe.publishes[w]++;
 }
 void video_driver_window_layout_screens(const video_windows_frame_t *f,
-      unsigned screens, unsigned dims, video_views_layout_t *out)
+      const video_views_layout_settings_t *settings, unsigned screens,
+      unsigned dims, video_views_layout_t *out)
 {
    memset(out, 0, sizeof(*out));
    out->canvas_dims = dims;
@@ -290,11 +292,12 @@ void video_driver_attach_windows(unsigned screens, unsigned retry)
    fe.attached |= screens;
 }
 video_views_layout_t *video_driver_window_layout_lent(
-      const video_windows_frame_t *f, unsigned w, unsigned screens,
-      unsigned dims)
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings, unsigned w,
+      unsigned screens, unsigned dims)
 {
    video_views_layout_t *out = video_driver_lend_window_layout(w);
-   video_driver_window_layout_screens(f, screens, dims, out);
+   video_driver_window_layout_screens(f, settings, screens, dims, out);
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned w,

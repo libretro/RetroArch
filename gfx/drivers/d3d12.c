@@ -11906,8 +11906,8 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    }
    /* Laid out in the slot it is published in: no copy of it, nor a
     * layout again while it is laid out from the same */
-   if (!(layout = video_driver_window_layout_lent(f, w,
-         f->window_screens[w], dims)))
+   if (!(layout = video_driver_window_layout_lent(f,
+         &video_info->views_settings, w, f->window_screens[w], dims)))
       return false;
    win->layout = layout;
    blend = layout->offscreen
