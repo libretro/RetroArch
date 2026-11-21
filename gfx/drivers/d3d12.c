@@ -640,7 +640,8 @@ typedef struct
       unsigned                  src_dims;
       unsigned                  frame_dims;
       /* For get_flags on the main thread: whether views may be drawn,
-       * and whether the last frame with a map was drawn whole. */
+       * and whether a map is drawn whole: the last frame's, or with
+       * none whether one would be. */
       retro_atomic_int_t        allowed;
       retro_atomic_int_t        fallback;
       bool                      failed;
@@ -9165,6 +9166,8 @@ static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
 static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, d3d12_filter_chain_t *c,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
+static void d3d12_views_fill(d3d12_video_t *d3d12,
+      const struct d3d12_views_draw *d, const video_views_rect_t *cut);
 static bool d3d12_views_make(d3d12_video_t *d3d12, d3d12_texture_t *t,
       unsigned dims);
 static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
@@ -9179,6 +9182,7 @@ static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
 #define VV_DRAW                         struct d3d12_views_draw
 #define VV_DIRECT(p, d, v, r, c)        d3d12_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       d3d12_views_draw_pass(p, d, f, r, c)
+#define VV_FILL(p, d, c, a)             d3d12_views_fill(p, d, c)
 #define VV_TARGET                       d3d12_texture_t
 #define VV_TARGET_MAKE(drv, t, dims)    d3d12_views_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        d3d12_views_retire(drv, t)
@@ -9955,6 +9959,18 @@ static void d3d12_views_bind(d3d12_video_t *d3d12)
    cmd->lpVtbl->IASetPrimitiveTopology(cmd,
          D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
+}
+
+/* @cut cleared black, for a blank inset; insets are drawn solid here */
+static void d3d12_views_fill(d3d12_video_t *d3d12,
+      const struct d3d12_views_draw *d, const video_views_rect_t *cut)
+{
+   static const float clear[4]  = { 0.0f, 0.0f, 0.0f, 0.0f };
+   D3D12_VIEWPORT vp;
+   D3D12_RECT sc;
+   D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
+   d3d12_views_vp(cut, &vp, &sc);
+   cmd->lpVtbl->ClearRenderTargetView(cmd, d->target, clear, 1, &sc);
 }
 
 /* A view's chain let go, with what d3d12_chain_clone gave it, once the
@@ -11452,8 +11468,13 @@ recording_resize_deferred:;
       d3d12->views.active = views;
       d3d12_update_viewport(d3d12, views);
    }
+   /* With no map: whether one would be drawn whole, by what
+    * d3d12_views_setup tests besides the map */
    retro_atomic_store_release_int(&d3d12->views.fallback,
-         (video_info->views.num_views && !views) ? 1 : 0);
+         (video_info->views.num_views ? !views
+          : (   !d3d12_views_allowed(d3d12)
+             || (   video_info->shader_subframes > 1
+                 && video_info->scan_subframes))) ? 1 : 0);
    d3d12_views_publish(d3d12);
 
    texture = d3d12->filter.history;
