@@ -45,6 +45,7 @@
 #include "../../../input/input_keymaps.h"
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../ui/ui_companion_driver.h"
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #include <retro_atomic.h>
@@ -147,6 +148,22 @@ static char screens_kept_config_dir[PATH_MAX_LENGTH];
 /* Screen 1's window as a context keeps it, for the geometry below */
 static video_window_common_t screens_test_window;
 static video_window_native_t screens_test_native;
+
+#ifdef HAVE_COMPANION_WIMP
+/* A desktop companion's combo box for a screen row: as Qt's do, it shows
+ * the row's value when it paints, and writes it when that is not what it
+ * showed */
+typedef struct screens_test_combo
+{
+   rarch_setting_t *row;
+   char text[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned value;
+   unsigned bit;
+} screens_test_combo_t;
+
+static screens_test_combo_t screens_test_combos[8];
+static unsigned screens_test_combos_count;
+#endif
 
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
@@ -791,6 +808,7 @@ static void test_xr_screen_menu(void)
    static struct retro_video_screen screens[3];
    settings_t *settings = config_get_ptr();
    struct retro_video_views map;
+   video_screen_values_t values;
    load_fixture("video_driver = \"glcore\"\n");
    set_menu_map(2);
 #ifdef HAVE_OPENXR
@@ -805,7 +823,11 @@ static void test_xr_screen_menu(void)
    CHECK(settings->floats.video_screen_xr_x[1] == 0.1f);
    CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
    menu_value("video_screen_xr_x", "0.1 m");
-   settings->floats.video_screen_xr_y[1] = -1.5f;
+   video_driver_screen_get(1, &values);
+   values.xr.y = -1.5f;
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_Y),
+         &values);
+   CHECK(settings->floats.video_screen_xr_y[1] == -1.5f);
    menu_value("video_screen_xr_y", "-1.5 m");
    menu_action("video_screen_xr_z", MENU_ACTION_LEFT);
    CHECK(settings->floats.video_screen_xr_z[1] == -0.1f);
@@ -9060,6 +9082,32 @@ static void screen_menu_display_label(unsigned screen, char *s, size_t len)
          len);
 }
 
+/* A screen's Display row's value, as a list draws it */
+static void screen_menu_display_value(unsigned screen, char *s, size_t len)
+{
+   menu_file_list_cbs_t cbs;
+   struct item_file item;
+   file_list_t list;
+   char s2[64];
+   unsigned w = 0;
+   memset(&cbs, 0, sizeof(cbs));
+   memset(&item, 0, sizeof(item));
+   memset(&list, 0, sizeof(list));
+   cbs.enum_idx    = (enum msg_hash_enums)
+      (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen);
+   cbs.setting     = menu_setting_find_enum(cbs.enum_idx);
+   item.actiondata = &cbs;
+   list.list       = &item;
+   list.capacity   = 1;
+   list.size       = 1;
+   *s              = '\0';
+   menu_cbs_init_bind_get_string_representation(&cbs, "", "", 0, 0, 0);
+   CHECK(cbs.action_get_value != NULL);
+   if (cbs.action_get_value)
+      cbs.action_get_value(&list, &w, 0, 0, "", s, len, "", s2,
+            sizeof(s2));
+}
+
 /* Game Screens, as the menu lists it */
 static void screen_menu_list(file_list_t *list)
 {
@@ -9123,7 +9171,17 @@ static void test_screen_menu_basic_rows(void)
    row = menu_setting_find("video_screen2_display");
    CHECK(row != NULL);
    if (row)
+   {
       CHECK(string_is_equal(row->aux.values, "|over:1|off"));
+      /* A candidate a dropdown writes in is not what a list draws */
+      strlcpy(row->value.target.string, "over:1", row->size);
+      menu_setting_video_screen_display_repr(1, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      screen_menu_display_value(1, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      strlcpy(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF,
+            row->size);
+   }
    menu_cbs_sublabel_for_enum((enum msg_hash_enums)
          (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 1), 0, 0, s, sizeof(s));
    CHECK(string_is_equal(s, "Off leaves this game screen out. Over draws "
@@ -9257,7 +9315,8 @@ static void test_screen_menu_dropdown(void)
 }
 
 /* A Display row left listed follows a core's default as it comes and
- * goes; a candidate value put in the row is labelled as itself */
+ * goes, as the menu iterates; a candidate value put in the row is
+ * labelled as itself */
 static void test_screen_menu_row_follows(void)
 {
    static struct retro_video_view views[2];
@@ -9276,11 +9335,13 @@ static void test_screen_menu_row_follows(void)
       screens[1].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
       CHECK(video_driver_set_views(&map));
       window_test_run();
+      menu_setting_video_screens_shown();
       row->actions->repr(row, s, sizeof(s));
       CHECK(string_is_equal(s, "Auto"));
       screens[1].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
       CHECK(video_driver_set_views(&map));
       window_test_run();
+      menu_setting_video_screens_shown();
       row->actions->repr(row, s, sizeof(s));
       CHECK(string_is_equal(s, "OFF (core default)"));
       row->value.target.string[0] = '\0';
@@ -9299,6 +9360,7 @@ static void test_screen_menu_row_follows(void)
             sizeof(values.display));
       video_driver_screen_set(1,
             VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+      menu_setting_video_screens_shown();
       row->actions->repr(row, s, sizeof(s));
       CHECK(string_is_equal(s, "OFF"));
    }
@@ -9818,6 +9880,7 @@ static void test_screen_menu_inset_window_rows(void)
 static void test_screen_menu_inset_rows_no_content(void)
 {
    file_list_t list;
+   video_screen_values_t values;
    settings_t *settings              = config_get_ptr();
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    load_fixture("");
@@ -9826,8 +9889,10 @@ static void test_screen_menu_inset_rows_no_content(void)
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 0);
    file_list_deinitialize(&list);
-   strlcpy(settings->arrays.video_screen_display[1], "over:1",
-         sizeof(settings->arrays.video_screen_display[1]));
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+         &values);
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
    CHECK(screen_menu_inset_rows(&list, 0) == 0);
@@ -9995,6 +10060,412 @@ static void test_screen_menu_inset_steps_inherited(void)
    CHECK(settings->uints.video_screen_size[1] == 10);
    menu_value("video_screen2_size", "100%");
    settings->uints.video_screen_size[1] = 0;
+   screen_menu_end();
+}
+
+/* A screen's values as the menu's rows read them: a write that changes
+ * them publishes them whole, and one that changes nothing, a write or a
+ * frame, moves no stamp */
+static void test_screen_shown_read(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_shown_t shown;
+   video_screen_values_t values;
+   int first, second;
+   const unsigned bits = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
+                       | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE);
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   values.size = 30;
+   video_driver_screen_set(1, bits, &values);
+   first = video_driver_screen_shown_read(1, &shown);
+   CHECK(shown.values.size == 30 && shown.inset && !shown.defaults);
+   values.size = 45;
+   video_driver_screen_set(1, bits, &values);
+   second = video_driver_screen_shown_read(1, &shown);
+   CHECK(second != first);
+   CHECK(shown.values.size == 45 && shown.inset && !shown.defaults);
+   CHECK(string_is_equal(shown.values.display, "over:1"));
+   video_driver_screen_set(1, bits, &values);
+   CHECK(video_driver_screen_shown_read(1, &shown) == second);
+   CHECK(video_driver_screen_shown_stamp(1) == second);
+   video_driver_screen_set(1, bits, NULL);
+   CHECK(video_driver_screen_shown_read(1, &shown) != second);
+   CHECK(!shown.values.display[0] && !shown.values.size && !shown.inset);
+
+   /* The core's hidden screen, from a frame; the next frame has nothing
+    * new */
+   screen_menu_begin(&map, views, screens);
+   first = video_driver_screen_shown_read(1, &shown);
+   CHECK(string_is_equal(shown.values.display, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(shown.defaults & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
+   CHECK(!shown.inset);
+   window_test_run();
+   CHECK(video_driver_screen_shown_stamp(1) == first);
+   screen_menu_end();
+}
+
+/* A row's text is what the main thread published, and drawing it writes
+ * no row buffer: with screen 2's values written under its rows, each
+ * buffer keeps its sentinel, the Display row's the value it last read */
+static void test_screen_menu_repr_writes_nothing(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *display, *corner, *size, *opacity;
+   rarch_setting_t *selected, *xr_x, *xr_visible;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   rarch_setting_t *fullscreen, *width, *height, *x, *y;
+#endif
+   char s[64];
+   struct menu_state *menu_st  = menu_state_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned bits               =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_X)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_VISIBLE);
+   screen_menu_begin(&map, views, screens);
+   display = menu_setting_find("video_screen2_display");
+   corner  = menu_setting_find("video_screen2_corner");
+   size    = menu_setting_find("video_screen2_size");
+   opacity = menu_setting_find("video_screen2_opacity");
+   CHECK(display && corner && size && opacity);
+   /* The headset rows, bound to screen 2 */
+   menu_st->video_screen_selected = 1;
+   selected   = menu_setting_find("video_screen_selected");
+   xr_x       = menu_setting_find("video_screen_xr_x");
+   xr_visible = menu_setting_find("video_screen_xr_visible");
+   CHECK(selected && xr_x && xr_visible);
+   if (!selected || !xr_x || !xr_visible)
+      display = NULL;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   fullscreen = menu_setting_find("video_screen2_window_fullscreen");
+   width      = menu_setting_find("video_screen2_window_width");
+   height     = menu_setting_find("video_screen2_window_height");
+   x          = menu_setting_find("video_screen2_window_x");
+   y          = menu_setting_find("video_screen2_window_y");
+   CHECK(fullscreen && width && height && x && y);
+   if (!fullscreen || !width || !height || !x || !y)
+      display = NULL;
+   bits |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_FULLSCREEN)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_X)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_Y)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_POS_SET);
+#endif
+   if (!display || !corner || !size || !opacity)
+   {
+      screen_menu_end();
+      return;
+   }
+   CHECK(string_is_equal(display->value.target.string,
+            VIDEO_WINDOW_DISPLAY_OFF));
+   video_driver_screen_get(1, &values);
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   values.corner            = RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT;
+   values.size              = 40;
+   values.opacity           = 60;
+   values.window_dims       = VIDEO_SCALE_PACK(640, 480);
+   values.window_pos        = VIDEO_POS_PACK(12, 34);
+   values.window_pos_set    = true;
+   values.window_fullscreen = true;
+   values.xr.x              = 1.5f;
+   values.xr.visible        = false;
+   video_driver_screen_set(1, bits, &values);
+   *xr_x->value.target.fraction            = 7.0f;
+   *xr_visible->value.target.boolean       = true;
+   xr_x->index_offset                      = 7;
+   xr_visible->index_offset                = 7;
+   *corner->value.target.unsigned_integer  = 77;
+   *size->value.target.unsigned_integer    = 77;
+   *opacity->value.target.unsigned_integer = 77;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   *fullscreen->value.target.boolean       = false;
+   *width->value.target.unsigned_integer   = 7;
+   *height->value.target.unsigned_integer  = 7;
+   *x->value.target.integer                = -7;
+   *y->value.target.integer                = -7;
+#endif
+   display->actions->repr(display, s, sizeof(s));
+   CHECK(string_is_equal(s, "OFF"));
+   corner->actions->repr(corner, s, sizeof(s));
+   CHECK(string_is_equal(s, "Top Left"));
+   size->actions->repr(size, s, sizeof(s));
+   CHECK(string_is_equal(s, "40%"));
+   opacity->actions->repr(opacity, s, sizeof(s));
+   CHECK(string_is_equal(s, "60%"));
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   fullscreen->actions->repr(fullscreen, s, sizeof(s));
+   CHECK(string_is_equal(s, "ON"));
+   width->actions->repr(width, s, sizeof(s));
+   CHECK(string_is_equal(s, "640"));
+   height->actions->repr(height, s, sizeof(s));
+   CHECK(string_is_equal(s, "480"));
+   x->actions->repr(x, s, sizeof(s));
+   CHECK(string_is_equal(s, "12"));
+   y->actions->repr(y, s, sizeof(s));
+   CHECK(string_is_equal(s, "34"));
+   CHECK(!*fullscreen->value.target.boolean);
+   CHECK(*width->value.target.unsigned_integer == 7);
+   CHECK(*height->value.target.unsigned_integer == 7);
+   CHECK(*x->value.target.integer == -7 && *y->value.target.integer == -7);
+#endif
+   CHECK(string_is_equal(display->value.target.string,
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(*corner->value.target.unsigned_integer == 77);
+   CHECK(*size->value.target.unsigned_integer == 77);
+   CHECK(*opacity->value.target.unsigned_integer == 77);
+   selected->actions->repr(selected, s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU A1"));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(string_is_equal(s, "1.5 m"));
+   xr_visible->actions->repr(xr_visible, s, sizeof(s));
+   CHECK(string_is_equal(s, "OFF"));
+   CHECK(*xr_x->value.target.fraction == 7.0f);
+   CHECK(*xr_visible->value.target.boolean);
+   CHECK(xr_x->index_offset == 7 && xr_visible->index_offset == 7);
+   CHECK(menu_st->video_screen_selected == 1);
+   /* A value changed with no write through the driver shows from the
+    * next frame: the text calls no resolver */
+   prefs->values[1].size = 55;
+   prefs->values[1].xr.x = 2.5f;
+   size->actions->repr(size, s, sizeof(s));
+   CHECK(string_is_equal(s, "40%"));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(string_is_equal(s, "1.5 m"));
+   window_test_run();
+   size->actions->repr(size, s, sizeof(s));
+   CHECK(string_is_equal(s, "55%"));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(string_is_equal(s, "2.5 m"));
+   CHECK(*size->value.target.unsigned_integer == 77);
+   CHECK(*xr_x->value.target.fraction == 7.0f);
+   /* The menu's iterate takes them, and moves a selection the screens
+    * left; the text moves neither */
+   menu_setting_video_screens_shown();
+   CHECK(*xr_x->value.target.fraction == 2.5f);
+   CHECK(!*xr_visible->value.target.boolean);
+   menu_st->video_screen_selected = 5;
+   selected->actions->repr(selected, s, sizeof(s));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(menu_st->video_screen_selected == 5);
+   menu_setting_video_screens_shown();
+   CHECK(menu_st->video_screen_selected == 0);
+   screen_menu_end();
+}
+
+/* A Display row drawn on any thread names its display's model and size
+ * as the menu's iterate last published them, and leaves a new list of
+ * displays for the main thread to take */
+static void test_screen_menu_display_repr_takes_nothing(void)
+{
+   static video_window_display_t displays[1];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   const video_window_display_t *seen;
+   unsigned count;
+   unsigned i;
+   char s[128];
+   load_fixture("");
+   window_test_begin();
+   window_test_named(&displays[0], 1, false, "DP-1", "DELL U2720Q",
+         VIDEO_SCALE_PACK(2560, 1440));
+   displays[0].monitor = true;
+   video_driver_publish_window_displays(displays, 1);
+   strlcpy(settings->arrays.video_screen_display[1], "DP-1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   menu_setting_video_screens_shown();
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 2560x1440)"));
+
+   displays[0].dims = VIDEO_SCALE_PACK(1920, 1080);
+   video_driver_publish_window_displays(displays, 1);
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 2560x1440)"));
+   CHECK(retro_atomic_load_acquire_int(&video_st->window_displays.published));
+   menu_setting_video_screens_shown();
+   CHECK(!retro_atomic_load_acquire_int(
+            &video_st->window_displays.published));
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1920x1080)"));
+
+   /* Lists taken while the menu is shut, the last held in the slot the
+    * rows last read */
+   seen             = video_driver_borrow_window_displays(&count);
+   displays[0].dims = VIDEO_SCALE_PACK(1280, 720);
+   for (i = 0; i < 6; i++)
+   {
+      video_driver_publish_window_displays(displays, 1);
+      if (video_driver_borrow_window_displays(&count) == seen)
+         break;
+   }
+   CHECK(i < 6);
+   menu_setting_video_screens_shown();
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1280x720)"));
+
+   video_driver_publish_window_displays(NULL, 0);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_run();
+   menu_setting_video_screens_shown();
+   window_test_end();
+}
+
+#ifdef HAVE_COMPANION_WIMP
+static void screens_test_combos_paint(void *data)
+{
+   unsigned i;
+   for (i = 0; i < screens_test_combos_count; i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      if (combo->row->type == ST_STRING_OPTIONS)
+      {
+         if (string_is_equal(combo->text, combo->row->value.target.string))
+            continue;
+         strlcpy(combo->text, combo->row->value.target.string,
+               sizeof(combo->text));
+      }
+      else if (combo->value == *combo->row->value.target.unsigned_integer)
+         continue;
+      else
+         combo->value = *combo->row->value.target.unsigned_integer;
+      setting_generic_handle_change(combo->row);
+   }
+}
+
+/* Combo boxes built while one core ran and repainted by the companion's
+ * pump after another took over, the menu closed, show the running core's
+ * values and write none */
+static void test_screen_rows_companion_pump(void)
+{
+   static const struct
+   {
+      const char *name;
+      unsigned pref;
+   } rows[] = {
+      { "video_screen2_display", VIDEO_SCREEN_PREF_DISPLAY },
+      { "video_screen2_corner",  VIDEO_SCREEN_PREF_CORNER  }
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static ui_companion_driver_t companion;
+   struct retro_video_views map;
+   uico_driver_state_t *uico_st      = uico_state_get_ptr();
+   const ui_companion_driver_t *wimp = uico_st->wimp;
+   void *wimp_data                   = uico_st->wimp_data;
+   uint8_t flags                     = uico_st->flags;
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned i;
+   screen_menu_begin(&map, views, screens);
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   menu_setting_video_screens_shown();
+   screens_test_combos_count = ARRAY_SIZE(rows);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      memset(combo, 0, sizeof(*combo));
+      combo->row = menu_setting_find(rows[i].name);
+      combo->bit = VIDEO_SCREEN_PREF_BIT(rows[i].pref);
+      CHECK(combo->row != NULL);
+      if (!combo->row)
+      {
+         screen_menu_end();
+         return;
+      }
+      if (combo->row->type == ST_STRING_OPTIONS)
+         strlcpy(combo->text, combo->row->value.target.string,
+               sizeof(combo->text));
+      else
+         combo->value = *combo->row->value.target.unsigned_integer;
+   }
+   /* The menu steps each while the companion's window is shut */
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      menu_action(rows[i].name, MENU_ACTION_RIGHT);
+      CHECK(prefs->set[1] & screens_test_combos[i].bit);
+   }
+   /* Another core: VMU A1 over Top, in another corner */
+   video_driver_clear_views();
+   screens_test_core();
+   screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   memset(&companion, 0, sizeof(companion));
+   companion.iterate  = screens_test_combos_paint;
+   companion.ident    = "screens_test";
+   uico_st->wimp      = &companion;
+   uico_st->wimp_data = NULL;
+   uico_st->flags    |= UICO_ST_FLAG_WIMP_IS_INITED;
+   ui_companion_driver_wimp_iterate();
+   uico_st->wimp      = wimp;
+   uico_st->wimp_data = wimp_data;
+   uico_st->flags     = flags;
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      CHECK(!(prefs->set[1] & combo->bit));
+      combo->row->actions->read(combo->row);
+      if (combo->row->type == ST_STRING_OPTIONS)
+         CHECK(string_is_equal(combo->text, combo->row->value.target.string));
+      else
+         CHECK(combo->value == *combo->row->value.target.unsigned_integer);
+   }
+   screen_menu_end();
+}
+#endif
+
+/* A value written under the list reaches a Display row still holding
+ * what it last read at the menu's next iterate, not before, and the row
+ * names its base from the published names; a candidate in the row is
+ * left alone */
+static void test_screen_menu_follows_published(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *row;
+   char s[64];
+   const unsigned display = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   screen_menu_begin(&map, views, screens);
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (!row)
+   {
+      screen_menu_end();
+      return;
+   }
+   menu_setting_video_screens_shown();
+   CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   video_driver_screen_set(1, display, &values);
+   CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
+   menu_setting_video_screens_shown();
+   CHECK(string_is_equal(row->value.target.string, "over:1"));
+   row->actions->repr(row, s, sizeof(s));
+   CHECK(string_is_equal(s, "Over Top"));
+   /* A candidate, as a dropdown puts in the row */
+   strlcpy(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF, row->size);
+   values.display[0] = '\0';
+   video_driver_screen_set(1, display, &values);
+   menu_setting_video_screens_shown();
+   CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
    screen_menu_end();
 }
 
@@ -13370,6 +13841,13 @@ int main(int argc, char **argv)
    test_screen_menu_inset_rows_no_content();
    test_screen_menu_inset_steps();
    test_screen_menu_inset_steps_inherited();
+   test_screen_shown_read();
+   test_screen_menu_repr_writes_nothing();
+   test_screen_menu_display_repr_takes_nothing();
+#ifdef HAVE_COMPANION_WIMP
+   test_screen_rows_companion_pump();
+#endif
+   test_screen_menu_follows_published();
    test_window_menu_one_place();
    test_blank_unused_strings();
    test_blank_unused_hotkey();
