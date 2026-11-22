@@ -6823,18 +6823,35 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
 
 /* Main thread: views_core's masks and arrangement for this frame, which
  * the screens' settings can move on any frame, and views_frame's copy;
- * views_core_gen moves when they do. Not in views, which set_views
- * compares each map with. Not inlined: the frame's stack has no room to
- * spare. */
+ * views_core_gen moves when they do. On a @repeat of the last frame,
+ * @map's NO_INPUT and viewless masks are taken, and a screen that frame
+ * did not draw is drawn black. Not in views, which set_views compares
+ * each map with. Not inlined: the frame's stack has no room to spare. */
 static VIDEO_NOINLINE void video_driver_views_arrange(
-      video_driver_state_t *video_st)
+      video_driver_state_t *video_st, const video_views_map_t *map,
+      bool repeat)
 {
+   unsigned drawn;
    video_views_map_t was;
    video_views_map_t *core = &video_st->views_core;
    video_driver_views_take_arrangement(&was, core);
+   if (repeat)
+   {
+      core->no_input = map->no_input;
+      core->viewless = map->viewless;
+   }
    video_screen_prefs_arrange(video_st->screens_resolved,
          video_st->screens_defaults, &video_st->views_screens, core);
-   if (     was.left_out != core->left_out
+   drawn = ((1u << core->num_screens) - 1u)
+         & ~(core->viewless | core->left_out | core->blank);
+   /* The frame repeated has no pixels for a screen it did not draw */
+   if (repeat)
+      core->blank          |= drawn & ~video_st->views_drawn;
+   else
+      video_st->views_drawn = drawn;
+   if (     was.no_input != core->no_input
+         || was.viewless != core->viewless
+         || was.left_out != core->left_out
          || was.blank    != core->blank
          || was.over     != core->over
          || was.base     != core->base
@@ -6846,9 +6863,10 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
 }
 
 /* Fills the frame's views and layout. A repeated frame (no data), or one
- * that will not be presented (frameskip), reuses the last map, since the
- * driver's last presented (or repeated) textures still match it. @now
- * is the frame's clock sample. */
+ * that will not be presented (frameskip), keeps the last map's views,
+ * since the driver's last presented (or repeated) textures still match
+ * them; the rest of a map with those views applies at once. @now is the
+ * frame's clock sample. */
 static void video_driver_views_frame(video_driver_state_t *video_st,
       settings_t *settings, const void *data, bool render_frame,
       unsigned core_dims, unsigned dims, retro_time_t now,
@@ -6859,8 +6877,10 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
    bool allowed;
    bool presented;
    bool arranged = false;
+   bool repeat = false;
    bool redraw = false;
    bool windows = false;
+   video_views_map_t *core = &video_st->views_core;
 #ifdef HAVE_THREADS
    /* A Win32 window drag has the video thread redraw the cached frame
     * beside the main thread, whose state this is: it lays out what was
@@ -6908,12 +6928,19 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
          video_st->views_snap_valid = true;
       }
       presented = video_st->views_snap_ok;
-      if (presented)
-      {
-         video_driver_views_arrange(video_st);
-         arranged = true;
-      }
+      arranged  = presented;
    }
+   else if (presented && !redraw
+         && core->num_views   == map->num_views
+         && core->num_screens == map->num_screens
+         && !memcmp(core->views, map->views,
+               core->num_views * sizeof(core->views[0])))
+   {
+      repeat   = true;
+      arranged = true;
+   }
+   if (arranged)
+      video_driver_views_arrange(video_st, map, repeat);
 #ifdef HAVE_VIDEO_WINDOWS
    if (!redraw)
       video_driver_screens_route(video_st, presented);
@@ -6969,8 +6996,8 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
       return;
    video_st->views_presented = presented;
    /* The menu's rows: this frame's arrangement; a kept map's as last
-    * published, until a frame with data arranges again; with no map,
-    * the values' own */
+    * published, until a frame arranges again; with no map, the values'
+    * own */
    video_driver_screens_publish(video_st, arranged
          ? video_st->views_core.over : presented
          ? video_st->screens_insets : video_driver_screens_insets(video_st));
