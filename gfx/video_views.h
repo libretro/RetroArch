@@ -446,6 +446,12 @@ bool video_views_merge(video_views_map_t *out,
 bool video_views_unit_point(const video_views_map_t *map, unsigned unit,
       unsigned origin, unsigned unit_dims, unsigned frame_dims,
       int16_t *x, int16_t *y);
+
+/* Whether @a and @b draw the same views in the same places with the
+ * same flags. */
+bool video_views_layout_same(const video_views_layout_t *a,
+      const video_views_layout_t *b);
+
 /* Screens below num_screens with a place of their own: not viewless,
  * left out or an inset. */
 unsigned video_views_roots(const video_views_map_t *map);
