@@ -184,7 +184,8 @@ static void test_screen_transform(void)
    CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
             &origin, &dir, &u, &v, &t) == 2);
    CHECK(NEAR(u, 0.251) && NEAR(v, 0.251) && NEAR(t, 1.0));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], u, v, &map,
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], u, v,
+            VIDEO_OPENXR_LASER_ALWAYS, &map,
             VIDEO_SCALE_PACK(800, 480), &fx, &fy));
    CHECK(fx == -6522 && fy == 8276);
    screens[1].yaw = 0.0f;
@@ -1587,7 +1588,7 @@ static void test_live_edit(void)
    video_xr_place(&p, &set);
    /* Every item, screen 0 and the closed menu too. */
    for (i = 0; i < set.num_quads; i++)
-      CHECK(video_xr_quad_live(&set.quads[i], VIDEO_XR_LIVE_EDIT, false));
+      CHECK(video_xr_quad_live(&set, &set.quads[i], VIDEO_XR_LIVE_EDIT, false));
    o.x = o.y = o.z = 0.0f;
    /* Straight ahead the menu covers screen 0: through it, screen 0. */
    d.x = 0.0f; d.y = 0.0f; d.z = -1.0f;
@@ -1637,10 +1638,10 @@ static void test_live_edit(void)
    params_init(&p, NULL);
    p.frame_dims = VIDEO_SCALE_PACK(800, 480);
    video_xr_place(&p, &set);
-   CHECK(video_xr_quad_live(&set.quads[0], VIDEO_XR_LIVE_EDIT, false));
+   CHECK(video_xr_quad_live(&set, &set.quads[0], VIDEO_XR_LIVE_EDIT, false));
    p.window = true;
    video_xr_place(&p, &set);
-   CHECK(video_xr_quad_live(&set.quads[0], VIDEO_XR_LIVE_EDIT, false));
+   CHECK(video_xr_quad_live(&set, &set.quads[0], VIDEO_XR_LIVE_EDIT, false));
 }
 
 /* A frame shown whole without the screens' settings, a views core's
@@ -2350,29 +2351,29 @@ static void test_quad_to_frame(void)
    video_xr_place(&p, &set);
 
    /* The right eye's copy lands in the left view, at the same point. */
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == -16364 && y == -16351);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == -16364 && y == -16351);
    /* The bottom screen's corners. */
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], 0.0f, 0.0f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], 0.0f, 0.0f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == -13083 && y == 67);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], 1.0f, 1.0f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], 1.0f, 1.0f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == 13081 && y == 32767);
    /* The menu is not the core's. */
-   CHECK(!video_xr_quad_to_frame(&set, &set.quads[3], 0.5f, 0.5f, &map, frame,
-            &x, &y));
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[3], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
 
    /* A whole frame spreads over the frame. */
    params_init(&p, NULL);
    p.frame_dims = frame;
    video_xr_place(&p, &set);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.25f, 0.75f, NULL, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.25f, 0.75f,
+            VIDEO_OPENXR_LASER_ALWAYS, NULL, frame, &x, &y));
    CHECK(x == -16364 && y == 16485);
 }
 
@@ -2387,24 +2388,37 @@ static void test_live(void)
    p.ui_dims = VIDEO_SCALE_PACK(1600, 960);
    video_xr_place(&p, &set);
    /* 0 and 1 are screen 0's eyes, 2 is screen 1, 3 the menu. */
-   CHECK(!video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_AUTO, true));
-   CHECK( video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_ALWAYS, false));
-   CHECK(!video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_OFF, false));
-   CHECK( video_xr_quad_live(&set.quads[2], VIDEO_OPENXR_LASER_AUTO, false));
-   CHECK( video_xr_quad_live(&set.quads[2], VIDEO_OPENXR_LASER_ALWAYS, false));
-   CHECK(!video_xr_quad_live(&set.quads[2], VIDEO_OPENXR_LASER_OFF, false));
-   CHECK( video_xr_quad_live(&set.quads[3], VIDEO_OPENXR_LASER_AUTO, true));
-   CHECK(!video_xr_quad_live(&set.quads[3], VIDEO_OPENXR_LASER_AUTO, false));
-   CHECK( video_xr_quad_live(&set.quads[3], VIDEO_OPENXR_LASER_ALWAYS, true));
-   CHECK(!video_xr_quad_live(&set.quads[3], VIDEO_OPENXR_LASER_ALWAYS, false));
-   CHECK(!video_xr_quad_live(&set.quads[3], VIDEO_OPENXR_LASER_OFF, true));
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            true));
+   CHECK( video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_OFF,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[2], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[2], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[2], VIDEO_OPENXR_LASER_OFF,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[3], VIDEO_OPENXR_LASER_AUTO,
+            true));
+   CHECK(!video_xr_quad_live(&set, &set.quads[3], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[3], VIDEO_OPENXR_LASER_ALWAYS,
+            true));
+   CHECK(!video_xr_quad_live(&set, &set.quads[3], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[3], VIDEO_OPENXR_LASER_OFF,
+            true));
 
    /* A whole frame is screen 0. */
    params_init(&p, NULL);
    p.frame_dims = VIDEO_SCALE_PACK(800, 480);
    video_xr_place(&p, &set);
-   CHECK(!video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_AUTO, false));
-   CHECK( video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_ALWAYS, false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
 }
 
 static void test_pick(void)
@@ -2489,10 +2503,14 @@ static void test_window(void)
    CHECK(set.num_quads == 1 && set.quads[0].kind == VIDEO_XR_QUAD_WINDOW);
 
    /* The menu's while it is open; otherwise a whole frame. */
-   CHECK( video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_AUTO, true));
-   CHECK(!video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_AUTO, false));
-   CHECK( video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_ALWAYS, false));
-   CHECK(!video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_OFF, true));
+   CHECK( video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            true));
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_OFF,
+            true));
    o.x = 0.0f; o.y = 0.0f; o.z = 0.0f;
    d.x = 0.0f; d.y = 0.0f; d.z = -1.0f;
    CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, true,
@@ -2503,8 +2521,8 @@ static void test_window(void)
             true, &o, &d, &u, &v, &t) == 0);
    CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_ALWAYS, false,
             true, &o, &d, &u, &v, &t) == -1);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.25f, 0.75f, NULL, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.25f, 0.75f,
+            VIDEO_OPENXR_LASER_ALWAYS, NULL, frame, &x, &y));
    CHECK(x == -16364 && y == 16485);
 }
 
@@ -2547,7 +2565,8 @@ static void test_window_point(void)
    /* The middle of window pixel 449,361 is frame pixel 64,112. */
    u = 449.5f / 1280.0f; v = 361.5f / 720.0f;
    CHECK(video_xr_window_point(&vp, &u, &v));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], u, v, NULL,
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], u, v,
+            VIDEO_OPENXR_LASER_ALWAYS, NULL,
             VIDEO_SCALE_PACK(256, 224), &x, &y));
    CHECK(x == -16320 && y == 146);
 
@@ -2692,14 +2711,16 @@ static void test_window_views_3ds(void)
     * shows there: frame pixel 336,360. */
    u = 96.5f / 320.0f;
    v = 120.5f / 240.0f;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], u, v, &map,
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], u, v,
+            VIDEO_OPENXR_LASER_ALWAYS, &map,
             VIDEO_SCALE_PACK(800, 480), &sx, &sy));
    u = (424.0f + u * 432.0f) / 1280.0f;
    v = (348.0f + v * 324.0f) / 720.0f;
    CHECK(video_xr_window_point(&vp, &u, &v));
    memset(&win, 0, sizeof(win));
    win.kind = VIDEO_XR_QUAD_WINDOW;
-   CHECK(video_xr_quad_to_frame(NULL, &win, u, v, &map,
+   CHECK(video_xr_quad_to_frame(NULL, &win, u, v, VIDEO_OPENXR_LASER_ALWAYS,
+            &map,
             VIDEO_SCALE_PACK(800, 480), &wx, &wy));
    CHECK(sx == wx && sy == wy);
 
@@ -7974,17 +7995,17 @@ static void test_quad_to_frame_no_input(void)
    video_xr_place(&p, &set);
    CHECK(set.quads[0].kind == VIDEO_XR_QUAD_SCREEN && set.quads[0].screen == 0);
    CHECK(set.quads[2].kind == VIDEO_XR_QUAD_SCREEN && set.quads[2].screen == 1);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], 0.5f, 0.5f, &map, frame,
-            &x, &y));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f, &map, frame,
-            &want_x, &want_y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[2], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &want_x, &want_y));
 
    map.no_input = 0x2;
-   CHECK(!video_xr_quad_to_frame(&set, &set.quads[2], 0.5f, 0.5f, &map, frame,
-            &x, &y));
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[2], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == want_x && y == want_y);
 }
 
@@ -8012,10 +8033,13 @@ static void test_place_no_input(void)
    map.no_input = 0x2;
    video_xr_place(&p, &set);
    CHECK(!set.quads[0].no_input && set.quads[1].no_input);
-   CHECK(!video_xr_quad_live(&set.quads[1], VIDEO_OPENXR_LASER_AUTO, false));
-   CHECK(!video_xr_quad_live(&set.quads[1], VIDEO_OPENXR_LASER_ALWAYS, false));
-   CHECK( video_xr_quad_live(&set.quads[1], VIDEO_XR_LIVE_EDIT, false));
-   CHECK( video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_ALWAYS, false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[1], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK(!video_xr_quad_live(&set, &set.quads[1], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[1], VIDEO_XR_LIVE_EDIT, false));
+   CHECK( video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
    CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_ALWAYS, false, false,
             &o, &d, &u, &v, &t) == -1);
    CHECK(video_xr_pick_edit(&set, false, &o, &d, &u, &v, &t, NULL) == 1);
@@ -8387,12 +8411,12 @@ static void test_xr_inset_quad_to_frame(void)
    params_init(&p, &plain);
    video_xr_place(&p, &set);
    CHECK(set.num_quads == 2 && set.quads[1].screen == 1);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f, &plain, frame,
-            &bx, &by));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f, &plain, frame,
-            &tx, &ty));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f, &plain,
-            frame, &cx, &cy));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &plain, frame, &bx, &by));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &plain, frame, &tx, &ty));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &plain, frame, &cx, &cy));
    CHECK(by > 0 && ty < 0 && cy < 0);
 
    map_ds_inset(&map);
@@ -8400,21 +8424,23 @@ static void test_xr_inset_quad_to_frame(void)
    video_xr_place(&p, &set);
    CHECK(set.num_quads == 1 && set.quads[0].screen == 0);
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f, &map,
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map,
             frame,
             &x, &y));
    CHECK(near_px(x, bx, 256) && near_px(y, by, 384));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == tx && y == ty);
    /* Just off the inset. */
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.74f, 0.875f, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.74f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(y < 0);
 
    map.no_input = 0x2u;
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f, &map,
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map,
             frame,
             &x, &y));
    CHECK(x == cx && y == cy);
@@ -8425,15 +8451,15 @@ static void test_xr_inset_quad_to_frame(void)
    video_xr_place(&p, &set);
    CHECK(set.num_quads == 1 && set.num_insets == 0);
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f, &map,
-            frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == cx && y == cy);
    p.skip_screens = 0;
    video_xr_place(&p, &set);
    CHECK(set.num_insets == 1);
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(NULL, &set.quads[0], 0.875f, 0.875f, &map,
-            frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(NULL, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == cx && y == cy);
 }
 
@@ -8459,10 +8485,10 @@ static void test_xr_inset_quad_to_frame_turned(void)
    p.rotation = 1;
    video_xr_place(&p, &set);
    CHECK(set.num_quads == 2 && set.quads[1].screen == 1);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], fu, fv, &map, frame,
-            &bx, &by));
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.6f, 0.9f, &map,
-            frame, &tx, &ty));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], fu, fv,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &bx, &by));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.6f, 0.9f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &tx, &ty));
 
    map.over    = 0x2u;
    map.anchor  = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT << 4;
@@ -8477,13 +8503,13 @@ static void test_xr_inset_quad_to_frame_turned(void)
    /* Inside the inset as drawn, left of where it would lie unturned. */
    x = y = 0;
    CHECK(video_xr_quad_to_frame(&set, &set.quads[0],
-            0.6875f + 0.3125f * fu, 0.75f + 0.25f * fv, &map, frame,
-            &x, &y));
+            0.6875f + 0.3125f * fu, 0.75f + 0.25f * fv,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == bx && y == by);
    /* Left of it: the base's. */
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.6f, 0.9f, &map,
-            frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.6f, 0.9f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(x == tx && y == ty);
 }
 
@@ -8502,29 +8528,30 @@ static void test_xr_inset_no_input_base(void)
    map_ds_screens(&map);
    params_init(&p, &map);
    video_xr_place(&p, &set);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f, &map,
-            frame, &bx, &by));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &bx, &by));
 
    map_ds_inset(&map);
    map.no_input = 0x1u;
    video_xr_place(&p, &set);
    CHECK(set.num_quads == 1 && set.num_insets == 1);
-   CHECK(!set.quads[0].no_input && !set.insets[0].no_input);
-   CHECK(video_xr_quad_live(&set.quads[0], VIDEO_OPENXR_LASER_ALWAYS, false));
+   CHECK(set.quads[0].no_input && !set.insets[0].no_input);
+   CHECK(video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
    o.x = 0.0f; o.y = 0.0f;   o.z = 0.0f;
    d.x = 0.6f; d.y = -0.45f; d.z = -1.8f;
    CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_ALWAYS, false, false,
             &o, &d, &u, &v, &t) == 0);
    x = y = 0;
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], u, v, &map, frame,
-            &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], u, v,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(near_px(x, bx, 256) && near_px(y, by, 384));
    /* Beside the inset. */
    d.x = 0.0f; d.y = 0.0f;
    CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_ALWAYS, false, false,
             &o, &d, &u, &v, &t) == 0);
-   CHECK(!video_xr_quad_to_frame(&set, &set.quads[0], u, v, &map, frame,
-            &x, &y));
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[0], u, v,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
 
    /* Neither takes input: not there for the laser. */
    map.no_input = 0x3u;
@@ -8564,18 +8591,181 @@ static void test_xr_inset_order(void)
    CHECK(set.num_quads == 1 && set.num_insets == 2);
    CHECK(set.insets[0].screen == 1 && set.insets[1].screen == 2);
    /* Under both: screen 2's rows, the frame's last third. */
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.9f, 0.9f, &map,
-            frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.9f, 0.9f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(y > 10923);
    /* Under screen 1's alone: the middle third. */
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.6f, 0.6f, &map,
-            frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.6f, 0.6f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(y > -10923 && y < 10923);
    map.no_input = 0x4u;
    video_xr_place(&p, &set);
-   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.9f, 0.9f, &map,
-            frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.9f, 0.9f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
    CHECK(y > -10923 && y < 10923);
+}
+
+/* Auto's rule goes by the screen under the point: an inset past screen
+ * 0 that takes input makes screen 0's quad live, and screen 0 beside it
+ * stays the mouse's. */
+static void test_xr_inset_auto(void)
+{
+   video_views_map_t map;
+   video_xr_params_t p;
+   video_xr_quad_set_t set;
+   video_xr_vec3_t o, d;
+   int16_t x, y, bx, by, tx, ty;
+   float u, v, t;
+   unsigned frame = VIDEO_SCALE_PACK(256, 384);
+
+   map_ds_screens(&map);
+   params_init(&p, &map);
+   video_xr_place(&p, &set);
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &bx, &by));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &tx, &ty));
+
+   map_ds_inset(&map);
+   video_xr_place(&p, &set);
+   CHECK(set.num_quads == 1 && set.num_insets == 1);
+   CHECK( video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK(!video_xr_quad_live(NULL, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   o.x = 0.0f; o.y = 0.0f;   o.z = 0.0f;
+   d.x = 0.6f; d.y = -0.45f; d.z = -1.8f;
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
+            &o, &d, &u, &v, &t) == 0);
+   CHECK(NEAR(u, 0.875) && NEAR(v, 0.875));
+   x = y = 0;
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_AUTO, &map, frame, &x, &y));
+   CHECK(near_px(x, bx, 256) && near_px(y, by, 384));
+   /* Screen 0's part of the quad: Always's only. */
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_AUTO, &map, frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(x == tx && y == ty);
+
+   /* A NO_INPUT inset leaves the quad to Auto's rule for screen 0. */
+   map.no_input = 0x2u;
+   video_xr_place(&p, &set);
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[0],
+            VIDEO_OPENXR_LASER_ALWAYS, false));
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
+            &o, &d, &u, &v, &t) == -1);
+
+   /* Screen 0 over screen 1: the quad is live for screen 1, and the
+    * inset's part of it is the mouse's. */
+   map_ds_screens(&map);
+   map.over    = 0x1u;
+   map.base    = 0x1u;
+   map.anchor  = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   map.size[0] = 0.25f;
+   video_xr_place(&p, &set);
+   CHECK(set.num_quads == 1 && set.quads[0].screen == 1);
+   CHECK(video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_AUTO, &map, frame, &x, &y));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_AUTO, &map, frame, &x, &y));
+   CHECK(x == bx && y == by);
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.875f, 0.875f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(y < 0);
+}
+
+/* A quad is live for a screen on it that takes input and that the mode
+ * makes live: screen 0 over a NO_INPUT screen 1 has none in Auto, and
+ * the inset alone in Always. */
+static void test_xr_inset_auto_no_input_base(void)
+{
+   video_views_map_t map;
+   video_xr_params_t p;
+   video_xr_quad_set_t set;
+   video_xr_vec3_t o, d;
+   int16_t x, y, tx, ty;
+   float u, v, t;
+   unsigned frame = VIDEO_SCALE_PACK(256, 384);
+
+   map_ds_screens(&map);
+   params_init(&p, &map);
+   video_xr_place(&p, &set);
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &tx, &ty));
+
+   map.over     = 0x1u;
+   map.base     = 0x1u;
+   map.anchor   = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   map.size[0]  = 0.25f;
+   map.no_input = 0x2u;
+   video_xr_place(&p, &set);
+   CHECK(set.num_quads == 1 && set.quads[0].screen == 1);
+   CHECK(set.num_insets == 1 && !set.insets[0].no_input);
+   /* The inset's centre, then the base's. */
+   o.x = 0.0f; o.y = 0.0f; o.z = 0.0f;
+   d.x = set.quads[0].pose.position.x + 0.375f * set.quads[0].width;
+   d.y = set.quads[0].pose.position.y - 0.375f * set.quads[0].height;
+   d.z = -1.8f;
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
+            &o, &d, &u, &v, &t) == -1);
+   CHECK(video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_ALWAYS,
+            false));
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_ALWAYS, false, false,
+            &o, &d, &u, &v, &t) == 0);
+   CHECK(NEAR(u, 0.875) && NEAR(v, 0.875));
+   x = y = 0;
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[0], u, v,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+   CHECK(near_px(x, tx, 256) && near_px(y, ty, 384));
+   d.x = set.quads[0].pose.position.x;
+   d.y = set.quads[0].pose.position.y;
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
+            &o, &d, &u, &v, &t) == -1);
+   CHECK(!video_xr_quad_to_frame(&set, &set.quads[0], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &x, &y));
+}
+
+/* Without an inset, in Auto screen 0's quad is the mouse's,
+ * screen 1's the laser's, and its points map as in Always. */
+static void test_xr_auto_no_inset(void)
+{
+   video_views_map_t map;
+   video_xr_params_t p;
+   video_xr_quad_set_t set;
+   video_xr_vec3_t o, d;
+   int16_t x, y, bx, by;
+   float u, v, t;
+   unsigned frame = VIDEO_SCALE_PACK(256, 384);
+
+   map_ds_screens(&map);
+   params_init(&p, &map);
+   video_xr_place(&p, &set);
+   CHECK(set.num_quads == 2 && set.num_insets == 0);
+   CHECK(!video_xr_quad_live(&set, &set.quads[0], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   CHECK( video_xr_quad_live(&set, &set.quads[1], VIDEO_OPENXR_LASER_AUTO,
+            false));
+   o.x = 0.0f; o.y = 0.0f; o.z = 0.0f;
+   d.x = 0.0f; d.y = 0.0f; d.z = -1.8f;
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
+            &o, &d, &u, &v, &t) == -1);
+   d.x = set.quads[1].pose.position.x;
+   d.y = set.quads[1].pose.position.y;
+   CHECK(video_xr_pick(&set, VIDEO_OPENXR_LASER_AUTO, false, false,
+            &o, &d, &u, &v, &t) == 1);
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_ALWAYS, &map, frame, &bx, &by));
+   CHECK(video_xr_quad_to_frame(&set, &set.quads[1], 0.5f, 0.5f,
+            VIDEO_OPENXR_LASER_AUTO, &map, frame, &x, &y));
+   CHECK(x == bx && y == by);
 }
 
 /* A blank or NO_INPUT inset's entry says so. */
@@ -8797,6 +8987,9 @@ int main(void)
    test_xr_inset_quad_to_frame_turned();
    test_xr_inset_no_input_base();
    test_xr_inset_order();
+   test_xr_inset_auto();
+   test_xr_inset_auto_no_input_base();
+   test_xr_auto_no_inset();
    test_xr_inset_blank();
    test_xr_place_window_inset();
 
