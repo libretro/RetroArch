@@ -2371,6 +2371,8 @@ typedef struct
    unsigned views_split_mode;
    unsigned views_split_gap;
    unsigned views_split_core;
+   /* The screens the last snapshot drew with pixels, a bit a screen */
+   unsigned views_drawn;
    /* The view count the driver instance was last told. */
    unsigned views_driver_count;
    /* The status video_driver_views_status_changed() last saw. */
