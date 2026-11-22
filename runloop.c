@@ -9377,6 +9377,8 @@ static enum runloop_state_enum runloop_check_state(
 #endif
 
 #ifdef HAVE_MENU
+   /* With the menu closed too: the desktop companion shows these rows */
+   menu_setting_video_screens_shown();
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
    {
       enum menu_action action;

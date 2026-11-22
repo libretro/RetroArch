@@ -80,6 +80,7 @@
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#include "../../menu/menu_setting.h"
 #endif
 
 /* Selectors this file names with @selector() for methods newer than an
@@ -1306,6 +1307,10 @@ static ui_application_t ui_application_cocoa = {
        steam_poll();
 #endif
 
+#ifdef HAVE_MENU
+       /* Qt's widgets paint in this pump too */
+       menu_setting_video_screens_shown();
+#endif
        while (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, FALSE)
              == kCFRunLoopRunHandledSource);
        if (ret == -1 || ui_companion_driver_wimp_exiting())

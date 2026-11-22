@@ -25,6 +25,9 @@
 #include "../configuration.h"
 #include "../list_special.h"
 #include "../verbosity.h"
+#ifdef HAVE_MENU
+#include "../menu/menu_setting.h"
+#endif
 
 #include "ui_companion_driver.h"
 #ifdef __MACH__
@@ -247,6 +250,11 @@ void ui_companion_driver_wimp_iterate(void)
    const ui_companion_driver_t *ui = uico_st->wimp;
    if (!ui || !(uico_st->flags & UICO_ST_FLAG_WIMP_IS_INITED))
       return;
+#ifdef HAVE_MENU
+   /* Its widgets write a screen row's value back as they paint it, so
+    * the rows take the values published last first */
+   menu_setting_video_screens_shown();
+#endif
    if (ui->iterate)
       ui->iterate(uico_st->wimp_data);
    /* A companion that owns its own toolkit event loop (Qt) pumps it
