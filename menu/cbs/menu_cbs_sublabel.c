@@ -3439,7 +3439,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
             && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
       {
-         /* Auto and Off alone without the screens' windows */
+         /* Auto, Over and Off without the screens' windows */
          cbs->sublabel_enum = MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_SHOWN;
 #ifdef HAVE_VIDEO_WINDOWS
          if (     video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS)
