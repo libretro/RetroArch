@@ -339,6 +339,13 @@ static bool canvas_ok = true;
 static video_frame_info_t info;
 
 static bool gl3_views_allowed(const gl3_t *gl) { return true; }
+static bool gl3_views_stock(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   return !video_info->shader_active
+      || !gl->filter_chain
+      || gl->filter_chain == gl->filter_chain_default;
+}
 static void gl3_views_init_blend(gl3_t *gl)
 {
    gl->views.blend_tried            = true;
