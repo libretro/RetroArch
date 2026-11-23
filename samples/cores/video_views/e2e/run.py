@@ -544,10 +544,10 @@ HDR_CASES = [
      # run.log, then retroarch.log
      {'env': {'FAKE_HDR_DROP_AFTER': '120'},
       'log': ['fake-hdr: HDR10 dropped', SECOND_OUTPUT_HDR10,
-              'HDR10 not available on this surface, falling back.',
+              'HDR10 not available on this surface, using SDR.',
               SECOND_OUTPUT_SDR],
       'absent': [WINDOW_NOT_DRAWN], 'game': False,
-      'after': 'HDR10 not available on this surface, falling back.'}),
+      'after': 'HDR10 not available on this surface, using SDR.'}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
