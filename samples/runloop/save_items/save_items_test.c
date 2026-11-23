@@ -171,28 +171,30 @@ static void test_negotiate(void)
    struct retro_save_frontend_interface fi;
 
    assert(save_items_get_frontend_interface(NULL,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
 
    header_fill_frontend(&fi);
    fi.interface_version = 0;
    assert(!save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
 
    header_fill_frontend(&fi);
    fi.interface_version = 2;
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.interface_version == 1);
+   assert(fi.compression == RETRO_SAVE_COMPRESSION_OFF);
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_STANDARD));
+   assert(fi.compression == RETRO_SAVE_COMPRESSION_STANDARD);
    assert(fi.interface_version == 1);
    assert(fi.instance == RETRO_SAVE_INSTANCE_PRIMARY);
    assert(fi.storage_kinds == SAVE_ITEMS_STORAGE_KINDS);
    assert(fi.storage_kinds == 0x7f);
    assert(fi.item_flags == SAVE_ITEMS_ITEM_FLAGS);
-   assert(fi.item_flags == 0x7ff);
+   assert(fi.item_flags == 0xfff);
    assert(fi.features == SAVE_ITEMS_FEATURES);
    assert(fi.features == RETRO_SAVE_FEATURE_LEGACY_LOAD);
    assert(fi.get_path && fi.notify);
@@ -202,7 +204,7 @@ static void test_negotiate(void)
    fi.storage_kinds = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
    fi.item_flags    = 0;
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_SECONDARY));
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.storage_kinds
          == RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE));
    assert(fi.item_flags == 0);
@@ -421,7 +423,8 @@ static void test_deep_copy(void)
    assert(c->storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER);
    assert(c->legacy_memory == RETRO_MEMORY_SAVE_RAM);
    assert(c->write_timing == RETRO_SAVE_WRITE_FRONTEND);
-   assert(c->flags == SAVE_ITEMS_ITEM_FLAGS);
+   assert(c->flags
+         == (SAVE_ITEMS_ITEM_FLAGS & ~RETRO_SAVE_FLAG_CORE_ENCODES));
 
    c = &cur()->items[1].item;
    assert(!strcmp(c->id, "rtc"));
@@ -525,7 +528,7 @@ static const char *path_of(unsigned root, const char *path,
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    need = fi.get_path(0, NULL, 0);
    if (!need)
       return NULL;
@@ -666,7 +669,7 @@ static void test_naming(void)
    /* Truncated as strlcpy truncates; the length still says it all. */
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    p = plain_paths();
    path_of(RETRO_SAVE_ROOT_SAVE_DIR, "core/card1.mcd", 0, &p);
    assert(fi.get_path(0, tiny, sizeof(tiny))
@@ -721,13 +724,13 @@ static void test_legacy_load_feature(void)
    /* Kept for the primary instance only. */
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
          == RETRO_SAVE_FEATURE_LEGACY_LOAD);
    header_fill_frontend(&fi);
    fi.features = 0;
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_SECONDARY));
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
          == RETRO_SAVE_FEATURE_LEGACY_LOAD);
 
@@ -743,13 +746,13 @@ static void test_legacy_load_feature(void)
    header_fill_frontend(&fi);
    fi.features = 0;
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.features == 0);
    assert(!save_items_can_legacy_load());
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    save_items_clear();
    assert(save_items_state_get_ptr()->features == 0);
    assert(!save_items_can_legacy_load());
@@ -1840,6 +1843,23 @@ static void test_rules(void)
          "only to FRONTEND_BUFFER items. See libretro.h, "
          "RETRO_SAVE_FLAG_EXACT_SIZE. Ignored.");
    items[0] = clean_item("x");
+   items[0].flags |= RETRO_SAVE_FLAG_CORE_ENCODES;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_FLAGS,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "flags = CORE_ENCODES: it applies "
+         "only to FRONTEND_BLOB items. See libretro.h, "
+         "RETRO_SAVE_FLAG_CORE_ENCODES. Ignored.");
+   items[0] = clean_item("x");
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments     = NULL;
+   items[0].write_timing = RETRO_SAVE_WRITE_THROUGH;
+   items[0].flags       |= RETRO_SAVE_FLAG_RAW_ONLY;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_FLAGS,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "flags = RAW_ONLY: it applies "
+         "only to frontend-owned items. See libretro.h, "
+         "RETRO_SAVE_FLAG_RAW_ONLY. Ignored.");
+   items[0] = clean_item("x");
    items[0].base_hash = NULL;
    iface_of(&iface, items, 1);
    expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_BASE_HASH,
@@ -1982,7 +2002,7 @@ static void test_findings(void)
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.get_issues);
    save_items_clear();
    items[0] = clean_item("x");
@@ -2031,7 +2051,7 @@ static void test_findings(void)
    /* A secondary instance lists none. */
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_SECONDARY));
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.get_issues(&list) == 0 && !list);
 
    /* A bad item_size stops at one line. */
@@ -2088,7 +2108,7 @@ static void test_caller(void)
    logs_clear();
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    save_items_check_caller("TestCore", false);
    assert(num_logs == 0);
    save_items_clear();
@@ -2730,7 +2750,7 @@ static void test_folder_root(void)
    assert(save_items_register(&iface, &p));
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
-         RETRO_SAVE_INSTANCE_PRIMARY));
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.get_issues(&list) == 1 && list == st->issues);
    assert(list[0].item == 0 && list[0].field == RETRO_SAVE_FIELD_INCLUDE
          && list[0].verdict == RETRO_SAVE_VERDICT_LEFT_OUT);
@@ -2955,7 +2975,7 @@ static void test_legacy_reported_late(void)
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
    assert(save_items_get_frontend_interface(&fi,
-            RETRO_SAVE_INSTANCE_PRIMARY));
+            RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
 
    /* At the .srm, after a finding of item 1's: listed after it. */
    items[0] = clean_item("x");
@@ -3051,7 +3071,7 @@ static void test_issues_late_room(void)
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
    assert(save_items_get_frontend_interface(&fi,
-            RETRO_SAVE_INSTANCE_PRIMARY));
+            RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    items[0] = clean_item("x");
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    items[1] = clean_item("y");

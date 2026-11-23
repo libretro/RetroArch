@@ -1566,9 +1566,9 @@ static void pause_checked_again(void)
 }
 
 static unsigned kept_flushes;
-void event_flush_kept_save_files(bool sram_used, bool compress_files)
+void event_flush_kept_save_files(bool sram_used, unsigned compression)
 {
-   (void)compress_files;
+   (void)compression;
    if (sram_used)
       kept_flushes++;
 }

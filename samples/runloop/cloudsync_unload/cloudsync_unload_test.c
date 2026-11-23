@@ -1079,7 +1079,7 @@ int main(int argc, char *argv[])
       fprintf(f, "sort_savestates_enable = \"false\"\n");
       fprintf(f, "sort_savestates_by_content_enable = \"false\"\n");
       fprintf(f, "savestate_auto_save = \"false\"\n");
-      fprintf(f, "save_file_compression = \"false\"\n");
+      fprintf(f, "save_file_compression = \"0\"\n");
       fprintf(f, "autosave_interval = \"0\"\n");
       fprintf(f, "cloud_sync_enable = \"true\"\n");
       fprintf(f, "cloud_sync_sync_mode = \"0\"\n");

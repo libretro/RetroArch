@@ -3201,7 +3201,7 @@ static void lane_flush_fails_at_quit(void)
 
    /* Through autosave_deinit() itself. */
    flush_lane_begin(disk, ram);
-   CHECK(autosave_init(false, 1), "fails_at_quit: autosave_init failed");
+   CHECK(autosave_start(false, 1), "fails_at_quit: autosave_start failed");
    set_vfs(4096, false);
    memcpy(ram, p1, BIG);
    event_flush_save_files(true, false, bsl);
@@ -5300,7 +5300,7 @@ static void lane_no_rewrite_at_launch(void)
    path_init_savefile_rtc(SAVE);
    use_test_vfs(true);
    CHECK(event_load_save_files(false), "no_rewrite: no load");
-   CHECK(autosave_init(true, 1), "no_rewrite: autosave_init failed");
+   CHECK(autosave_start(true, 1), "no_rewrite: autosave_start failed");
    slots[0] = autosave_state.list ? autosave_state.list[0] : NULL;
    CHECK(slots[0] != NULL, "no_rewrite: no worker for save RAM");
    wait_requested();
@@ -5617,7 +5617,7 @@ static void lane_resize_erased(void)
    path_init_savefile_new();
    path_init_savefile_rtc(SAVE);
    event_load_save_files(false);
-   CHECK(autosave_init(false, 1), "erased: autosave_init failed");
+   CHECK(autosave_start(false, 1), "erased: autosave_start failed");
    CHECK(!autosave_state.list[0], "erased: memory with no size got a worker");
    autosave_lock();
    autosave_unlock();
@@ -5645,7 +5645,7 @@ static void lane_resize_erased(void)
    clean();
 }
 
-/* Memory with no size at autosave_init() gets its worker once it has
+/* Memory with no size at autosave_start() gets its worker once it has
  * one, also when a save of the files saw the size first or an earlier
  * start did. Until then it is looked at once each AUTOSAVE_SETTLE_USEC,
  * never at every check; the worker writes its first copy. */
@@ -5662,7 +5662,7 @@ static void lane_unsized_start(void)
    path_init_savefile_new();
    path_init_savefile_rtc(SAVE);
    event_load_save_files(false);
-   CHECK(autosave_init(false, 1), "unsized: autosave_init failed");
+   CHECK(autosave_start(false, 1), "unsized: autosave_start failed");
    CHECK(!autosave_state.list[0], "unsized: memory with no size got a worker");
    /* Past any look earlier lanes left due */
    runloop_st.iter_time += AUTOSAVE_SETTLE_USEC;
@@ -5707,7 +5707,7 @@ static void lane_unsized_start(void)
    joining_all = true;
    autosave_deinit();
    joining_all = false;
-   CHECK(autosave_init(false, 1), "unsized: not started again");
+   CHECK(autosave_start(false, 1), "unsized: not started again");
    core_size             = 128;
    runloop_st.iter_time += AUTOSAVE_SETTLE_USEC;
    autosave_lock();
@@ -6951,7 +6951,7 @@ static void lane_explicit_both_said(void)
 }
 
 #ifdef HAVE_THREADS
-/* The worker for slot 0 of autosave_init(), once it asks for a copy */
+/* The worker for slot 0 of autosave_start(), once it asks for a copy */
 static void start_listed(void)
 {
    slots[0] = autosave_state.list ? autosave_state.list[0] : NULL;
@@ -6990,7 +6990,7 @@ static void lane_interval_unwritten(void)
       use_test_vfs(true);
       CHECK(event_load_save_files(false), "interval_unwritten: no load");
       autosave_deinit_carry();
-      CHECK(autosave_init(false, 1), "interval_unwritten: no autosave");
+      CHECK(autosave_start(false, 1), "interval_unwritten: no autosave");
       start_listed();
       ram[0] ^= 1;
       capture_and_wait();
@@ -7008,7 +7008,7 @@ static void lane_interval_unwritten(void)
       joining_all = true;
       autosave_deinit_carry();
       joining_all = false;
-      CHECK(autosave_init(false, 2),
+      CHECK(autosave_start(false, 2),
             "interval_unwritten: no autosave at the new interval");
       start_listed();
       capture_and_wait();
@@ -7056,7 +7056,7 @@ static void lane_enable_unwritten(void)
       autosave_deinit_carry();
       if (c != 1)
       {
-         CHECK(autosave_init(false, 1), "enable: no autosave at the load");
+         CHECK(autosave_start(false, 1), "enable: no autosave at the load");
          start_listed();
          capture_and_wait();
          capture_and_wait();
@@ -7068,7 +7068,7 @@ static void lane_enable_unwritten(void)
          ram[0] ^= 1;
       memcpy(img, ram, BIG);
       autosave_deinit_carry();
-      CHECK(autosave_init(false, 1), "enable: no autosave from off");
+      CHECK(autosave_start(false, 1), "enable: no autosave from off");
       start_listed();
       capture_and_wait();
       capture_and_wait();
@@ -7875,7 +7875,7 @@ static void lane_session_console_gone(void)
          && !memcmp(session_ram[1], ram, BIG),
          "session_console_gone: a load of every file is not console 0's");
 #ifdef HAVE_THREADS
-   CHECK(autosave_init(false, 1), "session_console_gone: no autosave");
+   CHECK(autosave_apply(0, 1), "session_console_gone: no autosave");
    CHECK(autosave_state.list[0] && !autosave_state.list[2],
          "session_console_gone: it has an autosave");
    stop_listed();
@@ -7905,7 +7905,7 @@ static void session_autosaved(void)
 static void lane_session_console_late(void)
 {
    session_begin();
-   CHECK(autosave_init(false, 1), "session_console_late: no autosave");
+   CHECK(autosave_apply(0, 1), "session_console_late: no autosave");
    session_autosaved();
    session_ram[0][0] ^= 1;
    session_autosaved();
@@ -7916,10 +7916,9 @@ static void lane_session_console_late(void)
    session_autosaved();
    /* as core_session_poll() once every console is up */
    joining_all = true;
-   autosave_deinit();
-   joining_all = false;
-   CHECK(autosave_init(false, 1), "session_console_late: autosave ended");
+   CHECK(autosave_apply(0, 1), "session_console_late: autosave ended");
    session_autosaved();
+   joining_all = false;
    session_ram[0][1] ^= 1;
    session_ram[1][1] ^= 1;
    session_autosaved();
@@ -7927,6 +7926,67 @@ static void lane_session_console_late(void)
          "session_console_late: not autosaved to its own file");
    stop_listed();
    session_end();
+}
+
+/* @path's worker waits for a copy, so it isn't renaming over the save:
+ * on Windows a save open for reading refuses the rename, and the clock
+ * the retry needs stands still here. */
+static bool session_worker_waits(const char *path)
+{
+   unsigned i;
+   for (i = 0; i < autosave_state.num; i++)
+   {
+      autosave_t *h = autosave_state.list[i];
+      if (h && string_is_equal(h->path, path))
+         return retro_atomic_load_acquire_int(&h->snapshot_requested) != 0;
+   }
+   return true;
+}
+
+/* The same while console 0's worker rests, so autosave starts again
+ * only after that rest: what console 1's game saves in it reaches its
+ * file once it is over (pass 0); unchanged blank save RAM makes no
+ * file (pass 1). */
+static void lane_session_console_rest(void)
+{
+   unsigned c, n;
+   for (c = 0; c < 2; c++)
+   {
+      session_begin();
+      if (c)
+         memset(session_ram[1], 0, BIG);
+      else
+         put(SAVE_P2, session_ram[1], BIG);
+      CHECK(autosave_apply(0, 1), "session_console_rest: no autosave");
+      slots[0] = autosave_state.list[0];
+      wait_requested();
+      autosave_check();
+      slots[0] = NULL;
+
+      path_init_savefile_rtc_console(1, SAVE_P2);
+      joining_all = true;
+      CHECK(autosave_apply(0, 1), "session_console_rest: autosave ended");
+      if (!c)
+         session_ram[1][1] ^= 1;
+      /* Longer than the rest; with a change, until it is written */
+      for (n = 0; n < (c ? 400 : 1500); n++)
+      {
+         if (     session_worker_waits(SAVE_P2)
+               && holds(SAVE_P2, session_ram[1], BIG))
+            break;
+         runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+         autosave_check();
+         retro_sleep(10);
+      }
+      if (c)
+         CHECK(!exists(SAVE_P2),
+               "session_console_rest: a file for blank save RAM");
+      else
+         CHECK(holds(SAVE_P2, session_ram[1], BIG),
+               "session_console_rest: a save made in the rest not written");
+      stop_listed();
+      session_end();
+   }
 }
 #endif
 
@@ -8072,6 +8132,7 @@ int main(int argc, char **argv)
    LANE(lane_no_join_running);
    LANE(lane_create_retry);
    LANE(lane_session_console_late);
+   LANE(lane_session_console_rest);
    slock_free(vfs_lock);
    slock_free(log_lock);
 #endif

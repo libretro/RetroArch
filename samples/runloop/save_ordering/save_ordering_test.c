@@ -47,6 +47,9 @@
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../verbosity.h"
+#ifdef HAVE_NETWORKING
+#include "../../../network/netplay/netplay.h"
+#endif
 
 #if defined(_WIN32)
 #define CORE_NAME "save_core.dll"
@@ -2423,6 +2426,121 @@ static void lane_held(void)
    filestream_delete(srm);
    printf("[%s] held\n", failures == before ? "ok" : "FAIL");
 }
+
+#if defined(HAVE_THREADS) && defined(HAVE_CONFIGFILE)
+static bool heldoff_held(void)
+{
+   return !runloop_state_get_ptr()->content_switching
+      && content_running()
+      && strstr(core_log() + log_mark, "load heldoff.bin");
+}
+
+/* Autosave is on, then off for content whose saves a sync holds: its
+ * override says so, or with @netplay a client has none. The hold ends
+ * inside a frame that began with autosave on; content loaded after it is
+ * autosaved again. */
+static void held_autosave(bool netplay)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char off[PATH_MAX_LENGTH];
+   static char cfg[PATH_MAX_LENGTH];
+   content_ctx_info_t info;
+   retro_time_t end;
+   settings_t *settings = config_get_ptr();
+   runloop_state_t *rl  = runloop_state_get_ptr();
+   const char *why      = netplay ? "netplay" : "override";
+#ifdef HAVE_NETWORKING
+   unsigned port        = settings->uints.netplay_port;
+   char server[sizeof(settings->paths.netplay_server)];
+   strlcpy(server, settings->paths.netplay_server, sizeof(server));
+#endif
+
+   lane_file(snapshot_srm, "heldauto", "srm");
+   lane_file(off, "heldoff", "bin");
+   filestream_write_file(off, "mode:heldoff", 12);
+   mode_start("heldauto", bin);
+   settings->uints.autosave_interval = 1;
+   command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+   CHECK(rl->flags & RUNLOOP_FLAG_AUTOSAVE,
+         "held autosave, %s: not on at first", why);
+
+   if (netplay)
+   {
+#ifdef HAVE_NETWORKING
+      strlcpy(settings->paths.netplay_server, "127.0.0.1",
+            sizeof(settings->paths.netplay_server));
+      settings->uints.netplay_port = 1;
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+#endif
+   }
+   else
+   {
+      fill_pathname_application_special(cfg, sizeof(cfg),
+            APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+      fill_pathname_join(cfg, cfg, "save_core", sizeof(cfg));
+      path_mkdir(cfg);
+      fill_pathname_join(cfg, cfg, "heldoff.cfg", sizeof(cfg));
+      filestream_write_file(cfg, "autosave_interval = \"0\"\n", 24);
+   }
+
+   memset(&info, 0, sizeof(info));
+   log_mark     = strlen(core_log());
+   sync_running = true;
+   path_set(RARCH_PATH_CORE, core_path);
+   CHECK(task_push_load_content_with_core(off, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "held autosave, %s: did not start", why);
+   run_until(heldoff_held);
+   sync_running = false;
+   CHECK(heldoff_held()
+         && (rl->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC)
+         && (rl->flags & RUNLOOP_FLAG_AUTOSAVE),
+         "held autosave, %s: not held with autosave still on", why);
+   runloop_save_load_release(SAVE_LOAD_HOLD_CLOUD_SYNC);
+   run_until(mode_ran);
+   CHECK(mode_ran() && !(rl->flags & RUNLOOP_FLAG_AUTOSAVE),
+         "held autosave, %s: autosave is on", why);
+#ifdef HAVE_NETWORKING
+   if (netplay)
+   {
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+      strlcpy(settings->paths.netplay_server, server,
+            sizeof(settings->paths.netplay_server));
+      settings->uints.netplay_port = port;
+   }
+#endif
+
+   mode_start("heldauto", bin);
+   settings->uints.autosave_interval = 1;
+   command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+   core_wram()[2] = 0x77;
+   end            = cpu_features_get_time_usec() + 30000000;
+   while (!snapshot_written() && cpu_features_get_time_usec() < end)
+      run_until(snapshot_written);
+   CHECK(snapshot_written(),
+         "held autosave, %s: nothing is autosaved after it", why);
+
+   settings->uints.autosave_interval = 0;
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(off);
+   filestream_delete(snapshot_srm);
+   lane_file(snapshot_srm, "heldauto", "eep");
+   filestream_delete(snapshot_srm);
+   if (!netplay)
+      filestream_delete(cfg);
+}
+
+static void lane_held_autosave(void)
+{
+   unsigned before = failures;
+   held_autosave(false);
+#ifdef HAVE_NETWORKING
+   held_autosave(true);
+#endif
+   printf("[%s] held autosave\n", failures == before ? "ok" : "FAIL");
+}
+#endif
 #endif
 
 /* A core that stops registering the item in save RAM's place: the
@@ -2625,7 +2743,7 @@ int main(int argc, char *argv[])
    fprintf(f, "sort_savefiles_by_content_enable = \"false\"\n");
    fprintf(f, "savestate_auto_save = \"false\"\n");
    fprintf(f, "savestate_auto_load = \"false\"\n");
-   fprintf(f, "save_file_compression = \"false\"\n");
+   fprintf(f, "save_file_compression = \"0\"\n");
    fprintf(f, "autosave_interval = \"0\"\n");
    fprintf(f, "core_assets_directory = \"%s/assets\"\n", dir);
    fclose(f);
@@ -2692,6 +2810,9 @@ int main(int argc, char *argv[])
    lane_depart();
 #ifdef HAVE_CLOUDSYNC
    lane_held();
+#if defined(HAVE_THREADS) && defined(HAVE_CONFIGFILE)
+   lane_held_autosave();
+#endif
 #endif
    /* Last: it quits. */
    lane_quit();

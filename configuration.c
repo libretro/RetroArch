@@ -7182,6 +7182,40 @@ static struct config_entry_list *config_migrate_confirm_quit(
    return entry;
 }
 
+#if defined(HAVE_COMPRESSION)
+/* A config may hold save_file_compression as a bool, which the uint
+ * pass skips: the next save writes the mode. A number past the modes
+ * (a later build's) reads as the nearest. */
+static void config_migrate_save_file_compression(config_file_t *conf,
+      settings_t *settings)
+{
+   int mode                              = 0;
+   const struct config_entry_list *entry = config_get_entry(conf,
+         "save_file_compression");
+
+   if (entry && string_is_equal(entry->value, "true"))
+   {
+      configuration_set_uint(settings,
+            settings->uints.save_file_compression,
+            SAVE_FILE_COMPRESSION_STANDARD);
+   }
+   else if (entry && string_is_equal(entry->value, "false"))
+   {
+      configuration_set_uint(settings,
+            settings->uints.save_file_compression,
+            SAVE_FILE_COMPRESSION_OFF);
+   }
+   else if (     config_get_int(conf, "save_file_compression", &mode)
+            && (mode < 0 || mode >= SAVE_FILE_COMPRESSION_LAST))
+   {
+      configuration_set_uint(settings,
+            settings->uints.save_file_compression,
+            mode < 0 ? SAVE_FILE_COMPRESSION_OFF
+                     : SAVE_FILE_COMPRESSION_LAST - 1);
+   }
+}
+#endif
+
 #ifdef HAVE_CHEEVOS
 static void config_migrate_leaderboards(settings_t *settings, const char *value)
 {
@@ -7796,6 +7830,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
       config_migrate_cloud_sync_saves(conf, scratch);
 #endif
       config_migrate_confirm_quit(conf, scratch);
+#if defined(HAVE_COMPRESSION)
+      config_migrate_save_file_compression(conf, scratch);
+#endif
    }
 #ifdef HAVE_CHEEVOS
    {
@@ -9108,6 +9145,10 @@ static bool config_load_conf(config_file_t *conf, const char *path,
             cfg_uint_set(&uint_settings[i], (unsigned)tmp);
       }
    }
+
+#if defined(HAVE_COMPRESSION)
+   config_migrate_save_file_compression(conf, settings);
+#endif
 
    memset(rows->sizes, 0, sizeof(rows->sizes));
    size_settings = populate_settings_size_into(settings,

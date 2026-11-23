@@ -4658,7 +4658,13 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #endif
          return save_items_get_frontend_interface(
                (struct retro_save_frontend_interface*)data,
-               RETRO_SAVE_INSTANCE_PRIMARY);
+               RETRO_SAVE_INSTANCE_PRIMARY,
+#if defined(HAVE_COMPRESSION)
+               config_get_ptr()->uints.save_file_compression
+#else
+               RETRO_SAVE_COMPRESSION_OFF
+#endif
+               );
 
       case RETRO_ENVIRONMENT_SET_SAVE_INTERFACE:
       {
@@ -6576,7 +6582,7 @@ static bool core_unload_game(void)
 #endif
       event_save_items_final(use_sram,
 #if defined(HAVE_COMPRESSION)
-            config_get_ptr()->bools.save_file_compression,
+            config_get_ptr()->uints.save_file_compression,
 #else
             false,
 #endif
@@ -8686,7 +8692,7 @@ void runloop_flush_save_files(void)
 #if defined(HAVE_COMPRESSION)
       settings_t *settings = config_get_ptr();
       event_flush_kept_save_files(true,
-            settings->bools.save_file_compression);
+            settings->uints.save_file_compression);
 #else
       event_flush_kept_save_files(true, false);
 #endif

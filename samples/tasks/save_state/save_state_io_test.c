@@ -456,20 +456,20 @@ unsigned savefile_memory_type(unsigned console, size_t index)
 /* The flushes asked for before state loads, and what they owed */
 static unsigned flushes;
 static int flushes_owed;
-void event_flush_save_files(bool sram_used, bool compress_files, int owed)
+void event_flush_save_files(bool sram_used, unsigned compression, int owed)
 {
    (void)sram_used;
-   (void)compress_files;
+   (void)compression;
    flushes++;
    flushes_owed |= owed;
 }
 /* The flushes of the save items alone, and what they owed */
 static unsigned item_flushes;
 static int item_flushes_owed;
-void event_flush_save_items(bool sram_used, bool compress_files, int owed)
+void event_flush_save_items(bool sram_used, unsigned compression, int owed)
 {
    (void)sram_used;
-   (void)compress_files;
+   (void)compression;
    item_flushes++;
    item_flushes_owed |= owed;
 }
@@ -2605,7 +2605,7 @@ static void test_ram_flush_retry(bool threaded)
    drain_states(threaded);
    okf(core_mem[0] == 0x11 && core_mem[core_len - 1] == 0x11,
          "RAM: the earlier disk save still reaches the consumer");
-   stub_settings.bools.save_file_compression = true;
+   stub_settings.uints.save_file_compression = SAVE_FILE_COMPRESSION_STANDARD;
    okf(content_ram_state_to_file(path, false) && !content_ram_state_pending(),
          "RAM: retry commits the pending snapshot");
    content_load_state(path, false, false);
