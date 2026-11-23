@@ -357,7 +357,7 @@ int video_views_find(const video_views_map_t *map,
 /* @screen's chain of sized bases, from @screen, up to the screen whose
  * view sets its height: the chain's end, or the lowest-numbered screen
  * of a cycle in it. Returns that screen's place in @chain. Each base is
- * read once: a redraw may walk a map the main thread is arranging. */
+ * met once: the chain may cycle through sized bases. */
 static unsigned video_views_extent_chain(const video_views_map_t *map,
       unsigned screen, unsigned *chain)
 {

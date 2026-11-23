@@ -1949,6 +1949,30 @@ typedef struct video_screen_shown_box
    retro_atomic_int_t words[2 * VIDEO_SCREEN_SHOWN_WORDS];
 } video_screen_shown_box_t;
 
+/* What the threaded redraw draws with, as one main-thread frame left
+ * it: views_core, views_frame, screens_resolved and screens_routed */
+typedef struct video_views_redraw
+{
+   video_views_map_t core;
+   video_views_map_t frame;
+   /* views_core_gen as core was published */
+   unsigned core_gen;
+   video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
+#ifdef HAVE_VIDEO_WINDOWS
+   char routed[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+#endif
+} video_views_redraw_t;
+
+#define VIDEO_VIEWS_REDRAW_WORDS \
+   RETRO_SEQLATCH_WORDS(sizeof(video_views_redraw_t))
+
+/* The main thread publishes it for the redraw (rthreads/retro_seqlatch.h) */
+typedef struct video_views_redraw_box
+{
+   retro_atomic_int_t seq;
+   retro_atomic_int_t words[2 * VIDEO_VIEWS_REDRAW_WORDS];
+} video_views_redraw_box_t;
+
 /* Slots of video_driver_state_t::vp_params_bits in use. The array has
  * headroom above this so a parameter can be added without moving
  * anything after it; the count is what the publish and the read walk.
@@ -2328,7 +2352,8 @@ typedef struct
     * used: the core's map and frame size (touch maps back into those),
     * the map scaled to the frame the driver got, and the layout.
     * video_driver_frame() writes them on the main thread; the video
-    * thread's redraw of the cached frame only reads them. */
+    * thread's redraw of the cached frame only reads them, views_core
+    * and views_frame through views_redraw_box. */
    video_views_map_t views;
    /* Split Frame Into Screens' map for a core without one, from its
     * last frame */
@@ -2344,13 +2369,20 @@ typedef struct
    /* What the map in use (views or views_split) last snapshotted from */
    const video_views_map_t *views_snap_map;
    float views_split_aspect;
+#ifdef HAVE_THREADS
+   /* What the main thread last published for the redraw, and the
+    * redraw's copy */
+   video_views_redraw_t views_published;
+   video_views_redraw_box_t views_redraw_box;
+   video_views_redraw_t views_redraw;
+#endif
    /* The core's screens, main thread, and their names for any thread */
    video_views_screens_t views_screens;
    video_views_names_box_t views_names;
    /* The running core's per-screen choices, and each screen's values
     * as RetroArch uses them, with the VIDEO_SCREEN_PREF_BIT()s of those
     * that are the core's defaults. Main thread; a redraw reads the
-    * values the last main-thread frame left, as it reads views_core. */
+    * values through views_redraw_box. */
    video_screen_prefs_t screen_prefs;
    video_screen_values_t screens_resolved[RETRO_VIDEO_VIEWS_MAX];
    unsigned screens_defaults[RETRO_VIDEO_VIEWS_MAX];
