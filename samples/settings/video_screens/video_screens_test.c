@@ -1302,6 +1302,8 @@ static video_views_layout_settings_t window_test_settings;
 static video_views_map_t window_test_seen_views;
 static unsigned window_test_seen_placed;
 static video_views_layout_t window_test_seen_layout;
+/* Game Screen 2's headset placement the driver was handed */
+static video_screen_xr_t window_test_seen_xr;
 static video_driver_t window_test_driver;
 static video_poke_interface_t window_test_poke;
 static video_driver_t *window_test_saved_video;
@@ -1330,6 +1332,7 @@ static bool window_test_frame(void *data, const void *frame, unsigned dims,
    window_test_seen_views  = info->views;
    window_test_seen_placed = info->views_layout.num_placements;
    window_test_seen_layout = info->views_layout;
+   window_test_seen_xr     = info->headset_screens[1];
    return true;
 }
 
@@ -10317,6 +10320,28 @@ static void test_window_redraw(void)
       video_st->windows_route = route;
       settings->arrays.video_screen_display[1][0] = '\0';
 
+      /* A redraw takes the values the last frame published, not those
+       * the app thread is part way through resolving */
+      window_test_run();
+      window_test_redraw(threaded, data);
+      {
+         video_windows_frame_t seen = window_test_seen;
+         video_screen_xr_t xr       = window_test_seen_xr;
+         unsigned pos               = video_st->screens_resolved[1].window_pos;
+         float x                    = settings->floats.video_screen_xr_x[1];
+         video_st->screens_resolved[1].window_pos = VIDEO_POS_PACK(123, 45);
+         strlcpy(video_st->screens_routed[1], VIDEO_WINDOW_DISPLAY_OFF,
+               sizeof(video_st->screens_routed[1]));
+         settings->floats.video_screen_xr_x[1] = x + 0.5f;
+         window_test_redraw(threaded, data);
+         CHECK(window_test_seen.settings[1].pos  == seen.settings[1].pos);
+         CHECK(window_test_seen.settings[1].mode == seen.settings[1].mode);
+         CHECK(window_test_seen_xr.x == xr.x);
+         video_st->screens_resolved[1].window_pos = pos;
+         settings->floats.video_screen_xr_x[1]    = x;
+         window_test_run();
+      }
+
       video_driver_publish_window_displays(NULL, 0);
       window_test_run();
       threaded->free(data);
@@ -10629,6 +10654,16 @@ static void test_screens_redraw_inset(void)
       window_test_run();
       CHECK(screens_test_inset());
       drawn = window_test_seen_layout;
+      memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_inset());
+      CHECK(!memcmp(window_test_seen_layout.placements, drawn.placements,
+            2 * sizeof(drawn.placements[0])));
+      /* Again, the main thread part way through arranging the map */
+      video_st->views_core.over = 0;
+      video_st->views_core.base = 0;
+      memset(video_st->views_core.size, 0,
+            sizeof(video_st->views_core.size));
       memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
       window_test_redraw(threaded, data);
       CHECK(screens_test_inset());

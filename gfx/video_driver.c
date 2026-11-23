@@ -5456,7 +5456,8 @@ static VIDEO_NOINLINE void video_driver_blank_unused(
  * sample. Not inlined: the frame's stack has no room to spare. */
 static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       video_driver_state_t *video_st, settings_t *settings,
-      uint32_t flags, bool redraw, retro_time_t now)
+      uint32_t flags, bool redraw, const video_views_map_t *core,
+      retro_time_t now)
 {
    static const video_windows_route_t route_none;
    const video_windows_route_t *route;
@@ -5465,6 +5466,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
                               | video_st->windows_closed_attached;
    unsigned display_was       = 0;
    video_windows_frame_t *out = &video_st->windows;
+   const video_views_redraw_t *rd = NULL;
    if (     !settings->bools.video_windows_enable
          || !BIT32_GET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS)
          || (!redraw && video_driver_window_displays_pending(video_st)))
@@ -5508,12 +5510,18 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       video_driver_windows_bounds_take(video_st, settings);
 #ifdef HAVE_THREADS
    if (redraw)
+   {
       out = &video_st->windows_redraw;
+      /* The copy its views came from */
+      rd  = &video_st->views_redraw;
+   }
 #endif
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
-      const char *display            = video_st->screens_routed[i];
-      const video_screen_values_t *v = &video_st->screens_resolved[i];
+      const char *display            = rd ? rd->routed[i]
+         : video_st->screens_routed[i];
+      const video_screen_values_t *v = rd ? &rd->resolved[i]
+         : &video_st->screens_resolved[i];
       video_window_settings_t *w     = &out->settings[i];
       w->pos        = v->window_pos;
       w->dims       = v->window_dims;
@@ -5526,7 +5534,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       w->pos_set    = v->window_pos_set;
       w->edit       = redraw ? 0 : video_st->windows_edit[i];
    }
-   out->core          = video_st->views_core;
+   out->core          = *core;
    out->core_dims     = video_st->views_frame_dims;
    /* Only the app thread takes display lists and lays out the UI; a
     * redraw keeps the last route */
@@ -5696,6 +5704,45 @@ static VIDEO_NOINLINE void video_driver_screens_route(
 }
 #endif
 
+#ifdef HAVE_THREADS
+/* Main thread: what the redraw reads, when it changes */
+static VIDEO_NOINLINE void video_driver_views_core_publish(
+      video_driver_state_t *video_st)
+{
+   video_views_redraw_t *pub = &video_st->views_published;
+   if (     !memcmp(&pub->core, &video_st->views_core, sizeof(pub->core))
+         && !memcmp(&pub->frame, &video_st->views_frame,
+            sizeof(pub->frame))
+         && !memcmp(pub->resolved, video_st->screens_resolved,
+            sizeof(pub->resolved))
+#ifdef HAVE_VIDEO_WINDOWS
+         && !memcmp(pub->routed, video_st->screens_routed,
+            sizeof(pub->routed))
+#endif
+         )
+      return;
+   memcpy(&pub->core, &video_st->views_core, sizeof(pub->core));
+   memcpy(&pub->frame, &video_st->views_frame, sizeof(pub->frame));
+   memcpy(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved));
+#ifdef HAVE_VIDEO_WINDOWS
+   memcpy(pub->routed, video_st->screens_routed, sizeof(pub->routed));
+#endif
+   retro_seqlatch_publish(&video_st->views_redraw_box.seq,
+         video_st->views_redraw_box.words, pub, sizeof(*pub));
+}
+
+/* Video thread: the redraw's copy, which the main thread may be
+ * arranging */
+static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
+      video_driver_state_t *video_st)
+{
+   retro_seqlatch_read(&video_st->views_redraw_box.seq,
+         video_st->views_redraw_box.words, &video_st->views_redraw,
+         sizeof(video_st->views_redraw));
+   return &video_st->views_redraw;
+}
+#endif
+
 /* @from's masks and arrangement, without its views */
 static void video_driver_views_take_arrangement(video_views_map_t *to,
       const video_views_map_t *from)
@@ -5729,17 +5776,33 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
    bool redraw = false;
    bool windows = false;
    video_views_map_t *core = &video_st->views_core;
+   const video_views_map_t *laid = core;
 #ifdef HAVE_THREADS
    /* A Win32 window drag has the video thread redraw the cached frame
     * beside the main thread, whose state this is: it lays out what was
-    * last presented and writes nothing. */
+    * last presented and writes none of it. */
    redraw      = video_thread_is_video_thread();
+   if (redraw)
+      laid     = &video_driver_views_redraw(video_st)->core;
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
    windows     = settings->bools.video_windows_enable;
 #endif
    if (!redraw)
       video_driver_screens_resolve(video_st, settings);
+#ifdef HAVE_THREADS
+   else
+   {
+      /* One copy for the headset and the views */
+      unsigned i;
+      for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      {
+         video_info->headset_screens[i] =
+               video_st->views_redraw.resolved[i].xr;
+         video_views_xr_normalize(&video_info->headset_screens[i]);
+      }
+   }
+#endif
    flags.flags = 0;
    if (video_st->views.num_views || windows)
       video_context_driver_get_flags(&flags);
@@ -5792,7 +5855,7 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
    /* With or without views: it also places the menu and decides the
     * idle logo */
    video_info->windows = video_driver_windows_frame(video_st, settings,
-         flags.flags, redraw, now);
+         flags.flags, redraw, laid, now);
 #else
    (void)now;
 #endif
@@ -5809,7 +5872,7 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
 #endif
       /* Without the screens that have windows of their own */
       video_driver_views_layout(&video_info->views_settings,
-            &video_st->views_core, video_info->dims,
+            laid, video_info->dims,
             BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES)
             ? VIDEO_STEREO_MODE_2D : video_info->views_settings.stereo_mode,
             true, video_info->windows
@@ -5824,6 +5887,9 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
    }
    if (redraw)
       return;
+#ifdef HAVE_THREADS
+   video_driver_views_core_publish(video_st);
+#endif
    video_st->views_presented = presented;
    /* The menu's rows: this frame's arrangement; a kept map's as last
     * published, until a frame arranges again; with no map, the values'
@@ -8483,12 +8549,17 @@ void video_driver_ff_frameskip_decide(retro_time_t now)
 }
 
 /* Resolved here, not read from screens_resolved: this frame's fill
- * comes later, and a redraw writes nothing */
+ * comes later. A redraw's come from its views' copy, in
+ * video_driver_views_frame. */
 static void video_driver_headset_screens(
-      const video_driver_state_t *video_st, const settings_t *settings,
+      video_driver_state_t *video_st, const settings_t *settings,
       video_screen_xr_t *screens)
 {
    unsigned i;
+#ifdef HAVE_THREADS
+   if (video_thread_is_video_thread())
+      return;
+#endif
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       video_screen_values_t values;
