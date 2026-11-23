@@ -11496,6 +11496,10 @@ static unsigned setting_video_screen_mask(void)
    for (i = 0; i < map->num_views && i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (map->views[i].screen < RETRO_VIDEO_VIEWS_MAX)
          mask |= 1u << map->views[i].screen;
+   /* An image screen has no view, but a quad of its own */
+   for (i = 0; i < map->num_screens && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (map->image & (1u << i))
+         mask |= 1u << i;
 #ifdef HAVE_OPENXR
    if (     video_driver_vr_content_active()
          && (video_driver_xr_headset() & VIDEO_XR_HEADSET_TRACKING))
