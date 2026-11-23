@@ -117,6 +117,7 @@ static void io_test_sthread_join(sthread_t *t)
 #define realloc io_test_save_realloc
 #define filestream_atomic_in_place test_atomic_in_place
 #define filestream_write_file_atomic_synced test_write_atomic_synced
+#define filestream_write_file_atomic test_write_atomic
 #ifdef HAVE_THREADS
 #include <rthreads/retro_eventcount.h>
 void test_commit_wait(retro_eventcount_t *ec, int key);
@@ -160,6 +161,9 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
    io_test_cas((p), (expected), (desired))
 #endif
 #include "../../../save.c"
+#undef filestream_write_file_atomic
+bool filestream_write_file_atomic(const char *path, const void *data,
+      int64_t size);
 #ifdef HAVE_THREADS
 #undef sthread_create
 #endif
@@ -986,6 +990,31 @@ static unsigned recovered(void)
    return copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0);
 }
 
+/* Recovery files holding @data (any with NULL), past live lent files:
+ * one is unmarked only once deleted or adopted */
+static unsigned recovered_unlent(const void *data, size_t len)
+{
+   size_t i;
+   unsigned n = 0;
+   struct dir_listing *list = dir_paths_new("cfg/recovery", NULL, false,
+         true, false, false);
+   for (i = 0; list && i < list->size; i++)
+   {
+      struct save_backup_name name;
+      struct save_file *f;
+      const char *rec = list->entries[i].name;
+      bool lent       = false;
+      for (f = save_file_list; f; f = f->next)
+         lent = lent || !save_file_not_lent(rec, f);
+      if (     !lent && save_backups_parse(path_basename(rec), &name)
+            && path_is_valid(rec) && (!data || holds(rec, data, len)))
+         n++;
+   }
+   if (list)
+      dir_listing_free(list);
+   return n;
+}
+
 /* Files in @dir (copies or recovery files) holding @data */
 static unsigned holding(const char *dir, const void *data, size_t len)
 {
@@ -1033,6 +1062,21 @@ bool test_write_atomic_synced(const char *path, const void *data,
       return ok;
    }
    return filestream_write_file_atomic_synced(path, data, size);
+}
+
+#ifdef HAVE_THREADS
+static uintptr_t main_thread_id;
+/* save.c's unsynced writes on a thread other than the main one */
+static retro_atomic_int_t worker_unsynced = RETRO_ATOMIC_INT_INITIALIZER(0);
+#endif
+
+bool test_write_atomic(const char *path, const void *data, int64_t size)
+{
+#ifdef HAVE_THREADS
+   if (sthread_get_current_thread_id() != main_thread_id)
+      retro_atomic_fetch_add_int(&worker_unsynced, 1);
+#endif
+   return filestream_write_file_atomic(path, data, size);
 }
 
 static int syncs(void)
@@ -5677,8 +5721,8 @@ static void test_close_aside(void)
          case 1:
             CHECK(     recovered() == 2
                   && holding("cfg/recovery", image(), 12) == 1
-                  && save_backups_find_recovery(held, sizeof(held),
-                     srm_path, INT64_MIN)
+                  && save_backups_find_mine(held, sizeof(held),
+                     srm_path, INT64_MIN, NULL, NULL)
                   && holds(held, image(), 12),
                   "close_aside: the image after the unload not the newest");
             CHECK(     notices(MSG_SAVE_RECOVERY_NEWER) == 1
@@ -9383,8 +9427,8 @@ static void test_saves_off_shared_path(void)
       CHECK(!(pass & 1) || holding("cfg/recovery", ram, sizeof(ram)) == 1,
             "saves_off_shared: save RAM not recovered once");
       if (pass)
-         CHECK(     save_backups_find_recovery(rec, sizeof(rec), srm_path,
-                     INT64_MIN)
+         CHECK(     save_backups_find_mine(rec, sizeof(rec), srm_path,
+                     INT64_MIN, NULL, NULL)
                   && holds(rec, card, sizeof(card)),
                "saves_off_shared: the newest is not the item's image");
 
@@ -9404,8 +9448,8 @@ static void test_saves_off_shared_path(void)
       event_recover_save_files(true);
       event_recover_save_files(true);
       CHECK(recovered() == r, "saves_off_shared: files added once synced");
-      CHECK(     save_backups_find_recovery(rec, sizeof(rec), srm_path,
-                  INT64_MIN)
+      CHECK(     save_backups_find_mine(rec, sizeof(rec), srm_path,
+                  INT64_MIN, NULL, NULL)
                && holds(rec, card, sizeof(card)),
             "saves_off_shared: the newest is not the item's image, synced");
       CHECK(holds(srm_path, file, sizeof(file)),
@@ -9888,8 +9932,8 @@ static void test_saves_off_departed(void)
          && holding("cfg/recovery", want, sizeof(want)) == 1
          && holding("cfg/recovery", live, sizeof(live)) == 1,
          "saves_off_dep: the two images not recovered once each");
-   CHECK(     save_backups_find_recovery(rec, sizeof(rec), sav_path,
-                  INT64_MIN)
+   CHECK(     save_backups_find_mine(rec, sizeof(rec), sav_path,
+                  INT64_MIN, NULL, NULL)
          && holds(rec, live, sizeof(live)),
          "saves_off_dep: the newest recovery file is not the live image");
 }
@@ -10371,14 +10415,20 @@ static void test_items_held_final_one_notice(void)
    event_save_items_deinit();
 }
 
-/* A held file that cannot take a newer image: that image is only in
- * memory, so its notice shows, though another item's held file was
- * named in that save. */
+/* A held file that cannot take a newer image: that image's copy job's
+ * lent file is its recovery file; without threads it is only in
+ * memory. Its notice shows, though another item's held file was named
+ * in that save. */
 static void test_item_held_unwritable(void)
 {
    unsigned char file[12], other[16], cfile[6], cother[8];
    char held[PATH_MAX_LENGTH];
    struct retro_save_item items[2];
+#ifdef HAVE_THREADS
+   unsigned lent = 1;
+#else
+   unsigned lent = 0;
+#endif
 
    start();
    path_mkdir(BLK);
@@ -10409,11 +10459,13 @@ static void test_item_held_unwritable(void)
    card[0] = 2;
    CHECK(     !save_unsynced()
          && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == lent
          && holds(blk_srm, other, sizeof(other))
          && holds(blk_flash, cother, sizeof(cother))
-         && notices(MSG_SAVE_WRITE_RECOVERED) == 2
-         && notices(MSG_SAVE_BACKUP_FAILED) == 1,
-         "item_held_unwritable: its image's notice not shown");
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2 + lent
+         && notices(MSG_SAVE_BACKUP_FAILED) == !lent && notice_num == 3,
+         "item_held_unwritable: its image not named once, or its lent "
+         "file not its recovery file");
    path_rmdir(held);
 }
 
@@ -10738,14 +10790,17 @@ static void test_same_name_bounded(void)
       for (r = 0; r < ROUNDS; r++)
       {
          char n[8];
+         unsigned now;
          if (route == 1)
             event_flush_save_files(true, false,
                   1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
          else
             event_save_files(true, false, route != 2, true, NULL, NULL);
-         if (recovered() > most)
-            most = recovered();
-         snprintf(n, sizeof(n), " %u", recovered());
+         /* Not the flushes' lent files, while they live */
+         now = recovered_unlent(NULL, 0);
+         if (now > most)
+            most = now;
+         snprintf(n, sizeof(n), " %u", now);
          strlcat(counts, n, sizeof(counts));
       }
       snprintf(msg, sizeof(msg), "same_name_bounded %u: files%s", route,
@@ -16212,7 +16267,7 @@ static void test_found_notice_held_elsewhere(void)
          memset(&worker, 0, sizeof(worker));
          worker.path = srm_path;
          worker.file = f;
-         autosave_recover(&worker, v3, sizeof(v3), false);
+         autosave_recover(&worker, NULL, v3, sizeof(v3), false);
          save_file_check_notices(f, srm_path, false);
       }
       else if (flush)
@@ -16344,7 +16399,8 @@ static void test_aside_keeps_to_its_own(void)
          "aside_own: not held aside beside the older file");
    CHECK(recovered() == 2, "aside_own: the older file reused");
    path_get_mtime(blk_srm, &saved);
-   CHECK(save_backups_find_recovery(found, sizeof(found), blk_srm, saved) != 0,
+   CHECK(save_backups_find_mine(found, sizeof(found), blk_srm, saved,
+            NULL, NULL) != 0,
          "aside_own: the aside not announced at the next load");
 }
 
@@ -16648,9 +16704,11 @@ static void test_same_name_recovery(void)
                1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
          event_flush_save_files(true, false,
                1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         /* Not the flushes' lent files, while they live */
          snprintf(msg, sizeof(msg), "same_name %u: %u files for one image",
-               c, recovered());
-         CHECK(recovered() == 1 && holding("cfg/recovery", x, IMAGE) == 1,
+               c, recovered_unlent(NULL, 0));
+         CHECK(     recovered_unlent(NULL, 0) == 1
+               && recovered_unlent(x, IMAGE) == 1,
                msg);
          continue;
       }
@@ -16706,6 +16764,8 @@ static void test_same_name_recovery(void)
       snprintf(msg, sizeof(msg), "same_name %u: the last image lost", c);
       CHECK(holding("cfg/recovery", y, IMAGE) >= 1, msg);
    }
+   /* Its retired writer joined here: a lane run alone ends with it */
+   autosave_deinit();
 }
 
 /* A save counts on the recovery files it made itself */
@@ -16811,7 +16871,8 @@ static void test_hold_eras(void)
  * held in the cut copy its own write owes: the main thread hands its
  * write to that worker, which writes it after that copy, its end
  * dropped, with no notice. Synced, a recovery file holds the image
- * from the save's return until the close; not synced, none is made. */
+ * from the save's return until the close; not synced, only its lent
+ * file. */
 static void test_item_write_hands_to_worker(void)
 {
    unsigned pass;
@@ -16841,8 +16902,9 @@ static void test_item_write_hands_to_worker(void)
       CHECK(     event_save_files(true, false, !pass, true, NULL, NULL)
             && holds(sav_path, file, 16),
             "item_write_hands_to_worker: not handed to the worker");
-      CHECK(pass ? !recovered()
-                 :    recovered() == 1
+      /* And the save's lent file, with its end */
+      CHECK(pass ? recovered() == 1
+                 :    recovered() == 2
                    && holding("cfg/recovery", want, 12) == 1,
             "item_write_hands_to_worker: the image in no synced file, or "
             "a recovery file for a save not synced");
@@ -16984,8 +17046,9 @@ static void test_hand_off_both_slots_out(void)
       CHECK(     !event_save_files(true, false, false, true, NULL, NULL)
             && event_save_files_in_memory() && !event_save_files_held(),
             "hand_off_both_out: said saved, or not in memory");
+      /* And the two handed images' lent files */
       CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
-               == 1
+               == 3
             && image_files(third, pass ? 12 : sizeof(third)) == 1,
             "hand_off_both_out: the third image not in a recovery file");
       copy_rename(false);
@@ -19816,6 +19879,129 @@ static void test_flush_aside_newer_fails(void)
    }
 }
 
+/* As kept_torn, with a copy still owed from before: the load's image
+ * is lent (in a recovery file until written) when it comes. The torn
+ * one keeps that file, its recovery file once the kept image is
+ * written, and no other is made. */
+static void test_flush_aside_lent(void)
+{
+   char lent[PATH_MAX_LENGTH];
+   unsigned char torn[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   int w;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   *lent = '\0';
+   start();
+   use_can_snapshot = true;
+   items[0]         = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   capture(h);
+   h->interval = 100;
+   worker_rename(srm_path, 2);
+   wram[0] = 2;
+   event_flush_save_files(true, false, bsl);
+   wait_rename_held();
+   wram[0] = 3;
+   event_flush_kept_save_files(true, false);
+   save_file_owe_bits(save_item_files.files[0].file, bsl);
+   snapshot_ready = false;
+   wram[0]        = 4;
+   memcpy(torn, image(), sizeof(torn));
+   notice_num     = 0;
+   event_flush_save_files(true, false, bsl);
+   w = retro_atomic_load_acquire_int(&h->flush[!h->flush_fill]);
+   CHECK(     (w & AUTOSAVE_FLUSH_ASIDE)
+         && holder("cfg/recovery", torn, 12, lent)
+         && !recovered_unlent(torn, 12),
+         "aside_lent: the torn image not lent while it waits");
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   CHECK(     holding("cfg/recovery", torn, 12) == 1 && holds(lent, torn, 12)
+         && recovered_unlent(torn, 12) == 1,
+         "aside_lent: its lent file not kept as its recovery file");
+   autosave_deinit();
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "aside_lent: the aside not told once");
+   snapshot_ready = true;
+   wram[0]        = 5;
+   close_items();
+   CHECK(image_files(torn, 12) == 1,
+         "aside_lent: the torn image not in one file");
+   event_save_items_deinit();
+}
+
+/* As aside_lent, with no memory for a name once the kept image has
+ * landed: the lent file is the recovery file still, and told. */
+static void test_flush_aside_lent_no_name(void)
+{
+   char lent[PATH_MAX_LENGTH];
+   unsigned char torn[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   int landed;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   *lent = '\0';
+   start();
+   use_can_snapshot = true;
+   items[0]         = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   capture(h);
+   CHECK(retro_atomic_load_acquire_int(&h->failed),
+         "aside_lent_no_name: the refused rename not failed");
+   h->interval = 100;
+   worker_rename(srm_path, 2);
+   wram[0] = 2;
+   event_flush_save_files(true, false, bsl);
+   wait_rename_held();
+   wram[0] = 3;
+   event_flush_kept_save_files(true, false);
+   save_file_owe_bits(save_item_files.files[0].file, bsl);
+   snapshot_ready = false;
+   wram[0]        = 4;
+   memcpy(torn, image(), sizeof(torn));
+   event_flush_save_files(true, false, bsl);
+   CHECK(     (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+            & AUTOSAVE_FLUSH_ASIDE)
+         && holder("cfg/recovery", torn, 12, lent)
+         && !recovered_unlent(torn, 12),
+         "aside_lent_no_name: the torn image not lent while it waits");
+   landed = retro_atomic_load_acquire_int(&worker_puts);
+   retro_atomic_store_release_int(&worker_rename_mode, 4);
+   CHECK(wait_puts(landed + 2),
+         "aside_lent_no_name: the kept image not written");
+   wait_rename_held();
+   save_file_check_notices(h->file, srm_path, false);
+   notice_num       = 0;
+   fail_malloc_size = PATH_MAX_LENGTH;
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   fail_malloc_size = 0;
+   CHECK(     image_files(torn, 12) == 1 && holds(lent, torn, 12)
+         && recovered_unlent(torn, 12) == 1,
+         "aside_lent_no_name: its lent file not kept as its recovery file");
+   autosave_deinit();
+   CHECK(     notices(MSG_SAVE_RECOVERY_NEWER) == 1
+         && !notices(MSG_SAVE_WRITE_FAILED),
+         "aside_lent_no_name: the aside not told once");
+   snapshot_ready = true;
+   wram[0]        = 5;
+   close_items();
+   event_save_items_deinit();
+}
+
 /* An item that changed the file's type leaves with its worker: its last
  * image waits behind the one copy owed, with copies and recovery files
  * blocked (pass 1), copies blocked (pass 2) or neither (pass 0). */
@@ -21234,7 +21420,8 @@ static void test_state_load_copying_synced(void)
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
    ok = save_files();
-   CHECK(ok && holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(ok && holding("cfg/recovery", y, 12) == 2,
          "state_load_copying: no file holds the save on return");
    copy_rename(false);
    wait_flushed(h);
@@ -21284,7 +21471,8 @@ static void test_state_load_copying_refused(void)
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
    save_files();
-   CHECK(holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(holding("cfg/recovery", y, 12) == 2,
          "state_load_copying_refused: no file holds the save on return");
    worker_rename(srm_path, 1);
    copy_rename(false);
@@ -21335,7 +21523,8 @@ static void test_state_load_copying_kept_end(void)
    wram[0]        = 5;
    memcpy(y, image(), 12);
    memcpy(y + 12, file + 12, 4);
-   CHECK(save_files() && holding("cfg/recovery", y, 16) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y, 16) == 2,
          "state_load_copying_kept_end: no file holds the save on return");
    copy_rename(false);
    wait_flushed(h);
@@ -21392,6 +21581,53 @@ static void test_state_load_unpaid_synced(void)
          "state_load_unpaid: not saved after the copy before the load");
    CHECK(!holding("cfg/recovery", y, 12),
          "state_load_unpaid: the recovery file left once the save holds it");
+   event_save_items_deinit();
+}
+
+/* As test_state_load_unpaid_synced: that save's copy fails and nothing
+ * is held, so a second save of its image, the live worker's to write
+ * too, fails early. Its insurance aside holds it: said held, not only
+ * in memory. */
+static void test_worker_aside_said_held(void)
+{
+   unsigned char y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   path_mkdir(BLK);
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   worker_rename(blk_srm, 2);
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   snapshot_ready = false;
+   wram[0]        = 3;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   block_copies(true);
+   snapshot_ready = true;
+   wram[0]        = 4;
+   memcpy(y, image(), sizeof(y));
+   CHECK(save_files() && holding("cfg/recovery", y, 12) == 1,
+         "worker_aside_said_held: the first synced save failed, or not set "
+         "aside");
+   CHECK(!save_files() && holding("cfg/recovery", y, 12) == 1,
+         "worker_aside_said_held: a save after the failed copy not failed, "
+         "or not set aside once");
+   CHECK(event_save_files_held() && !event_save_files_in_memory(),
+         "worker_aside_said_held: set aside, but said only in memory");
+   block_copies(false);
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(blk_srm, y, 12) && !holding("cfg/recovery", y, 12),
+         "worker_aside_said_held: not saved, or still set aside");
    event_save_items_deinit();
 }
 
@@ -21478,7 +21714,8 @@ static void test_item_aside_retired_landed(void)
    snapshot_ready = true;
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
-   CHECK(save_files() && holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y, 12) == 2,
          "aside_retired_landed: no file holds the save on return");
    copy_rename(false);
    wait_flushed(h);
@@ -21563,7 +21800,8 @@ static void test_item_aside_kept_unsynced(void)
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
    save_files();
-   CHECK(holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(holding("cfg/recovery", y, 12) == 2,
          "aside_kept_unsynced: no file holds the save on return");
    worker_rename(srm_path, 1);
    copy_rename(false);
@@ -21654,7 +21892,8 @@ static void test_item_aside_second_suspend(void)
    snapshot_ready = true;
    wram[0]        = 5;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "aside_second_suspend: the first save not set aside");
    copy_rename(false);
    wait_flushed(h);
@@ -21666,7 +21905,7 @@ static void test_item_aside_second_suspend(void)
    CHECK(!holding("cfg/recovery", y1, 12),
          "aside_second_suspend: the first aside left after a newer one "
          "was made, or after its image landed");
-   CHECK(holding("cfg/recovery", y2, 12) == 1,
+   CHECK(holding("cfg/recovery", y2, 12) == 2,
          "aside_second_suspend: the second save not set aside");
    copy_rename(false);
    wait_flushed(h);
@@ -21730,13 +21969,15 @@ static void test_item_aside_two_handed(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* Each: the aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "two_handed: the first save not set aside");
    wram[1] = 3;
    memcpy(y2, image(), sizeof(y2));
-   CHECK(save_files() && holding("cfg/recovery", y2, 12) == 1,
+   CHECK(save_files() && holding("cfg/recovery", y2, 12) == 2,
          "two_handed: the second save not set aside");
-   CHECK(!holding("cfg/recovery", y1, 12),
+   /* Its lent file only */
+   CHECK(holding("cfg/recovery", y1, 12) == 1,
          "two_handed: the first aside left after a newer one was made");
    copy_rename(false);
    wait_worker_done(h);
@@ -21745,6 +21986,42 @@ static void test_item_aside_two_handed(void)
    CHECK(   event_save_files(true, false, false, true, NULL, NULL)
          && !holding("cfg/recovery", y2, 12),
          "two_handed: the second aside left once saved");
+   end_own_copy(h);
+}
+
+/* A save not synced hands its image to the worker in a lent file; a
+ * suspend of the same image is set aside in a file of its own, never
+ * a lent one. Once the worker has saved it the lent files are gone and
+ * the aside stays until the next save. */
+static void test_item_aside_after_lent(void)
+{
+   unsigned char y[12];
+   struct save_item_file *r;
+   autosave_t *h = hold_own_copy(false);
+   if (!h)
+      return;
+   r       = &save_item_files.files[0];
+   wram[1] = 2;
+   memcpy(y, image(), sizeof(y));
+   CHECK(     event_save_files(true, false, false, true, NULL, NULL)
+         && holding("cfg/recovery", y, 12) == 1
+         && !recovered_unlent(NULL, 0),
+         "aside_after_lent: the image not lent");
+   CHECK(     save_files() && r->handed_rec
+         && save_file_not_lent(r->handed_rec, r->file)
+         && recovered_unlent(NULL, 0) == 1
+         && recovered_unlent(y, 12) == 1,
+         "aside_after_lent: set aside in a lent file");
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(     holds(sav_path, y, 12) && r->handed_rec
+         && path_is_valid(r->handed_rec) && recovered() == 1
+         && holding("cfg/recovery", y, 12) == 1,
+         "aside_after_lent: not the aside alone once saved");
+   wram[1] = 4;
+   CHECK(     event_save_files(true, false, false, true, NULL, NULL)
+         && !r->handed_rec && !recovered(),
+         "aside_after_lent: the aside left once saved");
    end_own_copy(h);
 }
 
@@ -21758,12 +22035,13 @@ static void test_item_aside_newer_fails(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "newer_fails: the first save not set aside");
    wram[1] = 3;
    fail_writes_of("\x55\x03");
    save_files();
-   CHECK(holding("cfg/recovery", y1, 12) == 1,
+   CHECK(holding("cfg/recovery", y1, 12) == 2,
          "newer_fails: the first aside removed though no newer one "
          "was written");
    end_own_copy(h);
@@ -21778,11 +22056,12 @@ static void test_item_aside_waits_kept(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "waits_kept: the first save not set aside");
    wram[1] = 5;
    event_save_files(true, false, false, true, NULL, NULL);
-   CHECK(holding("cfg/recovery", y1, 12) == 1,
+   CHECK(holding("cfg/recovery", y1, 12) == 2,
          "waits_kept: removed while its image waited");
    end_own_copy(h);
 }
@@ -21798,7 +22077,8 @@ static void test_item_aside_then_keep(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "then_keep: the first save not set aside");
    snapshot_ready = false;
    wram[1]        = 3;
@@ -21836,7 +22116,8 @@ static void test_item_keep_aside_handed(void)
    CHECK(holding("cfg/recovery", t, 12) == 1,
          "keep_aside_handed: the image the save never got not set aside");
    snapshot_ready = true;
-   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+   /* The keep aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 2,
          "keep_aside_handed: the handed save not set aside");
    copy_rename(false);
    wait_worker_done(h);
@@ -21858,7 +22139,8 @@ static void test_item_aside_failed_torn(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "aside_failed_torn: the save not set aside");
    fail_writes_of("\x55\x02");
    copy_rename(false);
@@ -21891,7 +22173,8 @@ static void test_item_keep_aside_failed_torn(void)
          "keep_aside_failed_torn: the image the save never got not set "
          "aside");
    snapshot_ready = true;
-   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+   /* The keep aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 2,
          "keep_aside_failed_torn: the handed save not set aside");
    fail_writes_of("\x55\x03");
    copy_rename(false);
@@ -23500,7 +23783,8 @@ static void test_copy_job_handoff(void)
    CHECK(one_job(), "job_handoff: a second writer");
    wram[0] = 0x32;
    CHECK(save_files_now(), "job_handoff: the third save");
-   CHECK(     holds(srm_path, file, sizeof(file)) && !recovered()
+   CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1
          && notice_num == n, "job_handoff: written before its copy");
    copy_rename(false);
    jobs_done();
@@ -23630,6 +23914,8 @@ static void test_copy_made_after_held(void)
       wram[0] = 0x51;
       CHECK(!save_files_now() && one_job(),
             "made_after_held: a save after a failed copy not failed");
+      CHECK(event_save_files_held() && !event_save_files_in_memory(),
+            "made_after_held: a save after a failed copy not said held");
       jobs_done();
       CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
             && holding("cfg/recovery", image(), 12) == 1,
@@ -23638,6 +23924,8 @@ static void test_copy_made_after_held(void)
       wram[0] = 0x52;
       CHECK(!save_files_now() && one_job(),
             "made_after_held: the first save once copies work not failed");
+      CHECK(event_save_files_held() && !event_save_files_in_memory(),
+            "made_after_held: the first save once copies work not said held");
       jobs_done();
       CHECK(     holds(blk_srm, image(), 12)
             && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
@@ -23651,6 +23939,8 @@ static void test_copy_made_after_held(void)
       }
       CHECK(save_files_now() && one_job(),
             "made_after_held: a save once copied failed");
+      CHECK(!event_save_files_held(),
+            "made_after_held: a save once copied said held");
       if (pass)
       {
          wram[0] = 0x54;
@@ -23666,46 +23956,216 @@ static void test_copy_made_after_held(void)
    }
 }
 
-/* A save whose cut end goes to the worker making the file's cut copy
- * fails while the file's last copy failed. */
-static void test_cut_hand_failing(void)
+/* With nowhere to hold it, a save handed to a copy job after a failed
+ * copy, started or handed to it before it starts, is said only in
+ * memory, as the failed save was. */
+static void test_copy_failed_memory_said(void)
 {
-   unsigned char file[16];
+   unsigned char file[12], other[16];
    struct retro_save_item items[1];
-   autosave_t *h;
 
    start();
-   fill_bytes(file, sizeof(file), 0x20);
-   put(sav_path, file, sizeof(file));
-   items[0]       = buffer_item("a", sav_path);
-   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
    register_items(items, 1);
    event_load_save_files(false);
-   if (!(h = start_autosave(false)))
-      return;
-   copies_fail(true);
-   iram[0] = 0x76;
-   autosave_lock();
-   autosave_unlock();
-   wait_worker_done(h);
-   autosave_check();
-   wait_worker_done(h);
-   copies_fail(false);
-   copy_rename(true);
-   iram[0] = 0x77;
-   autosave_lock();
-   autosave_unlock();
-   wait_copy_held();
-   items[0].num_segments = 1;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   wram[0] = 1;
+   CHECK(     !save_files_now()
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "copy_failed_memory_said: the failed save not said only in memory");
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   wram[0] = 2;
+   CHECK(!save_files_now() && one_job(),
+         "copy_failed_memory_said: the next save not handed to a job");
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "copy_failed_memory_said: the next save not said only in memory");
+   wram[0] = 3;
+   CHECK(!save_files_now() && one_job(),
+         "copy_failed_memory_said: a save handed to the job not failed");
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "copy_failed_memory_said: a save handed to the job not said only "
+         "in memory");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(holds(blk_srm, other, sizeof(other)) && !recovered(),
+         "copy_failed_memory_said: written or held");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   block_copies(false);
+   wram[0] = 4;
+   CHECK(save_files() && holds(blk_srm, image(), 12),
+         "copy_failed_memory_said: not written once copies work");
+}
+
+/* A synced save handed to a copy job not yet started fails while the
+ * file's last copy failed and held nothing (no recovery folder). Its
+ * insurance aside goes beside the save: said held, not only in memory,
+ * and gone once the job writes it. */
+static void test_handed_aside_said_held(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
    register_items(items, 1);
-   iram[0] = 0x78;
-   CHECK(!save_files_now(),
-         "cut_hand_failing: a save handed to the worker's cut copy after "
-         "a failed copy not failed");
-   copy_rename(false);
-   wait_worker_done(h);
-   CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
-   autosave_deinit();
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   wram[0] = 1;
+   CHECK(     !save_files_now()
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "handed_aside_said_held: the failed save not said only in memory");
+   block_copies(false);
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   wram[0] = 2;
+   CHECK(!save_files_now() && one_job(),
+         "handed_aside_said_held: the next save not handed to a job");
+   wram[0] = 3;
+   CHECK(     !save_files() && one_job()
+         && holding(BLK "/backups", image(), 12) == 1,
+         "handed_aside_said_held: a synced save handed to the job not "
+         "failed, or not set aside");
+   CHECK(event_save_files_held() && !event_save_files_in_memory(),
+         "handed_aside_said_held: set aside, but said only in memory");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(     holds(blk_srm, image(), 12) && !recovered()
+         && copies(BLK "/backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && !holding(BLK "/backups", image(), 12),
+         "handed_aside_said_held: not written, or still set aside");
+}
+
+/* A save whose cut end goes to the worker making the file's cut copy
+ * fails while the file's last copy failed. That copy held nothing: the
+ * save is said held while its own lent file is (pass 0), and only in
+ * memory with nowhere to lend it (pass 1). Pass 2: with both of the
+ * worker's slots full, the slot filled last holds the same bytes in its
+ * lent file, so the save is said held, its own lent file dropped; pass
+ * 4: that slot has no lent file, only in memory. Pass 3: a newer image
+ * the full slots refuse goes to a recovery file, its lent file, and is
+ * said only in memory, as a refused flush is. */
+static void test_cut_hand_failing(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      unsigned char file[16];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x20);
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      copies_fail(true);
+      iram[0] = 0x76;
+      autosave_lock();
+      autosave_unlock();
+      wait_worker_done(h);
+      autosave_check();
+      wait_worker_done(h);
+      copies_fail(false);
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      items[0].num_segments = 1;
+      register_items(items, 1);
+      if (pass == 1 || pass == 4)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
+               "as_core");
+      iram[0] = 0x78;
+      CHECK(!save_files_now(),
+            "cut_hand_failing: a save handed to the worker's cut copy "
+            "after a failed copy not failed");
+      if (pass == 1 || pass == 4)
+         CHECK(event_save_files_in_memory() && !event_save_files_held(),
+               "cut_hand_failing: a save handed to the worker's cut copy "
+               "with no lent file not said only in memory");
+      else
+         CHECK(event_save_files_held() && !event_save_files_in_memory(),
+               "cut_hand_failing: a save handed to the worker's cut copy "
+               "in its lent file not said held");
+      if (pass == 2)
+      {
+         iram[0] = 0x79;
+         CHECK(!save_files_now() && event_save_files_held(),
+               "cut_hand_failing: a second save handed to the worker's cut "
+               "copy not said held");
+         iram[0] = 0x7a;
+         CHECK(!save_files_now(),
+               "cut_hand_failing: a save the worker's full slots dropped "
+               "not failed");
+         CHECK(event_save_files_held() && !event_save_files_in_memory(),
+               "cut_hand_failing: a save a full slot's lent file holds "
+               "not said held");
+      }
+      if (pass == 4)
+      {
+         iram[0] = 0x79;
+         CHECK(     !save_files_now() && event_save_files_in_memory()
+               && !event_save_files_held(),
+               "cut_hand_failing: a second save with no lent file not said "
+               "only in memory");
+         save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
+               "as_core");
+         iram[0] = 0x7a;
+         CHECK(!save_files_now(),
+               "cut_hand_failing: a save the worker's full slots took "
+               "without a lent file not failed");
+         CHECK(event_save_files_in_memory() && !event_save_files_held(),
+               "cut_hand_failing: a save its own lent file was dropped for "
+               "a slot with none not said only in memory");
+      }
+      if (pass == 3)
+      {
+         wram[0] = 0x79;
+         CHECK(!save_files_now() && event_save_files_held(),
+               "cut_hand_failing: a newer second save not said held");
+         wram[0] = 0x7a;
+         CHECK(!save_files_now(),
+               "cut_hand_failing: a save the worker's full slots refused "
+               "not failed");
+         /* The slots' two lent files live */
+         CHECK(     event_save_files_in_memory() && !event_save_files_held()
+               && recovered_unlent(NULL, 0) == 1
+               && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "cut_hand_failing: a save the worker's full slots refused "
+               "not kept in its lent file, named once");
+      }
+      save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+      copy_rename(false);
+      wait_worker_done(h);
+      if (pass >= 2)
+      {
+         CHECK(save_files_now(),
+               "cut_hand_failing: the dropped save not handed once copied");
+         wait_worker_done(h);
+      }
+      CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
+      autosave_deinit();
+   }
 }
 
 /* A save handed to an item's live worker (pass 0) or to its retired
@@ -23744,6 +24204,8 @@ static void test_copy_failed_hands_writer(void)
          CHECK(!save_unsynced(),
                "hands_writer: a save handed to its worker after a failed "
                "copy not failed");
+         CHECK(event_save_files_held(),
+               "hands_writer: a save handed to its worker not said held");
          wait_worker_done(h);
          autosave_check();
          wait_worker_done(h);
@@ -23753,6 +24215,9 @@ static void test_copy_failed_hands_writer(void)
          CHECK(!save_files(),
                "hands_writer: a synced save its worker writes after a "
                "failed copy not failed");
+         CHECK(event_save_files_held(),
+               "hands_writer: a synced save its worker writes not said "
+               "held");
          wait_worker_done(h);
          autosave_check();
          wait_worker_done(h);
@@ -23787,6 +24252,9 @@ static void test_copy_failed_hands_writer(void)
       CHECK(!save_files_now() && autosave_state.num_retired == 1,
             "hands_writer: a save handed to its retired writer after a "
             "failed copy not failed");
+      CHECK(event_save_files_held(),
+            "hands_writer: a save handed to its retired writer not said "
+            "held");
       copy_rename(false);
       retired_gone();
       CHECK(     holds(srm_path, image(), 12)
@@ -24074,6 +24542,7 @@ static void test_worker_held(void)
          memset(iram, 0, sizeof(iram));
          memset(card, 0, sizeof(card));
       }
+      retro_atomic_store_release_int(&worker_unsynced, 0);
       block_copies(true);
       for (k = 1; k < 4; k++)
       {
@@ -24099,6 +24568,9 @@ static void test_worker_held(void)
                ? "worker_held: not held, or not named"
                : "worker_held: piled up, or named again");
       }
+      /* The held file stands in for the synced lent file it drops */
+      CHECK(!retro_atomic_load_acquire_int(&worker_unsynced),
+            "worker_held: the held file rewritten unsynced");
       block_copies(false);
       wram[0] = 9;
       save_unsynced();
@@ -24382,14 +24854,16 @@ static void test_handed_aside(void)
       wram[0] = 0x31;
       CHECK(save_files(), "handed_aside: the synced save failed");
       r = &save_item_files.files[0];
-      CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 1,
+      /* A job's: and the hand's lent file */
+      CHECK(     r->handed_rec
+            && holding("cfg/recovery", image(), 12) == 1u + (pass < 3),
             "handed_aside: not set aside on return");
       strlcpy(rec, r->handed_rec ? r->handed_rec : "", sizeof(rec));
       if (pass == 2)
       {
          wram[0] = 0x32;
          CHECK(     save_files() && r->handed_rec && !path_is_valid(rec)
-               && holding("cfg/recovery", image(), 12) == 1,
+               && holding("cfg/recovery", image(), 12) == 2,
                "handed_aside: the older aside kept");
          if (r->handed_rec)
             strlcpy(rec, r->handed_rec, sizeof(rec));
@@ -24431,6 +24905,10 @@ static void test_state_load_job_recovered(void)
       struct save_file *f;
 
       start();
+      /* Hooked before any writer runs: it counts recovery syncs */
+      open_hooked = true;
+      rename_vfs();
+      retro_atomic_store_release_int(&recovery_syncs, 0);
       path_mkdir(BLK);
       block_copies(true);
       blanked_item(blk_srm, file, sizeof(file));
@@ -24448,6 +24926,8 @@ static void test_state_load_job_recovered(void)
                "job_recovered: not put back");
       }
       jobs_done();
+      CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+            "job_recovered: the lent file kept unsynced");
       f = save_file_at(blk_srm);
       CHECK(     holds(blk_srm, file, sizeof(file))
             && recovered() == 1
@@ -24610,7 +25090,8 @@ static void test_handed_aside_unsynced(void)
    wram[0] = 0x31;
    CHECK(save_files(), "aside_unsynced: the synced save failed");
    r = &save_item_files.files[0];
-   CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 1,
+   /* And the hand's lent file */
+   CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 2,
          "aside_unsynced: not set aside on return");
    strlcpy(rec, r->handed_rec ? r->handed_rec : "", sizeof(rec));
    copy_rename(false);
@@ -24857,7 +25338,9 @@ static void test_state_load_job_later(void)
       CHECK(     !memcmp(image(), n ? (n == 1 ? older : newest) : pre,
                   sizeof(pre)),
             "job_later: not the flush's image put back");
-      CHECK(     !recovered() && notice_num == told,
+      /* Only the job's own image's lent file */
+      CHECK(     recovered() == 1 && holding("cfg/recovery", pre, 12) == 1
+            && notice_num == told,
             "job_later: a busy job's image recovered or told");
    }
    copy_rename(false);
@@ -24971,6 +25454,66 @@ static void test_job_later_copy_failed(void)
          && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
          "later_copy_failed: the waiting image not recovered and named "
          "once");
+}
+
+/* Two state loads within a copy job's run: the image waiting in its
+ * later slot has no lent file. Pass 0: both images' copies fail; the
+ * first's lent file goes and the later image is recovered in a file of
+ * its own, named once. Pass 1: a third load while the later image is
+ * written waits for its turn, then is written; no file is left and
+ * nothing is told. */
+static void test_job_later_lent(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12], pre[12], newer[12], newest[12];
+
+      start();
+      blanked_item(srm_path, file, sizeof(file));
+      memcpy(pre, image(), sizeof(pre));
+      copy_rename(true);
+      event_flush_save_items(true, false, bsl);
+      CHECK(one_job(), "job_later_lent: no job");
+      wait_copy_held();
+      wram[0] = 0x72;
+      memcpy(newer, image(), sizeof(newer));
+      event_flush_save_items(true, false, bsl);
+      /* Only the job's own image's lent file */
+      CHECK(     one_job() && autosave_state.retired[0]->later
+            && recovered() == 1 && holding("cfg/recovery", pre, 12) == 1,
+            "job_later_lent: the second load's image not waiting, or lent");
+      if (!pass)
+      {
+         copies_fail(true);
+         copy_rename(false);
+         jobs_done();
+         copies_fail(false);
+         CHECK(     !autosave_state.num_retired && holds(srm_path, file, 12)
+               && recovered() == 1
+               && holding("cfg/recovery", newer, 12) == 1
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+               && notice_num == 1,
+               "job_later_lent: the first image's lent file left, or the "
+               "later one not recovered once");
+         continue;
+      }
+      worker_rename(srm_path, 3);
+      copy_rename(false);
+      wait_rename_held();
+      wram[0] = 0x73;
+      memcpy(newest, image(), sizeof(newest));
+      event_flush_save_items(true, false, bsl);
+      CHECK(     one_job() && holds(srm_path, pre, 12) && !recovered(),
+            "job_later_lent: the third load's image not waiting, or lent "
+            "with no copy owed");
+      worker_rename(NULL, 0);
+      jobs_done();
+      CHECK(     !autosave_state.num_retired && holds(srm_path, newest, 12)
+            && !recovered() && !notice_num,
+            "job_later_lent: a file left, or told, once the newest landed");
+   }
 }
 
 /* A state load while the game saves, a copy job's later slot holding
@@ -25761,7 +26304,7 @@ static void test_cut_after_handed(void)
       if (!pass)
       {
          CHECK(     one_job() && holds(srm_path, file, sizeof(file))
-               && !recovered(), "cut_after_handed: handed past the cut");
+               && recovered() == 1, "cut_after_handed: handed past the cut");
          retro_atomic_store_release_int(&worker_rename_mode, 0);
          jobs_done();
          worker_rename(NULL, 0);
@@ -25821,7 +26364,8 @@ static void test_handed_twice_keeps_copy(void)
    CHECK(     save_files_now() && one_job()
          && save_item_files.num_orphans == 1,
          "handed_twice: the second save");
-   CHECK(holds(srm_path, file, sizeof(file)) && !recovered(),
+   CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1,
          "handed_twice: written before its copies");
    copy_rename(false);
    jobs_done();
@@ -26031,11 +26575,13 @@ static sthread_t *close_at_join(void)
  * named once, unless one holds it: the job's own image (1) or one
  * handed to it (2), the memory changed since; the job's write failed,
  * its image recovered (3); a synced save handed to the job, set aside
- * until the final write saves it (4). */
+ * until the final write saves it (4). Pass 5: the job's copy fails, its
+ * lent file the held file; a newer image saved, the memory back to the
+ * held one by the close: that file holds it, so no aside. */
 static void test_close_join_copies(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 5; pass++)
+   for (pass = 0; pass < 6; pass++)
    {
       unsigned char file[12];
       unsigned char put_by_job[12];
@@ -26061,21 +26607,65 @@ static void test_close_join_copies(void)
       if (pass == 4)
       {
          wram[0] = 0x51;
-         CHECK(save_files() && one_job() && recovered() == 1,
+         /* The aside and the hand's lent file */
+         CHECK(save_files() && one_job() && recovered() == 2,
                "close_join: a synced hand not set aside");
       }
       memcpy(put_by_job, image(), sizeof(put_by_job));
       memcpy(kept, pass == 3 ? file : put_by_job, sizeof(kept));
+      if (pass == 5)
+      {
+         char lent[PATH_MAX_LENGTH];
+         unsigned char newer[12];
+         lent[0] = '\0';
+         CHECK(     copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, lent,
+                     sizeof(lent)) == 1
+               && holds(lent, put_by_job, 12),
+               "close_join: the job's image not lent");
+         copies_fail(true);
+         copy_rename(false);
+         jobs_done();
+         copies_fail(false);
+         CHECK(     !autosave_state.num_retired && holds(srm_path, file, 12)
+               && recovered() == 1 && holds(lent, put_by_job, 12)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "close_join: the job's image not held in its lent file");
+         wram[1] = 0x52;
+         memcpy(newer, image(), sizeof(newer));
+         CHECK(save_files(), "close_join: the newer image's save failed");
+         jobs_done();
+         CHECK(     holds(srm_path, newer, 12)
+               && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+               "close_join: the newer image not copied, then written");
+         /* The memory back to the held image */
+         wram[1]        = put_by_job[1];
+         snapshot_ready = false;
+         autosave_deinit();
+         close_items();
+         CHECK(     holds(srm_path, newer, 12) && logged('I', KEPT) == 1
+               && recovered() == 1 && holds(lent, put_by_job, 12)
+               && !notices(MSG_SAVE_RECOVERY_NEWER)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+               && notice_num == n + 1 && !errors(),
+               "close_join: the memory set aside though the held file "
+               "holds it");
+         event_save_items_deinit();
+         continue;
+      }
       snapshot_ready = !pass;
       if (pass < 3)
          wram[1] = 0x52;
       if (pass == 3)
          worker_rename(srm_path, 1);
+      retro_atomic_store_release_int(&recovery_syncs, 0);
       t = close_at_join();
       autosave_deinit();
       CHECK(     !autosave_state.num_retired && holds(srm_path, kept, 12)
             && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
             "close_join: the job's image not landed at the join");
+      CHECK(     pass != 3
+            || retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+            "close_join: the job's kept lent file not synced");
       CHECK(save_files(), "close_join: the close's save failed");
       CHECK(holds(srm_path, pass ? kept : image(), 12),
             pass ? "close_join: the settled image not kept"
@@ -26089,15 +26679,17 @@ static void test_close_join_copies(void)
       worker_rename(NULL, 0);
       sthread_join(t);
       jobs_done();
+      /* Pass 3's recovery file is the job's lent file, kept */
       CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
             && holding(BACKUPS, file, sizeof(file)) == 1
-            &&    copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
-               == 1u + (pass == 3)
-            && holding(BACKUPS, put_by_job, 12) == (pass == 3)
+            && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+            && !holding(BACKUPS, put_by_job, 12)
+            && holding("cfg/recovery", put_by_job, 12) == (pass == 3)
             && !errors(),
             "close_join: copied twice, or the job's image not recovered");
-      CHECK(     recovered() == (aside ? 1u : 0u)
-            && holding("cfg/recovery", image(), 12) == (aside ? 1u : 0u)
+      CHECK(     recovered() == (aside || pass == 3 ? 1u : 0u)
+            &&    holding("cfg/recovery", image(), 12)
+               == (aside || pass == 3 ? 1u : 0u)
             && notices(MSG_SAVE_RECOVERY_NEWER) == (aside ? 1u : 0u)
             && notices(MSG_SAVE_WRITE_RECOVERED) == (pass == 3)
             && notice_num == n + (aside || pass == 3),
@@ -26136,7 +26728,8 @@ static void test_close_job_aside_told(void)
       wait_copy_held();
       wram[0] = 0x51;
       memcpy(put_by_job, image(), sizeof(put_by_job));
-      CHECK(save_files() && one_job() && recovered() == 1,
+      /* The aside and the hand's lent file */
+      CHECK(save_files() && one_job() && recovered() == 2,
             "job_aside_told: a synced hand not set aside");
       if (pass == 2)
       {
@@ -26450,6 +27043,245 @@ static void test_given_back_close(void)
          "given_back_close: a copy missing or twice, or recovered");
 }
 
+/* A copy job's image, and a newer one a second save hands it, each on
+ * disk in a new lent file while the copy is made, the older deleted
+ * as the newer takes its place. Pass 0: the last deleted once
+ * written. Pass 1: the copy fails; the lent file is the recovery
+ * file, named once, and a later job's lent file is a new one, so the
+ * named file stays. */
+static void test_job_lent_file(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      unsigned char first[12];
+      bool main = false;
+      unsigned n;
+
+      start();
+      blanked_item(srm_path, file, sizeof(file));
+      memcpy(first, image(), sizeof(first));
+      copy_rename(true);
+      CHECK(save_files_copy_held(&main) && !main && one_job(),
+            "job_lent: no job");
+      wait_copy_held();
+      CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
+            && holding("cfg/recovery", first, 12) == 1,
+            "job_lent: the image not on disk while its copy is made");
+      n       = notice_num;
+      wram[0] = 0x52;
+      CHECK(save_files_now() && one_job(), "job_lent: not handed");
+      CHECK(     recovered() == 1 && !holding("cfg/recovery", first, 12)
+            && holding("cfg/recovery", image(), 12) == 1,
+            "job_lent: the newer image not on disk, or the older kept");
+      if (pass)
+         copies_fail(true);
+      copy_rename(false);
+      if (!pass && one_job())
+      {
+         sthread_join(autosave_state.retired[0]->thread);
+         autosave_state.retired[0]->thread = NULL;
+         CHECK(holds(srm_path, image(), 12) && !recovered(),
+               "job_lent: a lent file left until the reap");
+      }
+      jobs_done();
+      copies_fail(false);
+      if (!pass)
+      {
+         CHECK(     holds(srm_path, image(), 12) && !recovered()
+               && notice_num == n,
+               "job_lent: a lent file left after its image was written");
+         continue;
+      }
+      CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "job_lent: the lent file not kept and named once");
+      CHECK(!save_files_now() && one_job(), "job_lent: copy not owed again");
+      jobs_done();
+      CHECK(     holds(srm_path, image(), 12) && recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1,
+            "job_lent: the named recovery file deleted as a lent one");
+   }
+}
+
+/* A save of the files handed to an item's worker held in the cut copy
+ * its write owes: the image, with the end it drops once copied, on
+ * disk until written. Pass 0: deleted once written; pass 1: the write
+ * fails after the cut copy, so the image less its end goes to a
+ * recovery file of its own, named once, and the lent file is deleted;
+ * pass 2: the close joins the worker, which writes it, and it is
+ * deleted; pass 3: as pass 1, but no file of its own can be made, so
+ * the lent file, end and all, is the recovery file, named once. */
+static void test_worker_lent_file(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[16];
+      unsigned char whole[16];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x20);
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      iram[0] = 0x78;
+      if (pass == 3)
+         wram[0] = 0x5a;
+      memcpy(whole, image(), 12);
+      memcpy(whole + 12, file + 12, 4);
+      CHECK(     save_files_now() && holds(sav_path, file, 16)
+            && recovered() == 1 && holding("cfg/recovery", whole, 16) == 1,
+            "worker_lent: the image and its end not on disk");
+      if (pass == 1 || pass == 3)
+         worker_rename(sav_path, 1);
+      /* Every write of the image fails, its recovery files' too */
+      if (pass == 3)
+         fail_writes_of("\x5a");
+      retro_atomic_store_release_int(&recovery_syncs, 0);
+      if (pass == 2)
+      {
+         sthread_t *t = sthread_create(release_copy, NULL);
+         autosave_deinit();
+         sthread_join(t);
+      }
+      else
+      {
+         copy_rename(false);
+         wait_worker_done(h);
+         worker_rename(NULL, 0);
+         autosave_deinit();
+         fail_writes_of(NULL);
+      }
+      if (pass == 3)
+      {
+         CHECK(     holds(sav_path, file, 16) && recovered() == 1
+               && holding("cfg/recovery", whole, 16) == 1
+               && !holding(BACKUPS, image(), 12)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+               && !notices(MSG_SAVE_WRITE_FAILED),
+               "worker_lent: the lent file not kept as the recovery file "
+               "and named once when no other could be made");
+         CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+               "worker_lent: the kept lent file not synced");
+         continue;
+      }
+      if (pass == 1)
+      {
+         CHECK(     holds(sav_path, file, 16) && !recovered()
+               && holding(BACKUPS, image(), 12) == 1
+               && !holding(BACKUPS, whole, 16)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "worker_lent: the image less its end not recovered and "
+               "named once, or its lent file left");
+         continue;
+      }
+      CHECK(     holds(sav_path, image(), 12) && !recovered()
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            pass
+            ? "worker_lent: a lent file left after the close"
+            : "worker_lent: a lent file left after its image was written");
+   }
+}
+
+/* An item's live worker given an unsynced save's image whose copy
+ * fails holds it as a copy job does: its lent file becomes
+ * the file's held file (pass 0, a blanked save's first), or the
+ * image replaces what the main thread held there (pass 1); later
+ * failures replace it, named once. Pass 2: two items' workers fail in
+ * one save, one notice. */
+static void test_worker_lent_held(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char file[12], other[20], cfile[6];
+      struct retro_save_item items[2];
+      autosave_t *h;
+      autosave_t *h2 = NULL;
+      unsigned n     = pass == 2 ? 2 : 1;
+      unsigned k;
+
+      start();
+      path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0xb0);
+      fill_bytes(other, sizeof(other), 0xd0);
+      fill_bytes(cfile, sizeof(cfile), 0x60);
+      put(blk_srm, file, sizeof(file));
+      put(blk_flash, cfile, sizeof(cfile));
+      items[0] = buffer_item("srm", blk_srm);
+      items[1] = card_item("card", blk_flash);
+      register_items(items, n);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (n == 2)
+      {
+         if (!(h2 = save_item_files.files[1].autosave))
+         {
+            CHECK(0, "worker_lent_held: no second worker");
+            autosave_deinit();
+            return;
+         }
+         wait_requested(h2);
+         h2->interval = 0;
+      }
+      if (pass == 1)
+         put(blk_srm, other, sizeof(other));
+      else
+      {
+         memset(wram, 0, sizeof(wram));
+         memset(iram, 0, sizeof(iram));
+         memset(card, 0, sizeof(card));
+      }
+      block_copies(true);
+      for (k = 1; k < 4; k++)
+      {
+         wram[0] = (unsigned char)(k - 1);
+         card[0] = (unsigned char)(k - 1);
+         save_unsynced();
+         wait_worker_done(h);
+         if (h2)
+            wait_worker_done(h2);
+         autosave_check();
+         wait_worker_done(h);
+         if (h2)
+            wait_worker_done(h2);
+         CHECK(     recovered() == n
+               && holding("cfg/recovery", image(), 12) == 1
+               && (n == 1 || holding("cfg/recovery", card, sizeof(card))
+                  == 1)
+               && notices(n == 2 ? MSG_SAVES_WRITE_RECOVERED
+                  : MSG_SAVE_WRITE_RECOVERED) == 1
+               && (n == 1 || !notices(MSG_SAVE_WRITE_RECOVERED))
+               && !notices(MSG_SAVE_BACKUP_FAILED),
+               k == 1
+               ? "worker_lent_held: not held, or not named"
+               : "worker_lent_held: piled up, or named again");
+      }
+      block_copies(false);
+      wram[0] = 9;
+      save_unsynced();
+      wait_worker_done(h);
+      CHECK(holds(blk_srm, image(), 12),
+            "worker_lent_held: not written once copied");
+      autosave_deinit();
+   }
+}
+
 #endif
 
 int main(void)
@@ -26458,6 +27290,7 @@ int main(void)
 #ifdef HAVE_THREADS
    if (!retro_eventcount_init(&wait_ec))
       return 2;
+   main_thread_id = sthread_get_current_thread_id();
 #endif
    strlcpy(cwd, ".", sizeof(cwd));
    path_resolve_realpath(cwd, sizeof(cwd), false);
@@ -26848,6 +27681,8 @@ int main(void)
    test_flush_aside_paid_same();
    test_flush_aside_no_name();
    test_flush_aside_newer_fails();
+   test_flush_aside_lent();
+   test_flush_aside_lent_no_name();
    test_type_record_leaves();
    test_state_load_backs_up_item_retired();
    test_snapshot_close();
@@ -26867,6 +27702,7 @@ int main(void)
    test_state_load_copying_refused();
    test_state_load_copying_kept_end();
    test_state_load_unpaid_synced();
+   test_worker_aside_said_held();
    test_state_load_unpaid_synced_told();
    test_item_aside_retired_landed();
    test_state_load_unpaid_retired();
@@ -26874,6 +27710,7 @@ int main(void)
    test_item_keep_aside_kept();
    test_item_aside_second_suspend();
    test_item_aside_two_handed();
+   test_item_aside_after_lent();
    test_item_aside_newer_fails();
    test_item_aside_waits_kept();
    test_item_aside_then_keep();
@@ -26920,8 +27757,10 @@ int main(void)
    test_copy_job_done();
    test_copy_job_held();
    test_copy_made_after_held();
+   test_copy_failed_memory_said();
    test_copy_failed_hands_writer();
    test_cut_hand_failing();
+   test_handed_aside_said_held();
    test_copy_jobs_held_one_notice();
    test_close_joins_copy();
    test_copy_job_start_fails();
@@ -26944,6 +27783,7 @@ int main(void)
    test_state_load_job_later();
    test_replay_job_later();
    test_job_later_copy_failed();
+   test_job_later_lent();
    test_job_later_put_back();
    test_type_change_job_later();
    test_refused_lent_to_job();
@@ -26969,6 +27809,9 @@ int main(void)
    test_close_job_refused();
    test_close_orphan_and_record_owe_copy();
    test_given_back_close();
+   test_job_lent_file();
+   test_worker_lent_file();
+   test_worker_lent_held();
 #endif
 
    save_items_clear();
