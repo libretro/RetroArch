@@ -28347,6 +28347,45 @@ static void test_worker_lent_held(void)
    }
 }
 
+/* A departed item's file, as cloud sync asks, while a copy job writes
+ * its last image: owned through the job, then through the departed
+ * image until a save writes it, and not after. */
+static void test_job_file_owned(void)
+{
+   unsigned char file[12];
+   char newest[PATH_MAX_LENGTH];
+   bool main = false;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(),
+         "job_owned: no copy job");
+   wait_copy_held();
+   register_items(NULL, 0);
+   CHECK(one_job() && content_savefile_is_live(srm_path),
+         "job_owned: not owned while its job writes it");
+   /* A save meanwhile: the departed image waits behind the job */
+   CHECK(     !save_files_copy_held(&main) && !main
+         && event_save_files_in_memory() && !event_save_files_held()
+         && save_item_files.num_orphans == 1 && one_job(),
+         "job_owned: a save meanwhile not false, or not said only in memory");
+   copy_rename(false);
+   jobs_done();
+   CHECK(     !autosave_state.num_retired
+         && save_item_files.num_orphans == 1
+         && content_savefile_is_live(srm_path),
+         "job_owned: not owned once the job is freed, its image unsaved");
+   CHECK(     save_files_now() && !save_item_files.num_orphans
+         && !content_savefile_is_live(srm_path),
+         "job_owned: owned once the departed image is written");
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, newest, sizeof(newest))
+               == 1
+         && holds(newest, file, sizeof(file)) && !recovered(),
+         "job_owned: not written, or not copied once");
+}
+
 #endif
 
 int main(void)
@@ -28887,6 +28926,7 @@ int main(void)
    test_job_lent_file();
    test_worker_lent_file();
    test_worker_lent_held();
+   test_job_file_owned();
 #endif
 
    save_items_clear();
