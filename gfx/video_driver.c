@@ -5335,6 +5335,7 @@ void video_driver_clear_views(void)
    video_st->views_layout_valid = false;
    video_st->views_presented    = false;
    video_st->views_fallback     = false;
+   video_st->views_images_arranged = false;
    /* Without the core's defaults or its arrangement */
    if (settings)
    {
@@ -5435,8 +5436,10 @@ static VIDEO_NOINLINE unsigned video_driver_screens_insets(
       memset(&map, 0, sizeof(map));
       map.num_screens = video_st->views_core.num_screens;
       map.viewless    = video_st->views_core.viewless;
+      map.image       = video_st->views_core.image;
       video_screen_prefs_arrange(video_st->screens_resolved,
-            video_st->screens_defaults, &video_st->views_screens, &map);
+            video_st->screens_defaults, &video_st->views_screens,
+            video_st->views_images_arranged, &map);
       return map.over;
    }
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
@@ -5609,6 +5612,18 @@ int video_driver_screen_shown_stamp(unsigned screen)
          &video_driver_st.screens_shown_box[screen].seq);
 }
 
+/* STATUS_SCREENS and STATUS_IMAGES for a context with VIDEO_VIEWS and
+ * @flags. Not while the core is turned: UPRIGHT is not drawn. */
+static unsigned video_driver_views_screens_status(
+      const video_driver_state_t *video_st, uint32_t flags)
+{
+   if (     BIT32_GET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK)
+         || runloop_state_get_ptr()->system.rotation)
+      return 0;
+   return RETRO_VIDEO_VIEWS_STATUS_SCREENS
+      | (video_st->views_images ? RETRO_VIDEO_VIEWS_STATUS_IMAGES : 0);
+}
+
 unsigned video_driver_views_status(void)
 {
    gfx_ctx_flags_t flags;
@@ -5628,11 +5643,8 @@ unsigned video_driver_views_status(void)
    video_context_driver_get_flags(&flags);
    if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS))
    {
-      status |= RETRO_VIDEO_VIEWS_STATUS_PRESENTS;
-      /* Not while the core is turned: UPRIGHT is not drawn */
-      if (     !BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK)
-            && !runloop_state_get_ptr()->system.rotation)
-         status |= RETRO_VIDEO_VIEWS_STATUS_SCREENS;
+      status |= RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+         | video_driver_views_screens_status(&video_driver_st, flags.flags);
       /* A display of the driver's own per eye shows both while the
        * driver says so (the 3DS's 3D slider); a headset whatever the
        * window's mode. */
@@ -6912,7 +6924,8 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       core->viewless = map->viewless;
    }
    video_screen_prefs_arrange(video_st->screens_resolved,
-         video_st->screens_defaults, &video_st->views_screens, core);
+         video_st->screens_defaults, &video_st->views_screens,
+         video_st->views_images_arranged, core);
    drawn = ((1u << core->num_screens) - 1u)
          & ~(core->viewless | core->left_out | core->blank);
    /* The frame repeated has no pixels for a screen it did not draw */
@@ -7027,7 +7040,12 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
       arranged = true;
    }
    if (arranged)
+   {
+      /* STATUS_IMAGES, as video_driver_views_status() has it */
+      video_st->views_images_arranged = (video_driver_views_screens_status(
+               video_st, flags.flags) & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0;
       video_driver_views_arrange(video_st, map, repeat);
+   }
 #ifdef HAVE_VIDEO_WINDOWS
    if (!redraw)
       video_driver_screens_route(video_st, presented);
@@ -11525,6 +11543,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
       video_st->max_geometry_capacity = 0;
       video_st->max_geometry_format = video_st->pix_fmt;
+      video_st->views_images        = driver->views_images;
       if (     driver->max_geometry_in_place
             && !video_driver_is_hw_context()
 #ifdef HAVE_VIDEO_FILTER
