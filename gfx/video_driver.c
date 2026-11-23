@@ -7001,13 +7001,18 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
    bool windows = false;
    video_views_map_t *core = &video_st->views_core;
    const video_views_map_t *laid = core;
+   const video_views_map_t *frame = &video_st->views_frame;
 #ifdef HAVE_THREADS
    /* A Win32 window drag has the video thread redraw the cached frame
     * beside the main thread, whose state this is: it lays out what was
     * last presented and writes none of it. */
    redraw      = video_thread_is_video_thread();
    if (redraw)
-      laid     = &video_driver_views_redraw(video_st)->core;
+   {
+      const video_views_redraw_t *rd = video_driver_views_redraw(video_st);
+      laid     = &rd->core;
+      frame    = &rd->frame;
+   }
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
    windows     = settings->bools.video_windows_enable;
@@ -7108,7 +7113,16 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
             | video_info->windows->plan.hidden_mask) : 0;
       /* Laid out from the core's own map: a CPU filter's scaling must
        * not change a view's shape. The indices match the scaled map. */
-      video_info->views = video_st->views_frame;
+      video_info->views = *frame;
+      /* Images the box names: alive while it names them */
+      if (redraw)
+      {
+         memcpy(video_info->views.image_tex, laid->image_tex,
+               sizeof(laid->image_tex));
+         memcpy(video_info->views.image_gen, laid->image_gen,
+               sizeof(laid->image_gen));
+         video_info->views.nearest = laid->nearest;
+      }
 #ifdef HAVE_OPENXR
       /* An accepted tracked map's eyes, while the headset tracks. */
       if (     !redraw && vr_saved_valid
