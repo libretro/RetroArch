@@ -1835,7 +1835,7 @@ static void backup_deep(void)
    strcpy(game + 104, ".srm");
    fill_pathname_join(path, dir, game, sizeof(path));
    CHECK(save_backups_recover(s, sizeof(s), path, "r1", 2, true));
-   CHECK(save_backups_find_recovery(t, sizeof(t), path, INT64_MIN));
+   CHECK(save_backups_find_mine(t, sizeof(t), path, INT64_MIN, NULL, NULL));
    CHECK(*s && same_path(s, t));
    /* a newer one beside it, whole: the cut's prefix and Q */
    strlcpy(u, s, sizeof(u));
@@ -1847,7 +1847,8 @@ static void backup_deep(void)
       *q   = 'Q';
       r[8] = '1';
       put(u, "r1");
-      CHECK(save_backups_find_recovery(t, sizeof(t), path, INT64_MIN));
+      CHECK(save_backups_find_mine(t, sizeof(t), path, INT64_MIN, NULL,
+            NULL));
       CHECK(*s && same_path(s, t));
    }
 }
@@ -2213,8 +2214,8 @@ static void recovery_newest_tie(void)
    }
    for (i = 8; i-- > 1;)
    {
-      CHECK(save_backups_find_recovery(s, sizeof(s), ROOT "/tie/Game.srm",
-            INT64_MIN));
+      CHECK(save_backups_find_mine(s, sizeof(s), ROOT "/tie/Game.srm",
+            INT64_MIN, NULL, NULL));
       snprintf(name, sizeof(name),
             ROOT "/tie/backups/Game - 2026-11-03 14-30-00 - %04u-kqmz - Snes9x - unsaved.srm",
             i + 1);
@@ -2232,13 +2233,13 @@ static void recovery_newest_tie(void)
    for (i = 0; i < 8; i++)
    {
       CHECK(path_set_mtime(made[i], t + 100 + i));
-      CHECK(save_backups_find_recovery(s, sizeof(s), ROOT "/tie2/Game.srm",
-            INT64_MIN));
+      CHECK(save_backups_find_mine(s, sizeof(s), ROOT "/tie2/Game.srm",
+            INT64_MIN, NULL, NULL));
       CHECK(same_path(s, made[i]));
    }
    /* not newer than @mtime on a tie */
-   CHECK(!save_backups_find_recovery(s, sizeof(s), ROOT "/tie2/Game.srm",
-         t + 107));
+   CHECK(!save_backups_find_mine(s, sizeof(s), ROOT "/tie2/Game.srm",
+         t + 107, NULL, NULL));
 }
 
 /* Each writer's sync flag reaches the write it asks for. */
@@ -2679,6 +2680,7 @@ static void copy_complete(void)
    filestream_delete(dst);
 }
 
+/* save_backups_list_at() in @path's own folders */
 int main(void)
 {
 #ifdef SAVE_BACKUPS_PATH_MAX

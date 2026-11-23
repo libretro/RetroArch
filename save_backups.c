@@ -1730,12 +1730,6 @@ size_t save_backups_find_mine(char *s, size_t len,
    return strlen(s);
 }
 
-size_t save_backups_find_recovery(char *s, size_t len, const char *path,
-      int64_t mtime)
-{
-   return save_backups_find_mine(s, len, path, mtime, NULL, NULL);
-}
-
 /* Recovery files of games @a and @b in @dir begin alike */
 static bool save_backups_alike_in(const char *dir, const char *a,
       const char *b, const char *field)

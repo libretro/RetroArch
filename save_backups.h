@@ -289,11 +289,8 @@ size_t save_backups_recover_mine(char *s, size_t len, const char *path,
       save_backups_mine_t mine, void *mine_data);
 
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
- * any), from where save_backups_recover() writes; its length, or 0. */
-size_t save_backups_find_recovery(char *s, size_t len, const char *path,
-      int64_t mtime);
-
-/* As save_backups_find_recovery(), of the files @mine takes */
+ * any) that @mine takes (NULL: any), from where save_backups_recover()
+ * writes; its length, or 0. */
 size_t save_backups_find_mine(char *s, size_t len, const char *path,
       int64_t mtime, save_backups_mine_t mine, void *mine_data);
 
