@@ -4059,6 +4059,23 @@ static void test_extent_chain_cycle(void)
    CHECK(extent_is(&map, 2, 0, 64.0, 48.0));
 }
 
+/* Screen 2 at half of 1, then its base cleared as arranging clears it,
+ * then 0 made its own base: each walk ends, at half of 192. */
+static void test_extent_torn_base(void)
+{
+   video_views_map_t map;
+
+   map_three(&map);
+   map.base    = 0x100;
+   map.size[2] = 0.5f;
+   CHECK(extent_is(&map, 2, 0, 128.0, 96.0));
+   map.base    = 0;
+   CHECK(extent_is(&map, 2, 0, 128.0, 96.0));
+   map.size[0] = 0.5f;
+   CHECK(extent_is(&map, 0, 0, 256.0, 192.0));
+   CHECK(extent_is(&map, 2, 0, 128.0, 96.0));
+}
+
 static int frect_is(const video_views_frect_t *r, double x, double y,
       double w, double h)
 {
@@ -4597,6 +4614,7 @@ int main(void)
    test_extent_view_rule();
    test_extent_base_size();
    test_extent_chain_cycle();
+   test_extent_torn_base();
    test_inset_anchors();
    test_inset_shrink();
    test_layout_inset();
