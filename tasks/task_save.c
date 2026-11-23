@@ -545,19 +545,19 @@ static void content_flush_saves_before_load(bool srm, bool back)
 {
    settings_t *settings = config_get_ptr();
 #if defined(HAVE_COMPRESSION)
-   bool compress        = settings->bools.save_file_compression;
+   unsigned compression = settings->uints.save_file_compression;
 #else
-   bool compress        = false;
+   unsigned compression = RETRO_SAVE_COMPRESSION_OFF;
 #endif
    bool used            =
       (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
    if (back)
       event_save_items_back_begin(settings->bools.block_sram_overwrite);
    if (srm)
-      event_flush_save_files(used, compress,
+      event_flush_save_files(used, compression,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
    else
-      event_flush_save_items(used, compress,
+      event_flush_save_items(used, compression,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
    if (back)
       event_save_items_back_take();
@@ -3962,7 +3962,8 @@ bool content_ram_state_to_file(const char *path, bool sync)
       intfstream_t *file = content_open_state_tmp(tmp_path,
             sizeof(tmp_path), path, &suffix,
 #if defined(HAVE_COMPRESSION)
-            config_get_ptr()->bools.save_file_compression,
+            config_get_ptr()->uints.save_file_compression
+               != SAVE_FILE_COMPRESSION_OFF,
 #else
             false,
 #endif

@@ -625,7 +625,7 @@ bool content_savefile_is_live(const char *path);
  * across a gap can tell that ownership may have changed meanwhile. */
 unsigned content_savefile_lifetime(void);
 
-bool event_save_files(bool sram_used, bool compress_files, bool sync,
+bool event_save_files(bool sram_used, unsigned compression, bool sync,
       bool copy, const char *path_cheat_database,
       const char *path_cheat_user);
 
@@ -637,12 +637,12 @@ bool event_save_files(bool sram_used, bool compress_files, bool sync,
  * owes. An image that cannot be written goes to a recovery file. Then
  * each save RAM file owes @owed (1 << enum save_backup_reason each; 0
  * for none). Never waits. */
-void event_flush_save_files(bool sram_used, bool compress_files,
+void event_flush_save_files(bool sram_used, unsigned compression,
       int owed);
 
 /* As event_flush_save_files() for the save items alone, before a state
  * load that puts save RAM back */
-void event_flush_save_items(bool sram_used, bool compress_files,
+void event_flush_save_items(bool sram_used, unsigned compression,
       int owed);
 
 /* A user's state load puts back each frontend-owned item of a shared
@@ -659,7 +659,13 @@ void event_save_items_back_put(bool loaded);
  * is left to the next write rather than recovered, and with a worker a
  * newer one replaces it if it has not been taken yet. With no worker it
  * is written here synced, so this can wait on the disk. */
-void event_flush_kept_save_files(bool sram_used, bool compress_files);
+void event_flush_kept_save_files(bool sram_used, unsigned compression);
+
+/* A change of Save File Compression to @compression, an enum
+ * retro_save_compression: autosave starts again in it, and the core is
+ * told, each unless it has that mode already. Between frames, never
+ * inside a save callback. */
+void event_save_files_compression(unsigned compression);
 
 /* Saving is off for want of a folder: save RAM goes to recovery files
  * outside it (save_backups_recover_away()), when it changed since the
@@ -698,7 +704,7 @@ void event_save_items_ran(void);
 void event_save_items_unloading(bool is_sram_used, bool saves_off);
 
 /* After retro_unload_game(), before event_save_items_deinit() */
-void event_save_items_final(bool is_sram_used, bool compress_files,
+void event_save_items_final(bool is_sram_used, unsigned compression,
       bool saves_off);
 
 /* At content unload, before the set is cleared */

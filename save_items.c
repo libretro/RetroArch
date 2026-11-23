@@ -1071,6 +1071,10 @@ static void save_items_check_item(save_items_check_t *c,
       save_items_find(c, i, src, RETRO_SAVE_FIELD_FLAGS,
             RETRO_SAVE_VERDICT_IGNORED, "RETRO_SAVE_FLAG_RAW_ONLY",
             "RAW_ONLY: it applies only to frontend-owned items");
+   if (known && (src->flags & RETRO_SAVE_FLAG_CORE_ENCODES) && !blob)
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_FLAGS,
+            RETRO_SAVE_VERDICT_IGNORED, "RETRO_SAVE_FLAG_CORE_ENCODES",
+            "CORE_ENCODES: it applies only to FRONTEND_BLOB items");
    if ((src->flags & RETRO_SAVE_FLAG_DIFF_OF_CONTENT) && !src->base_hash)
       save_items_find(c, i, src, RETRO_SAVE_FIELD_BASE_HASH,
             RETRO_SAVE_VERDICT_IGNORED, NULL,
@@ -2185,7 +2189,8 @@ static unsigned RETRO_CALLCONV save_items_get_no_issues(
 }
 
 bool save_items_get_frontend_interface(
-      struct retro_save_frontend_interface *fi, unsigned instance)
+      struct retro_save_frontend_interface *fi, unsigned instance,
+      unsigned compression)
 {
    if (!fi)
       return true;
@@ -2199,14 +2204,15 @@ bool save_items_get_frontend_interface(
    fi->features         &= SAVE_ITEMS_FEATURES;
    if (instance == RETRO_SAVE_INSTANCE_PRIMARY)
    {
-      save_items_st.features = fi->features;
-      save_items_st.asked    = true;
+      save_items_st.features    = fi->features;
+      save_items_st.compression = compression;
+      save_items_st.asked       = true;
    }
    fi->get_path          = save_items_get_path;
    fi->notify            = save_items_notify;
    fi->get_issues        = instance == RETRO_SAVE_INSTANCE_PRIMARY
       ? save_items_get_issues : save_items_get_no_issues;
-   fi->compression       = RETRO_SAVE_COMPRESSION_OFF;
+   fi->compression       = compression;
    return true;
 }
 
@@ -3084,6 +3090,7 @@ void save_items_clear(void)
    save_items_st.retired       = NULL;
    save_items_st.num_retired   = 0;
    save_items_st.features      = 0;
+   save_items_st.event_pending = false;
    save_items_st.refused       = false;
    save_items_st.dropped       = false;
    save_items_st.refusal_shown = false;
@@ -3143,6 +3150,36 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i)
    ready                  = set->iface.can_snapshot(i);
    save_items_st.callback = was;
    return ready;
+}
+
+void save_items_frontend_event(unsigned event, uint64_t value)
+{
+   const save_items_set_t *set = save_items_st.current;
+   if (!set || !set->iface.frontend_event)
+      return;
+   if (save_items_st.callback)
+   {
+      save_items_st.event         = event;
+      save_items_st.event_value   = value;
+      save_items_st.event_pending = true;
+      return;
+   }
+   /* Newer than one still waiting */
+   save_items_st.event_pending = false;
+   if (event == RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED)
+      save_items_st.compression = (unsigned)value;
+   save_items_st.callback      = "frontend_event";
+   set->iface.frontend_event(event, value);
+   save_items_st.callback = NULL;
+}
+
+void save_items_ran(void)
+{
+   if (!save_items_st.event_pending || save_items_st.callback)
+      return;
+   save_items_st.event_pending = false;
+   save_items_frontend_event(save_items_st.event,
+         save_items_st.event_value);
 }
 
 size_t save_items_size(const save_items_set_t *set, unsigned i)

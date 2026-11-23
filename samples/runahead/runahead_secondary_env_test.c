@@ -45,6 +45,15 @@ void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 
+static settings_t settings;
+
+settings_t *config_get_ptr(void)
+{
+   return &settings;
+}
+
+/* The hook passes the setting only in a build with compression */
+#define HAVE_COMPRESSION 1
 #include "runahead_secondary_env_fragment.c"
 
 static unsigned char sram[16];
@@ -119,9 +128,11 @@ int main(void)
    fi.interface_version = 1;
    fi.storage_kinds     =
       RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER);
+   settings.uints.save_file_compression = SAVE_FILE_COMPRESSION_CORE;
    assert(runloop_environment_secondary_core_hook(
          RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
    assert(fi.instance == RETRO_SAVE_INSTANCE_SECONDARY);
+   assert(fi.compression == RETRO_SAVE_COMPRESSION_CORE);
    assert(fi.interface_version == 1 && fi.get_path && fi.notify);
    assert(fi.storage_kinds
          == RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER));

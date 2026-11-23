@@ -4301,7 +4301,7 @@ bool command_event(enum event_command cmd, void *data)
             return event_save_files(
                   runloop_st->flags & RUNLOOP_FLAG_USE_SRAM,
 #if defined(HAVE_COMPRESSION)
-                  settings->bools.save_file_compression,
+                  settings->uints.save_file_compression,
 #else
                   false,
 #endif
@@ -5313,6 +5313,11 @@ bool command_event(enum event_command cmd, void *data)
                ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
 #endif
          break;
+      case CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY:
+#ifdef HAVE_COMPRESSION
+         event_save_files_compression(settings->uints.save_file_compression);
+#endif
+         break;
       case CMD_EVENT_REWIND_DEINIT:
 #ifdef HAVE_REWIND
          {
@@ -5407,30 +5412,26 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_THREADS
          if (!(runloop_st->flags & RUNLOOP_FLAG_USE_SRAM))
             break;
-         autosave_deinit_carry();
          {
-#ifdef HAVE_NETWORKING
             unsigned autosave_interval =
                settings->uints.autosave_interval;
+#ifdef HAVE_NETWORKING
             /* Only enable state manager if netplay is not underway
                TODO/FIXME: Add a setting for these tweaks */
-            if (      (autosave_interval != 0)
-                  && !netplay_driver_ctl(
-                     RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+            if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+               autosave_interval = 0;
 #endif
-            {
-               if (autosave_init(
+            /* No join while a writer writes: autosave_restart() */
+            if (autosave_apply(
 #if defined(HAVE_COMPRESSION)
-                        settings->bools.save_file_compression,
+                     settings->uints.save_file_compression,
 #else
-                        false,
+                     0,
 #endif
-                        settings->uints.autosave_interval)
-                     )
-                  runloop_st->flags |=  RUNLOOP_FLAG_AUTOSAVE;
-               else
-                  runloop_st->flags &= ~RUNLOOP_FLAG_AUTOSAVE;
-            }
+                     autosave_interval))
+               runloop_st->flags |=  RUNLOOP_FLAG_AUTOSAVE;
+            else
+               runloop_st->flags &= ~RUNLOOP_FLAG_AUTOSAVE;
          }
 #endif
          break;

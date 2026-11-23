@@ -28,6 +28,7 @@
 #include "../../../runloop.h"
 #include "../../../core_session.h"
 #include "../../../paths.h"
+#include "../../../save_items.h"
 #include "../../../defaults.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../menu/menu_setting.h"
@@ -19354,6 +19355,149 @@ static bool save_dirs_are(const char *dir)
       && string_is_equal(dir_get_ptr(RARCH_DIR_SAVESTATE), dir);
 }
 
+/* save_file_compression's three modes, under the key it had as a bool:
+ * "true" reads as Standard and "false" as Off (an override's too), and
+ * the next save writes the mode; a number past the modes reads as the
+ * nearest one; the menu row names each mode. */
+static void test_save_file_compression_config(void)
+{
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *setting;
+   config_file_t *conf;
+   char text[16];
+
+   load_fixture("save_file_compression = \"true\"\n");
+   CHECK(settings->uints.save_file_compression
+         == SAVE_FILE_COMPRESSION_STANDARD);
+   settings->bools.config_save_minimal = true;
+   CHECK(config_save_file(saved_path));
+   settings->bools.config_save_minimal = false;
+   text[0] = '\0';
+   conf    = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(config_get_array(conf, "save_file_compression", text,
+               sizeof(text)) && !strcmp(text, "1"));
+      config_file_free(conf);
+   }
+   load_fixture("save_file_compression = \"false\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   load_fixture("save_file_compression = \"2\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   load_fixture("save_file_compression = \"5\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   load_fixture("save_file_compression = \"-1\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   load_fixture("save_file_compression = \"1\"\n");
+   write_config(override_path, "save_file_compression = \"false\"\n");
+   CHECK(config_load_override_file(override_path));
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   CHECK(config_unload_override());
+   write_config(override_path, "save_file_compression = \"9\"\n");
+   CHECK(config_load_override_file(override_path));
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   CHECK(config_unload_override());
+   load_fixture("");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   setting = menu_setting_find("save_file_compression");
+   CHECK(setting != NULL);
+   if (!setting)
+      return;
+   CHECK(setting->type == ST_UINT);
+   CHECK(setting->aux.range.max == SAVE_FILE_COMPRESSION_LAST - 1);
+   CHECK(setting->cmd_trigger_idx == CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY);
+   menu_value("save_file_compression", "Off");
+   menu_action("save_file_compression", MENU_ACTION_RIGHT);
+   CHECK(settings->uints.save_file_compression
+         == SAVE_FILE_COMPRESSION_STANDARD);
+   menu_value("save_file_compression", "Standard");
+   menu_action("save_file_compression", MENU_ACTION_RIGHT);
+   menu_value("save_file_compression", "Core-specific");
+}
+
+/* A core's GET_SAVE_FRONTEND_INTERFACE reports the setting as its
+ * mode */
+static void test_save_file_compression_get(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned was         = settings->uints.save_file_compression;
+   unsigned mode;
+
+   for (mode = 0; mode < SAVE_FILE_COMPRESSION_LAST; mode++)
+   {
+      struct retro_save_frontend_interface fi;
+      memset(&fi, 0, sizeof(fi));
+      fi.interface_version                  = 1;
+      settings->uints.save_file_compression = mode;
+      CHECK(runloop_environment_cb(
+               RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
+      CHECK(fi.compression == mode);
+   }
+   settings->uints.save_file_compression = was;
+}
+
+static unsigned compression_told;
+static uint64_t compression_told_value;
+
+static void RETRO_CALLCONV compression_frontend_event(unsigned event,
+      uint64_t value)
+{
+   if (event != RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED)
+      return;
+   compression_told++;
+   compression_told_value = value;
+}
+
+/* A mode picked from the row's dropdown, which runs only the change
+ * handler, applies: the core is told it once */
+static void test_save_file_compression_dropdown(void)
+{
+   settings_t *settings       = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   rarch_setting_t *row       = menu_setting_find("save_file_compression");
+   unsigned was               = settings->uints.save_file_compression;
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct save_items_paths paths;
+   menu_rows_t list;
+   size_t i;
+
+   CHECK(row != NULL);
+   if (!row)
+      return;
+   /* As before any Left or Right on the row this session */
+   row->flags &= ~SD_FLAG_CMD_TRIGGER_EVENT_TRIGGERED;
+   /* menu_entries_clear() wants a menu driver: the null one */
+   for (i = 0; menu_ctx_drivers[i]; i++)
+      if (string_is_equal(menu_ctx_drivers[i]->ident, "null"))
+         menu_st->driver_ctx = menu_ctx_drivers[i];
+   settings->uints.save_file_compression = SAVE_FILE_COMPRESSION_OFF;
+   memset(&fi, 0, sizeof(fi));
+   memset(&iface, 0, sizeof(iface));
+   memset(&paths, 0, sizeof(paths));
+   fi.interface_version    = 1;
+   iface.interface_version = 1;
+   iface.frontend_event    = compression_frontend_event;
+   CHECK(runloop_environment_cb(
+            RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
+   CHECK(save_items_register(&iface, &paths));
+   window_display_dropdown(&list, row);
+   for (i = 0; i < list.size; i++)
+      if (list.list[i].entry_idx == SAVE_FILE_COMPRESSION_CORE)
+         break;
+   CHECK(i < list.size);
+   if (i < list.size)
+      window_display_pick(&list, i);
+   menu_rows_deinitialize(&list);
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   CHECK(     compression_told == 1
+         && compression_told_value == SAVE_FILE_COMPRESSION_CORE);
+   save_items_clear();
+   settings->uints.save_file_compression = was;
+   menu_st->driver_ctx                   = NULL;
+}
+
 /* Save As names a file without loading it: an override's re-read
  * keeps the relative folders where they are, a load moves them. */
 static void test_save_dir_base_save_as(void)
@@ -19529,6 +19673,7 @@ int main(int argc, char **argv)
       test_override_flags_reset();
       test_save_dir_base();
       test_save_dir_base_save_as();
+      test_save_file_compression_config();
 #ifdef HAVE_CLOUDSYNC
       test_save_base_pause();
 #endif
@@ -19764,6 +19909,8 @@ int main(int argc, char **argv)
    test_plays_as_override();
    test_plays_as_override_twin();
    test_plays_as_override_unplugged();
+   test_save_file_compression_get();
+   test_save_file_compression_dropdown();
    menu_setting_free(menu_state_get_ptr()->entries.list_settings);
    free(menu_state_get_ptr()->entries.list_settings);
    menu_state_get_ptr()->entries.list_settings = NULL;

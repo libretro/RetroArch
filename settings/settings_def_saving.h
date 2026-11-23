@@ -100,11 +100,11 @@ S_BOOL(content_runtime_log_aggregate, CONTENT_RUNTIME_LOG_AGGREGATE,
 /* Descriptor and configuration rows are #if defined(HAVE_COMPRESSION); the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_COMPRESSION) || defined(SETTINGS_DEF_STRINGS_PASS)
-S_BOOL(save_file_compression, SAVE_FILE_COMPRESSION,
+S_UINT_EX(save_file_compression, SAVE_FILE_COMPRESSION,
       "save_file_compression",
-      DEFAULT_SAVE_FILE_COMPRESSION, SD_FLAG_ADVANCED, 0, 0,
+      DEFAULT_SAVE_FILE_COMPRESSION, SD_FLAG_ADVANCED | SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY, 0, SAVE_FILE_COMPRESSION_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_save_file_compression, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Save File: Compression",
-      "Write non-volatile SaveRAM files in an archived format. Dramatically reduces file size at the expense of (negligibly) increased saving/loading times.\nOnly applies to cores that enable saving via the standard libretro SaveRAM interface.")
+      "Write save files in an archived format, with the Compression Codec. Dramatically reduces file size at the expense of (negligibly) increased saving/loading times.\nCore-specific: a core that encodes its own saves keeps its own format; the rest are compressed as with Standard.")
 #endif
 /* Descriptor and configuration rows are #if defined(HAVE_COMPRESSION); the string
  * tables always carry this row via the strings pass. */

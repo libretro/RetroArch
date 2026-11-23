@@ -89,7 +89,7 @@ class Run:
             'sort_savefiles_by_content_enable': 'false',
             'content_runtime_log': 'false',
             'content_runtime_log_aggregate': 'false',
-            'autosave_interval': '1', 'save_file_compression': 'false',
+            'autosave_interval': '1', 'save_file_compression': '0',
         }
         values.update(extra)
         cfg = d / 'retroarch.cfg'
@@ -342,7 +342,7 @@ def lane_no_rewrite_at_launch(args, n):
     r = Run(args.run_dir, 'no_rewrite_at_launch-%d' % n)
     old = pattern(31)
     r.srm.write_bytes(old)
-    cfg = r.config(save_file_compression='true')
+    cfg = r.config(save_file_compression='1')
     env = r.env(SAVE_E2E_FRAME_MS=10)
     trace = r.dir / 'strace.log'
     prefix = ['strace', '-f', '-qq', '-o', str(trace),
@@ -1502,7 +1502,9 @@ def lane_archive_member_climbs(args, n):
     sorted, and when the ROM folder can't be listed: nothing is made
     beside the ROM and save folders, not a recovery file's, a player's or
     a core's folder.  Each member of one file name has a save of its own.  A save already
-    outside is loaded and written there.  Another game's save under the
+    outside is loaded and written there.  Blocked, the close puts the
+    image beside it; a worker's hold puts it in config/recovery, which
+    the close keeps and the next load tells of.  Another game's save under the
     archive's name without its extension is neither loaded nor
     written."""
     r = Run(args.run_dir, 'archive_member_climbs-%d' % n)
@@ -1515,11 +1517,17 @@ def lane_archive_member_climbs(args, n):
     core = {'sort_savefiles_enable': 'true'}
 
     def run(name, members, member, want, *, plant=None, listed=True,
-            blocked=False, rom_dir='roms', other=None, loose=None, **cfg):
+            blocked=False, held=False, rom_dir='roms', other=None,
+            loose=None, **cfg):
         roms = box / rom_dir
         pack = roms / 'pack.zip'
         first = roms / 'first.bin'
-        for session in (False, True):
+        recovery = r.dir / 'config' / 'recovery'
+        port = free_port() if held else None
+        if held:
+            cfg.update(network_cmd_enable='true', network_cmd_port=str(port))
+        # A single game's worker holds only once its memory settles
+        for session in (True,) if held else (False, True):
             what = '%s%s' % (name, ' (session)' if session else '')
             if box.exists():
                 shutil.rmtree(box)
@@ -1542,6 +1550,8 @@ def lane_archive_member_climbs(args, n):
             if blocked:
                 srm.mkdir(parents=True)
                 (srm / 'x').write_bytes(b'')
+            if recovery.exists():
+                shutil.rmtree(recovery)
             loaded = r.dir / 'loaded'
             if loaded.exists():
                 loaded.unlink()
@@ -1550,19 +1560,56 @@ def lane_archive_member_climbs(args, n):
             c = r.config(savefile_directory=saves, **cfg)
             if not listed:
                 roms.chmod(0o311)
-            r.start(args, c, 60, r.env(SAVE_E2E_TOUCH_FRAME=5,
-                                       SAVE_E2E_SEED=41,
-                                       SAVE_E2E_FIRST_RUN=loaded),
-                    extra=('--session', rom) if session else ())
+            env = r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=41,
+                        SAVE_E2E_FIRST_RUN=loaded,
+                        **({'SAVE_E2E_FRAME_MS': 10} if held else {}))
+            extra = ('--session', rom) if session else ()
+            r.start(args, c, 6000 if held else 60, env, extra=extra)
+            if held:
+                # Past a tick: until a worker has held the image
+                deadline = time.time() + 60
+                while not any(recovery.glob('game - * - unsaved.srm')) \
+                        and r.proc.poll() is None \
+                        and time.time() < deadline:
+                    time.sleep(0.01)
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.sendto(b'QUIT', ('127.0.0.1', port))
+                sock.close()
             rc = r.wait(60)
             roms.chmod(0o755)
             check(failures, rc == 0, '%s: retroarch exit %s' % (what, rc))
-            if blocked:
+            log = r.log.read_text(errors='replace')
+            if held:
+                recs = sorted(recovery.glob('game - * - unsaved.srm'))
+                beside = sorted(box.rglob('game - * - unsaved.srm'))
+                check(failures, len(recs) == 1 and not beside
+                      and recs[0].read_bytes() == pattern(41),
+                      '%s: recovery files %s, beside %s'
+                      % (what, recs, beside))
+                check(failures, recs and '[SRAM] Unsaved progress: "%s"'
+                      % recs[0] in log, '%s: the close did not keep %s'
+                      % (what, recs))
+                # The hold's notice is on screen only; the next load's
+                # is logged
+                shutil.rmtree(srm)
+                r.start(args, c, 60, env, extra=extra)
+                rc = r.wait(60)
+                told = [l for l in r.log.read_text(errors='replace')
+                        .splitlines() if 'Unsaved progress for' in l
+                        and str(srm) in l
+                        and recs and str(recs[0].parent) in l]
+                check(failures, rc == 0 and len(told) == 1,
+                      '%s: next load exit %s, told %s' % (what, rc, told))
+                shutil.rmtree(recovery)
+            elif blocked:
                 recs = [p.relative_to(box) for p in
                         box.rglob('game - * - unsaved.srm')]
                 check(failures, len(recs) == 1 and recs[0].parts[0] == 'roms'
                       and srm.parent.name in recs[0].parts,
                       '%s: recovery files %s' % (what, recs))
+                check(failures, any("Couldn't save" in l and str(srm) in l
+                                    for l in log.splitlines()),
+                      '%s: no notice at the close' % what)
             else:
                 check(failures, srm.is_file()
                       and srm.read_bytes() == pattern(41),
@@ -1595,8 +1642,11 @@ def lane_archive_member_climbs(args, n):
     top_dir = named('pack_zip___', b'..')
     two = (up, 'JPN/game.bin')
     run('beside', two, up, 'roms/%s/game.srm' % up_dir, **beside)
+    # Autosave off: no worker holds it before the close
     run('beside, recovery', two, up, 'roms/%s/game.srm' % up_dir,
-        blocked=True, **beside)
+        blocked=True, autosave_interval='0', **beside)
+    run('beside, held', two, up, 'roms/%s/game.srm' % up_dir,
+        blocked=True, held=True, **beside)
     run('beside, by core', two, up, 'roms/%s/save_e2e/game.srm' % up_dir,
         **beside, **core)
     run('beside, by content', two, up,

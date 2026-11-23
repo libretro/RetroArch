@@ -52,7 +52,8 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FLAG_RAW_ONLY \
     | RETRO_SAVE_FLAG_HARDWARE_SHARED \
     | RETRO_SAVE_FLAG_EXACT_SIZE \
-    | RETRO_SAVE_FLAG_UNLOAD_WRITES)
+    | RETRO_SAVE_FLAG_UNLOAD_WRITES \
+    | RETRO_SAVE_FLAG_CORE_ENCODES)
 #define SAVE_ITEMS_FEATURES RETRO_SAVE_FEATURE_LEGACY_LOAD
 
 /* The smallest retro_save_interface::item_size accepted: version 1's
@@ -149,6 +150,9 @@ typedef struct save_items_state
    bool dropped;
    /* A refusal was shown since the content loaded. */
    bool refusal_shown;
+   /* The mode the primary got at that GET, or in the last
+    * COMPRESSION_CHANGED told; read while asked. */
+   unsigned compression;
    /* The core called GET_SAVE_FRONTEND_INTERFACE as the primary. */
    bool asked;
    /* A SET without that GET, or off the core's thread, was logged. */
@@ -160,9 +164,14 @@ typedef struct save_items_state
    /* The core's name, for the lines save.c logs. */
    char *core;
    save_items_dirs_t dirs;
-   /* The blob_size, blob_save, get_generation or can_snapshot call in
-    * progress, by name; NULL when none. */
+   /* The blob_size, blob_save, get_generation, can_snapshot or
+    * frontend_event call in progress, by name; NULL when none. */
    const char *callback;
+   /* The newest event raised inside one of those calls, reported by
+    * save_items_ran() */
+   uint64_t event_value;
+   unsigned event;
+   bool event_pending;
 } save_items_state_t;
 
 /* What names an item's file, as runloop sees it when asked. */
@@ -201,9 +210,11 @@ struct save_items_paths
 save_items_state_t *save_items_state_get_ptr(void);
 
 /* RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE for one instance
- * (enum retro_save_instance). */
+ * (enum retro_save_instance); @compression, the user's
+ * (enum retro_save_compression). */
 bool save_items_get_frontend_interface(
-      struct retro_save_frontend_interface *fi, unsigned instance);
+      struct retro_save_frontend_interface *fi, unsigned instance,
+      unsigned compression);
 
 /* RETRO_ENVIRONMENT_SET_SAVE_INTERFACE. The old set becomes
  * save_items_state::previous either way. On failure nothing is
@@ -292,6 +303,15 @@ uint64_t save_items_generation(const save_items_set_t *set, unsigned i);
 
 /* The core's can_snapshot(); true without one. */
 bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
+
+/* Reports @event, an enum retro_save_frontend_event, with @value to the
+ * primary instance's core; on the main thread between retro_run()
+ * calls. Raised inside its blob_size, blob_save, get_generation,
+ * can_snapshot or frontend_event, it waits for save_items_ran(). */
+void save_items_frontend_event(unsigned event, uint64_t value);
+
+/* After retro_run(): reports an event that waited. */
+void save_items_ran(void);
 
 /* Copies item @i into @buf, which holds save_items_size() bytes: the
  * segments in order, then the tail, or blob_save(). */

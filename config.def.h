@@ -1827,7 +1827,7 @@
 
 /* When creating save (srm) files, compress
  * written data */
-#define DEFAULT_SAVE_FILE_COMPRESSION false
+#define DEFAULT_SAVE_FILE_COMPRESSION SAVE_FILE_COMPRESSION_OFF
 
 /* When creating save state files, compress
  * written data */
