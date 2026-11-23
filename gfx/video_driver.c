@@ -6893,7 +6893,7 @@ static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
 }
 #endif
 
-/* @from's masks and arrangement, without its views */
+/* @from's masks, arrangement and images, without its views */
 static void video_driver_views_take_arrangement(video_views_map_t *to,
       const video_views_map_t *from)
 {
@@ -6904,19 +6904,27 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    to->over     = from->over;
    to->base     = from->base;
    to->anchor   = from->anchor;
-   memcpy(to->opacity, from->opacity, sizeof(to->opacity));
-   memcpy(to->size,    from->size,    sizeof(to->size));
+   to->image    = from->image;
+   to->nearest  = from->nearest;
+   memcpy(to->opacity,      from->opacity,      sizeof(to->opacity));
+   memcpy(to->size,         from->size,         sizeof(to->size));
+   memcpy(to->image_dims,   from->image_dims,   sizeof(to->image_dims));
+   memcpy(to->image_aspect, from->image_aspect, sizeof(to->image_aspect));
+   memcpy(to->image_tex,    from->image_tex,    sizeof(to->image_tex));
+   memcpy(to->image_gen,    from->image_gen,    sizeof(to->image_gen));
 }
 
-/* Main thread: views_core's masks and arrangement for this frame, which
- * the screens' settings can move on any frame, and views_frame's copy;
- * views_core_gen moves when they do. On a @repeat of the last frame,
- * @map's NO_INPUT and viewless masks are taken, and a screen that frame
- * did not draw is drawn black. Not in views, which set_views compares
- * each map with. Not inlined: the frame's stack has no room to spare. */
+/* Main thread: views_core's masks, arrangement and images for this
+ * frame, which the screens' settings can move on any frame, and
+ * views_frame's copy; views_core_gen moves when they do. On a @repeat
+ * of the last frame, @map's NO_INPUT, viewless and image masks are
+ * taken, and a screen with views that frame did not draw is drawn
+ * black. A @render_frame uploads the images. Not in views, which
+ * set_views compares each map with. Not inlined: the frame's stack has
+ * no room to spare. */
 static VIDEO_NOINLINE void video_driver_views_arrange(
-      video_driver_state_t *video_st, const video_views_map_t *map,
-      bool repeat)
+      video_driver_state_t *video_st, const settings_t *settings,
+      const video_views_map_t *map, bool repeat, bool render_frame)
 {
    unsigned drawn;
    video_views_map_t was;
@@ -6926,17 +6934,32 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
    {
       core->no_input = map->no_input;
       core->viewless = map->viewless;
+      core->image    = map->image;
+      memcpy(core->image_dims, map->image_dims, sizeof(core->image_dims));
+      memcpy(core->image_aspect, map->image_aspect,
+            sizeof(core->image_aspect));
    }
    video_screen_prefs_arrange(video_st->screens_resolved,
          video_st->screens_defaults, &video_st->views_screens,
          video_st->views_images_arranged, core);
    drawn = ((1u << core->num_screens) - 1u)
-         & ~(core->viewless | core->left_out | core->blank);
+         & ~(core->viewless | core->left_out | core->blank | core->image);
    /* The frame repeated has no pixels for a screen it did not draw */
    if (repeat)
       core->blank          |= drawn & ~video_st->views_drawn;
    else
       video_st->views_drawn = drawn;
+   if (render_frame)
+   {
+      unsigned nearest = settings->bools.video_smooth ? 0 : core->image;
+      unsigned s;
+      for (s = 0; s < video_st->views_screens.count; s++)
+         if (video_st->views_screens.screens[s].flags
+               & RETRO_VIDEO_SCREEN_FLAG_SHARP)
+            nearest |= 1u << s;
+      video_screen_images_frame(core,
+            core->image & ~(core->left_out | core->blank), nearest);
+   }
    if (     was.no_input != core->no_input
          || was.viewless != core->viewless
          || was.left_out != core->left_out
@@ -6944,8 +6967,16 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
          || was.over     != core->over
          || was.base     != core->base
          || was.anchor   != core->anchor
+         || was.image    != core->image
+         || was.nearest  != core->nearest
          || memcmp(was.opacity, core->opacity, sizeof(was.opacity))
-         || memcmp(was.size,    core->size,    sizeof(was.size)))
+         || memcmp(was.size,    core->size,    sizeof(was.size))
+         || memcmp(was.image_dims, core->image_dims,
+            sizeof(was.image_dims))
+         || memcmp(was.image_aspect, core->image_aspect,
+            sizeof(was.image_aspect))
+         || memcmp(was.image_tex, core->image_tex, sizeof(was.image_tex))
+         || memcmp(was.image_gen, core->image_gen, sizeof(was.image_gen)))
       video_st->views_core_gen++;
    video_driver_views_take_arrangement(&video_st->views_frame, core);
 }
@@ -7048,7 +7079,8 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
       /* STATUS_IMAGES, as video_driver_views_status() has it */
       video_st->views_images_arranged = (video_driver_views_screens_status(
                video_st, flags.flags) & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0;
-      video_driver_views_arrange(video_st, map, repeat);
+      video_driver_views_arrange(video_st, settings, map, repeat,
+            render_frame);
    }
 #ifdef HAVE_VIDEO_WINDOWS
    if (!redraw)
