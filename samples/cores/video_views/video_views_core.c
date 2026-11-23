@@ -2872,9 +2872,35 @@ void retro_run(void)
       video_cb(frame_buf, fw, fh, fw * sizeof(uint32_t));
 }
 
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void *data, size_t size) { (void)data; (void)size; return false; }
-bool retro_unserialize(const void *data, size_t size) { (void)data; (void)size; return false; }
+/* For run-ahead's image cases: the frame count alone. Each instance
+ * keeps its own picture serial, as the frontend keeps a store for each.
+ * The other modes save nothing. */
+static bool saves_state(void)
+{
+   return screens_kind == SCREENS_MODE && scr_modes[screens_mode].image;
+}
+
+size_t retro_serialize_size(void)
+{
+   return saves_state() ? sizeof(frames_run) : 0;
+}
+
+bool retro_serialize(void *data, size_t size)
+{
+   if (!saves_state() || size < sizeof(frames_run))
+      return false;
+   memcpy(data, &frames_run, sizeof(frames_run));
+   return true;
+}
+
+bool retro_unserialize(const void *data, size_t size)
+{
+   if (!saves_state() || size < sizeof(frames_run))
+      return false;
+   memcpy(&frames_run, data, sizeof(frames_run));
+   return true;
+}
+
 void retro_cheat_reset(void) { }
 void retro_cheat_set(unsigned index, bool enabled, const char *code)
 {
