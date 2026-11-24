@@ -7197,8 +7197,10 @@ bool runloop_event_init_core(
    runloop_st->shader_delay_timer.timer_end   = false; /* not expired */
 #endif
 
-   /* Reset video format to libretro's default */
+   /* Reset video format to libretro's default, and with it the hold
+    * its HDR frames had on the HDR mode */
    video_st->pix_fmt = RETRO_PIXEL_FORMAT_0RGB1555;
+   video_st->hdr_main_held = false;
 
    /* Set save redirection paths */
    runloop_path_set_redirect(settings, old_savefile_dir, old_savestate_dir);
@@ -8492,6 +8494,16 @@ static enum runloop_state_enum runloop_check_state(
       ? video_st->current_video->alive(video_st->data)
       : true;
    is_focused  = VIDEO_HAS_FOCUS(video_st);
+
+   /* command_event_reinit() declines or defers these; each ends in a
+    * reinit of its own */
+   if (     video_driver_hdr_main_update()
+         && !runloop_is_content_switching()
+         && !recording_gpu_reinit_pending())
+   {
+      int reinit_flags = DRIVER_VIDEO_AND_INPUT_MASK;
+      command_event(CMD_EVENT_REINIT, &reinit_flags);
+   }
 
 #ifdef HAVE_MENU
    if (menu_driver_binding_state)

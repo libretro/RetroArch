@@ -355,6 +355,11 @@ typedef struct video_window_display
    /* A desktop monitor: a screen sent there gets a window of its own,
     * and nothing is placed (video_windows_resolve()) */
    bool monitor;
+   /* Can show HDR there now (Win32: Windows HDR on; Android: the
+    * panel supports HDR) */
+   bool hdr;
+   /* The platform said whether it can */
+   bool hdr_known;
    char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    /* The product's name; empty where unknown */
    char model[VIDEO_WINDOW_DISPLAY_MODEL_SIZE];

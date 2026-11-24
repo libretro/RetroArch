@@ -2399,9 +2399,11 @@ typedef struct
    video_windows_blank_t windows_blank;
 #endif
 #endif
-   /* The main window's HDR values as its driver was given them, and
-    * whether a core's HDR frames hold the mode; app thread */
+   /* The main window's HDR values as its driver was given them, its
+    * display's video_hdr_display_state then, and whether a core's HDR
+    * frames hold the mode; app thread */
    video_hdr_values_t hdr_main;
+   unsigned hdr_main_cap;
    bool hdr_main_set;
    bool hdr_main_held;
 } video_driver_state_t;
@@ -3348,6 +3350,17 @@ const video_hdr_values_t *video_driver_hdr_main(void);
 
 /* App thread: the main window's values, as a driver init takes them */
 void video_driver_hdr_main_adopt(void);
+
+/* App thread: brightness goes to the running driver at once; true
+ * where the mode or the display's HDR capability changed, for the
+ * caller to restart video with CMD_EVENT_REINIT and
+ * DRIVER_VIDEO_AND_INPUT_MASK */
+bool video_driver_hdr_main_update(void);
+
+/* Any thread: what the main window's display was found to show, a
+ * video_hdr_display_state; UNKNOWN again at each driver init */
+void video_driver_set_hdr_display(unsigned state);
+unsigned video_driver_hdr_display(void);
 
 /* The GPU index to use for 'api' out of the devices in 'list'.
  *
