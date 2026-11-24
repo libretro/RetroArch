@@ -1117,6 +1117,14 @@ int generic_action_ok_displaylist_push(
          info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST;
          dl_type            = DISPLAYLIST_GENERIC;
          break;
+      case ACTION_OK_DL_VIDEO_HDR_DISPLAY_SETTINGS_LIST:
+         info.type          = type;
+         info.directory_ptr = idx;
+         info_path          = path;
+         info_label         = MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST_STR;
+         info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST;
+         dl_type            = DISPLAYLIST_GENERIC;
+         break;
       case ACTION_OK_DL_MUSIC:
          if (path && *path)
             strlcpy(menu->scratch_buf, path, sizeof(menu->scratch_buf));
@@ -7621,6 +7629,29 @@ STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_user_binds_list, ACTION_OK_DL_USER_
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_video_screen_settings_list, ACTION_OK_DL_VIDEO_SCREEN_SETTINGS_LIST)
 #endif
+#ifdef HAVE_VIDEO_WINDOWS
+/* The page follows the display the row was built for, by the key in its
+ * alt; a row whose display has gone builds the list again instead */
+static int action_ok_push_video_hdr_display_settings_list(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *menu_list     = menu_st->entries.list;
+   file_list_t *selection_buf = menu_list
+         ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   const char *key            = (selection_buf && idx < selection_buf->size)
+         ? selection_buf->list[idx].alt : NULL;
+   if (!menu_setting_video_hdr_display_open(key))
+   {
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      | MENU_ST_FLAG_PREVENT_POPULATE;
+      return 0;
+   }
+   return generic_action_ok_displaylist_push(
+         menu_setting_video_hdr_display_key(), NULL, label, type, idx,
+         entry_idx, ACTION_OK_DL_VIDEO_HDR_DISPLAY_SETTINGS_LIST);
+}
+#endif
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_accounts_cheevos_list, ACTION_OK_DL_ACCOUNTS_CHEEVOS_LIST)
 #ifdef HAVE_LAKKA
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_eject_disc, ACTION_OK_DL_EJECT_DISC)
@@ -10280,6 +10311,14 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_LAST)
    {
       BIND_ACTION_OK(cbs, action_ok_push_video_screen_settings_list);
+      return 0;
+   }
+#endif
+#ifdef HAVE_VIDEO_WINDOWS
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+   {
+      BIND_ACTION_OK(cbs, action_ok_push_video_hdr_display_settings_list);
       return 0;
    }
 #endif

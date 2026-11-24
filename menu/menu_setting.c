@@ -4221,13 +4221,12 @@ void menu_setting_video_screen_display_values(void)
          sizeof(setting_video_screen_display_list) - len);
 }
 
-size_t menu_setting_video_display_suffix(const char *key, char *s,
-      size_t len)
+size_t menu_setting_video_display_suffix(
+      const video_window_display_t *displays, unsigned count,
+      const char *key, char *s, size_t len)
 {
    char other[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-   unsigned i, count;
-   const video_window_display_t *displays =
-      video_driver_borrow_window_displays(&count);
+   unsigned i;
    for (i = 0; i < count; i++)
    {
       unsigned w = VIDEO_SCALE_W(displays[i].dims);
@@ -4250,7 +4249,9 @@ static size_t setting_get_string_representation_video_screen_display(
       rarch_setting_t *setting, char *s, size_t len)
 {
    size_t _len;
+   unsigned count;
    const char *value;
+   const video_window_display_t *displays;
    if (!setting)
       return 0;
    value = setting->value.target.string;
@@ -4271,8 +4272,9 @@ static size_t setting_get_string_representation_video_screen_display(
             MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY), value);
    if (_len >= len)
       return _len;
-   return _len + menu_setting_video_display_suffix(value, s + _len,
-         len - _len);
+   displays = video_driver_borrow_window_displays(&count);
+   return _len + menu_setting_video_display_suffix(displays, count, value,
+         s + _len, len - _len);
 }
 
 /* Left and right go through Auto, Main Window on a screen's row on the
@@ -4471,16 +4473,26 @@ static size_t setting_get_string_representation_video_screen_window_pos(
 }
 #endif
 
-void menu_setting_video_hdr_display_open(unsigned index)
+bool menu_setting_video_hdr_display_open(const char *key)
 {
-   unsigned count;
+   unsigned i, count;
    const video_window_display_t *displays =
       video_driver_borrow_window_displays(&count);
+   for (i = 0; key && i < count; i++)
+   {
+      /* Not scanned in place: the page's value callbacks read the key,
+       * on the video thread under threaded video */
+      char listed[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      video_windows_display_key(displays, i, listed, sizeof(listed));
+      if (string_is_equal(listed, key))
+      {
+         strlcpy(setting_video_hdr_display_key, listed,
+               sizeof(setting_video_hdr_display_key));
+         return true;
+      }
+   }
    setting_video_hdr_display_key[0] = '\0';
-   if (index < count)
-      video_windows_display_key(displays, index,
-            setting_video_hdr_display_key,
-            sizeof(setting_video_hdr_display_key));
+   return false;
 }
 
 const char *menu_setting_video_hdr_display_key(void)
@@ -17971,8 +17983,17 @@ static void settings_build_video(
 
             END_SUB_GROUP(list, list_info, parent_group);
          }
-
 #ifdef HAVE_VIDEO_WINDOWS
+         else
+         {
+            /* Another display may do HDR: Video's list decides */
+            START_SUB_GROUP(list, list_info, "HDR", &group_info, &subgroup_info, parent_group);
+
+            ADD_DESC(vid_desc_18);
+
+            END_SUB_GROUP(list, list_info, parent_group);
+         }
+
          START_SUB_GROUP(list, list_info, "HDR Displays", &group_info, &subgroup_info, parent_group);
          setting_append_list_video_hdr_displays(list, list_info,
                &group_info, &subgroup_info, parent_group);

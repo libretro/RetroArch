@@ -39,6 +39,9 @@ mocks: only the swapchain's format pick may turn HDR on or off.
 
 python3 readers.py checks that only video_driver_hdr_resolve() reads Video > HDR.
 
+python3 menu_display_list.py checks that nothing under menu/cbs/ takes the
+display list: under threaded video those callbacks run on the video thread.
+
 GLCore capability tests exercise the shipping publisher and getter while another
 thread changes FP16/PQ framebuffer state. A scRGB texture is accepted only when
 the selected UI target preserves FP16 highlights. No render-thread handles or

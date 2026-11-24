@@ -13228,6 +13228,16 @@ static void materialui_list_insert(void *userdata,
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
 #endif
+#ifdef HAVE_VIDEO_WINDOWS
+            else if (string_starts_with_size(label, "video_hdr_display",
+                     STRLEN_CONST("video_hdr_display"))
+                  && string_ends_with_size(label, "_settings",
+                     strlen(label), STRLEN_CONST("_settings")))
+            {
+               node->icon_texture_index = MUI_TEXTURE_SETTINGS;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+#endif
             /* Playlist manager icons */
             else if (string_is_equal(fullpath, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST)))
             {

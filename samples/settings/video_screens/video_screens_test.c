@@ -2409,7 +2409,7 @@ static void test_hdr_menu_rows(void)
    window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false,
          "DP-2");
    video_driver_publish_window_displays(d, 2);
-   menu_setting_video_hdr_display_open(1);
+   menu_setting_video_hdr_display_open("DP-2");
    CHECK(string_is_equal(menu_setting_video_hdr_display_key(), "DP-2"));
 
    /* HDR Mode: Default, each mode, then Default again frees the slot */
@@ -2529,7 +2529,7 @@ static void test_hdr_menu_rows(void)
    }
    settings->bools.menu_navigation_wraparound_enable = wraparound;
    video_driver_publish_window_displays(NULL, 0);
-   menu_setting_video_hdr_display_open(0);
+   menu_setting_video_hdr_display_open(NULL);
    menu_st->flags = menu_flags;
    load_fixture("");
 }
@@ -7069,6 +7069,377 @@ static void test_window_menu_screen_page(void)
 #endif
 }
 
+/* Saved by hdr_menu_open(), put back by hdr_menu_close() */
+static const menu_ctx_driver_t *hdr_menu_saved_ctx;
+static menu_handle_t *hdr_menu_saved_menu;
+static menu_list_t *hdr_menu_saved_list;
+static size_t hdr_menu_saved_selection;
+static uint16_t hdr_menu_saved_flags;
+
+/* The settings learned again, as a menu init learns them, with the main
+ * output doing HDR or not */
+static void hdr_menu_learn(bool hdr)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_setting_free(menu_st->entries.list_settings);
+   free(menu_st->entries.list_settings);
+   if (hdr)
+      video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   else
+      video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   menu_st->entries.list_settings = menu_setting_new();
+   CHECK(menu_st->entries.list_settings != NULL);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+}
+
+/* Video's list, as the menu opens it */
+static void hdr_menu_video(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   hdr_menu_saved_ctx         = menu_st->driver_ctx;
+   hdr_menu_saved_menu        = menu_st->driver_data;
+   hdr_menu_saved_list        = menu_st->entries.list;
+   hdr_menu_saved_selection   = menu_st->selection_ptr;
+   hdr_menu_saved_flags       = menu_st->flags;
+   window_menu_open();
+}
+
+/* Video > HDR, opened from Video's list as the menu opens it */
+static void hdr_menu_open(void)
+{
+   hdr_menu_video();
+   window_menu_go(msg_hash_to_str(MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+}
+
+static void hdr_menu_close(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_deinitialize(&window_menu_stack);
+   file_list_deinitialize(&window_menu_shown);
+   memset(&window_menu_stack, 0, sizeof(window_menu_stack));
+   memset(&window_menu_shown, 0, sizeof(window_menu_shown));
+   menu_st->driver_ctx    = hdr_menu_saved_ctx;
+   menu_st->driver_data   = hdr_menu_saved_menu;
+   menu_st->entries.list  = hdr_menu_saved_list;
+   menu_st->selection_ptr = hdr_menu_saved_selection;
+   menu_st->flags         = hdr_menu_saved_flags;
+}
+
+static void hdr_menu_refresh(void)
+{
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                | MENU_ST_FLAG_PREVENT_POPULATE;
+   window_menu_press(MENU_ACTION_NOOP);
+}
+
+/* The row @label shown: called @rich (NULL: not checked), @sublabel
+ * under it */
+static bool hdr_menu_row_shows(const char *label, const char *rich,
+      enum msg_hash_enums sublabel)
+{
+   menu_entry_t entry;
+   size_t i = window_menu_index(&window_menu_shown, label);
+   if (i >= window_menu_shown.size)
+      return false;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+   menu_entry_get(&entry, 0, i, NULL, true);
+   return (!rich || string_is_equal(entry.rich_label, rich))
+      && string_is_equal(entry.sublabel, msg_hash_to_str(sublabel));
+}
+
+static void hdr_menu_displays(video_window_display_t *displays)
+{
+   window_test_named(&displays[0], 1, true, "Built-in Screen", "",
+         VIDEO_SCALE_PACK(1920, 1080));
+   window_test_named(&displays[1], 2, false, "Screen-2", "AYN",
+         VIDEO_SCALE_PACK(1240, 1080));
+}
+
+/* Video > HDR ends with a row a display, called by the display, while
+ * two or more are listed or the one listed has a slot; the companion
+ * lists none */
+static void test_hdr_menu_list(void)
+{
+   static video_window_display_t displays[2];
+   file_list_t *shown = &window_menu_shown;
+   file_list_t list;
+   load_fixture("");
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   hdr_menu_displays(displays);
+   video_driver_publish_window_displays(displays, 2);
+   hdr_menu_open();
+   CHECK(shown->size >= 2
+         && window_menu_index(shown, "video_hdr_display1_settings")
+            == shown->size - 2
+         && window_menu_index(shown, "video_hdr_display2_settings")
+            == shown->size - 1);
+   CHECK(!window_menu_has(shown, "video_hdr_display3_settings"));
+   CHECK(hdr_menu_row_shows("video_hdr_display1_settings",
+            "Built-in Screen (1920x1080)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+   CHECK(hdr_menu_row_shows("video_hdr_display2_settings",
+            "Screen-2 (AYN 1240x1080)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, config_get_ptr(),
+         DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, true);
+   CHECK(window_menu_has(&list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE)));
+   CHECK(!window_menu_has(&list, "video_hdr_display1_settings"));
+   file_list_deinitialize(&list);
+
+   /* One display alone: listed once it has a slot */
+   video_driver_publish_window_displays(displays, 1);
+   hdr_menu_refresh();
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+   CHECK(!window_menu_has(shown, "video_hdr_display1_settings"));
+   load_fixture(
+         "video_hdr_display1_name = \"Built-in Screen\"\n"
+         "video_hdr_display1_paper_white_nits = \"300\"\n");
+   hdr_menu_refresh();
+   CHECK(window_menu_has(shown, "video_hdr_display1_settings"));
+
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_menu_close();
+}
+
+/* OK on a display's row opens its page under its name: its HDR Mode and
+ * brightness rows, kept while it is unplugged; none with no display
+ * opened, and no page for a row whose display has gone */
+static void test_hdr_menu_page(void)
+{
+   static video_window_display_t displays[2];
+   file_list_t *shown = &window_menu_shown;
+   menu_displaylist_info_t info;
+   file_list_t page;
+   char s[64];
+   load_fixture("");
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   hdr_menu_displays(displays);
+   video_driver_publish_window_displays(displays, 2);
+   hdr_menu_open();
+   window_menu_go("video_hdr_display2_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST));
+   CHECK(window_menu_stack.size && string_is_equal(
+            window_menu_stack.list[window_menu_stack.size - 1].path,
+            "Screen-2"));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Screen-2"));
+   CHECK(string_is_equal(menu_setting_video_hdr_display_key(), "Screen-2"));
+   CHECK(shown->size == 3);
+   CHECK(window_menu_index(shown, "video_hdr_display_mode") == 0);
+   CHECK(window_menu_index(shown, "video_hdr_display_paper_white_nits") == 1);
+   CHECK(window_menu_index(shown, "video_hdr_display_menu_nits") == 2);
+   CHECK(hdr_menu_row_shows("video_hdr_display_mode", NULL,
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE));
+   CHECK(hdr_menu_row_shows("video_hdr_display_paper_white_nits", NULL,
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS));
+   CHECK(hdr_menu_row_shows("video_hdr_display_menu_nits", NULL,
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS));
+   video_driver_publish_window_displays(displays, 1);
+   hdr_menu_refresh();
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST));
+   CHECK(shown->size == 3);
+
+   CHECK(!menu_setting_video_hdr_display_open("Screen-2"));
+   CHECK(string_is_equal(menu_setting_video_hdr_display_key(), ""));
+   memset(&page, 0, sizeof(page));
+   menu_displaylist_info_init(&info);
+   info.list = &page;
+   menu_displaylist_ctl(DISPLAYLIST_VIDEO_HDR_DISPLAY_SETTINGS_LIST, &info,
+         config_get_ptr());
+   menu_displaylist_info_free(&info);
+   CHECK(page.size == 1 && window_menu_has(&page,
+            msg_hash_to_str(MENU_ENUM_LABEL_NO_SETTINGS_FOUND)));
+   file_list_deinitialize(&page);
+
+   /* Gone before Video > HDR was built again */
+   video_driver_publish_window_displays(displays, 2);
+   window_menu_press(MENU_ACTION_CANCEL);
+   hdr_menu_refresh();
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+   video_driver_publish_window_displays(displays, 1);
+   window_menu_go("video_hdr_display2_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_menu_close();
+}
+
+/* A display's row keeps what the list named when Video > HDR was built:
+ * its key in alt, its index in entry_idx, and its name. The row is drawn
+ * on the video thread under threaded video, where the list is not taken:
+ * a newer list is neither shown nor taken there, only by the next build */
+static void test_hdr_menu_row_record(void)
+{
+   static video_window_display_t displays[2];
+   static video_window_display_t newer[2];
+   file_list_t *shown             = &window_menu_shown;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   size_t row;
+   load_fixture("");
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   hdr_menu_displays(displays);
+   video_driver_publish_window_displays(displays, 2);
+   hdr_menu_open();
+   row = window_menu_index(shown, "video_hdr_display2_settings");
+   CHECK(row < shown->size && shown->list[row].alt
+         && string_is_equal(shown->list[row].alt, "Screen-2")
+         && shown->list[row].entry_idx == 1);
+   row = window_menu_index(shown, "video_hdr_display1_settings");
+   CHECK(row < shown->size && shown->list[row].alt
+         && string_is_equal(shown->list[row].alt, "Built-in Screen")
+         && shown->list[row].entry_idx == 0);
+
+   window_test_named(&newer[0], 1, true, "Screen-3", "LG",
+         VIDEO_SCALE_PACK(2560, 1440));
+   window_test_named(&newer[1], 2, false, "Built-in Screen", "",
+         VIDEO_SCALE_PACK(1920, 1080));
+   video_driver_publish_window_displays(newer, 2);
+   CHECK(hdr_menu_row_shows("video_hdr_display1_settings",
+            "Built-in Screen (1920x1080)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+   CHECK(hdr_menu_row_shows("video_hdr_display2_settings",
+            "Screen-2 (AYN 1240x1080)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+   CHECK(retro_atomic_load_acquire_int(
+            &video_st->window_displays.published) != 0);
+
+   hdr_menu_refresh();
+   CHECK(hdr_menu_row_shows("video_hdr_display1_settings",
+            "Screen-3 (LG 2560x1440)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+   CHECK(hdr_menu_row_shows("video_hdr_display2_settings",
+            "Built-in Screen (1920x1080)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+   row = window_menu_index(shown, "video_hdr_display1_settings");
+   CHECK(row < shown->size && shown->list[row].alt
+         && string_is_equal(shown->list[row].alt, "Screen-3"));
+
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_menu_close();
+}
+
+/* OK on a display's row opens the page of the display the row names,
+ * however the list has moved since the row was built; a row whose
+ * display has gone builds the list again instead */
+static void test_hdr_menu_row_ok(void)
+{
+   static video_window_display_t displays[2];
+   static video_window_display_t moved[2];
+   load_fixture("");
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   hdr_menu_displays(displays);
+   video_driver_publish_window_displays(displays, 2);
+   hdr_menu_open();
+
+   /* The same displays, the other way round */
+   moved[0]         = displays[1];
+   moved[1]         = displays[0];
+   moved[0].ordinal = 1;
+   moved[1].ordinal = 2;
+   video_driver_publish_window_displays(moved, 2);
+   window_menu_go("video_hdr_display2_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST));
+   CHECK(string_is_equal(menu_setting_video_hdr_display_key(), "Screen-2"));
+   CHECK(window_menu_stack.size && string_is_equal(
+            window_menu_stack.list[window_menu_stack.size - 1].path,
+            "Screen-2"));
+   window_menu_press(MENU_ACTION_CANCEL);
+   hdr_menu_refresh();
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+
+   /* Screen-2 replaced at the same place: no page, a list without it */
+   window_test_named(&moved[0], 1, false, "Screen-3", "LG",
+         VIDEO_SCALE_PACK(2560, 1440));
+   video_driver_publish_window_displays(moved, 2);
+   window_menu_go("video_hdr_display1_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+   CHECK(hdr_menu_row_shows("video_hdr_display1_settings",
+            "Screen-3 (LG 2560x1440)",
+            MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS));
+
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_menu_close();
+}
+
+/* Learned on an SDR main output, as a start on the SDR monitor learns
+ * it: Video lists HDR while a listed display can do HDR, and the
+ * displays' pages open from there */
+static void test_hdr_menu_sdr_main(void)
+{
+   static video_window_display_t displays[2];
+   file_list_t *shown = &window_menu_shown;
+   const char *hdr    = msg_hash_to_str(MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS);
+   char name[64];
+   unsigned i;
+   load_fixture("");
+   hdr_menu_learn(false);
+   hdr_menu_displays(displays);
+   displays[1].hdr       = true;
+   displays[1].hdr_known = true;
+   video_driver_publish_window_displays(displays, 2);
+   hdr_menu_video();
+   CHECK(window_menu_has(shown, hdr));
+   if (window_menu_has(shown, hdr))
+   {
+      window_menu_go(hdr);
+      window_menu_press(MENU_ACTION_OK);
+      CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+      CHECK(window_menu_has(shown, "video_hdr_display1_settings"));
+      CHECK(window_menu_has(shown, "video_hdr_display2_settings"));
+      window_menu_go("video_hdr_display2_settings");
+      window_menu_press(MENU_ACTION_OK);
+      CHECK(window_menu_top(
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST));
+      CHECK(shown->size == 3);
+      CHECK(window_menu_index(shown, "video_hdr_display_mode") == 0);
+      CHECK(window_menu_index(shown,
+               "video_hdr_display_paper_white_nits") == 1);
+      CHECK(window_menu_index(shown, "video_hdr_display_menu_nits") == 2);
+      window_menu_press(MENU_ACTION_CANCEL);
+
+      /* No display can do HDR: none of their rows */
+      displays[1].hdr = false;
+      video_driver_publish_window_displays(displays, 2);
+      hdr_menu_refresh();
+      CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST));
+      for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      {
+         snprintf(name, sizeof(name), "video_hdr_display%u_settings", i + 1);
+         CHECK(!window_menu_has(shown, name));
+      }
+      window_menu_press(MENU_ACTION_CANCEL);
+   }
+   /* Nor Video an HDR entry */
+   displays[1].hdr = false;
+   video_driver_publish_window_displays(displays, 2);
+   hdr_menu_refresh();
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST));
+   CHECK(!window_menu_has(shown, hdr));
+
+   video_driver_publish_window_displays(NULL, 0);
+   menu_setting_video_hdr_display_open(NULL);
+   hdr_menu_close();
+   hdr_menu_learn(true);
+}
+
 /* Each of these settings is listed in one list: Video's entries, Stereo
  * 3D, Game Screens, Headset and the Screen N pages */
 static void test_window_menu_one_place(void)
@@ -9364,6 +9735,11 @@ int main(int argc, char **argv)
       test_hdr_any_display_on();
       test_hdr_menu_gates();
       test_hdr_menu_rows();
+      test_hdr_menu_list();
+      test_hdr_menu_page();
+      test_hdr_menu_row_record();
+      test_hdr_menu_row_ok();
+      test_hdr_menu_sdr_main();
       test_window_migration();
       test_window_menu_config();
       test_xr_config_roundtrip();
