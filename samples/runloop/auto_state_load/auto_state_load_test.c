@@ -326,6 +326,13 @@ void content_auto_state_sweep(const char *path)
    assert(strcmp(path, "test.auto") == 0);
    sweeps++;
 }
+/* No temps here to sweep */
+int64_t event_save_session_start(void) { return 0; }
+void content_sweep_state_temps(const char *state_path, int64_t before)
+{
+   (void)state_path;
+   (void)before;
+}
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 uint8_t content_get_flags(void) { return 0; }
 bool content_init(void) { return true; }

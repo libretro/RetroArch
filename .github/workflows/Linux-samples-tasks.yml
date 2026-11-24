@@ -2083,6 +2083,10 @@ jobs:
           # configuration that cannot occur.  What it asks TSan is
           # whether a loop that newly carries a deadline across
           # iterations kept any of it shared.
+          #
+          # A content load sweeps a state's leftover temporaries, those
+          # older than the session, while the state is there and no
+          # state task writes.
           make clean && make -j$(nproc) all
           test -x save_state_io_test
           timeout 300 ./save_state_io_test

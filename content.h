@@ -120,6 +120,11 @@ bool content_deserialize_state(const void* serialized_data, size_t serialized_si
  * content_wait_for_save_state_task() would block. */
 bool content_save_state_in_progress(void* data);
 
+/* At the content load, the temps of @state_path's states and their
+ * thumbnails last changed before @before, while their state is there;
+ * none while a state task runs. */
+void content_sweep_state_temps(const char *state_path, int64_t before);
+
 /* Changes as the main thread writes a save or state file or hands one
  * to the autosave worker, not at the worker's own periodic writes, so a
  * check made across a gap can tell one may have been written meanwhile.
