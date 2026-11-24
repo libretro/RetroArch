@@ -20,6 +20,8 @@
 #include <time.h>
 
 #include <compat/strl.h>
+#include <lists/dir_list.h>
+#include <lists/string_list.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
@@ -674,6 +676,61 @@ static bool content_state_tmp_name(char *s, size_t len, const char *path,
 {
    size_t _len = strlcpy(s, path, len);
    return _len < len && strlcpy(s + _len, suffix, len - _len) < len - _len;
+}
+
+void content_sweep_state_temps(const char *state_path, int64_t before)
+{
+   size_t i, base_len;
+   const char *base;
+   struct dir_listing *list = NULL;
+   char *s;
+
+   if (     string_is_empty(state_path)
+         || content_save_state_in_progress(NULL)
+         || !(s = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   fill_pathname_basedir(s, state_path, PATH_MAX_LENGTH);
+   list     = dir_paths_new(s, "tmp", false, true, false, false);
+   base     = path_basename_nocompression(state_path);
+   base_len = strlen(base);
+   for (i = 0; list && i < list->size; i++)
+   {
+      const char *path = list->entries[i].name;
+      const char *name = path_basename_nocompression(path);
+      const char *rest;
+      size_t _len      = strlen(path);
+      size_t strip     = STRLEN_CONST(".tmp");
+      int64_t mtime    = 0;
+      if (strncmp(name, base, base_len))
+         continue;
+      if (string_ends_with(path, RAM_STATE_TMP_SUFFIX))
+         strip = STRLEN_CONST(RAM_STATE_TMP_SUFFIX);
+      else if (string_ends_with(path, ".auto" AUTO_STATE_TMP_SUFFIX))
+         strip = STRLEN_CONST(AUTO_STATE_TMP_SUFFIX);
+      /* A thumbnail's, a task's or a direct shot's */
+      else if (string_ends_with(path, ".png.direct.tmp"))
+         strip = STRLEN_CONST(".png.direct.tmp");
+      else if (string_ends_with(path, ".png.tmp"))
+         strip = STRLEN_CONST(".png.tmp");
+      if (     strlen(name) < base_len + strip
+            || _len - strip >= PATH_MAX_LENGTH)
+         continue;
+      memcpy(s, path, _len - strip);
+      s[_len - strip] = '\0';
+      /* Slot 0's, a numbered slot's or the .auto */
+      rest = s + (name - path) + base_len;
+      if (string_is_equal(rest, ".auto"))
+         rest += STRLEN_CONST(".auto");
+      while (*rest >= '0' && *rest <= '9')
+         rest++;
+      if (     !*rest
+            && path_is_valid(s)
+            && path_get_mtime(path, &mtime)
+            && mtime < before)
+         filestream_delete(path);
+   }
+   dir_listing_free(list);
+   free(s);
 }
 
 /* Opens "<path><*suffix>" into @s to write. One that cannot be opened

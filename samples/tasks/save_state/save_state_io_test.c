@@ -1900,6 +1900,77 @@ static void test_undo_save_during_write(void)
 }
 
 /* -----------------------------------------------------------------
+ * load_sweeps_state_temps: the content load sweeps the states' temps
+ * and their thumbnails' older than the session while their state is
+ * there, and none while a state task writes.
+ * ----------------------------------------------------------------- */
+static void test_load_sweeps_state_temps(void)
+{
+   static const char *const swept[] = { "sst_sweep.state.tmp",
+      "sst_sweep.state1.ram.tmp", "sst_sweep.state.auto.auto.tmp",
+      "sst_sweep.state.auto.tmp", "sst_sweep.state1.png.tmp",
+      "sst_sweep.state.png.tmp", "sst_sweep.state.auto.png.direct.tmp" };
+   static const char *const finals[] = { "sst_sweep.state",
+      "sst_sweep.state1", "sst_sweep.state.auto", "sst_sweep.state1.png",
+      "sst_other.state" };
+   const char *missing = "sst_sweep.state2.tmp";
+   const char *newer   = "sst_sweep.state1.tmp";
+   const char *thumb   = "sst_sweep.state2.png.tmp";
+   const char *other   = "sst_other.state.tmp";
+   int64_t now         = (int64_t)time(NULL);
+   unsigned i;
+   char msg[96];
+
+   frontend_reset();
+   for (i = 0; i < 5; i++)
+      filestream_write_file(finals[i], "s", 1);
+   for (i = 0; i < 7; i++)
+      filestream_write_file(swept[i], "t", 1);
+   filestream_write_file(missing, "t", 1);
+   filestream_write_file(newer, "t", 1);
+   filestream_write_file(thumb, "t", 1);
+   filestream_write_file(other, "t", 1);
+   for (i = 0; i < 7; i++)
+      path_set_mtime(swept[i], now - 60);
+   path_set_mtime(missing, now - 60);
+   path_set_mtime(thumb, now - 60);
+   path_set_mtime(other, now - 60);
+   content_sweep_state_temps("sst_sweep.state", now);
+   for (i = 0; i < 7; i++)
+   {
+      snprintf(msg, sizeof(msg), "sweep: %s left", swept[i]);
+      okf(!path_is_valid(swept[i]), msg);
+   }
+   okf(path_is_valid(missing), "sweep: swept while its state is missing");
+   okf(path_is_valid(newer), "sweep: a temp newer than the session swept");
+   okf(path_is_valid(thumb),
+       "sweep: a thumbnail's temp swept while its state is missing");
+   okf(path_is_valid(other), "sweep: another game's state temp swept");
+
+   /* A state task writing: nothing is swept */
+   path_set_mtime(newer, now - 60);
+   core_fill(40 * TEST_SAVE_STATE_CHUNK);
+   clock_step = TEST_TICK_BUDGET_US;
+   content_save_state("sst_sweep.state", true);
+   task_queue_check();
+   okf(content_save_state_in_progress(NULL), "sweep: the save not writing");
+   content_sweep_state_temps("sst_sweep.state", now + 120);
+   okf(path_is_valid(newer), "sweep: swept while a state task writes");
+   pump(1000);
+   clock_step = 0;
+   okf(file_size("sst_sweep.state") == (long)content_get_serialized_size(),
+       "sweep: the state not written");
+   for (i = 0; i < 7; i++)
+      filestream_delete(swept[i]);
+   for (i = 0; i < 5; i++)
+      filestream_delete(finals[i]);
+   filestream_delete(missing);
+   filestream_delete(newer);
+   filestream_delete(thumb);
+   filestream_delete(other);
+}
+
+/* -----------------------------------------------------------------
  * undo_save_write_fails: an Undo Save whose write fails keeps the
  * state it would have put back, and a second Undo puts it back.
  * ----------------------------------------------------------------- */
@@ -5452,6 +5523,7 @@ static int run_default_lane(void)
    test_undo_save_slot();
    test_undo_save_refused_push();
    test_undo_save_during_write();
+   test_load_sweeps_state_temps();
    test_undo_save_write_fails(false);
    test_undo_save_count();
    test_undo_save_twice();
