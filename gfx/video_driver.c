@@ -4847,6 +4847,7 @@ static uintptr_t video_driver_windows_logo_texture(bool want)
 
 #ifdef HAVE_THREADS
 static void video_driver_movie_blocks_free(void);
+static void video_driver_views_core_publish(video_driver_state_t *video_st);
 #endif
 
 void video_driver_free_internal(void)
@@ -4950,6 +4951,16 @@ void video_driver_free_internal(void)
     * implementation dereferences that argument on entry. */
    video_st->data               = NULL;
    video_st->views_driver_count = 0;
+   /* Image screens' textures went with it */
+   memset(video_st->views_core.image_tex, 0,
+         sizeof(video_st->views_core.image_tex));
+   memset(video_st->views_frame.image_tex, 0,
+         sizeof(video_st->views_frame.image_tex));
+   /* The windows' copies of views_core follow its generation */
+   video_st->views_core_gen++;
+#ifdef HAVE_THREADS
+   video_driver_views_core_publish(video_st);
+#endif
 #ifdef HAVE_VIDEO_WINDOWS
    video_driver_window_layouts_clear(video_st);
 #endif
@@ -6914,42 +6925,50 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    memcpy(to->image_gen,    from->image_gen,    sizeof(to->image_gen));
 }
 
-/* Main thread: views_core's masks, arrangement and images for this
- * frame, which the screens' settings can move on any frame, and
- * views_frame's copy; views_core_gen moves when they do. On a @repeat
- * of the last frame, @map's NO_INPUT, viewless and image masks are
- * taken, and a screen with views that frame did not draw is drawn
- * black. A @render_frame uploads the images. Not in views, which
- * set_views compares each map with. Not inlined: the frame's stack has
- * no room to spare. */
+/* Main thread: views_core's masks and arrangement for a frame that
+ * @arranged, which the screens' settings can move on any frame, its
+ * images on a frame drawn (@upload), and views_frame's copy;
+ * views_core_gen moves when they do. On a @repeat of the last frame,
+ * @map's NO_INPUT, viewless and image masks are taken, and a screen
+ * with views that frame did not draw is drawn black. Not in views,
+ * which set_views compares each map with. Not inlined: the frame's
+ * stack has no room to spare. */
 static VIDEO_NOINLINE void video_driver_views_arrange(
       video_driver_state_t *video_st, const settings_t *settings,
-      const video_views_map_t *map, bool repeat, bool render_frame)
+      const video_views_map_t *map, bool arranged, bool repeat,
+      bool upload, bool presented)
 {
    unsigned drawn;
    video_views_map_t was;
    video_views_map_t *core = &video_st->views_core;
+   if (!arranged && !upload)
+      return;
    video_driver_views_take_arrangement(&was, core);
-   if (repeat)
+   if (arranged)
    {
-      core->no_input = map->no_input;
-      core->viewless = map->viewless;
-      core->image    = map->image;
-      memcpy(core->image_dims, map->image_dims, sizeof(core->image_dims));
-      memcpy(core->image_aspect, map->image_aspect,
-            sizeof(core->image_aspect));
+      if (repeat)
+      {
+         core->no_input = map->no_input;
+         core->viewless = map->viewless;
+         core->image    = map->image;
+         memcpy(core->image_dims, map->image_dims, sizeof(core->image_dims));
+         memcpy(core->image_aspect, map->image_aspect,
+               sizeof(core->image_aspect));
+      }
+      video_screen_prefs_arrange(video_st->screens_resolved,
+            video_st->screens_defaults, &video_st->views_screens,
+            video_st->views_images_arranged, core);
+      drawn = ((1u << core->num_screens) - 1u)
+            & ~(core->viewless | core->left_out | core->blank | core->image);
+      /* The frame repeated has no pixels for a screen it did not draw */
+      if (repeat)
+         core->blank          |= drawn & ~video_st->views_drawn;
+      else
+         video_st->views_drawn = drawn;
    }
-   video_screen_prefs_arrange(video_st->screens_resolved,
-         video_st->screens_defaults, &video_st->views_screens,
-         video_st->views_images_arranged, core);
-   drawn = ((1u << core->num_screens) - 1u)
-         & ~(core->viewless | core->left_out | core->blank | core->image);
-   /* The frame repeated has no pixels for a screen it did not draw */
-   if (repeat)
-      core->blank          |= drawn & ~video_st->views_drawn;
-   else
-      video_st->views_drawn = drawn;
-   if (render_frame)
+   /* Arranged or not: a texture the store let go is named by no frame
+    * drawn after it, nor by the redraw's box */
+   if (upload)
    {
       unsigned nearest = settings->bools.video_smooth ? 0 : core->image;
       unsigned s;
@@ -6957,8 +6976,8 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
          if (video_st->views_screens.screens[s].flags
                & RETRO_VIDEO_SCREEN_FLAG_SHARP)
             nearest |= 1u << s;
-      video_screen_images_frame(core,
-            core->image & ~(core->left_out | core->blank), nearest);
+      video_screen_images_frame(core, presented
+            ? core->image & ~(core->left_out | core->blank) : 0, nearest);
    }
    if (     was.no_input != core->no_input
          || was.viewless != core->viewless
@@ -7079,14 +7098,12 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
       repeat   = true;
       arranged = true;
    }
+   /* STATUS_IMAGES, as video_driver_views_status() has it */
    if (arranged)
-   {
-      /* STATUS_IMAGES, as video_driver_views_status() has it */
       video_st->views_images_arranged = (video_driver_views_screens_status(
                video_st, flags.flags) & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0;
-      video_driver_views_arrange(video_st, settings, map, repeat,
-            render_frame);
-   }
+   video_driver_views_arrange(video_st, settings, map, arranged, repeat,
+         render_frame && !redraw, presented);
 #ifdef HAVE_VIDEO_WINDOWS
    if (!redraw)
       video_driver_screens_route(video_st, presented);
