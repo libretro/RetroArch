@@ -4324,8 +4324,8 @@ void win32_setup_pixel_format(HDC hdc, bool supports_gl)
     * (1.0 = 80 nits). */
    if (supports_gl)
    {
-      settings_t *settings = config_get_ptr();
-      if (settings && settings->uints.video_hdr_mode > 0)
+      unsigned hdr_mode = video_driver_hdr_main()->mode;
+      if (hdr_mode > 0)
       {
          if (win32_display_hdr_active(WindowFromDC(hdc)))
          {
@@ -4342,7 +4342,7 @@ void win32_setup_pixel_format(HDC hdc, bool supports_gl)
                {
                   win32_scrgb_backbuffer = true;
                   RARCH_LOG("[Win32] Using FP16 scRGB backbuffer for HDR.\n");
-                  if (settings->uints.video_hdr_mode == 1)
+                  if (hdr_mode == 1)
                      RARCH_LOG("[Win32] OpenGL HDR output is scRGB-only; HDR10 setting maps to scRGB.\n");
                   return;
                }
@@ -4385,7 +4385,6 @@ void win32_setup_pixel_format(HDC hdc, bool supports_gl)
 static bool win32_window_pixel_format_fits(HWND hwnd)
 {
    PIXELFORMATDESCRIPTOR pfd = {0};
-   settings_t *settings      = config_get_ptr();
    HDC hdc                   = GetDC(hwnd);
    int cur, want             = 0;
 
@@ -4395,8 +4394,7 @@ static bool win32_window_pixel_format_fits(HWND hwnd)
    if (cur)
    {
 #if !defined(_XBOX) && (defined(HAVE_OPENGL) || defined(HAVE_OPENGL_CORE) || defined(HAVE_OPENGL1))
-      if (     settings
-            && settings->uints.video_hdr_mode > 0
+      if (     video_driver_hdr_main()->mode > 0
             && win32_display_hdr_active(hwnd))
          want          = win32_try_scrgb_pixel_format(hdc);
 #endif

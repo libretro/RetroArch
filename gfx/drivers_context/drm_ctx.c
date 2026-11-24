@@ -1224,17 +1224,17 @@ static bool gfx_ctx_drm_set_video_mode(void *data,
          | VIDEO_FLAG_SCRGB_SUPPORT);
    if (drm->hdr_capable)
    {
-      settings_t *settings = config_get_ptr();
+      unsigned hdr_mode = video_driver_hdr_main()->mode;
       video_driver_modify_disp_flags(
             VIDEO_FLAG_HDR_SUPPORT | VIDEO_FLAG_HDR10_SUPPORT,
             VIDEO_FLAG_SCRGB_SUPPORT);
-      if (settings && settings->uints.video_hdr_mode > 0)
+      if (hdr_mode > 0)
       {
          if (gfx_ctx_drm_hdr_apply(drm))
          {
             drm->hdr10 = true;
             RARCH_LOG("[KMS] HDR10 output: Rec.2020 PQ, 10-bit scanout.\n");
-            if (settings->uints.video_hdr_mode == 2)
+            if (hdr_mode == 2)
                RARCH_LOG("[KMS] OpenGL HDR output here is HDR10-only; the scRGB setting maps to HDR10.\n");
          }
          else

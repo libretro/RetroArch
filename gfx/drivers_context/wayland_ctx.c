@@ -271,14 +271,14 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
    if (     wl_api == GFX_CTX_OPENGL_API
          && wl_color_scrgb_supported(&wl->color))
    {
-      settings_t *settings = config_get_ptr();
-      if (settings && settings->uints.video_hdr_mode > 0)
+      unsigned hdr_mode = video_driver_hdr_main()->mode;
+      if (hdr_mode > 0)
       {
          if (egl_choose_scrgb_config(&wl->egl, true))
          {
             wl->color.flags |= WL_COLOR_FP16;
             RARCH_LOG("[Wayland] Using FP16 scRGB framebuffer for HDR.\n");
-            if (settings->uints.video_hdr_mode == 1)
+            if (hdr_mode == 1)
                RARCH_LOG("[Wayland] OpenGL HDR output is scRGB-only; HDR10 setting maps to scRGB.\n");
          }
          else
@@ -343,7 +343,7 @@ static void *gfx_ctx_wl_init(void *data)
                && settings->bools.video_hdr_send_luminance
                && wl_color_parametric_supported(&wl->color))
             tagged = wl_color_attach_luminances(&wl->color, wl->surface,
-                  settings->floats.video_hdr_paper_white_nits,
+                  video_driver_hdr_main()->paper_white_nits,
                   video_driver_get_hdr_max_nits());
          if (!tagged && !wl_color_attach_scrgb(&wl->color, wl->surface))
             RARCH_WARN("[Wayland] Could not tag the surface for HDR output.\n");

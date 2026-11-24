@@ -35,6 +35,12 @@ scrgb-only-hdr10-rebuilt has every 20th present report suboptimal
 (FAKE_HDR_SUBOPTIMAL_EVERY), so the swapchain is rebuilt with the same
 outcome; the warning must still be logged once.
 
+The display- cases leave Game Screens off, so X11 lists no displays
+and the main window takes the remembered display's own mode over
+Video > HDR's: HDR10 there must make an HDR10 swapchain, Off there an
+SDR one, and its own Brightness must light the brightest pixel of the
+GPU screenshot taken at the last frame.
+
 usage: run.py --retroarch ./retroarch --log-dir DIR [--only REGEX]
 Needs Xvfb, lavapipe (VK_DRIVER_FILES is set to it when it is found)
 and the Khronos validation layer. Exits 77 when Xvfb is missing.
@@ -45,6 +51,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -93,35 +100,56 @@ shader1 = pass.slang
 filter_linear1 = true
 '''
 
-# name, preset, settings, open the menu, UI drawn, surface, environment.
-# OSD text is off except in the message case, so the menu is the only
-# UI the menu cases draw and the plain case draws none.
+# The main window's display, remembered as ra-e2e, with a slot of its own.
+DISPLAY = {'video_windows_enable': 'false',
+           'video_hdr_main_display': 'ra-e2e',
+           'video_hdr_display1_name': 'ra-e2e'}
+
+# name, preset, settings, open the menu, UI drawn, surface, environment,
+# HDR expected. OSD text is off except in the message case, so the menu
+# is the only UI the menu cases draw and the plain case draws none.
 CASES = [
-    ('shader-menu', True, {}, True, True, 'hdr10', {}),
+    ('shader-menu', True, {}, True, True, 'hdr10', {}, True),
     ('shader-statistics', True, {'statistics_show': 'true'}, False, True,
-     'hdr10', {}),
+     'hdr10', {}, True),
     ('shader-message', True,
      {'fps_show': 'true', 'video_font_enable': 'true'}, False, True,
-     'hdr10', {}),
-    ('shader-plain', True, {}, False, False, 'hdr10', {}),
+     'hdr10', {}, True),
+    ('shader-plain', True, {}, False, False, 'hdr10', {}, True),
     ('shader-menu-threaded', True, {'video_threaded': 'true'}, True, True,
-     'hdr10', {}),
-    ('stock-menu', False, {}, True, True, 'hdr10', {}),
+     'hdr10', {}, True),
+    ('stock-menu', False, {}, True, True, 'hdr10', {}, True),
     ('hdr10-only-scrgb-menu', True, {'video_hdr_mode': '2'}, True, True,
-     'hdr10', {}),
-    ('scrgb-only-hdr10-menu', True, {}, True, True, 'scrgb', {}),
+     'hdr10', {}, True),
+    ('scrgb-only-hdr10-menu', True, {}, True, True, 'scrgb', {}, True),
     ('scrgb-only-hdr10-menu-threaded', True, {'video_threaded': 'true'},
-     True, True, 'scrgb', {}),
-    ('scrgb-only-hdr10-stock-menu', False, {}, True, True, 'scrgb', {}),
+     True, True, 'scrgb', {}, True),
+    ('scrgb-only-hdr10-stock-menu', False, {}, True, True, 'scrgb', {},
+     True),
     ('scrgb-only-hdr10-pq', False, {}, False, False, 'scrgb',
-     {'HDR_UI_CORE_PQ': '1'}),
+     {'HDR_UI_CORE_PQ': '1'}, True),
     ('scrgb-only-scrgb-menu', True, {'video_hdr_mode': '2'}, True, True,
-     'scrgb', {}),
+     'scrgb', {}, True),
     ('scrgb-only-scrgb-pq', False, {'video_hdr_mode': '2'}, False, False,
-     'scrgb', {'HDR_UI_CORE_PQ': '1'}),
+     'scrgb', {'HDR_UI_CORE_PQ': '1'}, True),
     ('scrgb-only-hdr10-rebuilt', False, {}, False, False, 'scrgb',
-     {'FAKE_HDR_SUBOPTIMAL_EVERY': '20'}),
+     {'FAKE_HDR_SUBOPTIMAL_EVERY': '20'}, True),
+    ('display-mode', False,
+     dict(DISPLAY, video_hdr_mode='0', video_hdr_display1_mode='1'),
+     False, False, 'hdr10', {}, True),
+    ('display-off', False,
+     dict(DISPLAY, video_hdr_mode='1', video_hdr_display1_mode='0'),
+     False, False, 'hdr10', {}, False),
+    ('display-brightness', False,
+     dict(DISPLAY, video_hdr_display1_paper_white_nits='600',
+          video_gpu_screenshot='true'),
+     False, False, 'hdr10', {}, True),
 ]
+
+# Cases that take an HDR screenshot at their last frame, and the key of
+# the paper white its brightest pixel must be near rather than Video >
+# HDR's.
+SHOTS = {'display-brightness': 'video_hdr_display1_paper_white_nits'}
 
 # Per surface: the swapchain the driver must report, the HDR pass
 # modes allowed on it, and the layer's line for each swapchain.
@@ -263,10 +291,38 @@ def write_cfg(path, d, settings, preset):
             f.write('%s = "%s"\n' % (k, cfg[k]))
 
 
+def max_cll(png):
+    """A PNG's cLLI MaxCLL in nits, or None without the chunk."""
+    data = png.read_bytes()
+    i = 8
+    while i + 8 <= len(data):
+        n, kind = struct.unpack('>I4s', data[i:i + 8])
+        if kind == b'cLLI':
+            return struct.unpack('>I', data[i + 8:i + 12])[0] / 10000.0
+        i += 12 + n
+    return None
+
+
+def cfg_value(path, key):
+    with open(path) as f:
+        for line in f:
+            k, _, v = line.partition(' = ')
+            if k == key:
+                return v.strip().strip('"')
+    return None
+
+
 def run_case(exe, d, core, display, name, preset, settings, menu, ui,
-             surface, case_env, logs):
+             surface, case_env, hdr, logs):
     cfg = d / ('%s.cfg' % name)
-    write_cfg(cfg, d, settings, preset)
+    shot = SHOTS.get(name)
+    shots = d / ('%s-shots' % name)
+    if shot:
+        shots.mkdir()
+        write_cfg(cfg, d, dict(settings, screenshot_directory=str(shots)),
+                  preset)
+    else:
+        write_cfg(cfg, d, settings, preset)
     env = dict(os.environ, DISPLAY=display,
                VK_ADD_LAYER_PATH=str(d),
                VK_INSTANCE_LAYERS='VK_LAYER_RA_fake_hdr',
@@ -281,8 +337,12 @@ def run_case(exe, d, core, display, name, preset, settings, menu, ui,
         cmd += ['--set-shader', str(d / 'hdr_ui.slangp')]
     if not menu:
         cmd += ['--max-frames', str(FRAMES)]
+    if shot:
+        cmd += ['--max-frames-ss', '--max-frames-ss-path',
+                str(shots / 'shot.png')]
     p = subprocess.Popen(cmd, cwd=d, env=env, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    timed_out = False
     try:
         if menu:
             # stdin commands are polled once a frame: the menu opens
@@ -294,7 +354,8 @@ def run_case(exe, d, core, display, name, preset, settings, menu, ui,
             p.stdin.write(b'QUIT\n')
             p.stdin.flush()
         out, _ = p.communicate(timeout=120)
-    except (subprocess.TimeoutExpired, BrokenPipeError):
+    except (subprocess.TimeoutExpired, BrokenPipeError) as e:
+        timed_out = isinstance(e, subprocess.TimeoutExpired)
         p.kill()
         out, _ = p.communicate()
     log = logs / ('%s.log' % name)
@@ -306,9 +367,15 @@ def run_case(exe, d, core, display, name, preset, settings, menu, ui,
     want, modes, layer_line = SURFACES[surface]
     if p.returncode != 0:
         errors.append('exit status %d' % p.returncode)
-    if layer_line not in text:
+    if hdr and layer_line not in text:
         errors.append('no %s swapchain was created (fell back to SDR?)'
                       % want)
+    if not hdr:
+        if layer_line in text:
+            errors.append('an %s swapchain where the display has HDR off'
+                          % want)
+        want = 'SDR'
+        modes = (0,)
     if surface == 'scrgb' and SURFACES['hdr10'][2] in text:
         errors.append('an HDR10 swapchain on a surface without HDR10')
     m = re.search(r'\[Vulkan\] Source is .*, swapchain (\w+)\.', text)
@@ -319,7 +386,20 @@ def run_case(exe, d, core, display, name, preset, settings, menu, ui,
     for kind, mode in sorted(set(passes)):
         if int(mode) not in modes:
             errors.append('HDR %s pass in mode %s on %s' % (kind, mode, want))
-    if asked in MODE_NAMES and MODE_NAMES[asked] != want:
+    if shot:
+        if timed_out:
+            errors.append('still running 120 s after the start')
+        pngs = sorted(shots.glob('*.png'))
+        cll = max_cll(pngs[0]) if pngs else None
+        own = float(cfg_value(cfg, shot))
+        video = float(cfg_value(cfg, 'video_hdr_paper_white_nits'))
+        if cll is None:
+            errors.append('no HDR screenshot with a cLLI chunk')
+        elif abs(cll - own) > abs(cll - video):
+            errors.append('brightest pixel %.0f nits, nearer Video > HDR\'s'
+                          ' %.0f than the display\'s %.0f'
+                          % (cll, video, own))
+    if hdr and asked in MODE_NAMES and MODE_NAMES[asked] != want:
         warned = text.count(FALLBACK_WARN % (MODE_NAMES[asked], want))
         if warned != 1:
             errors.append('the warning that %s fell back to %s logged %d '
@@ -382,11 +462,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix='ra-hdr-ui-') as d:
             d = Path(d)
             core = build(d)
-            for name, preset, settings, menu, ui, surface, env in CASES:
+            for (name, preset, settings, menu, ui, surface, env,
+                 hdr) in CASES:
                 if a.only and not re.search(a.only, name):
                     continue
                 errors = run_case(exe, d, core, display, name, preset,
-                                  settings, menu, ui, surface, env, logs)
+                                  settings, menu, ui, surface, env, hdr,
+                                  logs)
                 if errors:
                     failed += 1
                     print('FAIL: %s (%s)' % (name, logs / (name + '.log')))

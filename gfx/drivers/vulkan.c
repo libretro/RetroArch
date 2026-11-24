@@ -670,10 +670,9 @@ typedef struct vk
    unsigned out_vp_dims;
    unsigned rotation;
    unsigned rotation_raw;
-   /* settings->uints.video_hdr_mode, latched at init: every change
-    * to the setting triggers CMD_EVENT_REINIT, so it cannot move
-    * under a live driver, and the swapchain-recreate chain rebuild
-    * on the video thread reads this instead of live settings. */
+   /* The main window's HDR mode, latched at init: a change to it
+    * restarts the driver, so it cannot move under a live one, and the
+    * chain builds on the video thread read this. */
    unsigned hdr_mode_latched;
    /* The HDR mode the swapchain was last made, or asked to be made
     * again, for. */
@@ -9141,7 +9140,7 @@ static void *vulkan_init(const video_info_t *video)
    /* Seed the raw rotation latch inside the blocking CMD_INIT;
     * set_rotation keeps it current from here on. */
    vk->rotation_raw    = retroarch_get_rotation();
-   vk->hdr_mode_latched = config_get_ptr()->uints.video_hdr_mode;
+   vk->hdr_mode_latched = video_driver_hdr_main()->mode;
    vk->hdr_mode_asked   = vk->hdr_mode_latched;
    ctx_driver                         = vulkan_get_context(vk, settings);
    if (!ctx_driver)
@@ -9356,8 +9355,8 @@ static void *vulkan_init(const video_info_t *video)
 
 #ifdef VULKAN_HDR_SWAPCHAIN
    vk->hdr.ubo_values.mvp                 = vk->mvp_no_rot;
-   vk->hdr.menu_nits           = settings->floats.video_hdr_menu_nits;
-   vk->hdr.ubo_values.paper_white_nits    = settings->floats.video_hdr_paper_white_nits;
+   vk->hdr.menu_nits           = video_driver_hdr_main()->menu_nits;
+   vk->hdr.ubo_values.paper_white_nits    = video_driver_hdr_main()->paper_white_nits;
 
    vk->hdr.ubo_values.expand_gamut        = settings->uints.video_hdr_expand_gamut;
    vk->hdr_scanlines_latched              = settings->bools.video_hdr_scanlines ? 1.0f : 0.0f;
@@ -9854,14 +9853,10 @@ static bool vulkan_shader_load_begin(void *data,
       ? GLSLANG_FILTER_CHAIN_LINEAR
       : GLSLANG_FILTER_CHAIN_NEAREST;
 
-   {
-      settings_t *settings       = config_get_ptr();
-
-      vulkan_filter_chain_info_init(vk, &info);
+   vulkan_filter_chain_info_init(vk, &info);
 #ifdef VULKAN_HDR_SWAPCHAIN
-      info.hdr_enabled           = settings->uints.video_hdr_mode > 0;
+   info.hdr_enabled = vk->hdr_mode_latched > 0;
 #endif
-   }
 
    ds->new_chain = vulkan_filter_chain_create_deferred(
          &info, deferred->preset_path, ds->filter,
@@ -9973,7 +9968,7 @@ static bool vulkan_shader_load_step(void *data,
 
          vulkan_filter_chain_set_paper_white_nits(
                vk->filter_chain,
-               settings->floats.video_hdr_paper_white_nits);
+               vk->hdr.ubo_values.paper_white_nits);
          vulkan_filter_chain_set_expand_gamut(
                vk->filter_chain,
                settings->uints.video_hdr_expand_gamut);

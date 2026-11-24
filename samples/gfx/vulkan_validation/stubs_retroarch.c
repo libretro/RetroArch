@@ -98,6 +98,8 @@ float video_driver_get_core_hz(void) { return stub_core_hz; }
 void video_driver_modify_disp_flags(uint32_t s, uint32_t c) { (void)s; (void)c; }
 /* No display peak known: HDR metadata keeps the driver's own value */
 float video_driver_hdr_metadata_peak(float driver_value) { return driver_value; }
+/* The main window's HDR values: zero, Off, as s_settings has them */
+const void *video_driver_hdr_main(void) { static unsigned v[16]; return v; }
 void video_driver_set_hdr_output_mode(unsigned mode) { (void)mode; }
 /* No devices published here: the index stands and nothing is listed */
 int video_driver_gpu_index_resolve(int api, int index, void *list)
