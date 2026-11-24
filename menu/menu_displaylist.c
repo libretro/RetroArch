@@ -9430,6 +9430,46 @@ static unsigned menu_displaylist_video_screen_window_rows(
 }
 #endif
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* A row for each listed display, opening its HDR page; a lone display
+ * only once it has a slot. A row keeps its display's key in alt, its
+ * index in entry_idx and its name in path: rows are drawn where the
+ * list is not read. */
+static unsigned menu_displaylist_video_hdr_display_rows(
+      file_list_t *list, settings_t *settings)
+{
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char name[NAME_MAX_LENGTH];
+   unsigned i, count;
+   unsigned rows                          = 0;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   for (i = 0; i < count && i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      size_t _len;
+      enum msg_hash_enums row  = (enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS + i);
+      rarch_setting_t *setting = menu_setting_find_enum(row);
+      video_windows_display_key(displays, i, key, sizeof(key));
+      if (     !setting
+            || (count < 2 && video_driver_hdr_display_slot(settings, key,
+                  NULL, 0, false) < 0))
+         continue;
+      _len = strlcpy(name, key, sizeof(name));
+      if (_len < sizeof(name))
+         menu_setting_video_display_suffix(displays, count, key,
+               name + _len, sizeof(name) - _len);
+      if (menu_entries_append(list, name, setting->name, row,
+               MENU_SETTING_ACTION, 0, i, NULL))
+      {
+         file_list_set_alt_at_offset(list, list->size - 1, key);
+         rows++;
+      }
+   }
+   return rows;
+}
+#endif
+
 /* Monitor Index offers Auto and the monitors the display server
  * lists, plus the index chosen now whatever it is; a server without
  * a list keeps the setting's full range. The output table lives in
@@ -10726,12 +10766,19 @@ unsigned menu_displaylist_build_list(
                   { MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS, PARSE_ACTION, false },
                   { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS, PARSE_ACTION, false },
                   { MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS, PARSE_ACTION, false },
-                  { MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS, PARSE_ACTION, false },
-                  { MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS, PARSE_ACTION, false },
                };
                count += menu_displaylist_parse_settings_rows(list, settings,
                      dl_rows_6, (unsigned)ARRAY_SIZE(dl_rows_6));
             }
+            if (     video_driver_hdr_menu_offered()
+                  && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                     MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS,
+                     PARSE_ACTION, false) == 0)
+               count++;
+            if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                     MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS,
+                     PARSE_ACTION, false) == 0)
+               count++;
 #ifdef HAVE_OPENXR
             if (     video_driver_has_headset_path(settings->arrays.video_driver)
                   && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
@@ -13357,6 +13404,12 @@ unsigned menu_displaylist_build_list(
                      count++;
                   }
                }
+#ifdef HAVE_VIDEO_WINDOWS
+               /* The companion has no submenus */
+               if (!include_everything)
+                  count += menu_displaylist_video_hdr_display_rows(list,
+                        settings);
+#endif
             }
          }
          break;
@@ -19325,6 +19378,30 @@ static bool menu_displaylist_ctl_internal(
                   count += menu_displaylist_video_screen_window_rows(
                         info->list, settings, screen);
                }
+               if (!count)
+                  menu_entries_append(info->list,
+                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND),
+                        MENU_ENUM_LABEL_NO_SETTINGS_FOUND_STR,
+                        MENU_ENUM_LABEL_NO_SETTINGS_FOUND,
+                        0, 0, 0, NULL);
+               info->flags |= MD_FLAG_NEED_REFRESH
+                            | MD_FLAG_NEED_PUSH;
+            }
+#endif
+            break;
+         case DISPLAYLIST_VIDEO_HDR_DISPLAY_SETTINGS_LIST:
+#ifdef HAVE_VIDEO_WINDOWS
+            {
+               static const menu_displaylist_settings_row_t rows[] = {
+                  { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE, PARSE_ONLY_UINT, false },
+                  { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS, PARSE_ONLY_UINT, false },
+                  { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MENU_NITS, PARSE_ONLY_UINT, false },
+               };
+               menu_entries_clear(info->list);
+               /* None until a display's row opens the page */
+               if (*menu_setting_video_hdr_display_key())
+                  count = menu_displaylist_parse_settings_rows(info->list,
+                        settings, rows, (unsigned)ARRAY_SIZE(rows));
                if (!count)
                   menu_entries_append(info->list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND),

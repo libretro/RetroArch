@@ -977,7 +977,7 @@ static void lane_hdr_display_page_mode(void)
    hdr_display(&displays[1], 2, "DP-2");
    hdr_own(displays, 2, 0);
    hdr_restart();
-   menu_setting_video_hdr_display_open(0);
+   menu_setting_video_hdr_display_open("Built-in Screen");
    if (s)
    {
       before = inits;
@@ -989,7 +989,7 @@ static void lane_hdr_display_page_mode(void)
             "the driver must be given the display's HDR10, got %u",
             video_driver_hdr_main()->mode);
    }
-   menu_setting_video_hdr_display_open(2);
+   menu_setting_video_hdr_display_open(NULL);
    hdr_lane_end();
 }
 #endif

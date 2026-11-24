@@ -139,6 +139,22 @@ static int action_bind_label_video_screen_page(
 }
 #endif
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* Video > HDR's row for a display: the display as a Display row names
+ * it, kept in its path when the list was built; the label is drawn on
+ * the video thread under threaded video, where the list is not read */
+static int action_bind_label_video_hdr_display(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   if (path)
+      strlcpy(s, path, len);
+   return 0;
+}
+#endif
+
 #if defined(HAVE_VIDEO_WINDOWS) && defined(VIDEO_WINDOWS_PLACED)
 /* Game Screens lists each screen's Display as the screen itself */
 static int action_bind_label_video_screen_placed(
@@ -180,6 +196,14 @@ int menu_cbs_init_bind_label(menu_file_list_cbs_t *cbs,
          && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
    {
       BIND_ACTION_LABEL(cbs, action_bind_label_video_screen_placed);
+      return 0;
+   }
+#endif
+#ifdef HAVE_VIDEO_WINDOWS
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+   {
+      BIND_ACTION_LABEL(cbs, action_bind_label_video_hdr_display);
       return 0;
    }
 #endif
