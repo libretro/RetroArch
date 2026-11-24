@@ -13308,13 +13308,13 @@ unsigned menu_displaylist_build_list(
          break;
       case DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST:
          {
-            if ((video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT))
+            if (video_driver_hdr_menu_offered())
             {
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
                         PARSE_ONLY_UINT, false) == 0)
                   count++;
-               if (settings->uints.video_hdr_mode > 0)
+               if (video_driver_hdr_any_display_on())
                {
                   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                            MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS,
@@ -15657,7 +15657,8 @@ unsigned menu_displaylist_build_list(
                      build_list[i].checked = truncate_playlist;
                      break;
                   case MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS:
-                     build_list[i].checked = (settings->uints.video_hdr_mode > 0);
+                     build_list[i].checked = video_driver_hdr_menu_offered()
+                        && video_driver_hdr_any_display_on();
                      break;
                   case MENU_ENUM_LABEL_TIMEDATE_12HOUR:
                      build_list[i].checked = settings->uints.menu_timedate_mode

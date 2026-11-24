@@ -3360,6 +3360,14 @@ void video_driver_hdr_main_adopt(void);
  * CMD_EVENT_REINIT and DRIVER_VIDEO_AND_INPUT_MASK */
 bool video_driver_hdr_main_update(void);
 
+/* App thread: Video > HDR is offered: the main output does HDR, or a
+ * listed display does */
+bool video_driver_hdr_menu_offered(void);
+
+/* App thread: a listed display's resolved mode is HDR; with no list,
+ * the main window's */
+bool video_driver_hdr_any_display_on(void);
+
 /* Any thread: what the main window's display was found to show, a
  * video_hdr_display_state; UNKNOWN again at each driver init */
 void video_driver_set_hdr_display(unsigned state);

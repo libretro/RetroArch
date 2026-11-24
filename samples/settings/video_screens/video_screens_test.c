@@ -2244,6 +2244,120 @@ static void test_hdr_display_override(void)
             settings->floats.video_hdr_menu_nits));
 }
 
+/* Whether @type's list has the row @name; NULL: any row */
+static bool hdr_list_has(enum menu_displaylist_ctl_state type,
+      const char *name)
+{
+   file_list_t list;
+   size_t i;
+   bool found = false;
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, config_get_ptr(), type, false);
+   for (i = 0; i < list.size; i++)
+      if (!name || string_is_equal(list.list[i].label, name))
+         found = true;
+   file_list_deinitialize(&list);
+   return found;
+}
+
+static void test_hdr_menu_offered(void)
+{
+   video_window_display_t d[2];
+   load_fixture("");
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   video_driver_publish_window_displays(NULL, 0);
+   CHECK(!video_driver_hdr_menu_offered());
+   window_test_display(&d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true, "A");
+   window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false, "B");
+   video_driver_publish_window_displays(d, 2);
+   CHECK(!video_driver_hdr_menu_offered());
+   d[1].hdr       = true;
+   d[1].hdr_known = true;
+   video_driver_publish_window_displays(d, 2);
+   CHECK(video_driver_hdr_menu_offered());
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   CHECK(video_driver_hdr_menu_offered());
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+}
+
+static void test_hdr_any_display_on(void)
+{
+   video_window_display_t d[2];
+   settings_t *settings = config_get_ptr();
+   load_fixture("video_hdr_mode = \"0\"\n");
+   video_driver_publish_window_displays(NULL, 0);
+   CHECK(!video_driver_hdr_any_display_on());
+   window_test_display(&d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true, "A");
+   window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false, "B");
+   video_driver_publish_window_displays(d, 2);
+   CHECK(!video_driver_hdr_any_display_on());
+   load_fixture(
+         "video_hdr_mode = \"0\"\n"
+         "video_hdr_display1_name = \"B\"\n"
+         "video_hdr_display1_mode = \"1\"\n");
+   CHECK(video_driver_hdr_any_display_on());
+   load_fixture(
+         "video_hdr_mode = \"1\"\n"
+         "video_hdr_display1_name = \"A\"\n"
+         "video_hdr_display1_mode = \"0\"\n"
+         "video_hdr_display2_name = \"B\"\n"
+         "video_hdr_display2_mode = \"0\"\n");
+   CHECK(!video_driver_hdr_any_display_on());
+   settings->arrays.video_hdr_display_name[1][0] = '\0';
+   CHECK(video_driver_hdr_any_display_on());
+   video_driver_publish_window_displays(NULL, 0);
+
+   /* No list: the main window's display, as remembered */
+   load_fixture(
+         "video_hdr_mode = \"0\"\n"
+         "video_hdr_main_display = \"B\"\n"
+         "video_hdr_display1_name = \"B\"\n"
+         "video_hdr_display1_mode = \"1\"\n");
+   CHECK(video_driver_hdr_any_display_on());
+   load_fixture(
+         "video_hdr_mode = \"1\"\n"
+         "video_hdr_main_display = \"B\"\n"
+         "video_hdr_display1_name = \"B\"\n"
+         "video_hdr_display1_mode = \"0\"\n");
+   CHECK(!video_driver_hdr_any_display_on());
+}
+
+static void test_hdr_menu_gates(void)
+{
+   video_window_display_t d[2];
+   settings_t *settings = config_get_ptr();
+   load_fixture(
+         "video_hdr_mode = \"0\"\n"
+         "video_hdr_display1_name = \"B\"\n"
+         "video_hdr_display1_mode = \"1\"\n");
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   window_test_display(&d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true, "A");
+   window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false, "B");
+   d[1].hdr       = true;
+   d[1].hdr_known = true;
+   video_driver_publish_window_displays(d, 2);
+   CHECK(hdr_list_has(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST,
+            "video_hdr_paper_white_nits"));
+   CHECK(hdr_list_has(DISPLAYLIST_MENU_SETTINGS_LIST, "video_hdr_menu_nits"));
+   settings->arrays.video_hdr_display_name[0][0] = '\0';
+   CHECK(!hdr_list_has(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST,
+            "video_hdr_paper_white_nits"));
+   CHECK(!hdr_list_has(DISPLAYLIST_MENU_SETTINGS_LIST, "video_hdr_menu_nits"));
+   d[1].hdr = false;
+   video_driver_publish_window_displays(d, 2);
+   CHECK(!hdr_list_has(DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, NULL));
+
+   /* Menu Brightness needs a display that can show it */
+   load_fixture("video_hdr_mode = \"1\"\n");
+   CHECK(!hdr_list_has(DISPLAYLIST_MENU_SETTINGS_LIST, "video_hdr_menu_nits"));
+   video_driver_publish_window_displays(NULL, 0);
+   CHECK(!hdr_list_has(DISPLAYLIST_MENU_SETTINGS_LIST, "video_hdr_menu_nits"));
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   CHECK(hdr_list_has(DISPLAYLIST_MENU_SETTINGS_LIST, "video_hdr_menu_nits"));
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+}
+
 /* The frame's snapshot of the screens' windows, and the main window's
  * layout without the screens that have windows of their own */
 static void test_window_frame(void)
@@ -9053,8 +9167,12 @@ int main(int argc, char **argv)
    retroarch_config_init();
    retroarch_ctl(RARCH_CTL_STATE_FREE, NULL);
    frontend_driver_init_first(NULL);
+   /* The video builder, learned and cached once, keeps the HDR rows */
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
    menu_state_get_ptr()->entries.list_settings = menu_setting_new();
    CHECK(menu_state_get_ptr()->entries.list_settings != NULL);
+   CHECK(menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE) != NULL);
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
    if (argc == 2)
    {
       test_window_config();
@@ -9066,6 +9184,9 @@ int main(int argc, char **argv)
       test_hdr_main_display();
       test_hdr_main_metadata();
       test_hdr_display_override();
+      test_hdr_menu_offered();
+      test_hdr_any_display_on();
+      test_hdr_menu_gates();
       test_window_migration();
       test_window_menu_config();
       test_xr_config_roundtrip();

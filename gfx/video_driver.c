@@ -2657,6 +2657,46 @@ bool video_driver_hdr_main_update(void)
       && cap != video_st->hdr_main_cap;
 }
 
+bool video_driver_hdr_menu_offered(void)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned i, count;
+   const video_window_display_t *displays;
+#endif
+   if (video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT)
+      return true;
+#ifdef HAVE_VIDEO_WINDOWS
+   displays = video_driver_borrow_window_displays(&count);
+   for (i = 0; i < count; i++)
+      if (displays[i].hdr)
+         return true;
+#endif
+   return false;
+}
+
+bool video_driver_hdr_any_display_on(void)
+{
+   video_hdr_values_t values;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned i, count;
+   settings_t *settings = config_get_ptr();
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   for (i = 0; i < count; i++)
+   {
+      char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      video_windows_display_key(displays, i, key, sizeof(key));
+      video_driver_hdr_resolve(settings, key, &values);
+      if (values.mode > 0)
+         return true;
+   }
+   if (count)
+      return false;
+#endif
+   video_driver_hdr_main_wanted(&values);
+   return values.mode > 0;
+}
+
 /* string list stays owned by the caller and must be available at
  * all times after the video driver is inited */
 /* Written by the context (the video thread when threaded), read by
