@@ -1132,14 +1132,15 @@ static void test_screens_absent_flag(void)
    CHECK(map.no_input == 0 && map.viewless == 0);
 }
 
-/* A core built with the earlier header: its struct ends before screens. */
+/* A core built with the earlier header: its struct ends before
+ * num_screens. */
 static void test_screens_old_struct(void)
 {
    struct retro_video_views in;
    struct retro_video_views *old;
    video_views_map_t map;
    video_views_screens_t scr;
-   size_t size = offsetof(struct retro_video_views, screens);
+   size_t size = offsetof(struct retro_video_views, num_screens);
 
    t_screens_full(&in);
    in.flags = 0;
@@ -2612,10 +2613,13 @@ static void test_screen_api(void)
    CHECK(RETRO_VIDEO_SCREEN_FLAG_NO_INPUT == 1 && RETRO_VIDEO_SCREEN_FLAG_GROUP_VERTICAL == 32);
    CHECK(RETRO_VIDEO_SCREEN_FLAG_UPRIGHT == 64);
    CHECK(RETRO_VIDEO_SCREENS_MAX == RETRO_VIDEO_VIEWS_MAX);
-   CHECK(offsetof(struct retro_video_views, screens)
-         > offsetof(struct retro_video_views, recommended_view_height));
    CHECK(offsetof(struct retro_video_views, num_screens)
-         > offsetof(struct retro_video_views, screens));
+         > offsetof(struct retro_video_views, recommended_view_height));
+   CHECK(offsetof(struct retro_video_views, screens)
+         > offsetof(struct retro_video_views, num_screens));
+   /* No padding inside */
+   CHECK(sizeof(struct retro_video_views) == 3 * sizeof(void*)
+         + 5 * sizeof(unsigned) + sizeof(enum retro_vr_reference_space));
    CHECK(offsetof(struct retro_video_screen, image)
          > offsetof(struct retro_video_screen, group));
    CHECK(offsetof(struct retro_video_screen_buffer, pitch)
