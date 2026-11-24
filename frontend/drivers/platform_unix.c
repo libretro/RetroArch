@@ -493,6 +493,8 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
       d->physical   = (bits & ANDROID_DISPLAY_PHYSICAL) != 0;
       d->refused    = (bits & ANDROID_DISPLAY_REFUSED)  != 0;
       d->is_default = (bits & ANDROID_DISPLAY_DEFAULT)  != 0;
+      d->hdr        = (bits & ANDROID_DISPLAY_HDR)      != 0;
+      d->hdr_known  = (bits & ANDROID_DISPLAY_HDR_KNOWN) != 0;
       d->type       = (bits & ANDROID_DISPLAY_EXTERNAL)
          ? VIDEO_WINDOW_TYPE_EXTERNAL
          : (bits & ANDROID_DISPLAY_INTERNAL)

@@ -81,6 +81,8 @@ struct android_app;
 #define ANDROID_DISPLAY_DEFAULT  (1 << 6)
 #define ANDROID_DISPLAY_EXTERNAL (1 << 7)
 #define ANDROID_DISPLAY_INTERNAL (1 << 8)
+#define ANDROID_DISPLAY_HDR      (1 << 9)
+#define ANDROID_DISPLAY_HDR_KNOWN (1 << 10)
 
 /* Fingers tracked on each display */
 #define MAX_TOUCH 16

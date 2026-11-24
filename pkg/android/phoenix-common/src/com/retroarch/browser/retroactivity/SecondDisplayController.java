@@ -72,6 +72,8 @@ final class SecondDisplayController implements DisplayManager.DisplayListener
   static final int FLAG_DEFAULT  = 64;
   static final int FLAG_EXTERNAL = 128;
   static final int FLAG_INTERNAL = 256;
+  static final int FLAG_HDR      = 512;
+  static final int FLAG_HDR_KNOWN = 1024;
 
   private static final String TAG = "RetroArch";
   /* android_second_shared_t's layout: filled just before the native
@@ -682,6 +684,12 @@ final class SecondDisplayController implements DisplayManager.DisplayListener
         f |= FLAG_ON;
       if ((d.getFlags() & Display.FLAG_PRIVATE) != 0)
         f |= FLAG_PRIVATE;
+      if (Build.VERSION.SDK_INT >= 26)
+      {
+        f |= FLAG_HDR_KNOWN;
+        if (d.isHdr())
+          f |= FLAG_HDR;
+      }
       list.models[i] = "";
       if (Build.VERSION.SDK_INT >= 31)
       {

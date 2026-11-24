@@ -305,8 +305,17 @@ typedef struct DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM
    WCHAR monitorDevicePath[128];
 } DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM;
 
+typedef struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM
+{
+   DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM header;
+   UINT32 value;
+   UINT32 colorEncoding;
+   UINT32 bitsPerColorChannel;
+} DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM;
+
 #define DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME_CUSTOM 1
 #define DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME_CUSTOM 2
+#define DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_CUSTOM 9
 
 typedef LONG (WINAPI *DISPLAYCONFIGGETDEVICEINFO)(DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM*);
 #endif
@@ -1181,6 +1190,7 @@ void win32_display_config_connectors(video_window_display_t *list,
    {
       DISPLAYCONFIG_SOURCE_DEVICE_NAME_CUSTOM source;
       DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM target;
+      DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM color;
       video_window_display_t *display = NULL;
       char *friendly;
       unsigned j, k;
@@ -1227,6 +1237,18 @@ void win32_display_config_connectors(video_window_display_t *list,
          utf8cpy(display->model, sizeof(display->model), friendly,
                (size_t)-1);
          free(friendly);
+      }
+      memset(&color, 0, sizeof(color));
+      color.header.type      =
+         DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_CUSTOM;
+      color.header.size      = sizeof(color);
+      color.header.adapterId = paths[i].targetInfo.adapterId;
+      color.header.id        = paths[i].targetInfo.id;
+      /* Advanced colour on (bit 1), wide colour not enforced (bit 2) */
+      if (pDisplayConfigGetDeviceInfo(&color.header) == ERROR_SUCCESS)
+      {
+         display->hdr_known = true;
+         display->hdr       = (color.value & 0x2u) && !(color.value & 0x4u);
       }
    }
    free(modes);
