@@ -20,6 +20,7 @@
 #include <retro_timers.h>
 
 #include "../../../configuration.h"
+#include "../../../config.def.h"
 #include "../../../verbosity.h"
 #include "../../../gfx/video_windows.h"
 #include "../../../retroarch.h"
@@ -2021,6 +2022,227 @@ static void test_window_overlay_desktop(void)
    window_test_end();
 }
 #endif
+
+static bool hdr_resolves_to(const char *key, unsigned mode,
+      float paper_white_nits, float menu_nits)
+{
+   video_hdr_values_t values;
+   video_driver_hdr_resolve(config_get_ptr(), key, &values);
+   return values.mode == mode
+      && values.paper_white_nits == paper_white_nits
+      && values.menu_nits == menu_nits;
+}
+
+static void test_hdr_display_resolve(void)
+{
+   load_fixture(
+         "video_hdr_mode = \"2\"\n"
+         "video_hdr_paper_white_nits = \"200\"\n"
+         "video_hdr_menu_nits = \"120\"\n"
+         "video_hdr_display1_name = \"DP-2\"\n"
+         "video_hdr_display1_mode = \"1\"\n"
+         "video_hdr_display1_paper_white_nits = \"400\"\n"
+         "video_hdr_display2_name = \"Screen-2\"\n"
+         "video_hdr_display2_mode = \"0\"\n"
+         "video_hdr_display3_name = \"Screen-2 2\"\n"
+         "video_hdr_display3_menu_nits = \"300\"\n");
+   CHECK(hdr_resolves_to("DP-2", 1, 400.0f, 120.0f));
+   CHECK(hdr_resolves_to("Screen-2", 0, 200.0f, 120.0f));
+   CHECK(hdr_resolves_to("Screen-2 2", 2, 200.0f, 300.0f));
+   CHECK(hdr_resolves_to("Built-in Screen", 2, 200.0f, 120.0f));
+   CHECK(hdr_resolves_to(NULL, 2, 200.0f, 120.0f));
+   CHECK(hdr_resolves_to("", 2, 200.0f, 120.0f));
+}
+
+static void test_hdr_display_slot(void)
+{
+   static char text[2048];
+   video_window_display_t d[VIDEO_HDR_DISPLAYS_MAX];
+   settings_t *settings = config_get_ptr();
+   char line[64];
+   unsigned i;
+   /* Over C89's 509 characters as one literal */
+   text[0] = '\0';
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      if (i < 6)
+         snprintf(line, sizeof(line),
+               "video_hdr_display%u_name = \"U%u\"\n", i + 1, i + 1);
+      else
+         snprintf(line, sizeof(line), "video_hdr_display%u_name = \"%s\"\n",
+               i + 1, i == 6 ? "A" : "B");
+      strlcat(text, line, sizeof(text));
+      snprintf(line, sizeof(line), "video_hdr_display%u_mode = \"1\"\n", i + 1);
+      strlcat(text, line, sizeof(text));
+      snprintf(line, sizeof(line),
+            "video_hdr_display%u_paper_white_nits = \"300\"\n", i + 1);
+      strlcat(text, line, sizeof(text));
+      snprintf(line, sizeof(line),
+            "video_hdr_display%u_menu_nits = \"200\"\n", i + 1);
+      strlcat(text, line, sizeof(text));
+   }
+   load_fixture(text);
+   window_test_display(&d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true, "A");
+   window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false, "B");
+   window_test_display(&d[2], 3, VIDEO_WINDOW_CONNECTION_UNKNOWN, false, "C");
+   CHECK(video_driver_hdr_display_slot(settings, "A", d, 3, false) == 6);
+   CHECK(video_driver_hdr_display_slot(settings, "C", d, 3, false) == -1);
+   /* No free slot: the lowest whose display is not listed */
+   CHECK(video_driver_hdr_display_slot(settings, "C", d, 3, true) == 0);
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[0], "C"));
+   CHECK(settings->uints.video_hdr_display_mode[0] == VIDEO_HDR_DISPLAY_MODE_DEFAULT);
+   CHECK(settings->floats.video_hdr_display_paper_white_nits[0] == 0.0f);
+   CHECK(settings->floats.video_hdr_display_menu_nits[0] == 0.0f);
+
+   /* Never a listed display's slot */
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      window_test_display(&d[i], i + 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+            i == 0, settings->arrays.video_hdr_display_name[i]);
+   CHECK(video_driver_hdr_display_slot(settings, "D9", d,
+            VIDEO_HDR_DISPLAYS_MAX, true) == -1);
+   settings->arrays.video_hdr_display_name[3][0] = '\0';
+   CHECK(video_driver_hdr_display_slot(settings, "D9", d,
+            VIDEO_HDR_DISPLAYS_MAX, true) == 3);
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[3], "D9"));
+   CHECK(settings->uints.video_hdr_display_mode[3] == VIDEO_HDR_DISPLAY_MODE_DEFAULT);
+   CHECK(settings->floats.video_hdr_display_paper_white_nits[3] == 0.0f);
+   CHECK(settings->floats.video_hdr_display_menu_nits[3] == 0.0f);
+}
+
+static void test_hdr_main_display(void)
+{
+   video_window_display_t d[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   enum retro_pixel_format pix_fmt = video_st->pix_fmt;
+   load_fixture(
+         "video_hdr_mode = \"0\"\n"
+         "video_hdr_main_display = \"DP-2\"\n"
+         "video_hdr_display1_name = \"DP-2\"\n"
+         "video_hdr_display1_mode = \"2\"\n"
+         "video_hdr_display1_paper_white_nits = \"350\"\n");
+   video_st->pix_fmt       = RETRO_PIXEL_FORMAT_0RGB1555;
+   video_st->hdr_main_held = false;
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   CHECK(video_driver_hdr_main()->paper_white_nits == 350.0f);
+
+   window_test_display(&d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Built-in Screen");
+   window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "DP-2");
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   video_driver_publish_window_displays(d, 2);
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 0);
+   CHECK(string_is_equal(settings->arrays.video_hdr_main_display,
+            "Built-in Screen"));
+   CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+
+   d[0].own = false;
+   d[1].own = true;
+   video_driver_publish_window_displays(d, 2);
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   CHECK(string_is_equal(settings->arrays.video_hdr_main_display, "DP-2"));
+
+   d[1].own = false;
+   video_driver_publish_window_displays(d, 2);
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   CHECK(string_is_equal(settings->arrays.video_hdr_main_display, "DP-2"));
+
+   /* Content sending HDR frames holds the mode, not the brightness */
+   d[1].own          = true;
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+   video_driver_publish_window_displays(d, 2);
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   CHECK(video_st->hdr_main_held);
+   d[0].own = true;
+   d[1].own = false;
+   video_driver_publish_window_displays(d, 2);
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   CHECK(video_driver_hdr_main()->paper_white_nits
+         == DEFAULT_VIDEO_HDR_PAPER_WHITE_NITS);
+   /* As a core init leaves them */
+   video_st->hdr_main_held = false;
+   video_st->pix_fmt       = RETRO_PIXEL_FORMAT_0RGB1555;
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 0);
+
+   /* With no list, the remembered display's, and Video > HDR's once
+    * there is none */
+   video_driver_publish_window_displays(NULL, 0);
+   strlcpy(settings->arrays.video_hdr_main_display, "DP-2",
+         sizeof(settings->arrays.video_hdr_main_display));
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 2);
+   settings->arrays.video_hdr_main_display[0] = '\0';
+   video_driver_hdr_main_adopt();
+   CHECK(video_driver_hdr_main()->mode == 0);
+   video_st->pix_fmt = pix_fmt;
+}
+
+static void test_hdr_main_metadata(void)
+{
+   struct retro_hdr_metadata hdr;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   void *data                     = video_st->data;
+   load_fixture(
+         "video_hdr_mode = \"1\"\n"
+         "video_hdr_main_display = \"DP-2\"\n"
+         "video_hdr_display1_name = \"DP-2\"\n"
+         "video_hdr_display1_paper_white_nits = \"350\"\n");
+   video_st->hdr_main_held = false;
+   video_driver_publish_window_displays(NULL, 0);
+   video_driver_hdr_main_adopt();
+   settings->floats.video_hdr_display_paper_white_nits[0] = 400.0f;
+
+   /* With a driver up, the values it was given, read by any thread
+    * without comparing settings; settings once none is up */
+   video_st->data = &hdr;
+   memset(&hdr, 0, sizeof(hdr));
+   hdr.version    = 1;
+   hdr.size       = sizeof(hdr);
+   CHECK(video_driver_get_display_metadata(
+            RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
+   CHECK(hdr.paper_white_nits == 350.0f);
+   video_st->data = NULL;
+   memset(&hdr, 0, sizeof(hdr));
+   hdr.version    = 1;
+   hdr.size       = sizeof(hdr);
+   CHECK(video_driver_get_display_metadata(
+            RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
+   CHECK(hdr.paper_white_nits == 400.0f);
+   video_st->data = data;
+}
+
+static void test_hdr_display_override(void)
+{
+   settings_t *settings = config_get_ptr();
+   /* Minimal, so the unload puts back Default for what the file omits */
+   load_fixture(
+         "config_save_minimal = \"true\"\n"
+         "video_hdr_mode = \"1\"\n"
+         "video_hdr_display1_name = \"DP-2\"\n"
+         "video_hdr_display1_mode = \"2\"\n");
+   write_config(override_path, "video_hdr_mode = \"0\"\n"
+         "video_hdr_paper_white_nits = \"250\"\n");
+   CHECK(config_load_override_file(override_path));
+   /* It reaches only what a display leaves at Default */
+   CHECK(hdr_resolves_to("DP-2", 2, 250.0f,
+            settings->floats.video_hdr_menu_nits));
+   CHECK(hdr_resolves_to("Built-in Screen", 0, 250.0f,
+            settings->floats.video_hdr_menu_nits));
+   CHECK(config_unload_override());
+   CHECK(hdr_resolves_to("Built-in Screen", 1,
+            DEFAULT_VIDEO_HDR_PAPER_WHITE_NITS,
+            settings->floats.video_hdr_menu_nits));
+}
 
 /* The frame's snapshot of the screens' windows, and the main window's
  * layout without the screens that have windows of their own */
@@ -8839,6 +9061,11 @@ int main(int argc, char **argv)
       test_override_remove_active();
       test_window_display_config();
       test_hdr_display_config();
+      test_hdr_display_resolve();
+      test_hdr_display_slot();
+      test_hdr_main_display();
+      test_hdr_main_metadata();
+      test_hdr_display_override();
       test_window_migration();
       test_window_menu_config();
       test_xr_config_roundtrip();

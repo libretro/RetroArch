@@ -44,6 +44,7 @@
 #include "../input/input_types.h"
 
 #include "video_defines.h"
+#include "video_hdr_metadata.h"
 #include "video_views.h"
 #include "video_windows.h"
 
@@ -2398,6 +2399,11 @@ typedef struct
    video_windows_blank_t windows_blank;
 #endif
 #endif
+   /* The main window's HDR values as its driver was given them, and
+    * whether a core's HDR frames hold the mode; app thread */
+   video_hdr_values_t hdr_main;
+   bool hdr_main_set;
+   bool hdr_main_held;
 } video_driver_state_t;
 
 typedef struct video_frame_delay_auto
@@ -3320,6 +3326,28 @@ float video_driver_get_hdr_max_nits(void);
  * display's where Use Display Peak is on and one is known, else the
  * driver's own fixed value, unchanged. */
 float video_driver_hdr_metadata_peak(float driver_value);
+
+/* @key's values, a slot's own over Video > HDR's as the running config
+ * has them (overrides included); NULL or "" gives Video > HDR's. Reads
+ * settings only. */
+void video_driver_hdr_resolve(const settings_t *settings, const char *key,
+      video_hdr_values_t *out);
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* App thread: @key's slot; with @create, a free one or else the lowest
+ * whose display is not in @displays, its values Default; -1 for none */
+int video_driver_hdr_display_slot(settings_t *settings, const char *key,
+      const video_window_display_t *displays, unsigned count, bool create);
+#endif
+
+/* The main window's values as its driver was given them, set on the app
+ * thread. The mode is fixed for a driver's lifetime (only
+ * video_driver_hdr_main_adopt() writes it); the video thread reads the
+ * brightness only at driver init, while the app thread waits */
+const video_hdr_values_t *video_driver_hdr_main(void);
+
+/* App thread: the main window's values, as a driver init takes them */
+void video_driver_hdr_main_adopt(void);
 
 /* The GPU index to use for 'api' out of the devices in 'list'.
  *

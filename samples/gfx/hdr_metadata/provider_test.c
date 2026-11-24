@@ -20,6 +20,9 @@ static bool configured_10bit;
 static settings_t *config_get_ptr(void) { return &settings; }
 static void *video_driver_get_ptr(void) { return active ? &settings : NULL; }
 static bool video_driver_supports_10bit_source(void) { return configured_10bit; }
+static video_hdr_values_t wanted;
+static void video_driver_hdr_main_wanted(video_hdr_values_t *out) { *out = wanted; }
+static void video_driver_hdr_main_now(video_hdr_values_t *out) { *out = wanted; }
 #define HAVE_D3D11
 #define HAVE_D3D12
 #define HAVE_VULKAN
@@ -145,6 +148,7 @@ int main(void)
    a.lpVtbl = b.lpVtbl = &table;
    a.have_v3 = a.support = true;
    settings.floats.video_hdr_paper_white_nits = 203.0f;
+   wanted.paper_white_nits = 350.0f;
    settings.uints.video_hdr_expand_gamut = 2;
    configured_10bit = true;
    hdr.version = 1;
@@ -153,6 +157,8 @@ int main(void)
    CHECK(video_driver_get_display_metadata(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
    CHECK(hdr.output_mode == 0 && (hdr.source_formats & RETRO_HDR_SOURCE_FORMAT_HDR10_2101010));
    CHECK(hdr.source_formats == RETRO_HDR_SOURCE_FORMAT_HDR10_2101010);
+   /* The main window's display's, not Video > HDR's */
+   CHECK(hdr.paper_white_nits == 350.0f);
    settings.uints.video_hdr_mode = 2;
    strcpy(settings.arrays.video_driver, "d3d12");
    CHECK(video_driver_supports_fp16_source());

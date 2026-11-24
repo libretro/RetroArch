@@ -18,6 +18,13 @@ typedef struct video_hdr_metadata_snapshot
    uint32_t source_formats;
 } video_hdr_metadata_snapshot_t;
 
+typedef struct video_hdr_values
+{
+   float paper_white_nits;
+   float menu_nits;
+   unsigned mode;            /* video_hdr_mode's: 0 Off, 1 HDR10, 2 scRGB */
+} video_hdr_values_t;
+
 static INLINE bool video_hdr_metadata_query(unsigned cmd, void *data,
       const video_hdr_metadata_snapshot_t *snapshot)
 {
