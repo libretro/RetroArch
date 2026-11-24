@@ -11761,8 +11761,11 @@ static void general_write_handler(rarch_setting_t *setting)
             settings->flags               |= SETTINGS_FLG_MODIFIED;
             settings->uints.video_hdr_mode = *setting->value.target.unsigned_integer;
 
-            reinit_flags                   = DRIVER_VIDEO_AND_INPUT_MASK;
-            rarch_cmd                      = CMD_EVENT_REINIT;
+            if (video_driver_hdr_main_update())
+            {
+               reinit_flags                = DRIVER_VIDEO_AND_INPUT_MASK;
+               rarch_cmd                   = CMD_EVENT_REINIT;
+            }
 
             /* Switching HDR on/off shows or hides the dependent HDR
              * items (paper white, expand gamut, scanlines, ...), so
@@ -11775,24 +11778,16 @@ static void general_write_handler(rarch_setting_t *setting)
          break;
       case MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS:
          {
-            video_driver_state_t *video_st       = video_state_get_ptr();
             settings->flags                     |= SETTINGS_FLG_MODIFIED;
             settings->floats.video_hdr_menu_nits = roundf(*setting->value.target.fraction);
-
-            if (video_st && video_st->poke && video_st->poke->set_hdr_menu_nits)
-               video_st->poke->set_hdr_menu_nits(video_st->data,
-                     settings->floats.video_hdr_menu_nits);
+            video_driver_hdr_main_update();
          }
          break;
       case MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS:
          {
-            video_driver_state_t *video_st                = video_state_get_ptr();
             settings->flags                              |= SETTINGS_FLG_MODIFIED;
             settings->floats.video_hdr_paper_white_nits   = roundf(*setting->value.target.fraction);
-
-            if (video_st && video_st->poke && video_st->poke->set_hdr_paper_white_nits)
-               video_st->poke->set_hdr_paper_white_nits(video_st->data,
-                     settings->floats.video_hdr_paper_white_nits);
+            video_driver_hdr_main_update();
          }
          break;
       case MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS:

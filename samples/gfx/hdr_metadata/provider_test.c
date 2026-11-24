@@ -27,6 +27,7 @@ static void video_driver_hdr_main_now(video_hdr_values_t *out) { *out = wanted; 
 #define HAVE_D3D12
 #define HAVE_VULKAN
 #define HAVE_OPENGL_CORE
+static retro_atomic_int_t video_hdr_display_found;
 static retro_atomic_int_t video_hdr_output_mode;
 static bool string_is_equal(const char *a, const char *b)
 {

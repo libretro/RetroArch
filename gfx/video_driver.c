@@ -71,6 +71,10 @@
 #define VIDEO_TITLE_MAILBOX 1
 #endif
 
+/* A video_hdr_display_state, written by the context (the video thread
+ * when threaded) */
+static retro_atomic_int_t video_hdr_display_found;
+
 /* Float <-> bits, for the overlay viewport's atomic fields. */
 static INLINE int video_float_bits(float f)
 {
@@ -2565,10 +2569,13 @@ const video_hdr_values_t *video_driver_hdr_main(void)
    return &video_driver_st.hdr_main;
 }
 
-void video_driver_hdr_main_adopt(void)
+/* App thread: the remembered display follows the main window's listed
+ * one (a settings write and a log line when it changes); returns its
+ * video_hdr_display_state: the list's where it knows, else what the
+ * driver found */
+static unsigned video_driver_hdr_main_follow(void)
 {
-   video_driver_state_t *video_st = &video_driver_st;
-   unsigned mode                  = video_st->hdr_main.mode;
+   unsigned state                 = VIDEO_HDR_DISPLAY_UNKNOWN;
 #ifdef HAVE_VIDEO_WINDOWS
    settings_t *settings           = config_get_ptr();
    unsigned i, count;
@@ -2588,9 +2595,22 @@ void video_driver_hdr_main_adopt(void)
          settings->flags |= SETTINGS_FLG_MODIFIED;
          RARCH_LOG("[Video] Main window display: \"%s\".\n", key);
       }
+      if (displays[i].hdr_known)
+         state = displays[i].hdr
+            ? VIDEO_HDR_DISPLAY_HDR : VIDEO_HDR_DISPLAY_SDR;
       break;
    }
 #endif
+   if (state == VIDEO_HDR_DISPLAY_UNKNOWN)
+      state = video_driver_hdr_display();
+   return state;
+}
+
+void video_driver_hdr_main_adopt(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   unsigned mode                  = video_st->hdr_main.mode;
+   video_st->hdr_main_cap         = video_driver_hdr_main_follow();
    video_driver_hdr_main_wanted(&video_st->hdr_main);
    if (video_st->hdr_main_held)
       video_st->hdr_main.mode = mode;
@@ -2598,6 +2618,41 @@ void video_driver_hdr_main_adopt(void)
          video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010
       || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
    video_st->hdr_main_set  = true;
+}
+
+bool video_driver_hdr_main_update(void)
+{
+   video_driver_state_t *video_st     = &video_driver_st;
+   const video_poke_interface_t *poke = video_st->poke;
+   video_hdr_values_t wanted;
+   unsigned cap;
+   if (!video_st->data || !video_st->hdr_main_set)
+      return false;
+   cap = video_driver_hdr_main_follow();
+   video_driver_hdr_main_wanted(&wanted);
+   if (wanted.paper_white_nits != video_st->hdr_main.paper_white_nits)
+   {
+      video_st->hdr_main.paper_white_nits = wanted.paper_white_nits;
+      if (poke && poke->set_hdr_paper_white_nits)
+         poke->set_hdr_paper_white_nits(video_st->data,
+               wanted.paper_white_nits);
+   }
+   if (wanted.menu_nits != video_st->hdr_main.menu_nits)
+   {
+      video_st->hdr_main.menu_nits = wanted.menu_nits;
+      if (poke && poke->set_hdr_menu_nits)
+         poke->set_hdr_menu_nits(video_st->data, wanted.menu_nits);
+   }
+   /* Unknown at init: the first finding is what the driver started on */
+   if (video_st->hdr_main_cap == VIDEO_HDR_DISPLAY_UNKNOWN)
+      video_st->hdr_main_cap = cap;
+   if (video_st->hdr_main_held)
+      return false;
+   if (wanted.mode != video_st->hdr_main.mode)
+      return true;
+   return wanted.mode
+      && cap != VIDEO_HDR_DISPLAY_UNKNOWN
+      && cap != video_st->hdr_main_cap;
 }
 
 /* string list stays owned by the caller and must be available at
@@ -2615,6 +2670,16 @@ void video_driver_set_hdr_output_mode(unsigned mode)
 {
    retro_atomic_store_release_int(&video_hdr_output_mode,
          mode <= 2 ? (int)mode : 0);
+}
+
+void video_driver_set_hdr_display(unsigned state)
+{
+   retro_atomic_store_release_int(&video_hdr_display_found, (int)state);
+}
+
+unsigned video_driver_hdr_display(void)
+{
+   return (unsigned)retro_atomic_load_acquire_int(&video_hdr_display_found);
 }
 
 bool video_driver_get_display_metadata(unsigned cmd, void *data)
@@ -9992,6 +10057,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    const char *path_softfilter_plugin     = settings->paths.path_softfilter_plugin;
 #endif
 
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
    video_driver_hdr_main_adopt();
    video_st->movie_refused = false;
 #if defined(HAVE_SLANG) && defined(HAVE_GLSLANG)

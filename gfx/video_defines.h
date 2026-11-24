@@ -332,6 +332,14 @@ enum video_hdr_display_mode
    VIDEO_HDR_DISPLAY_MODE_OFF
 };
 
+/* What the main window's display was found to show */
+enum video_hdr_display_state
+{
+   VIDEO_HDR_DISPLAY_UNKNOWN = 0,
+   VIDEO_HDR_DISPLAY_SDR,
+   VIDEO_HDR_DISPLAY_HDR
+};
+
 typedef struct video_viewport
 {
    /* The origin, one signed pair in VIDEO_POS_PACK's layout. */

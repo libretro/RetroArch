@@ -496,6 +496,436 @@ static void lane_hdr_restart_scope(void)
    CHECK(audio_inits == before_audio, "disabling HDR must retain audio");
 }
 
+static unsigned hdr_paper_pokes;
+static unsigned hdr_menu_pokes;
+static float hdr_paper_poked;
+static float hdr_menu_poked;
+static video_poke_interface_t hdr_poke;
+
+static void hdr_record_paper(void *data, float nits)
+{
+   (void)data;
+   hdr_paper_pokes++;
+   hdr_paper_poked = nits;
+}
+
+static void hdr_record_menu(void *data, float nits)
+{
+   (void)data;
+   hdr_menu_pokes++;
+   hdr_menu_poked = nits;
+}
+
+/* The driver's poke, recording the brightness it is given; returns the
+ * one to put back */
+static const video_poke_interface_t *hdr_poke_install(void)
+{
+   video_driver_state_t *video_st      = video_state_get_ptr();
+   const video_poke_interface_t *saved = video_st->poke;
+
+   hdr_poke                          = *saved;
+   hdr_poke.set_hdr_paper_white_nits = hdr_record_paper;
+   hdr_poke.set_hdr_menu_nits        = hdr_record_menu;
+   video_st->poke                    = &hdr_poke;
+   hdr_paper_pokes                   = 0;
+   hdr_menu_pokes                    = 0;
+   return saved;
+}
+
+/* The restart video_driver_hdr_main_update() asks for; the video inits
+ * it took */
+static unsigned hdr_restart(void)
+{
+   int flags       = DRIVER_VIDEO_AND_INPUT_MASK;
+   unsigned before = inits;
+
+   command_event(CMD_EVENT_REINIT, &flags);
+   video_state_get_ptr()->poke = &hdr_poke;
+   return inits - before;
+}
+
+/* Sets a Video > HDR row through its handler, as a press does; the
+ * video inits it took */
+static unsigned hdr_row(enum msg_hash_enums idx, float value)
+{
+   rarch_setting_t *s = menu_setting_find_enum(idx);
+   unsigned before    = inits;
+
+   CHECK(s != NULL, "fixture: HDR row %d is not a setting", (int)idx);
+   if (!s)
+      return 0;
+   if (s->type == ST_FLOAT)
+      *s->value.target.fraction = value;
+   else
+      *s->value.target.unsigned_integer = (unsigned)value;
+   menu_setting_generic(s, 0, false);
+   video_state_get_ptr()->poke = &hdr_poke;
+   return inits - before;
+}
+
+/* The settings and the poke an HDR lane started with */
+static settings_t hdr_kept;
+static const video_poke_interface_t *hdr_kept_poke;
+
+static void hdr_lane_begin(void)
+{
+   hdr_kept      = *config_get_ptr();
+   hdr_kept_poke = hdr_poke_install();
+}
+
+/* Puts back what an HDR lane changed, no display list, and gives the
+ * driver the values put back */
+static void hdr_lane_end(void)
+{
+   settings_t *settings = config_get_ptr();
+
+   settings->uints.video_hdr_mode              =
+      hdr_kept.uints.video_hdr_mode;
+   settings->floats.video_hdr_paper_white_nits =
+      hdr_kept.floats.video_hdr_paper_white_nits;
+   settings->floats.video_hdr_menu_nits        =
+      hdr_kept.floats.video_hdr_menu_nits;
+#ifdef HAVE_VIDEO_WINDOWS
+   memcpy(settings->uints.video_hdr_display_mode,
+         hdr_kept.uints.video_hdr_display_mode,
+         sizeof(settings->uints.video_hdr_display_mode));
+   memcpy(settings->floats.video_hdr_display_paper_white_nits,
+         hdr_kept.floats.video_hdr_display_paper_white_nits,
+         sizeof(settings->floats.video_hdr_display_paper_white_nits));
+   memcpy(settings->floats.video_hdr_display_menu_nits,
+         hdr_kept.floats.video_hdr_display_menu_nits,
+         sizeof(settings->floats.video_hdr_display_menu_nits));
+   memcpy(settings->arrays.video_hdr_display_name,
+         hdr_kept.arrays.video_hdr_display_name,
+         sizeof(settings->arrays.video_hdr_display_name));
+   memcpy(settings->arrays.video_hdr_main_display,
+         hdr_kept.arrays.video_hdr_main_display,
+         sizeof(settings->arrays.video_hdr_main_display));
+   video_driver_publish_window_displays(NULL, 0);
+#endif
+   if (video_driver_hdr_main_update())
+      hdr_restart();
+   video_state_get_ptr()->poke = hdr_kept_poke;
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+static void hdr_display(video_window_display_t *d, unsigned ordinal,
+      const char *name)
+{
+   memset(d, 0, sizeof(*d));
+   d->ordinal = ordinal;
+   d->valid   = true;
+   d->on      = true;
+   d->monitor = true;
+   strlcpy(d->name, name, sizeof(d->name));
+}
+
+/* The main window moved to @own and the platform said so */
+static void hdr_own(video_window_display_t *displays, unsigned count,
+      unsigned own)
+{
+   unsigned i;
+   for (i = 0; i < count; i++)
+      displays[i].own = (i == own);
+   video_driver_publish_window_displays(displays, count);
+}
+#endif
+
+/* Brightness goes to the driver at once, a display's own over
+ * Video > HDR's, and restarts nothing */
+static void lane_hdr_brightness_pokes(void)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   settings_t *settings = config_get_ptr();
+   video_window_display_t displays[2];
+   int slot;
+#endif
+
+   hdr_lane_begin();
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, 300.0f) == 0,
+         "HDR brightness must not restart video");
+   CHECK(hdr_paper_pokes == 1 && hdr_paper_poked == 300.0f,
+         "HDR brightness must reach the driver once: %u pokes, %.1f",
+         hdr_paper_pokes, hdr_paper_poked);
+   CHECK(hdr_row(MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS, 250.0f) == 0,
+         "menu brightness must not restart video");
+   CHECK(hdr_menu_pokes == 1 && hdr_menu_poked == 250.0f,
+         "menu brightness must reach the driver once: %u pokes, %.1f",
+         hdr_menu_pokes, hdr_menu_poked);
+   /* gl, gl3 and Metal have no poke: they read the frame's values */
+   video_state_get_ptr()->poke = hdr_kept_poke;
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, 280.0f) == 0
+         && video_driver_hdr_main()->paper_white_nits == 280.0f,
+         "HDR brightness must reach a driver without the poke");
+   CHECK(!video_driver_hdr_main_update()
+         && hdr_paper_pokes == 1 && hdr_menu_pokes == 1,
+         "brightness the driver has must not be sent again");
+#ifdef HAVE_VIDEO_WINDOWS
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 0);
+   slot = video_driver_hdr_display_slot(settings, "Built-in Screen",
+         displays, 2, true);
+   CHECK(slot >= 0, "fixture: no HDR slot for Built-in Screen");
+   if (slot >= 0)
+   {
+      settings->floats.video_hdr_display_paper_white_nits[slot] = 450.0f;
+      CHECK(!video_driver_hdr_main_update(),
+            "a display's own brightness must not restart video");
+      CHECK(hdr_paper_pokes == 2 && hdr_paper_poked == 450.0f,
+            "a display's own brightness must reach the driver: %u pokes, %.1f",
+            hdr_paper_pokes, hdr_paper_poked);
+      CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, 320.0f) == 0
+            && hdr_paper_pokes == 2,
+            "Video > HDR brightness must not reach a display with its own");
+   }
+#endif
+   hdr_lane_end();
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* The main window's display has its own mode: one restart to take it,
+ * none once taken, and one when the window moves to a display whose
+ * mode differs */
+static void lane_hdr_main_own_mode(void)
+{
+   settings_t *settings = config_get_ptr();
+   video_window_display_t displays[2];
+   int slot;
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 0;
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 0);
+   slot = video_driver_hdr_display_slot(settings, "Built-in Screen",
+         displays, 2, true);
+   CHECK(slot >= 0, "fixture: no HDR slot for Built-in Screen");
+   if (slot < 0)
+   {
+      hdr_lane_end();
+      return;
+   }
+   settings->uints.video_hdr_display_mode[slot] = VIDEO_HDR_DISPLAY_MODE_SCRGB;
+   CHECK(video_driver_hdr_main_update(),
+         "a display's own mode must ask for a restart");
+   CHECK(hdr_restart() == 1, "the restart must init video once");
+   CHECK(!video_driver_hdr_main_update(),
+         "a mode the driver has must not ask again");
+   CHECK(video_driver_hdr_main()->mode == 2,
+         "the driver must be given the display's scRGB, got %u",
+         video_driver_hdr_main()->mode);
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 1) == 0,
+         "Video > HDR's mode must not restart a display with its own");
+
+   hdr_own(displays, 2, 1);
+   CHECK(video_driver_hdr_main_update(),
+         "a move to a display of another mode must ask for a restart");
+   CHECK(hdr_restart() == 1, "the restart must init video once");
+   CHECK(video_driver_hdr_main()->mode == 1,
+         "DP-2 must be given Video > HDR's HDR10, got %u",
+         video_driver_hdr_main()->mode);
+   hdr_own(displays, 2, 1);
+   CHECK(!video_driver_hdr_main_update(),
+         "the same list again must not ask for a restart");
+
+   settings->uints.video_hdr_display_mode[slot] =
+      VIDEO_HDR_DISPLAY_MODE_DEFAULT;
+   hdr_own(displays, 2, 0);
+   CHECK(!video_driver_hdr_main_update(),
+         "a move between displays of one mode must not ask for a restart");
+   hdr_lane_end();
+}
+
+/* While a core sends HDR frames the mode holds and brightness still
+ * applies; the change is taken once the hold ends */
+static void lane_hdr_hold(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   enum retro_pixel_format pix_fmt = video_st->pix_fmt;
+   video_window_display_t displays[2];
+   unsigned mode, before;
+   int slot;
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 1;
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 0);
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+   hdr_restart();
+   CHECK(video_st->hdr_main_held,
+         "an init with HDR10 frames must hold the mode");
+   mode = video_driver_hdr_main()->mode;
+   slot = video_driver_hdr_display_slot(settings, "Built-in Screen",
+         displays, 2, true);
+   CHECK(slot >= 0, "fixture: no HDR slot for Built-in Screen");
+   if (slot >= 0)
+   {
+      before = inits;
+      settings->uints.video_hdr_display_mode[slot] =
+         VIDEO_HDR_DISPLAY_MODE_OFF;
+      CHECK(!video_driver_hdr_main_update() && inits == before,
+            "a held mode must not ask for a restart");
+      CHECK(video_driver_hdr_main()->mode == mode,
+            "a held mode must not change, %u became %u",
+            mode, video_driver_hdr_main()->mode);
+      settings->floats.video_hdr_display_paper_white_nits[slot] = 500.0f;
+      video_driver_hdr_main_update();
+      CHECK(hdr_paper_pokes == 1 && hdr_paper_poked == 500.0f,
+            "brightness must reach the driver while the mode holds:"
+            " %u pokes, %.1f", hdr_paper_pokes, hdr_paper_poked);
+
+      video_st->pix_fmt       = RETRO_PIXEL_FORMAT_0RGB1555;
+      video_st->hdr_main_held = false;
+      CHECK(video_driver_hdr_main_update(),
+            "the held change must ask for a restart once the hold ends");
+      hdr_restart();
+      CHECK(video_driver_hdr_main()->mode == 0,
+            "the restart must take the display's Off, got %u",
+            video_driver_hdr_main()->mode);
+      settings->arrays.video_hdr_display_name[slot][0]          = '\0';
+      settings->uints.video_hdr_display_mode[slot]              =
+         VIDEO_HDR_DISPLAY_MODE_DEFAULT;
+      settings->floats.video_hdr_display_paper_white_nits[slot] = 0.0f;
+   }
+   video_st->pix_fmt = pix_fmt;
+   hdr_lane_end();
+}
+
+/* Under HDR, a move between displays the platform calls HDR and SDR
+ * restarts once; a move it cannot tell about restarts nothing */
+static void lane_hdr_display_capability(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   enum retro_pixel_format pix_fmt = video_st->pix_fmt;
+   video_window_display_t displays[4];
+   unsigned before;
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 1;
+   hdr_display(&displays[0], 1, "P");
+   hdr_display(&displays[1], 2, "Q");
+   hdr_display(&displays[2], 3, "R");
+   hdr_display(&displays[3], 4, "U");
+   displays[0].hdr_known = true;
+   displays[1].hdr_known = true;
+   displays[1].hdr       = true;
+   displays[2].hdr_known = true;
+   hdr_own(displays, 4, 0);
+   hdr_restart();
+   CHECK(!video_driver_hdr_main_update(),
+         "an SDR display at init must not ask for a restart");
+
+   hdr_own(displays, 4, 1);
+   CHECK(video_driver_hdr_main_update(),
+         "a move from SDR to HDR must ask for a restart");
+   CHECK(hdr_restart() == 1, "the restart must init video once");
+   CHECK(!video_driver_hdr_main_update(),
+         "no second restart after the move to HDR");
+   hdr_own(displays, 4, 0);
+   CHECK(video_driver_hdr_main_update(),
+         "a move from HDR to SDR must ask for a restart");
+   hdr_restart();
+   CHECK(!video_driver_hdr_main_update(),
+         "no second restart after the move to SDR");
+   hdr_own(displays, 4, 2);
+   CHECK(!video_driver_hdr_main_update(),
+         "a move between SDR displays must not ask for a restart");
+   hdr_own(displays, 4, 3);
+   CHECK(!video_driver_hdr_main_update(),
+         "a move to a display not known must not ask for a restart");
+   hdr_own(displays, 4, 0);
+   CHECK(!video_driver_hdr_main_update(),
+         "a move back to SDR from one not known must not ask either");
+
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 0) == 1,
+         "HDR mode Off must restart once");
+   hdr_own(displays, 4, 1);
+   CHECK(!video_driver_hdr_main_update(),
+         "with HDR off a move to HDR must not ask for a restart");
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 1) == 1,
+         "HDR mode HDR10 must restart once");
+
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+   hdr_restart();
+   before = inits;
+   hdr_own(displays, 4, 0);
+   CHECK(!video_driver_hdr_main_update() && inits == before,
+         "a held mode must not restart for a move to SDR");
+   video_st->pix_fmt       = RETRO_PIXEL_FORMAT_0RGB1555;
+   video_st->hdr_main_held = false;
+   CHECK(video_driver_hdr_main_update(),
+         "the held move must ask for a restart once the hold ends");
+   hdr_restart();
+   video_st->pix_fmt = pix_fmt;
+   hdr_lane_end();
+}
+
+/* Where the list tells, it decides over what the driver found */
+static void lane_hdr_list_over_latch(void)
+{
+   settings_t *settings = config_get_ptr();
+   video_window_display_t displays[1];
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 1;
+   hdr_display(&displays[0], 1, "P");
+   displays[0].hdr_known = true;
+   hdr_own(displays, 1, 0);
+   hdr_restart();
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   CHECK(!video_driver_hdr_main_update(),
+         "an SDR display the driver found HDR must not ask for a restart");
+   hdr_restart();
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   CHECK(!video_driver_hdr_main_update(),
+         "nor after a restart");
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   CHECK(!video_driver_hdr_main_update(),
+         "nor when what the driver found flips");
+   hdr_lane_end();
+}
+#endif
+
+/* Where the list says nothing, what the driver found on the display
+ * decides; the first finding after an init is taken as is */
+static void lane_hdr_latch_capability(void)
+{
+   settings_t *settings = config_get_ptr();
+
+   hdr_lane_begin();
+#ifdef HAVE_VIDEO_WINDOWS
+   video_driver_publish_window_displays(NULL, 0);
+#endif
+   settings->uints.video_hdr_mode = 1;
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   hdr_restart();
+   CHECK(video_driver_hdr_display() == VIDEO_HDR_DISPLAY_UNKNOWN,
+         "a driver init must forget what the last driver found");
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   CHECK(!video_driver_hdr_main_update(),
+         "the first finding must not ask for a restart");
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   CHECK(video_driver_hdr_main_update(),
+         "SDR found HDR must ask for a restart");
+   CHECK(hdr_restart() == 1, "the restart must init video once");
+   CHECK(!video_driver_hdr_main_update(),
+         "no second restart after the display was found HDR");
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   CHECK(!video_driver_hdr_main_update(),
+         "the first finding after a restart must not ask for another");
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   CHECK(video_driver_hdr_main_update(),
+         "SDR found HDR after a restart must ask for a restart");
+   hdr_restart();
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 0) == 1,
+         "HDR mode Off must restart once");
+   hdr_lane_end();
+}
+
 static void lane_input_restart_scope(void)
 {
    rarch_setting_t *s = menu_setting_find_enum(
@@ -1260,6 +1690,14 @@ int main(int argc, char *argv[])
 #endif
 
    lane_hdr_restart_scope();
+   lane_hdr_brightness_pokes();
+#ifdef HAVE_VIDEO_WINDOWS
+   lane_hdr_main_own_mode();
+   lane_hdr_hold();
+   lane_hdr_display_capability();
+   lane_hdr_list_over_latch();
+#endif
+   lane_hdr_latch_capability();
    lane_input_restart_scope();
    lane_font_fallback();
    lane_minimum_audio_latency();
