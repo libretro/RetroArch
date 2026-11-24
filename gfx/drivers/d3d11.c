@@ -895,6 +895,12 @@ typedef struct
    /* win32_d3dkmt_generation() as the output was asked
     * (D3D11_ST_FLAG_FLIPS_ASKED) */
    unsigned              flips_generation;
+#ifdef HAVE_DXGI_HDR
+   /* The main window's HDR mode the chain was last made for, latched
+    * again at each of its rebuilds; the shader-load steps on the video
+    * thread read this. */
+   unsigned              hdr_mode_latched;
+#endif
 } d3d11_video_t;
 
 #ifdef D3D11_FRAME_IMPORT
@@ -4389,7 +4395,7 @@ static bool d3d11_shader_load_step(void *data,
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
    {
       settings_t *settings        = config_get_ptr();
-      unsigned menu_hdr_mode      = settings->uints.video_hdr_mode;
+      unsigned menu_hdr_mode      = d3d11->hdr_mode_latched;
       enum glslang_format last_fmt =
          (d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
          ? d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format
@@ -4765,8 +4771,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 #ifdef HAVE_DXGI_HDR
       if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
       {
-         settings_t *settings = config_get_ptr();
-         if (settings->uints.video_hdr_mode == 2) /* scRGB */
+         if (d3d11->hdr_mode_latched == 2) /* scRGB */
          {
             d3d11_set_hdr_inverse_tonemap(d3d11, false);
             d3d11_set_hdr10(d3d11, false);
@@ -4804,7 +4809,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
    {
       settings_t *settings        = config_get_ptr();
-      unsigned menu_hdr_mode      = settings->uints.video_hdr_mode;
+      unsigned menu_hdr_mode      = d3d11->hdr_mode_latched;
       enum glslang_format last_fmt = (d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
          ? d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format
          : SLANG_FORMAT_UNKNOWN;
@@ -5120,8 +5125,7 @@ static bool d3d11_init_swapchain(d3d11_video_t* d3d11,
 
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
    {
-      settings_t *settings     = config_get_ptr();
-      d3d11->chain_bit_depth   = (settings->uints.video_hdr_mode == 2)
+      d3d11->chain_bit_depth   = (d3d11->hdr_mode_latched == 2)
          ? DXGI_SWAPCHAIN_BIT_DEPTH_16 : DXGI_SWAPCHAIN_BIT_DEPTH_10;
    }
    else
@@ -5476,6 +5480,9 @@ static void *d3d11_gfx_init(const video_info_t* video)
 #ifdef HAVE_RECORD_PYROWAVE_D3D11
    retro_atomic_int_init(&d3d11->pyrowave_format, 0);
 #endif
+#ifdef HAVE_DXGI_HDR
+   d3d11->hdr_mode_latched = video_driver_hdr_main()->mode;
+#endif
 
 #ifdef HAVE_WINDOW
    win32_window_reset();
@@ -5526,7 +5533,7 @@ static void *d3d11_gfx_init(const video_info_t* video)
    d3d11->hdr.max_cll                     = 0.0f;
    d3d11->hdr.max_fall                    = 0.0f;
    d3d11->hdr.display_peak                = video_driver_hdr_metadata_peak(0.0f);
-   if (settings->uints.video_hdr_mode > 0)
+   if (d3d11->hdr_mode_latched > 0)
       d3d11->flags |=  D3D11_ST_FLAG_HDR_ENABLE;
    else
       d3d11->flags &= ~D3D11_ST_FLAG_HDR_ENABLE;
@@ -5674,16 +5681,16 @@ static void *d3d11_gfx_init(const video_info_t* video)
       d3d11->hdr.ubo_values.output_size.width   = d3d11->chain.output_size.x;
       d3d11->hdr.ubo_values.output_size.height  = d3d11->chain.output_size.y;
       d3d11->hdr.menu_nits        =
-         settings->floats.video_hdr_menu_nits;
+         video_driver_hdr_main()->menu_nits;
       d3d11->hdr.ubo_values.paper_white_nits =
-         settings->floats.video_hdr_paper_white_nits;
+         video_driver_hdr_main()->paper_white_nits;
       d3d11->hdr.ubo_values.scanlines    =
          settings->bools.video_hdr_scanlines;
       d3d11->hdr.ubo_values.subpixel_layout    =
          settings->uints.video_hdr_subpixel_layout;
       d3d11->hdr.ubo_values.expand_gamut    =
          settings->uints.video_hdr_expand_gamut;
-      if (settings->uints.video_hdr_mode == 2) /* scRGB */
+      if (d3d11->hdr_mode_latched == 2) /* scRGB */
       {
          d3d11->hdr.ubo_values.inverse_tonemap = 0.0f;
          d3d11->hdr.ubo_values.hdr10           = 0.0f;
@@ -8809,6 +8816,25 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
 }
 #endif
 
+#ifdef HAVE_DXGI_HDR
+/* As init picks it: the HDR depths only where the display can show
+ * HDR. SDR honours the setting the creation path honours, or a 10-bit
+ * SDR chain is torn straight back down. */
+static enum dxgi_swapchain_bit_depth d3d11_chain_bit_depth(
+      const d3d11_video_t *d3d11, unsigned hdr_mode)
+{
+   if (d3d11->flags & D3D11_ST_FLAG_HDR_SUPPORT)
+   {
+      if (hdr_mode == 2)
+         return DXGI_SWAPCHAIN_BIT_DEPTH_16;
+      if (hdr_mode == 1)
+         return DXGI_SWAPCHAIN_BIT_DEPTH_10;
+   }
+   return (d3d11->swapchain_bit_depth_latched == 2)
+      ? DXGI_SWAPCHAIN_BIT_DEPTH_10 : DXGI_SWAPCHAIN_BIT_DEPTH_8;
+}
+#endif
+
 static bool d3d11_gfx_frame_body(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info);
@@ -8903,7 +8929,6 @@ static bool d3d11_gfx_frame_body(
 #ifdef HAVE_DXGI_HDR
    int shader_hdr_mode = video_info->shader_active
       ? video_shader_get_hdr_mode(d3d11->chain.shader_preset) : -1;
-   bool d3d11_hdr_enable          = (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) ? true : false;
    bool video_hdr_enable          = video_info->hdr_mode > 0;
    DXGI_FORMAT back_buffer_format = d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes ? glslang_format_to_dxgi(d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format) : d3d11->chain_formats[d3d11->chain_bit_depth];
    /* Only use a back buffer when the shader's final pass format has LOWER
@@ -8952,24 +8977,13 @@ static bool d3d11_gfx_frame_body(
 
 #ifdef HAVE_DXGI_HDR
    {
-      enum dxgi_swapchain_bit_depth desired_bit_depth;
-      if (video_info->hdr_mode == 2)
-         desired_bit_depth = DXGI_SWAPCHAIN_BIT_DEPTH_16;
-      else if (video_info->hdr_mode == 1)
-         desired_bit_depth = DXGI_SWAPCHAIN_BIT_DEPTH_10;
-      else
-      {
-         /* SDR.  This runs every frame and rebuilds the chain
-          * whenever it disagrees with the current depth, so it has
-          * to honour the setting the creation path already honours,
-          * or a 10-bit SDR chain is torn straight back down. */
-         desired_bit_depth    =
-            (d3d11->swapchain_bit_depth_latched == 2)
-            ? DXGI_SWAPCHAIN_BIT_DEPTH_10 : DXGI_SWAPCHAIN_BIT_DEPTH_8;
-      }
+      enum dxgi_swapchain_bit_depth desired_bit_depth =
+         d3d11_chain_bit_depth(d3d11, video_info->hdr_mode);
 
+      /* The mode asked, not HDR_ENABLE: the display check clears
+       * that on a display that cannot show HDR */
       if (     (d3d11->flags & D3D11_ST_FLAG_RESIZE_CHAIN)
-            || (d3d11_hdr_enable != video_hdr_enable)
+            || (d3d11->hdr_mode_latched != video_info->hdr_mode)
             || (d3d11->chain_bit_depth != desired_bit_depth))
 #else
    if (d3d11->flags & D3D11_ST_FLAG_RESIZE_CHAIN)
@@ -8989,6 +9003,21 @@ static bool d3d11_gfx_frame_body(
       d3d11->blur.target_res  = NULL;
 
 #ifdef HAVE_DXGI_HDR
+      /* The display first: the depth follows what it shows now, or a
+       * move onto an HDR display rebuilds the chain twice */
+#ifdef __WINRT__
+      if (dxgi_check_display_hdr_support(d3d11->factory, uwp_get_corewindow()))
+         d3d11->flags |=  D3D11_ST_FLAG_HDR_SUPPORT;
+      else
+         d3d11->flags &= ~D3D11_ST_FLAG_HDR_SUPPORT;
+#else
+      if (dxgi_check_display_hdr_support(d3d11->factory, main_window.hwnd))
+         d3d11->flags |=  D3D11_ST_FLAG_HDR_SUPPORT;
+      else
+         d3d11->flags &= ~D3D11_ST_FLAG_HDR_SUPPORT;
+#endif
+      desired_bit_depth = d3d11_chain_bit_depth(d3d11, video_info->hdr_mode);
+
       /* Unbind all render targets before ResizeBuffers â€”
        * the debug layer requires no outstanding references
        * to back buffer resources during the resize */
@@ -9028,6 +9057,7 @@ static bool d3d11_gfx_frame_body(
       else
          d3d11->flags &= ~D3D11_ST_FLAG_HDR_ENABLE;
       d3d11->chain_bit_depth = desired_bit_depth;
+      d3d11->hdr_mode_latched = video_info->hdr_mode;
 #endif
 
       d3d11->viewport.Width                     = video_width;
@@ -9055,17 +9085,6 @@ static bool d3d11_gfx_frame_body(
 #endif
 
 #ifdef HAVE_DXGI_HDR
-#ifdef __WINRT__
-      if (dxgi_check_display_hdr_support(d3d11->factory, uwp_get_corewindow()))
-         d3d11->flags |=  D3D11_ST_FLAG_HDR_SUPPORT;
-      else
-         d3d11->flags &= ~D3D11_ST_FLAG_HDR_SUPPORT;
-#else
-      if (dxgi_check_display_hdr_support(d3d11->factory, main_window.hwnd))
-         d3d11->flags |=  D3D11_ST_FLAG_HDR_SUPPORT;
-      else
-         d3d11->flags &= ~D3D11_ST_FLAG_HDR_SUPPORT;
-#endif
       if (!(d3d11->flags & D3D11_ST_FLAG_HDR_SUPPORT))
          d3d11->flags &= ~D3D11_ST_FLAG_HDR_ENABLE;
 

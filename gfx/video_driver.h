@@ -3362,6 +3362,9 @@ bool video_driver_hdr_main_update(void);
 void video_driver_set_hdr_display(unsigned state);
 unsigned video_driver_hdr_display(void);
 
+/* A core may send HDR10_2101010 frames: wanted mode > 0, latch not SDR */
+bool video_driver_hdr10_source_allowed(void);
+
 /* The GPU index to use for 'api' out of the devices in 'list'.
  *
  * An index alone is a position in a list that a driver update, a BIOS

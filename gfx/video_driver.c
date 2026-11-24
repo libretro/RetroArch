@@ -2682,6 +2682,16 @@ unsigned video_driver_hdr_display(void)
    return (unsigned)retro_atomic_load_acquire_int(&video_hdr_display_found);
 }
 
+bool video_driver_hdr10_source_allowed(void)
+{
+   video_hdr_values_t wanted;
+   video_driver_hdr_main_wanted(&wanted);
+   return wanted.mode > 0
+      && video_driver_hdr_display() != VIDEO_HDR_DISPLAY_SDR;
+}
+
+static bool video_driver_fp16_source_in(unsigned mode);
+
 bool video_driver_get_display_metadata(unsigned cmd, void *data)
 {
    settings_t *settings = config_get_ptr();
@@ -2697,9 +2707,10 @@ bool video_driver_get_display_metadata(unsigned cmd, void *data)
    snapshot.source_formats = (source_10bpc
          ? source_10bpc == 2 : video_driver_supports_10bit_source())
       ? RETRO_HDR_SOURCE_FORMAT_HDR10_2101010 : 0;
-   if (video_driver_supports_fp16_source())
-      snapshot.source_formats |= RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F;
+   /* What the running session takes, for its core or a recorder */
    video_driver_hdr_main_now(&values);
+   if (video_driver_fp16_source_in(values.mode))
+      snapshot.source_formats |= RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F;
    snapshot.paper_white_nits = values.paper_white_nits;
    snapshot.max_nits         = video_driver_get_hdr_max_nits();
    snapshot.expand_gamut     = settings->uints.video_hdr_expand_gamut;
@@ -9515,12 +9526,16 @@ bool video_driver_supports_10bit_source(void)
          settings->arrays.video_driver);
 }
 
-bool video_driver_supports_fp16_source(void)
+/* Whether the driver settings name takes an FP16 scRGB source in HDR
+ * @mode */
+static bool video_driver_fp16_source_in(unsigned mode)
 {
 #if defined(HAVE_D3D11) || defined(HAVE_D3D12) || defined(HAVE_VULKAN) || defined(HAVE_OPENGL_CORE)
    settings_t *settings = config_get_ptr();
    const char *ident = settings ? settings->arrays.video_driver : NULL;
-   if (!settings || settings->uints.video_hdr_mode != 2)
+   if (     !settings
+         || mode != 2
+         || video_driver_hdr_display() == VIDEO_HDR_DISPLAY_SDR)
       return false;
    if (
 #ifdef HAVE_D3D11
@@ -9541,8 +9556,20 @@ bool video_driver_supports_fp16_source(void)
    return !video_driver_get_ptr()
       || retro_atomic_load_acquire_int(&video_hdr_output_mode) == 2;
 #else
+   (void)mode;
    return false;
 #endif
+}
+
+/* A core's pixel format is for the session it starts: the mode asked,
+ * not one the outgoing content's frames hold */
+bool video_driver_supports_fp16_source(void)
+{
+   video_hdr_values_t wanted;
+   if (!config_get_ptr())
+      return false;
+   video_driver_hdr_main_wanted(&wanted);
+   return video_driver_fp16_source_in(wanted.mode);
 }
 
 bool video_driver_test_all_flags(enum display_flags testflag)
@@ -11266,17 +11293,6 @@ static void video_driver_frame_inst(unsigned slot, const void *data, unsigned wi
     * ordered publishes in set_rotation/set_aspect_ratio land before
     * their consumers). */
    video_driver_publish_vp_params();
-
-#if defined(HAVE_D3D10) || defined(HAVE_D3D11) || defined(HAVE_D3D12)
-   /* The DXGI frame-path HDR check cannot write settings from the
-    * video thread; it flags, and the main thread applies here
-    * (declared locally to keep the windows headers out of this
-    * shared file). */
-   {
-      extern void dxgi_hdr_process_deferred_disable(void);
-      dxgi_hdr_process_deferred_disable();
-   }
-#endif
 
    status_text[0]                 = '\0';
    video_driver_msg[0]            = '\0';

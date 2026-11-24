@@ -631,6 +631,74 @@ static void hdr_own(video_window_display_t *displays, unsigned count,
 }
 #endif
 
+/* A staged load starts the next core with the outgoing session's
+ * drivers up. The pixel format that core asks for is for its own
+ * session, so the scRGB gate follows the mode asked, not the one the
+ * outgoing content's frames held; what that session takes is still
+ * what GET_HDR_METADATA offers while it runs */
+static void lane_hdr_source_next_core(void)
+{
+#ifdef HAVE_VULKAN
+   static const unsigned modes[2] = { 1, 0 };
+   video_driver_state_t *video_st  = video_state_get_ptr();
+   runloop_state_t *runloop_st     = runloop_state_get_ptr();
+   settings_t *settings            = config_get_ptr();
+   enum rarch_core_type type       = runloop_st->current_core_type;
+   enum retro_pixel_format pix_fmt = video_st->pix_fmt;
+   enum retro_pixel_format fmt;
+   struct retro_hdr_metadata hdr;
+   char ident[sizeof(settings->arrays.video_driver)];
+   unsigned i;
+
+   hdr_lane_begin();
+   /* scRGB held by HDR frames; the null driver cannot take FP16 ones */
+   settings->uints.video_hdr_mode = 2;
+   hdr_restart();
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+   hdr_restart();
+   CHECK(video_st->hdr_main_held && video_driver_hdr_main()->mode == 2,
+         "an init with HDR10 frames must hold scRGB");
+   /* What the null driver would report had it made an scRGB swapchain */
+   strlcpy(ident, settings->arrays.video_driver, sizeof(ident));
+   strlcpy(settings->arrays.video_driver, "vulkan",
+         sizeof(settings->arrays.video_driver));
+   video_driver_set_hdr_output_mode(2);
+   settings->uints.video_hdr_mode = 1;
+   CHECK(!video_driver_hdr_main_update(),
+         "a held mode must not ask for a restart");
+   memset(&hdr, 0, sizeof(hdr));
+   hdr.version = 1;
+   hdr.size    = sizeof(hdr);
+   CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr)
+         && (hdr.source_formats & RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F),
+         "the running scRGB session must offer scRGB, got 0x%x",
+         hdr.source_formats);
+
+   runloop_st->content_switching = true;
+   command_event(CMD_EVENT_CORE_DEINIT, NULL);
+   CHECK(command_event(CMD_EVENT_CORE_INIT, &type),
+         "fixture: the core did not start again");
+   CHECK(video_st->data != NULL,
+         "fixture: a staged load keeps the drivers up");
+   for (i = 0; i < 2; i++)
+   {
+      settings->uints.video_hdr_mode = modes[i];
+      fmt = RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
+      CHECK(!runloop_environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+               &fmt),
+            "the next core's scRGB frames must be refused with mode %u"
+            " asked", modes[i]);
+   }
+   runloop_st->content_switching = false;
+   strlcpy(settings->arrays.video_driver, ident,
+         sizeof(settings->arrays.video_driver));
+   video_driver_set_hdr_output_mode(0);
+   video_st->pix_fmt = pix_fmt;
+   hdr_restart();
+   hdr_lane_end();
+#endif
+}
+
 /* Brightness goes to the driver at once, a display's own over
  * Video > HDR's, and restarts nothing */
 static void lane_hdr_brightness_pokes(void)
@@ -1702,6 +1770,9 @@ int main(int argc, char *argv[])
    lane_font_fallback();
    lane_minimum_audio_latency();
    lane_disc_insert(dir);
+   /* Last: each starts the core again, which changes the core metadata
+    * other lanes compare */
+   lane_hdr_source_next_core();
 
    scratch_remove(dir);
 

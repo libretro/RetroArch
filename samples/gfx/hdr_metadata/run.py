@@ -46,7 +46,9 @@ with tempfile.TemporaryDirectory(prefix="retroarch-hdr-query-") as directory:
     directory = Path(directory)
     (directory / "provider.inc").write_text(source[start:end], encoding="utf-8")
     (directory / "fp16.inc").write_text(source_block(source,
-            "bool video_driver_supports_fp16_source("), encoding="utf-8")
+            "static bool video_driver_fp16_source_in(")
+        + source_block(source, "bool video_driver_supports_fp16_source("),
+        encoding="utf-8")
     (directory / "dxgi.inc").write_text(dxgi, encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     flags = shlex.split(os.environ.get("CFLAGS", ""))

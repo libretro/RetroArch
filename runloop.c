@@ -3037,16 +3037,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                 * VIDEO_FLAG_HDR_SUPPORT is cleared at driver init and only
                 * re-set once an HDR swapchain exists, so testing it here
                 * always fails and would refuse the format on every machine.
-                * The user setting is the reliable signal instead -- the D3D
-                * and Vulkan paths force video_hdr_mode to 0 when the display
-                * cannot do HDR, so a non-zero value means HDR output was both
-                * requested and possible. */
+                * The main window's HDR mode is the signal instead, unless
+                * the D3D, WGL or Metal driver found its display SDR. */
                {
-                  settings_t *settings = config_get_ptr();
-                  if (settings->uints.video_hdr_mode == 0)
+                  if (!video_driver_hdr10_source_allowed())
                   {
                      RARCH_LOG("[Environ] SET_PIXEL_FORMAT: HDR10_2101010 "
-                           "refused (HDR output is off).\n");
+                           "refused (HDR output is off or the display "
+                           "shows none).\n");
                      return false;
                   }
                   if (!video_driver_supports_10bit_source())

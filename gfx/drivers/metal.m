@@ -6861,37 +6861,22 @@ static void metal_views_render(metal_views_t *vs,
        * after the fact would leave them invalid.  All downstream pipeline
        * creation sees whatever metal_apply_hdr_layer_config picked.
        *
-       * We read video_hdr_mode from settings at init time and treat it as
+       * We read the main window's HDR mode at init time and treat it as
        * fixed for the lifetime of this driver instance — see comment on
        * metal_apply_hdr_layer_config. */
 #if METAL_HDR_AVAILABLE
       {
-         settings_t *settings        = config_get_ptr();
-         unsigned    initial_hdr_mode = settings
-            ? settings->uints.video_hdr_mode
-            : METAL_HDR_MODE_OFF;
+         unsigned initial_hdr_mode = video_driver_hdr_main()->mode;
          /* Clamp the request to the display before it configures the
-          * layer.  The capability announce further down correctly
-          * advertises no HDR on SDR displays, but two things trust the
-          * *setting* rather than the flags: SET_PIXEL_FORMAT's
-          * HDR10_2101010 gate (documented there: it runs too early in
-          * core init to test the flags, so "non-zero means requested
-          * and possible") and this very block, which would otherwise
-          * configure an EDR layer the display clamps.  The D3D and
-          * Vulkan paths already force the setting to 0 on unsupported
-          * displays; Metal was the one HDR driver that did not, so a
-          * stale mode on an SDR Mac accepted PQ frames from a core.
-          * Mirrors dxgi_check_display_hdr_support. */
+          * layer, which would otherwise be an EDR layer the display
+          * clamps, and latch the display SDR for the core-facing HDR
+          * gates, as dxgi_check_display_hdr_support does. */
          if (     initial_hdr_mode != METAL_HDR_MODE_OFF
                && !metal_display_supports_edr())
          {
             RARCH_WARN("[Metal] HDR requested but the display reports no EDR headroom; forcing HDR off.\n");
             initial_hdr_mode = METAL_HDR_MODE_OFF;
-            if (settings)
-            {
-               settings->flags               |= SETTINGS_FLG_MODIFIED;
-               settings->uints.video_hdr_mode = METAL_HDR_MODE_OFF;
-            }
+            video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
          }
          metal_apply_hdr_layer_config(_layer, initial_hdr_mode);
          _initial_hdr_mode           = initial_hdr_mode;
@@ -6971,6 +6956,8 @@ static void metal_views_render(metal_views_t *vs,
       {
          uint32_t hdr_flags  = 0;
          bool edr_supported  = metal_display_supports_edr();
+         video_driver_set_hdr_display(edr_supported
+               ? VIDEO_HDR_DISPLAY_HDR : VIDEO_HDR_DISPLAY_SDR);
          if (edr_supported)
          {
             /* Both modes map to the same Metal surface path (swap the
@@ -7011,8 +6998,8 @@ static void metal_views_render(metal_views_t *vs,
          settings_t *settings = config_get_ptr();
          if (settings)
          {
-            [_context setHDRPaperWhiteNits:settings->floats.video_hdr_paper_white_nits];
-            [_context setHDRMenuNits:settings->floats.video_hdr_menu_nits];
+            [_context setHDRPaperWhiteNits:video_driver_hdr_main()->paper_white_nits];
+            [_context setHDRMenuNits:video_driver_hdr_main()->menu_nits];
             [_context setHDRExpandGamut:settings->uints.video_hdr_expand_gamut];
             [_context setHDRScanlines:settings->bools.video_hdr_scanlines];
             [_context setHDRSubpixelLayout:settings->uints.video_hdr_subpixel_layout];

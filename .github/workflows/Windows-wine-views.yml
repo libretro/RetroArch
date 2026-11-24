@@ -255,6 +255,9 @@ jobs:
           # glow's state bound, and the icons after it were lost.
           python3 samples/gfx/d3d_hdr_menu/run.py ./retroarch.exe "$a" \
             "$RUNNER_TEMP/d3d-hdr-menu"
+          # On an SDR display: Video > HDR saved, rebuilds bounded, SDR format
+          python3 samples/gfx/d3d_hdr_menu/sdr_display.py ./retroarch.exe \
+            "$RUNNER_TEMP/d3d-hdr-sdr"
 
       - name: Preserve views logs on failure
         if: failure()
@@ -264,6 +267,7 @@ jobs:
           path: |
             ${{ runner.temp }}/views-e2e/**/*.log
             ${{ runner.temp }}/d3d-hdr-menu/*
+            ${{ runner.temp }}/d3d-hdr-sdr/*
           if-no-files-found: ignore
 
       - name: Save ccache
