@@ -961,6 +961,37 @@ static void lane_hdr_list_over_latch(void)
          "nor when what the driver found flips");
    hdr_lane_end();
 }
+
+/* A step of a display page's HDR Mode, on the main window's display,
+ * restarts video once */
+static void lane_hdr_display_page_mode(void)
+{
+   video_window_display_t displays[2];
+   rarch_setting_t *s = menu_setting_find_enum(
+         MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE);
+   unsigned before;
+
+   hdr_lane_begin();
+   CHECK(s != NULL, "fixture: a display page's HDR Mode is not a setting");
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 0);
+   hdr_restart();
+   menu_setting_video_hdr_display_open(0);
+   if (s)
+   {
+      before = inits;
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      CHECK(inits - before == 1,
+            "the main window's display's HDR Mode must init video once,"
+            " got %u", inits - before);
+      CHECK(video_driver_hdr_main()->mode == 1,
+            "the driver must be given the display's HDR10, got %u",
+            video_driver_hdr_main()->mode);
+   }
+   menu_setting_video_hdr_display_open(2);
+   hdr_lane_end();
+}
 #endif
 
 /* Where the list says nothing, what the driver found on the display
@@ -1862,6 +1893,7 @@ int main(int argc, char *argv[])
    lane_hdr_hold();
    lane_hdr_display_capability();
    lane_hdr_list_over_latch();
+   lane_hdr_display_page_mode();
 #endif
    lane_hdr_latch_capability();
    lane_hdr_no_hdr_path();

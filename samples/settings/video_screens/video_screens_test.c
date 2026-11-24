@@ -2358,6 +2358,182 @@ static void test_hdr_menu_gates(void)
    video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
 }
 
+static void hdr_menu_row_is(enum msg_hash_enums idx, const char *name,
+      const char *desc)
+{
+   rarch_setting_t *row = menu_setting_find_enum(idx);
+   CHECK(row != NULL);
+   if (!row)
+      return;
+   CHECK(string_is_equal(row->name, name));
+   CHECK(string_is_equal(row->short_description, desc));
+}
+
+/* A display's page: its own HDR Mode and brightness over Video > HDR's */
+static void test_hdr_menu_rows(void)
+{
+   static char text[1024];
+   static video_window_display_t d[2];
+   settings_t *settings       = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   bool wraparound            =
+      settings->bools.menu_navigation_wraparound_enable;
+   uint16_t menu_flags        = menu_st->flags;
+   rarch_setting_t *row;
+   char name[64];
+   char desc[64];
+   unsigned i;
+   int slot;
+
+   load_fixture(
+         "video_hdr_mode = \"2\"\n"
+         "video_hdr_paper_white_nits = \"200\"\n"
+         "video_hdr_menu_nits = \"120\"\n");
+   hdr_menu_row_is(MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE,
+         "video_hdr_display_mode", "HDR Mode");
+   hdr_menu_row_is(MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+         "video_hdr_display_paper_white_nits", "Brightness");
+   hdr_menu_row_is(MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+         "video_hdr_display_menu_nits", "Menu Brightness");
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      snprintf(name, sizeof(name), "video_hdr_display%u_settings", i + 1);
+      snprintf(desc, sizeof(desc), "Display %u", i + 1);
+      hdr_menu_row_is((enum msg_hash_enums)
+            (MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS + i), name, desc);
+   }
+   CHECK(string_is_equal(menu_setting_video_hdr_display_key(), ""));
+
+   window_test_display(&d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, true,
+         "Built-in Screen");
+   window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false,
+         "DP-2");
+   video_driver_publish_window_displays(d, 2);
+   menu_setting_video_hdr_display_open(1);
+   CHECK(string_is_equal(menu_setting_video_hdr_display_key(), "DP-2"));
+
+   /* HDR Mode: Default, each mode, then Default again frees the slot */
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   menu_st->flags  &= ~(MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      | MENU_ST_FLAG_PREVENT_POPULATE);
+   menu_value("video_hdr_display_mode", "Default");
+   menu_action("video_hdr_display_mode", MENU_ACTION_RIGHT);
+   menu_value("video_hdr_display_mode",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10));
+   slot = video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false);
+   CHECK(slot >= 0 && settings->uints.video_hdr_display_mode[slot]
+         == VIDEO_HDR_DISPLAY_MODE_HDR10);
+   CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+   CHECK(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH);
+   CHECK(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE);
+   menu_action("video_hdr_display_mode", MENU_ACTION_RIGHT);
+   menu_value("video_hdr_display_mode",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB));
+   CHECK(slot >= 0 && settings->uints.video_hdr_display_mode[slot]
+         == VIDEO_HDR_DISPLAY_MODE_SCRGB);
+   menu_action("video_hdr_display_mode", MENU_ACTION_RIGHT);
+   menu_value("video_hdr_display_mode",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF));
+   CHECK(slot >= 0 && settings->uints.video_hdr_display_mode[slot]
+         == VIDEO_HDR_DISPLAY_MODE_OFF);
+   for (i = 0; i < 3; i++)
+      menu_action("video_hdr_display_mode", MENU_ACTION_LEFT);
+   menu_value("video_hdr_display_mode", "Default");
+   CHECK(slot >= 0 && !settings->arrays.video_hdr_display_name[slot][0]);
+
+   /* Brightness: off Default at the value it followed */
+   menu_value("video_hdr_display_paper_white_nits", "Default");
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_RIGHT);
+   slot = video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false);
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_paper_white_nits[slot] == 200.0f);
+   menu_value("video_hdr_display_paper_white_nits", "200");
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_RIGHT);
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_paper_white_nits[slot] == 210.0f);
+   menu_value("video_hdr_display_paper_white_nits", "210");
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_START);
+   menu_value("video_hdr_display_paper_white_nits", "Default");
+   CHECK(slot >= 0 && !settings->arrays.video_hdr_display_name[slot][0]);
+
+   /* Menu Brightness: under 40 is Default */
+   menu_action("video_hdr_display_menu_nits", MENU_ACTION_RIGHT);
+   slot = video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false);
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_menu_nits[slot] == 120.0f);
+   row = menu_setting_find("video_hdr_display_menu_nits");
+   CHECK(row != NULL);
+   if (row)
+   {
+      *row->value.target.unsigned_integer = 40;
+      row->actions->change(row);
+   }
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_menu_nits[slot] == 40.0f);
+   menu_action("video_hdr_display_menu_nits", MENU_ACTION_LEFT);
+   menu_value("video_hdr_display_menu_nits", "Default");
+   CHECK(slot >= 0 && !settings->arrays.video_hdr_display_name[slot][0]);
+
+   /* Unplugged, its page still writes its own slot */
+   video_driver_publish_window_displays(d, 1);
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_RIGHT);
+   slot = video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false);
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_paper_white_nits[slot] == 200.0f);
+
+   /* The value followed, to tens; one that rounds to 0 keeps the step */
+   load_fixture("");
+   CHECK(video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false) < 0);
+   settings->floats.video_hdr_paper_white_nits = 196.0f;
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_RIGHT);
+   slot = video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false);
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_paper_white_nits[slot] == 200.0f);
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_START);
+   settings->floats.video_hdr_paper_white_nits = 4.0f;
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_RIGHT);
+   slot = video_driver_hdr_display_slot(settings, "DP-2", NULL, 0, false);
+   CHECK(slot >= 0
+         && settings->floats.video_hdr_display_paper_white_nits[slot] == 10.0f);
+
+   /* A step ending at Default takes no slot, even with all eight taken
+    * by displays not listed */
+   text[0] = '\0';
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      snprintf(name, sizeof(name),
+            "video_hdr_display%u_name = \"U%u\"\n", i + 1, i + 1);
+      strlcat(text, name, sizeof(text));
+      snprintf(name, sizeof(name),
+            "video_hdr_display%u_mode = \"1\"\n", i + 1);
+      strlcat(text, name, sizeof(text));
+   }
+   load_fixture(text);
+   video_driver_publish_window_displays(d, 2);
+   settings->bools.menu_navigation_wraparound_enable = false;
+   menu_action("video_hdr_display_mode", MENU_ACTION_LEFT);
+   menu_action("video_hdr_display_paper_white_nits", MENU_ACTION_LEFT);
+   menu_action("video_hdr_display_menu_nits", MENU_ACTION_START);
+   /* From Default, Video > HDR's 30 is under 40 */
+   settings->floats.video_hdr_menu_nits = 30.0f;
+   menu_action("video_hdr_display_menu_nits", MENU_ACTION_RIGHT);
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      snprintf(name, sizeof(name), "U%u", i + 1);
+      CHECK(string_is_equal(settings->arrays.video_hdr_display_name[i],
+               name));
+      CHECK(settings->uints.video_hdr_display_mode[i]
+            == VIDEO_HDR_DISPLAY_MODE_HDR10);
+      CHECK(settings->floats.video_hdr_display_paper_white_nits[i] == 0.0f);
+      CHECK(settings->floats.video_hdr_display_menu_nits[i] == 0.0f);
+   }
+   settings->bools.menu_navigation_wraparound_enable = wraparound;
+   video_driver_publish_window_displays(NULL, 0);
+   menu_setting_video_hdr_display_open(0);
+   menu_st->flags = menu_flags;
+   load_fixture("");
+}
+
 /* The frame's snapshot of the screens' windows, and the main window's
  * layout without the screens that have windows of their own */
 static void test_window_frame(void)
@@ -9187,6 +9363,7 @@ int main(int argc, char **argv)
       test_hdr_menu_offered();
       test_hdr_any_display_on();
       test_hdr_menu_gates();
+      test_hdr_menu_rows();
       test_window_migration();
       test_window_menu_config();
       test_xr_config_roundtrip();

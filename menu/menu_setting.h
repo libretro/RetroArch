@@ -141,6 +141,16 @@ void menu_setting_video_screen_display_values(void);
  * the core has */
 unsigned menu_setting_video_screens(void);
 
+/* " (model WxH)", or what of it is known, for the display listed under
+ * @key; nothing for one not listed. App thread. */
+size_t menu_setting_video_display_suffix(const char *key, char *s,
+      size_t len);
+
+/* A display's HDR page follows the key of listed display @index, which
+ * it keeps if that display goes; "" before any. App thread. */
+void menu_setting_video_hdr_display_open(unsigned index);
+const char *menu_setting_video_hdr_display_key(void);
+
 #ifndef ANDROID
 /* Game Screen @screen has a window of its own by its Display setting
  * and the displays listed now. App thread. */
