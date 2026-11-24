@@ -7391,6 +7391,34 @@ MSG_HASH(
    "scRGB"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+   "HDR Mode"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE,
+   "HDR output on this display. Default follows Video > HDR."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   "Brightness"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   "HDR brightness on this display, in nits. Default follows Video > HDR."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MENU_NITS,
+   "Menu Brightness"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+   "The menu's brightness on this display under HDR, in nits. Default follows User Interface > Appearance."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   "Default"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    "Output Bit Depth"
    )
@@ -8020,6 +8048,14 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS,
    "Where this game screen appears, and its window's size and position."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
+   "Display %u"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS,
+   "HDR Mode and Brightness for this display. Values left at Default follow Video > HDR; Menu Brightness follows User Interface > Appearance."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_DISPLAY,

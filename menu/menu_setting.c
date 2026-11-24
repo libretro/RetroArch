@@ -339,6 +339,13 @@ static const setting_actions_t settings_actions_none;
 static setting_actions_t settings_actions_pool[512];
 static unsigned settings_actions_pool_n;
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* The display a page is open for, and its rows' copy of that display's
+ * slot: mode, Brightness and Menu Brightness, 0 for Default */
+static char setting_video_hdr_display_key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+static unsigned setting_video_hdr_display_values[3];
+#endif
+
 static const setting_actions_t *settings_actions_intern(
       const setting_actions_t *t)
 {
@@ -4214,12 +4221,34 @@ void menu_setting_video_screen_display_values(void)
          sizeof(setting_video_screen_display_list) - len);
 }
 
+size_t menu_setting_video_display_suffix(const char *key, char *s,
+      size_t len)
+{
+   char other[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned i, count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   for (i = 0; i < count; i++)
+   {
+      unsigned w = VIDEO_SCALE_W(displays[i].dims);
+      unsigned h = VIDEO_SCALE_H(displays[i].dims);
+      video_windows_display_key(displays, i, other, sizeof(other));
+      if (!string_is_equal(other, key))
+         continue;
+      if (displays[i].model[0] && displays[i].dims)
+         return snprintf(s, len, " (%s %ux%u)", displays[i].model, w, h);
+      if (displays[i].model[0])
+         return snprintf(s, len, " (%s)", displays[i].model);
+      if (displays[i].dims)
+         return snprintf(s, len, " (%ux%u)", w, h);
+      break;
+   }
+   return 0;
+}
+
 static size_t setting_get_string_representation_video_screen_display(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   const video_window_display_t *displays;
-   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-   unsigned i, count;
    size_t _len;
    const char *value;
    if (!setting)
@@ -4242,25 +4271,8 @@ static size_t setting_get_string_representation_video_screen_display(
             MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY), value);
    if (_len >= len)
       return _len;
-   displays = video_driver_borrow_window_displays(&count);
-   for (i = 0; i < count; i++)
-   {
-      unsigned w = VIDEO_SCALE_W(displays[i].dims);
-      unsigned h = VIDEO_SCALE_H(displays[i].dims);
-      video_windows_display_key(displays, i, key, sizeof(key));
-      if (!string_is_equal(key, value))
-         continue;
-      if (displays[i].model[0] && displays[i].dims)
-         return _len + snprintf(s + _len, len - _len, " (%s %ux%u)",
-               displays[i].model, w, h);
-      if (displays[i].model[0])
-         return _len + snprintf(s + _len, len - _len, " (%s)",
-               displays[i].model);
-      if (displays[i].dims)
-         return _len + snprintf(s + _len, len - _len, " (%ux%u)", w, h);
-      break;
-   }
-   return _len;
+   return _len + menu_setting_video_display_suffix(value, s + _len,
+         len - _len);
 }
 
 /* Left and right go through Auto, Main Window on a screen's row on the
@@ -4458,6 +4470,131 @@ static size_t setting_get_string_representation_video_screen_window_pos(
    return snprintf(s, len, "%d", setting_int_get(setting));
 }
 #endif
+
+void menu_setting_video_hdr_display_open(unsigned index)
+{
+   unsigned count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   setting_video_hdr_display_key[0] = '\0';
+   if (index < count)
+      video_windows_display_key(displays, index,
+            setting_video_hdr_display_key,
+            sizeof(setting_video_hdr_display_key));
+}
+
+const char *menu_setting_video_hdr_display_key(void)
+{
+   return setting_video_hdr_display_key;
+}
+
+static void setting_video_hdr_display_read(rarch_setting_t *setting)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned *values     = setting_video_hdr_display_values;
+   int slot             = video_driver_hdr_display_slot(settings,
+         setting_video_hdr_display_key, NULL, 0, false);
+   values[0] = values[1] = values[2] = 0;
+   if (slot < 0)
+      return;
+   values[0] = settings->uints.video_hdr_display_mode[slot];
+   values[1] = (unsigned)roundf(
+         settings->floats.video_hdr_display_paper_white_nits[slot]);
+   values[2] = (unsigned)roundf(
+         settings->floats.video_hdr_display_menu_nits[slot]);
+}
+
+static void setting_video_hdr_display_change(rarch_setting_t *setting)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned row         = setting->index_offset;
+   unsigned value       = setting_video_hdr_display_values[row];
+   float was            = 0.0f;
+   unsigned count;
+   int slot;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   slot = video_driver_hdr_display_slot(settings,
+         setting_video_hdr_display_key, NULL, 0, false);
+   if (slot >= 0 && row)
+      was = (row == 1)
+         ? settings->floats.video_hdr_display_paper_white_nits[slot]
+         : settings->floats.video_hdr_display_menu_nits[slot];
+   /* From Default: the value it followed, to tens */
+   if (row && value && was == 0.0f)
+   {
+      video_hdr_values_t followed;
+      unsigned tens;
+      video_driver_hdr_resolve(settings, NULL, &followed);
+      tens = 10 * (unsigned)roundf((row == 1
+               ? followed.paper_white_nits : followed.menu_nits)
+            / 10.0f);
+      if (tens)
+         value = tens;
+   }
+   if (row == 2 && value < 40)
+      value = 0;
+   /* Default never takes a slot: a new one may be an unplugged
+    * display's */
+   if (slot < 0 && value)
+      slot = video_driver_hdr_display_slot(settings,
+            setting_video_hdr_display_key, displays, count, true);
+   if (slot >= 0)
+   {
+      if (!row)
+         settings->uints.video_hdr_display_mode[slot] = value;
+      else if (row == 1)
+         settings->floats.video_hdr_display_paper_white_nits[slot] =
+            (float)value;
+      else
+         settings->floats.video_hdr_display_menu_nits[slot] = (float)value;
+      if (     settings->uints.video_hdr_display_mode[slot]
+               == VIDEO_HDR_DISPLAY_MODE_DEFAULT
+            && settings->floats.video_hdr_display_paper_white_nits[slot] == 0.0f
+            && settings->floats.video_hdr_display_menu_nits[slot] == 0.0f)
+         settings->arrays.video_hdr_display_name[slot][0] = '\0';
+      settings->flags |= SETTINGS_FLG_MODIFIED;
+   }
+   setting_video_hdr_display_read(setting);
+   if (video_driver_hdr_main_update())
+   {
+      int reinit_flags = DRIVER_VIDEO_AND_INPUT_MASK;
+      command_event(CMD_EVENT_REINIT, &reinit_flags);
+   }
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               |  MENU_ST_FLAG_PREVENT_POPULATE;
+}
+
+static size_t setting_get_string_representation_video_hdr_display_mode(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   static const enum msg_hash_enums modes[] = {
+      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10,
+      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB,
+      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF
+   };
+   unsigned mode;
+   if (!setting)
+      return 0;
+   setting_video_hdr_display_read(setting);
+   mode = *setting->value.target.unsigned_integer;
+   if (mode >= ARRAY_SIZE(modes))
+      return 0;
+   return strlcpy(s, msg_hash_to_str(modes[mode]), len);
+}
+
+static size_t setting_get_string_representation_video_hdr_display_nits(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   setting_video_hdr_display_read(setting);
+   if (*setting->value.target.unsigned_integer == 0)
+      return strlcpy(s, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT), len);
+   return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
+}
 
 static int setting_action_video_screen_windows_restore(
       rarch_setting_t *setting, size_t idx, bool wraparound)
@@ -9954,9 +10091,13 @@ int menu_action_handle_setting(rarch_setting_t *setting,
    if (!setting)
       return -1;
 
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+#ifdef HAVE_VIDEO_WINDOWS
+#ifndef VIDEO_WINDOWS_PLACED
    if (setting->actions->read == setting_video_screen_window_read)
       setting_video_screen_window_read(setting);
+#endif
+   if (setting->actions->read == setting_video_hdr_display_read)
+      setting_video_hdr_display_read(setting);
 #endif
 
    switch (setting->type)
@@ -17452,6 +17593,80 @@ static void setting_append_list_video_screen_windows(
    SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_string_action_ok_video_screen_display)
    SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_display)
 }
+
+/* A display's page rows, on the display its page was opened for, then
+ * Video > HDR's row for each display */
+static void setting_append_list_video_hdr_displays(
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      rarch_setting_group_info_t *group_info,
+      rarch_setting_group_info_t *subgroup_info,
+      const char *parent_group)
+{
+   unsigned i;
+   CONFIG_UINT(
+         list, list_info,
+         &setting_video_hdr_display_values[0],
+         MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE,
+         MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+         0,
+         group_info,
+         subgroup_info,
+         parent_group,
+         setting_video_hdr_display_change,
+         setting_video_hdr_display_read);
+   (*list)[list_info->index - 1].index_offset = 0;
+   menu_settings_list_current_add_range(list, list_info,
+         0, VIDEO_HDR_DISPLAY_MODE_OFF, 1, true, true);
+   SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_mode)
+
+   CONFIG_UINT(
+         list, list_info,
+         &setting_video_hdr_display_values[1],
+         MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+         MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+         0,
+         group_info,
+         subgroup_info,
+         parent_group,
+         setting_video_hdr_display_change,
+         setting_video_hdr_display_read);
+   (*list)[list_info->index - 1].index_offset = 1;
+   menu_settings_list_current_add_range(list, list_info,
+         0, 10000, 10, true, true);
+   SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_nits)
+
+   CONFIG_UINT(
+         list, list_info,
+         &setting_video_hdr_display_values[2],
+         MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+         MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MENU_NITS,
+         0,
+         group_info,
+         subgroup_info,
+         parent_group,
+         setting_video_hdr_display_change,
+         setting_video_hdr_display_read);
+   (*list)[list_info->index - 1].index_offset = 2;
+   menu_settings_list_current_add_range(list, list_info,
+         0, 1000, 10, true, true);
+   SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_nits)
+
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      char name[64];
+      char label[64];
+      snprintf(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR, i + 1);
+      snprintf(label, sizeof(label), msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS), i + 1);
+      CONFIG_ACTION_ALT(list, list_info, name, label,
+            group_info, subgroup_info, parent_group);
+      (*list)[list_info->index - 1].index_offset = i;
+      MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+            (enum msg_hash_enums)
+            (MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS + i));
+   }
+}
 #endif
 
 static void settings_build_video(
@@ -17756,6 +17971,13 @@ static void settings_build_video(
 
             END_SUB_GROUP(list, list_info, parent_group);
          }
+
+#ifdef HAVE_VIDEO_WINDOWS
+         START_SUB_GROUP(list, list_info, "HDR Displays", &group_info, &subgroup_info, parent_group);
+         setting_append_list_video_hdr_displays(list, list_info,
+               &group_info, &subgroup_info, parent_group);
+         END_SUB_GROUP(list, list_info, parent_group);
+#endif
 
          START_SUB_GROUP(list, list_info, "Stereo 3D & Screens", &group_info, &subgroup_info, parent_group);
 
