@@ -315,6 +315,7 @@ typedef struct settings
       unsigned video_menu_follows;
       unsigned video_notifications_window;
       unsigned video_blank_unused_screens;
+      unsigned video_hdr_display_mode[VIDEO_HDR_DISPLAYS_MAX];
 #endif
       unsigned video_openxr_refresh_rate;
       unsigned video_openxr_controllers;
@@ -638,6 +639,11 @@ typedef struct settings
       float video_hdr_menu_nits;
       float video_hdr_paper_white_nits;
       float video_hdr_max_nits;
+#ifdef HAVE_VIDEO_WINDOWS
+      /* 0 follows Video > HDR */
+      float video_hdr_display_paper_white_nits[VIDEO_HDR_DISPLAYS_MAX];
+      float video_hdr_display_menu_nits[VIDEO_HDR_DISPLAYS_MAX];
+#endif
       float video_openxr_distance;
       float video_openxr_width;
 
@@ -1475,6 +1481,11 @@ typedef struct settings
       char video_screen_display[RETRO_VIDEO_VIEWS_MAX][64];
       /* The menu's display when it follows no screen; empty for Auto */
       char video_menu_display[64];
+      /* Each HDR slot's display, by video_windows_display_key(); empty
+       * when the slot is free */
+      char video_hdr_display_name[VIDEO_HDR_DISPLAYS_MAX][64];
+      /* The main window's display, as last seen */
+      char video_hdr_main_display[64];
 #endif
 
       char youtube_stream_key[PATH_MAX_LENGTH];
