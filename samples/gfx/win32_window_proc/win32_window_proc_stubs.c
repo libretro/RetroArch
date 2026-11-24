@@ -138,6 +138,7 @@ bool video_thread_host_is_held(void)                         { return false; }
 void video_thread_host_stop(void)                            { }
 void *video_driver_get_ptr(void)                             { return NULL; }
 bool dxgi_display_hdr_active(HWND hwnd)                      { return false; }
+const video_hdr_values_t *video_driver_hdr_main(void)        { return &stub_video_st.hdr_main; }
 
 /* the video families' own creation steps */
 enum gfx_ctx_api      win32_api = GFX_CTX_OPENGL_API;

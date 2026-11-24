@@ -6169,7 +6169,7 @@ static void vulkan_swapchain_settings_init(vulkan_swapchain_settings_t *ss)
 {
    settings_t *settings    = config_get_ptr();
    ss->display_peak        = video_driver_hdr_metadata_peak(0.0f);
-   ss->hdr_mode            = settings->uints.video_hdr_mode;
+   ss->hdr_mode            = video_driver_hdr_main()->mode;
    ss->bit_depth           = settings->uints.video_swapchain_bit_depth;
    ss->max_images          = settings->uints.video_max_swapchain_images;
    ss->fse_negotiation     = settings->uints.video_fse_negotiation;
