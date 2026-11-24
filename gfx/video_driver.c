@@ -2451,6 +2451,155 @@ static enum retro_hw_context_type hw_render_context_type(const char *s)
    return RETRO_HW_CONTEXT_NONE;
 }
 
+void video_driver_hdr_resolve(const settings_t *settings, const char *key,
+      video_hdr_values_t *out)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned i;
+#endif
+   out->paper_white_nits = settings->floats.video_hdr_paper_white_nits;
+   out->menu_nits        = settings->floats.video_hdr_menu_nits;
+   out->mode             = settings->uints.video_hdr_mode;
+#ifdef HAVE_VIDEO_WINDOWS
+   if (string_is_empty(key))
+      return;
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   {
+      float paper, menu;
+      if (!string_is_equal(settings->arrays.video_hdr_display_name[i], key))
+         continue;
+      switch (settings->uints.video_hdr_display_mode[i])
+      {
+         case VIDEO_HDR_DISPLAY_MODE_HDR10:
+            out->mode = 1;
+            break;
+         case VIDEO_HDR_DISPLAY_MODE_SCRGB:
+            out->mode = 2;
+            break;
+         case VIDEO_HDR_DISPLAY_MODE_OFF:
+            out->mode = 0;
+            break;
+         default:
+            break;
+      }
+      paper = settings->floats.video_hdr_display_paper_white_nits[i];
+      menu  = settings->floats.video_hdr_display_menu_nits[i];
+      if (paper > 0.0f)
+         out->paper_white_nits = paper;
+      if (menu > 0.0f)
+         out->menu_nits        = menu;
+      return;
+   }
+#else
+   (void)key;
+#endif
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+int video_driver_hdr_display_slot(settings_t *settings, const char *key,
+      const video_window_display_t *displays, unsigned count, bool create)
+{
+   unsigned i, j;
+   unsigned listed = 0;
+   char other[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   if (string_is_empty(key))
+      return -1;
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      if (string_is_equal(settings->arrays.video_hdr_display_name[i], key))
+         return (int)i;
+   if (!create)
+      return -1;
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      if (!settings->arrays.video_hdr_display_name[i][0])
+         break;
+   if (i == VIDEO_HDR_DISPLAYS_MAX)
+   {
+      for (j = 0; j < count && j < VIDEO_WINDOW_DISPLAYS_MAX; j++)
+      {
+         video_windows_display_key(displays, j, other, sizeof(other));
+         for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+            if (!strcmp(settings->arrays.video_hdr_display_name[i], other))
+               listed |= 1u << i;
+      }
+      for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+         if (!(listed & (1u << i)))
+            break;
+      if (i == VIDEO_HDR_DISPLAYS_MAX)
+         return -1;
+   }
+   strlcpy(settings->arrays.video_hdr_display_name[i], key,
+         sizeof(settings->arrays.video_hdr_display_name[i]));
+   settings->uints.video_hdr_display_mode[i]             =
+      VIDEO_HDR_DISPLAY_MODE_DEFAULT;
+   settings->floats.video_hdr_display_paper_white_nits[i] = 0.0f;
+   settings->floats.video_hdr_display_menu_nits[i]        = 0.0f;
+   return (int)i;
+}
+#endif
+
+/* The remembered display's values; reads settings only */
+static void video_driver_hdr_main_wanted(video_hdr_values_t *out)
+{
+   settings_t *settings = config_get_ptr();
+#ifdef HAVE_VIDEO_WINDOWS
+   video_driver_hdr_resolve(settings,
+         settings->arrays.video_hdr_main_display, out);
+#else
+   video_driver_hdr_resolve(settings, NULL, out);
+#endif
+}
+
+/* While a driver runs, the values the app thread gave it, so a thread
+ * that asks compares no settings strings */
+static void video_driver_hdr_main_now(video_hdr_values_t *out)
+{
+   const video_driver_state_t *video_st = &video_driver_st;
+   if (video_st->data && video_st->hdr_main_set)
+      *out = video_st->hdr_main;
+   else
+      video_driver_hdr_main_wanted(out);
+}
+
+const video_hdr_values_t *video_driver_hdr_main(void)
+{
+   return &video_driver_st.hdr_main;
+}
+
+void video_driver_hdr_main_adopt(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   unsigned mode                  = video_st->hdr_main.mode;
+#ifdef HAVE_VIDEO_WINDOWS
+   settings_t *settings           = config_get_ptr();
+   unsigned i, count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   /* None listed as the main window's keeps the one remembered */
+   for (i = 0; i < count; i++)
+   {
+      char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      if (!displays[i].own)
+         continue;
+      video_windows_display_key(displays, i, key, sizeof(key));
+      if (!string_is_equal(key, settings->arrays.video_hdr_main_display))
+      {
+         strlcpy(settings->arrays.video_hdr_main_display, key,
+               sizeof(settings->arrays.video_hdr_main_display));
+         settings->flags |= SETTINGS_FLG_MODIFIED;
+         RARCH_LOG("[Video] Main window display: \"%s\".\n", key);
+      }
+      break;
+   }
+#endif
+   video_driver_hdr_main_wanted(&video_st->hdr_main);
+   if (video_st->hdr_main_held)
+      video_st->hdr_main.mode = mode;
+   video_st->hdr_main_held =
+         video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010
+      || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
+   video_st->hdr_main_set  = true;
+}
+
 /* string list stays owned by the caller and must be available at
  * all times after the video driver is inited */
 /* Written by the context (the video thread when threaded), read by
@@ -2472,6 +2621,7 @@ bool video_driver_get_display_metadata(unsigned cmd, void *data)
 {
    settings_t *settings = config_get_ptr();
    video_hdr_metadata_snapshot_t snapshot;
+   video_hdr_values_t values;
    int source_10bpc = retro_atomic_load_acquire_int(&video_hdr_source_10bpc);
    memset(&snapshot, 0, sizeof(snapshot));
    if (!settings)
@@ -2484,7 +2634,8 @@ bool video_driver_get_display_metadata(unsigned cmd, void *data)
       ? RETRO_HDR_SOURCE_FORMAT_HDR10_2101010 : 0;
    if (video_driver_supports_fp16_source())
       snapshot.source_formats |= RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F;
-   snapshot.paper_white_nits = settings->floats.video_hdr_paper_white_nits;
+   video_driver_hdr_main_now(&values);
+   snapshot.paper_white_nits = values.paper_white_nits;
    snapshot.max_nits         = video_driver_get_hdr_max_nits();
    snapshot.expand_gamut     = settings->uints.video_hdr_expand_gamut;
    snapshot.display_dims     = (unsigned)retro_atomic_load_acquire_int(
@@ -8626,9 +8777,9 @@ void video_driver_build_info(video_frame_info_t *video_info)
 
    video_info->shader_active               = !(menu_shdr_flags & SHDR_FLAG_DISABLED) ? true : false;
    video_info->media_shader_active         = menu_shader && menu_shader->passes && video_info->shader_active;
-   video_info->hdr_mode                    = settings->uints.video_hdr_mode;
-   video_info->hdr_menu_nits                = settings->floats.video_hdr_menu_nits;
-   video_info->hdr_paper_white_nits         = settings->floats.video_hdr_paper_white_nits;
+   video_info->hdr_mode                    = video_st->hdr_main.mode;
+   video_info->hdr_menu_nits                = video_st->hdr_main.menu_nits;
+   video_info->hdr_paper_white_nits         = video_st->hdr_main.paper_white_nits;
    video_info->hdr_expand_gamut             = settings->uints.video_hdr_expand_gamut;
    video_info->hdr_display_peak             = (float)video_driver_display_peak_in_use();
    video_info->hdr_max_nits                 = video_info->hdr_display_peak > 0.0f
@@ -9841,6 +9992,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    const char *path_softfilter_plugin     = settings->paths.path_softfilter_plugin;
 #endif
 
+   video_driver_hdr_main_adopt();
    video_st->movie_refused = false;
 #if defined(HAVE_SLANG) && defined(HAVE_GLSLANG)
    /* before the video thread and the shader tasks exist */
@@ -10038,7 +10190,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    /* A hardware-context request or reinit can change the selected driver
     * after pixel-format negotiation. Do not reinterpret FP16 as packed RGB. */
    if (video.source_fp16 &&
-         (settings->uints.video_hdr_mode != 2 ||
+         (video_st->hdr_main.mode != 2 ||
           (strcmp(video_st->current_video->ident, "d3d11") &&
            strcmp(video_st->current_video->ident, "d3d12") &&
            strcmp(video_st->current_video->ident, "vulkan") &&
