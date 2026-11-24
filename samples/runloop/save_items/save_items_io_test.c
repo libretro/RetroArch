@@ -29326,6 +29326,142 @@ static void test_interval_restart(void)
    }
 }
 
+/* Files in @dir whose names end in ".tmp" */
+static unsigned temps_in(const char *dir)
+{
+   size_t i;
+   unsigned n = 0;
+   struct dir_listing *l = dir_paths_new(dir, NULL, false, true, false,
+         false);
+   for (i = 0; l && i < l->size; i++)
+      if (string_ends_with(l->entries[i].name, ".tmp"))
+         n++;
+   dir_listing_free(l);
+   return n;
+}
+
+/* Files anywhere under @dir */
+static unsigned files_under(const char *dir)
+{
+   unsigned n;
+   struct dir_listing *l = dir_paths_new(dir, NULL, false, true, false,
+         true);
+   n = l ? (unsigned)l->size : 0;
+   dir_listing_free(l);
+   return n;
+}
+
+/* The content load sweeps an item file's temps older than the
+ * session, not a core-written file's; a copy job still making a copy
+ * of the file keeps its temp, the recovery folder is left alone, and
+ * the copy lands. */
+static void test_load_sweeps_item_temps(void)
+{
+   static char tmp[PATH_MAX_LENGTH];
+   static char auto_tmp[PATH_MAX_LENGTH];
+   static char core_tmp[PATH_MAX_LENGTH];
+   static char rtc[PATH_MAX_LENGTH];
+   static char rtc_tmp[PATH_MAX_LENGTH];
+   unsigned char file[12];
+   struct retro_save_item items[2];
+   int64_t now = (int64_t)time(NULL);
+   unsigned recs;
+   bool main   = false;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   strlcpy(tmp, srm_path, sizeof(tmp));
+   strlcat(tmp, ".tmp", sizeof(tmp));
+   strlcpy(auto_tmp, srm_path, sizeof(auto_tmp));
+   strlcat(auto_tmp, AUTOSAVE_TMP_SUFFIX, sizeof(auto_tmp));
+   put(tmp, file, 4);
+   put(auto_tmp, file, 4);
+   /* The core's own complete temp, left before its rename */
+   put(core_path, file, sizeof(file));
+   strlcpy(core_tmp, core_path, sizeof(core_tmp));
+   strlcat(core_tmp, ".tmp", sizeof(core_tmp));
+   put(core_tmp, file, sizeof(file));
+   CHECK(     path_set_mtime(tmp, now - 60)
+         && path_set_mtime(auto_tmp, now - 60)
+         && path_set_mtime(core_tmp, now - 60),
+         "load_sweeps_item_temps: cannot age the temps");
+   save_session_start = now;
+   items[0] = buffer_item("srm", srm_path);
+   memset(&items[1], 0, sizeof(items[1]));
+   items[1].id            = "core";
+   items[1].path          = core_path;
+   items[1].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   register_items(items, 2);
+   event_load_save_files(false);
+   CHECK(!path_is_valid(tmp) && !path_is_valid(auto_tmp),
+         "load_sweeps_item_temps: an item's temp left");
+   CHECK(holds(core_tmp, file, sizeof(file)),
+         "load_sweeps_item_temps: a core-written file's temp swept");
+   event_save_items_deinit();
+
+   /* A core's own files at the .srm and .rtc names, which it retires */
+   start();
+   path_init_savefile_rtc(srm_path);
+   fill_pathname(rtc, srm_path, ".rtc", sizeof(rtc));
+   strlcpy(rtc_tmp, rtc, sizeof(rtc_tmp));
+   strlcat(rtc_tmp, ".tmp", sizeof(rtc_tmp));
+   put(srm_path, file, sizeof(file));
+   put(rtc, file, sizeof(file));
+   put(tmp, file, sizeof(file));
+   put(rtc_tmp, file, sizeof(file));
+   CHECK(     path_set_mtime(tmp, now - 60)
+         && path_set_mtime(rtc_tmp, now - 60),
+         "load_sweeps_item_temps: cannot age the core's temps");
+   save_session_start = now;
+   memset(items, 0, sizeof(items));
+   items[0].id            = "core_srm";
+   items[0].path          = srm_path;
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[1]               = items[0];
+   items[1].id            = "core_rtc";
+   items[1].path          = rtc;
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   register_items(items, 2);
+   CHECK(     save_items_core_written_live(srm_path)
+         && save_items_core_written_live(rtc),
+         "load_sweeps_item_temps: a core's .srm or .rtc item left out");
+   event_load_save_files(false);
+   CHECK(holds(tmp, file, sizeof(file)),
+         "load_sweeps_item_temps: a core-written .srm's temp swept");
+   CHECK(holds(rtc_tmp, file, sizeof(file)),
+         "load_sweeps_item_temps: a core-written .rtc's temp swept");
+   event_save_items_deinit();
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(),
+         "load_sweeps_item_temps: no job");
+   wait_copy_held();
+   /* A later load's sweep, while the job holds its copy's temp */
+   save_session_start = (int64_t)time(NULL) + 120;
+   recs = files_under("cfg/recovery");
+   CHECK(temps_in(BACKUPS) == 1, "load_sweeps_item_temps: no copy temp");
+   save_file_sweep(srm_path);
+   CHECK(temps_in(BACKUPS) == 1,
+         "load_sweeps_item_temps: a held job's temp swept");
+   CHECK(files_under("cfg/recovery") == recs,
+         "load_sweeps_item_temps: a recovery or lent file swept");
+   copy_rename(false);
+   jobs_done();
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holds(srm_path, image(), 12),
+         "load_sweeps_item_temps: the job's copy or image lost");
+   save_session_start = now;
+   autosave_deinit();
+   event_save_items_deinit();
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -30788,6 +30924,7 @@ int main(void)
    test_restart_snapshot_slot();
    test_restart_main_wrote();
    test_interval_restart();
+   test_load_sweeps_item_temps();
    test_core_encodes_new_worker();
    test_state_load_after_retired_waiting();
    test_state_load_saving_retired();
