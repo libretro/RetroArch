@@ -1523,6 +1523,7 @@ jobs:
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 vulkan_mode.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine WINEDEBUG=-all python3 vulkan_mode.py
           CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 ownership.py
+          python3 readers.py
 
       - name: Menu framebuffer loans (ASan/UBSan, TSan)
         shell: bash

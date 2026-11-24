@@ -16,6 +16,7 @@
 #define D3D11_ST_FLAG_HAS_ALLOW_TEARING 4
 #define D3D11_ST_FLAG_WAITABLE_SWAPCHAINS 8
 #define D3D11_ST_FLAG_HDR_ENABLE 16
+#define D3D11_ST_FLAG_HDR_SUPPORT (1 << 10)
 #define D3D11_ST_FLAG_FLIPS_ASKED (1 << 23)
 #define DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING 4
 #define DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT 8
@@ -30,8 +31,16 @@ typedef int dxgi_hdr_uniform_t;
 typedef struct { void *pData; unsigned RowPitch; } D3D10_MAPPED_TEXTURE2D;
 typedef D3D10_MAPPED_TEXTURE2D D3D11_MAPPED_SUBRESOURCE;
 typedef struct { unsigned left, top, front, right, bottom, back; } D3D10_BOX;
+enum dxgi_swapchain_bit_depth
+{
+   DXGI_SWAPCHAIN_BIT_DEPTH_8 = 0,
+   DXGI_SWAPCHAIN_BIT_DEPTH_10,
+   DXGI_SWAPCHAIN_BIT_DEPTH_16,
+   DXGI_SWAPCHAIN_BIT_DEPTH_COUNT
+};
 static int fail_map, fail_resize, fail_get, fail_view;
 static int memory, unmaps, copies, mips, lost, output_dims, buffer_gets, creates;
+static unsigned resized_format;
 typedef struct object { int refs; } object;
 typedef object *D3D10Resource;
 typedef object *D3D11Resource;
@@ -91,13 +100,15 @@ typedef struct
 {
    device *device, *context;
    swapchain *swapChain;
+   object *factory;
    object *renderTargetView;
    struct { buffer *ubo; } frame;
    struct { unsigned Width, Height; } viewport;
    struct { unsigned right, bottom; } scissor;
    struct { struct { unsigned width, height; } OutputSize; } ubo_values;
    struct { object *ubo; int ubo_values; } hdr;
-   unsigned flags, chain_bit_depth, chain_formats[2];
+   unsigned flags, chain_bit_depth, chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_COUNT];
+   unsigned hdr_mode_latched, swapchain_bit_depth_latched;
    math_matrix_4x4 mvp;
    struct { object *target_view; object *target_res; } blur;
 } d3d10_video_t;
@@ -122,9 +133,10 @@ static void bind(device *d, unsigned n, object **v, void *ds) { (void)d; (void)n
 static void flush(device *d) { (void)d; }
 static int resize(swapchain *s, unsigned n, unsigned w, unsigned h, unsigned f, unsigned flags)
 {
-   (void)s; (void)n; (void)w; (void)h; (void)f; (void)flags;
+   (void)s; (void)n; (void)w; (void)h; (void)flags;
    /* DXGI refuses while anything holds a buffer */
    assert(blur_view.refs == 0);
+   resized_format = f;
    return fail_resize ? -1 : 0;
 }
 /* The blur reading the buffer through a view it keeps */
@@ -140,6 +152,16 @@ static void video_driver_set_output_dims(unsigned dims) { (void)dims; output_dim
 static void dxgi_copy(int w, int h, DXGI_FORMAT f, int pitch, const void *src, unsigned fmt, unsigned row, void *dst)
 { (void)w; (void)h; (void)f; (void)pitch; (void)src; (void)fmt; (void)row; assert(dst==&memory); memory=7; }
 #include "upload.inc"
+#ifdef HAVE_DXGI_HDR
+/* The mode the frame asks and what DXGI reports for the window's display */
+static struct { unsigned hdr_mode; } frame_info, *video_info=&frame_info;
+static int display_hdr, display_checks;
+static object dxgi_factory, main_hwnd;
+static struct { object *hwnd; } main_window = {&main_hwnd};
+static bool dxgi_check_display_hdr_support(object *factory, object *hwnd)
+{ assert(factory==&dxgi_factory && hwnd==&main_hwnd); display_checks++; return display_hdr ? true : false; }
+#include "chain11.inc"
+#endif
 static void rotation(d3d10_video_t *d3d10)
 {
    void *mapped_ubo = NULL;
@@ -162,8 +184,8 @@ static bool resize11(d3d11_video_t *d3d11)
    unsigned video_width=800, video_height=600;
    device *context=d3d11->context;
 #ifdef HAVE_DXGI_HDR
-   unsigned desired_bit_depth=1;
-   bool video_hdr_enable=true;
+   enum dxgi_swapchain_bit_depth desired_bit_depth=d3d11_chain_bit_depth(d3d11, video_info->hdr_mode);
+   bool video_hdr_enable=video_info->hdr_mode > 0;
 #endif
 #include "resize11.inc"
    return true;
@@ -189,6 +211,12 @@ int main(void)
    texture.staging=&stage; texture.desc.MiscFlags=1;
    drv.device=&dev; drv.context=&dev; drv.swapChain=&swap; drv.frame.ubo=&buf;
    drv.mvp=9; drv.hdr.ubo_values=11;
+   drv.chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_8]=8;
+   drv.chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_10]=10;
+   drv.chain_formats[DXGI_SWAPCHAIN_BIT_DEPTH_16]=16;
+#ifdef HAVE_DXGI_HDR
+   drv.factory=&dxgi_factory; frame_info.hdr_mode=1;
+#endif
    fail_map=1;
    d3d10_update_texture(&dev,1,1,4,0,NULL,&texture);
    rotation(&drv); hdr0(&drv); hdr1(&drv); hdr2(&drv);
@@ -216,12 +244,29 @@ int main(void)
    blur_holds(&drv);
    assert(!resize11(&drv));
    assert(!drv.blur.target_view && !drv.blur.target_res);
-   assert(lost==32 && drv.viewport.Width==0 && output_dims==0 && drv.chain_bit_depth==0 && drv.flags==0);
+   assert(lost==32 && drv.viewport.Width==0 && output_dims==0 && drv.chain_bit_depth==0 && drv.flags==0 && drv.hdr_mode_latched==0);
+#ifdef HAVE_DXGI_HDR
+   assert(display_checks==1 && resized_format==8);
+   /* Moved onto an HDR display: its depth in this one rebuild */
+   display_hdr=1;
+#endif
    fail_resize=0; blur_holds(&drv);
    assert(resize11(&drv)); assert(output_dims==1 && drv.viewport.Width==800);
    assert(blur_view.refs==0);
 #ifdef HAVE_DXGI_HDR
-   assert(drv.chain_bit_depth==1 && (drv.flags & D3D11_ST_FLAG_HDR_ENABLE));
+   assert(display_checks==2 && resized_format==10 && (drv.flags & D3D11_ST_FLAG_HDR_SUPPORT));
+   assert(drv.chain_bit_depth==1 && drv.hdr_mode_latched==1 && (drv.flags & D3D11_ST_FLAG_HDR_ENABLE));
+   /* A display that cannot show HDR keeps the SDR depth and the mode asked */
+   display_hdr=0; frame_info.hdr_mode=2;
+   assert(resize11(&drv));
+   assert(resized_format==8 && drv.chain_bit_depth==0 && drv.hdr_mode_latched==2);
+   assert(!(drv.flags & D3D11_ST_FLAG_HDR_SUPPORT));
+   drv.swapchain_bit_depth_latched=2;
+   assert(resize11(&drv)); assert(resized_format==10 && drv.chain_bit_depth==1);
+   display_hdr=1;
+   assert(resize11(&drv)); assert(resized_format==16 && drv.chain_bit_depth==2);
+   drv.swapchain_bit_depth_latched=0; frame_info.hdr_mode=1;
+   assert(resize11(&drv)); assert(display_checks==6 && drv.chain_bit_depth==1);
 #else
    assert(drv.chain_bit_depth==0 && !(drv.flags & D3D11_ST_FLAG_HDR_ENABLE));
 #endif

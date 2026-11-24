@@ -11,7 +11,7 @@
 typedef struct
 {
    struct { float video_hdr_paper_white_nits; } floats;
-   struct { unsigned video_hdr_expand_gamut, video_hdr_mode; } uints;
+   struct { unsigned video_hdr_expand_gamut; } uints;
    struct { char video_driver[32]; } arrays;
 } settings_t;
 static settings_t settings;
@@ -22,13 +22,20 @@ static void *video_driver_get_ptr(void) { return active ? &settings : NULL; }
 static bool video_driver_supports_10bit_source(void) { return configured_10bit; }
 static video_hdr_values_t wanted;
 static void video_driver_hdr_main_wanted(video_hdr_values_t *out) { *out = wanted; }
-static void video_driver_hdr_main_now(video_hdr_values_t *out) { *out = wanted; }
+/* The running driver's values, when a check gives them their own */
+static video_hdr_values_t running;
+static bool running_own;
+static void video_driver_hdr_main_now(video_hdr_values_t *out)
+{
+   *out = running_own ? running : wanted;
+}
 #define HAVE_D3D11
 #define HAVE_D3D12
 #define HAVE_VULKAN
 #define HAVE_OPENGL_CORE
 static retro_atomic_int_t video_hdr_display_found;
 static retro_atomic_int_t video_hdr_output_mode;
+unsigned video_driver_hdr_display(void);
 static bool string_is_equal(const char *a, const char *b)
 {
    return a && b && strcmp(a, b) == 0;
@@ -160,13 +167,24 @@ int main(void)
    CHECK(hdr.source_formats == RETRO_HDR_SOURCE_FORMAT_HDR10_2101010);
    /* The main window's display's, not Video > HDR's */
    CHECK(hdr.paper_white_nits == 350.0f);
-   settings.uints.video_hdr_mode = 2;
+   wanted.mode = 2;
    strcpy(settings.arrays.video_driver, "d3d12");
    CHECK(video_driver_supports_fp16_source());
    CHECK(video_driver_get_display_metadata(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
    CHECK(hdr.source_formats == (RETRO_HDR_SOURCE_FORMAT_HDR10_2101010
             | RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F));
-   settings.uints.video_hdr_mode = 0;
+   /* A display found SDR takes no HDR frames from a core */
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   CHECK(!video_driver_supports_fp16_source());
+   CHECK(!video_driver_hdr10_source_allowed());
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   CHECK(video_driver_supports_fp16_source());
+   CHECK(video_driver_hdr10_source_allowed());
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
+   CHECK(video_driver_supports_fp16_source());
+   CHECK(video_driver_hdr10_source_allowed());
+   wanted.mode = 0;
+   CHECK(!video_driver_hdr10_source_allowed());
    active = true;
    retro_atomic_store_release_int(&video_hdr_source_10bpc, 1);
    CHECK(video_driver_get_display_metadata(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
@@ -183,7 +201,7 @@ int main(void)
                : (hdr.output_mode == 2 ? 8u : 0u)));
    }
    sthread_join(worker);
-   settings.uints.video_hdr_mode = 2;
+   wanted.mode = 2;
    video_driver_set_hdr_output_mode(1);
    CHECK(!video_driver_supports_fp16_source());
    video_driver_set_hdr_output_mode(2);
@@ -196,7 +214,22 @@ int main(void)
    CHECK(video_driver_supports_fp16_source());
    strcpy(settings.arrays.video_driver, "sdl2");
    CHECK(!video_driver_supports_fp16_source());
-   settings.uints.video_hdr_mode = 0;
+   /* SET_PIXEL_FORMAT answers for the session a core starts, the mode
+    * asked; GET_HDR_METADATA for the one running */
+   strcpy(settings.arrays.video_driver, "vulkan");
+   running_own  = true;
+   wanted.mode  = 1;
+   running.mode = 2;
+   CHECK(!video_driver_supports_fp16_source());
+   CHECK(video_driver_get_display_metadata(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
+   CHECK(hdr.source_formats & RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F);
+   wanted.mode  = 2;
+   running.mode = 1;
+   CHECK(video_driver_supports_fp16_source());
+   CHECK(video_driver_get_display_metadata(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
+   CHECK(!(hdr.source_formats & RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F));
+   running_own = false;
+   wanted.mode = 0;
 
    video_driver_set_hdr_output_mode(0);
    CHECK(video_driver_get_display_metadata(RETRO_ENVIRONMENT_GET_HDR_METADATA, &hdr));
