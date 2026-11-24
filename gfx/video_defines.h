@@ -320,6 +320,18 @@ enum text_alignment
     ? (int)((v) + ((v) < 0.0f ? -0.5f : 0.5f)) \
     : (((v) > 0.0f) ? VIDEO_POS_MAX : VIDEO_POS_MIN))
 
+/* Displays given HDR values of their own */
+#define VIDEO_HDR_DISPLAYS_MAX 8
+
+/* A display's own HDR Mode; Default follows Video > HDR */
+enum video_hdr_display_mode
+{
+   VIDEO_HDR_DISPLAY_MODE_DEFAULT = 0,
+   VIDEO_HDR_DISPLAY_MODE_HDR10,
+   VIDEO_HDR_DISPLAY_MODE_SCRGB,
+   VIDEO_HDR_DISPLAY_MODE_OFF
+};
+
 typedef struct video_viewport
 {
    /* The origin, one signed pair in VIDEO_POS_PACK's layout. */

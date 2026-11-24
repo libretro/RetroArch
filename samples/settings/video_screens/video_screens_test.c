@@ -1552,6 +1552,140 @@ static void test_window_display_config(void)
    CHECK(!settings->arrays.video_screen_display[0][0]);
 }
 
+/* Per-display HDR slots: bad values load as Default, slots left all
+ * Default, nameless or repeating a display are dropped */
+static void check_hdr_display_slots(const settings_t *settings)
+{
+   unsigned i;
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[0], "DP-2"));
+   CHECK(settings->uints.video_hdr_display_mode[0] == VIDEO_HDR_DISPLAY_MODE_HDR10);
+   CHECK(settings->floats.video_hdr_display_paper_white_nits[0] == 400.0f);
+   CHECK(settings->floats.video_hdr_display_menu_nits[0] == 0.0f);
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[1], "Built-in Screen"));
+   CHECK(settings->uints.video_hdr_display_mode[1] == VIDEO_HDR_DISPLAY_MODE_DEFAULT);
+   CHECK(settings->floats.video_hdr_display_paper_white_nits[1] == 0.0f);
+   CHECK(settings->floats.video_hdr_display_menu_nits[1] == 150.0f);
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[2], "Gone"));
+   CHECK(settings->uints.video_hdr_display_mode[2] == VIDEO_HDR_DISPLAY_MODE_OFF);
+   for (i = 3; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      CHECK(!settings->arrays.video_hdr_display_name[i][0]);
+   CHECK(string_is_equal(settings->arrays.video_hdr_main_display, "DP-2"));
+}
+
+/* Slots first to VIDEO_HDR_DISPLAYS_MAX, counted from 1, have no keys */
+static void check_hdr_display_keys_unset(config_file_t *conf, unsigned first)
+{
+   static const char *fields[] = {"name", "mode", "paper_white_nits", "menu_nits"};
+   char key[64];
+   unsigned i, j;
+   for (i = first; i <= VIDEO_HDR_DISPLAYS_MAX; i++)
+      for (j = 0; j < ARRAY_SIZE(fields); j++)
+      {
+         snprintf(key, sizeof(key), "video_hdr_display%u_%s", i, fields[j]);
+         CHECK(config_get_entry(conf, key) == NULL);
+      }
+}
+
+static void test_hdr_display_config(void)
+{
+   /* Over C89's 509 characters as one literal */
+   static const char *fixture[] = {
+      "video_hdr_main_display = \"DP-2\"\n",
+      "video_hdr_display1_name = \"DP-2\"\n",
+      "video_hdr_display1_mode = \"1\"\n",
+      "video_hdr_display1_paper_white_nits = \"400\"\n",
+      "video_hdr_display2_name = \"Built-in Screen\"\n",
+      "video_hdr_display2_menu_nits = \"150\"\n",
+      "video_hdr_display3_name = \"Gone\"\n",
+      "video_hdr_display3_mode = \"0\"\n",
+      "video_hdr_display4_name = \"Defaults\"\n",
+      "video_hdr_display5_mode = \"2\"\n",
+      "video_hdr_display6_name = \"Bad\"\n",
+      "video_hdr_display6_mode = \"7\"\n",
+      "video_hdr_display6_paper_white_nits = \"-5\"\n",
+      "video_hdr_display6_menu_nits = \"20\"\n",
+      "video_hdr_display7_name = \"DP-2\"\n",
+      "video_hdr_display7_mode = \"2\"\n"
+   };
+   static rarch_system_info_t system_info;
+   static char text[1024];
+   settings_t *settings = config_get_ptr();
+   config_file_t *conf;
+   char value[64];
+   float nits;
+   unsigned hdr_mode;
+   unsigned i;
+   memset(&system_info, 0, sizeof(system_info));
+   system_info.info.library_name = "video_screens_test";
+   text[0] = '\0';
+   for (i = 0; i < ARRAY_SIZE(fixture); i++)
+      strlcat(text, fixture[i], sizeof(text));
+   load_fixture(text);
+   check_hdr_display_slots(settings);
+
+   /* Slots are written at their own index, minimal or not */
+   for (i = 0; i < 2; i++)
+   {
+      settings->bools.config_save_minimal = !i;
+      CHECK(config_save_file(saved_path));
+      conf = config_file_new_from_path_to_string(saved_path);
+      CHECK(conf != NULL);
+      if (!conf)
+         continue;
+      CHECK(config_get_array(conf, "video_hdr_display1_name", value, sizeof(value))
+            && string_is_equal(value, "DP-2"));
+      CHECK(config_get_array(conf, "video_hdr_display1_mode", value, sizeof(value))
+            && string_is_equal(value, "1"));
+      CHECK(config_get_float(conf, "video_hdr_display1_paper_white_nits", &nits)
+            && nits == 400.0f);
+      CHECK(config_get_entry(conf, "video_hdr_display1_menu_nits") == NULL);
+      CHECK(config_get_float(conf, "video_hdr_display2_menu_nits", &nits)
+            && nits == 150.0f);
+      CHECK(config_get_entry(conf, "video_hdr_display2_mode") == NULL);
+      CHECK(config_get_array(conf, "video_hdr_display3_mode", value, sizeof(value))
+            && string_is_equal(value, "0"));
+      check_hdr_display_keys_unset(conf, 4);
+      CHECK(config_get_array(conf, "video_hdr_main_display", value, sizeof(value))
+            && string_is_equal(value, "DP-2"));
+      config_file_free(conf);
+   }
+   path_set(RARCH_PATH_CONFIG, saved_path);
+   config_load();
+   check_hdr_display_slots(settings);
+
+   /* An override neither sets the slots nor saves them, and an edit
+    * made under it survives the unload */
+   hdr_mode = settings->uints.video_hdr_mode;
+   write_config(override_path, "video_hdr_mode = \"2\"\n"
+         "video_hdr_display1_mode = \"2\"\n"
+         "video_hdr_main_display = \"X\"\n");
+   CHECK(config_load_override_file(override_path));
+   CHECK(settings->uints.video_hdr_mode == 2);
+   CHECK(settings->uints.video_hdr_display_mode[0] == VIDEO_HDR_DISPLAY_MODE_HDR10);
+   CHECK(string_is_equal(settings->arrays.video_hdr_main_display, "DP-2"));
+   settings->floats.video_hdr_display_paper_white_nits[1] = 300.0f;
+   path_set(RARCH_PATH_BASENAME, "hdr_displays.rom");
+   CHECK(config_save_overrides(OVERRIDE_GAME, &system_info, false, NULL) == 1);
+   strlcpy(generated_path, path_get(RARCH_PATH_CONFIG_OVERRIDE), sizeof(generated_path));
+   conf = config_file_new_from_path_to_string(generated_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      check_hdr_display_keys_unset(conf, 1);
+      CHECK(config_get_entry(conf, "video_hdr_main_display") == NULL);
+      config_file_free(conf);
+   }
+   CHECK(config_unload_override());
+   CHECK(settings->uints.video_hdr_mode == hdr_mode);
+   CHECK(settings->floats.video_hdr_display_paper_white_nits[1] == 300.0f);
+   path_clear(RARCH_PATH_BASENAME);
+
+   load_fixture("");
+   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      CHECK(!settings->arrays.video_hdr_display_name[i][0]);
+   CHECK(!settings->arrays.video_hdr_main_display[0]);
+}
+
 /* video_screenN_window_mode, saved before a display could be Off: read
  * on load, never written again */
 static void test_window_migration(void)
@@ -8704,6 +8838,7 @@ int main(int argc, char **argv)
       test_window_config();
       test_override_remove_active();
       test_window_display_config();
+      test_hdr_display_config();
       test_window_migration();
       test_window_menu_config();
       test_xr_config_roundtrip();
