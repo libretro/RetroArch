@@ -7935,6 +7935,221 @@ static void lane_backup_logged(void)
    clean();
 }
 
+/* The content load sweeps the save's temps and its copies' older than
+ * the session (pass 0), and keeps them while the save is missing (1),
+ * when newer (2), at a later load of the same content, and another
+ * file's temp, a recovery file beside the save and the temps of copies
+ * that may be an image's only one. */
+static void lane_load_sweeps_temps(void)
+{
+   static const enum save_backup_reason only[] = {
+      SAVE_BACKUP_BEFORE_STATE_LOAD, SAVE_BACKUP_UNREADABLE,
+      SAVE_BACKUP_CORE_CHANGED, SAVE_BACKUP_OTHER_CONTENT,
+      SAVE_BACKUP_UNSAVED };
+   static char only_tmp[ARRAY_SIZE(only)][PATH_MAX_LENGTH];
+   static char copy_tmp[PATH_MAX_LENGTH];
+   static char other_tmp[PATH_MAX_LENGTH];
+   static char rec[PATH_MAX_LENGTH];
+   static char dir[PATH_MAX_LENGTH];
+   static char msg[128];
+   static unsigned char disk[BIG];
+   int64_t now = (int64_t)time(NULL);
+   unsigned pass, i;
+   for (pass = 0; pass < 3; pass++)
+   {
+      bool kept = pass != 0;
+      int claim = -1;
+      clean();
+      remove("other.srm.tmp");
+      event_save_items_deinit();
+      save_session_start = now;
+      fill(disk, BIG, 31);
+      if (pass != 1)
+         put(SAVE, disk, BIG);
+      if (     !save_backups_dir(dir, sizeof(dir), SAVE)
+            || !path_mkdir(dir)
+            || save_backups_name_copy(copy_tmp, sizeof(copy_tmp), dir, SAVE,
+                  NULL, SAVE_BACKUP_CUT, &claim) != SAVE_BACKUP_MADE)
+      {
+         CHECK(0, "load_sweeps_temps: no copy name");
+         return;
+      }
+      strlcat(copy_tmp, ".tmp", sizeof(copy_tmp));
+      put(copy_tmp, disk, 16);
+      save_backups_unclaim(claim);
+      if (save_backups_name_copy(rec, sizeof(rec), dir, SAVE, NULL,
+               SAVE_BACKUP_UNSAVED, &claim) != SAVE_BACKUP_MADE)
+      {
+         CHECK(0, "load_sweeps_temps: no recovery name");
+         return;
+      }
+      put(rec, disk, 16);
+      save_backups_unclaim(claim);
+      if (save_backups_name_copy(other_tmp, sizeof(other_tmp), dir,
+               "other.srm", NULL, SAVE_BACKUP_CUT, &claim) != SAVE_BACKUP_MADE)
+      {
+         CHECK(0, "load_sweeps_temps: no other copy name");
+         return;
+      }
+      strlcat(other_tmp, ".tmp", sizeof(other_tmp));
+      put(other_tmp, disk, 16);
+      save_backups_unclaim(claim);
+      /* As a crash between its sync and its rename leaves it */
+      for (i = 0; i < ARRAY_SIZE(only); i++)
+      {
+         if (save_backups_name_copy(only_tmp[i], sizeof(only_tmp[i]), dir,
+                  SAVE, NULL, only[i], &claim) != SAVE_BACKUP_MADE)
+         {
+            CHECK(0, "load_sweeps_temps: no only copy's name");
+            return;
+         }
+         strlcat(only_tmp[i], ".tmp", sizeof(only_tmp[i]));
+         put(only_tmp[i], disk, 16);
+         save_backups_unclaim(claim);
+         CHECK(path_set_mtime(only_tmp[i], now - 60),
+               "load_sweeps_temps: cannot age an only copy's temp");
+      }
+      put(CLOSE_TEMP, disk, 16);
+      put(WORKER_TEMP, disk, 16);
+      put("other.srm.tmp", disk, 16);
+      put(SAVE ".atm", disk, 16);
+      CHECK(     path_set_mtime(rec, now - 60)
+            && path_set_mtime(other_tmp, now - 60)
+            && path_set_mtime(SAVE ".atm", now - 60),
+            "load_sweeps_temps: cannot age the recovery file");
+      if (pass != 2)
+         CHECK(     path_set_mtime(CLOSE_TEMP, now - 60)
+               && path_set_mtime(WORKER_TEMP, now - 60)
+               && path_set_mtime(copy_tmp, now - 60)
+               && path_set_mtime("other.srm.tmp", now - 60),
+               "load_sweeps_temps: cannot age the temps");
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      event_load_save_files(false);
+      CHECK(path_is_valid(CLOSE_TEMP) == kept,
+            kept ? "load_sweeps_temps: <save>.tmp swept"
+                 : "load_sweeps_temps: <save>.tmp left");
+      CHECK(path_is_valid(WORKER_TEMP) == kept,
+            kept ? "load_sweeps_temps: <save>.auto.tmp swept"
+                 : "load_sweeps_temps: <save>.auto.tmp left");
+      CHECK(path_is_valid(copy_tmp) == kept,
+            kept ? "load_sweeps_temps: a copy's temp swept"
+                 : "load_sweeps_temps: a copy's temp left");
+      CHECK(path_is_valid("other.srm.tmp"),
+            "load_sweeps_temps: another file's temp swept");
+      CHECK(path_is_valid(SAVE ".atm"),
+            "load_sweeps_temps: a short name's \".atm\" swept");
+      CHECK(path_is_valid(rec), "load_sweeps_temps: a recovery file swept");
+      CHECK(path_is_valid(other_tmp),
+            "load_sweeps_temps: another file's copy temp swept");
+      for (i = 0; i < ARRAY_SIZE(only); i++)
+      {
+         snprintf(msg, sizeof(msg),
+               "load_sweeps_temps: the %s copy's temp swept",
+               save_backups_reason_name(only[i]));
+         CHECK(path_is_valid(only_tmp[i]), msg);
+      }
+      if (!pass)
+      {
+         put(CLOSE_TEMP, disk, 16);
+         CHECK(path_set_mtime(CLOSE_TEMP, now - 60),
+               "load_sweeps_temps: cannot age the temp");
+         event_load_save_files(false);
+         CHECK(path_is_valid(CLOSE_TEMP),
+               "load_sweeps_temps: swept at a later load");
+      }
+      path_deinit_savefile();
+      event_save_items_deinit();
+   }
+   remove("other.srm.tmp");
+   remove(SAVE ".atm");
+   clean();
+}
+
+/* As does the temporary of a save whose name has no room for
+ * ".auto.tmp" */
+static void lane_load_sweeps_long_temp(void)
+{
+   static unsigned char disk[BIG];
+   int64_t now = (int64_t)time(NULL);
+
+   if (!long_save(LONG_SAVE_LEN))
+      return;
+   clean();
+   save_session_start = now;
+   fill(disk, BIG, 31);
+   put(save_name, disk, BIG);
+   put(worker_temp, disk, 16);
+   CHECK(path_set_mtime(worker_temp, now - 60),
+         "load_sweeps_long_temp: cannot age the temp");
+   path_init_savefile_new();
+   path_init_savefile_rtc(save_name);
+   event_load_save_files(false);
+   CHECK(!path_is_valid(worker_temp), "load_sweeps_long_temp: left");
+   CHECK(holds(save_name, disk, BIG), "load_sweeps_long_temp: the save");
+   path_deinit_savefile();
+   clean();
+   long_save(0);
+}
+
+/* A cut copy name may be another file's: the content load sweeps the
+ * save's own temp, and no copy temp under such a name, here another
+ * save's while that save is missing. */
+static void lane_load_sweeps_cut_names(void)
+{
+   static char a[256];
+   static char b[256];
+   static char a_tmp[PATH_MAX_LENGTH];
+   static char b_tmp[PATH_MAX_LENGTH];
+   static char dir[PATH_MAX_LENGTH];
+   static unsigned char disk[BIG];
+   int64_t now = (int64_t)time(NULL);
+   int claim   = -1;
+   size_t n;
+   clean();
+   event_save_items_deinit();
+   save_session_start = now;
+   for (n = 0; n < 150; n++)
+      a[n] = b[n] = 'g';
+   strlcpy(a + n, " (Rev 1).srm", sizeof(a) - n);
+   strlcpy(b + n, " (Rev 2).srm", sizeof(b) - n);
+   strlcpy(a_tmp, a, sizeof(a_tmp));
+   strlcat(a_tmp, ".tmp", sizeof(a_tmp));
+   fill(disk, BIG, 31);
+   put(a, disk, BIG);
+   put(a_tmp, disk, 16);
+   if (     !save_backups_dir(dir, sizeof(dir), b)
+         || !path_mkdir(dir)
+         || save_backups_name_copy(b_tmp, sizeof(b_tmp), dir, b, NULL,
+               SAVE_BACKUP_CUT, &claim) != SAVE_BACKUP_MADE)
+   {
+      CHECK(0, "load_sweeps_cut_names: no copy name");
+      remove(a);
+      remove(a_tmp);
+      return;
+   }
+   strlcat(b_tmp, ".tmp", sizeof(b_tmp));
+   put(b_tmp, disk, 16);
+   save_backups_unclaim(claim);
+   CHECK(!strstr(path_basename(b_tmp), "Rev"),
+         "load_sweeps_cut_names: the copy's name is not cut");
+   CHECK(     path_set_mtime(a_tmp, now - 60)
+         && path_set_mtime(b_tmp, now - 60),
+         "load_sweeps_cut_names: cannot age the temps");
+   path_init_savefile_new();
+   path_init_savefile_rtc(a);
+   event_load_save_files(false);
+   CHECK(!path_is_valid(a_tmp),
+         "load_sweeps_cut_names: the save's temp left");
+   CHECK(path_is_valid(b_tmp),
+         "load_sweeps_cut_names: another save's copy temp swept");
+   path_deinit_savefile();
+   event_save_items_deinit();
+   remove(a);
+   remove(a_tmp);
+   clean();
+}
+
 /* A state a cloud sync fetched is one more state file change for the
  * menu's slots, and one the state limit's check tells apart. */
 static void lane_state_fetched(void)
@@ -8082,6 +8297,93 @@ static void lane_session_console_gone(void)
    session_end();
 }
 
+/* Console 1 joins once console 0's saves have loaded, and its file is
+ * kept as console 0's: an earlier run's temp swept, unsaved progress told,
+ * a save not loaded, one another program wrote over and the one a state
+ * load rolls back each copied first. */
+static void lane_session_console_files(void)
+{
+   static unsigned char disk[BIG], other[BIG], before[2][BIG];
+   static char p2[PATH_MAX_LENGTH];
+   char newest[PATH_MAX_LENGTH];
+   int64_t mtime     = 0;
+   const char *tmp   = SAVE_P2 ".tmp";
+   unsigned i, pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      bool noload = pass != 0;
+      session_begin();
+      save_session_start = (int64_t)time(NULL);
+      event_load_save_files(noload);
+      fill(disk, BIG, 56);
+      fill(other, BIG, 61);
+      put(SAVE_P2, disk, BIG);
+      put(tmp, disk, 16);
+      CHECK(save_backups_recover(p2, sizeof(p2), SAVE_P2, other, BIG, false),
+            "session_files: no recovery file made");
+      CHECK(path_get_mtime(SAVE_P2, &mtime)
+            && path_set_mtime(SAVE_P2, mtime - 60)
+            && path_set_mtime(tmp, mtime - 60),
+            "session_files: cannot age the save");
+      path_init_savefile_rtc_console(1, SAVE_P2);
+      CHECK(event_load_save_files_console(1, noload) == !noload,
+            "session_files: loaded and said not, or not loaded");
+      CHECK(noload || !memcmp(session_ram[1], disk, BIG),
+            "session_files: console 1's save not loaded");
+      CHECK(!exists(tmp), "session_files: the old temp is left");
+      CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+            "session_files: unsaved progress not told");
+      for (i = 0; i < task_save_files->size; i++)
+         CHECK(save_file_get(i), "session_files: a slot with no state");
+
+      if (noload)
+         event_save_files(true, 0, true, true, NULL, NULL);
+      CHECK(copies("backups", SAVE_BACKUP_NOT_LOADED, newest, sizeof(newest))
+            == (noload ? 1 : 0)
+            && (!noload || holds(newest, disk, BIG)),
+            "session_files: the save not loaded was not copied");
+
+      fill(other, BIG, 57);
+      put_elsewhere(SAVE_P2, other, BIG, 5);
+      fill(session_ram[1], BIG, 58);
+      event_save_files(true, 0, true, true, NULL, NULL);
+      CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+               sizeof(newest)) == 1 && holds(newest, other, BIG),
+            "session_files: another program's save was not copied");
+
+      for (i = 0; i < 2; i++)
+         memcpy(before[i], session_ram[i], BIG);
+      event_flush_save_files(true, 0, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      fill(session_ram[0], BIG, 59);
+      fill(session_ram[1], BIG, 60);
+      event_save_files(true, 0, true, true, NULL, NULL);
+      CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 2,
+            "session_files: a state load's copy is not every console's");
+      CHECK(holds(SAVE, session_ram[0], BIG)
+            && holds(SAVE_P2, session_ram[1], BIG),
+            "session_files: not written after the copies");
+      for (i = 0; i < 2; i++)
+      {
+         struct dir_listing *list = dir_paths_new("backups", NULL, false, true,
+               false, false);
+         bool found = false;
+         size_t j;
+         for (j = 0; list && j < list->size; j++)
+            found = found || (
+                     strstr(list->entries[j].name, "before-state-load")
+                  && !strncmp(path_basename(list->entries[j].name),
+                     i ? "game (P2) - " : "game - ", i ? 12 : 7)
+                  && holds(list->entries[j].name, before[i], BIG));
+         dir_listing_free(list);
+         CHECK(found, i ? "session_files: no copy of console 1's save"
+               : "session_files: no copy of console 0's save");
+      }
+      remove(tmp);
+      session_end();
+   }
+}
+
 #ifdef HAVE_THREADS
 /* Every worker has copied, written what settled, and asked again */
 static void session_autosaved(void)
@@ -8204,6 +8506,9 @@ int main(int argc, char **argv)
    if (!(vfs_lock = slock_new()) || !(log_lock = slock_new()))
       return 2;
 #endif
+   LANE(lane_load_sweeps_temps);
+   LANE(lane_load_sweeps_long_temp);
+   LANE(lane_load_sweeps_cut_names);
    LANE(lane_close_full_disk);
    LANE(lane_close_unchanged);
    LANE(lane_close_sync);
@@ -8263,6 +8568,7 @@ int main(int argc, char **argv)
    LANE(lane_session_saves);
    LANE(lane_session_console_held);
    LANE(lane_session_console_gone);
+   LANE(lane_session_console_files);
 #ifdef HAVE_THREADS
    retro_atomic_int_init(&wait_entries, 0);
    retro_atomic_int_init(&wait_leaves, 0);

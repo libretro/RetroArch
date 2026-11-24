@@ -7212,6 +7212,9 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
    runloop_st->save_load_hold                   = 0;
    runloop_st->save_load_rescan                 = false;
 
+   content_sweep_state_temps(runloop_st->name.savestate,
+         event_save_session_start());
+
    /* So the slots follow the folders as a startup sync left them,
     * unless one was picked meanwhile */
    if (rescan && !state_picked)

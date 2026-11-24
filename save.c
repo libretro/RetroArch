@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <sys/types.h>
 #include <string.h>
+#include <time.h>
 
 #include <lists/string_list.h>
 #include <streams/interface_stream.h>
@@ -698,6 +699,10 @@ static struct save_item_backs
    /* The flush takes the images */
    bool armed;
 } save_item_backs;
+
+/* When this process first loaded content: no writer of this session
+ * made a temp older. The wall clock, as file times are. */
+static int64_t save_session_start;
 
 /* Changes at every content load and unload, and as a session's console
  * brings its files. Main thread only. */
@@ -9580,6 +9585,44 @@ bool event_save_files_in_memory(void)
    return save_files_in_memory;
 }
 
+int64_t event_save_session_start(void)
+{
+   if (!save_session_start)
+      save_session_start = (int64_t)time(NULL);
+   return save_session_start;
+}
+
+/* @path's temps older than the session, its copies' among them; never
+ * while @path is missing (a temp may be all that is left) or a writer
+ * holds them. */
+static void save_file_sweep(const char *path)
+{
+   const char *temps[2];
+   int64_t before = event_save_session_start();
+   size_t i, _len;
+   char *tmp;
+
+   if (     string_is_empty(path)
+         || !path_is_valid(path)
+         || save_file_writer(path)
+         || !(tmp = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   _len     = strlcpy(tmp, path, PATH_MAX_LENGTH);
+   temps[0] = ".tmp";
+   temps[1] = autosave_tmp_suffix(path);
+   for (i = 0; i < ARRAY_SIZE(temps) && _len < PATH_MAX_LENGTH; i++)
+   {
+      int64_t mtime = 0;
+      if (     strlcpy(tmp + _len, temps[i], PATH_MAX_LENGTH - _len)
+                  < PATH_MAX_LENGTH - _len
+            && path_get_mtime(tmp, &mtime)
+            && mtime < before)
+         filestream_delete(tmp);
+   }
+   free(tmp);
+   save_backups_sweep_temps(path, before);
+}
+
 /* An item reads @f, its own file */
 static bool save_file_of_item(const struct save_file *f)
 {
@@ -9637,9 +9680,20 @@ bool event_load_save_files(bool is_sram_load_disabled)
       for (g = f->next; g; g = g->next)
          save_file_share_name(f, g);
 
-   /* The list may be made after the registration */
+   /* At the content load, before anything reads a save */
    if (!save_item_files.loaded)
-      save_item_slots_link(save_items_state_get_ptr()->current);
+   {
+      const save_items_set_t *set = save_items_state_get_ptr()->current;
+      /* The list may be made after the registration */
+      save_item_slots_link(set);
+      /* The .srm or .rtc may be a core item's file, its temps the core's */
+      for (i = 0; i < task_save_files->size; i++)
+         if (!save_items_core_written_live(task_save_files->elems[i].data))
+            save_file_sweep(task_save_files->elems[i].data);
+      for (i = 0; set && i < set->num_items; i++)
+         if (save_items_frontend_owned(&set->items[i]))
+            save_file_sweep(set->items[i].path);
+   }
 
    ret = content_load_items(is_sram_load_disabled);
 
@@ -9849,9 +9903,13 @@ bool event_load_save_files_console(unsigned console,
    if (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_PENDING)
       return false;
 
+   /* Its content's load: nothing has read or written its files yet */
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i) == console)
+      {
+         save_file_sweep(task_save_files->elems[i].data);
          ret |= content_load_slot(i, is_sram_load_disabled);
+      }
 
    return ret;
 }

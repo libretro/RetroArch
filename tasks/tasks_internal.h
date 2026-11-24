@@ -621,7 +621,13 @@ bool take_screenshot_notify(
 bool take_frame_notify(unsigned max_width, unsigned max_height,
       retro_task_callback_t cb, void *user_data);
 
+/* Once a content load, it first sweeps leftover temps of each save
+ * and item file, and of their copies. */
 bool event_load_save_files(bool is_sram_load_disabled);
+
+/* When this process first loaded content (seconds, as path_get_mtime());
+ * a temp older is no writer's of this session. */
+int64_t event_save_session_start(void);
 
 bool content_savefile_is_live(const char *path);
 

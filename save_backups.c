@@ -1199,6 +1199,59 @@ enum save_backup_result save_backups_name_copy(char *s, size_t len,
    return result;
 }
 
+/* Whether a copy for @reason may be made from an image no file holds:
+ * its temp may then be all that is left of it. */
+static bool save_backups_only_copy(enum save_backup_reason reason)
+{
+   return reason == SAVE_BACKUP_BEFORE_STATE_LOAD
+      || reason == SAVE_BACKUP_UNREADABLE
+      || reason == SAVE_BACKUP_CORE_CHANGED
+      || reason == SAVE_BACKUP_OTHER_CONTENT
+      || reason == SAVE_BACKUP_UNSAVED;
+}
+
+void save_backups_sweep_temps(const char *path, int64_t before)
+{
+   size_t i;
+   struct save_backups_copies c;
+   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   if (!dir)
+      return;
+   if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
+   {
+      /* A cut name may be another file's too */
+      if (     save_backups_list_copies(&c, dir, path, NULL)
+            && c.game_len == c.base_len)
+      {
+         for (i = 0; c.list && i < c.list->size; i++)
+         {
+            struct save_backup_name parsed;
+            char        name[256];
+            int64_t     mtime = 0;
+            const char *base  = path_basename_nocompression(
+                  c.list->entries[i].name);
+            size_t      _len  = strlen(base);
+            if (     _len <= SAVE_BACKUPS_TEMP_LEN
+                  || _len - SAVE_BACKUPS_TEMP_LEN >= sizeof(name)
+                  || !string_is_equal(base + _len - SAVE_BACKUPS_TEMP_LEN,
+                     ".tmp"))
+               continue;
+            _len -= SAVE_BACKUPS_TEMP_LEN;
+            memcpy(name, base, _len);
+            name[_len] = '\0';
+            if (     save_backups_of(name, &parsed, c.base, c.game_len,
+                        c.mark, c.ext)
+                  && !save_backups_only_copy(parsed.reason)
+                  && path_get_mtime(c.list->entries[i].name, &mtime)
+                  && mtime < before)
+               filestream_delete(c.list->entries[i].name);
+         }
+      }
+      save_backups_free_copies(&c);
+   }
+   free(dir);
+}
+
 struct string_list *save_backups_delete_temps(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason)
 {
