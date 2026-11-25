@@ -606,6 +606,51 @@ HDR_CASES = [
               SECOND_OUTPUT_HDR10],
       'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
       'window_white': 400.0}),
+    # scRGB asked where the main window's surface offers it and the
+    # window's HDR10 only: the main window is scRGB, the window HDR10.
+    ('hdr-window-scrgb-main-hdr10', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_hdr_mode': '2'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'scrgb,hdr10'}, 'surface': 'scrgb',
+      'log': ['fake-hdr: surface 1 lists scrgb', 'fake-hdr: scRGB swapchain',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)], 'game': False}),
+    # The same with a preset: the HDR10 window's screen drawn in its FP16
+    # image and encoded by HDR10's own HDR pass beside the scRGB main
+    # window's.
+    ('hdr-preset-window-scrgb-main-hdr10', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_hdr_mode': '2', 'video_shader_enable': 'true'}, [],
+     # run.log, then retroarch.log
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'env': {'FAKE_HDR_SURFACES': 'scrgb,hdr10'}, 'surface': 'scrgb',
+      'log': ['fake-hdr: surface 1 lists scrgb', 'fake-hdr: scRGB swapchain',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # HDR10 asked where the window's surface offers scRGB only: the
+    # window is scRGB beside the HDR10 main window.
+    ('hdr-window-hdr10-on-scrgb', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'log': ['fake-hdr: surface 1 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              'fake-hdr: surface 2 lists scrgb', 'fake-hdr: scRGB swapchain',
+              '[Vulkan] Second output: scRGB'],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'], 'game': False}),
+    # Screen 2's window on RA-B, whose slot turns HDR off: SDR there,
+    # though its surface lists HDR10, while the main window keeps it.
+    ('hdr-window-display-off', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='0'),
+     [(800, 480, GREEN)],
+     {'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN, SECOND_OUTPUT_HDR10], 'game': False}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
