@@ -76,6 +76,8 @@ static void map_ds(video_views_map_t *map)
    video_views_validate(v, 2, map);
 }
 
+static int lay_finite(const video_xr_layout_t *lay);
+
 static void params_init(video_xr_params_t *p, const video_views_map_t *map)
 {
    memset(p, 0, sizeof(*p));
@@ -473,6 +475,16 @@ static void test_layout(void)
    p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
    video_xr_layout(&p, &lay);
    CHECK(vec_is(&lay.pos[1], 0.0, -0.992, -1.8));
+
+   /* An image screen left out first: the next sizes the row. */
+   map_ds(&map);
+   map.image        |= 1u;
+   map.rules_out    |= 1u;
+   map.image_dims[0] = 0;
+   params_init(&p, &map);
+   video_xr_layout(&p, &lay);
+   CHECK(lay_finite(&lay));
+   CHECK(NEAR(lay.width[1], 1.6) && NEAR(lay.height[1], 1.2));
 
    /* A whole frame is screen 0's spot. */
    params_init(&p, NULL);

@@ -5255,8 +5255,18 @@ static void video_driver_views_log_screens(
             i + 1, s->name, s->flags, s->state, s->show, s->base, s->size,
             s->anchor, s->opacity, s->order, s->owners, s->swap_with,
             s->group);
+      if (s->show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+         RARCH_LOG("[Video] Screen %u layer: blend %u, z %u, "
+               "rect %.3f %.3f %.3f %.3f.\n",
+               i + 1, s->blend, s->z, s->x, s->y, s->width, s->height);
    }
 }
+
+/* A blend's status flag is BLEND_ALPHA shifted by the blend. */
+typedef char video_driver_views_blend_flags_fit[
+   (RETRO_VIDEO_VIEWS_STATUS_BLEND_NONE
+      == (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+         << RETRO_VIDEO_SCREEN_BLEND_NONE)) ? 1 : -1];
 
 bool video_driver_set_views(struct retro_video_views *views)
 {
@@ -5278,9 +5288,20 @@ bool video_driver_set_views(struct retro_video_views *views)
          && !video_views_eye_pair(&map, eyes))
       return false;
 #endif
-   if (     map.image
-         && !(video_driver_views_status() & RETRO_VIDEO_VIEWS_STATUS_IMAGES))
-      map.rules_out = map.image;
+   if (map.image | map.layer)
+   {
+      unsigned s;
+      unsigned status = video_driver_views_status();
+      if (!(status & RETRO_VIDEO_VIEWS_STATUS_IMAGES))
+         map.rules_out |= map.image;
+      /* A LAYER whose blend is not drawn; an unknown blend is out
+       * already */
+      for (s = 0; s < screens.count; s++)
+         if (     (map.layer & ~map.rules_out & (1u << s))
+               && !(status & (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
+                     << screens.screens[s].blend)))
+            map.rules_out |= 1u << s;
+   }
    if (!video_screen_images_set(views, &map, &map.rules_out))
       return false;
    if (     (views->flags & RETRO_VIDEO_VIEWS_FLAG_SCREENS)
@@ -5456,6 +5477,8 @@ static VIDEO_NOINLINE unsigned video_driver_screens_insets(
       map.viewless    = video_st->views_core.viewless;
       map.image       = video_st->views_core.image;
       map.rules_out   = video_st->views_core.rules_out;
+      map.layer       = video_st->views_core.layer;
+      map.upright     = video_st->views_core.upright;
       video_screen_prefs_arrange(video_st->screens_resolved,
             video_st->screens_defaults, &video_st->views_screens,
             video_st->views_images_arranged, &map);
@@ -6922,6 +6945,8 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    to->image    = from->image;
    to->nearest  = from->nearest;
    to->rules_out = from->rules_out;
+   to->layer    = from->layer;
+   to->upright  = from->upright;
    memcpy(to->opacity,      from->opacity,      sizeof(to->opacity));
    memcpy(to->size,         from->size,         sizeof(to->size));
    memcpy(to->image_dims,   from->image_dims,   sizeof(to->image_dims));
@@ -6944,10 +6969,11 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       bool upload, bool presented)
 {
    unsigned drawn;
-   video_views_map_t was;
+   video_views_map_t was, now;
    video_views_map_t *core = &video_st->views_core;
    if (!arranged && !upload)
       return;
+   memset(&was, 0, sizeof(was));
    video_driver_views_take_arrangement(&was, core);
    if (arranged)
    {
@@ -6957,7 +6983,10 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
          core->viewless = map->viewless;
          core->image    = map->image;
          core->rules_out = map->rules_out;
-         memcpy(core->image_dims, map->image_dims, sizeof(core->image_dims));
+         core->layer    = map->layer;
+         core->upright  = map->upright;
+         memcpy(core->image_dims, map->image_dims,
+               sizeof(core->image_dims));
          memcpy(core->image_aspect, map->image_aspect,
                sizeof(core->image_aspect));
       }
@@ -6985,24 +7014,9 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
       video_screen_images_frame(core, presented
             ? core->image & ~(core->left_out | core->blank) : 0, nearest);
    }
-   if (     was.no_input != core->no_input
-         || was.viewless != core->viewless
-         || was.left_out != core->left_out
-         || was.blank    != core->blank
-         || was.over     != core->over
-         || was.base     != core->base
-         || was.anchor   != core->anchor
-         || was.image    != core->image
-         || was.nearest  != core->nearest
-         || was.rules_out != core->rules_out
-         || memcmp(was.opacity, core->opacity, sizeof(was.opacity))
-         || memcmp(was.size,    core->size,    sizeof(was.size))
-         || memcmp(was.image_dims, core->image_dims,
-            sizeof(was.image_dims))
-         || memcmp(was.image_aspect, core->image_aspect,
-            sizeof(was.image_aspect))
-         || memcmp(was.image_tex, core->image_tex, sizeof(was.image_tex))
-         || memcmp(was.image_gen, core->image_gen, sizeof(was.image_gen)))
+   memset(&now, 0, sizeof(now));
+   video_driver_views_take_arrangement(&now, core);
+   if (memcmp(&was, &now, sizeof(was)))
       video_st->views_core_gen++;
    video_driver_views_take_arrangement(&video_st->views_frame, core);
 }
