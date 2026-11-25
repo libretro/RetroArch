@@ -370,9 +370,10 @@ void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
       disp_h[s] = 0.0;
       if (map->viewless & (1u << s))
          continue;
-      if (first == RETRO_VIDEO_VIEWS_MAX)
-         first = s;
       video_views_extent(map, s, p->rotation, &disp_w[s], &disp_h[s]);
+      /* An image screen left out has no extent */
+      if (first == RETRO_VIDEO_VIEWS_MAX && disp_w[s] > 0.0)
+         first = s;
    }
    if (first == RETRO_VIDEO_VIEWS_MAX)
       return;
@@ -385,7 +386,7 @@ void video_xr_layout(const video_xr_params_t *p, video_xr_layout_t *out)
       double x = 0.0;
       double y = 0.0;
       out->pos[s].z = -p->distance;
-      if (map->viewless & (1u << s))
+      if ((map->viewless & (1u << s)) || !(disp_w[s] > 0.0))
          continue;
       if (s == first)
          edge = horizontal ? w / 2.0 : -h / 2.0;
