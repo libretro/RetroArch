@@ -472,11 +472,13 @@ SDR_WINDOWS = {'FAKE_HDR_FIRST_SURFACE_ONLY': '1'}
 # RetroArch's), raw (points are the PQ codes' top bytes, not decoded),
 # game and composite (whether the HDR game pass and composite are taken:
 # True and menu by default), log (lines the log holds, in order), absent
-# (lines it does not hold), after (a line the screenshot waits for) and
+# (lines it does not hold), after (a line the screenshot waits for),
 # window (points on screen 2's window, read on Xvfb only: see
-# window_errors()). The fake layer's own lines, and the log and after of
-# a case whose env sets one of its FAKE_HDR_ knobs, are checked on Xvfb
-# only, where the layer is.
+# window_errors()) and surface ('scrgb' when the main window's surface
+# offers scRGB only, so its swapchain is the fake layer's scRGB one).
+# The fake layer's own lines, and the log, after and absent (but
+# WINDOW_NOT_DRAWN) of a case whose env sets one of its FAKE_HDR_ knobs,
+# are checked on Xvfb only, where the layer is.
 HDR_CASES = [
     ('hdr-preset-menu-sbs', '3ds',
      {'video_stereo_mode': '2', 'video_shader_enable': 'true',
@@ -548,6 +550,19 @@ HDR_CASES = [
               SECOND_OUTPUT_SDR],
       'absent': [WINDOW_NOT_DRAWN], 'game': False,
       'after': 'HDR10 not available on this surface, using SDR.'}),
+    # HDR10 asked where every surface offers scRGB only, as on the AYN
+    # Thor: both outputs come up scRGB, the window encodes for its own.
+    ('hdr-window-scrgb-fallback', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SCRGB_ONLY': '1'}, 'surface': 'scrgb',
+      'log': ['fake-hdr: scRGB swapchain', 'fake-hdr: scRGB swapchain',
+              'HDR10 not available on this surface, using scRGB.',
+              '[Vulkan] Second output: scRGB'],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR',
+                 'HDR game pass: mode 1'],
+      'game': False,
+      'after': '[Vulkan] Second output: scRGB'}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
@@ -985,16 +1000,18 @@ def hdr_passes(name):
     return HDR_PASSES[max(found, key=len)] if found else (None, None)
 
 
-def hdr_errors(d, game, composite):
+def hdr_errors(d, game, composite, surface=None):
     """A run with HDR10 output must have it (on Xvfb the fake layer logs
-    its HDR10 swapchain), log no validation error and log each pass's
-    mode once, not per frame (no case changes it mid-run). game and
-    composite say whether it takes the HDR game pass and composite;
-    None checks neither way."""
+    its HDR10 swapchain, or its scRGB one when surface is 'scrgb'), log
+    no validation error and log each pass's mode once, not per frame (no
+    case changes it mid-run). game and composite say whether it takes
+    the HDR game pass and composite; None checks neither way."""
     text = log_text(d)
     errors = []
-    if XVFB and 'fake-hdr: HDR10 swapchain' not in text:
-        errors.append('no HDR10 swapchain was created (fell back to SDR?)')
+    swapchain = 'scRGB' if surface == 'scrgb' else 'HDR10'
+    if XVFB and 'fake-hdr: %s swapchain' % swapchain not in text:
+        errors.append('no %s swapchain was created (fell back to SDR?)'
+                      % swapchain)
     vuids = {}
     for line in text.splitlines():
         if 'Validation Error' in line:
@@ -1475,7 +1492,7 @@ def case_dir(root, driver, name, hw='off'):
 def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
-             window=()):
+             window=(), surface=None):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -1484,10 +1501,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     drawn the cursor in yet is not the code's failure. env_extra is
     added to RetroArch's environment. With HDR10 output raw reads the
     points as read_png() does, and passes, (game, composite), are what
-    hdr_errors() checks; hdr_passes() gives them by default. The
-    screenshot waits for the log line after, when given. window, points
-    on screen 2's window, are checked by window_errors() on Xvfb, with
-    RetroArch still up."""
+    hdr_errors() checks; hdr_passes() gives them by default, and surface
+    is the main window's for it. The screenshot waits for the log line
+    after, when given. window, points on screen 2's window, are checked
+    by window_errors() on Xvfb, with RetroArch still up."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -1643,7 +1660,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
 
     errors = status_errors(d, driver, settings) + window_got
     if hdr:
-        errors += hdr_errors(d, *(passes or hdr_passes(name)))
+        errors += hdr_errors(d, *(passes or hdr_passes(name)),
+                             surface=surface)
     if not shot:
         return errors + ['no screenshot (see %s)'
                          % os.path.join(d, 'run.log')]
@@ -1901,7 +1919,10 @@ def run_hdr_case(retroarch, root, driver, case):
     knobs = any(k.startswith('FAKE_HDR_') for k in extra.get('env', {}))
     lines = [line for line in extra.get('log', ())
              if XVFB or not (knobs or line.startswith('fake-hdr:'))]
-    if len(lines) < len(extra.get('log', ())):
+    absent = [line for line in extra.get('absent', ())
+              if XVFB or not knobs or line == WINDOW_NOT_DRAWN]
+    if (len(lines) < len(extra.get('log', ()))
+            or len(absent) < len(extra.get('absent', ()))):
         print('[e2e] %s: log lines that need the fake layer not checked'
               % name, flush=True)
     errors = run_case(retroarch, root, driver,
@@ -1912,7 +1933,8 @@ def run_hdr_case(retroarch, root, driver, case):
                               extra.get('composite', menu)),
                       after=extra.get('after') if XVFB or not knobs
                       else None,
-                      window=extra.get('window', ()))
+                      window=extra.get('window', ()),
+                      surface=extra.get('surface'))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
@@ -1921,8 +1943,7 @@ def run_hdr_case(retroarch, root, driver, case):
                           % line)
             break
         at += len(line)
-    errors += ['"%s" in the log' % line for line in extra.get('absent', ())
-               if line in text]
+    errors += ['"%s" in the log' % line for line in absent if line in text]
     return errors
 
 
