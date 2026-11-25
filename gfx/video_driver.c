@@ -2566,6 +2566,7 @@ static void video_driver_hdr_main_now(video_hdr_values_t *out)
 
 const video_hdr_values_t *video_driver_hdr_main(void)
 {
+   retro_atomic_store_release_int(&video_driver_st.hdr_main_read, 1);
    return &video_driver_st.hdr_main;
 }
 
@@ -2646,7 +2647,8 @@ bool video_driver_hdr_main_update(void)
    /* Unknown at init: the first finding is what the driver started on */
    if (video_st->hdr_main_cap == VIDEO_HDR_DISPLAY_UNKNOWN)
       video_st->hdr_main_cap = cap;
-   if (video_st->hdr_main_held)
+   if (     video_st->hdr_main_held
+         || !retro_atomic_load_acquire_int(&video_st->hdr_main_read))
       return false;
    if (wanted.mode != video_st->hdr_main.mode)
       return true;
@@ -10085,6 +10087,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
 
    video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
+   retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    video_driver_hdr_main_adopt();
    video_st->movie_refused = false;
 #if defined(HAVE_SLANG) && defined(HAVE_GLSLANG)
