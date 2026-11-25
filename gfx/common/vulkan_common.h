@@ -825,6 +825,10 @@ enum vulkan_output_flags
    VK_OUTPUT_FLAG_FENCE_PENDING      = (1 << 6)
 };
 
+/* vulkan_output_t::hdr_listed */
+#define VULKAN_OUTPUT_LISTS_HDR10 1
+#define VULKAN_OUTPUT_LISTS_SCRGB 2
+
 /* The caller's render pass for a swapchain in @format, VK_NULL_HANDLE
  * for none */
 typedef VkRenderPass (*vulkan_output_pass_t)(void *data, VkFormat format);
@@ -869,6 +873,12 @@ typedef struct vulkan_output
    /* The display's peak for the metadata, set by the caller; 0 for
     * 1000 nits */
    float peak_nits;
+   /* The HDR mode its display asks for, set by the caller: 0 SDR,
+    * 1 HDR10, 2 scRGB */
+   unsigned hdr_mode_wanted;
+   /* VULKAN_OUTPUT_LISTS_*: the HDR pairs the surface listed when the
+    * swapchain was last made */
+   uint8_t hdr_listed;
 #endif
    /* The main window's 10-bit SDR option, set by the caller */
    bool sdr_10bit;
@@ -877,11 +887,12 @@ typedef struct vulkan_output
 /* @output's surface, from @display and @surface as
  * vulkan_surface_create() takes them, and a swapchain of @dims (or of
  * the surface's own extent): in @owner's swapchain format; when
- * @owner's output is HDR, in its format and colour space where the
- * surface lists them, else in SDR. MAILBOX where the surface offers
- * it, else FIFO. @output is zeroed by the caller, with pass_for,
- * pass_data, set_hdr_metadata, peak_nits and sdr_10bit set. False when
- * it can't be made; retire still frees what was. */
+ * @owner's output is HDR, in the HDR mode hdr_mode_wanted asks, else
+ * the other one, where the surface lists it, else in SDR. MAILBOX
+ * where the surface offers it, else FIFO. @output is zeroed by the
+ * caller, with pass_for, pass_data, set_hdr_metadata, peak_nits,
+ * hdr_mode_wanted and sdr_10bit set. False when it can't be made;
+ * retire still frees what was. */
 bool vulkan_output_create(vulkan_output_t *output,
       vulkan_context_t *owner, enum vulkan_wsi_type type,
       void *display, void *surface, unsigned dims);

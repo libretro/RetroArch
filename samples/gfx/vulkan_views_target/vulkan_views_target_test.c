@@ -97,9 +97,13 @@ typedef struct
    struct { VkPhysicalDeviceLimits limits; } gpu_properties;
    VkDevice device;
    VkFormat swapchain_format;
+   VkColorSpaceKHR swapchain_colour_space;
+   struct { unsigned bit_depth; } swapchain_settings;
    uint32_t flags;
    struct vulkan_openxr *xr;
 } test_context_t;
+
+typedef test_context_t vulkan_context_t;
 
 typedef struct
 {
@@ -228,6 +232,7 @@ struct vk_window
    vulkan_output_t output;
    void *surface;
    unsigned passes_freed;
+   unsigned hdr_wanted;
 };
 
 typedef struct
@@ -1155,13 +1160,20 @@ static void test_window_output_stale(void)
    win.native.surface             = &win;
    win.output.format              = context.swapchain_format;
    win.output.render_pass         = vk.views.render_pass;
-   CHECK(!vulkan_window_output_stale(&vk, &win));
+   CHECK(!vulkan_window_output_stale(&vk, &win, 0));
    win.native.surface = &chain;
-   CHECK(vulkan_window_output_stale(&vk, &win));
+   CHECK(vulkan_window_output_stale(&vk, &win, 0));
    win.native.surface = &win;
 
+   /* Made for HDR10: another mode wanted remakes it */
+   win.hdr_wanted = 1;
+   CHECK(!vulkan_window_output_stale(&vk, &win, 1));
+   CHECK(vulkan_window_output_stale(&vk, &win, 2));
+   CHECK(vulkan_window_output_stale(&vk, &win, 0));
+   win.hdr_wanted = 0;
+
    vulkan_views_targets_free(&vk);
-   CHECK(vulkan_window_output_stale(&vk, &win));
+   CHECK(vulkan_window_output_stale(&vk, &win, 0));
 
    /* One in a format of its own */
    memset(&win, 0, sizeof(win));
@@ -1172,9 +1184,38 @@ static void test_window_output_stale(void)
    win.output.render_pass = vulkan_views_target_pass(&vk,
          win.output.format, true);
    CHECK(win.output.render_pass != VK_NULL_HANDLE);
-   CHECK(!vulkan_window_output_stale(&vk, &win));
+   CHECK(!vulkan_window_output_stale(&vk, &win, 0));
    vulkan_views_targets_free(&vk);
-   CHECK(vulkan_window_output_stale(&vk, &win));
+   CHECK(vulkan_window_output_stale(&vk, &win, 0));
+}
+
+/* What a window's surface is asked for: one value for each mode wanted
+ * and each main window's output, never 0 nor a multiple of 8 */
+static void test_window_buffers(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned i, hdr[3], sdr[3];
+   init(&vk, &context, &chain);
+   context.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   context.swapchain_colour_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   context.flags                 |= VK_CTX_FLAG_HDR_ENABLE;
+   for (i = 0; i < 3; i++)
+      hdr[i] = vulkan_window_buffers(&vk, i);
+   context.swapchain_colour_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   context.flags                 &= ~VK_CTX_FLAG_HDR_ENABLE;
+   for (i = 0; i < 3; i++)
+      sdr[i] = vulkan_window_buffers(&vk, i);
+   for (i = 0; i < 3; i++)
+   {
+      CHECK(hdr[i] && hdr[i] % 8);
+      CHECK(sdr[i] && sdr[i] % 8);
+      CHECK(hdr[i] != hdr[(i + 1) % 3]);
+      CHECK(sdr[i] != sdr[(i + 1) % 3]);
+      CHECK(hdr[i] != sdr[i]);
+      CHECK(vulkan_window_buffers(&vk, i) == sdr[i]);
+   }
 }
 
 /* @screens screens drawn whole, then the menu. */
@@ -1693,11 +1734,12 @@ int main(void)
    test_target_hdr();
    test_target_stock_hdr();
    test_window_output_stale();
+   test_window_buffers();
    test_xr_slots_sdr_under_hdr();
    test_xr_draw_in_xr_pass();
    test_xr_hdr_preset_falls_back();
    test_views_preset_hdr();
    test_xr_pick_format();
-   printf("%u failed (22 Vulkan target cases)\n", failures);
+   printf("%u failed (23 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

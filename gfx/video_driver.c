@@ -75,6 +75,10 @@
  * when threaded) */
 static retro_atomic_int_t video_hdr_display_found;
 
+/* Written by the driver (the video thread when threaded), read by the
+ * menu */
+static retro_atomic_int_t video_window_hdr_seen;
+
 /* Float <-> bits, for the overlay viewport's atomic fields. */
 static INLINE int video_float_bits(float f)
 {
@@ -2657,6 +2661,11 @@ bool video_driver_hdr_main_update(void)
       && cap != video_st->hdr_main_cap;
 }
 
+void video_driver_set_window_hdr_seen(bool seen)
+{
+   retro_atomic_store_release_int(&video_window_hdr_seen, seen ? 1 : 0);
+}
+
 bool video_driver_hdr_menu_offered(void)
 {
 #ifdef HAVE_VIDEO_WINDOWS
@@ -2666,6 +2675,8 @@ bool video_driver_hdr_menu_offered(void)
    if (video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT)
       return true;
 #ifdef HAVE_VIDEO_WINDOWS
+   if (retro_atomic_load_acquire_int(&video_window_hdr_seen))
+      return true;
    displays = video_driver_borrow_window_displays(&count);
    for (i = 0; i < count; i++)
       if (displays[i].hdr)
@@ -10158,6 +10169,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 #endif
 
    video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
+   video_driver_set_window_hdr_seen(false);
    retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    video_driver_hdr_main_adopt();
    video_st->movie_refused = false;

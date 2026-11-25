@@ -2271,6 +2271,11 @@ static void test_hdr_menu_offered(void)
    window_test_display(&d[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN, false, "B");
    video_driver_publish_window_displays(d, 2);
    CHECK(!video_driver_hdr_menu_offered());
+   /* A screen window's surface lists HDR */
+   video_driver_set_window_hdr_seen(true);
+   CHECK(video_driver_hdr_menu_offered());
+   video_driver_set_window_hdr_seen(false);
+   CHECK(!video_driver_hdr_menu_offered());
    d[1].hdr       = true;
    d[1].hdr_known = true;
    video_driver_publish_window_displays(d, 2);

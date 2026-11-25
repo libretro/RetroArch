@@ -3361,8 +3361,12 @@ void video_driver_hdr_main_adopt(void);
 bool video_driver_hdr_main_update(void);
 
 /* App thread: Video > HDR is offered: the main output does HDR, or a
- * listed display does */
+ * listed display does, or a screen window's surface lists HDR */
 bool video_driver_hdr_menu_offered(void);
+
+/* Any thread: whether any screen window's surface lists an HDR pair;
+ * false again at each driver init */
+void video_driver_set_window_hdr_seen(bool seen);
 
 /* App thread: a listed display's resolved mode is HDR; with no list,
  * the main window's */

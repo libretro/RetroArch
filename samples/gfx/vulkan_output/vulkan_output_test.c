@@ -81,6 +81,8 @@ static int pass_none;
 
 /* What the caller sets */
 static bool sdr_10bit;
+/* The HDR mode the output is made for (hdr_mode_wanted) */
+static unsigned wanted;
 
 /* What the code under test asked for */
 static VkSwapchainKHR old_swapchain;
@@ -515,6 +517,7 @@ static void reset(void)
    meta_peak        = 0.0f;
    pass_none        = 0;
    sdr_10bit        = false;
+   wanted           = 0;
    pass_asked       = VK_FORMAT_UNDEFINED;
    made_format      = VK_FORMAT_UNDEFINED;
    made_space       = VK_COLOR_SPACE_MAX_ENUM_KHR;
@@ -531,6 +534,15 @@ static void hdr10_owner(void)
    ctx.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
    ctx.swapchain_colour_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
    ctx.flags                 |= VK_CTX_FLAG_HDR_ENABLE;
+   wanted                     = 1;
+}
+
+static void scrgb_owner(void)
+{
+   ctx.swapchain_format       = VK_FORMAT_R16G16B16A16_SFLOAT;
+   ctx.swapchain_colour_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   ctx.flags                 |= VK_CTX_FLAG_HDR_ENABLE;
+   wanted                     = 2;
 }
 
 static void list_pair(VkFormat format, VkColorSpaceKHR space)
@@ -559,6 +571,7 @@ static bool make(vulkan_output_t *out)
    out->pass_for         = fake_pass_for;
    out->set_hdr_metadata = fake_set_hdr_metadata;
    out->sdr_10bit        = sdr_10bit;
+   out->hdr_mode_wanted  = wanted;
    return vulkan_output_create(out, &ctx, type, display, surface,
          VIDEO_SCALE_PACK(1240, 1080));
 }
@@ -692,13 +705,15 @@ static void test_hdr_owner_sdr_10bit(void)
    all_gone();
 }
 
-/* No 8-bit format, as on a depth-30 X window: the first sRGB pair, as
- * the main window falls back, never the HDR one; without one, lost */
+/* No 8-bit format, as on a depth-30 X window, with SDR wanted: the
+ * first sRGB pair, as the main window falls back, never the HDR one;
+ * without one, lost */
 static void test_hdr_owner_no_8bit(void)
 {
    vulkan_output_t out;
    reset();
    hdr10_owner();
+   wanted  = 0;
    depth30 = 1;
    CHECK(make(&out));
    CHECK(!(out.flags & VK_OUTPUT_FLAG_LOST));
@@ -711,6 +726,7 @@ static void test_hdr_owner_no_8bit(void)
 
    reset();
    hdr10_owner();
+   wanted  = 0;
    depth30 = 2;
    CHECK(!make(&out));
    CHECK(out.flags & VK_OUTPUT_FLAG_LOST);
@@ -719,13 +735,14 @@ static void test_hdr_owner_no_8bit(void)
    all_gone();
 }
 
-/* With the 10-bit SDR option and the main window's format not listed,
- * a 10-bit format in HDR10 and in sRGB: the sRGB pair, never HDR10 */
+/* SDR wanted with the 10-bit SDR option, a 10-bit format listed in
+ * HDR10 and in sRGB: the sRGB pair, never HDR10 */
 static void test_hdr_owner_other_10bit(void)
 {
    vulkan_output_t out;
    reset();
    hdr10_owner();
+   wanted               = 0;
    ctx.swapchain_format = VK_FORMAT_A2R10G10B10_UNORM_PACK32;
    list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
          VK_COLOR_SPACE_HDR10_ST2084_EXT);
@@ -811,14 +828,114 @@ static void test_hdr_surface_takes_owner_mode(void)
    all_gone();
 }
 
-/* An HDR10 surface under scRGB output: SDR, with no metadata */
+/* HDR10 wanted on an HDR10 surface under scRGB output: HDR10, in the
+ * surface's format, with its metadata */
 static void test_scrgb_owner_hdr10_surface(void)
 {
    vulkan_output_t out;
    reset();
-   ctx.swapchain_format       = VK_FORMAT_R16G16B16A16_SFLOAT;
-   ctx.swapchain_colour_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
-   ctx.flags                 |= VK_CTX_FLAG_HDR_ENABLE;
+   scrgb_owner();
+   wanted = 1;
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(made_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(pass_asked == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(meta_sends == 1);
+   CHECK(out.hdr_listed == VULKAN_OUTPUT_LISTS_HDR10);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
+/* The wanted mode not listed, the other one is: that one */
+static void test_wanted_falls_to_other_hdr(void)
+{
+   vulkan_output_t out;
+   reset();
+   hdr10_owner();
+   list_pair(VK_FORMAT_R16G16B16A16_SFLOAT,
+         VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_R16G16B16A16_SFLOAT);
+   CHECK(out.color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+   CHECK(made_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+   CHECK(pass_asked == VK_FORMAT_R16G16B16A16_SFLOAT);
+   CHECK(meta_sends == 0);
+   CHECK(out.hdr_listed == VULKAN_OUTPUT_LISTS_SCRGB);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   reset();
+   scrgb_owner();
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(meta_sends == 1);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
+/* HDR10 in either 10-bit format, the main window's where both are
+ * listed */
+static void test_hdr10_other_variant(void)
+{
+   vulkan_output_t out;
+   reset();
+   hdr10_owner();
+   list_pair(VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32);
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(pass_asked == VK_FORMAT_A2R10G10B10_UNORM_PACK32);
+   CHECK(meta_sends == 1);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   reset();
+   hdr10_owner();
+   list_pair(VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   /* With the 10-bit SDR option, the other format's HDR10 over its
+    * sRGB */
+   reset();
+   hdr10_owner();
+   ctx.swapchain_format = VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   sdr_10bit = true;
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(meta_sends == 1);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
+/* SDR wanted where the surface lists the main window's pair: SDR */
+static void test_wanted_off(void)
+{
+   vulkan_output_t out;
+   reset();
+   hdr10_owner();
+   wanted = 0;
    list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
          VK_COLOR_SPACE_HDR10_ST2084_EXT);
    list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
@@ -826,8 +943,75 @@ static void test_scrgb_owner_hdr10_surface(void)
    CHECK(out.format == VK_FORMAT_B8G8R8A8_UNORM);
    CHECK(out.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
    CHECK(made_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
-   CHECK(pass_asked == VK_FORMAT_B8G8R8A8_UNORM);
    CHECK(meta_sends == 0);
+   CHECK(out.hdr_listed == VULKAN_OUTPUT_LISTS_HDR10);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
+/* Neither HDR pair listed: SDR, and nothing listed */
+static void test_wanted_neither_listed(void)
+{
+   vulkan_output_t out;
+   reset();
+   hdr10_owner();
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_B8G8R8A8_UNORM);
+   CHECK(out.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(meta_sends == 0);
+   CHECK(out.hdr_listed == 0);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
+/* Another mode wanted: the next swapchain is made in it */
+static void test_wanted_changes(void)
+{
+   vulkan_output_t out;
+   reset();
+   hdr10_owner();
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(make(&out));
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+
+   out.hdr_mode_wanted = 0;
+   CHECK(vulkan_output_resize(&out, VIDEO_SCALE_PACK(1240, 1080)));
+   CHECK(creates == 2);
+   CHECK(out.format == VK_FORMAT_B8G8R8A8_UNORM);
+   CHECK(out.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+
+   list_pair(VK_FORMAT_R16G16B16A16_SFLOAT,
+         VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+   out.hdr_mode_wanted = 2;
+   CHECK(vulkan_output_resize(&out, VIDEO_SCALE_PACK(1240, 1080)));
+   CHECK(creates == 3);
+   CHECK(out.format == VK_FORMAT_R16G16B16A16_SFLOAT);
+   CHECK(out.color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+   CHECK(pass_asked == VK_FORMAT_R16G16B16A16_SFLOAT);
+   CHECK(out.hdr_listed
+         == (VULKAN_OUTPUT_LISTS_HDR10 | VULKAN_OUTPUT_LISTS_SCRGB));
+   CHECK(meta_sends == 1);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
+/* With SDR output the main window's format in sRGB, whatever is
+ * wanted; what the surface lists is still recorded */
+static void test_sdr_owner_keeps_its_format(void)
+{
+   vulkan_output_t out;
+   reset();
+   wanted = 1;
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_B8G8R8A8_UNORM);
+   CHECK(out.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(meta_sends == 0);
+   CHECK(out.hdr_listed == VULKAN_OUTPUT_LISTS_HDR10);
    CHECK(vulkan_output_retire(&out));
    all_gone();
 }
@@ -1085,6 +1269,12 @@ int main(void)
    test_hdr_owner_sdr_space_and_encoding();
    test_hdr_surface_takes_owner_mode();
    test_scrgb_owner_hdr10_surface();
+   test_wanted_falls_to_other_hdr();
+   test_hdr10_other_variant();
+   test_wanted_off();
+   test_wanted_neither_listed();
+   test_wanted_changes();
+   test_sdr_owner_keeps_its_format();
    test_surface_loses_hdr();
    test_owner_hdr_off_again();
    test_acquire();
