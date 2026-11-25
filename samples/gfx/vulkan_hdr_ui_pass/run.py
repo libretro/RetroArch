@@ -26,14 +26,14 @@ select the HDR swapchain its surface offers, take the HDR path it is
 meant to, and log no validation error.
 
 The scrgb-only cases run on a surface with scRGB and no HDR10
-(FAKE_HDR_SCRGB_ONLY=1: the layer stands an FP16 swapchain in front of
-the real one), asking HDR10 or scRGB; hdr10-only-scrgb-menu asks scRGB
-on the HDR10 surface. Each must come up in the encoding its surface
-offers, warn once when that is not the one asked, and run every HDR
-pass in it. The -pq cases have the core send HDR10 PQ (HDR_UI_CORE_PQ=1).
-scrgb-only-hdr10-rebuilt has every 20th present report suboptimal
-(FAKE_HDR_SUBOPTIMAL_EVERY), so the swapchain is rebuilt with the same
-outcome; the warning must still be logged once.
+(FAKE_HDR_SCRGB_ONLY=1, the layer's FAKE_HDR_SURFACES=scrgb: it stands
+an FP16 swapchain in front of the real one), asking HDR10 or scRGB;
+hdr10-only-scrgb-menu asks scRGB on the HDR10 surface. Each must come up
+in the encoding its surface offers, warn once when that is not the one
+asked, and run every HDR pass in it. The -pq cases have the core send
+HDR10 PQ (HDR_UI_CORE_PQ=1). scrgb-only-hdr10-rebuilt has every 20th
+present report suboptimal (FAKE_HDR_SUBOPTIMAL_EVERY), so the swapchain
+is rebuilt with the same outcome; the warning must still be logged once.
 
 The display- cases leave Game Screens off, so X11 lists no displays
 and the main window takes the remembered display's own mode over

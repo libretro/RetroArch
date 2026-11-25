@@ -42,20 +42,26 @@
  *
  * With FAKE_HDR_DROP_AFTER=<n> the display loses HDR10 after n
  * presents: the HDR10 pairs go from the format lists, and each HDR10
- * swapchain still alive is out of date once.
+ * swapchain still alive is out of date once. An scrgb surface loses its
+ * pair too, but a live scRGB stand-in is never told it is out of date.
  *
- * With FAKE_HDR_FIRST_SURFACE_ONLY=1 only the first surface whose
- * formats are asked for gets the HDR10 pairs (or the scRGB pair below):
- * the main window's, which the frontend makes and sets up before any
- * screen window's.
+ * With FAKE_HDR_SURFACES=<kind>[,<kind>...] each surface gets a list
+ * of its own: the n-th surface whose formats are asked for takes the
+ * n-th kind, later ones the last. The main window's surface is the
+ * first: the frontend makes and sets it up before any screen window's.
+ * Each surface's kind is logged once. The kinds:
  *
- * With FAKE_HDR_SCRGB_ONLY=1 the surface offers scRGB and no HDR10
- * instead: one R16G16B16A16_SFLOAT pair in the extended linear sRGB
- * colour space, which the X11 WSI cannot present. A swapchain asked in
- * it is a stand-in: the real one is made 10-bit sRGB, the driver draws
- * into FP16 images of the layer's own, and each present first blits
- * the presented image across into the real one. Each stand-in is
- * logged.
+ *   hdr10  the HDR10 pairs above (the default for every surface)
+ *   scrgb  scRGB and no HDR10: one R16G16B16A16_SFLOAT pair in the
+ *          extended linear sRGB colour space, which the X11 WSI cannot
+ *          present. A swapchain asked in it is a stand-in: the real one
+ *          is made 10-bit sRGB, the driver draws into FP16 images of the
+ *          layer's own, and each present first blits the presented image
+ *          across into the real one. Each stand-in is logged.
+ *   sdr    the surface's own list
+ *
+ * Without it, FAKE_HDR_FIRST_SURFACE_ONLY=1 means "hdr10,sdr",
+ * FAKE_HDR_SCRGB_ONLY=1 "scrgb", and both "scrgb,sdr".
  *
  * With FAKE_HDR_SUBOPTIMAL_EVERY=N every Nth present reports
  * VK_SUBOPTIMAL_KHR, so the driver rebuilds its swapchain on a surface
@@ -81,12 +87,19 @@
 #define FH_FORMATS 64
 /* Far more than the frontend keeps alive at once. */
 #define FH_SWAPCHAINS 16
+/* Far more surfaces and kinds than any run has. */
+#define FH_SURFACES 16
+#define FH_KINDS    8
 /* Far more images, live swapchains and present waits than any run has. */
 #define FH_IMAGES   16
 #define FH_STANDINS 8
 #define FH_WAITS    16
 
 #define FH_NEXT(n) ((PFN_vk##n)s_next_gdpa(s_device, "vk" #n))
+
+enum fh_kind { FH_HDR10 = 0, FH_SCRGB, FH_SDR };
+
+static const char *const fh_kind_names[] = { "hdr10", "scrgb", "sdr" };
 
 /* An scRGB swapchain: the real one, keyed by its handle, and the FP16
  * images handed out in place of its own. */
@@ -110,7 +123,12 @@ static VkInstance                s_instance;
 static VkPhysicalDevice          s_gpu;
 static VkDevice                  s_device;
 static uint32_t                  s_family;
-static int                       s_scrgb_only;
+/* FAKE_HDR_SURFACES, and each surface asked about with its kind */
+static int                       s_kinds[FH_KINDS];
+static unsigned                  s_num_kinds;
+static VkSurfaceKHR              s_surfaces[FH_SURFACES];
+static int                       s_surface_kinds[FH_SURFACES];
+static unsigned                  s_num_surfaces;
 static unsigned long             s_hdr10_swapchains;
 static unsigned long             s_scrgb_swapchains;
 static unsigned long             s_suboptimal_every;
@@ -119,9 +137,6 @@ static unsigned long             s_presents;
 /* FAKE_HDR_DROP_AFTER, 0 for never */
 static unsigned long             s_drop_after;
 static int                       s_dropped;
-/* FAKE_HDR_FIRST_SURFACE_ONLY, and that surface once asked about */
-static int                       s_first_only;
-static VkSurfaceKHR              s_first_surface;
 /* The live HDR10 swapchains, and whether each was told it is out of
  * date since the drop */
 static VkSwapchainKHR            s_live[FH_SWAPCHAINS];
@@ -149,6 +164,69 @@ static int fh_first_10bit(const VkSurfaceFormatKHR *list, uint32_t n)
    return -1;
 }
 
+/* @surface's kind, -1 for one never asked about */
+static int fh_surface_kind(VkSurfaceKHR surface)
+{
+   unsigned i;
+   for (i = 0; i < s_num_surfaces; i++)
+      if (s_surfaces[i] == surface)
+         return s_surface_kinds[i];
+   return -1;
+}
+
+/* @surface's kind, the next one for a surface asked about first */
+static int fh_kind_of(VkSurfaceKHR surface)
+{
+   int kind = fh_surface_kind(surface);
+   unsigned n = s_num_surfaces;
+   if (kind >= 0)
+      return kind;
+   kind = s_kinds[n < s_num_kinds ? n : s_num_kinds - 1];
+   if (n == FH_SURFACES)
+      return kind;
+   s_surfaces[n]      = surface;
+   s_surface_kinds[n] = kind;
+   s_num_surfaces++;
+   printf("[info] fake-hdr: surface %u lists %s\n", n + 1,
+         fh_kind_names[kind]);
+   fflush(stdout);
+   return kind;
+}
+
+/* The kinds FAKE_HDR_SURFACES names, else those the older knobs mean;
+ * false for a kind it does not know */
+static int fh_parse_kinds(const char *list, int first_only, int scrgb_only)
+{
+   char word[16];
+   unsigned len;
+   int k;
+
+   s_num_kinds = 0;
+   if (!list)
+   {
+      s_kinds[s_num_kinds++] = scrgb_only ? FH_SCRGB : FH_HDR10;
+      if (first_only)
+         s_kinds[s_num_kinds++] = FH_SDR;
+      return 1;
+   }
+   while (*list)
+   {
+      len = (unsigned)strcspn(list, ",");
+      if (!len || len >= sizeof(word) || s_num_kinds == FH_KINDS)
+         return 0;
+      memcpy(word, list, len);
+      word[len] = '\0';
+      for (k = FH_HDR10; k <= FH_SDR; k++)
+         if (!strcmp(word, fh_kind_names[k]))
+            break;
+      if (k > FH_SDR)
+         return 0;
+      s_kinds[s_num_kinds++] = k;
+      list += len + (list[len] == ',');
+   }
+   return s_num_kinds > 0;
+}
+
 /* The real list in real[0..n), the HDR10 twins (or the one scRGB pair)
  * appended after it when @surface gets them. Returns the length of the
  * whole list. */
@@ -156,11 +234,10 @@ static uint32_t fh_extend(VkSurfaceKHR surface, VkSurfaceFormatKHR *real,
       uint32_t n)
 {
    uint32_t i, total = n;
-   if (s_first_only && s_first_surface == VK_NULL_HANDLE)
-      s_first_surface = surface;
-   if (s_dropped || (s_first_only && surface != s_first_surface))
+   int kind          = fh_kind_of(surface);
+   if (s_dropped || kind == FH_SDR)
       return n;
-   if (s_scrgb_only)
+   if (kind == FH_SCRGB)
    {
       if (fh_first_10bit(real, n) < 0 || n >= FH_FORMATS)
          return n;
@@ -552,7 +629,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateSwapchainKHR(VkDevice device,
    VkResult res;
    unsigned i;
 
-   if (     s_scrgb_only
+   if (     fh_surface_kind(info->surface) == FH_SCRGB
          && real.imageFormat     == VK_FORMAT_R16G16B16A16_SFLOAT
          && real.imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
       return fh_standin_create(device, info, cb, swapchain);
@@ -736,6 +813,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateInstance(
    const char *first_only           = getenv("FAKE_HDR_FIRST_SURFACE_ONLY");
    const char *scrgb_only           = getenv("FAKE_HDR_SCRGB_ONLY");
    const char *suboptimal           = getenv("FAKE_HDR_SUBOPTIMAL_EVERY");
+   const char *surfaces             = getenv("FAKE_HDR_SURFACES");
    PFN_vkCreateInstance create;
    VkResult res;
 
@@ -748,9 +826,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateInstance(
    s_next_gipa         = chain->u.pLayerInfo->pfnNextGetInstanceProcAddr;
    chain->u.pLayerInfo = chain->u.pLayerInfo->pNext;
    s_drop_after        = drop ? strtoul(drop, NULL, 10) : 0;
-   s_first_only        = first_only && !strcmp(first_only, "1");
-   s_scrgb_only        = scrgb_only && !strcmp(scrgb_only, "1");
    s_suboptimal_every  = suboptimal ? strtoul(suboptimal, NULL, 10) : 0;
+   s_num_surfaces      = 0;
+   if (!fh_parse_kinds(surfaces,
+            first_only && !strcmp(first_only, "1"),
+            scrgb_only && !strcmp(scrgb_only, "1")))
+   {
+      printf("[info] fake-hdr: FAKE_HDR_SURFACES=\"%s\" is not a list of "
+            "hdr10, scrgb and sdr\n", surfaces);
+      fflush(stdout);
+      return VK_ERROR_INITIALIZATION_FAILED;
+   }
 
    create = (PFN_vkCreateInstance)s_next_gipa(NULL, "vkCreateInstance");
    res    = create(info, cb, instance);
