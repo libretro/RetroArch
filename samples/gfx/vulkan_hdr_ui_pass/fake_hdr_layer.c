@@ -57,6 +57,10 @@
  * the presented image across into the real one. Each stand-in is
  * logged.
  *
+ * With FAKE_HDR_SUBOPTIMAL_EVERY=N every Nth present reports
+ * VK_SUBOPTIMAL_KHR, so the driver rebuilds its swapchain on a surface
+ * that has not changed.
+ *
  * One instance and one device at a time, which is how the frontend
  * runs the driver; the next layer's entry points are kept in globals. */
 
@@ -109,9 +113,11 @@ static uint32_t                  s_family;
 static int                       s_scrgb_only;
 static unsigned long             s_hdr10_swapchains;
 static unsigned long             s_scrgb_swapchains;
-/* FAKE_HDR_DROP_AFTER, 0 for never; the successful presents so far */
-static unsigned long             s_drop_after;
+static unsigned long             s_suboptimal_every;
+/* The successful presents so far, for both knobs that count them */
 static unsigned long             s_presents;
+/* FAKE_HDR_DROP_AFTER, 0 for never */
+static unsigned long             s_drop_after;
 static int                       s_dropped;
 /* FAKE_HDR_FIRST_SURFACE_ONLY, and that surface once asked about */
 static int                       s_first_only;
@@ -589,8 +595,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_GetSwapchainImagesKHR(
    return res;
 }
 
-/* After the drop each live HDR10 swapchain's next present reports it
- * out of date, as a display that lost HDR would. */
+/* Every Nth successful present suboptimal; after the drop each live
+ * HDR10 swapchain's next present reports it out of date, as a display
+ * that lost HDR would. */
 static VkResult fh_presented(const VkPresentInfoKHR *info, VkResult res)
 {
    uint32_t i;
@@ -605,6 +612,10 @@ static VkResult fh_presented(const VkPresentInfoKHR *info, VkResult res)
       printf("[info] fake-hdr: HDR10 dropped\n");
       fflush(stdout);
    }
+   if (     res == VK_SUCCESS
+         && s_suboptimal_every
+         && s_presents % s_suboptimal_every == 0)
+      res = VK_SUBOPTIMAL_KHR;
    if (!s_dropped)
       return res;
    for (i = 0; i < info->swapchainCount; i++)
@@ -724,6 +735,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateInstance(
    const char *drop                 = getenv("FAKE_HDR_DROP_AFTER");
    const char *first_only           = getenv("FAKE_HDR_FIRST_SURFACE_ONLY");
    const char *scrgb_only           = getenv("FAKE_HDR_SCRGB_ONLY");
+   const char *suboptimal           = getenv("FAKE_HDR_SUBOPTIMAL_EVERY");
    PFN_vkCreateInstance create;
    VkResult res;
 
@@ -738,6 +750,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateInstance(
    s_drop_after        = drop ? strtoul(drop, NULL, 10) : 0;
    s_first_only        = first_only && !strcmp(first_only, "1");
    s_scrgb_only        = scrgb_only && !strcmp(scrgb_only, "1");
+   s_suboptimal_every  = suboptimal ? strtoul(suboptimal, NULL, 10) : 0;
 
    create = (PFN_vkCreateInstance)s_next_gipa(NULL, "vkCreateInstance");
    res    = create(info, cb, instance);
