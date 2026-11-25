@@ -69,6 +69,9 @@
 static unsigned failures = 0;
 static unsigned inits;
 static void *(*null_init)(const video_info_t *video);
+/* Off: the driver has no HDR path, so its init never asks for the
+ * main window's HDR values */
+static bool harness_hdr_path = true;
 
 #define CHECK(cond, ...) \
    do { \
@@ -86,6 +89,8 @@ static void *harness_init(const video_info_t *video)
    void *ret = null_init(video);
    inits++;
    video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   if (harness_hdr_path)
+      video_driver_hdr_main();
    return ret;
 }
 
@@ -994,6 +999,99 @@ static void lane_hdr_latch_capability(void)
    hdr_lane_end();
 }
 
+/* A driver whose init never asks for the HDR values has no HDR path:
+ * nothing restarts it, brightness is still kept, and the mode wanted
+ * meanwhile is taken by the next init that asks */
+static void lane_hdr_no_hdr_path(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+#ifdef HAVE_VIDEO_WINDOWS
+   video_window_display_t displays[2];
+   int slot;
+#endif
+   unsigned before;
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 1;
+#ifdef HAVE_VIDEO_WINDOWS
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   displays[0].hdr_known = true;
+   displays[1].hdr_known = true;
+   displays[1].hdr       = true;
+   hdr_own(displays, 2, 0);
+#endif
+   harness_hdr_path = false;
+   hdr_restart();
+   before = inits;
+
+#ifdef HAVE_VIDEO_WINDOWS
+   slot = video_driver_hdr_display_slot(settings, "Built-in Screen",
+         displays, 2, true);
+   CHECK(slot >= 0, "fixture: no HDR slot for Built-in Screen");
+   if (slot >= 0)
+   {
+      settings->uints.video_hdr_display_mode[slot] =
+         VIDEO_HDR_DISPLAY_MODE_SCRGB;
+      CHECK(!video_driver_hdr_main_update(),
+            "without an HDR path a display's own mode must not ask"
+            " for a restart");
+      settings->uints.video_hdr_display_mode[slot] =
+         VIDEO_HDR_DISPLAY_MODE_DEFAULT;
+   }
+   slot = video_driver_hdr_display_slot(settings, "DP-2",
+         displays, 2, true);
+   CHECK(slot >= 0, "fixture: no HDR slot for DP-2");
+   if (slot >= 0)
+      settings->uints.video_hdr_display_mode[slot] =
+         VIDEO_HDR_DISPLAY_MODE_OFF;
+   hdr_own(displays, 2, 1);
+   CHECK(!video_driver_hdr_main_update(),
+         "without an HDR path a move to a display of another mode must"
+         " not ask for a restart");
+   hdr_own(displays, 2, 0);
+   CHECK(!video_driver_hdr_main_update(),
+         "nor the move back");
+   displays[0].hdr = true;
+   hdr_own(displays, 2, 0);
+   CHECK(!video_driver_hdr_main_update(),
+         "without an HDR path a display turning HDR must not ask for"
+         " a restart");
+   displays[0].hdr = false;
+   hdr_own(displays, 2, 0);
+   video_driver_publish_window_displays(NULL, 0);
+#endif
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   video_driver_hdr_main_update();
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   CHECK(!video_driver_hdr_main_update(),
+         "without an HDR path SDR found HDR must not ask for a restart");
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 0) == 0,
+         "without an HDR path Video > HDR's mode must not restart");
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, 333.0f) == 0
+         && hdr_paper_pokes == 1 && hdr_paper_poked == 333.0f
+         && video_st->hdr_main.paper_white_nits == 333.0f,
+         "without an HDR path brightness must still be kept: %u pokes,"
+         " %.1f poked, %.1f kept", hdr_paper_pokes, hdr_paper_poked,
+         video_st->hdr_main.paper_white_nits);
+   CHECK(inits == before,
+         "a driver without an HDR path must not be restarted, got %u",
+         inits - before);
+
+   harness_hdr_path = true;
+   CHECK(hdr_restart() == 1, "the restart must init video once");
+   CHECK(video_driver_hdr_main()->mode == 0,
+         "a driver that asks must be given the mode wanted meanwhile,"
+         " got %u", video_driver_hdr_main()->mode);
+   CHECK(!video_driver_hdr_main_update(),
+         "a mode the driver has must not ask again");
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 1) == 1,
+         "with an HDR path Video > HDR's mode must restart once");
+   hdr_lane_end();
+}
+
 static void lane_input_restart_scope(void)
 {
    rarch_setting_t *s = menu_setting_find_enum(
@@ -1766,6 +1864,7 @@ int main(int argc, char *argv[])
    lane_hdr_list_over_latch();
 #endif
    lane_hdr_latch_capability();
+   lane_hdr_no_hdr_path();
    lane_input_restart_scope();
    lane_font_fallback();
    lane_minimum_audio_latency();

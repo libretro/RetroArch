@@ -2404,6 +2404,8 @@ typedef struct
     * frames hold the mode; app thread */
    video_hdr_values_t hdr_main;
    unsigned hdr_main_cap;
+   /* Set where the driver asked for hdr_main: it has an HDR path */
+   retro_atomic_int_t hdr_main_read;
    bool hdr_main_set;
    bool hdr_main_held;
 } video_driver_state_t;
@@ -3345,16 +3347,17 @@ int video_driver_hdr_display_slot(settings_t *settings, const char *key,
 /* The main window's values as its driver was given them, set on the app
  * thread. The mode is fixed for a driver's lifetime (only
  * video_driver_hdr_main_adopt() writes it); the video thread reads the
- * brightness only at driver init, while the app thread waits */
+ * brightness only at driver init, while the app thread waits. A call
+ * records that the running driver has an HDR path */
 const video_hdr_values_t *video_driver_hdr_main(void);
 
 /* App thread: the main window's values, as a driver init takes them */
 void video_driver_hdr_main_adopt(void);
 
 /* App thread: brightness goes to the running driver at once; true
- * where the mode or the display's HDR capability changed, for the
- * caller to restart video with CMD_EVENT_REINIT and
- * DRIVER_VIDEO_AND_INPUT_MASK */
+ * where the mode or the display's HDR capability changed and the
+ * driver has an HDR path, for the caller to restart video with
+ * CMD_EVENT_REINIT and DRIVER_VIDEO_AND_INPUT_MASK */
 bool video_driver_hdr_main_update(void);
 
 /* Any thread: what the main window's display was found to show, a
