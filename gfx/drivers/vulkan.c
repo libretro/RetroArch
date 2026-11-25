@@ -444,6 +444,7 @@ struct vk_window
    void *surface;      /* native.surface the output was made from */
    unsigned dims;      /* native.dims the output was made at */
    unsigned passes_freed; /* views.passes_freed the output was made at */
+   unsigned hdr_wanted; /* the HDR mode the output was made for */
    uint8_t flags;      /* VK_WINDOW_FLAG_* */
 };
 #endif
@@ -595,6 +596,10 @@ typedef struct vk
       /* This frame: views an up window with no free image shows,
        * copied all the same for a later repeat */
       unsigned copy;
+#ifdef VULKAN_HDR_SWAPCHAIN
+      /* What video_driver_set_window_hdr_seen() was last told */
+      bool hdr_seen;
+#endif
    } windows;
 #endif
 #ifdef HAVE_OPENXR
@@ -13333,21 +13338,23 @@ static VkRenderPass vulkan_window_pass_for(void *data, VkFormat format)
    return vulkan_views_target_pass((vk_t*)data, format, true);
 }
 
-/* @win's output was made for another surface, or its framebuffers for
- * a pass a swapchain rebuild destroyed, which a new pass's equal handle
- * does not show */
+/* @win's output was made for another surface or HDR mode, or its
+ * framebuffers for a pass a swapchain rebuild destroyed, which a new
+ * pass's equal handle does not show */
 static bool vulkan_window_output_stale(const vk_t *vk,
-      const struct vk_window *win)
+      const struct vk_window *win, unsigned wanted)
 {
    return win->surface != win->native.surface
+      || win->hdr_wanted != wanted
       || win->passes_freed != vk->views.passes_freed;
 }
 
-/* @win's output for the surface it has now: made the first time,
- * remade for a new surface or format, resized for new dims. 1 when it
- * may draw, 0 not this frame, -1 when it can't be made or kept. */
+/* @win's output for the surface it has now, in HDR mode @wanted where
+ * the surface lists it: made the first time, remade for a new surface,
+ * format or mode, resized for new dims. 1 when it may draw, 0 not this
+ * frame, -1 when it can't be made or kept. */
 static int vulkan_window_output(vk_t *vk, struct vk_window *win,
-      const video_frame_info_t *video_info)
+      const video_frame_info_t *video_info, unsigned wanted)
 {
    vulkan_output_t *out = &win->output;
 
@@ -13358,7 +13365,7 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
       win->flags &= ~(VK_WINDOW_FLAG_DROP | VK_WINDOW_FLAG_OUTPUT);
    }
    if (     (win->flags & VK_WINDOW_FLAG_OUTPUT)
-         && vulkan_window_output_stale(vk, win))
+         && vulkan_window_output_stale(vk, win, wanted))
    {
       win->flags |= VK_WINDOW_FLAG_DROP;
       vulkan_output_retire(out);
@@ -13381,10 +13388,14 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
       out->pass_for     = vulkan_window_pass_for;
       out->pass_data    = vk;
       out->sdr_10bit    = vk->context->swapchain_settings.bit_depth == 2;
+#ifdef VULKAN_HDR_SWAPCHAIN
+      out->hdr_mode_wanted = wanted;
+#endif
       win->flags       |= VK_WINDOW_FLAG_OUTPUT;
       win->surface      = win->native.surface;
       win->dims         = win->native.dims;
       win->passes_freed = vk->views.passes_freed;
+      win->hdr_wanted   = wanted;
       return vulkan_output_create(out, vk->context,
             VULKAN_CTX_DATA_FROM_CONTEXT(vk->context)->wsi_type,
             win->native.display, win->native.surface, win->native.dims)
@@ -13397,10 +13408,12 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
 }
 
 /* A window's buffers (video_window_native_t): what vulkan_output_pick()
- * picks by, so one value is one pick on one surface; never 0, nor a
- * multiple of 8, which are a GL context's */
-static unsigned vulkan_window_buffers(const vk_t *vk)
+ * picks by, with the HDR mode @wanted, so one value is one pick on one
+ * surface; odd, so never 0 nor a multiple of 8, which are a GL
+ * context's */
+static unsigned vulkan_window_buffers(const vk_t *vk, unsigned wanted)
 {
+   unsigned pick;
    const vulkan_context_t *ctx = vk->context;
    unsigned space              = 0; /* SDR, HDR10, scRGB */
 #ifdef VULKAN_HDR_SWAPCHAIN
@@ -13408,9 +13421,50 @@ static unsigned vulkan_window_buffers(const vk_t *vk)
       space = (ctx->swapchain_colour_space
             == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) ? 2 : 1;
 #endif
-   return 1 + ((unsigned)ctx->swapchain_format * 4 + space) * 2
-      + (space && ctx->swapchain_settings.bit_depth == 2);
+   pick = ((unsigned)ctx->swapchain_format * 3 + space) * 3 + wanted;
+   return 1 + (pick * 2
+         + (space && ctx->swapchain_settings.bit_depth == 2)) * 2;
 }
+
+/* The HDR mode window @w's display asks for, by @f; without @f what
+ * its output was made for */
+static unsigned vulkan_window_wanted(const vk_t *vk,
+      const video_windows_frame_t *f, unsigned w)
+{
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (f)
+      return video_windows_held_hdr_values(f, &vk->windows.held, w)->mode;
+   return vk->windows.win[w].hdr_wanted;
+#else
+   (void)vk;
+   (void)f;
+   (void)w;
+   return 0;
+#endif
+}
+
+#ifdef VULKAN_HDR_SWAPCHAIN
+/* Tells the menu whether any window's surface lists an HDR pair, each
+ * time that changes */
+static void vulkan_windows_hdr_seen(vk_t *vk)
+{
+   unsigned w;
+   bool seen = false;
+   if (!vk->windows.held.live && !vk->windows.hdr_seen)
+      return;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (     (vk->windows.held.live & (1u << w))
+            && (vk->windows.win[w].flags & VK_WINDOW_FLAG_OUTPUT)
+            && !(vk->windows.win[w].flags & VK_WINDOW_FLAG_CLOSE)
+            && vk->windows.win[w].output.hdr_listed)
+         seen = true;
+   if (seen != vk->windows.hdr_seen)
+   {
+      vk->windows.hdr_seen = seen;
+      video_driver_set_window_hdr_seen(seen);
+   }
+}
+#endif
 
 /* The windows' part of a frame, before its views are settled: each one
  * made or let go of, polled, and given an output and a free image.
@@ -13445,10 +13499,10 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
    {
       unsigned count;
       video_window_event_t events[VK_WINDOW_EVENTS];
-      unsigned buffers = vulkan_window_buffers(vk);
       for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
          if (vk->windows.held.live & (1u << w))
-            vk->windows.win[w].native.buffers = buffers;
+            vk->windows.win[w].native.buffers = vulkan_window_buffers(vk,
+                  vulkan_window_wanted(vk, f, w));
       count = ctx->poll(vk->ctx_data, events, VK_WINDOW_EVENTS);
       for (i = 0; i < count; i++)
       {
@@ -13491,7 +13545,12 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       if (retire & (1u << w))
          vulkan_window_retire(vk, w, false);
    if (!f)
+   {
+#ifdef VULKAN_HDR_SWAPCHAIN
+      vulkan_windows_hdr_seen(vk);
+#endif
       return;
+   }
    /* Marked after steps(), which clears the marks when this frame's
     * counts moved, so a closed window waits for the next one */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
@@ -13557,7 +13616,8 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
        * repeat keeps the last image unless the UI is drawn there */
       screens = views && f->window_screens[w]
          && (new_frame || f->window_ui[w]);
-      state   = vulkan_window_output(vk, win, video_info);
+      state   = vulkan_window_output(vk, win, video_info,
+            vulkan_window_wanted(vk, f, w));
       if (state > 0 && !screens && !f->window_ui[w])
          state = 0;
       /* Once a frame, not again from the BFI, sub-frame and swap
@@ -13655,6 +13715,9 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       }
       win->flags |= VK_WINDOW_FLAG_PREPARED;
    }
+#ifdef VULKAN_HDR_SWAPCHAIN
+   vulkan_windows_hdr_seen(vk);
+#endif
 }
 
 /* View @i, through @chain, out of the window that would draw it this

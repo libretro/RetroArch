@@ -596,8 +596,10 @@ static void gl_poll(android_ctx_data_t *gl)
    android_gfx_ctx_window_poll(gl, events, 4);
 }
 
-/* What Vulkan says of a swapchain in @format and @space */
-static unsigned vk_buffers(int format, int space, unsigned bit_depth)
+/* What Vulkan says of a swapchain in @format and @space, for a window
+ * wanting HDR mode @wanted */
+static unsigned vk_buffers(int format, int space, unsigned bit_depth,
+      unsigned wanted)
 {
    vk_t vk;
    vulkan_context_t ctx;
@@ -608,7 +610,7 @@ static unsigned vk_buffers(int format, int space, unsigned bit_depth)
    ctx.swapchain_colour_space    = space;
    ctx.swapchain_settings.bit_depth = bit_depth;
    vk.context                    = &ctx;
-   return vulkan_window_buffers(&vk);
+   return vulkan_window_buffers(&vk, wanted);
 }
 
 /* Shown by GL context @gl, kept, then taken by a Vulkan renderer
@@ -639,16 +641,16 @@ static void test_renderer_switch(void)
    static android_ctx_data_t gl, next_gl;
    ANativeWindow a, b;
    video_window_native_t taken;
-   unsigned i, s, depth;
+   unsigned i, s, depth, wanted;
    unsigned display = 0;
    unsigned vulkan  = 0;
    unsigned said    = 0;
    unsigned scrgb   = vk_buffers(VK_FORMAT_R16G16B16A16_SFLOAT,
-         VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, 0);
+         VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, 0, 2);
    unsigned hdr10   = vk_buffers(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
-         VK_COLOR_SPACE_HDR10_ST2084_EXT, 2);
+         VK_COLOR_SPACE_HDR10_ST2084_EXT, 2, 1);
    unsigned sdr     = vk_buffers(VK_FORMAT_R8G8B8A8_UNORM,
-         VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, 0);
+         VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, 0, 0);
    int gen_b;
 
    /* GL's kinds are multiples of 8 and Vulkan's never, in any format:
@@ -656,9 +658,11 @@ static void test_renderer_switch(void)
    for (i = 0; i < 256; i++)
       for (s = 0; s < 3; s++)
          for (depth = 0; depth < 3; depth++)
-            if (vk_buffers((int)i, spaces[s], depth) % 8)
-               vulkan++;
-   CHECK(vulkan == 256 * 3 * 3, "no kind of Vulkan's is a multiple of 8");
+            for (wanted = 0; wanted < 3; wanted++)
+               if (vk_buffers((int)i, spaces[s], depth, wanted) % 8)
+                  vulkan++;
+   CHECK(vulkan == 256 * 3 * 3 * 3,
+         "no kind of Vulkan's is a multiple of 8");
    for (i = 0; i < sizeof(gl_formats) / sizeof(gl_formats[0]); i++)
    {
       gl.format = gl_formats[i];

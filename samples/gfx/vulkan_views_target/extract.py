@@ -14,7 +14,7 @@ shared = (root / 'gfx/video_views_draw.h').read_text()
 def function(source, name):
     masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
                     lambda m: ' ' * len(m[0]), source, flags=re.S)
-    match = re.search(r'static (?:bool|void|VkRenderPass|VkPipeline) '
+    match = re.search(r'static (?:bool|void|unsigned|VkRenderPass|VkPipeline) '
                       + re.escape(name)
                       + r'\([^;]*?\)\s*\{', masked)
     if not match:
@@ -37,7 +37,7 @@ parts = [function(driver, name) for name in
           'vulkan_views_target_stock', 'vulkan_views_target_hdr',
           'vulkan_views_target_stock_hdr',
           'vulkan_views_targets_free', 'vulkan_window_encodes',
-          'vulkan_window_output_stale')]
+          'vulkan_window_output_stale', 'vulkan_window_buffers')]
 for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
              'VV_TARGET_RETIRE'):
     match = re.search(r'^#define ' + name + r'(?:\(|\s).*$', driver, re.M)

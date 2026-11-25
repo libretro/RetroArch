@@ -4242,16 +4242,36 @@ static bool vulkan_output_release(vulkan_output_t *output)
    return true;
 }
 
+#ifdef VULKAN_HDR_SWAPCHAIN
+/* VULKAN_OUTPUT_LISTS_HDR10 for an HDR10 pair in either 10-bit format,
+ * VULKAN_OUTPUT_LISTS_SCRGB for scRGB's, 0 for any other */
+static uint8_t vulkan_output_hdr_pair(const VkSurfaceFormatKHR *format)
+{
+   if (     format->colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT
+         && vulkan_is_hdr10_format(format->format))
+      return VULKAN_OUTPUT_LISTS_HDR10;
+   if (     format->colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
+         && format->format     == VK_FORMAT_R16G16B16A16_SFLOAT)
+      return VULKAN_OUTPUT_LISTS_SCRGB;
+   return 0;
+}
+#endif
+
 /* The pair a second output is made in: the owner's format in sRGB, so
  * its render pass and the chains' pipelines draw there too; with HDR
- * output, the owner's own pair where the surface lists it, else SDR by
- * the main window's own rule. */
+ * output, the HDR mode wanted, else the other one, where the surface
+ * lists it (HDR10 in the owner's format where both 10-bit ones are),
+ * else SDR by the main window's own rule. */
 static bool vulkan_output_pick(const vulkan_output_t *output,
       const VkSurfaceFormatKHR *formats, uint32_t count,
       VkSurfaceFormatKHR *picked)
 {
    uint32_t i;
    int sdr8;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   unsigned mode;
+   int hdr                     = -1;
+#endif
    const vulkan_context_t *ctx = output->owner;
    /* The surface takes any format */
    bool any                    =    count == 1
@@ -4271,13 +4291,19 @@ static bool vulkan_output_pick(const vulkan_output_t *output,
    }
 
 #ifdef VULKAN_HDR_SWAPCHAIN
-   for (i = 0; i < count; i++)
-      if (     formats[i].format     == ctx->swapchain_format
-            && formats[i].colorSpace == ctx->swapchain_colour_space)
-      {
-         *picked = formats[i];
-         return true;
-      }
+   mode = vulkan_hdr_surface_mode(output->hdr_mode_wanted,
+         (output->hdr_listed & VULKAN_OUTPUT_LISTS_HDR10) != 0,
+         (output->hdr_listed & VULKAN_OUTPUT_LISTS_SCRGB) != 0);
+   for (i = 0; i < count && mode; i++)
+      if (     vulkan_output_hdr_pair(&formats[i]) == (mode == 1
+               ? VULKAN_OUTPUT_LISTS_HDR10 : VULKAN_OUTPUT_LISTS_SCRGB)
+            && (hdr < 0 || formats[i].format == ctx->swapchain_format))
+         hdr = (int)i;
+   if (hdr >= 0)
+   {
+      *picked = formats[hdr];
+      return true;
+   }
 #endif
 
    if (output->sdr_10bit)
@@ -4376,6 +4402,11 @@ bool vulkan_output_resize(vulkan_output_t *output, unsigned dims)
    count = sizeof(formats) / sizeof(formats[0]);
    vkGetPhysicalDeviceSurfaceFormatsKHR(ctx->gpu, output->surface,
          &count, formats);
+#ifdef VULKAN_HDR_SWAPCHAIN
+   output->hdr_listed = 0;
+   for (i = 0; i < count; i++)
+      output->hdr_listed |= vulkan_output_hdr_pair(&formats[i]);
+#endif
    if (!vulkan_output_pick(output, formats, count, &picked))
    {
       RARCH_ERR("[Vulkan] A second output's surface has no SDR format "
