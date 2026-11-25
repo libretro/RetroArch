@@ -29,8 +29,11 @@ The scrgb-only cases run on a surface with scRGB and no HDR10
 (FAKE_HDR_SCRGB_ONLY=1: the layer stands an FP16 swapchain in front of
 the real one), asking HDR10 or scRGB; hdr10-only-scrgb-menu asks scRGB
 on the HDR10 surface. Each must come up in the encoding its surface
-offers, warn when that is not the one asked, and run every HDR pass in
-it. The -pq cases have the core send HDR10 PQ (HDR_UI_CORE_PQ=1).
+offers, warn once when that is not the one asked, and run every HDR
+pass in it. The -pq cases have the core send HDR10 PQ (HDR_UI_CORE_PQ=1).
+scrgb-only-hdr10-rebuilt has every 20th present report suboptimal
+(FAKE_HDR_SUBOPTIMAL_EVERY), so the swapchain is rebuilt with the same
+outcome; the warning must still be logged once.
 
 usage: run.py --retroarch ./retroarch --log-dir DIR [--only REGEX]
 Needs Xvfb, lavapipe (VK_DRIVER_FILES is set to it when it is found)
@@ -116,6 +119,8 @@ CASES = [
      'scrgb', {}),
     ('scrgb-only-scrgb-pq', False, {'video_hdr_mode': '2'}, False, False,
      'scrgb', {'HDR_UI_CORE_PQ': '1'}),
+    ('scrgb-only-hdr10-rebuilt', False, {}, False, False, 'scrgb',
+     {'FAKE_HDR_SUBOPTIMAL_EVERY': '20'}),
 ]
 
 # Per surface: the swapchain the driver must report, the HDR pass
@@ -314,10 +319,15 @@ def run_case(exe, d, core, display, name, preset, settings, menu, ui,
     for kind, mode in sorted(set(passes)):
         if int(mode) not in modes:
             errors.append('HDR %s pass in mode %s on %s' % (kind, mode, want))
-    if asked in MODE_NAMES and MODE_NAMES[asked] != want \
-            and FALLBACK_WARN % (MODE_NAMES[asked], want) not in text:
-        errors.append('no warning that %s fell back to %s'
-                      % (MODE_NAMES[asked], want))
+    if asked in MODE_NAMES and MODE_NAMES[asked] != want:
+        warned = text.count(FALLBACK_WARN % (MODE_NAMES[asked], want))
+        if warned != 1:
+            errors.append('the warning that %s fell back to %s logged %d '
+                          'times, not once'
+                          % (MODE_NAMES[asked], want, warned))
+    if 'FAKE_HDR_SUBOPTIMAL_EVERY' in case_env \
+            and text.count(layer_line) < 3:
+        errors.append('the swapchain was not rebuilt twice')
     # Newer layers leave out the "Validation Error: [ ID ]" head when the
     # message names its VUID, which it does in the spec URL a line on.
     lines = text.splitlines()

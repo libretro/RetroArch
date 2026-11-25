@@ -596,6 +596,8 @@ typedef struct gfx_ctx_vulkan_data
     * present; NULL otherwise. Used to signal SMPTE-2086 mastering-display
     * metadata to the compositor after (re)creating an HDR swapchain. */
    PFN_vkSetHdrMetadataEXT set_hdr_metadata;
+   /* The HDR fallback last warned of, (asked << 2) | made; 0 for none. */
+   uint8_t hdr_fallback_warned;
 #endif
 } gfx_ctx_vulkan_data_t;
 

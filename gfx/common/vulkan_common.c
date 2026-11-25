@@ -5597,9 +5597,14 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
             video_hdr_mode      = vulkan_hdr_surface_mode(asked,
                   (disp_flags & VIDEO_FLAG_HDR10_SUPPORT) != 0,
                   (disp_flags & VIDEO_FLAG_SCRGB_SUPPORT) != 0);
-            if ((asked == 1 || asked == 2) && video_hdr_mode != asked)
+            if (     (asked == 1 || asked == 2)
+                  && video_hdr_mode != asked
+                  && vk->hdr_fallback_warned != ((asked << 2) | video_hdr_mode))
+            {
+               vk->hdr_fallback_warned = (asked << 2) | video_hdr_mode;
                RARCH_WARN("[Vulkan] %s not available on this surface, using %s.\n",
                      mode_names[asked], mode_names[video_hdr_mode]);
+            }
          }
 
          if (video_hdr_mode > 0)
