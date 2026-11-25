@@ -16,7 +16,10 @@
 #ifndef __VIDEO_WINDOWS_H
 #define __VIDEO_WINDOWS_H
 
+#include <retro_inline.h>
+
 #include "video_views.h"
+#include "video_hdr_metadata.h"
 
 RETRO_BEGIN_DECLS
 
@@ -439,6 +442,15 @@ typedef struct video_windows_place_in
    bool switching;
 } video_windows_place_in_t;
 
+/* The listed displays' HDR values, by ordinal */
+typedef struct video_windows_hdr
+{
+   /* Ordinal n's at n - 1, for those in @listed */
+   video_hdr_values_t display[VIDEO_WINDOW_DISPLAYS_MAX];
+   /* The listed ordinals' VIDEO_WINDOWS_ORDINAL_BIT()s */
+   unsigned listed;
+} video_windows_hdr_t;
+
 /* Where the screens, the menu and the notifications go, by display
  * ordinal */
 typedef struct video_windows_route
@@ -478,6 +490,7 @@ typedef struct video_windows_route
    unsigned ui_window;
    /* Screens whose Display names a listed monitor */
    unsigned named;
+   video_windows_hdr_t hdr;
    /* The main window has nothing to show: the idle logo */
    bool logo;
    /* From video_windows_resolve(): @screens are those with a window of
@@ -607,7 +620,22 @@ typedef struct video_windows_frame
    bool stretch;
    bool scale_integer;
    bool swap_eyes;
+   /* The route's, and Video > HDR's: video_windows_hdr_values() */
+   video_windows_hdr_t hdr;
+   video_hdr_values_t hdr_unlisted;
 } video_windows_frame_t;
+
+/* The values for a window made on @frame's display @ordinal (held
+ * made[].monitor on monitors, the Presentation's display): that
+ * display's, else Video > HDR's (0, or one not listed). Any thread. */
+static INLINE const video_hdr_values_t *video_windows_hdr_values(
+      const video_windows_frame_t *frame, unsigned ordinal)
+{
+   if (     ordinal && ordinal <= VIDEO_WINDOW_DISPLAYS_MAX
+         && (frame->hdr.listed & VIDEO_WINDOWS_ORDINAL_BIT(ordinal)))
+      return &frame->hdr.display[ordinal - 1];
+   return &frame->hdr_unlisted;
+}
 
 /* Any thread; zero means the lifetime counter is exhausted. */
 unsigned video_driver_window_generation(void);
@@ -897,6 +925,21 @@ typedef struct video_windows_held
    /* Set by video_windows_steps(): live ids to update() this frame */
    unsigned update;
 } video_windows_held_t;
+
+/* Window @w's values by the display it was made on: the Presentation's,
+ * else on monitors held->made[w].monitor where known, else Video > HDR's.
+ * Any thread. */
+static INLINE const video_hdr_values_t *video_windows_held_hdr_values(
+      const video_windows_frame_t *frame,
+      const video_windows_held_t *held, unsigned w)
+{
+   unsigned ordinal = 0;
+   if (frame->display)
+      ordinal = held->display[w];
+   else if (held->made_known & (1u << w))
+      ordinal = held->made[w].monitor;
+   return video_windows_hdr_values(frame, ordinal);
+}
 
 /* @frame's ids with screens, UI layers or a keep, a bit an id: those
  * it wants a window for, or holds one for (a keep). Pure, any thread. */

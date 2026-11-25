@@ -7953,6 +7953,359 @@ static void test_window_redraw(void)
 #endif
 }
 
+static void hdr_window_slot(unsigned i, const char *name, unsigned mode,
+      float paper_white_nits, float menu_nits)
+{
+   settings_t *settings = config_get_ptr();
+   strlcpy(settings->arrays.video_hdr_display_name[i], name,
+         sizeof(settings->arrays.video_hdr_display_name[i]));
+   settings->uints.video_hdr_display_mode[i]              = mode;
+   settings->floats.video_hdr_display_paper_white_nits[i] = paper_white_nits;
+   settings->floats.video_hdr_display_menu_nits[i]        = menu_nits;
+}
+
+static bool hdr_values_are(const video_hdr_values_t *values, unsigned mode,
+      float paper_white_nits, float menu_nits)
+{
+   return values->mode == mode
+      && values->paper_white_nits == paper_white_nits
+      && values->menu_nits == menu_nits;
+}
+
+typedef struct hdr_test_saved
+{
+   char names[2][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   float papers[2];
+   float menus[2];
+   float paper;
+   float menu;
+   unsigned modes[2];
+   unsigned mode;
+} hdr_test_saved_t;
+
+/* Video > HDR at HDR10, 203 and 120 nits; it and slots 0 and 1 are put
+ * back by hdr_test_end() */
+static void hdr_test_begin(hdr_test_saved_t *saved)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   saved->mode  = settings->uints.video_hdr_mode;
+   saved->paper = settings->floats.video_hdr_paper_white_nits;
+   saved->menu  = settings->floats.video_hdr_menu_nits;
+   for (i = 0; i < 2; i++)
+   {
+      strlcpy(saved->names[i], settings->arrays.video_hdr_display_name[i],
+            sizeof(saved->names[i]));
+      saved->modes[i]  = settings->uints.video_hdr_display_mode[i];
+      saved->papers[i] =
+         settings->floats.video_hdr_display_paper_white_nits[i];
+      saved->menus[i]  = settings->floats.video_hdr_display_menu_nits[i];
+   }
+   settings->uints.video_hdr_mode              = 1;
+   settings->floats.video_hdr_paper_white_nits = 203.0f;
+   settings->floats.video_hdr_menu_nits        = 120.0f;
+}
+
+static void hdr_test_end(const hdr_test_saved_t *saved)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   settings->uints.video_hdr_mode              = saved->mode;
+   settings->floats.video_hdr_paper_white_nits = saved->paper;
+   settings->floats.video_hdr_menu_nits        = saved->menu;
+   for (i = 0; i < 2; i++)
+      hdr_window_slot(i, saved->names[i], saved->modes[i],
+            saved->papers[i], saved->menus[i]);
+}
+
+/* Each window has its display's values, its slot's over Video > HDR's;
+ * a window on no known display has Video > HDR's, never another
+ * display's */
+static void test_window_hdr_values(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_info_t info;
+#endif
+   hdr_test_saved_t saved;
+   video_window_display_t displays[2];
+   video_windows_held_t held;
+   settings_t *settings = config_get_ptr();
+   unsigned w;
+   hdr_test_begin(&saved);
+   hdr_window_slot(0, "RA-B", VIDEO_HDR_DISPLAY_MODE_SCRGB, 400.0f, 0.0f);
+   hdr_window_slot(1, "RA-A", VIDEO_HDR_DISPLAY_MODE_DEFAULT, 250.0f, 0.0f);
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "RA-A");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "RA-B");
+   displays[0].monitor = displays[1].monitor = true;
+   window_test_begin();
+   video_driver_publish_window_displays(displays, 2);
+   strlcpy(settings->arrays.video_screen_display[1], "RA-B",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(window_test_seen.settings[1].monitor == 2);
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            2, 400.0f, 120.0f));
+   strlcpy(settings->arrays.video_screen_display[1], "RA-A",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(window_test_seen.settings[1].monitor == 1);
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            1, 250.0f, 120.0f));
+   /* Auto with saved bounds: the platform picks the monitor */
+   settings->arrays.video_screen_display[1][0]    = '\0';
+   settings->uints.video_screen_window_pos[1]     = VIDEO_POS_PACK(0, 0);
+   settings->uints.video_screen_window_dims[1]    =
+      VIDEO_SCALE_PACK(640, 480);
+   settings->bools.video_screen_window_pos_set[1] = true;
+   window_test_run();
+   CHECK(window_test_seen.settings[1].monitor == 0);
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            1, 203.0f, 120.0f));
+   settings->bools.video_screen_window_pos_set[1] = false;
+   settings->uints.video_screen_window_dims[1]    = 0;
+   /* The display's mode Off */
+   settings->uints.video_hdr_display_mode[0] = VIDEO_HDR_DISPLAY_MODE_OFF;
+   strlcpy(settings->arrays.video_screen_display[1], "RA-B",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            0, 400.0f, 120.0f));
+   settings->uints.video_hdr_display_mode[0] = VIDEO_HDR_DISPLAY_MODE_SCRGB;
+   /* An override's paper white, as one loaded leaves it, reaches a
+    * display that has none of its own */
+   settings->floats.video_hdr_paper_white_nits           = 300.0f;
+   settings->floats.video_hdr_display_paper_white_nits[1] = 0.0f;
+   window_test_run();
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            2, 400.0f, 120.0f));
+   strlcpy(settings->arrays.video_screen_display[1], "RA-A",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            1, 300.0f, 120.0f));
+   settings->floats.video_hdr_paper_white_nits           = 203.0f;
+   settings->floats.video_hdr_display_paper_white_nits[1] = 250.0f;
+   /* RA-B unplugged: Game Screen 2's window is on RA-A */
+   video_driver_publish_window_displays(displays, 1);
+   strlcpy(settings->arrays.video_screen_display[1], "RA-B",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (window_test_seen.window_screens[w] & 2u)
+         break;
+   CHECK(w < RETRO_VIDEO_VIEWS_MAX);
+   if (w < RETRO_VIDEO_VIEWS_MAX)
+   {
+      CHECK(window_test_seen.settings[w].monitor == 1);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[w].monitor),
+               1, 250.0f, 120.0f));
+   }
+#ifdef HAVE_THREADS
+   /* A redraw shows the values last laid out, and new ones once a
+    * frame lays them out */
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+            2, 400.0f, 120.0f));
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_state_get_ptr()->thread_wrapper_active = false;
+      window_test_redraw(threaded, data);
+      CHECK(window_test_seen.settings[1].monitor == 2);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+               2, 400.0f, 120.0f));
+      settings->floats.video_hdr_display_paper_white_nits[0] = 600.0f;
+      window_test_redraw(threaded, data);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+               2, 400.0f, 120.0f));
+      window_test_run();
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+               2, 600.0f, 120.0f));
+      window_test_redraw(threaded, data);
+      CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               window_test_seen.settings[1].monitor),
+               2, 600.0f, 120.0f));
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+#endif
+   settings->arrays.video_screen_display[1][0] = '\0';
+   video_driver_publish_window_displays(NULL, 0);
+   window_test_run();
+   window_test_end();
+
+   /* Android: the Presentation on its display */
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Built-in Screen");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "Screen-2");
+   hdr_window_slot(0, "Screen-2", VIDEO_HDR_DISPLAY_MODE_DEFAULT,
+         500.0f, 0.0f);
+   window_test_begin();
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.settings[VIDEO_WINDOWS_PRESENTATION].monitor == 0);
+   CHECK(hdr_values_are(
+            video_windows_hdr_values(&window_test_seen,
+               window_test_seen.display),
+            1, 500.0f, 120.0f));
+   /* The renderer's read: by the display it was made on, no monitor */
+   memset(&held, 0, sizeof(held));
+   held.display[VIDEO_WINDOWS_PRESENTATION] = window_test_seen.display;
+   CHECK(hdr_values_are(video_windows_held_hdr_values(&window_test_seen,
+               &held, VIDEO_WINDOWS_PRESENTATION), 1, 500.0f, 120.0f));
+#ifdef HAVE_THREADS
+   /* Placement keeps its route; a brightness edit alone still
+    * publishes it for a redraw */
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_state_get_ptr()->thread_wrapper_active = false;
+      settings->floats.video_hdr_display_paper_white_nits[0] = 650.0f;
+      window_test_run();
+      window_test_redraw(threaded, data);
+      CHECK(window_test_seen.display == 2);
+      CHECK(hdr_values_are(
+               video_windows_hdr_values(&window_test_seen,
+                  window_test_seen.display),
+               1, 650.0f, 120.0f));
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+#endif
+   video_driver_publish_window_displays(NULL, 0);
+   window_test_run();
+   window_test_end();
+
+   hdr_test_end(&saved);
+}
+
+/* An Auto window stays on the monitor it was made on when its target
+ * moves (the main window dragged onto that monitor, or another one
+ * plugged in), and keeps that monitor's values */
+static void test_window_hdr_sticky(void)
+{
+   hdr_test_saved_t saved;
+   video_window_display_t displays[2];
+   video_windows_held_t held;
+   unsigned retire, create;
+   hdr_test_begin(&saved);
+   hdr_window_slot(0, "RA-A", VIDEO_HDR_DISPLAY_MODE_OFF, 250.0f, 0.0f);
+   hdr_window_slot(1, "RA-B", VIDEO_HDR_DISPLAY_MODE_HDR10, 400.0f, 0.0f);
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "RA-A");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "RA-B");
+   displays[0].monitor = displays[1].monitor = true;
+   window_test_begin();
+   memset(&held, 0, sizeof(held));
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   video_windows_steps(&held, &window_test_seen, &retire, &create);
+   CHECK(create == 2u);
+   held.live |= create;
+   CHECK(held.made[1].monitor == 2);
+   CHECK(hdr_values_are(video_windows_held_hdr_values(&window_test_seen,
+               &held, 1), 1, 400.0f, 120.0f));
+   /* The main window dragged onto RA-B */
+   displays[0].own = false;
+   displays[1].own = true;
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   CHECK(window_test_seen.settings[1].monitor == 1);
+   video_windows_steps(&held, &window_test_seen, &retire, &create);
+   CHECK(!retire && !create);
+   CHECK(held.made[1].monitor == 2);
+   CHECK(hdr_values_are(video_windows_held_hdr_values(&window_test_seen,
+               &held, 1), 1, 400.0f, 120.0f));
+   /* RA-A alone, then RA-B plugged in */
+   memset(&held, 0, sizeof(held));
+   displays[0].own = true;
+   displays[1].own = false;
+   video_driver_publish_window_displays(displays, 1);
+   window_test_run();
+   video_windows_steps(&held, &window_test_seen, &retire, &create);
+   CHECK(create == 2u);
+   held.live |= create;
+   CHECK(held.made[1].monitor == 1);
+   CHECK(hdr_values_are(video_windows_held_hdr_values(&window_test_seen,
+               &held, 1), 0, 250.0f, 120.0f));
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   CHECK(window_test_seen.settings[1].monitor == 2);
+   video_windows_steps(&held, &window_test_seen, &retire, &create);
+   CHECK(!retire && !create);
+   CHECK(held.made[1].monitor == 1);
+   CHECK(hdr_values_are(video_windows_held_hdr_values(&window_test_seen,
+               &held, 1), 0, 250.0f, 120.0f));
+   video_driver_publish_window_displays(NULL, 0);
+   window_test_run();
+   window_test_end();
+   hdr_test_end(&saved);
+}
+
+/* By ordinal, whatever the list's order; Video > HDR's for 0, for an
+ * ordinal not listed and for one past the list's limit */
+static void test_window_hdr_ordinals(void)
+{
+   hdr_test_saved_t saved;
+   video_window_display_t displays[2];
+   hdr_test_begin(&saved);
+   hdr_window_slot(0, "RA-B", VIDEO_HDR_DISPLAY_MODE_SCRGB, 400.0f, 0.0f);
+   hdr_window_slot(1, "RA-A", VIDEO_HDR_DISPLAY_MODE_DEFAULT, 250.0f, 0.0f);
+   window_test_display(&displays[0], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "RA-A");
+   window_test_display(&displays[1], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "RA-B");
+   displays[0].monitor = displays[1].monitor = true;
+   window_test_begin();
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   CHECK(window_test_seen.settings[1].monitor == 1);
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 1),
+            2, 400.0f, 120.0f));
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 2),
+            1, 250.0f, 120.0f));
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 0),
+            1, 203.0f, 120.0f));
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen, 3),
+            1, 203.0f, 120.0f));
+   CHECK(hdr_values_are(video_windows_hdr_values(&window_test_seen,
+               VIDEO_WINDOW_DISPLAYS_MAX + 1), 1, 203.0f, 120.0f));
+   video_driver_publish_window_displays(NULL, 0);
+   window_test_run();
+   window_test_end();
+   hdr_test_end(&saved);
+}
+
 #ifdef HAVE_THREADS
 /* The ids a renderer makes for the frame it was just handed, stepping
  * its windows as gl2 and vulkan do */
@@ -9751,6 +10104,9 @@ int main(int argc, char **argv)
    test_window_layout();
    test_window_frame();
    test_window_monitors_frame();
+   test_window_hdr_values();
+   test_window_hdr_sticky();
+   test_window_hdr_ordinals();
    test_window_fullscreen_hotkey();
    test_window_bounds_saved();
    test_window_bounds_edit();
