@@ -4698,6 +4698,9 @@ static void test_images_get(void)
    images_test_fill(&buf, 0x11);
    CHECK(!images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_RGB565));
    CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 2, 48, 32,
+            RETRO_VIDEO_SCREEN_FORMAT_ARGB8888));
+   CHECK(images_test_untouched_buf(&buf));
    CHECK(!images_test_get(&buf, 2, 513, 32, RETRO_PIXEL_FORMAT_XRGB8888));
    CHECK(images_test_untouched_buf(&buf));
    CHECK(!images_test_get(&buf, 2, 48, 0, RETRO_PIXEL_FORMAT_XRGB8888));
@@ -5741,6 +5744,11 @@ static void test_images_left_out(void)
    video_st->views_images = false;
    CHECK(images_test_hand(screens_test_dsi_pixels, 2)
          && images_test_left_out == 0x4);
+   /* A new size under the held serial is refused all the same */
+   images_test_picture(screens_test_dsi_pixels, 1);
+   images_test_image.width = 24;
+   images_test_image.pitch = 24 * sizeof(uint32_t);
+   CHECK(!images_test_set() && images_test_left_out == 0xA5A5A5A5);
    video_st->views_images = true;
    CHECK(images_test_hand(NULL, 2) && images_test_left_out == 0x4);
    CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
@@ -5825,15 +5833,36 @@ static void test_images_lend_open(void)
    window_test_end();
 }
 
+static char layer_test_log_path[2048];
+
+/* How many times the log file holds @text */
+static unsigned layer_test_logged(const char *text)
+{
+   void *buf     = NULL;
+   int64_t len   = 0;
+   int64_t n     = (int64_t)strlen(text);
+   unsigned hits = 0;
+   int64_t i;
+   if (filestream_read_file(layer_test_log_path, &buf, &len))
+      for (i = 0; i + n <= len; i++)
+         if (!memcmp((const char*)buf + i, text, (size_t)n))
+            hits++;
+   free(buf);
+   return hits;
+}
+
 /* The same image map every frame while IMAGES is unset: accepted and
- * left out each time, stored once, nothing taken (Review Focus 2) */
+ * left out each time, stored and logged once, nothing taken */
 static void test_images_left_out_every_frame(void)
 {
    video_views_map_t kept;
    video_driver_state_t *video_st = video_state_get_ptr();
+   bool verbose                   = verbosity_is_enabled();
    unsigned n;
    images_test_frames_begin();
    video_st->views_images = false;
+   retro_main_log_file_init(layer_test_log_path, false);
+   verbosity_enable();
    for (n = 0; n < 60; n++)
    {
       CHECK(images_test_hand(screens_test_dsi_pixels, 1)
@@ -5844,6 +5873,10 @@ static void test_images_left_out_every_frame(void)
       window_test_run();
       CHECK(!screens_test_image_placed(2, 0));
    }
+   if (!verbose)
+      verbosity_disable();
+   retro_main_log_file_deinit();
+   CHECK(layer_test_logged("View map:") == 1);
    CHECK(!images_test_tex_calls());
    video_st->views_images = true;
    CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
@@ -5882,11 +5915,11 @@ static void test_screens_left_out_repeat_frame(void)
    window_test_end();
 }
 
-static char layer_test_log_path[2048];
+static unsigned layer_test_blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
 
-/* images_test_set()'s map plus "Gel", screen 3: a MULTIPLY LAYER on Top,
- * or SHOWN without @layer, drawn from @gel or with NULL from a view of
- * its own */
+/* images_test_set()'s map plus "Gel", screen 3: a layer_test_blend LAYER
+ * on Top, or SHOWN without @layer, drawn from @gel or with NULL from a
+ * view of its own */
 static bool layer_test_set(const struct retro_video_screen_image *gel,
       bool layer)
 {
@@ -5902,7 +5935,7 @@ static bool layer_test_set(const struct retro_video_screen_image *gel,
    if (layer)
    {
       screens[3].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
-      screens[3].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+      screens[3].blend = layer_test_blend;
       screens[3].z     = 1;
    }
    if (!gel)
@@ -5941,22 +5974,6 @@ static void layer_test_out(const video_views_rect_t *top)
             VIDEO_WINDOW_DISPLAY_OFF));
    CHECK(!screens_test_image_placed(3, 0) && !layer_test_view_placed(2));
    CHECK(now && now->dst.pos == top->pos && now->dst.dims == top->dims);
-}
-
-/* How many times the log file holds @text */
-static unsigned layer_test_logged(const char *text)
-{
-   void *buf     = NULL;
-   int64_t len   = 0;
-   int64_t n     = (int64_t)strlen(text);
-   unsigned hits = 0;
-   int64_t i;
-   if (filestream_read_file(layer_test_log_path, &buf, &len))
-      for (i = 0; i + n <= len; i++)
-         if (!memcmp((const char*)buf + i, text, (size_t)n))
-            hits++;
-   free(buf);
-   return hits;
 }
 
 /* A LAYER is left out on every frame and NULL refresh, whatever it is
@@ -6052,6 +6069,27 @@ static void test_screens_layer_left_out(void)
    CHECK(layer_test_logged("Screen 3 layer: blend 2, z 1, "
             "rect 0.000 0.000 0.000 0.000.") == 1);
    CHECK(layer_test_logged("Screen 3 layer:") == 1);
+
+   /* A blend past the status flags */
+   gel.format       = RETRO_PIXEL_FORMAT_XRGB8888;
+   gel.serial       = 3;
+   layer_test_blend = 40;
+   CHECK(layer_test_set(&gel, true) && images_test_left_out == 0x8);
+   layer_test_blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   window_test_end();
+}
+
+/* An image screen has no view but a headset quad, so headset rows */
+static void test_xr_menu_image_screen(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   window_test_run();
+   menu_st->video_screen_selected = 1;
+   menu_action("video_screen_selected", MENU_ACTION_RIGHT);
+   CHECK(menu_st->video_screen_selected == 2u);
    window_test_end();
 }
 
@@ -6151,6 +6189,45 @@ static void test_screens_upright_turned(void)
    CHECK(video_st->views_core.blank == 0x2);
 
    CHECK(upright_test_set(false) && !images_test_left_out);
+   runloop_st->system.rotation = core_rotation;
+   window_test_end();
+}
+
+/* The user's Off under a turned core: Top hidden with no bit of its own,
+ * beside UPRIGHT Bottom's */
+static void test_screens_user_off_turned(void)
+{
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned core_rotation         = runloop_st->system.rotation;
+   images_test_frames_begin();
+   images_test_picture(screens_test_dsi_pixels, 1);
+   strlcpy(settings->arrays.video_screen_display[0],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[0]));
+
+   runloop_st->system.rotation = 1;
+   CHECK(upright_test_set(false) && images_test_left_out == 0x2);
+   CHECK(!video_st->views.rules_out);
+   window_test_run();
+   CHECK(video_st->views_core.left_out == 0x7);
+   CHECK(!window_test_seen_views.rules_out && !window_test_seen_placed);
+
+   /* Bottom and the VMU over it */
+   runloop_st->system.rotation = 0;
+   window_test_run();
+   CHECK(images_test_left_out == 0x2);
+   CHECK(video_st->views_core.left_out == 0x1);
+   CHECK(window_test_seen_placed == 2 && !layer_test_view_placed(0));
+   CHECK(layer_test_view_placed(1) && screens_test_image_placed(2, 0) == 1);
+
+   CHECK(upright_test_set(false) && !images_test_left_out);
+   window_test_run();
+   CHECK(video_st->views_core.left_out == 0x1);
+   CHECK(window_test_seen_placed == 2 && !layer_test_view_placed(0));
+
+   settings->arrays.video_screen_display[0][0] = '\0';
    runloop_st->system.rotation = core_rotation;
    window_test_end();
 }
@@ -14397,7 +14474,9 @@ int main(int argc, char **argv)
    test_images_left_out_every_frame();
    test_screens_left_out_repeat_frame();
    test_screens_layer_left_out();
+   test_xr_menu_image_screen();
    test_screens_upright_turned();
+   test_screens_user_off_turned();
    test_screens_image_turned();
    test_screens_rotation_with_map();
    test_window_image_frame();
