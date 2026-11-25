@@ -5621,6 +5621,24 @@ static VIDEO_NOINLINE void video_driver_blank_unused(
 }
 #endif
 
+/* Each listed display's values into zeroed @hdr, by ordinal */
+static void video_driver_windows_hdr(const settings_t *settings,
+      const video_window_display_t *list, unsigned count,
+      video_windows_hdr_t *hdr)
+{
+   unsigned i;
+   for (i = 0; i < count && i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+   {
+      char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      unsigned n = list[i].ordinal;
+      if (!n || n > VIDEO_WINDOW_DISPLAYS_MAX)
+         continue;
+      video_windows_display_key(list, i, key, sizeof(key));
+      video_driver_hdr_resolve(settings, key, &hdr->display[n - 1]);
+      hdr->listed |= VIDEO_WINDOWS_ORDINAL_BIT(n);
+   }
+}
+
 /* This frame's windows, with or without content views, or NULL while
  * they are off or the driver has none; @now is the frame's clock
  * sample. Not inlined: the frame's stack has no room to spare. */
@@ -5819,6 +5837,16 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
             placed->edit[i] = video_st->windows_edit[i];
             changed         = true;
          }
+      {
+         video_windows_hdr_t hdr;
+         memset(&hdr, 0, sizeof(hdr));
+         video_driver_windows_hdr(settings, list, count, &hdr);
+         if (memcmp(&hdr, &placed->hdr, sizeof(hdr)))
+         {
+            placed->hdr = hdr;
+            changed     = true;
+         }
+      }
       /* Published when it differs from the last published */
       if (     changed
             && (  !box->last
@@ -5848,6 +5876,9 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
    out->monitors_present = route->present;
    out->window_keep = route->keep ? 1u << VIDEO_WINDOWS_PRESENTATION : 0;
    out->logo        = route->logo;
+   out->hdr         = route->hdr;
+   /* Read as the screens' settings are, above */
+   video_driver_hdr_resolve(settings, NULL, &out->hdr_unlisted);
 #ifdef HAVE_GFX_WIDGETS
    /* Only the app thread loads it; a redraw shows what it has */
    out->logo_texture = redraw ? video_st->windows.logo_texture
