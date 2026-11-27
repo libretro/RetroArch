@@ -517,12 +517,15 @@ MAIN_ROWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
 # Run only with RA_E2E_HDR=1.
 # [(name, map option, settings, points, extra)]. extra may hold preset
 # (a preset's path), menu (opened, as in MENU_CASES), env (added to
-# RetroArch's), raw (points are the PQ codes' top bytes, not decoded),
+# RetroArch's), opts (added to the core's options), left_out (the
+# screens_left_out values the core logs, as left_out_errors() checks),
+# raw (points are the PQ codes' top bytes, not decoded),
 # game and composite (whether the HDR game pass and composite are taken:
 # True and menu by default), log (lines the log holds, in order), absent
 # (lines it does not hold), after (a line the screenshot waits for),
 # window (points on screen 2's window, read on Xvfb only: see
-# window_errors()), window_white (the paper white those are encoded at,
+# window_errors()), window_title (that window's title, when it is not
+# SCREEN2_WINDOW), window_white (the paper white those are encoded at,
 # 203 by default), surface ('scrgb' when the main window's surface
 # offers scRGB only, so its swapchain is the fake layer's scRGB one)
 # and monitors (the Xvfb screen split into (name, x) monitors; the case
@@ -1672,6 +1675,148 @@ def pq_row(line, bt2020, raw, memo):
     return out
 
 
+# The picture alone, read raw: the top bytes of its HDR10 codes.
+HDR_IMAGE_PQ = [(x, y, tuple(c >> 2 for c in srgb8_to_pq10(colour)))
+                for x, y, colour in image_points(
+                    SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS, (None,) * 4)]
+# The screens modes in the main window under HDR10 output, entries as
+# HDR_CASES'. A translucent inset or picture blends on SDR values in
+# FP16, before the HDR game pass.
+HDR_CASES += [
+    ('hdr-screens-over-half', 'ds', dict(SCREENS_AIM_SETTINGS),
+     SCREENS_INSET_HALF,
+     {'opts': {'video_views_test_screens': 'over_half'}}),
+    ('hdr-screens-over-blank-half', 'ds', dict(SCREENS_AIM_SETTINGS),
+     SCREENS_INSET_BLANK_HALF,
+     {'opts': {'video_views_test_screens': 'over_blank_half'}}),
+    ('hdr-screens-over-blank-half-preset', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     SCREENS_INSET_BLANK_HALF,
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'over_blank_half'}}),
+    ('hdr-screens-over-blank-half-interlaced', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_stereo_mode='5'),
+     screens_over_points('5', (0, 128, 0)),
+     {'opts': {'video_views_test_screens': 'over_blank_half'}}),
+    # Opaque, the picture goes straight into the swapchain with Top.
+    ('hdr-screens-image', 'ds', dict(SCREENS_AIM_SETTINGS),
+     screens_image_beside(IMAGE_QUADRANTS),
+     {'opts': {'video_views_test_screens': 'image'}, 'game': False,
+      'log': [STOCK_DIRECT]}),
+    ('hdr-screens-image-over-half', 'ds', dict(SCREENS_AIM_SETTINGS),
+     screens_image_inset(IMAGE_HALF),
+     {'opts': {'video_views_test_screens': 'image_over_half'}}),
+    # Under a preset that writes HDR10 the picture is encoded, in one
+    # picture and through the interlaced canvas, and a translucent inset
+    # is drawn solid.
+    ('hdr-emit-preset-image', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     HDR_IMAGE_PQ,
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'image'}, 'game': False}),
+    ('hdr-emit-preset-image-interlaced', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true',
+          video_stereo_mode='5'),
+     HDR_IMAGE_PQ,
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'image'}, 'game': False}),
+    ('hdr-emit-preset-over-blank-half', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     SCREENS_INSET_BLANK,
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'over_blank_half'},
+      'game': False}),
+    # Bottom UPRIGHT in a turned core is left out, and the picture OVER
+    # it is not drawn.
+    ('hdr-screens-upright-over', 'ds', dict(SCREENS_AIM_SETTINGS),
+     SCREENS_TOP_TURNED,
+     {'opts': {'video_views_test_screens': 'upright_over'},
+      'left_out': [0x2], 'game': None}),
+]
+# The screens modes with screen windows under HDR10 output, entries as
+# HDR_CASES'. Top alone in the main window; the picture in a window of
+# its own, or OVER the bottom screen's corner in the bottom screen's, as
+# SCREENS_IMAGE_INSET over Top's. A point tagged 'sdr' is an sRGB code.
+SCREENS_WINDOWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0'}
+BOTTOM_WINDOW = b'RetroArch - Bottom'
+VMU_WINDOW = b'RetroArch - VMU'
+# The picture alone in its window, 30 pixels to a core pixel.
+WINDOW_IMAGE = (80, 0, 1440, 960)
+# At half opacity over YELLOW.
+IMAGE_HALF_YELLOW = ((255, 128, 0), (128, 128, 128), (255, 255, 128),
+                     (255, 128, 128))
+BLANK_HALF_YELLOW = ((128, 128, 0),) * 4
+
+
+def window_image(tag):
+    return [p + tag for p in image_points(WINDOW_IMAGE, IMAGE_QUADRANTS,
+                                          (BLACK, None, BLACK, None))]
+
+
+def window_inset(colours, tag):
+    return [p + tag for p in [(800, 480, YELLOW)] + image_points(
+        SCREENS_IMAGE_INSET, colours, (YELLOW, YELLOW, BLACK, None))]
+
+
+HDR_CASES += [
+    # In an SDR window, straight and through an SDR preset's chain.
+    ('hdr-window-image', 'ds', SCREENS_WINDOWS, [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image'}, 'env': SDR_WINDOWS,
+      'log': [STOCK_DIRECT, SECOND_OUTPUT_SDR], 'absent': [WINDOW_NOT_DRAWN],
+      'game': False, 'window': window_image(('sdr',)),
+      'window_title': VMU_WINDOW}),
+    ('hdr-preset-window-image', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'image'}, 'env': SDR_WINDOWS,
+      'log': [SECOND_OUTPUT_SDR], 'absent': [WINDOW_NOT_DRAWN],
+      'window': window_image(('sdr',)), 'window_title': VMU_WINDOW}),
+    ('hdr-window-over-bottom-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_half'},
+      'env': SDR_WINDOWS, 'log': [STOCK_DIRECT, SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(IMAGE_HALF_YELLOW, ('sdr',)),
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-over-bottom-blank-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_blank_half'},
+      'env': SDR_WINDOWS, 'log': [STOCK_DIRECT, SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(BLANK_HALF_YELLOW, ('sdr',)),
+      'window_title': BOTTOM_WINDOW}),
+    # In the main window's HDR pair a translucent inset blends in the
+    # window's FP16 image before the encode.
+    ('hdr-window-hdr-over-bottom-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_half'},
+      'log': [STOCK_DIRECT, SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(IMAGE_HALF_YELLOW, ()),
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-hdr-over-bottom-blank-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_blank_half'},
+      'log': [STOCK_DIRECT, SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(BLANK_HALF_YELLOW, ()),
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-hdr-over-bottom-blank-half-preset', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'image_over_bottom_blank_half'},
+      'log': [SECOND_OUTPUT_HDR10], 'absent': [WINDOW_NOT_DRAWN],
+      'window': window_inset(BLANK_HALF_YELLOW, ()),
+      'window_title': BOTTOM_WINDOW}),
+    # Bottom UPRIGHT in a turned core is left out: no window is made for
+    # it and the picture OVER it, as without HDR.
+    ('hdr-window-upright-over', 'ds', SCREENS_WINDOWS, SCREENS_TOP_TURNED,
+     {'opts': {'video_views_test_screens': 'upright_over'},
+      'env': SDR_WINDOWS, 'left_out': [0x2],
+      'absent': [SECOND_OUTPUT_SDR, SECOND_OUTPUT_HDR10], 'game': None}),
+]
+
+
 def send(cmd, port):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.sendto(cmd.encode(), ('127.0.0.1', port))
@@ -2074,12 +2219,21 @@ def hdr_passes(name):
     return HDR_PASSES[max(found, key=len)] if found else (None, None)
 
 
+# A validation message's ID, of any kind, as its log line carries it.
+VALIDATION_ID_RE = re.compile(r'\[ ([A-Za-z][A-Za-z0-9_.-]*) \]')
+# An INFO message: the layer's name for it, or the severity the driver
+# logs.
+VALIDATION_INFO_RE = re.compile(
+    r'Validation Information|\[Vulkan\] (INFO|VERBOSE) ')
+
+
 def hdr_errors(d, game, composite, surface=None):
     """A run with HDR10 output must have it (on Xvfb the fake layer logs
     its HDR10 swapchain, or its scRGB one when surface is 'scrgb'), log
-    no validation error and log each pass's mode once, not per frame (no
-    case changes it mid-run). game and composite say whether it takes
-    the HDR game pass and composite; None checks neither way."""
+    no validation error or warning (a line with its ID, not an INFO one)
+    and log each pass's mode once, not per frame (no case changes it
+    mid-run). game and composite say whether it takes the HDR game pass
+    and composite; None checks neither way."""
     text = log_text(d)
     errors = []
     swapchain = 'scRGB' if surface == 'scrgb' else 'HDR10'
@@ -2088,12 +2242,12 @@ def hdr_errors(d, game, composite, surface=None):
                       % swapchain)
     vuids = {}
     for line in text.splitlines():
-        if 'Validation Error' in line:
-            m = re.search(r'\[ (\S+) \]', line)
-            vuid = m.group(1) if m else line.strip()[:200]
-            vuids[vuid] = vuids.get(vuid, 0) + 1
+        m = VALIDATION_ID_RE.search(line)
+        if m and not VALIDATION_INFO_RE.search(line):
+            vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
     if vuids:
-        errors.append('%d validation error(s)' % sum(vuids.values()))
+        errors.append('%d validation error(s) or warning(s)'
+                      % sum(vuids.values()))
         errors += ['  %s x%d' % (v, vuids[v]) for v in sorted(vuids)]
     for line, want, what in ((GAME_PASS, game, 'game pass'),
                              (COMPOSITE_PASS, composite, 'composite')):
@@ -2408,8 +2562,9 @@ def x11_lib():
     return x11
 
 
-def screen2_window(x11, dpy):
-    """Screen 2's window on dpy, None when it has none."""
+def screen2_window(x11, dpy, title=SCREEN2_WINDOW):
+    """The window named title on dpy (screen 2's by default), None when
+    it has none."""
     unused, kids = ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)()
     count, win = ctypes.c_uint(), None
     if x11.XQueryTree(dpy, x11.XDefaultRootWindow(dpy),
@@ -2418,7 +2573,7 @@ def screen2_window(x11, dpy):
         for i in range(count.value):
             name = ctypes.c_char_p()
             if x11.XFetchName(dpy, kids[i], ctypes.byref(name)):
-                if name.value == SCREEN2_WINDOW:
+                if name.value == title:
                     win = kids[i]
                 x11.XFree(name)
         if kids:
@@ -2426,43 +2581,44 @@ def screen2_window(x11, dpy):
     return win
 
 
-def window_errors(display, points, paper_white=203.0):
-    """Points (x, y, colour) on screen 2's window on the depth-30 Xvfb
-    display, read as the 10-bit codes its swapchain wrote there: each
-    colour is wanted PQ-encoded at paper_white nits, or as sRGB codes
-    for a point (x, y, colour, 'sdr')."""
+def window_errors(display, points, paper_white=203.0,
+                  title=SCREEN2_WINDOW):
+    """Points (x, y, colour) on the window named title on the depth-30
+    Xvfb display, read as the 10-bit codes its swapchain wrote there:
+    each colour is wanted PQ-encoded at paper_white nits, or as sRGB
+    codes for a point (x, y, colour, 'sdr')."""
     x11 = x11_lib()
+    what = '"%s"' % title.decode()
     dpy = x11.XOpenDisplay(display.encode())
     if not dpy:
-        return ["can't open %s for screen 2's window" % display]
+        return ["can't open %s for %s" % (display, what)]
     errors = []
     try:
-        win = screen2_window(x11, dpy)
+        win = screen2_window(x11, dpy, title)
         if win is None:
-            return ['no window named "%s"' % SCREEN2_WINDOW.decode()]
+            return ['no window named %s' % what]
         for point in points:
             x, y, colour = point[:3]
             # AllPlanes, ZPixmap
             img = x11.XGetImage(dpy, win, x, y, 1, 1,
                                 ctypes.c_ulong(-1).value, 2)
             if not img:
-                errors.append("screen 2's window has no pixel at (%d,%d)"
-                              % (x, y))
+                errors.append('%s has no pixel at (%d,%d)' % (what, x, y))
                 continue
             px = x11.XGetPixel(img, 0, 0)
             masks = (img.contents.red_mask, img.contents.green_mask,
                      img.contents.blue_mask)
             x11.XDestroyImage(img)
             if not all(masks) or any(m // (m & -m) != 1023 for m in masks):
-                return errors + ["screen 2's window is not 10-bit"]
+                return errors + ['%s is not 10-bit' % what]
             got = tuple((px & m) // (m & -m) for m in masks)
             if point[3:] == ('sdr',):
                 want = tuple(int(c * 1023 / 255.0 + 0.5) for c in colour)
             else:
                 want = srgb8_to_pq10(colour, paper_white)
             if any(abs(g - e) > WINDOW_TOLERANCE for g, e in zip(got, want)):
-                errors.append("screen 2's window (%d,%d) got codes %s want %s"
-                              % (x, y, got, want))
+                errors.append('%s (%d,%d) got codes %s want %s'
+                              % (what, x, y, got, want))
     finally:
         x11.XCloseDisplay(dpy)
     return errors
@@ -2754,7 +2910,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              pointer_check=None, raw=False, passes=None, after=None,
              window=(), surface=None, window_white=203.0, monitors=None,
              flips=(), shown=(), moves=(), until=None, aim=(), aimed=None,
-             files=None, screens=None, screenshot=True, window_shots=False):
+             files=None, screens=None, screenshot=True, window_shots=False,
+             window_title=SCREEN2_WINDOW):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -2765,8 +2922,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     points as read_png() does, and passes, (game, composite), are what
     hdr_errors() checks; hdr_passes() gives them by default, and surface
     is the main window's for it. The screenshot waits for the log line
-    after, when given. window, points on screen 2's window, are checked
-    by window_errors() at paper white window_white on Xvfb, with
+    after, when given. window, points on the window_title window, are
+    checked by window_errors() at paper white window_white on Xvfb, with
     RetroArch still up, once the window has presented. On Xvfb,
     monitors, (name, x) each, split the screen into those RandR monitors
     before RetroArch starts, and screen 2's window must be on the one
@@ -2945,7 +3102,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                               "within 20 s" % WINDOW_PRESENTED]
             else:
                 window_got = window_errors(env['DISPLAY'], window,
-                                           window_white)
+                                           window_white, window_title)
         elif window:
             print('[e2e] %s: window points not checked' % name, flush=True)
         on = [x for n, x in monitors or ()
@@ -3279,7 +3436,8 @@ def run_hdr_case(retroarch, root, driver, case):
               % name, flush=True)
     errors = run_case(retroarch, root, driver,
                       (name, mapopt, settings, points), menu=menu,
-                      args=args, env_extra=extra.get('env'),
+                      opts=extra.get('opts'), args=args,
+                      env_extra=extra.get('env'),
                       raw=extra.get('raw', False),
                       passes=(extra.get('game', True),
                               extra.get('composite', menu)),
@@ -3291,7 +3449,8 @@ def run_hdr_case(retroarch, root, driver, case):
                       monitors=extra.get('monitors'),
                       flips=extra.get('flips', ()),
                       shown=extra.get('shown', ()),
-                      moves=extra.get('moves', ()))
+                      moves=extra.get('moves', ()),
+                      window_title=extra.get('window_title', SCREEN2_WINDOW))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
@@ -3303,6 +3462,9 @@ def run_hdr_case(retroarch, root, driver, case):
     errors += ['"%s" in the log' % line for line in absent if line in text]
     if 'chained' in extra and XVFB:
         errors += chain_errors(text, extra['chained'])
+    if 'left_out' in extra:
+        errors += left_out_errors(case_dir(root, driver, name),
+                                  extra['left_out'])
     return errors
 
 
