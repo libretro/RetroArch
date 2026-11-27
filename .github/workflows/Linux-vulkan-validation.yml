@@ -361,12 +361,13 @@ jobs:
           # decoded back to the cases' colours, the menu in a views UI
           # layer as bright as without, and a screen window in SDR or in
           # the main window's HDR10, made again in SDR once the display
-          # drops HDR10.
-          # Any validation error, or an HDR pass a case should not take,
-          # fails it.
+          # drops HDR10. Insets at their opacity, image screens and a
+          # left-out screen, in the main window and in screen windows.
+          # Any validation error or warning, or an HDR pass a case should
+          # not take, fails it.
           make -C samples/cores/video_views
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-          RA_E2E_XVFB=1 RA_E2E_HDR=1 RA_E2E_ONLY='^(3ds-top-bottom|3ds-anaglyph|hdr-preset-3ds|hdr-emit-preset|crop-threaded-menu|hdr-preset-menu-sbs|hdr-menu-brightness|hdr-menu-brightness-threaded|hdr-window-ds|hdr-preset-window-ds|hdr-emit-preset-window|hdr-window-drop|hdr-window-hdr)$' \
+          RA_E2E_XVFB=1 RA_E2E_HDR=1 RA_E2E_ONLY='^(3ds-top-bottom|3ds-anaglyph|hdr-preset-3ds|hdr-emit-preset|crop-threaded-menu|hdr-preset-menu-sbs|hdr-menu-brightness|hdr-menu-brightness-threaded|hdr-window-ds|hdr-preset-window-ds|hdr-emit-preset-window|hdr-window-drop|hdr-window-hdr|hdr-screens-over-half|hdr-screens-over-blank-half|hdr-screens-over-blank-half-preset|hdr-screens-over-blank-half-interlaced|hdr-screens-image|hdr-screens-image-over-half|hdr-emit-preset-image|hdr-emit-preset-image-interlaced|hdr-emit-preset-over-blank-half|hdr-screens-upright-over|hdr-window-image|hdr-preset-window-image|hdr-window-over-bottom-half|hdr-window-over-bottom-blank-half|hdr-window-hdr-over-bottom-half|hdr-window-hdr-over-bottom-blank-half|hdr-window-hdr-over-bottom-blank-half-preset|hdr-window-upright-over)$' \
             python3 samples/cores/video_views/e2e/run.py ./retroarch \
             "$RUNNER_TEMP/views-e2e-hdr" vulkan
 
