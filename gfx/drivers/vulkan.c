@@ -11992,6 +11992,16 @@ static void vulkan_views_offscreen(vk_t *vk,
    }
 }
 
+/* Whether any placement of @layout is drawn below full opacity */
+static bool vulkan_views_translucent(const video_views_layout_t *layout)
+{
+   unsigned i;
+   for (i = 0; i < layout->num_placements; i++)
+      if (VIDEO_VIEWS_PLACEMENT_ALPHA(layout->placements[i].flags) < 255)
+         return true;
+   return false;
+}
+
 #ifdef VULKAN_HDR_SWAPCHAIN
 /* The main window's stock views encoded straight into its HDR
  * swapchain with HDR pass mode @mode, logged once per mode */
@@ -12008,11 +12018,13 @@ static void vulkan_views_hdr_stock_begin(vk_t *vk, unsigned mode)
 /* Whether stock views drawn straight from the frame (@direct) go into
  * the HDR swapchain encoded as they draw, not through FP16 and the HDR
  * game pass; not into the canvas the anaglyph and interlaced blends
- * read (@blend), nor with a preset whose chains write the encoding */
+ * read (@blend), nor with a preset whose chains write the encoding,
+ * nor with a translucent placement (@translucent), which blends on SDR
+ * values in FP16 */
 static bool vulkan_views_stock_encodes(const vk_t *vk, bool direct,
-      bool blend)
+      bool blend, bool translucent)
 {
-   return direct && !blend && vk->views.fp16
+   return direct && !blend && !translucent && vk->views.fp16
       && vk->pipelines.stock_rect_hdr != VK_NULL_HANDLE;
 }
 #endif
@@ -13699,13 +13711,14 @@ static VkPipeline vulkan_window_stock_sdr(vk_t *vk,
 /* Whether @out takes the stock views straight from the frame, encoded
  * in its own format, with no image between, whatever the main window's
  * output: once its HDR pass is made, when stock_rect_hdr could be made
- * with it */
+ * with it; not with a translucent placement (@translucent), which
+ * blends on SDR values in its image */
 static bool vulkan_window_stock_encodes(vk_t *vk,
-      const vulkan_output_t *out, bool direct)
+      const vulkan_output_t *out, bool direct, bool translucent)
 {
 #ifdef VULKAN_HDR_SWAPCHAIN
    unsigned mode;
-   return direct && vulkan_window_encodes(out, &mode)
+   return direct && !translucent && vulkan_window_encodes(out, &mode)
       && vulkan_views_target_stock_hdr(vk, out->format) != VK_NULL_HANDLE;
 #else
    return false;
@@ -13773,6 +13786,19 @@ static bool vulkan_window_image_ensure(vk_t *vk, struct vk_window *win,
       return false;
    win->hdr_fp16 = fp16;
    return true;
+}
+
+/* @win's image made at its size, kept while its stock views encode
+ * straight in so a translucent frame makes nothing. Whether its screens
+ * can be drawn. */
+static bool vulkan_window_fp16_ensure(vk_t *vk, struct vk_window *win,
+      bool direct)
+{
+   vulkan_output_t *out = &win->output;
+   return (vulkan_views_target_premult(vk, out->format)
+         && vulkan_window_image_ensure(vk, win, out->dims))
+      || vulkan_window_stock_encodes(vk, out, direct,
+            vulkan_views_translucent(win->layout));
 }
 
 /* Whether each of @chains can draw its final pass straight into @out's
@@ -14285,13 +14311,13 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             vk->views.preset_hdr_logged = true;
          }
       }
-      /* Stock views into a window that encodes, and under HDR output
-       * stock views or a preset's final passes into an SDR window,
-       * straight into its swapchain; else, where it needs one, into its
-       * image in the target the view chains are built for, then onto
-       * its own swapchain, copied or encoded */
-      if (screens && (vulkan_window_stock_encodes(vk, out, direct)
-               || vulkan_window_stock_sdr(vk, out, direct)))
+      /* Under HDR output stock views or a preset's final passes into an
+       * SDR window, straight into its swapchain; else, where it needs
+       * one, into its image in the target the view chains are built for,
+       * then onto its own swapchain, copied or encoded. A window whose
+       * stock views encode straight in keeps its image, so a translucent
+       * frame makes nothing. */
+      if (screens && vulkan_window_stock_sdr(vk, out, direct))
          vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
       else if (screens && !direct && vulkan_window_sdr(vk, out)
             && vulkan_window_chains_direct(win->chains, out))
@@ -14303,8 +14329,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       else if (!vulkan_window_needs_image(vk, out))
          vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
       else if (screens)
-         screens = vulkan_views_target_premult(vk, out->format)
-            && vulkan_window_image_ensure(vk, win, out->dims);
+         screens = vulkan_window_fp16_ensure(vk, win, direct);
       if (screens)
       {
          for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -14497,7 +14522,8 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
        * chains are shared with the main window for, which its swapchain
        * takes as a copy or encoded by its own HDR pass */
       stock_hdr = screens
-         && vulkan_window_stock_encodes(vk, out, d.direct != NULL);
+         && vulkan_window_stock_encodes(vk, out, d.direct != NULL,
+               vulkan_views_translucent(win->layout));
       stock_sdr = (screens && hdr && !stock_hdr)
          ? vulkan_window_stock_sdr(vk, out, d.direct != NULL)
          : VK_NULL_HANDLE;
@@ -16687,9 +16713,12 @@ static bool vulkan_frame(void *data, const void *frame,
    /* Stock views straight from the frame draw into the swapchain,
     * encoded as they go, as the stock chain draws a frame; other views
     * in FP16 go through the HDR game pass, as an SDR preset's frame
-    * does. The anaglyph and interlaced blends read their canvas. */
+    * does, and so does a frame with a translucent placement, to blend
+    * on SDR values. The anaglyph and interlaced blends read their
+    * canvas. */
    views_hdr_stock = views
-      && vulkan_views_stock_encodes(vk, views_direct, views_blend);
+      && vulkan_views_stock_encodes(vk, views_direct, views_blend,
+            vulkan_views_translucent(&video_info->views_layout));
    if (views_hdr_stock)
       use_offscreen_buffer = false;
    else if (views && vk->views.fp16)
