@@ -68,6 +68,10 @@ parts.append(function(driver, 'vulkan_xr_stock'))
 parts.append(function(driver, 'vulkan_xr_draw'))
 parts.append(function(driver, 'vulkan_xr_pick_format'))
 parts.append(function(driver, 'vulkan_window_repeat'))
+parts.append(function(driver, 'vulkan_views_allowed'))
+parts.append(function(driver, 'vulkan_views_stock'))
+parts.append(function(driver, 'vulkan_views_hdr_drawable'))
+parts.append(function(driver, 'vulkan_views_whole'))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
         '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'
