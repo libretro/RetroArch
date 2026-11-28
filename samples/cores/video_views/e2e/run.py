@@ -979,6 +979,8 @@ HDR_PASSES = {'3ds-top-bottom': (False, False), '3ds-anaglyph': (True, False),
               # screens alone straight in
               'screens-shader-none': (True, False),
               'screens-shader-none-threaded': (True, False),
+              'screens-shader-threaded': (True, False),
+              'screens-shader-restart': (True, False),
               'screens-shader-game-entry': (True, False),
               'screens-shader-inset': (True, False),
               'screens-shader-filter': (False, False),
@@ -1270,14 +1272,22 @@ SCREEN_TOP_ALONE_EDGE = (185, 215, 17, WHITE, GREEN)
 SCREEN_WINDOW_EDGE = (185, 215, 17, WHITE, YELLOW)
 SCREEN_WINDOW_POINTS = [(800, 480, YELLOW), (100, 480, BLACK)]
 SCREEN_WINDOWS = dict(SCREEN_SMOOTH, video_windows_enable='true')
+# video_driver_init_internal's line, once per init: after the switch,
+# image_restart's or noshader_restart's restart.
+SCREENS_RESTARTED_RE = re.compile(r'\[video_views\] screens switched'
+                                  r'[\s\S]*\[Video\] Set video size to:')
+# noshader_restart's restart, then the new driver's first views: the line
+# above logs before that driver exists.
+SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
+                                         + r'[\s\S]*' + DIRECT_RE.pattern)
 # Entries as SCREENS_DRAW_CASES', with 'preset' True to draw through the
 # driver's SCREENS_PRESETS preset, whose passes sample nearest, or
 # 'linear' through it sampling linear; 'opts' added to the core's
 # options; 'hard' and 'blended' runs as above; 'window' those runs on
 # the one screen window's shot, read on Xvfb in SDR only; 'direct' a
 # regex for the driver's line saying a view was drawn straight from the
-# frame; and 'toggle' how many times to toggle the shader before the
-# screenshot.
+# frame; 'until' as run_case() has it, which the logs must have; and
+# 'toggle' how many times to toggle the shader before the screenshot.
 SCREEN_NONE_CASES = [
     ('screens-shader-none', 'noshader', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,
@@ -1295,6 +1305,20 @@ SCREEN_NONE_CASES = [
                   'd3d11', 'd3d12'),
       'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
+    # Threaded beside SCREENS_PRESETS' preset: the map's None crosses
+    # the wrapper.
+    ('screens-shader-threaded', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'drivers': ('gl', 'vulkan'),
+      'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
+    # Both screens None under a preset gl's views cannot take: drawn per
+    # view, unshaded, not whole.
+    ('screens-shader-none-mipmap', 'noshader', SCREENS_BOTH,
+     {'preset': os.path.join(HERE, 'mipmap.glslp'), 'drivers': ('gl',),
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "none"\n'},
+      'direct': DIRECT_RE,
+      'blended': [SCREEN_TOP_EDGE, SCREEN_BOTTOM_EDGE]}),
     # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
     ('screens-shader-inset', 'noshader_inset', SCREENS_INSET_HALF,
      {'preset': True, 'solid': SCREENS_INSET}),
@@ -1345,6 +1369,15 @@ SCREEN_FILTER_CASES = [
       'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
       'toggle': 1,
       'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+    # NO_SHADER's Bottom in the user's Sharp beside the linear preset's
+    # Top, Bilinear Filtering on: after a restart of the driver, still
+    # unshaded and nearest.
+    ('screens-shader-restart', 'noshader_restart', [],
+     {'preset': 'linear', 'drivers': ('vulkan', 'glcore', 'gl'),
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
+      'until': SCREENS_SHADER_RESTARTED_RE,
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
 ]
 # Drivers that read the shader toggle each frame: it rebuilds no chain
 # and logs nothing. The others log this once the toggle's chain is up,
@@ -1475,10 +1508,6 @@ SCREENS_TOP_TURNED = [(800, 480, GREEN), (460, 480, GREEN),
 IMAGE_SENT_RE = re.compile(r'\[video_views\] image serial=(\d+) '
                            r'accepted=(\d)')
 IMAGE_NOT_LENT_RE = re.compile(r'\[video_views\] image buffer refused')
-# video_driver_init_internal's line, once per init: after the switch,
-# image_restart's restart.
-SCREENS_RESTARTED_RE = re.compile(r'\[video_views\] screens switched'
-                                  r'[\s\S]*\[Video\] Set video size to:')
 # image_lend_open's restart, then its hand-in.
 SCREENS_LEND_OPEN_RE = re.compile(
     SCREENS_RESTARTED_RE.pattern
@@ -3960,6 +3989,7 @@ def run_screen_shader_case(retroarch, root, driver, case):
     blended = extra.pop('blended', ())
     window = extra.pop('window', None)
     direct = extra.pop('direct', None)
+    until = extra.get('until')
     extra.pop('drivers', None)
     d = case_dir(root, driver, name)
     settings = dict(extra.get('settings', {}))
@@ -3982,6 +4012,8 @@ def run_screen_shader_case(retroarch, root, driver, case):
                                    (name, mode, points, extra))
     if direct and not direct_drawn(d, direct):
         errors.append('never logged /%s/' % direct.pattern)
+    if until and not direct_drawn(d, until):
+        errors.append('never logged /%s/' % until.pattern)
     if window is not None and HDR and driver == 'vulkan':
         print('[e2e] %s: window runs not checked under HDR10' % name,
               flush=True)

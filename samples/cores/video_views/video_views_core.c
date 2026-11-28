@@ -94,6 +94,7 @@
  * over_no_input sends the bottom one as over does, NO_INPUT;
  * shown_sized, SHOWN at a quarter of the top one's height; noshader,
  * SHOWN with NO_SHADER; noshader_inset, as over_half with NO_SHADER;
+ * noshader_restart, noshader restarting as image_restart does;
  * sharp_view, SHOWN with SHARP, whose sampling the checker pattern
  * shows. The image modes send the bottom one HIDDEN and screen 2, VMU,
  * as a 48x32 picture of four colours, through a lent buffer or, with
@@ -1230,7 +1231,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_over_bottom_half|image_over_bottom_blank_half|image_null"
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
-        "|noshader_inset|sharp_view" },
+        "|noshader_inset|noshader_restart|sharp_view" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2713,6 +2714,10 @@ static const struct
       RETRO_VIDEO_SCREEN_SHOW_OVER,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.5f },
+   { "noshader_restart", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, true },
    { "sharp_view",   RETRO_VIDEO_SCREEN_FLAG_SHARP,
       RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
