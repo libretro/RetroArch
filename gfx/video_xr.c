@@ -321,13 +321,14 @@ static void video_xr_add(video_xr_quad_set_t *out, unsigned kind,
    q->layer  = layer;
 }
 
-/* A screen's image: the shown size for the stock chain, which shrinks
- * smoothly; a preset's passes get at least the source's pixels. Without
- * a density, the source's size either way. */
+/* Screen s's image: the shown size for the stock chain, which shrinks
+ * smoothly, even below the source's; a preset's passes get at least the
+ * source's pixels. Without a density, the source's size either way. */
 static unsigned video_xr_screen_dims(const video_xr_params_t *p,
-      float width, float height, float distance, unsigned native_dims)
+      unsigned s, float width, float height, float distance,
+      unsigned native_dims)
 {
-   if (p->stock && p->px_per_rad > 0.0f)
+   if ((p->stock & (1u << s)) && p->px_per_rad > 0.0f)
       native_dims = 0;
    return video_xr_image_dims(width, height, distance, p->px_per_rad,
          native_dims, p->max_dim);
@@ -520,8 +521,8 @@ static void video_xr_place_screens(const video_xr_params_t *p,
          slot->image_gen = map->image_gen[s];
       }
       else
-         slot->dims = video_xr_screen_dims(p, (float)w, (float)h, distance,
-               lay->native[s]);
+         slot->dims = video_xr_screen_dims(p, s, (float)w, (float)h,
+               distance, lay->native[s]);
       slot->blank   = (map->blank & (1u << s)) != 0;
       slot->view[0] = left;
       if (left != right)
@@ -705,8 +706,8 @@ void video_xr_place(const video_xr_params_t *p, video_xr_quad_set_t *out)
       {
          video_xr_adjust(p, &lay.pos[0], p->screens ? &screen : NULL,
                &pose, &w, &h, &distance);
-         out->slots[0].dims   = video_xr_screen_dims(p, (float)w, (float)h,
-               distance, p->frame_dims);
+         out->slots[0].dims   = video_xr_screen_dims(p, 0, (float)w,
+               (float)h, distance, p->frame_dims);
          out->slots[0].layers = 1;
          video_xr_add(out, p->window ? VIDEO_XR_QUAD_WINDOW
                : VIDEO_XR_QUAD_FRAME, VIDEO_XR_EYE_BOTH, 0, 0, 0,

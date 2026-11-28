@@ -268,6 +268,8 @@ typedef struct
          video_xr_slot_t plan;
          video_xr_inset_t insets[RETRO_VIDEO_VIEWS_MAX];
          unsigned num_insets;
+         unsigned stock;
+         unsigned nearest;
       } slots[OPENXR_MAX_SLOTS];
       video_xr_quad_set_t set;
       unsigned ui_dims;
@@ -280,7 +282,8 @@ typedef struct
       VkFormat view_format;
       VkRenderPass render_pass;
       bool proj_shown;
-      bool stock_insets;
+      unsigned stock_insets;
+      unsigned nearest;
    } xr;
    struct
    {
@@ -2376,6 +2379,33 @@ static void test_xr_hdr_preset_falls_back(void)
    CHECK(!vulkan_xr_stock(&vk, &info));
 }
 
+/* Beside a preset the headset's None screens take its stock chains;
+ * without one, or for a preset that writes HDR, every screen does. */
+static void test_xr_stock_screens(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   info.shader_active  = true;
+   info.views.unshaded = 0x2;
+   vk.filter_chain     = XR_FRAME_CHAIN;
+   CHECK(vulkan_xr_stock_screens(&vk, &info) == 0x2);
+   info.views.unshaded = 0;
+   CHECK(vulkan_xr_stock_screens(&vk, &info) == 0);
+   info.shader_active  = false;
+   CHECK(vulkan_xr_stock_screens(&vk, &info) == ~0u);
+   info.shader_active  = true;
+   strcpy(vk.views.preset, "hdr10.slangp");
+   emits_hdr10              = true;
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   CHECK(vulkan_xr_stock_screens(&vk, &info) == ~0u);
+   emits_hdr10 = false;
+}
+
 /* Screen windows and the headset take the stock chains for a preset
  * that writes HDR in either encoding under HDR output, though under
  * scRGB the main window draws an HDR10 preset in FP16 and decodes it;
@@ -2745,6 +2775,72 @@ static void test_xr_draw_repeat_changed(void)
    CHECK(frames_ended == 0 && slot_creates[0] == 1);
 }
 
+/* A repeat redraws a slot whose screen, or an inset's, changed Filter or
+ * Shader while its plan stayed, as a menu over paused content does, and
+ * no other. */
+static void test_xr_draw_repeat_choice(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   unsigned i;
+   static const unsigned nearest[] = { 0, 1u << 2, 1u << 2, 1u << 2, 1u << 2 };
+   static const unsigned unshaded[] = { 0, 0, 1u << 1, 1u << 1, 0x6 };
+   static const bool drawn0[] = { false, false, true, false, false };
+   static const bool drawn2[] = { false, true, false, false, true };
+   memset(chains, 0, sizeof(chains));
+   chains[1] = XR_FRAME_CHAIN;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   info.shader_active = true;
+   vk.filter_chain    = XR_FRAME_CHAIN;
+   acquire_fails = 0;
+   /* Slots 0 and 2, screen 1 over slot 0 */
+   xr_plan(dims, 3);
+   planned.slots[1].dims = 0;
+   xr_plan_inset(1);
+   vulkan_xr_draw(&vk, &info, true, true, false, chains, XR_FRAME_CHAIN,
+         NULL, dims, dims, dims, true);
+   CHECK(vk.xr.slots[0].drawn && vk.xr.slots[2].drawn);
+   xr_release(&vk);
+   for (i = 0; i < sizeof(drawn0) / sizeof(drawn0[0]); i++)
+   {
+      info.views.nearest  = nearest[i];
+      info.views.unshaded = unshaded[i];
+      vulkan_xr_draw(&vk, &info, false, true, false, chains, XR_FRAME_CHAIN,
+            NULL, dims, dims, dims, true);
+      CHECK(vk.xr.slots[0].drawn == drawn0[i]);
+      CHECK(vk.xr.slots[2].drawn == drawn2[i]);
+      xr_release(&vk);
+   }
+}
+
+/* Without a map, a repeat leaves the whole frame's slot as it was
+ * whatever a screen's Filter: the whole frame's filter is no screen's. */
+static void test_xr_draw_repeat_no_map(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   vulkan_xr_draw(&vk, &info, true, false, false, NULL, XR_FRAME_CHAIN,
+         NULL, dims, dims, dims, true);
+   CHECK(vk.xr.slots[0].drawn);
+   xr_release(&vk);
+   info.views.nearest = 0x1;
+   vulkan_xr_draw(&vk, &info, false, false, false, NULL, XR_FRAME_CHAIN,
+         NULL, dims, dims, dims, true);
+   CHECK(!vk.xr.slots[0].drawn);
+}
+
 /* A repeat that changes only screen 1's NO_INPUT publishes the window's
  * layout again with the new map, without drawing it */
 static void test_window_repeat_no_input(void)
@@ -2922,14 +3018,21 @@ static void test_xr_draw_inset_alpha(void)
    unsigned dims = VIDEO_SCALE_PACK(64, 32);
    memset(chains, 0, sizeof(chains));
    chains[1] = XR_FRAME_CHAIN;
-   for (i = 0; i < 4; i++)
+   /* 0 stock, 1 a preset, 2 and 3 under HDR10, 4 a preset beside the
+    * inset's screen drawn without one and sampled nearest, 5 beside
+    * another screen drawn without one */
+   for (i = 0; i < 6; i++)
    {
       init(&vk, &context, &chain);
       memset(&info, 0, sizeof(info));
-      if (i == 1)
+      if (i == 1 || i >= 4)
       {
          info.shader_active = true;
          vk.filter_chain    = XR_FRAME_CHAIN;
+         if (i == 4)
+            info.views.unshaded = info.views.nearest = 1u << 3;
+         else if (i == 5)
+            info.views.unshaded = info.views.nearest = 1u << 1;
       }
       else if (i >= 2)
       {
@@ -2973,9 +3076,9 @@ static void test_xr_draw_inset_alpha(void)
       CHECK(fill_mvp == &vk.xr.mvp);
       CHECK(pictures == 1 && last_picture == 78 && picture_alpha == 128);
       CHECK(offscreen_passes == 1 && frames_ended == 1);
-      if (i == 1)
+      if (i == 1 || i == 5)
       {
-         CHECK(!vk.xr.stock_insets);
+         CHECK(vk.xr.stock_insets == (i == 5 ? 1u << 1 : 0u));
          CHECK(viewport_passes == 1 && stock_draws == 0);
       }
       else if (i == 3)
@@ -2989,11 +3092,12 @@ static void test_xr_draw_inset_alpha(void)
          CHECK(viewport_passes == 0 && stock_draws == 1);
          CHECK(stock_src == &vk.swapchain[1].view_images[1]
                && stock_alpha == 128);
-         CHECK(stock_whole && stock_sampler == vk.samplers.linear);
+         CHECK(stock_whole && stock_sampler == (i == 4
+               ? vk.samplers.nearest : vk.samplers.linear));
          CHECK(stock_vp.x == 48.0f && stock_vp.y == 24.0f
                && stock_vp.width == 16.0f && stock_vp.height == 8.0f);
       }
-      if (i >= 2)
+      if (i == 2 || i == 3)
          CHECK(fills_targeted == 1 && pictures_targeted == 1
                && stock_targeted == (i == 2 ? 1u : 0u));
       CHECK(vk.views.alpha == 0);
@@ -3032,6 +3136,7 @@ int main(void)
    test_xr_slots_sdr_under_hdr();
    test_xr_draw_in_xr_pass();
    test_xr_hdr_preset_falls_back();
+   test_xr_stock_screens();
    test_views_preset_hdr();
    test_views_whole_hdr();
    test_views_prepare_pq();
@@ -3041,11 +3146,13 @@ int main(void)
    test_xr_draw_inset_stereo();
    test_xr_draw_inset_repeat();
    test_xr_draw_repeat_changed();
+   test_xr_draw_repeat_choice();
+   test_xr_draw_repeat_no_map();
    test_window_repeat_no_input();
    test_xr_draw_image();
    test_xr_draw_image_inset();
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
-   printf("%u failed (43 Vulkan target cases)\n", failures);
+   printf("%u failed (45 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
