@@ -113,6 +113,10 @@
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_driver.h"
+#include "../../../core_instance.h"
+#include <retro_atomic.h>
+
+#include "harness_core_entries.h"
 
 #define FRAME_US_LIMIT   1000.0
 #define HEAP_FRAMES      300
@@ -11073,6 +11077,403 @@ static void lane_runahead_menu_no_core(void)
 #endif
 }
 
+/* Which instance each entry into the core runs in. In instance mode
+ * (HARNESS_INSTANCE) this lane runs alone: each of the harness core's
+ * entry points logs its own string first, and the probe at the top of
+ * the frontend's log callback records what was entered then. */
+#if defined(DEBUG) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+#define HARNESS_INSTANCE_LANE 1
+#endif
+
+#ifdef HARNESS_INSTANCE_LANE
+enum instance_who
+{
+   INSTANCE_NONE = 0,
+   INSTANCE_MAIN,
+   INSTANCE_COPY,
+   INSTANCE_OTHER
+};
+
+static const char *const instance_who_name[] = { "none", "MAIN", "COPY", "other" };
+
+#define HARNESS_ENTRY_NAME(name) #name,
+static const char *const instance_entry_name[HARNESS_ENTRY_COUNT] = {
+   HARNESS_CORE_ENTRIES(HARNESS_ENTRY_NAME)
+};
+#undef HARNESS_ENTRY_NAME
+
+#define INSTANCE_RECORDS     4096
+/* a bound on the background save, whose frames follow the machine's
+ * speed */
+#define INSTANCE_SAVE_FRAMES 2000
+
+struct instance_record
+{
+   const char *body;
+   const void *detail;
+   const struct retro_core_t *given;
+   const struct retro_core_t *entered;
+   bool on_main;
+   retro_atomic_int_t written;
+};
+
+static struct instance_record instance_records[INSTANCE_RECORDS];
+static retro_atomic_int_t instance_records_next;
+static retro_atomic_int_t instance_records_full;
+#ifdef HAVE_THREADS
+static uintptr_t instance_main_thread;
+#endif
+
+/* Each image's entry strings, read while it is loaded. */
+static const char *instance_fmt[INSTANCE_OTHER][HARNESS_ENTRY_COUNT];
+
+/* Bodies split into an _inst and a _core, given the entered instance. */
+static const char *const instance_split_bodies[] = { NULL };
+
+struct instance_row
+{
+   const char *name;
+   int entry;                 /* HARNESS_ENTRY_*, or -1 for a body */
+   const char *body;
+   enum instance_who image;   /* entry rows */
+   enum instance_who entered;
+   enum instance_who given;   /* body rows */
+   bool off_main;
+};
+
+#define INSTANCE_MAIN_ENTRY(e) \
+   { #e, HARNESS_ENTRY_##e, NULL, INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, false }
+
+static const struct instance_row instance_rows[] = {
+   INSTANCE_MAIN_ENTRY(set_environment),
+   INSTANCE_MAIN_ENTRY(init),
+   INSTANCE_MAIN_ENTRY(load_game),
+   INSTANCE_MAIN_ENTRY(set_video_refresh),
+   INSTANCE_MAIN_ENTRY(set_audio_sample),
+   INSTANCE_MAIN_ENTRY(set_audio_sample_batch),
+   INSTANCE_MAIN_ENTRY(set_input_poll),
+   INSTANCE_MAIN_ENTRY(set_input_state),
+   INSTANCE_MAIN_ENTRY(get_system_info),
+   INSTANCE_MAIN_ENTRY(get_system_av_info),
+   INSTANCE_MAIN_ENTRY(run),
+   INSTANCE_MAIN_ENTRY(serialize_size),
+   INSTANCE_MAIN_ENTRY(serialize),
+#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
+   { "serialize off main", HARNESS_ENTRY_serialize, NULL,
+      INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, true },
+#endif
+   INSTANCE_MAIN_ENTRY(unserialize),
+   INSTANCE_MAIN_ENTRY(reset),
+   INSTANCE_MAIN_ENTRY(set_controller_port_device),
+   INSTANCE_MAIN_ENTRY(get_memory_data),
+   INSTANCE_MAIN_ENTRY(get_memory_size),
+   INSTANCE_MAIN_ENTRY(cheat_reset),
+   INSTANCE_MAIN_ENTRY(cheat_set),
+   INSTANCE_MAIN_ENTRY(unload_game),
+   INSTANCE_MAIN_ENTRY(deinit),
+   INSTANCE_MAIN_ENTRY(destructor)
+};
+
+/* Called on any thread; never reads @detail. */
+static void instance_probe(const char *body, const void *detail,
+      const struct retro_core_t *given, const struct retro_core_t *entered)
+{
+   struct instance_record *rec;
+   int i = retro_atomic_fetch_add_int(&instance_records_next, 1);
+   if (i >= INSTANCE_RECORDS)
+   {
+      retro_atomic_store_release_int(&instance_records_full, 1);
+      return;
+   }
+   rec          = &instance_records[i];
+   rec->body    = body;
+   rec->detail  = detail;
+   rec->given   = given;
+   rec->entered = entered;
+#ifdef HAVE_THREADS
+   rec->on_main = sthread_get_current_thread_id() == instance_main_thread;
+#else
+   rec->on_main = true;
+#endif
+   retro_atomic_store_release_int(&rec->written, 1);
+}
+
+static enum instance_who instance_who_of(const struct retro_core_t *inst)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (!inst)
+      return INSTANCE_NONE;
+   if (inst == &runloop_st->current_core)
+      return INSTANCE_MAIN;
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   if (inst == &runloop_st->secondary_core)
+      return INSTANCE_COPY;
+#endif
+   return INSTANCE_OTHER;
+}
+
+static bool instance_read_image(enum instance_who who, void *handle)
+{
+   const char *const *fmt = (const char *const*)dlsym(handle,
+         "harness_core_entry_fmt");
+   if (!fmt)
+      return false;
+   memcpy(instance_fmt[who], fmt, sizeof(instance_fmt[who]));
+   return true;
+}
+
+static bool instance_body_split(const char *body)
+{
+   unsigned i;
+   for (i = 0; instance_split_bodies[i]; i++)
+      if (!strcmp(instance_split_bodies[i], body))
+         return true;
+   return false;
+}
+
+/* Prints each distinct violation once. */
+static void instance_violation(const char *name, enum instance_who image,
+      bool on_main, enum instance_who entered, enum instance_who given)
+{
+   static char shown[32][96];
+   static unsigned shown_count;
+   char line[96];
+   unsigned i;
+   snprintf(line, sizeof(line), "instance row %s%s%s: entered %s, given %s",
+         name, image == INSTANCE_COPY ? " (copy)" : "",
+         on_main ? "" : " off main",
+         instance_who_name[entered], instance_who_name[given]);
+   for (i = 0; i < shown_count; i++)
+      if (!strcmp(shown[i], line))
+         return;
+   if (shown_count < 32)
+      strlcpy(shown[shown_count++], line, sizeof(shown[0]));
+   fprintf(stderr, "FAIL: %s\n", line);
+   failures++;
+}
+
+static void instance_check_records(void)
+{
+   bool seen[ARRAY_SIZE(instance_rows)] = {0};
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   unsigned r;
+
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+   {
+      fprintf(stderr, "FAIL: records full\n");
+      failures++;
+   }
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      enum instance_who image     = INSTANCE_NONE;
+      enum instance_who entered;
+      enum instance_who given;
+      int entry                   = -1;
+
+      if (!retro_atomic_load_acquire_int(&rec->written))
+         continue;
+      entered = instance_who_of(rec->entered);
+      given   = instance_who_of(rec->given);
+
+      if (!strcmp(rec->body, "log"))
+      {
+         enum instance_who who;
+         int e;
+         for (who = INSTANCE_MAIN; who < INSTANCE_OTHER && entry < 0; who++)
+            for (e = 0; e < HARNESS_ENTRY_COUNT; e++)
+               if (instance_fmt[who][e] && rec->detail == instance_fmt[who][e])
+               {
+                  image = who;
+                  entry = e;
+                  break;
+               }
+      }
+
+      /* an entry runs in its own image's instance */
+      if (entry >= 0 && entered != image
+#ifndef HAVE_THREAD_STORAGE
+            /* off main the layer keeps nothing entered */
+            && rec->on_main
+#endif
+         )
+         instance_violation(instance_entry_name[entry], image, rec->on_main,
+               entered, given);
+
+      if (instance_body_split(rec->body))
+      {
+         bool ok;
+         if (entered == INSTANCE_NONE)
+            ok = given == INSTANCE_MAIN;
+         else if (entered == INSTANCE_COPY && !strcmp(rec->body, "env"))
+            ok = given == INSTANCE_MAIN;
+         else
+            ok = given == entered;
+         if (!ok)
+            instance_violation(rec->body, entered, rec->on_main,
+                  entered, given);
+      }
+
+      for (r = 0; r < ARRAY_SIZE(instance_rows); r++)
+      {
+         const struct instance_row *row = &instance_rows[r];
+         if (     seen[r]
+               || rec->on_main == row->off_main
+               || entered      != row->entered)
+            continue;
+         if (row->entry >= 0)
+            seen[r] = entry == row->entry && image == row->image;
+         else
+            seen[r] = !strcmp(rec->body, row->body) && given == row->given;
+      }
+   }
+
+   for (r = 0; r < ARRAY_SIZE(instance_rows); r++)
+      if (!seen[r])
+      {
+         fprintf(stderr, "FAIL: not seen: %s\n", instance_rows[r].name);
+         failures++;
+      }
+}
+
+static void instance_step(const char *step)
+{
+   if (core_instance_entered_raw())
+   {
+      fprintf(stderr, "FAIL: an entry left an instance entered, after %s\n",
+            step);
+      failures++;
+   }
+}
+#endif
+
+/* Before any other thread starts: the probe is a plain static. */
+static void instance_mode_start(void)
+{
+#ifdef HARNESS_INSTANCE_LANE
+#ifdef HAVE_THREADS
+   instance_main_thread = sthread_get_current_thread_id();
+#endif
+   core_instance_set_probe(instance_probe);
+#endif
+#ifndef _WIN32
+   setenv("HARNESS_CORE_INSTANCE", "1", 1);
+#endif
+}
+
+static void lane_core_instances(void)
+{
+#if !defined(DEBUG)
+   printf("[skip] core instances: needs DEBUG\n");
+#elif !defined(HARNESS_INSTANCE_LANE)
+   printf("[skip] core instances: needs dynamic cores and dlopen\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   unsigned had = failures;
+   unsigned i;
+   bool read;
+   void *core;
+   void *state;
+   char *info_dir;
+   struct retro_system_info sysinfo;
+   retro_ctx_serialize_info_t serial_info;
+   retro_ctx_controller_info_t pad;
+   retro_ctx_memory_info_t mem;
+   retro_ctx_cheat_info_t cheat;
+
+   /* read now: the image goes with the unload */
+   core = dlopen(core_path_g, RTLD_NOW | RTLD_NOLOAD);
+   read = core && instance_read_image(INSTANCE_MAIN, core);
+   if (core)
+      dlclose(core);
+   if (!read)
+   {
+      CHECK(false, "core instances: the core's entry strings were not found");
+      return;
+   }
+
+   run_frames(5);
+   instance_step("5 frames");
+
+   serial_info.size       = core_serialize_size();
+   instance_step("core_serialize_size");
+   state                  = malloc(serial_info.size);
+   serial_info.data       = state;
+   serial_info.data_const = state;
+   CHECK(state && core_serialize(&serial_info),
+         "core instances: core_serialize failed");
+   instance_step("core_serialize");
+   CHECK(state && core_unserialize(&serial_info),
+         "core instances: core_unserialize failed");
+   instance_step("core_unserialize");
+   free(state);
+
+   core_reset();
+   instance_step("core_reset");
+   pad.port   = 0;
+   pad.device = RETRO_DEVICE_JOYPAD;
+   core_set_controller_port_device(&pad);
+   instance_step("core_set_controller_port_device");
+   mem.id     = RETRO_MEMORY_SAVE_RAM;
+   core_get_memory(&mem);
+   instance_step("core_get_memory");
+   core_reset_cheat();
+   instance_step("core_reset_cheat");
+   cheat.index   = 0;
+   cheat.enabled = true;
+   cheat.code    = "0";
+   core_set_cheat(&cheat);
+   instance_step("core_set_cheat");
+
+   /* the probe opens the running core only when its cache misses */
+   runloop_core_probe_cache_free();
+   info_dir = (char*)malloc(sizeof(settings->paths.path_libretro_info));
+   if (info_dir)
+      strlcpy(info_dir, settings->paths.path_libretro_info,
+            sizeof(settings->paths.path_libretro_info));
+   settings->paths.path_libretro_info[0] = '\0';
+   CHECK(libretro_get_system_info(core_path_g, &sysinfo, NULL),
+         "core instances: libretro_get_system_info failed");
+   if (info_dir)
+      strlcpy(settings->paths.path_libretro_info, info_dir,
+            sizeof(settings->paths.path_libretro_info));
+   free(info_dir);
+   instance_step("libretro_get_system_info");
+
+   /* serialized on a task thread; no content, so the state is named
+    * here */
+   snprintf(runloop_st->name.savestate, sizeof(runloop_st->name.savestate),
+         "%s/instance.state", harness_dir_g);
+   set_save_state_in_background(true);
+   CHECK(command_event(CMD_EVENT_SAVE_STATE, NULL),
+         "core instances: the background save did not start");
+   for (i = 0; i < INSTANCE_SAVE_FRAMES && content_save_state_in_progress(NULL); i++)
+      run_loop_frames(1);
+   set_save_state_in_background(false);
+   runloop_st->name.savestate[0] = '\0';
+   CHECK(!content_save_state_in_progress(NULL),
+         "core instances: the background save did not finish");
+   instance_step("the background save");
+
+   /* the core closes a frame or more later, as a staged load does */
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   for (i = 0; i < 60 && runloop_st->lib_handle; i++)
+      run_loop_frames(1);
+   CHECK(!runloop_st->lib_handle, "core instances: the core was not closed");
+   instance_step("the unload");
+
+   instance_check_records();
+   if (failures == had)
+      printf("[pass] core instances: every entry into the core ran inside"
+            " its own instance, and none was left entered\n");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -11086,7 +11487,12 @@ int main(int argc, char *argv[])
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
    const char *load_poll_env = getenv("HARNESS_LOAD_POLL");
    unsigned    load_poll     = POLL_TYPE_LATE;
+   /* HARNESS_INSTANCE: the core-instance lane alone */
+   bool        instance_mode = getenv("HARNESS_INSTANCE") != NULL;
    (void)argc;
+
+   if (instance_mode)
+      instance_mode_start();
 
    setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -11140,7 +11546,8 @@ int main(int argc, char *argv[])
       fprintf(cfg, "menu_pause_libretro = \"true\"\n");
       fprintf(cfg, "config_save_on_exit = \"false\"\n");
       fprintf(cfg, "threaded_data_runloop_enable = \"%s\"\n",
-            getenv("HARNESS_THREADED_TASKS") ? "true" : "false");
+            (getenv("HARNESS_THREADED_TASKS") || instance_mode)
+            ? "true" : "false");
       fprintf(cfg, "input_poll_type_behavior = \"%u\"\n", load_poll);
       fclose(cfg);
    }
@@ -11244,7 +11651,9 @@ int main(int argc, char *argv[])
    /* Loaded with another poll mode than the default, only the lane
     * that depends on it runs: the rest was measured in the default
     * run. */
-   if (load_poll_env)
+   if (instance_mode)
+      lane_core_instances();
+   else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);
    else
    {
@@ -11325,11 +11734,15 @@ int main(int argc, char *argv[])
       lane_av_info_frame_limit();
    }
 
-   lane_sensor_snapshot_idle();
-   lane_hw_context_restart();
+   /* the instance lane has unloaded the core */
+   if (!instance_mode)
+   {
+      lane_sensor_snapshot_idle();
+      lane_hw_context_restart();
 
-   /* last: it closes the content the other lanes run on */
-   lane_remap_close();
+      /* last: it closes the content the other lanes run on */
+      lane_remap_close();
+   }
 
    if (failures)
    {

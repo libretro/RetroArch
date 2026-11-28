@@ -15,11 +15,14 @@
 #include <time.h>
 #include <libretro.h>
 
+#include "harness_core_entries.h"
+
 #define W 320
 #define H 240
 #define AUDIO_FRAMES 735
 
 static retro_video_refresh_t       video_cb;
+static retro_audio_sample_t        sample_cb;
 static retro_audio_sample_batch_t  audio_cb;
 static retro_input_poll_t          poll_cb;
 static retro_input_state_t         state_cb;
@@ -27,6 +30,20 @@ static retro_environment_t         environ_cb;
 static uint16_t frame[W * H];
 static int16_t  audio[AUDIO_FRAMES * 2];
 static unsigned runs;
+
+/* Logged first by each entry point in instance mode. */
+#define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
+const char *const harness_core_entry_fmt[HARNESS_ENTRY_COUNT] = {
+   HARNESS_CORE_ENTRIES(HARNESS_ENTRY_FMT)
+};
+#undef HARNESS_ENTRY_FMT
+static retro_log_printf_t entry_log;
+
+static void log_entry(enum harness_core_entry entry)
+{
+   if (entry_log)
+      entry_log(RETRO_LOG_DEBUG, harness_core_entry_fmt[entry]);
+}
 
 /* The frames this instance has run, kept in its state so that an
  * instance given another's state carries on from that count. In
@@ -183,21 +200,49 @@ void retro_set_environment(retro_environment_t cb)
    bool no_content = true;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
    environ_cb = cb;
+   if (getenv("HARNESS_CORE_INSTANCE"))
+   {
+      struct retro_log_callback log;
+      if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+         entry_log = log.log;
+      log_entry(HARNESS_ENTRY_set_environment);
+   }
    cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_content);
    cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
 }
-void retro_set_video_refresh(retro_video_refresh_t cb)      { video_cb = cb; }
-void retro_set_audio_sample(retro_audio_sample_t cb)        { (void)cb; }
-void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_cb = cb; }
-void retro_set_input_poll(retro_input_poll_t cb)            { poll_cb = cb; }
-void retro_set_input_state(retro_input_state_t cb)          { state_cb = cb; }
+void retro_set_video_refresh(retro_video_refresh_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_video_refresh);
+   video_cb = cb;
+}
+void retro_set_audio_sample(retro_audio_sample_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_audio_sample);
+   sample_cb = cb;
+}
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_audio_sample_batch);
+   audio_cb = cb;
+}
+void retro_set_input_poll(retro_input_poll_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_input_poll);
+   poll_cb = cb;
+}
+void retro_set_input_state(retro_input_state_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_input_state);
+   state_cb = cb;
+}
 void retro_init(void)
 {
+   log_entry(HARNESS_ENTRY_init);
    if (environ_cb)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
 }
-void retro_deinit(void) { }
+void retro_deinit(void) { log_entry(HARNESS_ENTRY_deinit); }
 
 /* For the lane that closes content with a remap in use: the first
  * port's buttons are described, as a core describes them. */
@@ -216,6 +261,7 @@ void harness_core_describe(void)
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info)
 {
+   log_entry(HARNESS_ENTRY_get_system_info);
    memset(info, 0, sizeof(*info));
    info->library_name     = "frontend_overhead_harness";
    info->library_version  = "1";
@@ -223,6 +269,7 @@ void retro_get_system_info(struct retro_system_info *info)
 }
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
+   log_entry(HARNESS_ENTRY_get_system_av_info);
    memset(info, 0, sizeof(*info));
    info->timing.fps            = 60.0;
    info->timing.sample_rate    = 44100.0;
@@ -240,6 +287,7 @@ static int      in_run;
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
+   log_entry(HARNESS_ENTRY_set_controller_port_device);
    if (port < 8)
       port_device[port] = device;
    port_device_calls++;
@@ -254,10 +302,11 @@ void harness_core_port_device(unsigned port, unsigned *device,
    *calls        = port_device_calls;
    *calls_in_run = port_device_calls_in_run;
 }
-void retro_reset(void) { }
+void retro_reset(void) { log_entry(HARNESS_ENTRY_reset); }
 
 void retro_run(void)
 {
+   log_entry(HARNESS_ENTRY_run);
    /* One pixel changes per frame so nothing upstream can treat the
     * frame as a duplicate. */
    frame[runs % (W * H)] ^= 0xffff;
@@ -365,6 +414,7 @@ void   harness_core_describe(void);
 /* the buttons are described at load, as a core describes them */
 bool   retro_load_game(const struct retro_game_info *game)
 {
+   log_entry(HARNESS_ENTRY_load_game);
    (void)game;
    harness_core_describe();
    if (getenv("HARNESS_CORE_MUST_INITIALIZE"))
@@ -372,13 +422,19 @@ bool   retro_load_game(const struct retro_game_info *game)
    refuse_states = getenv("HARNESS_CORE_REFUSE_STATES") != NULL;
    return true;
 }
-void   retro_unload_game(void) { }
+void   retro_unload_game(void) { log_entry(HARNESS_ENTRY_unload_game); }
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 bool   retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n) { (void)t; (void)i; (void)n; return false; }
-size_t retro_serialize_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
+static size_t state_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
+size_t retro_serialize_size(void)
+{
+   log_entry(HARNESS_ENTRY_serialize_size);
+   return state_size();
+}
 bool   retro_serialize(void *d, size_t n)
 {
-   if (no_states || n < retro_serialize_size() || (must_initialize && !runs))
+   log_entry(HARNESS_ENTRY_serialize);
+   if (no_states || n < state_size() || (must_initialize && !runs))
       return false;
    memcpy(d, frame, sizeof(frame));
    memcpy((uint8_t*)d + sizeof(frame), &frame_number, sizeof(frame_number));
@@ -386,13 +442,37 @@ bool   retro_serialize(void *d, size_t n)
 }
 bool   retro_unserialize(const void *d, size_t n)
 {
-   if (no_states || n < retro_serialize_size() || (must_initialize && !runs) || refuse_states)
+   log_entry(HARNESS_ENTRY_unserialize);
+   if (no_states || n < state_size() || (must_initialize && !runs) || refuse_states)
       return false;
    memcpy(frame, d, sizeof(frame));
    memcpy(&frame_number, (const uint8_t*)d + sizeof(frame), sizeof(frame_number));
    return true;
 }
-void   retro_cheat_reset(void) { }
-void   retro_cheat_set(unsigned i, bool e, const char *c) { (void)i; (void)e; (void)c; }
-void  *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
-size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
+void   retro_cheat_reset(void) { log_entry(HARNESS_ENTRY_cheat_reset); }
+void   retro_cheat_set(unsigned i, bool e, const char *c)
+{
+   log_entry(HARNESS_ENTRY_cheat_set);
+   (void)i; (void)e; (void)c;
+}
+void  *retro_get_memory_data(unsigned id)
+{
+   log_entry(HARNESS_ENTRY_get_memory_data);
+   (void)id;
+   return NULL;
+}
+size_t retro_get_memory_size(unsigned id)
+{
+   log_entry(HARNESS_ENTRY_get_memory_size);
+   (void)id;
+   return 0;
+}
+
+#if defined(__GNUC__)
+/* Runs in the dlclose that unmaps this image. */
+static void harness_core_unmapped(void) __attribute__((destructor));
+static void harness_core_unmapped(void)
+{
+   log_entry(HARNESS_ENTRY_destructor);
+}
+#endif
