@@ -10273,15 +10273,15 @@ static bool d3d11_gfx_frame_body(
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);
    /* Views through a preset have theirs written straight in
-    * (d3d11_views_chain_frame); otherwise, and for views drawn straight
-    * from it beside them, a software frame is drawn from where it was
-    * written, by the stock chain or a preset that reads it in place. */
-   if (sw_pending && views_copies)
+    * (d3d11_views_chain_frame); otherwise, and beside views drawn
+    * straight from it, a software frame is drawn from where it was
+    * written, by the stock chain, a preset that reads it in place or the
+    * preset views' copies of it. */
+   if (sw_pending && views_copies && !views_direct)
    {
       d3d11->hw_direct.view = NULL;
       /* Not uploaded: no repeat of it is kept */
-      if (!views_direct)
-         d3d11->upload.src = NULL;
+      d3d11->upload.src     = NULL;
       if (!d3d11->views.written_seen)
       {
          d3d11->views.written_seen = true;
@@ -10309,17 +10309,13 @@ static bool d3d11_gfx_frame_body(
       {
          bool direct = false;
          d3d11->upload.src = NULL;
-         if (     !views_copies
-               && video_info->shader_active && d3d11_frame_mem_push(d3d11,
+         if (video_info->shader_active && d3d11_frame_mem_push(d3d11,
                   context, frame, width, height, pitch))
             GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
          /* Rendered into a lent slot: copied on the GPU, drawn from
-          * history[0] like any staged frame. Not while views are still to
-          * be written from the slot: the push unmaps it. Nor is the main
-          * chain drawn then, so no history[0]. */
-         else if (     !views_copies
-                  && d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
-                     sw_lend_x, sw_lend_y, width, height))
+          * history[0] like any staged frame */
+         else if (d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
+                  sw_lend_x, sw_lend_y, width, height))
             GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
          else if ((   views_copies
                    || !(d3d11->chain.shader_preset && video_info->shader_active)
@@ -10352,7 +10348,7 @@ static bool d3d11_gfx_frame_body(
          }
       }
    }
-   sw_pending = sw_pending && views_copies;
+   sw_pending = sw_pending && views_copies && !views_direct;
    /* d3d11->vp is the whole window while views draw. */
    if (views != d3d11->views.active)
    {
