@@ -613,6 +613,7 @@ typedef struct vk
       vulkan_filter_chain_t *stock[RETRO_VIDEO_VIEWS_MAX];
       /* The stock chains' form for a source larger than its image. */
       vulkan_filter_chain_t *shrink[RETRO_VIDEO_VIEWS_MAX];
+      unsigned stock_nearest;  /* stock[i] samples nearest */
       vulkan_filter_chain_t *frame_chain;
       vulkan_filter_chain_t *frame_stock;
       vulkan_filter_chain_t *frame_shrink;
@@ -632,11 +633,15 @@ typedef struct vk
          video_xr_slot_t plan;
          video_xr_inset_t insets[RETRO_VIDEO_VIEWS_MAX];
          unsigned num_insets;
+         /* stock_insets and nearest as it was drawn */
+         unsigned stock;
+         unsigned nearest;
       } slots[OPENXR_MAX_SLOTS];
       video_xr_quad_set_t set;
-      /* The stock chains draw the screens: a view inset below 255 is
+      /* The screens the stock chains draw: an inset of one below 255 is
        * drawn from its view's copy, as the window draws a stock view */
-      bool stock_insets;
+      unsigned stock_insets;
+      unsigned nearest;   /* screens sampled nearest */
       math_matrix_4x4 mvp;
       /* What the pick was made for: the window's format and HDR output */
       VkFormat window_format;
@@ -7748,13 +7753,13 @@ static void vulkan_xr_chain_info(vk_t *vk,
    }
 }
 
-static vulkan_filter_chain_t *vulkan_xr_create_stock(vk_t *vk)
+static vulkan_filter_chain_t *vulkan_xr_create_stock(vk_t *vk, bool nearest)
 {
    struct vulkan_filter_chain_create_info info;
    vulkan_xr_chain_info(vk, &info);
-   return vulkan_filter_chain_create_default(&info, vk->video.smooth
-         ? GLSLANG_FILTER_CHAIN_LINEAR
-         : GLSLANG_FILTER_CHAIN_NEAREST);
+   return vulkan_filter_chain_create_default(&info, nearest
+         ? GLSLANG_FILTER_CHAIN_NEAREST
+         : GLSLANG_FILTER_CHAIN_LINEAR);
 }
 
 /* The headset's chains, after its pick or the swapchain changed. */
@@ -14525,6 +14530,14 @@ static bool vulkan_xr_stock(vk_t *vk, const video_frame_info_t *video_info)
       || vulkan_views_preset_hdr(vk);
 }
 
+/* The screens of the map the headset draws with its stock chains: all
+ * of them as vulkan_xr_stock() says, else those drawn without a shader. */
+static unsigned vulkan_xr_stock_screens(vk_t *vk,
+      const video_frame_info_t *video_info)
+{
+   return vulkan_xr_stock(vk, video_info) ? ~0u : video_info->views.unshaded;
+}
+
 /* The stock chain's form for a source larger than its image, for a view
  * or, when view is negative, the whole frame. Made on first use, as the
  * stock chains are; NULL if it can't be. */
@@ -14620,7 +14633,10 @@ static void vulkan_xr_plan(vk_t *vk, const video_frame_info_t *video_info,
    p.rotation      = vk->rotation_raw;
    p.ui_dims       = ui_dims;
    p.swap_eyes     = video_info->stereo_swap_eyes;
-   p.stock         = vulkan_xr_stock(vk, video_info);
+   if (views)
+      p.stock      = vulkan_xr_stock_screens(vk, video_info);
+   else if (vulkan_xr_stock(vk, video_info))
+      p.stock      = ~0u;
    if (views && eyes)
       p.skip_screens = vulkan_xr_eye_screens(video_info);
    video_xr_place(&p, &vk->xr.set);
@@ -14640,21 +14656,41 @@ static vulkan_filter_chain_t *vulkan_xr_chain(vk_t *vk,
 {
    vulkan_filter_chain_t **chain;
    vulkan_filter_chain_t *shrinking;
-   bool stock = vulkan_xr_stock(vk, video_info);
+   bool stock;
+   bool nearest = !vk->video.smooth;
+   unsigned bit = 0;
 
    /* A threaded frame queued before the count shrank. */
    if (view >= (int)vk->views.chains.count)
       return NULL;
+   if (view >= 0)
+   {
+      unsigned s = 1u << video_info->views.views[view].screen;
+      bit        = 1u << view;
+      stock      = (vulkan_xr_stock_screens(vk, video_info) & s) != 0;
+      nearest    = (video_info->views.nearest & s) != 0;
+   }
+   else
+      stock      = vulkan_xr_stock(vk, video_info);
    if (stock && shrink && (shrinking = vulkan_xr_shrink_chain(vk, view)))
       return shrinking;
    if (view >= 0)
       chain = stock ? &vk->xr.stock[view] : &vk->xr.chains[view];
    else
       chain = stock ? &vk->xr.frame_stock : &vk->xr.frame_chain;
+   /* In its screen's filter; refused, the old filter's chain draws on
+    * until it can go. */
+   if (     bit && stock && *chain && !vk->views.chains.stock_failed
+         && ((vk->xr.stock_nearest & bit) != 0) != nearest
+         && vulkan_views_retire_chain(vk, *chain))
+      *chain = NULL;
    if (!*chain && stock && !vk->views.chains.stock_failed)
    {
-      *chain                        = vulkan_xr_create_stock(vk);
+      *chain                        = vulkan_xr_create_stock(vk, nearest);
       vk->views.chains.stock_failed = !*chain;
+      vk->xr.stock_nearest         &= ~bit;
+      if (nearest)
+         vk->xr.stock_nearest      |= bit;
    }
    if (     stock && !vk->views.preset_hdr_logged
          && vulkan_views_preset_hdr(vk))
@@ -14796,7 +14832,8 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
          }
          /* The final pass is cut to its viewport. */
          vulkan_views_vp(&cut, &ivp);
-         if (     vk->views.alpha && vk->xr.stock_insets
+         if (     vk->views.alpha
+               && (vk->xr.stock_insets & (1u << in->screen))
                && (!vk->views.target || vk->views.stock_pipeline))
          {
             /* Its view's copy whole; a preset's stays solid through its
@@ -14816,8 +14853,8 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
             vulkan_views_sci(&cut, &sci);
             vk->tracker.pipeline = VK_NULL_HANDLE;
             vulkan_views_draw_stock(vk, src, &v, &ivp, &sci, &vk->xr.mvp,
-                  vk->video.smooth
-                  ? vk->samplers.linear : vk->samplers.nearest);
+                  (vk->xr.nearest & (1u << in->screen))
+                  ? vk->samplers.nearest : vk->samplers.linear);
          }
          else if (!new_frame && vulkan_filter_chain_replay_ready(ic))
             vulkan_filter_chain_build_viewport_pass_replay(ic, vk->cmd,
@@ -15017,6 +15054,7 @@ static bool vulkan_xr_same(const vk_t *vk, unsigned s)
 {
    unsigned i;
    unsigned n                     = 0;
+   unsigned screens               = 1u << s;
    const video_xr_quad_set_t *set = &vk->xr.set;
    if (memcmp(&set->slots[s], &vk->xr.slots[s].plan, sizeof(set->slots[s])))
       return false;
@@ -15027,9 +15065,13 @@ static bool vulkan_xr_same(const vk_t *vk, unsigned s)
                || memcmp(&set->insets[i], &vk->xr.slots[s].insets[n],
                   sizeof(set->insets[i])))
             return false;
+         screens |= 1u << set->insets[i].screen;
          n++;
       }
-   return n == vk->xr.slots[s].num_insets;
+   /* Nor drawn otherwise: a Filter or Shader changed over a pause */
+   return n == vk->xr.slots[s].num_insets
+      && !((vk->xr.stock_insets ^ vk->xr.slots[s].stock) & screens)
+      && !((vk->xr.nearest ^ vk->xr.slots[s].nearest) & screens);
 }
 
 static void vulkan_xr_keep(vk_t *vk, unsigned s)
@@ -15037,6 +15079,8 @@ static void vulkan_xr_keep(vk_t *vk, unsigned s)
    unsigned i;
    const video_xr_quad_set_t *set = &vk->xr.set;
    memcpy(&vk->xr.slots[s].plan, &set->slots[s], sizeof(set->slots[s]));
+   vk->xr.slots[s].stock      = vk->xr.stock_insets;
+   vk->xr.slots[s].nearest    = vk->xr.nearest;
    vk->xr.slots[s].num_insets = 0;
    for (i = 0; i < set->num_insets; i++)
       if (set->insets[i].slot == s)
@@ -15061,7 +15105,10 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
 
    if (window_drawn)
       vk->xr.ui_dims = ui_dims;
-   vk->xr.stock_insets = vulkan_xr_stock(vk, video_info);
+   vk->xr.stock_insets = map ? vulkan_xr_stock_screens(vk, video_info)
+      : (vulkan_xr_stock(vk, video_info) ? ~0u : 0);
+   /* The whole frame's filter is no screen's */
+   vk->xr.nearest      = map ? video_info->views.nearest : 0;
    vulkan_xr_plan(vk, video_info, map, eyes, frame_dims, src_dims,
          vk->xr.ui_dims);
    if (     xr_shrink
@@ -16128,11 +16175,6 @@ static bool vulkan_frame(void *data, const void *frame,
             &vk->views.canvas, video_info->views_layout.canvas_dims)
       && vk->views.canvas_fp16 == vk->views.fp16;
    views_direct_ok = vulkan_views_direct_ok(vk, video_info);
-#ifdef HAVE_OPENXR
-   /* The headset draws its views from copies. */
-   if (xr_map)
-      views_direct_ok = false;
-#endif
    memset(view_chains, 0, sizeof(view_chains));
    views = video_info->views.num_views
       && vulkan_views_prepare(vk, video_info,
