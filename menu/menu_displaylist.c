@@ -9385,6 +9385,35 @@ static unsigned menu_displaylist_video_screen_inset_rows(
    return count;
 }
 
+/* Game Screen @screen's Filter and Integer Scale, kept per core: while
+ * a views core runs. A LAYER has no size of its own to scale. */
+static unsigned menu_displaylist_video_screen_draw_rows(
+      file_list_t *list, settings_t *settings, unsigned screen)
+{
+   static const enum msg_hash_enums rows[] = {
+      MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER
+   };
+   video_driver_state_t *video_st       = video_state_get_ptr();
+   const video_views_screens_t *screens = &video_st->views_screens;
+   bool layer                           = screen < screens->count
+      && screens->screens[screen].show == RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   unsigned i;
+   unsigned count = 0;
+   if (!video_st->screen_prefs.core_loaded || !video_st->screen_prefs.in_use)
+      return 0;
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      if (layer && rows[i] == MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER)
+         continue;
+      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               (enum msg_hash_enums)(rows[i] + screen),
+               PARSE_ONLY_UINT, false) == 0)
+         count++;
+   }
+   return count;
+}
+
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 /* Game Screen @screen's own window: fullscreen and size, and where it
  * goes once it has a size */
@@ -13490,6 +13519,8 @@ unsigned menu_displaylist_build_list(
                      count++;
                   count += menu_displaylist_video_screen_inset_rows(
                         list, settings, screen);
+                  count += menu_displaylist_video_screen_draw_rows(
+                        list, settings, screen);
 #else
                   /* The companion has no submenus: each screen's rows
                    * inline, as its page lists them */
@@ -13503,6 +13534,8 @@ unsigned menu_displaylist_build_list(
                               PARSE_ONLY_STRING_OPTIONS, false) == 0)
                         count++;
                      count += menu_displaylist_video_screen_inset_rows(
+                           list, settings, screen);
+                     count += menu_displaylist_video_screen_draw_rows(
                            list, settings, screen);
                      count += menu_displaylist_video_screen_window_rows(
                            list, settings, screen);
@@ -13559,6 +13592,8 @@ unsigned menu_displaylist_build_list(
                            PARSE_ONLY_STRING_OPTIONS, false) == 0)
                      count++;
                   count += menu_displaylist_video_screen_inset_rows(
+                        list, settings, screen);
+                  count += menu_displaylist_video_screen_draw_rows(
                         list, settings, screen);
                }
             }
@@ -19451,6 +19486,8 @@ static bool menu_displaylist_ctl_internal(
                            PARSE_ONLY_STRING_OPTIONS, false) == 0)
                      count++;
                   count += menu_displaylist_video_screen_inset_rows(
+                        info->list, settings, screen);
+                  count += menu_displaylist_video_screen_draw_rows(
                         info->list, settings, screen);
                   count += menu_displaylist_video_screen_window_rows(
                         info->list, settings, screen);

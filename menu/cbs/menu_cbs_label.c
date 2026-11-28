@@ -143,6 +143,12 @@ static int action_bind_label_video_screen_page(
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SIZE },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER },
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN },
@@ -221,7 +227,7 @@ int menu_cbs_init_bind_label(menu_file_list_cbs_t *cbs,
       return 0;
    }
    if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER
-         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST)
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER_LAST)
    {
       BIND_ACTION_LABEL(cbs, action_bind_label_video_screen_page);
       return 0;

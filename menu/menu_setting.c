@@ -4517,8 +4517,8 @@ unsigned menu_setting_video_screen_page(const char *label)
    return s;
 }
 
-/* In @rows how many window rows follow each screen's Display row in
- * @list; returns the screens listed, a bit each */
+/* In @rows how many window rows each screen has in @list, from its
+ * Fullscreen row on; returns the screens listed, a bit each */
 static unsigned setting_video_screen_rows_find(const file_list_t *list,
       unsigned char *rows)
 {
@@ -4535,15 +4535,14 @@ static unsigned setting_video_screen_rows_find(const file_list_t *list,
    unsigned listed = 0;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
    {
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, s + 1);
+      snprintf(name, sizeof(name), names[0], s + 1);
       for (i = 0; i < list->size; i++)
          if (string_is_equal(list->list[i].label, name))
             break;
       if (i == list->size)
          continue;
       listed |= 1u << s;
-      rows[s] = 0;
+      rows[s] = 1;
       while (rows[s] < ARRAY_SIZE(names) && i + 1 < list->size)
       {
          snprintf(name, sizeof(name), names[rows[s]], s + 1);
@@ -5028,6 +5027,142 @@ static size_t setting_get_string_representation_video_screen_inset(
    return strlcpy(s, text, len);
 }
 
+/* The Filter and Integer Scale rows step these, read before each
+ * action from what RetroArch uses for each screen */
+static unsigned setting_video_screen_draw_value[2][RETRO_VIDEO_VIEWS_MAX];
+
+static unsigned setting_video_screen_draw_pref(
+      const rarch_setting_t *setting)
+{
+   if (setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER)
+      return VIDEO_SCREEN_PREF_INTEGER;
+   return VIDEO_SCREEN_PREF_FILTER;
+}
+
+static unsigned char *setting_video_screen_draw_member(
+      video_screen_values_t *values, unsigned pref)
+{
+   if (pref == VIDEO_SCREEN_PREF_INTEGER)
+      return &values->integer;
+   return &values->filter;
+}
+
+static unsigned setting_video_screen_draw_last(unsigned pref)
+{
+   if (pref == VIDEO_SCREEN_PREF_INTEGER)
+      return VIDEO_SCREEN_INTEGER_OFF;
+   return VIDEO_SCREEN_FILTER_SHARP;
+}
+
+static void setting_video_screen_draw_read(rarch_setting_t *setting)
+{
+   video_screen_values_t values;
+   video_driver_screen_get(setting->index_offset, &values);
+   *setting->value.target.unsigned_integer =
+      *setting_video_screen_draw_member(&values,
+            setting_video_screen_draw_pref(setting));
+}
+
+/* Screen @s's Filter and Integer Scale rows, in the order appended */
+static void setting_video_screen_draw_take(unsigned s,
+      const video_screen_values_t *values)
+{
+   setting_video_screen_draw_value[0][s] = values->filter;
+   setting_video_screen_draw_value[1][s] = values->integer;
+}
+
+/* Auto clears this core's entry, so the row reads again what shows
+ * through */
+static void setting_video_screen_draw_change(rarch_setting_t *setting)
+{
+   video_screen_values_t values;
+   unsigned char *member;
+   unsigned s     = setting->index_offset;
+   unsigned pref  = setting_video_screen_draw_pref(setting);
+   unsigned value = *setting->value.target.unsigned_integer;
+   video_driver_screen_get(s, &values);
+   member = setting_video_screen_draw_member(&values, pref);
+   if (value <= setting_video_screen_draw_last(pref) && *member != value)
+   {
+      *member = (unsigned char)value;
+      video_driver_screen_set(s, VIDEO_SCREEN_PREF_BIT(pref), &values);
+   }
+   setting_video_screen_draw_read(setting);
+}
+
+/* Auto, then the two values, round again; Auto is passed over while it
+ * would show the value shown now, the core's or the global one, so a
+ * step always moves */
+static int setting_video_screen_draw_step(rarch_setting_t *setting,
+      bool right)
+{
+   unsigned *v;
+   unsigned pref;
+   unsigned last;
+   unsigned first = 1;
+   if (!setting)
+      return -1;
+   pref = setting_video_screen_draw_pref(setting);
+   last = setting_video_screen_draw_last(pref);
+   v    = setting->value.target.unsigned_integer;
+   if (right)
+      *v = *v >= last ? 0 : *v + 1;
+   else
+      *v = !*v || *v > last ? last : *v - 1;
+   if (     !*v
+         && !(video_state_get_ptr()->screen_prefs.set[setting->index_offset]
+            & VIDEO_SCREEN_PREF_BIT(pref)))
+      *v = right ? first : last;
+   return 0;
+}
+
+static int setting_uint_action_left_video_screen_draw(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting_video_screen_draw_step(setting, false);
+}
+
+static int setting_uint_action_right_video_screen_draw(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting_video_screen_draw_step(setting, true);
+}
+
+/* Start: this core's entry goes */
+static int setting_video_screen_draw_start(rarch_setting_t *setting)
+{
+   if (!setting)
+      return -1;
+   video_driver_screen_set(setting->index_offset, VIDEO_SCREEN_PREF_BIT(
+            setting_video_screen_draw_pref(setting)), NULL);
+   setting_video_screen_draw_read(setting);
+   return 0;
+}
+
+/* What the screen is drawn with; the core's value is marked as its */
+static size_t setting_get_string_representation_video_screen_draw(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   video_screen_shown_t shown;
+   const char *text;
+   unsigned pref;
+   if (!setting)
+      return 0;
+   pref = setting_video_screen_draw_pref(setting);
+   video_driver_screen_shown_read(setting->index_offset, &shown);
+   if (pref == VIDEO_SCREEN_PREF_INTEGER)
+      text = msg_hash_to_str(shown.values.integer == VIDEO_SCREEN_INTEGER_ON
+            ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF);
+   else
+      text = msg_hash_to_str(shown.values.filter == VIDEO_SCREEN_FILTER_SHARP
+            ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SHARP
+            : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH);
+   if (shown.defaults & VIDEO_SCREEN_PREF_BIT(pref))
+      return snprintf(s, len, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT), text);
+   return strlcpy(s, text, len);
+}
+
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 /* The window rows step these; a screen's values keep both axes in a
  * word. Read again on each use: a moved window changes only those. */
@@ -5263,10 +5398,9 @@ void menu_setting_video_screens_shown(void)
          setting_video_screen_display_publish(s);
       }
       setting_video_screen_inset_take(s, &shown.values);
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
-#ifndef VIDEO_WINDOWS_PLACED
+      setting_video_screen_draw_take(s, &shown.values);
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
       setting_video_screen_window_take(s, &shown.values);
-#endif
 #endif
       moved |= 1u << s;
    }
@@ -10968,6 +11102,8 @@ int menu_action_handle_setting(rarch_setting_t *setting,
 #endif
    if (setting->actions->read == setting_video_screen_inset_read)
       setting_video_screen_inset_read(setting);
+   if (setting->actions->read == setting_video_screen_draw_read)
+      setting_video_screen_draw_read(setting);
    if (setting->actions->read == setting_video_screen_display_read)
       setting_video_screen_display_read(setting);
 
@@ -18372,7 +18508,8 @@ static void settings_build_cheat_search(
    }
 }
 
-/* Each screen's Display, then its Corner, Size and Opacity */
+/* Each screen's Display, then its Corner, Size and Opacity, then its
+ * Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       rarch_setting_group_info_t *group_info,
@@ -18394,6 +18531,13 @@ static void setting_append_list_video_screen_display(
       { MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OPACITY }
+   }, draws[] = {
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INTEGER }
    };
    unsigned screen;
    for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
@@ -18454,6 +18598,31 @@ static void setting_append_list_video_screen_display(
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_inset)
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                (enum msg_hash_enums)(insets[r].row + screen));
+      }
+
+      for (r = 0; r < ARRAY_SIZE(draws); r++)
+      {
+         snprintf(name, sizeof(name), draws[r].name, screen + 1);
+         snprintf(label, sizeof(label), msg_hash_to_str(draws[r].label),
+               screen + 1);
+         CONFIG_UINT_ALT(
+               list, list_info,
+               &setting_video_screen_draw_value[r][screen],
+               name,
+               label,
+               0,
+               group_info,
+               subgroup_info,
+               parent_group,
+               setting_video_screen_draw_change,
+               setting_video_screen_draw_read);
+         (*list)[list_info->index - 1].index_offset = screen;
+         SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_video_screen_draw)
+         SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_video_screen_draw)
+         SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_draw_start)
+         SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_draw)
+         MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
+               (enum msg_hash_enums)(draws[r].row + screen));
       }
    }
 }
