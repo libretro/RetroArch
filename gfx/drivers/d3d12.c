@@ -629,6 +629,8 @@ typedef struct
       D3D12_VIEWPORT            saved_viewport;
       D3D12_RECT                saved_scissor;
       D3D12PipelineState        rect;
+      D3D12PipelineState        rect_alpha;
+      D3D12PipelineState        fill;
       D3D12PipelineState        layer;
       D3D12PipelineState        anaglyph;
       D3D12PipelineState        interlaced;
@@ -646,6 +648,8 @@ typedef struct
       retro_atomic_int_t        fallback;
       bool                      failed;
       bool                      active;
+      /* Whether the placement draws blend at the blend factor */
+      bool                      blended;
       bool                      direct_seen;
       bool                      in_place_seen;
       bool                      written_seen;
@@ -9165,32 +9169,41 @@ struct d3d12_views_draw
 {
    const video_frame_info_t *video_info;
    D3D12_CPU_DESCRIPTOR_HANDLE target;
+   D3D12_GPU_DESCRIPTOR_HANDLE src;
    unsigned src_dims;
 };
 
 static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, d3d12_filter_chain_t *c,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
+static void d3d12_views_alpha(d3d12_video_t *d3d12, unsigned alpha);
 static void d3d12_views_fill(d3d12_video_t *d3d12,
-      const struct d3d12_views_draw *d, const video_views_rect_t *cut);
+      const struct d3d12_views_draw *d, const video_views_rect_t *cut,
+      unsigned alpha);
 static bool d3d12_views_make(d3d12_video_t *d3d12, d3d12_texture_t *t,
       unsigned dims);
 static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
+static void d3d12_views_bind(d3d12_video_t *d3d12);
 
 /* The views compositor, with these calls bound in. The stock chain's
- * views are drawn straight from the frame, so it stands for each. */
+ * views are drawn straight from the frame in their screen's filter, so
+ * it stands for each. */
 #define VV_FN(name)                     d3d12_vv_##name
 #define VV_DRV                          d3d12_video_t
 #define VV_CHAIN                        d3d12_filter_chain_t
+#define VV_PER_SCREEN
+#define VV_STOCK_FILTER_AT_DRAW
 #define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->filter)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d12_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     d3d12_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d12_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       d3d12_views_draw_pass(p, d, f, r, c)
-#define VV_FILL(p, d, c, a)             d3d12_views_fill(p, d, c)
+#define VV_ALPHA(p, d, a)               d3d12_views_alpha(p, a)
+#define VV_FILL(p, d, c, a)             d3d12_views_fill(p, d, c, a)
 #define VV_TARGET                       d3d12_texture_t
 #define VV_TARGET_MAKE(drv, t, dims)    d3d12_views_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        d3d12_views_retire(drv, t)
@@ -9227,24 +9240,30 @@ static void d3d12_views_publish(d3d12_video_t *d3d12)
 }
 
 /* Without a map, whether one would be drawn whole: views not allowed,
- * a @rolling scanline, or a view's preset chain that could not be made
- * while the views take the preset's */
+ * a @rolling scanline, or the chains its views would take could not be
+ * made */
 static bool d3d12_views_whole(const d3d12_video_t *d3d12,
       bool shader_active, bool rolling)
 {
+   bool stock = !shader_active || !d3d12->filter.shader_preset
+      || !d3d12->filter.shader_preset->passes;
    return !d3d12_views_allowed(d3d12) || rolling
-      || (   shader_active && d3d12->filter.shader_preset
-          && d3d12->filter.shader_preset->passes
-          && d3d12->views.chains.preset_failed);
+      || (stock ? d3d12->views.chains.stock_failed
+                : (d3d12->views.chains.preset_failed
+                   && d3d12->views.chains.drew_preset));
 }
 
 static void d3d12_views_release_pipes(d3d12_video_t *d3d12)
 {
    Release(d3d12->views.rect);
+   Release(d3d12->views.rect_alpha);
+   Release(d3d12->views.fill);
    Release(d3d12->views.layer);
    Release(d3d12->views.anaglyph);
    Release(d3d12->views.interlaced);
    d3d12->views.rect       = NULL;
+   d3d12->views.rect_alpha = NULL;
+   d3d12->views.fill       = NULL;
    d3d12->views.layer      = NULL;
    d3d12->views.anaglyph   = NULL;
    d3d12->views.interlaced = NULL;
@@ -9336,6 +9355,17 @@ static bool d3d12_views_init(d3d12_video_t *d3d12)
       desc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
       d3d12_init_pipeline(d3d12->device, vs, ps_layer, NULL, &desc,
             &d3d12->views.layer);
+      /* An inset at its opacity, by the blend factor; black at it */
+      desc.BlendState.RenderTarget[0].SrcBlend       = D3D12_BLEND_BLEND_FACTOR;
+      desc.BlendState.RenderTarget[0].DestBlend      = D3D12_BLEND_INV_BLEND_FACTOR;
+      desc.BlendState.RenderTarget[0].SrcBlendAlpha  = D3D12_BLEND_BLEND_FACTOR;
+      desc.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_BLEND_FACTOR;
+      d3d12_init_pipeline(d3d12->device, vs, ps_rect, NULL, &desc,
+            &d3d12->views.rect_alpha);
+      desc.BlendState.RenderTarget[0].SrcBlend       = D3D12_BLEND_ZERO;
+      desc.BlendState.RenderTarget[0].SrcBlendAlpha  = D3D12_BLEND_ZERO;
+      d3d12_init_pipeline(d3d12->device, vs, ps_rect, NULL, &desc,
+            &d3d12->views.fill);
    }
    Release(vs);
    Release(ps_rect);
@@ -9343,7 +9373,8 @@ static bool d3d12_views_init(d3d12_video_t *d3d12)
    Release(ps_anaglyph);
    Release(ps_interlaced);
 
-   if (     d3d12->views.rect && d3d12->views.layer
+   if (     d3d12->views.rect && d3d12->views.rect_alpha
+         && d3d12->views.fill && d3d12->views.layer
          && d3d12->views.anaglyph && d3d12->views.interlaced)
    {
       d3d12->views.format = format;
@@ -9914,11 +9945,13 @@ static void d3d12_views_vp(const video_views_rect_t *r, D3D12_VIEWPORT *vp,
 }
 
 /* View @view of the frame over @dst, cut to @cut, as the stock chain
- * draws a copy of it: the same texels, the same filter, stopping at the
- * view's edge as at a texture's. */
+ * draws a copy of it: the same texels, sampled nearest when @nearest,
+ * stopping at the view's edge as at a texture's. A preset view's last
+ * pass may have bound its own stages before. */
 static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
       const struct d3d12_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
 {
    D3D12_VIEWPORT vp, vp_cut;
    D3D12_RECT sc_dst, sc;
@@ -9941,7 +9974,14 @@ static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
       return;
    d3d12_views_vp(dst, &vp, &sc_dst);
    d3d12_views_vp(cut, &vp_cut, &sc);
+   d3d12_views_bind(d3d12);
+   cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.blended
+         ? d3d12->views.rect_alpha : d3d12->views.rect);
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO, cb);
+   cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T, d->src);
+   cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_SAMPLER_T,
+         d3d12->samplers[nearest ? RARCH_FILTER_NEAREST
+         : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE]);
    cmd->lpVtbl->RSSetViewports(cmd, 1, &vp);
    cmd->lpVtbl->RSSetScissorRects(cmd, 1, &sc);
    cmd->lpVtbl->DrawInstanced(cmd, 4, 1, 0, 0);
@@ -9981,16 +10021,41 @@ static void d3d12_views_bind(d3d12_video_t *d3d12)
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
 }
 
-/* @cut cleared black, for a blank inset; insets are drawn solid here */
+/* The stock draws that follow at @alpha, by a constant blend the
+ * shaders' own alpha takes no part in; at 255 not blended. A preset's
+ * last pass draws solid. */
+static void d3d12_views_alpha(d3d12_video_t *d3d12, unsigned alpha)
+{
+   float factor[4];
+   D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
+   d3d12->views.blended         = alpha < 255;
+   if (!d3d12->views.blended)
+      return;
+   factor[0] = factor[1] = factor[2] = factor[3] = (float)alpha / 255.0f;
+   cmd->lpVtbl->OMSetBlendFactor(cmd, factor);
+}
+
+/* @cut black at @alpha, for a blank inset: cleared, or darkened under a
+ * quad whose colour the blend takes none of. The quad samples the
+ * frame, not a pass's float target, whose NaN a zero factor would not
+ * hide. */
 static void d3d12_views_fill(d3d12_video_t *d3d12,
-      const struct d3d12_views_draw *d, const video_views_rect_t *cut)
+      const struct d3d12_views_draw *d, const video_views_rect_t *cut,
+      unsigned alpha)
 {
    static const float clear[4]  = { 0.0f, 0.0f, 0.0f, 0.0f };
    D3D12_VIEWPORT vp;
    D3D12_RECT sc;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    d3d12_views_vp(cut, &vp, &sc);
-   cmd->lpVtbl->ClearRenderTargetView(cmd, d->target, clear, 1, &sc);
+   if (alpha >= 255)
+   {
+      cmd->lpVtbl->ClearRenderTargetView(cmd, d->target, clear, 1, &sc);
+      return;
+   }
+   d3d12_views_bind(d3d12);
+   d3d12_views_quad(d3d12, d3d12->views.fill, d->src,
+         d3d12->samplers[RARCH_FILTER_NEAREST][RARCH_WRAP_EDGE], cut);
 }
 
 /* A view's chain let go, with what d3d12_chain_clone gave it, once the
@@ -10425,17 +10490,19 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
 
 /* Whether this frame draws its views, with each drawn view's chain
  * picked and the rectangle its first placement takes; in *blend whether
- * they draw into the canvas, in *direct whether straight from the frame
- * (the stock chain), in *in_place whether a preset's chains read each
- * view where it lies in the frame. */
+ * they draw into the canvas, in *direct the views, a bit a view, drawn
+ * straight from the frame (the stock chain's), in *in_place whether the
+ * other views' chains read each view where it lies in the frame, and in
+ * *copies whether they take copies of theirs instead. */
 static bool d3d12_views_setup(d3d12_video_t *d3d12,
       const video_frame_info_t *video_info, const void *frame,
-      bool *blend, bool *direct, bool *in_place,
+      bool *blend, unsigned *direct, bool *in_place, bool *copies,
       d3d12_filter_chain_t **chains, video_views_rect_t *rects,
       video_views_picks_t *picks)
 {
    unsigned i;
    bool views;
+   unsigned chained                   = 0;
    const video_views_layout_t *layout = &video_info->views_layout;
    bool offscreen = video_info->views.num_views && layout->offscreen;
    bool stock     = !video_info->shader_active
@@ -10478,13 +10545,26 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
             *blend ? layout->canvas_dims : video_info->dims, chains, rects,
             picks);
    *blend    = views && *blend;
-   *direct   = views && stock;
-   /* A preset keeping no history whose passes all read the frame where
-    * it lies reads each view there too: no copy. */
-   *in_place = views && !stock && !d3d12->filter.shader_preset->history_size;
-   for (i = 0; *in_place && i < d3d12->filter.shader_preset->passes; i++)
-      if (!d3d12->filter.pass[i].semantics.frame_in_place)
+   *direct   = views ? picks->stocked : 0;
+   for (i = 0; views && i < video_info->views.num_views; i++)
+      if (chains[i] && !(*direct & (1u << i)))
+         chained |= 1u << i;
+   /* Chains keeping no history whose passes all read the frame where it
+    * lies read each view there too: no copy. */
+   *in_place = chained != 0;
+   for (i = 0; *in_place && i < video_info->views.num_views; i++)
+   {
+      unsigned k;
+      const d3d12_filter_chain_t *c = chains[i];
+      if (!(chained & (1u << i)))
+         continue;
+      if (c->shader_preset->history_size)
          *in_place = false;
+      for (k = 0; *in_place && k < c->shader_preset->passes; k++)
+         if (!c->pass[k].semantics.frame_in_place)
+            *in_place = false;
+   }
+   *copies = chained && !*in_place;
    if (*direct && !d3d12->views.direct_seen)
    {
       d3d12->views.direct_seen = true;
@@ -10500,31 +10580,35 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
 
 /* Draws the views of the frame in @src_res, readable, through @src into
  * @rtv, sized as the window, or with @blend into the canvas, whose
- * halves one pass then blends into @rtv: with @direct straight from it,
- * else each through its chain, whose passes are drawn first, for a
- * @fresh frame from its view written straight out of software frame @sw
- * or else a new copy of it, unless they read it @in_place. */
+ * halves one pass then blends into @rtv: those in @direct, a bit a view,
+ * straight from it, the others each through its chain, whose passes are
+ * drawn first, for a @fresh frame from its view written straight out of
+ * software frame @sw or else a new copy of it, unless they read it
+ * @in_place. */
 static void d3d12_views_render(d3d12_video_t *d3d12,
       const video_frame_info_t *video_info, d3d12_filter_chain_t **chains,
       const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
       D3D12Resource src_res, D3D12_GPU_DESCRIPTOR_HANDLE src, bool blend,
-      bool direct, bool in_place, bool fresh, const struct d3d12_sw_src *sw,
-      uint64_t frame_count, bool one_subframe)
+      unsigned direct, bool in_place, bool fresh,
+      const struct d3d12_sw_src *sw, uint64_t frame_count,
+      bool one_subframe)
 {
    static const float clear[4]        = { 0.0f, 0.0f, 0.0f, 0.0f };
    unsigned i;
    struct d3d12_views_draw d;
    bool copies[RETRO_VIDEO_VIEWS_MAX];
    bool copy                          = false;
+   bool bound                         = false;
    D3D12GraphicsCommandList cmd       = d3d12->queue.cmd;
    const video_views_layout_t *layout = &video_info->views_layout;
 
-   for (i = 0; !direct && i < video_info->views.num_views; i++)
+   for (i = 0; i < video_info->views.num_views; i++)
    {
-      copies[i] = chains[i] && d3d12_views_chain_frame(d3d12, chains[i],
-            &video_info->views.views[i], rects[i].dims, src_res,
-            d3d12->views.src_dims, in_place, fresh);
+      copies[i] = chains[i] && !(direct & (1u << i))
+         && d3d12_views_chain_frame(d3d12, chains[i],
+               &video_info->views.views[i], rects[i].dims, src_res,
+               d3d12->views.src_dims, in_place, fresh);
       copy     |= copies[i];
    }
    /* Each view written straight in: the frame is not copied */
@@ -10576,36 +10660,32 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
             D3D12_RESOURCE_STATE_COPY_SOURCE,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
    }
-   if (!direct)
+   for (i = 0; i < video_info->views.num_views; i++)
    {
-      d3d12_views_bind(d3d12);
-      cmd->lpVtbl->SetGraphicsRootSignature(cmd,
-            d3d12->desc.sl_rootSignature);
-      for (i = 0; i < video_info->views.num_views; i++)
+      d3d12_filter_chain_t *c = chains[i];
+      if (!c || (direct & (1u << i)))
+         continue;
+      if (!bound)
       {
-         d3d12_filter_chain_t *c = chains[i];
-         if (!c)
-            continue;
-         d3d12_chain_frame(d3d12, c, video_info, frame_count, one_subframe);
-         c->final = d3d12_chain_render(d3d12, c, c->frame_res, NULL);
+         d3d12_views_bind(d3d12);
+         cmd->lpVtbl->SetGraphicsRootSignature(cmd,
+               d3d12->desc.sl_rootSignature);
+         bound = true;
       }
+      d3d12_chain_frame(d3d12, c, video_info, frame_count, one_subframe);
+      c->final = d3d12_chain_render(d3d12, c, c->frame_res, NULL);
    }
 
    d.video_info = video_info;
    d.target     = blend ? d3d12->views.canvas.rt_view : rtv;
+   d.src        = src;
    d.src_dims   = d3d12->views.src_dims;
-   d3d12_views_bind(d3d12);
    cmd->lpVtbl->OMSetRenderTargets(cmd, 1, &d.target, FALSE, NULL);
    if (blend)
       cmd->lpVtbl->ClearRenderTargetView(cmd, d.target, clear, 0, NULL);
-   cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.rect);
-   cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T, src);
-   cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_SAMPLER_T,
-         d3d12->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
    d3d12_vv_draw_placements(d3d12, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : video_info->dims, picks,
-         direct ? picks->stocked : 0);
+         blend ? layout->canvas_dims : video_info->dims, picks, direct);
 
    if (blend)
    {
@@ -10852,8 +10932,9 @@ static bool d3d12_gfx_frame_body(
    video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
-   bool views_direct              = false;
+   unsigned views_direct          = 0;
    bool views_in_place            = false;
+   bool views_copies              = false;
    /* A software frame put off until the views are known */
    struct d3d12_sw_src sw_src;
    bool sw_pending                = false;
@@ -11472,23 +11553,20 @@ recording_resize_deferred:;
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
 
    views = d3d12_views_setup(d3d12, video_info, frame, &views_blend,
-         &views_direct, &views_in_place, view_chains, view_rects,
-         &view_picks);
-   if (sw_pending && views && !views_direct && !views_in_place)
+         &views_direct, &views_in_place, &views_copies, view_chains,
+         view_rects, &view_picks);
+   if (sw_pending && views_copies && !d3d12->views.written_seen)
    {
-      if (!d3d12->views.written_seen)
-      {
-         d3d12->views.written_seen = true;
-         RARCH_LOG("[D3D12] Views' presets have each view of a software "
-               "frame written straight in.\n");
-      }
+      d3d12->views.written_seen = true;
+      RARCH_LOG("[D3D12] Views' presets have each view of a software "
+            "frame written straight in.\n");
    }
-   else if (sw_pending)
-   {
-      sw_pending = false;
+   /* Also uploaded as the stock path does for views drawn straight from
+    * it beside them */
+   if (sw_pending && (!views_copies || views_direct))
       d3d12_sw_upload(d3d12, &d3d12->filter.history[0], &sw_src, 0, 0,
             width, height);
-   }
+   sw_pending = sw_pending && views_copies;
    /* d3d12->vp is the whole window while views draw. */
    if (views != d3d12->views.active)
    {
