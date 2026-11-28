@@ -352,6 +352,8 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
    map->over     = 0;
    map->base     = 0;
    map->anchor   = 0;
+   map->integer  = 0;
+   map->integer_core = 0;
    memset(map->opacity, 0, sizeof(map->opacity));
    memset(map->size, 0, sizeof(map->size));
    if (num_screens > RETRO_VIDEO_VIEWS_MAX)
@@ -437,6 +439,12 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
       }
       if (out & bit)
          map->left_out |= bit;
+      /* Without screen information an inset keeps its size */
+      if (     resolved[s].integer == VIDEO_SCREEN_INTEGER_ON
+            && (count || !(insets & bit)))
+         map->integer |= bit;
+      if (defaults[s] & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER))
+         map->integer_core |= bit;
       if (     core && core->state == RETRO_VIDEO_SCREEN_STATE_BLANK
             && !(map->left_out & bit))
          map->blank |= bit;
