@@ -347,6 +347,105 @@ static void test_views_in_place(void)
          "a pass that can't read in place has its views copied");
 }
 
+/* What a preset's views draw, in order: P a view's pass (or the
+ * preset's first pass given back at the end), F a translucent blank
+ * inset's fill */
+static char     drawn_order[16];
+static unsigned drawn_len;
+
+static void order_shader_use(void *data, void *shader_data, unsigned index,
+      bool set_active)
+{
+   (void)data; (void)shader_data; (void)set_active;
+   if (index == 1 && drawn_len < sizeof(drawn_order) - 1)
+      drawn_order[drawn_len++] = 'P';
+}
+static void order_use_program(GLuint p)
+{
+   (void)p;
+   if (drawn_len < sizeof(drawn_order) - 1)
+      drawn_order[drawn_len++] = 'F';
+}
+static void fake_set_params(void *data, void *shader_data)
+{ (void)data; (void)shader_data; }
+static bool fake_set_coords(void *shader_data,
+      const struct video_coords *coords)
+{ (void)shader_data; (void)coords; return true; }
+static bool fake_set_mvp(void *shader_data, const void *mat_data)
+{ (void)shader_data; (void)mat_data; return true; }
+static void fake_blend_color(GLclampf r, GLclampf g, GLclampf b, GLclampf a)
+{ (void)r; (void)g; (void)b; (void)a; }
+
+/* Through a preset, a blank inset placed after a view's inset is filled
+ * after that view is drawn, so it goes over it */
+static void test_views_blank_order(void)
+{
+   static uint32_t sw[32 * 16];
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   static const unsigned at[4][4] = {
+      { 0, 0, 640, 480 }, { 0, 0, 64, 64 },
+      { 100, 100, 200, 200 }, { 150, 150, 64, 64 } };
+   static const unsigned flags[4] = { 0,
+      VIDEO_VIEWS_PLACEMENT_BLANK | VIDEO_VIEWS_PLACEMENT_INSET,
+      VIDEO_VIEWS_PLACEMENT_INSET,
+      VIDEO_VIEWS_PLACEMENT_BLANK | VIDEO_VIEWS_PLACEMENT_INSET };
+   void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned i;
+
+   printf("[gl2_window_ui] blank insets filled in placement order\n");
+   setup(WIN_DIMS, false);
+   shader.use               = order_shader_use;
+   shader.get_prev_textures = fake_prev_textures;
+   shader.set_params        = fake_set_params;
+   shader.set_coords        = fake_set_coords;
+   shader.set_mvp           = fake_set_mvp;
+   gl.shader                = &shader;
+   gl.renderchain_data      = &chain;
+   gl.views.preset          = true;
+   gl.base_size             = 4;
+   vi.shader_active         = true;
+   vi.views.num_views       = 2;
+   for (i = 0; i < 2; i++)
+   {
+      vi.views.views[i].x      = i * 16;
+      vi.views.views[i].width  = 16;
+      vi.views.views[i].height = 16;
+      vi.views.views[i].screen = i;
+   }
+   /* Screen 0 the base; over it a blank inset, screen 1's inset, and a
+    * blank inset over that, both half opaque */
+   memset(&layout, 0, sizeof(layout));
+   for (i = 0; i < 4; i++)
+   {
+      video_views_placement_t *p = &layout.placements[i];
+      p->view     = (i == 2) ? 1 : 0;
+      p->dst.pos  = VIDEO_POS_PACK(at[i][0], at[i][1]);
+      p->dst.dims = VIDEO_SCALE_PACK(at[i][2], at[i][3]);
+      p->flags    = flags[i] | ((flags[i] & VIDEO_VIEWS_PLACEMENT_BLANK)
+            ? VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(128) : 0);
+   }
+   layout.num_placements = 4;
+   layout.num_areas      = 1;
+   layout.areas[0].dims  = MAIN_DIMS;
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   chains[0] = chains[1] = &chain;
+   __rglgen_glUseProgram = order_use_program;
+   __rglgen_glBlendColor = fake_blend_color;
+   drawn_len             = 0;
+
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, false, true, sw, 32 * 4, false, 1);
+   drawn_order[drawn_len] = '\0';
+   printf("  drawn: %s\n", drawn_order);
+   CHECK(!strncmp(drawn_order, "PFPF", 4),
+         "the base, the first fill, the inset, then the fill over it");
+   __rglgen_glUseProgram = fake_use_program;
+}
+
 int main(void)
 {
    unsigned away, draw;
@@ -424,6 +523,7 @@ int main(void)
    gl2_vv_target_drop(&gl, &gl.windows.ui_target, &gl.windows.ui);
    test_views_written();
    test_views_in_place();
+   test_views_blank_order();
    if (fails)
    {
       printf("[gl2_window_ui] %d failure(s)\n", fails);

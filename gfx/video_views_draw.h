@@ -53,6 +53,9 @@
  *                                   1-255, 255 solid. Undefined: solid.
  *   VV_FILL(drv, ctx, cut, alpha)   @cut filled black at @alpha, for a
  *                                   blank inset. Undefined: not drawn.
+ *   VV_FILL_AT(drv, ctx, i)         whether this call fills placement
+ *                                   @i, a blank inset. Undefined: every
+ *                                   one
  *   VV_IMAGE_MAP(drv, ctx)          the frame's map (a const
  *                                   video_views_map_t *) the draws read
  *   VV_IMAGE(drv, ctx, screen, dst, cut, nearest)
@@ -196,6 +199,9 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       if (image)
          continue;
 #endif
+#ifdef VV_FILL_AT
+      fill = fill && VV_FILL_AT(drv, ctx, i);
+#endif
       if (     (!all_areas && p->area != 0)
             || (!fill && (   (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
 #ifdef VV_IMAGE
@@ -288,6 +294,7 @@ static void VV_FN(target_drop)(VV_DRV *drv, video_views_target_t *t,
 #undef VV_PASS
 #undef VV_ALPHA
 #undef VV_FILL
+#undef VV_FILL_AT
 #undef VV_IMAGE_MAP
 #undef VV_IMAGE
 #undef VV_TARGET
