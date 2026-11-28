@@ -96,9 +96,10 @@
  * SHOWN with NO_SHADER; noshader_inset, as over_half with NO_SHADER;
  * noshader_restart, noshader restarting as image_restart does;
  * sharp_view, SHOWN with SHARP, whose sampling the checker pattern
- * shows. The image modes send the bottom one HIDDEN and screen 2, VMU,
- * as a 48x32 picture of four colours, through a lent buffer or, with
- * video_views_test_image copy, from padded rows of the core's own;
+ * shows; integer, SHOWN with INTEGER. The image modes send the bottom
+ * one HIDDEN and screen 2, VMU, as a 48x32 picture of four colours,
+ * through a lent buffer or, with video_views_test_image copy, from
+ * padded rows of the core's own;
  * SHARP unless video_views_test_image_sharp is off: image, SHOWN;
  * image_over, OVER as over does, at opacity 1; image_over_half, the
  * same at half opacity; image_over_blank, the same BLANK.
@@ -1214,7 +1215,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_over_bottom_half|image_over_bottom_blank_half|image_null"
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
-        "|noshader_inset|noshader_restart|sharp_view" },
+        "|noshader_inset|noshader_restart|sharp_view|integer" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2711,6 +2712,10 @@ static const struct
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f, false, 0, 0, 0.0f, false, true },
    { "sharp_view",   RETRO_VIDEO_SCREEN_FLAG_SHARP,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "integer",      RETRO_VIDEO_SCREEN_FLAG_INTEGER,
       RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f },
