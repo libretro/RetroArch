@@ -1161,7 +1161,7 @@ SCREENS_OVER_MODES = [('over', YELLOW, YELLOW), ('over_blank', BLACK, BLACK),
                       ('over_blank_half', (0, 128, 0), BLACK)]
 # Drivers that draw an inset at its opacity; the rest draw it solid.
 OPACITY_DRIVERS = ('gl', 'glcore', 'gl1', 'vulkan', 'd3d8', 'd3d9_hlsl',
-                   'd3d10', 'd3d11', 'sdl', 'sdl2', 'sdl3')
+                   'd3d10', 'd3d11', 'd3d12', 'sdl', 'sdl2', 'sdl3')
 # The core's own screen choices, under the case directory. A file the
 # frontend wrote again would have lost the comment.
 CORE_FILE = os.path.join('video_views test', 'video_views test.screens.cfg')
@@ -1237,17 +1237,18 @@ SCREENS_PRESET_CASES = [
                                video_shader_enable='true')))
     for name, mode, points, extra in SCREENS_DRAW_CASES
     if mode in [m for m, _, _ in SCREENS_OVER_MODES]]
-# Not on glcore and vulkan: their preset's last pass draws a translucent
-# inset solid until the follow-up that keeps it blended.
+# Not on glcore and vulkan, and checked solid on d3d12: their preset's
+# last pass draws a translucent inset solid.
 SCREENS_PRESET_HALF = ('screens-over-half-preset',
                        'screens-over-half-sbs-preset',
                        'screens-over-half-interlaced-preset')
 SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
                         'vulkan': SCREENS_PRESET_HALF}
+SCREENS_PRESET_CHECKED_SOLID = {'d3d12': SCREENS_PRESET_HALF}
 # A screen drawn without a shader (the core's NO_SHADER, the user's
 # "none") and a screen's Filter: on the drivers that draw them.
-SCREEN_NONE_DRIVERS = ('glcore', 'vulkan', 'd3d11')
-SCREEN_FILTER_DRIVERS = ('glcore', 'vulkan', 'd3d11')
+SCREEN_NONE_DRIVERS = ('glcore', 'vulkan', 'd3d11', 'd3d12')
+SCREEN_FILTER_DRIVERS = ('glcore', 'vulkan', 'd3d11', 'd3d12')
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
 # white marker's right edge in each screen as SCREENS_AIM_SETTINGS lays
 # them out, 3.125 pixels to a core pixel from (0, 180) and (800, 180),
@@ -1285,7 +1286,8 @@ SCREEN_NONE_CASES = [
     # Threaded, the frame put off until the views are known, beside a
     # preset with history: the None screen reads the frame.
     ('screens-shader-none-threaded', 'noshader', SCREENS_BOTH,
-     {'preset': HISTORY_PRESET, 'drivers': ('glcore', 'vulkan', 'd3d11'),
+     {'preset': HISTORY_PRESET,
+      'drivers': ('glcore', 'vulkan', 'd3d11', 'd3d12'),
       'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
     # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
@@ -4444,6 +4446,8 @@ def driver_jobs(retroarch, root, driver):
 
     def screens_preset(case):
         name, mode, points, extra = case
+        if name in SCREENS_PRESET_CHECKED_SOLID.get(driver, ()):
+            points = extra['solid']
         preset = os.path.join(HERE, SCREENS_PRESETS[driver])
         extra = dict(extra, args=('--set-shader=' + preset,))
         errors = run_screens_show_case(retroarch, root, driver,

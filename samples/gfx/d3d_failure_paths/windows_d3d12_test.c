@@ -696,7 +696,8 @@ static void run_frame(bool views, d3d12_filter_chain_t *const *main_chains,
 {
    struct d3d12_views_src src;
    memset(&src, 0, sizeof(src));
-   src.direct = direct;
+   src.direct = direct ? ~0u : 0;
+   src.stock  = direct;
    src.res    = frame_texture;
    fe.create  = 1u << 1;
    d3d12_windows_record(&d3d12, &info, views, src_copy, main_chains, &src);
