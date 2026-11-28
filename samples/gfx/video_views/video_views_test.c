@@ -2793,6 +2793,14 @@ static void test_pick_chains_stock_filter(void)
    CHECK(chains[1] && chains[1] != old && chains[1] == set.stock[1]);
    CHECK(d.chains_retired == 31 && d.stock_made == 32);
    CHECK(set.stock_nearest == map.nearest);
+   /* Kept while a stock build has failed: none could replace it */
+   old              = chains[1];
+   set.stock_failed = true;
+   map.nearest     ^= 0x2;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[1] == old && d.chains_retired == 31 && d.stock_made == 32);
+   set.stock_failed = false;
 
    t_three_set(&map, &l, &set, &d);
    map.unshaded = 0x2;
