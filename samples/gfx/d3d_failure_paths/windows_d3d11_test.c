@@ -414,9 +414,16 @@ static void d3d11_vv_target_drop(d3d11_video_t *d3d11,
 static bool d3d11_vv_pick_chains(d3d11_video_t *d3d11,
       video_views_chains_t *set, const video_views_map_t *map,
       const video_views_layout_t *layout, bool stock, bool all_areas,
-      unsigned dims, d3d11_chain_t **chains, video_views_rect_t *rects)
+      unsigned dims, d3d11_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
+   unsigned i;
    memcpy(chains, fe.pick, sizeof(fe.pick));
+   picks->stocked = 0;
+   picks->nearest = 0;
+   for (i = 0; stock && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (chains[i])
+         picks->stocked |= 1u << i;
    return true;
 }
 /* The overlay: drawn after the views, over the window's whole size */
@@ -439,6 +446,7 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d11_texture_t *canvas, d3d11_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D11RenderTargetView rtv,
       bool blend, const struct d3d11_views_src *src)
 {

@@ -572,10 +572,10 @@ static bool sdl3_display_geometry_reserve(sdl3_video_t *vid,
 #define VV_FN(name)                     sdl3_vv_##name
 #define VV_DRV                          sdl3_video_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct sdl3_views_draw
-#define VV_DIRECT(p, d, v, r, c)        sdl3_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     sdl3_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       ((void)0)
 #define VV_ALPHA(p, d, a)               ((p)->views.alpha = ((a) < 255) ? (a) : 0)
 #define VV_FILL(p, d, c, a)             sdl3_views_fill(p, c, a)
@@ -784,7 +784,8 @@ static bool sdl3_views_ui_wanted(sdl3_video_t *vid,
  * blend. */
 static bool sdl3_views_setup(sdl3_video_t *vid,
       video_frame_info_t *video_info, const char *msg, bool *blend,
-      bool *fallback, void **chains, video_views_rect_t *rects)
+      bool *fallback, void **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    bool views, whole;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -810,7 +811,8 @@ static bool sdl3_views_setup(sdl3_video_t *vid,
       && video_views_fit_frame(&video_info->views, vid->views.frame_dims)
       && sdl3_vv_pick_chains(vid, &vid->views.chains, &video_info->views,
             layout, true, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend = views && *blend;
    /* Without a map, what one would get */
    whole = sdl3_views_whole(vid, stereo, sdl3_views_ui_wanted(vid,
@@ -900,7 +902,8 @@ static void sdl3_views_render(sdl3_video_t *vid)
    else
       SDL_SetRenderViewport(vid->renderer, NULL);
    sdl3_vv_draw_placements(vid, &d, layout, vid->views.drawn,
-         blend || !layout->offscreen, dims, true);
+         blend || !layout->offscreen, dims, &vid->views.picks,
+         vid->views.picks.stocked);
    if (blend)
    {
       SDL_FRect src;
@@ -1257,6 +1260,7 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
    sdl3_video_t *vid = (sdl3_video_t*)data;
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views_blend  = false;
    bool views_whole  = false;
    bool views_per_eye, views_ui, views;
@@ -1272,7 +1276,7 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
       vid->views.frame_dims = dims;
    }
    views = sdl3_views_setup(vid, video_info, msg, &views_blend,
-         &views_whole, view_chains, view_rects);
+         &views_whole, view_chains, view_rects, &view_picks);
    if (     views && frame
          && !sdl3_views_write(vid, &video_info->views, view_chains,
             frame, pitch))
@@ -1312,6 +1316,7 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
       vid->views.blend  = views_blend;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
          vid->views.drawn[i] = view_chains[i];
+      vid->views.picks  = view_picks;
       sdl3_views_render(vid);
       sdl3_refresh_renderer(vid);
       if (frame)

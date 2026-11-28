@@ -4722,6 +4722,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
 #ifdef D3D9_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                          = false;
    bool views_blend                    = false;
    bool views_direct                   = false;
@@ -4782,7 +4783,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    d3d->views.frame_dims = VIDEO_SCALE_PACK(frame_width, frame_height);
    views = d3d9_cg_views_setup(d3d, video_info, msg,
          d3d->menu && d3d->menu->enabled, &views_blend, &views_direct,
-         &views_fallback, view_chains, view_rects);
+         &views_fallback, view_chains, view_rects, &view_picks);
    /* The viewport is the whole window while views draw. */
    if (views != d3d->views.active)
    {
@@ -4874,7 +4875,8 @@ static bool d3d9_cg_frame(void *data, const void *frame,
             d3d9_sw_fb_src_end(&d3d->sw_fb, frame, d.tex);
          }
       }
-      d3d9_cg_views_render(d3d, &d, view_chains, views_blend, views_direct);
+      d3d9_cg_views_render(d3d, &d, view_chains, &view_picks, views_blend,
+            views_direct);
       cgD3D9BindProgram((CGprogram)_chain->stock_shader.fprg);
       cgD3D9BindProgram((CGprogram)_chain->stock_shader.vprg);
    }

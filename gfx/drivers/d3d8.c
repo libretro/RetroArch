@@ -199,11 +199,12 @@ typedef struct d3d8_video
       LPDIRECT3DSURFACE8   back;
       LPDIRECT3DSURFACE8   depth;
       /* What the last frame drew, kept for the viewport readback to
-       * draw again: its map, layout, chains, the window's size, and
-       * whether through the canvas */
+       * draw again: its map, layout, chains, picks, the window's size,
+       * and whether through the canvas */
       video_views_map_t    map;
       video_views_layout_t layout;
       void                *drawn[RETRO_VIDEO_VIEWS_MAX];
+      video_views_picks_t  picks;
       unsigned             dims;
       bool                 blend;
       unsigned             frame_dims;
@@ -3091,10 +3092,10 @@ static bool d3d8_views_target_retire(d3d8_video_t *d3d,
 #define VV_FN(name)                     d3d8_vv_##name
 #define VV_DRV                          d3d8_video_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d8_views_draw
-#define VV_DIRECT(p, d, v, r, c)        d3d8_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d8_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       ((void)0)
 #define VV_ALPHA(p, d, a)               d3d8_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d8_views_fill(p, c, a)
@@ -3341,7 +3342,8 @@ static bool d3d8_views_whole(const d3d8_video_t *d3d, unsigned stereo,
  * without the second texture stage its layer takes. */
 static bool d3d8_views_setup(d3d8_video_t *d3d,
       video_frame_info_t *video_info, const char *msg, bool *blend,
-      bool *fallback, void **chains, video_views_rect_t *rects)
+      bool *fallback, void **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    bool views, whole;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -3367,7 +3369,8 @@ static bool d3d8_views_setup(d3d8_video_t *d3d,
       && video_views_fit_frame(&video_info->views, d3d->views.frame_dims)
       && d3d8_vv_pick_chains(d3d, &d3d->views.chains, &video_info->views,
             layout, true, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend = views && *blend;
    /* Without a map, what one would get */
    whole  = d3d8_views_whole(d3d, stereo, d3d8_views_ui_wanted(d3d,
@@ -3480,7 +3483,8 @@ static void d3d8_views_render(d3d8_video_t *d3d, DWORD filter)
 
    IDirect3DDevice8_BeginScene(dev);
    d3d8_vv_draw_placements(d3d, &d, layout, chains,
-         blend || !layout->offscreen, dims, true);
+         blend || !layout->offscreen, dims, &d3d->views.picks,
+         d3d->views.picks.stocked);
    if (blend)
    {
       /* Even rows from the left half, odd from the right, from the top:
@@ -3689,6 +3693,7 @@ static bool d3d8_frame(void *data, const void *frame,
 #ifdef D3D8_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                          = false;
    bool views_blend                    = false;
    bool views_fallback                 = false;
@@ -3725,7 +3730,7 @@ static bool d3d8_frame(void *data, const void *frame,
 #ifdef D3D8_VIEWS
    d3d->views.frame_dims = dims;
    views = d3d8_views_setup(d3d, video_info, msg, &views_blend,
-         &views_fallback, view_chains, view_rects);
+         &views_fallback, view_chains, view_rects, &view_picks);
    /* The out viewport is the whole window while views draw. */
    if (views != d3d->views.active)
    {
@@ -3779,6 +3784,7 @@ static bool d3d8_frame(void *data, const void *frame,
       d3d->views.blend     = views_blend;
       for (v = 0; v < RETRO_VIDEO_VIEWS_MAX; v++)
          d3d->views.drawn[v] = view_chains[v];
+      d3d->views.picks     = view_picks;
       if (frame)
          d3d8_views_write(d3d, &video_info->views, view_chains, frame,
                pitch, d3d->video_info.rgb32);

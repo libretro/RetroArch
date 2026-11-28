@@ -41,10 +41,13 @@ typedef struct
    SDL_Surface *screen;
 } sdl_video_t;
 
+static video_views_picks_t picks;
+
 /* Each placement filled with its view's number plus one */
 static void sdl_vv_draw_placements(sdl_video_t *vid,
       const struct sdl_views_draw *d, const video_views_layout_t *layout,
-      void *const *chains, bool a, unsigned dims, bool b)
+      void *const *chains, bool a, unsigned dims,
+      const video_views_picks_t *picks, unsigned b)
 {
    unsigned i, x, y;
    for (i = 0; i < layout->num_placements; i++)
@@ -100,46 +103,46 @@ int main(void)
    /* First frame: cleared, then drawn */
    memset(buf_a, 0x55, sizeof(buf_a));
    one(&info, 4, 8);
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_a, 0, 0) == 0 && at(buf_a, 15, 7) == 0 && at(buf_a, 4, 0) == 1);
 
    /* Laid out alike: not cleared - a mark past it stays, proving no
     * clear ran */
    buf_a[0] = 0x77;
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_a, 0, 0) == 0x77);
    buf_a[0] = 0;
 
    /* The other buffer of a double-buffered window: its own state */
    screen.pixels = buf_b;
    memset(buf_b, 0x55, sizeof(buf_b));
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_b, 0, 0) == 0 && at(buf_b, 4, 0) == 1);
    screen.pixels = buf_a;
 
    /* A new layout: cleared */
    one(&info, 0, 4);
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_a, 6, 0) == 0 && at(buf_a, 0, 0) == 1);
 
    /* Something drawn past the views (the menu, a message, a frame
     * drawn whole): the next frame clears */
    buf_a[15] = 0x99;
    sdl_views_clean_drop(&vid, buf_a);
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_a, 15, 0) == 0);
 
    /* The canvas, for anaglyph: tracked as a target of its own */
    info.views_layout.offscreen = true;
    memset(canvas_px, 0x55, sizeof(canvas_px));
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(canvas_px, 15, 7) == 0 && at(canvas_px, 0, 0) == 1);
    canvas_px[20] = 0x33;
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(canvas_px, 4, 1) == 0x33);
    info.views_layout.offscreen = false;
    buf_a[15] = 0x44;
-   sdl_views_render(&vid, &info, NULL, NULL, 0);
+   sdl_views_render(&vid, &info, NULL, &picks, NULL, 0);
    CHECK(at(buf_a, 15, 0) == 0x44);
 
    if (failures)

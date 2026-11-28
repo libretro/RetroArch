@@ -149,6 +149,7 @@ struct gl3_window
    video_views_target_t  canvas_target;
    video_views_layout_t *layout;
    gl3_filter_chain_t   *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t   picks;
    /* A bit a view whose chain another window, or the main one, runs */
    unsigned              shared;
    bool                  blend;
@@ -649,10 +650,10 @@ static bool gl3_views_target_retire(gl3_t *gl, struct gl3_views_fbo *t);
 #define VV_FN(name)                     gl3_vv_##name
 #define VV_DRV                          gl3_t
 #define VV_CHAIN                        gl3_filter_chain_t
-#define VV_CREATE_STOCK(drv)            gl3_views_create_stock(drv)
+#define VV_CREATE_STOCK(drv, n)         gl3_views_create_stock(drv)
 #define VV_SYNC_PARAMS(drv, c)          gl3_views_sync_params(drv, c)
 #define VV_DRAW                         struct gl3_views_draw
-#define VV_DIRECT(p, d, v, r, c)        gl3_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     gl3_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       gl3_views_draw_pass(p, d, f, r, c, a)
 #define VV_ALPHA(p, d, a)               gl3_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             gl3_views_fill(p, d, c, a)
@@ -6562,7 +6563,7 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
       if (!gl3_vv_pick_chains(gl, &gl->views.chains, &video_info->views,
                win->layout, stock, all_areas,
                win->blend ? win->layout->canvas_dims : dims, win->chains,
-               win_rects))
+               win_rects, &win->picks))
          continue;
       win->shared = 0;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -6866,8 +6867,8 @@ static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
       glClearColor(0.0f, 0.0f, 0.0f, win->blend ? 0.0f : 1.0f);
       glClear(GL_COLOR_BUFFER_BIT);
       gl3_vv_draw_placements(gl, &wd, win->layout, chains,
-            win->blend || !win->layout->offscreen, target_dims, direct,
-            win->blend);
+            win->blend || !win->layout->offscreen, target_dims, &win->picks,
+            direct ? win->picks.stocked : 0, win->blend);
       if (win->blend)
       {
          glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -6906,14 +6907,15 @@ static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
  * gl3_views_build_chains() only. */
 static bool gl3_views_prepare(gl3_t *gl,
       const video_frame_info_t *video_info, bool all_areas, unsigned dims,
-      gl3_filter_chain_t **chains, video_views_rect_t *rects, bool *stock)
+      gl3_filter_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks, bool *stock)
 {
    unsigned i;
    *stock = gl3_views_stock(gl, video_info);
    if (     gl3_views_allowed(gl)
          && gl3_vv_pick_chains(gl, &gl->views.chains, &video_info->views,
             &video_info->views_layout, *stock, all_areas, dims, chains,
-            rects))
+            rects, picks))
    {
 #ifdef GL3_WINDOWS
       if (gl->windows.held.live)
@@ -7218,7 +7220,8 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
       const void *frame, const struct gl3_filter_chain_texture *texture,
       unsigned dims, bool *blend, bool *direct, bool *in_place,
       gl3_filter_chain_t **chains, video_views_rect_t *rects,
-      unsigned xr_views, const void *sw, unsigned pitch, bool *held)
+      video_views_picks_t *picks, unsigned xr_views, const void *sw,
+      unsigned pitch, bool *held)
 {
    unsigned i;
    bool views;
@@ -7243,7 +7246,8 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
       gl3_vv_target_drop(gl, &gl->views.canvas_target, &gl->views.canvas);
    views = video_info->views.num_views
       && gl3_views_prepare(gl, video_info, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : dims, chains, rects, &stock);
+            *blend ? layout->canvas_dims : dims, chains, rects, picks,
+            &stock);
    *direct = views && stock && texture->image && !xr_views
       && gl3_stock_rect_ready(gl, video_info);
    *in_place = views && !*direct && texture->image && !xr_views;
@@ -7598,8 +7602,8 @@ static void gl3_views_fill(gl3_t *gl, const struct gl3_views_draw *d,
  * chains read them there. */
 static void gl3_views_render(gl3_t *gl,
       video_frame_info_t *video_info,
-      gl3_filter_chain_t **chains, const video_views_rect_t *rects,
-      bool blend, unsigned dims,
+      gl3_filter_chain_t **chains, const video_views_picks_t *picks,
+      const video_views_rect_t *rects, bool blend, unsigned dims,
       const struct gl3_filter_chain_texture *src, bool bottom_up,
       bool direct, bool in_place)
 {
@@ -7654,7 +7658,8 @@ static void gl3_views_render(gl3_t *gl,
    d.target_height = target_height;
    d.bottom_up     = bottom_up;
    gl3_vv_draw_placements(gl, &d, layout, chains,
-         blend || !layout->offscreen, target_dims, direct, blend);
+         blend || !layout->offscreen, target_dims, picks,
+         direct ? picks->stocked : 0, blend);
 #ifdef GL3_WINDOWS
    if (gl->windows.held.live)
       gl3_windows_draw(gl, video_info, &d, direct);
@@ -8358,6 +8363,7 @@ static bool gl3_frame(void *data, const void *frame,
    gl3_filter_chain_t *filter_chain        = NULL;
    gl3_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    gl3_filter_chain_t **setup_chains       = NULL;
    unsigned num_setup_chains               = 0;
    unsigned c;
@@ -8772,7 +8778,7 @@ static bool gl3_frame(void *data, const void *frame,
 #ifdef HAVE_SLANG
    views = gl3_views_setup(gl, video_info, frame, &texture,
          video_info->dims, &views_blend, &views_direct, &views_in_place,
-         view_chains, view_rects,
+         view_chains, view_rects, &view_picks,
 #ifdef HAVE_GL3_XR
          xr_views,
 #else
@@ -9073,8 +9079,8 @@ static bool gl3_frame(void *data, const void *frame,
       }
 
       if (views)
-         gl3_views_render(gl, video_info, view_chains, view_rects,
-               views_blend, video_info->dims, &texture,
+         gl3_views_render(gl, video_info, view_chains, &view_picks,
+               view_rects, views_blend, video_info->dims, &texture,
                (gl->flags & GL3_FLAG_HW_RENDER_ENABLE)
                && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT),
                views_direct, views_in_place);

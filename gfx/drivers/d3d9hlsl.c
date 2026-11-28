@@ -8818,6 +8818,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
 #ifdef D3D9_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                          = false;
    bool views_blend                    = false;
    bool views_direct                   = false;
@@ -8948,9 +8949,10 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    if (!hw_frame || d3d->hw.tex)
 #endif
    {
+      memset(&view_picks, 0, sizeof(view_picks));
       views = d3d9_hlsl_views_setup(d3d, video_info, msg,
             d3d->menu && d3d->menu->enabled, &views_blend, &views_direct,
-            &views_fallback, view_chains, view_rects);
+            &views_fallback, view_chains, view_rects, &view_picks);
       if (!video_views_chains_behind(&d3d->views.chains,
                &video_info->views))
          retro_atomic_store_release_int(&d3d->views.fallback,
@@ -9048,8 +9050,8 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          }
       }
       if (d.tex)
-         d3d9_hlsl_views_render(d3d, &d, view_chains, views_blend,
-               views_direct);
+         d3d9_hlsl_views_render(d3d, &d, view_chains, &view_picks,
+               views_blend, views_direct);
       if (!views_direct)
          d3d9_hlsl_views_end(view_chains);
 #ifdef D3D9_HW_RENDER

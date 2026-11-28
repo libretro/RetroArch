@@ -2410,10 +2410,10 @@ static bool gl1_views_target_retire(gl1_t *gl1, struct gl1_views_fbo *t);
 #define VV_FN(name)                     gl1_vv_##name
 #define VV_DRV                          gl1_t
 #define VV_CHAIN                        gl1_t
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct gl1_views_draw
-#define VV_DIRECT(p, d, v, r, c)        gl1_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     gl1_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       ((void)0)
 #define VV_ALPHA(p, d, a)               gl1_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             gl1_views_fill(p, d, c, a)
@@ -2736,7 +2736,7 @@ static bool gl1_views_whole(const gl1_t *gl1, unsigned stereo, bool ui)
  * would need a canvas or layer the GL can't make. */
 static bool gl1_views_setup(gl1_t *gl1, video_frame_info_t *video_info,
       const void *frame, const char *msg, bool *blend, bool *fallback,
-      gl1_t **chains, video_views_rect_t *rects)
+      gl1_t **chains, video_views_rect_t *rects, video_views_picks_t *picks)
 {
    bool views, per_eye, ui, whole;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -2766,7 +2766,8 @@ static bool gl1_views_setup(gl1_t *gl1, video_frame_info_t *video_info,
       && video_views_fit_frame(&video_info->views, gl1->frame_dims)
       && gl1_vv_pick_chains(gl1, &gl1->views.chains, &video_info->views,
             layout, true, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend = views && *blend;
    /* Without a map, what one would get */
    ui = VIDEO_VIEWS_UI_WANTED(
@@ -2811,7 +2812,7 @@ static void gl1_views_write(gl1_t *gl1, const video_frame_info_t *video_info,
 /* Draws the views into the window, or with @blend into the canvas,
  * whose halves one pass then blends into the window */
 static void gl1_views_render(gl1_t *gl1, const video_frame_info_t *video_info,
-      gl1_t **chains, bool blend)
+      gl1_t **chains, const video_views_picks_t *picks, bool blend)
 {
    struct gl1_views_draw d;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -2830,7 +2831,7 @@ static void gl1_views_render(gl1_t *gl1, const video_frame_info_t *video_info,
    d.video_info    = video_info;
    d.target_height = VIDEO_SCALE_H(dims);
    gl1_vv_draw_placements(gl1, &d, layout, chains,
-         blend || !layout->offscreen, dims, true);
+         blend || !layout->offscreen, dims, picks, picks->stocked);
 
    if (blend)
    {
@@ -2967,6 +2968,7 @@ static bool gl1_frame(void *data, const void *frame,
 #ifdef GL1_VIEWS
    gl1_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                       = false;
    bool views_blend                 = false;
    bool views_fallback              = false;
@@ -3117,7 +3119,7 @@ static bool gl1_frame(void *data, const void *frame,
 
 #ifdef GL1_VIEWS
    views = gl1_views_setup(gl1, video_info, frame, msg, &views_blend,
-         &views_fallback, view_chains, view_rects);
+         &views_fallback, view_chains, view_rects, &view_picks);
    /* gl1->vp is the whole window while views draw. */
    if (views != gl1->views.active)
    {
@@ -3142,7 +3144,8 @@ static bool gl1_frame(void *data, const void *frame,
       {
          gl1_views_write(gl1, video_info, view_chains, frame_to_copy,
                src_row, src_fmt);
-         gl1_views_render(gl1, video_info, view_chains, views_blend);
+         gl1_views_render(gl1, video_info, view_chains, &view_picks,
+               views_blend);
       }
       else
 #endif

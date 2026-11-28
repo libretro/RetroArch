@@ -2917,6 +2917,7 @@ typedef struct fake_drv
 {
    int stock_made, stock_fail, synced;
    int made, retired, retire_refuses, make_fails;
+   int chains_retired, chain_refuses, last_nearest;
 } fake_drv_t;
 
 typedef struct fake_ctx
@@ -2941,11 +2942,13 @@ static struct
 static int num_draws;
 static fake_chain_t chain_objs[RETRO_VIDEO_VIEWS_MAX * 2];
 
-static void *fake_stock(fake_drv_t *d)
+static void *fake_stock(fake_drv_t *d, bool nearest)
 {
    if (d->stock_fail)
       return NULL;
-   return &chain_objs[RETRO_VIDEO_VIEWS_MAX + d->stock_made++];
+   d->last_nearest = nearest ? 1 : 0;
+   return &chain_objs[RETRO_VIDEO_VIEWS_MAX
+         + (d->stock_made++ % RETRO_VIDEO_VIEWS_MAX)];
 }
 
 static void fake_sync(fake_drv_t *d, fake_chain_t *c)
@@ -2955,7 +2958,8 @@ static void fake_sync(fake_drv_t *d, fake_chain_t *c)
 }
 
 static void fake_direct(fake_drv_t *d, const fake_ctx_t *x, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
 {
    (void)d;
    if (x != &fake_ctx)
@@ -2968,6 +2972,7 @@ static void fake_direct(fake_drv_t *d, const fake_ctx_t *x, unsigned view,
    draws[num_draws].dst   = *dst;
    draws[num_draws].cut   = *cut;
    draws[num_draws].again = 0;
+   draws[num_draws].nearest = nearest ? 1 : 0;
    num_draws++;
 }
 
@@ -3071,13 +3076,26 @@ static bool fake_retire(fake_drv_t *d, fake_target_t *t)
    return true;
 }
 
+static bool fake_retire_chain(fake_drv_t *d, fake_chain_t *c)
+{
+   (void)c;
+   if (d->chain_refuses)
+      return false;
+   d->chains_retired++;
+   return true;
+}
+
+static const video_views_picks_t t_no_picks = { 0, 0 };
+
 #define VV_FN(name)                     fake_vv_##name
 #define VV_DRV                          fake_drv_t
 #define VV_CHAIN                        fake_chain_t
-#define VV_CREATE_STOCK(drv)            fake_stock(drv)
+#define VV_PER_SCREEN
+#define VV_CREATE_STOCK(drv, n)         fake_stock(drv, n)
+#define VV_RETIRE_CHAIN(drv, c)         fake_retire_chain(drv, c)
 #define VV_SYNC_PARAMS(drv, c)          fake_sync(drv, c)
 #define VV_DRAW                         fake_ctx_t
-#define VV_DIRECT(drv, x, v, dst, cut)  fake_direct(drv, x, v, dst, cut)
+#define VV_DIRECT(drv, x, v, dst, cut, n) fake_direct(drv, x, v, dst, cut, n)
 #define VV_PASS(drv, x, c, dst, cut, a) fake_pass(drv, x, c, dst, cut, a)
 #define VV_ALPHA(drv, x, a)             fake_alpha(drv, x, a)
 #define VV_FILL(drv, x, cut, a)         fake_fill(drv, x, cut, a)
@@ -3089,19 +3107,36 @@ static bool fake_retire(fake_drv_t *d, fake_target_t *t)
 #define VV_ROWS_UP
 #include "gfx/video_views_draw.h"
 
-/* The same driver without the alpha, fill and image hooks */
+/* The same driver without the alpha, fill and image hooks, and without
+ * screens' own choices */
 #define VV_FN(name)                     plain_vv_##name
 #define VV_DRV                          fake_drv_t
 #define VV_CHAIN                        fake_chain_t
-#define VV_CREATE_STOCK(drv)            fake_stock(drv)
+#define VV_CREATE_STOCK(drv, n)         fake_stock(drv, n)
 #define VV_SYNC_PARAMS(drv, c)          fake_sync(drv, c)
 #define VV_DRAW                         fake_ctx_t
-#define VV_DIRECT(drv, x, v, dst, cut)  fake_direct(drv, x, v, dst, cut)
+#define VV_DIRECT(drv, x, v, dst, cut, n) fake_direct(drv, x, v, dst, cut, n)
 #define VV_PASS(drv, x, c, dst, cut, a) fake_pass(drv, x, c, dst, cut, a)
 #define VV_TARGET                       fake_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
 #define VV_ROWS_UP
+#include "gfx/video_views_draw.h"
+
+/* A driver that picks the stock sampler per draw */
+#define VV_FN(name)                     atdraw_vv_##name
+#define VV_DRV                          fake_drv_t
+#define VV_CHAIN                        fake_chain_t
+#define VV_PER_SCREEN
+#define VV_STOCK_FILTER_AT_DRAW
+#define VV_CREATE_STOCK(drv, n)         fake_stock(drv, n)
+#define VV_SYNC_PARAMS(drv, c)          fake_sync(drv, c)
+#define VV_DRAW                         fake_ctx_t
+#define VV_DIRECT(drv, x, v, dst, cut, n) fake_direct(drv, x, v, dst, cut, n)
+#define VV_PASS(drv, x, c, dst, cut, a) fake_pass(drv, x, c, dst, cut, a)
+#define VV_TARGET                       fake_target_t
+#define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
+#define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
 #include "gfx/video_views_draw.h"
 
 static void layout_3ds(video_views_map_t *map, video_views_layout_t *l,
@@ -3119,6 +3154,7 @@ static void test_pick_chains(void)
    video_views_map_t map;
    video_views_layout_t l;
    video_views_chains_t set;
+   video_views_picks_t picks;
    fake_drv_t d;
    fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
@@ -3131,27 +3167,27 @@ static void test_pick_chains(void)
 
    /* Stock chains made on first use, once each, and nothing synced. */
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(d.stock_made == 3 && d.synced == 0);
    CHECK(chains[0] && chains[1] && chains[2] && chains[0] != chains[1]);
    CHECK(rect_is(&rects[1], 800, 0, 800, 480));
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(d.stock_made == 3);
 
    /* The left area only: the right eye isn't drawn, so has no chain. */
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, false, full, chains,
-            rects));
+            rects, &picks));
    CHECK(chains[0] && !chains[1] && chains[2]);
 
    /* Preset chains are the driver's: none made here, each synced. */
    CHECK(!fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
-            rects));
+            rects, &picks));
    set.preset[0] = &chain_objs[0];
    set.preset[1] = &chain_objs[1];
    set.preset[2] = &chain_objs[2];
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(d.synced == 3 && chains[2] == &chain_objs[2] && d.stock_made == 3);
    CHECK(!video_views_chains_behind(&set, &map));
 
@@ -3159,7 +3195,7 @@ static void test_pick_chains(void)
     * last FALLBACK. */
    set.count = 2;
    CHECK(!fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(video_views_chains_behind(&set, &map));
 
    /* A stock chain that can't be made is not tried every frame. */
@@ -3167,12 +3203,244 @@ static void test_pick_chains(void)
    set.count    = 3;
    d.stock_fail = 1;
    CHECK(!fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(set.stock_failed);
    d.stock_fail = 0;
    CHECK(!fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(d.stock_made == 3);
+}
+
+/* Three views on screens 0-2 side by side, each with a preset chain */
+static void t_three_set(video_views_map_t *map, video_views_layout_t *l,
+      video_views_chains_t *set, fake_drv_t *d)
+{
+   map_three(map);
+   t_side_layout(map, VIDEO_STEREO_MODE_2D, l);
+   memset(set, 0, sizeof(*set));
+   memset(d, 0, sizeof(*d));
+   set->count     = 3;
+   set->preset[0] = &chain_objs[0];
+   set->preset[1] = &chain_objs[1];
+   set->preset[2] = &chain_objs[2];
+}
+
+/* Each view takes its screen's choice: None drawn stock in its Filter,
+ * Same as Game through the preset without it. With the game drawn
+ * stock every view is, each in its own Filter. */
+static void test_pick_chains_per_view(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   fake_chain_t *none;
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   t_three_set(&map, &l, &set, &d);
+   map.unshaded = 0x2;
+   map.nearest  = 0x7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &chain_objs[0] && chains[2] == &chain_objs[2]);
+   CHECK(chains[1] && chains[1] == set.stock[1] && !set.stock[0]);
+   CHECK(picks.stocked == 0x2 && picks.nearest == 0x2);
+   CHECK(d.synced == 2 && d.stock_made == 1 && d.last_nearest == 1);
+   CHECK(set.drew_preset == 0x5);
+   none = chains[1];
+
+   /* Shaders off */
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] && chains[0] == set.stock[0] && chains[1] == none
+         && chains[2] && chains[2] == set.stock[2]);
+   CHECK(picks.stocked == 0x7 && picks.nearest == 0x7);
+   CHECK(d.synced == 2 && d.stock_made == 3 && !set.drew_preset);
+
+   /* On again: the None screen as it was */
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &chain_objs[0] && chains[1] == none
+         && chains[2] == &chain_objs[2]);
+   CHECK(picks.stocked == 0x2 && picks.nearest == 0x2);
+   CHECK(d.stock_made == 3 && !d.chains_retired && set.drew_preset == 0x5);
+}
+
+/* A preset that could not be made stops only the views that draw it;
+ * drew_preset records whether one does. */
+static void test_pick_chains_preset_failed(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   t_three_set(&map, &l, &set, &d);
+   memset(set.preset, 0, sizeof(set.preset));
+   set.preset_failed = true;
+   map.unshaded      = 0x7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.stocked == 0x7 && !set.drew_preset);
+   map.unshaded = 0x5;
+   CHECK(!fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(set.drew_preset == 0x2);
+
+   /* Views gone from the map are not counted */
+   set.drew_preset = 0xf8;
+   map.unshaded    = 0x7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!set.drew_preset);
+}
+
+/* A stereo screen's two views take its choice. */
+static void test_pick_chains_stereo(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   layout_3ds(&map, &l, 1600, 960, VIDEO_STEREO_MODE_SBS_FULL);
+   memset(&set, 0, sizeof(set));
+   memset(&d, 0, sizeof(d));
+   set.count     = 3;
+   set.preset[0] = &chain_objs[0];
+   set.preset[1] = &chain_objs[1];
+   set.preset[2] = &chain_objs[2];
+   map.unshaded  = 0x1;
+   map.nearest   = 0x1;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] && chains[0] == set.stock[0]
+         && chains[1] && chains[1] == set.stock[1] && chains[0] != chains[1]);
+   CHECK(chains[2] == &chain_objs[2]);
+   CHECK(picks.stocked == 0x3 && picks.nearest == 0x3);
+   CHECK(set.drew_preset == 0x4);
+
+   map.unshaded = 0x2;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &chain_objs[0] && chains[1] == &chain_objs[1]);
+   CHECK(chains[2] && chains[2] == set.stock[2]);
+   CHECK(picks.stocked == 0x4 && !picks.nearest && set.drew_preset == 0x3);
+}
+
+/* A None screen's stock chain made again as its Filter flips, the old
+ * one retired first, one held at the end. A retire
+ * refused keeps the old one a frame more. Kept where the sampler is
+ * picked per draw. */
+static void test_pick_chains_stock_filter(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   fake_chain_t *old;
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+   int i;
+
+   /* Only pick_chains is wanted of this instantiation */
+   (void)atdraw_vv_draw_placements;
+   (void)atdraw_vv_target_ensure;
+   (void)atdraw_vv_target_drop;
+
+   t_three_set(&map, &l, &set, &d);
+   map.unshaded = 0x2;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(d.stock_made == 1 && !d.last_nearest && !d.chains_retired);
+   for (i = 0; i < 30; i++)
+   {
+      old          = chains[1];
+      map.nearest ^= 0x2;
+      CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full,
+               chains, rects, &picks));
+      CHECK(chains[1] && chains[1] != old && chains[1] == set.stock[1]);
+      CHECK(d.chains_retired == i + 1 && d.stock_made == i + 2);
+      CHECK(d.last_nearest == (map.nearest ? 1 : 0));
+      CHECK(set.stock_nearest == map.nearest
+            && picks.nearest == map.nearest);
+   }
+   CHECK(d.chains_retired == 30 && d.stock_made == 31);
+   CHECK(set.stock[1] && !set.stock[0] && !set.stock[2]);
+
+   old             = chains[1];
+   d.chain_refuses = 1;
+   map.nearest    ^= 0x2;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[1] == old && d.chains_retired == 30 && d.stock_made == 31);
+   CHECK(set.stock_nearest != map.nearest);
+   d.chain_refuses = 0;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[1] && chains[1] != old && chains[1] == set.stock[1]);
+   CHECK(d.chains_retired == 31 && d.stock_made == 32);
+   CHECK(set.stock_nearest == map.nearest);
+
+   t_three_set(&map, &l, &set, &d);
+   map.unshaded = 0x2;
+   CHECK(atdraw_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   old         = chains[1];
+   map.nearest = 0x2;
+   CHECK(atdraw_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(old && chains[1] == old && d.stock_made == 1 && !d.chains_retired);
+   CHECK(picks.stocked == 0x2 && picks.nearest == 0x2);
+}
+
+/* Without VV_PER_SCREEN every view takes the game's chain. */
+static void test_pick_chains_plain(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   t_three_set(&map, &l, &set, &d);
+   map.unshaded = 0x2;
+   map.nearest  = 0x7;
+   CHECK(plain_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &chain_objs[0] && chains[1] == &chain_objs[1]
+         && chains[2] == &chain_objs[2]);
+   CHECK(!picks.stocked && !picks.nearest && d.synced == 3 && !d.stock_made);
+   CHECK(set.drew_preset == 0x7);
+   CHECK(plain_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] && chains[0] == set.stock[0]
+         && chains[1] && chains[1] == set.stock[1]
+         && chains[2] && chains[2] == set.stock[2]);
+   CHECK(picks.stocked == 0x7 && !picks.nearest);
+   CHECK(d.stock_made == 3 && !d.last_nearest && !set.drew_preset);
+   map.nearest = 0;
+   CHECK(plain_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(d.stock_made == 3 && !d.chains_retired);
 }
 
 static void test_draw_placements(void)
@@ -3193,7 +3461,8 @@ static void test_draw_placements(void)
    /* Each placement through its chain; the bottom screen, in both eyes,
     * the second time again. */
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(num_draws == 4);
    CHECK(draws[0].chain == chains[0] && !draws[0].again);
    CHECK(draws[1].chain == chains[2] && !draws[1].again);
@@ -3205,13 +3474,14 @@ static void test_draw_placements(void)
    num_draws = 0;
    chains[2] = NULL;
    fake_vv_draw_placements(&d, &fake_ctx, &l,
-         chains, false, full, false, false);
+         chains, false, full, &t_no_picks, 0, false);
    CHECK(num_draws == 1 && draws[0].chain == chains[0]);
    chains[2] = &chain_objs[2];
 
    /* Straight from the frame: by view, never through a chain. */
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(num_draws == 4 && draws[0].view == 0 && draws[2].view == 1
          && draws[3].view == 2);
 
@@ -3219,7 +3489,7 @@ static void test_draw_placements(void)
    num_draws = 0;
    fake_vv_draw_placements(&d, &fake_ctx, &l,
          chains, true, VIDEO_SCALE_PACK(1200, 960),
-         false, false);
+         &t_no_picks, 0, false);
    CHECK(num_draws == 4 && rect_is(&draws[3].cut, 880, 480, 320, 480)
          && rect_is(&draws[3].dst, 880, 480, 640, 480));
 
@@ -3230,7 +3500,7 @@ static void test_draw_placements(void)
    CHECK(l.offscreen);
    num_draws = 0;
    fake_vv_draw_placements(&d, &fake_ctx, &l,
-         chains, true, l.canvas_dims, false, true);
+         chains, true, l.canvas_dims, &t_no_picks, 0, true);
    CHECK(num_draws == 4);
    CHECK(VIDEO_POS_X(draws[0].dst.pos) == 2000
          && VIDEO_POS_X(draws[0].cut.pos) == 2000);
@@ -3239,16 +3509,54 @@ static void test_draw_placements(void)
    /* From the top they stay. */
    num_draws = 0;
    fake_vv_draw_placements(&d, &fake_ctx, &l,
-         chains, true, l.canvas_dims, false, false);
+         chains, true, l.canvas_dims, &t_no_picks, 0, false);
    CHECK(num_draws == 4 && VIDEO_POS_X(draws[0].dst.pos) == 400);
    /* And with an odd height. */
    layout_3ds(&map, &l, 1600, 961, VIDEO_STEREO_MODE_INTERLACED);
    num_draws = 0;
    fake_vv_draw_placements(&d, &fake_ctx, &l,
-         chains, true, l.canvas_dims, false, true);
+         chains, true, l.canvas_dims, &t_no_picks, 0, true);
    CHECK(num_draws == 4
          && VIDEO_POS_X(draws[0].dst.pos)
             == VIDEO_POS_X(l.placements[0].dst.pos));
+   CHECK(!bad_ctx);
+}
+
+/* Views in the direct mask straight from the frame, sampled as picked;
+ * the others through their chains. */
+static void test_draw_placements_direct_mask(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   map_three(&map);
+   t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
+   memset(&d, 0, sizeof(d));
+   memset(chains, 0, sizeof(chains));
+   chains[0]     = &chain_objs[0];
+   chains[1]     = &chain_objs[RETRO_VIDEO_VIEWS_MAX];
+   chains[2]     = &chain_objs[2];
+   picks.stocked = 0x2;
+   picks.nearest = 0x2;
+   num_draws     = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, &picks,
+         picks.stocked, false);
+   CHECK(t_calls_are("PDP"));
+   CHECK(draws[0].chain == chains[0] && draws[2].chain == chains[2]);
+   CHECK(draws[1].view == 1 && draws[1].nearest == 1);
+   picks.nearest = 0;
+   num_draws     = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, &picks,
+         picks.stocked, false);
+   CHECK(t_calls_are("PDP") && draws[1].view == 1 && !draws[1].nearest);
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, &picks,
+         0, false);
+   CHECK(t_calls_are("PPP") && draws[1].chain == chains[1]);
    CHECK(!bad_ctx);
 }
 
@@ -3258,6 +3566,7 @@ static void test_draw_placements_blank(void)
    video_views_map_t map;
    video_views_layout_t l;
    video_views_chains_t set;
+   video_views_picks_t picks;
    fake_drv_t d;
    fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    fake_chain_t *picked[RETRO_VIDEO_VIEWS_MAX];
@@ -3272,26 +3581,30 @@ static void test_draw_placements_blank(void)
 
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(num_draws == 2);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(num_draws == 2);
 
    map.blank = 0x2;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(num_draws == 1 && draws[0].chain == chains[0] && !draws[0].again);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(num_draws == 1 && draws[0].view == 0);
    CHECK(!bad_ctx);
    /* Nor is its view given a chain: nothing reads its pixels */
    memset(&set, 0, sizeof(set));
    set.count = 2;
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, picked,
-            rects));
+            rects, &picks));
    CHECK(picked[0] && !picked[1] && d.stock_made == 1);
    CHECK(!video_views_first_drawn(&l, 1, true, full, &rects[1]));
 }
@@ -3315,12 +3628,14 @@ static void test_draw_placements_alpha(void)
    map.opacity[1] = 128;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DADA"));
    CHECK(   draws[0].view == 0 && draws[1].alpha == 128
          && draws[2].view == 1 && draws[3].alpha == 255);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("PAPA"));
    CHECK(   draws[0].chain == chains[0] && draws[1].alpha == 128
          && draws[2].chain == chains[1] && draws[3].alpha == 255);
@@ -3337,7 +3652,8 @@ static void test_draw_placements_alpha(void)
    map.opacity[2] = 128;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DADDA"));
    CHECK(draws[1].alpha == 128 && draws[4].alpha == 255);
 
@@ -3345,10 +3661,12 @@ static void test_draw_placements_alpha(void)
    map_ds_inset(&map);
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DD"));
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("PP"));
    CHECK(!bad_ctx);
 }
@@ -3375,14 +3693,16 @@ static void test_draw_placements_fill(void)
    CHECK(   video_views_visible(&l, &l.placements[1], full, &want)
          && rect_is(&want, 1120, 720, 320, 240));
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DAFA"));
    CHECK(   draws[0].view == 0 && draws[1].alpha == 128
          && draws[2].alpha == 128
          && rect_is(&draws[2].cut, 1120, 720, 320, 240)
          && draws[3].alpha == 255);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("PAFA"));
    CHECK(draws[2].alpha == 128 && rect_is(&draws[2].cut, 1120, 720, 320, 240));
 
@@ -3390,7 +3710,8 @@ static void test_draw_placements_fill(void)
    map.opacity[1] = 255;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DF") && draws[1].alpha == 255);
 
    /* Interlaced from the bottom: the fill trades halves with its eye. */
@@ -3404,7 +3725,7 @@ static void test_draw_placements_fill(void)
       shift = (int)VIDEO_SCALE_W(l.canvas_dims) / 2;
       num_draws = 0;
       fake_vv_draw_placements(&d, &fake_ctx, &l,
-            chains, true, l.canvas_dims, false, true);
+            chains, true, l.canvas_dims, &t_no_picks, 0, true);
       CHECK(t_calls_are("PFPF"));
       CHECK(l.placements[1].area == 0 && l.placements[3].area == 1);
       CHECK(video_views_visible(&l, &l.placements[1], l.canvas_dims, &want));
@@ -3419,7 +3740,8 @@ static void test_draw_placements_fill(void)
    chains[1] = &chain_objs[1];
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("D") && draws[0].view == 1);
    CHECK(!bad_ctx);
 }
@@ -3433,8 +3755,7 @@ static void test_draw_placements_no_hooks(void)
    fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    unsigned full = VIDEO_SCALE_PACK(1600, 960);
 
-   /* Only draw_placements is wanted of this instantiation */
-   (void)plain_vv_pick_chains;
+   /* Its targets are not wanted */
    (void)plain_vv_target_ensure;
    (void)plain_vv_target_drop;
    memset(&d, 0, sizeof(d));
@@ -3445,22 +3766,26 @@ static void test_draw_placements_no_hooks(void)
    map_ds_inset(&map);
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DD") && draws[0].view == 0 && draws[1].view == 1);
    map.opacity[1] = 128;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(   t_calls_are("PP") && draws[0].chain == chains[0]
          && draws[1].chain == chains[1]);
 
    map.blank = 0x2;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("D") && draws[0].view == 0);
    num_draws = 0;
-   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("P") && draws[0].chain == chains[0]);
    CHECK(!bad_ctx);
 }
@@ -5998,6 +6323,7 @@ static void test_draw_placements_image(void)
    video_views_map_t map;
    video_views_layout_t l;
    video_views_chains_t set;
+   video_views_picks_t picks;
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    fake_drv_t d;
    fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
@@ -6016,7 +6342,8 @@ static void test_draw_placements_image(void)
    fake_map         = &map;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DAIA"));
    CHECK(   draws[0].view == 0 && draws[1].alpha == 128
          && draws[2].view == 2 && draws[2].nearest == 1
@@ -6024,18 +6351,21 @@ static void test_draw_placements_image(void)
    CHECK(   rect_is(&draws[2].dst, 1080, 720, 360, 240)
          && rect_is(&draws[2].cut, 1080, 720, 360, 240));
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("PAIA"));
    CHECK(draws[0].chain == chains[0] && draws[2].view == 2);
    map.nearest = 0x1;
    num_draws   = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DAIA") && draws[2].nearest == 0);
 
    /* No picture yet: not drawn. */
    map.image_tex[2] = 0;
    num_draws        = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("D") && draws[0].view == 0);
 
    /* Blank: an inset filled, with or without a picture; a root left
@@ -6044,13 +6374,15 @@ static void test_draw_placements_image(void)
    map.blank        = 0x4;
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DAFA"));
    CHECK(   draws[2].alpha == 128
          && rect_is(&draws[2].cut, 1080, 720, 360, 240));
    map.image_tex[2] = 0;
    num_draws        = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("DAFA"));
    map_dsi(&map);
    map.left_out     = 0x3;
@@ -6059,7 +6391,8 @@ static void test_draw_placements_image(void)
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    CHECK(l.num_placements == 1);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(num_draws == 0);
 
    /* Placement view 2 is the image's screen: view 2, Bottom's, gets no
@@ -6070,10 +6403,11 @@ static void test_draw_placements_image(void)
    memset(&set, 0, sizeof(set));
    set.count = 3;
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
-            rects));
+            rects, &picks));
    CHECK(chains[0] && !chains[1] && !chains[2] && d.stock_made == 1);
    num_draws = 0;
-   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("PI") && draws[0].chain == chains[0]
          && draws[1].view == 2);
    fake_map = NULL;
@@ -6100,10 +6434,12 @@ static void test_draw_placements_image_no_hook(void)
    t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    CHECK(l.num_placements == 2);
    num_draws = 0;
-   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, true, false);
+   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, ~0u, false);
    CHECK(t_calls_are("D") && draws[0].view == 0);
    num_draws = 0;
-   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, false, false);
+   plain_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full,
+         &t_no_picks, 0, false);
    CHECK(t_calls_are("P") && draws[0].chain == chains[0]);
    CHECK(!bad_ctx);
 }
@@ -6376,7 +6712,13 @@ int main(void)
    test_layout_session();
    test_ui_point();
    test_pick_chains();
+   test_pick_chains_per_view();
+   test_pick_chains_preset_failed();
+   test_pick_chains_stereo();
+   test_pick_chains_stock_filter();
+   test_pick_chains_plain();
    test_draw_placements();
+   test_draw_placements_direct_mask();
    test_draw_placements_blank();
    test_draw_placements_alpha();
    test_draw_placements_fill();

@@ -355,16 +355,21 @@ static void gl3_views_init_blend(gl3_t *gl)
 static bool gl3_vv_pick_chains(gl3_t *gl, video_views_chains_t *set,
       const video_views_map_t *map, const video_views_layout_t *layout,
       bool stock, bool all_areas, unsigned dims,
-      gl3_filter_chain_t **chains, video_views_rect_t *rects)
+      gl3_filter_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    unsigned i;
    gl3_filter_chain_t *const *from = (layout == &info.views_layout)
       ? pick_main : pick_window;
+   picks->stocked = 0;
+   picks->nearest = 0;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       chains[i]     = from[i];
       rects[i].pos  = 0;
       rects[i].dims = dims;
+      if (stock && chains[i])
+         picks->stocked |= 1u << i;
    }
    return true;
 }
@@ -388,7 +393,8 @@ static void gl3_vv_target_drop(gl3_t *gl, video_views_target_t *t,
 }
 static void gl3_vv_draw_placements(gl3_t *gl, const struct gl3_views_draw *d,
       const video_views_layout_t *layout, gl3_filter_chain_t *const *chains,
-      bool all_areas, unsigned dims, bool direct, bool rows_up)
+      bool all_areas, unsigned dims, const video_views_picks_t *picks,
+      unsigned direct, bool rows_up)
 {
    /* Into the main window unless a window is bound */
    if (cx.bound == CX_MAIN)
@@ -537,6 +543,7 @@ static void run_frame(bool direct)
    bool in_main = false;
    gl3_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    struct gl3_filter_chain_texture src;
    memset(&src, 0, sizeof(src));
    fe.create = 1u << 1;
@@ -544,8 +551,8 @@ static void run_frame(bool direct)
       gl3_windows_prepare(&gl, &info);
    away = gl3_window_ui_prepare(&gl, &info, frame_msg, &in_main);
    if (gl3_views_prepare(&gl, &info, true, VIDEO_SCALE_PACK(640, 480),
-            chains, rects, &stock))
-      gl3_views_render(&gl, &info, chains, rects, false,
+            chains, rects, &picks, &stock))
+      gl3_views_render(&gl, &info, chains, &picks, rects, false,
             VIDEO_SCALE_PACK(640, 480), &src, false, direct, false);
    if (gl.windows.ui_window || in_main)
       gl3_windows_ui(&gl, &info, in_main);
