@@ -6639,9 +6639,9 @@ static bool metal_views_whole(const metal_views_t *vs,
       const video_frame_info_t *video_info)
 {
    return !metal_views_allowed(vs)
-      || (metal_views_stock(vs, video_info)
-            ? vs->chains.stock_failed
-            : (vs->chains.preset_failed && vs->chains.drew_preset));
+      || vs->chains.stock_failed
+      || (   !metal_views_stock(vs, video_info)
+          && vs->chains.preset_failed && vs->chains.drew_preset);
 }
 
 /* Whether this frame draws its views, with each drawn view's chain

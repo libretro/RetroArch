@@ -11668,9 +11668,9 @@ static bool vulkan_views_whole(const vk_t *vk,
    return !vulkan_views_allowed(vk)
       || !vulkan_views_hdr_drawable(vk,
             stock && !vulkan_views_direct_ok(vk, video_info))
-      || (stock ? vk->views.chains.stock_failed
-                : (vk->views.chains.preset_failed
-                   && vk->views.chains.drew_preset));
+      || vk->views.chains.stock_failed
+      || (   !stock && vk->views.chains.preset_failed
+          && vk->views.chains.drew_preset);
 }
 
 /* Each drawn view's chain, as pick_chains (video_views_draw.h), and in
