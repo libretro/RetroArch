@@ -5347,7 +5347,8 @@ static void test_images_nearest(void)
    CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
    settings->bools.video_smooth = false;
    window_test_run();
-   CHECK(window_test_seen_views.nearest == 0x4u);
+   /* Every screen's, the views' too */
+   CHECK(window_test_seen_views.nearest == 0x7u);
    settings->bools.video_smooth = true;
    window_test_run();
    CHECK(!window_test_seen_views.nearest);
@@ -13021,6 +13022,181 @@ static void test_screens_redraw_image(void)
 #endif
 }
 
+/* screens_test_map()'s two screens and its VMU, screen 1 with NO_SHADER
+ * and a user None on screen 2 */
+static void screens_test_shader_map(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens)
+{
+   video_screen_values_t values;
+   screens_test_map(map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   map->num_screens  = 3;
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(map));
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_NONE;
+   video_driver_screen_set(2, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER),
+         &values);
+}
+
+/* Each frame's None screens, and every screen's resolved Filter */
+static void test_screen_shader_map_frame(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_smooth              = settings->bools.video_smooth;
+   const unsigned shader          =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned filter          =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   settings->bools.video_smooth = true;
+   screens_test_core();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x6u);
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   /* SHARP on 1 and 2 */
+   CHECK(video_st->views_frame.nearest == 0x6u);
+   CHECK(window_test_seen_views.nearest == 0x6u);
+   /* Same as Game over NO_SHADER; a user Sharp, and Smooth over SHARP */
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_GAME;
+   video_driver_screen_set(1, shader, &values);
+   values.filter = VIDEO_SCREEN_FILTER_SHARP;
+   video_driver_screen_set(0, filter, &values);
+   values.filter = VIDEO_SCREEN_FILTER_SMOOTH;
+   video_driver_screen_set(2, filter, &values);
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x4u);
+   CHECK(video_st->views_frame.nearest == 0x3u);
+   CHECK(window_test_seen_views.nearest == 0x3u);
+   /* With no entry, the global Bilinear Filtering */
+   video_driver_screen_set(0, filter, NULL);
+   window_test_run();
+   CHECK(video_st->views_frame.nearest == 0x2u);
+   settings->bools.video_smooth = false;
+   window_test_run();
+   CHECK(video_st->views_frame.nearest == 0x3u);
+   CHECK(video_st->views_frame.unshaded == 0x4u);
+   settings->bools.video_smooth = saved_smooth;
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* Without screen information no screen is unshaded, whatever the
+ * entries, and every screen takes Bilinear Filtering */
+static void test_screen_shader_no_screens(void)
+{
+   video_screen_values_t values;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_smooth              = settings->bools.video_smooth;
+   screens_test_core();
+   window_test_begin();
+   CHECK(!video_st->views_screens.count);
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_NONE;
+   values.filter = VIDEO_SCREEN_FILTER_SHARP;
+   video_driver_screen_set(0, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER), &values);
+   settings->bools.video_smooth = true;
+   window_test_run();
+   CHECK(window_test_seen_views.num_views == 2);
+   CHECK(!video_st->views_frame.unshaded && !video_st->views_frame.nearest);
+   settings->bools.video_smooth = false;
+   window_test_run();
+   CHECK(!video_st->views_frame.unshaded
+         && video_st->views_frame.nearest == 0x3u);
+   CHECK(!window_test_seen_views.unshaded
+         && window_test_seen_views.nearest == 0x3u);
+   settings->bools.video_smooth = saved_smooth;
+   window_test_end();
+   screens_test_core_done();
+}
+
+#ifdef HAVE_THREADS
+/* screens_test_shader_map() with a user On on screen 0, as drawn */
+static bool screens_test_shader_seen(void)
+{
+   return window_test_seen_views.unshaded     == 0x6u
+       && window_test_seen_views.nearest      == 0x6u
+       && window_test_seen_views.integer      == 0x3u
+       && window_test_seen_views.integer_core == 0x2u;
+}
+#endif
+
+/* A redraw draws the last presented frame's unshaded, nearest and
+ * integer bits, not zeros or the main thread's next frame's */
+static void test_screen_shader_redraw_box(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_smooth              = settings->bools.video_smooth;
+   bool saved_integer             = settings->bools.video_scale_integer;
+   video_info_t info;
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   screens_test_core();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   memset(&values, 0, sizeof(values));
+   values.integer = VIDEO_SCREEN_INTEGER_ON;
+   video_driver_screen_set(0,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER), &values);
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->thread_wrapper_active = false;
+      window_test_run();
+      CHECK(screens_test_shader_seen());
+      memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_shader_seen());
+      /* Again, the main thread part way through the next frame */
+      video_st->views_core.unshaded      = 0x1u;
+      video_st->views_core.nearest       = 0x1u;
+      video_st->views_core.integer       = 0x4u;
+      video_st->views_core.integer_core  = 0x4u;
+      video_st->views_frame.unshaded     = 0x1u;
+      video_st->views_frame.nearest      = 0x1u;
+      video_st->views_frame.integer      = 0x4u;
+      video_st->views_frame.integer_core = 0x4u;
+      memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_shader_seen());
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+   settings->bools.video_smooth        = saved_smooth;
+   settings->bools.video_scale_integer = saved_integer;
+   window_test_end();
+   screens_test_core_done();
+#endif
+}
+
 /* A UI layer in another window lays out at its target's size, waiting
  * or not; one in the main window at the main window's UI size */
 static void test_window_ui_layer_dims(void)
@@ -14745,6 +14921,9 @@ int main(int argc, char **argv)
    test_screens_redraw_masks();
    test_screens_redraw_inset();
    test_screens_redraw_image();
+   test_screen_shader_map_frame();
+   test_screen_shader_no_screens();
+   test_screen_shader_redraw_box();
    test_screen_frame_snapshot();
    test_xr_screen_menu();
    test_xr_menu_map_change();
