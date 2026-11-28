@@ -93,6 +93,9 @@
 #include <features/features_cpu.h>
 #include <time/rtime.h>
 #include <rthreads/rthreads.h>
+#ifdef HAVE_THREADS
+#include <rthreads/retro_eventcount.h>
+#endif
 #include <retro_timers.h>
 #include "../../../runloop.h"
 #include "../../../runahead.h"
@@ -11122,6 +11125,9 @@ static retro_atomic_int_t instance_records_next;
 static retro_atomic_int_t instance_records_full;
 #ifdef HAVE_THREADS
 static uintptr_t instance_main_thread;
+/* notified on each record, for a lane waiting on another thread's */
+static retro_eventcount_t instance_records_ec;
+static bool instance_records_ec_ok;
 #endif
 
 /* Each image's entry strings, read while it is loaded. */
@@ -11175,6 +11181,14 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(keyboard),
    INSTANCE_MAIN_ENTRY(disk_get_num_images),
    INSTANCE_MAIN_ENTRY(disk_get_image_index),
+#ifdef HAVE_THREADS
+#ifdef HAVE_THREAD_STORAGE
+   /* called only on the audio thread */
+   { "audio_callback", HARNESS_ENTRY_audio_callback, NULL,
+      INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, true },
+#endif
+   INSTANCE_MAIN_ENTRY(audio_set_state),
+#endif
    INSTANCE_MAIN_ENTRY(unload_game),
    INSTANCE_MAIN_ENTRY(deinit),
    INSTANCE_MAIN_ENTRY(destructor)
@@ -11202,6 +11216,10 @@ static void instance_probe(const char *body, const void *detail,
    rec->on_main = true;
 #endif
    retro_atomic_store_release_int(&rec->written, 1);
+#ifdef HAVE_THREADS
+   if (instance_records_ec_ok)
+      retro_eventcount_notify(&instance_records_ec);
+#endif
 }
 
 static enum instance_who instance_who_of(const struct retro_core_t *inst)
@@ -11355,6 +11373,54 @@ static void instance_step(const char *step)
       failures++;
    }
 }
+
+#ifdef HAVE_THREADS
+/* a watchdog on the wait below, which ends on the record's event */
+#define INSTANCE_WAIT_USEC 10000000
+
+static bool instance_entry_recorded(int entry)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && !strcmp(rec->body, "log")
+            && rec->detail == instance_fmt[INSTANCE_MAIN][entry])
+         return true;
+   }
+   return false;
+}
+
+/* Waits for a record of the main image's @entry, made on any thread. */
+static bool instance_wait_entry(int entry)
+{
+   retro_time_t deadline;
+   if (!instance_records_ec_ok)
+      return instance_entry_recorded(entry);
+   deadline = cpu_features_get_time_usec() + INSTANCE_WAIT_USEC;
+   for (;;)
+   {
+      int key = retro_eventcount_prepare_wait(&instance_records_ec);
+      retro_time_t left;
+      if (instance_entry_recorded(entry))
+      {
+         retro_eventcount_cancel_wait(&instance_records_ec);
+         return true;
+      }
+      left = deadline - cpu_features_get_time_usec();
+      if (left <= 0)
+      {
+         retro_eventcount_cancel_wait(&instance_records_ec);
+         return false;
+      }
+      retro_eventcount_commit_wait_timeout(&instance_records_ec, key, left);
+   }
+}
+#endif
 #endif
 
 /* Before any other thread starts: the probe is a plain static. */
@@ -11362,7 +11428,8 @@ static void instance_mode_start(void)
 {
 #ifdef HARNESS_INSTANCE_LANE
 #ifdef HAVE_THREADS
-   instance_main_thread = sthread_get_current_thread_id();
+   instance_main_thread   = sthread_get_current_thread_id();
+   instance_records_ec_ok = retro_eventcount_init(&instance_records_ec);
 #endif
    core_instance_set_probe(instance_probe);
 #endif
@@ -11402,6 +11469,10 @@ static void lane_core_instances(void)
    bool     saved_rewind  = settings->bools.rewind_enable;
    char     rewind_msg[128];
    unsigned rewind_time   = 0;
+#endif
+#ifdef HAVE_THREADS
+   audio_driver_t saved_audio = audio_null;
+   void (*audio_callback)(void);
 #endif
 
    /* read now: the image goes with the unload */
@@ -11519,6 +11590,42 @@ static void lane_core_instances(void)
    disk_control_get_num_images(&runloop_st->system.disk_control);
    disk_control_get_image_index(&runloop_st->system.disk_control);
    instance_step("the disk control calls");
+
+#ifdef HAVE_THREADS
+   /* The callback runs on the threaded wrapper's thread, which needs a
+    * device: the null driver gets the counting one. */
+   core           = dlopen(core_path_g, RTLD_NOW | RTLD_NOLOAD);
+   audio_callback = core
+      ? (void (*)(void))dlsym(core, "harness_core_audio_callback") : NULL;
+   if (core)
+      dlclose(core);
+   CHECK(audio_callback != NULL,
+         "core instances: the core's audio callback switch was not found");
+   if (audio_callback)
+   {
+      audio_callback();
+      run_frames(1); /* registers it */
+      audio_null.init               = avd_init;
+      audio_null.write              = avd_write;
+      audio_null.stop               = avd_true;
+      audio_null.start              = avd_start;
+      audio_null.alive              = avd_true;
+      audio_null.set_nonblock_state = avd_nonblock;
+      audio_null.free               = avd_free;
+      audio_null.use_float          = avd_float;
+      command_event(CMD_EVENT_AUDIO_REINIT, NULL);
+      command_event(CMD_EVENT_AUDIO_STOP, NULL);
+      command_event(CMD_EVENT_AUDIO_START, NULL);
+      run_frames(5);
+      CHECK(instance_wait_entry(HARNESS_ENTRY_audio_callback),
+            "core instances: the core's audio callback was not called");
+      /* down first: the wrapper's thread frees through the device */
+      driver_uninit(DRIVER_AUDIO_MASK, DRIVER_LIFETIME_RESET);
+      audio_null = saved_audio;
+      command_event(CMD_EVENT_AUDIO_REINIT, NULL);
+   }
+   instance_step("the audio callback");
+#endif
 
    /* serialized on a task thread; no content, so the state is named
     * here */

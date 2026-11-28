@@ -19,6 +19,7 @@ SOURCES_C := \
 	../../../audio/audio_pipeline_stretch.c \
 	../../../audio/audio_speed_lpf.c \
 	../../../audio/audio_binaural.c \
+	../../../core_instance.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
 	$(LIBRETRO_COMM_DIR)/lists/dir_list.c \
 	$(LIBRETRO_COMM_DIR)/file/file_path.c \

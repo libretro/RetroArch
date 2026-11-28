@@ -159,6 +159,7 @@ static float audio_driver_input_rate(const audio_driver_state_t *audio_st);
 
 #include "../command.h"
 #include "../configuration.h"
+#include "../core_instance.h"
 #include "../driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../retroarch.h"
@@ -1191,6 +1192,11 @@ static struct
  * through the threaded wrapper. */
 static unsigned audio_driver_open_latency;
 static bool     audio_driver_open_wrapper;
+/* The instance the threaded wrapper calls the core's audio callback and
+ * set_state in, latched on the main thread: core_instance_main() calls
+ * runloop_state_get_ptr(), which the wrapper's thread must not
+ * (tools/thread_read_audit.py). */
+static struct retro_core_t *audio_driver_callback_inst = NULL;
 /* The rest of what the open device and pipeline were set up with that
  * a content switch can change - a core's override, its float or
  * multi-channel entries, its own audio callback - for
@@ -5490,6 +5496,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    else if (audio_cb_inited || (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_PIPELINE_THREADED))
    {
       RARCH_LOG("[Audio] Starting threaded audio driver...\n");
+      audio_driver_callback_inst = core_instance_main();
       if (!audio_init_thread(
                &audio_driver_st.current_audio,
                &audio_driver_st.context_audio_data,
@@ -10779,7 +10786,12 @@ bool audio_driver_enable_callback(void)
    if (!audio_driver_st.callback.callback)
       return false;
    if (audio_driver_st.callback.set_state)
+   {
+      struct retro_core_t *prev = core_instance_enter(
+            audio_driver_callback_inst);
       audio_driver_st.callback.set_state(true);
+      core_instance_leave(prev);
+   }
    return true;
 }
 
@@ -10792,7 +10804,12 @@ bool audio_driver_disable_callback(void)
       return false;
 
    if (audio_driver_st.callback.set_state)
+   {
+      struct retro_core_t *prev = core_instance_enter(
+            audio_driver_callback_inst);
       audio_driver_st.callback.set_state(false);
+      core_instance_leave(prev);
+   }
    return true;
 }
 
@@ -10865,10 +10882,13 @@ bool audio_driver_callback(void)
        * route the core's samples take to it. */
       uint64_t offered = audio_driver_st.sink_offered_raw;
       uint64_t accepted = audio_driver_st.sink_accepted;
+      struct retro_core_t *prev;
       if (audio_driver_st.inline_transport)
          audio_driver_st.inline_transport->source_progress = false;
 
+      prev = core_instance_enter(audio_driver_callback_inst);
       audio_driver_st.callback.callback();
+      core_instance_leave(prev);
       /* The core rendered on this (audio) thread; deliver it now rather
        * than holding a partial chunk across callbacks. */
       if (audio_driver_st.data_ptr)

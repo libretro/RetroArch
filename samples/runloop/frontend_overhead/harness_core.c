@@ -89,6 +89,30 @@ static unsigned RETRO_CALLCONV entry_disk_get_image_index(void)
    return 0;
 }
 
+/* While set_state has the audio callback on, retro_run writes no
+ * audio, as a callback core does. The callback's first call after each
+ * enable writes one batch; later calls write nothing, so the audio
+ * thread waits between them instead of calling again at once. */
+static int audio_cb_enabled;
+static int audio_cb_fresh;
+static int audio_cb_wanted;
+
+static void RETRO_CALLCONV entry_audio_callback(void)
+{
+   if (!audio_cb_fresh)
+      return;
+   audio_cb_fresh = 0;
+   log_entry(HARNESS_ENTRY_audio_callback);
+   audio_cb(audio, AUDIO_FRAMES);
+}
+
+static void RETRO_CALLCONV entry_audio_set_state(bool enabled)
+{
+   log_entry(HARNESS_ENTRY_audio_set_state);
+   audio_cb_enabled = enabled;
+   audio_cb_fresh   = enabled;
+}
+
 /* The frames this instance has run, kept in its state so that an
  * instance given another's state carries on from that count. In
  * MUST_INITIALIZE mode no state goes in or out before this instance's
@@ -217,6 +241,11 @@ void harness_core_must_initialize(int on)
 }
 
 void harness_core_no_states(int on) { no_states = on; }
+
+/* Asked for by the harness after its rewind steps: a core with an
+ * audio callback gets no rewind. Registered from inside retro_run, as a
+ * core calls its environment. */
+void harness_core_audio_callback(void) { audio_cb_wanted = 1; }
 
 /* What was measured since: frames, and nanoseconds in input_poll, in
  * each frame's first input_state call (which carries the poll when the
@@ -459,8 +488,17 @@ void retro_run(void)
       if (in_probe)
          in_probe(3);
    }
+   if (audio_cb_wanted)
+   {
+      struct retro_audio_callback cb;
+      cb.callback     = entry_audio_callback;
+      cb.set_state    = entry_audio_set_state;
+      audio_cb_wanted = 0;
+      environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK, &cb);
+   }
    video_cb(frame, W, H, W * 2);
-   audio_cb(audio, AUDIO_FRAMES);
+   if (!audio_cb_enabled)
+      audio_cb(audio, AUDIO_FRAMES);
    in_run = 0;
 }
 
