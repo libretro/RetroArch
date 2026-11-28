@@ -250,6 +250,7 @@ static bool D3D9V_FN(views_whole)(const d3d9_video_t *d3d, unsigned stereo,
 {
    return !D3D9V_FN(views_allowed)(d3d)
 #ifdef D3D9V_PRESETS
+      || d3d->views.chains.stock_failed
       || (   D3D9V_FN(views_preset)(d3d) && d3d->views.chains.preset_failed
           && d3d->views.chains.drew_preset)
 #endif

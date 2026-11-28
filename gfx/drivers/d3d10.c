@@ -4630,9 +4630,9 @@ static bool d3d10_views_whole(const d3d10_video_t *d3d10, bool rolling)
    bool stock = !d3d10->chain.shader_preset
       || !d3d10->chain.shader_preset->passes;
    return !d3d10_views_allowed(d3d10) || rolling
-      || (stock ? d3d10->views.chains.stock_failed
-                : (d3d10->views.chains.preset_failed
-                   && d3d10->views.chains.drew_preset));
+      || d3d10->views.chains.stock_failed
+      || (   !stock && d3d10->views.chains.preset_failed
+          && d3d10->views.chains.drew_preset);
 }
 
 static void d3d10_views_release(d3d10_video_t *d3d10)

@@ -7863,9 +7863,9 @@ static bool d3d11_views_whole(const d3d11_video_t *d3d11,
    bool stock = !shader_active || !d3d11->chain.shader_preset
       || !d3d11->chain.shader_preset->passes;
    return !d3d11_views_allowed(d3d11) || rolling
-      || (stock ? d3d11->views.chains.stock_failed
-                : (d3d11->views.chains.preset_failed
-                   && d3d11->views.chains.drew_preset));
+      || d3d11->views.chains.stock_failed
+      || (   !stock && d3d11->views.chains.preset_failed
+          && d3d11->views.chains.drew_preset);
 }
 
 static void d3d11_views_release(d3d11_video_t *d3d11)
