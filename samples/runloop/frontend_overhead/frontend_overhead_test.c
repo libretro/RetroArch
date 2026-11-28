@@ -11308,6 +11308,7 @@ static void instance_violation(const char *name, enum instance_who image,
 static void instance_check_records(void)
 {
    bool seen[ARRAY_SIZE(instance_rows)] = {0};
+   bool tripped = false;
    int n = retro_atomic_load_acquire_int(&instance_records_next);
    int i;
    unsigned r;
@@ -11332,6 +11333,19 @@ static void instance_check_records(void)
          continue;
       entered = instance_who_of(rec->entered);
       given   = instance_who_of(rec->given);
+
+      /* the entry that missed its enter still fails its own row */
+      if (!strcmp(rec->body, "check"))
+      {
+         if (!tripped)
+         {
+            fprintf(stderr,
+                  "FAIL: the check tripped: nothing entered on main\n");
+            failures++;
+         }
+         tripped = true;
+         continue;
+      }
 
       if (!strcmp(rec->body, "log"))
       {

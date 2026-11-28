@@ -145,6 +145,40 @@ static void test_other_thread(void)
 }
 #endif
 
+#ifdef HAVE_THREADS
+static void checked_off_main(void *data)
+{
+   *(struct retro_core_t**)data = core_instance_checked();
+}
+#endif
+
+/* No probe is set, so a check that trips aborts here. */
+static void test_checked(void)
+{
+   struct retro_core_t *prev = core_instance_enter(&st.secondary_core);
+#ifdef HAVE_THREADS
+   struct retro_core_t *off_main = NULL;
+   sthread_t *thread;
+#endif
+   CHECK(core_instance_checked() == &st.secondary_core);
+   core_instance_leave(prev);
+   prev = core_instance_enter(&st.current_core);
+   CHECK(core_instance_checked() == &st.current_core);
+   core_instance_leave(prev);
+#ifndef HAVE_THREADS
+   /* a core's own thread cannot be told from main: no check */
+   CHECK(core_instance_checked() == &st.current_core);
+#endif
+#ifdef HAVE_THREADS
+   /* the check is the main thread's */
+   thread = sthread_create(checked_off_main, &off_main);
+   CHECK(thread != NULL);
+   sthread_join(thread);
+   CHECK(off_main == &st.current_core);
+#endif
+   pass("checked");
+}
+
 /* A table whose every member notes which member ran and what was
  * entered while it ran. */
 static const char *fake_name;
@@ -398,6 +432,31 @@ static void test_probe(void)
    CHECK(probe_entered == &st.secondary_core);
    pass("probe");
 }
+
+/* With a probe set, a miss on main goes to it as "check" and gets
+ * instance 0. */
+static void test_checked_probe(void)
+{
+   struct retro_core_t *prev;
+   unsigned calls = probe_calls;
+   core_instance_set_probe(probe);
+   prev = core_instance_enter(&st.secondary_core);
+   CHECK(core_instance_checked() == &st.secondary_core);
+   core_instance_leave(prev);
+   CHECK(probe_calls == calls);
+   CHECK(core_instance_checked() == &st.current_core);
+   core_instance_set_probe(NULL);
+#ifdef HAVE_THREADS
+   CHECK(probe_calls == calls + 1);
+   CHECK(probe_body && !strcmp(probe_body, "check"));
+   CHECK(probe_detail == NULL);
+   CHECK(probe_given == &st.current_core);
+   CHECK(probe_entered == NULL);
+#else
+   CHECK(probe_calls == calls);
+#endif
+   pass("checked_probe");
+}
 #endif
 
 int main(void)
@@ -408,8 +467,10 @@ int main(void)
    test_nested_enter_restores();
    test_helpers_enter();
    test_accessors();
+   test_checked();
 #ifdef DEBUG
    test_probe();
+   test_checked_probe();
 #endif
 #ifdef HAVE_THREADS
    test_other_thread();

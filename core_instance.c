@@ -148,6 +148,24 @@ struct retro_core_t *core_instance_entered(void)
    return &runloop_state_get_ptr()->current_core;
 }
 
+struct retro_core_t *core_instance_checked(void)
+{
+#if defined(DEBUG) && defined(HAVE_THREADS)
+   struct retro_core_t *inst = core_instance_get();
+   /* The main thread enters before every call into the core; only with
+    * threads can a core's own thread be told from it. A test's probe is
+    * told of a miss instead. */
+   if (!inst && core_instance_on_main())
+   {
+      if (core_instance_probe_cb)
+         core_instance_probe("check", NULL, core_instance_main());
+      else
+         retro_assert(inst);
+   }
+#endif
+   return core_instance_entered();
+}
+
 struct retro_core_t *core_instance_main(void)
 {
    return &runloop_state_get_ptr()->current_core;

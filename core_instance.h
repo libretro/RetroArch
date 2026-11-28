@@ -41,6 +41,9 @@ struct retro_core_t *core_instance_enter(struct retro_core_t *inst);
 void core_instance_leave(struct retro_core_t *prev);
 /* The entered instance, or instance 0 when nothing is entered. */
 struct retro_core_t *core_instance_entered(void);
+/* entered() for a callback from the core; under DEBUG with threads,
+ * nothing entered on the main thread is a missed entry. */
+struct retro_core_t *core_instance_checked(void);
 
 struct retro_core_t *core_instance_main(void);
 /* The instance a shadow follows; NULL for a full instance. */
