@@ -103,6 +103,7 @@ autoconfig
 /database
 overlays
 playlists
+!libretro-common/samples/playlists/
 states
 /cheats
 thumbnails
@@ -220,13 +221,11 @@ retroarch_switch.lst
 retroarch_switch.nacp
 retroarch_switch.nro
 retroarch_switch.nso
-retroarch_switch2.elf
-retroarch_switch2.map
-retroarch_switch2.pfs0
-retroarch_switch2.lst
-retroarch_switch2.nacp
-retroarch_switch2.nro
-retroarch_switch2.nso
+/retroarch.pfs0
+/retroarch.lst
+/retroarch.nacp
+/retroarch.nro
+/retroarch.nso
 
 # PS2
 *_irx.c
@@ -290,6 +289,8 @@ gfx/common/wayland/wlr-output-management-unstable-v1.h
 # samples/: built harness executables and objects. Each directory's
 # test is <dir>_test; nothing built there is source.
 samples/**/*_test
+samples/tasks/pl_thumbnail_match/fixture/
+samples/gfx/gfx_thumbnail_anim/lookup-fixture/
 libretro-common/test/formats/rxml_oom_test
 libretro-common/test/formats/rxml_write_test
 samples/**/*_test_*
@@ -335,6 +336,8 @@ samples/gfx/font_lifecycle/frame
 samples/gfx/font_lifecycle/vg
 samples/gfx/font_lifecycle/sdl2
 samples/gfx/font_lifecycle/omap
+samples/gfx/font_lifecycle/bidi
+samples/gfx/font_lifecycle/ticker
 samples/gfx/slang_cache/mapped
 samples/gfx/slang_cache/read
 samples/tasks/database/database_task
@@ -439,3 +442,16 @@ samples/runahead/lifetime/windows/
 /samples/audio/pyrowave_presentation/obj-msvc/
 /samples/audio/lend_write/obj-pyrowave/
 /samples/audio/lend_write/pyrowave_output_test
+
+/.pyrowave-shaders/
+/samples/gfx/pyrowave_session/.pyrowave-shaders/
+
+/.d3d-shaders/
+
+/.rsx-shaders/
+
+samples/record/nvenc_frontend/resolve_fragment.c
+
+samples/gfx/gfx_thumbnail_preview/preview_audio_feed_test_ac3
+
+/samples/gfx/gfx_thumbnail_preview/preview_m4a_load.h

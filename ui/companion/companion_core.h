@@ -74,6 +74,13 @@ typedef struct companion_callbacks
     * Fired from companion_core_iterate() on the UI thread. (Last, so
     * existing positional tables stay valid; NULL if unused.) */
    void (*on_browse_changed)(void *ud);
+   /* The shown playlist's stored thumbnail matches changed: a row
+    * found without a thumbnail may have one now. (Last, as above.) */
+   void (*on_thumbnails_changed)(void *ud);
+   /* A companion_core_browse_delete() finished: @path was removed, or
+    * not all of it (@ok false). Fired from companion_core_iterate()
+    * after the listing it re-made has landed. (Last, as above.) */
+   void (*on_delete_finished)(void *ud, const char *path, bool ok);
 } companion_callbacks_t;
 
 /* Lifecycle */
@@ -129,6 +136,11 @@ bool companion_core_select_playlist(companion_core_t *core, size_t i);
  * index becomes the matching entry of the file list, or (size_t)-1. */
 bool companion_core_select_playlist_path(companion_core_t *core,
       const char *path);
+/* Same, but the playlists loaded before @path keep their thumbnail
+ * matches, though only @path's entries stay: a listing of several,
+ * one after another. */
+bool companion_core_append_playlist_path(companion_core_t *core,
+      const char *path);
 /* Index of the selected playlist, or (size_t)-1 if none. */
 size_t companion_core_selected_playlist(companion_core_t *core);
 /* Path of the playlist currently selected / loading ("" if none). */
@@ -148,6 +160,17 @@ const struct playlist_entry *companion_core_entry(companion_core_t *core,
 bool companion_core_browse_open(companion_core_t *core, const char *path);
 /* The directory currently listed ("" before the first open). */
 const char *companion_core_browse_dir(companion_core_t *core);
+/* Every listing from now on is a search of its folder and everything
+ * under it (links not followed) for names holding each word of @text,
+ * case and kana folded; empty @text lists the folder as it is. Starts
+ * with the current folder. */
+bool companion_core_browse_search(companion_core_t *core, const char *text);
+/* The landed listing is a search: its rows come from many folders. */
+bool companion_core_browse_is_search(companion_core_t *core);
+/* Removes @path off the UI thread, a folder with everything in it and
+ * a link without what it points to, then lists the folder again;
+ * on_delete_finished says how it went. Refuses a file system's root. */
+bool companion_core_browse_delete(companion_core_t *core, const char *path);
 size_t companion_core_browse_count(companion_core_t *core);
 /* Whether a browse_open() is still enumerating (show "Loading..."). The
  * previous listing stays readable until the new one lands. */
@@ -311,16 +334,32 @@ size_t companion_core_folder_icon_path(companion_core_t *core,
 /* <thumbnails dir>/<db_name>/<subdir>. Returns the length written. */
 size_t companion_core_thumbnail_dir(companion_core_t *core,
       const char *db_name, const char *subdir, char *s, size_t len);
-/* Thumbnail file for an entry: the label with the characters the
- * thumbnail repository forbids replaced by '_', under
- * companion_core_thumbnail_dir(); the first of .png .jpg .jpeg .bmp .tga
- * that exists, else the .png name (the download / save target). When
- * @content_path is itself an image file it is returned as-is, so image
- * content shows as its own thumbnail. @db_name is the playlist name
- * without .lpl; @label has no extension. Returns the length written. */
+/* Thumbnail file for an entry, in the menu's order: the label, the
+ * content file name (both with the characters the thumbnail repository
+ * forbids replaced by '_', with the first image extension that exists
+ * under companion_core_thumbnail_dir()), then the match the thumbnail
+ * task stored; else companion_core_thumbnail_save_path(). A
+ * label that is empty, or the entry's path or file name, means none:
+ * the file name stands in. When @content_path is itself an image file
+ * it is returned as-is. @db_name is the entry's system:
+ * companion_core_entry_thumbnail_system(). Returns the length written. */
 size_t companion_core_thumbnail_path(companion_core_t *core,
       const char *db_name, const char *subdir, const char *label,
       const char *content_path, char *s, size_t len);
+/* Where a dropped thumbnail is saved: the .png of the name
+ * companion_core_thumbnail_path() looks up first, never another
+ * extension found there. Returns the length written; 0 (and "") when
+ * it does not fit in @len. */
+size_t companion_core_thumbnail_save_path(companion_core_t *core,
+      const char *db_name, const char *subdir, const char *label,
+      const char *content_path, char *s, size_t len);
+/* The thumbnails/<system> folder of entry @i, as the menu and the
+ * thumbnail task name it: its db_name, else its playlist's name; in
+ * history and favourites its core's first database, else its content's
+ * folder. The @db_name for the calls above and for
+ * companion_core_thumbnail_download(). Returns the length written. */
+size_t companion_core_entry_thumbnail_system(companion_core_t *core,
+      size_t i, char *s, size_t len);
 
 /* --- Running core -------------------------------------------------- */
 
@@ -364,14 +403,17 @@ size_t companion_core_launch_options(companion_core_t *core,
 
 /* --- Thumbnail downloads (HAVE_NETWORKING) -------------------------- */
 
-/* Fetch <db_name>/<subdir>/<label>.png from the thumbnail server into
- * the repository, streamed to disk; a file already there is replaced
- * only by a download that finishes cleanly. One
+/* Fetch <db_name>/<subdir>/<name>.png from the thumbnail server to
+ * companion_core_thumbnail_save_path(), <name> being its scrubbed key:
+ * the label, or the content file's stem for a label-less entry. It is
+ * streamed to disk; a file already there is replaced only by a download
+ * that finishes cleanly. One
  * download is in flight at a time; a caller wanting several queues
  * them off on_thumbnail_downloaded. Returns false if the transfer could
  * not be started (no networking, or one is already running). */
 bool companion_core_thumbnail_download(companion_core_t *core,
-      const char *db_name, const char *label, const char *subdir);
+      const char *db_name, const char *label, const char *content_path,
+      const char *subdir);
 /* Cancel the transfer in flight, if any. */
 void companion_core_download_cancel(companion_core_t *core);
 bool companion_core_download_active(companion_core_t *core);
@@ -475,12 +517,14 @@ size_t companion_core_playlist_add_files(companion_core_t *core,
 /* Install an image dropped on a thumbnail pane as entry's thumbnail of
  * @type (COMPANION_THUMB_*), as Qt's changeThumbnail does: decoded,
  * downscaled to desktop_menu_thumbnail_max_size if set, written as
- * PNG under the repository path (directories created). Writes the
+ * PNG to companion_core_thumbnail_save_path() (directories created),
+ * @label and @content_path as the entry's. Writes the
  * file path to @out_path on success. @image_path is a file; the
  * caller's engine should forget() that path afterwards. */
 bool companion_core_thumbnail_install(companion_core_t *core,
       const char *db_name, const char *type, const char *label,
-      const char *image_path, char *out_path, size_t len);
+      const char *content_path, const char *image_path,
+      char *out_path, size_t len);
 
 /* --- Options (Qt's View > Options dialog) --------------------------------
  * The desktop-menu settings that dialog edits, as a typed table every
@@ -658,6 +702,7 @@ enum companion_dock_id
    COMPANION_DOCK_LOGO,
    COMPANION_DOCK_CORE_INFO,
    COMPANION_DOCK_LOG,
+   COMPANION_DOCK_SHORTCUTS,
    COMPANION_DOCK_COUNT
 };
 
@@ -687,6 +732,67 @@ size_t companion_dock_row_format(char *s, size_t len,
  * outside 2..32767 become 0 (default). */
 bool companion_dock_row_parse(const char *s, companion_dock_state_t *st);
 
+/* --- Shortcuts dock --------------------------------------------------
+ *
+ * A strip of icon buttons: one per utility window, and one per dock
+ * that reopens the dock while it is closed (a dock button is hidden
+ * while its dock is open). Every backend builds its strip from this
+ * table, in the order of desktop_menu_shortcuts_order, leaving out
+ * the keys in desktop_menu_shortcuts_removed. Both rows are comma
+ * lists of keys; a backend may add keys of its own to the order row
+ * (Qt's pinned settings pages, "settings:<id>"), which the others
+ * skip. Keys missing from the order row go at the end, in table
+ * order. */
+enum companion_window
+{
+   COMPANION_WINDOW_CORE_OPTIONS = 0,
+   COMPANION_WINDOW_CONTROLS,
+   COMPANION_WINDOW_SHADER_PARAMS,
+   COMPANION_WINDOW_COUNT
+};
+
+enum companion_shortcut_kind
+{
+   COMPANION_SHORTCUT_WINDOW = 0,
+   COMPANION_SHORTCUT_DOCK
+};
+
+typedef struct companion_shortcut
+{
+   const char *key;      /* its token in the order / removed rows */
+   const char *icon;     /* assets/xmb/monochrome/png/<icon>.png */
+   unsigned label;       /* enum msg_hash_enums: tooltip, menu text */
+   unsigned char kind;   /* enum companion_shortcut_kind */
+   unsigned char target; /* enum companion_window or companion_dock_id */
+} companion_shortcut_t;
+
+/* Every window, and every dock but Shortcuts itself. */
+#define COMPANION_SHORTCUT_COUNT (COMPANION_WINDOW_COUNT + COMPANION_DOCK_COUNT - 1)
+
+const companion_shortcut_t *companion_shortcut_get(size_t i);
+/* Shortcut @i's icon file; false when the assets directory is unset. */
+bool companion_shortcut_icon_path(const struct settings *settings,
+      size_t i, char *s, size_t len);
+/* The table in saved order: @out gets COMPANION_SHORTCUT_COUNT
+ * indices. */
+void companion_shortcuts_order(const struct settings *settings,
+      unsigned char *order);
+bool companion_shortcut_removed(const struct settings *settings, size_t i);
+
+/* Comma-list rows. companion_list_index() is the token's position
+ * (-1 when absent); companion_list_add() appends a missing token and
+ * fails when it does not fit; companion_list_remove() drops it. */
+int  companion_list_index(const char *list, const char *token);
+bool companion_list_add(char *list, size_t len, const char *token);
+void companion_list_remove(char *list, const char *token);
+/* Rewrite order row @list as @keys (the @n buttons a backend has, in
+ * its order), keeping every token of the old row that is not among
+ * @keys at its old position: another backend's tokens (Qt's pinned
+ * pages) survive a save from one that does not show them. */
+void companion_list_merge_order(char *list, size_t len,
+      const char * const *keys, size_t n);
+
+
 /* --- Secondary window placement ------------------------------------- */
 
 /* A rectangle in screen coordinates: the top-left corner packed with
@@ -709,12 +815,28 @@ void companion_place_window(const companion_rect_t *avail,
       const companion_rect_t *owner, unsigned need_dims,
       unsigned min_dims, companion_rect_t *out);
 
+/* --- Utility window rows ---------------------------------------------
+ *
+ * Where a utility window was, desktop_menu_<name>_window = "x,y,w,h"
+ * in logical pixels, honoured when desktop_menu_save_geometry is on.
+ * Negative x,y are kept: a monitor left of or above the primary has
+ * them. */
+char *companion_window_row(struct settings *settings,
+      enum companion_window id, size_t *len);
+size_t companion_window_row_format(char *s, size_t len,
+      const companion_rect_t *r);
+/* False when empty, malformed or zero-sized. */
+bool companion_window_row_parse(const char *s, companion_rect_t *r);
+
 /* --- Inbound notifications from RetroArch (called by the driver glue) */
 
 void companion_core_status_message(companion_core_t *core,
       const char *msg, unsigned prio, unsigned duration, bool flush);
 void companion_core_log_message(companion_core_t *core, const char *msg);
 void companion_core_notify_refresh(companion_core_t *core);
+/* Fires on_thumbnails_changed if @playlist_path is shown. */
+void companion_core_notify_thumbnails(companion_core_t *core,
+      const char *playlist_path);
 
 RETRO_END_DECLS
 

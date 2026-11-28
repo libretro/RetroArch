@@ -30,6 +30,7 @@
 #include <boolean.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
+#include <encodings/utf.h>
 #include <queues/task_queue.h>
 #include <retro_timers.h>
 
@@ -114,6 +115,8 @@ static bool cocoa_window_restored;
 static bool cocoa_started;
 static bool cocoa_launching;
 static bool cocoa_documents_probed;
+/* Written once before the probe thread starts, read only by it. */
+static char cocoa_documents_dir[PATH_MAX_LENGTH];
 
 extern id<ApplePlatform> apple_platform;
 
@@ -153,7 +156,7 @@ static void ui_window_cocoa_set_visible(void *data,
  * so it is cast straight to the view. The other entry points in this
  * table expect the wrapper; only Win32 calls them, with its own struct,
  * and nothing calls them here. */
-static void ui_window_cocoa_set_title(void *data, char *buf)
+static void ui_window_cocoa_set_title(void *data, const char *buf)
 {
    CocoaView *cocoa_view = (BRIDGE CocoaView*)data;
    NSString  *title;
@@ -161,8 +164,8 @@ static void ui_window_cocoa_set_title(void *data, char *buf)
    if (!cocoa_view || !buf)
       return;
 
-   /* buf is video_st->window_title, shared and rewritten by the next
-    * frame, so the string is made here, on the calling thread. Owned
+   /* buf is lent only until the video thread takes the next title,
+    * so the string is made here, on the calling thread. Owned
     * rather than autoreleased: under threaded video this runs on the
     * video thread, which has no autorelease pool, and an autoreleased
     * object there is simply leaked under MRC. The title is content and
@@ -239,36 +242,28 @@ static bool ui_browser_window_cocoa_open(ui_browser_window_state_t *state)
 {
    NSOpenPanel *panel = [NSOpenPanel openPanel];
 
+   /* filters is the one extension to allow; filters_title labels it
+    * where a picker shows filter names, which this panel does not. */
    if (state->filters && *state->filters)
    {
-      /* Spelled out rather than as an @[...] literal so the file
-       * builds with GCC as well as clang; the +1 from alloc/init is
-       * released once the panel has taken its own reference (a no-op
-       * under ARC, required under MRC or the array leaks every time
-       * the picker opens with a filter). */
-      NSArray *filetypes = [[NSArray alloc] initWithObjects:BOXSTRING(state->filters), BOXSTRING(state->filters_title), nil];
+      NSString *ext = BOXSTRING(state->filters);
       id utt;
       /* -setAllowedFileTypes: (10.3) is deprecated in 12.0 for
        * -setAllowedContentTypes: and UTTypes (11.0): 11 on gives the
-       * panel content types, earlier releases the extensions; both by
+       * panel a content type, earlier releases the extension; both by
        * selector. */
       if (     apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), 0, 0)
             && (utt = apple_rt_class("UTType")))
       {
-         NSUInteger i;
-         NSMutableArray *types = [NSMutableArray array];
-         SEL by_ext            = sel_registerName("typeWithFilenameExtension:");
-         for (i = 0; i < [filetypes count]; i++)
-         {
-            id t = apple_rt_get_id_arg(utt, by_ext, [filetypes objectAtIndex:i]);
-            if (t)
-               [types addObject:t];
-         }
-         apple_rt_send_id(panel, sel_registerName("setAllowedContentTypes:"), types);
+         id t = apple_rt_get_id_arg(utt,
+               sel_registerName("typeWithFilenameExtension:"), ext);
+         if (t)
+            apple_rt_send_id(panel, sel_registerName("setAllowedContentTypes:"),
+                  [NSArray arrayWithObject:t]);
       }
       else
-         apple_rt_send_id(panel, sel_registerName("setAllowedFileTypes:"), filetypes);
-      RARCH_RELEASE(filetypes);
+         apple_rt_send_id(panel, sel_registerName("setAllowedFileTypes:"),
+               [NSArray arrayWithObject:ext]);
    }
 
    /* The panel's directory and result moved from paths to URLs in 10.6
@@ -284,7 +279,7 @@ static bool ui_browser_window_cocoa_open(ui_browser_window_state_t *state)
       NSString *path     = nil;
       NSInteger response;
 
-      [panel setTitle:NSLocalizedString(BOXSTRING(state->title), BOXSTRING("open panel"))];
+      [panel setTitle:NSLocalizedString(BOXSTRING(state->title), @"open panel")];
       [panel setCanChooseDirectories:NO];
       [panel setCanChooseFiles:YES];
       [panel setAllowsMultipleSelection:NO];
@@ -339,20 +334,20 @@ static enum ui_msg_window_response ui_msg_window_cocoa_dialog(ui_msg_window_stat
    switch (state->buttons)
    {
       case UI_MSG_WINDOW_OK:
-         [alert addButtonWithTitle:BOXSTRING("OK")];
+         [alert addButtonWithTitle:@"OK"];
          break;
       case UI_MSG_WINDOW_YESNO:
-         [alert addButtonWithTitle:BOXSTRING("Yes")];
-         [alert addButtonWithTitle:BOXSTRING("No")];
+         [alert addButtonWithTitle:@"Yes"];
+         [alert addButtonWithTitle:@"No"];
          break;
       case UI_MSG_WINDOW_OKCANCEL:
-         [alert addButtonWithTitle:BOXSTRING("OK")];
-         [alert addButtonWithTitle:BOXSTRING("Cancel")];
+         [alert addButtonWithTitle:@"OK"];
+         [alert addButtonWithTitle:@"Cancel"];
          break;
       case UI_MSG_WINDOW_YESNOCANCEL:
-         [alert addButtonWithTitle:BOXSTRING("Yes")];
-         [alert addButtonWithTitle:BOXSTRING("No")];
-         [alert addButtonWithTitle:BOXSTRING("Cancel")];
+         [alert addButtonWithTitle:@"Yes"];
+         [alert addButtonWithTitle:@"No"];
+         [alert addButtonWithTitle:@"Cancel"];
          break;
    }
 
@@ -552,13 +547,28 @@ static ui_application_t ui_application_cocoa = {
       case NSEventTypeKeyDown:
       case NSEventTypeKeyUp:
          {
-            uint32_t i;
+            /* A key event carries one character, a few after a dead
+             * key; past what fits here the rest is dropped. */
+            uint16_t units[16];
+            uint32_t chars[16];
+            size_t i, n;
             NSString* ch              = [event characters];
+            NSUInteger len            = [ch length];
             uint32_t mod              = 0;
-            const char *inputTextUTF8 = [ch UTF8String];
-            uint32_t character        = inputTextUTF8[0];
+            bool down                 = (event_type == NSEventTypeKeyDown);
             NSUInteger mods           = [event modifierFlags];
             uint16_t keycode          = [event keyCode];
+
+            if (len > sizeof(units) / sizeof(units[0]))
+               len = sizeof(units) / sizeof(units[0]);
+            [ch getCharacters:units range:NSMakeRange(0, len)];
+            n = utf16_conv_utf32(chars, sizeof(chars) / sizeof(chars[0]),
+                  units, len);
+            /* Function keys (arrows, F1-F35, forward delete...) report a
+             * private-use character, U+F700-U+F8FF; they type nothing. */
+            for (i = 0; i < n; i++)
+               if (chars[i] >= 0xF700 && chars[i] <= 0xF8FF)
+                  chars[i] = 0;
 
             if (mods & NSEventModifierFlagCapsLock)
                mod |= RETROKMOD_CAPSLOCK;
@@ -573,15 +583,19 @@ static ui_application_t ui_application_cocoa = {
             if (mods & NSEventModifierFlagNumericPad)
                mod |=  RETROKMOD_NUMLOCK;
 
-            for (i = 1; i < [ch length]; i++)
-               apple_input_keyboard_event(event_type == NSEventTypeKeyDown,
-                     0, inputTextUTF8[i], mod, RETRO_DEVICE_KEYBOARD);
-
-            apple_input_keyboard_event(event_type == NSEventTypeKeyDown,
-                  keycode, character, mod, RETRO_DEVICE_KEYBOARD);
-            if ((mod & RETROKMOD_META) && (event_type == NSEventTypeKeyDown))
+            /* The key with the first character, then the rest in text
+             * order as character-only events. Key code 0 is the A key
+             * here, so those go past apple_input_keyboard_event. */
+            apple_input_keyboard_event(down,
+                  keycode, n ? chars[0] : 0, mod, RETRO_DEVICE_KEYBOARD);
+            if ((mod & RETROKMOD_META) && down)
                apple_input_keyboard_event(false,
-                     keycode, character, mod, RETRO_DEVICE_KEYBOARD);
+                     keycode, n ? chars[0] : 0, mod, RETRO_DEVICE_KEYBOARD);
+
+            for (i = 1; i < n; i++)
+               if (chars[i])
+                  input_keyboard_event(down, RETROK_UNKNOWN,
+                        chars[i], mod, RETRO_DEVICE_KEYBOARD);
          }
          break;
       case NSEventTypeFlagsChanged:
@@ -804,11 +818,11 @@ static ui_application_t ui_application_cocoa = {
 
 #define NS_WINDOW_COLLECTION_BEHAVIOR_FULLSCREEN_PRIMARY (1 << 7)
 
-- (void)probeDocuments:(NSString *)path
+- (void)probeDocuments:(id)unused
 {
    DIR *dir;
    RARCH_AUTORELEASEPOOL_BEGIN
-   if ((dir = opendir([path fileSystemRepresentation])))
+   if ((dir = opendir(cocoa_documents_dir)))
       closedir(dir);
    [self performSelectorOnMainThread:@selector(documentsProbed)
                           withObject:nil
@@ -828,6 +842,9 @@ static ui_application_t ui_application_cocoa = {
 
    if (rarch_main(waiting_argc, waiting_argv, NULL))
    {
+      /* AppKit ends the process with exit(0); the flag makes
+       * -applicationWillTerminate: report the failure instead. */
+      retroarch_main_quit_failure();
       [[NSApplication sharedApplication] terminate:nil];
       return;
    }
@@ -880,7 +897,6 @@ static ui_application_t ui_application_cocoa = {
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification
 {
    int i;
-   char docs[PATH_MAX_LENGTH];
    apple_platform   = self;
    [self.window setAcceptsMouseMovedEvents: YES];
 
@@ -890,24 +906,31 @@ static ui_application_t ui_application_cocoa = {
 
    [[self.window contentView] setAutoresizesSubviews:YES];
 
-   for (i = 0; i < waiting_argc; i++)
+   /* Xcode's flag and its value, wherever they sit, closed up in
+    * place so the arguments around them stay contiguous. */
+   for (i = 0; i < waiting_argc; )
    {
       if (string_is_equal(waiting_argv[i], "-NSDocumentRevisionsDebugMode"))
       {
-         waiting_argv[i]   = NULL;
-         waiting_argv[i+1] = NULL;
-         waiting_argc     -= 2;
+         int drop = (i + 1 < waiting_argc) ? 2 : 1;
+         memmove(&waiting_argv[i], &waiting_argv[i + drop],
+               (waiting_argc - i - drop) * sizeof(*waiting_argv));
+         waiting_argc              -= drop;
+         waiting_argv[waiting_argc] = NULL;
       }
+      else
+         i++;
    }
 
    /* The first touch of Documents raises the system's access prompt
     * and blocks the touching thread until it is answered, so it is
     * made on a thread of its own while the main one keeps running. */
-   if (frontend_darwin_documents_dir(docs, sizeof(docs)))
+   if (frontend_darwin_documents_dir(cocoa_documents_dir,
+            sizeof(cocoa_documents_dir)))
    {
       [NSThread detachNewThreadSelector:@selector(probeDocuments:)
                                toTarget:self
-                             withObject:BOXSTRING(docs)];
+                             withObject:nil];
       [self performSelector:@selector(startWhileProbing)
                  withObject:nil
                  afterDelay:0.25];
@@ -1311,7 +1334,9 @@ void cocoa_publish_focus(bool focused);
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)theApplication { return YES; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender
 {
-   if (!runloop_is_inited())
+   /* Before startup completes no draw observer runs the quit, and
+    * nothing would ever reply to NSTerminateLater. */
+   if (!cocoa_started || !runloop_is_inited())
       return NSTerminateNow;
 
    if (!cocoa_termination_pending)
@@ -1362,13 +1387,13 @@ void cocoa_publish_focus(bool focused);
          ui_companion_driver_get_msg_window_ptr();
       if (msg_window)
       {
+         /* The dialog only reads the strings, so they are lent. */
          ui_msg_window_state msg_window_state;
-         msg_window_state.text  = strdup("Cannot open multiple files");
-         msg_window_state.title = strdup(msg_hash_to_str(MSG_PROGRAM));
+         msg_window_state.buttons = UI_MSG_WINDOW_OK;
+         msg_window_state.text    = (char*)"Cannot open multiple files";
+         msg_window_state.title   = (char*)msg_hash_to_str(MSG_PROGRAM);
+         msg_window_state.window  = NULL;
          msg_window->information(&msg_window_state);
-
-         free(msg_window_state.text);
-         free(msg_window_state.title);
       }
       [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
    }
@@ -1457,23 +1482,22 @@ static void open_document_handler(
 
    if (browser)
    {
-      ui_browser_window_state_t browser_state;
+      /* The picker only reads its inputs, so they are lent; it
+       * hands back result allocated. */
+      ui_browser_window_state_t
+         browser_state              = {NULL};
       bool result                   = false;
       settings_t *settings          = config_get_ptr();
-      const char *path_dir_libretro = settings->paths.directory_libretro;
 
-      browser_state.filters         = strdup("dylib");
-      browser_state.filters_title   = strdup(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS));
-      browser_state.title           = strdup(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LIST));
-      browser_state.startdir        = strdup(path_dir_libretro);
+      browser_state.filters         = (char*)"dylib";
+      browser_state.filters_title   = (char*)msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS);
+      browser_state.title           = (char*)msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LIST);
+      browser_state.startdir        = settings->paths.directory_libretro;
 
       result                        = browser->open(&browser_state);
       open_core_handler(&browser_state, result);
 
-      free(browser_state.filters);
-      free(browser_state.filters_title);
-      free(browser_state.title);
-      free(browser_state.startdir);
+      free(browser_state.result);
    }
 }
 
@@ -1484,25 +1508,22 @@ static void open_document_handler(
 
    if (browser)
    {
+      /* Lent inputs, allocated result, as in -openCore:. */
       ui_browser_window_state_t
          browser_state                  = {NULL};
       bool result                       = false;
       settings_t *settings              = config_get_ptr();
-      const char *path_dir_menu_content = settings->paths.directory_menu_content;
-      NSString *startdir                = BOXSTRING(path_dir_menu_content);
+      char *path_dir_menu_content       = settings->paths.directory_menu_content;
 
-      if (!startdir.length)
-         startdir                      = BOXSTRING("/");
-
-      browser_state.title               = strdup(msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST));
-      browser_state.startdir            = strdup([startdir UTF8String]);
+      browser_state.title               = (char*)msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST);
+      browser_state.startdir            = *path_dir_menu_content
+            ? path_dir_menu_content : (char*)"/";
 
       result                            = browser->open(&browser_state);
       open_document_handler(&browser_state, result);
 
-      free(browser_state.startdir);
-      free(browser_state.title);
+      free(browser_state.result);
    }
 }
 
@@ -2002,6 +2023,8 @@ ui_companion_driver_t ui_companion_cocoa = {
    NULL, /* iterate */
    ui_companion_cocoa_event_command,
    NULL, /* notify_refresh */
+   NULL, /* notify_thumbnails */
+   NULL, /* notify_core_updater_list */
    NULL, /* msg_queue_push */
    NULL, /* render_messagebox */
    ui_companion_cocoa_get_main_window,

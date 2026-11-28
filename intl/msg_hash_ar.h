@@ -195,7 +195,9 @@ static const struct
    char s_bbb615a1[39];
    char s_8fc168f0[39];
    char s_213c44cf[30];
+   char s_4f4b0d00[13];
    char s_502f623c[37];
+   char s_223dfc81[37];
    char s_40e7aacd[14];
    char s_fe2b08f2[26];
    char s_75661984[35];
@@ -960,6 +962,7 @@ static const struct
    char s_2324cc29[35];
    char s_0d299e52[30];
    char s_92830f70[30];
+   char s_5502abed[19];
    char s_9ecf53d5[71];
    char s_b67675ad[17];
    char s_3361e11d[83];
@@ -989,6 +992,7 @@ static const struct
    char s_39b2f935[21];
    char s_f585917a[30];
    char s_2942bc3c[43];
+   char s_3794f2cd[11];
    char s_0a3c5b6b[43];
    char s_c46fdd49[63];
    char s_a2fd58a6[36];
@@ -1079,6 +1083,7 @@ static const struct
    char s_d725639f[20];
    char s_4707850d[22];
    char s_cbddcf50[24];
+   char s_fc5ea9dc[15];
    char s_9abb40fc[23];
    char s_a9dc9f21[121];
    char s_6c786a36[37];
@@ -1353,6 +1358,8 @@ static const struct
    char s_e5124a25[14];
    char s_5bf728c9[21];
    char s_579c3ea7[22];
+   char s_e29ee11f[13];
+   char s_714b59b6[9];
    char s_ccf131c5[35];
    char s_e5124bba[7];
    char s_875bc33e[10];
@@ -2835,6 +2842,9 @@ static const struct
    "\206 \330\247\331\204\331\205\330\244\331\202\330\252",
    "\330\247\331\204\330\263\331\205\330\247\330\255 \331\204\331\204\331\203\330\247\331\205\331"
    "\212\330\261\330\247",
+   "\330\247\331\204\330\254\331\207\330\247\330\262",
+   "\331\206\330\270\330\247\331\205 \330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331"
+   "\203\330\247\331\205\331\212\330\261\330\247",
    "\331\206\330\270\330\247\331\205 \330\252\330\264\330\272\331\212\331\204 \330\247\331\204\331"
    "\203\330\247\331\205\331\212\330\261\330\247",
    "\330\264\331\201\330\261\330\251 \330\272\330\264",
@@ -4072,6 +4082,7 @@ static const struct
    "\261\330\247\330\252",
    "\330\247\331\204\331\206\331\210\330\247\330\251 \330\247\331\204\331\205\330\265\330\247\330"
    "\255\330\250\330\251",
+   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\330\247\331\204\330\261\330\254\330\247\330\241 \330\247\330\256\330\252\331\212\330\247\330"
    "\261 \331\202\330\247\330\246\331\205\330\251 \330\252\330\264\330\272\331\212\331\204 \331\210"
    "\330\247\330\255\330\257\330\251 \330\243\331\210\331\204\330\247\331\213.",
@@ -4125,6 +4136,7 @@ static const struct
    "\261\330\272.",
    "\330\252\330\271\330\260\330\261 \331\201\330\252\330\255 \330\247\331\204\331\205\331\204\331"
    "\201 \331\204\331\204\331\202\330\261\330\247\330\241\330\251.",
+   "\330\247\331\204\331\206\331\210\330\271",
    "\330\252\330\271\330\260\330\261 \331\201\330\252\330\255 \330\247\331\204\331\205\331\204\331"
    "\201 \331\204\331\204\331\203\330\252\330\247\330\250\330\251.",
    "(\331\212\330\263\330\252\330\256\330\257\331\205 \331\204\331\204\330\271\330\253\331\210\330"
@@ -4291,6 +4303,7 @@ static const struct
    "\330\264\331\203\331\204 \330\247\331\204\330\272\331\204\330\247\331\201",
    "\331\204\331\202\330\267\330\251 \330\247\331\204\330\264\330\247\330\264\330\251",
    "\330\271\331\206\331\210\330\247\331\206 \330\247\331\204\330\264\330\247\330\264\330\251",
+   "\330\247\331\204\330\243\331\206\331\210\331\212\330\251",
    "\331\201\330\264\331\204 \330\247\331\204\330\252\330\255\330\257\331\212\330\253.",
    "\330\252\331\205 \330\252\330\255\330\257\331\212\330\253 RetroArch \330\250\331\206\330\254\330"
    "\247\330\255. \330\247\331\204\330\261\330\254\330\247\330\241 \330\245\330\271\330\247\330\257"
@@ -4665,6 +4678,8 @@ static const struct
    "\330\264\331\207\330\261/\331\212\331\210\331\205",
    "\330\264\331\207\330\261/\331\212\331\210\331\205/\330\263\331\206\330\251",
    "MM-YYYY HH:MM (AM/PM)",
+   "\330\252\331\204\331\202\330\247\330\246\331\212",
+   "\331\212\330\257\331\210\331\212",
    "\331\206\331\205\330\267 \330\247\331\204\330\252\330\247\330\261\331\212\330\256 \331\210\330"
    "\247\331\204\331\210\331\202\330\252",
    "YYY-MM",
@@ -7892,7 +7907,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ar_blob_check[
-      (sizeof(msg_hash_ar_blob) == (106159u
+      (sizeof(msg_hash_ar_blob) == (106276u
 #ifdef HAVE_LAKKA
        + 287u
 #endif
@@ -8287,7 +8302,9 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS_BIT_POSITION,
@@ -9052,6 +9069,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -9081,6 +9099,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -9170,6 +9189,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -9444,6 +9464,8 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,

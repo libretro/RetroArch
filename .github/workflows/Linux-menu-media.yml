@@ -163,6 +163,13 @@ jobs:
         run: ./configure --disable-qt --disable-vulkan --disable-wayland --disable-ffmpeg --disable-cheevos --disable-webmplayer
       - name: Build shipping frontend
         run: make -j2 C89_BUILD=1
+      - name: Image CLI and external shaders preserve the viewer
+        run: |
+          set -eu
+          for driver in ozone xmb materialui; do
+            xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver gl --driver "$driver"
+            xvfb-run -a python3 samples/menu/texture_media/shader_media_run.py --c89 --video-driver glcore --driver "$driver"
+          done
       - name: Generate moving VP8 fixture
         run: |
           ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x240:rate=30,hue=h=90*t" -t 3 -c:v libvpx -deadline realtime -cpu-used 8 -g 90 -auto-alt-ref 0 samples/menu/rgui_media/window-toggle.webm
@@ -277,7 +284,7 @@ jobs:
   audio-track-menus:
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: libasound2-dev
+      APT_PKGS: libasound2-dev ffmpeg
     timeout-minutes: 15
     strategy:
       matrix:
@@ -319,4 +326,26 @@ jobs:
             for driver in rgui ozone materialui xmb; do
               MEDIA_TEST_AUDIO_TRACKS=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$movie"
             done
+          done
+
+      - name: Renderer-independent music spectrum and borrowed history
+        run: |
+          set -eu
+          make -C samples/gfx/music_visualizer test
+          make -B -C samples/gfx/music_visualizer CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" test
+          make -B -C samples/gfx/music_visualizer CFLAGS="-O1 -g -fsanitize=thread" visualizer_thread_test visualizer_lifetime_test
+          TSAN_OPTIONS=halt_on_error=1 timeout 120 samples/gfx/music_visualizer/visualizer_thread_test
+          TSAN_OPTIONS=halt_on_error=1 timeout 120 samples/gfx/music_visualizer/visualizer_lifetime_test
+      - name: RGUI thumbnails sample directly into native pixels and row loans
+        run: |
+          python3 samples/menu/rgui_media/build.py --test-source samples/menu/rgui_media/thumbnail_point_test.c --output samples/menu/rgui_media/thumbnail_point_test
+          samples/menu/rgui_media/thumbnail_point_test
+          python3 samples/menu/rgui_media/build.py --test-source samples/menu/rgui_media/thumbnail_filtered_test.c --output samples/menu/rgui_media/thumbnail_filtered_test
+          samples/menu/rgui_media/thumbnail_filtered_test
+      - name: Opened music uses menu audio across all four menus
+        run: |
+          set -eu
+          ffmpeg -v error -y -f lavfi -i sine=frequency=750:sample_rate=48000 -t 30 -ac 2 -c:a pcm_s16le "$RUNNER_TEMP/music.wav"
+          for driver in rgui ozone materialui xmb; do
+            MEDIA_TEST_MUSIC=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music.wav"
           done

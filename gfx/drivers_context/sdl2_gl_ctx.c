@@ -22,6 +22,8 @@
 #include <X11/Xlib.h>
 #endif
 
+#include <string/stdstring.h>
+
 #include "../../configuration.h"
 #include "../../gfx/video_defines.h"
 #include "../../gfx/video_driver.h"
@@ -54,6 +56,12 @@ typedef struct gfx_ctx_sdl2_data
    bool window_interval;
 } gfx_ctx_sdl2_data_t;
 
+/* bind_api runs before init (see video_context_driver_init), when SDL
+ * video may be down and would drop the attributes. */
+static enum gfx_ctx_api sdl2_gl_api = GFX_CTX_OPENGL_API;
+static unsigned sdl2_gl_major       = 0;
+static unsigned sdl2_gl_minor       = 0;
+
 static void sdl2_ctx_destroy_resources(gfx_ctx_sdl2_data_t *sdl)
 {
    if (!sdl)
@@ -76,6 +84,24 @@ static void sdl2_ctx_destroy_resources(gfx_ctx_sdl2_data_t *sdl)
 #ifdef HAVE_VIDEO_WINDOWS
 static void sdl2_ctx_window_destroy(void *data,
       video_window_native_t *window);
+
+/* Whether the screens' windows can be drawn, read on any thread. SDL's
+ * GLX lets an X window's back buffer go once the context is made current
+ * on another window, so the main window's frame would be gone by its
+ * swap. EGL keeps each window's surface. */
+static retro_atomic_int_t sdl2_ctx_windows_drawable;
+
+static bool sdl2_ctx_keeps_buffers(void)
+{
+   if (!string_is_equal(SDL_GetCurrentVideoDriver(), "x11"))
+      return true;
+#ifdef SDL_HINT_VIDEO_X11_FORCE_EGL
+   /* With it SDL makes an EGL window or none */
+   return SDL_GetHintBoolean(SDL_HINT_VIDEO_X11_FORCE_EGL, SDL_FALSE);
+#else
+   return false;
+#endif
+}
 #endif
 
 static void sdl2_ctx_destroy(void *data)
@@ -147,26 +173,18 @@ error:
    return NULL;
 }
 
-static enum gfx_ctx_api sdl2_ctx_get_api(void *data) { return GFX_CTX_OPENGL_API; }
+static enum gfx_ctx_api sdl2_ctx_get_api(void *data) { return sdl2_gl_api; }
 
 static bool sdl2_ctx_bind_api(void *data,
       enum gfx_ctx_api api, unsigned major,
       unsigned minor)
 {
-   unsigned profile;
-
    if (api != GFX_CTX_OPENGL_API && api != GFX_CTX_OPENGL_ES_API)
       return false;
 
-   profile = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-
-   if (api == GFX_CTX_OPENGL_ES_API)
-      profile = SDL_GL_CONTEXT_PROFILE_ES;
-
-   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, profile);
-
-   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
-   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
+   sdl2_gl_api   = api;
+   sdl2_gl_major = major;
+   sdl2_gl_minor = minor;
 
    return true;
 }
@@ -215,6 +233,38 @@ static bool sdl2_ctx_set_video_mode(void *data,
    else
    {
       unsigned display          = video_monitor_index;
+#ifndef GL_DEBUG
+      struct retro_hw_render_callback *hwr = video_driver_get_hw_context();
+#endif
+
+      /* GL attributes must be set before the window is created. A new
+       * main window starts from SDL's defaults, as SDL keeps the last
+       * context's while video stays up. */
+#if SDL_VERSION_ATLEAST(2, 0, 2)
+      SDL_GL_ResetAttributes();
+#endif
+#ifdef GL_DEBUG
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+#else
+      if (hwr && hwr->debug_context)
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS,
+               SDL_GL_CONTEXT_DEBUG_FLAG);
+#endif
+      /* As the native contexts: a core profile from GL 3.2, none below,
+       * where SDL makes a legacy context unless the debug flag is set.
+       * 0.0 asks for no version and keeps SDL's defaults. */
+      if (sdl2_gl_api == GFX_CTX_OPENGL_ES_API)
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
+               SDL_GL_CONTEXT_PROFILE_ES);
+      else if (sdl2_gl_major * 1000 + sdl2_gl_minor >= 3002)
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
+               SDL_GL_CONTEXT_PROFILE_CORE);
+      if (sdl2_gl_major > 0)
+      {
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, sdl2_gl_major);
+         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, sdl2_gl_minor);
+      }
+
       sdl->win                  = SDL_CreateWindow("RetroArch",
             SDL_WINDOWPOS_UNDEFINED_DISPLAY(display),
             SDL_WINDOWPOS_UNDEFINED_DISPLAY(display),
@@ -251,6 +301,8 @@ static bool sdl2_ctx_set_video_mode(void *data,
    sdl->height                  = height;
 
 #ifdef HAVE_VIDEO_WINDOWS
+   retro_atomic_store_release_int(&sdl2_ctx_windows_drawable,
+         sdl2_ctx_keeps_buffers());
    /* Before the first frame lays the screens out */
    sdl2_video_monitors_publish(sdl->win, !had_window);
 #endif
@@ -287,12 +339,8 @@ static void sdl2_ctx_get_video_size(void *data,
 
 static void sdl2_ctx_update_title(void *data)
 {
-   char title[128];
-   title[0] = '\0';
-
-   video_driver_get_window_title(title, sizeof(title));
-
-   if (title[0])
+   const char *title = video_driver_lend_window_title(NULL, false);
+   if (title)
       SDL_SetWindowTitle((SDL_Window*)
             video_driver_display_userdata_get(), title);
 }
@@ -532,6 +580,12 @@ static void sdl2_ctx_window_keep(void *data,
    sdl2_video_window_keep(data, window);
 }
 
+static bool sdl2_ctx_windows_usable(void)
+{
+   return sdl2_video_windows_supported()
+      && retro_atomic_load_acquire_int(&sdl2_ctx_windows_drawable);
+}
+
 static bool sdl2_ctx_window_create(void *data,
       const video_window_request_t *request, video_window_native_t *window)
 {
@@ -550,7 +604,7 @@ static const gfx_ctx_window_driver_t sdl2_ctx_windows = {
    sdl2_ctx_window_destroy,
    sdl2_ctx_window_keep,
    sdl2_video_window_take,
-   sdl2_video_windows_supported
+   sdl2_ctx_windows_usable
 };
 #endif
 

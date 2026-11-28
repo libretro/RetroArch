@@ -369,6 +369,8 @@ typedef struct xmb_handle
    retro_time_t current_menu_icon_retry_until;
 
    char *bg_file_path;
+   /* The font the clock's cached width was measured with */
+   const void *timedate_font;
 
    file_list_t horizontal_list;   /* ptr alignment */
    /* Maps console tabs to playlist database names */
@@ -418,6 +420,7 @@ typedef struct xmb_handle
       gfx_thumbnail_t left;
       gfx_thumbnail_t icon;
       gfx_thumbnail_t savestate;
+      gfx_thumbnail_t camera;      /* Settings > Camera > Preview */
       enum xmb_pending_thumbnail_type pending;
       enum xmb_pending_thumbnail_type pending_icons;
    } thumbnails;
@@ -456,6 +459,10 @@ typedef struct xmb_handle
    unsigned categories_active_idx;
    unsigned categories_active_idx_old;
    unsigned ticker_limit;
+   /* The clock's width, at timedate_gen with timedate_font at
+    * timedate_font_size; drawing thread only */
+   unsigned timedate_gen;
+   int timedate_width;
 
    float fullscreen_thumbnail_alpha;
    float x;
@@ -468,6 +475,8 @@ typedef struct xmb_handle
    float shadow_offset;
    float font_size;
    float font2_size;
+   /* The font size the clock's cached width was measured at */
+   float timedate_font_size;
    float last_scale_factor;
    /* Snapshot of menu_scale_factor clamped to a floor of 1, taken by
     * xmb_layout() at the same time as scale_mod and the margins. The
@@ -1368,7 +1377,8 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
    int slice_y                         = 0;
    int slice_w                         = 0;
    int slice_h                         = 0;
-   bool draw_selection = draw_caret && input_driver_keyboard_line_selected();
+   unsigned kb_state   = draw_caret ? input_driver_keyboard_line_state() : 0;
+   bool draw_selection = (kb_state & INPUT_KEYBOARD_LINE_SELECTED) != 0;
    unsigned selection_first_line = 1;
    float selection_color[16] = {
       0.20f, 0.40f, 0.80f, 0.35f,
@@ -1571,9 +1581,10 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
 
       if (keep_wrap)
       {
-         /* The input dialog may hand back the kept text itself */
+         /* The input dialog may hand back the kept text itself, and
+          * the box measures what it is handed by its terminator */
          if (message != xmb->box_wrap.text)
-            memcpy(xmb->box_wrap.text, message, msg_len);
+            memcpy(xmb->box_wrap.text, message, msg_len + 1);
          xmb->box_wrap.font            = xmb->font;
          xmb->box_wrap.font_generation = font_generation;
          xmb->box_wrap.font_size       = xmb->font_size;
@@ -1655,8 +1666,10 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          if (d > (n = strlen(lines[l])))
             d = n;
          cursor_line = l;
-         cursor_x    = font_driver_get_message_width(xmb->font, lines[l], d,
-               1.0f);
+         /* Among Hebrew or Arabic, where the caret lands as drawn */
+         cursor_x    = (kb_state & INPUT_KEYBOARD_LINE_RTL)
+            ? font_driver_get_caret_x(xmb->font, lines[l], n, d, 1.0f)
+            : font_driver_get_message_width(xmb->font, lines[l], d, 1.0f);
 
          draw_caret  = !draw_selection;
       }
@@ -2342,6 +2355,7 @@ static void xmb_unload_thumbnail_textures(void *data)
    gfx_thumbnail_reset(&xmb->thumbnails.left);
    gfx_thumbnail_reset(&xmb->thumbnails.icon);
    gfx_thumbnail_reset(&xmb->thumbnails.savestate);
+   gfx_thumbnail_reset(&xmb->thumbnails.camera);
 }
 
 static void xmb_unload_icon_thumbnail_textures(void *xmb_handle_ptr)
@@ -3836,6 +3850,11 @@ static void xmb_context_destroy_horizontal_list(xmb_handle_t *xmb)
    }
 }
 
+#if defined(_MSC_VER) && _MSC_VER == 1400
+/* VC8's P2 optimizer crashes here in /O2 Griffin builds. Keep this
+ * cold playlist setup out of that optimizer, as for dialog setup. */
+#pragma optimize("", off)
+#endif
 static void xmb_init_horizontal_list(xmb_handle_t *xmb)
 {
    menu_displaylist_info_t info;
@@ -3925,6 +3944,10 @@ static void xmb_init_horizontal_list(xmb_handle_t *xmb)
 
    menu_displaylist_info_free(&info);
 }
+
+#if defined(_MSC_VER) && _MSC_VER == 1400
+#pragma optimize("", on)
+#endif
 
 static void xmb_toggle_horizontal_list(xmb_handle_t *xmb)
 {
@@ -4152,6 +4175,8 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 
    switch (type)
    {
+      case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
+         return (xmb->show_fullscreen_thumbnails) ? 0 : -1;
       case MENU_ENVIRON_ENABLE_MOUSE_CURSOR:
          xmb->show_mouse = true;
          break;
@@ -4903,6 +4928,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING:
       case MENU_ENUM_LABEL_RECORDING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING:
+      case MENU_ENUM_LABEL_CAMERA_SETTINGS:
+      case MENU_ENUM_LABEL_CAMERA_PREVIEW:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RECORD]);
       case MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING:
@@ -4942,6 +4969,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FILE]);
       case MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK:
+      case MENU_ENUM_LABEL_CORE_TRUST:
       case MENU_ENUM_LABEL_CORE_LOCK:
       case MENU_ENUM_LABEL_CORE_SET_STANDALONE_EXEMPT:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CORE]);
@@ -5131,6 +5159,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case FILE_TYPE_SHADER_PRESET:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SHADER_OPTIONS]);
       case FILE_TYPE_USE_DIRECTORY:
+      case FILE_TYPE_VULKAN_DRIVER_SYSTEM:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CHECKMARK]);
       case FILE_TYPE_CARCHIVE:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ZIP]);
@@ -6390,6 +6419,14 @@ static void xmb_hide_fullscreen_thumbnails(
       xmb_handle_t *xmb, bool animate)
 {
    uintptr_t alpha_tag                = (uintptr_t)&xmb->fullscreen_thumbnail_alpha;
+
+#ifdef HAVE_AUDIOMIXER
+   if (xmb->show_fullscreen_thumbnails && !menu_media_controls_settings_active(&xmb->media))
+   {
+      if (xmb->thumbnails.left.music_player) gfx_thumbnail_reset(&xmb->thumbnails.left);
+      if (xmb->thumbnails.right.music_player) gfx_thumbnail_reset(&xmb->thumbnails.right);
+   }
+#endif
 
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
@@ -8567,7 +8604,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       float right_thumbnail_draw_height = 0.0f;
       float left_thumbnail_draw_width   = 0.0f;
       float left_thumbnail_draw_height  = 0.0f;
-      float background_alpha            = 0.95f;
+      float background_alpha            = xmb->is_file_list ? 1.0f : 0.95f;
       float background_color[16]        = {
             0.0f, 0.0f, 0.0f, 1.0f,
             0.0f, 0.0f, 0.0f, 1.0f,
@@ -8850,7 +8887,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
                NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw(
+         gfx_thumbnail_draw_shader(
                userdata,
                video_dims,
                right_thumbnail,
@@ -8886,7 +8923,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
                NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw(
+         gfx_thumbnail_draw_shader(
                userdata,
                video_dims,
                left_thumbnail,
@@ -9392,6 +9429,22 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          &&  xmb->want_fullscreen_thumbnails)
       xmb_show_fullscreen_thumbnails(xmb, menu_st, menu_st->selection_ptr);
 
+   /* The camera preview, where a save state thumbnail would be */
+   if (     !xmb->show_fullscreen_thumbnails
+         && menu_camera_preview_update(&xmb->thumbnails.camera))
+   {
+      float thumb_width         = right_thumbnail_margin_width;
+      float thumb_height        = thumb_width - (thumb_width / 4);
+      float scaled_thumb_width  = thumb_width * thumbnail_scale_factor;
+      float scaled_thumb_height = thumb_height * thumbnail_scale_factor;
+      menu_camera_preview_draw(&xmb->thumbnails.camera, userdata,
+            video_info->dims,
+            right_thumbnail_margin_x + ((thumb_width - scaled_thumb_width) / 2.0f),
+            (video_height - scaled_thumb_height) / 2.0f,
+            VIDEO_SCALE_PACK(scaled_thumb_width  > 0.0f ? (unsigned)scaled_thumb_width  : 0,
+                             scaled_thumb_height > 0.0f ? (unsigned)scaled_thumb_height : 0));
+   }
+
    /* Save state thumbnail, right side in PS3 layout, left in PSP layout */
    if (     (xmb->is_quick_menu || xmb->is_state_slot)
          && *xmb->savestate_thumbnail_file_path
@@ -9822,9 +9875,9 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    /* Clock */
    if (timedate_enable)
    {
-      gfx_display_ctx_datetime_t datetime;
-      char timedate[256];
+      const char *timedate;
       size_t _len        = 0;
+      unsigned gen       = 0;
       size_t x_pos       = 0;
       float scale_factor = xmb->scale_cap;
       float icon_size    = (!xmb->assets_missing) ? xmb->icon_size * 0.90f : 0;
@@ -9864,12 +9917,21 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          gfx_display_blend_end(dispctx, userdata);
       }
 
-      datetime.time_mode      = video_info->menu.timedate_style;
-      datetime.date_separator = video_info->menu.timedate_date_separator;
-      _len = menu_display_timedate(&datetime, timedate, sizeof(timedate));
+      timedate = menu_display_timedate(video_info->menu.timedate_style,
+            video_info->menu.timedate_date_separator, &_len, &gen);
 
-      title_header_max_width = x_pos + font_driver_get_message_width(
-            xmb->font, timedate, _len, 1.0f);
+      /* Measured again only when the text or the font changes */
+      if (     gen                 != xmb->timedate_gen
+            || (const void*)xmb->font != xmb->timedate_font
+            || xmb->font_size      != xmb->timedate_font_size)
+      {
+         xmb->timedate_width     = font_driver_get_message_width(
+               xmb->font, timedate, _len, 1.0f);
+         xmb->timedate_gen       = gen;
+         xmb->timedate_font      = xmb->font;
+         xmb->timedate_font_size = xmb->font_size;
+      }
+      title_header_max_width = x_pos + xmb->timedate_width;
 
       xmb_draw_text(shadows_enable, xmb, video_info, timedate,
             video_width - xmb->margins_title_left - x_pos
@@ -10023,7 +10085,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       unsigned preview_height = video_height / 2;
       gfx_thumbnail_t *preview = xmb->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE
          ? &xmb->thumbnails.right : &xmb->thumbnails.left;
-      gfx_thumbnail_draw(userdata, video_info->dims, preview,
+      gfx_thumbnail_draw_shader(userdata, video_info->dims, preview,
             (float)(video_width - preview_width), (float)(video_height / 4),
             VIDEO_SCALE_PACK(preview_width, preview_height),
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
@@ -10032,7 +10094,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    if (input_dialog_display_kb)
    {
       const char *str             = menu_input_dialog_get_buffer();
-      const char *label           = menu_st->input_dialog_kb_label;
+      const char *label           = input_driver_text_entry_label();
       /* Unchanged since it was last wrapped: drawn from there */
       if (     xmb->box_wrap.len
             && menu_input_dialog_text_is(xmb->box_wrap.text,
@@ -10060,10 +10122,17 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    if (render_background)
    {
-      if (dispctx)
+      float dark = MIN(xmb->alpha,
+            (input_dialog_display_kb) ? 0.95f : 0.75f);
+      /* Blurred, the dark layer is lighter and the driver lays it on
+       * with the blur, so the screen is not drawn over twice */
+      if (     dispctx
+            && !(   video_info->menu.backdrop_blur
+                 && gfx_display_draw_blur(p_disp, userdata,
+                    video_info->dims, 0, 0, video_info->dims,
+                    dark / 0.75f, dark * 0.6f)))
          xmb_draw_dark_layer(xmb, p_disp, dispctx,
-               userdata, video_info->dims,
-               (input_dialog_display_kb) ? 0.95f : 0.75f);
+               userdata, video_info->dims, dark);
       if (xmb->font && *box)
          xmb_render_messagebox_internal(userdata, video_info, p_disp,
                dispctx,
@@ -10567,64 +10636,62 @@ static void xmb_list_cache(void *data, enum menu_list_type type,
          if (stack_size < 1)
             break;
 
-         file_list_free_label(menu_stack, stack_size - 1);
-
          switch (xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr))
          {
             case XMB_SYSTEM_TAB_MAIN:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_MAIN_MENU_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_MAIN_MENU_STR);
                menu_stack->list[stack_size - 1].type  = MENU_SETTINGS;
                break;
             case XMB_SYSTEM_TAB_SETTINGS:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_SETTINGS_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_SETTINGS_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_SETTINGS_TAB;
                break;
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
             case XMB_SYSTEM_TAB_IMAGES:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_IMAGES_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_IMAGES_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_IMAGES_TAB;
                break;
 #endif
             case XMB_SYSTEM_TAB_MUSIC:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_MUSIC_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_MUSIC_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_MUSIC_TAB;
                break;
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
             case XMB_SYSTEM_TAB_VIDEO:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_VIDEO_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_VIDEO_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_VIDEO_TAB;
                break;
 #endif
             case XMB_SYSTEM_TAB_HISTORY:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_HISTORY_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_HISTORY_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_HISTORY_TAB;
                break;
             case XMB_SYSTEM_TAB_FAVORITES:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_FAVORITES_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_FAVORITES_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_FAVORITES_TAB;
                break;
 #ifdef HAVE_NETWORKING
             case XMB_SYSTEM_TAB_NETPLAY:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_NETPLAY_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_NETPLAY_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_NETPLAY_TAB;
                break;
 #endif
             case XMB_SYSTEM_TAB_ADD:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_ADD_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_ADD_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_ADD_TAB;
                break;
 #if defined(HAVE_LIBRETRODB)
             case XMB_SYSTEM_TAB_EXPLORE:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_EXPLORE_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_EXPLORE_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_EXPLORE_TAB;
                break;
 #endif
             case XMB_SYSTEM_TAB_CONTENTLESS_CORES:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_CONTENTLESS_CORES_TAB;
                break;
             default:
-               menu_stack->list[stack_size - 1].label = strdup(MENU_ENUM_LABEL_HORIZONTAL_MENU_STR);
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR);
                menu_stack->list[stack_size - 1].type  = MENU_SETTING_HORIZONTAL_MENU;
                break;
          }

@@ -50,6 +50,7 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
 #include "../../../menu/menu_displaylist.h"
+#include "../../../input/input_driver.h"
 #include "../../../playlist.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
@@ -794,6 +795,202 @@ static void lane_saved_view_opens_explore(void)
 
 /* ------------------------------------------------------------------ */
 
+
+/* Searches the list on screen for @term, as typing it into the search
+ * box and pressing Enter does, and lets the list rebuild. */
+static bool search_for(const char *term)
+{
+   if (!menu_input_dialog_start_search())
+      return false;
+   input_driver_keyboard_line_type(term, strlen(term));
+   input_keyboard_event(true, RETROK_RETURN, '\r', 0, RETRO_DEVICE_KEYBOARD);
+   input_keyboard_event(false, RETROK_RETURN, 0, 0, RETRO_DEVICE_KEYBOARD);
+   run_frame();
+   run_until_loaded();
+   return true;
+}
+
+/* The title of the selected entry. */
+static const char *selected_title(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *buf           = selection_buf();
+   if (!buf || menu_st->selection_ptr >= buf->size)
+      return "";
+   return buf->list[menu_st->selection_ptr].path
+      ? buf->list[menu_st->selection_ptr].path : "";
+}
+
+/* Searches stack: each term narrows the list the last one left.
+ * Cancelling a term goes back to the entry that was selected when
+ * the term was entered, one level at a time. */
+static void lane_search_cancel_restores_selection(unsigned remember)
+{
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t full, narrowed;
+   char before[256], middle[256];
+
+   config_get_ptr()->uints.menu_remember_selection = remember;
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("n64.lpl"), "could not open n64.lpl");
+   run_until_loaded();
+   full = selection_buf() ? selection_buf()->size : 0;
+   CHECK(full == 1500, "n64.lpl listed %u entries, not 1500",
+         (unsigned)full);
+   if (failures != had)
+      return;
+   set_selection(1234);
+   strlcpy(before, selected_title(), sizeof(before));
+
+   CHECK(search_for("01"), "the search box did not open");
+   narrowed = selection_buf() ? selection_buf()->size : 0;
+   CHECK(narrowed > 0 && narrowed < full,
+         "searching for \"01\" left %u of %u entries",
+         (unsigned)narrowed, (unsigned)full);
+   CHECK(menu_st->selection_ptr == 0,
+         "a new search started on entry %u, not the first",
+         (unsigned)menu_st->selection_ptr);
+   if (failures != had)
+      return;
+   set_selection(narrowed / 2);
+   strlcpy(middle, selected_title(), sizeof(middle));
+
+   CHECK(search_for("012"), "the search box did not open");
+   CHECK(selection_buf() && selection_buf()->size < narrowed,
+         "the second term did not narrow the list");
+
+   press_back();
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size == narrowed,
+         "cancelling the second term listed %u entries, not %u",
+         selection_buf() ? (unsigned)selection_buf()->size : 0,
+         (unsigned)narrowed);
+   CHECK(string_is_equal(selected_title(), middle),
+         "cancelling the second term selected \"%s\" (entry %u), not "
+         "\"%s\" (entry %u)", selected_title(),
+         (unsigned)menu_st->selection_ptr, middle,
+         (unsigned)(narrowed / 2));
+
+   press_back();
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size == full,
+         "cancelling the first term listed %u entries, not %u",
+         selection_buf() ? (unsigned)selection_buf()->size : 0,
+         (unsigned)full);
+   CHECK(string_is_equal(selected_title(), before),
+         "cancelling the first term selected \"%s\" (entry %u), not "
+         "\"%s\" (entry 1234)", selected_title(),
+         (unsigned)menu_st->selection_ptr, before);
+
+   press_back();
+   if (failures == had)
+      fprintf(stderr, "[pass] search-cancel-restores-selection lane "
+            "(remember selection %u)\n", remember);
+}
+
+
+/* A playlist whose entries name a core, for the inline core name. */
+static bool write_core_playlist(const char *path, unsigned mode,
+      const char *long_label)
+{
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return false;
+   fprintf(f, "{\n  \"version\": \"1.5\",\n"
+              "  \"label_display_mode\": %u,\n"
+              "  \"items\": [\n", mode);
+   fprintf(f, "    { \"path\": \"/games/core/a.bin\", \"label\": "
+              "\"Title (USA)\", \"core_path\": \"/cores/x_libretro.so\","
+              " \"core_name\": \"Core\", \"crc32\": \"00000000|crc\","
+              " \"db_name\": \"t.lpl\" },\n");
+   fprintf(f, "    { \"path\": \"/games/core/b.bin\", \"label\": \"%s\","
+              " \"core_path\": \"/cores/x_libretro.so\","
+              " \"core_name\": \"Core\", \"crc32\": \"00000000|crc\","
+              " \"db_name\": \"t.lpl\" },\n", long_label);
+   fprintf(f, "    { \"crc32\": \"00000000|crc\", \"db_name\": \"t.lpl\" }\n");
+   fprintf(f, "  ]\n}\n");
+   fclose(f);
+   return true;
+}
+
+/* The title of the entry for the content at @path - the list keeps
+ * the content path in each entry's label, and an entry without
+ * content (@path NULL) has the playlist's in its place. The playlist
+ * is sorted, so the rows are not in the order it was written in. */
+static const char *title_for(const char *path)
+{
+   file_list_t *buf = selection_buf();
+   size_t i;
+   for (i = 0; buf && i < buf->size; i++)
+   {
+      const char *label = buf->list[i].label;
+      bool content      = label && strstr(label, "/games/core/");
+      if (path ? (content && string_is_equal(label, path)) : !content)
+         return buf->list[i].path;
+   }
+   return NULL;
+}
+
+/* With the core name shown after each title, it follows the label as
+ * the playlist's display mode leaves it, a label too long for a title
+ * is cut without anything written past it, and an entry with neither
+ * content, label nor core comes up as an empty title. */
+static void lane_inline_core_name(void)
+{
+   unsigned had         = failures;
+   settings_t *settings = config_get_ptr();
+   bool sublabels       = settings->bools.playlist_show_sublabels;
+   unsigned inline_core = settings->uints.playlist_show_inline_core_name;
+   char plain[700], parens[700], long_label[301];
+   const char *t;
+
+   memset(long_label, 'L', 300);
+   long_label[300] = '\0';
+   snprintf(plain,  sizeof(plain),  "%s/core_plain.lpl",  fixture_dir);
+   snprintf(parens, sizeof(parens), "%s/core_parens.lpl", fixture_dir);
+   if (   !write_core_playlist(plain, LABEL_DISPLAY_MODE_DEFAULT, long_label)
+       || !write_core_playlist(parens, LABEL_DISPLAY_MODE_REMOVE_PARENTHESES,
+            long_label))
+      return;
+   settings->bools.playlist_show_sublabels        = false;
+   settings->uints.playlist_show_inline_core_name =
+         PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS;
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("core_plain.lpl"), "could not open core_plain");
+   run_until_loaded();
+   t = title_for("/games/core/a.bin");
+   CHECK(t && string_is_equal(t, "Title (USA) | Core"),
+         "the first title is \"%s\", not \"Title (USA) | Core\"",
+         t ? t : "(none)");
+   t = title_for("/games/core/b.bin");
+   CHECK(t && strlen(t) == NAME_MAX_LENGTH - 1 && !strstr(t, "Core"),
+         "a 300-byte label came up as a %u-byte title",
+         t ? (unsigned)strlen(t) : 0);
+   t = title_for(NULL);
+   CHECK(t && !*t, "an entry with nothing to show is titled \"%s\"",
+         t ? t : "(none)");
+   press_back();
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("core_parens.lpl"), "could not open core_parens");
+   run_until_loaded();
+   t = title_for("/games/core/a.bin");
+   CHECK(t && string_is_equal(t, "Title | Core"),
+         "with parentheses removed the first title is \"%s\", not "
+         "\"Title | Core\"", t ? t : "(none)");
+   press_back();
+
+   settings->bools.playlist_show_sublabels        = sublabels;
+   settings->uints.playlist_show_inline_core_name = inline_core;
+   unlink(plain);
+   unlink(parens);
+   if (failures == had)
+      fprintf(stderr, "[pass] inline-core-name lane\n");
+}
+
 /* Content information for a playlist entry that has no path - a
  * playlist line written without one, for a core that needs content:
  * the Path row says Not Available. It used to read the first byte of
@@ -943,6 +1140,9 @@ int main(int argc, char *argv[])
    lane_many_playlists_keep_history();
    lane_restored_selection_clamped();
    lane_restored_selection_kept_through_load();
+   lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_OFF);
+   lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_ALWAYS);
+   lane_inline_core_name();
    lane_info_entry_without_path();
 
    CHECK(saf_read_calls > 0,

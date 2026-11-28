@@ -165,6 +165,25 @@ static HRESULT STDMETHODCALLTYPE m_get_adapter(mock_t *m, void **out)
 /* ---- device ---- */
 
 static int dpb_array, n_out_tex, out_flags_ok, reject_shared_dpb;
+static int reject_shader_plane, shader_probes;
+static int reject_shader_decoder;
+static HRESULT STDMETHODCALLTYPE m_create_srv(mock_t *m, mock_t *texture,
+      const D3D11_SHADER_RESOURCE_VIEW_DESC *desc, void **out)
+{
+   int plane = desc->Format == DXGI_FORMAT_R8_UNORM
+      || desc->Format == DXGI_FORMAT_R16_UNORM ? 1 : 2;
+   (void)m;
+   check("shader DPB probes one physical slice",
+         desc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY
+         && desc->Texture2DArray.ArraySize == 1
+         && desc->Texture2DArray.FirstArraySlice < texture->desc.ArraySize);
+   shader_probes++;
+   *out = NULL;
+   if (reject_shader_plane == plane) return E_FAIL;
+   *out = mock_new(K_PLAIN);
+   return S_OK;
+}
+
 
 static void STDMETHODCALLTYPE m_texture_desc(mock_t *m, D3D11_TEXTURE2D_DESC *desc)
 {
@@ -175,6 +194,9 @@ static HRESULT STDMETHODCALLTYPE m_create_texture(mock_t *m,
       const D3D11_TEXTURE2D_DESC *d, const void *init, void **out)
 {
    mock_t *t;
+   if (reject_shader_decoder && (d->BindFlags & D3D11_BIND_DECODER)
+         && (d->BindFlags & D3D11_BIND_SHADER_RESOURCE))
+   { *out = NULL; return E_FAIL; }
    if (reject_shared_dpb && (d->BindFlags & D3D11_BIND_DECODER)
          && (d->MiscFlags & D3D11_RESOURCE_MISC_SHARED))
    { *out = NULL; return E_FAIL; }
@@ -495,6 +517,7 @@ static void mocks_init(void)
    for (k = 0; k < K_COUNT; k++)
       vt_fill(k, VT_SLOTS);
    vt[K_DEVICE][SLOT(ID3D11DeviceVtbl, CreateTexture2D)]     = (void*)m_create_texture;
+   vt[K_DEVICE][SLOT(ID3D11DeviceVtbl, CreateShaderResourceView)] = (void*)m_create_srv;
    vt[K_TEXTURE][SLOT(ID3D11Texture2DVtbl, GetDesc)]         = (void*)m_texture_desc;
    vt[K_DEVICE][SLOT(ID3D11DeviceVtbl, CheckFeatureSupport)] = (void*)m_feature;
    vt[K_DEVICE5][SLOT(ID3D11Device5Vtbl, CreateFence)]       = (void*)m_create_fence;
@@ -1290,6 +1313,48 @@ static void test_packed_vp9_registry(void)
    m_release(adapter);
 }
 
+static void test_pack_plane_views(ID3D11Device *device)
+{
+   d3d11vd_dec_t *d = (d3d11vd_dec_t*)calloc(1, sizeof(*d));
+   mock_t *texture = mock_new(K_TEXTURE);
+   int plane, before;
+   unsigned i;
+   check("packed plane test allocation", d != NULL);
+   if (!d) { m_release(texture); return; }
+   texture->desc.ArraySize = 3;
+   d->dev = device; d->dpb = (ID3D11Texture2D*)texture;
+   d->slots = 3; d->bit_depth = 8;
+   before = live;
+   for (plane = 0; plane <= 2; plane++)
+   {
+      d->pack_dpb = true; reject_shader_plane = plane;
+      check("packed direct views accept both planes or decline",
+            d3d11vd_pack_dpb_views(d) == (plane == 0));
+      check("unreadable packed plane selects copy fallback",
+            d->pack_dpb == (plane == 0));
+      for (i = 0; i < d->slots; i++)
+      {
+         D3D11VD_RELEASE(d->pack_dpb_views[i][0]);
+         D3D11VD_RELEASE(d->pack_dpb_views[i][1]);
+      }
+      check("partial packed views release every reference", live == before);
+   }
+   reject_shader_plane = 0;
+   m_release(texture); d->dpb = NULL;
+   d->vdev = (ID3D11VideoDevice*)mock_new(K_VDEVICE);
+   d->packed_yuv = true; d->coded_w = d->coded_h = 32;
+   d->format = DXGI_FORMAT_NV12;
+   reject_shader_decoder = 1;
+   check("unreadable decoder storage keeps packed hardware decode",
+         d3d11vd_make_dpb(d, 1) && !d->pack_dpb && d->dpb
+         && !(((mock_t*)d->dpb)->desc.BindFlags & D3D11_BIND_SHADER_RESOURCE));
+   reject_shader_decoder = 0;
+   for (i = 0; i < D3D11VD_MAX_SLOTS + D3D11VD_OUTS; i++)
+      D3D11VD_RELEASE(d->view[i]);
+   D3D11VD_RELEASE(d->vdev); D3D11VD_RELEASE(d->dpb);
+   free(d);
+}
+
 int main(void)
 {
    ID3D11Device *dev;
@@ -1369,9 +1434,44 @@ int main(void)
    test_shared_dpb(8);
    test_shared_dpb(10);
    d3d11_video_decode_deinit();
+   check("D3D11 shader DPB renderer starts", d3d11_video_decode_init_formats(dev,
+         IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010 | D3D11_VIDEO_DECODE_SHADER_DPB));
+   check("shader DPB preserves the format mask", d3d11vd.shared_dpb
+         && d3d11vd.shader_dpb && d3d11vd.import_formats
+               == (IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010));
+   the_adapter = (mock_t*)d3d11vd.adapter;
+   d3d11vd.create = mock_create;
+   test_shared_dpb(8);
+   test_shared_dpb(10);
+   {
+      rvp9_hdr header;
+      rvp9_hw_ops_t ops;
+      int plane;
+      memset(&header, 0, sizeof(header));
+      header.w = 320; header.h = 192; header.bit_depth = 8;
+      header.show_frame = 1; header.uncomp_size = 1; header.first_partition_size = 1;
+      header.subsampling_x = header.subsampling_y = 1;
+      header.color_space = 2; header.color_range = 1;
+      for (plane = 1; plane <= 2; plane++)
+      {
+         int before = live;
+         reject_shader_plane = plane;
+         check("unreadable DPB plane keeps hardware decode",
+               d3d11_video_decode_vp9_open(&header, 10, &ops));
+         check("unreadable DPB plane selects copied outputs",
+               ops.decoder && !((d3d11vd_dec_t*)ops.decoder)->direct_dpb
+               && ((d3d11vd_dec_t*)ops.decoder)->out[0]);
+         d3d11_video_decode_vp9_close(&ops);
+         check("failed DPB probe releases all resources", live == before);
+      }
+      reject_shader_plane = 0;
+      check("DPB plane probes executed", shader_probes > 8);
+   }
+   d3d11_video_decode_deinit();
    check("deinit lets the adapter go", live == live0);
    test_packed_vp9_registry();
    check("packed registry releases its adapter", live == live0);
+   test_pack_plane_views(dev);
    m_release(m);
    check("no mock object left", live == 0);
    subs_free();

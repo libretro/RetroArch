@@ -341,7 +341,9 @@ static const struct
    char s_314539a4[22];
    char s_8fc168f0[11];
    char s_213c44cf[17];
+   char s_4f4b0d00[8];
    char s_502f623c[8];
+   char s_223dfc81[8];
    char s_b6cd2ff0[50];
    char s_40e7aacd[7];
    char s_fe2b08f2[12];
@@ -1528,6 +1530,7 @@ static const struct
    char s_2324cc29[16];
    char s_0d299e52[7];
    char s_92830f70[14];
+   char s_5502abed[10];
    char s_9ecf53d5[40];
    char s_b67675ad[11];
    char s_3361e11d[53];
@@ -1557,6 +1560,7 @@ static const struct
    char s_39b2f935[24];
    char s_f585917a[29];
    char s_2942bc3c[43];
+   char s_3794f2cd[6];
    char s_0a3c5b6b[46];
    char s_c46fdd49[28];
    char s_a2fd58a6[33];
@@ -1648,6 +1652,7 @@ static const struct
    char s_ea5b5020[8];
    char s_4707850d[11];
    char s_cbddcf50[12];
+   char s_fc5ea9dc[7];
    char s_9abb40fc[24];
    char s_a9dc9f21[95];
    char s_6c786a36[33];
@@ -2097,6 +2102,8 @@ static const struct
    char s_579c3ea7[29];
    char s_cc7bf1b9[12];
    char s_b300fc03[24];
+   char s_e29ee11f[10];
+   char s_714b59b6[8];
    char s_ccf131c5[24];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -3551,7 +3558,6 @@ static const struct
    char s_7e43d750[206];
    char s_87ca7bc6[165];
    char s_b62c2f7e[310];
-   char s_456fcbc9[302];
    char s_82fab47a[46];
    char s_72e21512[203];
    char s_66f2b57e[58];
@@ -3609,7 +3615,6 @@ static const struct
    char s_3c679f0a[288];
    char s_5b059407[139];
    char s_36033606[159];
-   char s_d62ed5dc[349];
    char s_2e69508b[366];
    char s_7e96b5ce[39];
    char s_c2314d30[210];
@@ -4730,6 +4735,8 @@ static const struct
    "Identigilo de paka\304\265o",
    "Ka\305\235memoro",
    "Permesi kameraon",
+   "Aparato",
+   "Kamerao",
    "Kamerao",
    "Akiroj ne povas esti aktivigitaj por \304\211i tu kerno",
    "Trompo",
@@ -5917,6 +5924,7 @@ static const struct
    "\304\210iuj ludlistoj",
    "Apliki",
    "Asocii kernon",
+   "Defa\305\255lta",
    "Bonvolu unue elekti ununuran ludliston.",
    "%Elekti...",
    "\304\210u vi certas, ke vi volas forigi la ludliston \"%1\"?",
@@ -5946,6 +5954,7 @@ static const struct
    "Dosiero estas malplena.",
    "Dosierindiko estas malplena.",
    "Oni ne povis malfermi dosieron por legado.",
+   "Speco",
    "Oni ne povis malfermi dosieron por skribadon.",
    "(uzata por trovi bildetojn)",
    "Kuni\304\235ante liston de dosieroj...",
@@ -6044,6 +6053,7 @@ static const struct
    "Emblemo",
    "Ekrankopio",
    "Titolekrano",
+   "Kernoj",
    "\304\234isdatigo malsukcesis.",
    "RetroArch \304\235isdatigita sukcese. Bonvolu rekomencigi la aplikacion por ke la \305\235an\304"
    "\235oj efiki\304\235u.",
@@ -6494,6 +6504,8 @@ static const struct
    "MM-TT-JJJJ HH:MM (A.M./P.M.)",
    "MM-TT HH:MM",
    "MM-TT HH:MM (A.M./P.M.)",
+   "A\305\255tomata",
+   "Permana",
    "Stilo de dato kaj tempo",
    "JJJJ-MM",
    "JJJJ-MM-TT",
@@ -8385,10 +8397,6 @@ static const struct
    "a ekrano. Por komenci, agordu \304\211i tion je 80 kaj la brilo de via ekrano je la maksimumo. A"
    "lternative, agordi \304\211i tion je la maksimumaj nits de via ekrano kaj malaltigu la brilon de"
    " via ekrano \304\235is la bildo \305\235ajnos bone.",
-   "Ebligi skanlinioj de HDR. Skanlinioj estas la \304\211efa kialo por uzi HDR en RetroArch, \304"
-   "\211ar preciza realigo de skanlinio mal\305\235altas la plej multon de la ekrano kaj HDR resta"
-   "\305\255ras iom el tiu perdita brilo. Se vi bezonas regi viajn skanliniojn pli, rigardu tajlorit"
-   "ajn ombrigilojn, kiujn RetroArch havigas.",
    "\305\234an\304\235i agordojn pri video rilatantaj al HDR.",
    "Elekti la subrastrumeran aran\304\235on de via ekrano. \304\210i tio nur influas skanliniojn. Se"
    " vi tute ne konas la subrastrumeran aran\304\235on de via ekrano, vidu je Rtings.com por la \"su"
@@ -8481,10 +8489,6 @@ static const struct
    " \305\235an\304\235ojn de la aparataro inter filmeroj.",
    "Milde malklarigi la bildon por malakrigi akrajn rastrumerajn randojn. \304\210i tiu opcio malmul"
    "te influas rendimenton. Devus esti malebligita se uzante ombrigiloj.",
-   "Bitprofundeco de la fina eliga surfaco kiam HDR estas malebligita. 10-bitoj forigas striitan efi"
-   "kon enigita de ombrigiloj, kiuj treege malheligas la bildon, kiel profiloj de CRT-aj radioj kaj "
-   "aperturkradaj maskoj. Retropa\305\235as al 8 bitoj se la ekrano a\305\255 komponilo ne oferas "
-   "\304\235in. Ignorata kiam HDR estas ebligita, kio elektas sian propran formaton.",
    "Uzi propran intervalon de inter\305\235an\304\235o por vertikala sinkronigo. Efektive malpliigas"
    " la oftecon de aktualigo de la ekrano je la specifita faktoro. \"A\305\255tomate\" agordas la fa"
    "ktoron la\305\255 la ofteco de filmeroj raportitaj de la kerno, plibonigante ritmon de filmero k"
@@ -9134,7 +9138,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (170168u
+      (sizeof(msg_hash_eo_blob) == (169574u
 #ifdef ANDROID
        + 312u
 #endif
@@ -9901,7 +9905,9 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
@@ -11088,6 +11094,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -11117,6 +11124,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -11207,6 +11215,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_LOGO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -11656,6 +11665,8 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,
@@ -13110,7 +13121,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DIRECTORY,
@@ -13168,7 +13178,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SUBFRAMES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHARED_CONTEXT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SMOOTH,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_USE_METAL_ARG_BUFFERS,

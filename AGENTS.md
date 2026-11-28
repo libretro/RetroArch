@@ -17,6 +17,16 @@ Subdirectories with rules of their own carry their own AGENTS.md.
 `tools/compile_commands.py`, after ./configure, writes compile_commands.json
 for clangd and other code navigation.
 
+## Build dependencies
+
+Normal RetroArch builds must not require Python. In particular, do not add
+Python dependencies for shader generation, embedding or validation. Commit
+the precompiled shader assets and the C headers needed to embed them, and
+compile those committed files directly.
+Keep regeneration and asset validation in explicit developer tools and CI;
+never run them implicitly from ordinary Make or MSBuild targets. Do not fix
+a missing Python error by adding Python as a normal build dependency.
+
 ## Copies
 
 Remove a copy wherever one can be removed, on every change: look for one
@@ -202,6 +212,30 @@ Shader functionality frequently crosses shared shader code and multiple video ba
 
 These commits demonstrate the breadth of changes that may be required. They are examples of implementation patterns, not instructions to reproduce their exact file lists.
 
+## Desktop companion UI
+
+The desktop companion has three frontends: Qt (`ui/drivers/ui_qt*`),
+Win32 (`ui/drivers/ui_win32_companion.c`) and Cocoa
+(`ui/drivers/ui_cocoa_companion.m`). The companion itself is the shared
+C code in `ui/companion/`; the frontends only draw it.
+
+- Put the logic in `ui/companion/`, where every frontend uses it: state,
+  layout, sorting, filtering, the saved rows, thumbnails, and what each
+  action does. A frontend turns that state into native widgets, and
+  native events into calls on it.
+- Keep the Qt code as small and dense as possible. When working in it,
+  move the logic it holds into `ui/companion/` and delete the Qt copy.
+- Do not design a feature around Qt and port it later. Write the shared
+  C part first, then a thin layer in each frontend.
+- Qt must build on Qt 5.2, the oldest that configure accepts, and in
+  the long run on Qt 4.x. Do not use Qt API newer than 5.2 when an
+  older call does the job, and check against the 5.2 headers (Ubuntu
+  14.04's qtbase5-dev has the 5.2.1 headers and moc). Guard with
+  `QT_VERSION` only where older Qt has no equivalent, and keep the
+  older branch working rather than empty.
+- New code in the Qt files is C89-shaped: no lambdas, `auto` or other
+  C++11 features, so it also builds with the compilers Qt 4 targets.
+
 ## Historical commits
 
 Historical commits may be used to understand established implementation patterns.
@@ -211,6 +245,25 @@ Historical commits may be used to understand established implementation patterns
 - Do not copy historical changes mechanically.
 - Do not reproduce obsolete workarounds merely because they appear in an old commit.
 - Inspect surrounding current code before applying a historical pattern.
+
+## Before every commit
+
+Run CI's tree-wide checks before committing; most broken CI runs come
+from commits that skipped them.
+
+- Once per clone: `git config core.hooksPath tools/hooks`. The
+  pre-commit hook then runs `tools/precommit.sh` on the staged files:
+  the Windows SDK macro names, overlapping copies, the Vulkan and D3D12
+  wait, submit and teardown rules, the msg_hash and sublabel tables,
+  the settings table, sample object directories and workflow paths.
+  Each is the check its workflow runs.
+- A failing hook means CI would fail. Fix the cause; do not commit with
+  `--no-verify`, and do not change a checker or its allow list to let
+  the commit through.
+- The hook ends by listing the CI jobs the staged files reach
+  (`tools/ci_local.py which`). Run each of them with
+  `tools/ci_local.py run` before pushing, as the next section says.
+- Without the hook, run `sh tools/precommit.sh <changed files>` by hand.
 
 ## Regression tests
 
@@ -251,6 +304,9 @@ Nothing built is ever committed: no executables, objects, libraries,
 archives, generated images or captures. This includes every sample and
 tool harness built under samples/, libretro-common/samples/ and tools/.
 
+Committed shader bytecode and its C embedding headers are the intentional
+exception described under Build dependencies.
+
 - Stage files by name (`git add path/file.c`), never a directory or
   `git add -A`, so a build that ran after a `make clean` cannot slip in.
 - Before every commit run `git status --short` and check that each
@@ -276,3 +332,16 @@ Keep changes focused.
 If a task requires a broad change, make the breadth necessary for the feature rather than artificially minimizing the number of files changed.
 
 A change touching many files is not inherently a problem in RetroArch. Missing a required layer of an established multi-file system is a problem.
+
+## CI regression impact
+
+Before delivering a change, run `tools/ci_local.py which` for every changed
+source and inspect the matching workflow run steps. Build and run the affected
+regressions with their workflow flags and auxiliary targets, including strict
+C89, sanitizers, cross compilation and GPU validation where applicable.
+A sample's default target is not a substitute for its workflow's commands.
+
+Changes to a shared structure, function or ownership contract also require
+updating every source-extracting fixture and isolated backend harness that
+consumes it. Search those consumers explicitly. Report platform or dependency
+checks that could not run; do not describe a subset as all CI passing.

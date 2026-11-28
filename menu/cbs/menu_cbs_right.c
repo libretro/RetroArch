@@ -399,6 +399,25 @@ static int action_right_shader_filter_pass(unsigned type, const char *label,
    return 0;
 }
 
+#ifdef HAVE_SLANG
+static int action_right_shader_simulated_res_pass(unsigned type,
+      const char *label, bool wraparound)
+{
+   unsigned pass = type - MENU_SETTINGS_SHADER_PASS_SIMULATED_RES_0;
+   struct video_shader *shader = menu_shader_get();
+   struct video_shader_pass *shader_pass = shader
+      ? &shader->pass[pass] : NULL;
+
+   if (!shader_pass)
+      return -1;
+
+   shader_pass->use_simulated_res = !shader_pass->use_simulated_res;
+   shader->flags                 |= SHDR_FLAG_MODIFIED;
+
+   return 0;
+}
+#endif
+
 static int action_right_shader_filter_default(unsigned type, const char *label,
       bool wraparound)
 {
@@ -1213,7 +1232,8 @@ static int disk_options_disk_idx_right(unsigned type, const char *label,
     * need to print info message to screen */
    bool print_log = false;
 
-   command_event(CMD_EVENT_DISK_NEXT, &print_log);
+   if (menu_driver_disk_index_selectable())
+      command_event(CMD_EVENT_DISK_NEXT, &print_log);
 
    return 0;
 }
@@ -1333,6 +1353,7 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_AUDIOFILTER:
          case FILE_TYPE_CONFIG:
          case FILE_TYPE_USE_DIRECTORY:
+         case FILE_TYPE_VULKAN_DRIVER_SYSTEM:
          case FILE_TYPE_PLAYLIST_ENTRY:
          case MENU_INFO_MESSAGE:
          case FILE_TYPE_DOWNLOAD_CORE:
@@ -1367,6 +1388,8 @@ static int menu_cbs_init_bind_right_compare_type(menu_file_list_cbs_t *cbs,
          case MENU_SETTING_ACTION_CORE_DISK_OPTIONS:
          case MENU_SETTING_ACTION_SCREENSHOT:
          case MENU_SETTING_ACTION_FAVORITES_DIR:
+         case MENU_SETTING_ACTION_CHEAT_USER_DIR:
+         case MENU_SETTING_ACTION_CHEAT_DOWNLOADED_DIR:
          case MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS:
          case MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION:
          case MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION_KBD:
@@ -1448,6 +1471,11 @@ static int menu_cbs_init_bind_right_compare_label(menu_file_list_cbs_t *cbs,
             case MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
                BIND_ACTION_RIGHT(cbs, action_right_shader_filter_pass);
+#endif
+               break;
+            case MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS:
+#if defined(HAVE_SLANG)
+               BIND_ACTION_RIGHT(cbs, action_right_shader_simulated_res_pass);
 #endif
                break;
             case MENU_ENUM_LABEL_VIDEO_SHADER_DEFAULT_FILTER:

@@ -75,6 +75,17 @@ typedef struct _sdl2_video
    sdl2_tex_t frame; /* ptr alignment */
    sdl2_tex_t menu;  /* ptr alignment */
    sdl2_tex_t font;  /* ptr alignment */
+#ifdef HAVE_THREADS
+#define SDL2_MENU_MEM_MAX 6
+   void *menu_mem[SDL2_MENU_MEM_MAX];
+#endif
+   struct
+   {
+      void *pixels;
+      size_t pitch;
+      unsigned dims;
+      bool rgb32;
+   } menu_lend;
 
    /* The frame texture while it is locked and lent to the core.
     * scratch holds a window of it pushed at another size or pitch. */
@@ -223,6 +234,15 @@ typedef struct sdl2_video_window
    /* Bounds the next pump judges, where 'judge' */
    unsigned judge_pos;
    unsigned judge_dims;
+   /* Where it was last put as a window, as common.placed_pos and
+    * placed_dims, and where SDL had it before and after it was last
+    * asked to move it and to size it; put_dims 0 for nothing to go by */
+   unsigned put_pos;
+   unsigned put_dims;
+   unsigned had_pos;
+   unsigned had_dims;
+   unsigned got_pos;
+   unsigned got_dims;
    bool fullscreen;
    bool windowed_set;
    /* It left fullscreen on its way to a fullscreen request's display:

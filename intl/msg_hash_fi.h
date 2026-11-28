@@ -240,7 +240,9 @@ static const struct
    char s_bbb615a1[25];
    char s_8fc168f0[12];
    char s_213c44cf[13];
+   char s_4f4b0d00[6];
    char s_502f623c[7];
+   char s_223dfc81[7];
    char s_b6cd2ff0[49];
    char s_40e7aacd[8];
    char s_fe2b08f2[13];
@@ -1309,6 +1311,7 @@ static const struct
    char s_2324cc29[20];
    char s_0d299e52[8];
    char s_92830f70[12];
+   char s_5502abed[7];
    char s_9ecf53d5[32];
    char s_b67675ad[12];
    char s_3361e11d[45];
@@ -1338,6 +1341,7 @@ static const struct
    char s_39b2f935[20];
    char s_f585917a[25];
    char s_2942bc3c[43];
+   char s_3794f2cd[7];
    char s_0a3c5b6b[45];
    char s_c46fdd49[46];
    char s_a2fd58a6[35];
@@ -1428,6 +1432,7 @@ static const struct
    char s_d725639f[10];
    char s_4707850d[13];
    char s_cbddcf50[12];
+   char s_fc5ea9dc[7];
    char s_9abb40fc[24];
    char s_a9dc9f21[102];
    char s_6c786a36[30];
@@ -1838,6 +1843,8 @@ static const struct
    char s_579c3ea7[25];
    char s_cc7bf1b9[12];
    char s_b300fc03[20];
+   char s_e29ee11f[14];
+   char s_714b59b6[12];
    char s_ccf131c5[23];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -3781,6 +3788,8 @@ static const struct
    "Buildbotin resussien URL",
    "V\303\244limuisti",
    "Salli kamera",
+   "Laite",
+   "Kamera",
    "Kamera",
    "Saavutuksia ei voida aktivoida t\303\244ll\303\244 ytimell\303\244",
    "Huijaus",
@@ -4852,6 +4861,7 @@ static const struct
    "Kaikki soittolistat",
    "Toteuta",
    "Liit\303\244 ydin",
+   "Oletus",
    "Valitse ensin yksi soittolista.",
    "&Valitse...",
    "Haluatko varmasti poistaa soittolistan \"%1\"?",
@@ -4881,6 +4891,7 @@ static const struct
    "Tiedosto on tyhj\303\244.",
    "Tiedostopolku on tyhj\303\244.",
    "Tiedostoa ei voitu avata lukemista varten.",
+   "Tyyppi",
    "Tiedostoa ei voitu avata kirjoitusta varten.",
    "(k\303\244ytet\303\244\303\244n esikatselukuvien l\303\266yt\303\244miseen)",
    "Ker\303\244t\303\244\303\244n listaa tiedostoista...",
@@ -4978,6 +4989,7 @@ static const struct
    "Kansikuva",
    "Kuvakaappaus",
    "Otsikkokuva",
+   "Ytimet",
    "P\303\244ivitys ep\303\244onnistui.",
    "RetroArch p\303\244ivitetty onnistuneesti. K\303\244ynnist\303\244 sovellus uudelleen, jotta muu"
    "tokset tulevat voimaan.",
@@ -5389,6 +5401,8 @@ static const struct
    "KK-PP-VVVV TT:MM (AM/PM)",
    "KK-PP TT:MM",
    "KK-PP TT:MM (AM/PM)",
+   "Automaattinen",
+   "Manuaalinen",
    "P\303\244iv\303\244n ja ajan tyyli",
    "VVVV-KK",
    "VVVV-KK-PP",
@@ -7563,7 +7577,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fi_blob_check[
-      (sizeof(msg_hash_fi_blob) == (123120u
+      (sizeof(msg_hash_fi_blob) == (123180u
 #ifdef HAVE_LAKKA
        + 257u
 #endif
@@ -8129,7 +8143,9 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
@@ -9198,6 +9214,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -9227,6 +9244,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -9316,6 +9334,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -9726,6 +9745,8 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,

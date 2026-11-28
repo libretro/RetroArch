@@ -356,7 +356,9 @@ static const struct
    char s_314539a4[25];
    char s_8fc168f0[13];
    char s_213c44cf[20];
+   char s_4f4b0d00[11];
    char s_502f623c[8];
+   char s_223dfc81[8];
    char s_b6cd2ff0[51];
    char s_40e7aacd[6];
    char s_fe2b08f2[20];
@@ -1690,6 +1692,7 @@ static const struct
    char s_2324cc29[34];
    char s_0d299e52[7];
    char s_92830f70[15];
+   char s_5502abed[12];
    char s_9ecf53d5[46];
    char s_b67675ad[12];
    char s_3361e11d[63];
@@ -1718,6 +1721,7 @@ static const struct
    char s_39b2f935[20];
    char s_f585917a[34];
    char s_2942bc3c[41];
+   char s_3794f2cd[6];
    char s_0a3c5b6b[43];
    char s_c46fdd49[37];
    char s_a2fd58a6[28];
@@ -1808,6 +1812,7 @@ static const struct
    char s_ea5b5020[8];
    char s_4707850d[20];
    char s_cbddcf50[19];
+   char s_fc5ea9dc[7];
    char s_9abb40fc[30];
    char s_a9dc9f21[95];
    char s_6c786a36[34];
@@ -2279,6 +2284,7 @@ static const struct
    char s_61b5b9d0[20];
    char s_313e6a7a[28];
    char s_579c3ea7[25];
+   char s_e29ee11f[11];
    char s_ccf131c5[28];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -4006,7 +4012,6 @@ static const struct
    char s_87ca7bc6[150];
    char s_cfa51e8c[302];
    char s_b62c2f7e[323];
-   char s_456fcbc9[376];
    char s_ba8ff8ce[354];
    char s_82fab47a[39];
    char s_72e21512[204];
@@ -4086,7 +4091,6 @@ static const struct
    char s_36033606[174];
    char s_5d342d82[298];
    char s_3ba8b64d[171];
-   char s_d62ed5dc[331];
    char s_2e69508b[424];
    char s_7e96b5ce[49];
    char s_3547866d_0[500];
@@ -5326,6 +5330,8 @@ static const struct
    "Identificador del paquet",
    "Mem\303\262ria cau",
    "Permetre la c\303\240mera",
+   "Dispositiu",
+   "C\303\240mera",
    "C\303\240mera",
    "No es pot activar els assoliments amb aquest nucli",
    "Trucs",
@@ -6667,6 +6673,7 @@ static const struct
    "Totes les llistes de reproducci\303\263",
    "Aplica",
    "Nucli associat",
+   "Per defecte",
    "Trieu una sola llista de reproducci\303\263 primer.",
    "Escollir...",
    "Est\303\240s segur que vols esborrar la llista de reproducci\303\263 \"%1\"?",
@@ -6696,6 +6703,7 @@ static const struct
    "L'arxiu est\303\240 buit.",
    "L'adre\303\247a del fitxer est\303\240 buida.",
    "No es pot obrir el fitxer per llegir-lo.",
+   "Tipus",
    "No es pot obrir el fitxer per escriure-hi.",
    "(es fa servir per trobar miniatures)",
    "Creant llista de fitxers...",
@@ -6793,6 +6801,7 @@ static const struct
    "Logotip",
    "Captura de pantalla",
    "Pantalla de t\303\255tol",
+   "Nuclis",
    "Ha fallat l\342\200\231actualitzaci\303\263.",
    "El RetroArch s\342\200\231ha actualitzat correctament. Reinicieu l\342\200\231aplicaci\303\263 p"
    "er aplicar els canvis.",
@@ -7265,6 +7274,7 @@ static const struct
    "MM-DD-AAAA HH:MM:SS",
    "MM-DD-AAAA HH:MM:SS (AM/PM)",
    "MM-DD-AAAA HH:MM (AM/PM)",
+   "Autom\303\240tic",
    "Estil de la data i l\342\200\231hora",
    "AAAA-MM",
    "AAAA-MM-DD",
@@ -9898,11 +9908,6 @@ static const struct
    "guraci\303\263 de brillantor del teu monitor. Pots comen\303\247ar per seleccionar un valor de 8"
    "0 i posar la brillantor del teu monitor al m\303\240xim. O tamb\303\251 pots posar el valor m"
    "\303\240xim i ajustar la brillantor del teu monitor fins que es vegi b\303\251.",
-   "Activa les l\303\255nies d'escombrat HDR. Les l\303\255nies d'escombrat son la ra\303\263 princi"
-   "pal a RetroArch per activar HDR, perqu\303\250 una implementaci\303\263 correcta de les l\303"
-   "\255nies d'escombrat apagar\303\240 gran  part de la imatge i el HDR recuperar\303\240 la brilla"
-   "ntor perduda. Si et cal un control m\303\251s prec\303\255s de les l\303\255nies d'escombrat, ha"
-   "s de fer servir shaders personalitzats que inclou RetroArch.",
    "Indica a un compositor Wayland el rang de brillantor que cont\303\251 el fotograma, de manera qu"
    "e mapegi el contingut HDR a partir del que hi ha realment al fotograma en lloc de basar-se en un"
    "a suposici\303\263. Si est\303\240 desactivat, el fotograma es descriu com a Windows-scRGB, tal "
@@ -10068,10 +10073,6 @@ static const struct
    "rior s\303\263n adequats per a televisors 3D.",
    "Intercanvia les imatges de l'ull esquerre i del dret. Utilitza-ho per a la visualitzaci\303\263 "
    "amb visi\303\263 encreuada, o quan una pantalla mostri els ulls o les files invertits.",
-   "Profunditat en bits de la sortida quan el HDR est\303\240 apagat. 10-bit elimina les bandes de c"
-   "olor que introdueixen els shaders i que enfosqueixen molt la imatge, com els perfils CRT i certe"
-   "s m\303\240scares. Baixa a 8-bit si el monitor no ofereix m\303\251s. Ignora aquesta opci\303"
-   "\263 si el HDR est\303\240 activat, el qual selecciona el seu propi format.",
    "Usa un interval d\342\200\231intercanvi personalitzat per la sincronitzaci\303\263 vertical. Red"
    "ueix la freq\303\274\303\250ncia d\342\200\231actualitzaci\303\263 del monitor pel factor especi"
    "ficat. \302\253Autom\303\240tic\302\273 estableix el factor depenent dels fotogrames per segon q"
@@ -10864,7 +10865,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ca_blob_check[
-      (sizeof(msg_hash_ca_blob) == (242624u
+      (sizeof(msg_hash_ca_blob) == (241972u
 #ifdef ANDROID
        + 281u
 #endif
@@ -11764,7 +11765,9 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
@@ -13098,6 +13101,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -13126,6 +13130,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -13215,6 +13220,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_LOGO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -13686,6 +13692,7 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HMS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HMS_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,
@@ -15402,7 +15409,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SEND_LUMINANCE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
@@ -15482,7 +15488,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_SWAP_EYES,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADED,

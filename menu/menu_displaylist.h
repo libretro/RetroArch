@@ -155,6 +155,8 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_AUDIO_FILTERS,
    DISPLAYLIST_VIDEO_FILTERS,
    DISPLAYLIST_CHEAT_FILES,
+   DISPLAYLIST_CHEAT_FILE_LOAD_LIST,
+   DISPLAYLIST_CHEAT_FILE_LOAD_APPEND_LIST,
    DISPLAYLIST_REMAP_FILE_MANAGER,
    DISPLAYLIST_REMAP_FILES,
    DISPLAYLIST_RECORD_CONFIG_FILES,
@@ -189,6 +191,7 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_VIDEO_WINDOWED_MODE_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_SYNCHRONIZATION_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_OUTPUT_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_THREADING_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_SCALING_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST,
@@ -209,6 +212,7 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_CHEAT_SEARCH_SETTINGS_LIST,
    DISPLAYLIST_AUDIO_SETTINGS_LIST,
    DISPLAYLIST_AUDIO_OUTPUT_SETTINGS_LIST,
+   DISPLAYLIST_AUDIO_THREADING_SETTINGS_LIST,
 #ifdef HAVE_MICROPHONE
    DISPLAYLIST_MICROPHONE_SETTINGS_LIST,
 #endif
@@ -275,6 +279,7 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_DIRECTORY_SETTINGS_LIST,
    DISPLAYLIST_PRIVACY_SETTINGS_LIST,
    DISPLAYLIST_MIDI_SETTINGS_LIST,
+   DISPLAYLIST_CAMERA_SETTINGS_LIST,
    DISPLAYLIST_RECORDING_SETTINGS_LIST,
    DISPLAYLIST_PLAYLIST_SETTINGS_LIST,
    DISPLAYLIST_PLAYLIST_MANAGER_LIST,
@@ -415,6 +420,16 @@ bool menu_displaylist_bluetooth_scan(void);
 #if defined(HAVE_LIBRETRODB)
 unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings);
 #endif
+
+unsigned menu_displaylist_parse_online_updater(file_list_t *list,
+      settings_t *settings);
+
+bool menu_displaylist_online_updater_shown(settings_t *settings);
+
+/* The Manage Remap Files list for the loaded core: the active file,
+ * load, the saves and removals that apply, reset and update. */
+unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+      bool remap_save_on_exit);
 unsigned menu_displaylist_contentless_cores(file_list_t *list,
       enum menu_contentless_cores_display_type core_display_type);
 

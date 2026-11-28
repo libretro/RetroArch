@@ -34,7 +34,7 @@
 #include "audio_driver.h"
 #ifdef HAVE_PYROWAVE
 #include "audio_pyrowave.h"
-#include "../cores/libretro-pyrowave/pyrowave_core.h"
+#include "../record/record_pyrowave_receiver.h"
 /* Audio-owner borrows only; detach precedes binding destruction. */
 static record_pyrowave_audio_clock_t *audio_driver_pyrowave_output;
 static record_pyrowave_audio_clock_t *audio_driver_pyrowave_pending;
@@ -165,7 +165,7 @@ static float audio_driver_input_rate(const audio_driver_state_t *audio_st);
 #include "../list_special.h"
 #include "../file_path_special.h"
 #include "../record/record_driver.h"
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
 #include "../record/record_audio_tap.h"
 #endif
 #include "../tasks/task_content.h"
@@ -1470,7 +1470,7 @@ static bool audio_driver_deinit_internal(bool audio_enable)
    audio_st->pipe_pending = NULL;
    audio_st->pipe_pending_bytes = 0;
    audio_driver_inline_free(audio_st);
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
    {
       struct record_audio_tap *tap = (struct record_audio_tap*)
          AUDIO_DRIVER_PTR_GET(&audio_st->record_tap);
@@ -1593,7 +1593,7 @@ static void audio_driver_mixer_hold(void);
 static void audio_driver_mixer_release(void);
 static void audio_driver_mixer_remove_stream_held(unsigned i);
 
-static void audio_driver_mixer_deinit(void)
+void audio_driver_mixer_shutdown(void)
 {
    unsigned i;
 
@@ -1603,7 +1603,11 @@ static void audio_driver_mixer_deinit(void)
    for (i = 0; i < AUDIO_MIXER_MAX_SYSTEM_STREAMS; i++)
       audio_driver_mixer_remove_stream_held(i);
    audio_driver_mixer_release();
+}
 
+static void audio_driver_mixer_deinit(void)
+{
+   audio_driver_mixer_shutdown();
    audio_mixer_done();
 }
 #endif
@@ -3595,7 +3599,7 @@ static void audio_driver_pause_track(audio_driver_state_t *audio_st,
       audio_st->pause_mute_frames -= (unsigned)n;
    }
 
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
    {
       struct record_audio_tap *tap = (struct record_audio_tap*)
          AUDIO_DRIVER_PTR_GET(&audio_st->record_tap);
@@ -3926,7 +3930,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
     * fall through to the float resampler path below (which is exactly
     * where the redundant int16<->float round-trip is avoided). */
    if (audio->write_raw
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
          && !AUDIO_DRIVER_PTR_GET(&audio_st->record_tap)
 #endif
          && !audio_st->resampler_hq
@@ -5258,6 +5262,10 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
     * has audio brought up by that reinit and again by drivers_init(). */
    if (audio_driver_st.context_audio_data)
       audio_driver_deinit_for_reinit();
+   /* A device brought up while away is stopped again before the
+    * runloop next waits */
+   audio_driver_st.away         = false;
+   audio_driver_st.away_stopped = false;
 
    convert_s16_to_float_init_simd();
    convert_float_to_s16_init_simd();
@@ -5867,7 +5875,7 @@ error:
 void audio_driver_pipeline_consumer_exit(void)
 {
 #ifdef HAVE_PYROWAVE
-   libretro_pyrowave_audio_control(true);
+   record_pyrowave_receiver_audio_control(true);
 #endif
    /* Release: the consumer's loop is done before the word that says so. */
    retro_atomic_store_release_int(&audio_driver_st.pipe_consumer_gone, 1);
@@ -6085,7 +6093,7 @@ void audio_driver_state_unlock(void)
 
 int audio_driver_record_tap_install(struct record_audio_tap *tap)
 {
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
    audio_driver_state_t *s = &audio_driver_st;
    struct record_audio_tap *cur;
    if (!tap)
@@ -6129,7 +6137,7 @@ int audio_driver_record_tap_install(struct record_audio_tap *tap)
 
 bool audio_driver_record_tap_remove(struct record_audio_tap *tap)
 {
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
    audio_driver_state_t *s = &audio_driver_st;
    bool ready;
    if (!tap)
@@ -10016,7 +10024,8 @@ static bool audio_driver_mixer_get_free_stream_slot(
 
 static bool audio_driver_mixer_add_stream_internal(
       audio_mixer_stream_params_t *params, audio_mixer_voice_t **out_voice,
-      size_t *out_serial, audio_mixer_sound_t *prepared)
+      size_t *out_serial, audio_mixer_sound_t *prepared,
+      const audio_mixer_observer_t *observer)
 {
    unsigned free_slot            = 0;
    audio_mixer_voice_t *voice    = NULL;
@@ -10134,8 +10143,9 @@ static bool audio_driver_mixer_add_stream_internal(
    #endif
             break;
          case AUDIO_MIXER_TYPE_M4A:
-   #ifdef HAVE_RAAC
-            handle = audio_mixer_load_m4a(buf, params->bufsize);
+   #if defined(HAVE_RAAC) || defined(HAVE_RAC3)
+            handle = audio_mixer_load_m4a_track_avail(buf, params->bufsize,
+                  params->avail ? params->avail : params->bufsize, -1);
    #endif
             break;
          case AUDIO_MIXER_TYPE_AC3:
@@ -10201,6 +10211,8 @@ static bool audio_driver_mixer_add_stream_internal(
                params->buf_owner, params->buf_owner_free);
 
    }
+
+   if (observer) audio_mixer_sound_set_observer(handle, observer);
 
    /* Claim the slot and start the voice. */
    audio_driver_mixer_hold();
@@ -10310,13 +10322,20 @@ bool audio_driver_mixer_prepare_format(unsigned *rate, bool *s16)
 
 bool audio_driver_mixer_add_stream(audio_mixer_stream_params_t *params)
 {
-   return audio_driver_mixer_add_stream_internal(params, NULL, NULL, NULL);
+   return audio_driver_mixer_add_stream_internal(params, NULL, NULL, NULL, NULL);
 }
 
 bool audio_driver_mixer_add_stream_clocked(audio_mixer_stream_params_t *params,
       audio_mixer_voice_t **voice, size_t *serial)
 {
-   return audio_driver_mixer_add_stream_internal(params, voice, serial, NULL);
+   return audio_driver_mixer_add_stream_internal(params, voice, serial, NULL, NULL);
+}
+
+bool audio_driver_mixer_add_stream_observed(audio_mixer_stream_params_t *params,
+      audio_mixer_voice_t **voice, size_t *serial,
+      const audio_mixer_observer_t *observer)
+{
+   return audio_driver_mixer_add_stream_internal(params, voice, serial, NULL, observer);
 }
 
 bool audio_driver_mixer_add_prepared_stream(audio_mixer_stream_params_t *params,
@@ -10339,7 +10358,7 @@ bool audio_driver_mixer_add_prepared_stream(audio_mixer_stream_params_t *params,
       audio_mixer_destroy(sound);
       return false;
    }
-   return audio_driver_mixer_add_stream_internal(params, voice, serial, sound);
+   return audio_driver_mixer_add_stream_internal(params, voice, serial, sound, NULL);
 }
 
 int64_t audio_driver_mixer_stream_byte_tell(unsigned i)
@@ -10754,6 +10773,9 @@ bool audio_driver_mixer_toggle_mute(void)
 
 bool audio_driver_enable_callback(void)
 {
+#ifdef HAVE_PYROWAVE
+   if (record_pyrowave_receiver_audio_enabled()) return true;
+#endif
    if (!audio_driver_st.callback.callback)
       return false;
    if (audio_driver_st.callback.set_state)
@@ -10763,6 +10785,9 @@ bool audio_driver_enable_callback(void)
 
 bool audio_driver_disable_callback(void)
 {
+#ifdef HAVE_PYROWAVE
+   if (record_pyrowave_receiver_audio_enabled()) return true;
+#endif
    if (!audio_driver_st.callback.callback)
       return false;
 
@@ -10794,7 +10819,11 @@ bool audio_driver_callback(void)
           && (snap & AUDIO_SNAP_MENU_ALIVE)
           && (snap & AUDIO_SNAP_ALLOW_PAUSE));
 #ifdef HAVE_PYROWAVE
-   libretro_pyrowave_audio_control(false);
+   record_pyrowave_receiver_audio_control(false);
+   if (record_pyrowave_receiver_audio_enabled())
+   {
+      return record_pyrowave_receiver_audio_run();
+   }
 #endif
 
 #ifdef HAVE_THREADS
@@ -10859,6 +10888,9 @@ bool audio_driver_callback(void)
 
 bool audio_driver_has_callback(void)
 {
+#ifdef HAVE_PYROWAVE
+   if (record_pyrowave_receiver_audio_enabled()) return true;
+#endif
    return audio_driver_st.callback.callback != NULL;
 }
 
@@ -10890,6 +10922,10 @@ bool audio_driver_start(bool is_shutdown)
       AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_STARTED);
       goto error;
    }
+   /* Started while away, by a reinit or by the background save: the
+    * runloop stops it again before it next waits */
+   audio_st->away         = false;
+   audio_st->away_stopped = false;
 
    if (!is_shutdown)
       RARCH_DBG("[Audio] Started audio driver: \"%s\".\n",
@@ -11958,6 +11994,51 @@ bool audio_driver_stop(void)
    }
 
    return stopped;
+}
+
+void audio_driver_set_away(bool away)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+#ifdef HAVE_MICROPHONE
+   microphone_driver_state_t *mic_st = &mic_driver_st;
+   retro_microphone_t    *microphone = &mic_st->microphone;
+#endif
+   audio_st->away = away;
+   if (away)
+   {
+      if (     !audio_st->away_stopped
+            && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_STARTED)
+            && audio_driver_stop())
+         audio_st->away_stopped = true;
+#ifdef HAVE_MICROPHONE
+      /* A capture stream left open records in the background and keeps
+       * the device awake as playback does */
+      if (     !mic_st->away_stopped
+            && mic_st->driver
+            && mic_st->driver_context
+            && (microphone->flags & (MICROPHONE_FLAG_ACTIVE
+                  | MICROPHONE_FLAG_ENABLED | MICROPHONE_FLAG_PENDING))
+               == (MICROPHONE_FLAG_ACTIVE | MICROPHONE_FLAG_ENABLED)
+            && mic_st->driver->mic_alive(mic_st->driver_context,
+               microphone->microphone_context)
+            && microphone_driver_stop())
+         mic_st->away_stopped = true;
+#endif
+      return;
+   }
+   if (audio_st->away_stopped)
+   {
+      audio_st->away_stopped = false;
+      if (audio_st->context_audio_data)
+         audio_driver_start(false);
+   }
+#ifdef HAVE_MICROPHONE
+   if (mic_st->away_stopped)
+   {
+      mic_st->away_stopped = false;
+      microphone_driver_start();
+   }
+#endif
 }
 
 #ifdef HAVE_REWIND

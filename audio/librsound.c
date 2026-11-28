@@ -116,11 +116,6 @@ enum rsd_conn_type
    RSD_CONN_PROTO = 0x100
 };
 
-/* Some logging macros. */
-#define RSD_WARN(fmt, args...)
-#define RSD_ERR(fmt, args...)
-#define RSD_DEBUG(fmt, args...)
-
 #if defined(__PS3__)
 static int init_count = 0;
 #define pollfd_fd(x) x.fd
@@ -271,7 +266,6 @@ static int rsnd_connect_server(rsound_t *rd)
 
    /* Cleanup for errors. */
 error:
-   RSD_ERR("[RSound] Connecting to server failed. \"%s\"", rd->host);
 
    return -1;
 }
@@ -305,7 +299,6 @@ static int rsnd_send_header_info(rsound_t *rd)
    char *header = (char*)calloc(1, HEADER_SIZE);
    if (!header)
    {
-      RSD_ERR("[RSound] Could not allocate memory.");
       return -1;
    }
 
@@ -434,7 +427,6 @@ static int rsnd_get_backend_info(rsound_t *rd)
    if (     rsnd_recv_chunk(rd->conn.socket, rsnd_header, RSND_HEADER_SIZE, 1)
          != RSND_HEADER_SIZE)
    {
-      RSD_ERR("[RSound] Couldn't receive chunk.\n");
       return -1;
    }
 
@@ -482,8 +474,6 @@ static int rsnd_get_backend_info(rsound_t *rd)
    /* This is non-blocking. */
    if (rsnd_recv_chunk(rd->conn.socket, rsnd_header, RSND_HEADER_SIZE, 0) == RSND_HEADER_SIZE)
       rd->conn_type |= RSD_CONN_PROTO;
-   else
-   {  RSD_DEBUG("[RSound] Failed to get new proto.\n"); }
 
    /* We no longer want to read from this socket. */
 #ifdef _WIN32
@@ -510,7 +500,6 @@ static int rsnd_create_connection(rsound_t *rd)
       rc = rsnd_connect_server(rd);
       if (rc < 0)
       {
-         RSD_ERR("[RSound] connect server failed.\n");
          goto error;
       }
 
@@ -521,13 +510,11 @@ static int rsnd_create_connection(rsound_t *rd)
 
       if (rsnd_poll(&fd, 1, 2000) < 0)
       {
-         RSD_ERR("[RSound] rsnd_poll failed.\n");
          goto error;
       }
 
       if (!(fd.revents & POLLOUT))
       {
-         RSD_ERR("[RSound] Poll didn't return what we wanted.\n");
          goto error;
       }
    }
@@ -543,21 +530,18 @@ static int rsnd_create_connection(rsound_t *rd)
       rc = rsnd_send_header_info(rd);
       if (rc < 0)
       {
-         RSD_ERR("[RSound] Send header failed.\n");
          goto error;
       }
 
       rc = rsnd_get_backend_info(rd);
       if (rc < 0)
       {
-         RSD_ERR("[RSound] Get backend info failed.\n");
          goto error;
       }
 
       rc = rsnd_start_thread(rd);
       if (rc < 0)
       {
-         RSD_ERR("[RSound] Starting thread failed.\n");
          goto error;
       }
 
@@ -595,14 +579,13 @@ static ssize_t rsnd_send_chunk(int socket, const void *s,
    if (blocking)
       sleep_time     = 10000;
 
-   while (written < len)
+   while ((size_t)written < len)
    {
       if (rsnd_poll(&fd, 1, sleep_time) < 0)
          return -1;
 
       if (fd.revents & POLLHUP)
       {
-         RSD_WARN("*** Remote side hung up! ***");
          return -1;
       }
 
@@ -613,7 +596,6 @@ static ssize_t rsnd_send_chunk(int socket, const void *s,
          rc = net_send(socket, (const char*)s + written, send_size, 0);
          if (rc < 0)
          {
-            RSD_ERR("[RSound] Error sending chunk, %s.\n", strerror(errno));
             return rc;
          }
          written += rc;
@@ -643,17 +625,15 @@ static ssize_t rsnd_recv_chunk(int socket, void *s, size_t len, int blocking)
    pollfd_fd(fd)     = socket;
    fd.events         = POLLIN;
 
-   while (has_read < len)
+   while ((size_t)has_read < len)
    {
       if (rsnd_poll(&fd, 1, sleep_time) < 0)
       {
-         RSD_ERR("[RSound] Poll failed.\n");
          return -1;
       }
 
       if (fd.revents & POLLHUP)
       {
-         RSD_ERR("[RSound] Server hung up.\n");
          return -1;
       }
 
@@ -664,7 +644,6 @@ static ssize_t rsnd_recv_chunk(int socket, void *s, size_t len, int blocking)
          ssize_t rc        = net_recv(socket, (char*)s + has_read, read_size, 0);
          if (rc <= 0)
          {
-            RSD_ERR("[RSound] Error receiving chunk, %s.\n", strerror(errno));
             return rc;
          }
          has_read += rc;
@@ -673,7 +652,6 @@ static ssize_t rsnd_recv_chunk(int socket, void *s, size_t len, int blocking)
       {
          if (blocking)
          {
-            RSD_ERR("[RSound] Block fail.\n");
             return -1;
          }
          break;
@@ -791,7 +769,6 @@ static int rsnd_start_thread(rsound_t *rd)
    if (!(rd->thread.thread = sthread_create(rsnd_cb_thread, rd)))
    {
       retro_atomic_store_release_int(&rd->thread_active, 0);
-      RSD_ERR("[RSound] Failed to create thread.");
       return -1;
    }
    return 0;
@@ -803,15 +780,9 @@ static int rsnd_stop_thread(rsound_t *rd)
 {
    if (rd->thread.thread)
    {
-      RSD_DEBUG("[RSound] Shutting down thread.\n");
       retro_atomic_store_release_int(&rd->thread_active, 0);
       sthread_join(rd->thread.thread);
       rd->thread.thread = NULL;
-      RSD_DEBUG("[RSound] Thread joined successfully.\n");
-   }
-   else
-   {
-      RSD_DEBUG("Thread is already shut down.\n");
    }
    return 0;
 }
@@ -825,7 +796,6 @@ static size_t rsnd_get_delay(rsound_t *rd)
    /* Adds the backend latency to the calculated latency. */
    ptr += (int)rd->backend_info.latency;
    ptr += rd->delay_offset;
-   RSD_DEBUG("Offset: %d.\n", rd->delay_offset);
    if (ptr < 0)
       return (size_t)0;
    return (size_t)ptr;
@@ -834,36 +804,44 @@ static size_t rsnd_get_delay(rsound_t *rd)
 #define RSD_PROTO_MAXSIZE 256
 #define RSD_PROTO_CHUNKSIZE 8
 
+/* Puts the 8-byte "RSD%5d" header for an @n-byte body in front of it
+ * at @s, without the terminator a printf would leave on the body. */
+static void rsnd_proto_header(char *s, size_t n)
+{
+   int i;
+   s[0] = 'R';
+   s[1] = 'S';
+   s[2] = 'D';
+   for (i = RSD_PROTO_CHUNKSIZE - 1; i >= 3; i--)
+   {
+      s[i] = (n || i == RSD_PROTO_CHUNKSIZE - 1) ? (char)('0' + n % 10) : ' ';
+      n   /= 10;
+   }
+}
+
+/* Sends a control message whose body was formatted in place behind
+ * the header's room; @n is what snprintf returned for it. */
+static int rsnd_send_proto(rsound_t *rd, char *msg, int n)
+{
+   size_t len;
+   if (n < 0)
+      return -1;
+   len = (size_t)n < RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE
+      ? (size_t)n : RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE - 1;
+   rsnd_proto_header(msg, len);
+   len += RSD_PROTO_CHUNKSIZE;
+   if (rsnd_send_chunk(rd->conn.ctl_socket, msg, len, 0) != (ssize_t)len)
+      return -1;
+   return 0;
+}
+
 static int rsnd_send_identity_info(rsound_t *rd)
 {
-   char    tmpbuf[RSD_PROTO_MAXSIZE];
-   char    sendbuf[RSD_PROTO_MAXSIZE];
-   size_t  tmp_len;
-   size_t  send_len;
-   int     n;
-
-   /* snprintf returns the number of bytes that would have been
-    * written had the buffer been large enough; clamp to the
-    * actually-written length so it can be passed straight to
-    * send() without an extra strlen pass. */
-   n = snprintf(tmpbuf, RSD_PROTO_MAXSIZE - 1, " IDENTITY %.*s",
+   char msg[RSD_PROTO_MAXSIZE];
+   return rsnd_send_proto(rd, msg, snprintf(msg + RSD_PROTO_CHUNKSIZE,
+         RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE, " IDENTITY %.*s",
          (int)(RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE - 1
-            - sizeof(" IDENTITY ")), rd->identity);
-   tmpbuf[RSD_PROTO_MAXSIZE - 1] = '\0';
-   tmp_len = (n < 0) ? 0
-           : ((size_t)n < RSD_PROTO_MAXSIZE - 1 ? (size_t)n : RSD_PROTO_MAXSIZE - 2);
-
-   n = snprintf(sendbuf, RSD_PROTO_MAXSIZE - 1, "RSD%5d%.*s",
-         (int)tmp_len, RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE - 2, tmpbuf);
-   sendbuf[RSD_PROTO_MAXSIZE - 1] = '\0';
-   send_len = (n < 0) ? 0
-            : ((size_t)n < RSD_PROTO_MAXSIZE - 1 ? (size_t)n : RSD_PROTO_MAXSIZE - 2);
-
-   if (rsnd_send_chunk(rd->conn.ctl_socket, sendbuf, send_len, 0)
-         != (ssize_t)send_len)
-      return -1;
-
-   return 0;
+            - sizeof(" IDENTITY ")), rd->identity));
 }
 
 /* Sends delay info request to server on the ctl socket.
@@ -871,19 +849,10 @@ static int rsnd_send_identity_info(rsound_t *rd)
  * It will never block. */
 static int rsnd_send_info_query(rsound_t *rd)
 {
-   char tmpbuf[RSD_PROTO_MAXSIZE];
-   char sendbuf[RSD_PROTO_MAXSIZE];
-
-   snprintf(tmpbuf, RSD_PROTO_MAXSIZE - 1, " INFO %lld", (long long int)rd->total_written);
-   tmpbuf[RSD_PROTO_MAXSIZE - 1] = '\0';
-   snprintf(sendbuf, RSD_PROTO_MAXSIZE - 1, "RSD%5d%.*s", (int)strlen(tmpbuf),
-         RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE - 2, tmpbuf);
-   sendbuf[RSD_PROTO_MAXSIZE - 1] = '\0';
-
-   if (rsnd_send_chunk(rd->conn.ctl_socket, sendbuf, strlen(sendbuf), 0) != (ssize_t)strlen(sendbuf))
-      return -1;
-
-   return 0;
+   char msg[RSD_PROTO_MAXSIZE];
+   return rsnd_send_proto(rd, msg, snprintf(msg + RSD_PROTO_CHUNKSIZE,
+         RSD_PROTO_MAXSIZE - RSD_PROTO_CHUNKSIZE, " INFO %lld",
+         (long long int)rd->total_written));
 }
 
 /* We check if there's any pending delay information from the server.
@@ -892,7 +861,7 @@ static int rsnd_update_server_info(rsound_t *rd)
 {
    long long int client_ptr         = -1;
    long long int serv_ptr           = -1;
-   char temp[RSD_PROTO_MAXSIZE + 1] = {0};
+   char temp[RSD_PROTO_MAXSIZE + 1];
 
    /* We read until we have the last (most recent) data in the network buffer. */
    for (;;)
@@ -901,7 +870,6 @@ static int rsnd_update_server_info(rsound_t *rd)
       char         *tmpstr;
       const char   *substr;
       long int      len;
-      memset(temp, 0, sizeof(temp));
 
       /* We first receive the small header. We just use the larger buffer as it is disposable. */
       rc = rsnd_recv_chunk(rd->conn.ctl_socket, temp, RSD_PROTO_CHUNKSIZE, 0);
@@ -920,10 +888,15 @@ static int rsnd_update_server_info(rsound_t *rd)
 
       /* The length of the argument message is stored in the small 8 byte header. */
       len = strtol(substr, NULL, 0);
+      if (len < 0 || len > RSD_PROTO_MAXSIZE)
+         return -1;
 
       /* Receive the rest of the data. */
       if (rsnd_recv_chunk(rd->conn.ctl_socket, temp, len, 0) < len)
          return -1;
+      /* The reply ends at its length, whatever of the header lay
+       * past it. */
+      temp[len] = '\0';
 
       /* We only bother if this is an INFO message. */
       substr = strstr(temp, "INFO");
@@ -948,7 +921,6 @@ static int rsnd_update_server_info(rsound_t *rd)
       int delay = rsd_delay(rd);
       int delta = (int)(client_ptr - serv_ptr);
 
-      RSD_DEBUG("[RSound] Delay: %d, Delta: %d.\n", delay, delta);
 
       /* We only update the pointer if the data we got is quite recent. */
       if (     rd->total_written - client_ptr < 4 * rd->backend_info.chunk_size
@@ -962,7 +934,6 @@ static int rsnd_update_server_info(rsound_t *rd)
             offset_delta = max_offset;
 
          rd->delay_offset += offset_delta;
-         RSD_DEBUG("[RSound] Changed offset-delta: %d.\n", offset_delta);
       }
    }
 
@@ -977,73 +948,80 @@ static void rsnd_cb_thread_fail(rsound_t *rd)
    rd->error_callback(rd->cb_data);
 }
 
-/* Callback thread */
+/* Silence for the stretches the feed comes up short, sent from here
+ * rather than written into a buffer. */
+static const uint8_t rsnd_silence[MAX_CHUNK_SIZE];
+
+/* Callback thread: each network chunk is borrowed from the feed and
+ * sent from where it lies. */
 static void rsnd_cb_thread(void *thread_data)
 {
    rsound_t *rd          = thread_data;
    size_t    chunk_size  = rd->backend_info.chunk_size;
-   size_t    read_size   = chunk_size;
-   uint8_t  *buffer;
+   int64_t   bytes_per_s = (int64_t)rd->rate * rd->channels * rd->samplesize;
+   /* One chunk's playing time: what a wait for more audio is bounded
+    * by, floored so a tiny chunk does not turn it into a spin. */
+   int64_t   period_us   = bytes_per_s
+      ? (int64_t)chunk_size * 1000000 / bytes_per_s : 1000;
 
-   if (rd->cb_max_size != 0 && rd->cb_max_size < read_size)
-      read_size = rd->cb_max_size;
-
-   if (!(buffer = (uint8_t *)malloc(chunk_size)))
-   {
-      rsnd_cb_thread_fail(rd);
-      return;
-   }
+   if (period_us < 1000)
+      period_us = 1000;
 
    while (retro_atomic_load_acquire_int(&rd->thread_active))
    {
-      size_t  has_read = 0;
-      ssize_t sent;
+      size_t has_sent = 0;
 
-      while (has_read < chunk_size)
+      while (has_sent < chunk_size)
       {
-         ssize_t cb_ret;
-         size_t  will_read = read_size < chunk_size - has_read
-            ? read_size : chunk_size - has_read;
+         const void *first        = NULL;
+         const void *second       = NULL;
+         size_t      first_bytes  = 0;
+         size_t      want         = chunk_size - has_sent;
+         ssize_t     got          = rd->borrow_callback(&first,
+               &first_bytes, &second, want, rd->cb_data);
 
-         cb_ret = rd->audio_callback(buffer + has_read, will_read, rd->cb_data);
-
-         if (cb_ret < 0)
+         if (got < 0)
          {
-            free(buffer);
             rsnd_cb_thread_fail(rd);
             return;
          }
 
-         has_read += cb_ret;
-
-         if (cb_ret < (ssize_t)will_read)
+         if (got > 0)
          {
-            if ((int)rsd_delay_ms(rd) < rd->max_latency / 2)
+            size_t second_bytes = (size_t)got - first_bytes;
+            if (     rsnd_send_chunk(rd->conn.socket, first, first_bytes, 1)
+                        != (ssize_t)first_bytes
+                  || (second_bytes && rsnd_send_chunk(rd->conn.socket,
+                        second, second_bytes, 1) != (ssize_t)second_bytes))
             {
-               RSD_DEBUG("[RSound] Callback thread: Requested %d bytes, got %d.\n",
-                     (int)will_read, (int)cb_ret);
-               memset(buffer + has_read, 0, will_read - cb_ret);
-               has_read += will_read - cb_ret;
+               rd->release_callback(0, rd->cb_data);
+               rsnd_cb_thread_fail(rd);
+               return;
             }
-            else
-            {
-               /* The network might do things in large chunks, so it may request
-                * large amounts of data in short periods of time.
-                * This breaks when the caller cannot buffer up big buffers beforehand,
-                * so do short sleeps inbetween.
-                * This is somewhat dirty, but I cannot see a better solution
-                */
-               retro_sleep(1);
-            }
+            rd->release_callback((size_t)got, rd->cb_data);
+            has_sent += (size_t)got;
          }
-      }
-
-      sent = rsnd_send_chunk(rd->conn.socket, buffer, chunk_size, 1);
-      if (sent != (ssize_t)chunk_size)
-      {
-         free(buffer);
-         rsnd_cb_thread_fail(rd);
-         return;
+         else if ((int)rsd_delay_ms(rd) < rd->max_latency / 2)
+         {
+            /* Running low: the rest of the chunk goes out as silence. */
+            if (     rsnd_send_chunk(rd->conn.socket, rsnd_silence, want, 1)
+                  != (ssize_t)want)
+            {
+               rsnd_cb_thread_fail(rd);
+               return;
+            }
+            retro_atomic_fetch_add_size(&rd->underruns, 1);
+            has_sent = chunk_size;
+         }
+         else
+         {
+            /* Time in hand: wait for the writer rather than pad. A
+             * stop while waiting ends the thread here, without the
+             * delay having to drain first. */
+            rd->wait_callback(period_us, rd->cb_data);
+            if (!retro_atomic_load_acquire_int(&rd->thread_active))
+               return;
+         }
       }
 
       /* If this was the first write, set the start point for the timer. */
@@ -1065,8 +1043,6 @@ static void rsnd_cb_thread(void *thread_data)
       if (rd->has_written)
          rsd_delay_wait(rd);
    }
-
-   free(buffer);
 }
 
 static int rsnd_reset(rsound_t *rd)
@@ -1199,7 +1175,6 @@ void rsd_delay_wait(rsound_t *rd)
       if (rd->max_latency < latency_ms)
       {
          int64_t sleep_ms = latency_ms - rd->max_latency;
-         RSD_DEBUG("[RSound] Delay wait: %d ms.\n", (int)sleep_ms);
          retro_sleep((int)sleep_ms);
       }
    }
@@ -1230,6 +1205,7 @@ int rsd_init(rsound_t** rsound)
    (*rsound)->conn.ctl_socket   = -1;
 
    retro_atomic_int_init(&(*rsound)->thread_active, 0);
+   retro_atomic_size_init(&(*rsound)->underruns, 0);
 
    /* Assumes default of S16_LE samples. */
    rsd_set_param(*rsound, RSD_FORMAT, &format);
@@ -1249,13 +1225,15 @@ int rsd_init(rsound_t** rsound)
    return 0;
 }
 
-void rsd_set_callback(rsound_t *rsound, rsd_audio_callback_t audio_cb,
-      rsd_error_callback_t err_cb, size_t len, void *userdata)
+void rsd_set_callback(rsound_t *rsound, rsd_borrow_callback_t borrow_cb,
+      rsd_release_callback_t release_cb, rsd_wait_callback_t wait_cb,
+      rsd_error_callback_t err_cb, void *userdata)
 {
-   rsound->audio_callback = audio_cb;
-   rsound->error_callback = err_cb;
-   rsound->cb_max_size    = len;
-   rsound->cb_data        = userdata;
+   rsound->borrow_callback  = borrow_cb;
+   rsound->release_callback = release_cb;
+   rsound->wait_callback    = wait_cb;
+   rsound->error_callback   = err_cb;
+   rsound->cb_data          = userdata;
 }
 
 int rsd_free(rsound_t *rsound)

@@ -122,6 +122,7 @@ typedef char win32_dwm_timing_info_size_check[
 #include "win32_common.h"
 #include "win32_msg_route.h"
 #include "win32_ime.h"
+#include "win32_opacity.h"
 #include "win32_foreground.h"
 
 
@@ -189,6 +190,10 @@ typedef char win32_dwm_timing_info_size_check[
 
 #ifndef WM_POINTERUP
 #define WM_POINTERUP                    0x0247
+#endif
+
+#ifndef WM_POINTERCAPTURECHANGED
+#define WM_POINTERCAPTURECHANGED        0x024C
 #endif
 
 /* Win32 UI resource identifiers (formerly ui_win32_resource.h) */
@@ -453,18 +458,22 @@ static void d3dkmt_vblank_thread(void *userdata)
       if (     idle++ < D3DKMT_VBLANK_IDLE
             && d3dkmt_bound(&vb.hAdapter, &vb.VidPnSourceId))
       {
-         retro_time_t before = cpu_features_get_time_usec();
+         cpu_features_bound_t waited;
          /* hDevice is documented optional and is not needed to wait
           * on a VidPn source. */
          vb.hDevice = 0;
+         cpu_features_bound_begin(&waited, 200);
          if (pD3DKMTWaitForVerticalBlankEvent(&vb) == STATUS_SUCCESS)
          {
+            /* The vblank's instant, published on the clock the pacer
+             * holds it against */
             retro_time_t now = cpu_features_get_time_usec();
             int n            = (int)((unsigned)
                retro_atomic_load_relaxed_int(&d3dkmt_vb_count) + 1u);
             /* Called just ahead of a vblank it comes straight back
              * once; one that keeps doing so is not waiting at all */
-            quick            = (now - before < 200) ? quick + 1 : 0;
+            quick            = cpu_features_bound_left(&waited) > 0
+               ? quick + 1 : 0;
             if (quick < 2)
             {
                retro_atomic_store_release_int(&d3dkmt_vb_at,
@@ -495,7 +504,8 @@ unsigned d3dkmt_vblank_wait(unsigned seen, unsigned timeout_us,
 {
 #ifdef HAVE_THREADS
    unsigned n;
-   retro_time_t now, end;
+   retro_time_t now, left;
+   cpu_features_bound_t bound;
    if (d3dkmt_vb_state <= 0)
    {
       sthread_t *thread;
@@ -514,8 +524,7 @@ unsigned d3dkmt_vblank_wait(unsigned seen, unsigned timeout_us,
       retro_atomic_store_release_int(&d3dkmt_vb_asked, 1);
       retro_eventcount_notify(&d3dkmt_vb_wake);
    }
-   now = cpu_features_get_time_usec();
-   end = now + timeout_us;
+   cpu_features_bound_begin(&bound, (retro_time_t)timeout_us);
    for (;;)
    {
       int key = retro_eventcount_prepare_wait(&d3dkmt_vb_tick);
@@ -525,14 +534,14 @@ unsigned d3dkmt_vblank_wait(unsigned seen, unsigned timeout_us,
          return 0;
       }
       n = (unsigned)retro_atomic_load_acquire_int(&d3dkmt_vb_count);
-      if (n != seen || now >= end)
+      if (n != seen || (left = cpu_features_bound_left(&bound)) <= 0)
       {
          retro_eventcount_cancel_wait(&d3dkmt_vb_tick);
          break;
       }
-      retro_eventcount_commit_wait_timeout(&d3dkmt_vb_tick, key, end - now);
-      now = cpu_features_get_time_usec();
+      retro_eventcount_commit_wait_timeout(&d3dkmt_vb_tick, key, left);
    }
+   /* The one clock reading: the vblank's 32-bit stamp widened to it */
    now = cpu_features_get_time_usec();
    *at = now - (retro_time_t)(uint32_t)((uint32_t)now
          - (uint32_t)retro_atomic_load_acquire_int(&d3dkmt_vb_at));
@@ -1436,6 +1445,7 @@ typedef char win32_msg_route_numbers_check[
       && WIN32_MSG_POINTERUPDATE      == WM_POINTERUPDATE
       && WIN32_MSG_POINTERDOWN        == WM_POINTERDOWN
       && WIN32_MSG_POINTERUP          == WM_POINTERUP
+      && WIN32_MSG_POINTERCAPTURECHANGED == WM_POINTERCAPTURECHANGED
 #ifdef HAVE_THREADS
       && WIN32_MSG_BROWSER_OPEN_RESULT == WM_BROWSER_OPEN_RESULT
       && WIN32_MSG_BROWSER_CANCELLED   == WM_BROWSER_CANCELLED
@@ -1864,6 +1874,14 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
    if (hwnd == win32_retiring_hwnd)
       return DefWindowProc(hwnd, message, wparam, lparam);
 
+#ifdef HAVE_WINDOW_TRANSP
+   if (message == WIN32_WM_OPACITY)
+   {
+      win32_opacity_apply(hwnd);
+      return 0;
+   }
+#endif
+
    if (message == WIN32_WM_TEXT_ENTRY)
    {
       win32_ime_sync(hwnd);
@@ -2047,10 +2065,13 @@ static int win32_window_keep_mode(void)
 }
 
 /* the hook of video_thread_host_hold(): the video thread is ending
- * with the kept window still on it */
+ * with kept windows still on it */
 static void win32_window_kept_thread_ends(void)
 {
    HWND hwnd = win32_kept_hwnd;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(__WINRT__)
+   win32_video_windows_release_kept();
+#endif
    if (hwnd && win32_kept_tid == GetCurrentThreadId())
    {
       win32_kept_hwnd = NULL;
@@ -2103,10 +2124,6 @@ bool win32_window_keep(void)
    return true;
 }
 
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(__WINRT__)
-static void win32_video_windows_release_kept(void);
-#endif
-
 void win32_window_release_kept(void)
 {
    HWND hwnd = win32_kept_hwnd;
@@ -2116,7 +2133,14 @@ void win32_window_release_kept(void)
    win32_video_windows_release_kept();
 #endif
    if (!hwnd)
+   {
+#ifdef HAVE_THREADS
+      /* screens' windows alone may hold it: they go as it ends */
+      if (video_thread_host_is_held())
+         video_thread_host_stop();
+#endif
       return;
+   }
    if (!IsWindow(hwnd))
       win32_kept_hwnd = NULL;
    else if (win32_kept_tid == GetCurrentThreadId())
@@ -2221,6 +2245,20 @@ static HMENU win32_menu_take(void)
    return menu;
 }
 
+bool win32_window_set_opacity(HWND hwnd, unsigned opacity,
+      bool fullscreen, bool vrr_workaround)
+{
+#ifdef HAVE_WINDOW_TRANSP
+   return win32_opacity_request(hwnd, opacity, fullscreen, vrr_workaround);
+#else
+   (void)hwnd;
+   (void)opacity;
+   (void)fullscreen;
+   (void)vrr_workaround;
+   return false;
+#endif
+}
+
 static bool win32_window_create(void *data, unsigned style,
       RECT *mon_rect, unsigned width,
       unsigned height, bool fullscreen)
@@ -2229,9 +2267,6 @@ static bool win32_window_create(void *data, unsigned style,
    settings_t       *settings    = config_get_ptr();
 #ifdef HAVE_TASKBAR
    DEV_BROADCAST_DEVICEINTERFACE notification_filter;
-#endif
-#ifdef HAVE_WINDOW_TRANSP
-   unsigned    window_opacity    = settings->uints.video_window_opacity;
 #endif
    bool    window_save_positions = settings->bools.video_window_save_positions;
    unsigned    user_width        = width;
@@ -2355,15 +2390,8 @@ static bool win32_window_create(void *data, unsigned style,
    video_driver_window_set((uintptr_t)main_window.hwnd);
 
 #ifdef HAVE_WINDOW_TRANSP
-   /* Windows 2000 and above use layered windows to enable transparency */
-   if (window_opacity < 100)
-   {
-      SetWindowLongPtr(main_window.hwnd,
-           GWL_EXSTYLE,
-           GetWindowLongPtr(main_window.hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
-      SetLayeredWindowAttributes(main_window.hwnd, 0, (255 *
-               window_opacity) / 100, LWA_ALPHA);
-   }
+   win32_window_set_opacity(main_window.hwnd, settings->uints.video_window_opacity,
+         fullscreen, settings->bools.video_windowed_vrr_workaround);
 #endif
    return true;
 }
@@ -2512,6 +2540,13 @@ static LRESULT CALLBACK win32_video_window_proc(HWND hwnd, UINT message,
 
    win32_foreground_message(&win32_foreground, message);
 
+   /* A touch's end, handed on whatever the window's state: a lift can
+    * come once its user has closed it, and a lost touch as it goes,
+    * after destroy() has taken it out */
+   if (     message == WM_POINTERUP
+         || message == WM_POINTERCAPTURECHANGED)
+      return win32_wnd_proc_route(hwnd, message, wparam, lparam);
+
    if (!state)
       return DefWindowProc(hwnd, message, wparam, lparam);
    window = state->common.native;
@@ -2569,7 +2604,6 @@ static LRESULT CALLBACK win32_video_window_proc(HWND hwnd, UINT message,
       case WM_IME_COMPOSITION:
       case WM_IME_ENDCOMPOSITION:
       case WM_POINTERDOWN:
-      case WM_POINTERUP:
       case WM_POINTERUPDATE:
       case WM_MOUSEWHEEL:
       case WM_MOUSEHWHEEL:
@@ -3084,7 +3118,7 @@ static void win32_video_window_let_go(win32_video_window_t *state)
    win32_video_window_destroy(NULL, &window);
 }
 
-static void win32_video_windows_release_kept(void)
+void win32_video_windows_release_kept(void)
 {
    unsigned i;
    for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -3098,11 +3132,23 @@ void win32_video_window_keep(void *owner, video_window_native_t *window)
       ? (win32_video_window_t*)window->state : NULL;
    if (!state || state->common.owner != owner)
       return;
-   if (     !task_is_on_main_thread()
-         || (runloop_get_flags() & RUNLOOP_FLAG_SHUTDOWN_INITIATED))
+   if (runloop_get_flags() & RUNLOOP_FLAG_SHUTDOWN_INITIATED)
+   {
       win32_video_window_destroy(owner, window);
-   else
-      video_window_hold(&state->common, window);
+      return;
+   }
+   /* it lasts only as long as its thread does */
+   if (!task_is_on_main_thread())
+   {
+#ifdef HAVE_THREADS
+      if (!video_thread_host_hold(win32_window_kept_thread_ends))
+#endif
+      {
+         win32_video_window_destroy(owner, window);
+         return;
+      }
+   }
+   video_window_hold(&state->common, window);
 }
 
 bool win32_video_window_take(void *owner, unsigned screen,
@@ -3883,6 +3929,10 @@ static bool win32_window_change_fullscreen(unsigned dims, bool fullscreen,
          y = mon_rect.top;
    }
 
+#ifdef HAVE_WINDOW_TRANSP
+   win32_window_set_opacity(hwnd, settings->uints.video_window_opacity,
+         fullscreen, settings->bools.video_windowed_vrr_workaround);
+#endif
    SetWindowLongPtr(hwnd, GWL_STYLE, style | WS_VISIBLE);
    SetWindowPos(hwnd, HWND_TOP, x, y, width, height,
          SWP_FRAMECHANGED | SWP_NOOWNERZORDER);

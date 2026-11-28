@@ -190,6 +190,10 @@ static pid_t speak_stopping[NARRATOR_STOPPING_MAX];
  * between a handler and the thread it interrupted. Lock-free for int,
  * so usable in the handler. */
 static retro_atomic_int_t unix_sighandler_quit = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* The signals alone: the window system's own quit requests also land in
+ * unix_sighandler_quit, and a video driver coming up clears those, but
+ * never a signal that arrived meanwhile. */
+static retro_atomic_int_t unix_sighandler_signals = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 #ifndef ANDROID
 static enum frontend_fork unix_fork_mode = FRONTEND_FORK_NONE;
@@ -328,6 +332,19 @@ void android_second_display_request(unsigned ordinal, bool given_up)
       retro_atomic_store_release_int(&second->released, (int)number);
    CALL_VOID_METHOD_PARAM(env, android_app->activity->clazz,
          android_app->setSecondDisplay, (jint)ordinal, (jint)number);
+}
+
+bool android_second_surface_renew(int generation)
+{
+   JNIEnv *env;
+   struct android_app *android_app = (struct android_app*)g_android;
+
+   if (     !android_app || !android_app->renewSecondSurface
+         || !(env = jni_thread_getenv()))
+      return false;
+   CALL_VOID_METHOD_PARAM(env, android_app->activity->clazz,
+         android_app->renewSecondSurface, (jint)generation);
+   return true;
 }
 
 void android_blank_displays_request(const int *ids, unsigned count)
@@ -487,7 +504,7 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
 
 JNIEXPORT jint JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayController_nativeSurfaceChanged(
       JNIEnv *env, jclass clazz, jobject surface, jint width, jint height,
-      jint request)
+      jint request, jfloat peak_nits)
 {
    ANativeWindow *window;
    struct android_second_surface *node;
@@ -533,6 +550,7 @@ JNIEXPORT jint JNICALL Java_com_retroarch_browser_retroactivity_SecondDisplayCon
    }
    node->window                       = window;
    node->dims                         = dims;
+   node->peak_nits                    = (float)peak_nits;
    node->generation                   = generation;
    node->request                      = (int)request;
    android_app->posted_second_window  = window;
@@ -3474,6 +3492,9 @@ static void frontend_unix_get_env(int *argc,
             fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_DATABASE],
                   app_dir, "database/rdb",
                   sizeof(g_defaults.dirs[DEFAULT_DIR_DATABASE]));
+            fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS],
+                  app_dir, "cheats",
+                  sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
             fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_WALLPAPERS],
                   app_dir, "assets/wallpapers",
                   sizeof(g_defaults.dirs[DEFAULT_DIR_WALLPAPERS]));
@@ -3534,9 +3555,9 @@ static void frontend_unix_get_env(int *argc,
             fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_PLAYLIST],
                   parent_path, "playlists",
                   sizeof(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]));
-            fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS],
+            fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS_USER],
                   parent_path, "cheats",
-                  sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
+                  sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS_USER]));
 
             fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CACHE],
                   parent_path, "temp",
@@ -3999,13 +4020,10 @@ static void frontend_unix_load_system_ca(void)
       const char *path = (env && *env) ? env : bundles[i];
       void *pem        = NULL;
       int64_t pem_len  = 0;
-      int loaded       = 0;
+      /* the read buffer is handed over, decoded where it lies */
       if (     filestream_read_file(path, &pem, &pem_len)
-            && pem_len > 0)
-         loaded = ssl_socket_retro_load_trust_pem((const char*)pem,
-               (size_t)pem_len, path);
-      free(pem);
-      if (loaded > 0)
+            && ssl_socket_retro_adopt_trust_pem((char*)pem,
+               (size_t)pem_len, path) > 0)
          break;
    }
 }
@@ -4167,6 +4185,8 @@ static void frontend_unix_init(void *data)
          "hideKeyboard", "()V");
    GET_METHOD_ID(env, android_app->setSecondDisplay, class,
          "setSecondDisplay", "(II)V");
+   GET_METHOD_ID(env, android_app->renewSecondSurface, class,
+         "renewSecondSurface", "(I)V");
    GET_METHOD_ID(env, android_app->moveToDisplay, class,
          "moveToDisplay", "(II)V");
    GET_METHOD_ID(env, android_app->setBlankDisplays, class,
@@ -4597,6 +4617,31 @@ static bool frontend_unix_set_fork(enum frontend_fork fork_mode)
    return true;
 }
 
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+extern char **environ;
+
+/* environ with RETROARCH_VULKAN_DRIVER=system replacing any other value */
+static char **frontend_unix_safe_start_env(void)
+{
+   static char safe[] = "RETROARCH_VULKAN_DRIVER=system";
+   static const char key[] = "RETROARCH_VULKAN_DRIVER=";
+   size_t n = 0;
+   size_t i, j;
+   char **envp;
+
+   while (environ[n])
+      n++;
+   if (!(envp = (char**)malloc((n + 2) * sizeof(*envp))))
+      return NULL;
+   for (i = 0, j = 0; i < n; i++)
+      if (strncmp(environ[i], key, sizeof(key) - 1))
+         envp[j++] = environ[i];
+   envp[j++] = safe;
+   envp[j]   = NULL;
+   return envp;
+}
+#endif
+
 static void frontend_unix_exec(const char *path, bool should_load_content)
 {
    char *newargv[]    = { NULL, NULL };
@@ -4620,7 +4665,21 @@ static void frontend_unix_exec(const char *path, bool should_load_content)
 
    strlcpy(newargv[0], path, _len);
 
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+   /* Only argv[0] is passed on: carry safe start in the environment. */
+   if (vulkan_custom_driver_safe_mode())
+   {
+      char **envp = frontend_unix_safe_start_env();
+      if (envp)
+      {
+         execve(path, newargv, envp);
+         free(envp);
+      }
+   }
+#endif
    execv(path, newargv);
+   RARCH_ERR("Failed to exec \"%s\".\n", path);
+   free(newargv[0]);
 }
 
 static void frontend_unix_exitspawn(char *s, size_t len, char *args)
@@ -4652,6 +4711,7 @@ static void frontend_unix_sighandler(int sig)
    VALGRIND_PRINTF_BACKTRACE("SIGINT");
 #endif
    (void)sig;
+   retro_atomic_fetch_add_int(&unix_sighandler_signals, 1);
    quit = retro_atomic_fetch_add_int(&unix_sighandler_quit, 1) + 1;
    if (quit == 1)
    {
@@ -4692,7 +4752,13 @@ static void frontend_unix_set_signal_handler_state(int value)
 
 static void frontend_unix_destroy_signal_handler_state(void)
 {
-   retro_atomic_store_release_int(&unix_sighandler_quit, 0);
+   int signals;
+   /* again if a signal lands between the read and the store */
+   do
+   {
+      signals = retro_atomic_load_acquire_int(&unix_sighandler_signals);
+      retro_atomic_store_release_int(&unix_sighandler_quit, signals);
+   } while (retro_atomic_load_acquire_int(&unix_sighandler_signals) != signals);
 }
 
 #ifdef ANDROID

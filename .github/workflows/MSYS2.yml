@@ -66,7 +66,9 @@ jobs:
       # setup-msys2 has no retry of its own, and its system upgrade fails
       # the job when mirror.msys2.org stalls ("Operation too slow") on the
       # package databases. A failed attempt is run once more after a
-      # minute; the second reinstalls over the first.
+      # minute, into a folder of its own: setup-msys2 will not install
+      # over the msys64 the first attempt left behind, and that one's
+      # files can still be held by the processes it started.
       - name: Wait before retrying MSYS2
         if: steps.msys2.outcome == 'failure'
         shell: bash
@@ -78,6 +80,7 @@ jobs:
         with:
           msystem: ${{ matrix.sys }}
           update: true
+          location: ${{ runner.temp }}/msys2-retry
 
       - name: Install packages
         shell: msys2 {0}
@@ -93,7 +96,7 @@ jobs:
           # its shell. These retries install dependencies only.
           p=$MINGW_PACKAGE_PREFIX
           pkgs="base-devel git $p-gettext $p-gobject-introspection
-            $p-graphite2 $p-p11-kit $p-qt6-base $p-x264 $p-cc"
+            $p-graphite2 $p-p11-kit $p-qt6-base $p-x264 $p-cc $p-pkgconf"
           for i in 1 2 3 4 5; do
             pacman -S --noconfirm --needed $pkgs && exit 0
             [ $i = 5 ] && break
@@ -128,6 +131,18 @@ jobs:
           else
             test "$rc" = 0
           fi
+
+      - name: Qt native event pump regression
+        shell: msys2 {0}
+        run: python3 samples/gfx/win32_window_proc/qt_modal_run.py
+
+      - name: Window opacity policy regression
+        shell: msys2 {0}
+        run: python3 samples/gfx/win32_window_proc/opacity_run.py
+
+      - name: Unicode command-line regression
+        shell: msys2 {0}
+        run: python3 samples/gfx/win32_window_proc/argv_run.py
 
       - name: Collect DLLs and binaries
         shell: msys2 {0}

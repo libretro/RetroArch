@@ -131,8 +131,15 @@ captures. Run the oracle on that fixture with `--expect-abort`; it requires
 TCP closure and resource retirement instead of END. The source CI job runs
 this check with synchronization validation, in addition to normal capture.
 
-The builtin receiver opens a connection file with `retroarch -L pyrowave
-/path/to/stream.rpws`. A minimal connection file is:
+The embedded frontend receiver opens a connection file with
+`retroarch --pyrowave-receive /path/to/stream.rpws`. It does not load a
+PyroWave core. An already selected game core stays loaded and resumes after
+stream playback ends; receiving temporarily owns frontend audio/video.
+Use `-L /path/to/game_core` and normal content arguments alongside
+`--pyrowave-receive` to retain that game session. No PyroWave core is built
+or registered. Sending uses the recording driver while the game runs.
+
+A minimal connection file is:
 
 ```
 pyrowave_url = "rpws://127.0.0.1:12345"
@@ -286,3 +293,75 @@ list's next fence value, without reusing that value. Sender validation rejects
 native fence timeouts as well as GPU validation errors. The default
 `frontend_fault.py --retain-unsubmitted` exercises the Vulkan sender's
 corresponding cold recovery path; adding `--receiver` selects the decoder.
+
+Embedded LAN streaming from the menu
+----------------------------------
+
+Build with `--enable-pyrowave` and use glcore (OpenGL 4.3+), Vulkan, or Windows
+D3D12. Shader data is embedded in the executable. Both clients work without
+an external shader folder, shader download or shader compiler installation.
+Normal builds verify and embed the committed precompiled files using Python;
+glslang, SPIRV-Cross, FXC and DXC are only needed to regenerate those files.
+Vulkan uses SPIR-V; D3D12 selects DXIL on Shader Model 6 devices and DXBC on
+older devices. OpenGL uses bundled GLSL compiled by the graphics driver.
+The advanced PyroWave Shader Directory setting remains a strict development
+override; leave it empty for the built-in bundle. Manual recording configs
+can omit pyrowave_shader_directory too. `make pyrowave-assets` only exports
+development/sample assets and is not needed to distribute the frontend.
+
+On each device, enable Settings > Recording > PyroWave LAN Discovery (off by
+default). Optionally set PyroWave Device Name. In the sender's Settings >
+Recording or Quick Menu > PyroWave Devices, select Send to followed by the
+receiver's name. The receiver shows a notification; Settings > Recording (also
+reached through Quick Menu > PyroWave Devices) offers Accept Incoming PyroWave Stream and Decline Incoming
+PyroWave Stream. The existing game keeps running until acceptance. Stop
+PyroWave Streaming restores the loaded game without unloading its core.
+Sending and receiving both work without a game loaded. Sending uses PyroWave
+regardless of the ordinary recording driver.
+
+Stream Entire RetroArch is enabled by default in Settings > Recording. It captures
+the composed output, including menus, notifications and the built-in media player,
+and audio after the frontend mixer. A stream survives loading content, returning
+to the main menu and rebuilding or resizing the video driver. The receiver accepts
+once; these transitions do not start a new connection or require another core.
+Wire dimensions and frame rate stay fixed for the session; GPU scaling fits the
+new source dimensions into that frame. Changing HDR/output color mode requires a
+new stream. With audio disabled or the null audio driver, the stream is video-only.
+Disable Stream Entire RetroArch before starting to use the content viewport and
+core audio instead. This viewport capture can still include UI drawn over content.
+The persisted recording driver, streaming URL and config selection are retained.
+
+Discovery uses one primary IPv4 LAN interface and `_pyrowave._tcp.local.`.
+Only opted-in compatible receivers with a supported backend and a free listener are shown.
+Allow local UDP 5353 and the advertised ephemeral TCP receiver port through
+the firewall. Networks that isolate clients or block multicast need the existing
+manual connection-file workflow. Discovery is unauthenticated; accept only an
+expected request. A request does not start audio/video playback without consent.
+
+`lan_menu_oracle.py` launches two real frontends and drives their existing MENU
+command interface, bound only to loopback. It enables discovery through the
+menu, discovers the peer without an address, declines one request, reconnects,
+accepts another, then stops it and proves the selected core was never unloaded.
+It deliberately configures the ordinary recording driver as null to exercise
+the transient sender override (`--record-driver nvenc` also proves an unavailable
+ordinary encoder does not interfere). It verifies that disabling discovery
+withdraws the receiver from the peer menu. Run it with `--retroarch`, `--core`,
+`--embedded-shaders` (or an explicit `--shader-directory`), and a distinct `--output`; optional `--threaded`,
+`--backend glcore|vulkan|d3d12`, and `--audio-driver wasapi` cover presentation
+variants. Linux CI runs direct and threaded GL menus; Windows can run the same
+oracle natively with D3D12. Native Metal remains a separate macOS handover check.
+
+`lan_menu_oracle.py --frontend-only --transition --pixels --resize --media FILE`
+checks received menu pixels, core load/unload, fullscreen resizing with fixed wire
+dimensions, and moving movie color bars from the built-in player. Use a short
+320x180 VP9/AAC MP4 fixture, for example one generated by FFmpeg testsrc2 and sine.
+`frontend_oracle.py --full-output --audio-driver alsa --audio-device null` checks
+post-mixer PCM and clean manual-stream shutdown on Linux; use WASAPI on Windows.
+The video-link test holds an I/O packet across pause, refuses premature backend
+replacement and verifies monotonic serials after the backend's counter restarts.
+
+Use `--embedded-shaders` with the LAN/menu or frontend TCP oracle to test the
+bundled path. The LAN oracle sets an absent assets directory to prevent an
+installed asset folder from hiding a missing executable bundle. Its unit shader
+check proves default lookup borrows static aligned bytecode without file I/O,
+while explicit overrides still load bounded owned data and fail when missing.

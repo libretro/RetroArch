@@ -519,7 +519,7 @@ typedef struct
    uint64_t free_samples_count;
 
    struct audio_record_source *record_source;
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(RECORD_AUDIO_TAP_TEST)
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
    audio_driver_ptr_t record_tap;       /* struct record_audio_tap */
    /* Taken out of record_tap, not yet past the passes that saw it. */
    struct record_audio_tap *record_tap_detached;
@@ -887,6 +887,10 @@ typedef struct
    retro_time_t menu_feed_last;
    double menu_feed_frac;
    bool menu_source_enabled;
+   /* Main thread: audio_driver_set_away(true) is in effect, and the
+    * device was stopped by it and is started again on return. */
+   bool away;
+   bool away_stopped;
 
    /* Rate-limit state for the DRC compute.
     *
@@ -1485,6 +1489,10 @@ bool audio_driver_mixer_prepare_format(unsigned *rate, bool *s16);
 
 bool audio_driver_mixer_add_stream(audio_mixer_stream_params_t *params);
 
+bool audio_driver_mixer_add_stream_observed(audio_mixer_stream_params_t *params,
+      audio_mixer_voice_t **voice, size_t *serial,
+      const audio_mixer_observer_t *observer);
+
 /* As add_stream, with a clock binding captured before the existing
  * state lock is released. The static-pool voice stays addressable;
  * compare its serial before using a later clock snapshot. Outputs
@@ -1538,6 +1546,10 @@ float audio_driver_mixer_get_stream_volume(unsigned i);
 
 void audio_driver_mixer_set_stream_volume(unsigned i, float vol);
 
+/* Stop sounds and refuse late stream admissions before draining exit tasks.
+ * Voice infrastructure stays alive until normal audio driver teardown. */
+void audio_driver_mixer_shutdown(void);
+
 void audio_driver_mixer_remove_stream(unsigned i);
 
 enum audio_mixer_state audio_driver_mixer_get_stream_state(unsigned i);
@@ -1553,6 +1565,20 @@ void audio_driver_load_system_sounds(void);
 bool audio_driver_start(bool is_shutdown);
 
 bool audio_driver_stop(void);
+
+/**
+ * audio_driver_set_away:
+ * @away : the platform has taken the application away (RUNLOOP_FLAG_IDLE)
+ *
+ * Main thread, outside the core. A device left playing while the
+ * application is away holds the platform's audio wake lock and keeps it
+ * from suspending, whether it is fed silence by the threaded pipeline's
+ * menu source or by a driver's own data callback. A running device and an open
+ * microphone are stopped while away and started again on return; one
+ * already stopped stays stopped. A device started while away clears
+ * the away state, so the next call stops it again.
+ **/
+void audio_driver_set_away(bool away);
 
 #ifdef HAVE_TRANSLATE
 /* TODO/FIXME - Doesn't currently work.  Fix this. */

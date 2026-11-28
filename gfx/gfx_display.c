@@ -1379,6 +1379,27 @@ void gfx_display_blend_end(gfx_display_ctx_driver_t *dispctx,
  * the helpers above it, which is what lets this file know the order
  * things are drawn in - and, when quads start being gathered rather
  * than drawn one at a time, where the gathered ones have to go out. */
+bool gfx_display_draw_media_shader(gfx_display_ctx_driver_t *dispctx,
+      void *userdata, uintptr_t texture, unsigned source_dims,
+      unsigned video_dims, unsigned pos, unsigned dims)
+{
+   gfx_display_t *p_disp = disp_get_ptr();
+   if (!dispctx || !dispctx->media_shader_draw) return false;
+   gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_DRAW);
+   if (gfx_display_stretched(p_disp, video_dims))
+   {
+      int x = VIDEO_POS_X(pos);
+      int x1 = gfx_display_stretch_x(p_disp, video_dims,
+            x + (int)VIDEO_SCALE_W(dims));
+      x = gfx_display_stretch_x(p_disp, video_dims, x);
+      pos = VIDEO_POS_PACK(x, VIDEO_POS_Y(pos));
+      dims = VIDEO_SCALE_PACK(x1 - x, VIDEO_SCALE_H(dims));
+      video_dims = p_disp->output_dims;
+   }
+   return dispctx->media_shader_draw(userdata, texture, source_dims,
+         video_dims, pos, dims);
+}
+
 void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
       gfx_display_ctx_draw_t *draw, void *userdata,
       unsigned video_dims)
@@ -1404,6 +1425,33 @@ void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
       return;
    }
    dispctx->draw(draw, userdata, video_dims);
+}
+
+bool gfx_display_draw_blur(
+      gfx_display_t *p_disp,
+      void *data,
+      unsigned video_dims,
+      int x, int y, unsigned dims,
+      float alpha, float dim)
+{
+   gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
+   unsigned w = VIDEO_SCALE_W(dims);
+   unsigned h = VIDEO_SCALE_H(dims);
+   if (     !dispctx || !dispctx->blur_rect || alpha <= 0.0f
+         || w < 8 || h < 8)
+      return false;
+   if (gfx_display_stretched(p_disp, video_dims))
+   {
+      int x1     = gfx_display_stretch_x(p_disp, video_dims, x + (int)w);
+      x          = gfx_display_stretch_x(p_disp, video_dims, x);
+      dims       = VIDEO_SCALE_PACK((unsigned)(x1 - x), h);
+      video_dims = p_disp->output_dims;
+   }
+   /* What is under it is drawn first */
+   gfx_display_flush_batch(p_disp);
+   return dispctx->blur_rect(data, video_dims, x, y, dims,
+         alpha > 1.0f ? 1.0f : alpha,
+         dim < 0.0f ? 0.0f : dim > 1.0f ? 1.0f : dim);
 }
 
 void gfx_display_draw_quad(
@@ -1992,7 +2040,9 @@ bool gfx_display_init_first_driver(gfx_display_t *p_disp,
             && (!string_is_equal(video_driver, ident)))
          continue;
       RARCH_LOG("[Display] Found display driver: \"%s\".\n", ident);
-      p_disp->dispctx = dispctx;
+      /* Widget restarts leave the render owner's driver unchanged. */
+      if (p_disp->dispctx != dispctx)
+         p_disp->dispctx = dispctx;
       return true;
    }
    return false;

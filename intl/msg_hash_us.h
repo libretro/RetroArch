@@ -1489,6 +1489,34 @@ MSG_HASH(
    "Warn before running a core that libretro didn't sign or that has changed since."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_TRUST,
+   "Core Trust"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_CORE_TRUST,
+   "RetroArch checks this core the next time it loads."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_TRUST_TRUSTED,
+   "Trusted by you"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_CORE_TRUST_TRUSTED,
+   "Loads without a Security Warning: you chose Always Trust or Install and Trust for it, or it was installed when signature checks started. Select to stop trusting it."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_TRUST_SIGNED,
+   "Signed by libretro"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_CORE_TRUST_SIGNED,
+   "Loads without a Security Warning because libretro signed it."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_TRUST_UNCHECKED,
+   "Not checked yet"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_CORE_SET_STANDALONE_EXEMPT,
    "Exclude From 'Contentless Cores' Menu"
    )
@@ -7372,7 +7400,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
-   "Bit depth of the final output surface when HDR is off. 10-bit removes banding introduced by shaders that darken the image heavily, such as CRT beam profiles and aperture grille masks. Falls back to 8-bit if the display or compositor does not offer it. Ignored while HDR is enabled, which selects its own format."
+   "Bit depth of the final output surface when HDR is off. 10-bit removes banding introduced by shaders that darken the image heavily, such as CRT beam profiles and aperture grille masks. Falls back to 8-bit if the display or compositor does not offer it. Ignored while HDR is enabled, which selects its own format. Screens on other displays that cannot show HDR still use it."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_AUTO,
@@ -7706,8 +7734,16 @@ MSG_HASH(
    "System"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_USE_SYSTEM,
+   "<Use System Driver>"
+   )
+MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_CRASHED,
    "Crashed last run, using System"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_NOT_USED,
+   "Not used: %s"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE,
@@ -7717,6 +7753,26 @@ MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE,
    "%s is used again at the next normal start"
    )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_FROM,
+   "From %s"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD,
+   "Use another Vulkan driver: pick its .json, from share/vulkan/icd.d.\nOnly use drivers from a source you trust. Applies the next time Vulkan starts.\nStart: system driver. One run without it: --vulkan-driver=system"
+   )
+#if defined(_WIN32)
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD_WINDOWS,
+   "Use another Vulkan driver: pick its .json, usually beside its .dll.\nOnly use drivers from a source you trust. Applies the next time Vulkan starts.\nStart: system driver. One run without it: --vulkan-driver=system"
+   )
+#endif
+#if defined(__APPLE__)
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD_MACOS,
+   "Use another Vulkan driver: pick its .json, from Homebrew's etc/vulkan/icd.d, a MoltenVK release or the Vulkan SDK.\nOnly use drivers from a source you trust. Applies the next time Vulkan starts.\nStart: system driver. One run without it: open -a RetroArch --args --vulkan-driver=system"
+   )
+#endif
 /* GENERATED REGION: HDR toggle group, stereo 3D & screens group and headset group (see settings_def_video_hdr_toggles.h, settings_def_video_stereo.h and settings_def_video_headset.h). */
 #define SETTINGS_DEF_STRINGS_PASS
 #define S_BOOL(f, T, n, d, sd, df, c, us, sub) \
@@ -7939,7 +7995,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE_ANDROID,
-   "Let game screens and the menu use other displays. Off keeps everything in one window."
+   "Let game screens and the menu use other displays. Off keeps everything in one window. With HDR on, Android may leave a second screen dimmer; raise its brightness to match."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS,
@@ -15185,7 +15241,15 @@ MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us) \
 MSG_HASH(MENU_ENUM_SUBLABEL_##T, sub)
 #define S_FLOAT_NS(f, T, n, d, rnd, sd, df, c, mn, mx, st, ok, rp, us) \
 MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
+#define S_STRING(f, T, n, d, sd, c, ok, rp, sta, sel, lf, rt, ui, us, sub) \
+MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us) \
+MSG_HASH(MENU_ENUM_SUBLABEL_##T, sub)
+#define S_DIR(f, T, n, d, el, sd, c, sta, us, sub) \
+MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us) \
+MSG_HASH(MENU_ENUM_SUBLABEL_##T, sub)
 #include "../settings/settings_def_recording_video.h"
+#undef S_STRING
+#undef S_DIR
 #undef S_BOOL
 #undef S_BOOL_NS
 #undef S_UINT
@@ -23775,7 +23839,14 @@ MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us) \
 MSG_HASH(MENU_ENUM_SUBLABEL_##T, sub)
 #define S_FLOAT_NS(f, T, n, d, rnd, sd, df, c, mn, mx, st, ok, rp, us) \
 MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
+#define S_STRING(f, T, n, d, sd, c, ok, rp, sta, sel, lf, rt, ui, us, sub) \
+MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us) \
+MSG_HASH(MENU_ENUM_SUBLABEL_##T, sub)
+#define S_STRING_NS(f, T, n, d, sd, c, ok, rp, sta, sel, lf, rt, ui, us) \
+MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
 #include "../settings/settings_def_privacy_camera.h"
+#undef S_STRING
+#undef S_STRING_NS
 #undef S_BOOL
 #undef S_BOOL_NS
 #undef S_UINT
@@ -25891,6 +25962,17 @@ MSG_HASH(
    "Cheat File (Append)"
    )
 
+/* Quick Menu > Cheats > Load Cheat File (Replace) and (Append) */
+
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CHEAT_FILES_USER,
+   "User Cheats"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CHEAT_FILES_DOWNLOADED,
+   "Downloaded Cheats"
+   )
+
 /* Quick Menu > Cheats > Cheat Details */
 
 MSG_HASH(
@@ -26026,7 +26108,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_DISK_INDEX,
-   "Choose current disc from list of available images. Virtual disc tray can stay closed."
+   "Choose a disc from the available images. With the tray open, insert it after selecting. With Auto Insert Selected Disc disabled, eject the disc first."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_DISK_TRAY_EJECT,
@@ -26043,6 +26125,14 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,
    "Close virtual disc tray."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_DISK_INSERT_PENDING,
+   "Resume to Insert Disc"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_DISK_INSERT_PENDING,
+   "Resume content to complete the automatic disc change."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_DISK_IMAGE_APPEND,
@@ -26226,6 +26316,14 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_HELP_VIDEO_SHADER_SCALE_PASS,
    "Scale for this pass. The scale factor accumulates, i.e. 2x for first pass and 2x for second pass will give you a 4x total scale.\nIf there is a scale factor for last pass, the result is stretched to screen with the default filter, depending on Bilinear Filtering setting under Video settings.\nIf 'Default' is set, either 1x scale or stretch to fullscreen will be used depending if it's not the last pass or not."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_RES_PASS,
+   "Use Simulated Res"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_RES_PASS,
+   "Use the configured simulated input resolution for this pass's SourceSize."
    )
 
 MSG_HASH(
@@ -27733,6 +27831,14 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_TIMEDATE_HM_AMPM,
    "HH:MM (AM/PM)"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   "Automatic"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
+   "Manual"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_TIMEDATE_AGO,
@@ -31137,6 +31243,10 @@ MSG_HASH(
    "Evergarden"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_OMARCHY,
+   "Omarchy"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_OZONE_COLOR_THEME_SOLARIZED_DARK,
    "Solarized Dark"
    )
@@ -31754,6 +31864,22 @@ MSG_HASH(
    "Log"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS,
+   "Shortcuts"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_REMOVE,
+   "Remove from Shortcuts"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_ADD,
+   "Add to Shortcuts"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_PIN,
+   "Pin to Shortcuts"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_ITEMS_COUNT,
    "%1 items"
    )
@@ -32092,6 +32218,146 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    "Reset All"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOAD,
+   "Download"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_DATE,
+   "Date"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
+   "Cores"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_FILE_NAME,
+   "File Name"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_NO_ENTRIES,
+   "No entries available."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_NO_FILES,
+   "No files available."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOADED,
+   "Downloaded: %1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOAD_FAILED,
+   "Download failed: %1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORE_LIST_INIT_FAILED,
+   "Failed to initialise the core list."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORE_LIST_START_FAILED,
+   "Failed to start the core list download."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORE_LIST_FAILED,
+   "The core list could not be retrieved."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_CONTENT_LIST_FAILED,
+   "Failed to request the content list."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_SYSTEM_FILES_LIST_FAILED,
+   "Failed to request the system files list."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOAD_START_FAILED,
+   "Failed to start the download."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_UPDATER_NO_BUILDBOT_URL,
+   "The buildbot assets URL is not configured."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_BACKUP_CONFIRM,
+   "Are you sure you want to delete this backup?\n\n%1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_FILE_CONFIRM,
+   "Are you sure you want to delete this file?\n\n%1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_FOLDER_CONFIRM,
+   "Are you sure you want to delete this folder and all of its contents?\n\n%1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_FILE_FAILED,
+   "Failed to delete file:\n%1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_FOLDER_FAILED,
+   "Failed to delete folder:\n%1"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_BACKUP_DONE,
+   "Backup deleted successfully."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_FILE_DONE,
+   "File deleted successfully."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_DELETE_FOLDER_DONE,
+   "Folder deleted successfully."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_FILE_SIZE,
+   "Size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
+   "Type"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_FILE_DATE_MODIFIED,
+   "Date Modified"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_FILE_PATH,
+   "Path"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_WHATS_THIS,
+   "What's This?"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
+   "Default"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG,
+   "Analog"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT,
+   "Press a controller button"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT_TIP,
+   "Click, then press the controller button that gives this input."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING,
+   "No inputs to map for this device type."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DEVICE_ON_PORT,
+   "%s on port %u"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_DEVICE_ON_PORT,
+   "No controller on port %u"
    )
 
 /* Unsorted */
@@ -34042,6 +34308,42 @@ MSG_HASH(
    "Core not loaded: RetroArch is still checking the installed cores. Try again in a moment."
    )
 MSG_HASH(
+   MSG_CORE_TRUST_FORGOTTEN,
+   "Core no longer trusted: RetroArch checks it the next time it loads."
+   )
+MSG_HASH(
+   MSG_CORE_LOAD_TRUST_CANT_SAVE,
+   "Core trusted for this session only: RetroArch can't save its trusted cores list."
+   )
+MSG_HASH(
+   MSG_CORE_TRUST_SAVE_FAILED,
+   "RetroArch couldn't save its trusted cores list: changes to trusted cores this session won't be kept."
+   )
+MSG_HASH(
+   MSG_CORE_TRUST_FORGOTTEN_CANT_SAVE,
+   "Core no longer trusted for this session only: RetroArch can't save its trusted cores list."
+   )
+MSG_HASH(
+   MSG_CORE_TRUST_NEWER,
+   "This can't be changed now: a newer version of RetroArch saved its list of trusted cores."
+   )
+MSG_HASH(
+   MSG_CORE_WARNING_STORE_UNREADABLE,
+   "RetroArch couldn't read its trusted cores list, so cores you trusted before will ask again."
+   )
+MSG_HASH(
+   MSG_CORE_WARNING_STORE_NEWER,
+   "A newer version of RetroArch saved its trusted cores list, so cores you trusted before will ask again."
+   )
+MSG_HASH(
+   MSG_CORE_INSTALL_TRUST_LIST_FULL,
+   "Core installed, but the trusted cores list is full, so RetroArch will ask again when the core loads."
+   )
+MSG_HASH(
+   MSG_CORE_INSTALL_TRUST_CANT_SAVE,
+   "Core installed and trusted for this session only: RetroArch can't save its trusted cores list."
+   )
+MSG_HASH(
    MSG_TO,
    "to"
    )
@@ -34278,6 +34580,18 @@ MSG_HASH(
    "Game remap file loaded."
    )
 MSG_HASH(
+   MSG_CAMERA_PREVIEW_DISALLOWED,
+   "Camera access is off. Turn on Allow Camera to see the preview."
+   )
+MSG_HASH(
+   MSG_CAMERA_PREVIEW_FAILED,
+   "The camera could not be opened."
+   )
+MSG_HASH(
+   MSG_CAMERA_PREVIEW_CORE_IDLE,
+   "The running core holds the camera but has not started it."
+   )
+MSG_HASH(
    MSG_DIRECTORY_REMAP_FILE_LOADED,
    "Content directory remap file loaded."
    )
@@ -34440,6 +34754,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_DISK_CLOSED,
    "Closed virtual disc tray."
+   )
+MSG_HASH(
+   MSG_DISK_EJECT_BEFORE_SELECTING,
+   "Eject the disc before selecting another one."
    )
 MSG_HASH(
    MSG_VIRTUAL_DISK_TRAY_CLOSE,
@@ -34642,12 +34960,8 @@ MSG_HASH(
    "Custom Vulkan driver crashed before and is off for this core. Pick it again to retry."
    )
 MSG_HASH(
-   MSG_VULKAN_CUSTOM_DRIVER_INVALID,
-   "Custom Vulkan driver package is not usable. Using the system driver."
-   )
-MSG_HASH(
    MSG_VULKAN_CUSTOM_DRIVER_UNSUPPORTED,
-   "Custom Vulkan drivers need an Adreno GPU and Android 9. Using the system driver."
+   "Custom Vulkan drivers need Android 9 or newer. Using the system driver."
    )
 MSG_HASH(
    MSG_VULKAN_CUSTOM_DRIVER_RESTART,
@@ -34660,6 +34974,66 @@ MSG_HASH(
 MSG_HASH(
    MSG_VULKAN_CUSTOM_DRIVER_UNTRUSTED,
    "Custom Vulkan driver was not picked in the menu or has changed. Pick it again to use it."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_INVALID_ICD,
+   "Custom Vulkan driver .json is not usable. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_UNSUPPORTED_LOADER,
+   "Custom Vulkan drivers need Vulkan loader 1.3.235 or newer. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_XR_UNSUPPORTED,
+   "The headset runtime can't use the custom Vulkan driver. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_MISSING_FEATURES,
+   "Custom Vulkan driver lacks features RetroArch needs. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_QUARANTINED,
+   "macOS quarantined the custom Vulkan driver; the log says how to clear it. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_SDL3_UNSUPPORTED,
+   "The SDL3 context driver can't use a custom Vulkan driver on macOS. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_NOT_USED,
+   "Custom Vulkan driver not used: %s. Using the system driver."
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_PACKAGE,
+   "bad package (%s)"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_LIBRARY,
+   "library did not load (%s)"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_NO_GPU,
+   "it found no GPU it supports"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_NO_GPU_ADRENO,
+   "it found no GPU it supports (this device has an Adreno GPU)"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_NO_GPU_MALI,
+   "it found no GPU it supports (this device has a Mali GPU)"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_LOADER,
+   "the system Vulkan loader did not use it"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_START,
+   "it failed to start (%s)"
+   )
+MSG_HASH(
+   MSG_VULKAN_CUSTOM_DRIVER_WHY_FAILED,
+   "it failed to start"
    )
 MSG_HASH(
    MSG_RESAMPLER_QUALITY_LOWEST,
@@ -40093,4 +40467,34 @@ MSG_HASH(
 MSG_HASH(
    MSG_CORE_FIRMWARE_SUPPLY_MANUALLY,
    "This firmware must be supplied manually."
+   )
+
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES,
+   "PyroWave Devices"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PYROWAVE_SEND,
+   "Send to"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PYROWAVE_ACCEPT,
+   "Accept Incoming PyroWave Stream"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PYROWAVE_DECLINE,
+   "Decline Incoming PyroWave Stream"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PYROWAVE_STOP,
+   "Stop PyroWave Streaming"
+   )
+MSG_HASH(
+   MSG_PYROWAVE_INCOMING,
+   "Incoming PyroWave stream request. Open Settings > Recording to accept or decline."
+   )
+
+MSG_HASH(
+   MSG_PYROWAVE_SHADERS_MISSING,
+   "PyroWave shaders are missing. Set the PyroWave Shader Directory in Settings > Recording."
    )

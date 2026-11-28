@@ -58,6 +58,9 @@
 
 #define MEASURE_FRAME_TIME_SAMPLES_COUNT (2 * 1024)
 
+/* Room for the window title, terminator included */
+#define VIDEO_WINDOW_TITLE_LEN            512
+
 #define VIDEO_SHADER_STOCK_BLEND          (GFX_MAX_SHADERS - 1)
 #define VIDEO_SHADER_STOCK_HDR            (GFX_MAX_SHADERS - 8)
 #define VIDEO_SHADER_STOCK_NOBLEND_HDR    (GFX_MAX_SHADERS - 9)
@@ -349,6 +352,10 @@ typedef struct shader_backend
 
    /* Human readable string. */
    const char *ident;
+   /* A borrowed preset drawing a viewer: zero restores core semantics. */
+   void (*set_media_source)(void *shader_data, unsigned dims);
+   /* Select precompiled viewer programs and upload sampling colour rows. */
+   bool (*set_media_colour)(void *shader_data, const float *rows);
 } shader_backend_t;
 
 typedef struct video_shader_ctx_params
@@ -552,6 +559,7 @@ typedef struct video_frame_menu_settings
    int      xmb_title_margin;
    int      xmb_title_margin_horizontal_offset;
    uint32_t flags; /* enum video_frame_menu_flags */
+   bool     backdrop_blur;
    /* Derived: whether path_menu_xmb_font is the FILE_PATH_UNKNOWN
     * placeholder, i.e. no custom menu font is configured. The path
     * itself stays out of the per-frame snapshot; the one frame-path
@@ -695,6 +703,9 @@ typedef struct video_frame_info
    bool video_wiiu_prefer_drc;
 #endif
    bool widgets_active;
+   /* The widgets are off and their pass draws only the camera's
+    * picture-in-picture (widgets_active is set for it) */
+   bool camera_pip_only;
    /* gfx_widgets_visible() for this frame, answered once on the thread
     * that draws the widgets: whether the frame carries any of them */
    bool widgets_visible;
@@ -776,6 +787,8 @@ typedef struct video_frame_info
    float hdr_menu_nits;
    float hdr_paper_white_nits;
    float hdr_max_nits;
+   /* Use Display Peak: a screen window's display gives its own */
+   bool hdr_use_display_peak;
    bool overlay_behind_menu;
    bool scan_subframes;
    bool shader_active;
@@ -790,6 +803,7 @@ typedef struct video_frame_info
    bool recording_gpu_pending;
    bool recording_gpu_capture;
    bool recording_pyrowave;
+   bool recording_pyrowave_full_output;
    bool recording_pyrowave_receive;
    bool recording_pyrowave_clock_valid;
    /* Record Game Only: the driver reads the recording's frame back
@@ -1108,7 +1122,7 @@ typedef struct video_device_info
    void *instance;
    void *physical_device;
    void *device;
-   /* Vulkan or D3D12 render queue, borrowed with the device. */
+   /* Vulkan/D3D12 render queue, or D3D11 immediate context; borrowed. */
    void *queue;
    /* Existing Vulkan queue serialization; cold render-owner jobs only. */
    void *queue_lock;
@@ -1162,10 +1176,20 @@ typedef struct video_frame_import
    unsigned crop_x, crop_y;
    /* The producer's, for a consumer that will not have the frame read
     * after all: signals @done in the driver's place. The driver never
-    * calls it. NULL: nothing to do. */
+    * calls it for a GPU frame. NULL: nothing to do. */
    void (*abandon)(void *owner, uint64_t done, uint64_t done_value);
    void *owner;
+   /* A frame in memory (@planar.planes[0] set, @image 0): 8-bit 4:2:0
+    * planes the producer lends, @planar.yuv its colour space. Only
+    * import_movie_frame takes one, from a driver listing
+    * IMAGE_PIXFMT_I420 in video_device_info_t::import_formats; @abandon
+    * is the planes' release, which that driver calls once its upload
+    * has copied them, when it returns DONE - for any other answer the
+    * caller releases or retries them, as it would a GPU frame. */
+   struct texture_planar planar;
 } video_frame_import_t;
+
+#define VIDEO_FRAME_IMPORT_IS_CPU(f) ((f)->planar.planes[0] != NULL)
 
 /* A mapping is valid until frame() consumes it; renew on the driver thread. */
 typedef struct video_frame_memory
@@ -1522,6 +1546,13 @@ typedef struct video_poke_interface
     * compositor. Called after a frame, on its thread. A driver that
     * cannot tell leaves it NULL. */
    bool (*present_immediate)(void *data);
+
+   /* The core's context_destroy has run and its library closes next:
+    * the driver lets go of whatever it holds of the core's, calling
+    * any teardown callback of the core's now, while its code is still
+    * loaded. The driver may present on, as after hw_context_destroying.
+    * The main thread calls it, or waits while the video thread runs it. */
+   void (*hw_context_destroyed)(void *data);
 } video_poke_interface_t;
 
 /* dims is the frame's size, VIDEO_SCALE_PACK'd; msg is for showing a
@@ -1975,6 +2006,16 @@ typedef struct
    uintptr_t display_userdata;
    uintptr_t display;
    uintptr_t window;
+   /* The window title's lengths; see window_title_slot_buf */
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+   /* Written with each slot, before its publish */
+   size_t window_title_slot_len[3];
+#else
+   size_t window_title_len;
+#ifdef HAVE_THREADS
+   size_t window_title_lent_len;
+#endif
+#endif
 
    /* VIDEO_FLAG_* bits. Atomic: read with relaxed loads anywhere,
     * modified only through video_driver_modify_disp_flags(), whose
@@ -2062,6 +2103,18 @@ typedef struct
     * axis, clamped, since a viewport past 65535 is beyond what any
     * driver here allocates. */
    unsigned scale_dims;
+   /* The window title's words; see window_title_slot_buf */
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+   retro_atomic_int_t window_title_slot;
+   /* Producer-owned (main thread): the slot the next publish fills,
+    * and the slot the previous publish used. */
+   unsigned window_title_next_slot;
+   unsigned window_title_last_slot;
+   /* Consumer-owned: (slot + 1) of the lend, or 0 */
+   int window_title_held;
+#else
+   retro_atomic_int_t window_title_update;
+#endif
    /* Microseconds between the last two frames handed to the video
     * driver, for the shader chains' FrameTimeDelta. Written once per
     * frame in video_driver_frame() from the reading that path already
@@ -2102,40 +2155,40 @@ typedef struct
    gfx_ctx_flags_t deferred_flag_data;          /* uint32_t alignment */
 
    char cli_shader_path[PATH_MAX_LENGTH];
-   char window_title[512];
-   char window_title_prev[512];
+   char window_title_prev[VIDEO_WINDOW_TITLE_LEN];
    /* A new window title waits for the thread that draws. Where the
     * atomics have an exchange (RETRO_ATOMIC_HAS_PTR marks the same
     * backends that carry it) it crosses through a three-slot buffer
-    * published by index, so the frame path allocates nothing.
-    * window_title_slot holds (slot + 1), or 0 for empty. The main
-    * thread fills a free slot and publishes it with an exchange;
-    * video_driver_get_window_title() exchanges the word back to 0
-    * and copies the slot out. Three slots make the protocol correct
+    * published by index, so the frame path allocates and copies
+    * nothing. window_title_slot holds (slot + 1), or 0 for empty. The
+    * main thread assembles the title straight into a free slot and
+    * publishes it with an exchange;
+    * video_driver_lend_window_title() exchanges the word back to 0
+    * and lends the slot itself. Three slots make the protocol correct
     * without any timing assumption: at any moment at most one slot
-    * is published and at most one is held by a consumer mid-copy
-    * (the consumer takes sequentially, so it holds only the slot it
-    * exchanged out last). The producer's exchange tells it which is
-    * which - a nonzero return is the untaken previous publish (the
-    * consumer cannot be holding it, so it is free to reuse); a zero
-    * return means the consumer took the previous publish and may
-    * still be copying it, so the producer writes the remaining
-    * third slot. The held slot is therefore never rewritten, no
-    * matter how long the copy stalls. One word flips per publish and
-    * per take, no allocation, no lock; window_title is main-thread
-    * scratch. On the one backend without the exchange the old
-    * protocol stands: window_title is shared, rewritten and copied
-    * under display_lock, with window_title_update as the pending bit
-    * read first so a frame with no new title takes no lock. */
+    * is published and at most one is held by the consumer (it holds
+    * only the slot it exchanged out last, until it takes again). The
+    * producer's exchange tells it which is which - a nonzero return
+    * is the untaken previous publish (the consumer cannot be holding
+    * it, so it is free to reuse); a zero return means the consumer
+    * took the previous publish and still holds that slot, so the
+    * producer writes the remaining third. The held slot is therefore
+    * never rewritten, however long the consumer keeps the lend. One
+    * word flips per publish and per take, no allocation, no lock.
+    * On the one backend without the exchange the lock protocol
+    * stands: window_title is shared and rewritten under display_lock,
+    * window_title_update is the pending bit read first so a frame
+    * with no new title takes no lock, and the consumer copies it
+    * into window_title_lent, which it owns. Without threads one
+    * thread builds and draws, and window_title is lent directly. */
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
-   char window_title_slot_buf[3][512];
-   retro_atomic_int_t window_title_slot;
-   /* Producer-owned (main thread): the slot the next publish fills,
-    * and the slot the previous publish used. */
-   unsigned window_title_next_slot;
-   unsigned window_title_last_slot;
+   char window_title_slot_buf[3][VIDEO_WINDOW_TITLE_LEN];
+#else
+   char window_title[VIDEO_WINDOW_TITLE_LEN];
+#ifdef HAVE_THREADS
+   char window_title_lent[VIDEO_WINDOW_TITLE_LEN];
 #endif
-   retro_atomic_int_t window_title_update;
+#endif
    char gpu_api_version_string[128];
    char title_buf[64];
    char cached_driver_id[32];
@@ -2928,8 +2981,17 @@ void *video_driver_get_menu_framebuffer(unsigned dims, bool rgb32,
  * REFUSED under the thread wrapper, which takes imports as nodes
  * (VIDEO_THREAD_ASYNC_IMPORT). Main thread. */
 bool video_driver_get_device(video_device_info_t *info);
+
+#ifdef HAVE_GFX_WIDGETS
+/* Whether the video driver draws a widget pass, whether or not the
+ * widgets are on: the camera's picture-in-picture is drawn in it. */
+bool video_driver_widgets_supported(void);
+#endif
 struct video_hw_frame;
 bool video_driver_movie_refresh(void *user, const struct video_hw_frame *frame);
+/* The same for a frame in memory (video_hw_frame_t::planes): NULL asks
+ * whether the driver takes such frames now. */
+bool video_driver_movie_planes(void *user, const struct video_hw_frame *frame);
 void video_driver_movie_clear(void);
 
 enum video_texture_update video_driver_texture_import(uintptr_t *id,
@@ -2997,7 +3059,11 @@ void video_driver_cache_context_ack_clear(void);
 
 void video_driver_reinit(int flags);
 
-size_t video_driver_get_window_title(char *s, size_t len);
+/* Lends the window title published since the last call, or with
+ * @held the one lent last when none is new; NULL when there is none.
+ * Called by the thread that draws only. The string stays valid until
+ * that thread's next call, and @len (may be NULL) is its length. */
+const char *video_driver_lend_window_title(size_t *len, bool held);
 
 bool *video_driver_get_threaded(void);
 

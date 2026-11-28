@@ -140,7 +140,9 @@ static const struct
    char s_314539a4[34];
    char s_8fc168f0[22];
    char s_213c44cf[32];
+   char s_4f4b0d00[24];
    char s_502f623c[28];
+   char s_223dfc81[28];
    char s_40e7aacd[11];
    char s_870cb022[99];
    char s_8fa5e6c4[58];
@@ -623,6 +625,7 @@ static const struct
    char s_66df5c89[38];
    char s_ca981b76[25];
    char s_0d299e52[17];
+   char s_5502abed[29];
    char s_6d025795[15];
    char s_3181d160[36];
    char s_9433fa60[30];
@@ -636,6 +639,7 @@ static const struct
    char s_0d7321f6[17];
    char s_9cfaa012[41];
    char s_39b2f935[39];
+   char s_3794f2cd[11];
    char s_6d059c18[23];
    char s_99d648f2[23];
    char s_dc2e5316[26];
@@ -892,6 +896,7 @@ static const struct
    char s_579c3ea7[41];
    char s_cc7bf1b9[20];
    char s_b300fc03[32];
+   char s_714b59b6[23];
    char s_ccf131c5[43];
    char s_e5124bba[14];
    char s_875bc33e[19];
@@ -1859,6 +1864,9 @@ static const struct
    "\316\232\317\201\317\205\317\206\316\256 \316\234\316\275\316\256\316\274\316\267",
    "\316\225\317\200\316\257\317\204\317\201\316\265\317\210\316\267 \316\232\316\254\316\274\316"
    "\265\317\201\316\261\317\202",
+   "\316\243\317\205\317\203\316\272\316\265\317\205\316\256 \316\211\317\207\316\277\317\205",
+   "\316\237\316\264\316\267\316\263\317\214\317\202 \316\232\316\254\316\274\316\265\317\201\316"
+   "\261\317\202",
    "\316\237\316\264\316\267\316\263\317\214\317\202 \316\232\316\254\316\274\316\265\317\201\316"
    "\261\317\202",
    "\316\221\317\200\316\254\317\204\316\267",
@@ -2749,6 +2757,8 @@ static const struct
    "\204\316\265\316\257\317\204\316\261\316\271:",
    "\316\231\316\264\316\271\317\211\317\204\316\271\316\272\317\214\317\204\316\267\317\204\316\261",
    "\316\225\317\206\316\261\317\201\316\274\316\277\316\263\316\256",
+   "\316\240\317\201\316\277\316\272\316\261\316\270\316\277\317\201\316\271\317\203\316\274\316\255"
+   "\316\275\316\277",
    "\316\240\317\205\317\201\316\256\316\275\316\261\317\202",
    "\316\240\316\273\316\267\317\201\316\277\317\206\316\277\317\201\316\257\316\265\317\202 \316"
    "\240\317\205\317\201\316\256\316\275\316\261",
@@ -2773,6 +2783,7 @@ static const struct
    "\205\317\200\316\254\317\201\317\207\316\265\316\271.",
    "\316\244\316\277 \316\261\317\201\317\207\316\265\316\257\316\277 \316\265\316\257\316\275\316"
    "\261\316\271 \316\272\316\265\316\275\317\214.",
+   "\316\244\317\215\317\200\316\277\317\202",
    "\316\240\316\273\316\267\317\201\316\277\317\206\316\277\317\201\316\257\316\265\317\202",
    "\316\240\316\273\316\267\317\201\316\277\317\206\316\277\317\201\316\257\316\265\317\202",
    "%1 \316\261\316\275\317\204\316\271\316\272\316\265\316\257\316\274\316\265\316\275\316\261",
@@ -3180,6 +3191,7 @@ static const struct
    "\316\234\316\234-\316\227\316\227 \316\251\316\251:\316\233\316\233",
    "\316\234\316\234-\316\227\316\227 \316\251\316\251:\316\233\316\233 (\316\240\316\234/\316\234"
    "\316\234)",
+   "\316\247\316\265\316\271\317\201\316\277\316\272\316\257\316\275\316\267\317\204\316\277",
    "\316\243\317\204\317\205\316\273 \316\267\316\274\316\265\317\201\316\277\316\274\316\267\316"
    "\275\316\257\316\261\317\202 / \317\216\317\201\316\261\317\202",
    "\316\247\316\247\316\247\316\247-\316\234\316\234",
@@ -4759,7 +4771,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_el_blob_check[
-      (sizeof(msg_hash_el_blob) == (68486u
+      (sizeof(msg_hash_el_blob) == (68601u
 #ifdef HAVE_LAKKA
        + 35u
 #endif
@@ -4986,7 +4998,9 @@ static const msg_hash_id_t msg_hash_el_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_LOAD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_TOGGLE,
@@ -5469,6 +5483,7 @@ static const msg_hash_id_t msg_hash_el_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRESENT_REQUIRED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRIVACY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_INFO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS,
@@ -5482,6 +5497,7 @@ static const msg_hash_id_t msg_hash_el_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_DOES_NOT_EXIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_INFO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ITEMS_COUNT,
@@ -5738,6 +5754,7 @@ static const msg_hash_id_t msg_hash_el_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,

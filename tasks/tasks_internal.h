@@ -116,6 +116,12 @@ typedef struct
 void *task_push_http_transfer(const char *url, bool mute, const char *type,
       retro_task_callback_t cb, void *userdata);
 
+/* Like task_push_http_transfer, with request body and extra headers;
+ * a 3xx reply is returned to @cb as-is rather than followed. */
+void *task_push_http_transfer_no_redirect(const char *url,
+      const char *method, const char *data, const char *headers, bool mute,
+      retro_task_callback_t cb, void *userdata);
+
 void *task_push_http_transfer_with_user_agent(const char *url, bool mute, const char *type,
       const char *user_agent, retro_task_callback_t cb, void *userdata);
 
@@ -275,6 +281,21 @@ bool task_push_core_restore(const char *backup_path,
 
 bool task_push_pl_manager_reset_cores(const playlist_config_t *playlist_config);
 bool task_push_pl_manager_clean_playlist(const playlist_config_t *playlist_config);
+
+/* Matches the playlist's entries to the thumbnails on disk, once a
+ * session, through <playlist>.lpl.thumbs. Main thread. @playlist is the
+ * caller's loaded copy, or NULL; history and favourites read core info
+ * from it for entries without a db_name. Nothing of it is kept. */
+bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
+      playlist_t *playlist, const char *dir_thumbnails,
+      const char *dir_database, bool allow_non_png, bool other_regions);
+/* An on-demand download saved under another name than the label:
+ * shown for the entry only if it matches it under @other_regions,
+ * while the store still matches under that rule. Main thread. */
+bool task_pl_thumbnail_match_note_download(const char *playlist_path,
+      const char *content_path, const char *label, const char *system,
+      unsigned type, const char *file_name, bool allow_non_png,
+      bool other_regions);
 
 /* downscale_cap: if non-zero, the decoded image is capped to this many
  * pixels on its longest side before upload, preserving aspect ratio.
@@ -506,6 +527,43 @@ void *task_push_decompress(
       void *frontend_userdata,
       bool mute);
 
+/* As task_push_decompress(), and members whose file is unchanged since
+ * the last extraction of this archive into @target_dir are not rewritten.
+ * Only for a .zip or .apk: any other source is extracted in full. */
+void *task_push_decompress_skip_unchanged(
+      const char *source_file,
+      const char *target_dir,
+      const char *target_file,
+      const char *subdir,
+      const char *valid_ext,
+      retro_task_callback_t cb,
+      void *user_data,
+      void *frontend_userdata,
+      bool mute);
+
+typedef struct decompress_manifest decompress_manifest_t;
+
+/* Only builds the path "<target_dir>/.<basename of archive_path>.crc": no I/O.
+ * NULL on an empty argument or no memory. */
+decompress_manifest_t *decompress_manifest_new(const char *target_dir,
+      const char *archive_path);
+/* NULL is fine; writes nothing */
+void decompress_manifest_free(decompress_manifest_t *m);
+
+/* True when a line has @name, @size and @crc and path_get_mtime(@path)
+ * now returns the line's mtime, or a value 1 second either side of it. */
+bool decompress_manifest_unchanged(decompress_manifest_t *m, const char *name,
+      const char *path, uint64_t size, uint32_t crc);
+/* The member now being written to @path; it has no line yet. */
+void decompress_manifest_begin(decompress_manifest_t *m, const char *name,
+      const char *path, uint64_t size, uint32_t crc);
+/* The walk stopped on a member that failed after it started: that
+ * member gets no line, and a later save is not clean. */
+void decompress_manifest_abort(decompress_manifest_t *m);
+/* @clean: the walk reached its end without an error.  False only when
+ * a write was needed and failed. */
+bool decompress_manifest_save(decompress_manifest_t *m, bool clean);
+
 void task_file_load_handler(retro_task_t *task);
 
 bool take_screenshot(
@@ -552,7 +610,7 @@ bool event_load_save_files(bool is_sram_load_disabled);
 bool content_savefile_is_live(const char *path);
 
 bool event_save_files(bool sram_used, bool compress_files,
-      const char *path_cheat_database);
+      const char *path_cheat_database, const char *path_cheat_user);
 
 void path_init_savefile_rtc(const char *savefile_path);
 

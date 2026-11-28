@@ -47,7 +47,8 @@
 #include "drivers/record_vulkan.h"
 #ifdef HAVE_PYROWAVE
 #include "drivers/record_pyrowave.h"
-#include "../cores/libretro-pyrowave/pyrowave_core.h"
+#include "../record/record_pyrowave_receiver.h"
+#include "record_pyrowave_lan.h"
 #endif
 
 static recording_state_t recording_state = {0};
@@ -93,10 +94,11 @@ const record_driver_t *record_drivers[] = {
 
 void recording_gpu_frame_info(struct video_frame_info *info,bool capture)
 {
+   info->recording_pyrowave_full_output = false;
    info->recording_pyrowave_receive = false;
    info->recording_pyrowave_clock_valid = false;
 #ifdef HAVE_PYROWAVE
-   if (libretro_pyrowave_frame_info(info, capture)) return;
+   if (record_pyrowave_receiver_frame_info(info, capture)) return;
    if (record_pyrowave_frame_info(info, capture))
       return;
 #else
@@ -118,7 +120,7 @@ void recording_gpu_poll(void)
 {
 #ifdef HAVE_PYROWAVE
    record_pyrowave_poll();
-   libretro_pyrowave_poll();
+   record_pyrowave_receiver_poll();
 #endif
    if (recording_state.start_pending)
    {
@@ -133,6 +135,9 @@ void recording_gpu_poll(void)
    record_vulkan_poll();
 #endif
    recording_gpu_reinit_poll();
+#ifdef HAVE_PYROWAVE
+   record_pyrowave_lan_poll((uint64_t)runloop_state_get_ptr()->iter_time / 1000);
+#endif
 }
 void recording_start_frame(void)
 {
@@ -155,8 +160,12 @@ void recording_start_frame(void)
 void recording_gpu_stop(void)
 {
 #ifdef HAVE_PYROWAVE
-   record_pyrowave_stop();
-   libretro_pyrowave_stop();
+   if (runloop_state_get_ptr()->quit_pending || !record_pyrowave_frontend_pause())
+   {
+      record_pyrowave_lan_stop();
+      record_pyrowave_stop();
+   }
+   record_pyrowave_receiver_stop();
 #endif
    record_nvenc_stop();
    record_metal_stop();
@@ -168,7 +177,7 @@ void recording_gpu_stop(void)
 bool recording_gpu_pending(void)
 {
 #ifdef HAVE_PYROWAVE
-   if (record_pyrowave_pending() || libretro_pyrowave_pending())
+   if (record_pyrowave_pending() || record_pyrowave_receiver_pending())
       return true;
 #endif
 #ifdef HAVE_RECORD_VULKAN
@@ -181,7 +190,7 @@ bool recording_gpu_pending(void)
 bool recording_gpu_reset_pending(void)
 {
 #ifdef HAVE_PYROWAVE
-   if (record_pyrowave_pending() || libretro_pyrowave_pending())
+   if (record_pyrowave_reset_pending() || record_pyrowave_receiver_pending())
       return true;
 #endif
 #ifdef HAVE_RECORD_VULKAN
@@ -294,12 +303,28 @@ bool recording_driver_streaming_mode_supported(const char *ident, unsigned mode)
    return true;
 }
 
+static const char *recording_capture_driver(const char *ident)
+{
+#if defined(HAVE_RECORD_NVENC) && defined(HAVE_RECORD_VULKAN)
+   if (string_is_equal(ident, "nvenc"))
+   {
+      video_device_info_t device;
+      if (video_driver_get_device(&device)
+            && device.api == VIDEO_DEVICE_VULKAN
+            && (device.recording_caps & VIDEO_DEVICE_CAP_VULKAN_ENCODE)
+            && device.recording)
+         return "vulkan";
+   }
+#endif
+   return ident;
+}
+
 static void find_record_driver(void)
 {
    settings_t *settings = config_get_ptr();
    int i                = (int)driver_find_index(
          "record_driver",
-         settings->arrays.record_driver);
+         recording_capture_driver(settings->arrays.record_driver));
 
    if (i >= 0)
       recording_state.driver = (const record_driver_t*)record_drivers[i];
@@ -340,7 +365,11 @@ static void find_record_driver(void)
 static bool record_driver_init(
       const struct record_params *params)
 {
-   find_record_driver();
+#ifdef HAVE_PYROWAVE
+   if (record_pyrowave_lan_sending()) recording_state.driver = &record_pyrowave;
+   else
+#endif
+      find_record_driver();
    if (!recording_state.driver)
       return false;
 
@@ -438,21 +467,38 @@ bool recording_init(void)
       video_driver_pix_fmt              = video_st->pix_fmt;
    recording_state_t *recording_st      = &recording_state;
    bool recording_enable                = recording_st->enable;
-   bool nvenc_native = string_is_equal(settings->arrays.record_driver,"nvenc");
-   bool metal_native = string_is_equal(settings->arrays.record_driver,"metal");
-   bool mc_native = string_is_equal(settings->arrays.record_driver,"mediacodec");
-   bool vk_native = string_is_equal(settings->arrays.record_driver, "vulkan");
-   bool pyrowave_native = string_is_equal(settings->arrays.record_driver, "pyrowave");
+#ifdef HAVE_PYROWAVE
+   const char *lan_target = record_pyrowave_lan_target();
+#else
+   const char *lan_target = NULL;
+#endif
+   const char *capture_driver = lan_target ? "pyrowave"
+      : recording_capture_driver(settings->arrays.record_driver);
+   bool nvenc_native = string_is_equal(capture_driver, "nvenc");
+   bool metal_native = string_is_equal(capture_driver, "metal");
+   bool mc_native = string_is_equal(capture_driver, "mediacodec");
+   bool vk_native = string_is_equal(capture_driver, "vulkan");
+   bool pyrowave_native = string_is_equal(capture_driver, "pyrowave");
    bool gpu_native = nvenc_native || metal_native || mc_native || vk_native || pyrowave_native;
    bool menu_source = false;
+#ifdef HAVE_PYROWAVE
+   menu_source = pyrowave_native && settings->bools.pyrowave_full_output;
+#endif
 #ifdef HAVE_RECORD_MEDIACODEC
-   menu_source = mc_native && current_core_type == CORE_TYPE_DUMMY;
+   menu_source = menu_source || (mc_native && current_core_type == CORE_TYPE_DUMMY);
 #endif
 
    if (!recording_enable)
       return false;
 #ifdef HAVE_PYROWAVE
-   if (libretro_pyrowave_pending()) return false;
+   if (recording_st->data && record_pyrowave_frontend_active()) return true;
+   if (record_pyrowave_receiver_active()) return false;
+   if (record_pyrowave_receiver_pending())
+   {
+      record_pyrowave_receiver_stop();
+      recording_st->start_pending = true;
+      return true;
+   }
 #endif
 
    if (content_load_state_in_progress(NULL)
@@ -530,7 +576,9 @@ bool recording_init(void)
          (float)av_info->timing.fps,
          (float)av_info->timing.sample_rate);
 
-   if (*recording_st->path)
+   if (lan_target)
+      strlcpy(output, lan_target, sizeof(output));
+   else if (*recording_st->path)
       strlcpy(output, recording_st->path, sizeof(output));
    else
    {
@@ -633,6 +681,8 @@ bool recording_init(void)
       if (!(params.fps > 0.0))
          params.fps = video_driver_get_window_refresh_rate();
       params.samplerate = audio_state_get_ptr()->out_rate;
+      /* A contentless frontend with audio disabled still has video to stream. */
+      if (pyrowave_native && !(params.samplerate >= 8000.0)) params.samplerate = 48000.0;
       params.channels = recording_st->channels = 2;
       recording_st->layout = AUDIO_LAYOUT_STEREO;
    }
@@ -663,6 +713,8 @@ bool recording_init(void)
             settings->uints.video_record_quality;
       }
    }
+
+   if (lan_target) params.config = NULL;
 
    if (gpu_native)
    {

@@ -353,7 +353,9 @@ static const struct
    char s_314539a4[25];
    char s_8fc168f0[7];
    char s_213c44cf[17];
+   char s_4f4b0d00[12];
    char s_502f623c[8];
+   char s_223dfc81[8];
    char s_b6cd2ff0[48];
    char s_40e7aacd[7];
    char s_fe2b08f2[20];
@@ -1585,6 +1587,7 @@ static const struct
    char s_2324cc29[32];
    char s_0d299e52[8];
    char s_92830f70[17];
+   char s_5502abed[12];
    char s_9ecf53d5[52];
    char s_b67675ad[13];
    char s_3361e11d[61];
@@ -1614,6 +1617,7 @@ static const struct
    char s_39b2f935[26];
    char s_f585917a[39];
    char s_2942bc3c[40];
+   char s_3794f2cd[5];
    char s_0a3c5b6b[45];
    char s_c46fdd49[31];
    char s_a2fd58a6[34];
@@ -1705,6 +1709,7 @@ static const struct
    char s_ea5b5020[9];
    char s_4707850d[20];
    char s_cbddcf50[20];
+   char s_fc5ea9dc[9];
    char s_9abb40fc[38];
    char s_a9dc9f21[96];
    char s_6c786a36[29];
@@ -2159,6 +2164,7 @@ static const struct
    char s_61b5b9d0[20];
    char s_313e6a7a[28];
    char s_579c3ea7[25];
+   char s_e29ee11f[12];
    char s_ccf131c5[22];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -3684,7 +3690,6 @@ static const struct
    char s_87ca7bc6[169];
    char s_cfa51e8c[491];
    char s_b62c2f7e[306];
-   char s_456fcbc9[327];
    char s_82fab47a[42];
    char s_72e21512[230];
    char s_66f2b57e[53];
@@ -3746,7 +3751,6 @@ static const struct
    char s_3c679f0a[321];
    char s_5b059407[143];
    char s_36033606[177];
-   char s_d62ed5dc[379];
    char s_2e69508b[409];
    char s_7e96b5ce[57];
    char s_3547866d_0[500];
@@ -4923,6 +4927,8 @@ static const struct
    "Identificador do paquete",
    "Cach\303\251",
    "Permitir c\303\241mara",
+   "Dispositivo",
+   "C\303\241mara",
    "C\303\241mara",
    "Os logros non se poden activar con este n\303\272cleo",
    "Trucos",
@@ -6162,6 +6168,7 @@ static const struct
    "Todas as listas de reproduci\303\263n",
    "Aplicar",
    "N\303\272cleo asociado",
+   "Por defecto",
    "Escolle primeiro unha \303\272nica lista de reproduci\303\263n.",
    "&Escoller...",
    "Est\303\241 seguro que quere eliminala lista de reproduci\303\263n \"%1\"?",
@@ -6191,6 +6198,7 @@ static const struct
    "O ficheiro est\303\241 baleiro.",
    "O cami\303\261o do ficheiro est\303\241 en branco.",
    "Non se puido abrir o ficheiro para ler.",
+   "Tipo",
    "Non se puido abrir o ficheiro para escribir.",
    "(usado para buscar miniaturas)",
    "Recopilando lista de ficheiros...",
@@ -6289,6 +6297,7 @@ static const struct
    "Logotipo",
    "Captura de pantalla",
    "Pantalla de t\303\255tulo",
+   "N\303\272cleos",
    "Produciuse un erro na actualizaci\303\263n.",
    "RetroArch actualizouse correctamente. Reinicie a aplicaci\303\263n para que os cambios te\303"
    "\261an efecto.",
@@ -6744,6 +6753,7 @@ static const struct
    "MM-DD-AAAA HH:MM:SS",
    "MM-DD-AAAA HH:MM:SS (AM/PM)",
    "MM-DD-AAAA HH:MM (AM/PM)",
+   "Autom\303\241tico",
    "Estilo de data e hora",
    "AAAA-MM",
    "AAAA-MM-DD",
@@ -8948,10 +8958,6 @@ static const struct
    "sicos de brillo da t\303\272a pantalla. Como punto de partida, config\303\272rao en 80 e pon o b"
    "rillo da pantalla ao m\303\241ximo. Alternativamente, config\303\272rao aos nits m\303\241ximos "
    "da t\303\272a pantalla e reduce o brillo ata que se vexa correctamente.",
-   "Activa as li\303\261as de varrido en HDR. As li\303\261as de varrido son o principal motivo para"
-   " usar HDR en RetroArch, xa que unha implementaci\303\263n precisa apaga gran parte da pantalla e"
-   " o HDR recupera parte do brillo perdido. Se necesitas m\303\241is control sobre as li\303\261as "
-   "de varrido, usa os sombreadores personalizados que ofrece RetroArch.",
    "Cambiar as configuraci\303\263ns de v\303\255deo HDR.",
    "Selecciona a disposici\303\263n de subp\303\255xeles do teu monitor; isto s\303\263 afecta \303"
    "\241s li\303\261as de varrido. Se non sabes cal \303\251 a disposici\303\263n de subp\303\255xel"
@@ -9069,11 +9075,6 @@ static const struct
    "Engade un lixeiro borroso \303\241 imaxe para suavizar os bordos dos p\303\255xeles duros. Esta "
    "opci\303\263n ten moi pouco impacto no rendemento. Debe estar desactivado se se usan sombreadore"
    "s.",
-   "Profundidade de bits da superficie de sa\303\255da final cando o HDR est\303\241 desactivado. Os"
-   " 10 bits eliminan as bandas introducidas por sombreadores que escurecen moito a imaxe, como os p"
-   "erf\303\255s de feixe CRT e as m\303\241scaras de grella de apertura. Volve a 8 bits se a pantal"
-   "la ou o compositor non o permiten. Ign\303\263rase mentres o HDR est\303\241 activado, xa que se"
-   "lecciona o seu propio formato.",
    "Use un intervalo de intercambio personalizado para VSync. Reduce efectivamente a frecuencia de a"
    "ctualizaci\303\263n do monitor polo factor especificado. \"Autom\303\241tico\" define o factor e"
    "n funci\303\263n da frecuencia de fotogramas informada polo n\303\272cleo, proporcionando un rit"
@@ -9756,7 +9757,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (210231u
+      (sizeof(msg_hash_gl_blob) == (209583u
 #ifdef ANDROID
        + 365u
 #endif
@@ -10551,7 +10552,9 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
@@ -11783,6 +11786,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -11812,6 +11816,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -11902,6 +11907,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_LOGO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -12356,6 +12362,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HMS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HMS_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,
@@ -13875,7 +13882,6 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DIRECTORY,
@@ -13937,7 +13943,6 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SUBFRAMES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHARED_CONTEXT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SMOOTH,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADED,

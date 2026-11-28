@@ -73,6 +73,24 @@ typedef struct audio_mixer_voice audio_mixer_voice_t;
 
 typedef void (*audio_mixer_stop_cb_t)(audio_mixer_sound_t* sound, unsigned reason);
 
+typedef struct audio_mixer_observer
+{
+   void *user;
+   void (*samples)(void *user, const void *pcm, size_t frames, bool floating);
+   void (*retain)(void *user);
+   void (*release)(void *user);
+   /* Stream format during play setup, before the caller gets the voice.
+    * Source PCM frames and Hz; frames is zero for unknown duration. */
+   void (*format)(void *user, unsigned rate, uint64_t frames);
+} audio_mixer_observer_t;
+
+/* Before play only. PCM is borrowed read-only before gain/mixing;
+ * the samples callback must not retain it or block. Paired retain/release
+ * callbacks keep the observer
+ * alive until sound destruction; leave both NULL for static userdata. */
+void audio_mixer_sound_set_observer(audio_mixer_sound_t *sound,
+      const audio_mixer_observer_t *observer);
+
 /* Reasons passed to the stop callback. */
 #define AUDIO_MIXER_SOUND_FINISHED 0
 #define AUDIO_MIXER_SOUND_STOPPED  1
@@ -97,9 +115,11 @@ audio_mixer_sound_t* audio_mixer_load_flac(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_mp3(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_m4a(void *buffer, size_t size);
 /* Immutable container choice for this sound: -1 automatic, otherwise a
- * zero-based demux index. MP4 supports AAC here. Explicit invalid/wrong-codec
+ * zero-based demux index. MP4 supports AAC and AC-3 here. Explicit invalid/wrong-codec
  * choices fail at voice open; prepared transfers must match this index.
  * The encoded source retains the ordinary load/borrow ownership contract. */
+audio_mixer_sound_t* audio_mixer_load_m4a_track_avail(void *buffer, size_t size,
+      size_t avail, int track);
 audio_mixer_sound_t* audio_mixer_load_m4a_track(void *buffer, size_t size,
       int track);
 audio_mixer_sound_t* audio_mixer_load_ac3(void *buffer, size_t size);

@@ -348,6 +348,7 @@ struct input_keyboard_line
    bool enabled;
    bool select_all;
    bool fixed;       /* a native keyboard owns the buffer: it cannot move */
+   bool rtl;         /* holds Hebrew or Arabic */
 };
 
 /* The buffer a native (Android, iOS) keyboard puts under the line */
@@ -1064,6 +1065,13 @@ typedef struct
     * map (or a change in who shares a player, to announce) at the
     * next frame boundary, and whether any of it is live. */
    uint32_t first_press_released[MAX_USERS];
+   /* Keys held down in a companion window (the desktop menu), which
+    * the input driver does not see: a bind being captured reads them
+    * with the driver's own. Those let go since the last read go once
+    * read, so that a tap pressed and let go between two reads is
+    * still seen. On the main thread. */
+   uint32_t companion_keys[(RETROK_LAST + 31) / 32];
+   uint32_t companion_keys_up[(RETROK_LAST + 31) / 32];
    uint32_t first_press_pending;
    /* users whose core port a press gave them, not the user */
    uint32_t first_press_assigned;
@@ -1373,6 +1381,9 @@ bool input_driver_overlay_active_page(void);
  * once. For the menu as it opens and closes, a bind or a text entry
  * ends, or the mouse clicks: the press that did it does nothing more. */
 void input_driver_hold_held_input(void);
+/* The same for a text entry ending: the key that ended it may reach
+ * the poll a frame late, and is held back then too. */
+void input_driver_hold_held_input_late(void);
 
 /* The window has changed - fullscreen toggled, the video driver
  * restarted: what is down is not to count again until it has been let
@@ -1419,6 +1430,16 @@ void input_driver_keyboard_line_append(const char *utf8, size_t len);
  * NULL, and where the cursor stands in them. And whether the text box
  * has the focus, and not the on-screen keyboard. */
 const char *input_driver_keyboard_line_view(size_t *cursor);
+
+/* input_driver_keyboard_line_state(): the whole line is selected, and
+ * it holds Hebrew or Arabic, which a menu places its caret in as drawn
+ * rather than as typed */
+#define INPUT_KEYBOARD_LINE_SELECTED 1u
+#define INPUT_KEYBOARD_LINE_RTL      2u
+unsigned input_driver_keyboard_line_state(void);
+
+/* A native keyboard has written the line's buffer itself */
+void input_driver_keyboard_line_changed(void);
 bool input_driver_keyboard_line_selected(void);
 bool input_driver_keyboard_textbox_focus(void);
 void input_driver_keyboard_line_end(void);
@@ -1458,6 +1479,12 @@ int16_t input_driver_bind_capture_state(unsigned joy_idx, unsigned port,
 /* Every key down, a bit per key in @down, which the caller has cleared
  * and holds RETROK_LAST bits. */
 void input_driver_bind_capture_keys(unsigned joy_idx, uint32_t *down);
+/* A key pressed or let go in a companion window, which a bind capture
+ * reads with the input driver's own; one let go is read once more.
+ * On the main thread. */
+void input_driver_companion_key(unsigned key, bool down);
+/* Every companion window key let go. */
+void input_driver_companion_keys_clear(void);
 
 /* Port 0's mouse and first touch, read from the driver once per poll,
  * so every reader in a frame sees one state and a wheel notch once. */
@@ -1590,6 +1617,10 @@ void input_driver_publish_window_pointers(
       const input_pointer_frame_t *frames,
       const input_video_window_t *windows,
       unsigned count, unsigned flags);
+
+/* The frontend's own MAX_USERS device windows, lent as the frames
+ * are: written at the poll and published, nothing is copied. */
+input_video_window_t *input_driver_pointer_windows_lend(void);
 #endif
 
 /* The viewport as of this poll: asked of the video driver the first
@@ -1638,6 +1669,10 @@ void input_driver_publish_touches(const uint32_t *pos, unsigned count,
 void input_driver_publish_window_touches(const uint32_t *pos,
       const input_video_window_t *windows, unsigned count,
       unsigned present, unsigned down);
+
+/* The frontend's own INPUT_TOUCHES_MAX touch windows, lent as the
+ * places are. */
+input_video_window_t *input_driver_touch_windows_lend(void);
 
 /* Touch @idx of those published in window @window (not 0) at this
  * poll: its place over that window's whole client area, as
@@ -2411,13 +2446,15 @@ void input_game_focus_free(void);
  * @param buf        A string which will be overwritten with the returned value
  * @param bind       A binding to convert to a string
  * @param auto_bind  A default binding which will be used after `bind`. Can be NULL.
+ * @param show_auto  Whether a binding taken from `auto_bind` is tagged "(Auto)".
  * @param size       The maximum length that will be written to `buf`
  */
 size_t input_config_get_bind_string(void *settings_data,
       char *s, const struct retro_keybind *bind,
       const struct retro_keybind *auto_bind,
       const struct input_bind_label *label,
-      const struct input_bind_label *auto_label, size_t len);
+      const struct input_bind_label *auto_label, bool show_auto,
+      size_t len);
 
 size_t input_config_get_bind_string_joyaxis(
       bool input_descriptor_label_show,

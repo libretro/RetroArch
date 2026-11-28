@@ -104,6 +104,13 @@ typedef struct video_window_native
    unsigned kind;
    unsigned generation;
    unsigned dims;
+   /* The renderer's or its context's, before each poll: the kind of
+    * buffers drawn into surface, 0 for unknown. Kinds are compared
+    * across renderers, so each keeps to values no other gives. The
+    * context may replace a surface that carried another kind. */
+   unsigned buffers;
+   /* The display's peak luminance in nits, 0 where it reports none */
+   float peak_nits;
    bool configured;
    bool focused;
    bool presentable;
@@ -754,6 +761,10 @@ unsigned video_driver_window_rows_changed(unsigned *sized);
 bool video_driver_translate_window_point(unsigned window,
       unsigned generation, int x, int y, bool report_oob,
       uint32_t *result);
+
+/* Main thread: whether @window's last published layout is of
+ * @generation; false once it is closed or made again. */
+bool video_driver_window_live(unsigned window, unsigned generation);
 
 /* App thread: the display window @window has drawn on since it was
  * made, 0 while it has not or is gone, or has not drawn since the

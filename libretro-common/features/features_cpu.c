@@ -347,6 +347,14 @@ static int cpu_features_perf_rate_stated(void)
 #endif
 }
 
+#if defined(ANDROID) && defined(__aarch64__)
+/* Some firmware exposes a nonzero but incorrect CNTFRQ_EL0. Confirm
+ * it against existing clock samples before trusting it; a valid rate
+ * then costs no further calibration reads. Calibrating thread only. */
+#define CPU_PERF_VALIDATE_STATED 1
+static int cpu_perf_candidate;
+#endif
+
 /* The rate cpu_features_perf_to_usec() divides by, in ticks per
  * millisecond; 0 until known. Published by the calibrating thread,
  * read by any. */
@@ -365,18 +373,23 @@ void cpu_features_perf_calibrate(retro_time_t now)
 {
    retro_perf_tick_t ticks;
    retro_time_t      us;
+   int               measured;
 
    if (cpu_perf_mode == 1)
       return;
    if (!cpu_perf_mode)
    {
       int stated = cpu_features_perf_rate_stated();
+#ifdef CPU_PERF_VALIDATE_STATED
+      cpu_perf_candidate = stated;
+#else
       if (stated > 0)
       {
          retro_atomic_store_release_int(&cpu_perf_rate_ms, stated);
          cpu_perf_mode = 1;
          return;
       }
+#endif
       cpu_perf_mode = 2;
    }
    if (!retro_atomic_load_acquire_int(&cpu_perf_wanted))
@@ -407,8 +420,23 @@ void cpu_features_perf_calibrate(retro_time_t now)
     * clock's microsecond is a part in a million */
    if (us < (cpu_perf_settled ? 1000000 : 1000))
       return;
-   retro_atomic_store_release_int(&cpu_perf_rate_ms,
-         (int)((ticks - cpu_perf_anchor_ticks) * 1000 / (retro_perf_tick_t)us));
+   measured = (int)((ticks - cpu_perf_anchor_ticks) * 1000 / (retro_perf_tick_t)us);
+#ifdef CPU_PERF_VALIDATE_STATED
+   if (cpu_perf_candidate > 0 && measured > 0 && us >= 20000)
+   {
+      int difference = measured > cpu_perf_candidate
+         ? measured - cpu_perf_candidate : cpu_perf_candidate - measured;
+      /* A long enough span to reject quantisation and a short startup
+       * preemption. Keep the stated rate when it agrees within 0.1%. */
+      if (difference <= cpu_perf_candidate / 1000)
+      {
+         retro_atomic_store_release_int(&cpu_perf_rate_ms, cpu_perf_candidate);
+         cpu_perf_mode = 1;
+         return;
+      }
+   }
+#endif
+   retro_atomic_store_release_int(&cpu_perf_rate_ms, measured);
    if (us < 1000000)
       return;
    cpu_perf_settled      = 1;
@@ -421,7 +449,11 @@ retro_time_t cpu_features_perf_to_usec(retro_perf_tick_t ticks)
    int rate = retro_atomic_load_acquire_int(&cpu_perf_rate_ms);
    if (ticks >> 63)
       return 0;
-   if (rate <= 0 && (rate = cpu_features_perf_rate_stated()) <= 0)
+#ifndef CPU_PERF_VALIDATE_STATED
+   if (rate <= 0)
+      rate = cpu_features_perf_rate_stated();
+#endif
+   if (rate <= 0)
    {
       if (!retro_atomic_load_acquire_int(&cpu_perf_wanted))
          retro_atomic_store_release_int(&cpu_perf_wanted, 1);
@@ -435,13 +467,44 @@ retro_perf_tick_t cpu_features_perf_from_usec(retro_time_t usec)
    int rate = retro_atomic_load_acquire_int(&cpu_perf_rate_ms);
    if (usec <= 0)
       return 0;
-   if (rate <= 0 && (rate = cpu_features_perf_rate_stated()) <= 0)
+#ifndef CPU_PERF_VALIDATE_STATED
+   if (rate <= 0)
+      rate = cpu_features_perf_rate_stated();
+#endif
+   if (rate <= 0)
    {
       if (!retro_atomic_load_acquire_int(&cpu_perf_wanted))
          retro_atomic_store_release_int(&cpu_perf_wanted, 1);
       return 0;
    }
    return (retro_perf_tick_t)usec * (retro_perf_tick_t)rate / 1000;
+}
+
+void cpu_features_bound_begin(cpu_features_bound_t *b, retro_time_t usec)
+{
+   b->span = CPU_FEATURES_USEC_TO_MARK(usec);
+   b->mark = CPU_FEATURES_MARK();
+   b->end  = (!b->span && usec > 0)
+      ? cpu_features_get_time_usec() + usec
+      : 0;
+}
+
+retro_time_t cpu_features_bound_left(const cpu_features_bound_t *b)
+{
+   if (b->span)
+   {
+      retro_perf_tick_t gone = CPU_FEATURES_MARK() - b->mark;
+      if (gone >= b->span)
+         return 0;
+      return CPU_FEATURES_MARK_TO_USEC(b->span - gone);
+   }
+   if (b->end)
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (now < b->end)
+         return b->end - now;
+   }
+   return 0;
 }
 
 #endif /* RETRO_DISABLE_HOST_CLOCK */
@@ -2025,7 +2088,10 @@ end:
  * against that clock on any backend; late as every sleep may be, and
  * a caller that needs the instant itself sleeps short and spins the
  * rest, as the frame limiter does with its measured margin. */
-#if (defined(__linux__) || defined(ANDROID)) && !defined(__MACH__)
+/* uClibc before 1.0 (OpenDingux GCW0) keeps clock_nanosleep() in librt,
+ * which a core need not link, and takes the relative loop below. */
+#if (defined(__linux__) || defined(ANDROID)) && !defined(__MACH__) \
+   && !(defined(__UCLIBC__) && __UCLIBC_MAJOR__ < 1)
 /* The exact tool: the clock above is clock_gettime(CLOCK_MONOTONIC)
  * here, and clock_nanosleep() takes an absolute deadline on the same
  * clock. EINTR re-arms against the unchanged deadline by definition

@@ -28,7 +28,9 @@ fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
 row()  { grep "^$1 = " "$CFG" | sed 's/^[^=]*= "\(.*\)"$/\1/' || true; }
 
+# Each run also writes every dock's size limits ($1, see qt_dock_report).
 run_ra() {
+   RETROARCH_QT_DOCK_REPORT="${1:-$OUT/limits.cur}" \
    QT_QPA_PLATFORM=offscreen HOME="$OUT" XDG_RUNTIME_DIR="$OUT" \
       timeout -s KILL 120 "$RA" -c "$CFG" --max-frames=120 --menu \
       > "$OUT/run.log" 2>&1 || {
@@ -39,6 +41,49 @@ run_ra() {
          echo "--------------------------------" >&2
       }
 }
+
+# A restore sizes docks by pinning their limits for a moment; a limit
+# still pinned afterwards leaves a dock that cannot be resized, dragged
+# into another column, or put back where it was saved (Tatsuya79: "the
+# docks position is wrong", "you cannot resize it like before"). A pin
+# shows as a lowered maximum, or a minimum equal to the maximum, where
+# the default layout has neither; minimums alone follow the contents.
+check_limits() {
+   [ -s "$OUT/limits.cur" ] || { fail "$1: no dock report written"; return; }
+   bad=$(awk '
+      function lim(f, k,   a) { split(substr(f, 3), a, /\.\./); return a[k] }
+      # Below the default and below the layout maximum (QLAYOUTSIZE_MAX,
+      # what a shown dock gets in place of the widget maximum).
+      function low(m, b) { return m + 0 < b + 0 && m + 0 < 524287 }
+      NR == FNR { bw[$1] = $4; bh[$1] = $5; next }
+      ($1 in bw) {
+         if (low(lim($4, 2), lim(bw[$1], 2)) || low(lim($5, 2), lim(bh[$1], 2)) ||
+             (lim($4, 1) == lim($4, 2) && lim(bw[$1], 1) != lim(bw[$1], 2)) ||
+             (lim($5, 1) == lim($5, 2) && lim(bh[$1], 1) != lim(bh[$1], 2)))
+            print "   " $1 ": " $4 " " $5 " (default layout " bw[$1] " " bh[$1] ")"
+      }' "$OUT/limits.base" "$OUT/limits.cur")
+   if [ -n "$bad" ]; then
+      fail "$1: dock size limits left pinned by the restore:"
+      printf '%s\n' "$bad" >&2
+   fi
+}
+
+# ---- pass 0: the default layout with nothing saved: the limits every
+# ---- dock must still have after a restore ----
+cat > "$CFG" <<'EOF'
+menu_driver = "rgui"
+video_driver = "null"
+audio_driver = "null"
+input_driver = "null"
+config_save_on_exit = "false"
+desktop_menu_enable = "true"
+ui_companion_enable = "true"
+ui_companion_start_on_boot = "true"
+ui_companion_toggle = "true"
+desktop_menu_show_welcome_screen = "false"
+EOF
+run_ra "$OUT/limits.base"
+[ -s "$OUT/limits.base" ] || fail "default layout: no dock report written"
 
 # ---- pass 1: fresh config, companion shown on boot, nothing saved yet ----
 cat > "$CFG" <<'EOF'
@@ -58,8 +103,13 @@ desktop_menu_dock_log = "bottom,1,0,150,-,0"
 desktop_menu_dock_screenshot = "right,1,0,420,-,0,0"
 desktop_menu_dock_title = "right,1,0,210,-,0,1"
 desktop_menu_dock_core_info = "float,1,300,200,-,0,100,60"
+desktop_menu_shortcuts_order = "log,settings:bogus.0.0,core_options"
+desktop_menu_shortcuts_removed = "boxart"
+desktop_menu_core_options_window = "-1600,40,500,400"
 EOF
 run_ra
+
+check_limits "seeded layout"
 
 # Window geometry landed although the window was never closed by hand.
 w=$(row desktop_menu_window_width); h=$(row desktop_menu_window_height)
@@ -67,7 +117,7 @@ w=$(row desktop_menu_window_width); h=$(row desktop_menu_window_height)
 [ "${h:-0}" -gt 0 ] 2>/dev/null || fail "window height not saved at quit (got '$h')"
 
 # Every dock has a row: seven fields docked, nine (with x,y) floating.
-for d in search playlists core boxart title screenshot logo core_info log; do
+for d in search playlists core boxart title screenshot logo core_info log shortcuts; do
    r=$(row desktop_menu_dock_$d)
    n=$(printf '%s' "$r" | awk -F, '{ print NF }')
    case "$r" in
@@ -119,13 +169,61 @@ for d in logo; do
    esac
 done
 
+# Shortcuts: nothing rewrites the order row unasked (a foreign token
+# such as another build's pinned page survives), the removed button
+# stays removed, the default dock layout gave Shortcuts a row, and a
+# window row on a monitor left of the primary is kept as it was.
+[ "$(row desktop_menu_shortcuts_order)" = "log,settings:bogus.0.0,core_options" ] \
+   || fail "shortcut order rewritten at startup: '$(row desktop_menu_shortcuts_order)'"
+[ "$(row desktop_menu_shortcuts_removed)" = boxart ] \
+   || fail "removed shortcuts not kept: '$(row desktop_menu_shortcuts_removed)'"
+case "$(row desktop_menu_dock_shortcuts)" in
+   left,1,*) ;;
+   *) fail "shortcuts dock not on the left by default: '$(row desktop_menu_dock_shortcuts)'" ;;
+esac
+[ "$(row desktop_menu_core_options_window)" = "-1600,40,500,400" ] \
+   || fail "core options window row changed: '$(row desktop_menu_core_options_window)'"
+
 # ---- pass 2: restore what pass 1 saved, then re-save: must be identical ----
 grep '^desktop_menu_' "$CFG" | sort > "$OUT/pass1.rows"
 run_ra
 grep '^desktop_menu_' "$CFG" | sort > "$OUT/pass2.rows"
+check_limits "restored layout"
 if ! cmp -s "$OUT/pass1.rows" "$OUT/pass2.rows"; then
    fail "layout changed across a restore/re-save round trip:"
    diff "$OUT/pass1.rows" "$OUT/pass2.rows" >&2 || true
+fi
+
+# ---- pass 3: a wide right column in a big window comes back at the
+# ---- width it was saved at, and re-saves unchanged (Tatsuya79: "on
+# ---- reboot they become small and the docks sizes weren't restored") ----
+sed -e 's/^\(desktop_menu_dock_[a-z_]* = "right,1,\)[0-9]*,/\1420,/' \
+    -e 's/^\(desktop_menu_dock_[a-z_]* = "left,1,\)[0-9]*,/\1380,/' \
+    -e 's/^desktop_menu_window_width = .*/desktop_menu_window_width = "1600"/' \
+    -e 's/^desktop_menu_window_height = .*/desktop_menu_window_height = "1000"/' \
+    "$CFG" > "$CFG.wide" && mv "$CFG.wide" "$CFG"
+run_ra
+for d in screenshot title boxart; do
+   case "$(row desktop_menu_dock_$d)" in
+      right,1,420,*) ;;
+      *) fail "wide right column: $d not restored 420 wide: '$(row desktop_menu_dock_$d)'" ;;
+   esac
+done
+for d in search shortcuts playlists core; do
+   case "$(row desktop_menu_dock_$d)" in
+      left,1,380,*) ;;
+      *) fail "wide right column: $d not restored 380 wide: '$(row desktop_menu_dock_$d)'" ;;
+   esac
+done
+[ "$(row desktop_menu_window_width)" = 1600 ] \
+   || fail "wide right column: window not restored 1600 wide: '$(row desktop_menu_window_width)'"
+grep '^desktop_menu_' "$CFG" | sort > "$OUT/pass3.rows"
+run_ra
+grep '^desktop_menu_' "$CFG" | sort > "$OUT/pass4.rows"
+check_limits "wide right column"
+if ! cmp -s "$OUT/pass3.rows" "$OUT/pass4.rows"; then
+   fail "wide right column changed across a restore/re-save round trip:"
+   diff "$OUT/pass3.rows" "$OUT/pass4.rows" >&2 || true
 fi
 
 if [ "$fails" -ne 0 ]; then

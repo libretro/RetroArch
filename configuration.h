@@ -359,6 +359,7 @@ typedef struct settings
       unsigned accessibility_narrator_engine;
 
       unsigned menu_timedate_style;
+      unsigned menu_timedate_mode;
       unsigned menu_frame_rate;
       unsigned menu_timedate_date_separator;
       unsigned gfx_thumbnails;
@@ -504,6 +505,8 @@ typedef struct settings
       unsigned steam_rich_presence_format;
 #endif
 
+      unsigned camera_pip_corner;
+      unsigned camera_pip_size;
       unsigned cheevos_appearance_anchor;
       unsigned cheevos_visibility_summary;
 
@@ -763,6 +766,10 @@ typedef struct settings
       bool video_disable_composition;
       bool video_post_filter_record;
       bool video_gpu_record;
+#ifdef HAVE_PYROWAVE
+      bool pyrowave_discovery_enable;
+      bool pyrowave_full_output;
+#endif
       bool video_record_allow_frame_drop;
       bool video_record_game_only;
       bool video_record_hw_encoder;
@@ -921,7 +928,9 @@ typedef struct settings
       bool menu_pause_libretro;
       bool menu_savestate_resume;
       bool menu_insert_disk_resume;
+      bool menu_auto_insert_disk;
       bool menu_timedate_enable;
+      bool menu_timedate_12hour;
       bool menu_battery_level_enable;
       bool menu_core_enable;
       bool menu_show_sublabels;
@@ -935,6 +944,7 @@ typedef struct settings
       bool menu_show_advanced_settings;
       bool menu_linear_filter;
       bool menu_texture_mipmapping;
+      bool menu_backdrop_blur;
       bool menu_horizontal_animation;
       bool menu_scroll_quick;
       bool menu_scroll_fast;
@@ -1130,6 +1140,7 @@ typedef struct settings
 
       /* Camera */
       bool camera_allow;
+      bool camera_pip;
 
       /* Bluetooth */
       bool bluetooth_allow;
@@ -1260,6 +1271,7 @@ typedef struct settings
 
       bool video_window_show_decorations;
       bool video_window_save_positions;
+      bool video_windowed_vrr_workaround;
       bool video_window_custom_size_enable;
       bool video_window_fit_display;
 
@@ -1276,6 +1288,7 @@ typedef struct settings
       bool playlist_portable_paths;
       bool playlist_use_filename;
       bool playlist_allow_non_png;
+      bool playlist_thumbnail_other_regions;
 
       bool confirm_quit;
       bool confirm_close;
@@ -1406,6 +1419,17 @@ typedef struct settings
       char desktop_menu_dock_logo[64];
       char desktop_menu_dock_core_info[64];
       char desktop_menu_dock_log[64];
+      /* The Shortcuts dock (ui/companion/companion_core.h): button
+       * order and removed built-ins as comma lists of keys, Qt's
+       * pinned Settings pages as "category.duplicate.page" ids. */
+      char desktop_menu_shortcuts_order[1024];
+      char desktop_menu_shortcuts_removed[256];
+      char desktop_menu_shortcuts_pins[2048];
+      char desktop_menu_dock_shortcuts[64];
+      /* Utility windows, "x,y,w,h" (companion_window_row()). */
+      char desktop_menu_core_options_window[48];
+      char desktop_menu_shader_params_window[48];
+      char desktop_menu_controls_window[48];
       /* The companion's View Options window: "x,y,w,h", honoured when
        * desktop_menu_save_geometry is on. */
       char desktop_menu_options_window[48];
@@ -1481,6 +1505,9 @@ typedef struct settings
       char cloud_sync_nfs_subdir[PATH_MAX_LENGTH];
 #endif
 #endif
+#ifdef HAVE_PYROWAVE
+      char pyrowave_device_name[64];
+#endif
 } arrays;
 
    struct
@@ -1525,6 +1552,9 @@ typedef struct settings
       char directory_runtime_log[DIR_MAX_LENGTH];
       char directory_core_assets[DIR_MAX_LENGTH];
       char directory_assets[DIR_MAX_LENGTH];
+#ifdef HAVE_PYROWAVE
+      char directory_pyrowave_shaders[DIR_MAX_LENGTH];
+#endif
       char directory_dynamic_wallpapers[DIR_MAX_LENGTH];
       char directory_thumbnails[DIR_MAX_LENGTH];
       char directory_menu_config[DIR_MAX_LENGTH];
@@ -1543,6 +1573,7 @@ typedef struct settings
       char path_menu_xmb_font[PATH_MAX_LENGTH];
       char path_menu_ozone_font[PATH_MAX_LENGTH];
       char path_cheat_database[PATH_MAX_LENGTH];
+      char path_cheat_user[PATH_MAX_LENGTH];
       char path_content_database[PATH_MAX_LENGTH];
       char path_overlay[PATH_MAX_LENGTH];
       char path_osk_overlay[PATH_MAX_LENGTH];

@@ -21,7 +21,7 @@
  * NV12/P010 texture array, a slice per decoder slot, decoded through one
  * output view each.
  *
- * D3D12 readers import the shared DPB directly. Logical decoder slots
+ * Compatible readers import the shared DPB directly. Logical decoder slots
  * are renamed while exported pictures remain held. Other readers use
  * shared copies of the visible window. Each export has ready/done fences;
  * its storage is reusable after the reader signals done or abandons it.
@@ -126,12 +126,14 @@ typedef struct d3d11vd_dec
    ID3D11Texture2D              *readback;
    ID3D11Texture2D *pack_input;
    ID3D11ShaderResourceView *pack_views[2];
+   ID3D11ShaderResourceView *pack_dpb_views[D3D11VD_MAX_SLOTS][2];
    ID3D11UnorderedAccessView *pack_output[D3D11VD_OUTS];
    ID3D11ComputeShader *pack_shader;
    ID3D11VideoDecoderOutputView *view[D3D11VD_MAX_SLOTS + D3D11VD_OUTS];
    HANDLE dpb_handle;
    bool direct_dpb;
    bool packed_yuv;
+   bool pack_dpb;
    unsigned physical_slots, slot_map[D3D11VD_MAX_SLOTS];
    unsigned out_slot[D3D11VD_OUTS];
 
@@ -188,6 +190,7 @@ static struct
 #endif
    unsigned import_formats;
    bool shared_dpb;
+   bool shader_dpb;
    bool packed_yuv;
    bool av1_only;
    bool h264_owned;
@@ -223,6 +226,11 @@ static void d3d11vd_destroy(d3d11vd_dec_t *d)
    D3D11VD_RELEASE(d->pack_shader);
    D3D11VD_RELEASE(d->pack_views[0]);
    D3D11VD_RELEASE(d->pack_views[1]);
+   for (i = 0; i < D3D11VD_MAX_SLOTS; i++)
+   {
+      D3D11VD_RELEASE(d->pack_dpb_views[i][0]);
+      D3D11VD_RELEASE(d->pack_dpb_views[i][1]);
+   }
    D3D11VD_RELEASE(d->pack_input);
    D3D11VD_RELEASE(d->readback);
    D3D11VD_RELEASE(d->dpb);
@@ -382,6 +390,8 @@ static bool d3d11vd_make_dpb_storage(d3d11vd_dec_t *d, unsigned min_targets)
    desc.SampleDesc.Quality = 0;
    desc.CPUAccessFlags     = 0;
    desc.MiscFlags          = 0;
+   if (d->pack_dpb)
+      desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
    if (d->direct_dpb)
    {
       desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
@@ -401,6 +411,26 @@ static bool d3d11vd_make_dpb_storage(d3d11vd_dec_t *d, unsigned min_targets)
       D3D11VD_RELEASE(res);
       if (FAILED(hr)) return false;
    }
+   if (d->direct_dpb && d3d11vd.shader_dpb)
+   {
+      D3D11_SHADER_RESOURCE_VIEW_DESC srv;
+      ID3D11ShaderResourceView *probe = NULL;
+      memset(&srv, 0, sizeof(srv));
+      srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+      srv.Texture2DArray.MipLevels = 1;
+      srv.Texture2DArray.ArraySize = 1;
+      for (i = 0; i < 4; i++)
+      {
+         srv.Texture2DArray.FirstArraySlice = i < 2 ? 0 : d->physical_slots - 1;
+         srv.Format = d->format == DXGI_FORMAT_P010
+            ? ((i & 1) ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R16_UNORM)
+            : ((i & 1) ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8_UNORM);
+         if (FAILED(d->dev->lpVtbl->CreateShaderResourceView(d->dev,
+                  (ID3D11Resource*)d->dpb, &srv, &probe)))
+            return false;
+         D3D11VD_RELEASE(probe);
+      }
+   }
    for (i = 0; i < d->slots; i++) d->slot_map[i] = i;
    for (i = 0; i < d->physical_slots; i++)
    {
@@ -419,14 +449,16 @@ static bool d3d11vd_make_dpb(d3d11vd_dec_t *d, unsigned min_targets)
    unsigned i;
    d->direct_dpb = !d->packed_yuv && d3d11vd.shared_dpb
          && d->slots <= D3D11VD_MAX_SLOTS - D3D11VD_OUTS;
+   d->pack_dpb = d->packed_yuv;
    if (d3d11vd_make_dpb_storage(d, min_targets)) return true;
-   if (!d->direct_dpb) return false;
+   if (!d->direct_dpb && !d->pack_dpb) return false;
    for (i = 0; i < D3D11VD_MAX_SLOTS + D3D11VD_OUTS; i++)
       D3D11VD_RELEASE(d->view[i]);
    if (d->dpb_handle) CloseHandle(d->dpb_handle);
    d->dpb_handle = NULL;
    D3D11VD_RELEASE(d->dpb);
    d->direct_dpb = false;
+   d->pack_dpb = false;
    return d3d11vd_make_dpb_storage(d, min_targets);
 }
 
@@ -716,7 +748,8 @@ static int d3d11vd_decode(void *dec, const rh264_hw_pic_t *pic)
 
 /* ---- output ---- */
 
-/* The visible window of @slot into a shared texture of its own. */
+/* Export @slot directly, pack its planes, or copy its visible window.
+ * Direct packing reads the DPB on the decoder's own ordered context. */
 static int d3d11vd_output(void *dec, unsigned slot, video_hw_frame_t *out)
 {
    d3d11vd_dec_t *d = (d3d11vd_dec_t*)dec;
@@ -743,14 +776,14 @@ static int d3d11vd_output(void *dec, unsigned slot, video_hw_frame_t *out)
    box.right  = d->crop_x + d->visible_w;
    box.bottom = d->crop_y + d->visible_h;
    box.back   = 1;
-   if (!d->direct_dpb)
+   if (!d->direct_dpb && !d->pack_dpb)
    {
       d->ctx->lpVtbl->CopySubresourceRegion(d->ctx,
             (ID3D11Resource*)(d->packed_yuv ? d->pack_input : d->out[o]),
             0, 0, 0, 0, (ID3D11Resource*)d->dpb, d->slot_map[slot], &box);
-      if (d->packed_yuv)
-         d3d11vd_pack(d, o);
    }
+   if (d->packed_yuv)
+      d3d11vd_pack(d, o, d->slot_map[slot]);
    d->out_slot[o] = d->slot_map[slot];
    if (FAILED(d->ctx4->lpVtbl->Signal(d->ctx4, d->ready,
          d->ready_value + 1)))
@@ -1297,10 +1330,13 @@ static bool d3d11vd_init_adapter(void *adapter, unsigned formats, bool av1_only)
    d3d11vd.av1_only = av1_only;
    d3d11vd.h264_owned = !av1_only;
    if (!av1_only) rh264_set_hw_backend(&d3d11vd.ops);
-   d3d11vd.shared_dpb = !!(formats & D3D11_VIDEO_DECODE_SHARED_DPB);
+   d3d11vd.shared_dpb = !!(formats & (D3D11_VIDEO_DECODE_SHARED_DPB
+         | D3D11_VIDEO_DECODE_SHADER_DPB));
+   d3d11vd.shader_dpb = !!(formats & D3D11_VIDEO_DECODE_SHADER_DPB);
    d3d11vd.packed_yuv = !!(formats & D3D11_VIDEO_DECODE_PACKED_YUV);
    d3d11vd.import_formats = formats
-      & ~(D3D11_VIDEO_DECODE_SHARED_DPB | D3D11_VIDEO_DECODE_PACKED_YUV);
+      & ~(D3D11_VIDEO_DECODE_SHARED_DPB | D3D11_VIDEO_DECODE_SHADER_DPB
+            | D3D11_VIDEO_DECODE_PACKED_YUV);
    d3d11vd.hevc.user = &d3d11vd.import_formats;
    d3d11vd.hevc.open = d3d11vd_hevc_open;
    d3d11vd.hevc.close = d3d11_video_decode_hevc_close;

@@ -213,6 +213,8 @@ static const char *media_history_image(void *data)
    return menu_state_get_ptr()->thumbnail_path_data->content_path;
 }
 
+#include "../texture_media/music_media_test.h"
+
 int main(int argc, char **argv)
 {
    struct menu_state *menu_st;
@@ -277,6 +279,14 @@ int main(int argc, char **argv)
    settings->bools.menu_rgui_inline_thumbnails = false;
    settings->bools.menu_thumbnail_preview_audio = getenv("MEDIA_TEST_MODAL_MODE") != NULL
       || getenv("MEDIA_TEST_AUDIO_TRACKS") != NULL;
+#ifdef MEDIA_TEST_MUSIC
+   if (getenv("MEDIA_TEST_MUSIC"))
+   {
+      MEDIA_CHECK("music visualizer uses existing menu audio", media_test_music(menu_st,
+               argv[1], media_render, media_current_target));
+      goto cleanup;
+   }
+#endif
    if (getenv("MEDIA_TEST_HISTORY_IMAGE"))
    {
       fill_pathname_basedir(directory, argv[2], sizeof(directory));
@@ -423,8 +433,10 @@ int main(int argc, char **argv)
          goto cleanup;
       }
 #endif
-      rgui_parse_menu_entry_action(rgui, entry, MENU_ACTION_CANCEL);
-      MEDIA_CHECK("Back closes internal view", !media_folder_shown(rgui));
+      MEDIA_CHECK("menu toggle dismisses internal view", command_event(CMD_EVENT_MENU_TOGGLE, NULL));
+      MEDIA_CHECK("menu toggle reveals the browser", !media_folder_shown(rgui)
+            && (menu_st->flags & MENU_ST_FLAG_ALIVE));
+      MEDIA_CHECK("ordinary menu retains toggle behavior", !menu_driver_dismiss_fullscreen());
       MEDIA_CHECK("cancellation and stale startup acknowledgements stay isolated",
             media_startup_cancellation_check(menu_st, argv[1], startup_token));
       goto cleanup;

@@ -41,6 +41,7 @@ on:
       - 'samples/tasks/overlay/**'
       - 'samples/tasks/patch_stream/**'
       - 'samples/tasks/pl_thumbnail/**'
+      - 'samples/tasks/pl_thumbnail_match/**'
       - 'samples/tasks/playlist_manager/**'
       - 'samples/tasks/save_state/**'
       - 'samples/tasks/turbo_bind/**'
@@ -92,6 +93,7 @@ on:
       - 'samples/tasks/overlay/**'
       - 'samples/tasks/patch_stream/**'
       - 'samples/tasks/pl_thumbnail/**'
+      - 'samples/tasks/pl_thumbnail_match/**'
       - 'samples/tasks/playlist_manager/**'
       - 'samples/tasks/save_state/**'
       - 'samples/tasks/turbo_bind/**'
@@ -210,7 +212,7 @@ jobs:
           fi
           echo "[pass] database_task no-args exit=$rc (expected non-zero)"
 
-      - name: Build and run archive_name_safety_test, decompress_window_test (plain, ASan + UBSan, TSan)
+      - name: Build and run archive_name_safety_test, decompress_window_test, decompress_manifest_test (plain, ASan + UBSan, TSan, mingw-w64)
         shell: bash
         working-directory: samples/tasks/decompress
         run: |
@@ -234,6 +236,10 @@ jobs:
           # a CRC failure or a cancel removes, leaving any previous
           # file in place.
           timeout 60 ./decompress_window_test
+          # Unit lanes for the manifest that lets a repeat extraction
+          # skip unchanged members (tasks/task_decompress_manifest.c),
+          # on files whose mtimes the test sets.
+          timeout 60 ./decompress_manifest_test
           make clean >/dev/null
           # The same lanes against the built-in inflater, which builds
           # without HAVE_ZLIB use and which rebinds its output window
@@ -245,10 +251,19 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1 \
           UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
             timeout 120 ./decompress_window_test
+          ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1 \
+          UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            timeout 120 ./decompress_manifest_test
           make clean >/dev/null
           make all SANITIZER=thread -j$(nproc)
           TSAN_OPTIONS=halt_on_error=1 timeout 120 ./decompress_window_test
+          TSAN_OPTIONS=halt_on_error=1 timeout 120 ./decompress_manifest_test
           make clean >/dev/null
+          # The manifest test needs no zlib, so it is the one built for Windows
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make -j$(nproc) decompress_manifest_test.exe MANIFEST_TARGET=decompress_manifest_test.exe CC=x86_64-w64-mingw32-gcc LDFLAGS=-static
+          timeout 120 wine ./decompress_manifest_test.exe
+          make clean MANIFEST_TARGET=decompress_manifest_test.exe >/dev/null
 
       - name: Build and run cloudsync_path_safety_test
         shell: bash
@@ -764,6 +779,28 @@ jobs:
           make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
           TSAN_OPTIONS=halt_on_error=1 timeout 120 ./pl_thumbnail_wait_test
           echo "[pass] pl_thumbnail_wait_test (TSan)"
+
+      - name: Build and run pl_thumbnail_match_test (plain, ASan + UBSan, TSan, mingw-w64)
+        shell: bash
+        working-directory: samples/tasks/pl_thumbnail_match
+        run: |
+          set -eu
+          # The thumbnail result table and store, and the task that fills
+          # them from <playlist>.lpl.thumbs and the art folders.
+          make clean && make -j$(nproc) all
+          timeout 120 ./pl_thumbnail_match_test
+          echo "[pass] pl_thumbnail_match_test"
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             timeout 120 ./pl_thumbnail_match_test
+          echo "[pass] pl_thumbnail_match_test (ASan + UBSan)"
+          make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1 timeout 120 ./pl_thumbnail_match_test
+          echo "[pass] pl_thumbnail_match_test (TSan)"
+          make clean
+          make -j$(nproc) CC=x86_64-w64-mingw32-gcc TARGET=pl_thumbnail_match_test.exe LIBS=-lm
+          test -f pl_thumbnail_match_test.exe
+          make clean TARGET=pl_thumbnail_match_test.exe
 
       - name: Build and run core_crc_slice_test (ASan + UBSan, TSan)
         shell: bash

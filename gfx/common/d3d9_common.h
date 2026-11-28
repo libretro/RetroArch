@@ -30,6 +30,9 @@
 #include <formats/image.h>
 
 #include "d3d_common.h"
+#ifdef HAVE_THREADS
+#include "cpu_menu_memory.h"
+#endif
 #include "menu_bloom.h"
 #include "../../verbosity.h"
 
@@ -174,6 +177,9 @@ typedef struct d3d9_video
     * with a different `rgb32` value.  Defaults to false; the first
     * call will see a NULL tex and create one regardless. */
    bool menu_tex_rgb32;
+#ifdef HAVE_THREADS
+   gfx_cpu_menu_memory_t menu_mem;
+#endif
    /* With Direct3D 9Ex Presentation on, the device's Ex interface
     * (held by the device, so not released here), and where frames
     * wait for the display beside Present: 1 after it, -1 before it
@@ -205,6 +211,18 @@ typedef struct d3d9_video
       unsigned passes;
       bool failed;
    } bloom;
+   /* The menu's backdrop blur, drawn with the glow's shader: the rect
+    * stretched to half into tex[MENU_BLUR_COPY], in the target's
+    * format, and blurred between tex[0] and tex[1] */
+   struct
+   {
+      d3d9_views_target_t tex[3];
+      D3DFORMAT copy_format;
+      DWORD filter;
+      unsigned dims;
+      bool checked;
+      bool failed;
+   } blur;
 #endif
 #ifdef D3D9_HW_RENDER
    /* A core rendering with this device: libretro_d3d9.h */

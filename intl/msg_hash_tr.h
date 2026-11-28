@@ -325,7 +325,9 @@ static const struct
    char s_314539a4[21];
    char s_8fc168f0[10];
    char s_213c44cf[19];
+   char s_4f4b0d00[7];
    char s_502f623c[7];
+   char s_223dfc81[7];
    char s_b6cd2ff0[46];
    char s_40e7aacd[5];
    char s_fe2b08f2[14];
@@ -1466,6 +1468,7 @@ static const struct
    char s_2324cc29[23];
    char s_0d299e52[7];
    char s_92830f70[31];
+   char s_5502abed[12];
    char s_9ecf53d5[46];
    char s_b67675ad[9];
    char s_3361e11d[47];
@@ -1495,6 +1498,7 @@ static const struct
    char s_39b2f935[12];
    char s_f585917a[17];
    char s_2942bc3c[33];
+   char s_3794f2cd[5];
    char s_0a3c5b6b[33];
    char s_c46fdd49[47];
    char s_a2fd58a6[29];
@@ -1585,6 +1589,7 @@ static const struct
    char s_d725639f[12];
    char s_4707850d[20];
    char s_cbddcf50[18];
+   char s_fc5ea9dc[13];
    char s_9abb40fc[26];
    char s_a9dc9f21[103];
    char s_6c786a36[41];
@@ -1961,6 +1966,8 @@ static const struct
    char s_579c3ea7[28];
    char s_cc7bf1b9[12];
    char s_b300fc03[23];
+   char s_e29ee11f[9];
+   char s_714b59b6[8];
    char s_ccf131c5[27];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -4546,6 +4553,8 @@ static const struct
    "Paket Tan\304\261mlay\304\261c\304\261",
    "\303\226nbellek",
    "Kameraya \304\260zin Ver",
+   "Ayg\304\261t",
+   "Kamera",
    "Kamera",
    "Ba\305\237ar\304\261lar bu \303\247ekirdekle etkinle\305\237tirilemez",
    "Hile",
@@ -5702,6 +5711,7 @@ static const struct
    "T\303\274m Oynatma Listeleri",
    "Uygula",
    "Ba\304\237da\305\237t\304\261r\304\261lm\304\261\305\237 \303\207ekirdek",
+   "Varsay\304\261lan",
    "L\303\274tfen \303\266nce tek bir oynatma listesi se\303\247in.",
    "&Se\303\247...",
    "Oynatma listesini silmek istiyor musunuz \"%1\"?",
@@ -5731,6 +5741,7 @@ static const struct
    "Dosya bo\305\237.",
    "Dosya yolu bo\305\237.",
    "Dosya okumak i\303\247in a\303\247\304\261lamad\304\261.",
+   "T\303\274r",
    "Dosya yazmak i\303\247in a\303\247\304\261lamad\304\261.",
    "(k\303\274\303\247\303\274k resimleri bulmak i\303\247in kullan\304\261l\304\261r)",
    "Dosya listesi toplan\304\261yor...",
@@ -5834,6 +5845,7 @@ static const struct
    "Kapak Resmi",
    "Ekran G\303\266r\303\274nt\303\274s\303\274",
    "Ekran Ba\305\237l\304\261\304\237\304\261",
+   "\303\207ekirdekler",
    "G\303\274ncelleme ba\305\237ar\304\261s\304\261z.",
    "RetroArch ba\305\237ar\304\261yla g\303\274ncellendi. De\304\237i\305\237ikliklerin etkili olmas"
    "\304\261 i\303\247in l\303\274tfen yeniden ba\305\237lat\304\261n.",
@@ -6213,6 +6225,8 @@ static const struct
    "AA-GG-YYYY SS:DD (\303\226\303\226/\303\226S)",
    "AA-GG SS:DD",
    "AA-GG SS:DD (\303\226\303\226/\303\226S)",
+   "Otomatik",
+   "El \304\260le",
    "Tarih ve Saat G\303\266r\303\274n\303\274m\303\274",
    "YYYY-AA",
    "YYYY-AA-GG",
@@ -9161,7 +9175,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_tr_blob_check[
-      (sizeof(msg_hash_tr_blob) == (168829u
+      (sizeof(msg_hash_tr_blob) == (168890u
 #ifdef ANDROID
        + 340u
 #endif
@@ -9842,7 +9856,9 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
@@ -10983,6 +10999,7 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -11012,6 +11029,7 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -11101,6 +11119,7 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -11477,6 +11496,8 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,

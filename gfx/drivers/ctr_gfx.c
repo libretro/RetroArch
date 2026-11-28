@@ -247,6 +247,7 @@ typedef struct ctr_video
    bool render_font_bottom;
    bool render_state_from_png_file;
    bool state_data_exist;
+   bool state_capture_pending;
    bool bottom_check_idle;
    bool bottom_is_idle;
    char state_date[CTR_STATE_DATE_SIZE];
@@ -1061,6 +1062,38 @@ static void ctr_state_thumbnail_geom(void *data)
          texture->height);
 }
 
+/* The state thumbnail's capture: the frame's texture, copied by the
+ * transfer engine queued behind the frame's own upload so it holds
+ * this frame. The bottom screen's draw and the next frame's upload are
+ * queued after it, and the next frame's wait on P3D sees it finished. */
+static void ctr_state_thumbnail_copy(ctr_video_t *ctr)
+{
+   unsigned rows;
+   ctr_texture_t *texture = (ctr_texture_t *)
+      ctr->bottom_textures[CTR_TEXTURE_STATE_THUMBNAIL].texture;
+
+   ctr->state_capture_pending = false;
+   if (     !texture
+         || !texture->data
+         || ctr->render_state_from_png_file)
+      return;
+
+   rows = (texture->active_height + 7) & ~7U;
+   if (rows > texture->height)
+      rows = texture->height;
+   if (!rows)
+      return;
+
+   /* No line the CPU holds may land on what the GPU writes */
+   GSPGPU_InvalidateDataCache(texture->data,
+         texture->width * rows * (ctr->rgb32 ? 4 : 2));
+   ctrGuCopyImage(true,
+         ctr->texture_swizzled, texture->width, rows,
+         ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, true,
+         texture->data, texture->width,
+         ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, true);
+}
+
 static bool ctr_load_bottom_texture(void *data)
 {
    unsigned i;
@@ -1075,11 +1108,14 @@ static bool ctr_load_bottom_texture(void *data)
       else
          dir_assets = settings->paths.directory_bottom_assets;
 
-      if (ctr_load_png_texture(ctr, ctr_texture_path(i), dir_assets,
+      if (!ctr->bottom_textures[i].frame_coords)
+         ctr->bottom_textures[i].frame_coords =
+            linearAlloc(sizeof(ctr_vertex_t));
+      if (     ctr->bottom_textures[i].frame_coords
+            && ctr_load_png_texture(ctr, ctr_texture_path(i), dir_assets,
             &ctr->bottom_textures[i].texture))
       {
          struct ctr_bottom_texture_data *o = &ctr->bottom_textures[i];
-         o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
 
          if (i == CTR_TEXTURE_STATE_THUMBNAIL)
          {
@@ -1224,30 +1260,39 @@ static void ctr_bottom_menu_control(void* data,
                ctr_texture_t            *texture =
                   (ctr_texture_t *) o->texture;
 
-               if (texture)
-                  linearFree(texture->data);
-               else
-               {
-                  o->texture      = (uintptr_t)
-                     calloc(1, sizeof(ctr_texture_t));
+               /* The frame's texture is copied by the GPU, in
+                * ctr_frame behind the frame's own transfer; a buffer
+                * of the same size from the last capture is kept */
+               if (!texture)
+                  o->texture = (uintptr_t)(texture = (ctr_texture_t *)
+                     calloc(1, sizeof(ctr_texture_t)));
+               if (!o->frame_coords)
                   o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
-                  texture         = (ctr_texture_t *)o->texture;
+               if (texture && (   !texture->data
+                     || ctr->render_state_from_png_file
+                     || texture->width  != ctr->texture_width
+                     || texture->height != ctr->texture_height))
+               {
+                  linearFree(texture->data);
+                  texture->data = linearAlloc(
+                        ctr->texture_width * ctr->texture_height *
+                        (ctr->rgb32? 4:2));
                }
 
-               texture->width         = ctr->texture_width;
-               texture->height        = ctr->texture_width;
-               texture->active_width  = ctr->frame_coords->u1;
-               texture->active_height = ctr->frame_coords->v1;
-
-               texture->data          = linearAlloc(
-                     ctr->texture_width * ctr->texture_height *
-                     (ctr->rgb32? 4:2));
-
-               memcpy(texture->data, ctr->texture_swizzled,
-                     ctr->texture_width * ctr->texture_height *
-                     (ctr->rgb32? 4:2));
-
-               ctr_state_thumbnail_geom(ctr);
+               if (texture && texture->data && o->frame_coords)
+               {
+                  texture->width         = ctr->texture_width;
+                  texture->height        = ctr->texture_height;
+                  texture->active_width  = ctr->frame_coords->u1;
+                  texture->active_height = ctr->frame_coords->v1;
+                  ctr_state_thumbnail_geom(ctr);
+                  ctr->state_capture_pending = true;
+               }
+               else if (texture)
+               {
+                  ctr_unload_texture(ctr, false, o->texture);
+                  o->texture = 0;
+               }
 
                ctr->state_data_exist           = true;
                ctr->render_state_from_png_file = false;
@@ -1310,17 +1355,19 @@ static void ctr_bottom_menu_control(void* data,
       if (texture)
       {
          ctr_unload_texture(ctr, false, o->texture);
-         linearFree(o->frame_coords);
          o->texture = 0;
       }
+      ctr->state_capture_pending = false;
 
       if (ctr_update_state_date_from_file(ctr))
       {
-         if (ctr_load_png_texture(ctr,
+         if (!o->frame_coords)
+            o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
+         if (     o->frame_coords
+               && ctr_load_png_texture(ctr,
                   ctr_texture_path(CTR_TEXTURE_STATE_THUMBNAIL),
                   dir_get_ptr(RARCH_DIR_SAVESTATE), &o->texture))
          {
-            o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
             ctr_state_thumbnail_geom(ctr);
             ctr->render_state_from_png_file = true;
          }
@@ -1385,7 +1432,7 @@ static void ctr_render_bottom_screen(void *data)
 
             params.color = COLOR_ABGR(255, 255, 255, 255);
             params.scale = 1.6f;
-            params.x     = 0.0f;
+            params.x     = 0.5f;
             params.y     = 0.5f;
 
             font_driver_render_msg_bottom(ctr,
@@ -1406,7 +1453,7 @@ static void ctr_render_bottom_screen(void *data)
       case CTR_BOTTOM_MENU_DEFAULT:
          params.color = COLOR_ABGR(255, 255, 255, 255);
          params.scale = 1.6f;
-         params.x     = 0.0f;
+         params.x     = 0.5f;
          params.y     = 0.5f;
 
          font_driver_render_msg_bottom(ctr,
@@ -1459,7 +1506,7 @@ static void ctr_render_bottom_screen(void *data)
                }
                else
                {
-                  params.x = 0.266f;
+                  params.x = 0.766f;
                   params.y = 0.64f;
                   font_driver_render_msg_bottom(ctr,
                      msg_hash_to_str(
@@ -1469,7 +1516,7 @@ static void ctr_render_bottom_screen(void *data)
             }
             else
             {
-               params.x = 0.266f;
+               params.x = 0.766f;
                params.y = 0.64f;
                font_driver_render_msg_bottom(ctr,
                   msg_hash_to_str(
@@ -1509,7 +1556,7 @@ static void ctr_render_bottom_screen(void *data)
             if (font_enable)
             {
                /* draw resume game */
-               params.x = -0.178f;
+               params.x = 0.322f;
                params.y = 0.78f;
 
                font_driver_render_msg_bottom(ctr,
@@ -1517,7 +1564,7 @@ static void ctr_render_bottom_screen(void *data)
                   &params);
 
                /* draw create restore point */
-               params.x = -0.178f;
+               params.x = 0.322f;
                params.y = 0.33f;
 
                font_driver_render_msg_bottom(ctr,
@@ -1527,7 +1574,7 @@ static void ctr_render_bottom_screen(void *data)
                if (ctr->state_data_exist)
                {
                   /* draw load restore point */
-                  params.x = 0.266f;
+                  params.x = 0.766f;
                   params.y = 0.24f;
 
                   font_driver_render_msg_bottom(ctr,
@@ -1538,7 +1585,7 @@ static void ctr_render_bottom_screen(void *data)
             if (ctr->state_data_exist)
             {
                /* draw date */
-               params.x = 0.266f;
+               params.x = 0.766f;
                params.y = 0.87f;
                font_driver_render_msg_bottom(ctr,
                   ctr->state_date,
@@ -2458,6 +2505,9 @@ static bool ctr_frame(void* data, const void* frame,
       GSPGPU_FlushDataCache(ctr->frame_coords, sizeof(ctr_vertex_t));
    }
 
+   if (ctr->state_capture_pending)
+      ctr_state_thumbnail_copy(ctr);
+
    GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, ctr->rotation & 1);
    ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->scale_vector, 1);
    ctrGuSetTexture(GPU_TEXUNIT0, VIRT_TO_PHYS(ctr->texture_swizzled), ctr->texture_width, ctr->texture_height,
@@ -2819,9 +2869,9 @@ static void ctr_free(void* data)
       if (texture)
       {
          ctr_unload_texture(ctr, false, o->texture);
-         linearFree(o->frame_coords);
          o->texture = 0;
       }
+      linearFree(o->frame_coords);
    }
    free(ctr->bottom_textures);
    linearFree(ctr->display_list);
@@ -2942,10 +2992,55 @@ static void ctr_viewport_info(void* data, struct video_viewport* vp)
       *vp = ctr->vp;
 }
 
+/* Position of each pixel of an 8x8 tile within the tile, row-major */
+static const uint8_t ctr_tile_pos[64] = {
+    0,  1,  4,  5, 16, 17, 20, 21,
+    2,  3,  6,  7, 18, 19, 22, 23,
+    8,  9, 12, 13, 24, 25, 28, 29,
+   10, 11, 14, 15, 26, 27, 30, 31,
+   32, 33, 36, 37, 48, 49, 52, 53,
+   34, 35, 38, 39, 50, 51, 54, 55,
+   40, 41, 44, 45, 56, 57, 60, 61,
+   42, 43, 46, 47, 58, 59, 62, 63
+};
+
+/* @src's @w x @h ARGB8888 pixels, packed, written swizzled as RGBA8
+ * into a texture @dst_w wide, in one pass and with no staging buffer.
+ * Whole tiles go a tile at a time, so the writes are sequential; the
+ * pixels of a tile the image's edge cuts go one by one. */
+static void ctr_swizzle_image(uint32_t *dst, unsigned dst_w,
+      const uint32_t *src, unsigned w, unsigned h)
+{
+   unsigned tx, ty, i, j;
+   unsigned tiles_w = w >> 3;
+   unsigned tiles_h = h >> 3;
+   unsigned stride  = (dst_w >> 3) << 6;
+
+   for (ty = 0; ty < tiles_h; ty++)
+   {
+      uint32_t       *tile = dst + ty * stride;
+      const uint32_t *row  = src + (ty << 3) * w;
+      for (tx = 0; tx < tiles_w; tx++, tile += 64, row += 8)
+      {
+         const uint8_t  *pos = ctr_tile_pos;
+         const uint32_t *s   = row;
+         for (j = 0; j < 8; j++, s += w, pos += 8)
+            for (i = 0; i < 8; i++)
+               tile[pos[i]] = (s[i] << 8) | (s[i] >> 24);
+      }
+   }
+
+   for (j = 0; j < h; j++)
+   {
+      const uint32_t *s = src + j * w;
+      for (i = (j < (tiles_h << 3)) ? (tiles_w << 3) : 0; i < w; i++)
+         dst[ctrgu_swizzle_coords(i, j, dst_w)] = (s[i] << 8) | (s[i] >> 24);
+   }
+}
+
 static uintptr_t ctr_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type)
 {
-   void* tmpdata;
    ctr_texture_t *texture      = NULL;
    ctr_video_t            *ctr = (ctr_video_t*)video_data;
    struct texture_image *image = (struct texture_image*)data;
@@ -2958,8 +3053,8 @@ static uintptr_t ctr_load_texture(void *video_data, void *data,
    if ((u64)size * 3 > linearSpaceFree())
       return 0;
 
-   texture                     = (ctr_texture_t*)
-      calloc(1, sizeof(ctr_texture_t));
+   if (!(texture = (ctr_texture_t*)calloc(1, sizeof(ctr_texture_t))))
+      return 0;
 
    texture->width              = next_pow2(image->width);
    texture->height             = next_pow2(image->height);
@@ -2975,79 +3070,18 @@ static uintptr_t ctr_load_texture(void *video_data, void *data,
       return 0;
    }
 
-   if ((image->width <= 32) || (image->height <= 32))
-   {
-      unsigned int i, j;
-      uint32_t* src = (uint32_t*)image->pixels;
-
-      for (j = 0; j < image->height; j++)
-         for (i = 0; i < image->width; i++)
-         {
-            ((uint32_t*)texture->data)[ctrgu_swizzle_coords(i, j,
-               texture->width)] =
-                    ((*src << 8)  & 0xFF000000)
-                  | ((*src << 8)  & 0x00FF0000)
-                  | ((*src << 8)  & 0x0000FF00)
-                  | ((*src >> 24) & 0x000000FF);
-            src++;
-         }
-      GSPGPU_FlushDataCache(texture->data, texture->width
-            * texture->height * sizeof(uint32_t));
-   }
-   else
-   {
-      unsigned int i;
-      uint32_t *src = NULL;
-      uint32_t *dst = NULL;
-
-      tmpdata       = linearAlloc(image->width
-            * image->height * sizeof(uint32_t));
-      if (!tmpdata)
-      {
-         free(texture->data);
-         free(texture);
-         return 0;
-      }
-
-      src = (uint32_t*)image->pixels;
-      dst = (uint32_t*)tmpdata;
-
-      for (i = 0; i < image->width * image->height; i++)
-      {
-         *dst =
-              ((*src << 8)  & 0xFF000000)
-            | ((*src << 8)  & 0x00FF0000)
-            | ((*src << 8)  & 0x0000FF00)
-            | ((*src >> 24) & 0x000000FF);
-         dst++;
-         src++;
-      }
-
-      GSPGPU_FlushDataCache(tmpdata,
-            image->width * image->height * sizeof(uint32_t));
-      ctrGuCopyImage(true, tmpdata,
-            image->width, image->height, CTRGU_RGBA8, false,
-            texture->data, texture->width, CTRGU_RGBA8,  true);
-#if 0
-      gspWaitForEvent(GSPGPU_EVENT_PPF, false);
-      ctr->ppf_event_pending = false;
-#else
-      ctr->ppf_event_pending = true;
-#endif
-      linearFree(tmpdata);
-   }
+   ctr_swizzle_image((uint32_t*)texture->data, texture->width,
+         (const uint32_t*)image->pixels, image->width, image->height);
+   GSPGPU_FlushDataCache(texture->data, texture->width
+         * texture->height * sizeof(uint32_t));
 
    return (uintptr_t)texture;
 }
 
-/* Swizzled on the CPU straight into the texture: no staging copy,
- * and nothing for the transfer engine to finish. */
+/* Swizzled on the CPU straight into the texture, as a load is */
 static enum video_texture_update ctr_update_texture(void *video_data,
       uintptr_t id, const struct texture_image *ti, bool threaded)
 {
-   unsigned int i, j;
-   const uint32_t *src;
-   uint32_t       *dst;
    ctr_video_t     *ctr     = (ctr_video_t*)video_data;
    ctr_texture_t   *texture = (ctr_texture_t*)id;
 
@@ -3057,20 +3091,8 @@ static enum video_texture_update ctr_update_texture(void *video_data,
          || texture->active_height != ti->height)
       return VIDEO_TEXTURE_UPDATE_REFUSED;
 
-   /* A load's transfer may still be writing it; the frame retires it */
-   if (ctr->ppf_event_pending)
-      return VIDEO_TEXTURE_UPDATE_DROPPED;
-
-   src = ti->pixels;
-   dst = (uint32_t*)texture->data;
-   for (j = 0; j < ti->height; j++)
-      for (i = 0; i < ti->width; i++)
-      {
-         dst[ctrgu_swizzle_coords(i, j, texture->width)] =
-                 ((*src << 8)  & 0xFFFFFF00)
-               | ((*src >> 24) & 0x000000FF);
-         src++;
-      }
+   ctr_swizzle_image((uint32_t*)texture->data, texture->width,
+         ti->pixels, ti->width, ti->height);
    GSPGPU_FlushDataCache(texture->data, texture->width
          * texture->height * sizeof(uint32_t));
 
@@ -3143,8 +3165,7 @@ static void ctr_overlay_vertex_geom(void *data,
 static bool ctr_overlay_load(void *data,
             const void *image_data, unsigned num_images)
 {
-   unsigned int i, j;
-   void *tmpdata;
+   unsigned int i;
    ctr_video_t             *ctr = (ctr_video_t *)data;
    struct texture_image *images = (struct texture_image *)image_data;
 
@@ -3153,67 +3174,36 @@ static bool ctr_overlay_load(void *data,
 
    ctr_free_overlay(ctr);
 
-   ctr->overlay  = (struct ctr_overlay_data *)calloc(num_images, sizeof(*ctr->overlay));
+   if (!num_images)
+      return true;
+   if (!images)
+      return false;
+   /* What a failure leaves behind, ctr_free_overlay frees */
+   if (!(ctr->overlay = (struct ctr_overlay_data *)calloc(num_images,
+         sizeof(*ctr->overlay))))
+      return false;
    ctr->overlays = num_images;
 
    for (i = 0; i < num_images; i++)
    {
       ctr_scale_vector_t    *vec = NULL;
-      uint32_t              *src = NULL;
-      uint32_t              *dst = NULL;
-      struct ctr_overlay_data *o = (struct ctr_overlay_data *)&ctr->overlay[i];
+      struct ctr_overlay_data *o = &ctr->overlay[i];
 
-      o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
-
-      if (!images || images[i].width > 1024 || images[i].height > 1024)
-         return 0;
-
-      memset(&o->texture, 0, sizeof(ctr_texture_t));
+      if (images[i].width > 1024 || images[i].height > 1024)
+         return false;
+      if (!(o->frame_coords = linearAlloc(sizeof(ctr_vertex_t))))
+         return false;
 
       o->texture.width              = next_pow2(images[i].width);
       o->texture.height             = next_pow2(images[i].height);
-      o->texture.data               = linearAlloc(
+      if (!(o->texture.data         = linearAlloc(
+            o->texture.width * o->texture.height * sizeof(uint32_t))))
+         return false;
+
+      ctr_swizzle_image((uint32_t*)o->texture.data, o->texture.width,
+            images[i].pixels, images[i].width, images[i].height);
+      GSPGPU_FlushDataCache(o->texture.data,
             o->texture.width * o->texture.height * sizeof(uint32_t));
-
-      if (!o->texture.data)
-      {
-         free(o);
-         return 0;
-      }
-
-
-      tmpdata = linearAlloc(images[i].width
-            * images[i].height * sizeof(uint32_t));
-      if (!tmpdata)
-      {
-         linearFree(o->texture.data);
-         free(o);
-         return 0;
-      }
-
-      src = (uint32_t*)images[i].pixels;
-      dst = (uint32_t*)tmpdata;
-
-      for (j = 0; j < images[i].width * images[i].height; j++)
-      {
-         *dst =
-              ((*src << 8)  & 0xFF000000)
-            | ((*src << 8)  & 0x00FF0000)
-            | ((*src << 8)  & 0x0000FF00)
-            | ((*src >> 24) & 0x000000FF);
-         dst++;
-         src++;
-      }
-
-      GSPGPU_FlushDataCache(tmpdata,
-            images[i].width * images[i].height * sizeof(uint32_t));
-      ctrGuCopyImage(true, tmpdata,
-            images[i].width, images[i].height, CTRGU_RGBA8, false,
-            o->texture.data, o->texture.width, CTRGU_RGBA8,  true);
-
-      ctr->ppf_event_pending = true;
-
-      linearFree(tmpdata);
 
       ctr_overlay_tex_geom(ctr, i, 0, 0, 1, 1);
       ctr_overlay_vertex_geom(ctr, i, 0, 0, 1, 1);

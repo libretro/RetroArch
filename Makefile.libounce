@@ -11,7 +11,7 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libounce/switch2_rules
 
-TARGET := retroarch_switch2
+TARGET := retroarch
 
 DEBUG                  ?= 0
 WHOLE_ARCHIVE_LINK      = 0
@@ -27,6 +27,11 @@ HAVE_SCREENSHOTS = 1
 HAVE_REWIND = 1
 HAVE_AUDIOMIXER = 1
 HAVE_CC_RESAMPLER = 1
+# A static dummy is a static build with no core linked in
+ifneq ($(strip $(HAVE_STATIC_DUMMY)),)
+HAVE_DYNAMIC ?= 0
+endif
+HAVE_DYNAMIC ?= 1
 HAVE_MENU_COMMON = 1
 HAVE_RTGA = 1
 HAVE_RGIF = 1
@@ -42,7 +47,13 @@ HAVE_DSP_FILTER = 1
 HAVE_VIDEO_FILTER = 1
 HAVE_STATIC_VIDEO_FILTERS = 1
 HAVE_STATIC_AUDIO_FILTERS = 1
-HAVE_STATIC_CORES = 1
+
+ifeq ($(HAVE_DYNAMIC),1)
+  DEFINES += -DHAVE_DYNAMIC
+else
+  HAVE_STATIC_CORES = 1
+endif
+
 HAVE_FILTERS_BUILTIN = 1
 HAVE_MENU = 1
 HAVE_CONFIGFILE = 1
@@ -123,6 +134,13 @@ APP_ICON := pkg/libnx/retroarch.jpg
 #---------------------------------------------------------------------------------
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 
+ifeq ($(HAVE_DYNAMIC),1)
+  ifeq ($(strip $(SWITCH2_SHARED_ARCH)),)
+    $(error HAVE_DYNAMIC=1 needs a libounce SDK with shared module support)
+  endif
+  ARCH := $(SWITCH2_SHARED_ARCH)
+endif
+
 CFLAGS := -g -Wall -O3 -fcommon -ffunction-sections \
           $(ARCH) $(DEFINES) $(INCLUDE_DIRS) -I$(LIBNX)/include -I$(PORTLIBS)/include/ -include $(LIBNX)/include/switch.h
 
@@ -140,6 +158,10 @@ CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libounce/switch.specs $(ARCH) -Wl,--allow-multiple-definition -Wl,-Map,$(notdir $*.map)
+
+ifeq ($(HAVE_DYNAMIC),1)
+  LDFLAGS = -specs=$(SWITCH2_SHARED_SPECS) $(ARCH) $(SWITCH2_SHARED_LIBPATHS) -Wl,--allow-multiple-definition -Wl,-Map,$(notdir $*.map)
+endif
 
 # add things from Makefile.common
 CFLAGS += $(DEF_FLAGS)
@@ -196,7 +218,9 @@ endif
 export OFILES 	:=	$(OBJ)
 
 ifeq ($(strip $(HAVE_STATIC_DUMMY)),)
-  OFILES += libretro_libounce.a
+  ifneq ($(HAVE_DYNAMIC),1)
+    OFILES += libretro_libounce.a
+  endif
 endif
 
 export HFILES_BIN	:=	$(addsuffix .h,$(subst .,_,$(BINFILES)))
@@ -259,7 +283,6 @@ $(OUTPUT).nro	:	$(OUTPUT).elf
 endif
 
 $(OUTPUT).elf	:	$(OBJ)
-
 clean:
 	rm -f $(DEPENDS) $(OBJ) $(OUTPUT).pfs0 $(OUTPUT).nro $(OUTPUT).elf
 

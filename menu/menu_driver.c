@@ -48,15 +48,24 @@
 #endif
 
 #include "../audio/audio_driver.h"
+#ifdef HAVE_AUDIOMIXER
+#include "../gfx/gfx_music_player.h"
+#endif
+#ifdef HAVE_PYROWAVE
+#include "../record/record_pyrowave_lan.h"
+#endif
 
 #include "menu_driver.h"
 #include "menu_bind_trigger.h"
 #include "menu_dirwalk.h"
+#include "menu_timedate.h"
 #include "menu_cbs.h"
 #include "../driver.h"
 #include "../file_path_special.h"
 #include "../list_special.h"
 #include "../msg_hash_lbl_str.h"
+#include "../camera/camera_driver.h"
+#include <formats/image_yuv_blit.h>
 #include "../paths.h"
 #include "../tasks/task_content.h"
 #include "../tasks/task_powerstate.h"
@@ -76,6 +85,7 @@
 #endif
 
 #include "../gfx/gfx_animation.h"
+#include "../gfx/gfx_thumbnail_results.h"
 #include "../input/input_driver.h"
 #include "../input/input_osk.h"
 #include "../input/input_remapping.h"
@@ -779,6 +789,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
       if (   (entry.type == FILE_TYPE_SCAN_DIRECTORY)
           || (entry.type == FILE_TYPE_MANUAL_SCAN_DIRECTORY)
           || (entry.type == FILE_TYPE_USE_DIRECTORY)
+          || (entry.type == FILE_TYPE_VULKAN_DRIVER_SYSTEM)
           || (entry.type == FILE_TYPE_PARENT_DIRECTORY))
          continue;
 
@@ -832,383 +843,52 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    return match_found;
 }
 
-/* Display the date and time - time_mode will influence how
- * the time representation will look like.
- * */
-size_t menu_display_timedate(gfx_display_ctx_datetime_t *datetime,
-      char *s, size_t len)
+const char *menu_display_timedate(unsigned style, unsigned separator,
+      size_t *len, unsigned *gen)
 {
-   /* Storage container for current menu datetime
-    * representation string */
-   static char datetime_cache[NAME_MAX_LENGTH];
+   /* Two strings: the next is written beside the shown one and taken
+    * only when it reads differently, which is when the generation
+    * moves */
+   static char datetime_cache[2][64];
+   static size_t datetime_len[2];
+   static unsigned datetime_shown;
+   static unsigned datetime_gen       = 1;
    static retro_time_t datetime_last_time_us;
-   struct menu_state *menu_st  = &menu_driver_state;
+   static unsigned datetime_style     = MENU_TIMEDATE_STYLE_LAST;
+   static unsigned datetime_separator = MENU_TIMEDATE_DATE_SEPARATOR_LAST;
+   struct menu_state *menu_st         = &menu_driver_state;
 
-   /* Trigger an update, if required */
-   if (   menu_st->current_time_us - datetime_last_time_us >=
-          DATETIME_CHECK_INTERVAL
-       || datetime_last_time_us == 0)
+   if (      menu_st->current_time_us - datetime_last_time_us
+                >= DATETIME_CHECK_INTERVAL
+         || !datetime_last_time_us
+         ||  style     != datetime_style
+         ||  separator != datetime_separator)
    {
       time_t time_;
       struct tm tm_;
-      bool has_am_pm         = false;
-      const char *format_str = "";
-
+      unsigned next         = datetime_shown ^ 1;
       datetime_last_time_us = menu_st->current_time_us;
-
-      /* Get current time */
+      datetime_style        = style;
+      datetime_separator    = separator;
       time(&time_);
       rtime_localtime(&time_, &tm_);
-
-      /* Format string representation */
-      switch (datetime->time_mode)
+      datetime_len[next]    = menu_timedate_format(datetime_cache[next],
+            sizeof(datetime_cache[next]), style, separator, &tm_);
+      if (     datetime_len[next] != datetime_len[datetime_shown]
+            || memcmp(datetime_cache[next], datetime_cache[datetime_shown],
+                  datetime_len[next]))
       {
-         case MENU_TIMEDATE_STYLE_YMD_HMS: /* YYYY-MM-DD HH:MM:SS */
-            /* Using switch statements to set the format
-             * string is verbose, but has far less performance
-             * impact than setting the date separator dynamically
-             * (i.e. no snprintf() or character replacement...) */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %H:%M:%S";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %H:%M:%S";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %H:%M:%S";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YMD_HM: /* YYYY-MM-DD HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %H:%M";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YMD: /* YYYY-MM-DD */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YM: /* YYYY-MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m";
-                  break;
-               default:
-                  format_str = "%Y-%m";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HMS: /* MM-DD-YYYY HH:MM:SS */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %H:%M:%S";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %H:%M:%S";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %H:%M:%S";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HM: /* MM-DD-YYYY HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %H:%M";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MD_HM: /* MM-DD HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d %H:%M";
-                  break;
-               default:
-                  format_str = "%m-%d %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY: /* MM-DD-YYYY */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MD: /* MM-DD */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d";
-                  break;
-               default:
-                  format_str = "%m-%d";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HMS: /* DD-MM-YYYY HH:MM:SS */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %H:%M:%S";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %H:%M:%S";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %H:%M:%S";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HM: /* DD-MM-YYYY HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %H:%M";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMM_HM: /* DD-MM HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m %H:%M";
-                  break;
-               default:
-                  format_str = "%d-%m %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY: /* DD-MM-YYYY */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMM: /* DD-MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m";
-                  break;
-               default:
-                  format_str = "%d-%m";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_HMS: /* HH:MM:SS */
-            format_str = "%H:%M:%S";
-            break;
-         case MENU_TIMEDATE_STYLE_HM: /* HH:MM */
-            format_str = "%H:%M";
-            break;
-         case MENU_TIMEDATE_STYLE_YMD_HMS_AMPM: /* YYYY-MM-DD HH:MM:SS (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %I:%M:%S %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %I:%M:%S %p";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %I:%M:%S %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YMD_HM_AMPM: /* YYYY-MM-DD HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %I:%M %p";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HMS_AMPM: /* MM-DD-YYYY HH:MM:SS (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %I:%M:%S %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %I:%M:%S %p";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %I:%M:%S %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HM_AMPM: /* MM-DD-YYYY HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %I:%M %p";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MD_HM_AMPM: /* MM-DD HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d %I:%M %p";
-                  break;
-               default:
-                  format_str = "%m-%d %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HMS_AMPM: /* DD-MM-YYYY HH:MM:SS (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %I:%M:%S %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %I:%M:%S %p";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %I:%M:%S %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HM_AMPM: /* DD-MM-YYYY HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %I:%M %p";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMM_HM_AMPM: /* DD-MM HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m %I:%M %p";
-                  break;
-               default:
-                  format_str = "%d-%m %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_HMS_AMPM: /* HH:MM:SS (AM/PM) */
-            has_am_pm  = true;
-            format_str = "%I:%M:%S %p";
-            break;
-         case MENU_TIMEDATE_STYLE_HM_AMPM: /* HH:MM (AM/PM) */
-            has_am_pm  = true;
-            format_str = "%I:%M %p";
-            break;
+         datetime_shown = next;
+         /* Zero is left for a cache that holds nothing */
+         if (!++datetime_gen)
+            datetime_gen = 1;
       }
-
-      if (has_am_pm)
-         strftime_am_pm(datetime_cache, sizeof(datetime_cache),
-               format_str, &tm_);
-      else
-         strftime(datetime_cache, sizeof(datetime_cache),
-               format_str, &tm_);
    }
-   /* Copy cached datetime string to input
-    * menu_display_ctx_datetime_t struct */
-   return strlcpy(s, datetime_cache, len);
+   if (len)
+      *len = datetime_len[datetime_shown];
+   if (gen)
+      *gen = datetime_gen;
+   return datetime_cache[datetime_shown];
 }
 
 /* Display current (battery) power state */
@@ -3127,14 +2807,28 @@ void menu_driver_get_last_shader_pass_path(
          directory, file_name);
 }
 
+static void menu_shader_manager_refresh(void)
+{
+   const char *label = NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   /* External preset changes do not change a browser's entries or media. */
+   if (label && (
+            string_is_equal(label, MENU_ENUM_LABEL_SHADER_OPTIONS_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PARAMETERS_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PRESET_PARAMETER_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_NUM_PASSES_STR)))
+      menu_driver_state.flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 static int menu_shader_manager_clear_num_passes_internal(
       struct video_shader *shader, bool apply_changes)
 {
    if (shader)
    {
-      struct menu_state *menu_st  = &menu_driver_state;
       shader->passes              = 0;
-      menu_st->flags             |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      menu_shader_manager_refresh();
       video_shader_resolve_parameters(shader);
       shader->flags              |= SHDR_FLAG_MODIFIED;
       if (apply_changes)
@@ -3829,6 +3523,19 @@ static enum action_iterate_type action_iterate_type(const char *label, struct me
 
 /* Returns true if search filter is enabled
  * for the specified menu list */
+bool menu_driver_disk_index_selectable(void)
+{
+   const char *_msg;
+   if (   config_get_ptr()->bools.menu_auto_insert_disk
+       || disk_control_get_eject_state(
+            &runloop_state_get_ptr()->system.disk_control))
+      return true;
+   _msg = msg_hash_to_str(MSG_DISK_EJECT_BEFORE_SELECTING);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 120, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return false;
+}
+
 bool menu_driver_search_filter_enabled(const char *label, unsigned type)
 {
    bool filter_enabled = false;
@@ -4427,10 +4134,11 @@ static enum menu_driver_id_type menu_driver_set_id(
    return MENU_DRIVER_ID_UNKNOWN;
 }
 
-static bool menu_entries_search_push(const char *search_term)
+static bool menu_entries_search_push(const char *search_term,
+      size_t selection)
 {
    size_t i;
-   char search_term_clipped[MENU_SEARCH_FILTER_MAX_LENGTH];
+   char *slot;
    menu_search_terms_t *search = menu_entries_search_get_terms_alloc();
 
    /* Sanity check + verify whether we have reached
@@ -4440,29 +4148,29 @@ static bool menu_entries_search_push(const char *search_term)
        || (search->size >= MENU_SEARCH_FILTER_MAX_TERMS))
       return false;
 
-   /* Check whether search term already exists
-    * > Note that we clip the input search term
-    *   to MENU_SEARCH_FILTER_MAX_LENGTH characters
-    *   *before* comparing existing entries */
-   strlcpy(search_term_clipped, search_term,
-         sizeof(search_term_clipped));
+   /* The term is clipped straight into the next free slot, and only
+    * counted if no existing term matches it as clipped */
+   slot = search->terms[search->size];
+   strlcpy(slot, search_term, sizeof(search->terms[search->size]));
 
    for (i = 0; i < search->size; i++)
    {
-      if (string_is_equal(search_term_clipped,
-            search->terms[i]))
+      if (string_is_equal(slot, search->terms[i]))
+      {
+         slot[0] = '\0';
          return false;
+      }
    }
 
-   /* Add search term */
-   strlcpy(search->terms[search->size], search_term_clipped,
-         sizeof(search->terms[search->size]));
+   search->selection[search->size] = selection;
    search->size++;
 
    return true;
 }
 
-bool menu_entries_search_pop(void)
+/* Removes the last search term; @selection receives the
+ * selection the list had when that term was entered */
+bool menu_entries_search_pop(size_t *selection)
 {
    menu_search_terms_t *search = menu_entries_search_get_terms_internal();
 
@@ -4474,6 +4182,7 @@ bool menu_entries_search_pop(void)
    /* Remove last item from the list */
    search->size--;
    search->terms[search->size][0] = '\0';
+   *selection                     = search->selection[search->size];
 
    return true;
 }
@@ -4525,7 +4234,8 @@ void menu_entries_search_append_terms_string(char *s, size_t len)
             break;
          }
 
-         _len += strlcpy(s + _len, search->terms[i], len - _len);
+         memcpy(s + _len, search->terms[i], tlen + 1);
+         _len += tlen;
       }
    }
 }
@@ -4667,7 +4377,7 @@ static void menu_input_search_cb(void *userdata, const char *str)
        && menu_driver_search_filter_enabled(label, type))
    {
       /* Add search term */
-      if (menu_entries_search_push(str))
+      if (menu_entries_search_push(str, menu_st->selection_ptr))
       {
          /* Reset navigation pointer */
          menu_st->selection_ptr     = 0;
@@ -5162,12 +4872,6 @@ bool menu_driver_alive(void)
    return (menu_driver_state.flags & MENU_ST_FLAG_ALIVE) != 0;
 }
 
-/* The label of the text entry that is open. */
-const char *menu_input_dialog_get_kb_label(void)
-{
-   return menu_driver_state.input_dialog_kb_label;
-}
-
 const char *menu_input_dialog_get_buffer(void)
 {
    struct menu_state    *menu_st  = &menu_driver_state;
@@ -5206,12 +4910,11 @@ void menu_input_dialog_end(void)
    menu_st->input_dialog_kb_idx               = 0;
    menu_st->input_dialog_kb_text_type         = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
    menu_st->flags                            &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
-   menu_st->input_dialog_kb_label[0]          = '\0';
    menu_st->input_dialog_kb_label_setting[0]  = '\0';
 
    /* Avoid triggering states on pressing return. */
    /* Held back until everything held now is let go. */
-   input_driver_hold_held_input();
+   input_driver_hold_held_input_late();
 
 #ifdef HAVE_COCOATOUCH
    /* Dismiss iOS/tvOS native keyboard if it's currently open */
@@ -5400,6 +5103,11 @@ bool menu_driver_init(bool video_is_threaded)
       {
          menu_st->driver_ctx->context_reset(menu_st->userdata,
                video_is_threaded);
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_HLSL) || defined(HAVE_SLANG)
+         /* Built-in media can use shaders without loading a content core. */
+         if (!video_state_get_ptr()->menu_driver_shader)
+            menu_shader_manager_init();
+#endif
          return true;
       }
    }
@@ -5762,7 +5470,8 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
             /* Transient bind under capture: it lives on the stack and has
              * no entry in the label arrays, so it carries no labels. */
             input_config_get_bind_string(settings, hold_label,
-                  &_binds->buffer, NULL, NULL, NULL, sizeof(hold_label));
+                  &_binds->buffer, NULL, NULL, NULL, true,
+                  sizeof(hold_label));
 
             snprintf(bind->s, bind->len,
                   "%s..\n(%s %1.1f %s)\n \n%s\n   %s%s",
@@ -5839,10 +5548,8 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
          /* Held back until everything held now is let go. */
          input_driver_hold_held_input();
 
-         /* Use human readable order instead */
+         /* Use human readable order instead; past the last, done */
          _binds->order++;
-         _binds->begin = MENU_SETTINGS_BIND_BEGIN + input_config_bind_order[_binds->order];
-
          if (     _binds->order > ARRAY_SIZE(input_config_bind_order) - 1
                || stop_binding)
          {
@@ -5850,6 +5557,8 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
             input_driver_set_keyboard_mapping_blocked(false);
             return true;
          }
+         _binds->begin = MENU_SETTINGS_BIND_BEGIN
+               + input_config_bind_order[_binds->order];
 
          input_driver_set_keyboard_mapping_blocked(false);
          input_driver_set_wait_input_release(true);
@@ -5930,35 +5639,38 @@ bool menu_input_dialog_get_display_kb(void)
       swkbdConfigMakePresetDefault(&kbd);
 
       swkbdConfigSetGuideText(&kbd,
-            menu_st->input_dialog_kb_label);
+            input_driver_text_entry_label());
 
       rc = swkbdShow(&kbd, buf, sizeof(buf));
 
       swkbdClose(&kbd);
 
-      /* RetroArch uses key-by-key input
-         so we need to simulate it */
+      /* The text goes to the line a run at a time, each run up to a
+       * line end typed whole where it lies, and each line end as the
+       * Return key. The byte after a run is a NUL while it is typed:
+       * the last codepoint is read up to one. */
+      buf[LIBNX_SWKBD_LIMIT - 1] = '\0';
       typing = true;
       for (i = 0; i < LIBNX_SWKBD_LIMIT; i++)
       {
+         unsigned n = i;
+         char end;
+
          /* In case a previous "Enter" press closed the keyboard */
          if (!(menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY))
             break;
 
-         if (buf[i] == '\n' || buf[i] == '\0')
-            input_keyboard_event(true, '\n', '\n', 0, RETRO_DEVICE_KEYBOARD);
-         else
+         while (buf[n] != '\n' && buf[n] != '\0')
+            n++;
+         if (n > i)
          {
-            const char *word = &buf[i];
-            /* input_keyboard_line_append expects a null-terminated
-               string, so just make one (yes, the touch keyboard is
-               a list of "NULL-terminated characters") */
-            char oldchar     = buf[i+1];
-            buf[i+1]         = '\0';
-
-            input_driver_keyboard_line_type(word, strlen(word));
-            buf[i+1]     = oldchar;
+            end    = buf[n];
+            buf[n] = '\0';
+            input_driver_keyboard_line_type(&buf[i], n - i);
+            buf[n] = end;
+            i      = n;
          }
+         input_keyboard_event(true, '\n', '\n', 0, RETRO_DEVICE_KEYBOARD);
       }
 
       /* fail-safe */
@@ -6654,7 +6366,8 @@ unsigned menu_event(
             ok_trigger = ok_trigger_release;
 
          /* Resume */
-         if (     ok_enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT
+         if (    (ok_enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT
+               || ok_enum_idx == MENU_ENUM_LABEL_DISK_INSERT_PENDING)
                && ok_enum_idx == entry.enum_idx)
             ok_trigger = ok_trigger_release;
 
@@ -7525,6 +7238,139 @@ MENU_NOINLINE static int menu_input_post_iterate(
    return ret;
 }
 
+/* The camera preview: one thumbnail at a time, which the menu driver
+ * shows while Settings > Camera > Preview is selected. */
+static gfx_thumbnail_t *menu_camera_thumb;
+static enum camera_preview_state menu_camera_state;
+
+static void menu_camera_preview_planar(void *user,
+      const struct retro_camera_planar_frame *f)
+{
+   unsigned yuv = 0;
+   if (f->flags & RETRO_CAMERA_PLANAR_FULL_RANGE)
+      yuv |= IMAGE_YUV_FLAG_FULL_RANGE;
+   if (f->flags & RETRO_CAMERA_PLANAR_BT709)
+      yuv |= IMAGE_YUV_FLAG_BT709;
+   if (VIDEO_SCALE_FITS(f->width, f->height))
+      gfx_thumbnail_live_planes((gfx_thumbnail_t*)user, f->planes,
+            f->strides, (unsigned)f->chroma_step,
+            VIDEO_SCALE_PACK(f->width, f->height), yuv);
+}
+
+static void menu_camera_preview_raw(void *user, const uint32_t *buf,
+      unsigned width, unsigned height, size_t pitch)
+{
+   if (VIDEO_SCALE_FITS(width, height))
+      gfx_thumbnail_live_pixels((gfx_thumbnail_t*)user, buf,
+            VIDEO_SCALE_PACK(width, height), pitch);
+}
+
+/* The thumbnail reset: the camera goes with it. */
+static void menu_camera_preview_end(void *user)
+{
+   (void)user;
+   menu_camera_thumb = NULL;
+   menu_camera_state = CAMERA_PREVIEW_OFF;
+   camera_driver_preview_close();
+}
+
+bool menu_camera_preview_selected(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   file_list_t *list          = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(
+         menu_st, 0);
+   menu_file_list_cbs_t *cbs;
+   if (!list || menu_st->selection_ptr >= list->size)
+      return false;
+   cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
+   return cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW;
+}
+
+enum camera_preview_state menu_camera_preview_frame(gfx_thumbnail_t *thumbnail)
+{
+   if (menu_camera_thumb != thumbnail)
+   {
+      camera_preview_sink_t sink;
+      sink.planar = menu_camera_preview_planar;
+      sink.raw    = menu_camera_preview_raw;
+      sink.user   = thumbnail;
+      gfx_thumbnail_live_begin(thumbnail, menu_camera_preview_end, NULL);
+      menu_camera_thumb = thumbnail;
+      menu_camera_state = CAMERA_PREVIEW_OFF;
+      camera_driver_preview_open(&sink);
+   }
+
+   return menu_camera_preview_poll();
+}
+
+enum camera_preview_state menu_camera_preview_poll(void)
+{
+   enum camera_preview_state state = camera_driver_preview_poll();
+   enum msg_hash_enums msg         = MSG_UNKNOWN;
+   if (state != menu_camera_state)
+   {
+      switch (state)
+      {
+         case CAMERA_PREVIEW_DISALLOWED:
+            msg = MSG_CAMERA_PREVIEW_DISALLOWED;
+            break;
+         case CAMERA_PREVIEW_FAILED:
+            msg = MSG_CAMERA_PREVIEW_FAILED;
+            break;
+         case CAMERA_PREVIEW_CORE_IDLE:
+            msg = MSG_CAMERA_PREVIEW_CORE_IDLE;
+            break;
+         default:
+            break;
+      }
+      if (msg != MSG_UNKNOWN)
+      {
+         const char *s = msg_hash_to_str(msg);
+         runloop_msg_queue_push(s, strlen(s), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+      menu_camera_state = state;
+   }
+   return state;
+}
+
+bool menu_camera_preview_update(gfx_thumbnail_t *thumbnail)
+{
+   if (menu_camera_preview_selected())
+   {
+      menu_camera_preview_frame(thumbnail);
+      return true;
+   }
+   if (thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN)
+      gfx_thumbnail_reset(thumbnail);
+   return false;
+}
+
+void menu_camera_preview_draw(gfx_thumbnail_t *thumbnail, void *userdata,
+      unsigned video_dims, float x, float y, unsigned dims)
+{
+   static float black[16] = {
+      0.0f, 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+   };
+   gfx_display_draw_quad(disp_get_ptr(), userdata, video_dims, x, y, dims,
+         video_dims, black, NULL);
+   if (thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+      gfx_thumbnail_draw(userdata, video_dims, thumbnail, x, y, dims,
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+}
+
+void menu_camera_preview_stop(void)
+{
+   if (menu_camera_thumb)
+      gfx_thumbnail_reset(menu_camera_thumb);
+   /* A driver's own sink (RGUI) */
+   camera_driver_preview_close();
+   menu_camera_state = CAMERA_PREVIEW_OFF;
+}
+
 void menu_driver_toggle(
       void *curr_video_data,
       void *video_driver_data,
@@ -7743,7 +7589,12 @@ void retroarch_menu_running(void)
          menu->driver_ctx->toggle(menu->userdata, true);
 
       if (!(menu_st->flags & MENU_ST_FLAG_ALIVE))
-         menu_event_opens = true;
+      {
+         menu_event_opens             = true;
+         /* Before the first frame that can draw the clock */
+         menu_timedate_capture_ampm();
+         menu_st->timedate_zone_order = (uint8_t)menu_timedate_host_order();
+      }
       menu_st->flags |= MENU_ST_FLAG_ALIVE;
       menu_driver_drop_accept(true);
       menu_driver_toggle(
@@ -7816,6 +7667,8 @@ void retroarch_menu_running_finished(bool quit)
       if (menu->driver_ctx && menu->driver_ctx->toggle)
          menu->driver_ctx->toggle(menu->userdata, false);
 
+      /* A hidden menu shows no preview, and keeps no camera open. */
+      menu_camera_preview_stop();
       menu_st->flags &= ~MENU_ST_FLAG_ALIVE;
       menu_driver_drop_accept(false);
       /* Ramp the core's first frames back up. Not when quitting - nothing
@@ -7949,6 +7802,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
           * cache it would install goes away. */
          playlist_init_cached_defer_abort();
          playlist_free_cached();
+         gfx_thumbnail_results_deinit();
 
          /* End any in-flight background directory walk and drop an
           * unconsumed listing; late completions become no-ops. */
@@ -7998,6 +7852,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             memset(&menu_st->input_state, 0, sizeof(menu_input_t));
             memset(&menu_st->input_pointer_hw_state, 0, sizeof(menu_input_pointer_hw_state_t));
 
+            menu_camera_preview_stop();
             if (     menu_st->driver_ctx
                   && menu_st->driver_ctx->free)
                menu_st->driver_ctx->free(menu_st->userdata);
@@ -8293,14 +8148,12 @@ bool menu_shader_manager_set_preset_from_live(
       struct video_shader *menu_shader,
       const struct video_shader *live_shader)
 {
-   struct menu_state *menu_st = &menu_driver_state;
-
    if (!menu_shader || !live_shader)
       return false;
 
    video_shader_copy_for_menu(menu_shader, live_shader);
 
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_shader_manager_refresh();
    command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
    return true;
 }
@@ -8309,7 +8162,6 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
       enum rarch_shader_type type, const char *preset_path, bool apply)
 {
    bool ret                      = false;
-   struct menu_state *menu_st    = &menu_driver_state;
    settings_t *settings          = config_get_ptr();
 
    if (apply && !video_shader_apply_shader(settings, type, preset_path, true))
@@ -8319,6 +8171,19 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
    {
       ret = true;
       goto clear;
+   }
+
+   /* A synchronous apply has already copied the driver's struct into
+    * the menu's; only a deferred load leaves it to be filled from the
+    * preset until the driver's own struct arrives. */
+   if (     apply
+         && menu_shader
+         && menu_shader == menu_shader_get()
+         && video_state_get_ptr()->shader_deferred.state
+            != SHADER_LOAD_COMPILING)
+   {
+      ret = true;
+      goto end;
    }
 
    /* Load stored Preset into menu on success.
@@ -8332,7 +8197,7 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
    ret = true;
 
 end:
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_shader_manager_refresh();
    command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
    return ret;
 
@@ -8363,7 +8228,6 @@ bool menu_shader_manager_append_preset(struct video_shader *shader,
    bool ret                      = false;
    const char *dir_video_shader  = config_get_ptr()->paths.directory_video_shader;
    enum rarch_shader_type type   = menu_shader_manager_get_type(shader);
-   struct menu_state *menu_st    = &menu_driver_state;
 
    if (!preset_path || !*preset_path)
    {
@@ -8377,7 +8241,7 @@ bool menu_shader_manager_append_preset(struct video_shader *shader,
 
    ret = true;
 
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_shader_manager_refresh();
    command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
    return ret;
 
@@ -9061,6 +8925,20 @@ static int generic_menu_iterate(
    return 0;
 }
 
+bool menu_driver_dismiss_fullscreen(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   menu_entry_t entry;
+   if (!menu_st->driver_ctx || !menu_st->driver_ctx->environ_cb
+         || menu_st->driver_ctx->environ_cb(
+            MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS, NULL, menu_st->userdata) != 0)
+      return false;
+   MENU_ENTRY_INITIALIZE(entry);
+   menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
+   menu_entry_action(&entry, menu_st->selection_ptr, MENU_ACTION_CANCEL);
+   return true;
+}
+
 int generic_menu_entry_action(
       void *userdata, menu_entry_t *entry, size_t i,
       enum menu_action action)
@@ -9543,6 +9421,21 @@ static void menu_driver_pump_pending(struct menu_state *menu_st,
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
 }
 
+#ifdef HAVE_PYROWAVE
+static void menu_driver_pyrowave_refresh(struct menu_state *menu_st,
+      settings_t *settings)
+{
+   file_list_t *stack, *entries;
+   menu_st->frame_work &= ~MENU_FRAME_WORK_PYROWAVE;
+   if (!menu_st->entries.list) return;
+   stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   entries = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   if (stack && stack->size && entries &&
+         !strcmp(stack->list[stack->size - 1].label, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
+      menu_driver_displaylist_push(menu_st, settings, entries, stack);
+}
+#endif
+
 int menu_driver_media_startup_token(void)
 {
    return retro_atomic_load_acquire_int(&menu_media_startup);
@@ -9570,6 +9463,14 @@ bool menu_driver_media_can_open(const char *path)
    enum image_type_enum type;
    if (!path)
       return false;
+#ifdef HAVE_AUDIOMIXER
+   if (path_is_media_type(path) == RARCH_CONTENT_MUSIC)
+      return settings->bools.multimedia_builtin_mediaplayer_enable
+         && !strstr(path, "://") && !path_contains_compressed_file(path)
+         && audio_driver_mixer_extension_supported(path_get_extension(path))
+         && (string_is_equal(ident, "ozone") || string_is_equal(ident, "xmb")
+            || string_is_equal(ident, "rgui") || string_is_equal(ident, "glui"));
+#endif
    type = image_texture_get_type(path);
    return !(type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS
          || strstr(path, "://") || path_contains_compressed_file(path)
@@ -9838,6 +9739,10 @@ static VIDEO_NOINLINE void menu_driver_frame_work(struct menu_state *menu_st,
       if (!playlist_init_cached_pending())
          menu_st->frame_work &= ~MENU_FRAME_WORK_PLAYLIST;
    }
+#ifdef HAVE_PYROWAVE
+   if (menu_st->frame_work & MENU_FRAME_WORK_PYROWAVE)
+      menu_driver_pyrowave_refresh(menu_st, settings);
+#endif
    if (menu_st->frame_work & MENU_FRAME_WORK_PAD_FIND)
       menu_driver_mark_pressed_pads(menu_st, p_disp, current_time);
 }
@@ -9850,6 +9755,9 @@ bool menu_driver_iterate(
       enum menu_action action,
       retro_time_t current_time)
 {
+#ifdef HAVE_AUDIOMIXER
+   gfx_music_player_reap();
+#endif
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
    action = menu_driver_media_launch(menu_st, action);
@@ -9902,10 +9810,6 @@ bool menu_input_dialog_start_search(void)
 #endif
    menu_st->flags                         |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
    menu_st->input_dialog_kb_text_type      = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
-   strlcpy(menu_st->input_dialog_kb_label,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
-         sizeof(menu_st->input_dialog_kb_label));
-
 
 #ifdef HAVE_ACCESSIBILITY
    if (is_accessibility_enabled(
@@ -9974,11 +9878,7 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 #endif
    menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
 
-   /* Only copy over the menu label and setting if they exist. */
-   if (line->label)
-      strlcpy(menu_st->input_dialog_kb_label,
-            line->label,
-            sizeof(menu_st->input_dialog_kb_label));
+   /* The label is kept by input_driver_text_entry_open() below. */
    if (line->label_setting)
       strlcpy(menu_st->input_dialog_kb_label_setting,
             line->label_setting,
@@ -10535,26 +10435,40 @@ static unsigned menu_core_warning_label(enum core_warning_choice choice)
    return MENU_ENUM_LABEL_VALUE_CORE_WARNING_CANCEL;
 }
 
-/* The Security Warning's text, built again only for another reason or
- * another language (whose strings are other pointers) */
+/* The Security Warning's text, built again only for another reason,
+ * store line or language (whose strings are other pointers) */
 static const char *menu_core_warning_text(void)
 {
    static char text[MENU_LABEL_MAX_LENGTH];
    static const char *built_title = NULL;
+   static const char *built_store = NULL;
    static int built_result        = -1;
    enum core_check_result result  = CORE_CHECK_ERROR;
    const char *title              = msg_hash_to_str(
          MENU_ENUM_LABEL_VALUE_CORE_WARNING);
+   const char *store              = NULL;
    size_t _len                    = 0;
    core_warning_pending(NULL, &result);
-   if ((int)result == built_result && title == built_title)
+   if (core_trust_runtime_newer() || core_trust_runtime_unreadable())
+      store = msg_hash_to_str(core_trust_runtime_newer()
+            ? MSG_CORE_WARNING_STORE_NEWER
+            : MSG_CORE_WARNING_STORE_UNREADABLE);
+   if (     (int)result == built_result
+         && title == built_title
+         && store == built_store)
       return text;
    built_result = (int)result;
    built_title  = title;
+   built_store  = store;
    strlcpy_append(text, sizeof(text), &_len, title);
    strlcpy_append(text, sizeof(text), &_len, "\n");
    strlcpy_append(text, sizeof(text), &_len,
          msg_hash_to_str(core_warning_reason(result)));
+   if (store)
+   {
+      strlcpy_append(text, sizeof(text), &_len, "\n\n");
+      strlcpy_append(text, sizeof(text), &_len, store);
+   }
    strlcpy_append(text, sizeof(text), &_len, "\n\n");
    strlcpy_append(text, sizeof(text), &_len,
          msg_hash_to_str(MSG_CORE_WARNING_FULL_ACCESS));

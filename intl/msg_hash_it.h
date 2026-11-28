@@ -327,7 +327,9 @@ static const struct
    char s_bbb615a1[25];
    char s_314539a4[22];
    char s_213c44cf[20];
+   char s_4f4b0d00[18];
    char s_502f623c[11];
+   char s_223dfc81[11];
    char s_b6cd2ff0[58];
    char s_40e7aacd[8];
    char s_fe2b08f2[18];
@@ -557,6 +559,8 @@ static const struct
    char s_145f5880[13];
    char s_b1b9fd35[32];
    char s_0cc72b4d[25];
+   char s_d895f586[20];
+   char s_9c10150b[8];
    char s_9af4bf52[17];
    char s_e5d096ab[15];
    char s_b3d0e60e[29];
@@ -625,6 +629,7 @@ static const struct
    char s_77b74366[15];
    char s_ab49119c[7];
    char s_dfa3c8c3[6];
+   char s_146c6f57[6];
    char s_a3825f18[14];
    char s_ef2d0a03[24];
    char s_ad17a194[13];
@@ -1470,6 +1475,7 @@ static const struct
    char s_2324cc29[18];
    char s_0d299e52[8];
    char s_92830f70[13];
+   char s_5502abed[12];
    char s_9ecf53d5[42];
    char s_b67675ad[11];
    char s_3361e11d[48];
@@ -1498,6 +1504,7 @@ static const struct
    char s_39b2f935[18];
    char s_f585917a[31];
    char s_2942bc3c[39];
+   char s_3794f2cd[5];
    char s_0a3c5b6b[41];
    char s_c46fdd49[33];
    char s_a2fd58a6[27];
@@ -1583,6 +1590,7 @@ static const struct
    char s_b71e6907[9];
    char s_d725639f[10];
    char s_cbddcf50[21];
+   char s_fc5ea9dc[7];
    char s_9abb40fc[28];
    char s_a9dc9f21[94];
    char s_6c786a36[29];
@@ -1659,6 +1667,18 @@ static const struct
    char s_4ceac87e[8];
    char s_f62d1074[8];
    char s_387a4176[15];
+   char s_131e934d[7];
+   char s_7745a38e[7];
+   char s_49e4b96c[9];
+   char s_2102d995[9];
+   char s_e69d6a8f[8];
+   char s_4e2cbad9[7];
+   char s_4e2cbb07[7];
+   char s_13ef7ee0[6];
+   char s_863f74bc[7];
+   char s_b28f6db3[9];
+   char s_6c9436e3[8];
+   char s_64ee333c[10];
    char s_28863bc1[15];
    char s_f751c497[22];
    char s_9329c64c[10];
@@ -2016,6 +2036,8 @@ static const struct
    char s_579c3ea7[25];
    char s_cc7bf1b9[12];
    char s_b300fc03[20];
+   char s_e29ee11f[11];
+   char s_714b59b6[8];
    char s_ccf131c5[20];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -3399,7 +3421,6 @@ static const struct
    char s_7e43d750[201];
    char s_87ca7bc6[167];
    char s_b62c2f7e[309];
-   char s_456fcbc9[341];
    char s_82fab47a[31];
    char s_72e21512[222];
    char s_66f2b57e[53];
@@ -4562,6 +4583,8 @@ static const struct
    "URL degli asset Buildbot",
    "Identificatore bundle",
    "Consenti Fotocamera",
+   "Dispositivo audio",
+   "Fotocamera",
    "Fotocamera",
    "Gli obiettivi non possono essere attivati con questo core",
    "Trucchi",
@@ -4792,6 +4815,8 @@ static const struct
    "Scarica core",
    "Impostazioni aggiornamenti core",
    "Mostra core sperimentali",
+   "Avviso di Sicurezza",
+   "Annulla",
    "Architettura CPU",
    "Core della CPU",
    "Frequenza Principale Massima",
@@ -4860,6 +4885,7 @@ static const struct
    "Inserire disco",
    "Grezzo",
    "Leggi",
+   "Testo",
    "Versione EDID",
    "Visualizza Informazioni",
    "Orientamento",
@@ -5705,6 +5731,7 @@ static const struct
    "Tutte Le Playlist",
    "Applica",
    "Associa core",
+   "Predefinito",
    "Si prega di scegliere prima una playlist.",
    "&Scegli...",
    "Sei sicuro di voler eliminare la playlist \"%1\"?",
@@ -5733,6 +5760,7 @@ static const struct
    "Il file \303\250 vuoto.",
    "Il percorso del file \303\250 vuoto.",
    "Impossibile aprire il file in lettura.",
+   "Tipo",
    "Impossibile aprire il file in scrittura.",
    "(usato per trovare le miniature)",
    "Raccolta elenco di file...",
@@ -5824,6 +5852,7 @@ static const struct
    "Playlist",
    "Copertina",
    "Schermata del Titolo",
+   "Nuclei",
    "Aggiornamento non riuscito.",
    "RetroArch aggiornato con successo. Riavvia l'applicazione per rendere effettive le modifiche.",
    "Aggiorna RetroArch (nightly)",
@@ -5900,6 +5929,18 @@ static const struct
    "Editore",
    "Regione",
    "Mese di uscita",
+   "Aprile",
+   "Agosto",
+   "Dicembre",
+   "Febbraio",
+   "Gennaio",
+   "Luglio",
+   "Giugno",
+   "Marzo",
+   "Maggio",
+   "Novembre",
+   "Ottobre",
+   "Settembre",
    "Anno di uscita",
    "Vibrazione supportata",
    "Punteggio",
@@ -6257,6 +6298,8 @@ static const struct
    "MM-GG-AAAA HH:MM (AM/PM)",
    "MM-GG HH:MM",
    "MM-GG HH:MM (AM/PM)",
+   "Automatico",
+   "Manuale",
    "Stile di data e ora",
    "AAAA-MM",
    "AAAA-MM-GG",
@@ -8064,10 +8107,6 @@ static const struct
    "minosit\303\240 del display. Per iniziare, impostare la luminosit\303\240 massima del display e "
    "questa opzione ad 80. In alternativa, impostare questa opzione al massimo e abbassare quella del"
    " display fino al risultato desiderato.",
-   "Abilita linee di scansione HDR. Ottima ragione per usare l'HDR in RetroArch, dato che un'impleme"
-   "ntazione accurata delle linee di scansione spegne buona parte dello schermo, e l'HDR recupera pa"
-   "rte della luminosit\303\240 persa. Se si necessita maggiore controllo sulle linee di scansione, "
-   "consultare gli shader personalizzati forniti da RetroArch.",
    "Cambia impostazioni HDR video.",
    "Selezionare il layout subpixel del proprio display (funziona solo sulle linee di scansione). Se "
    "non si conosce l'esatto layout del proprio display, consultare Rtings.com sotto la voce 'subpixe"
@@ -8807,7 +8846,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_it_blob_check[
-      (sizeof(msg_hash_it_blob) == (181838u
+      (sizeof(msg_hash_it_blob) == (181697u
 #ifdef ANDROID
        + 376u
 #endif
@@ -9561,7 +9600,9 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
@@ -9791,6 +9832,8 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING_CANCEL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_ARCHITECTURE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_MANAGED_MAX_FREQ,
@@ -9859,6 +9902,7 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_TRAY_INSERT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_RAW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_SOURCE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_TEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_EDID_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION,
@@ -10704,6 +10748,7 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -10732,6 +10777,7 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -10816,6 +10862,7 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -10892,6 +10939,18 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_PUBLISHER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_REGION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_APRIL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_AUGUST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_DECEMBER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_FEBRUARY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_JANUARY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_JULY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_JUNE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_MARCH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_MAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_NOVEMBER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_OCTOBER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_MONTH_SEPTEMBER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RELEASE_YEAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_RUMBLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_RDB_ENTRY_SCORE,
@@ -11249,6 +11308,8 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,
@@ -12632,7 +12693,6 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DIRECTORY,

@@ -122,6 +122,7 @@ enum
    ACTION_OK_DL_VIDEO_WINDOWED_MODE_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_SYNCHRONIZATION_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_OUTPUT_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_THREADING_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_SCALING_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_HDR_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_STEREO_SETTINGS_LIST,
@@ -132,6 +133,7 @@ enum
    ACTION_OK_DL_CRT_SWITCHRES_SETTINGS_LIST,
    ACTION_OK_DL_AUDIO_SETTINGS_LIST,
    ACTION_OK_DL_AUDIO_OUTPUT_SETTINGS_LIST,
+   ACTION_OK_DL_AUDIO_THREADING_SETTINGS_LIST,
 #ifdef HAVE_MICROPHONE
    ACTION_OK_DL_MICROPHONE_SETTINGS_LIST,
 #endif
@@ -253,6 +255,7 @@ enum
    ACTION_OK_DL_DIRECTORY_SETTINGS_LIST,
    ACTION_OK_DL_PRIVACY_SETTINGS_LIST,
    ACTION_OK_DL_MIDI_SETTINGS_LIST,
+   ACTION_OK_DL_CAMERA_SETTINGS_LIST,
    ACTION_OK_DL_LOAD_DISC_LIST,
    ACTION_OK_DL_DUMP_DISC_LIST,
 #ifdef HAVE_LAKKA
@@ -318,6 +321,13 @@ int action_ok_core_content_dirs_list(const char *path,
 void input_keyboard_mapping_bits(unsigned mode, unsigned key);
 
 unsigned libretro_device_get_size(unsigned *devices, size_t devices_size, unsigned port);
+
+/* Loads the remap file at @path, handing the core the device types it
+ * sets. */
+bool menu_remap_file_load(const char *path);
+
+/* Saves the remaps as @name in the core's remap folder. */
+int menu_remap_file_save_as(const char *name);
 
 /* End of function callbacks */
 

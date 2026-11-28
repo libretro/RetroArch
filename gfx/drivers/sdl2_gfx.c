@@ -24,6 +24,7 @@
 #include <gfx/scaler/pixconv.h>
 #include <formats/image.h>
 #include <string/stdstring.h>
+#include <memalign.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -387,6 +388,49 @@ static void sdl_refresh_input_size(sdl2_video_t *vid, bool menu, bool rgb32,
       if (!menu)
          target->active = true;
    }
+}
+
+static void sdl2_menu_lend_close(sdl2_video_t *vid)
+{
+   if (!vid->menu_lend.pixels)
+      return;
+   SDL_UnlockTexture(vid->menu.tex);
+   memset(&vid->menu_lend, 0, sizeof(vid->menu_lend));
+}
+
+/* The producer writes only the final upload, at SDL's row pitch. A menu
+ * texture of another size or format keeps the ordinary upload fallback. */
+static void *sdl2_get_menu_framebuffer(void *data, bool rgb32,
+      unsigned dims, size_t *pitch)
+{
+   sdl2_video_t *vid = (sdl2_video_t*)data;
+   unsigned bpp = rgb32 ? 4 : 2;
+   void *pixels;
+   int row_pitch;
+   if (!vid || !pitch || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return NULL;
+   if (vid->menu_lend.pixels && (vid->menu_lend.dims != dims
+            || vid->menu_lend.rgb32 != rgb32))
+      sdl2_menu_lend_close(vid);
+   if (!vid->menu.tex || vid->menu.dims != dims || vid->menu.rgb32 != rgb32)
+      return NULL;
+   if (!vid->menu_lend.pixels)
+   {
+      if (SDL_LockTexture(vid->menu.tex, NULL, &pixels, &row_pitch))
+         return NULL;
+      if (row_pitch <= 0 || (size_t)row_pitch < (size_t)VIDEO_SCALE_W(dims) * bpp
+            || (unsigned)row_pitch % bpp)
+      {
+         SDL_UnlockTexture(vid->menu.tex);
+         return NULL;
+      }
+      vid->menu_lend.pixels = pixels;
+      vid->menu_lend.pitch = (size_t)row_pitch;
+      vid->menu_lend.dims = dims;
+      vid->menu_lend.rgb32 = rgb32;
+   }
+   *pitch = vid->menu_lend.pitch;
+   return vid->menu_lend.pixels;
 }
 
 static void *sdl2_gfx_init(const video_info_t *video)
@@ -1136,7 +1180,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
-   char title[128];
+   const char *title;
    sdl2_video_t *vid  = (sdl2_video_t*)data;
 #ifdef HAVE_MENU
    bool menu_is_alive = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
@@ -1403,11 +1447,7 @@ static bool sdl2_gfx_frame(void *data, const void *frame,
 
    SDL_RenderPresent(vid->renderer);
 
-   title[0] = '\0';
-
-   video_driver_get_window_title(title, sizeof(title));
-
-   if (title[0])
+   if ((title = video_driver_lend_window_title(NULL, false)))
       SDL_SetWindowTitle((SDL_Window*)video_driver_display_userdata_get(), title);
 
    return true;
@@ -1444,9 +1484,52 @@ static bool sdl2_gfx_suspend_screensaver(void *data, bool enable) { return false
 /* TODO/FIXME - implement */
 static bool sdl2_gfx_has_windowed(void *data) { return true; }
 
+#ifdef HAVE_THREADS
+/* SDL_UpdateTexture consumes its CPU source before returning. These
+ * cached buffers let the wrapper publish that source without staging it. */
+static void *sdl2_menu_mem_alloc(void *data, size_t size, uintptr_t *id)
+{
+   sdl2_video_t *vid = (sdl2_video_t*)data;
+   unsigned i;
+   if (!id)
+      return NULL;
+   *id = 0;
+   if (!vid || !size)
+      return NULL;
+   for (i = 0; i < SDL2_MENU_MEM_MAX; i++)
+      if (!vid->menu_mem[i])
+      {
+         if (!(vid->menu_mem[i] = memalign_alloc(64, size)))
+            return NULL;
+         *id = (uintptr_t)i + 1;
+         return vid->menu_mem[i];
+      }
+   return NULL;
+}
+
+static bool sdl2_menu_mem_ready(void *data, uintptr_t id)
+{
+   (void)data;
+   (void)id;
+   return true;
+}
+
+static void sdl2_menu_mem_free(void *data, uintptr_t id)
+{
+   sdl2_video_t *vid = (sdl2_video_t*)data;
+   if (!vid || !id || id > SDL2_MENU_MEM_MAX)
+      return;
+   memalign_free(vid->menu_mem[id - 1]);
+   vid->menu_mem[id - 1] = NULL;
+}
+#endif
+
 static void sdl2_gfx_free(void *data)
 {
    sdl2_video_t *vid = (sdl2_video_t*)data;
+#ifdef HAVE_THREADS
+   unsigned i;
+#endif
    if (!vid)
       return;
 
@@ -1475,6 +1558,7 @@ static void sdl2_gfx_free(void *data)
    if (vid->frame.tex)
       sdl2_sw_lend_close(vid, true);
    free(vid->sw_lend.scratch);
+   sdl2_menu_lend_close(vid);
 
    if (vid->renderer)
       SDL_DestroyRenderer(vid->renderer);
@@ -1485,6 +1569,10 @@ static void sdl2_gfx_free(void *data)
    if (vid->font_data)
       vid->font_driver->free(vid->font_data);
    free(vid->font_staging);
+#ifdef HAVE_THREADS
+   for (i = 0; i < SDL2_MENU_MEM_MAX; i++)
+      sdl2_menu_mem_free(vid, (uintptr_t)i + 1);
+#endif
 
    free(vid);
 }
@@ -1629,15 +1717,21 @@ static void sdl2_poke_set_texture_frame(void *data,
       const void *frame, bool rgb32,
       unsigned dims, float alpha)
 {
-   if (frame)
+   sdl2_video_t *vid = (sdl2_video_t*)data;
+   if (!vid || !frame)
+      return;
+   if (vid->menu_lend.pixels)
    {
-      sdl2_video_t *vid = (sdl2_video_t*)data;
-
-      sdl_refresh_input_size(vid, true, rgb32, dims,
-            VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2));
-
-      SDL_UpdateTexture(vid->menu.tex, NULL, frame, (int)vid->menu.pitch);
+      bool borrowed = frame == vid->menu_lend.pixels;
+      sdl2_menu_lend_close(vid);
+      /* The loan was made at its texture's dimensions and format. An
+       * invalid publication must not read an unlocked mapping either. */
+      if (borrowed)
+         return;
    }
+   sdl_refresh_input_size(vid, true, rgb32, dims,
+         VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2));
+   SDL_UpdateTexture(vid->menu.tex, NULL, frame, (int)vid->menu.pitch);
 }
 
 static void sdl2_poke_texture_enable(void *data,
@@ -1833,18 +1927,42 @@ static video_poke_interface_t sdl2_video_poke_interface = {
    NULL, /* hw_ring_context_free */
    NULL, /* hw_ring_framebuffer */
 #if SDL_VERSION_ATLEAST(2, 0, 18)
-   sdl2_update_texture
+   sdl2_update_texture,
 #else
-   NULL  /* update_texture */
+   NULL, /* update_texture */
 #endif
-#ifdef SDL2_VIEWS
-   ,
    NULL, /* get_swap_interval_cap */
    NULL, /* texture_lend */
    NULL, /* texture_lend_ready */
    NULL, /* get_last_present_wait */
-   sdl2_set_view_count
+#ifdef SDL2_VIEWS
+   sdl2_set_view_count,
+#else
+   NULL, /* set_view_count */
 #endif
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+#ifdef HAVE_THREADS
+   sdl2_menu_mem_ready,
+   sdl2_menu_mem_free,
+#else
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+#endif
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   sdl2_get_menu_framebuffer,
+#ifdef HAVE_THREADS
+   sdl2_menu_mem_alloc,
+#else
+   NULL, /* menu_mem_alloc */
+#endif
+   0 /* menu_mem_pitch_align */
 };
 
 static void sdl2_gfx_poke_interface(void *data, const video_poke_interface_t **iface)

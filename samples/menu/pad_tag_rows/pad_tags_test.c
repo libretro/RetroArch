@@ -51,6 +51,7 @@
 #include "../../../menu/menu_cbs.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
+#include "../../../menu/menu_setting.h"
 #include "../../../input/input_driver.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../gfx/video_driver.h"
@@ -1218,6 +1219,92 @@ static void lane_press_trigger(void)
    forget_press(1);
 }
 
+/* A port's device types are named as its core names them, the
+ * RetroPad's own included, as the desktop menu's Controls window and
+ * the Quick Menu show them; a port the core describes nothing for has
+ * the generic names. */
+static void lane_device_names(void)
+{
+   const char *name;
+   unsigned devices[16];
+   unsigned types;
+   static const struct retro_controller_description descs[] = {
+      { "Auto",              RETRO_DEVICE_JOYPAD },
+      { "2-button joystick", RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1) },
+      { "Keyboard",          RETRO_DEVICE_KEYBOARD }
+   };
+   struct retro_controller_info info;
+   rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+   struct retro_controller_info *kept_data = sys->ports.data;
+   unsigned kept_size                      = sys->ports.size;
+
+   info.types         = descs;
+   info.num_types     = ARRAY_SIZE(descs);
+   sys->ports.data    = &info;
+   sys->ports.size    = 1;
+
+   types = libretro_device_get_size(devices, ARRAY_SIZE(devices), 0);
+   check(types == 4 && devices[0] == RETRO_DEVICE_NONE
+         && devices[1] == RETRO_DEVICE_JOYPAD
+         && devices[2] == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)
+         && devices[3] == RETRO_DEVICE_KEYBOARD,
+         "device names: port 1 lists none, the RetroPad and the core's"
+         " two others (%u types)", types);
+   name = menu_setting_libretro_device_name(0, RETRO_DEVICE_JOYPAD);
+   check(string_is_equal(name, "Auto"),
+         "device names: the RetroPad is the core's \"Auto\" (\"%s\")", name);
+   name = menu_setting_libretro_device_name(0,
+         RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1));
+   check(string_is_equal(name, "2-button joystick"),
+         "device names: the core's subclass keeps its name (\"%s\")", name);
+   /* lent from the core's own description, not copied */
+   check(name == descs[1].desc,
+         "device names: the core's name is lent, not copied");
+   name = menu_setting_libretro_device_name(0, RETRO_DEVICE_NONE);
+   check(string_is_equal(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE)),
+         "device names: none is None (\"%s\")", name);
+   name = menu_setting_libretro_device_name(1, RETRO_DEVICE_JOYPAD);
+   check(string_is_equal(name, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RETROPAD)),
+         "device names: a port the core does not describe has the"
+         " RetroPad (\"%s\")", name);
+
+   sys->ports.data = kept_data;
+   sys->ports.size = kept_size;
+}
+
+/* An input bound by the controller's autoconfig profile is tagged so
+ * where the menu shows its binds; the desktop menu's Controls window,
+ * which shows only which input gives a remapped one, leaves the tag
+ * off. A bind set by hand has none either way. */
+static void lane_auto_tag(void)
+{
+   char s[256];
+   struct retro_keybind bind;
+   struct retro_keybind auto_bind;
+   settings_t *settings = config_get_ptr();
+
+   memset(&bind, 0, sizeof(bind));
+   memset(&auto_bind, 0, sizeof(auto_bind));
+   bind.joykey       = NO_BTN;
+   bind.joyaxis      = AXIS_NONE;
+   auto_bind.joykey  = 3;
+   auto_bind.joyaxis = AXIS_NONE;
+
+   input_config_get_bind_string(settings, s, &bind, &auto_bind,
+         NULL, NULL, true, sizeof(s));
+   check(strstr(s, "(Auto)") != NULL,
+         "auto tag: the menu tags an autoconfigured bind (\"%s\")", s);
+   input_config_get_bind_string(settings, s, &bind, &auto_bind,
+         NULL, NULL, false, sizeof(s));
+   check(*s && !strstr(s, "(Auto)"),
+         "auto tag: the Controls window names it untagged (\"%s\")", s);
+   bind.joykey = 3;
+   input_config_get_bind_string(settings, s, &bind, &auto_bind,
+         NULL, NULL, true, sizeof(s));
+   check(*s && !strstr(s, "(Auto)"),
+         "auto tag: a bind set by hand is untagged (\"%s\")", s);
+}
+
 int main(int argc, char *argv[])
 {
    FILE *f;
@@ -1305,6 +1392,8 @@ int main(int argc, char *argv[])
    lane_share_remakes();
    lane_scan_leaves();
    lane_press_trigger();
+   lane_device_names();
+   lane_auto_tag();
 
    filestream_delete(ratst_path);
    filestream_delete(cfg_path);

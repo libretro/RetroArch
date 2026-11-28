@@ -151,17 +151,16 @@ static bool record_pyrowave_source_gl_create(record_pyrowave_source_t *source,
    s->read_buffer = double_buffered ? GL_BACK : GL_FRONT;
    for (i = 0; i < 3; i++)
    {
-      void *text = NULL;
-      size_t bytes;
+      record_pyrowave_shader_t text;
       const GLchar *strings;
       GLint status = 0;
       GLuint shader;
-      if (!record_pyrowave_source_shader(config->directory, names[i], &text, &bytes)) goto done;
+      if (!record_pyrowave_source_shader(config->directory, names[i], &text)) goto done;
       shader = glCreateShader(0x91b9);
-      if (!shader) { free(text); goto done; }
-      strings = (const GLchar*)text;
+      if (!shader) { record_pyrowave_source_shader_release(&text); goto done; }
+      strings = (const GLchar*)text.data;
       glShaderSource(shader, 1, &strings, NULL); glCompileShader(shader);
-      free(text);
+      record_pyrowave_source_shader_release(&text);
       glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
       if (!status) { glDeleteShader(shader); goto done; }
       s->programs[i] = glCreateProgram();
@@ -185,6 +184,7 @@ static bool record_pyrowave_source_gl_create(record_pyrowave_source_t *source,
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
    }
+   cfg.scale_source = config->scale_source;
    cfg.get_proc = config->gl_proc; cfg.sequence = config->stream.sequence;
    cfg.maximum_bytes = config->stream.maximum_frame_bytes; cfg.slots = config->slots;
    cfg.bit_depth = config->stream.bit_depth; cfg.texture_mode = config->texture_mode;

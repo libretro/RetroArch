@@ -34,6 +34,7 @@
 #include <string/stdstring.h>
 #include <encodings/utf.h>
 #include <clamping.h>
+#include <retro_endianness.h>
 #include <compat/intrinsics.h>
 
 #ifdef HAVE_CONFIG_H
@@ -189,21 +190,20 @@ static INLINE void input_core_read_gate_set(input_driver_state_t *st)
 #define IS_COMPOSITION_KR(c)    ( (c & 0x01000000) ? 1 : 0)
 #define IS_END_COMPOSITION(c)   ( (c & 0xF0000000) ? 1 : 0)
 
+#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 struct input_remote
 {
-#if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
    int net_fd[MAX_USERS];
    /* "First Sender Only": the address each user listens to, once a
     * first message has come */
    uint32_t sender[MAX_USERS];
-   bool     sender_known[MAX_USERS];
    /* the device last heard, and the port listened on, for the menu */
    uint32_t last[MAX_USERS];
-   bool     heard[MAX_USERS];
    uint16_t port[MAX_USERS];
-#endif
-   bool state[RARCH_BIND_LIST_END];
+   bool     sender_known[MAX_USERS];
+   bool     heard[MAX_USERS];
 };
+#endif
 
 
 /**
@@ -2315,6 +2315,11 @@ void input_driver_publish_window_pointers(
 {
    input_pointer_frames_set(frames, windows, count, flags);
 }
+
+input_video_window_t *input_driver_pointer_windows_lend(void)
+{
+   return input_pointers.window;
+}
 #endif
 
 unsigned input_driver_pointer_read_as(unsigned i)
@@ -2360,6 +2365,11 @@ void input_driver_publish_window_touches(const uint32_t *pos,
       unsigned present, unsigned down)
 {
    input_pointer_touches_set(pos, windows, count, present, down);
+}
+
+input_video_window_t *input_driver_touch_windows_lend(void)
+{
+   return input_pointers.touch_window;
 }
 
 bool input_driver_window_touch(unsigned window, unsigned idx,
@@ -3926,6 +3936,17 @@ static int16_t input_port_stick_axis(input_driver_state_t *input_st,
    return input_st->stick_cache[port][slot][ident];
 }
 
+/* Whether len bytes at s hold a Hebrew or Arabic lead byte */
+static bool input_keyboard_text_rtl(const char *s, size_t len)
+{
+   const unsigned char *p   = (const unsigned char*)s;
+   const unsigned char *end = p + len;
+   for (; p < end; p++)
+      if (*p - 0xD6u < 6)
+         return true;
+   return false;
+}
+
 void input_keyboard_line_append(struct input_keyboard_line *kb_line,
       const char *word, size_t len)
 {
@@ -3966,7 +3987,10 @@ void input_keyboard_line_append(struct input_keyboard_line *kb_line,
       kb_line->ptr        = 0;
       kb_line->size       = 0;
       kb_line->select_all = false;
+      kb_line->rtl        = false;
    }
+   if (!kb_line->rtl)
+      kb_line->rtl        = input_keyboard_text_rtl(word, len);
 
    /* Shift existing content after insertion point to make room */
    memmove(
@@ -3992,6 +4016,7 @@ void input_keyboard_line_clear(input_driver_state_t *input_st)
    input_st->keyboard_line.capacity     = 0;
    input_st->keyboard_line.select_all   = false;
    input_st->keyboard_line.fixed        = false;
+   input_st->keyboard_line.rtl          = false;
 }
 
 /* A line of text has been opened, or closed. This is the one place the
@@ -4024,6 +4049,7 @@ void input_keyboard_line_free(input_driver_state_t *input_st)
    kb_line->enabled            = false;
    kb_line->select_all         = false;
    kb_line->fixed              = false;
+   kb_line->rtl                = false;
    input_st->osk_textbox_focus = false;
    input_text_entry_changed(false);
 }
@@ -4042,6 +4068,7 @@ const char **input_keyboard_start_line(
    kb_line->enabled                  = true;
    kb_line->select_all               = false;
    kb_line->fixed                    = false;
+   kb_line->rtl                      = false;
    input_driver_st.osk_textbox_focus = false;
    input_text_entry_changed(true);
 
@@ -4260,11 +4287,21 @@ static void input_remote_parse_packet(
       input_remote_state_t *input_state,
       struct remote_message *msg, unsigned user)
 {
-   /* Parse message */
+   /* A sender writes the message in its own byte order. Every device
+    * fits in 16 bits, so one from a sender of the other order has its
+    * high bytes set. */
+   if ((uint32_t)msg->device > 0xffff)
+   {
+      msg->device = (int)SWAP32((uint32_t)msg->device);
+      msg->index  = (int)SWAP32((uint32_t)msg->index);
+      msg->id     = (int)SWAP32((uint32_t)msg->id);
+      msg->state  = SWAP16(msg->state);
+   }
+
    switch (msg->device)
    {
       case RETRO_DEVICE_JOYPAD:
-         if (msg->id < 16)
+         if ((unsigned)msg->id < 16)
          {
             input_state->buttons[user] &= ~(1 << msg->id);
             if (msg->state)
@@ -4272,7 +4309,7 @@ static void input_remote_parse_packet(
          }
          break;
       case RETRO_DEVICE_ANALOG:
-         if (msg->id<2 && msg->index<2)
+         if ((unsigned)msg->id < 2 && (unsigned)msg->index < 2)
             input_state->analog[msg->index * 2 + msg->id][user] = msg->state;
          break;
    }
@@ -4698,19 +4735,14 @@ static int16_t input_state_device(
       case RETRO_DEVICE_ANALOG:
          {
 #if defined(HAVE_NETWORKGAMEPAD) || defined(HAVE_OVERLAY)
-#ifdef HAVE_NETWORKGAMEPAD
-            input_remote_state_t
-               *input_state         = &input_st->remote_st_ptr;
-
-#endif
             unsigned base           = (idx == RETRO_DEVICE_INDEX_ANALOG_RIGHT)
                ? 2 : 0;
             if (id == RETRO_DEVICE_ID_ANALOG_Y)
                base += 1;
 #ifdef HAVE_NETWORKGAMEPAD
             if (     input_st->remote && idx < RETRO_DEVICE_INDEX_ANALOG_BUTTON
-                  && input_state && input_state->analog[base][port])
-               res          = input_state->analog[base][port];
+                  && input_st->remote_st_ptr.analog[base][port])
+               res          = input_st->remote_st_ptr.analog[base][port];
             else
 #endif
 #endif
@@ -7933,9 +7965,11 @@ size_t input_config_get_bind_string(
       const struct retro_keybind *auto_bind,
       const struct input_bind_label *label,
       const struct input_bind_label *auto_label,
+      bool show_auto,
       size_t len)
 {
    settings_t *settings                 = (settings_t*)settings_data;
+   const char *auto_suffix              = show_auto ? "(Auto)" : "";
    size_t _len                          = 0;
    int delim                            = 0;
    bool  input_descriptor_label_show    =
@@ -7956,11 +7990,11 @@ size_t input_config_get_bind_string(
    else if (auto_bind && auto_bind->joykey != NO_BTN)
       _len = input_config_get_bind_string_joykey(
             input_descriptor_label_show,
-            s, "(Auto)", auto_bind, auto_label, len);
+            s, auto_suffix, auto_bind, auto_label, len);
    else if (auto_bind && auto_bind->joyaxis != AXIS_NONE)
       _len = input_config_get_bind_string_joyaxis(
             input_descriptor_label_show,
-            s, "(Auto)", auto_bind, auto_label, len);
+            s, auto_suffix, auto_bind, auto_label, len);
    _len = BIND_STR_CLAMP(_len, len);
 
    if (*s)
@@ -8413,6 +8447,7 @@ static bool input_keyboard_line_event(
          state->buffer[0] = '\0';
          state->ptr = state->size = 0;
          state->select_all = false;
+         state->rtl        = false;
          word = state->buffer;
       }
       else if (state->ptr && state->buffer)
@@ -8430,6 +8465,8 @@ static bool input_keyboard_line_event(
                state->buffer + ptr,
                state->size - ptr + 1);
          state->size -= ptr - state->ptr;
+         if (state->rtl)
+            state->rtl = input_keyboard_text_rtl(state->buffer, state->size);
 
          word     = state->buffer;
       }
@@ -13080,6 +13117,12 @@ static bool input_device_ident_before(const input_device_info_t *a,
 
 uint32_t input_devices_tagged = 0;
 
+/* The longest shown_tag, " [" + a full tag + " #16]", fits: the tag
+ * is copied in unchecked by input_config_retag_devices. */
+typedef char input_shown_tag_fits[
+      (2 + sizeof(((input_device_info_t*)0)->tag) - 1 + sizeof(" #16]")
+       <= sizeof(((input_device_info_t*)0)->shown_tag)) ? 1 : -1];
+
 /* Each connected controller's shown_tag, from the names shown and the
  * tags: run as a name, display name, port path or identity changes,
  * never as a row is drawn. */
@@ -13125,11 +13168,26 @@ static void input_config_retag_devices(input_driver_state_t *input_st)
          continue;
       if (!*d->tag)
          snprintf(d->shown_tag, sizeof(d->shown_tag), " (#%u)", before + 1);
-      else if (clash)
-         snprintf(d->shown_tag, sizeof(d->shown_tag), " [%s #%u]",
-               d->tag, clash_before + 1);
       else
-         snprintf(d->shown_tag, sizeof(d->shown_tag), " [%s]", d->tag);
+      {
+         /* The tag goes in by hand, not through snprintf()'s %s: GCC at
+          * -O0 takes d->tag and d->shown_tag for overlapping (GCC bug
+          * 114644). input_shown_tag_fits keeps it within shown_tag. */
+         char  *s    = d->shown_tag;
+         size_t _len = strlen(d->tag);
+         s[0]        = ' ';
+         s[1]        = '[';
+         memcpy(s + 2, d->tag, _len);
+         s          += 2 + _len;
+         if (clash)
+            snprintf(s, sizeof(d->shown_tag) - (size_t)(s - d->shown_tag),
+                  " #%u]", clash_before + 1);
+         else
+         {
+            s[0] = ']';
+            s[1] = '\0';
+         }
+      }
       tagged |= 1u << port;
    }
 #ifdef HAVE_MENU
@@ -17512,6 +17570,20 @@ const char *input_driver_keyboard_line_view(size_t *cursor)
    return line->buffer;
 }
 
+unsigned input_driver_keyboard_line_state(void)
+{
+   const input_keyboard_line_t *line = &input_driver_st.keyboard_line;
+   return (line->select_all ? INPUT_KEYBOARD_LINE_SELECTED : 0)
+        | (line->rtl        ? INPUT_KEYBOARD_LINE_RTL      : 0);
+}
+
+void input_driver_keyboard_line_changed(void)
+{
+   input_keyboard_line_t *line = &input_driver_st.keyboard_line;
+   line->rtl = line->buffer
+      && input_keyboard_text_rtl(line->buffer, line->size);
+}
+
 bool input_driver_keyboard_line_selected(void)
 {
    return input_driver_st.keyboard_line.select_all;
@@ -17767,6 +17839,18 @@ void input_driver_hold_held_input(void)
    input_driver_st.held_bits_phase = 1;
 }
 
+/* As input_driver_hold_held_input(), for the end of a text entry. The
+ * key that ended it can reach the poll a frame after its key event -
+ * on Windows with the Qt desktop menu - so what is down is taken on the
+ * first frame and again on the next, whatever else is down beside it,
+ * and the Return that closed the keyboard does not then press OK in
+ * the menu. */
+void input_driver_hold_held_input_late(void)
+{
+   input_driver_hold_core_input();
+   input_driver_st.held_bits_phase = 4;
+}
+
 void input_driver_hold_clear(void)
 {
    memset(input_driver_st.core_hold_mask, 0,
@@ -17856,6 +17940,19 @@ bool input_driver_hold_bits(input_bits_t *bits)
          return true;
       }
       phase = 1;
+   }
+   if (phase == 4)
+   {
+      /* after a text entry: see input_driver_hold_held_input_late().
+       * Held back now, and taken again on the next frame with what has
+       * joined it. */
+      input_st->held_bits = *bits;
+      BIT256_CLEAR(input_st->held_bits, RARCH_ENABLE_HOTKEY);
+      for (w = 0; w < ARRAY_SIZE(bits->data); w++)
+         bits->data[w] &= ~input_st->held_bits.data[w];
+      input_st->held_bits_phase = (uint8_t)(1 | hotkey);
+      return bits_any_set(input_st->held_bits.data,
+            ARRAY_SIZE(input_st->held_bits.data));
    }
    if (phase == 1)
    {
@@ -18100,6 +18197,7 @@ const input_pointer_view_t *input_driver_pointer_view(void)
 {
    static input_pointer_view_t view;
    static unsigned             compiled;
+   unsigned idx = 0;
 #ifdef HAVE_VIDEO_WINDOWS
    /* the menu's window's touch, and the main window's mouse: their
     * last places */
@@ -18137,19 +18235,23 @@ const input_pointer_view_t *input_driver_pointer_view(void)
             RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN))
       view.flags |= INPUT_PTR_VIEW_HWHEEL_DOWN;
 
-   view.ptr_pos   = input_driver_device_pos(0, RETRO_DEVICE_POINTER, 0);
-   if (input_driver_device_state(0, RETRO_DEVICE_POINTER, 0,
+#ifdef HAVE_VIDEO_WINDOWS
+   idx            = input_pointer_main_window_touch();
+#endif
+   view.ptr_pos   = input_driver_device_pos(0, RETRO_DEVICE_POINTER, idx);
+   if (input_driver_device_state(0, RETRO_DEVICE_POINTER, idx,
             RETRO_DEVICE_ID_POINTER_PRESSED))
       view.flags |= INPUT_PTR_VIEW_PTR_PRESSED;
-   if (input_driver_device_state(0, RETRO_DEVICE_POINTER, 0,
+   if (input_driver_device_state(0, RETRO_DEVICE_POINTER, idx,
             RARCH_DEVICE_ID_POINTER_BACK))
       view.flags |= INPUT_PTR_VIEW_PTR_BACK;
 
-   view.scr_pos   = input_driver_device_pos(0, RARCH_DEVICE_POINTER_SCREEN, 0);
-   if (input_driver_device_state(0, RARCH_DEVICE_POINTER_SCREEN, 0,
+   view.scr_pos   = input_driver_device_pos(0, RARCH_DEVICE_POINTER_SCREEN,
+         idx);
+   if (input_driver_device_state(0, RARCH_DEVICE_POINTER_SCREEN, idx,
             RETRO_DEVICE_ID_POINTER_PRESSED))
       view.flags |= INPUT_PTR_VIEW_SCR_PRESSED;
-   if (input_driver_device_state(0, RARCH_DEVICE_POINTER_SCREEN, 0,
+   if (input_driver_device_state(0, RARCH_DEVICE_POINTER_SCREEN, idx,
             RARCH_DEVICE_ID_POINTER_BACK))
       view.flags |= INPUT_PTR_VIEW_SCR_BACK;
 #ifdef HAVE_VIDEO_WINDOWS
@@ -18279,6 +18381,28 @@ int16_t input_driver_bind_capture_state(unsigned joy_idx, unsigned port,
          port, device, idx, id);
 }
 
+void input_driver_companion_key(unsigned key, bool down)
+{
+   input_driver_state_t *input_st = &input_driver_st;
+   if (key < RETROK_BACKSPACE || key >= RETROK_LAST)
+      return;
+   if (down)
+   {
+      input_st->companion_keys[key >> 5]    |=  (1u << (key & 31));
+      input_st->companion_keys_up[key >> 5] &= ~(1u << (key & 31));
+   }
+   else if (input_st->companion_keys[key >> 5] & (1u << (key & 31)))
+      input_st->companion_keys_up[key >> 5] |=  (1u << (key & 31));
+}
+
+void input_driver_companion_keys_clear(void)
+{
+   memset(input_driver_st.companion_keys, 0,
+         sizeof(input_driver_st.companion_keys));
+   memset(input_driver_st.companion_keys_up, 0,
+         sizeof(input_driver_st.companion_keys_up));
+}
+
 void input_driver_bind_capture_keys(unsigned joy_idx, uint32_t *down)
 {
    static uint16_t keys[RETROK_LAST];
@@ -18303,13 +18427,21 @@ void input_driver_bind_capture_keys(unsigned joy_idx, uint32_t *down)
                RETRO_DEVICE_KEYBOARD, 0, RETROK_BACKSPACE))
          down[RETROK_BACKSPACE >> 5] |= (1u << (RETROK_BACKSPACE & 31));
 #endif
-      return;
    }
+   else
+      for (b = RETROK_BACKSPACE; b < RETROK_LAST; b++)
+         if (input_driver_bind_capture_state(joy_idx, 0,
+                  RETRO_DEVICE_KEYBOARD, 0, b))
+            down[b >> 5] |= (1u << (b & 31));
 
-   for (b = RETROK_BACKSPACE; b < RETROK_LAST; b++)
-      if (input_driver_bind_capture_state(joy_idx, 0,
-               RETRO_DEVICE_KEYBOARD, 0, b))
-         down[b >> 5] |= (1u << (b & 31));
+   /* and those held in a companion window, which the driver cannot
+    * see; those let go meanwhile are seen this once */
+   for (b = 0; b < ARRAY_SIZE(input_st->companion_keys); b++)
+   {
+      down[b]                       |=  input_st->companion_keys[b];
+      input_st->companion_keys[b]   &= ~input_st->companion_keys_up[b];
+      input_st->companion_keys_up[b] = 0;
+   }
 }
 
 /* A controller as the controller has it - its own buttons, axes and

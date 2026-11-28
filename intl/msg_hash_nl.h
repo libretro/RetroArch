@@ -321,6 +321,7 @@ static const struct
    char s_bbb615a1[20];
    char s_314539a4[10];
    char s_213c44cf[16];
+   char s_4f4b0d00[15];
    char s_b6cd2ff0[58];
    char s_fe2b08f2[14];
    char s_75661984[20];
@@ -1435,6 +1436,7 @@ static const struct
    char s_2324cc29[20];
    char s_0d299e52[10];
    char s_92830f70[16];
+   char s_5502abed[10];
    char s_9ecf53d5[43];
    char s_b67675ad[11];
    char s_3361e11d[60];
@@ -1976,6 +1978,8 @@ static const struct
    char s_579c3ea7[25];
    char s_cc7bf1b9[12];
    char s_b300fc03[20];
+   char s_e29ee11f[12];
+   char s_714b59b6[10];
    char s_ccf131c5[23];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -3359,7 +3363,6 @@ static const struct
    char s_7e43d750[197];
    char s_87ca7bc6[186];
    char s_b62c2f7e[341];
-   char s_456fcbc9[361];
    char s_82fab47a[25];
    char s_72e21512[181];
    char s_66f2b57e[46];
@@ -4477,6 +4480,7 @@ static const struct
    "Buildbot-assets-URL",
    "Bundel id",
    "Camera Toestaan",
+   "Audio Apparaat",
    "Achievements kunnen niet worden geactiveerd met deze Core",
    "Geheugenadres",
    "Geheugenadresmasker",
@@ -5591,6 +5595,7 @@ static const struct
    "Alle afspeellijsten",
    "Toepassen",
    "Gekoppelde core",
+   "Standaard",
    "Kies eerst een enkele afspeellijst a.u.b..",
    "&Kiezen...",
    "Weet je zeker dat je de afspeellijst \"%1\" wilt verwijderen?",
@@ -6138,6 +6143,8 @@ static const struct
    "MM-DD-JJJJ UU:MM (AM/PM)",
    "MM-DD UU:MM",
    "MM-DD UU:MM (AM/PM)",
+   "Automatisch",
+   "Handmatig",
    "Stijl van datum / tijd",
    "JJJJ-MM",
    "JJJJ-MM-DD",
@@ -7907,10 +7914,6 @@ static const struct
    "llingen van je scherp. Voor een startpunt, stel dit in op 80 en de gebruik de maximale helderhei"
    "d van je scherm. Als alternatief stel je dit in op de max nits van je scherm en zet de helderhei"
    "d van je scherm omlaag tot het het er goed uit ziet.",
-   "HDR scanlijnen inschakelen. Scanlijnen zijn de belangrijkste reden voor het gebruik van HDR in R"
-   "etroArch omdat een nauwkeurige scanlijn implementatie het grootste deel van het scherm uitschake"
-   "lt en HDR een deel van dat verloren helderheid terug herstelt. Als je meer controle over je scan"
-   "lijnen nodig hebt, kijk dan naar aangepaste shaders die RetroArch biedt.",
    "Wijzig HDR-instellingen.",
    "Selecteer je scherms subpixel lay-out, dit heeft alleen effect op scanlijnen. Als je geen idee h"
    "ebt wat je sub pixel lay-out is zoek op Rtings.com voor je scherms 'subpixel layout'",
@@ -8620,7 +8623,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_nl_blob_check[
-      (sizeof(msg_hash_nl_blob) == (171939u
+      (sizeof(msg_hash_nl_blob) == (171625u
 #ifdef ANDROID
        + 375u
 #endif
@@ -9370,6 +9373,7 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUNDLE_IDENTIFIER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS_BIT_POSITION,
@@ -10484,6 +10488,7 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -11024,6 +11029,8 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MD_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,
@@ -12407,7 +12414,6 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DIRECTORY,

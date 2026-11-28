@@ -113,6 +113,12 @@ static void video_thread_read_vp(thread_video_t *thr,
 
 #include "video_thread_hw.h"
 
+#include <retro_environment.h>
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+/* gfx/common/win32_common.c */
+void win32_window_release_kept(void);
+#endif
+
 /* The reply carries one command's answer, so at most one thread may
  * wait for it; see the note in video_thread_wrapper.h. Every reply
  * wait is bracketed by these; only the poster slot's owner waits, so
@@ -1329,6 +1335,15 @@ static bool video_thread_handle_packet(
          {
             thr->driver_data = thr->driver->init(&thr->info);
             video_driver_release_kept_windows();
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+            /* and a main window kept on this thread that init did not
+             * take: a driver of another kind (SDL) never takes it, and
+             * its own keep replaces the hook that would let it go. Not
+             * when a failed init kept its window and so held the thread:
+             * stopping it would join this one. */
+            if (!video_thread_host_is_held())
+               win32_window_release_kept();
+#endif
             if (thr->driver_data && thr->driver->poke_interface)
                thr->driver->poke_interface(thr->driver_data,
                      &thr->frame.mem_poke);
@@ -1739,6 +1754,13 @@ static bool video_thread_handle_packet(
          if (     thr->driver_data && thr->poke
                && thr->poke->hw_context_destroying)
             thr->poke->hw_context_destroying(thr->driver_data);
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_POKE_HW_CONTEXT_DESTROYED:
+         if (     thr->driver_data && thr->poke
+               && thr->poke->hw_context_destroyed)
+            thr->poke->hw_context_destroyed(thr->driver_data);
          video_thread_reply(thr, pkt);
          break;
 
@@ -3242,7 +3264,9 @@ static void video_thread_loop(void *data)
                /* This thread draws the widgets, so it advances and lays
                 * them out too, then answers whether any are visible -
                 * where the runloop does both without the wrapper */
-               if (video_info->widgets_active)
+               if (video_info->camera_pip_only)
+                  video_info->widgets_visible = true;
+               else if (video_info->widgets_active)
                {
                   gfx_widgets_worker_step(video_info,
                         thr->frame.slot[slot].status_text,
@@ -5851,6 +5875,20 @@ static void thread_hw_context_destroying(void *data)
    }
 }
 
+static void thread_hw_context_destroyed(void *data)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (thr)
+   {
+      thread_packet_t pkt;
+      pkt.type = CMD_POKE_HW_CONTEXT_DESTROYED;
+
+      /* Waits: the core's library closes when this returns. */
+      video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   }
+}
+
 /* Direct, as the runloop asks every iteration: the driver answers from
  * what its headset thread publishes and from what only init and free
  * change, which this thread waits out. */
@@ -6552,7 +6590,11 @@ static const video_poke_interface_t thread_poke = {
    false, /* texture_lend_per_write */
    thread_driver_pacing_set,
    thread_driver_pacing_wait,
-   thread_driver_pacing_mark
+   thread_driver_pacing_mark,
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate: the driver's, read on the video thread */
+   thread_hw_context_destroyed
 };
 
 /* Video thread, for video_thread_get_poke_interface(): installs the

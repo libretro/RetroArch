@@ -153,9 +153,9 @@ typedef struct gfx_display_effect_desc
    size_t spirv_vertex_size;
    size_t spirv_fragment_size;
    /* HLSL: shader model 3 with main_vertex and main_fragment, for
-    * D3D9; shader model 4 with VSMain and PSMain, for D3D10 to 12 */
+    * D3D9; a native program identifier with VSMain and PSMain, for D3D10 to 12 */
    const char *hlsl_sm3;
-   const char *hlsl_sm4;
+   const char *d3d_program;
    /* Cg for GL, with main_vertex and main_fragment: what gl2 draws
     * with where it has no GLSL */
    const char *cg_gl;
@@ -247,6 +247,17 @@ typedef struct gfx_display_ctx_driver
     * draw_pipeline and draw with draw->effect set to it. */
    void *(*effect_install)(void *data,
          const gfx_display_effect_desc_t *desc);
+   /* Samples the borrowed viewer texture through an independent shader
+    * chain. False leaves the ordinary texture draw as its fallback. */
+   bool (*media_shader_draw)(void *data, uintptr_t texture,
+         unsigned source_dims, unsigned video_dims, unsigned pos, unsigned dims);
+   /* Optional. Blurs what is already drawn under the rect at @x, @y
+    * (top-left origin) of @dims, at @alpha over the original, then
+    * darkens the rect by @dim as a black quad of that alpha would:
+    * mix(drawn, blurred, alpha) * (1 - dim). False where it cannot,
+    * drawing nothing. */
+   bool (*blur_rect)(void *data, unsigned video_dims,
+         int x, int y, unsigned dims, float alpha, float dim);
 } gfx_display_ctx_driver_t;
 
 struct gfx_display_ctx_draw
@@ -281,12 +292,6 @@ typedef struct gfx_display_ctx_coord_draw
 {
    const float *ptr;
 } gfx_display_ctx_coord_draw_t;
-
-typedef struct gfx_display_ctx_datetime
-{
-   unsigned time_mode;
-   unsigned date_separator;
-} gfx_display_ctx_datetime_t;
 
 typedef struct gfx_display_ctx_powerstate
 {
@@ -625,6 +630,10 @@ void gfx_display_blend_begin(gfx_display_ctx_driver_t *dispctx,
 void gfx_display_blend_end(gfx_display_ctx_driver_t *dispctx,
       void *userdata);
 
+bool gfx_display_draw_media_shader(gfx_display_ctx_driver_t *dispctx,
+      void *userdata, uintptr_t texture, unsigned source_dims,
+      unsigned video_dims, unsigned pos, unsigned dims);
+
 void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
       gfx_display_ctx_draw_t *draw, void *userdata,
       unsigned video_dims);
@@ -637,6 +646,16 @@ void gfx_display_draw_quad(
       unsigned ref_dims,
       float *color,
       uintptr_t *texture);
+
+/* What is drawn under the rect blurred, at @alpha, and darkened by
+ * @dim, where the driver can; true then, and the caller draws no dim
+ * quad of its own. */
+bool gfx_display_draw_blur(
+      gfx_display_t *p_disp,
+      void *data,
+      unsigned video_dims,
+      int x, int y, unsigned dims,
+      float alpha, float dim);
 
 /* @video_dims, @src_dims, @dst_dims and @dims: the output size, the
  * texture's size, the size to draw it at and the area it is placed in,

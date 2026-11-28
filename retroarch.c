@@ -136,10 +136,16 @@
 #ifdef HAVE_VULKAN
 #include "gfx/common/vulkan_common.h"
 #endif
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+#include "gfx/common/vulkan_custom_driver.h"
+#endif
 #include "camera/camera_driver.h"
 #include "location_driver.h"
 #include "record/record_driver.h"
-#include "record/record_driver.h"
+#ifdef HAVE_PYROWAVE
+#include "record/record_pyrowave_receiver.h"
+#include "record/drivers/record_pyrowave.h"
+#endif
 
 #ifdef HAVE_MICROPHONE
 #include "audio/microphone_driver.h"
@@ -160,6 +166,9 @@
 
 #include <audio/audio_resampler.h>
 
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+#include "gfx/gfx_music_player.h"
+#endif
 #include "audio/audio_driver.h"
 
 #include "gfx/gfx_display.h"
@@ -220,6 +229,9 @@
 #include "verbosity.h"
 
 #include "gfx/video_driver.h"
+#ifdef HAVE_TEMPORAL_UPSCALER
+#include "gfx/video_upscaler.h"
+#endif
 #include "gfx/video_display_server.h"
 #ifdef HAVE_THREADS
 #include "gfx/video_thread_wrapper.h"
@@ -391,6 +403,7 @@ enum
    RA_OPT_XDELTA,
    RA_OPT_NO_PATCH,
    RA_OPT_RECORDCONFIG,
+   RA_OPT_PYROWAVE_RECEIVE,
    RA_OPT_SUBSYSTEM,
    RA_OPT_SIZE,
    RA_OPT_FEATURES,
@@ -418,7 +431,8 @@ enum
    RA_OPT_ACCESSIBILITY,
    RA_OPT_LOAD_MENU_ON_ERROR,
    RA_OPT_CLOUDSYNC,
-   RA_OPT_MCP_STDIO
+   RA_OPT_MCP_STDIO,
+   RA_OPT_VULKAN_DRIVER
 };
 
 /* DRIVERS */
@@ -1940,7 +1954,7 @@ void drivers_init(
    {
       audio_driver_init_internal(
             settings,
-            audio_st->callback.callback != NULL);
+            audio_driver_has_callback());
       audio_driver_drop_kept();
       /* Whether or not init succeeded: the list is how the user gets
        * out of a failed device choice. */
@@ -1965,6 +1979,8 @@ void drivers_init(
          /* Resource leaks will follow if camera is initialized twice. */
          if (!camera_st->data)
          {
+            /* The core's camera replaces a preview's own. */
+            camera_driver_preview_release();
             if (!camera_driver_find_driver("camera driver",
                      verbosity_enabled))
                retroarch_fail(1, "find_camera_driver()");
@@ -2250,6 +2266,7 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       }
 
       camera_st->data = NULL;
+      camera_driver_preview_release();
       runloop_frame_work_set(RUNLOOP_WORK_CAMERA, false);
    }
 
@@ -3910,6 +3927,28 @@ bool command_event_later(enum event_command cmd, const int *arg)
    return true;
 }
 
+#ifdef HAVE_BSV_MOVIE
+struct replay_record_prune
+{
+   retro_task_callback_t cb;
+   void *user_data;
+   unsigned max_keep;
+   bool show_hidden_files;
+};
+
+static void replay_record_prune_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   struct replay_record_prune *prune = (struct replay_record_prune*)user_data;
+   if (!error && task_data)
+      command_event_replay_prune((const char*)task_data, prune->max_keep,
+            prune->show_hidden_files);
+   if (prune->cb)
+      prune->cb(task, task_data, prune->user_data, error);
+   free(prune);
+}
+#endif
+
 bool command_event(enum event_command cmd, void *data)
 {
    struct rarch_state *p_rarch     = &rarch_st;
@@ -3946,8 +3985,10 @@ bool command_event(enum event_command cmd, void *data)
                false,
 #endif
 #ifdef HAVE_CHEATS
-               settings->paths.path_cheat_database
+               settings->paths.path_cheat_database,
+               settings->paths.path_cheat_user
 #else
+               NULL,
                NULL
 #endif
          );
@@ -4296,9 +4337,8 @@ bool command_event(enum event_command cmd, void *data)
             enum runahead_copy_status status =
                secondary_core_ensure_exists(runloop_st, settings);
             if (status == RUNAHEAD_COPY_PENDING)
-               /* Copy task still running: not loaded yet, but do
-                * not tear down - the task completes in the
-                * background and a later attempt succeeds. */
+               /* Not loaded yet, but do not tear down: a later
+                * attempt succeeds. */
                return false;
             if (status == RUNAHEAD_COPY_UNAVAILABLE)
             {
@@ -4348,6 +4388,11 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_RAM_STATE_TO_FILE:
          if (!content_ram_state_to_file((char *) data))
             return false;
+         if (     settings->bools.savestate_auto_index
+               && settings->uints.savestate_max_keep > 0)
+            command_event_set_savestate_garbage_collect((const char*)data,
+                  settings->ints.state_slot, settings->uints.savestate_max_keep,
+                  settings->bools.show_hidden_files);
          break;
       case CMD_EVENT_APPLY_WINDOWED_SCALE:
       case CMD_EVENT_RESIZE_WINDOWED_SCALE:
@@ -4381,12 +4426,18 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_MENU_TOGGLE:
 #ifdef HAVE_MENU
          if (menu_st->flags & MENU_ST_FLAG_ALIVE)
-            retroarch_menu_running_finished(false);
+         {
+            if (!menu_driver_dismiss_fullscreen())
+               retroarch_menu_running_finished(false);
+         }
          else
             retroarch_menu_running();
 #endif
          break;
       case CMD_EVENT_RESET:
+#ifdef HAVE_PYROWAVE
+         if (record_pyrowave_receiver_reset()) break;
+#endif
          {
             const char *_msg = msg_hash_to_str(MSG_RESET);
 #ifdef HAVE_COMMAND
@@ -4479,8 +4530,26 @@ bool command_event(enum event_command cmd, void *data)
          if (res)
          {
             const task_notify_t *n = (const task_notify_t*)data;
-            res = movie_start_record_notify(input_st, replay_path,
-                  n ? n->cb : NULL, n ? n->user_data : NULL);
+            struct replay_record_prune *prune = NULL;
+            /* Past the limit, the oldest slot goes once the new one
+             * has started, by the policy of this request */
+            if (     settings->bools.replay_auto_index
+                  && settings->uints.replay_max_keep > 0
+                  && (prune = (struct replay_record_prune*)
+                     malloc(sizeof(*prune))))
+            {
+               prune->cb                = n ? n->cb : NULL;
+               prune->user_data         = n ? n->user_data : NULL;
+               prune->max_keep          = settings->uints.replay_max_keep;
+               prune->show_hidden_files = settings->bools.show_hidden_files;
+               res = movie_start_record_notify(input_st, replay_path,
+                     replay_record_prune_cb, prune);
+               if (!res)
+                  free(prune);
+            }
+            else
+               res = movie_start_record_notify(input_st, replay_path,
+                     n ? n->cb : NULL, n ? n->user_data : NULL);
          }
          if (res && settings->bools.replay_auto_index)
             configuration_set_int(settings, settings->ints.replay_slot, replay_slot);
@@ -4522,7 +4591,7 @@ bool command_event(enum event_command cmd, void *data)
             {
                /* Turned away, the save wrote nothing to the slot moved
                 * to: the next load would have found it empty */
-               if (advanced && cmd == CMD_EVENT_SAVE_STATE)
+               if (advanced)
                   configuration_set_int(settings, settings->ints.state_slot,
                      prev_slot);
                return false;
@@ -5272,6 +5341,10 @@ bool command_event(enum event_command cmd, void *data)
              * directory) is skipped. */
             bool force                     = data ? *(bool*)data : false;
 
+#ifdef HAVE_CORE_SIGNATURES
+            /* Also where a changed cores directory lands */
+            core_trust_runtime_set_cores_dir(dir_libretro);
+#endif
             if (  !force
                 && core_info_list_is_current(
                      path_libretro_info, dir_libretro,
@@ -5323,8 +5396,9 @@ bool command_event(enum event_command cmd, void *data)
           * frame loop, so there is nothing left to wait for.  The
           * interactive close goes through retroarch_main_deinit_begin /
           * _pending / _finish instead. */
-         content_wait_for_save_state_task();
+         /* An overwrite's backup load can start its save. */
          content_wait_for_load_state_task();
+         content_wait_for_save_state_task();
          command_event_core_deinit_finish();
          break;
       case CMD_EVENT_CORE_INIT:
@@ -6267,6 +6341,7 @@ bool command_event(enum event_command cmd, void *data)
                bool eject                      = !disk_control_get_eject_state(
                                                   &sys_info->disk_control);
                bool verbose                    = true;
+               bool success;
 
                if (show_msg)
                   verbose                      = *show_msg;
@@ -6274,7 +6349,7 @@ bool command_event(enum event_command cmd, void *data)
                if (!settings->bools.notification_show_disk_control)
                   verbose                      = false;
 
-               disk_control_set_eject_state(
+               success = disk_control_set_eject_state(
                      &sys_info->disk_control, eject, verbose);
 
 #if defined(HAVE_MENU)
@@ -6283,6 +6358,7 @@ bool command_event(enum event_command cmd, void *data)
                menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                                |  MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
+               return success;
             }
             else
             {
@@ -6311,6 +6387,10 @@ bool command_event(enum event_command cmd, void *data)
                   verbose     = false;
 
                disk_control_set_index_next(&sys_info->disk_control, verbose);
+#ifdef HAVE_MENU
+               menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
             }
             else
             {
@@ -6339,6 +6419,10 @@ bool command_event(enum event_command cmd, void *data)
                   verbose     = false;
 
                disk_control_set_index_prev(&sys_info->disk_control, verbose);
+#ifdef HAVE_MENU
+               menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
             }
             else
             {
@@ -6352,14 +6436,23 @@ bool command_event(enum event_command cmd, void *data)
          {
             rarch_system_info_t *sys_info = &runloop_st->system;
             unsigned *index               = (unsigned*)data;
+            bool success;
 
             if (!sys_info || !index)
                return false;
 
-            /* Note: Menu itself provides visual feedback - no
-             * need to print info message to screen */
             if (disk_control_enabled(&sys_info->disk_control))
-               disk_control_set_index(&sys_info->disk_control, *index, false);
+            {
+               /* Note: Menu itself provides visual feedback - no
+                * need to print info message to screen */
+               success = disk_control_set_index(&sys_info->disk_control,
+                     *index, false);
+#ifdef HAVE_MENU
+               menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+               return success;
+            }
             else
             {
                const char *_msg = msg_hash_to_str(MSG_CORE_DOES_NOT_SUPPORT_DISK_OPTIONS);
@@ -6535,7 +6628,10 @@ bool command_event(enum event_command cmd, void *data)
           * start() for the camera to come up, and that start raises
           * the bit. Disallowing stops a camera that is running. */
          if (!settings->bools.camera_allow)
+         {
             driver_camera_stop();
+            camera_driver_preview_release();
+         }
          break;
       case CMD_EVENT_DISCORD_INIT:
 #ifdef HAVE_DISCORD
@@ -7045,7 +7141,10 @@ void retroarch_save_for_suspend(void)
     * CMD_EVENT_SAVE_FILES exists to persist SRAM and game-specific
     * cheats, both of which require loaded content. */
    if (runloop_content_loaded())
+   {
       command_event(CMD_EVENT_SAVE_FILES, NULL);
+      runloop_runtime_log_save_state_slot(runloop_state_get_ptr(), settings);
+   }
 
    /* Core options: written unconditionally on core unload, so not
     * gated on config_save_on_exit here either. Without this, option
@@ -7107,6 +7206,11 @@ void retroarch_save_for_suspend(void)
  * 'when') do not hold the wait and are dropped as designed. */
 void retroarch_drain_tasks_for_exit(void)
 {
+#ifdef HAVE_AUDIOMIXER
+   /* Streaming feeders own the decoder windows until their sounds are
+    * released. Stop playback before waiting for those tasks to finish. */
+   audio_driver_mixer_shutdown();
+#endif
    task_queue_reset();
    task_queue_wait_timeout(NULL, NULL, 3 * 1000 * 1000);
 }
@@ -7192,6 +7296,9 @@ void main_exit(void *args)
 #ifdef HAVE_VULKAN
    vulkan_context_session_cache_free();
 #endif
+#ifdef HAVE_TEMPORAL_UPSCALER
+   video_upscaler_async_shutdown();
+#endif
    /* an input driver kept for drivers that then failed to start */
    input_driver_drop_kept();
 
@@ -7200,6 +7307,9 @@ void main_exit(void *args)
    retroarch_ctl(RARCH_CTL_STATE_FREE,  NULL);
    global_free(p_rarch);
    task_queue_deinit();
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   gfx_music_player_reap();
+#endif
 #ifdef HAVE_NETWORKING
    /* After task_queue_deinit(), so no transfer can still be holding a
     * pooled connection. */
@@ -7598,7 +7708,11 @@ int main(int argc, char *argv[])
    if (argc == 2 && winusb_bind_command(argv[1], &ret))
       return ret;
 #endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   return frontend_win32_main(argc, argv, rarch_main);
+#else
    return rarch_main(argc, argv, NULL);
+#endif
 }
 #endif
 
@@ -8177,6 +8291,7 @@ static void retroarch_print_help(const char *arg0)
          "Path to record video file. Using mkv extension is recommended.\n"
          "      --recordconfig             "
          "Path to settings used during recording.\n"
+         "      --pyrowave-receive FILE     Receive a stream inside the frontend.\n"
          "      --size=WIDTHxHEIGHT        "
          "Overrides output video size when recording.\n");
 
@@ -8193,6 +8308,11 @@ static void retroarch_print_help(const char *arg0)
    strlcpy_append(buf, sizeof(buf), &_len,
          "      --mcp-stdio                "
          "Serves MCP on stdin and stdout, for a client that starts RetroArch.\n");
+#endif
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --vulkan-driver=system     "
+         "Starts with the system Vulkan driver, not the custom one, for this run.\n");
 #endif
 
 #ifdef HAVE_PATCH
@@ -8365,13 +8485,6 @@ static void retroarch_parse_input_libretro_path(
          runloop_set_current_core_type(CORE_TYPE_MPV, true);
          return;
       }
-#ifdef HAVE_PYROWAVE
-      else if (!strcmp(path, "pyrowave"))
-      {
-         runloop_set_current_core_type(CORE_TYPE_PYROWAVE, true);
-         return;
-      }
-#endif
       else if (!memcmp(path, "webm", STRLEN_CONST("webm")))
       {
          runloop_set_current_core_type(CORE_TYPE_WEBM, true);
@@ -8748,6 +8861,7 @@ static bool retroarch_parse_input_and_config(
       { "save",               1, NULL, 's' },
       { "fullscreen",         0, NULL, 'f' },
       { "record",             1, NULL, 'r' },
+      { "pyrowave-receive",   1, NULL, RA_OPT_PYROWAVE_RECEIVE },
       { "recordconfig",       1, NULL, RA_OPT_RECORDCONFIG },
       { "size",               1, NULL, RA_OPT_SIZE },
       { "verbose",            0, NULL, 'v' },
@@ -8818,6 +8932,9 @@ static bool retroarch_parse_input_and_config(
 #endif
 #ifdef HAVE_MCP
       { "mcp-stdio",          0, NULL, RA_OPT_MCP_STDIO },
+#endif
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+      { "vulkan-driver",      1, NULL, RA_OPT_VULKAN_DRIVER },
 #endif
       { NULL, 0, NULL, 0 }
    };
@@ -9180,6 +9297,16 @@ static bool retroarch_parse_input_and_config(
             settings->paths.log_dir);
 
    /* Second pass: All other arguments override the config file */
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+   {
+      const char *env = getenv("RETROARCH_VULKAN_DRIVER");
+      if (string_is_equal(env, "system"))
+         vulkan_custom_driver_set_safe_mode(true);
+      else if (!string_is_empty(env))
+         RARCH_WARN("[Vulkan] Ignoring RETROARCH_VULKAN_DRIVER=%s: only \"system\" is known.\n",
+               env);
+   }
+#endif
    optind = 1;
 
    if (argc)
@@ -9458,6 +9585,15 @@ static bool retroarch_parse_input_and_config(
                }
                break;
 
+            case RA_OPT_PYROWAVE_RECEIVE:
+#ifdef HAVE_PYROWAVE
+               if (!record_pyrowave_receiver_start(optarg))
+                  retroarch_fail(1, "Could not start embedded PyroWave receiver.");
+#else
+               retroarch_fail(1, "PyroWave support is not enabled.");
+#endif
+               break;
+
             case RA_OPT_RECORDCONFIG:
                strlcpy(rec_st->config, optarg, sizeof(rec_st->config));
                break;
@@ -9522,6 +9658,15 @@ static bool retroarch_parse_input_and_config(
             case RA_OPT_LOAD_MENU_ON_ERROR:
                rarch_st.flags |= RARCH_FLAGS_CLI_LOAD_MENU_ON_ERR;
                break;
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+            case RA_OPT_VULKAN_DRIVER:
+               if (string_is_equal(optarg, "system"))
+                  vulkan_custom_driver_set_safe_mode(true);
+               else
+                  RARCH_WARN("[Vulkan] Ignoring --vulkan-driver=%s: only \"system\" is known.\n",
+                        optarg);
+               break;
+#endif
             case 'e':
                {
                   char *endptr;
@@ -10129,6 +10274,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
       if (!frontend_driver_get_core_extension(core_ext, sizeof(core_ext)))
          core_ext[0] = '\0';
       core_trust_runtime_init(NULL, seed_dir, core_ext);
+      core_trust_runtime_set_cores_dir(settings->paths.directory_libretro);
    }
 #endif
 
@@ -10283,6 +10429,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
    command_event_init_cheats(
          settings->bools.apply_cheats_after_load,
          settings->paths.path_cheat_database,
+         settings->paths.path_cheat_user,
 #ifdef HAVE_BSV_MOVIE
          input_state_get_ptr()->bsv_movie_state_handle
 #else
@@ -10661,7 +10808,10 @@ bool retroarch_main_deinit_begin(void)
       autosave_deinit();
 #endif
 
-   command_event(CMD_EVENT_RECORD_DEINIT, NULL);
+#ifdef HAVE_PYROWAVE
+   if (!record_pyrowave_frontend_pause())
+#endif
+      command_event(CMD_EVENT_RECORD_DEINIT, NULL);
 
    command_event(CMD_EVENT_SAVE_FILES, NULL);
 
@@ -10680,7 +10830,11 @@ bool retroarch_main_deinit_begin(void)
 
 bool retroarch_main_deinit_pending(void)
 {
-   return command_event_core_deinit_pending();
+   return command_event_core_deinit_pending()
+#ifdef HAVE_PYROWAVE
+      || (record_pyrowave_frontend_active() && record_pyrowave_reset_pending())
+#endif
+      ;
 }
 
 void retroarch_main_deinit_finish(void)
@@ -10789,8 +10943,9 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
          /* In one go: reached on exit and from the load at startup,
           * before the first frame.  A load from the menu waits these
           * out a frame at a time (task_content.c). */
-         content_wait_for_save_state_task();
+         /* An overwrite's backup load can start its save. */
          content_wait_for_load_state_task();
+         content_wait_for_save_state_task();
          retroarch_main_deinit_finish();
          break;
 #ifdef HAVE_CONFIGFILE
@@ -11218,6 +11373,11 @@ static bool retroarch_main_quit_begin(void)
 
    if (runloop_st->flags & RUNLOOP_FLAG_SHUTDOWN_INITIATED)
       return false;
+#ifdef HAVE_PYROWAVE
+   /* quit_pending is published after begin returns; end a frontend stream
+    * now rather than treating this teardown as a content transition. */
+   record_pyrowave_stop();
+#endif
    recording_gpu_stop();
    if (recording_state_get_ptr()->start_pending)
       command_event(CMD_EVENT_RECORD_DEINIT, NULL);
@@ -11445,6 +11605,7 @@ enum retro_language retroarch_get_language_from_iso(const char *iso639)
       {"sk", RETRO_LANGUAGE_SLOVAK},
       {"fa", RETRO_LANGUAGE_PERSIAN},
       {"he", RETRO_LANGUAGE_HEBREW},
+      {"iw", RETRO_LANGUAGE_HEBREW}, /* Java and Android name Hebrew "iw" */
       {"ast", RETRO_LANGUAGE_ASTURIAN},
       {"fi", RETRO_LANGUAGE_FINNISH},
       {"id", RETRO_LANGUAGE_INDONESIAN},

@@ -15,6 +15,9 @@ static struct menu_state test_menu;
 struct menu_state *menu_state_get_ptr(void) { return &test_menu; }
 
 static settings_t test_settings;
+static gfx_display_t test_display;
+gfx_display_t *disp_get_ptr(void) { return &test_display; }
+
 settings_t *config_get_ptr(void) { return &test_settings; }
 
 static unsigned failures;
@@ -130,9 +133,9 @@ static bool fake_step(void *user, int direction)
    return true;
 }
 
-/* The thumbnail adapter is not used by this CPU/texture-neutral oracle. */
+static bool static_thumbnail_navigation;
 bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *t, retro_time_t n, gfx_thumbnail_playback_state_t *s)
-{ (void)t; (void)n; (void)s; abort(); return false; }
+{ (void)t; (void)n; (void)s; if (!static_thumbnail_navigation) abort(); return false; }
 bool gfx_thumbnail_set_paused(gfx_thumbnail_t *t, bool p, retro_time_t n)
 { (void)t; (void)p; (void)n; abort(); return false; }
 bool gfx_thumbnail_request_audio(gfx_thumbnail_t *t, int index)
@@ -1153,7 +1156,7 @@ static bool fake_audio_select(void *user, int index, int64_t now)
    return true;
 }
 
-static void audio_toolbar(void)
+static void audio_toolbar(bool shaders)
 {
    static gfx_media_mailbox_t mailbox;
    gfx_media_view_t view;
@@ -1165,6 +1168,7 @@ static void audio_toolbar(void)
    unsigned opened = 0;
    menu_media_controls_t *menu;
    font_data_t font;
+   audio_calls = audio_captions = 0;
    CHECK(session != NULL);
    if (!session) return;
    memset(&controls, 0, sizeof(controls));
@@ -1186,9 +1190,10 @@ static void audio_toolbar(void)
    target.step = fake_step; target.navigation_user = &player;
    target.settings = toolbar_settings; target.settings_user = &opened;
    target.subtitle_tracks = true;
+   target.shaders = shaders ? toolbar_settings : NULL;
    gfx_media_controls_audio_target(&target, session, fake_audio_select, NULL);
    CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 1));
-   CHECK(controls.layout.button_count == 9);
+   CHECK(controls.layout.button_count == 9 + (shaders ? 1u : 0u));
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_FOCUS, 2));
    controls.focus = 6;
    CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_NEXT, 3));
@@ -1221,7 +1226,7 @@ static void audio_toolbar(void)
    free(session);
    CHECK(gfx_media_controls_consume(&mailbox, &view));
    CHECK(view.audio_tracks && view.audio_track_number == 1
-         && !strcmp(view.audio_language, "eng") && view.layout.button_count == 9);
+         && !strcmp(view.audio_language, "eng") && view.layout.button_count == 9 + (shaders ? 1u : 0u));
    menu = (menu_media_controls_t*)calloc(1, sizeof(*menu));
    CHECK(menu != NULL);
    if (menu)
@@ -1235,6 +1240,12 @@ static void audio_toolbar(void)
       drawing = false;
       CHECK(audio_captions == 3);
       free(menu);
+   }
+   if (shaders)
+   {
+      controls.focus = 9;
+      CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 12));
+      CHECK(opened == 1 && audio_calls == 3);
    }
    gfx_media_controls_reset(&controls);
 }
@@ -1504,8 +1515,149 @@ static void context_resume(void)
    free(media);
 }
 
+static void shader_toolbar(void)
+{
+   gfx_media_controls_t controls;
+   gfx_media_target_t target;
+   gfx_media_mailbox_t mailbox;
+   gfx_media_view_t view;
+   fake_player_t player;
+   unsigned opened = 0;
+   memset(&controls, 0, sizeof(controls));
+   memset(&target, 0, sizeof(target));
+   memset(&mailbox, 0, sizeof(mailbox));
+   memset(&view, 0, sizeof(view));
+   memset(&player, 0, sizeof(player));
+   player.available = true;
+   player.state.paused = true;
+   target.user = &player;
+   target.identity = &player;
+   target.state = fake_state;
+   target.image = true;
+   /* An image has no transport callbacks. */
+   CHECK(!gfx_media_controls_update(&controls, &target, 640, 480, 1));
+   target.shaders = toolbar_settings;
+   target.settings_user = &opened;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 2));
+   CHECK(controls.layout.button_count == 1);
+   CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_PLAY, 3));
+   CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_STOP, 3));
+   CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_SEEK_FORWARD, 3));
+   /* Confirm on the picture keeps the viewer: Shaders only from its
+    * focused toolbar */
+   CHECK(!gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 3));
+   CHECK(opened == 0);
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_FOCUS, 4));
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 4));
+   CHECK(opened == 1 && player.seeks == 0);
+   gfx_media_controls_publish(&controls, &mailbox);
+   CHECK(gfx_media_controls_consume(&mailbox, &view));
+   CHECK(view.image && view.shaders && view.layout.button_count == 1);
+   CHECK(view.layout.panel.h < 2 * view.layout.unit);
+   target.image = false;
+   target.pause = fake_pause;
+   target.seek = fake_seek;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 5));
+   CHECK(controls.layout.button_count == 5);
+   controls.row_focus = true;
+   controls.focus = 4;
+   CHECK(gfx_media_controls_action(&controls, GFX_MEDIA_ACTIVATE, 6));
+   CHECK(opened == 2 && player.state.paused);
+   target.shaders = NULL;
+   CHECK(gfx_media_controls_update(&controls, &target, 640, 480, 7));
+   CHECK(controls.layout.button_count == 4 && controls.focus == 0);
+}
+
+static void image_navigation(void)
+{
+   menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
+   gfx_media_target_t target;
+   fake_player_t player;
+   unsigned opened = 0;
+   unsigned focused;
+   CHECK(media != NULL);
+   if (!media) return;
+   memset(&target, 0, sizeof(target));
+   memset(&player, 0, sizeof(player));
+   player.available = true;
+   target.user = &player;
+   target.identity = &player;
+   target.state = fake_state;
+   target.image = true;
+   target.shaders = toolbar_settings;
+   target.settings_user = &opened;
+   CHECK(gfx_media_controls_update(&media->controls, &target, 640, 480, 1));
+   for (focused = 0; focused < 2; focused++)
+   {
+      media->controls.row_focus = focused != 0;
+      CHECK(!menu_media_controls_action(media, MENU_ACTION_UP, 2));
+      CHECK(!menu_media_controls_action(media, MENU_ACTION_DOWN, 2));
+      CHECK(!menu_media_controls_action(media, MENU_ACTION_LEFT, 2));
+      CHECK(!menu_media_controls_action(media, MENU_ACTION_RIGHT, 2));
+      CHECK(media->controls.row_focus == (focused != 0));
+   }
+   CHECK(opened == 0 && !player.seeks && !player.pauses);
+   CHECK(menu_media_controls_action(media, MENU_ACTION_OK, 3));
+   CHECK(opened == 1);
+   free(media);
+}
+
+static bool thumbnail_shader_draw(void *data, uintptr_t texture,
+      unsigned source_dims, unsigned video_dims, unsigned pos, unsigned dims)
+{
+   (void)data; (void)texture; (void)source_dims;
+   (void)video_dims; (void)pos; (void)dims;
+   return false;
+}
+
+static void still_thumbnail_navigation(void)
+{
+   menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
+   gfx_thumbnail_t *primary = (gfx_thumbnail_t*)calloc(1, sizeof(*primary));
+   gfx_thumbnail_t *secondary = (gfx_thumbnail_t*)calloc(1, sizeof(*secondary));
+   static gfx_display_ctx_driver_t context;
+   unsigned i, side;
+   const enum menu_action actions[] = {
+      MENU_ACTION_START, MENU_ACTION_SCAN, MENU_ACTION_INFO,
+      MENU_ACTION_UP, MENU_ACTION_DOWN, MENU_ACTION_LEFT,
+      MENU_ACTION_RIGHT, MENU_ACTION_OK, MENU_ACTION_CANCEL
+   };
+   CHECK(media && primary && secondary);
+   if (!media || !primary || !secondary)
+      goto cleanup;
+   context.media_shader_draw = thumbnail_shader_draw;
+   test_display.dispctx = &context;
+   static_thumbnail_navigation = true;
+   for (side = 0; side < 2; side++)
+   {
+      gfx_thumbnail_t *image = side ? secondary : primary;
+      retro_atomic_store_release_int(&primary->status, GFX_THUMBNAIL_STATUS_UNKNOWN);
+      retro_atomic_store_release_int(&secondary->status, GFX_THUMBNAIL_STATUS_UNKNOWN);
+      retro_atomic_store_release_int(&image->status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+      image->texture = 1;
+      image->dims = VIDEO_SCALE_PACK(320, 240);
+      menu_media_controls_thumbnail(media, primary, secondary, true,
+            640, 480, NULL, 1);
+      CHECK(!media->controls.target.user);
+      CHECK(!media->controls.layout.button_count);
+      for (i = 0; i < sizeof(actions) / sizeof(actions[0]); i++)
+         CHECK(!menu_media_controls_action(media, actions[i], 2));
+      menu_media_controls_thumbnail(media, primary, secondary, false,
+            640, 480, NULL, 3);
+      CHECK(!media->controls.target.user);
+   }
+   menu_media_controls_cancel(media);
+cleanup:
+   test_display.dispctx = NULL;
+   static_thumbnail_navigation = false;
+   free(primary);
+   free(secondary);
+   free(media);
+}
+
 int main(void)
 {
+   still_thumbnail_navigation();
    test_settings.uints.media_player_seek_seconds = 5;
    test_settings.uints.media_player_controls_timeout = 3;
    display_owner_lifecycle();
@@ -1518,7 +1670,8 @@ int main(void)
 #endif
    folder_queue();
    viewer_title();
-   audio_toolbar();
+   audio_toolbar(false);
+   audio_toolbar(true);
    audio_context_resume();
    combined_subtitle_toolbar();
    subtitle_button();
@@ -1531,6 +1684,8 @@ int main(void)
    menu_transport();
    file_buttons();
    settings_button();
+   shader_toolbar();
+   image_navigation();
    context_resume();
 #ifdef HAVE_THREADS
    mailbox_races();

@@ -21,6 +21,7 @@
 #include <math.h>
 
 #include <retro_atomic.h>
+#include <formats/image_yuv_blit.h>
 #include <queues/retro_triple_buffer.h>
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
@@ -226,6 +227,10 @@ void video_driver_release_kept_windows(void)
 #endif
 #if defined(HAVE_WAYLAND) && defined(HAVE_VIDEO_WINDOWS) && !defined(WEBOS)
    wl_video_windows_release_kept(NULL);
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__) \
+      && defined(HAVE_VIDEO_WINDOWS)
+   win32_video_windows_release_kept();
 #endif
 }
 
@@ -1301,11 +1306,34 @@ static int video_window_point_scale(int p, unsigned drawn, unsigned client)
    return (int)floor((double)p * drawn / client);
 }
 
+/* Main thread: screen window @window's last published layout, NULL
+ * unless it is of @generation */
+static const video_window_layout_t *video_window_layout_of(
+      unsigned window, unsigned generation)
+{
+   video_window_layouts_t *box;
+   const video_window_layout_t *slot;
+   if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
+      return NULL;
+   box = &video_driver_st.window_layouts[window - 1];
+   video_window_slot_take(&box->published, &box->held);
+   if (!box->held)
+      return NULL;
+   slot = &box->slot[box->held - 1];
+   if (!slot->generation || slot->generation != generation)
+      return NULL;
+   return slot;
+}
+
+bool video_driver_window_live(unsigned window, unsigned generation)
+{
+   return video_window_layout_of(window, generation) != NULL;
+}
+
 bool video_driver_translate_window_point(unsigned window,
       unsigned generation, int x, int y, bool report_oob,
       uint32_t *result)
 {
-   video_window_layouts_t *box;
    const video_window_layout_t *slot;
    unsigned drawn;
    if (!window)
@@ -1316,14 +1344,7 @@ bool video_driver_translate_window_point(unsigned window,
          && video_driver_translate_coord_viewport(&vp, x, y,
                result, &screen_pos, report_oob);
    }
-   if (window >= RETRO_VIDEO_VIEWS_MAX)
-      return false;
-   box = &video_driver_st.window_layouts[window - 1];
-   video_window_slot_take(&box->published, &box->held);
-   if (!box->held)
-      return false;
-   slot = &box->slot[box->held - 1];
-   if (!slot->generation || slot->generation != generation)
+   if (!(slot = video_window_layout_of(window, generation)))
       return false;
    /* The window as drawn: the canvas, unless that is offscreen */
    drawn = slot->layout.offscreen
@@ -3927,6 +3948,8 @@ static int video_hw_context_shared = -1;
 void video_driver_free_hw_context(void)
 {
    video_driver_state_t *video_st       = &video_driver_st;
+   bool had_context                     =
+      video_st->hw_render.context_type != RETRO_HW_CONTEXT_NONE;
 
    /* The driver can outlive this: a staged content close keeps it up
     * and presenting dupes of the last frame until the next session's
@@ -3939,7 +3962,7 @@ void video_driver_free_hw_context(void)
    video_driver_invalidate_hw_render_cache();
    /* From here to its unload the core may wait on the device without
     * the queue lock: no frame of ours may be in flight meanwhile. */
-   if (video_st->hw_render.context_type != RETRO_HW_CONTEXT_NONE)
+   if (had_context)
    {
 #ifdef HAVE_THREADS
       video_thread_wait_idle();
@@ -3958,6 +3981,10 @@ void video_driver_free_hw_context(void)
       video_thread_core_context_release();
 #endif
    }
+   if (     had_context
+         && video_st->data && video_st->poke
+         && video_st->poke->hw_context_destroyed)
+      video_st->poke->hw_context_destroyed(video_st->data);
    video_driver_invalidate_hw_render_cache();
    /* the core holds no interface of ours any more */
    video_hw_render_iface_held = NULL;
@@ -4033,6 +4060,10 @@ static uintptr_t video_driver_windows_logo_texture(bool want)
 }
 #endif
 
+#ifdef HAVE_THREADS
+static void video_driver_movie_blocks_free(void);
+#endif
+
 void video_driver_free_internal(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -4082,6 +4113,10 @@ void video_driver_free_internal(void)
    gfx_surface_free(video_driver_windows_logo);
    video_driver_windows_logo = NULL;
 #endif
+#ifdef HAVE_GFX_WIDGETS
+   /* So is the camera picture's; opened again on the next driver */
+   gfx_widget_camera_pip_stop();
+#endif
 
    /* Drop the OSD font before the driver that owns its GPU objects
     * goes away. Only for drivers that have handed the lifecycle up;
@@ -4100,6 +4135,9 @@ void video_driver_free_internal(void)
 
    if (video_st->data && vid && vid->free)
       vid->free(video_st->data);
+#ifdef HAVE_THREADS
+   video_driver_movie_blocks_free();
+#endif
    /* The effect programs went with it */
    gfx_display_effects_lost();
    /* No driver follows to take what this one left up */
@@ -5480,6 +5518,7 @@ void video_driver_lock_new(void)
    slock_free(video_st->display_lock);
    video_st->display_lock = NULL;
    video_st->display_lock = slock_new();
+   video_st->window_title_lent[0] = '\0';
 #endif
 #ifdef VIDEO_TITLE_MAILBOX
    /* Runs before the video thread exists; drop anything stale from a
@@ -5489,6 +5528,7 @@ void video_driver_lock_new(void)
    retro_atomic_store_release_int(&video_st->window_title_slot, 0);
    video_st->window_title_next_slot = 0;
    video_st->window_title_last_slot = 1;
+   video_st->window_title_held      = 0;
 #endif
 #endif
 }
@@ -6987,33 +7027,165 @@ bool video_driver_get_device(video_device_info_t *info)
       && poke->get_device(video_st->data, info);
 }
 
+#ifdef HAVE_GFX_WIDGETS
+bool video_driver_widgets_supported(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   gfx_display_t *p_disp          = disp_get_ptr();
+   return video_st->data && video_st->current_video
+      && video_st->current_video->gfx_widgets_enabled
+      && video_st->current_video->gfx_widgets_enabled(video_st->data)
+      && p_disp && p_disp->dispctx;
+}
+#endif
+
+/* Whether a movie frame of @pixfmt can be shown in the core frame's
+ * place now: the driver imports it and nothing needs the frame's
+ * pixels on the CPU. */
+static bool video_driver_movie_ready(uint32_t pixfmt)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   video_device_info_t info;
+   if (     !video_st->data || !video_st->poke
+         || !video_st->poke->import_movie_frame || video_st->movie_refused)
+      return false;
+#ifdef HAVE_THREADS
+   if (video_driver_thread_wrapper_active() && !video_thread_movie_supported())
+      return false;
+#endif
+#ifdef HAVE_VIDEO_FILTER
+   if (video_st->state_filter)
+      return false;
+#endif
+   return video_driver_get_device(&info) && (info.import_formats & pixfmt)
+      && ((!recording_state_get_ptr()->enable
+            && !recording_state_get_ptr()->streaming_enable)
+         || video_st->record_gpu_buffer);
+}
+
+#ifdef HAVE_THREADS
+/* Frames in memory for the threaded wrapper. The producer lends its
+ * planes only for the call, and the video thread uploads them later,
+ * so they are copied into a block it gives back once its upload has
+ * read them. A block's word: 0 free, 1 lent, 2 lent with the pool gone,
+ * in which case the release frees it. */
+#define VIDEO_MOVIE_BLOCKS 3
+
+typedef struct video_movie_block
+{
+   retro_atomic_int_t state;
+   size_t size;
+} video_movie_block_t;
+
+static video_movie_block_t *video_movie_blocks[VIDEO_MOVIE_BLOCKS];
+
+static void video_driver_movie_block_release(void *owner, uint64_t done,
+      uint64_t done_value)
+{
+   video_movie_block_t *b = (video_movie_block_t*)owner;
+   (void)done;
+   (void)done_value;
+   if (!retro_atomic_cas_int(&b->state, 1, 0))
+      free(b);
+}
+
+/* A free block of at least @size bytes, lent to the caller; NULL while
+ * every block is still being read. Main thread. */
+static video_movie_block_t *video_driver_movie_block(size_t size)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_MOVIE_BLOCKS; i++)
+   {
+      video_movie_block_t *b = video_movie_blocks[i];
+      if (b && !retro_atomic_cas_int(&b->state, 0, 1))
+         continue;
+      if (!b || b->size < size)
+      {
+         free(b);
+         video_movie_blocks[i] = NULL;
+         if (size > SIZE_MAX - sizeof(*b)
+               || !(b = (video_movie_block_t*)malloc(sizeof(*b) + size)))
+            return NULL;
+         retro_atomic_int_init(&b->state, 1);
+         b->size = size;
+         video_movie_blocks[i] = b;
+      }
+      return b;
+   }
+   return NULL;
+}
+
+/* With the driver gone: a block still lent is the release's to free. */
+static void video_driver_movie_blocks_free(void)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_MOVIE_BLOCKS; i++)
+   {
+      video_movie_block_t *b = video_movie_blocks[i];
+      video_movie_blocks[i]  = NULL;
+      while (b)
+      {
+         if (retro_atomic_cas_int(&b->state, 0, 2))
+         {
+            free(b);
+            break;
+         }
+         if (retro_atomic_cas_int(&b->state, 1, 2))
+            break;
+      }
+   }
+}
+#endif
+
+bool video_driver_movie_planes(void *user, const video_hw_frame_t *hw)
+{
+   if (!hw)
+      return video_driver_movie_ready(IMAGE_PIXFMT_I420);
+   if (!hw->planes[0] || !hw->planes[1] || !hw->planes[2]
+         || hw->chroma_step != 1)
+      return false;
+#ifdef HAVE_THREADS
+   if (video_driver_thread_wrapper_active())
+   {
+      video_hw_frame_t copy  = *hw;
+      unsigned w             = hw->width, h = hw->height;
+      unsigned cw            = (w + 1) / 2;
+      video_movie_block_t *b = video_driver_movie_block(
+            IMAGE_PIXFMT_FRAME_SIZE(IMAGE_PIXFMT_I420, w, h));
+      uint8_t *planes;
+      bool taken;
+      if (!b)
+         return false;
+      planes = (uint8_t*)(b + 1);
+      image_yuv_420_pack(planes, w, h, hw->planes[0], hw->strides[0],
+            hw->planes[1], hw->planes[2], hw->strides[1], w, h);
+      copy.planes[0]  = planes;
+      copy.planes[1]  = planes + (size_t)w * h;
+      copy.planes[2]  = copy.planes[1] + (size_t)cw * ((h + 1) / 2);
+      copy.strides[0] = w;
+      copy.strides[1] = copy.strides[2] = cw;
+      copy.abandon    = video_driver_movie_block_release;
+      copy.owner      = b;
+      /* Not taken (DROPPED) leaves the block lent to us */
+      if (!(taken = video_driver_movie_refresh(user, &copy)))
+         video_driver_movie_block_release(b, 0, 0);
+      return taken;
+   }
+#endif
+   return video_driver_movie_refresh(user, hw);
+}
+
 bool video_driver_movie_refresh(void *user, const video_hw_frame_t *hw)
 {
    video_driver_state_t *video_st = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
    video_frame_import_t f;
-   video_device_info_t info;
    enum video_texture_update result;
    (void)user;
+   if (!hw)
+      return video_driver_movie_ready(IMAGE_PIXFMT_NV12);
    if (!video_st->data || !poke || !poke->import_movie_frame)
       return false;
-   if (!hw)
-   {
-      if (video_st->movie_refused)
-         return false;
-#ifdef HAVE_THREADS
-      if (video_driver_thread_wrapper_active() && !video_thread_movie_supported())
-         return false;
-#endif
-#ifdef HAVE_VIDEO_FILTER
-      if (video_st->state_filter)
-         return false;
-#endif
-      return video_driver_get_device(&info) && (info.import_formats & IMAGE_PIXFMT_NV12)
-         && ((!recording_state_get_ptr()->enable
-               && !recording_state_get_ptr()->streaming_enable)
-            || video_st->record_gpu_buffer);
-   }
    memset(&f, 0, sizeof(f));
    f.image = hw->image;
    f.plane_views[0] = hw->plane_views[0];
@@ -7032,6 +7204,18 @@ bool video_driver_movie_refresh(void *user, const video_hw_frame_t *hw)
    f.crop_y = hw->crop_y;
    f.abandon = hw->abandon;
    f.owner = hw->owner;
+   if (hw->planes[0])
+   {
+      unsigned i;
+      for (i = 0; i < 3; i++)
+      {
+         f.planar.planes[i]  = hw->planes[i];
+         f.planar.strides[i] = hw->strides[i];
+      }
+      f.planar.chroma_step = hw->chroma_step;
+      f.planar.yuv         = hw->yuv;
+      f.pixfmt             = IMAGE_PIXFMT_I420;
+   }
    result = video_st->movie_refused ? VIDEO_TEXTURE_UPDATE_REFUSED
       : poke->import_movie_frame(video_st->data, &f);
    if (result == VIDEO_TEXTURE_UPDATE_DROPPED)
@@ -7658,16 +7842,13 @@ bool video_driver_headset_focused(void)
 }
 
 /* The window title crosses from the main thread, which builds it, to
- * the video thread, which applies it. Where the atomics have pointer
- * ops it crosses as an immutable heap copy through a one-slot atomic
- * mailbox (see video_driver.h): exchange in, exchange out, no lock
- * and no possible torn copy - a copy either is not published yet or
- * is complete, because nothing writes it after publication. The
- * exchange-in frees whatever title was never taken, so a slow reader
- * costs a superseded title, never a leak. On the one backend without
- * pointer ops (and in a build without threads, where there is no
- * second thread) the title is instead assembled and copied under
- * display_lock, with window_title_update as the pending bit. */
+ * the thread that draws, which applies it. Where the atomics have an
+ * exchange it is assembled in a free slot of the three-slot mailbox
+ * and lent from there (see video_driver.h): no lock, no copy, and no
+ * possible torn read, since nothing writes a slot while it is
+ * published or lent. On the one backend without the exchange it is
+ * assembled under display_lock, with window_title_update as the
+ * pending bit; without threads there is no second thread. */
 #if defined(HAVE_THREADS) && !defined(VIDEO_TITLE_MAILBOX)
 #define VIDEO_TITLE_LOCK(st)   do { if ((st)->display_lock) slock_lock((st)->display_lock); } while (0)
 #define VIDEO_TITLE_UNLOCK(st) do { if ((st)->display_lock) slock_unlock((st)->display_lock); } while (0)
@@ -7676,102 +7857,110 @@ bool video_driver_headset_focused(void)
 #define VIDEO_TITLE_UNLOCK(st) ((void)0)
 #endif
 
+/* Where the main thread assembles the next title */
 #ifdef VIDEO_TITLE_MAILBOX
-/* Publish window_title (main-thread scratch here) through the
- * three-slot buffer; see the field comment in video_driver.h for the
- * protocol and why three slots need no timing assumption. Latest
- * wins: a publish the consumer never took comes back from the
- * exchange and is reused. */
-static void video_title_publish(video_driver_state_t *video_st)
+#define VIDEO_TITLE_SCRATCH(st) \
+   ((st)->window_title_slot_buf[(st)->window_title_next_slot])
+#else
+#define VIDEO_TITLE_SCRATCH(st) ((st)->window_title)
+#endif
+
+/* Publishes the title assembled in VIDEO_TITLE_SCRATCH(), @len bytes
+ * long (clamped to what fits). Under the mailbox, latest wins: a
+ * publish the consumer never took comes back from the exchange and
+ * is the next slot filled. */
+static void video_title_publish(video_driver_state_t *video_st, size_t len)
 {
+#ifdef VIDEO_TITLE_MAILBOX
    unsigned pub = video_st->window_title_next_slot;
    int prev;
 
-   strlcpy(video_st->window_title_slot_buf[pub],
-         video_st->window_title,
-         sizeof(video_st->window_title_slot_buf[pub]));
+   video_st->window_title_slot_len[pub] = (len < VIDEO_WINDOW_TITLE_LEN)
+      ? len : VIDEO_WINDOW_TITLE_LEN - 1;
    prev = retro_atomic_exchange_int(&video_st->window_title_slot,
          (int)(pub + 1u));
 
    if (prev != 0)
       /* The previous publish was never taken: it cannot be the slot
-       * a consumer is copying, so it is the next one to fill. */
+       * the consumer holds, so it is the next one to fill. */
       video_st->window_title_next_slot = (unsigned)(prev - 1);
    else
-      /* The consumer took the previous publish and may still be
-       * copying that slot: write the slot that is neither it nor
-       * the one just published. */
+      /* The consumer took the previous publish and holds that slot:
+       * write the slot that is neither it nor the one just
+       * published. */
       video_st->window_title_next_slot =
             3u - pub - video_st->window_title_last_slot;
    video_st->window_title_last_slot = pub;
-}
-#endif
-
-/* Hands the pending window title to the caller and clears the pending
- * bit, so the next caller gets nothing until a new title is built.
- *
- * Under threaded video this runs on the video thread - every driver
- * that sets a title does so from inside its frame() - while the title
- * itself is built and the bit set on the main thread by
- * video_driver_frame()'s fps block. Test, copy and clear therefore
- * happen together under display_lock, the lock
- * video_driver_modify_disp_flags() already takes for the write side.
- * The flag is cleared inline rather than through that function because
- * slock is not recursive. */
-size_t video_driver_get_window_title(char *s, size_t len)
-{
-   size_t n                       = 0;
-   video_driver_state_t *video_st = &video_driver_st;
-
-   if (!s)
-      return 0;
-
-#ifdef VIDEO_TITLE_MAILBOX
-   /* Nearly every frame has no new title */
-   if (!retro_atomic_load_acquire_int(&video_st->window_title_slot))
-      return 0;
-   {
-      int published = retro_atomic_exchange_int(
-            &video_st->window_title_slot, 0);
-      if (published)
-         n = strlcpy(s,
-               video_st->window_title_slot_buf[published - 1],
-               len);
-   }
 #else
-   /* Nearly every frame has no new title */
-   if (!retro_atomic_load_acquire_int(&video_st->window_title_update))
-      return 0;
+   video_st->window_title_len = (len < VIDEO_WINDOW_TITLE_LEN)
+      ? len : VIDEO_WINDOW_TITLE_LEN - 1;
+   retro_atomic_store_release_int(&video_st->window_title_update, 1);
+#endif
+}
 
-   VIDEO_TITLE_LOCK(video_st);
+const char *video_driver_lend_window_title(size_t *len, bool held)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+#ifdef VIDEO_TITLE_MAILBOX
+   int published = 0;
+   /* Nearly every frame has no new title */
+   if (retro_atomic_load_acquire_int(&video_st->window_title_slot))
+      published = retro_atomic_exchange_int(
+            &video_st->window_title_slot, 0);
+   if (published)
+      video_st->window_title_held = published;
+   else if (!held || !video_st->window_title_held)
+      return NULL;
+   if (len)
+      *len = video_st->window_title_slot_len[
+            video_st->window_title_held - 1];
+   return video_st->window_title_slot_buf[video_st->window_title_held - 1];
+#elif defined(HAVE_THREADS)
+   bool fresh = false;
+   /* Nearly every frame has no new title */
    if (retro_atomic_load_acquire_int(&video_st->window_title_update))
    {
-      n = strlcpy(s, video_st->window_title, len);
-      retro_atomic_store_release_int(&video_st->window_title_update, 0);
+      VIDEO_TITLE_LOCK(video_st);
+      if (retro_atomic_load_acquire_int(&video_st->window_title_update))
+      {
+         memcpy(video_st->window_title_lent, video_st->window_title,
+               video_st->window_title_len);
+         video_st->window_title_lent[video_st->window_title_len] = '\0';
+         video_st->window_title_lent_len = video_st->window_title_len;
+         retro_atomic_store_release_int(&video_st->window_title_update, 0);
+         fresh = true;
+      }
+      VIDEO_TITLE_UNLOCK(video_st);
    }
-   VIDEO_TITLE_UNLOCK(video_st);
+   if (!fresh && (!held || !video_st->window_title_lent[0]))
+      return NULL;
+   if (len)
+      *len = video_st->window_title_lent_len;
+   return video_st->window_title_lent;
+#else
+   if (retro_atomic_load_acquire_int(&video_st->window_title_update))
+      retro_atomic_store_release_int(&video_st->window_title_update, 0);
+   else if (!held || !video_st->window_title[0])
+      return NULL;
+   if (len)
+      *len = video_st->window_title_len;
+   return video_st->window_title;
 #endif
-
-   if (!n)
-      return 0;
-   return (n >= len) ? (len ? len - 1 : 0) : n;
 }
 
 void video_driver_update_title(void *data)
 {
 #ifndef _XBOX
-   char title[sizeof(video_driver_st.window_title)];
+   size_t _len;
+   const char *title;
    const ui_window_t *window      = ui_companion_driver_get_window_ptr();
    video_driver_state_t *video_st = &video_driver_st;
-   /* The copy is taken under display_lock: the main thread rewrites
-    * window_title while this runs on the video thread */
    if (     window
-         && video_driver_get_window_title(title, sizeof(title))
+         && (title = video_driver_lend_window_title(&_len, false))
          && !string_is_equal(title, video_st->window_title_prev))
    {
       window->set_title((void*)video_st->display_userdata, title);
-      strlcpy(video_st->window_title_prev, title,
-            sizeof(video_st->window_title_prev));
+      memcpy(video_st->window_title_prev, title, _len + 1);
    }
 #endif
 }
@@ -7918,6 +8107,11 @@ void video_driver_build_info(video_frame_info_t *video_info)
    custom_vp                               = &settings->video_vp_custom;
 #ifdef HAVE_GFX_WIDGETS
    video_info->widgets_active              = p_dispwidget->active;
+   /* With the widgets off, their pass still draws the camera's picture */
+   video_info->camera_pip_only             = !video_info->widgets_active
+      && gfx_widget_camera_pip_showing();
+   if (video_info->camera_pip_only)
+      video_info->widgets_active           = true;
 #else
    video_info->widgets_active              = false;
 #endif
@@ -8060,6 +8254,7 @@ void video_driver_build_info(video_frame_info_t *video_info)
    video_info->hdr_display_peak             = (float)video_driver_display_peak_in_use();
    video_info->hdr_max_nits                 = video_info->hdr_display_peak > 0.0f
       ? video_info->hdr_display_peak : settings->floats.video_hdr_max_nits;
+   video_info->hdr_use_display_peak         = settings->bools.video_hdr_use_display_peak;
 #if defined(HAVE_SDL2) || defined(HAVE_SDL3)
    retro_atomic_store_release_int(&video_sdl_display_server_mode,
          (int)settings->uints.video_sdl_display_server);
@@ -8131,7 +8326,11 @@ void video_driver_build_info(video_frame_info_t *video_info)
       video_info->menu.icon_thumbnails                        = settings->uints.menu_icon_thumbnails;
       video_info->menu.xmb_thumbnail_scale_factor             = settings->uints.menu_xmb_thumbnail_scale_factor;
       video_info->menu.xmb_vertical_fade_factor               = settings->uints.menu_xmb_vertical_fade_factor;
-      video_info->menu.timedate_style                         = settings->uints.menu_timedate_style;
+      video_info->menu.timedate_style                         = MENU_TIMEDATE_RESOLVE_STYLE(
+            settings->uints.menu_timedate_mode,
+            settings->uints.menu_timedate_style,
+            settings->bools.menu_timedate_12hour,
+            menu_st->timedate_zone_order);
       video_info->menu.timedate_date_separator                = settings->uints.menu_timedate_date_separator;
       video_info->menu.ticker_type                            = settings->uints.menu_ticker_type;
       video_info->menu.font_color_red                         = settings->uints.menu_font_color_red;
@@ -8148,6 +8347,7 @@ void video_driver_build_info(video_frame_info_t *video_info)
       video_info->menu.xmb_title_margin                       = settings->ints.menu_xmb_title_margin;
       video_info->menu.xmb_title_margin_horizontal_offset     = settings->ints.menu_xmb_title_margin_horizontal_offset;
 #endif
+      video_info->menu.backdrop_blur                          = settings->bools.menu_backdrop_blur;
       video_info->menu.flags = 0;
       if (settings->bools.menu_rgui_shadows)
          video_info->menu.flags |= VIDEO_MENU_FLAG_RGUI_SHADOWS;
@@ -10880,36 +11080,32 @@ void video_driver_frame(const void *data, unsigned width,
       if ((video_st->frame_count - last_fps_count) >= fps_update_interval)
       {
          size_t __len;
+         char *title;
          last_fps = TIME_TO_FPS(curr_time, new_time,
                video_st->frame_count - last_fps_count - fps_dupes_skipped);
 
-         /* Under the mailbox, window_title is this thread's scratch
-          * and publishing is the exchange in video_title_publish();
-          * under the lock protocol the assembly runs inside
-          * display_lock so the video thread cannot copy a title
-          * halfway through being assembled. */
+         /* Under the mailbox the title is assembled in a slot no
+          * other thread can see until video_title_publish()
+          * exchanges it in; under the lock protocol the assembly
+          * runs inside display_lock so the video thread cannot copy
+          * a title halfway through being assembled. */
          VIDEO_TITLE_LOCK(video_st);
-         __len = strlcpy(video_st->window_title, video_st->title_buf,
-               sizeof(video_st->window_title));
+         title = VIDEO_TITLE_SCRATCH(video_st);
+         __len = strlcpy(title, video_st->title_buf,
+               VIDEO_WINDOW_TITLE_LEN);
 
          if (*status_text)
          {
-            video_st->window_title[  __len  ] = ' ';
-            video_st->window_title[++__len  ] = '|';
-            video_st->window_title[++__len  ] = '|';
-            video_st->window_title[++__len  ] = ' ';
-            video_st->window_title[++__len  ] = '\0';
-            __len += strlcpy(
-                  video_st->window_title         + __len,
-                  status_text,
-                  sizeof(video_st->window_title) - __len);
+            title[  __len  ] = ' ';
+            title[++__len  ] = '|';
+            title[++__len  ] = '|';
+            title[++__len  ] = ' ';
+            title[++__len  ] = '\0';
+            __len += strlcpy(title + __len, status_text,
+                  VIDEO_WINDOW_TITLE_LEN - __len);
          }
 
-#ifdef VIDEO_TITLE_MAILBOX
-         video_title_publish(video_st);
-#else
-         retro_atomic_store_release_int(&video_st->window_title_update, 1);
-#endif
+         video_title_publish(video_st, __len);
          VIDEO_TITLE_UNLOCK(video_st);
 
          curr_time                  = new_time;
@@ -10925,15 +11121,8 @@ void video_driver_frame(const void *data, unsigned width,
       last_memory_count = 0;
 
       VIDEO_TITLE_LOCK(video_st);
-      strlcpy(
-            video_st->window_title,
-            video_st->title_buf,
-            sizeof(video_st->window_title));
-#ifdef VIDEO_TITLE_MAILBOX
-      video_title_publish(video_st);
-#else
-      retro_atomic_store_release_int(&video_st->window_title_update, 1);
-#endif
+      video_title_publish(video_st, strlcpy(VIDEO_TITLE_SCRATCH(video_st),
+            video_st->title_buf, VIDEO_WINDOW_TITLE_LEN));
       VIDEO_TITLE_UNLOCK(video_st);
 
       status_text[0] = '\0';
@@ -11226,6 +11415,8 @@ void video_driver_frame(const void *data, unsigned width,
 #endif
          )
          video_info.widgets_visible = gfx_widgets_visible(&video_info);
+      if (video_info.camera_pip_only)
+         video_info.widgets_visible = true;
 #endif
       /* The text this frame draws is drawn inside the driver's frame -
        * on the video thread when it is threaded, which marks the frame

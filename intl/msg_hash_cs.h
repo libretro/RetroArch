@@ -317,7 +317,9 @@ static const struct
    char s_327b2550[11];
    char s_bbb615a1[20];
    char s_213c44cf[15];
+   char s_4f4b0d00[12];
    char s_502f623c[7];
+   char s_223dfc81[7];
    char s_b6cd2ff0[43];
    char s_fe2b08f2[15];
    char s_75661984[21];
@@ -1408,6 +1410,7 @@ static const struct
    char s_2324cc29[19];
    char s_0d299e52[9];
    char s_92830f70[21];
+   char s_5502abed[10];
    char s_9ecf53d5[40];
    char s_b67675ad[11];
    char s_3361e11d[40];
@@ -1437,6 +1440,7 @@ static const struct
    char s_39b2f935[21];
    char s_f585917a[33];
    char s_2942bc3c[36];
+   char s_3794f2cd[4];
    char s_0a3c5b6b[35];
    char s_c46fdd49[37];
    char s_a2fd58a6[33];
@@ -1527,6 +1531,7 @@ static const struct
    char s_d725639f[15];
    char s_4707850d[18];
    char s_cbddcf50[19];
+   char s_fc5ea9dc[7];
    char s_9abb40fc[21];
    char s_a9dc9f21[96];
    char s_6c786a36[41];
@@ -1885,6 +1890,8 @@ static const struct
    char s_61b5b9d0[20];
    char s_313e6a7a[28];
    char s_579c3ea7[25];
+   char s_e29ee11f[13];
+   char s_714b59b6[8];
    char s_ccf131c5[20];
    char s_e5124bba[8];
    char s_875bc33e[11];
@@ -4351,6 +4358,8 @@ static const struct
    "P\305\231ipojeno",
    "URL aktiv Buildbotu",
    "Povolit kameru",
+   "Za\305\231\303\255zen\303\255",
+   "Kamera",
    "Kamera",
    "S t\303\255mto j\303\241drem nelze aktivovat \303\272sp\304\233chy",
    "Adresa pam\304\233ti",
@@ -5457,6 +5466,7 @@ static const struct
    "V\305\241echny playlisty",
    "Pou\305\276\303\255t",
    "P\305\231idru\305\276en\303\251 j\303\241dro",
+   "V\303\275choz\303\255",
    "Nejprve pros\303\255m vyberte jeden playlist.",
    "&Zvolit...",
    "Opravdu chcete odstranit playlist \"%1\"?",
@@ -5486,6 +5496,7 @@ static const struct
    "Soubor je pr\303\241zdn\303\275.",
    "Cesta k souboru je nevypln\304\233n\303\241.",
    "Nelze otev\305\231\303\255t soubor pro \304\215ten\303\255.",
+   "Typ",
    "Nelze otev\305\231\303\255t soubor pro z\303\241pis.",
    "(slou\305\276\303\255 k vyhled\303\241v\303\241n\303\255 miniatur)",
    "Shroma\305\276\304\217uji seznam soubor\305\257...",
@@ -5586,6 +5597,7 @@ static const struct
    "Obr\303\241zek obalu",
    "Sn\303\255mek obrazovky",
    "\303\232vodn\303\255 obrazovka",
+   "J\303\241dra",
    "Aktualizace selhala.",
    "RetroArch byl \303\272sp\304\233\305\241n\304\233 aktualizov\303\241n. Aby se zm\304\233ny proje"
    "vily, restartujte pros\303\255m aplikaci.",
@@ -5947,6 +5959,8 @@ static const struct
    "MM-DD-RRRR HH:MM:SS",
    "MM-DD-RRRR HH:MM:SS (AM/PM)",
    "MM-DD-RRRR HH:MM (AM/PM)",
+   "Automatick\303\251",
+   "Ru\304\215n\303\255",
    "Styl datumu a \304\215asu",
    "RRRR-MM",
    "RRRR-MM-DD",
@@ -8778,7 +8792,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cs_blob_check[
-      (sizeof(msg_hash_cs_blob) == (161065u
+      (sizeof(msg_hash_cs_blob) == (161126u
 #ifdef ANDROID
        + 390u
 #endif
@@ -9442,7 +9456,9 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BT_CONNECTED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS_BIT_POSITION,
@@ -10533,6 +10549,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_APPLY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
@@ -10562,6 +10579,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES,
@@ -10651,6 +10669,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -11009,6 +11028,8 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HMS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HMS_AMPM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MDYYYY_HM_AMPM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_YMD,

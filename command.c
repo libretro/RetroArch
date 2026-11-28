@@ -27,6 +27,7 @@
 #include <net/net_socket.h>
 #endif
 #include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include <file/file_path.h>
 #include <streams/stdin_stream.h>
 #include <streams/file_stream.h>
@@ -72,7 +73,6 @@
 #include "content.h"
 #include "dynamic.h"
 #include "file_path_special.h"
-#include "list_special.h"
 #include "paths.h"
 #include "record/record_driver.h"
 #include "retroarch.h"
@@ -1468,8 +1468,8 @@ static char *command_menu_answer(bool has_from, unsigned from,
     * second a confirms - "Press again to quit" */
    if (menu_input_dialog_get_display_kb())
    {
-      char label[sizeof(menu_st->input_dialog_kb_label)];
-      strlcpy(label, menu_st->input_dialog_kb_label, sizeof(label));
+      char label[256];
+      strlcpy(label, input_driver_text_entry_label(), sizeof(label));
       command_menu_clean(label);
       _len += (size_t)snprintf(out + _len, size - _len, "KEYBOARD %s\n",
             label);
@@ -6781,6 +6781,7 @@ size_t command_event_save_auto_state(void)
 void command_event_init_cheats(
       bool apply_cheats_after_load,
       const char *path_cheat_db,
+      const char *path_cheat_user,
       void *bsv_movie_data)
 {
 #ifdef HAVE_NETWORKING
@@ -6797,7 +6798,7 @@ void command_event_init_cheats(
       return;
 
    cheat_manager_alloc_if_empty();
-   cheat_manager_load_game_specific_cheats(path_cheat_db);
+   cheat_manager_load_game_specific_cheats(path_cheat_db, path_cheat_user);
 
    if (apply_cheats_after_load)
       cheat_manager_apply_cheats(
@@ -6917,203 +6918,170 @@ bool command_event_load_auto_state(void)
    return ret;
 }
 
-/**
- * Scans existing states to determine which one should be loaded
- * and which one can be deleted, using savestate wraparound if
- * enabled.
- *
- * @param settings The usual RetroArch settings ptr.
- * @param last_index Return value for load slot.
- * @param @s Return value for file name that should be removed.
- */
+/* A canonical slot suffix: digits without a leading zero.  Slot 0 is
+ * no suffix at all for states, and "0" for replays (@zero_suffix). */
+static bool command_slot_index(const char *suffix, bool zero_suffix,
+      unsigned *index)
+{
+   unsigned long value;
+   char *end;
+   *index = 0;
+   if (!*suffix)
+      return !zero_suffix;
+   if (zero_suffix && suffix[0] == '0' && !suffix[1])
+      return true;
+   if (*suffix < '1' || *suffix > '9')
+      return false;
+   errno = 0;
+   value = strtoul(suffix, &end, 10);
+   if (errno == ERANGE || *end || value > INT_MAX)
+      return false;
+   *index = (unsigned)value;
+   return true;
+}
+
+#define COMMAND_STATE_SLOT_WORDS 32
+
+/* Restores an existing slot and optionally finds one excess state to
+ * prune.  @name_savestate's first @name_len characters are the state
+ * name (the rest, if any, a slot suffix).  The folder is read entry
+ * by entry and only matching slots are kept, as bits of the
+ * 0..@savestate_max_keep range.  With @savestate_max_keep 0, the
+ * index found is the highest slot present. */
 static void command_scan_states(
-      bool show_hidden_files,
+      const char *name_savestate, size_t name_len,
+      bool zero_suffix, bool show_hidden_files,
       unsigned savestate_max_keep,
       int curr_state_slot,
-      unsigned *last_index, char *s)
+      unsigned *last_index, char *s, size_t len)
 {
-   /* Base name of 128 may be too short for some (<<1%) of the
-      tosec-based file names, but in practice truncating will not
-      lead to mismatch */
-   char state_base[128];
    char state_dir[DIR_MAX_LENGTH];
-   runloop_state_t *runloop_st        = runloop_state_get_ptr();
-   const char *name_savestate         = runloop_st->name.savestate;
+   uint32_t bits_local[COMMAND_STATE_SLOT_WORDS];
+   uint32_t *bits         = NULL;
+   const char *state_base;
+   size_t base_len;
+   size_t words           = 0;
+   unsigned max_idx       = 0;
+   unsigned loa_idx       = 0;
+   unsigned first_idx     = UINT_MAX;
+   unsigned last_idx      = 0;
+   unsigned gap_idx       = 0;
+   unsigned del_idx       = UINT_MAX;
+   unsigned i;
+   struct RDIR *dir;
+   size_t cnt             = 0;
+   size_t cnt_in_range    = 0;
 
-   unsigned max_idx                   = 0;
-   unsigned loa_idx                   = 0;
-   unsigned gap_idx                   = UINT_MAX;
-   unsigned del_idx                   = UINT_MAX;
-   retro_bits_512_t slot_mapping_low  = {{0}};
-   retro_bits_512_t slot_mapping_high = {{0}};
-
-   struct string_list *dir_list       = NULL;
-   const char *savefile_root          = NULL;
-   size_t savefile_root_length        = 0;
-
-   size_t i, cnt                      = 0;
-   size_t cnt_in_range                = 0;
-
-   fill_pathname_basedir(state_dir, name_savestate,
-         sizeof(state_dir));
-
-   if (!(dir_list = dir_list_new_special(state_dir,
-               DIR_LIST_PLAIN, NULL, show_hidden_files)))
+   if (!name_savestate || !name_len)
       return;
+   state_base = name_savestate + name_len;
+   while (     state_base > name_savestate
+         && state_base[-1] != '/' && state_base[-1] != '\\')
+      state_base--;
+   base_len = name_savestate + name_len - state_base;
+   fill_pathname_basedir(state_dir, name_savestate, sizeof(state_dir));
+   if (!(dir = retro_opendir_include_hidden(state_dir, show_hidden_files)))
+      return;
+   if (retro_dirent_error(dir))
+   {
+      retro_closedir(dir);
+      return;
+   }
 
-   fill_pathname_base(state_base, name_savestate, sizeof(state_base));
+   if (savestate_max_keep)
+   {
+      words = savestate_max_keep / 32 + 1;
+      if (words <= COMMAND_STATE_SLOT_WORDS)
+         bits = bits_local;
+      else if (!(bits = (uint32_t*)malloc(words * sizeof(*bits))))
+      {
+         retro_closedir(dir);
+         return;
+      }
+      memset(bits, 0, words * sizeof(*bits));
+   }
 
-   for (i = 0; i < dir_list->size; i++)
+   while (retro_readdir(dir))
    {
       unsigned idx;
-      size_t _len;
-      char elem_base[128];
-      const char *ext      = NULL;
-      const char *end      = NULL;
-      const char *dir_elem = dir_list->elems[i].data;
-
-      if (!dir_elem || !*dir_elem)
+      const char *name = retro_dirent_get_name(dir);
+      if (     !name
+            || (!show_hidden_files && (*name == '.' || *name == '$'))
+            || strncmp(name, state_base, base_len)
+            || !command_slot_index(name + base_len, zero_suffix, &idx)
+            || retro_dirent_is_dir(dir, NULL))
          continue;
-
-      _len = strlen(dir_elem);
-      fill_pathname_base(elem_base, dir_elem, sizeof(elem_base));
-
-      /* Only consider files with a '.state' extension
-       * > i.e. Ignore '.state.auto', '.state.bak', etc. */
-      ext = path_get_extension(elem_base);
-      if (    (!ext || !*ext)
-          || !string_starts_with_size(ext, "state", STRLEN_CONST("state")))
-         continue;
-
-      /* Check whether this file is associated with
-       * the current content */
-      if (!string_starts_with(elem_base, state_base))
-         continue;
-
-      /* This looks like a valid savestate */
-      /* Save filename root and length (once) */
-      if (savefile_root_length == 0)
-      {
-         savefile_root        = dir_elem;
-         savefile_root_length = _len;
-      }
-
-      /* Decode the savestate index */
-      end = dir_elem + _len;
-      while ((end > dir_elem) && ISDIGIT((int)end[-1]))
-      {
-         end--;
-         if (savefile_root == dir_elem)
-            savefile_root_length--;
-      }
-      idx = string_to_unsigned(end);
-
-      /* Simple administration: max, total. */
       if (idx > max_idx)
          max_idx = idx;
       cnt++;
       if (idx <= savestate_max_keep)
+      {
          cnt_in_range++;
-
-      /* Maintain a 2x512 bit map of occupied save states */
-      if (idx < 512)
-         BIT512_SET(slot_mapping_low,idx);
-      else if (idx < 1024)
-         BIT512_SET(slot_mapping_high, idx - 512);
-   }
-
-   /* Next loop on the bitmap, since the file system may have presented the files in any order above */
-   for (i = 0; i <= savestate_max_keep; i++)
-   {
-      /* Unoccupied save slots */
-      if (   (i < 512 && !BIT512_GET(slot_mapping_low,  i))
-          || (i > 511 && !BIT512_GET(slot_mapping_high, i-512)))
-      {
-         /* Gap index: lowest free slot in the wraparound range */
-         if (gap_idx == UINT_MAX)
-            gap_idx = (unsigned)i;
-      }
-      else /* Occupied save slots */
-      {
-         /* Del index: first occupied slot in the wraparound range,
-            after gap index */
-         if (    gap_idx < UINT_MAX && del_idx == UINT_MAX)
-            del_idx = (unsigned)i;
+         if (bits)
+            bits[idx >> 5] |= (uint32_t)1 << (idx & 31);
       }
    }
+   retro_closedir(dir);
 
-   /* Special cases of wraparound */
-
-   /* No previous savestate - set to end, so that first save
-      goes to 0 */
-   if (cnt_in_range == 0)
-   {
-      if (cnt == 0)
-         loa_idx = savestate_max_keep;
-      /* Transient: nothing in current range, but something is present
-       * higher up -> load that */
-      else
-         loa_idx = max_idx;
-      gap_idx    = savestate_max_keep;
-      del_idx    = savestate_max_keep;
-   }
-   /* No gap was found - deduct from current index or default
-      and set (missing) gap index to be deleted */
-   else if (gap_idx == UINT_MAX)
-   {
-      /* Transient: no gap, and max is higher than currently
-       * allowed -> load that, but wrap around so that next
-       * time gap will be present */
-      if (max_idx > savestate_max_keep)
-      {
-         loa_idx = max_idx;
-         gap_idx = 1;
-      }
-      /* Current index is in range, so let's assume it is correct */
-      else if ( (unsigned)curr_state_slot < savestate_max_keep)
-      {
-         loa_idx = curr_state_slot;
-         gap_idx = curr_state_slot + 1;
-      }
-      else
-      {
-         loa_idx = savestate_max_keep;
-         gap_idx = 0;
-      }
-      del_idx    = gap_idx;
-   }
-   /* Gap was found */
+   if (!savestate_max_keep || !cnt_in_range)
+      loa_idx = cnt ? max_idx : MIN(savestate_max_keep, INT_MAX);
    else
    {
-      /* No candidate to delete */
-      /* Either gap is at the end of the range: wraparound.
-         or there is no better idea than the lowest index  */
-      if (del_idx == UINT_MAX)
-         del_idx = 0;
-      /* Adjust load index */
-      if (gap_idx == 0)
-         loa_idx = savestate_max_keep;
+      for (i = 0; i <= savestate_max_keep; i++)
+      {
+         if (!(bits[i >> 5] & ((uint32_t)1 << (i & 31))))
+            continue;
+         if (first_idx == UINT_MAX)
+            first_idx = i;
+         last_idx = i;
+         if (i == gap_idx)
+            gap_idx++;
+         if (     del_idx == UINT_MAX
+               && (curr_state_slot < 0 || i > (unsigned)curr_state_slot))
+            del_idx = i;
+      }
+
+      if (gap_idx > savestate_max_keep)
+      {
+         if (max_idx > savestate_max_keep)
+            loa_idx = max_idx;
+         else if (curr_state_slot >= 0
+               && (unsigned)curr_state_slot <= savestate_max_keep)
+            loa_idx = (unsigned)curr_state_slot;
+         else
+            loa_idx = savestate_max_keep;
+      }
       else
-         loa_idx = gap_idx - 1;
+         loa_idx = gap_idx ? gap_idx - 1 : last_idx;
+      if (del_idx == UINT_MAX)
+         del_idx = first_idx;
    }
+   if (bits != bits_local)
+      free(bits);
 
    RARCH_DBG("[State] Save state scanning finished, used slots (in range): "
-             "%d (%d), max:%d, load index %d, gap index %d, delete index %d.\n",
-             cnt, cnt_in_range, max_idx, loa_idx, gap_idx, del_idx);
-
+             "%u (%u), max:%u, load index %u, gap index %u, delete index %u.\n",
+             (unsigned)cnt, (unsigned)cnt_in_range, max_idx,
+             loa_idx, gap_idx, del_idx);
    if (last_index)
-         *last_index = loa_idx;
+      *last_index = loa_idx;
 
-   if (     s
-         && cnt_in_range >= savestate_max_keep)
+   /* A committed replacement only needs pruning when it added a file. */
+   if (s && cnt_in_range > savestate_max_keep && del_idx != UINT_MAX)
    {
-      strlcpy(s, savefile_root, savefile_root_length + 1);
-      /* ".state0" is just ".state" instead, so don't print that. */
-      if (del_idx > 0)
-         snprintf(s + savefile_root_length, 5, "%d", del_idx);
+      s[0] = '\0';
+      if (name_len < len)
+      {
+         memcpy(s, name_savestate, name_len);
+         s[name_len] = '\0';
+         if (del_idx > 0)
+         {
+            int written = snprintf(s + name_len, len - name_len, "%u", del_idx);
+            if (written < 0 || (size_t)written >= len - name_len)
+               s[0] = '\0';
+         }
+      }
    }
-
-   dir_list_free(dir_list);
 }
 
 /**
@@ -7128,7 +7096,10 @@ static void command_scan_states(
 int command_event_get_next_savestate_auto_index(settings_t *settings)
 {
    unsigned savestate_max_keep = settings->uints.savestate_max_keep;
-   int new_state_slot          = settings->ints.state_slot + 1;
+   int new_state_slot          = settings->ints.state_slot;
+   if (new_state_slot < 0 || new_state_slot == INT_MAX)
+      return 0;
+   new_state_slot++;
    /* If previous save was above the wraparound range, or it overflows,
       return to the start of the range. */
    if (     (savestate_max_keep > 0)
@@ -7143,17 +7114,26 @@ int command_event_get_next_savestate_auto_index(settings_t *settings)
  * @param settings The usual RetroArch settings ptr.
  * @return \c The most recent savestate slot.
  */
-void command_event_set_savestate_auto_index(settings_t *settings)
+unsigned command_event_get_savestate_auto_index(settings_t *settings,
+      const char *state_path)
 {
    unsigned max_idx          = 0;
+   if (state_path)
+      command_scan_states(state_path, strlen(state_path), false,
+            settings->bools.show_hidden_files,
+            settings->uints.savestate_max_keep, settings->ints.state_slot,
+            &max_idx, NULL, 0);
+   return max_idx;
+}
+
+void command_event_set_savestate_auto_index(settings_t *settings)
+{
    bool savestate_auto_index = settings->bools.savestate_auto_index;
    if (savestate_auto_index)
    {
       int prev_slot          = settings->ints.state_slot;
-      command_scan_states(
-            settings->bools.show_hidden_files,
-            settings->uints.savestate_max_keep,
-            settings->ints.state_slot, &max_idx, NULL);
+      unsigned max_idx       = command_event_get_savestate_auto_index(
+            settings, runloop_state_get_ptr()->name.savestate);
       configuration_set_int(settings, settings->ints.state_slot, max_idx);
       RARCH_LOG("[State] %s: #%d (slot reset %d -> %u from on-disk scan, "
             "max_keep %u). If the previous slot was higher, earlier saves "
@@ -7167,26 +7147,35 @@ void command_event_set_savestate_auto_index(settings_t *settings)
       configuration_set_int(settings, settings->ints.state_slot, 0);
 }
 
-/**
- * Deletes the oldest save state and its thumbnail, if needed.
- *
- * @param settings The usual RetroArch settings ptr.
- */
-static void command_event_set_savestate_garbage_collect(settings_t *settings)
+/* The path and policy belong to the write that actually completed. */
+void command_event_set_savestate_garbage_collect(const char *path,
+      int slot, unsigned max_keep, bool show_hidden_files)
 {
    size_t i;
-   char state_to_delete[PATH_MAX_LENGTH] = {0};
-   command_scan_states(
-         settings->bools.show_hidden_files,
-         settings->uints.savestate_max_keep,
-         settings->ints.state_slot, NULL, state_to_delete);
+   unsigned path_slot;
+   const char *ext;
+   char state_to_delete[PATH_MAX_LENGTH];
+   if (!path || slot < 0 || !max_keep)
+      return;
+   ext = path_get_extension(path);
+   if (     strncmp(ext, "state", STRLEN_CONST("state"))
+         || !command_slot_index(ext + STRLEN_CONST("state"), false,
+               &path_slot)
+         || path_slot != (unsigned)slot)
+      return;
+   /* The state name is @path up to its slot suffix */
+   state_to_delete[0] = '\0';
+   command_scan_states(path, ext + STRLEN_CONST("state") - path, false,
+         show_hidden_files, max_keep, slot, NULL,
+         state_to_delete, sizeof(state_to_delete));
    /* Only delete one save state per save action
     * > Conservative behaviour, designed to minimise
     *   the risk of deleting multiple incorrect files
     *   in case of accident */
-   if (*state_to_delete)
+   if (     *state_to_delete
+         && !content_state_file_in_use(state_to_delete)
+         && filestream_delete(state_to_delete) == 0)
    {
-      filestream_delete(state_to_delete);
       RARCH_DBG("[State] Garbage collect, deleting \"%s\".\n",state_to_delete);
       /* Construct the save state thumbnail name
        * and delete that one as well. */
@@ -7197,59 +7186,34 @@ static void command_event_set_savestate_garbage_collect(settings_t *settings)
    }
 }
 
+struct command_save_state
+{
+   unsigned max_keep;
+   int slot;
+   bool show_hidden_files;
+};
+
+static void command_save_state_cb(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   struct command_save_state *save = (struct command_save_state*)user_data;
+   (void)task;
+   if (!error && task_data)
+      command_event_set_savestate_garbage_collect((const char*)task_data,
+            save->slot, save->max_keep, save->show_hidden_files);
+   free(save);
+}
+
 void command_event_set_replay_auto_index(settings_t *settings)
 {
-   size_t i;
-   char elem_base[128];
-   char state_base[128];
-   char state_dir[DIR_MAX_LENGTH];
+   unsigned max_idx       = 0;
+   const char *name_replay = runloop_state_get_ptr()->name.replay;
 
-   struct string_list *dir_list      = NULL;
-   unsigned max_idx                  = 0;
-   runloop_state_t *runloop_st       = runloop_state_get_ptr();
-   const char *name_replay           = runloop_st->name.replay;
-   bool replay_auto_index            = settings->bools.replay_auto_index;
-   bool show_hidden_files            = settings->bools.show_hidden_files;
-
-   if (!replay_auto_index)
+   if (!settings->bools.replay_auto_index || !*name_replay)
       return;
-   /* Find the file in the same directory as runloop_st->name.replay
-    * with the largest numeral suffix.
-    *
-    * E.g. /foo/path/content.replay will try to find
-    * /foo/path/content.replay%d, where %d is the largest number available.
-    */
-   fill_pathname_basedir(state_dir, name_replay,
-         sizeof(state_dir));
-
-   if (!(dir_list = dir_list_new_special(state_dir,
-               DIR_LIST_PLAIN, NULL, show_hidden_files)))
-      return;
-
-   fill_pathname_base(state_base, name_replay, sizeof(state_base));
-
-   for (i = 0; i < dir_list->size; i++)
-   {
-      unsigned idx;
-      const char *end                 = NULL;
-      const char *dir_elem            = dir_list->elems[i].data;
-      size_t _len = fill_pathname_base(elem_base, dir_elem, sizeof(elem_base));
-
-      if (strstr(elem_base, state_base) != elem_base)
-         continue;
-
-      end = dir_elem + _len;
-
-      while ((end > dir_elem) && ISDIGIT((int)end[-1]))
-         end--;
-
-      idx = (unsigned)strtoul(end, NULL, 0);
-      if (idx > max_idx)
-         max_idx = idx;
-   }
-
-   dir_list_free(dir_list);
-
+   /* The highest slot of <name.replay><N> in its folder */
+   command_scan_states(name_replay, strlen(name_replay), true,
+         settings->bools.show_hidden_files, 0, -1, &max_idx, NULL, 0);
    configuration_set_int(settings, settings->ints.replay_slot, max_idx);
 
    if (max_idx)
@@ -7258,83 +7222,70 @@ void command_event_set_replay_auto_index(settings_t *settings)
             max_idx);
 }
 
-void command_event_set_replay_garbage_collect(
-      unsigned max_to_keep,
-      bool show_hidden_files
-      )
+/* After a recording to the replay slot @path has started: when more
+ * than @max_keep slots of its name are on disk, the lowest-numbered
+ * one other than @path is deleted - one per recording, as a state
+ * save prunes one. */
+void command_event_replay_prune(const char *path, unsigned max_keep,
+      bool show_hidden_files)
 {
-  /* TODO: debugme */
-   size_t i, cnt = 0;
-   char tmp[DIR_MAX_LENGTH];
-   runloop_state_t *runloop_st       = runloop_state_get_ptr();
-   const char *name_replay           = runloop_st->name.replay;
-   struct string_list *dir_list      = NULL;
-   unsigned min_idx                  = UINT_MAX;
-   const char *oldest_save           = NULL;
+   char state_dir[DIR_MAX_LENGTH];
+   char victim[PATH_MAX_LENGTH];
+   const char *suffix;
+   const char *base;
+   size_t name_len, base_len;
+   unsigned slot, idx;
+   unsigned min_idx = UINT_MAX;
+   size_t cnt       = 0;
+   struct RDIR *dir;
 
-   /* Similar to command_event_set_replay_auto_index(),
-    * this will find the lowest numbered replay */
-   fill_pathname_basedir(tmp, name_replay, sizeof(tmp));
-
-   if (!(dir_list = dir_list_new_special(tmp,
-               DIR_LIST_PLAIN, NULL, show_hidden_files)))
+   if (!path || !*path || !max_keep)
       return;
+   /* <name.replay><slot>, slot 0 spelled "0" */
+   suffix = path + strlen(path);
+   while (suffix > path && ISDIGIT((unsigned char)suffix[-1]))
+      suffix--;
+   name_len = suffix - path;
+   if (     name_len < STRLEN_CONST("replay")
+         || memcmp(suffix - STRLEN_CONST("replay"), "replay",
+               STRLEN_CONST("replay"))
+         || !command_slot_index(suffix, true, &slot))
+      return;
+   base = path + name_len;
+   while (base > path && base[-1] != '/' && base[-1] != '\\')
+      base--;
+   base_len = path + name_len - base;
 
-   fill_pathname_base(tmp, name_replay, sizeof(tmp));
-
-   for (i = 0; i < dir_list->size; i++)
+   fill_pathname_basedir(state_dir, path, sizeof(state_dir));
+   if (!(dir = retro_opendir_include_hidden(state_dir, show_hidden_files)))
+      return;
+   if (retro_dirent_error(dir))
    {
-      unsigned idx;
-      size_t _len;
-      char elem_base[128];
-      const char *ext                 = NULL;
-      const char *end                 = NULL;
-      const char *dir_elem            = dir_list->elems[i].data;
-
-      if (!dir_elem || !*dir_elem)
-         continue;
-
-      _len = fill_pathname_base(elem_base, dir_elem, sizeof(elem_base));
-
-      /* Only consider files with a '.replayXX' extension
-       * > i.e. Ignore '.replay.auto', '.replay.bak', etc. */
-      ext = path_get_extension(elem_base);
-      if (    (!ext || !*ext)
-          || !string_starts_with_size(ext, "replay", STRLEN_CONST("REPLAY")))
-         continue;
-
-      /* Check whether this file is associated with
-       * the current content */
-      if (!string_starts_with(elem_base, tmp))
-         continue;
-
-      /* This looks like a valid save */
-      cnt++;
-
-      /* > Get index */
-      end = dir_elem + _len;
-
-      while ((end > dir_elem) && ISDIGIT((int)end[-1]))
-         end--;
-
-      idx = string_to_unsigned(end);
-
-      /* > Check if this is the lowest index so far */
-      if (idx < min_idx)
-      {
-         min_idx     = idx;
-         oldest_save = dir_elem;
-      }
+      retro_closedir(dir);
+      return;
    }
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      if (     !name
+            || (!show_hidden_files && (*name == '.' || *name == '$'))
+            || strncmp(name, base, base_len)
+            || !command_slot_index(name + base_len, true, &idx)
+            || retro_dirent_is_dir(dir, NULL))
+         continue;
+      cnt++;
+      if (idx != slot && idx < min_idx)
+         min_idx = idx;
+   }
+   retro_closedir(dir);
 
-   /* Only delete one save state per save action
-    * > Conservative behaviour, designed to minimise
-    *   the risk of deleting multiple incorrect files
-    *   in case of accident */
-   if (oldest_save && *oldest_save && (cnt > max_to_keep))
-      filestream_delete(oldest_save);
-
-   dir_list_free(dir_list);
+   if (cnt <= max_keep || min_idx == UINT_MAX || name_len >= sizeof(victim))
+      return;
+   memcpy(victim, path, name_len);
+   snprintf(victim + name_len, sizeof(victim) - name_len, "%u", min_idx);
+   if (filestream_delete(victim) == 0)
+      RARCH_LOG("[Replay] Over the limit of %u, deleted \"%s\".\n",
+            max_keep, victim);
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -7704,7 +7655,24 @@ bool command_event_main_state(unsigned cmd)
 
                if (cmd == CMD_EVENT_SAVE_STATE)
                {
-                  queued = content_save_state(state_path, true);
+                  if (savestate_auto_index && savestate_max_keep > 0)
+                  {
+                     struct command_save_state *save =
+                           (struct command_save_state*)malloc(sizeof(*save));
+                     queued = false;
+                     if (save)
+                     {
+                        save->slot = settings->ints.state_slot;
+                        save->max_keep = savestate_max_keep;
+                        save->show_hidden_files = settings->bools.show_hidden_files;
+                        queued = content_save_state_notify(state_path, true,
+                              command_save_state_cb, save);
+                        if (!queued)
+                           free(save);
+                     }
+                  }
+                  else
+                     queued = content_save_state(state_path, true);
                   RARCH_LOG("[State] Save dispatch for slot %d, path "
                         "\"%s\": content_save_state queued=%s "
                         "(auto_index=%s, max_keep=%u). NOTE: actual disk "
@@ -7723,13 +7691,7 @@ bool command_event_main_state(unsigned cmd)
                            path_basename(state_path));
                }
                else
-                  content_save_state_to_ram();
-
-               /* Clean up excess savestates if necessary: not for a
-                * save that was turned away, which wrote nothing */
-               if (     queued
-                     && savestate_auto_index && (savestate_max_keep > 0))
-                  command_event_set_savestate_garbage_collect(settings);
+                  queued = content_save_state_to_ram();
 
                if (frame_time_counter_auto_reset)
                   video_st->frame_time_count = 0;

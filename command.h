@@ -492,16 +492,23 @@ bool command_event_load_auto_state(void);
 void command_event_set_savestate_auto_index(
       settings_t *settings);
 
+/* Scan without changing the selected slot, e.g. for a playlist preview. */
+unsigned command_event_get_savestate_auto_index(settings_t *settings,
+      const char *state_path);
+
+void command_event_set_savestate_garbage_collect(const char *path,
+      int slot, unsigned max_keep, bool show_hidden_files);
+
 int command_event_get_next_savestate_auto_index(
       settings_t *settings);
 
 void command_event_set_replay_auto_index(
       settings_t *settings);
 
-void command_event_set_replay_garbage_collect(
-      unsigned max_to_keep,
-      bool show_hidden_files
-      );
+/* Deletes the oldest replay slot past @max_keep, after a recording to
+ * the slot @path started. */
+void command_event_replay_prune(const char *path, unsigned max_keep,
+      bool show_hidden_files);
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 bool command_set_shader(command_t *cmd, const char *arg);
@@ -511,6 +518,7 @@ bool command_set_shader(command_t *cmd, const char *arg);
 void command_event_init_cheats(
       bool apply_cheats_after_load,
       const char *path_cheat_db,
+      const char *path_cheat_user,
       void *bsv_movie_data);
 #endif
 
