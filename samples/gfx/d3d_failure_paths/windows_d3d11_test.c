@@ -523,7 +523,8 @@ static void run_frame(bool views, d3d11_chain_t *const *main_chains,
 {
    struct d3d11_views_src src;
    memset(&src, 0, sizeof(src));
-   src.direct = direct;
+   src.direct = direct ? ~0u : 0;
+   src.stock  = direct;
    fe.create  = 1u << 1;
    d3d11_windows_draw(&d3d11, &info, views, main_chains, &src);
 }
