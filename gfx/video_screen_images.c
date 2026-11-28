@@ -505,7 +505,7 @@ void video_screen_images_frame(video_views_map_t *map, unsigned draw,
       map->image_tex[s] = tex;
       map->image_gen[s] = tex ? scr->landed : 0;
    }
-   map->nearest = nearest & map->image;
+   map->nearest = nearest;
 }
 
 void video_screen_images_driver_free(void)

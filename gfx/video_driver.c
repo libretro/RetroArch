@@ -6965,6 +6965,7 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    to->nearest  = from->nearest;
    to->integer  = from->integer;
    to->integer_core = from->integer_core;
+   to->unshaded = from->unshaded;
    to->rules_out = from->rules_out;
    to->layer    = from->layer;
    to->upright  = from->upright;
@@ -7027,12 +7028,22 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
     * drawn after it, nor by the redraw's box */
    if (upload)
    {
-      unsigned nearest = settings->bools.video_smooth ? 0 : core->image;
+      unsigned nearest  = 0;
+      unsigned unshaded = 0;
       unsigned s;
+      /* Without screen information every screen takes Bilinear
+       * Filtering */
+      if (!video_st->views_screens.count && !settings->bools.video_smooth)
+         nearest = (1u << core->num_screens) - 1u;
       for (s = 0; s < video_st->views_screens.count; s++)
-         if (video_st->views_screens.screens[s].flags
-               & RETRO_VIDEO_SCREEN_FLAG_SHARP)
-            nearest |= 1u << s;
+      {
+         const video_screen_values_t *v = &video_st->screens_resolved[s];
+         if (v->filter == VIDEO_SCREEN_FILTER_SHARP)
+            nearest  |= 1u << s;
+         if (v->shader == VIDEO_SCREEN_SHADER_NONE)
+            unshaded |= 1u << s;
+      }
+      core->unshaded = unshaded;
       video_screen_images_frame(core, presented
             ? core->image & ~(core->left_out | core->blank) : 0, nearest);
    }
@@ -7186,6 +7197,7 @@ static VIDEO_NOINLINE void video_driver_views_frame(
          video_info->views.nearest = laid->nearest;
          video_info->views.integer = laid->integer;
          video_info->views.integer_core = laid->integer_core;
+         video_info->views.unshaded = laid->unshaded;
       }
 #ifdef HAVE_OPENXR
       /* An accepted tracked map's eyes, while the headset tracks. */

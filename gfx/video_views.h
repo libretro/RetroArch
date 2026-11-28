@@ -218,10 +218,12 @@ typedef struct video_views_map
    /* The frontend's, set per frame; validation leaves them 0. */
    uintptr_t image_tex[RETRO_VIDEO_VIEWS_MAX];  /* 0 until a picture landed */
    uint8_t image_gen[RETRO_VIDEO_VIEWS_MAX];    /* moves when one lands */
-   unsigned nearest;                            /* image screens sampled nearest */
+   unsigned nearest;                            /* screens sampled nearest */
    /* The frontend's, set by arrange. */
    unsigned integer;       /* resolved Integer Scale On, INTEGER included */
    unsigned integer_core;  /* integer's value came from the core's INTEGER */
+   /* The frontend's, set per frame; validation leaves it 0. */
+   unsigned unshaded;      /* drawn without a shader: None */
 } video_views_map_t;
 
 #define VIDEO_VIEWS_NIBBLE(bits, s) (((bits) >> ((s) * 4)) & 0xfu)
