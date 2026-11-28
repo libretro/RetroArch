@@ -9490,6 +9490,7 @@ bool config_load_video_screen_prefs(const char *library_name,
       {
          video_screen_values_t values;
          char key[64];
+         const struct config_entry_list *entry;
          float *xr;
          int x           = 0;
          int y           = 0;
@@ -9542,6 +9543,33 @@ bool config_load_video_screen_prefs(const char *library_name,
             case VIDEO_SCREEN_PREF_OPACITY:
                values.opacity = config_get_video_screen_inset(conf, key, p);
                valid          = values.opacity != 0;
+               break;
+            /* Any other value is no entry */
+            case VIDEO_SCREEN_PREF_SHADER:
+               entry = config_get_entry(conf, key);
+               if (entry && string_is_equal(entry->value, "none"))
+               {
+                  values.shader = VIDEO_SCREEN_SHADER_NONE;
+                  valid         = true;
+               }
+               else
+                  valid = entry && string_is_equal(entry->value, "game");
+               break;
+            case VIDEO_SCREEN_PREF_FILTER:
+               entry = config_get_entry(conf, key);
+               if (entry && string_is_equal(entry->value, "smooth"))
+                  values.filter = VIDEO_SCREEN_FILTER_SMOOTH;
+               else if (entry && string_is_equal(entry->value, "sharp"))
+                  values.filter = VIDEO_SCREEN_FILTER_SHARP;
+               valid = values.filter != VIDEO_SCREEN_FILTER_AUTO;
+               break;
+            case VIDEO_SCREEN_PREF_INTEGER:
+               entry = config_get_entry(conf, key);
+               if (entry && string_is_equal(entry->value, "true"))
+                  values.integer = VIDEO_SCREEN_INTEGER_ON;
+               else if (entry && string_is_equal(entry->value, "false"))
+                  values.integer = VIDEO_SCREEN_INTEGER_OFF;
+               valid = values.integer != VIDEO_SCREEN_INTEGER_AUTO;
                break;
             default:
                xr    = config_video_screen_prefs_xr(&values.xr, p);
@@ -11901,6 +11929,21 @@ bool config_save_video_screen_prefs(const char *library_name,
                break;
             case VIDEO_SCREEN_PREF_OPACITY:
                config_set_uint(conf, key, values->opacity);
+               break;
+            case VIDEO_SCREEN_PREF_SHADER:
+               config_set_string(conf, key,
+                     values->shader == VIDEO_SCREEN_SHADER_NONE
+                     ? "none" : "game");
+               break;
+            case VIDEO_SCREEN_PREF_FILTER:
+               config_set_string(conf, key,
+                     values->filter == VIDEO_SCREEN_FILTER_SHARP
+                     ? "sharp" : "smooth");
+               break;
+            case VIDEO_SCREEN_PREF_INTEGER:
+               config_set_string(conf, key,
+                     values->integer == VIDEO_SCREEN_INTEGER_ON
+                     ? "true" : "false");
                break;
             default:
                if ((xr = config_video_screen_prefs_xr(&values->xr, p)))

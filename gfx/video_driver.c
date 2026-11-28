@@ -5439,6 +5439,11 @@ static void video_driver_screen_global(const settings_t *settings,
    out->opacity           = settings->uints.video_screen_opacity[screen];
    strlcpy(out->display, settings->arrays.video_screen_display[screen],
          sizeof(out->display));
+   out->shader            = VIDEO_SCREEN_SHADER_GAME;
+   out->filter            = settings->bools.video_smooth
+      ? VIDEO_SCREEN_FILTER_SMOOTH : VIDEO_SCREEN_FILTER_SHARP;
+   out->integer           = settings->bools.video_scale_integer
+      ? VIDEO_SCREEN_INTEGER_ON : VIDEO_SCREEN_INTEGER_OFF;
 }
 
 /* The global settings' built-in defaults */
@@ -5567,6 +5572,12 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
    }
    else
    {
+      /* Kept per core only */
+      bits &= ~(  VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER)
+                | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER)
+                | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER));
+      if (!bits)
+         return;
       if (!values)
       {
          video_driver_screen_defaults(&defaults);

@@ -3324,7 +3324,9 @@ struct retro_video_view
  * group stacks top to bottom. UPRIGHT: RETRO_ENVIRONMENT_SET_ROTATION does
  * not turn the screen; a frontend that cannot draw it upright leaves it
  * out while the core's rotation is not 0. LAYER_OFF: on a LAYER, off until
- * the user turns it on; ignored on other screens. */
+ * the user turns it on; ignored on other screens. NO_SHADER: drawn without
+ * the frontend's shader for the game until the user picks one for the
+ * screen. */
 #define RETRO_VIDEO_SCREEN_FLAG_NO_INPUT       (1 << 0)
 #define RETRO_VIDEO_SCREEN_FLAG_EMPHASIS       (1 << 1)
 #define RETRO_VIDEO_SCREEN_FLAG_PRIVATE        (1 << 2)
@@ -3333,6 +3335,7 @@ struct retro_video_view
 #define RETRO_VIDEO_SCREEN_FLAG_GROUP_VERTICAL (1 << 5)
 #define RETRO_VIDEO_SCREEN_FLAG_UPRIGHT        (1 << 6)
 #define RETRO_VIDEO_SCREEN_FLAG_LAYER_OFF      (1 << 7)
+#define RETRO_VIDEO_SCREEN_FLAG_NO_SHADER      (1 << 8)
 
 /* retro_video_screen::blend, read on a LAYER screen. An open list: a
  * frontend leaves out a layer whose blend it does not draw and says
