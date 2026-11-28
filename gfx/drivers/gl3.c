@@ -6301,12 +6301,10 @@ static void *gl3_views_create_stock(gl3_t *gl, bool nearest)
          ? GLSLANG_FILTER_CHAIN_NEAREST : GLSLANG_FILTER_CHAIN_LINEAR);
 }
 
-/* Freed at once: GL keeps what queued commands still use. Not while a
- * stock build has failed, which would leave the view none. */
+/* Freed at once: GL keeps what queued commands still use. */
 static bool gl3_views_retire_chain(gl3_t *gl, gl3_filter_chain_t *fc)
 {
-   if (gl->views.chains.stock_failed)
-      return false;
+   (void)gl;
    gl3_filter_chain_free_retired(fc);
    return true;
 }
