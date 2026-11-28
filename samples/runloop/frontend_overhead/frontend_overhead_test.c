@@ -11154,7 +11154,9 @@ static const char *instance_fmt[INSTANCE_OTHER][HARNESS_ENTRY_COUNT];
 /* Bodies split into an _inst and a _core, given the entered instance. */
 static const char *const instance_split_bodies[] = {
    "video", "audio_sample", "audio_batch", "input_poll", "input_state",
-   "env", "log", NULL };
+   "env", "log", "audio_float", "audio_multi_int16", "audio_multi_float",
+   "rumble", "sensor_set", "sensor_get", "led", "netpacket_send",
+   "netpacket_poll", NULL };
 
 /* The core's hw-render callbacks, which the frontend calls: always in
  * the main instance. */
@@ -11231,6 +11233,10 @@ static const struct instance_row instance_rows[] = {
    { "log off main", -1, "log", INSTANCE_NONE, INSTANCE_NONE,
       INSTANCE_MAIN, true },
 #endif
+   INSTANCE_MAIN_BODY("rumble"),
+   INSTANCE_MAIN_BODY("sensor_set"),
+   INSTANCE_MAIN_BODY("sensor_get"),
+   INSTANCE_MAIN_BODY("led"),
    { "context_destroy", -1, "context_destroy",
       INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_NONE, false },
    { "context_reset", -1, "context_reset",
@@ -11270,7 +11276,11 @@ static const struct instance_row instance_rows[] = {
    /* the copy's environment answers in the main instance */
    { "env (copy)", -1, "env", INSTANCE_NONE, INSTANCE_COPY, INSTANCE_MAIN,
       false },
-   INSTANCE_COPY_BODY("log")
+   INSTANCE_COPY_BODY("log"),
+   INSTANCE_COPY_BODY("rumble"),
+   INSTANCE_COPY_BODY("sensor_set"),
+   INSTANCE_COPY_BODY("sensor_get"),
+   INSTANCE_COPY_BODY("led")
 #endif
 };
 

@@ -37,8 +37,13 @@
 
 #include "led/led_driver.h"
 #include "led/led_defines.h"
+#include "runloop.h"
 
 static unsigned failures = 0;
+
+static runloop_state_t runloop_st;
+
+runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
 
 #define CHECK(cond, msg) \
    do { \

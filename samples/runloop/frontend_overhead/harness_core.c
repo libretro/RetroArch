@@ -184,6 +184,10 @@ static unsigned      rumble_calls;
 static unsigned long rumble_made;
 static unsigned long rumble_true;
 
+/* asked for in instance mode */
+static struct retro_sensor_interface sensor;
+static struct retro_led_interface    led;
+
 void harness_core_rumble(unsigned calls)
 {
    rumble_calls = calls;
@@ -336,6 +340,11 @@ void retro_init(void)
    log_entry(HARNESS_ENTRY_init);
    if (environ_cb)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
+   if (environ_cb && entry_log)
+   {
+      environ_cb(RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE, &sensor);
+      environ_cb(RETRO_ENVIRONMENT_GET_LED_INTERFACE, &led);
+   }
 }
 void retro_deinit(void) { log_entry(HARNESS_ENTRY_deinit); }
 
@@ -507,6 +516,18 @@ void retro_run(void)
       cb.set_state    = entry_audio_set_state;
       audio_cb_wanted = 0;
       environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK, &cb);
+   }
+   /* for the instance lane's rumble, sensor and LED rows */
+   if (entry_log)
+   {
+      if (rumble.set_rumble_state)
+         rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 0);
+      if (sensor.set_sensor_state)
+         sensor.set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+      if (sensor.get_sensor_input)
+         sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
+      if (led.set_led_state)
+         led.set_led_state(0, 0);
    }
    video_cb(frame, W, H, W * 2);
    if (!audio_cb_enabled)

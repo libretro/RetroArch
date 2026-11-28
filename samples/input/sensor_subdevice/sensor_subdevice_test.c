@@ -11,8 +11,12 @@
 #include <libretro.h>
 
 #include "input/input_driver.h"
+#include "core_instance.h"
 
 static input_driver_state_t input_driver_st;
+static runloop_state_t runloop_st;
+
+runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
 
 /* the driver side, stood in for: what it was asked, and its answer */
 static unsigned last_action, last_id, set_calls, get_calls;

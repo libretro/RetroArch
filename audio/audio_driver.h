@@ -1634,20 +1634,26 @@ size_t audio_driver_sample_batch_core(const int16_t *data, size_t frames);
 /**
  * audio_driver_sample_batch_float:
  *
- * Float counterpart of audio_driver_sample_batch(), handed to a core via
- * RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT. Samples are interleaved
+ * Float counterpart of audio_driver_sample_batch(). Samples are interleaved
  * stereo float normalized to [-1.0, 1.0].
  *
  * @return Number of frames processed.
  **/
 size_t audio_driver_sample_batch_float(const float *data, size_t frames);
+/* Handed to a core via RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT:
+ * for the entered instance. */
+size_t audio_driver_sample_batch_float_core(const float *data, size_t frames);
 
-/* The multi-channel batch entries handed to a core that negotiated
- * RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_MULTI: a frame of the
- * layout's channels, folded to stereo and passed to the classic
- * entry of the same sample format. 0 for a layout not taken. */
+/* The multi-channel batch entries: a frame of the layout's channels,
+ * folded to stereo and passed to the classic entry of the same sample
+ * format. 0 for a layout not taken. */
 size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames, unsigned channels, unsigned layout);
 size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames, unsigned channels, unsigned layout);
+/* Handed to a core that negotiated
+ * RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_MULTI: for the entered
+ * instance. */
+size_t audio_driver_sample_batch_multi_int16_core(const int16_t *data, size_t frames, unsigned channels, unsigned layout);
+size_t audio_driver_sample_batch_multi_float_core(const float *data, size_t frames, unsigned channels, unsigned layout);
 
 #ifdef HAVE_REWIND
 /**

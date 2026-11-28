@@ -12,8 +12,8 @@ endif
 all: $(TARGET)
 core_sensor_fragment.c: $(ROOT)/input/input_driver.c
 	sed -n '/===== BEGIN input core sensor wrappers =====/,/===== END input core sensor wrappers =====/p' $< > $@
-$(TARGET): sensor_subdevice_test.c core_sensor_fragment.c
-	$(CC) $(CFLAGS) -o $@ sensor_subdevice_test.c $(LDFLAGS)
+$(TARGET): sensor_subdevice_test.c core_sensor_fragment.c $(ROOT)/core_instance.c
+	$(CC) $(CFLAGS) -o $@ sensor_subdevice_test.c $(ROOT)/core_instance.c $(LDFLAGS)
 check: all
 	./$(TARGET)
 clean:

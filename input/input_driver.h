@@ -2483,6 +2483,9 @@ bool input_key_pressed(int key, bool keyboard_pressed);
 
 bool input_set_rumble_state(unsigned port,
       enum retro_rumble_effect effect, uint16_t strength);
+/* What the core is handed: for the entered instance. */
+bool input_set_rumble_state_core(unsigned port,
+      enum retro_rumble_effect effect, uint16_t strength);
 
 /* The device registry (input_registry.h): which controllers there are
  * and which have been here before. It mirrors what the joypad drivers
@@ -2529,6 +2532,10 @@ bool input_set_sensor_state(unsigned port,
 bool input_core_set_sensor_state(unsigned port,
       enum retro_sensor_action action, unsigned rate);
 float input_core_get_sensor_state(unsigned port, unsigned id);
+/* What the core is handed: for the entered instance. */
+bool input_core_set_sensor_state_core(unsigned port,
+      enum retro_sensor_action action, unsigned rate);
+float input_core_get_sensor_state_core(unsigned port, unsigned id);
 
 void *input_driver_init_wrap(input_driver_t *input, const char *name);
 

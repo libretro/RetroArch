@@ -16,6 +16,7 @@
 
 #include "led_driver.h"
 #include "led_defines.h"
+#include "../core_instance.h"
 #include "../input/input_output_store.h"
 #include "../verbosity.h"
 
@@ -92,13 +93,26 @@ void led_driver_free(void)
  * own stack - a sysfs open, write and close, an X11 round trip, an
  * injected key press. led_driver_flush() writes the frame's last
  * state once the core has run. */
-void led_driver_set_led(int led, int value)
+static void led_driver_set_led_inst(struct retro_core_t *inst, int led,
+      int value)
 {
+   CORE_INSTANCE_PROBE("led", NULL, inst);
+
    /* Every driver drops an index outside this range. */
    if (led < 0 || led >= MAX_LEDS)
       return;
 
    output_store_post(&led_store, (unsigned)led, value != 0);
+}
+
+void led_driver_set_led(int led, int value)
+{
+   led_driver_set_led_inst(core_instance_main(), led, value);
+}
+
+void led_driver_set_led_core(int led, int value)
+{
+   led_driver_set_led_inst(core_instance_checked(), led, value);
 }
 
 static void led_driver_write(unsigned led, int value, void *userdata)

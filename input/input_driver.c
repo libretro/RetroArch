@@ -8824,11 +8824,13 @@ bool input_set_sensor_state(unsigned port,
 /* Core-facing wrappers that track which sensors the core has enabled.
  * Used as the retro_sensor_interface callbacks so the frontend knows
  * what the core requested independently of shader/platform enables. */
-bool input_core_set_sensor_state(unsigned port,
-      enum retro_sensor_action action, unsigned rate)
+static bool input_core_set_sensor_state_inst(struct retro_core_t *inst,
+      unsigned port, enum retro_sensor_action action, unsigned rate)
 {
    input_driver_state_t *input_st = &input_driver_st;
    unsigned idx                   = RETRO_SENSOR_INDEX(action);
+
+   CORE_INSTANCE_PROBE("sensor_set", NULL, inst);
 
    /* A sub-device's sensor (RETRO_SENSOR_SUBDEVICE): passed on as it
     * came, for a joypad driver that knows the controller's parts */
@@ -8884,10 +8886,27 @@ bool input_core_set_sensor_state(unsigned port,
    return input_set_sensor_state(port, action, rate);
 }
 
-float input_core_get_sensor_state(unsigned port, unsigned id)
+bool input_core_set_sensor_state(unsigned port,
+      enum retro_sensor_action action, unsigned rate)
+{
+   return input_core_set_sensor_state_inst(core_instance_main(), port,
+         action, rate);
+}
+
+bool input_core_set_sensor_state_core(unsigned port,
+      enum retro_sensor_action action, unsigned rate)
+{
+   return input_core_set_sensor_state_inst(core_instance_checked(), port,
+         action, rate);
+}
+
+static float input_core_get_sensor_state_inst(struct retro_core_t *inst,
+      unsigned port, unsigned id)
 {
    input_driver_state_t *input_st = &input_driver_st;
    unsigned idx                   = RETRO_SENSOR_INDEX(id);
+
+   CORE_INSTANCE_PROBE("sensor_get", NULL, inst);
 
    if (idx)
    {
@@ -8915,6 +8934,17 @@ float input_core_get_sensor_state(unsigned port, unsigned id)
       return 0.0f;
 
    return input_get_sensor_state(port, id);
+}
+
+float input_core_get_sensor_state(unsigned port, unsigned id)
+{
+   return input_core_get_sensor_state_inst(core_instance_main(), port, id);
+}
+
+float input_core_get_sensor_state_core(unsigned port, unsigned id)
+{
+   return input_core_get_sensor_state_inst(core_instance_checked(), port,
+         id);
 }
 /* ===== END input core sensor wrappers ===== */
 
@@ -9907,14 +9937,16 @@ static void input_rumble_write(unsigned slot, int value, void *userdata)
  * @return what the driver answered the last time this motor was
  * written; before the first write, whether a driver could take it.
  **/
-bool input_set_rumble_state(unsigned port,
-      enum retro_rumble_effect effect, uint16_t strength)
+static bool input_set_rumble_state_inst(struct retro_core_t *inst,
+      unsigned port, enum retro_rumble_effect effect, uint16_t strength)
 {
    const input_device_driver_t *primary_joypad;
    settings_t *settings     = config_get_ptr();
    uint16_t scaled_strength = strength;
    unsigned slot;
    int answer;
+
+   CORE_INSTANCE_PROBE("rumble", NULL, inst);
 
    /* Both come from the core. */
    if (     port >= MAX_USERS
@@ -9945,6 +9977,20 @@ bool input_set_rumble_state(unsigned port,
       return true;
 #endif
    return primary_joypad && primary_joypad->set_rumble;
+}
+
+bool input_set_rumble_state(unsigned port,
+      enum retro_rumble_effect effect, uint16_t strength)
+{
+   return input_set_rumble_state_inst(core_instance_main(), port, effect,
+         strength);
+}
+
+bool input_set_rumble_state_core(unsigned port,
+      enum retro_rumble_effect effect, uint16_t strength)
+{
+   return input_set_rumble_state_inst(core_instance_checked(), port, effect,
+         strength);
 }
 
 /* Write what the core's rumble calls left this frame: one driver call

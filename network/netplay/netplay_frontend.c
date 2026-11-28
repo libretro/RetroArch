@@ -976,9 +976,9 @@ static bool netplay_password_hash_eq(const void *a, const void *b, size_t len)
 
 static void netplay_send_cmd_netpacket(netplay_t *netplay, size_t conn_i,
       const void* buf, size_t len, uint16_t client_id);
-static void RETRO_CALLCONV netplay_netpacket_send_cb(int flags,
+static void RETRO_CALLCONV netplay_netpacket_send_core(int flags,
       const void* buf, size_t len, uint16_t client_id);
-static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void);
+static void RETRO_CALLCONV netplay_netpacket_poll_receive_core(void);
 
 /*
  * netplay_init_socket_buffer
@@ -2235,7 +2235,7 @@ static bool netplay_handshake_pre_sync(netplay_t *netplay,
       struct retro_core_t *prev = core_instance_enter(core_instance_main());
       networking_driver_st.core_netpacket_interface->start(
             (uint16_t)netplay->self_client_num,
-            netplay_netpacket_send_cb, netplay_netpacket_poll_receive_cb);
+            netplay_netpacket_send_core, netplay_netpacket_poll_receive_core);
       core_instance_leave(prev);
    }
 
@@ -10827,7 +10827,7 @@ bool init_netplay(const char *server, unsigned port, const char *mitm_session)
    {
       struct retro_core_t *prev = core_instance_enter(core_instance_main());
       net_st->core_netpacket_interface->start(0,
-            netplay_netpacket_send_cb, netplay_netpacket_poll_receive_cb);
+            netplay_netpacket_send_core, netplay_netpacket_poll_receive_core);
       core_instance_leave(prev);
    }
 
@@ -11540,11 +11540,12 @@ static void netplay_send_cmd_netpacket(netplay_t *netplay, size_t conn_idx,
       netplay_hangup(netplay, connection);
 }
 
-static void RETRO_CALLCONV netplay_netpacket_send_cb(int flags,
-      const void* buf, size_t len, uint16_t client_id)
+static void netplay_netpacket_send_inst(struct retro_core_t *inst,
+      int flags, const void* buf, size_t len, uint16_t client_id)
 {
    net_driver_state_t *net_st = &networking_driver_st;
    netplay_t *netplay         = net_st->data;
+   CORE_INSTANCE_PROBE("netpacket_send", NULL, inst);
    if (!netplay) return;
 
    if (buf && len)
@@ -11575,13 +11576,26 @@ static void RETRO_CALLCONV netplay_netpacket_send_cb(int flags,
    }
 }
 
-static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void)
+static void RETRO_CALLCONV netplay_netpacket_send_core(int flags,
+      const void* buf, size_t len, uint16_t client_id)
+{
+   netplay_netpacket_send_inst(core_instance_checked(), flags, buf, len,
+         client_id);
+}
+
+static void netplay_netpacket_poll_receive_inst(struct retro_core_t *inst)
 {
    net_driver_state_t *net_st = &networking_driver_st;
    netplay_t *netplay         = net_st->data;
+   CORE_INSTANCE_PROBE("netpacket_poll", NULL, inst);
    if (!netplay) return;
 
    netplay_poll_net_input(netplay);
+}
+
+static void RETRO_CALLCONV netplay_netpacket_poll_receive_core(void)
+{
+   netplay_netpacket_poll_receive_inst(core_instance_checked());
 }
 
 /* Netplay Widgets */

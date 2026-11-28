@@ -3562,7 +3562,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             (struct retro_rumble_interface*)data;
 
          RARCH_LOG("[Environ] GET_RUMBLE_INTERFACE.\n");
-         iface->set_rumble_state = input_set_rumble_state;
+         iface->set_rumble_state = input_set_rumble_state_core;
          break;
       }
 
@@ -3593,8 +3593,8 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          if (!input_sensors_enable)
             return false;
 
-         iface->set_sensor_state = input_core_set_sensor_state;
-         iface->get_sensor_input = input_core_get_sensor_state;
+         iface->set_sensor_state = input_core_set_sensor_state_core;
+         iface->get_sensor_input = input_core_get_sensor_state_core;
          break;
       }
       case RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE:
@@ -4300,7 +4300,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          struct retro_led_interface *ledintf = (struct retro_led_interface *)data;
 
          if (ledintf)
-            ledintf->set_led_state = led_driver_set_led;
+            ledintf->set_led_state = led_driver_set_led_core;
 
          RARCH_LOG("[Environ] GET_LED_INTERFACE.\n");
          break;
@@ -4895,7 +4895,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
           * core-packet audio interception (audio_sample_batch_net), which
           * swaps the int16 batch callback the float core no longer uses;
           * that path remains int16-only. */
-         cb->batch = audio_driver_sample_batch_float;
+         cb->batch = audio_driver_sample_batch_float_core;
          audio_driver_set_core_float(true);
          break;
       }
@@ -4912,9 +4912,9 @@ bool runloop_environment_inst(struct retro_core_t *inst,
           * here when it was granted. Both fold to the stereo pipeline;
           * the device's layout is the upmix's affair, as for a stereo
           * core. */
-         cb->batch_int16 = audio_driver_sample_batch_multi_int16;
+         cb->batch_int16 = audio_driver_sample_batch_multi_int16_core;
          cb->batch_float = audio_state_get_ptr()->core_float
-               ? audio_driver_sample_batch_multi_float : NULL;
+               ? audio_driver_sample_batch_multi_float_core : NULL;
          audio_driver_set_core_multi(true);
          break;
       }
