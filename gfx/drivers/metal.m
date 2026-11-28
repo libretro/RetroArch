@@ -6210,7 +6210,7 @@ typedef struct
 } metal_views_ubo_t;
 
 /* What a frame's placement draws read: the frame, the encoder the
- * placements go into and the sampler they read with */
+ * placements go into and the sampler the chains' outputs are read with */
 struct metal_views_draw
 {
    const video_frame_info_t *video_info;
@@ -6221,7 +6221,8 @@ struct metal_views_draw
 
 static void metal_views_draw_direct(metal_views_t *vs,
       const struct metal_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void metal_views_draw_pass(metal_views_t *vs,
       const struct metal_views_draw *d, metal_view_chain_t *c,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
@@ -6241,10 +6242,13 @@ static bool metal_views_retire(metal_views_t *vs, metal_views_texture_t *t);
 #define VV_FN(name)                     metal_vv_##name
 #define VV_DRV                          metal_views_t
 #define VV_CHAIN                        metal_view_chain_t
+#define VV_PER_SCREEN
+#define VV_STOCK_FILTER_AT_DRAW
 #define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct metal_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     metal_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n) \
+   metal_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       metal_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               metal_views_alpha(p, d, a)
 #define VV_FILL(p, d, c, a)             metal_views_fill(p, d, c, a)
@@ -6491,11 +6495,13 @@ static void metal_views_ubo(id<MTLRenderCommandEncoder> rce,
 }
 
 /* View @view of the frame over @dst, cut to @cut, as the stock pipeline
- * draws the frame: the same texels, the same filter, stopping at the
- * view's edge as at a texture's. */
+ * draws the frame: the same texels, sampled nearest when @nearest,
+ * stopping at the view's edge as at a texture's. Its state is bound
+ * here: a preset view's last pass may have bound its own. */
 static void metal_views_draw_direct(metal_views_t *vs,
       const struct metal_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
 {
    simd_float4 rect, clamp;
    const struct retro_video_view *v = &d->video_info->views.views[view];
@@ -6506,6 +6512,10 @@ static void metal_views_draw_direct(metal_views_t *vs,
          (float)(v->x + v->width) / tw, (float)(v->y + v->height) / th);
    clamp = simd_make_float4(rect.x + 0.5f / tw, rect.y + 0.5f / th,
          rect.z - 0.5f / tw, rect.w - 0.5f / th);
+   [d->rce setRenderPipelineState:vs->alpha ? vs->rect_blend : vs->rect];
+   [d->rce setFragmentTexture:vs->frameView.frameTexture atIndex:0];
+   [d->rce setFragmentSamplerState:nearest ? vs->nearest : vs->linear
+                           atIndex:0];
    metal_views_ubo(d->rce, &vs->context.uniforms->projectionMatrix,
          rect, clamp);
    [d->rce setViewport:metal_views_vp(dst)];
@@ -6555,8 +6565,8 @@ static void metal_views_alpha(metal_views_t *vs,
 }
 
 /* @cut black at @alpha, for a blank inset: the fill pipeline darkens
- * what is under it by the blend colour's alpha. The frame's texture and
- * sampler are those the direct draws have bound. */
+ * what is under it by the blend colour's alpha. It reads the frame's
+ * texture, whose colour the blend takes none of. */
 static void metal_views_fill(metal_views_t *vs,
       const struct metal_views_draw *d, const video_views_rect_t *cut,
       unsigned alpha)
@@ -6624,22 +6634,23 @@ static bool metal_views_stock(const metal_views_t *vs,
 }
 
 /* Without a map, whether one would be drawn whole: views not allowed,
- * or a view's preset chain that could not be made while the views take
- * the preset's */
+ * or the chains its views would take could not be made */
 static bool metal_views_whole(const metal_views_t *vs,
       const video_frame_info_t *video_info)
 {
    return !metal_views_allowed(vs)
-      || (!metal_views_stock(vs, video_info) && vs->chains.preset_failed);
+      || (metal_views_stock(vs, video_info)
+            ? vs->chains.stock_failed
+            : (vs->chains.preset_failed && vs->chains.drew_preset));
 }
 
 /* Whether this frame draws its views, with each drawn view's chain
  * picked and the rectangle its first placement takes; in *blend whether
- * they draw into the canvas, in *direct whether straight from the frame
- * (the stock pipeline). @frame_dims is the frame's size. */
+ * they draw into the canvas, in *direct the views drawn straight from
+ * the frame (the stock pipeline). @frame_dims is the frame's size. */
 static bool metal_views_setup(metal_views_t *vs,
       const video_frame_info_t *video_info, const void *frame,
-      unsigned frame_dims, bool *blend, bool *direct,
+      unsigned frame_dims, bool *blend, unsigned *direct,
       metal_view_chain_t **chains, video_views_rect_t *rects,
       video_views_picks_t *picks)
 {
@@ -6669,7 +6680,7 @@ static bool metal_views_setup(metal_views_t *vs,
             *blend ? layout->canvas_dims : video_info->dims, chains, rects,
             picks);
    *blend  = views && *blend;
-   *direct = views && stock;
+   *direct = views ? picks->stocked : 0;
    if (*direct && !vs->direct_seen)
    {
       vs->direct_seen = true;
@@ -6679,15 +6690,15 @@ static bool metal_views_setup(metal_views_t *vs,
 }
 
 /* Draws the views of the frame into the drawable, or with @blend into
- * the canvas, whose halves one pass then blends into the drawable: with
- * @direct straight from the frame, else each through its chain, whose
- * passes are drawn first, for a @fresh frame from a new copy of its
- * view. The canvas and the chains' passes go on the blit command buffer,
- * which runs before the frame's. */
+ * the canvas, whose halves one pass then blends into the drawable: the
+ * views in @direct straight from the frame, the others each through its
+ * chain, whose passes are drawn first, for a @fresh frame from a new
+ * copy of its view. The canvas and the chains' passes go on the blit
+ * command buffer, which runs before the frame's. */
 static void metal_views_render(metal_views_t *vs,
       const video_frame_info_t *video_info, metal_view_chain_t **chains,
       const video_views_picks_t *picks, const video_views_rect_t *rects,
-      bool blend, bool direct, bool fresh, bool smooth)
+      bool blend, unsigned direct, bool fresh, bool smooth)
 {
    unsigned i;
    unsigned dims;
@@ -6700,8 +6711,8 @@ static void metal_views_render(metal_views_t *vs,
 
    if (!src)
       return;
-   for (i = 0; !direct && i < video_info->views.num_views; i++)
-      if (chains[i])
+   for (i = 0; i < video_info->views.num_views; i++)
+      if (chains[i] && !(direct & (1u << i)))
          [vs->frameView renderViewChain:chains[i]
                                    view:&video_info->views.views[i]
                                viewport:rects[i].dims fresh:fresh];
@@ -6735,12 +6746,8 @@ static void metal_views_render(metal_views_t *vs,
    d.sampler    = smooth ? vs->linear : vs->nearest;
    d.src_dims   = VIDEO_SCALE_PACK((unsigned)size.width,
          (unsigned)size.height);
-   [rce setRenderPipelineState:vs->rect];
-   [rce setFragmentTexture:src atIndex:0];
-   [rce setFragmentSamplerState:d.sampler atIndex:0];
    metal_vv_draw_placements(vs, &d, layout, chains,
-         blend || !layout->offscreen, dims, picks,
-         direct ? picks->stocked : 0);
+         blend || !layout->offscreen, dims, picks, direct);
 
    if (blend)
    {
@@ -7337,7 +7344,7 @@ static void metal_views_render(metal_views_t *vs,
       video_views_picks_t view_picks;
       bool views;
       bool views_blend     = false;
-      bool views_direct    = false;
+      unsigned views_direct = 0;
       bool views_per_eye;
       bool views_ui;
       bool statistics;
@@ -7413,7 +7420,8 @@ static void metal_views_render(metal_views_t *vs,
                &views_blend, &views_direct, view_chains, view_rects,
                &view_picks);
       }
-      /* Drawn any other way, the frame is written now */
+      /* Drawn any other way, or with a view drawn straight from it, the
+       * frame is written now; the chains then copy their views out of it */
       if (!views || views_direct)
          [_frameView commitFrame];
       /* The viewport is the whole window while views draw. */
