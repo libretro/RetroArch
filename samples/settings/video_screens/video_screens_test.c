@@ -10662,7 +10662,7 @@ static void test_screen_menu_basic_rows(void)
    screen_menu_begin(&map, views, screens);
    screen_menu_list(&list);
    CHECK(window_menu_has(&list, "video_windows_enable"));
-   CHECK(window_menu_index(&list, "video_screen1_display") + 1
+   CHECK(window_menu_index(&list, "video_screen1_integer") + 1
          == window_menu_index(&list, "video_screen2_display"));
    CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(!window_menu_has(&list, "video_screen3_display"));
@@ -11510,8 +11510,8 @@ static void test_screen_menu_inset_rows_follow_display(void)
 }
 
 /* With the screens' windows on, an inset's page and the companion's
- * list have its Display and the three rows and none of its window
- * rows; its saved window size stays */
+ * list have its Display, the three rows, Filter and Integer Scale and
+ * none of its window rows; its saved window size stays */
 static void test_screen_menu_inset_window_rows(void)
 {
 #ifndef ANDROID
@@ -11542,7 +11542,7 @@ static void test_screen_menu_inset_window_rows(void)
    window_menu_page_build(&list, 1);
    CHECK(window_menu_index(&list, "video_screen2_display") == 0);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
-   CHECK(list.size == 4);
+   CHECK(list.size == 6);
    CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
    CHECK(!window_menu_has(&list, "video_screen2_window_width"));
    CHECK(!window_menu_has(&list, "video_screen2_window_x"));
@@ -11754,6 +11754,233 @@ static void test_screen_menu_inset_steps_inherited(void)
    CHECK(settings->uints.video_screen_size[1] == 10);
    menu_value("video_screen2_size", "100%");
    settings->uints.video_screen_size[1] = 0;
+   screen_menu_end();
+}
+
+/* How many of Filter and Integer Scale follow Game Screen @screen + 1's
+ * Display and inset rows in @list, in that order; -1 for one listed
+ * elsewhere */
+static int screen_menu_shader_rows(const file_list_t *list, unsigned screen)
+{
+   static const char *const rows[] = { "filter", "integer" };
+   char name[64];
+   size_t at;
+   unsigned r;
+   int count  = 0;
+   int insets = screen_menu_inset_rows(list, screen);
+   snprintf(name, sizeof(name), "video_screen%u_display", screen + 1);
+   at = window_menu_index(list, name);
+   if (insets < 0)
+      return -1;
+   for (r = 0; r < ARRAY_SIZE(rows); r++)
+   {
+      size_t i;
+      snprintf(name, sizeof(name), "video_screen%u_%s", screen + 1, rows[r]);
+      i = window_menu_index(list, name);
+      if (i == list->size)
+         continue;
+      if (at == list->size || i != at + 1 + (size_t)insets + (size_t)count)
+         return -1;
+      count++;
+   }
+   return count;
+}
+
+/* A views core's screens have Filter and Integer Scale after their
+ * Display and inset rows and before their window rows, in each form
+ * Game Screens takes; a LAYER has no Integer Scale. A row reads what
+ * its screen resolves to, the core's value marked. */
+static void test_screen_menu_shader_rows(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   file_list_t list;
+   char s[512];
+   settings_t *settings           = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+
+   /* None with no content, or with a core that sends no screens */
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen1_display"));
+   CHECK(!window_menu_has(&list, "video_screen1_filter"));
+   CHECK(!window_menu_has(&list, "video_screen1_integer"));
+   file_list_deinitialize(&list);
+   screens_test_core();
+   screen_menu_list(&list);
+   CHECK(!window_menu_has(&list, "video_screen1_filter"));
+   CHECK(!window_menu_has(&list, "video_screen1_integer"));
+   file_list_deinitialize(&list);
+
+   /* Top takes the globals, VMU A1 its SHARP and INTEGER */
+   screen_menu_begin(&map, views, screens);
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(screen_menu_shader_rows(&list, 0) == 2);
+   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   file_list_deinitialize(&list);
+   menu_value("video_screen1_filter", "Smooth");
+   menu_value("video_screen1_integer", "OFF");
+   menu_value("video_screen2_filter", "Sharp (core default)");
+   menu_value("video_screen2_integer", "ON (core default)");
+   settings->bools.video_smooth        = false;
+   settings->bools.video_scale_integer = true;
+   window_test_run();
+   menu_value("video_screen1_filter", "Sharp");
+   menu_value("video_screen1_integer", "ON");
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER, 1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Filter"));
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER, 1, s,
+         sizeof(s));
+   CHECK(string_is_equal(s, "Integer Scale"));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_FILTER)));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_INTEGER)));
+#ifndef ANDROID
+   /* The companion's list and a screen's page */
+   settings->bools.video_windows_enable = true;
+   window_test_run();
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(screen_menu_shader_rows(&list, 0) == 2);
+   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   file_list_deinitialize(&list);
+   memset(&list, 0, sizeof(list));
+   window_menu_page_build(&list, 1);
+   CHECK(window_menu_index(&list, "video_screen2_display") == 0);
+   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   CHECK(window_menu_index(&list, "video_screen2_window_fullscreen") == 3);
+   file_list_deinitialize(&list);
+   settings->bools.video_windows_enable = false;
+#endif
+   screen_menu_end();
+
+   /* After an inset's Corner, Size and Opacity */
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   file_list_deinitialize(&list);
+   screen_menu_end();
+
+   /* A LAYER, Gel: Filter alone */
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   video_st->views_images               = true;
+   CHECK(screen_menu_layer_set(true));
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen4_display"));
+   CHECK(screen_menu_shader_rows(&list, 3) == 1);
+   CHECK(window_menu_has(&list, "video_screen4_filter"));
+   CHECK(!window_menu_has(&list, "video_screen4_integer"));
+   CHECK(screen_menu_shader_rows(&list, 0) == 2);
+   file_list_deinitialize(&list);
+   video_st->views_images = false;
+   screen_menu_end();
+}
+
+/* Filter steps Auto, Smooth and Sharp and Integer Scale Auto, On and
+ * Off, round again, Auto passed over while it would show the value
+ * shown now; Auto and Start clear the entry. Each change is this core's
+ * and marks its file; settings_t is untouched. */
+static void test_screen_menu_shader_steps(void)
+{
+   static settings_t kept;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings        = config_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned filter       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   const unsigned integer      =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+   screen_menu_begin(&map, views, screens);
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   window_test_run();
+   prefs->dirty = false;
+   memcpy(&kept, settings, sizeof(kept));
+
+   /* Top, on the globals */
+   menu_value("video_screen1_filter", "Smooth");
+   menu_action("video_screen1_filter", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_filter", "Sharp");
+   CHECK(prefs->set[0] == filter && prefs->dirty);
+   CHECK(prefs->values[0].filter == VIDEO_SCREEN_FILTER_SHARP);
+   prefs->dirty = false;
+   menu_action("video_screen1_filter", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_filter", "Smooth");
+   CHECK(!prefs->set[0] && prefs->dirty);
+   prefs->dirty = false;
+   menu_action("video_screen1_filter", MENU_ACTION_LEFT);
+   menu_value("video_screen1_filter", "Sharp");
+   CHECK(prefs->set[0] == filter && prefs->dirty);
+   menu_action("video_screen1_filter", MENU_ACTION_LEFT);
+   menu_value("video_screen1_filter", "Smooth");
+   CHECK(prefs->set[0] == filter
+         && prefs->values[0].filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   prefs->dirty = false;
+   menu_action("video_screen1_filter", MENU_ACTION_START);
+   menu_value("video_screen1_filter", "Smooth");
+   CHECK(!prefs->set[0] && prefs->dirty);
+
+   prefs->dirty = false;
+   menu_value("video_screen1_integer", "OFF");
+   menu_action("video_screen1_integer", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_integer", "ON");
+   CHECK(prefs->set[0] == integer && prefs->dirty);
+   CHECK(prefs->values[0].integer == VIDEO_SCREEN_INTEGER_ON);
+   menu_action("video_screen1_integer", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_integer", "OFF");
+   CHECK(prefs->set[0] == integer
+         && prefs->values[0].integer == VIDEO_SCREEN_INTEGER_OFF);
+   prefs->dirty = false;
+   menu_action("video_screen1_integer", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_integer", "OFF");
+   CHECK(!prefs->set[0] && prefs->dirty);
+
+   /* VMU A1, on the core's SHARP and INTEGER */
+   prefs->dirty = false;
+   menu_value("video_screen2_filter", "Sharp (core default)");
+   menu_action("video_screen2_filter", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_filter", "Smooth");
+   CHECK(prefs->set[1] == filter && prefs->dirty);
+   prefs->dirty = false;
+   menu_action("video_screen2_filter", MENU_ACTION_LEFT);
+   menu_value("video_screen2_filter", "Sharp (core default)");
+   CHECK(!prefs->set[1] && prefs->dirty);
+   prefs->dirty = false;
+   menu_value("video_screen2_integer", "ON (core default)");
+   menu_action("video_screen2_integer", MENU_ACTION_LEFT);
+   menu_value("video_screen2_integer", "OFF");
+   CHECK(prefs->set[1] == integer && prefs->dirty);
+   prefs->dirty = false;
+   menu_action("video_screen2_integer", MENU_ACTION_START);
+   menu_value("video_screen2_integer", "ON (core default)");
+   CHECK(!prefs->set[1] && prefs->dirty);
+   CHECK(!memcmp(&kept, settings, sizeof(kept)));
    screen_menu_end();
 }
 
@@ -14909,6 +15136,8 @@ int main(int argc, char **argv)
    test_screen_menu_inset_rows_no_content();
    test_screen_menu_inset_steps();
    test_screen_menu_inset_steps_inherited();
+   test_screen_menu_shader_rows();
+   test_screen_menu_shader_steps();
    test_screen_shown_read();
    test_screen_menu_repr_writes_nothing();
    test_screen_menu_follows_published();
