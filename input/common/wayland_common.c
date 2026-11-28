@@ -688,6 +688,16 @@ static void wl_touch_handle_motion(void *data,
    }
 }
 
+/* A motion in surface units as whole buffer pixels; the fraction left
+ * over is kept in *frac for the next event, so slow movement adds up */
+static int wl_locked_motion_step(float *frac, double delta, float scale)
+{
+   float v = (float)delta * scale + *frac;
+   int   i = (int)v;
+   *frac   = v - (float)i;
+   return i;
+}
+
 static void handle_relative_motion(void *data,
    struct zwp_relative_pointer_v1 *zwp_relative_pointer_v1,
    uint32_t utime_hi, uint32_t utime_lo,
@@ -708,14 +718,10 @@ static void handle_relative_motion(void *data,
       float scale = wl->fractional_scale
          ? (float)wl->fractional_scale_num / FRACTIONAL_SCALE_V1_DEN
          : (float)wl->buffer_scale;
-      float x     = (float)wl_fixed_to_double(dx_unaccel) * scale
-         + wl->input.mouse.locked_frac[0];
-      float y     = (float)wl_fixed_to_double(dy_unaccel) * scale
-         + wl->input.mouse.locked_frac[1];
-      int ix      = (int)x;
-      int iy      = (int)y;
-      wl->input.mouse.locked_frac[0] = x - (float)ix;
-      wl->input.mouse.locked_frac[1] = y - (float)iy;
+      int ix      = wl_locked_motion_step(&wl->input.mouse.locked_frac[0],
+            wl_fixed_to_double(dx_unaccel), scale);
+      int iy      = wl_locked_motion_step(&wl->input.mouse.locked_frac[1],
+            wl_fixed_to_double(dy_unaccel), scale);
       VIDEO_POS_ADD(wl->input.mouse.pos, ix, iy);
    }
 }
