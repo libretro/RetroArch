@@ -307,8 +307,16 @@ typedef struct gl3
          video_xr_inset_t insets[RETRO_VIDEO_VIEWS_MAX];
          unsigned num_quads;
          unsigned num_insets;
+         /* stock_screens and nearest as it was drawn */
+         unsigned stock_screens;
+         unsigned nearest;
          bool published;
       } shown[VIDEO_XR_MAX_SLOTS];
+      /* This frame's screens drawn by the stock chains, and sampled
+       * nearest; the views whose stock[] samples nearest. */
+      unsigned stock_screens;
+      unsigned nearest;
+      unsigned stock_nearest;
       /* The window's projection for the frame, which the headset's
        * screens are drawn with. */
       float mvp[16];
@@ -627,11 +635,13 @@ struct gl3_views_draw
    bool bottom_up;
 };
 
-static void *gl3_views_create_stock(gl3_t *gl);
+static void *gl3_views_create_stock(gl3_t *gl, bool nearest);
+static bool gl3_views_retire_chain(gl3_t *gl, gl3_filter_chain_t *fc);
 static void gl3_views_sync_params(gl3_t *gl, gl3_filter_chain_t *fc);
 static void gl3_views_draw_direct(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void gl3_views_draw_image(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -650,10 +660,12 @@ static bool gl3_views_target_retire(gl3_t *gl, struct gl3_views_fbo *t);
 #define VV_FN(name)                     gl3_vv_##name
 #define VV_DRV                          gl3_t
 #define VV_CHAIN                        gl3_filter_chain_t
-#define VV_CREATE_STOCK(drv, n)         gl3_views_create_stock(drv)
+#define VV_PER_SCREEN
+#define VV_CREATE_STOCK(drv, n)         gl3_views_create_stock(drv, n)
+#define VV_RETIRE_CHAIN(drv, c)         gl3_views_retire_chain(drv, c)
 #define VV_SYNC_PARAMS(drv, c)          gl3_views_sync_params(drv, c)
 #define VV_DRAW                         struct gl3_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     gl3_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     gl3_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       gl3_views_draw_pass(p, d, f, r, c, a)
 #define VV_ALPHA(p, d, a)               gl3_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             gl3_views_fill(p, d, c, a)
@@ -6282,10 +6294,21 @@ static void gl3_hw_ring_drawn(gl3_t *gl)
 }
 
 #ifdef HAVE_SLANG
-static void *gl3_views_create_stock(gl3_t *gl)
+static void *gl3_views_create_stock(gl3_t *gl, bool nearest)
 {
-   return gl3_filter_chain_create_default(gl->video_info.smooth
-         ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST);
+   (void)gl;
+   return gl3_filter_chain_create_default(nearest
+         ? GLSLANG_FILTER_CHAIN_NEAREST : GLSLANG_FILTER_CHAIN_LINEAR);
+}
+
+/* Freed at once: GL keeps what queued commands still use. Not while a
+ * stock build has failed, which would leave the view none. */
+static bool gl3_views_retire_chain(gl3_t *gl, gl3_filter_chain_t *fc)
+{
+   if (gl->views.chains.stock_failed)
+      return false;
+   gl3_filter_chain_free_retired(fc);
+   return true;
 }
 
 /* Parameter edits land in the main chain's preset. */
@@ -6315,7 +6338,8 @@ static bool gl3_views_whole(const gl3_t *gl,
 {
    return !gl3_views_allowed(gl)
       || (gl3_views_stock(gl, video_info)
-         ? gl->views.chains.stock_failed : gl->views.chains.preset_failed);
+         ? gl->views.chains.stock_failed
+         : (gl->views.chains.preset_failed && gl->views.chains.drew_preset));
 }
 
 #ifdef GL3_WINDOWS
@@ -6821,13 +6845,14 @@ static VIDEO_NOINLINE void gl3_windows_ui(gl3_t *gl,
 
 /* The windows prepared this frame, drawn after the main window's
  * placements and before its chains end the frame: each placement
- * through its view's chain, whose passes the main window ran, or
- * straight from @src with @direct, as @d draws the main window's, and
+ * through its view's chain, whose passes the main window ran, or for
+ * the views in @direct straight from @src, as @d draws the main
+ * window's, and
  * this frame's window UI layers over the window they go to; then
  * swapped at interval 0, the main window's swap staying the only one
  * that waits. */
 static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
-      const struct gl3_views_draw *d, bool direct)
+      const struct gl3_views_draw *d, unsigned direct)
 {
    unsigned w;
    bool bound                         = false;
@@ -6847,7 +6872,7 @@ static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
       /* Straight from the frame a view may be drawn twice; through a
        * chain only where its passes ran for it */
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-         chains[i] = (!direct && (win->shared & (1u << i)))
+         chains[i] = (!(direct & (1u << i)) && (win->shared & (1u << i)))
             ? NULL : win->chains[i];
       if (!ctx->bind_gl(gl->ctx_data, &win->native))
       {
@@ -6868,7 +6893,7 @@ static void gl3_windows_draw(gl3_t *gl, video_frame_info_t *video_info,
       glClear(GL_COLOR_BUFFER_BIT);
       gl3_vv_draw_placements(gl, &wd, win->layout, chains,
             win->blend || !win->layout->offscreen, target_dims, &win->picks,
-            direct ? win->picks.stocked : 0, win->blend);
+            direct, win->blend);
       if (win->blend)
       {
          glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -7209,23 +7234,25 @@ static bool gl3_stock_rect_ready(gl3_t *gl,
 /* Whether this frame draws its views, with their chains picked and
  * each drawn view's rectangle copied, by this frame or for a repeat by
  * the last; in *blend whether they draw into the canvas, in *direct
- * whether the stock chains' views draw straight from texture instead,
- * and in *in_place whether the preset's chains read each view where it
- * lies in the frame: either way with no copy. */
+ * the stock chains' views, a bit a view, that draw straight from
+ * texture instead, and in *in_place whether the other chains read each
+ * view where it lies in the frame: either way with no copy. */
 /* xr_views, a bit a view: the views the headset draws, from copies, so
  * those are copied too and none is read in place. @sw: a software frame
  * not yet written, whose views are written straight into their own
  * textures instead of copied. */
 static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
       const void *frame, const struct gl3_filter_chain_texture *texture,
-      unsigned dims, bool *blend, bool *direct, bool *in_place,
+      unsigned dims, bool *blend, unsigned *direct, bool *in_place,
       gl3_filter_chain_t **chains, video_views_rect_t *rects,
       video_views_picks_t *picks, unsigned xr_views, const void *sw,
       unsigned pitch, bool *held)
 {
    unsigned i;
    bool views;
-   unsigned copies = 0;
+   unsigned copies                    = 0;
+   unsigned chained                   = 0;
+   unsigned stocked                   = 0;
    bool stock                         = false;
    const video_views_layout_t *layout = &video_info->views_layout;
    bool offscreen = video_info->views.num_views && layout->offscreen;
@@ -7248,11 +7275,23 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
       && gl3_views_prepare(gl, video_info, *blend || !layout->offscreen,
             *blend ? layout->canvas_dims : dims, chains, rects, picks,
             &stock);
-   *direct = views && stock && texture->image && !xr_views
-      && gl3_stock_rect_ready(gl, video_info);
-   *in_place = views && !*direct && texture->image && !xr_views;
+   if (views)
+      stocked = picks->stocked;
+#ifdef GL3_WINDOWS
+   /* And those the screens' own windows picked */
+   for (i = 1; views && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (gl->windows.win[i].prepared)
+         stocked |= gl->windows.win[i].picks.stocked;
+#endif
+   *direct = (views && texture->image && !xr_views
+         && gl3_stock_rect_ready(gl, video_info)) ? stocked : 0;
+   for (i = 0; views && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (chains[i] && !(*direct & (1u << i)))
+         chained |= 1u << i;
+   *in_place = views && chained && texture->image && !xr_views;
    for (i = 0; *in_place && i < video_info->views.num_views; i++)
-      if (chains[i] && !gl3_filter_chain_reads_in_place(chains[i]))
+      if (     (chained & (1u << i))
+            && !gl3_filter_chain_reads_in_place(chains[i]))
          *in_place = false;
    /* The map was checked against the core's frame; threaded video can
     * crop it. A repeat read in place reads the frame again. */
@@ -7260,11 +7299,8 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
          && !video_views_fit_frame(&video_info->views, texture->dims))
       views = false;
 
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (chains[i])
-         copies |= 1u << i;
-   copies |= xr_views;
-   if (views && !*direct && !*in_place)
+   copies = chained | xr_views;
+   if (views && copies && !*in_place)
    {
       if (sw)
          gl3_views_write(gl, video_info, copies, texture, sw, pitch);
@@ -7274,7 +7310,7 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
                !hw && (gl->video_info.rgb32 || gl->video_info.source_10bit));
       else
          for (i = 0; i < video_info->views.num_views; i++)
-            if (chains[i] && !(gl->views.copied & (1u << i)))
+            if ((chained & (1u << i)) && !(gl->views.copied & (1u << i)))
             {
                views = false;
                *held = true;
@@ -7282,12 +7318,12 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
    }
    /* A later repeat must not draw copies this frame outdates, and
     * views read in place keep none. */
-   if (frame && (!views || *direct || *in_place))
+   if (frame && (!views || !copies || *in_place))
       gl->views.copied = 0;
    if (frame && views && *in_place)
       gl3_views_free_copies(gl, 0);
    *blend    = views && *blend;
-   *direct   = views && *direct;
+   *direct   = views ? *direct : 0;
    *in_place = views && *in_place;
    if (*direct && !gl->views.direct_seen)
    {
@@ -7465,17 +7501,21 @@ static void gl3_stock_rect_draw(gl3_t *gl,
    glDisable(GL_SCISSOR_TEST);
 }
 
-/* A placement straight from the frame, as the stock chain draws it */
+/* A placement straight from the frame, as the stock chain draws it. A
+ * preset's last pass turns the blend off, so it goes on again here. */
 static void gl3_views_draw_direct(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
 {
    struct gl3_viewport vp, sc;
    gl3_views_vp(dst, d->target_height, &vp);
    gl3_views_vp(cut, d->target_height, &sc);
    glBindFramebuffer(GL_FRAMEBUFFER, d->target);
+   if (gl->views.alpha_blend)
+      glEnable(GL_BLEND);
    gl3_stock_rect_draw(gl, d->src, &d->video_info->views.views[view],
-         d->bottom_up, &vp, &sc, d->mvp, gl->video_info.smooth);
+         d->bottom_up, &vp, &sc, d->mvp, !nearest);
 }
 
 /* A map's image_tex, of image_dims, whole over vp in target, cut to sc,
@@ -7597,15 +7637,15 @@ static void gl3_views_fill(gl3_t *gl, const struct gl3_views_draw *d,
 /* Shades every drawn view and draws its placements into the frame
  * target, sized dims, or with blend into the canvas, whose halves one
  * pass then blends into the frame target. A view placed twice runs its
- * final pass again, without a second feedback swap. With direct, views
- * draw straight from src, a bottom_up frame or not; with in_place their
- * chains read them there. */
+ * final pass again, without a second feedback swap. The views in
+ * direct draw straight from src, a bottom_up frame or not; with
+ * in_place the others' chains read them there. */
 static void gl3_views_render(gl3_t *gl,
       video_frame_info_t *video_info,
       gl3_filter_chain_t **chains, const video_views_picks_t *picks,
       const video_views_rect_t *rects, bool blend, unsigned dims,
       const struct gl3_filter_chain_texture *src, bool bottom_up,
-      bool direct, bool in_place)
+      unsigned direct, bool in_place)
 {
    unsigned i;
    GLuint target;
@@ -7621,7 +7661,7 @@ static void gl3_views_render(gl3_t *gl,
    {
       struct gl3_filter_chain_texture tex;
       struct gl3_viewport vp;
-      if (!chains[i] || direct)
+      if (!chains[i] || (direct & (1u << i)))
          continue;
       if (in_place)
       {
@@ -7658,15 +7698,14 @@ static void gl3_views_render(gl3_t *gl,
    d.target_height = target_height;
    d.bottom_up     = bottom_up;
    gl3_vv_draw_placements(gl, &d, layout, chains,
-         blend || !layout->offscreen, target_dims, picks,
-         direct ? picks->stocked : 0, blend);
+         blend || !layout->offscreen, target_dims, picks, direct, blend);
 #ifdef GL3_WINDOWS
    if (gl->windows.held.live)
       gl3_windows_draw(gl, video_info, &d, direct);
 #endif
 
    for (i = 0; i < video_info->views.num_views; i++)
-      if (chains[i] && !direct)
+      if (chains[i] && !(direct & (1u << i)))
          gl3_filter_chain_end_frame(chains[i]);
 
    if (blend)
@@ -7699,6 +7738,13 @@ static bool gl3_xr_stock(const gl3_t *gl,
       || gl->filter_chain == gl->filter_chain_default;
 }
 
+/* The screens the headset's stock chains draw, a bit a screen. */
+static unsigned gl3_xr_stock_screens(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   return gl3_xr_stock(gl, video_info) ? ~0u : video_info->views.unshaded;
+}
+
 /* The stock chain's form for a source larger than its image, for a view
  * or, when view is negative, the whole frame. Made on first use, as the
  * stock chains are; NULL if it can't be. */
@@ -7728,23 +7774,43 @@ static gl3_filter_chain_t *gl3_xr_chain(gl3_t *gl,
    struct video_shader *preset;
    gl3_filter_chain_t **chain;
    gl3_filter_chain_t *shrinking;
-   bool stock = gl3_xr_stock(gl, video_info);
+   unsigned bit                 = (view >= 0) ? 1u << view : 0;
+   bool stock                   = gl3_xr_stock(gl, video_info);
+   bool nearest                 = !gl->video_info.smooth;
 
    /* A threaded frame queued before the count shrank. */
    if (view >= (int)gl->views.chains.count)
       return NULL;
+   /* A view takes its screen's choice. */
+   if (view >= 0)
+   {
+      unsigned s = 1u << video_info->views.views[view].screen;
+      stock      = stock || (video_info->views.unshaded & s);
+      nearest    = (video_info->views.nearest & s) != 0;
+   }
    if (stock && shrink && (shrinking = gl3_xr_shrink_chain(gl, view)))
       return shrinking;
    if (view >= 0)
       chain = stock ? &gl->xr.stock[view] : &gl->xr.chains[view];
    else
       chain = stock ? &gl->xr.frame_stock : &gl->xr.frame_chain;
+   /* Another filter's, freed at once as the window's are; kept while a
+    * stock build has failed, which would leave the view none. */
+   if (     bit && stock && *chain && !gl->xr.stock_failed
+         && ((gl->xr.stock_nearest & bit) != 0) != nearest)
+   {
+      gl3_filter_chain_free_retired(*chain);
+      *chain = NULL;
+   }
    if (!*chain && stock && !gl->xr.stock_failed)
    {
-      *chain = gl3_filter_chain_create_default(gl->video_info.smooth
-            ? GLSLANG_FILTER_CHAIN_LINEAR
-            : GLSLANG_FILTER_CHAIN_NEAREST);
+      *chain = gl3_filter_chain_create_default(nearest
+            ? GLSLANG_FILTER_CHAIN_NEAREST
+            : GLSLANG_FILTER_CHAIN_LINEAR);
       gl->xr.stock_failed = !*chain;
+      gl->xr.stock_nearest &= ~bit;
+      if (nearest)
+         gl->xr.stock_nearest |= bit;
    }
    if (!*chain || stock)
       return *chain;
@@ -7859,10 +7925,14 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
    p.rotation      = gl->rotation_raw;
    p.ui_dims       = ui_dims;
    p.swap_eyes     = video_info->stereo_swap_eyes;
-   p.stock         = gl3_xr_stock(gl, video_info) ? ~0u : 0;
+   p.stock         = views ? gl3_xr_stock_screens(gl, video_info)
+      : (gl3_xr_stock(gl, video_info) ? ~0u : 0);
    if (views && eyes)
       p.skip_screens = gl3_xr_eye_screens(video_info);
    video_xr_place(&p, &gl->xr.set);
+   gl->xr.stock_screens = p.stock;
+   /* The whole frame's filter is no screen's */
+   gl->xr.nearest       = views ? video_info->views.nearest : 0;
    for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
       gl->xr.set.slots[s].dims = video_xr_keep_dims(
             gl->xr.set.slots[s].dims,
@@ -7870,11 +7940,13 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
             video_info->headset_editing);
 }
 
-/* Whether slot s's plan this frame is what it last published. */
+/* Whether slot s's plan this frame is what it last published, and its
+ * screens' choices what it was drawn with. */
 static bool gl3_xr_same(const gl3_t *gl, unsigned s)
 {
    unsigned i;
-   unsigned n = 0;
+   unsigned n                     = 0;
+   unsigned screens               = 1u << s;
    const video_xr_quad_set_t *set = &gl->xr.set;
    if (memcmp(&set->slots[s], &gl->xr.shown[s].info, sizeof(set->slots[s])))
       return false;
@@ -7896,9 +7968,13 @@ static bool gl3_xr_same(const gl3_t *gl, unsigned s)
                || memcmp(&set->insets[i], &gl->xr.shown[s].insets[n],
                   sizeof(set->insets[i])))
             return false;
+         screens |= 1u << set->insets[i].screen;
          n++;
       }
-   return n == gl->xr.shown[s].num_insets;
+   /* Nor drawn otherwise: a Filter or Shader changed over a pause */
+   return n == gl->xr.shown[s].num_insets
+      && !((gl->xr.stock_screens ^ gl->xr.shown[s].stock_screens) & screens)
+      && !((gl->xr.nearest ^ gl->xr.shown[s].nearest) & screens);
 }
 
 static void gl3_xr_keep(gl3_t *gl, unsigned s)
@@ -7916,7 +7992,9 @@ static void gl3_xr_keep(gl3_t *gl, unsigned s)
       if (set->insets[i].slot == s)
          gl->xr.shown[s].insets[gl->xr.shown[s].num_insets++] =
             set->insets[i];
-   gl->xr.shown[s].published = true;
+   gl->xr.shown[s].stock_screens = gl->xr.stock_screens;
+   gl->xr.shown[s].nearest       = gl->xr.nearest;
+   gl->xr.shown[s].published     = true;
 }
 
 /* Slot s shows nothing from now on: a menu that comes back must not
@@ -8369,7 +8447,7 @@ static bool gl3_frame(void *data, const void *frame,
    unsigned c;
    bool views                              = false;
    bool views_blend                        = false;
-   bool views_direct                       = false;
+   unsigned views_direct                   = 0;
    bool views_in_place                     = false;
    bool views_held                         = false;
    bool views_ui                           = false;

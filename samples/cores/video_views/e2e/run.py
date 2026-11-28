@@ -1246,8 +1246,8 @@ SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
                         'vulkan': SCREENS_PRESET_HALF}
 # A screen drawn without a shader (the core's NO_SHADER, the user's
 # "none") and a screen's Filter: on the drivers that draw them.
-SCREEN_NONE_DRIVERS = ('vulkan',)
-SCREEN_FILTER_DRIVERS = ('vulkan',)
+SCREEN_NONE_DRIVERS = ('glcore', 'vulkan')
+SCREEN_FILTER_DRIVERS = ('glcore', 'vulkan')
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
 # white marker's right edge in each screen as SCREENS_AIM_SETTINGS lays
 # them out, 3.125 pixels to a core pixel from (0, 180) and (800, 180),

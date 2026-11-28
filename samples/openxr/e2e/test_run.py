@@ -145,6 +145,14 @@ class GlLanes(unittest.TestCase):
             self.assertEqual(lane + '-screens-image-gl' in names,
                              driver == 'gl')
 
+    def test_screens_shader_lanes(self):
+        # A screen's None and Filter in the headset: vulkan and glcore.
+        names = [c['name'] for c in self.gl_cases]
+        for c in run.SCREEN_SHADER_CASES:
+            for lane, driver, context in run.GL_LANES:
+                self.assertEqual(lane + '-' + c['name'] in names,
+                                 driver == 'glcore')
+
     def test_edit_lanes(self):
         names = [c['name'] for c in self.gl_cases]
         for n in ('edit-grab', 'edit-reset', 'edit-menu-front',
