@@ -4576,7 +4576,8 @@ struct d3d10_views_draw
 
 static void d3d10_views_draw_direct(d3d10_video_t *d3d10,
       const struct d3d10_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
       const struct d3d10_views_draw *d, d3d10_chain_t *c,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
@@ -4587,18 +4588,21 @@ static void d3d10_views_fill(d3d10_video_t *d3d10,
 static bool d3d10_views_make(d3d10_video_t *d3d10, d3d10_texture_t *t,
       unsigned dims);
 static bool d3d10_views_retire(d3d10_video_t *d3d10, d3d10_texture_t *t);
+static void d3d10_views_bind(d3d10_video_t *d3d10);
 
 /* The views compositor, with these calls bound in. The stock chain's
- * views are drawn straight from the frame, so their chain is the main
- * one, never drawn; a preset's are copies of the main chain's, which
- * read its parameters. */
+ * views are drawn straight from the frame in their screen's filter, so
+ * their chain is the main one, never drawn; a preset's are copies of the
+ * main chain's, which read its parameters. */
 #define VV_FN(name)                     d3d10_vv_##name
 #define VV_DRV                          d3d10_video_t
 #define VV_CHAIN                        d3d10_chain_t
+#define VV_PER_SCREEN
+#define VV_STOCK_FILTER_AT_DRAW
 #define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->chain)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d10_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     d3d10_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d10_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       d3d10_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               d3d10_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d10_views_fill(p, d, c, a)
@@ -4619,13 +4623,16 @@ static void d3d10_views_publish(d3d10_video_t *d3d10)
 }
 
 /* Without a map, whether one would be drawn whole: views not allowed,
- * a @rolling scanline, or a view's preset chain that could not be made
- * while the views take the preset's */
+ * a @rolling scanline, or the chains its views would take could not be
+ * made */
 static bool d3d10_views_whole(const d3d10_video_t *d3d10, bool rolling)
 {
+   bool stock = !d3d10->chain.shader_preset
+      || !d3d10->chain.shader_preset->passes;
    return !d3d10_views_allowed(d3d10) || rolling
-      || (   d3d10->chain.shader_preset && d3d10->chain.shader_preset->passes
-          && d3d10->views.chains.preset_failed);
+      || (stock ? d3d10->views.chains.stock_failed
+                : (d3d10->views.chains.preset_failed
+                   && d3d10->views.chains.drew_preset));
 }
 
 static void d3d10_views_release(d3d10_video_t *d3d10)
@@ -4796,14 +4803,17 @@ static void d3d10_views_cut(D3D10Device dev, const video_views_rect_t *r)
 }
 
 /* View @view of the frame over @dst, cut to @cut, as the stock chain
- * draws a copy of it: the same texels, the same filter, stopping at the
- * view's edge as at a texture's. */
+ * draws a copy of it: the same texels, sampled nearest when @nearest,
+ * stopping at the view's edge as at a texture's. A preset view's last
+ * pass may have bound its own stages before. */
 static void d3d10_views_draw_direct(d3d10_video_t *d3d10,
       const struct d3d10_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
 {
    D3D10_VIEWPORT vp;
    float rect[4], clamp[4];
+   D3D10Device dev                  = d3d10->device;
    const struct retro_video_view *v = &d->video_info->views.views[view];
    float tw = (float)VIDEO_SCALE_W(d->src_dims);
    float th = (float)VIDEO_SCALE_H(d->src_dims);
@@ -4816,12 +4826,18 @@ static void d3d10_views_draw_direct(d3d10_video_t *d3d10,
    clamp[1] = rect[1] + 0.5f / th;
    clamp[2] = rect[2] - 0.5f / tw;
    clamp[3] = rect[3] - 0.5f / th;
+   d3d10_views_bind(d3d10);
    d3d10_views_ubo(d3d10, &d3d10->mvp, rect, clamp);
+   dev->lpVtbl->PSSetShader(dev, d3d10->views.rect.ps);
+   dev->lpVtbl->PSSetShaderResources(dev, 0, 1, &d->src);
+   dev->lpVtbl->PSSetSamplers(dev, 0, 1,
+         &d3d10->samplers[nearest ? RARCH_FILTER_NEAREST
+         : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE]);
 
    d3d10_views_vp(dst, &vp);
-   d3d10->device->lpVtbl->RSSetViewports(d3d10->device, 1, &vp);
-   d3d10_views_cut(d3d10->device, cut);
-   d3d10->device->lpVtbl->Draw(d3d10->device, 4, 0);
+   dev->lpVtbl->RSSetViewports(dev, 1, &vp);
+   d3d10_views_cut(dev, cut);
+   dev->lpVtbl->Draw(dev, 4, 0);
 }
 
 /* Draws @view over the whole of @vp through @shader's pixel shader,
@@ -5038,22 +5054,26 @@ static void d3d10_views_upload(d3d10_video_t *d3d10, d3d10_texture_t *t,
 
 /* View @v's chain made ready and its passes drawn into their render
  * targets, but for a last pass that draws into each placement: for a
- * real @frame its view written straight into history[0], behind the
- * history the preset keeps. @vp_dims is the size its first placement
- * is drawn at. */
+ * real @frame its view put into history[0], behind the history the
+ * preset keeps - copied out of @src on the GPU where the frame was
+ * uploaded there, else written straight in. @vp_dims is the size its
+ * first placement is drawn at. */
 static void d3d10_views_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
       const struct retro_video_view *v, unsigned vp_dims,
-      const void *frame, unsigned pitch)
+      const void *frame, unsigned pitch, const d3d10_texture_t *src)
 {
    unsigned dims = VIDEO_SCALE_PACK(v->width, v->height);
 
    if (frame)
    {
       unsigned k;
-      unsigned n = c->shader_preset->history_size + 1;
+      unsigned n        = c->shader_preset->history_size + 1;
+      /* Written by the CPU, or copied into by the GPU */
+      D3D10_USAGE usage = src ? D3D10_USAGE_DEFAULT : D3D10_USAGE_DYNAMIC;
       if (     !c->history_made
             || c->history[0].desc.Width  != v->width
             || c->history[0].desc.Height != v->height
+            || c->history[0].desc.Usage  != usage
             || c->frame_format           != d3d10->format)
       {
          for (k = 0; k < n; k++)
@@ -5063,9 +5083,9 @@ static void d3d10_views_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
             c->history[k].desc.Width  = v->width;
             c->history[k].desc.Height = v->height;
             c->history[k].desc.Format = d3d10->format;
-            c->history[k].desc.Usage  = D3D10_USAGE_DYNAMIC;
+            c->history[k].desc.Usage  = usage;
             d3d10_init_texture(d3d10->device, &c->history[k]);
-            /* Written in place: the staging twin is never used. */
+            /* The staging twin is never used. */
             Release(c->history[k].staging);
             c->history[k].staging = NULL;
          }
@@ -5079,7 +5099,22 @@ static void d3d10_views_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
             c->history[k] = c->history[k - 1];
          c->history[0] = tmp;
       }
-      d3d10_views_upload(d3d10, &c->history[0], v, frame, pitch);
+      if (src)
+      {
+         D3D10_BOX box;
+         box.left   = v->x;
+         box.top    = v->y;
+         box.front  = 0;
+         box.right  = v->x + v->width;
+         box.bottom = v->y + v->height;
+         box.back   = 1;
+         if (c->history[0].handle && src->handle)
+            d3d10->device->lpVtbl->CopySubresourceRegion(d3d10->device,
+                  (D3D10Resource)c->history[0].handle, 0, 0, 0, 0,
+                  (D3D10Resource)src->handle, 0, &box);
+      }
+      else
+         d3d10_views_upload(d3d10, &c->history[0], v, frame, pitch);
    }
 
    if (c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims)
@@ -5140,11 +5175,11 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
 
 /* Whether this frame draws its views, with each drawn view's chain
  * picked and the rectangle its first placement takes; in *blend whether
- * they draw into the canvas, in *direct whether straight from the frame
- * (the stock chain). */
+ * they draw into the canvas, in *direct the views, a bit a view, drawn
+ * straight from the frame (the stock chain's). */
 static bool d3d10_views_setup(d3d10_video_t *d3d10,
       const video_frame_info_t *video_info, const void *frame,
-      bool *blend, bool *direct, d3d10_chain_t **chains,
+      bool *blend, unsigned *direct, d3d10_chain_t **chains,
       video_views_rect_t *rects, video_views_picks_t *picks)
 {
    bool views;
@@ -5178,13 +5213,13 @@ static bool d3d10_views_setup(d3d10_video_t *d3d10,
             *blend ? layout->canvas_dims : video_info->dims, chains, rects,
             picks);
    *blend  = views && *blend;
-   *direct = views && stock;
+   *direct = views ? picks->stocked : 0;
    if (*direct && !d3d10->views.direct_seen)
    {
       d3d10->views.direct_seen = true;
       RARCH_LOG("[D3D10] Views drawn straight from the frame.\n");
    }
-   if (views && !stock && !d3d10->views.preset_seen)
+   if (views && !stock && !*direct && !d3d10->views.preset_seen)
    {
       d3d10->views.preset_seen = true;
       RARCH_LOG("[D3D10] Views' presets have each view of a software "
@@ -5195,26 +5230,30 @@ static bool d3d10_views_setup(d3d10_video_t *d3d10,
 
 /* Draws the frame's views into the back buffer, sized as the window, or
  * with @blend into the canvas, whose halves one pass then blends into
- * the back buffer: with @direct straight from @src, else each through
- * its chain, whose passes are drawn first, for a real @frame from its
- * view written straight out of it. */
+ * the back buffer: those in @direct, a bit a view, straight from @src,
+ * the others each through its chain, whose passes are drawn first, for
+ * a real @frame from its view copied out of @src beside direct views,
+ * else written straight out of @frame. */
 static void d3d10_views_render(d3d10_video_t *d3d10,
       const video_frame_info_t *video_info, d3d10_chain_t **chains,
       const video_views_picks_t *picks,
-      const video_views_rect_t *rects, D3D10ShaderResourceView src,
-      bool blend, bool direct, const void *frame, unsigned pitch,
+      const video_views_rect_t *rects, const d3d10_texture_t *src,
+      bool blend, unsigned direct, const void *frame, unsigned pitch,
       uint64_t frame_count, bool one_subframe)
 {
    static const float clear[4]        = { 0.0f, 0.0f, 0.0f, 0.0f };
    unsigned i;
    struct d3d10_views_draw d;
+   bool chained                       = false;
    D3D10Device dev                    = d3d10->device;
    const video_views_layout_t *layout = &video_info->views_layout;
    D3D10RenderTargetView rtv          = d3d10->renderTargetView;
    D3D10RenderTargetView target       = blend
       ? d3d10->views.canvas.rt_view : rtv;
 
-   if (!direct)
+   for (i = 0; i < video_info->views.num_views; i++)
+      chained = chained || (chains[i] && !(direct & (1u << i)));
+   if (chained)
    {
       UINT stride = sizeof(d3d10_vertex_t);
       UINT offset = 0;
@@ -5223,13 +5262,13 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
       dev->lpVtbl->IASetVertexBuffers(dev, 0, 1, &d3d10->frame.vbo,
             &stride, &offset);
    }
-   for (i = 0; !direct && i < video_info->views.num_views; i++)
+   for (i = 0; i < video_info->views.num_views; i++)
    {
       d3d10_chain_t *c = chains[i];
-      if (!c)
+      if (!c || (direct & (1u << i)))
          continue;
       d3d10_views_chain_frame(d3d10, c, &video_info->views.views[i],
-            rects[i].dims, frame, pitch);
+            rects[i].dims, frame, pitch, direct ? src : NULL);
       d3d10_chain_frame(d3d10, c, video_info, frame_count, one_subframe);
       c->final = d3d10_chain_render(d3d10, c, NULL);
    }
@@ -5240,19 +5279,14 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
       dev->lpVtbl->ClearRenderTargetView(dev, target, clear);
    dev->lpVtbl->OMSetBlendState(dev, d3d10->blend_disable, NULL,
          D3D10_DEFAULT_SAMPLE_MASK);
-   dev->lpVtbl->PSSetShader(dev, d3d10->views.rect.ps);
-   dev->lpVtbl->PSSetShaderResources(dev, 0, 1, &src);
-   dev->lpVtbl->PSSetSamplers(dev, 0, 1,
-         &d3d10->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
 
    d.video_info = video_info;
    d.target     = target;
-   d.src        = src;
+   d.src        = src->view;
    d.src_dims   = d3d10->views.frame_dims;
    d3d10_vv_draw_placements(d3d10, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : video_info->dims, picks,
-         direct ? picks->stocked : 0);
+         blend ? layout->canvas_dims : video_info->dims, picks, direct);
 
    if (blend)
    {
@@ -5399,7 +5433,7 @@ static bool d3d10_gfx_frame(
    video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
-   bool views_direct              = false;
+   unsigned views_direct          = 0;
    bool lent                      = false;
    bool views_per_eye             = false;
    bool views_ui                  = false;
@@ -5485,8 +5519,10 @@ static bool d3d10_gfx_frame(
    }
 #endif
 
-   /* Views through the preset have each view written straight into a
-    * texture of its own instead (d3d10_views_chain_frame). */
+   /* Views all through the preset have each view written straight into
+    * a texture of its own instead (d3d10_views_chain_frame); beside
+    * views drawn straight from the frame they copy theirs out of its
+    * upload. */
    if (frame && width && height && (!views || views_direct))
    {
       if (d3d10->chain.shader_preset)
@@ -5554,9 +5590,11 @@ static bool d3d10_gfx_frame(
          lent = d3d10_frame_mem_push(d3d10, frame, width, height, pitch)
             || d3d10_sw_lend_push(d3d10, slot, lx, ly, width, height);
       }
-      /* Without a preset a software frame is drawn from where it was
-       * written; a preset's passes read frame.texture[0]. */
-      d3d10->sw_direct.active = !lent && !d3d10->chain.shader_preset
+      /* Without a preset, or for views (the main chain is not drawn
+       * then), a software frame is drawn from where it was written; a
+       * preset's passes read frame.texture[0]. */
+      d3d10->sw_direct.active = !lent
+         && (views || !d3d10->chain.shader_preset)
          && frame != RETRO_HW_FRAME_BUFFER_VALID
          && d3d10_sw_direct_upload(d3d10, width, height, pitch, frame);
       if (     !lent && !d3d10->sw_direct.active
@@ -5648,8 +5686,8 @@ static bool d3d10_gfx_frame(
 
    if (views)
       d3d10_views_render(d3d10, video_info, view_chains, &view_picks,
-            view_rects, d3d10->sw_direct.active ? d3d10->sw_direct.texture.view
-            : d3d10->chain.history[0].view, views_blend, views_direct,
+            view_rects, d3d10->sw_direct.active ? &d3d10->sw_direct.texture
+            : &d3d10->chain.history[0], views_blend, views_direct,
             frame, pitch, frame_count, one_subframe);
    else
       context->lpVtbl->Draw(context, 4, 0);
