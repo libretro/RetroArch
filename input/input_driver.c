@@ -110,6 +110,7 @@
 #include "../gfx/common/win32_common.h"
 #endif
 #include "../core_info.h"
+#include "../core_instance.h"
 #include "../driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../list_special.h"
@@ -21467,6 +21468,7 @@ static void input_keys_let_go(void)
 void input_keyboard_event_core(bool down, unsigned code,
       uint32_t character, uint16_t mod, bool replayed)
 {
+   struct retro_core_t *prev;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 #ifdef HAVE_BSV_MOVIE
    input_driver_state_t *input_st = input_state_get_ptr();
@@ -21486,7 +21488,9 @@ void input_keyboard_event_core(bool down, unsigned code,
 #endif
    if (!runloop_st->frontend_key_event)
       return;
+   prev = core_instance_enter(core_instance_main());
    runloop_st->frontend_key_event(down, code, character, mod);
+   core_instance_leave(prev);
    if (runloop_st->secondary_key_event)
       runloop_st->secondary_key_event(down, code, character, mod);
 }
@@ -21771,7 +21775,12 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
          if (*key_event == runloop_st->frontend_key_event)
             input_keyboard_event_core(down, code, character, mod, false);
          else
+         {
+            struct retro_core_t *prev = core_instance_enter(
+                  core_instance_main());
             (*key_event)(down, code, character, mod);
+            core_instance_leave(prev);
+         }
       }
    }
 }

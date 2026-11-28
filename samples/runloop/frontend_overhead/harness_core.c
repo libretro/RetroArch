@@ -67,6 +67,28 @@ static bool RETRO_CALLCONV entry_options_update_display(void)
    return false;
 }
 
+static void RETRO_CALLCONV entry_keyboard(bool down, unsigned keycode,
+      uint32_t character, uint16_t key_modifiers)
+{
+   (void)down;
+   (void)keycode;
+   (void)character;
+   (void)key_modifiers;
+   log_entry(HARNESS_ENTRY_keyboard);
+}
+
+static unsigned RETRO_CALLCONV entry_disk_get_num_images(void)
+{
+   log_entry(HARNESS_ENTRY_disk_get_num_images);
+   return 1;
+}
+
+static unsigned RETRO_CALLCONV entry_disk_get_image_index(void)
+{
+   log_entry(HARNESS_ENTRY_disk_get_image_index);
+   return 0;
+}
+
 /* The frames this instance has run, kept in its state so that an
  * instance given another's state carries on from that count. In
  * MUST_INITIALIZE mode no state goes in or out before this instance's
@@ -453,12 +475,20 @@ bool   retro_load_game(const struct retro_game_info *game)
    {
       struct retro_frame_time_callback frame_time;
       struct retro_audio_buffer_status_callback buffer_status;
+      struct retro_keyboard_callback keyboard;
+      struct retro_disk_control_ext_callback disk;
       frame_time.callback    = entry_frame_time;
       frame_time.reference   = 1000000 / 60;
       buffer_status.callback = entry_audio_buffer_status;
+      keyboard.callback      = entry_keyboard;
+      memset(&disk, 0, sizeof(disk));
+      disk.get_num_images    = entry_disk_get_num_images;
+      disk.get_image_index   = entry_disk_get_image_index;
       environ_cb(RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK, &frame_time);
       environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK,
             &buffer_status);
+      environ_cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &keyboard);
+      environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &disk);
    }
    if (getenv("HARNESS_CORE_MUST_INITIALIZE"))
       harness_core_must_initialize(1);

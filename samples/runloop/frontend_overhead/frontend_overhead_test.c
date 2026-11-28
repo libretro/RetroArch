@@ -11172,6 +11172,9 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(frame_time),
    INSTANCE_MAIN_ENTRY(audio_buffer_status),
    INSTANCE_MAIN_ENTRY(options_update_display),
+   INSTANCE_MAIN_ENTRY(keyboard),
+   INSTANCE_MAIN_ENTRY(disk_get_num_images),
+   INSTANCE_MAIN_ENTRY(disk_get_image_index),
    INSTANCE_MAIN_ENTRY(unload_game),
    INSTANCE_MAIN_ENTRY(deinit),
    INSTANCE_MAIN_ENTRY(destructor)
@@ -11508,6 +11511,14 @@ static void lane_core_instances(void)
 
    retroarch_ctl(RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY, NULL);
    instance_step("the options' update-display");
+
+   input_keyboard_event(true, RETROK_a, 'a', 0, RETRO_DEVICE_KEYBOARD);
+   input_keyboard_event(false, RETROK_a, 0, 0, RETRO_DEVICE_KEYBOARD);
+   instance_step("the key events");
+
+   disk_control_get_num_images(&runloop_st->system.disk_control);
+   disk_control_get_image_index(&runloop_st->system.disk_control);
+   instance_step("the disk control calls");
 
    /* serialized on a task thread; no content, so the state is named
     * here */

@@ -134,6 +134,7 @@
 #include "../../../configuration.h"
 #include "../../../runloop.h"
 #include "../../../core.h"
+#include "../../../core_instance.h"
 #include "../../../msg_hash.h"
 #include "../../../input/input_driver.h"
 #include "../../../input/bsv/bsvmovie.h"
