@@ -352,6 +352,7 @@ samples/gfx/filter_golden/golden_*
 samples/gfx/wayland_drm_lease/drm-lease-v1-server-protocol.h
 samples/gfx/wayland_drm_lease/drm-lease-v1-protocol.c
 samples/gfx/wayland_drm_lease/xdg-output-unstable-v1-protocol.c
+samples/gfx/wayland_drm_lease/xdg-output-unstable-v1-server-protocol.h
 samples/gfx/mutter_displayconfig/xdg-output-unstable-v1-protocol.c
 
 # libretro-common samples

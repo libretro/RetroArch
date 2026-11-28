@@ -55,6 +55,11 @@
  *    list is there on the first call after init, whether the heads
  *    come with the bind or a while after it; a manager that never
  *    lists a head holds init up for a bounded time only.
+ * 5. Where the compositor offers xdg-output, the output's logical
+ *    size (the desktop after the compositor's scale) is reported
+ *    through DISPLAY_METRIC_LOGICAL_WIDTH/HEIGHT on the first call
+ *    after init, with or without output management; without
+ *    xdg-output those metrics are refused, never made up.
  */
 
 #include <stdio.h>
@@ -74,6 +79,7 @@
 
 #include "drm-lease-v1-server-protocol.h"
 #include "wlr-output-management-unstable-v1-server-protocol.h"
+#include "xdg-output-unstable-v1-server-protocol.h"
 
 #include "../../../gfx/video_display_server.h"
 #include "../../../gfx/common/wayland_drm_lease.h"
@@ -422,6 +428,91 @@ static void wlr_mgr_bind(struct wl_client *client, void *data,
    }
 }
 
+/* ---- an output, and xdg-output's view of it ---- */
+
+/* A 2560x1440 panel at 1.5x: 1707x960 of desktop */
+#define OUT_MODE_W    2560
+#define OUT_MODE_H    1440
+#define OUT_LOGICAL_W 1707
+#define OUT_LOGICAL_H 960
+
+static bool out_offer;  /* a wl_output global */
+static bool xdg_offer;  /* ...and an xdg-output manager for it */
+
+static void out_handle_release(struct wl_client *client,
+      struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct wl_output_interface out_impl = {
+   out_handle_release,
+};
+
+static void out_bind(struct wl_client *client, void *data,
+      uint32_t version, uint32_t id)
+{
+   struct wl_resource *out = wl_resource_create(client,
+         &wl_output_interface, version, id);
+   if (!out)
+      return;
+   wl_resource_set_implementation(out, &out_impl, NULL, NULL);
+   wl_output_send_geometry(out, 0, 0, 597, 336,
+         WL_OUTPUT_SUBPIXEL_UNKNOWN, "Test", "Panel",
+         WL_OUTPUT_TRANSFORM_NORMAL);
+   wl_output_send_mode(out,
+         WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
+         OUT_MODE_W, OUT_MODE_H, 60000);
+   if (version >= 2)
+   {
+      wl_output_send_scale(out, 2);
+      wl_output_send_done(out);
+   }
+}
+
+static void xdg_res_destroy(struct wl_client *client,
+      struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct zxdg_output_v1_interface xdg_out_impl = {
+   xdg_res_destroy,
+};
+
+static void xdg_mgr_get_output(struct wl_client *client,
+      struct wl_resource *resource, uint32_t id,
+      struct wl_resource *output)
+{
+   int version = wl_resource_get_version(resource);
+   struct wl_resource *xo = wl_resource_create(client,
+         &zxdg_output_v1_interface, version, id);
+   if (!xo)
+      return;
+   wl_resource_set_implementation(xo, &xdg_out_impl, NULL, NULL);
+   zxdg_output_v1_send_logical_position(xo, 0, 0);
+   zxdg_output_v1_send_logical_size(xo, OUT_LOGICAL_W, OUT_LOGICAL_H);
+   /* From version 3 wl_output.done ends the batch, not xdg_output's */
+   if (version < 3)
+      zxdg_output_v1_send_done(xo);
+   else if (wl_resource_get_version(output) >= 2)
+      wl_output_send_done(output);
+}
+
+static const struct zxdg_output_manager_v1_interface xdg_mgr_impl = {
+   xdg_res_destroy,
+   xdg_mgr_get_output,
+};
+
+static void xdg_mgr_bind(struct wl_client *client, void *data,
+      uint32_t version, uint32_t id)
+{
+   struct wl_resource *mgr = wl_resource_create(client,
+         &zxdg_output_manager_v1_interface, version, id);
+   if (mgr)
+      wl_resource_set_implementation(mgr, &xdg_mgr_impl, NULL, NULL);
+}
+
 static void *comp_thread(void *arg)
 {
    wl_display_run(comp.dpy);
@@ -446,6 +537,12 @@ static bool comp_start(int nconn, bool offer_global)
       return false;
    if (wlr_offer != WLR_NONE && !wl_global_create(comp.dpy,
             &zwlr_output_manager_v1_interface, 4, NULL, wlr_mgr_bind))
+      return false;
+   if (out_offer && !wl_global_create(comp.dpy,
+            &wl_output_interface, 4, NULL, out_bind))
+      return false;
+   if (xdg_offer && !wl_global_create(comp.dpy,
+            &zxdg_output_manager_v1_interface, 3, NULL, xdg_mgr_bind))
       return false;
 
    setenv("WAYLAND_DISPLAY", comp.socket, 1);
@@ -668,6 +765,87 @@ static void test_wlr_no_heads(void)
          WLR_NO_HEADS, false);
 }
 
+/* ---- the output's logical size ---- */
+
+static void logical_case(const char *title, bool offer_xdg,
+      enum wlr_offer offer)
+{
+   void *serv;
+   void *list;
+   unsigned len = 0;
+   float w      = 0.0f;
+   float h      = 0.0f;
+   bool have_w;
+   bool have_h;
+   double took;
+   struct timespec t0;
+
+   printf("\n-- %s --\n", title);
+   log_count = 0;
+   wlr_offer = offer;
+   out_offer = true;
+   xdg_offer = offer_xdg;
+   if (!comp_start(0, false))
+   {
+      printf("[FAIL] could not start the test compositor\n");
+      exit(1);
+   }
+   comp_running = false;
+   wl_event_loop_add_idle(wl_display_get_event_loop(comp.dpy),
+         comp_mark_running, NULL);
+   pthread_create(&comp_tid, NULL, comp_thread, NULL);
+   while (!__atomic_load_n(&comp_running, __ATOMIC_ACQUIRE))
+      usleep(1000);
+
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   serv   = dispserv_wl.init();
+   took   = ms_since(&t0);
+   /* Read straight after init, with no event dispatched in between */
+   have_w = serv && dispserv_wl.get_metrics(serv,
+         DISPLAY_METRIC_LOGICAL_WIDTH,  &w);
+   have_h = serv && dispserv_wl.get_metrics(serv,
+         DISPLAY_METRIC_LOGICAL_HEIGHT, &h);
+   list   = (serv && offer != WLR_NONE)
+      ? dispserv_wl.get_resolution_list(serv, &len) : NULL;
+
+   check("the display server came up", serv != NULL);
+   if (offer_xdg)
+   {
+      check("the logical width is the desktop's",
+            have_w && w == (float)OUT_LOGICAL_W);
+      check("the logical height is the desktop's",
+            have_h && h == (float)OUT_LOGICAL_H);
+   }
+   else
+      check("without xdg-output there is no logical size",
+            !have_w && !have_h);
+   if (offer != WLR_NONE)
+      check("the head's modes are listed too", list && len == 2);
+   check("init was held up for a bounded time only", took < 1000.0);
+   free(list);
+
+   finish(serv);
+   wlr_offer = WLR_NONE;
+   out_offer = false;
+   xdg_offer = false;
+}
+
+static void test_logical_size(void)
+{
+   logical_case("xdg-output, the logical size", true, WLR_NONE);
+}
+
+static void test_logical_size_with_management(void)
+{
+   logical_case("xdg-output beside output management", true,
+         WLR_HEADS_LATER);
+}
+
+static void test_no_logical_size(void)
+{
+   logical_case("an output without xdg-output", false, WLR_NONE);
+}
+
 /* ---- the lease itself ---- */
 
 /* Bring the compositor up without the display server: the lease
@@ -857,6 +1035,10 @@ int main(int argc, char **argv)
    test_wlr_heads_at_bind();
    test_wlr_heads_later();
    test_wlr_no_heads();
+
+   test_logical_size();
+   test_logical_size_with_management();
+   test_no_logical_size();
 
    test_lease_acquire_and_release();
    test_lease_monitor_index();
