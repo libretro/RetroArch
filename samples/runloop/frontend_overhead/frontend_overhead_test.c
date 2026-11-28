@@ -11154,6 +11154,9 @@ struct instance_row
 
 #define INSTANCE_MAIN_ENTRY(e) \
    { #e, HARNESS_ENTRY_##e, NULL, INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, false }
+#define INSTANCE_COPY_ENTRY(e) \
+   { #e " (copy)", HARNESS_ENTRY_##e, NULL, INSTANCE_COPY, INSTANCE_COPY, \
+      INSTANCE_COPY, false }
 
 static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(set_environment),
@@ -11200,7 +11203,24 @@ static const struct instance_row instance_rows[] = {
 #endif
    INSTANCE_MAIN_ENTRY(unload_game),
    INSTANCE_MAIN_ENTRY(deinit),
-   INSTANCE_MAIN_ENTRY(destructor)
+   INSTANCE_MAIN_ENTRY(destructor),
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   INSTANCE_COPY_ENTRY(set_environment),
+   INSTANCE_COPY_ENTRY(init),
+   INSTANCE_COPY_ENTRY(load_game),
+   INSTANCE_COPY_ENTRY(set_video_refresh),
+   INSTANCE_COPY_ENTRY(set_audio_sample),
+   INSTANCE_COPY_ENTRY(set_audio_sample_batch),
+   INSTANCE_COPY_ENTRY(set_input_poll),
+   INSTANCE_COPY_ENTRY(set_input_state),
+   INSTANCE_COPY_ENTRY(set_controller_port_device),
+   INSTANCE_COPY_ENTRY(unserialize),
+   INSTANCE_COPY_ENTRY(run),
+   INSTANCE_COPY_ENTRY(keyboard),
+   INSTANCE_COPY_ENTRY(unload_game),
+   INSTANCE_COPY_ENTRY(deinit),
+   INSTANCE_COPY_ENTRY(destructor)
+#endif
 };
 
 /* Called on any thread; never reads @detail. */
@@ -11739,6 +11759,33 @@ static void lane_core_instances(void)
    CHECK(!content_save_state_in_progress(NULL),
          "core instances: the background save did not finish");
    instance_step("the background save");
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   /* run-ahead's second instance, from its attach to its destroy */
+   runahead_clear_variables(runloop_st);
+   runloop_st->flags &= ~RUNLOOP_FLAG_INPUT_IS_DIRTY;
+   settings->bools.run_ahead_enabled            = true;
+   settings->bools.run_ahead_secondary_instance = true;
+   settings->bools.run_ahead_hide_warnings      = true;
+   settings->uints.run_ahead_frames             = 2;
+   runahead_wait_attach(runloop_st, false);
+   CHECK(runloop_st->secondary_lib_handle
+         && instance_read_image(INSTANCE_COPY,
+            runloop_st->secondary_lib_handle),
+         "core instances: run-ahead's second instance did not attach");
+   instance_step("the second instance's attach");
+   run_loop_frames(10);
+   instance_step("the second instance's frames");
+   input_keyboard_event(true, RETROK_a, 'a', 0, RETRO_DEVICE_KEYBOARD);
+   input_keyboard_event(false, RETROK_a, 0, 0, RETRO_DEVICE_KEYBOARD);
+   instance_step("the second instance's key events");
+   settings->bools.run_ahead_enabled            = saved_on;
+   settings->bools.run_ahead_secondary_instance = saved_second;
+   settings->bools.run_ahead_hide_warnings      = saved_hide;
+   settings->uints.run_ahead_frames             = saved_frames;
+   runahead_secondary_core_destroy(runloop_st);
+   instance_step("the second instance's destroy");
+#endif
 
    /* the core closes a frame or more later, as a staged load does */
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);

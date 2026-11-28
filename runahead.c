@@ -533,6 +533,7 @@ static void strcat_alloc(char **dst, const char *s)
 
 void runahead_secondary_core_destroy(void *data)
 {
+   struct retro_core_t *prev;
    runloop_state_t *runloop_st      = (runloop_state_t*)data;
 
    /* Nothing calls into the copy once it is closed */
@@ -549,15 +550,17 @@ void runahead_secondary_core_destroy(void *data)
 
    /* unload game from core */
    if (runloop_st->secondary_core.retro_unload_game)
-      runloop_st->secondary_core.retro_unload_game();
+      core_instance_retro_unload_game(&runloop_st->secondary_core);
    runloop_st->core_poll_type_override = POLL_TYPE_OVERRIDE_DONTCARE;
 
    /* deinit */
    if (runloop_st->secondary_core.retro_deinit)
-      runloop_st->secondary_core.retro_deinit();
+      core_instance_retro_deinit(&runloop_st->secondary_core);
    memset(&runloop_st->secondary_core, 0, sizeof(struct retro_core_t));
 
+   prev = core_instance_enter(&runloop_st->secondary_core);
    dylib_close(runloop_st->secondary_lib_handle);
+   core_instance_leave(prev);
    runloop_st->secondary_lib_handle = NULL;
    /* Delete the on-disk copy of the secondary core and free the
     * path string. The NULL check guards both: filestream_delete
@@ -714,6 +717,16 @@ static unsigned runahead_copy_generation = 0;
  * such window exists. */
 static bool runahead_copy_task_pending   = false;
 
+/* The instance the copy becomes */
+static struct retro_core_t *runahead_copy_instance(void)
+{
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   return &runloop_state_get_ptr()->secondary_core;
+#else
+   return NULL;
+#endif
+}
+
 typedef struct runahead_copy_handle
 {
    char *src_path;
@@ -729,6 +742,7 @@ typedef struct runahead_copy_handle
    char *copy_dst;   /* destination the open copy is writing to */
    dylib_t lib;      /* out_path opened by the task; NULL if it
                       * could not be, and the caller opens it */
+   struct retro_core_t *inst; /* entered around the opens and closes */
 #ifdef RUNAHEAD_INSTANCE_LOAD
    core_file_t *instance;     /* the running core's file, loaded again */
    char *instance_path;       /* the path it was loaded by */
@@ -930,7 +944,9 @@ static void runahead_copy_task_begin(runahead_copy_handle_t *h)
  * which its retro_run gives away. */
 static bool runahead_instance_load(runahead_copy_handle_t *h)
 {
+   struct retro_core_t *prev = core_instance_enter(h->inst);
    dylib_t lib = core_load_file_instance(h->instance, h->instance_path);
+   core_instance_leave(prev);
    core_file_close(h->instance);
    h->instance = NULL;
    if (!lib)
@@ -938,7 +954,9 @@ static bool runahead_instance_load(runahead_copy_handle_t *h)
    if (     !h->primary_run
          || dylib_proc(lib, "retro_run") == h->primary_run)
    {
+      prev = core_instance_enter(h->inst);
       dylib_close(lib);
+      core_instance_leave(prev);
       return false;
    }
    h->lib    = lib;
@@ -954,6 +972,7 @@ static bool runahead_instance_load(runahead_copy_handle_t *h)
  * all. */
 static void runahead_copy_task_handler(retro_task_t *task)
 {
+   struct retro_core_t *prev;
    runahead_copy_handle_t *h;
    int st;
 
@@ -996,7 +1015,11 @@ static void runahead_copy_task_handler(retro_task_t *task)
       if (st > 0)
          return;
       if (st == 0)
+      {
+         prev   = core_instance_enter(h->inst);
          h->lib = core_load_match_load(h->match);
+         core_instance_leave(prev);
+      }
       /* No second instance from a copy that doesn't match, or won't
        * load: the main thread never opens it by path */
       if (!h->lib)
@@ -1051,7 +1074,11 @@ static void runahead_copy_task_handler(retro_task_t *task)
       }
       else
 #endif
-      h->lib      = runloop_core_dylib_open(h->out_path, true);
+      {
+         prev   = core_instance_enter(h->inst);
+         h->lib = runloop_core_dylib_open(h->out_path, true);
+         core_instance_leave(prev);
+      }
    }
    else
    {
@@ -1068,6 +1095,7 @@ static void runahead_copy_task_handler(retro_task_t *task)
 static void runahead_copy_task_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
+   struct retro_core_t *prev;
    runahead_copy_handle_t *h = NULL;
 
    if (!task)
@@ -1099,7 +1127,9 @@ static void runahead_copy_task_cb(retro_task_t *task,
        * first: a library still open cannot be deleted on Windows. */
       if (h->lib)
       {
+         prev = core_instance_enter(h->inst);
          dylib_close(h->lib);
+         core_instance_leave(prev);
          h->lib = NULL;
       }
       if (h->out_path)
@@ -1136,7 +1166,11 @@ static void runahead_copy_task_free(retro_task_t *task)
       if (h->copy)
          filestream_copy_close(h->copy);
       if (h->lib)
+      {
+         struct retro_core_t *prev = core_instance_enter(h->inst);
          dylib_close(h->lib);
+         core_instance_leave(prev);
+      }
       if (h->copy_dst)
          free(h->copy_dst);
       if (h->src_path)
@@ -1166,7 +1200,10 @@ static void runahead_copy_reset(bool delete_file)
 {
    if (runahead_copy_slot_lib)
    {
+      struct retro_core_t *prev = core_instance_enter(
+            runahead_copy_instance());
       dylib_close(runahead_copy_slot_lib);
+      core_instance_leave(prev);
       runahead_copy_slot_lib = NULL;
    }
    if (runahead_copy_slot_path)
@@ -1237,6 +1274,7 @@ static enum runahead_copy_status runahead_copy_poll(
          h->src_path     = strdup(core_path);
          h->dir_libretro = dir_libretro ? strdup(dir_libretro) : NULL;
          h->generation   = runahead_copy_generation;
+         h->inst         = runahead_copy_instance();
 #ifdef HAVE_CORE_LOAD_CHECK
          switch (core_load_check_copy_source(core_path, &h->src))
          {
@@ -1430,11 +1468,11 @@ static enum runahead_copy_status secondary_core_create(
       goto error;
 
    runloop_st->secondary_core.flags |= RETRO_CORE_FLAG_SYMBOLS_INITED;
-   runloop_st->secondary_core.retro_set_environment(
+   core_instance_retro_set_environment(&runloop_st->secondary_core,
          runloop_environment_secondary_core_hook);
    runloop_st->flags                |= RUNLOOP_FLAG_HAS_VARIABLE_UPDATE;
 
-   runloop_st->secondary_core.retro_init();
+   core_instance_retro_init(&runloop_st->secondary_core);
 
    if (flags & CONTENT_ST_FLAG_IS_INITED)
       runloop_st->secondary_core.flags |=  RETRO_CORE_FLAG_INITED;
@@ -1445,7 +1483,7 @@ static enum runahead_copy_status secondary_core_create(
    if ( (   runloop_st->load_content_info->content->size > 0)
          && runloop_st->load_content_info->content->elems[0].data)
    {
-      if (!runloop_st->secondary_core.retro_load_game(
+      if (!core_instance_retro_load_game(&runloop_st->secondary_core,
                runloop_st->load_content_info->info))
       {
          runloop_st->secondary_core.flags &= ~RETRO_CORE_FLAG_GAME_LOADED;
@@ -1455,7 +1493,7 @@ static enum runahead_copy_status secondary_core_create(
    }
    else if (flags & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
    {
-      if (!runloop_st->secondary_core.retro_load_game(NULL))
+      if (!core_instance_retro_load_game(&runloop_st->secondary_core, NULL))
       {
          runloop_st->secondary_core.flags &= ~RETRO_CORE_FLAG_GAME_LOADED;
          goto error;
@@ -1472,15 +1510,15 @@ static enum runahead_copy_status secondary_core_create(
    core_set_default_callbacks(&runloop_st->secondary_callbacks);
    runloop_st->secondary_callbacks.poll_cb  = secondary_core_input_poll_null;
    runloop_st->secondary_callbacks.state_cb = input_state_get_last;
-   runloop_st->secondary_core.retro_set_video_refresh(
+   core_instance_retro_set_video_refresh(&runloop_st->secondary_core,
          runloop_st->secondary_callbacks.frame_cb);
-   runloop_st->secondary_core.retro_set_audio_sample(
+   core_instance_retro_set_audio_sample(&runloop_st->secondary_core,
          runloop_st->secondary_callbacks.sample_cb);
-   runloop_st->secondary_core.retro_set_audio_sample_batch(
+   core_instance_retro_set_audio_sample_batch(&runloop_st->secondary_core,
          runloop_st->secondary_callbacks.sample_batch_cb);
-   runloop_st->secondary_core.retro_set_input_state(
+   core_instance_retro_set_input_state(&runloop_st->secondary_core,
          runloop_st->secondary_callbacks.state_cb);
-   runloop_st->secondary_core.retro_set_input_poll(
+   core_instance_retro_set_input_poll(&runloop_st->secondary_core,
          runloop_st->secondary_callbacks.poll_cb);
 
    if (sys_info)
@@ -1493,8 +1531,8 @@ static enum runahead_copy_status secondary_core_create(
             unsigned device = (port < (ssize_t)num_active_users)
                   ? runloop_st->port_map[port]
                   : RETRO_DEVICE_NONE;
-            runloop_st->secondary_core.retro_set_controller_port_device(
-                  (unsigned)port, device);
+            core_instance_retro_set_controller_port_device(
+                  &runloop_st->secondary_core, (unsigned)port, device);
          }
       }
    }
@@ -1537,7 +1575,8 @@ static bool secondary_core_deserialize(runloop_state_t *runloop_st,
    if (status == RUNAHEAD_COPY_READY)
    {
       runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-      ret                = runloop_st->secondary_core.retro_unserialize(data, len);
+      ret                = core_instance_retro_unserialize(
+            &runloop_st->secondary_core, data, len);
       runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
    }
    else if (status == RUNAHEAD_COPY_UNAVAILABLE)
@@ -1561,7 +1600,7 @@ static bool secondary_core_run_use_last_input(runloop_state_t *runloop_st)
       /* PENDING: leave the copy task running */
       return false;
    }
-   runloop_st->secondary_core.retro_run();
+   core_instance_retro_run(&runloop_st->secondary_core);
    runloop_st->secondary_core.flags |= RETRO_CORE_FLAG_HAS_RUN;
    return true;
 }
@@ -1592,7 +1631,8 @@ void runahead_remember_controller_port_device(void *data,
       runloop_st->port_map[port] = (int)device;
    if (     runloop_st->secondary_lib_handle
          && runloop_st->secondary_core.retro_set_controller_port_device)
-      runloop_st->secondary_core.retro_set_controller_port_device((unsigned)port, (unsigned)device);
+      core_instance_retro_set_controller_port_device(
+            &runloop_st->secondary_core, (unsigned)port, (unsigned)device);
 }
 
 #else

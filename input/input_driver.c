@@ -21492,7 +21492,15 @@ void input_keyboard_event_core(bool down, unsigned code,
    runloop_st->frontend_key_event(down, code, character, mod);
    core_instance_leave(prev);
    if (runloop_st->secondary_key_event)
+   {
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+      prev = core_instance_enter(&runloop_st->secondary_core);
+#endif
       runloop_st->secondary_key_event(down, code, character, mod);
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+      core_instance_leave(prev);
+#endif
+   }
 }
 /* ===== END input core key event ===== */
 

@@ -27,6 +27,7 @@
 #include "../../runloop.h"
 #include "../../input/input_defines.h"
 #include "../../runahead.h"
+#include "../../core_instance.h"
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -280,6 +281,9 @@ bool android_core_path_resolve(const char *path, char *s, size_t len)
 
 int filestream_delete(const char *path) { deleted++; fs_log_put('D'); strlcpy(last_deleted, path, sizeof(last_deleted)); return 0; }
 bool path_mkdir(const char *dir) { (void)dir; return true; }
+
+static runloop_state_t test_runloop;
+runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
 
 /* The two static helpers the fragment leans on from above it. The
  * temp dir is the one the harness names. */

@@ -11353,7 +11353,7 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
          && (secondary_core_ensure_exists(runloop_st, settings)
              == RUNAHEAD_COPY_READY)
          && (runloop_st->secondary_core.retro_cheat_set))
-      runloop_st->secondary_core.retro_cheat_set(
+      core_instance_retro_cheat_set(&runloop_st->secondary_core,
             info->index, info->enabled, info->code);
 #endif
 
@@ -11394,7 +11394,7 @@ bool core_reset_cheat(void)
        && (secondary_core_ensure_exists(runloop_st, settings)
            == RUNAHEAD_COPY_READY)
        && (runloop_st->secondary_core.retro_cheat_reset))
-      runloop_st->secondary_core.retro_cheat_reset();
+      core_instance_retro_cheat_reset(&runloop_st->secondary_core);
 #endif
 
    return true;
