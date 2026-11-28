@@ -1252,6 +1252,18 @@ MSG_HASH(
    "video_screen%u_opacity"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+   "video_screen%u_shader"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+   "video_screen%u_filter"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
+   "video_screen%u_integer"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
    "video_screen%u_window_fullscreen"
    )

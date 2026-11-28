@@ -8126,6 +8126,18 @@ MSG_HASH(
    "Opacity"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
+   "Shader"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   "Filter"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   "Integer Scale"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY,
    "Game Screen %u Display"
    )
@@ -8172,6 +8184,46 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_OPACITY,
    "How solid this game screen is drawn over the other; some video drivers draw it solid. Chosen while a core runs, it is kept for that core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER,
+   "Game Screen %u Shader"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SHADER,
+   "Same as Game draws this game screen through the game's shader, None without one; until you choose, a core can leave its shader off. It is kept for this core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER,
+   "Game Screen %u Filter"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_FILTER,
+   "How this game screen is sampled when it is drawn without a shader: Smooth blends its pixels, Sharp keeps them square. It does not change a Same as Game screen while the game has a shader. Auto follows the core, then Bilinear Filtering. It is kept for this core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INTEGER,
+   "Game Screen %u Integer Scale"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_INTEGER,
+   "Scale this game screen by whole multiples of its size only; screens that share an area do so only while each of them is On. Auto follows the core, then Integer Scale. It is kept for this core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME,
+   "Same as Game"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
+   "None"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH,
+   "Smooth"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SHARP,
+   "Sharp"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INSET_DEFAULT,
