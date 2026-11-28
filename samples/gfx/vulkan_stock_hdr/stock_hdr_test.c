@@ -243,6 +243,7 @@ static struct
 {
    unsigned placements;
    bool target, direct;
+   unsigned direct_mask, chains_skip;
    VkPipeline stock, blend, fill;
    VkRenderPass chains_pass, chains_target;
    unsigned quads;
@@ -265,13 +266,15 @@ static void vulkan_vv_draw_placements(vk_t *vk,
    drew.blend       = vk->views.blend_pipeline;
    drew.fill        = vk->views.fill_pipeline;
    drew.direct      = direct != 0;
+   drew.direct_mask = direct;
    drew.chains_pass = drew.chains_target;
 }
 static void vulkan_window_chains_target(vulkan_filter_chain_t **chains,
-      VkRenderPass render_pass)
+      unsigned direct, VkRenderPass render_pass)
 {
    (void)chains;
    drew.chains_target = render_pass;
+   drew.chains_skip   = direct;
 }
 static void vulkan_window_quad(vk_t *vk, const struct vk_image *img,
       unsigned img_dims, VkFormat format, unsigned dims, VkPipeline pipeline)
@@ -962,28 +965,32 @@ static void test_sdr_window_decision(void)
    vk.views.targets[1].stock_rect = 42;
    out.format      = VK_FORMAT_B8G8R8A8_UNORM;
    out.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-   expect(t, vulkan_window_stock_sdr(&vk, &out, true) == 42,
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0x1) == 42,
          "its format's stock_rect", 0);
-   expect(t, vulkan_window_stock_sdr(&vk, &out, false) == VK_NULL_HANDLE,
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0) == VK_NULL_HANDLE,
          "not through chains", 1);
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x3, 0x1) == VK_NULL_HANDLE,
+         "not with one view through its chain", 7);
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x2, 0x3) == 42,
+         "its views alone", 8);
    /* Depth 30: the SDR window in the main window's format, sRGB */
    out.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-   expect(t, vulkan_window_stock_sdr(&vk, &out, true)
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0x1)
          == vk.pipelines.stock_rect, "the window's own stock_rect", 2);
    out.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
-   expect(t, vulkan_window_stock_sdr(&vk, &out, true) == VK_NULL_HANDLE,
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0x1) == VK_NULL_HANDLE,
          "not in the main window's encoding", 3);
    out.format      = VK_FORMAT_R16G16B16A16_SFLOAT;
    out.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-   expect(t, vulkan_window_stock_sdr(&vk, &out, true) == VK_NULL_HANDLE,
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0x1) == VK_NULL_HANDLE,
          "not without a pass for the format", 4);
    vk.views.targets[1].stock_rect = VK_NULL_HANDLE;
    out.format      = VK_FORMAT_B8G8R8A8_UNORM;
-   expect(t, vulkan_window_stock_sdr(&vk, &out, true) == VK_NULL_HANDLE,
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0x1) == VK_NULL_HANDLE,
          "not without its stock_rect", 5);
    vk.views.targets[1].stock_rect = 42;
    vk.context->flags = 0;
-   expect(t, vulkan_window_stock_sdr(&vk, &out, true) == VK_NULL_HANDLE,
+   expect(t, vulkan_window_stock_sdr(&vk, &out, 0x1, 0x1) == VK_NULL_HANDLE,
          "not without HDR output", 6);
    if (failures == before)
       printf("[pass] %s\n", t);
@@ -1057,22 +1064,28 @@ static void test_window_decision(void)
    setup();
    out.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
    out.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
-   expect(t, vulkan_window_stock_encodes(&vk, &out, true, false), "HDR10", 0);
-   expect(t, !vulkan_window_stock_encodes(&vk, &out, false, false),
+   expect(t, vulkan_window_stock_encodes(&vk, &out, 0x1, 0x1, false),
+         "HDR10", 0);
+   expect(t, !vulkan_window_stock_encodes(&vk, &out, 0x1, 0, false),
          "not through chains", 1);
-   expect(t, vulkan_window_stock_encodes(&vk, &out, true, false)
-         && !vulkan_window_stock_encodes(&vk, &out, true, true),
+   expect(t, !vulkan_window_stock_encodes(&vk, &out, 0x3, 0x1, false),
+         "not with one view through its chain", 6);
+   expect(t, vulkan_window_stock_encodes(&vk, &out, 0x2, 0x3, false),
+         "its views alone", 7);
+   expect(t, vulkan_window_stock_encodes(&vk, &out, 0x1, 0x1, false)
+         && !vulkan_window_stock_encodes(&vk, &out, 0x1, 0x1, true),
          "not when translucent", 5);
    out.format      = VK_FORMAT_B8G8R8A8_UNORM;
    out.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-   expect(t, !vulkan_window_stock_encodes(&vk, &out, true, false),
+   expect(t, !vulkan_window_stock_encodes(&vk, &out, 0x1, 0x1, false),
          "not SDR", 2);
    vk.context->swapchain_format = VK_FORMAT_R16G16B16A16_SFLOAT;
    out.format      = VK_FORMAT_R16G16B16A16_SFLOAT;
    out.color_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
-   expect(t, vulkan_window_stock_encodes(&vk, &out, true, false), "scRGB", 3);
+   expect(t, vulkan_window_stock_encodes(&vk, &out, 0x1, 0x1, false),
+         "scRGB", 3);
    vk.context->flags = 0;
-   expect(t, !vulkan_window_stock_encodes(&vk, &out, true, false),
+   expect(t, !vulkan_window_stock_encodes(&vk, &out, 0x1, 0x1, false),
          "not without HDR output", 4);
    if (failures == before)
       printf("[pass] %s\n", t);
@@ -1098,23 +1111,25 @@ static void test_window_fp16(void)
    win.output.dims        = VIDEO_SCALE_PACK(640, 480);
    layout.num_placements  = 1;
    fp16.made              = true;
-   expect(t, vulkan_window_fp16_ensure(&vk, &win, true)
+   expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1)
          && fp16.ensures == 1 && !fp16.drops && win.hdr_target.made
          && win.hdr_target.dims == win.output.dims,
          "kept while encoding straight", fp16.drops);
    fp16.made = false;
-   expect(t, vulkan_window_fp16_ensure(&vk, &win, true),
+   expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1),
          "encodes straight without it", 1);
    layout.placements[0].flags = VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(128);
-   expect(t, !vulkan_window_fp16_ensure(&vk, &win, true),
+   expect(t, !vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1),
          "not translucent without it", 2);
    fp16.made = true;
-   expect(t, vulkan_window_fp16_ensure(&vk, &win, true),
+   expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1),
          "translucent through it", 3);
    layout.placements[0].flags = 0;
    fp16.made = false;
-   expect(t, !vulkan_window_fp16_ensure(&vk, &win, false),
+   expect(t, !vulkan_window_fp16_ensure(&vk, &win, 0x1, 0),
          "not through chains without it", 4);
+   expect(t, !vulkan_window_fp16_ensure(&vk, &win, 0x3, 0x1),
+         "not with one view through its chain without it", 5);
    /* An SDR window, its pass in targets[1] */
    memset(&fp16, 0, sizeof(fp16));
    vk.views.targets[1].pass       = 41;
@@ -1124,9 +1139,13 @@ static void test_window_fp16(void)
    win.output.format      = VK_FORMAT_B8G8R8A8_UNORM;
    win.output.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
    win.hdr_target.made    = true;
-   expect(t, vulkan_window_fp16_ensure(&vk, &win, true)
+   expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1)
          && fp16.drops == 1 && !fp16.ensures && !win.hdr_target.made,
          "let go by an SDR window's straight stock views", fp16.ensures);
+   fp16.made = true;
+   expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x3, 0x1)
+         && fp16.ensures == 1 && fp16.drops == 1 && win.hdr_target.made,
+         "kept by an SDR window's view through its chain", fp16.ensures);
    if (failures == before)
       printf("[pass] %s\n", t);
 }
@@ -1171,8 +1190,8 @@ static void test_window_screens_target(void)
       /* chains_sdr, then stock_sdr */
       window_setup(&win, &layout);
       d.direct = i ? &frame : NULL;
-      vulkan_window_draw_screens(&vk, &d, &win, i ? 42 : VK_NULL_HANDLE,
-            !i, true, true, 43);
+      vulkan_window_draw_screens(&vk, &d, &win, i ? 0x1 : 0,
+            i ? 42 : VK_NULL_HANDLE, !i, true, true, 43);
       expect(t, drew.placements == 1 && drew.target,
             "drawn with the target set", i);
       expect(t, drew.stock == 42 && drew.blend == 44 && drew.fill == 43,
@@ -1185,13 +1204,25 @@ static void test_window_screens_target(void)
    }
    window_setup(&win, &layout);
    d.direct = NULL;
-   vulkan_window_draw_screens(&vk, &d, &win, VK_NULL_HANDLE, true, true,
+   vulkan_window_draw_screens(&vk, &d, &win, 0, VK_NULL_HANDLE, true, true,
          true, 43);
    expect(t, drew.chains_pass == 41 && drew.chains_target == VK_NULL_HANDLE,
          "the chains into the window's pass, then their own",
          (double)drew.chains_pass);
+   /* A None view straight in beside a view through its chain */
    window_setup(&win, &layout);
-   vulkan_window_draw_screens(&vk, &d, &win, VK_NULL_HANDLE, false, true,
+   win.chains[1] = (vulkan_filter_chain_t*)&win;
+   d.direct      = &frame;
+   vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, true,
+         true, true, 43);
+   expect(t, drew.placements == 1 && drew.direct_mask == 0x1
+         && drew.stock == 42 && drew.chains_pass == 41
+         && drew.chains_skip == 0x1 && drew.chains_target == VK_NULL_HANDLE,
+         "a direct view beside the chains, with the window pass's pipeline",
+         (double)drew.direct_mask);
+   window_setup(&win, &layout);
+   d.direct = NULL;
+   vulkan_window_draw_screens(&vk, &d, &win, 0, VK_NULL_HANDLE, false, true,
          true, 43);
    expect(t, drew.quads == 1 && drew.quad_pipeline == 43
          && drew.quad_img == &win.hdr
@@ -1202,8 +1233,8 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    vk.context->flags = 0;
    d.direct          = &frame;
-   vulkan_window_draw_screens(&vk, &d, &win, VK_NULL_HANDLE, false, true,
-         false, 43);
+   vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, false,
+         true, false, 43);
    expect(t, drew.placements == 1 && drew.target && drew.stock == 42
          && drew.blend == 44 && drew.fill == 43 && drew.direct,
          "plain: the window pass's pipelines", (double)drew.stock);
@@ -1214,8 +1245,8 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    vk.context->flags  = 0;
    win.output.format  = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-   vulkan_window_draw_screens(&vk, &d, &win, VK_NULL_HANDLE, false, true,
-         false, VK_NULL_HANDLE);
+   vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, false,
+         true, false, VK_NULL_HANDLE);
    expect(t, drew.placements == 1 && !drew.target && !drew.stock
          && !drew.blend && !drew.fill && drew.direct,
          "plain in the swapchain's format: the window's own",
