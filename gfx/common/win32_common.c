@@ -3344,7 +3344,10 @@ bool win32_has_focus(void *data)
    if (      settings
          && !settings->bools.video_fullscreen)
    {
-      bool window_save_positions = settings->bools.video_window_save_positions;
+      /* A window fitted to the display keeps the fitted size; only
+       * its position is remembered */
+      bool window_save_positions =  settings->bools.video_window_save_positions
+                                && !settings->bools.video_window_fit_display;
       unsigned extra_w           = 0;
       unsigned extra_h           = 0;
       unsigned win_w             = 0;
@@ -3590,10 +3593,16 @@ bool win32_set_style(MONITORINFOEX *current_mon, HMONITOR *hm_to_use,
 
          g_win32->pos                     = settings->uints.window_position_pos;
          g_win32->pos_set                 = true;
-         g_win32->pos_dims                = VIDEO_SCALE_PACK(
-               window_position_width  + border_thickness * 2,
-               window_position_height + border_thickness * 2
-                  + title_bar_height);
+         /* A window fitted to the display keeps the fitted size */
+         if (settings->bools.video_window_fit_display)
+            g_win32->pos_dims             = VIDEO_SCALE_PACK(
+                  rect->right  - rect->left,
+                  rect->bottom - rect->top);
+         else
+            g_win32->pos_dims             = VIDEO_SCALE_PACK(
+                  window_position_width  + border_thickness * 2,
+                  window_position_height + border_thickness * 2
+                     + title_bar_height);
 
          if (     VIDEO_SCALE_W(g_win32->pos_dims) != 0
                && VIDEO_SCALE_H(g_win32->pos_dims) != 0)
