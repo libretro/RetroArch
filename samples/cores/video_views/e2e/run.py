@@ -1369,6 +1369,15 @@ SCREEN_FILTER_CASES = [
       'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
       'toggle': 1,
       'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+    # Video Shaders off, so the preset is not loaded: the Same as Game Top
+    # drawn stock in the user's Sharp, not Bilinear Filtering, which Bottom
+    # takes.
+    ('screens-shader-filter-off', 'noshader', [],
+     {'preset': 'linear', 'drivers': ('vulkan', 'glcore', 'gl'),
+      'opts': SCREEN_CHECKER,
+      'settings': dict(SCREEN_SMOOTH, video_shader_enable='false'),
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
     # NO_SHADER's Bottom in the user's Sharp beside the linear preset's
     # Top, Bilinear Filtering on: after a restart of the driver, still
     # unshaded and nearest.
@@ -4065,7 +4074,7 @@ def run_screen_shader_case(retroarch, root, driver, case):
             files = screen_linear_files(driver)
             extra['files'] = dict(extra.get('files', {}), **files)
             path = os.path.join(d, 'linear', SCREENS_PRESETS[driver])
-        settings['video_shader_enable'] = 'true'
+        settings.setdefault('video_shader_enable', 'true')
         extra['args'] = ('--set-shader=' + path,)
     extra['settings'] = settings
     extra['cmds'] = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
