@@ -1180,10 +1180,20 @@ static ui_application_t ui_application_cocoa = {
             VIDEO_POS_X(settings->uints.window_position_pos);
       contentRect.origin.y    =
             VIDEO_POS_Y(settings->uints.window_position_pos);
-      contentRect.size.width  =
-            VIDEO_SCALE_W(settings->uints.window_position_dims);
-      contentRect.size.height =
-            VIDEO_SCALE_H(settings->uints.window_position_dims);
+      /* A window fitted to the display keeps the fitted size; only
+       * its position is remembered */
+      if (settings->bools.video_window_fit_display)
+      {
+         contentRect.size.width  = VIDEO_SCALE_W(mode.dims);
+         contentRect.size.height = VIDEO_SCALE_H(mode.dims);
+      }
+      else
+      {
+         contentRect.size.width  =
+               VIDEO_SCALE_W(settings->uints.window_position_dims);
+         contentRect.size.height =
+               VIDEO_SCALE_H(settings->uints.window_position_dims);
+      }
       frame                   = [self.window frameRectForContentRect:contentRect];
       [self.window setFrame:frame display:YES];
    }

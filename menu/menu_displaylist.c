@@ -12800,15 +12800,6 @@ unsigned menu_displaylist_build_list(
             {
                switch (build_list[i].enum_idx)
                {
-#if (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)) ||  \
-    (defined(HAVE_COCOA) && !defined(HAVE_COCOATOUCH)) ||     \
-    defined(HAVE_SDL3) && !defined(WEBOS)
-                  case MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION:
-#else
-                  case MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE:
-#endif
-                     build_list[i].checked = !window_fit_display;
-                     break;
                   case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX:
                   case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
                      build_list[i].checked = window_fit_display;
