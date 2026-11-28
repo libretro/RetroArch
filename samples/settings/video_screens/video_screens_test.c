@@ -6879,7 +6879,9 @@ static void test_screens_core_default_bits(void)
    CHECK(video_driver_set_views(&map));
    CHECK(video_driver_screen_get(1, &got)
          == (  VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
-             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)));
+             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)
+             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER)
+             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER)));
    CHECK(string_is_equal(got.display, VIDEO_WINDOW_DISPLAY_OFF));
    CHECK(got.size == 50);
    CHECK(video_driver_screen_get(0, &got) == 0);
@@ -7350,6 +7352,184 @@ static void test_screen_prefs_inset_invalid(void)
       window_test_end();
       screens_test_core_done();
    }
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* The keys of Shader, Filter and Integer Scale in @conf, any screen */
+static unsigned screens_file_shader_keys(config_file_t *conf)
+{
+   static const unsigned prefs[3] = {
+      VIDEO_SCREEN_PREF_SHADER, VIDEO_SCREEN_PREF_FILTER,
+      VIDEO_SCREEN_PREF_INTEGER
+   };
+   char key[64];
+   unsigned i, p;
+   unsigned keys = 0;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      for (p = 0; p < 3; p++)
+      {
+         video_screen_prefs_key(i, prefs[p], key, sizeof(key));
+         if (config_get_entry(conf, key))
+            keys++;
+      }
+   return keys;
+}
+
+/* A views core's Shader, Filter and Integer Scale go to its own file
+ * only; with no views core they change nothing */
+static void test_screen_shader_keys(void)
+{
+   static settings_t kept;
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   settings_t *settings        = config_get_ptr();
+   const unsigned shader       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned filter       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   const unsigned integer      =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+   const unsigned size         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE);
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin("video_views shader", path, sizeof(path));
+   screens_test_core();
+   prefs->in_use = true;
+   memset(&values, 0, sizeof(values));
+   values.filter  = VIDEO_SCREEN_FILTER_SHARP;
+   values.integer = VIDEO_SCREEN_INTEGER_OFF;
+   values.shader  = VIDEO_SCREEN_SHADER_NONE;
+   values.size    = 40;
+   video_driver_screen_set(0, filter, &values);
+   video_driver_screen_set(1, integer, &values);
+   video_driver_screen_set(0, shader, &values);
+   video_driver_screen_set(2, size, &values);
+   CHECK(prefs->set[0] == (shader | filter));
+   CHECK(prefs->set[1] == integer && prefs->set[2] == size);
+   CHECK(config_save_video_screen_prefs("video_views shader", prefs));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 3);
+      CHECK(config_get_array(conf, "video_screen1_filter", text, sizeof(text))
+            && string_is_equal(text, "sharp"));
+      CHECK(config_get_array(conf, "video_screen2_integer", text, sizeof(text))
+            && string_is_equal(text, "false"));
+      CHECK(config_get_array(conf, "video_screen1_shader", text, sizeof(text))
+            && string_is_equal(text, "none"));
+      config_file_free(conf);
+   }
+   /* The global config has none, a views core's entries set or not */
+   settings->bools.config_save_minimal = false;
+   CHECK(config_save_file(saved_path));
+   conf = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 0);
+      config_file_free(conf);
+   }
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs("video_views shader", prefs));
+   CHECK(prefs->set[0] == (shader | filter));
+   CHECK(prefs->set[1] == integer && prefs->set[2] == size);
+   for (i = 3; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs->set[i]);
+   CHECK(prefs->values[0].filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(prefs->values[1].integer == VIDEO_SCREEN_INTEGER_OFF);
+   CHECK(!prefs->dirty);
+   /* Start clears them: none written */
+   video_driver_screen_set(0, shader | filter, NULL);
+   video_driver_screen_set(1, integer, NULL);
+   CHECK(prefs->dirty);
+   CHECK(config_save_video_screen_prefs("video_views shader", prefs));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 0);
+      CHECK(screens_file_keys(conf) == 1);
+      config_file_free(conf);
+   }
+   /* No global layer */
+   screens_test_core();
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   memcpy(&kept, settings, sizeof(kept));
+   video_driver_screen_set(0, shader | filter | integer, &values);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs->set[i]);
+   CHECK(!prefs->dirty);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   CHECK(!memcmp(&kept, settings, sizeof(kept)));
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* Junk is no entry: the core's hint or the global shows through, and
+ * the file stays as written */
+static void test_screen_shader_keys_junk(void)
+{
+   static const char junk[] =
+         "video_screen1_filter = \"blurry\"\n"
+         "video_screen1_integer = \"maybe\"\n"
+         "video_screen1_shader = \"\"\n";
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   settings_t *settings        = config_get_ptr();
+   const unsigned all          =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+   bool kept_smooth            = settings->bools.video_smooth;
+   bool kept_integer           = settings->bools.video_scale_integer;
+   video_screen_values_t got;
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   screens_file_begin("video_views junk", path, sizeof(path));
+   screens_file_write(path, junk);
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs("video_views junk", prefs));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs->set[i]);
+   CHECK(prefs->in_use && !prefs->dirty);
+   CHECK(screens_file_holds(path, junk));
+   settings->bools.video_smooth        = false;
+   settings->bools.video_scale_integer = true;
+   CHECK(video_driver_screen_get(0, &got) == 0);
+   CHECK(got.shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(got.filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(got.integer == VIDEO_SCREEN_INTEGER_ON);
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   CHECK(video_driver_screen_get(0, &got) == 0);
+   CHECK(got.filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   CHECK(got.integer == VIDEO_SCREEN_INTEGER_OFF);
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[0].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER
+                     | RETRO_VIDEO_SCREEN_FLAG_SHARP
+                     | RETRO_VIDEO_SCREEN_FLAG_INTEGER;
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_driver_screen_get(0, &got) == all);
+   CHECK(got.shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(got.filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(got.integer == VIDEO_SCREEN_INTEGER_ON);
+   video_driver_clear_views();
+   config_save_video_screen_prefs("video_views junk", prefs);
+   CHECK(screens_file_holds(path, junk));
+   settings->bools.video_smooth        = kept_smooth;
+   settings->bools.video_scale_integer = kept_integer;
+   screens_test_core_done();
    filestream_delete(path);
    screens_file_end();
 }
@@ -14406,6 +14586,8 @@ int main(int argc, char **argv)
       test_screen_prefs_saved_for_loaded_core();
       test_screen_prefs_inset_keys();
       test_screen_prefs_inset_invalid();
+      test_screen_shader_keys();
+      test_screen_shader_keys_junk();
       test_config_inset_globals();
    }
    test_window_layout();

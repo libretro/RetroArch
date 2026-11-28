@@ -49,7 +49,31 @@ enum video_screen_pref
    VIDEO_SCREEN_PREF_CORNER,
    VIDEO_SCREEN_PREF_SIZE,
    VIDEO_SCREEN_PREF_OPACITY,
+   VIDEO_SCREEN_PREF_SHADER,
+   VIDEO_SCREEN_PREF_FILTER,
+   VIDEO_SCREEN_PREF_INTEGER,
    VIDEO_SCREEN_PREF_COUNT
+};
+
+enum video_screen_shader
+{
+   VIDEO_SCREEN_SHADER_GAME = 0,
+   VIDEO_SCREEN_SHADER_NONE
+};
+
+/* Auto is never stored: setting it clears the entry */
+enum video_screen_filter
+{
+   VIDEO_SCREEN_FILTER_AUTO = 0,
+   VIDEO_SCREEN_FILTER_SMOOTH,
+   VIDEO_SCREEN_FILTER_SHARP
+};
+
+enum video_screen_integer
+{
+   VIDEO_SCREEN_INTEGER_AUTO = 0,
+   VIDEO_SCREEN_INTEGER_ON,
+   VIDEO_SCREEN_INTEGER_OFF
 };
 
 #define VIDEO_SCREEN_PREF_BIT(p)   (1u << (p))
@@ -76,6 +100,9 @@ typedef struct video_screen_values
    char display[VIDEO_WINDOW_DISPLAY_NAME_SIZE]; /* "" Auto, "off", "main", a key */
    bool window_fullscreen;
    bool window_pos_set;
+   unsigned char shader;   /* VIDEO_SCREEN_SHADER_ */
+   unsigned char filter;   /* VIDEO_SCREEN_FILTER_; resolved: never AUTO */
+   unsigned char integer;  /* VIDEO_SCREEN_INTEGER_; resolved: never AUTO */
 } video_screen_values_t;
 
 /* The running core's choices: only what the user set */
@@ -93,9 +120,11 @@ typedef struct video_screen_prefs
  * default from @screens, else @global. The core's defaults: Display
  * Off for show HIDDEN and the Over value of its base for OVER; Corner,
  * Size and Opacity its non-zero anchor, size and opacity, the last two
- * as rounded percents. A LAYER's Display is "" unless it is Off, and
- * its show gives no default. Returns the VIDEO_SCREEN_PREF_BIT()s whose
- * value is the core's default. @prefs and @screens may be NULL. */
+ * as rounded percents; Shader None for NO_SHADER, Filter Sharp for
+ * SHARP and Integer Scale On for INTEGER. A LAYER's Display is "" unless
+ * it is Off, and its show gives no default. Returns the
+ * VIDEO_SCREEN_PREF_BIT()s whose value is the core's default. @prefs and
+ * @screens may be NULL. */
 unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
       const video_views_screens_t *screens,
       const video_screen_values_t *global, unsigned screen,
@@ -121,7 +150,8 @@ void video_screen_prefs_arrange(const video_screen_values_t *resolved,
       bool images, bool turned, video_views_map_t *map);
 
 /* Takes @bits of @values for @screen, marking them set; NULL @values
- * clears those entries. dirty only when something changed. */
+ * clears those entries, as an Auto Filter or Integer Scale clears its
+ * own. dirty only when something changed. */
 void video_screen_prefs_set(video_screen_prefs_t *prefs, unsigned screen,
       unsigned bits, const video_screen_values_t *values);
 

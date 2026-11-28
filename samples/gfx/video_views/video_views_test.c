@@ -3466,6 +3466,94 @@ static void test_prefs_resolve_fields(void)
    CHECK(!out.xr.visible && out.xr.scale == 2.0f);
 }
 
+/* Shader: the user's, else None for NO_SHADER, else Same as Game */
+static void test_resolve_shader(void)
+{
+   video_screen_prefs_t prefs;
+   video_views_screens_t scr;
+   video_screen_values_t global, mine, out;
+
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&scr, 0, sizeof(scr));
+   t_prefs_values(&global);
+   t_prefs_values(&mine);
+   scr.count = 2;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_GAME);
+   scr.screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out)
+         == T_PREF(SHADER));
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_NONE);
+   mine.shader = VIDEO_SCREEN_SHADER_GAME;
+   video_screen_prefs_set(&prefs, 1, T_PREF(SHADER), &mine);
+   CHECK(prefs.set[1] == T_PREF(SHADER));
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_GAME);
+   scr.screens[1].flags = 0;
+   mine.shader          = VIDEO_SCREEN_SHADER_NONE;
+   video_screen_prefs_set(&prefs, 1, T_PREF(SHADER), &mine);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_NONE);
+}
+
+/* Filter: the user's, else Sharp for SHARP, else the global */
+static void test_resolve_filter(void)
+{
+   video_screen_prefs_t prefs;
+   video_views_screens_t scr;
+   video_screen_values_t global, mine, out;
+
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&scr, 0, sizeof(scr));
+   t_prefs_values(&global);
+   t_prefs_values(&mine);
+   global.filter = VIDEO_SCREEN_FILTER_SMOOTH;
+   scr.count     = 2;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   scr.screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_SHARP;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out)
+         == T_PREF(FILTER));
+   CHECK(out.filter == VIDEO_SCREEN_FILTER_SHARP);
+   mine.filter = VIDEO_SCREEN_FILTER_SMOOTH;
+   video_screen_prefs_set(&prefs, 1, T_PREF(FILTER), &mine);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   memset(&prefs, 0, sizeof(prefs));
+   scr.screens[1].flags = 0;
+   global.filter        = VIDEO_SCREEN_FILTER_SHARP;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.filter == VIDEO_SCREEN_FILTER_SHARP);
+}
+
+/* Integer Scale: the user's, else On for INTEGER, else the global */
+static void test_resolve_integer(void)
+{
+   video_screen_prefs_t prefs;
+   video_views_screens_t scr;
+   video_screen_values_t global, mine, out;
+
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&scr, 0, sizeof(scr));
+   t_prefs_values(&global);
+   t_prefs_values(&mine);
+   global.integer       = VIDEO_SCREEN_INTEGER_OFF;
+   scr.count            = 2;
+   scr.screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_INTEGER;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out)
+         == T_PREF(INTEGER));
+   CHECK(out.integer == VIDEO_SCREEN_INTEGER_ON);
+   mine.integer = VIDEO_SCREEN_INTEGER_OFF;
+   video_screen_prefs_set(&prefs, 1, T_PREF(INTEGER), &mine);
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.integer == VIDEO_SCREEN_INTEGER_OFF);
+   memset(&prefs, 0, sizeof(prefs));
+   scr.screens[1].flags = 0;
+   global.integer       = VIDEO_SCREEN_INTEGER_ON;
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.integer == VIDEO_SCREEN_INTEGER_ON);
+}
+
 /* The arrange step's inputs: the core's screens, the user's store for
  * this core and the global values, resolved as the frame resolves them */
 typedef struct
@@ -3625,13 +3713,81 @@ static void test_prefs_set(void)
    CHECK(prefs.dirty && prefs.set[2] == T_PREF(WINDOW_FULLSCREEN));
 }
 
+/* Shader, Filter and Integer Scale entries; Auto is no entry */
+static void test_prefs_set_new_bits(void)
+{
+   static const unsigned bits[3] = {
+      T_PREF(SHADER), T_PREF(FILTER), T_PREF(INTEGER)
+   };
+   static const char *const keys[3] = {
+      "video_screen2_shader", "video_screen2_filter", "video_screen2_integer"
+   };
+   video_screen_prefs_t prefs;
+   video_screen_values_t v;
+   char key[64];
+   unsigned i;
+
+   memset(&prefs, 0, sizeof(prefs));
+   t_prefs_values(&v);
+   v.shader  = VIDEO_SCREEN_SHADER_NONE;
+   v.filter  = VIDEO_SCREEN_FILTER_SHARP;
+   v.integer = VIDEO_SCREEN_INTEGER_OFF;
+   for (i = 0; i < 3; i++)
+   {
+      prefs.dirty = false;
+      video_screen_prefs_set(&prefs, 1, bits[i], &v);
+      CHECK(prefs.dirty && (prefs.set[1] & bits[i]));
+      prefs.dirty = false;
+      video_screen_prefs_set(&prefs, 1, bits[i], &v);
+      CHECK(!prefs.dirty);
+   }
+   CHECK(prefs.set[1] == (bits[0] | bits[1] | bits[2]));
+   CHECK(prefs.values[1].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(prefs.values[1].filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(prefs.values[1].integer == VIDEO_SCREEN_INTEGER_OFF);
+   v.shader  = VIDEO_SCREEN_SHADER_GAME;
+   v.filter  = VIDEO_SCREEN_FILTER_SMOOTH;
+   v.integer = VIDEO_SCREEN_INTEGER_ON;
+   for (i = 0; i < 3; i++)
+   {
+      prefs.dirty = false;
+      video_screen_prefs_set(&prefs, 1, bits[i], &v);
+      CHECK(prefs.dirty);
+   }
+   CHECK(prefs.values[1].shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(prefs.values[1].filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   CHECK(prefs.values[1].integer == VIDEO_SCREEN_INTEGER_ON);
+   /* Auto clears its entry and takes the others */
+   v.filter    = VIDEO_SCREEN_FILTER_AUTO;
+   v.integer   = VIDEO_SCREEN_INTEGER_OFF;
+   prefs.dirty = false;
+   video_screen_prefs_set(&prefs, 1, bits[1] | bits[2], &v);
+   CHECK(prefs.dirty && prefs.set[1] == (bits[0] | bits[2]));
+   CHECK(prefs.values[1].integer == VIDEO_SCREEN_INTEGER_OFF);
+   v.integer   = VIDEO_SCREEN_INTEGER_AUTO;
+   prefs.dirty = false;
+   video_screen_prefs_set(&prefs, 1, bits[2], &v);
+   CHECK(prefs.dirty && prefs.set[1] == bits[0]);
+   prefs.dirty = false;
+   video_screen_prefs_set(&prefs, 1, bits[1] | bits[2], &v);
+   CHECK(!prefs.dirty && prefs.set[1] == bits[0]);
+   video_screen_prefs_set(&prefs, 1, bits[0], NULL);
+   CHECK(prefs.dirty && !prefs.set[1]);
+   for (i = 0; i < 3; i++)
+   {
+      video_screen_prefs_key(1, VIDEO_SCREEN_PREF_SHADER + i, key,
+            sizeof(key));
+      CHECK(!strcmp(key, keys[i]));
+   }
+}
+
 static void test_prefs_key(void)
 {
    static const char *const suffix[VIDEO_SCREEN_PREF_COUNT] = {
       "display", "window_fullscreen", "window_x", "window_y",
       "window_width", "window_height", "window_pos_set", "xr_x", "xr_y",
       "xr_z", "xr_yaw", "xr_pitch", "xr_roll", "xr_scale", "xr_visible",
-      "corner", "size", "opacity"
+      "corner", "size", "opacity", "shader", "filter", "integer"
    };
    char key[64], want[64];
    unsigned p;
@@ -5456,8 +5612,12 @@ int main(void)
    test_prefs_resolve_over();
    test_prefs_over_value();
    test_prefs_resolve_fields();
+   test_resolve_shader();
+   test_resolve_filter();
+   test_resolve_integer();
    test_arrange_masks();
    test_prefs_set();
+   test_prefs_set_new_bits();
    test_prefs_key();
    test_arrange_core_over();
    test_arrange_user_values();

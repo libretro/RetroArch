@@ -39,7 +39,10 @@ static const char *const video_screen_prefs_names[VIDEO_SCREEN_PREF_COUNT] = {
    "xr_visible",
    "corner",
    "size",
-   "opacity"
+   "opacity",
+   "shader",
+   "filter",
+   "integer"
 };
 
 /* A non-zero share as a percent, at least 1, at most 100 */
@@ -139,6 +142,18 @@ static bool video_screen_prefs_take(video_screen_values_t *to,
          changed = to->opacity != from->opacity;
          to->opacity = from->opacity;
          break;
+      case VIDEO_SCREEN_PREF_SHADER:
+         changed = to->shader != from->shader;
+         to->shader = from->shader;
+         break;
+      case VIDEO_SCREEN_PREF_FILTER:
+         changed = to->filter != from->filter;
+         to->filter = from->filter;
+         break;
+      case VIDEO_SCREEN_PREF_INTEGER:
+         changed = to->integer != from->integer;
+         to->integer = from->integer;
+         break;
       default:
          break;
    }
@@ -206,6 +221,24 @@ unsigned video_screen_prefs_resolve(const video_screen_prefs_t *prefs,
    {
       out->opacity = video_screen_prefs_percent(core->opacity);
       defaults    |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY);
+   }
+   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER))
+         && (core->flags & RETRO_VIDEO_SCREEN_FLAG_NO_SHADER))
+   {
+      out->shader = VIDEO_SCREEN_SHADER_NONE;
+      defaults   |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   }
+   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER))
+         && (core->flags & RETRO_VIDEO_SCREEN_FLAG_SHARP))
+   {
+      out->filter = VIDEO_SCREEN_FILTER_SHARP;
+      defaults   |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   }
+   if (     !(set & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER))
+         && (core->flags & RETRO_VIDEO_SCREEN_FLAG_INTEGER))
+   {
+      out->integer = VIDEO_SCREEN_INTEGER_ON;
+      defaults    |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
    }
    return defaults;
 }
@@ -416,25 +449,31 @@ void video_screen_prefs_set(video_screen_prefs_t *prefs, unsigned screen,
 {
    unsigned p, was;
    bool changed;
+   unsigned cleared = 0;
 
    if (!prefs || screen >= RETRO_VIDEO_VIEWS_MAX)
       return;
    bits &= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_COUNT) - 1;
-   was   = prefs->set[screen];
    if (!values)
-   {
-      changed            = (was & bits) != 0;
-      prefs->set[screen] = was & ~bits;
-   }
+      cleared = bits;
    else
    {
-      changed            = (bits & ~was) != 0;
+      if (values->filter == VIDEO_SCREEN_FILTER_AUTO)
+         cleared |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+      if (values->integer == VIDEO_SCREEN_INTEGER_AUTO)
+         cleared |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+      cleared &= bits;
+   }
+   bits   &= ~cleared;
+   was     = prefs->set[screen];
+   changed = (was & cleared) != 0 || (bits & ~was) != 0;
+   was    &= ~cleared;
+   if (values)
       for (p = 0; p < VIDEO_SCREEN_PREF_COUNT; p++)
          if (   (bits & VIDEO_SCREEN_PREF_BIT(p))
              && video_screen_prefs_take(&prefs->values[screen], values, p))
             changed = true;
-      prefs->set[screen] = was | bits;
-   }
+   prefs->set[screen] = was | bits;
    if (changed)
       prefs->dirty = true;
 }
