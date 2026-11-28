@@ -6241,10 +6241,10 @@ static bool metal_views_retire(metal_views_t *vs, metal_views_texture_t *t);
 #define VV_FN(name)                     metal_vv_##name
 #define VV_DRV                          metal_views_t
 #define VV_CHAIN                        metal_view_chain_t
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct metal_views_draw
-#define VV_DIRECT(p, d, v, r, c)        metal_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     metal_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       metal_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               metal_views_alpha(p, d, a)
 #define VV_FILL(p, d, c, a)             metal_views_fill(p, d, c, a)
@@ -6640,7 +6640,8 @@ static bool metal_views_whole(const metal_views_t *vs,
 static bool metal_views_setup(metal_views_t *vs,
       const video_frame_info_t *video_info, const void *frame,
       unsigned frame_dims, bool *blend, bool *direct,
-      metal_view_chain_t **chains, video_views_rect_t *rects)
+      metal_view_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    bool views;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -6665,7 +6666,8 @@ static bool metal_views_setup(metal_views_t *vs,
    views = views
       && metal_vv_pick_chains(vs, &vs->chains, &video_info->views, layout,
             stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend  = views && *blend;
    *direct = views && stock;
    if (*direct && !vs->direct_seen)
@@ -6684,8 +6686,8 @@ static bool metal_views_setup(metal_views_t *vs,
  * which runs before the frame's. */
 static void metal_views_render(metal_views_t *vs,
       const video_frame_info_t *video_info, metal_view_chain_t **chains,
-      const video_views_rect_t *rects, bool blend, bool direct, bool fresh,
-      bool smooth)
+      const video_views_picks_t *picks, const video_views_rect_t *rects,
+      bool blend, bool direct, bool fresh, bool smooth)
 {
    unsigned i;
    unsigned dims;
@@ -6737,7 +6739,8 @@ static void metal_views_render(metal_views_t *vs,
    [rce setFragmentTexture:src atIndex:0];
    [rce setFragmentSamplerState:d.sampler atIndex:0];
    metal_vv_draw_placements(vs, &d, layout, chains,
-         blend || !layout->offscreen, dims, direct);
+         blend || !layout->offscreen, dims, picks,
+         direct ? picks->stocked : 0);
 
    if (blend)
    {
@@ -7331,6 +7334,7 @@ static void metal_views_render(metal_views_t *vs,
       bool hdrOn           = _context.hdrEnabled;
       metal_view_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
       video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+      video_views_picks_t view_picks;
       bool views;
       bool views_blend     = false;
       bool views_direct    = false;
@@ -7406,7 +7410,8 @@ static void metal_views_render(metal_views_t *vs,
          CGSize size = _frameView.size;
          views = metal_views_setup(&_views, video_info, frame,
                VIDEO_SCALE_PACK((unsigned)size.width, (unsigned)size.height),
-               &views_blend, &views_direct, view_chains, view_rects);
+               &views_blend, &views_direct, view_chains, view_rects,
+               &view_picks);
       }
       /* Drawn any other way, the frame is written now */
       if (!views || views_direct)
@@ -7439,8 +7444,8 @@ static void metal_views_render(metal_views_t *vs,
       if (views)
       {
          [_frameView prepareFrame];
-         metal_views_render(&_views, video_info, view_chains, view_rects,
-               views_blend, views_direct, frame && width && height,
+         metal_views_render(&_views, video_info, view_chains, &view_picks,
+               view_rects, views_blend, views_direct, frame && width && height,
                _frameView.filter != RTextureFilterNearest);
          [_frameView dropFrame];
       }

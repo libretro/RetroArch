@@ -7428,10 +7428,10 @@ static bool d3d11_views_retire(d3d11_video_t *d3d11, d3d11_texture_t *t);
 #define VV_FN(name)                     d3d11_vv_##name
 #define VV_DRV                          d3d11_video_t
 #define VV_CHAIN                        d3d11_chain_t
-#define VV_CREATE_STOCK(drv)            ((void*)&(drv)->chain)
+#define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->chain)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d11_views_draw
-#define VV_DIRECT(p, d, v, r, c)        d3d11_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d11_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       d3d11_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               d3d11_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d11_views_fill(p, d, c, a)
@@ -8109,7 +8109,7 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
 static bool d3d11_views_setup(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, const void *frame,
       bool *blend, bool *direct, bool *in_place, d3d11_chain_t **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
    unsigned i;
    bool views;
@@ -8140,7 +8140,8 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
    views = views
       && d3d11_vv_pick_chains(d3d11, &d3d11->views.chains,
             &video_info->views, layout, stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend    = views && *blend;
    *direct   = views && stock;
    /* A preset keeping no history whose passes all read the frame where
@@ -8170,6 +8171,7 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
  * read it @in_place. */
 static void d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, d3d11_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D11RenderTargetView rtv,
       D3D11ShaderResourceView src, bool blend, bool direct, bool in_place,
       bool fresh, const void *sw, unsigned pitch, uint64_t frame_count,
@@ -8213,7 +8215,8 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    d.src_dims   = d3d11->views.src_dims;
    d3d11_vv_draw_placements(d3d11, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : video_info->dims, direct);
+         blend ? layout->canvas_dims : video_info->dims, picks,
+         direct ? picks->stocked : 0);
    ctx->lpVtbl->RSSetState(ctx, d3d11->scissor_disabled);
 
    if (blend)
@@ -8472,6 +8475,7 @@ static bool d3d11_gfx_frame_body(
    bool overlay_behind_menu       = video_info->overlay_behind_menu;
    d3d11_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
    bool views_direct              = false;
@@ -8926,7 +8930,8 @@ static bool d3d11_gfx_frame_body(
    }
 
    views = d3d11_views_setup(d3d11, video_info, frame, &views_blend,
-         &views_direct, &views_in_place, view_chains, view_rects);
+         &views_direct, &views_in_place, view_chains, view_rects,
+         &view_picks);
    /* Views through a preset have theirs written straight in
     * (d3d11_views_chain_frame); otherwise a software frame is drawn from
     * where it was written, by the stock chain or a preset that reads it
@@ -9149,7 +9154,8 @@ static bool d3d11_gfx_frame_body(
 #endif /* D3D11_ROLLING_SCANLINE_SIMULATION */
 
    if (views)
-      d3d11_views_render(d3d11, video_info, view_chains, view_rects, rtv,
+      d3d11_views_render(d3d11, video_info, view_chains, &view_picks,
+            view_rects, rtv,
             d3d11->hw_direct.view ? d3d11->hw_direct.view
             : d3d11->chain.history[0].view, views_blend, views_direct,
             views_in_place, frame != NULL, sw_pending ? frame : NULL, pitch,

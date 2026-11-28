@@ -5926,10 +5926,10 @@ static void gl2_views_alpha(unsigned alpha)
 #define VV_FN(name)                     gl2_vv_##name
 #define VV_DRV                          gl2_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct gl2_views_draw
-#define VV_DIRECT(p, d, v, r, c)        gl2_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     gl2_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       gl2_views_draw_pass(p, d, r, c)
 #define VV_ALPHA(p, d, a)               gl2_views_alpha(a)
 #define VV_FILL(p, d, c, a)             gl2_views_fill(p, d, c, a)
@@ -6835,7 +6835,7 @@ static void gl2_views_preset_view(gl2_t *gl,
  * or not, is drawn whole. */
 static bool gl2_views_setup(gl2_t *gl, const video_frame_info_t *video_info,
       const void *frame, bool *blend, bool *direct, bool *fallback,
-      void **chains, video_views_rect_t *rects)
+      void **chains, video_views_rect_t *rects, video_views_picks_t *picks)
 {
    unsigned i;
    bool views, whole;
@@ -6863,7 +6863,8 @@ static bool gl2_views_setup(gl2_t *gl, const video_frame_info_t *video_info,
    views = views
       && gl2_vv_pick_chains(gl, &gl->views.chains, &video_info->views,
             layout, stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend    = views && *blend;
    *direct   = views && stock;
    *fallback = video_info->views.num_views ? !views : whole;
@@ -6917,6 +6918,7 @@ static void gl2_views_render(gl2_t *gl,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const struct gl2_views_fbo *canvas, void *const *chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, bool blend, bool direct,
       bool fresh, const void *sw, unsigned pitch, bool use_rgba,
       unsigned frame_count)
@@ -6951,7 +6953,8 @@ static void gl2_views_render(gl2_t *gl,
    {
       glBindTexture(GL_TEXTURE_2D, gl->tex_info.tex);
       gl2_vv_draw_placements(gl, &d, layout, chains,
-            blend || !layout->offscreen, target_dims, true, blend);
+            blend || !layout->offscreen, target_dims, picks, picks->stocked,
+            blend);
    }
    else
    {
@@ -6991,7 +6994,7 @@ static void gl2_views_render(gl2_t *gl,
                one[j] = NULL;
             d.fill = true;
             gl2_vv_draw_placements(gl, &d, layout, one,
-                  blend || !layout->offscreen, target_dims, false, blend);
+                  blend || !layout->offscreen, target_dims, picks, 0, blend);
             d.fill = false;
             continue;
          }
@@ -7006,7 +7009,7 @@ static void gl2_views_render(gl2_t *gl,
                one[j] = NULL;
             d.images = 1u << i;
             gl2_vv_draw_placements(gl, &d, layout, one,
-                  blend || !layout->offscreen, target_dims, false, blend);
+                  blend || !layout->offscreen, target_dims, picks, 0, blend);
             d.images = 0;
             continue;
          }
@@ -7048,7 +7051,7 @@ static void gl2_views_render(gl2_t *gl,
          for (j = 0; j < RETRO_VIDEO_VIEWS_MAX; j++)
             one[j] = (j == i) ? chains[i] : NULL;
          gl2_vv_draw_placements(gl, &d, layout, one,
-               blend || !layout->offscreen, target_dims, false, blend);
+               blend || !layout->offscreen, target_dims, picks, 0, blend);
 #ifdef HAVE_GLSL
          if (gl->views.in_place_tex)
          {
@@ -7551,6 +7554,7 @@ static bool gl2_window_draw(gl2_t *gl,
 {
    void *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    bool blend                         = false;
    const video_windows_frame_t *f     = video_info->windows;
    const gfx_ctx_window_driver_t *ctx = gl->ctx_driver->windows;
@@ -7579,7 +7583,7 @@ static bool gl2_window_draw(gl2_t *gl,
          gl2_vv_target_drop(gl, &win->canvas_target, &win->canvas);
       screens = gl2_vv_pick_chains(gl, &gl->views.chains,
             &video_info->views, layout, stock, blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects);
+            blend ? layout->canvas_dims : dims, chains, rects, &picks);
    }
    if (!screens)
    {
@@ -7603,7 +7607,7 @@ static bool gl2_window_draw(gl2_t *gl,
       if (!stock)
          gl2_windows_fit_chain(gl, video_info, chains, rects);
       gl2_views_render(gl, video_info, layout, dims, &win->canvas, chains,
-            rects, blend, stock, new_frame, NULL, 0, false,
+            &picks, rects, blend, stock, new_frame, NULL, 0, false,
             gl->windows.frame_count);
    }
    else
@@ -7858,6 +7862,7 @@ static bool gl2_frame(void *data, const void *frame,
 #ifdef GL2_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                          = false;
    bool views_blend                    = false;
    bool views_direct                   = false;
@@ -8098,7 +8103,8 @@ static bool gl2_frame(void *data, const void *frame,
 #ifdef GL2_VIEWS
    gl->views.written = 0;
    views = gl2_views_setup(gl, video_info, frame, &views_blend,
-         &views_direct, &views_fallback, view_chains, view_rects);
+         &views_direct, &views_fallback, view_chains, view_rects,
+         &view_picks);
    /* Views through the preset have theirs written straight in; drawn
     * any other way the frame is written now. */
    if (views_sw && (!views || views_direct))
@@ -8126,9 +8132,9 @@ static bool gl2_frame(void *data, const void *frame,
    gl2_views_publish(gl);
    if (views)
       gl2_views_render(gl, video_info, &video_info->views_layout,
-            video_info->dims, &gl->views.canvas, view_chains, view_rects,
-            views_blend, views_direct, frame != NULL, views_sw, pitch,
-            use_rgba, (unsigned)frame_count);
+            video_info->dims, &gl->views.canvas, view_chains, &view_picks,
+            view_rects, views_blend, views_direct, frame != NULL, views_sw,
+            pitch, use_rgba, (unsigned)frame_count);
    else
 #endif
    {

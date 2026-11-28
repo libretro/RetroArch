@@ -87,10 +87,10 @@ static bool D3D9V_FN(views_target_retire)(d3d9_video_t *d3d,
 #define VV_FN(name)                     D3D9V_FN(vv_##name)
 #define VV_DRV                          d3d9_video_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d9_views_draw
-#define VV_DIRECT(p, d, v, r, c)        D3D9V_FN(views_draw_direct)(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     D3D9V_FN(views_draw_direct)(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       D3D9V_PASS(p, d, f, r, c, a)
 #define VV_ALPHA(p, d, a)               D3D9V_FN(views_alpha)(p, a)
 #define VV_FILL(p, d, c, a)             D3D9V_FN(views_fill)(p, d, c)
@@ -353,7 +353,7 @@ static void D3D9V_FN(views_draw_direct)(d3d9_video_t *d3d,
 static bool D3D9V_FN(views_setup)(d3d9_video_t *d3d,
       video_frame_info_t *video_info, const char *msg, bool menu,
       bool *blend, bool *direct, bool *fallback, void **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
    bool views, per_eye, ui, whole;
    bool stock = !D3D9V_FN(views_preset)(d3d);
@@ -388,7 +388,8 @@ static bool D3D9V_FN(views_setup)(d3d9_video_t *d3d,
    views = views
       && D3D9V_FN(vv_pick_chains)(d3d, &d3d->views.chains,
             &video_info->views, layout, stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend  = views && *blend;
    *direct = views && stock;
    /* Without a map, what one would get */
@@ -492,8 +493,8 @@ static void D3D9V_FN(views_fill)(d3d9_video_t *d3d,
  * each straight from the frame, else through its chain. Leaves the
  * driver's shaders to be bound again. */
 static void D3D9V_FN(views_render)(d3d9_video_t *d3d,
-      struct d3d9_views_draw *d, void **chains, bool blend,
-      bool direct)
+      struct d3d9_views_draw *d, void **chains,
+      const video_views_picks_t *picks, bool blend, bool direct)
 {
    video_views_rect_t whole;
    LPDIRECT3DSURFACE9 back            = NULL;
@@ -527,7 +528,8 @@ static void D3D9V_FN(views_render)(d3d9_video_t *d3d,
       D3D9V_FN(views_sample)(d3d, d->tex, d->filter);
    }
    D3D9V_FN(vv_draw_placements)(d3d, d, layout, chains,
-         blend || !layout->offscreen, dims, direct);
+         blend || !layout->offscreen, dims, picks,
+         direct ? picks->stocked : 0);
    if (direct)
       IDirect3DDevice9_EndScene(d3d->dev);
 
