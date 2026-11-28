@@ -5027,16 +5027,18 @@ static size_t setting_get_string_representation_video_screen_inset(
    return strlcpy(s, text, len);
 }
 
-/* The Filter and Integer Scale rows step these, read before each
- * action from what RetroArch uses for each screen */
-static unsigned setting_video_screen_draw_value[2][RETRO_VIDEO_VIEWS_MAX];
+/* The Shader, Filter and Integer Scale rows step these, read before
+ * each action from what RetroArch uses for each screen */
+static unsigned setting_video_screen_draw_value[3][RETRO_VIDEO_VIEWS_MAX];
 
 static unsigned setting_video_screen_draw_pref(
       const rarch_setting_t *setting)
 {
    if (setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER)
       return VIDEO_SCREEN_PREF_INTEGER;
-   return VIDEO_SCREEN_PREF_FILTER;
+   if (setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER)
+      return VIDEO_SCREEN_PREF_FILTER;
+   return VIDEO_SCREEN_PREF_SHADER;
 }
 
 static unsigned char *setting_video_screen_draw_member(
@@ -5044,14 +5046,18 @@ static unsigned char *setting_video_screen_draw_member(
 {
    if (pref == VIDEO_SCREEN_PREF_INTEGER)
       return &values->integer;
-   return &values->filter;
+   if (pref == VIDEO_SCREEN_PREF_FILTER)
+      return &values->filter;
+   return &values->shader;
 }
 
 static unsigned setting_video_screen_draw_last(unsigned pref)
 {
    if (pref == VIDEO_SCREEN_PREF_INTEGER)
       return VIDEO_SCREEN_INTEGER_OFF;
-   return VIDEO_SCREEN_FILTER_SHARP;
+   if (pref == VIDEO_SCREEN_PREF_FILTER)
+      return VIDEO_SCREEN_FILTER_SHARP;
+   return VIDEO_SCREEN_SHADER_NONE;
 }
 
 static void setting_video_screen_draw_read(rarch_setting_t *setting)
@@ -5063,12 +5069,14 @@ static void setting_video_screen_draw_read(rarch_setting_t *setting)
             setting_video_screen_draw_pref(setting));
 }
 
-/* Screen @s's Filter and Integer Scale rows, in the order appended */
+/* Screen @s's Shader, Filter and Integer Scale rows, in the order
+ * appended */
 static void setting_video_screen_draw_take(unsigned s,
       const video_screen_values_t *values)
 {
-   setting_video_screen_draw_value[0][s] = values->filter;
-   setting_video_screen_draw_value[1][s] = values->integer;
+   setting_video_screen_draw_value[0][s] = values->shader;
+   setting_video_screen_draw_value[1][s] = values->filter;
+   setting_video_screen_draw_value[2][s] = values->integer;
 }
 
 /* Auto clears this core's entry, so the row reads again what shows
@@ -5092,7 +5100,7 @@ static void setting_video_screen_draw_change(rarch_setting_t *setting)
 
 /* Auto, then the two values, round again; Auto is passed over while it
  * would show the value shown now, the core's or the global one, so a
- * step always moves */
+ * step always moves. Shader has no Auto: it goes to the other value. */
 static int setting_video_screen_draw_step(rarch_setting_t *setting,
       bool right)
 {
@@ -5105,6 +5113,12 @@ static int setting_video_screen_draw_step(rarch_setting_t *setting,
    pref = setting_video_screen_draw_pref(setting);
    last = setting_video_screen_draw_last(pref);
    v    = setting->value.target.unsigned_integer;
+   if (pref == VIDEO_SCREEN_PREF_SHADER)
+   {
+      *v = *v == VIDEO_SCREEN_SHADER_NONE
+         ? VIDEO_SCREEN_SHADER_GAME : VIDEO_SCREEN_SHADER_NONE;
+      return 0;
+   }
    if (right)
       *v = *v >= last ? 0 : *v + 1;
    else
@@ -5139,6 +5153,19 @@ static int setting_video_screen_draw_start(rarch_setting_t *setting)
    return 0;
 }
 
+/* The row's enum is the list's path */
+static int setting_action_ok_video_screen_shader(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   char enum_idx[16];
+   if (!setting)
+      return -1;
+   snprintf(enum_idx, sizeof(enum_idx), "%d", setting->enum_idx);
+   generic_action_ok_displaylist_push(enum_idx, NULL, NULL, 0, idx, 0,
+         ACTION_OK_DL_VIDEO_SCREEN_SHADER_LIST);
+   return 0;
+}
+
 /* What the screen is drawn with; the core's value is marked as its */
 static size_t setting_get_string_representation_video_screen_draw(
       rarch_setting_t *setting, char *s, size_t len)
@@ -5153,10 +5180,14 @@ static size_t setting_get_string_representation_video_screen_draw(
    if (pref == VIDEO_SCREEN_PREF_INTEGER)
       text = msg_hash_to_str(shown.values.integer == VIDEO_SCREEN_INTEGER_ON
             ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF);
-   else
+   else if (pref == VIDEO_SCREEN_PREF_FILTER)
       text = msg_hash_to_str(shown.values.filter == VIDEO_SCREEN_FILTER_SHARP
             ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SHARP
             : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH);
+   else
+      text = msg_hash_to_str(shown.values.shader == VIDEO_SCREEN_SHADER_NONE
+            ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
+            : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME);
    if (shown.defaults & VIDEO_SCREEN_PREF_BIT(pref))
       return snprintf(s, len, msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT), text);
@@ -18509,7 +18540,7 @@ static void settings_build_cheat_search(
 }
 
 /* Each screen's Display, then its Corner, Size and Opacity, then its
- * Filter and Integer Scale */
+ * Shader, Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       rarch_setting_group_info_t *group_info,
@@ -18532,6 +18563,9 @@ static void setting_append_list_video_screen_display(
         MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OPACITY }
    }, draws[] = {
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER_STR,
+        MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+        MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER },
@@ -18621,6 +18655,8 @@ static void setting_append_list_video_screen_display(
          SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_video_screen_draw)
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_draw_start)
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_draw)
+         if (draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER)
+            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_video_screen_shader)
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                (enum msg_hash_enums)(draws[r].row + screen));
       }

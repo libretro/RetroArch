@@ -672,6 +672,8 @@ static int action_get_title_dropdown_item(
                else if (
                         (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
                          && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
+                     || (   enum_idx - 2 >= MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER
+                         && enum_idx - 2 <= MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER_LAST)
                      || enum_idx - 2 == MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY)
                {
                   /* The row's own label */
@@ -1303,6 +1305,7 @@ int menu_cbs_init_bind_title(menu_file_list_cbs_t *cbs,
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_SPECIAL,                                  action_get_title_dropdown_item},
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_AUDIO_DEVICE,                             action_get_title_dropdown_item},
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_MIDI_DEVICE,                              action_get_title_dropdown_item},
+      {MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST,                                  action_get_title_dropdown_item},
 #ifdef HAVE_MICROPHONE
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_MICROPHONE_DEVICE,                        action_get_title_dropdown_item},
 #endif

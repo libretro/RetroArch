@@ -9385,12 +9385,14 @@ static unsigned menu_displaylist_video_screen_inset_rows(
    return count;
 }
 
-/* Game Screen @screen's Filter and Integer Scale, kept per core: while
- * a views core runs. A LAYER has no size of its own to scale. */
+/* Game Screen @screen's Shader, Filter and Integer Scale, kept per
+ * core: while a views core runs. A LAYER has no size of its own to
+ * scale. */
 static unsigned menu_displaylist_video_screen_draw_rows(
       file_list_t *list, settings_t *settings, unsigned screen)
 {
    static const enum msg_hash_enums rows[] = {
+      MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
       MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
       MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER
    };
@@ -9410,6 +9412,41 @@ static unsigned menu_displaylist_video_screen_draw_rows(
                (enum msg_hash_enums)(rows[i] + screen),
                PARSE_ONLY_UINT, false) == 0)
          count++;
+   }
+   return count;
+}
+
+/* The list a Shader row opens, @path its enum: Same as Game, then None,
+ * each entry carrying its value, the one the row shows checked */
+static unsigned menu_displaylist_video_screen_shader_list(
+      file_list_t *list, const char *path)
+{
+   video_screen_shown_t shown;
+   unsigned v;
+   unsigned count  = 0;
+   unsigned screen = (unsigned)string_to_unsigned(path)
+      - MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
+   if (screen >= RETRO_VIDEO_VIEWS_MAX)
+      return 0;
+   video_driver_screen_shown_read(screen, &shown);
+   for (v = VIDEO_SCREEN_SHADER_GAME; v <= VIDEO_SCREEN_SHADER_NONE; v++)
+   {
+      if (!menu_entries_append(list, msg_hash_to_str(
+                  v == VIDEO_SCREEN_SHADER_NONE
+                  ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
+                  : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME),
+               path, MENU_ENUM_LABEL_NO_ITEMS,
+               MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER, 0, v, NULL))
+         continue;
+      if (v == shown.values.shader)
+      {
+         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+            list->list[list->size - 1].actiondata;
+         if (cbs)
+            cbs->checked = true;
+         menu_state_get_ptr()->selection_ptr = list->size - 1;
+      }
+      count++;
    }
    return count;
 }
@@ -19526,6 +19563,19 @@ static bool menu_displaylist_ctl_internal(
                             | MD_FLAG_NEED_PUSH;
             }
 #endif
+            break;
+         case DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST:
+            menu_entries_clear(info->list);
+            count = menu_displaylist_video_screen_shader_list(info->list,
+                  info->path);
+            if (!count)
+               menu_entries_append(info->list,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+                     MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                     MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                     0, 0, 0, NULL);
+            info->flags |= MD_FLAG_NEED_REFRESH
+                         | MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_USER_BINDS_LIST:
             {

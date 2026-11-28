@@ -1119,6 +1119,14 @@ int generic_action_ok_displaylist_push(
          info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST;
          dl_type            = DISPLAYLIST_GENERIC;
          break;
+      case ACTION_OK_DL_VIDEO_SCREEN_SHADER_LIST:
+         info.type          = type;
+         info.directory_ptr = idx;
+         info_path          = path;
+         info_label         = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR;
+         info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST;
+         dl_type            = DISPLAYLIST_GENERIC;
+         break;
       case ACTION_OK_DL_MUSIC:
          if (path && *path)
             strlcpy(menu->scratch_buf, path, sizeof(menu->scratch_buf));
@@ -8544,6 +8552,24 @@ static int action_ok_push_dropdown_item_headset_refresh_rate(
    return action_cancel_pop_default(NULL, NULL, 0, 0);
 }
 
+/* @label is the Shader row's enum, @entry_idx the value picked: kept for
+ * the running core even where the core would give the same */
+static int action_ok_push_dropdown_item_video_screen_shader(
+      const char *path, const char *label, unsigned type, size_t idx,
+      size_t entry_idx)
+{
+   video_screen_values_t values;
+   unsigned screen = (unsigned)string_to_unsigned(label)
+      - MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
+   if (screen >= RETRO_VIDEO_VIEWS_MAX || entry_idx > VIDEO_SCREEN_SHADER_NONE)
+      return -1;
+   video_driver_screen_get(screen, &values);
+   values.shader = (unsigned char)entry_idx;
+   video_driver_screen_set(screen,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER), &values);
+   return action_cancel_pop_default(NULL, NULL, 0, 0);
+}
+
 static int action_ok_push_dropdown_item_playlist_default_core(
       const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
@@ -10956,6 +10982,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE:
             BIND_ACTION_OK(cbs, action_ok_push_dropdown_item_headset_refresh_rate);
+            break;
+         case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER:
+            BIND_ACTION_OK(cbs, action_ok_push_dropdown_item_video_screen_shader);
             break;
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS:
             BIND_ACTION_OK(cbs, action_ok_push_dropdown_item_video_shader_num_pass);
