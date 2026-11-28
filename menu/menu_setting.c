@@ -4933,8 +4933,8 @@ static void setting_video_screen_inset_change(rarch_setting_t *setting)
 
 /* Default, then the eight anchors or 10 % to 100 % in 5 % steps, round
  * again; a value between steps, as a core's can be, goes to the step
- * beside it. Default is passed over while it would show the value shown
- * now, the core's or the global one, so a step always moves. */
+ * beside it. Default is passed over while nothing is set: it would show
+ * the value shown now, the core's or the global one. */
 static int setting_video_screen_inset_step(rarch_setting_t *setting,
       bool right)
 {
@@ -5135,9 +5135,9 @@ static void setting_video_screen_draw_change(rarch_setting_t *setting)
    setting_video_screen_draw_read(setting);
 }
 
-/* Auto, then the two values, round again; Auto is passed over while it
- * would show the value shown now, the core's or the global one, so a
- * step always moves. Shader has no Auto: it goes to the other value. */
+/* Auto, then the two values, round again; Auto is passed over while
+ * nothing is set: it would show the value shown now, the core's or the
+ * global one. Shader has no Auto: it goes to the other value. */
 static int setting_video_screen_draw_step(rarch_setting_t *setting,
       bool right)
 {
