@@ -1227,6 +1227,79 @@ SCREENS_PRESET_HALF = ('screens-over-half-preset',
                        'screens-over-half-interlaced-preset')
 SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
                         'vulkan': SCREENS_PRESET_HALF}
+# A screen drawn without a shader (the core's NO_SHADER, the user's
+# "none") and a screen's Filter: on the drivers that draw them.
+SCREEN_NONE_DRIVERS = ()
+SCREEN_FILTER_DRIVERS = ()
+# Runs of pixels, (first x, last x + 1, y, colour, colour): across the
+# white marker's right edge in each screen as SCREENS_AIM_SETTINGS lays
+# them out, 3.125 pixels to a core pixel from (0, 180) and (800, 180),
+# and across each one's middle, which the checker pattern fills. Sampled
+# nearest a run has only its two colours; bilinear blends them.
+SCREEN_TOP_EDGE = (15, 35, 192, WHITE, GREEN)
+SCREEN_BOTTOM_EDGE = (815, 835, 192, WHITE, YELLOW)
+SCREEN_TOP_CHECKER = (380, 420, 480, BLACK, WHITE)
+SCREEN_BOTTOM_CHECKER = (1180, 1220, 480, BLACK, WHITE)
+SCREEN_CHECKER = {'video_views_test_pattern': 'checker'}
+SCREEN_SMOOTH = {'video_smooth': 'true'}
+# Entries as SCREENS_DRAW_CASES', with 'preset' True to draw through the
+# driver's SCREENS_PRESETS preset, whose passes sample nearest, or
+# 'linear' through it sampling linear; 'opts' added to the core's
+# options; 'hard' and 'blended' runs as above; and 'toggle' how many
+# times to toggle the shader before the screenshot.
+SCREEN_NONE_CASES = [
+    ('screens-shader-none', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
+    # The user's Same as Game beats NO_SHADER.
+    ('screens-shader-game-entry', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "game"\n'},
+      'hard': [SCREEN_TOP_EDGE, SCREEN_BOTTOM_EDGE]}),
+    # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
+    ('screens-shader-inset', 'noshader_inset', SCREENS_INSET_HALF,
+     {'preset': True, 'solid': SCREENS_INSET}),
+]
+SCREEN_FILTER_CASES = [
+    # No preset loaded: SHARP's Bottom nearest, Top bilinear.
+    ('screens-shader-filter', 'sharp_view', [],
+     {'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+    # The user's Smooth beats SHARP and Bilinear Filtering off.
+    ('screens-shader-filter-smooth', 'sharp_view', [],
+     {'opts': SCREEN_CHECKER, 'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen2_filter = "smooth"\n'},
+      'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+    # The user's Sharp on a Same as Game Top beside NO_SHADER's Bottom,
+    # Bilinear Filtering off: Top blended by the preset alone, also after
+    # the shader is toggled off and on again; toggled off with Bilinear
+    # Filtering on, Top drawn in its Filter and Bottom as before.
+    ('screens-shader-filter-game', 'noshader', [],
+     {'preset': 'linear', 'opts': SCREEN_CHECKER,
+      'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+    ('screens-shader-filter-toggle-back', 'noshader', [],
+     {'preset': 'linear', 'opts': SCREEN_CHECKER,
+      'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'toggle': 2,
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+    ('screens-shader-filter-toggle', 'noshader', [],
+     {'preset': 'linear', 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'toggle': 1,
+      'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+]
+# Drivers that read the shader toggle each frame: it rebuilds no chain
+# and logs nothing. The others log this once the toggle's chain is up,
+# or has failed.
+FAST_TOGGLE_DRIVERS = ('glcore', 'vulkan', 'd3d11', 'd3d12')
+SHADER_APPLIED_RE = re.compile(r'\[Shaders\] (?:Applying shader: '
+                               r'|Deferred load complete: '
+                               r'|Deferred shader load failed\.)')
+# Their views ignore the toggle: no case left toggled off.
+SCREEN_NO_TOGGLE_DRIVERS = ('d3d9_hlsl', 'd3d10')
 # What the frontend makes of show, state, the user's setting and the
 # core's file: on SCREENS_DRIVERS. Each file a case starts with must be
 # the same after it. Entries as SCREENS_DRAW_CASES'.
@@ -2117,6 +2190,19 @@ def statuses(d):
     return found
 
 
+def wait_matched(p, d, regex, count, timeout=20):
+    """Until the logs hold count lines regex matches, and the frames
+    after the last are drawn; at most timeout seconds. Whether they
+    came."""
+    deadline = time.monotonic() + timeout
+    while p.poll() is None and time.monotonic() < deadline:
+        if len(regex.findall(log_text(d))) >= count:
+            time.sleep(SETTLE)
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def wait_logged(p, d, line, timeout=20):
     """Until the logs hold line, and the frames after it are drawn; at
     most timeout seconds."""
@@ -2911,7 +2997,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              window=(), surface=None, window_white=203.0, monitors=None,
              flips=(), shown=(), moves=(), until=None, aim=(), aimed=None,
              files=None, screens=None, screenshot=True, window_shots=False,
-             window_title=SCREEN2_WINDOW):
+             window_title=SCREEN2_WINDOW, cmds=()):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -2939,7 +3025,9 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     is the SCREENS bit every status must have. screenshot False takes
     none: the statuses alone are checked. window_shots True takes the
     screens' own windows on Xvfb as screen_window_shots() does, before
-    the screenshot."""
+    the screenshot. cmds, commands, are sent once it has settled, a
+    SHADER_TOGGLE waited on until SHADER_APPLIED_RE logs where the
+    driver logs it, any other given 3 s."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -3028,7 +3116,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     log = open(os.path.join(d, 'run.log'), 'w')
     p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                          env=env, start_new_session=True)
-    shot, window_got, flipped = None, [], []
+    shot, window_got, flipped, unlogged = None, [], [], []
     try:
         if not wait_for_views(p, d):
             startup_stack(p, d)
@@ -3062,6 +3150,14 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             mib = gpu_mib(pid) if pid else None
             if mib is not None:
                 gpu.append(mib)
+        for c in cmds:
+            applied = len(SHADER_APPLIED_RE.findall(log_text(d)))
+            send(c, port)
+            if c != 'SHADER_TOGGLE' or driver in FAST_TOGGLE_DRIVERS:
+                time.sleep(3)
+            elif not wait_matched(p, d, SHADER_APPLIED_RE, applied + 1):
+                unlogged.append('%s never logged /%s/'
+                                % (c, SHADER_APPLIED_RE.pattern))
         if window_shots and XVFB:
             screen_window_shots(d, env)
         if pointer:
@@ -3141,7 +3237,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         if os.path.basename(runtime_dir).startswith('ra-e2e-'):
             shutil.rmtree(runtime_dir, ignore_errors=True)
 
-    errors = status_errors(d, driver, settings, screens) + window_got + flipped
+    errors = status_errors(d, driver, settings, screens) + window_got \
+        + flipped + unlogged
     if hdr:
         errors += hdr_errors(d, *(passes or hdr_passes(name)),
                              surface=surface)
@@ -3720,9 +3817,9 @@ def run_screens_show_case(retroarch, root, driver, case, screens=None):
         points = solid
     mapopt = extra.pop('map', 'ds')
     settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
+    opts = dict(extra.pop('opts', {}), video_views_test_screens=mode)
     errors = run_case(retroarch, root, driver,
-                      (name, mapopt, settings, points),
-                      opts={'video_views_test_screens': mode},
+                      (name, mapopt, settings, points), opts=opts,
                       screens=screens, **extra)
     d = case_dir(root, driver, name)
     for path in sorted(extra.get('files', {})):
@@ -3734,6 +3831,75 @@ def run_screens_show_case(retroarch, root, driver, case, screens=None):
         if found != extra['files'][path]:
             errors.append('%s is %r after the run, want %r'
                           % (path, found, extra['files'][path]))
+    return errors
+
+
+def screen_linear_files(driver):
+    """SCREENS_PRESETS[driver] sampling linear in every pass, and its
+    shader, as run_case()'s files: a preset nearest would change."""
+    name = SCREENS_PRESETS[driver]
+    with open(os.path.join(HERE, name), newline='') as f:
+        text = f.read()
+    files = {os.path.join('linear', name):
+             re.sub(r'(filter_linear\d+ = )false', r'\1true', text)}
+    for shader in re.findall(r'^shader\d+ = (\S+)$', text, re.M):
+        with open(os.path.join(HERE, shader), newline='') as f:
+            files[os.path.join('linear', shader)] = f.read()
+    return files
+
+
+def run_errors(rows, bpp, runs, blended):
+    """The errors of @runs: with @blended each must have a pixel of
+    neither colour, without it none may and each colour must be there,
+    so an undrawn screen's black is not taken for one."""
+    errors = []
+    for x0, x1, y, a, b in runs:
+        pixels = [tuple(rows[y][x * bpp:x * bpp + 3]) for x in range(x0, x1)]
+        has = [[all(abs(g - e) <= TOLERANCE for g, e in zip(p, c))
+                for c in (a, b)] for p in pixels]
+        odd = [x0 + i for i, h in enumerate(has) if not any(h)]
+        if blended and not odd:
+            errors.append('(%d-%d,%d) has only %s and %s, want a blend'
+                          % (x0, x1 - 1, y, a, b))
+        elif not blended and odd:
+            errors.append('(%d,%d) got %s, want %s or %s'
+                          % (odd[0], y, pixels[odd[0] - x0], a, b))
+        elif not blended:
+            errors += ['(%d-%d,%d) has no %s' % (x0, x1 - 1, y, c)
+                       for i, c in enumerate((a, b))
+                       if not any(h[i] for h in has)]
+    return errors
+
+
+def run_screen_shader_case(retroarch, root, driver, case):
+    """A SCREEN_NONE_CASES or SCREEN_FILTER_CASES entry: as
+    run_screens_show_case() has it, with its preset, toggle and runs."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    preset = extra.pop('preset', False)
+    hard = extra.pop('hard', ())
+    blended = extra.pop('blended', ())
+    d = case_dir(root, driver, name)
+    settings = dict(extra.get('settings', {}))
+    if preset:
+        path = os.path.join(HERE, SCREENS_PRESETS[driver])
+        if preset == 'linear':
+            files = screen_linear_files(driver)
+            extra['files'] = dict(extra.get('files', {}), **files)
+            path = os.path.join(d, 'linear', SCREENS_PRESETS[driver])
+        settings['video_shader_enable'] = 'true'
+        extra['args'] = ('--set-shader=' + path,)
+    extra['settings'] = settings
+    extra['cmds'] = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
+    errors = run_screens_show_case(retroarch, root, driver,
+                                   (name, mode, points, extra))
+    shots = sorted(x for x in os.listdir(os.path.join(d, 'shots'))
+                   if x.endswith('.png'))
+    if shots:
+        w, h, bpp, rows = read_png(os.path.join(d, 'shots', shots[0]))
+        if (w, h) == (W, H):
+            errors += run_errors(rows, bpp, hard, False)
+            errors += run_errors(rows, bpp, blended, True)
     return errors
 
 
@@ -4183,6 +4349,10 @@ def driver_jobs(retroarch, root, driver):
             errors.append('views drawn straight from the frame')
         return report('%s/%s' % (driver, name), errors), bool(errors)
 
+    def screen_shader(case):
+        errors = run_screen_shader_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
     def screens_image(case, hw):
         errors = run_screens_image_case(retroarch, root, driver, case, hw)
         name = case[0] if hw == 'off' else '%s (hw %s)' % (case[0], hw)
@@ -4262,6 +4432,13 @@ def driver_jobs(retroarch, root, driver):
              if wanted(c[0])]
     if driver in SCREENS_DRIVERS and wanted(SCREENS_MENU_CASE[0]):
         jobs.append(screens_menu)
+    jobs += [lambda c=c: screen_shader(c)
+             for c in (SCREEN_NONE_CASES
+                       if driver in SCREEN_NONE_DRIVERS else [])
+             + (SCREEN_FILTER_CASES
+                if driver in SCREEN_FILTER_DRIVERS else [])
+             if wanted(c[0]) and not (driver in SCREEN_NO_TOGGLE_DRIVERS
+                                      and c[3].get('toggle', 0) % 2)]
     jobs += [lambda c=c, hw=hw: screens_image(c, hw)
              for c in SCREENS_IMAGE_CASES
              if driver in c[3].get('drivers', IMAGES_DRIVERS)
