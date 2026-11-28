@@ -392,6 +392,8 @@ DIRECT_DRIVERS = ('gl1', 'gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
                   'd3d11', 'd3d12', 'sdl2', 'sdl3', 'd3d8', 'gdi', 'sdl',
                   'x11', 'xvideo')
 DIRECT_RE = re.compile(r'\] Views drawn straight from the frame\.')
+WINDOW_DIRECT_RE = re.compile(
+    r'\] Screen windows draw views straight from the frame\.')
 PRESET_RE = re.compile(r'\] Views drawn through the preset')
 WHOLE_DRIVERS = ('glcore',)
 WHOLE_RE = re.compile(r'\] Frames drawn straight from the core\'s texture\.')
@@ -463,6 +465,9 @@ COMPOSITE_PASS = '[Vulkan] HDR composite pass:'
 # What it logs as stock views go straight into the swapchain, encoded,
 # with no game pass.
 STOCK_DIRECT = '[Vulkan] Stock views encoded straight into the HDR swapchain'
+# What it logs the first time a screen window draws views straight from
+# the frame.
+WINDOW_DIRECT = '[Vulkan] Screen windows draw views straight from the frame.'
 # What it logs as a screen window's output is made in SDR or HDR10, and
 # for a window it can't draw.
 SECOND_OUTPUT_SDR = '[Vulkan] Second output: SDR, format'
@@ -981,6 +986,7 @@ HDR_PASSES = {'3ds-top-bottom': (False, False), '3ds-anaglyph': (True, False),
               'screens-shader-filter-game': (True, False),
               'screens-shader-filter-toggle': (True, False),
               'screens-shader-filter-toggle-back': (True, False),
+              'screens-shader-window': (True, False),
               'hdr-menu-brightness': (None, True)}
 # Run only with RA_E2E_HDR=1, as MENU_CASES but compared by brightness:
 # the menu in a views UI layer is encoded at menu nits, as without views.
@@ -1253,11 +1259,20 @@ SCREEN_TOP_CHECKER = (380, 420, 480, BLACK, WHITE)
 SCREEN_BOTTOM_CHECKER = (1180, 1220, 480, BLACK, WHITE)
 SCREEN_CHECKER = {'video_views_test_pattern': 'checker'}
 SCREEN_SMOOTH = {'video_smooth': 'true'}
+# The marker's edges with Bottom in a Game Screens window of its own: each
+# screen alone, 5 pixels to a core pixel from x 160.
+SCREEN_TOP_ALONE_EDGE = (185, 215, 17, WHITE, GREEN)
+SCREEN_WINDOW_EDGE = (185, 215, 17, WHITE, YELLOW)
+SCREEN_WINDOW_POINTS = [(800, 480, YELLOW), (100, 480, BLACK)]
+SCREEN_WINDOWS = dict(SCREEN_SMOOTH, video_windows_enable='true')
 # Entries as SCREENS_DRAW_CASES', with 'preset' True to draw through the
 # driver's SCREENS_PRESETS preset, whose passes sample nearest, or
 # 'linear' through it sampling linear; 'opts' added to the core's
-# options; 'hard' and 'blended' runs as above; and 'toggle' how many
-# times to toggle the shader before the screenshot.
+# options; 'hard' and 'blended' runs as above; 'window' those runs on
+# the one screen window's shot, read on Xvfb in SDR only; 'direct' a
+# regex for the driver's line saying a view was drawn straight from the
+# frame; and 'toggle' how many times to toggle the shader before the
+# screenshot.
 SCREEN_NONE_CASES = [
     ('screens-shader-none', 'noshader', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,
@@ -1276,6 +1291,22 @@ SCREEN_NONE_CASES = [
     # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
     ('screens-shader-inset', 'noshader_inset', SCREENS_INSET_HALF,
      {'preset': True, 'solid': SCREENS_INSET}),
+    # Bottom in its own window beside the preset's Top: drawn there
+    # straight from the frame, in its Filter.
+    ('screens-shader-window', 'noshader', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan',), 'settings': SCREEN_WINDOWS,
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
+      'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
+    ('screens-shader-window-sharp', 'noshader', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan',), 'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
+      'window': {'hard': [SCREEN_WINDOW_EDGE]}}),
+    ('screens-shader-window-threaded', 'noshader', SCREENS_TOP_ALONE,
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan',),
+      'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
+      'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
 ]
 SCREEN_FILTER_CASES = [
     # No preset loaded: SHARP's Bottom nearest, Top bilinear.
@@ -1864,6 +1895,15 @@ def window_inset(colours, tag):
 
 
 HDR_CASES += [
+    # A NO_SHADER Bottom in its SDR window beside an SDR preset's Top:
+    # straight from the frame into the window's swapchain, with its pass's
+    # pipelines.
+    ('hdr-screens-shader-window', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'noshader'}, 'env': SDR_WINDOWS,
+      'log': [SECOND_OUTPUT_SDR, WINDOW_DIRECT], 'absent': [WINDOW_NOT_DRAWN],
+      'window': [(800, 480, YELLOW, 'sdr')], 'window_title': BOTTOM_WINDOW}),
     # In an SDR window, straight and through an SDR preset's chain.
     ('hdr-window-image', 'ds', SCREENS_WINDOWS, [(800, 480, GREEN)],
      {'opts': {'video_views_test_screens': 'image'}, 'env': SDR_WINDOWS,
@@ -3911,6 +3951,8 @@ def run_screen_shader_case(retroarch, root, driver, case):
     preset = extra.pop('preset', False)
     hard = extra.pop('hard', ())
     blended = extra.pop('blended', ())
+    window = extra.pop('window', None)
+    direct = extra.pop('direct', None)
     extra.pop('drivers', None)
     d = case_dir(root, driver, name)
     settings = dict(extra.get('settings', {}))
@@ -3926,8 +3968,16 @@ def run_screen_shader_case(retroarch, root, driver, case):
         extra['args'] = ('--set-shader=' + path,)
     extra['settings'] = settings
     extra['cmds'] = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
+    extra['window_shots'] = window is not None
     errors = run_screens_show_case(retroarch, root, driver,
                                    (name, mode, points, extra))
+    if direct and not direct_drawn(d, direct):
+        errors.append('never logged /%s/' % direct.pattern)
+    if window is not None and HDR and driver == 'vulkan':
+        print('[e2e] %s: window runs not checked under HDR10' % name,
+              flush=True)
+    elif window is not None:
+        errors += window_run_errors(d, window)
     shots = sorted(x for x in os.listdir(os.path.join(d, 'shots'))
                    if x.endswith('.png'))
     if shots:
@@ -3939,6 +3989,24 @@ def run_screen_shader_case(retroarch, root, driver, case):
             errors += run_errors(rows, bpp, hard, False, tolerance)
             errors += run_errors(rows, bpp, blended, True, tolerance)
     return errors
+
+
+def window_run_errors(d, runs):
+    """The errors of the one screen window's shot in d: Bottom alone in
+    it, and runs, a SCREEN_NONE_CASES 'window' entry."""
+    shots = sorted(x for x in os.listdir(d)
+                   if x.startswith('window-') and x.endswith('.png'))
+    if len(shots) != 1:
+        return ['%d screen windows shot, want 1 (see %s)'
+                % (len(shots), os.path.join(d, 'xwininfo.txt'))]
+    w, h, bpp, rows = read_png(os.path.join(d, shots[0]))
+    errors = ['(%d,%d) got %s want %s' % (x, y, got, want)
+              for x, y, want in SCREEN_WINDOW_POINTS
+              for got in [tuple(rows[y][x * bpp:x * bpp + 3])]
+              if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
+    errors += run_errors(rows, bpp, runs.get('hard', ()), False)
+    errors += run_errors(rows, bpp, runs.get('blended', ()), True)
+    return ['window ' + e for e in errors]
 
 
 def left_out_errors(d, want):
@@ -4476,6 +4544,7 @@ def driver_jobs(retroarch, root, driver):
              + (SCREEN_FILTER_CASES
                 if driver in SCREEN_FILTER_DRIVERS else [])
              if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
+             and (XVFB and not WINE or 'window' not in c[3])
              and not (driver in SCREEN_NO_TOGGLE_DRIVERS
                       and c[3].get('toggle', 0) % 2)]
     jobs += [lambda c=c, hw=hw: screens_image(c, hw)
