@@ -1704,6 +1704,7 @@ RETROARCH
 ============================================================ */
 #include "../retroarch.c"
 #include "../runloop.c"
+#include "../core_instance.c"
 #include "../calendar_time.c"
 #ifdef HAVE_RUNAHEAD
 #include "../runahead.c"

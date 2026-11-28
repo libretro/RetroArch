@@ -1251,6 +1251,20 @@ check "runahead: HAVE_DYLIB only"  "$RADEFS -DHAVE_DYLIB"               runahead
 check "runahead: HAVE_DYNAMIC"     "$RADEFS -DHAVE_DYNAMIC"             runahead.c
 check "runahead: both"             "$RADEFS -DHAVE_DYNAMIC -DHAVE_DYLIB" runahead.c
 
+echo "== core_instance: thread storage, threads and DEBUG =="
+# The entered value: a key with thread storage, a main-thread static
+# without; the DEBUG check and probe compile only under DEBUG.
+CIDEFS="-DHAVE_RUNAHEAD -DHAVE_DYNAMIC"
+for ci_dbg in "" -DDEBUG; do
+   check "core_instance: no threads${ci_dbg:+, DEBUG}" \
+      "$CIDEFS -UHAVE_THREADS $ci_dbg" core_instance.c
+   check "core_instance: threads${ci_dbg:+, DEBUG}" \
+      "$CIDEFS $ci_dbg" core_instance.c
+   check "core_instance: thread storage${ci_dbg:+, DEBUG}" \
+      "$CIDEFS -DHAVE_THREAD_STORAGE $ci_dbg" core_instance.c
+done
+check "core_instance: static" "" core_instance.c
+
 # The Metal driver, as Objective-C against stand-ins for the parts of the
 # macOS SDK it uses (tools/platform_stubs/metal). No runner here has the
 # SDK, so the Apple jobs used to be the first to compile it. A selector

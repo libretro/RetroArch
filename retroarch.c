@@ -245,6 +245,7 @@
 #include "led/led_driver.h"
 #include "midi_driver.h"
 #include "core.h"
+#include "core_instance.h"
 #include "configuration.h"
 #include "list_special.h"
 #include "manual_content_scan.h"
@@ -7307,6 +7308,7 @@ void main_exit(void *args)
    retroarch_ctl(RARCH_CTL_STATE_FREE,  NULL);
    global_free(p_rarch);
    task_queue_deinit();
+   core_instance_deinit();
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    gfx_music_player_reap();
 #endif
@@ -10042,6 +10044,7 @@ bool retroarch_main_init_core(int argc, char *argv[],
    struct menu_state *menu_st    = menu_state_get_ptr();
 #endif
 
+   core_instance_init();
    core_info_set_savestate_probe(retroarch_core_info_savestate_probe);
 
 #ifdef HAVE_MENU
