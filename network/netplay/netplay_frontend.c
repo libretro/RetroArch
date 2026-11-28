@@ -9136,6 +9136,9 @@ static bool get_self_input_state(
          uint32_t *state        = istate->data;
          retro_input_state_t cb = netplay->cbs.state_cb;
          unsigned dtype         = netplay->config_devices[devi]&RETRO_DEVICE_MASK;
+         /* cb is the core's checked one, read here by the frontend */
+         struct retro_core_t *prev = core_instance_enter(
+               core_instance_main());
 
          switch (dtype)
          {
@@ -9199,6 +9202,7 @@ static bool get_self_input_state(
                break;
             }
          }
+         core_instance_leave(prev);
       }
    }
 

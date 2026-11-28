@@ -1615,6 +1615,9 @@ bool audio_driver_find_driver(const char *audio_drv,
  * Audio sample render callback function.
  **/
 void audio_driver_sample(int16_t left, int16_t right);
+/* Handed to the core, as is audio_driver_sample_batch_core: for the
+ * entered instance. */
+void audio_driver_sample_core(int16_t left, int16_t right);
 
 /**
  * audio_driver_sample_batch:
@@ -1626,6 +1629,7 @@ void audio_driver_sample(int16_t left, int16_t right);
  * Returns: amount of frames sampled.
  **/
 size_t audio_driver_sample_batch(const int16_t *data, size_t frames);
+size_t audio_driver_sample_batch_core(const int16_t *data, size_t frames);
 
 /**
  * audio_driver_sample_batch_float:

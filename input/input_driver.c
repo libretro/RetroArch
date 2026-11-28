@@ -5039,9 +5039,12 @@ static bool input_poll_no_frame;
 
 void input_driver_poll_between_frames(void (*poll)(void))
 {
+   /* @poll can be the core's checked one (retro_ctx.poll_cb) */
+   struct retro_core_t *prev = core_instance_enter(core_instance_main());
    input_poll_no_frame = true;
    poll();
    input_poll_no_frame = false;
+   core_instance_leave(prev);
 }
 
 /* A macro stops for a user: nothing more is pressed for them. */
@@ -18799,7 +18802,7 @@ static void input_player_lights(const input_device_driver_t *joypad,
       joypad->set_player(u, player[u]);
 }
 
-void input_driver_poll(void)
+void input_driver_poll_inst(struct retro_core_t *inst)
 {
    size_t i, j;
    rarch_joypad_info_t joypad_info[MAX_USERS];
@@ -18816,6 +18819,8 @@ void input_driver_poll(void)
    uint8_t max_users              = (settings->uints.input_max_users
          > MAX_USERS) ? MAX_USERS
          : (uint8_t)settings->uints.input_max_users;
+
+   CORE_INSTANCE_PROBE("input_poll", NULL, inst);
 
 #ifdef HAVE_THREADS
    /* a restart of the joypad driver that another thread asked for:
@@ -19618,6 +19623,16 @@ void input_driver_poll(void)
          input_core_read_gate_set(input_st);
       }
    }
+}
+
+void input_driver_poll(void)
+{
+   input_driver_poll_inst(core_instance_main());
+}
+
+void input_driver_poll_core(void)
+{
+   input_driver_poll_inst(core_instance_checked());
 }
 
 /* The quarter turns to turn a core's directions by: the setting, or

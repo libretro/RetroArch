@@ -8848,9 +8848,11 @@ static void audio_driver_sample_accum_flush(audio_driver_state_t *audio_st)
    audio_st->data_ptr = 0;
 }
 
-void audio_driver_sample(int16_t left, int16_t right)
+static void audio_driver_sample_inst(struct retro_core_t *inst,
+      int16_t left, int16_t right)
 {
    audio_driver_state_t *audio_st  = &audio_driver_st;
+   CORE_INSTANCE_PROBE("audio_sample", NULL, inst);
    if (!audio_st->sample_accum)
       return;
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
@@ -8864,6 +8866,16 @@ void audio_driver_sample(int16_t left, int16_t right)
       return;
 
    audio_driver_sample_accum_flush(audio_st);
+}
+
+void audio_driver_sample(int16_t left, int16_t right)
+{
+   audio_driver_sample_inst(core_instance_main(), left, right);
+}
+
+void audio_driver_sample_core(int16_t left, int16_t right)
+{
+   audio_driver_sample_inst(core_instance_checked(), left, right);
 }
 
 void audio_driver_frame_end(void)
@@ -8913,7 +8925,8 @@ void audio_driver_frame_end(void)
    audio_driver_pipeline_signal(audio_st);
 }
 
-size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
+static size_t audio_driver_sample_batch_inst(struct retro_core_t *inst,
+      const int16_t *data, size_t frames)
 {
    uint32_t runloop_flags;
    bool recording_push_audio      = false;
@@ -8923,6 +8936,8 @@ size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
    audio_driver_state_t *audio_st = &audio_driver_st;
    int aflags                     = AUDIO_FLAGS_GET(audio_st);
    float slowmotion_ratio;
+
+   CORE_INSTANCE_PROBE("audio_batch", NULL, inst);
 
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
       return frames;
@@ -8969,6 +8984,17 @@ size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
    } while (frames_remaining > 0);
 
    return frames;
+}
+
+size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
+{
+   return audio_driver_sample_batch_inst(core_instance_main(), data, frames);
+}
+
+size_t audio_driver_sample_batch_core(const int16_t *data, size_t frames)
+{
+   return audio_driver_sample_batch_inst(core_instance_checked(), data,
+         frames);
 }
 
 /* Multichannel batches use bounded native staging before the classic

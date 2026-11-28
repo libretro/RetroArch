@@ -1117,11 +1117,11 @@ void state_manager_event_deinit(
    {
       if (current_core->retro_set_audio_sample)
          core_instance_retro_set_audio_sample(current_core,
-               audio_driver_sample);
+               audio_driver_sample_core);
 
       if (current_core->retro_set_audio_sample_batch)
          core_instance_retro_set_audio_sample_batch(current_core,
-               audio_driver_sample_batch);
+               audio_driver_sample_batch_core);
    }
 }
 
@@ -1313,14 +1313,14 @@ bool state_manager_check_rewind(
                (rewind_st->flags
                 & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED)
                ? audio_driver_sample_rewind
-               : audio_driver_sample);
+               : audio_driver_sample_core);
 
       if (current_core->retro_set_audio_sample_batch)
          core_instance_retro_set_audio_sample_batch(current_core,
                (  rewind_st->flags
                 & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED)
                ? audio_driver_sample_batch_rewind
-               : audio_driver_sample_batch);
+               : audio_driver_sample_batch_core);
    }
 
    if (pressed)

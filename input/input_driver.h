@@ -61,6 +61,8 @@
 #include "bsv/uint32s_index.h"
 #endif
 
+struct retro_core_t;
+
 #if defined(ANDROID)
 #define DEFAULT_MAX_PADS 8
 #define ANDROID_KEYBOARD_PORT DEFAULT_MAX_PADS
@@ -2632,6 +2634,9 @@ bool replay_set_serialized_data(input_driver_state_t *input_st,
  * Input polling callback function.
  **/
 void input_driver_poll(void);
+void input_driver_poll_inst(struct retro_core_t *inst);
+/* Handed to the core: polls for the entered instance. */
+void input_driver_poll_core(void);
 
 /**
  * input_state_wrapper:

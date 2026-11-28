@@ -7318,6 +7318,7 @@ void video_driver_cached_frame(void)
       const void *data;
       unsigned    dims;
       size_t      pitch;
+      struct retro_core_t *prev;
 
       /* The tuple has to arrive whole: a pointer paired with another
        * frame's dimensions has the driver read height * pitch bytes
@@ -7328,9 +7329,12 @@ void video_driver_cached_frame(void)
       frame_cache_snapshot(&data, &dims, &pitch);
 
       video_driver_st.frame_repeat = true;
+      /* the core's checked frame callback, called by the frontend */
+      prev = core_instance_enter(core_instance_main());
       cbs->frame_cb(
             (data != RETRO_HW_FRAME_BUFFER_VALID) ? data : NULL,
             VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
+      core_instance_leave(prev);
       video_driver_st.frame_repeat = false;
    }
 
@@ -10614,8 +10618,8 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 }
 
-void video_driver_frame(const void *data, unsigned width,
-      unsigned height, size_t pitch)
+static void video_driver_frame_inst(struct retro_core_t *inst,
+      const void *data, unsigned width, unsigned height, size_t pitch)
 {
    char status_text[256];
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
@@ -10664,6 +10668,8 @@ void video_driver_frame(const void *data, unsigned width,
    bool widgets_active            = p_dispwidget->active;
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
+
+   CORE_INSTANCE_PROBE("video", NULL, inst);
 
    /* Per-frame catch-all publish of the viewport-parameter snapshot
     * (main thread; plain settings toggles land within a frame, the
@@ -11592,6 +11598,19 @@ void video_driver_frame(const void *data, unsigned width,
    if (video_info.scanline_sync && !video_info.input_driver_nonblock_state)
       video_driver_scanline_after_frame(video_st,
             video_info.frame_time_target, runloop_st->core_run_time);
+}
+
+void video_driver_frame(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   video_driver_frame_inst(core_instance_main(), data, width, height, pitch);
+}
+
+void video_driver_frame_core(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   video_driver_frame_inst(core_instance_checked(), data, width, height,
+         pitch);
 }
 
 static void video_driver_reinit_context(settings_t *settings, int flags)

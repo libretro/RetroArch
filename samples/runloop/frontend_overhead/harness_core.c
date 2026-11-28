@@ -247,6 +247,15 @@ void harness_core_no_states(int on) { no_states = on; }
  * core calls its environment. */
 void harness_core_audio_callback(void) { audio_cb_wanted = 1; }
 
+/* The audio callbacks this core holds, called from outside it. */
+void harness_core_send_audio(int batch)
+{
+   if (batch)
+      audio_cb(audio, AUDIO_FRAMES);
+   else
+      sample_cb(0, 0);
+}
+
 /* What was measured since: frames, and nanoseconds in input_poll, in
  * each frame's first input_state call (which carries the poll when the
  * frontend polls late, its default), and in the other calls. */
@@ -498,7 +507,12 @@ void retro_run(void)
    }
    video_cb(frame, W, H, W * 2);
    if (!audio_cb_enabled)
+   {
       audio_cb(audio, AUDIO_FRAMES);
+      /* for the instance lane's single-sample rows */
+      if (entry_log)
+         sample_cb(0, 0);
+   }
    in_run = 0;
 }
 

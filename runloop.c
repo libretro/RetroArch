@@ -6921,28 +6921,42 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
  * for - before retro_run() (early), in input_poll (normal), or here
  * (late) - so past the frame's poll a query costs one test in every
  * mode. */
-static int16_t core_input_state_cb(unsigned port,
-      unsigned device, unsigned idx, unsigned id)
+static int16_t core_input_state_inst(struct retro_core_t *inst,
+      unsigned port, unsigned device, unsigned idx, unsigned id)
 {
+   CORE_INSTANCE_PROBE("input_state", NULL, inst);
    if (     !(runloop_state.current_core.flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
    {
       runloop_driver_pacing_input_sampled();
-      input_driver_poll();
+      input_driver_poll_inst(inst);
       runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
    }
 
    return input_driver_state_wrapper(port, device, idx, id);
 }
 
-static void core_input_state_poll_maybe(void)
+static int16_t core_input_state_core(unsigned port,
+      unsigned device, unsigned idx, unsigned id)
 {
+   return core_input_state_inst(core_instance_checked(), port, device, idx,
+         id);
+}
+
+static void core_input_state_poll_maybe_inst(struct retro_core_t *inst)
+{
+   CORE_INSTANCE_PROBE("input_poll", NULL, inst);
    if (core_poll_type_current() == POLL_TYPE_NORMAL)
    {
       runloop_driver_pacing_input_sampled();
-      input_driver_poll();
+      input_driver_poll_inst(inst);
       runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
    }
+}
+
+static void core_input_state_poll_maybe_core(void)
+{
+   core_input_state_poll_maybe_inst(core_instance_checked());
 }
 
 
@@ -6956,19 +6970,19 @@ static void core_input_state_poll_maybe(void)
 static void core_init_libretro_cbs(runloop_state_t *runloop_st,
       struct retro_callbacks *cbs)
 {
-   retro_input_state_t state_cb = core_input_state_cb;
+   retro_input_state_t state_cb = core_input_state_core;
 
    core_instance_retro_set_video_refresh(&runloop_st->current_core,
-         video_driver_frame);
+         video_driver_frame_core);
    core_instance_retro_set_audio_sample(&runloop_st->current_core,
-         audio_driver_sample);
+         audio_driver_sample_core);
    core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
-         audio_driver_sample_batch);
+         audio_driver_sample_batch_core);
    core_instance_retro_set_input_state(&runloop_st->current_core, state_cb);
    core_instance_retro_set_input_poll(&runloop_st->current_core,
-         core_input_state_poll_maybe);
+         core_input_state_poll_maybe_core);
 
-   runloop_st->input_poll_callback_original    = core_input_state_poll_maybe;
+   runloop_st->input_poll_callback_original    = core_input_state_poll_maybe_core;
 
    core_set_default_callbacks(cbs);
 
@@ -11247,13 +11261,13 @@ void runloop_set_current_core_type(
 bool core_set_default_callbacks(void *data)
 {
    struct retro_callbacks *cbs  = (struct retro_callbacks*)data;
-   retro_input_state_t state_cb = core_input_state_cb;
+   retro_input_state_t state_cb = core_input_state_core;
 
-   cbs->frame_cb                = video_driver_frame;
-   cbs->sample_cb               = audio_driver_sample;
-   cbs->sample_batch_cb         = audio_driver_sample_batch;
+   cbs->frame_cb                = video_driver_frame_core;
+   cbs->sample_cb               = audio_driver_sample_core;
+   cbs->sample_batch_cb         = audio_driver_sample_batch_core;
    cbs->state_cb                = state_cb;
-   cbs->poll_cb                 = input_driver_poll;
+   cbs->poll_cb                 = input_driver_poll_core;
 
    return true;
 }

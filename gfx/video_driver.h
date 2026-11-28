@@ -3345,6 +3345,9 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
  **/
 void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch);
+/* Handed to the core: video_driver_frame for the entered instance. */
+void video_driver_frame_core(const void *data, unsigned width,
+      unsigned height, size_t pitch);
 
 /**
  * video_driver_ff_frameskip_decide:
