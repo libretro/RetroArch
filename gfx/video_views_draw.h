@@ -125,8 +125,9 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
       }
       set->drew_preset &= ~bit;
 #if defined(VV_PER_SCREEN) && !defined(VV_STOCK_FILTER_AT_DRAW)
-      /* Refused, the old filter's chain draws on until it can go. */
-      if (     set->stock[i]
+      /* Refused, the old filter's chain draws on until it can go; kept
+       * while a stock build has failed, as none could replace it. */
+      if (     set->stock[i] && !set->stock_failed
             && ((set->stock_nearest & bit) != 0) != nearest
             && VV_RETIRE_CHAIN(drv, (VV_CHAIN*)set->stock[i]))
          set->stock[i] = NULL;
