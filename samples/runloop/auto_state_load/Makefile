@@ -3,6 +3,7 @@ ROOT := ../../..
 RUNTIME_TARGET ?= runtime_state_slot_test
 SCAN_TARGET ?= rolling_state_scan_test
 SOURCES := auto_state_load_test.c $(ROOT)/command.c \
+           $(ROOT)/core_instance.c \
            $(ROOT)/libretro-common/compat/compat_strl.c \
            $(ROOT)/libretro-common/file/file_path.c \
            $(ROOT)/libretro-common/string/stdstring.c

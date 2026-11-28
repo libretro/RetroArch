@@ -137,6 +137,7 @@ bool android_get_vfs_authorized_locations(
 
 #include "runtime_file.h"
 #include "runloop.h"
+#include "core_instance.h"
 #include "calendar_time.h"
 #include "camera/camera_driver.h"
 #include "location_driver.h"
@@ -1178,7 +1179,12 @@ static dylib_t load_dynamic_core(const char *path, char *s,
          lib = runloop_core_check_take(path);
 #endif
       if (!lib)
+      {
+         struct retro_core_t *prev = core_instance_enter(
+               &runloop_state.current_core);
          lib = runloop_core_dylib_load(path, false);
+         core_instance_leave(prev);
+      }
 #ifdef HAVE_CORE_LOAD_CHECK
       if (lib)
          core_load_check_loaded();
@@ -1195,9 +1201,12 @@ static dylib_t libretro_get_system_info_lib(const char *path,
       struct retro_system_info *sysinfo, bool *load_no_content,
       bool *live)
 {
+   struct retro_core_t *prev = core_instance_enter(
+         &runloop_state.current_core);
    dylib_t lib = runloop_core_dylib_load(path, false);
    void (*proc)(struct retro_system_info*);
 
+   core_instance_leave(prev);
    *live = false;
    if (!lib)
       return NULL;
@@ -1207,11 +1216,15 @@ static dylib_t libretro_get_system_info_lib(const char *path,
 
    if (!proc)
    {
+      prev = core_instance_enter(&runloop_state.current_core);
       dylib_close(lib);
+      core_instance_leave(prev);
       return NULL;
    }
 
+   prev = core_instance_enter(&runloop_state.current_core);
    proc(sysinfo);
+   core_instance_leave(prev);
 
    if (lib == runloop_state.lib_handle)
    {
@@ -1642,6 +1655,8 @@ static void libretro_log_cb(
 {
    va_list vp;
    unsigned libretro_log_level = config_get_ptr()->uints.libretro_log_level;
+
+   CORE_INSTANCE_PROBE("log", fmt, &runloop_state.current_core);
 
    if ((unsigned)level < libretro_log_level)
       return;
@@ -5489,7 +5504,12 @@ bool libretro_get_system_info(
 
 #ifdef HAVE_DYNAMIC
    if (lib)
+   {
+      struct retro_core_t *prev = core_instance_enter(
+            &runloop_st->current_core);
       dylib_close(lib);
+      core_instance_leave(prev);
+   }
 #endif
    return true;
 }
@@ -5776,7 +5796,12 @@ static void uninit_libretro_symbols(
 
 #ifdef HAVE_DYNAMIC
    if (lib_handle_local)
+   {
+      struct retro_core_t *prev = core_instance_enter(
+            &runloop_st->current_core);
       dylib_close(lib_handle_local);
+      core_instance_leave(prev);
+   }
 #ifdef HAVE_CORE_LOAD_CHECK
    core_load_check_unloaded();
 #endif
@@ -5891,7 +5916,7 @@ static bool core_unload_game(void)
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
-      runloop_st->current_core.retro_unload_game();
+      core_instance_retro_unload_game(&runloop_st->current_core);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -6171,7 +6196,7 @@ void runloop_event_deinit_core(void)
       /* The core may still free its GL objects in retro_deinit() */
       video_thread_core_context_take();
 #endif
-      runloop_st->current_core.retro_deinit();
+      core_instance_retro_deinit(&runloop_st->current_core);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -6838,7 +6863,8 @@ static void retro_run_null(void) { } /* Stub function callback impl. */
 
 static bool core_verify_api_version(runloop_state_t *runloop_st)
 {
-   unsigned api_version        = runloop_st->current_core.retro_api_version();
+   unsigned api_version        = core_instance_retro_api_version(
+         &runloop_st->current_core);
    if (api_version != RETRO_API_VERSION)
    {
       RARCH_WARN("[Core] %s\n", msg_hash_to_str(MSG_LIBRETRO_ABI_BREAK));
@@ -6932,11 +6958,15 @@ static void core_init_libretro_cbs(runloop_state_t *runloop_st,
 {
    retro_input_state_t state_cb = core_input_state_cb;
 
-   runloop_st->current_core.retro_set_video_refresh(video_driver_frame);
-   runloop_st->current_core.retro_set_audio_sample(audio_driver_sample);
-   runloop_st->current_core.retro_set_audio_sample_batch(audio_driver_sample_batch);
-   runloop_st->current_core.retro_set_input_state(state_cb);
-   runloop_st->current_core.retro_set_input_poll(core_input_state_poll_maybe);
+   core_instance_retro_set_video_refresh(&runloop_st->current_core,
+         video_driver_frame);
+   core_instance_retro_set_audio_sample(&runloop_st->current_core,
+         audio_driver_sample);
+   core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
+         audio_driver_sample_batch);
+   core_instance_retro_set_input_state(&runloop_st->current_core, state_cb);
+   core_instance_retro_set_input_poll(&runloop_st->current_core,
+         core_input_state_poll_maybe);
 
    runloop_st->input_poll_callback_original    = core_input_state_poll_maybe;
 
@@ -6959,7 +6989,8 @@ static bool runloop_event_load_core(runloop_state_t *runloop_st,
       return false;
    core_init_libretro_cbs(runloop_st, &runloop_st->retro_ctx);
 
-   runloop_st->current_core.retro_get_system_av_info(&video_st->av_info);
+   core_instance_retro_get_system_av_info(&runloop_st->current_core,
+         &video_st->av_info);
 
    RARCH_LOG("[Core] Geometry: %ux%u, Aspect: %.4f, FPS: %.4f, Sample rate: %.0f Hz.\n",
          video_st->av_info.geometry.base_width, video_st->av_info.geometry.base_height,
@@ -7057,7 +7088,8 @@ bool runloop_event_init_core(
    if (!runloop_st->current_core.retro_run)
       runloop_st->current_core.retro_run   = retro_run_null;
    runloop_st->current_core.flags         |= RETRO_CORE_FLAG_SYMBOLS_INITED;
-   runloop_st->current_core.retro_get_system_info(&sys_info->info);
+   core_instance_retro_get_system_info(&runloop_st->current_core,
+         &sys_info->info);
 
    runloop_st->current_library_name[0]     = '\0';
    runloop_st->current_library_version[0]  = '\0';
@@ -7160,7 +7192,8 @@ bool runloop_event_init_core(
    /* Set core environment.  A core declares no-game support from
     * retro_set_environment, so the flag starts clear for this one. */
    sys_info->load_no_content = false;
-   runloop_st->current_core.retro_set_environment(runloop_environment_cb);
+   core_instance_retro_set_environment(&runloop_st->current_core,
+         runloop_environment_cb);
 
    /* The dummy stands in for the selected core, which the menu
     * describes - on static builds, the linked core. */
@@ -7206,7 +7239,7 @@ bool runloop_event_init_core(
 
    video_driver_cached_frame_invalidate();
 
-   runloop_st->current_core.retro_init();
+   core_instance_retro_init(&runloop_st->current_core);
    runloop_st->current_core.flags         |= RETRO_CORE_FLAG_INITED;
 
    /* Attempt to set initial disk index */
@@ -11232,10 +11265,14 @@ bool core_set_netplay_callbacks(void)
       runloop_st->current_core.poll_type = POLL_TYPE_NORMAL;
 
       /* And use netplay's interceding callbacks */
-      runloop_st->current_core.retro_set_video_refresh(video_frame_net);
-      runloop_st->current_core.retro_set_audio_sample(audio_sample_net);
-      runloop_st->current_core.retro_set_audio_sample_batch(audio_sample_batch_net);
-      runloop_st->current_core.retro_set_input_state(input_state_net);
+      core_instance_retro_set_video_refresh(&runloop_st->current_core,
+            video_frame_net);
+      core_instance_retro_set_audio_sample(&runloop_st->current_core,
+            audio_sample_net);
+      core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
+            audio_sample_batch_net);
+      core_instance_retro_set_input_state(&runloop_st->current_core,
+            input_state_net);
       /* The float batch entry the core holds by pointer is gated, not
        * swapped. */
       audio_driver_set_float_gate(audio_float_gate_net);
@@ -11258,11 +11295,14 @@ bool core_unset_netplay_callbacks(void)
    if (!core_set_default_callbacks(&cbs))
       return false;
 
-   runloop_st->current_core.retro_set_video_refresh(cbs.frame_cb);
-   runloop_st->current_core.retro_set_audio_sample(cbs.sample_cb);
-   runloop_st->current_core.retro_set_audio_sample_batch(cbs.sample_batch_cb);
+   core_instance_retro_set_video_refresh(&runloop_st->current_core,
+         cbs.frame_cb);
+   core_instance_retro_set_audio_sample(&runloop_st->current_core,
+         cbs.sample_cb);
+   core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
+         cbs.sample_batch_cb);
    audio_driver_set_float_gate(NULL);
-   runloop_st->current_core.retro_set_input_state(cbs.state_cb);
+   core_instance_retro_set_input_state(&runloop_st->current_core, cbs.state_cb);
 
    return true;
 }
@@ -11293,7 +11333,8 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
    }
 #endif
 
-   runloop_st->current_core.retro_cheat_set(info->index, info->enabled, info->code);
+   core_instance_retro_cheat_set(&runloop_st->current_core,
+         info->index, info->enabled, info->code);
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
    if (     (want_runahead)
@@ -11334,7 +11375,7 @@ bool core_reset_cheat(void)
    }
 #endif
 
-   runloop_st->current_core.retro_cheat_reset();
+   core_instance_retro_cheat_reset(&runloop_st->current_core);
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
    if (   (want_runahead)
@@ -11383,7 +11424,8 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
 #endif
 #endif
 
-   runloop_st->current_core.retro_set_controller_port_device(pad->port, pad->device);
+   core_instance_retro_set_controller_port_device(&runloop_st->current_core,
+         pad->port, pad->device);
    return true;
 }
 
@@ -11392,8 +11434,10 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
    runloop_state_t *runloop_st    = &runloop_state;
    if (!info)
       return false;
-   info->size  = runloop_st->current_core.retro_get_memory_size(info->id);
-   info->data  = runloop_st->current_core.retro_get_memory_data(info->id);
+   info->size  = core_instance_retro_get_memory_size(
+         &runloop_st->current_core, info->id);
+   info->data  = core_instance_retro_get_memory_data(
+         &runloop_st->current_core, info->id);
    return true;
 }
 
@@ -11425,12 +11469,15 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
    calendar_time_capture();
 
    if (load_info && load_info->special)
-      game_loaded = runloop_st->current_core.retro_load_game_special(
+      game_loaded = core_instance_retro_load_game_special(
+            &runloop_st->current_core,
             load_info->special->id, load_info->info, load_info->content->size);
    else if (load_info && (load_info->content->elems[0].data && *load_info->content->elems[0].data))
-      game_loaded = runloop_st->current_core.retro_load_game(load_info->info);
+      game_loaded = core_instance_retro_load_game(&runloop_st->current_core,
+            load_info->info);
    else if (content_get_flags() & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
-      game_loaded = runloop_st->current_core.retro_load_game(NULL);
+      game_loaded = core_instance_retro_load_game(&runloop_st->current_core,
+            NULL);
 
    /* Whatever the core set while loading: its first frame may be some
     * way off, behind the menu or a pause. */
@@ -11448,7 +11495,7 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
 
 #ifdef HAVE_GAME_AI
       /* load models */
-      game_ai_load(load_info->info->path, runloop_st->current_core.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM), runloop_st->current_core.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), libretro_log_cb);
+      game_ai_load(load_info->info->path, core_instance_retro_get_memory_data(&runloop_st->current_core, RETRO_MEMORY_SYSTEM_RAM), core_instance_retro_get_memory_size(&runloop_st->current_core, RETRO_MEMORY_SYSTEM_RAM), libretro_log_cb);
 #endif
       return true;
    }
@@ -11462,7 +11509,7 @@ bool core_get_system_info(struct retro_system_info *sysinfo)
    runloop_state_t *runloop_st  = &runloop_state;
    if (!sysinfo || !runloop_st->current_core.retro_get_system_info)
       return false;
-   runloop_st->current_core.retro_get_system_info(sysinfo);
+   core_instance_retro_get_system_info(&runloop_st->current_core, sysinfo);
    return true;
 }
 
@@ -11475,7 +11522,8 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
-   ok = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
+   ok = core_instance_retro_unserialize(&runloop_st->current_core,
+         info->data_const, info->size);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -11504,7 +11552,8 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
       return false;
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-   ret = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
+   ret = core_instance_retro_unserialize(&runloop_st->current_core,
+         info->data_const, info->size);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
 #ifdef HAVE_NETWORKING
@@ -11518,7 +11567,8 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
    runloop_state_t *runloop_st  = &runloop_state;
-   if (!info || !runloop_st->current_core.retro_serialize(info->data, info->size))
+   if (!info || !core_instance_retro_serialize(&runloop_st->current_core,
+         info->data, info->size))
       return false;
    return true;
 }
@@ -11532,7 +11582,7 @@ bool core_serialize_special(retro_ctx_serialize_info_t *info)
       return false;
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-   ret                = runloop_st->current_core.retro_serialize(
+   ret                = core_instance_retro_serialize(&runloop_st->current_core,
                         info->data, info->size);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
@@ -11542,7 +11592,7 @@ bool core_serialize_special(retro_ctx_serialize_info_t *info)
 size_t core_serialize_size(void)
 {
    runloop_state_t *runloop_st  = &runloop_state;
-   return runloop_st->current_core.retro_serialize_size();
+   return core_instance_retro_serialize_size(&runloop_st->current_core);
 }
 
 size_t core_serialize_size_special(void)
@@ -11550,7 +11600,8 @@ size_t core_serialize_size_special(void)
    size_t val;
    runloop_state_t *runloop_st = &runloop_state;
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-   val                = runloop_st->current_core.retro_serialize_size();
+   val                = core_instance_retro_serialize_size(
+                        &runloop_st->current_core);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
    return val;
@@ -11580,7 +11631,7 @@ void core_reset(void)
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
-   runloop_st->current_core.retro_reset();
+   core_instance_retro_reset(&runloop_st->current_core);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -11717,7 +11768,7 @@ bool core_run(void)
        * frame, the video thread's between frames. */
       video_thread_core_context_take();
 #endif
-      current_core->retro_run();
+      core_instance_retro_run(current_core);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
