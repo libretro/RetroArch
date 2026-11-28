@@ -4725,7 +4725,7 @@ static bool d3d9_cg_frame(void *data, const void *frame,
    video_views_picks_t view_picks;
    bool views                          = false;
    bool views_blend                    = false;
-   bool views_direct                   = false;
+   unsigned views_direct               = 0;
    bool views_fallback                 = false;
    bool views_ui                       = false;
 #endif

@@ -694,8 +694,8 @@ typedef struct hlsl_renderchain
    unsigned          sized_dims;
    unsigned          last_dims;
    bool              ran;
-   /* Its frames are render targets a hardware frame's view is copied
-    * into, in the core's texture's format */
+   /* Its frames are render targets its view is copied into, in the
+    * format of the texture it is copied from: views.gpu_copy's */
    bool              hw;
 } hlsl_renderchain_t;
 
@@ -6883,9 +6883,10 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
    if (FAILED(IDirect3DTexture9_GetLevelDesc(main->chain.prev.tex[0], 0,
                &desc)))
       goto error;
+   /* Views copied on the GPU, as they lie */
+   c->hw = d3d->views.gpu_copy;
 #ifdef D3D9_HW_RENDER
-   /* A hardware frame's views are copied on the GPU, as they lie */
-   if ((c->hw = d3d->views.hw_frame) && (!d3d->hw.tex
+   if (d3d->views.hw_frame && (!d3d->hw.tex
             || FAILED(IDirect3DTexture9_GetLevelDesc(d3d->hw.tex, 0, &desc))))
       goto error;
 #endif
@@ -6938,18 +6939,30 @@ static void d3d9_hlsl_views_free_chains(d3d9_video_t *d3d, unsigned first)
    }
 }
 
-/* A preset chain for each of the map's views [0, count) that has none,
- * or one made for the other kind of frame */
+/* A preset chain for each of the map's views [0, count) drawn through
+ * the preset that has none, or one made for the other kind of frame or,
+ * copied out of a software frame's texture, for a smaller view */
 static void d3d9_hlsl_views_build_chains(d3d9_video_t *d3d,
       const video_views_map_t *map)
 {
    unsigned i;
+   unsigned n = MIN(d3d->views.chains.count, map->num_views);
    d3d->views.chains.preset_failed = false;
-   for (i = 0; i < d3d->views.chains.count && i < map->num_views; i++)
+   d3d->views.gpu_copy             = d3d->views.hw_frame;
+   for (i = 0; i < n; i++)
+      if (map->unshaded & (1u << map->views[i].screen))
+         d3d->views.gpu_copy = true;
+   for (i = 0; i < n; i++)
    {
       hlsl_renderchain_t *c = (hlsl_renderchain_t*)
          d3d->views.chains.preset[i];
-      if (c && c->hw != d3d->views.hw_frame)
+      unsigned dims         = c ? c->chain.passes->data[0].info.tex_dims : 0;
+      if (map->unshaded & (1u << map->views[i].screen))
+         continue;
+      if (c && (   c->hw != d3d->views.gpu_copy
+                || (   c->hw && !d3d->views.hw_frame
+                    && (   map->views[i].width  > VIDEO_SCALE_W(dims)
+                        || map->views[i].height > VIDEO_SCALE_H(dims)))))
       {
          hlsl_d3d9_renderchain_free(c);
          d3d->views.chains.preset[i] = NULL;
@@ -7006,6 +7019,7 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
 
 #define D3D9V_FN(name)             d3d9_hlsl_##name
 #define D3D9V_TAG                  "[D3D9 HLSL]"
+#define D3D9V_PER_SCREEN
 #define D3D9V_PRESETS
 #define D3D9V_CHAINS_BUILD(d, map) d3d9_hlsl_views_build_chains(d, map)
 #define D3D9V_CHAINS_FREE(d, first) d3d9_hlsl_views_free_chains(d, first)
@@ -7084,12 +7098,63 @@ end:
       IDirect3DSurface9_Release(t);
    return ok;
 }
+
+/* View @v of the software frame's texture @d->tex drawn into @c's frame
+ * for this draw, texel for texel: the frame is written once, for the
+ * views drawn straight from it, and is no StretchRect source. False if
+ * it can't be. */
+static bool d3d9_hlsl_views_sw_copy(d3d9_video_t *d3d,
+      hlsl_renderchain_t *c, const struct d3d9_views_draw *d,
+      const struct retro_video_view *v)
+{
+   float uv[4], k[4];
+   video_views_rect_t r;
+   LPDIRECT3DSURFACE9 back = NULL;
+   LPDIRECT3DSURFACE9 t    = NULL;
+   unsigned slot           = c->chain.prev.ptr;
+   LPDIRECT3DTEXTURE9 dst  = (LPDIRECT3DTEXTURE9)c->chain.prev.tex[slot];
+   if (     !d->tex || !dst
+         || FAILED(IDirect3DTexture9_GetSurfaceLevel(dst, 0, &t)))
+      return false;
+   if (FAILED(IDirect3DDevice9_GetRenderTarget(d3d->dev, 0, &back)))
+   {
+      IDirect3DSurface9_Release(t);
+      return false;
+   }
+   r.pos  = 0;
+   r.dims = VIDEO_SCALE_PACK(v->width, v->height);
+   /* A larger view this slot held before leaves black behind */
+   if (c->chain.prev.last_dims[slot] != r.dims)
+      IDirect3DDevice9_ColorFill(c->chain.dev, t, NULL, 0);
+   d3d9_hlsl_views_src(d, v, uv, k);
+   IDirect3DDevice9_SetRenderTarget(d3d->dev, 0, t);
+   IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_ALPHABLENDENABLE, FALSE);
+   IDirect3DDevice9_BeginScene(d3d->dev);
+   IDirect3DDevice9_SetVertexShader(d3d->dev, NULL);
+   IDirect3DDevice9_SetPixelShader(d3d->dev,
+         (LPDIRECT3DPIXELSHADER9)d3d->views.ps[D3D9_VIEWS_PS_RECT]);
+   IDirect3DDevice9_SetPixelShaderConstantF(d3d->dev,
+         d3d->views.ps_reg[D3D9_VIEWS_PS_RECT], k, 1);
+   d3d9_hlsl_views_sample(d3d, d->tex, D3DTEXF_POINT);
+   d3d9_hlsl_views_cut(d3d, &r);
+   d3d9_hlsl_views_quad(d3d, &r, uv, 0);
+   IDirect3DDevice9_EndScene(d3d->dev);
+   IDirect3DDevice9_SetRenderTarget(d3d->dev, 0, back);
+   IDirect3DSurface9_Release(back);
+   IDirect3DSurface9_Release(t);
+   r.dims = d->dims;
+   d3d9_hlsl_views_cut(d3d, &r);
+   IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_ALPHABLENDENABLE,
+         d3d->views.alpha < 255);
+   return true;
+}
 #endif
 
 /* @c's last pass over @dst, cut to @cut; with @again its frame was run
  * for an earlier placement. Each view of a software frame is written
- * straight from it into the chain's own texture, of a hardware frame
- * copied out of the core's on the GPU. */
+ * straight from it into the chain's own texture, of a hardware frame,
+ * or of a software one beside views drawn straight from it, copied out
+ * of the frame's texture on the GPU. */
 static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
       const struct d3d9_views_draw *d, void *data,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -7102,7 +7167,7 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
 
 #ifdef D3D9_HW_RENDER
    /* Made for the other kind of frame: made again on the next */
-   if (c->hw != d3d->views.hw_frame)
+   if (c->hw != d3d->views.gpu_copy)
       return;
 #endif
    if (!again)
@@ -7116,7 +7181,9 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
           * map: one larger than them is not drawn */
          if (     v->width  > VIDEO_SCALE_W(old)
                || v->height > VIDEO_SCALE_H(old)
-               || !d3d9_hlsl_views_hw_copy(c, d->tex, v))
+               || !(d3d->views.hw_frame
+                  ? d3d9_hlsl_views_hw_copy(c, d->tex, v)
+                  : d3d9_hlsl_views_sw_copy(d3d, c, d, v)))
             return;
       }
       else
@@ -7169,13 +7236,15 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
    d3d9_hlsl_renderchain_last(d3d, c, c->last_dims, &vp, mvp, dst->dims);
 }
 
-/* Past the frame for each view's chain that ran */
-static void d3d9_hlsl_views_end(void **chains)
+/* Past the frame for each view's chain that ran, those in @direct
+ * drawn straight from the frame left out: theirs is the driver */
+static void d3d9_hlsl_views_end(void **chains, unsigned direct)
 {
    unsigned i;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
-      hlsl_renderchain_t *c = (hlsl_renderchain_t*)chains[i];
+      hlsl_renderchain_t *c = (direct & (1u << i)) ? NULL
+         : (hlsl_renderchain_t*)chains[i];
       if (c && c->ran)
       {
          d3d9_hlsl_renderchain_end(c);
@@ -8820,8 +8889,8 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t view_picks;
    bool views                          = false;
+   unsigned views_direct               = 0;
    bool views_blend                    = false;
-   bool views_direct                   = false;
    bool views_fallback                 = false;
    bool views_ui                       = false;
 #endif
@@ -9033,7 +9102,8 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          d.tex     = _chain->chain.hw_tex;
       else
 #endif
-      if (views_direct && frame)
+      /* Once for the views drawn from it and the copies out of it */
+      if ((views_direct || d3d->views.gpu_copy) && frame)
       {
          unsigned src_pitch = pitch;
          const uint8_t *src = d3d9_sw_fb_src_begin(&d3d->sw_fb, frame,
@@ -9052,8 +9122,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
       if (d.tex)
          d3d9_hlsl_views_render(d3d, &d, view_chains, &view_picks,
                views_blend, views_direct);
-      if (!views_direct)
-         d3d9_hlsl_views_end(view_chains);
+      d3d9_hlsl_views_end(view_chains, views_direct);
 #ifdef D3D9_HW_RENDER
       /* views_render unbound it: the core draws into it next */
       _chain->chain.hw_tex = NULL;
