@@ -2520,6 +2520,10 @@ static void test_views_whole_hdr(void)
    CHECK(vulkan_views_whole(&vk, &info));
    vk.views.chains.preset_failed = false;
    vk.views.chains.drew_preset   = 0;
+   /* A stock chain that could not be made, under a preset too */
+   vk.views.chains.stock_failed = true;
+   CHECK(vulkan_views_whole(&vk, &info));
+   vk.views.chains.stock_failed = false;
    /* No HDR */
    info.shader_active = false;
    context.flags      = 0;

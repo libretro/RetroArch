@@ -6335,9 +6335,9 @@ static bool gl3_views_whole(const gl3_t *gl,
       const video_frame_info_t *video_info)
 {
    return !gl3_views_allowed(gl)
-      || (gl3_views_stock(gl, video_info)
-         ? gl->views.chains.stock_failed
-         : (gl->views.chains.preset_failed && gl->views.chains.drew_preset));
+      || gl->views.chains.stock_failed
+      || (   !gl3_views_stock(gl, video_info)
+          && gl->views.chains.preset_failed && gl->views.chains.drew_preset);
 }
 
 #ifdef GL3_WINDOWS

@@ -6691,6 +6691,7 @@ static bool gl2_views_preset_ok(const gl2_t *gl)
 static bool gl2_views_whole(const gl2_t *gl, bool stock)
 {
    return !gl2_views_allowed(gl)
+      || gl->views.chains.stock_failed
       || (   !stock && !gl2_views_preset_ok(gl)
           && (gl->views.chains.drew_preset || !gl->views.chains.count));
 }

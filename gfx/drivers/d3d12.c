@@ -9713,9 +9713,9 @@ static bool d3d12_views_whole(const d3d12_video_t *d3d12,
    bool stock = !shader_active || !d3d12->filter.shader_preset
       || !d3d12->filter.shader_preset->passes;
    return !d3d12_views_allowed(d3d12) || rolling
-      || (stock ? d3d12->views.chains.stock_failed
-                : (d3d12->views.chains.preset_failed
-                   && d3d12->views.chains.drew_preset));
+      || d3d12->views.chains.stock_failed
+      || (   !stock && d3d12->views.chains.preset_failed
+          && d3d12->views.chains.drew_preset);
 }
 
 static void d3d12_views_release_pipes(d3d12_video_t *d3d12)
