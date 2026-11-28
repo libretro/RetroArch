@@ -606,9 +606,18 @@ typedef struct video_views_chains
    void *preset[RETRO_VIDEO_VIEWS_MAX];
    void *stock[RETRO_VIDEO_VIEWS_MAX];
    unsigned count;
+   unsigned stock_nearest;  /* stock[i] samples nearest */
+   unsigned drew_preset;    /* views last picked to draw preset[i] */
    bool stock_failed;
    bool preset_failed;
 } video_views_chains_t;
+
+/* Which views pick_chains gave stock chains, bit i view i */
+typedef struct video_views_picks
+{
+   unsigned stocked;   /* views given stock[i] */
+   unsigned nearest;   /* views drawn stock whose screen samples nearest */
+} video_views_picks_t;
 
 /* Whether @map has views past @set's count, which pick_chains can't
  * draw: a frame queued before the count shrank, or a dupe laid out

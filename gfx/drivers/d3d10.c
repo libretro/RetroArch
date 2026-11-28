@@ -4595,10 +4595,10 @@ static bool d3d10_views_retire(d3d10_video_t *d3d10, d3d10_texture_t *t);
 #define VV_FN(name)                     d3d10_vv_##name
 #define VV_DRV                          d3d10_video_t
 #define VV_CHAIN                        d3d10_chain_t
-#define VV_CREATE_STOCK(drv)            ((void*)&(drv)->chain)
+#define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->chain)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d10_views_draw
-#define VV_DIRECT(p, d, v, r, c)        d3d10_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d10_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       d3d10_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               d3d10_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d10_views_fill(p, d, c, a)
@@ -5145,7 +5145,7 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
 static bool d3d10_views_setup(d3d10_video_t *d3d10,
       const video_frame_info_t *video_info, const void *frame,
       bool *blend, bool *direct, d3d10_chain_t **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
    bool views;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -5175,7 +5175,8 @@ static bool d3d10_views_setup(d3d10_video_t *d3d10,
    views = views
       && d3d10_vv_pick_chains(d3d10, &d3d10->views.chains,
             &video_info->views, layout, stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend  = views && *blend;
    *direct = views && stock;
    if (*direct && !d3d10->views.direct_seen)
@@ -5199,6 +5200,7 @@ static bool d3d10_views_setup(d3d10_video_t *d3d10,
  * view written straight out of it. */
 static void d3d10_views_render(d3d10_video_t *d3d10,
       const video_frame_info_t *video_info, d3d10_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D10ShaderResourceView src,
       bool blend, bool direct, const void *frame, unsigned pitch,
       uint64_t frame_count, bool one_subframe)
@@ -5249,7 +5251,8 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
    d.src_dims   = d3d10->views.frame_dims;
    d3d10_vv_draw_placements(d3d10, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : video_info->dims, direct);
+         blend ? layout->canvas_dims : video_info->dims, picks,
+         direct ? picks->stocked : 0);
 
    if (blend)
    {
@@ -5393,6 +5396,7 @@ static bool d3d10_gfx_frame(
    bool runloop_is_paused         = video_info->runloop_is_paused;
    d3d10_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
    bool views_direct              = false;
@@ -5457,7 +5461,7 @@ static bool d3d10_gfx_frame(
    if (frame && width && height)
       d3d10->views.frame_dims = VIDEO_SCALE_PACK(width, height);
    views = d3d10_views_setup(d3d10, video_info, frame, &views_blend,
-         &views_direct, view_chains, view_rects);
+         &views_direct, view_chains, view_rects, &view_picks);
    /* d3d10->vp is the whole window while views draw. */
    if (views != d3d10->views.active)
    {
@@ -5643,8 +5647,8 @@ static bool d3d10_gfx_frame(
    }
 
    if (views)
-      d3d10_views_render(d3d10, video_info, view_chains, view_rects,
-            d3d10->sw_direct.active ? d3d10->sw_direct.texture.view
+      d3d10_views_render(d3d10, video_info, view_chains, &view_picks,
+            view_rects, d3d10->sw_direct.active ? d3d10->sw_direct.texture.view
             : d3d10->chain.history[0].view, views_blend, views_direct,
             frame, pitch, frame_count, one_subframe);
    else

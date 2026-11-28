@@ -23,14 +23,28 @@
  *   VV_FN(name)                     the driver's prefix for name
  *   VV_DRV                          the driver's context type
  *   VV_CHAIN                        the driver's shader chain type
- *   VV_CREATE_STOCK(drv)            a view's stock chain, or NULL
+ *   VV_PER_SCREEN                   defined where each view takes its
+ *                                   screen's choice: a None screen's
+ *                                   views drawn stock in its Filter.
+ *                                   Undefined: every view takes the
+ *                                   game's
+ *   VV_CREATE_STOCK(drv, nearest)   a view's stock chain, sampling
+ *                                   nearest when @nearest, or NULL
+ *   VV_STOCK_FILTER_AT_DRAW         defined where the stock draws pick
+ *                                   their sampler: stock chains are not
+ *                                   made again for a filter
+ *   VV_RETIRE_CHAIN(drv, chain)     a stock chain let go, to be made
+ *                                   again with another filter; false if
+ *                                   not yet. Wanted with VV_PER_SCREEN
+ *                                   but not VV_STOCK_FILTER_AT_DRAW
  *   VV_SYNC_PARAMS(drv, chain)      the live preset's parameters into
  *                                   @chain's: edits land in the main chain
  *   VV_DRAW                         what the draws below read for one
  *                                   frame, passed through as @ctx
- *   VV_DIRECT(drv, ctx, view, dst, cut)
+ *   VV_DIRECT(drv, ctx, view, dst, cut, nearest)
  *                                   view @view straight from the frame
- *                                   over @dst, cut to @cut
+ *                                   over @dst, cut to @cut, sampled
+ *                                   nearest when @nearest
  *   VV_PASS(drv, ctx, chain, dst, cut, again)
  *                                   @chain's final pass over @dst, cut to
  *                                   @cut; @again for a view placed a
@@ -63,48 +77,85 @@
 /* For each view drawn into a target of size @dims (@all_areas false:
  * the left eye's area only), its chain in @chains and the rectangle its
  * first draw uses in @rects, which its offscreen passes are sized for;
- * NULL for a view not drawn. Stock chains are made on first use; preset
- * chains only by the driver. False when the views can't be drawn. */
+ * NULL for a view not drawn. @game_stock: the game is drawn without its
+ * preset. Stock chains are made on first use; preset chains only by the
+ * driver. @picks: the views given stock chains. False when the views
+ * can't be drawn. */
 static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
       const video_views_map_t *map, const video_views_layout_t *layout,
-      bool stock, bool all_areas, unsigned dims, VV_CHAIN **chains,
-      video_views_rect_t *rects)
+      bool game_stock, bool all_areas, unsigned dims, VV_CHAIN **chains,
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
    unsigned i;
-   void **pick = stock ? set->stock : set->preset;
 
+   picks->stocked    = 0;
+   picks->nearest    = 0;
+   set->drew_preset &= (1u << map->num_views) - 1;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       chains[i] = NULL;
    for (i = 0; i < map->num_views; i++)
    {
+      unsigned bit = 1u << i;
+      bool stock   = game_stock;
+      bool nearest = false;
       if (!video_views_first_drawn(layout, i, all_areas, dims, &rects[i]))
          continue;
       /* A threaded frame queued before the count shrank: the driver
        * keeps no chain past the count. */
       if (i >= set->count)
          return false;
-      if (!pick[i] && stock && !set->stock_failed)
+#ifdef VV_PER_SCREEN
       {
-         pick[i]           = VV_CREATE_STOCK(drv);
-         set->stock_failed = !pick[i];
+         unsigned s = 1u << map->views[i].screen;
+         stock      = game_stock || (map->unshaded & s);
+         nearest    = (map->nearest & s) != 0;
       }
-      if (!pick[i])
-         return false;
-      chains[i] = (VV_CHAIN*)pick[i];
+#endif
       if (!stock)
+      {
+         set->drew_preset |= bit;
+         if (!set->preset[i])
+            return false;
+         chains[i] = (VV_CHAIN*)set->preset[i];
          VV_SYNC_PARAMS(drv, chains[i]);
+         continue;
+      }
+      set->drew_preset &= ~bit;
+#if defined(VV_PER_SCREEN) && !defined(VV_STOCK_FILTER_AT_DRAW)
+      /* Refused, the old filter's chain draws on until it can go. */
+      if (     set->stock[i]
+            && ((set->stock_nearest & bit) != 0) != nearest
+            && VV_RETIRE_CHAIN(drv, (VV_CHAIN*)set->stock[i]))
+         set->stock[i] = NULL;
+#endif
+      if (!set->stock[i] && !set->stock_failed)
+      {
+         set->stock[i]       = VV_CREATE_STOCK(drv, nearest);
+         set->stock_failed   = !set->stock[i];
+         set->stock_nearest &= ~bit;
+         if (nearest)
+            set->stock_nearest |= bit;
+      }
+      if (!set->stock[i])
+         return false;
+      chains[i]       = (VV_CHAIN*)set->stock[i];
+      picks->stocked |= bit;
+      if (nearest)
+         picks->nearest |= bit;
    }
    return true;
 }
 
 /* Draws @layout's placements into a target of size @dims, with the
- * @all_areas and @dims the chains were picked with: with @direct each
- * straight from the frame, else through its view's chain. @rows_up: the
- * target's rows count from its bottom, where the interlaced blend of a
- * canvas of even height would take the eyes the wrong way round. */
+ * @all_areas and @dims the chains were picked with: the views in
+ * @direct straight from the frame, sampled as @picks says, the others
+ * through their chains. @rows_up: the target's rows count from its
+ * bottom, where the interlaced blend of a canvas of even height would
+ * take the eyes the wrong way round. */
 static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       const video_views_layout_t *layout, VV_CHAIN *const *chains,
-      bool all_areas, unsigned dims, bool direct
+      bool all_areas, unsigned dims, const video_views_picks_t *picks,
+      unsigned direct
 #ifdef VV_ROWS_UP
       , bool rows_up
 #endif
@@ -184,9 +235,10 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
          continue;
       }
 #endif
-      if (direct)
+      if (direct & (1u << p->view))
       {
-         VV_DIRECT(drv, ctx, p->view, &dst, &cut);
+         VV_DIRECT(drv, ctx, p->view, &dst, &cut,
+               (picks->nearest & (1u << p->view)) != 0);
          continue;
       }
       VV_PASS(drv, ctx, chains[p->view], &dst, &cut, drawn[p->view]);
@@ -226,7 +278,10 @@ static void VV_FN(target_drop)(VV_DRV *drv, video_views_target_t *t,
 #undef VV_FN
 #undef VV_DRV
 #undef VV_CHAIN
+#undef VV_PER_SCREEN
 #undef VV_CREATE_STOCK
+#undef VV_STOCK_FILTER_AT_DRAW
+#undef VV_RETIRE_CHAIN
 #undef VV_SYNC_PARAMS
 #undef VV_DRAW
 #undef VV_DIRECT

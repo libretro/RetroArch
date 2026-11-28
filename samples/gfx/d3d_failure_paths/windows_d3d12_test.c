@@ -589,15 +589,22 @@ static bool d3d12_vv_pick_chains(d3d12_video_t *d,
       video_views_chains_t *set, const video_views_map_t *map,
       const video_views_layout_t *layout, bool stock, bool all_areas,
       unsigned dims, d3d12_filter_chain_t **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
+   unsigned i;
    memcpy(chains, fe.pick, sizeof(fe.pick));
+   picks->stocked = 0;
+   picks->nearest = 0;
+   for (i = 0; stock && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (chains[i])
+         picks->stocked |= 1u << i;
    return true;
 }
 static void d3d12_views_render(d3d12_video_t *d,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d12_texture_t *canvas, d3d12_filter_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
       bool blend, const struct d3d12_views_src *src)
 {

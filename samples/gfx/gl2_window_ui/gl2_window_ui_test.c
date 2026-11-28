@@ -35,6 +35,8 @@ extern unsigned stub_in_place_tex_dims;
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
 
+static video_views_picks_t   picks;
+
 static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
 {
    GLsizei i;
@@ -248,11 +250,11 @@ static void test_views_written(void)
          "a screen in its own window keeps the views written straight in");
    gl.views.written = 0;
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
-         main_chains, rects, false, false, true, sw, 32 * 4, false, 1);
+         main_chains, &picks, rects, false, false, true, sw, 32 * 4, false, 1);
    CHECK(gl.views.written == 3u,
          "the main window's draw writes the window's view too");
    gl2_views_render(&gl, &vi, &layout, WIN_DIMS, &gl.views.canvas,
-         win_chains, rects, false, false, true, NULL, 0, false, 1);
+         win_chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(!gl.views.copy_fbo && !fbos_made,
          "the window draws it as written, no copy out of the frame");
    CHECK(gl.tex_info.tex == gl.texture[gl.tex_index],
@@ -261,7 +263,7 @@ static void test_views_written(void)
    /* Not written: the window copies it out of the frame */
    gl.views.written = 0;
    gl2_views_render(&gl, &vi, &layout, WIN_DIMS, &gl.views.canvas,
-         win_chains, rects, false, false, true, NULL, 0, false, 1);
+         win_chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(gl.views.copy_fbo && fbos_made == 1,
          "a view not written is copied out of the frame");
 
@@ -321,7 +323,7 @@ static void test_views_in_place(void)
    stub_in_place_begins = stub_in_place_ends = 0;
 
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
-         chains, rects, false, false, true, NULL, 0, false, 1);
+         chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(stub_in_place_begins == 2 && stub_in_place_ends == 2,
          "each view's draw reads in place, and gives the pass back");
    CHECK(stub_in_place_pos[0] == VIDEO_POS_PACK(0, 0)
@@ -340,7 +342,7 @@ static void test_views_in_place(void)
    stub_in_place_ok     = false;
    stub_in_place_begins = 0;
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
-         chains, rects, false, false, true, NULL, 0, false, 1);
+         chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(!stub_in_place_begins && gl.views.copy_fbo,
          "a pass that can't read in place has its views copied");
 }

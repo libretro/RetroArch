@@ -197,6 +197,13 @@ typedef struct video_views_target
    bool made;
 } video_views_target_t;
 
+/* Which views pick_chains gave stock chains, bit i view i */
+typedef struct video_views_picks
+{
+   unsigned stocked;   /* views given stock[i] */
+   unsigned nearest;   /* views drawn stock whose screen samples nearest */
+} video_views_picks_t;
+
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;
 struct vk_image { VkImageView view; };
 struct vk_window
@@ -204,6 +211,7 @@ struct vk_window
    vulkan_output_t output;
    video_views_layout_t *layout;
    vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    struct vk_image hdr;
    video_views_target_t hdr_target;
    bool hdr_fp16;
@@ -250,15 +258,16 @@ static void vulkan_vv_draw_placements(vk_t *vk,
       const struct vulkan_views_draw_ctx *d,
       const video_views_layout_t *layout,
       vulkan_filter_chain_t *const *chains, bool all_areas, unsigned dims,
-      bool direct)
+      const video_views_picks_t *picks, unsigned direct)
 {
    (void)d; (void)layout; (void)chains; (void)all_areas; (void)dims;
+   (void)picks;
    drew.placements++;
    drew.target      = vk->views.target;
    drew.stock       = vk->views.stock_pipeline;
    drew.blend       = vk->views.blend_pipeline;
    drew.fill        = vk->views.fill_pipeline;
-   drew.direct      = direct;
+   drew.direct      = direct != 0;
    drew.chains_pass = drew.chains_target;
 }
 static void vulkan_window_chains_target(vulkan_filter_chain_t **chains,
@@ -1145,6 +1154,7 @@ static void window_setup(struct vk_window *win, video_views_layout_t *layout)
    win->output.dims                     = VIDEO_SCALE_PACK(320, 240);
    win->layout                          = layout;
    win->chains[0]                       = (vulkan_filter_chain_t*)layout;
+   win->picks.stocked                   = 0x1;
 }
 
 /* A screen window draws its views with its own pass's pipelines, through

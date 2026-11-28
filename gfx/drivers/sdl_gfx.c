@@ -458,10 +458,10 @@ static bool sdl_views_target_retire(sdl_video_t *vid, SDL_Surface **t);
 #define VV_FN(name)                     sdl_vv_##name
 #define VV_DRV                          sdl_video_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct sdl_views_draw
-#define VV_DIRECT(p, d, v, r, c)        sdl_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     sdl_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       ((void)0)
 #define VV_ALPHA(p, d, a)               ((p)->views.alpha = ((a) < 255) ? (a) : 0)
 #define VV_FILL(p, d, c, a)             sdl_views_fill(p, d, c, a)
@@ -597,9 +597,10 @@ static void sdl_views_fill(sdl_video_t *vid, const struct sdl_views_draw *d,
 }
 
 /* Whether this frame draws its views, with each drawn view's chain in
- * @chains. Anaglyph and interlaced need the canvas. */
+ * @chains and @picks. Anaglyph and interlaced need the canvas. */
 static bool sdl_views_setup(sdl_video_t *vid,
-      const video_frame_info_t *video_info, void **chains)
+      const video_frame_info_t *video_info, void **chains,
+      video_views_picks_t *picks)
 {
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -615,7 +616,7 @@ static bool sdl_views_setup(sdl_video_t *vid,
       && sdl_vv_pick_chains(vid, &vid->views.chains, &video_info->views,
             layout, true, true,
             offscreen ? layout->canvas_dims : video_info->dims,
-            chains, rects);
+            chains, rects, picks);
    /* A frame without the blend modes frees the canvas. */
    if (!offscreen)
       sdl_vv_target_drop(vid, &vid->views.canvas_target,
@@ -636,7 +637,7 @@ static bool sdl_views_setup(sdl_video_t *vid,
  * the canvas */
 static void sdl_views_render(sdl_video_t *vid,
       const video_frame_info_t *video_info, void *const *chains,
-      const void *frame, unsigned pitch)
+      const video_views_picks_t *picks, const void *frame, unsigned pitch)
 {
    unsigned i;
    struct sdl_views_draw d;
@@ -661,7 +662,7 @@ static void sdl_views_render(sdl_video_t *vid,
          memset((uint8_t*)target->pixels + (size_t)i * target->pitch, 0,
                (size_t)target->w * sizeof(uint32_t));
    sdl_vv_draw_placements(vid, &d, layout, chains, true,
-         VIDEO_SCALE_PACK(target->w, target->h), true);
+         VIDEO_SCALE_PACK(target->w, target->h), picks, picks->stocked);
    if (slot == SDL_VIEWS_CLEAN)
    {
       slot                  = vid->views.clean_next;
@@ -764,6 +765,7 @@ static bool sdl_gfx_frame(void *data, const void *frame,
    unsigned height = VIDEO_SCALE_H(dims);
    const char *title;
    void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    bool views         = false;
    bool per_eye       = false;
    sdl_video_t   *vid = (sdl_video_t*)data;
@@ -775,7 +777,7 @@ static bool sdl_gfx_frame(void *data, const void *frame,
       return true;
 
    vid->views.frame_dims = dims;
-   views                 = sdl_views_setup(vid, video_info, chains);
+   views                 = sdl_views_setup(vid, video_info, chains, &picks);
    /* The UI is drawn into each eye's area */
    per_eye               = views && video_views_ui_per_eye(
          &video_info->views, &video_info->views_layout, true);
@@ -788,7 +790,7 @@ static bool sdl_gfx_frame(void *data, const void *frame,
       SDL_LockSurface(vid->screen);
 
    if (views)
-      sdl_views_render(vid, video_info, chains, frame, pitch);
+      sdl_views_render(vid, video_info, chains, &picks, frame, pitch);
    else
    {
       sdl_views_clean_drop(vid, vid->screen->pixels);

@@ -7798,10 +7798,10 @@ static bool d3d11_views_retire(d3d11_video_t *d3d11, d3d11_texture_t *t);
 #define VV_FN(name)                     d3d11_vv_##name
 #define VV_DRV                          d3d11_video_t
 #define VV_CHAIN                        d3d11_chain_t
-#define VV_CREATE_STOCK(drv)            ((void*)&(drv)->chain)
+#define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->chain)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d11_views_draw
-#define VV_DIRECT(p, d, v, r, c)        d3d11_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d11_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       d3d11_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               d3d11_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d11_views_fill(p, d, c, a)
@@ -8487,7 +8487,7 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
 static bool d3d11_views_setup(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, const void *frame,
       bool *blend, bool *direct, bool *in_place, d3d11_chain_t **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
    unsigned i;
    bool views;
@@ -8518,7 +8518,8 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
    views = views
       && d3d11_vv_pick_chains(d3d11, &d3d11->views.chains,
             &video_info->views, layout, stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend    = views && *blend;
    *direct   = views && stock;
    /* A preset keeping no history whose passes all read the frame where
@@ -8564,6 +8565,7 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d11_texture_t *canvas, d3d11_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D11RenderTargetView rtv,
       bool blend, const struct d3d11_views_src *src)
 {
@@ -8605,7 +8607,8 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    d.src_dims   = d3d11->views.src_dims;
    d3d11_vv_draw_placements(d3d11, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : dims, src->direct);
+         blend ? layout->canvas_dims : dims, picks,
+         src->direct ? picks->stocked : 0);
    ctx->lpVtbl->RSSetState(ctx, d3d11->scissor_disabled);
 
    if (blend)
@@ -9427,6 +9430,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    HRESULT hr;
    d3d11_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    bool blend                     = false;
    const video_windows_frame_t *f = video_info->windows;
    struct d3d11_window *win       = &d3d11->windows.win[w];
@@ -9460,7 +9464,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    if (!d3d11_vv_pick_chains(d3d11, &d3d11->views.chains,
             &video_info->views, layout, src->direct,
             blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects))
+            blend ? layout->canvas_dims : dims, chains, rects, &picks))
       return false;
    if (!src->direct)
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -9484,7 +9488,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
       d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context,
             win->hdr_source.rt_view, black);
       d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
-            chains, rects, win->hdr_source.rt_view, blend, src);
+            chains, &picks, rects, win->hdr_source.rt_view, blend, src);
       d3d11_window_hdr_encode(d3d11, win, dims, content,
             video_windows_held_hdr_values(f, &d3d11->windows.held, w));
 #ifdef HAVE_OVERLAY
@@ -9502,7 +9506,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context, win->rtv,
          black);
    d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
-         chains, rects, win->rtv, blend, src);
+         chains, &picks, rects, win->rtv, blend, src);
 #ifdef HAVE_OVERLAY
    /* The overlay across the whole window, as its touches are read;
     * encoded for an HDR window's own mode */
@@ -9733,6 +9737,7 @@ static bool d3d11_gfx_frame_body(
    d3d11_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
    struct d3d11_views_src views_src;
+   video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
    bool views_direct              = false;
@@ -10217,8 +10222,10 @@ static bool d3d11_gfx_frame_body(
       }
    }
 
+   memset(&view_picks, 0, sizeof(view_picks));
    views = d3d11_views_setup(d3d11, video_info, frame, &views_blend,
-         &views_direct, &views_in_place, view_chains, view_rects);
+         &views_direct, &views_in_place, view_chains, view_rects,
+         &view_picks);
    /* Views through a preset have theirs written straight in
     * (d3d11_views_chain_frame); otherwise a software frame is drawn from
     * where it was written, by the stock chain or a preset that reads it
@@ -10493,7 +10500,8 @@ static bool d3d11_gfx_frame_body(
          || runloop_is_slowmotion || runloop_is_paused
          || (d3d11->flags & D3D11_ST_FLAG_MENU_ENABLE);
       d3d11_views_render(d3d11, video_info, &video_info->views_layout,
-            video_info->dims, &d3d11->views.canvas, view_chains, view_rects,
+            video_info->dims, &d3d11->views.canvas, view_chains, &view_picks,
+            view_rects,
 #ifdef HAVE_DXGI_HDR
             ((d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) && use_back_buffer)
             ? d3d11->back_buffer.rt_view :

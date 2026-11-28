@@ -2593,10 +2593,10 @@ static bool gdi_views_target_retire(gdi_t *gdi, struct gdi_views_dib *t);
 #define VV_FN(name)                     gdi_vv_##name
 #define VV_DRV                          gdi_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct gdi_views_draw
-#define VV_DIRECT(p, d, v, r, c)        gdi_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     gdi_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       ((void)0)
 #define VV_FILL(p, d, c, a)             gdi_views_fill(d, c)
 #define VV_TARGET                       struct gdi_views_dib
@@ -2732,7 +2732,7 @@ static bool gdi_views_ui_wanted(gdi_t *gdi, video_frame_info_t *video_info,
  * frame whose UI is drawn per eye is drawn whole. */
 static bool gdi_views_setup(gdi_t *gdi, video_frame_info_t *video_info,
       const char *msg, bool *blend, bool *fallback, void **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
    bool views;
    bool whole                         = false;
@@ -2757,7 +2757,8 @@ static bool gdi_views_setup(gdi_t *gdi, video_frame_info_t *video_info,
       && video_views_fit_frame(&video_info->views, gdi->views.frame_dims)
       && gdi_vv_pick_chains(gdi, &gdi->views.chains, &video_info->views,
             layout, true, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend = views && *blend;
 #if !GDI_HAS_ALPHABLEND
    /* Without a map, what one would get: drawn whole with UI in a
@@ -2794,8 +2795,8 @@ static void gdi_views_blend(gdi_t *gdi, const video_views_layout_t *layout,
 /* Draws the frame's views into the window surface, selected in memDC,
  * or through the canvas, whose halves the CPU then blends into it */
 static void gdi_views_render(gdi_t *gdi, video_frame_info_t *video_info,
-      void **chains, bool blend, const void *frame, unsigned pitch,
-      unsigned bits)
+      void **chains, const video_views_picks_t *picks, bool blend,
+      const void *frame, unsigned pitch, unsigned bits)
 {
    struct gdi_views_draw d;
    const video_views_layout_t *layout = &video_info->views_layout;
@@ -2820,7 +2821,8 @@ static void gdi_views_render(gdi_t *gdi, video_frame_info_t *video_info,
    }
    gdi_vv_draw_placements(gdi, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : video_info->dims, true);
+         blend ? layout->canvas_dims : video_info->dims, picks,
+         picks->stocked);
    if (blend)
    {
       GdiFlush();
@@ -2967,6 +2969,7 @@ static bool gdi_frame(void *data, const void *frame,
    unsigned surface_height;
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks   = {0};
    bool views                       = false;
    bool views_blend                 = false;
    bool views_fallback              = false;
@@ -3024,7 +3027,7 @@ static bool gdi_frame(void *data, const void *frame,
    /* The viewport is the whole window while views draw. */
    gdi->views.frame_dims = dims;
    views = gdi_views_setup(gdi, video_info, msg, &views_blend,
-         &views_fallback, view_chains, view_rects);
+         &views_fallback, view_chains, view_rects, &view_picks);
    if (views != gdi->views.active)
    {
       gdi->views.active  = views;
@@ -3128,8 +3131,8 @@ static bool gdi_frame(void *data, const void *frame,
        * AlphaBlend source. */
       gdi_menu_surface_clear(gdi, 0, 0, 0);
       if (views)
-         gdi_views_render(gdi, video_info, view_chains, views_blend,
-               frame, pitch, gdi->frame_bits);
+         gdi_views_render(gdi, video_info, view_chains, &view_picks,
+               views_blend, frame, pitch, gdi->frame_bits);
    }
    else if (views)
       views = false;
