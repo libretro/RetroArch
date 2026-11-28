@@ -525,12 +525,14 @@ static void test_layout_screens(void)
 
    /* Integer scaling floors the factor to 2. */
    p.scale_integer = true;
+   map.integer     = 0x3;
    video_views_layout(&p, &l);
    CHECK(rect_is(&l.placements[0].dst, 294,  16, 512, 384));
    CHECK(rect_is(&l.placements[1].dst, 294, 400, 512, 384));
 
    /* Rotated 90 degrees: each screen is 192x256 on screen. */
    p.scale_integer = false;
+   map.integer     = 0;
    p.dims          = VIDEO_SCALE_PACK(1024, 768);
    p.rotation      = 1;
    video_views_layout(&p, &l);
@@ -937,6 +939,7 @@ static void test_layout_one_screen(void)
    /* ...unless the scale is an integer one... */
    params_init(&p, &map, 1000, 400);
    p.scale_integer = true;
+   map.integer     = 0x1;
    video_views_layout(&p, &l);
    custom = l.placements[0].dst;
    p.stretch = true;
@@ -2556,8 +2559,11 @@ static void test_select_screens_left_out(void)
    CHECK(full.left_out == 0 && full.blank == 0);
    full.left_out = 0x5;
    full.blank    = 0x2;
+   full.integer  = 0x6;
+   full.integer_core = 0x4;
    CHECK(video_views_select_screens(&full, 0x6, &out, index));
    CHECK(out.left_out == 0x2 && out.blank == 0x1);
+   CHECK(out.integer == 0x3 && out.integer_core == 0x2);
 }
 
 /* A console's touchscreen through the views it shows: the 3DS's bottom
@@ -4188,6 +4194,7 @@ static void t_arrange_junk(video_views_map_t *map)
 {
    unsigned i;
    map->left_out = map->blank = map->over = ~0u;
+   map->integer  = map->integer_core = ~0u;
    map->base     = map->anchor = 0xffffffffu;
    memset(map->opacity, 0xa5, sizeof(map->opacity));
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -4210,7 +4217,8 @@ static int t_arrange_clear_past(const video_views_map_t *map, unsigned n)
 {
    unsigned s;
    unsigned high = ~((1u << n) - 1u);
-   if ((map->over | map->left_out | map->blank) & high)
+   if ((map->over | map->left_out | map->blank | map->integer
+            | map->integer_core) & high)
       return 0;
    for (s = n; s < RETRO_VIDEO_VIEWS_MAX; s++)
       if (     VIDEO_VIEWS_NIBBLE(map->base, s)
@@ -4896,6 +4904,226 @@ static void test_arrange_upright(void)
    CHECK(!a.map.left_out);
 }
 
+/* Each screen's Integer Scale, and which came from the core's INTEGER */
+static void test_arrange_integer(void)
+{
+   static t_arrange_t a;
+   video_screen_values_t v;
+   unsigned s, on;
+
+   for (on = 0; on < 2; on++)
+   {
+      t_arrange_begin(&a, 4);
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+         a.global[s].integer = on
+            ? VIDEO_SCREEN_INTEGER_ON : VIDEO_SCREEN_INTEGER_OFF;
+      a.scr.screens[0].flags = RETRO_VIDEO_SCREEN_FLAG_INTEGER;
+      a.scr.screens[2].flags = RETRO_VIDEO_SCREEN_FLAG_INTEGER;
+      t_prefs_values(&v);
+      v.integer = VIDEO_SCREEN_INTEGER_ON;
+      video_screen_prefs_set(&a.prefs, 1, T_PREF(INTEGER), &v);
+      v.integer = VIDEO_SCREEN_INTEGER_OFF;
+      video_screen_prefs_set(&a.prefs, 2, T_PREF(INTEGER), &v);
+      t_arrange_run(&a);
+      CHECK(a.map.integer == (on ? 0xBu : 0x3u));
+      CHECK(a.map.integer_core == 0x1);
+      CHECK(t_arrange_clear_past(&a.map, 4));
+   }
+}
+
+/* One 256x192 screen in 1000x600 */
+static void test_layout_integer_alone(void)
+{
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   map_ds(&map);
+   map.num_views   = 1;
+   map.num_screens = 1;
+   params_init(&p, &map, 1000, 600);
+   map.integer     = 0x1;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 116, 12, 768, 576));
+   map.integer_core = 0x1;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 116, 12, 768, 576));
+   map.integer      = 0;
+   map.integer_core = 0;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 100, 0, 800, 600));
+   /* Its own Off beats the global On */
+   p.scale_integer = true;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 100, 0, 800, 600));
+}
+
+/* @l's two DS screens stacked in 1000x800, at 2x or as the area allows */
+static int t_ds_shared(const video_views_layout_t *l, bool integer)
+{
+   if (integer)
+      return rect_is(&l->placements[0].dst, 244,  16, 512, 384)
+         &&  rect_is(&l->placements[1].dst, 244, 400, 512, 384);
+   return rect_is(&l->placements[0].dst, 233,   0, 534, 400)
+      &&  rect_is(&l->placements[1].dst, 233, 400, 534, 400);
+}
+
+static void test_layout_integer_shared(void)
+{
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   map_ds(&map);
+   params_init(&p, &map, 1000, 800);
+   /* INTEGER on screen 0 only, the global off */
+   map.integer      = 0x1;
+   map.integer_core = 0x1;
+   video_views_layout(&p, &l);
+   CHECK(t_ds_shared(&l, false));
+   /* INTEGER on both: the hint does not count in a shared area */
+   map.integer      = 0x3;
+   map.integer_core = 0x3;
+   video_views_layout(&p, &l);
+   CHECK(t_ds_shared(&l, false));
+   /* INTEGER on screen 0, the user's On on screen 1 */
+   map.integer_core = 0x1;
+   video_views_layout(&p, &l);
+   CHECK(t_ds_shared(&l, false));
+   /* The user's On on both */
+   map.integer      = 0x3;
+   map.integer_core = 0;
+   video_views_layout(&p, &l);
+   CHECK(t_ds_shared(&l, true));
+   /* The global on, INTEGER on screen 0, no user entries */
+   p.scale_integer  = true;
+   map.integer_core = 0x1;
+   video_views_layout(&p, &l);
+   CHECK(t_ds_shared(&l, true));
+   /* ...and the user's Off on screen 1 */
+   map.integer      = 0x1;
+   video_views_layout(&p, &l);
+   CHECK(t_ds_shared(&l, false));
+}
+
+/* A 48x32 screen 1 over a 256x192 screen 0, at @anchor, @size of its
+ * height */
+static void t_map_small_inset(video_views_map_t *map, unsigned anchor,
+      float size)
+{
+   struct retro_video_view v[2];
+   v[0] = mkview(0,   0, 256, 192, 0, RETRO_VIDEO_VIEW_EYE_NONE);
+   v[1] = mkview(0, 192,  48,  32, 1, RETRO_VIDEO_VIEW_EYE_NONE);
+   video_views_validate(v, 2, map);
+   map->over       = 0x2;
+   map->anchor     = anchor << 4;
+   map->size[1]    = size;
+   map->opacity[1] = 255;
+}
+
+static void test_layout_integer_inset(void)
+{
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_rect_t whole;
+
+   t_map_small_inset(&map, RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, 0.3f);
+   params_init(&p, &map, 1024, 768);
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 678, 538, 346, 230));
+   /* 7x, its bottom-right corner where it was */
+   map.integer = 0x2;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(rect_is(&l.placements[0].dst, 0, 0, 1024, 768));
+   CHECK(rect_is(&l.placements[1].dst, 688, 544, 336, 224));
+   /* An edge's midpoint stays too */
+   t_map_small_inset(&map, RETRO_VIDEO_SCREEN_ANCHOR_RIGHT, 0.3f);
+   map.integer = 0x2;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[1].dst, 688, 272, 336, 224));
+   /* Below 1x it is left as it was */
+   t_map_small_inset(&map, RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, 0.03f);
+   video_views_layout(&p, &l);
+   whole       = l.placements[1].dst;
+   CHECK(VIDEO_SCALE_H(whole.dims) < 32);
+   map.integer = 0x2;
+   video_views_layout(&p, &l);
+   CHECK(   l.placements[1].dst.pos  == whole.pos
+         && l.placements[1].dst.dims == whole.dims);
+}
+
+/* Screen 1 alone, as in a window of its own */
+static void test_layout_integer_window(void)
+{
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+
+   map_ds(&map);
+   params_init(&p, &map, 1000, 600);
+   p.exclude_screens = 0x1;
+   map.integer       = 0x2;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 1 && l.placements[0].view == 1);
+   CHECK(rect_is(&l.placements[0].dst, 116, 12, 768, 576));
+   /* Screen 1's own Off, the global and screen 0 On */
+   map.integer     = 0x1;
+   p.scale_integer = true;
+   video_views_layout(&p, &l);
+   CHECK(rect_is(&l.placements[0].dst, 100, 0, 800, 600));
+}
+
+/* Without the core's screens every screen takes the global value: the
+ * layout is the global setting's */
+static void test_layout_integer_no_screens(void)
+{
+   static t_arrange_t a;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   video_views_rect_t inset;
+   video_screen_values_t v;
+   unsigned s, on;
+
+   for (on = 0; on < 2; on++)
+   {
+      t_arrange_begin(&a, 2);
+      a.scr.count = 0;
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+         a.global[s].integer = on
+            ? VIDEO_SCREEN_INTEGER_ON : VIDEO_SCREEN_INTEGER_OFF;
+      map_ds(&a.map);
+      t_arrange_run(&a);
+      params_init(&p, &a.map, 1000, 800);
+      p.scale_integer = on != 0;
+      video_views_layout(&p, &l);
+      CHECK(t_ds_shared(&l, on != 0));
+      p.dims            = VIDEO_SCALE_PACK(1000, 600);
+      p.exclude_screens = 0x2;
+      video_views_layout(&p, &l);
+      CHECK(on
+            ? rect_is(&l.placements[0].dst, 116, 12, 768, 576)
+            : rect_is(&l.placements[0].dst, 100,  0, 800, 600));
+      /* A user's inset at 40 %, over 1x: not floored */
+      t_prefs_values(&v);
+      strcpy(v.display, "over:1");
+      v.size = 40;
+      video_screen_prefs_set(&a.prefs, 1, T_PREF(DISPLAY) | T_PREF(SIZE),
+            &v);
+      t_arrange_run(&a);
+      CHECK(a.map.over == 0x2u);
+      p.exclude_screens = 0;
+      video_views_layout(&p, &l);
+      CHECK(l.num_placements == 2);
+      inset = l.placements[1].dst;
+      a.map.integer &= ~0x2u;
+      video_views_layout(&p, &l);
+      CHECK(   l.placements[1].dst.pos  == inset.pos
+            && l.placements[1].dst.dims == inset.dims);
+   }
+}
+
 #undef T_NIB
 
 #undef T_PREF
@@ -5402,6 +5630,7 @@ static void test_layout_inset_integer(void)
    params_init(&p, &map, 1600, 1000);
    p.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
    p.scale_integer = true;
+   map.integer     = 0x1;
    video_views_layout(&p, &l);
    CHECK(l.num_placements == 2);
    d = &l.placements[0].dst;
@@ -6229,6 +6458,12 @@ int main(void)
    test_arrange_layer();
    test_resolve_layer();
    test_arrange_upright();
+   test_arrange_integer();
+   test_layout_integer_alone();
+   test_layout_integer_shared();
+   test_layout_integer_inset();
+   test_layout_integer_window();
+   test_layout_integer_no_screens();
 
    if (failures)
    {

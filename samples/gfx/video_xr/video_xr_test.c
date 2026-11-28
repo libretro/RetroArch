@@ -8238,6 +8238,31 @@ static int vec_same(const video_xr_vec3_t *a, const video_xr_vec3_t *b)
    return a->x == b->x && a->y == b->y && a->z == b->z;
 }
 
+/* Integer Scale is not in the headset: on or off, every slot and the
+ * inset's rect are the same. */
+static void test_xr_integer_unused(void)
+{
+   static video_xr_quad_set_t want, set;
+   video_views_map_t map;
+   video_xr_params_t p;
+   unsigned i;
+
+   map_ds_inset(&map);
+   map.size[1] = 0.3f;
+   params_init(&p, &map);
+   video_xr_place(&p, &want);
+   map.integer      = 0x3u;
+   map.integer_core = 0x2u;
+   video_xr_place(&p, &set);
+   CHECK(set.num_insets == 1 && want.num_insets == 1);
+   CHECK(   set.insets[0].rect.x == want.insets[0].rect.x
+         && set.insets[0].rect.y == want.insets[0].rect.y
+         && set.insets[0].rect.w == want.insets[0].rect.w
+         && set.insets[0].rect.h == want.insets[0].rect.h);
+   for (i = 0; i < VIDEO_XR_MAX_SLOTS; i++)
+      CHECK(set.slots[i].dims == want.slots[i].dims);
+}
+
 /* Saved headset spots never move: a screen made an inset leaves every
  * spot where it was. */
 static void test_xr_inset_keeps_spots(void)
@@ -9279,6 +9304,7 @@ int main(void)
    test_xr_inset_keeps_spots();
    test_xr_shown_sized();
    test_xr_inset_entry();
+   test_xr_integer_unused();
    test_xr_inset_stereo_base();
    test_xr_inset_menu();
    test_xr_inset_quad_to_frame();

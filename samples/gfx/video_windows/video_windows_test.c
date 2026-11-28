@@ -2505,6 +2505,7 @@ static void test_selected_layout(void)
    p.dims = VIDEO_SCALE_PACK(650, 450);
    p.exclude_screens = 5u;
    p.scale_integer = true;
+   map.integer = 0x2u;
    video_views_layout(&p, &layout);
    CHECK(layout.num_placements == 1 && layout.placements[0].view == 3);
    CHECK(layout.placements[0].dst.dims == VIDEO_SCALE_PACK(400, 400));
@@ -2514,6 +2515,7 @@ static void test_selected_layout(void)
    CHECK(VIDEO_POS_X(point) > 16500 && VIDEO_POS_X(point) < 16700);
    CHECK(VIDEO_POS_Y(point) > 0 && VIDEO_POS_Y(point) < 200);
    p.scale_integer = false;
+   map.integer = 0;
    p.stretch = true;
    video_views_layout(&p, &layout);
    CHECK(layout.placements[0].dst.dims == p.dims);

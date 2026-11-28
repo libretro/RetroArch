@@ -636,6 +636,8 @@ bool video_views_select_screens(const video_views_map_t *map,
       out->over     |= ((map->over     >> s) & 1u) << j;
       out->image    |= ((map->image    >> s) & 1u) << j;
       out->nearest  |= ((map->nearest  >> s) & 1u) << j;
+      out->integer  |= ((map->integer  >> s) & 1u) << j;
+      out->integer_core |= ((map->integer_core >> s) & 1u) << j;
       /* A sized root's base on another display: it sizes itself. */
       out->base     |= (uint32_t)((sel & (1u << b)) ? num[b] : j) << (j * 4);
       out->anchor   |= (uint32_t)VIDEO_VIEWS_NIBBLE(map->anchor, s)
@@ -979,8 +981,14 @@ static void video_views_fit(const video_views_layout_params_t *p,
    bool vertical = (p->screen_layout != VIDEO_SCREEN_LAYOUT_HORIZONTAL);
    /* The one-screen settings; an image keeps its aspect */
    bool single   = count == 1 && !(map->image & (1u << first));
+   /* A root alone takes its own Integer Scale; roots sharing the area
+    * are integer when each is On without the core's INTEGER */
+   unsigned on   = count == 1 ? map->integer
+      : (map->integer & ~map->integer_core)
+      | (p->scale_integer ? map->integer_core : 0u);
+   bool integer  = !(((1u << map->num_screens) - 1u) & ~skip & ~on);
 
-   if (single && p->stretch && !p->scale_integer)
+   if (single && p->stretch && !integer)
    {
       fit[first].pos  = VIDEO_POS_PACK(0, 0);
       fit[first].dims = cdims;
@@ -1040,7 +1048,7 @@ static void video_views_fit(const video_views_layout_params_t *p,
    scale = (double)cw / tw;
    if ((double)ch / th < scale)
       scale = (double)ch / th;
-   if (p->scale_integer && scale >= 1.0)
+   if (integer && scale >= 1.0)
       scale = floor(scale);
    /* Extents a double cannot scale (NaN too): no rectangles */
    if (!(scale > 0.0) || scale > DBL_MAX)
@@ -1101,6 +1109,11 @@ static void video_views_fit_inset(const video_views_layout_params_t *p,
    video_views_extent(map, s, p->rotation, &w, &h);
    video_views_inset(&b, VIDEO_VIEWS_NIBBLE(map->anchor, s), map->size[s],
          w / h, &r);
+   /* Its Integer Scale: a whole multiple of its height; the anchor's
+    * point does not move with the size */
+   if ((map->integer & (1u << s)) && r.h >= h)
+      video_views_inset(&b, VIDEO_VIEWS_NIBBLE(map->anchor, s),
+            floor(r.h / h) * h / b.h, w / h, &r);
    x0 = video_views_round(r.x);
    y0 = video_views_round(r.y);
    x1 = video_views_round(r.x + r.w);

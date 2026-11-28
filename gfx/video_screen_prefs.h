@@ -136,11 +136,12 @@ int video_screen_prefs_over_base(const char *display);
 /* Pure. The Over value naming @base into @s. */
 size_t video_screen_prefs_over_value(unsigned base, char *s, size_t len);
 
-/* Pure. @map's left_out, blank, over, base, anchor, opacity and size for
- * its num_screens screens, from each screen's @resolved values,
- * @defaults (resolve()'s return per screen) and the core's @screens
- * (NULL: none). Reads @map's num_screens, viewless, image, and
- * rules_out and layer, whose screens are left out, as ABSENT.
+/* Pure. @map's left_out, blank, over, base, anchor, opacity, size,
+ * integer and integer_core for its num_screens screens, from each
+ * screen's @resolved values, @defaults (resolve()'s return per screen)
+ * and the core's @screens (NULL: none). Reads @map's num_screens,
+ * viewless, image, and rules_out and layer, whose screens are left out,
+ * as ABSENT.
  * @images: STATUS_IMAGES this frame. Without it every image screen is
  * left out, as ABSENT.
  * @turned: the core's rotation is not 0 this frame: upright is left out
