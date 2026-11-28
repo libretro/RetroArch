@@ -121,6 +121,7 @@ typedef test_context_t vulkan_context_t;
 typedef struct
 {
    struct vk_image view_retired[2];
+   struct vulkan_filter_chain *chain_retired[RETRO_VIDEO_VIEWS_MAX];
 } test_chain_t;
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;
@@ -306,16 +307,22 @@ typedef struct
 typedef struct
 {
    video_views_map_t views;
+   video_views_layout_t views_layout;
    int headset_eye[2];
    bool shader_active;
    bool hdr_use_display_peak;
    float hdr_display_peak;
+   unsigned shader_subframes;
+   bool scan_subframes;
    video_views_layout_settings_t views_settings;
    const video_windows_frame_t *windows;
 } video_frame_info_t;
 
 static unsigned allocations, destructions, warnings, failures;
 static unsigned fail_allocation;
+
+/* The waiting free, and the one that leaves the submissions be */
+static unsigned chains_waited, chains_freed;
 
 /* The blend each pipeline made was made with, and whether its blend
  * constants are dynamic, by its number */
@@ -400,6 +407,21 @@ static bool vulkan_chain_emits_hdr16(vk_t *vk, vulkan_filter_chain_t *chain)
    return emits_hdr16;
 }
 
+/* A view's stock chain, made whenever asked */
+static vulkan_filter_chain_t *vulkan_views_create_stock(vk_t *vk,
+      bool nearest)
+{
+   (void)vk;
+   (void)nearest;
+   return (vulkan_filter_chain_t*)(uintptr_t)0x51;
+}
+
+static void vulkan_views_sync_params(vk_t *vk, vulkan_filter_chain_t *fc)
+{
+   (void)vk;
+   (void)fc;
+}
+
 /* The HDR values last given a chain */
 static float set_paper_white, set_scanlines, set_inverse_tonemap, set_hdr10;
 static unsigned set_expand_gamut, set_subpixel;
@@ -441,6 +463,17 @@ static void vulkan_filter_chain_set_inverse_tonemap(
 
 /* The view chains whose final passes' other targets were forgotten */
 static unsigned targets_forgotten;
+void vulkan_filter_chain_free(vulkan_filter_chain_t *chain)
+{
+   (void)chain;
+   chains_waited++;
+}
+void vulkan_filter_chain_free_retired(vulkan_filter_chain_t *chain)
+{
+   if (chain)
+      chains_freed++;
+}
+
 static void vulkan_filter_chain_forget_final_targets(
       vulkan_filter_chain_t *chain)
 {
@@ -1096,6 +1129,7 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    quad_pipeline = VK_NULL_HANDLE;
    memset(runtime_formats, 0, sizeof(runtime_formats));
    xr_frees = xr_retargets = 0;
+   chains_waited = chains_freed = 0;
    chain_drawn = true;
    memset(&last_fill, 0, sizeof(last_fill));
    pictures      = 0;
@@ -2387,6 +2421,34 @@ static void test_views_preset_hdr(void)
    CHECK(!vk.views.preset_hdr_logged);
 }
 
+/* A stock chain let go of goes to the frame slot, to be freed when the
+ * slot comes round; a full slot refuses it, and nothing waits */
+static void test_retire_chain(void)
+{
+   unsigned i;
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   init(&vk, &context, &chain);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(vulkan_views_retire_chain(&vk,
+            (vulkan_filter_chain_t*)(uintptr_t)(0x10 + i)));
+   CHECK(!vulkan_views_retire_chain(&vk,
+         (vulkan_filter_chain_t*)(uintptr_t)0x99));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(chain.chain_retired[i]
+            == (vulkan_filter_chain_t*)(uintptr_t)(0x10 + i));
+   chain.chain_retired[3] = NULL;
+   CHECK(vulkan_views_retire_chain(&vk,
+         (vulkan_filter_chain_t*)(uintptr_t)0x99));
+   CHECK(chain.chain_retired[3] == (vulkan_filter_chain_t*)(uintptr_t)0x99);
+   /* The slot come round frees them all without waiting */
+   vulkan_views_free_retired(chain.chain_retired);
+   CHECK(chains_freed == RETRO_VIDEO_VIEWS_MAX && !chains_waited);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!chain.chain_retired[i]);
+}
+
 /* With no map, a map is reported drawn whole where HDR output would
  * refuse it, as vulkan_views_prepare() does. */
 static void test_views_whole_hdr(void)
@@ -2403,12 +2465,31 @@ static void test_views_whole_hdr(void)
    CHECK(vulkan_views_whole(&vk, &info));
    vk.offscreen_buffer.image = (VkImage)(uintptr_t)1;
    CHECK(!vulkan_views_whole(&vk, &info));
-   /* fp16 false (a preset writing HDR), stock */
+   /* fp16 false (a preset writing HDR), stock: straight from the frame,
+    * encoded, but not through the stock chains, as without stock_rect
+    * or for a rolling scanline */
    vk.views.fp16 = false;
    CHECK(vulkan_views_whole(&vk, &info));
+   vk.pipelines.stock_rect = (VkPipeline)(uintptr_t)0x79;
+   CHECK(!vulkan_views_whole(&vk, &info));
+   CHECK(!vulkan_views_hdr_drawable(&vk, true)
+         && vulkan_views_hdr_drawable(&vk, false));
+   info.shader_subframes = 2;
+   info.scan_subframes   = true;
+   CHECK(vulkan_views_whole(&vk, &info));
+   info.shader_subframes = 1;
+   CHECK(!vulkan_views_whole(&vk, &info));
    info.shader_active = true;
    vk.filter_chain    = XR_FRAME_CHAIN;
    CHECK(!vulkan_views_whole(&vk, &info));
+   /* A preset chain that could not be made, once a view was picked to
+    * draw it */
+   vk.views.chains.preset_failed = true;
+   CHECK(!vulkan_views_whole(&vk, &info));
+   vk.views.chains.drew_preset = 0x2;
+   CHECK(vulkan_views_whole(&vk, &info));
+   vk.views.chains.preset_failed = false;
+   vk.views.chains.drew_preset   = 0;
    /* No HDR */
    info.shader_active = false;
    context.flags      = 0;
@@ -2416,6 +2497,67 @@ static void test_views_whole_hdr(void)
    /* An HDR10 source */
    vk.flags = VK_FLAG_SOURCE_HDR10;
    CHECK(vulkan_views_whole(&vk, &info));
+}
+
+/* Under scRGB a preset writing HDR10 leaves PQ in FP16, which the HDR
+ * game pass decodes: a None screen's view can't go there through its
+ * stock chain, which writes SDR, only straight from the frame, encoded */
+static void test_views_prepare_pq(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
+   bool stock;
+   unsigned i;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   context.flags             = VK_CTX_FLAG_HDR_ENABLE | VK_CTX_FLAG_HDR_SCRGB;
+   vk.views.fp16             = true;
+   vk.offscreen_buffer.image = (VkImage)(uintptr_t)1;
+   vk.filter_chain           = XR_FRAME_CHAIN;
+   info.shader_active        = true;
+   /* Two screens side by side, screen 1 None */
+   info.views.num_views      = 2;
+   info.views.unshaded       = 1u << 1;
+   for (i = 0; i < 2; i++)
+   {
+      video_views_placement_t *p = &info.views_layout.placements[i];
+      info.views.views[i].x      = i * 16;
+      info.views.views[i].width  = 16;
+      info.views.views[i].height = 16;
+      info.views.views[i].screen = i;
+      p->view                    = i;
+      p->dst.pos                 = VIDEO_POS_PACK(i * 32, 0);
+      p->dst.dims                = VIDEO_SCALE_PACK(32, 32);
+      vk.views.chains.preset[i]  = XR_FRAME_CHAIN;
+   }
+   info.views_layout.num_placements = 2;
+   info.views_layout.num_areas      = 1;
+   info.views_layout.areas[0].dims  = dims;
+   vk.views.chains.count            = 2;
+
+   emits_hdr10 = true;
+   CHECK(!vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   CHECK(!chains[0] && !chains[1]);
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, true, chains, rects,
+         &picks, &stock));
+   CHECK(!stock && picks.stocked == 0x2 && chains[0] == XR_FRAME_CHAIN);
+   /* An SDR preset's pass encodes the SDR the stock chain writes */
+   emits_hdr10 = false;
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   /* Shaders off: the game's stock chain writes SDR too */
+   emits_hdr10        = true;
+   info.shader_active = false;
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   CHECK(stock && picks.stocked == 0x3);
 }
 
 /* The headset's format: the window's without HDR output, its sRGB twin
@@ -2892,6 +3034,8 @@ int main(void)
    test_xr_hdr_preset_falls_back();
    test_views_preset_hdr();
    test_views_whole_hdr();
+   test_views_prepare_pq();
+   test_retire_chain();
    test_xr_pick_format();
    test_xr_draw_inset();
    test_xr_draw_inset_stereo();
@@ -2902,6 +3046,6 @@ int main(void)
    test_xr_draw_image_inset();
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
-   printf("%u failed (42 Vulkan target cases)\n", failures);
+   printf("%u failed (43 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

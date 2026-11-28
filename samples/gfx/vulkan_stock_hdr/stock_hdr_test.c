@@ -455,7 +455,8 @@ static void setup(void)
    view.height = 240;
 }
 
-static void draw(void)
+/* The view straight from the frame, sampled nearest with @nearest */
+static void draw_sampled(bool nearest)
 {
    video_frame_info_t info;
    struct vulkan_views_draw_ctx d;
@@ -464,7 +465,12 @@ static void draw(void)
    info.views.views[0] = view;
    d.video_info        = &info;
    d.direct            = &frame;
-   vulkan_views_draw_direct(&vk, &d, 0, &rect, &rect);
+   vulkan_views_draw_direct(&vk, &d, 0, &rect, &rect, nearest);
+}
+
+static void draw(void)
+{
+   draw_sampled(false);
 }
 
 /* A blank inset at x 48, y 24, 16x8, with its output's projection */
@@ -830,6 +836,68 @@ static void test_encoded_mode(void)
       printf("[pass] %s\n", t);
 }
 
+/* A view straight from the frame samples in its screen's Filter, not
+ * the global one, beside chains that bound pipelines of their own; and
+ * is encoded as a picture is where the target holds encoded values,
+ * solid there */
+static void test_direct_screen(void)
+{
+   static const char t[] = "test_direct_screen";
+   unsigned before = failures;
+   vulkan_hdr_uniform_t u;
+   setup();
+   draw_sampled(true);
+   expect(t, last.sampler == vk.samplers.nearest, "Sharp: nearest",
+         (double)last.sampler);
+   setup();
+   vk.video.smooth = false;
+   draw_sampled(false);
+   expect(t, last.sampler == vk.samplers.linear,
+         "Smooth under Bilinear Filtering off: linear", (double)last.sampler);
+   setup();
+   vk.tracker.pipeline = 99;
+   draw();
+   expect(t, vk.tracker.pipeline == VK_NULL_HANDLE,
+         "a chain's pipeline not taken as bound", (double)vk.tracker.pipeline);
+   setup();
+   vk.views.encoded = 2;
+   draw();
+   memcpy(&u, last.uniform, sizeof(u));
+   expect(t, last.draws == 1 && last.pipeline == vk.pipelines.stock_rect_hdr
+         && u.hdr_mode == 1 && u.hdr10 == 1.0f, "HDR10 preset: mode 1",
+         (double)last.pipeline);
+   expect(t, !vk.views.hdr_stock, "hdr_stock restored", vk.views.hdr_stock);
+   setup();
+   vk.views.encoded = 3;
+   draw();
+   memcpy(&u, last.uniform, sizeof(u));
+   expect(t, last.pipeline == vk.pipelines.stock_rect_hdr && u.hdr_mode == 2,
+         "scRGB preset: mode 2", u.hdr_mode);
+   setup();
+   vk.flags        |= VK_FLAG_SDR_PIPELINE;
+   vk.views.encoded = 2;
+   draw();
+   memcpy(&u, last.uniform, sizeof(u));
+   expect(t, last.pipeline == vk.pipelines.stock_rect_hdr_sdr
+         && u.hdr_mode == 1, "PQ in FP16: stock_rect_hdr_sdr, mode 1",
+         (double)last.pipeline);
+   setup();
+   vk.views.encoded = 2;
+   vk.views.alpha   = 64;
+   draw();
+   expect(t, last.pipeline == vk.pipelines.stock_rect_hdr && !last.blend_sets,
+         "a translucent inset solid", (double)last.pipeline);
+   setup();
+   vk.views.hdr_stock = 3;
+   vk.views.encoded   = 2;
+   draw();
+   memcpy(&u, last.uniform, sizeof(u));
+   expect(t, u.hdr_mode == 2 && vk.views.hdr_stock == 3,
+         "the stock direct encode wins", u.hdr_mode);
+   if (failures == before)
+      printf("[pass] %s\n", t);
+}
+
 /* Where the target holds encoded values a picture is encoded as it
  * holds them, whole and never turned, with sdr_render_pass's pipeline
  * in FP16 and none without it; the stock views' direct encode wins */
@@ -1007,21 +1075,25 @@ static void test_main_window_decision(void)
    static const char t[] = "test_main_window_decision";
    unsigned before = failures;
    setup();
-   expect(t, vulkan_views_stock_encodes(&vk, true, false, false),
+   expect(t, vulkan_views_stock_encodes(&vk, 0x3, 0x3, false, false),
          "encodes", 0);
-   expect(t, !vulkan_views_stock_encodes(&vk, false, false, false),
+   expect(t, !vulkan_views_stock_encodes(&vk, 0x3, 0, false, false),
          "not through chains", 1);
-   expect(t, !vulkan_views_stock_encodes(&vk, true, true, false),
+   expect(t, !vulkan_views_stock_encodes(&vk, 0x3, 0x2, false, false),
+         "not with one view through its chain", 6);
+   expect(t, vulkan_views_stock_encodes(&vk, 0x2, 0x6, false, false),
+         "a window's direct view beside", 7);
+   expect(t, !vulkan_views_stock_encodes(&vk, 0x3, 0x3, true, false),
          "not into the canvas", 2);
-   expect(t, vulkan_views_stock_encodes(&vk, true, false, false)
-         && !vulkan_views_stock_encodes(&vk, true, false, true),
+   expect(t, vulkan_views_stock_encodes(&vk, 0x3, 0x3, false, false)
+         && !vulkan_views_stock_encodes(&vk, 0x3, 0x3, false, true),
          "not when translucent", 5);
    vk.views.fp16 = false;
-   expect(t, !vulkan_views_stock_encodes(&vk, true, false, false),
+   expect(t, !vulkan_views_stock_encodes(&vk, 0x3, 0x3, false, false),
          "not without FP16 views", 3);
    setup();
    vk.pipelines.stock_rect_hdr = VK_NULL_HANDLE;
-   expect(t, !vulkan_views_stock_encodes(&vk, true, false, false),
+   expect(t, !vulkan_views_stock_encodes(&vk, 0x3, 0x3, false, false),
          "not without the pipeline", 4);
    if (failures == before)
       printf("[pass] %s\n", t);
@@ -1247,5 +1319,6 @@ int main(void)
    test_encoded_mode();
    test_image_encoded();
    test_encoded_solid();
+   test_direct_screen();
    return failures ? 1 : 0;
 }

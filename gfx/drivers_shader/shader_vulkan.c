@@ -1719,12 +1719,10 @@ static struct vulkan_filter_chain *slang_chain_new(
    return chain;
 }
 
-static void slang_chain_free(struct vulkan_filter_chain *chain)
+/* @chain's resources, once no frame in flight uses them */
+static void slang_chain_destroy(struct vulkan_filter_chain *chain)
 {
    unsigned i;
-   if (!chain)
-      return;
-   slang_chain_flush(chain);
    slang_chain_release_history_leases(chain, true);
    for (i = 0; i < chain->pass_count; i++)
       slang_pass_free(chain->passes[i]);
@@ -1739,9 +1737,17 @@ static void slang_chain_free(struct vulkan_filter_chain *chain)
    free(chain->deferred_calls);
    free(chain->pass_info);
    /* Last, as in the implicit C++ member-destruction order it replaces:
-    * the pool must stay alive through the flush drain above. */
+    * the pool must stay alive through the flush drain before it. */
    common_resources_free(&chain->common);
    free(chain);
+}
+
+static void slang_chain_free(struct vulkan_filter_chain *chain)
+{
+   if (!chain)
+      return;
+   slang_chain_flush(chain);
+   slang_chain_destroy(chain);
 }
 
 static bool slang_chain_set_swapchain_info(struct vulkan_filter_chain *chain,
@@ -5997,6 +6003,14 @@ void vulkan_filter_chain_free(
       vulkan_filter_chain_t *chain)
 {
    slang_chain_free(chain);
+}
+
+void vulkan_filter_chain_free_retired(vulkan_filter_chain_t *chain)
+{
+   if (!chain)
+      return;
+   slang_chain_execute_deferred(chain);
+   slang_chain_destroy(chain);
 }
 
 void vulkan_filter_chain_set_shader(

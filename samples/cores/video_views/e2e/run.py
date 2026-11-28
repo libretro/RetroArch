@@ -970,6 +970,17 @@ HDR_PASSES = {'3ds-top-bottom': (False, False), '3ds-anaglyph': (True, False),
               'view-rect-ds': (True, False),
               # drawn whole, so straight to the swapchain
               'crop-threaded-menu': (False, True),
+              # a None screen beside an SDR preset's, in FP16; stock
+              # screens alone straight in
+              'screens-shader-none': (True, False),
+              'screens-shader-none-threaded': (True, False),
+              'screens-shader-game-entry': (True, False),
+              'screens-shader-inset': (True, False),
+              'screens-shader-filter': (False, False),
+              'screens-shader-filter-smooth': (False, False),
+              'screens-shader-filter-game': (True, False),
+              'screens-shader-filter-toggle': (True, False),
+              'screens-shader-filter-toggle-back': (True, False),
               'hdr-menu-brightness': (None, True)}
 # Run only with RA_E2E_HDR=1, as MENU_CASES but compared by brightness:
 # the menu in a views UI layer is encoded at menu nits, as without views.
@@ -1229,8 +1240,8 @@ SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
                         'vulkan': SCREENS_PRESET_HALF}
 # A screen drawn without a shader (the core's NO_SHADER, the user's
 # "none") and a screen's Filter: on the drivers that draw them.
-SCREEN_NONE_DRIVERS = ()
-SCREEN_FILTER_DRIVERS = ()
+SCREEN_NONE_DRIVERS = ('vulkan',)
+SCREEN_FILTER_DRIVERS = ('vulkan',)
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
 # white marker's right edge in each screen as SCREENS_AIM_SETTINGS lays
 # them out, 3.125 pixels to a core pixel from (0, 180) and (800, 180),
@@ -1256,6 +1267,12 @@ SCREEN_NONE_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen2_shader = "game"\n'},
       'hard': [SCREEN_TOP_EDGE, SCREEN_BOTTOM_EDGE]}),
+    # Threaded, the frame put off until the views are known, beside a
+    # preset with history: the None screen reads the frame.
+    ('screens-shader-none-threaded', 'noshader', SCREENS_BOTH,
+     {'preset': HISTORY_PRESET, 'drivers': ('glcore', 'vulkan'),
+      'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
     # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
     ('screens-shader-inset', 'noshader_inset', SCREENS_INSET_HALF,
      {'preset': True, 'solid': SCREENS_INSET}),
@@ -1752,6 +1769,7 @@ def pq_row(line, bt2020, raw, memo):
 HDR_IMAGE_PQ = [(x, y, tuple(c >> 2 for c in srgb8_to_pq10(colour)))
                 for x, y, colour in image_points(
                     SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS, (None,) * 4)]
+HDR_YELLOW_PQ = tuple(c >> 2 for c in srgb8_to_pq10(YELLOW))
 # The screens modes in the main window under HDR10 output, entries as
 # HDR_CASES'. A translucent inset or picture blends on SDR values in
 # FP16, before the HDR game pass.
@@ -1798,6 +1816,20 @@ HDR_CASES += [
      SCREENS_INSET_BLANK,
      {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
       'opts': {'video_views_test_screens': 'over_blank_half'},
+      'game': False}),
+    # A NO_SHADER screen beside it is encoded as the picture is, its
+    # inset solid.
+    ('hdr-emit-preset-shader-none', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     [(400, 480, GREEN), (1200, 480, HDR_YELLOW_PQ)],
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'noshader'}, 'game': False}),
+    ('hdr-emit-preset-shader-inset', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     SCREENS_INSET_AROUND + [(x, y, HDR_YELLOW_PQ)
+                             for x, y in SCREENS_INSET_IN],
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'noshader_inset'},
       'game': False}),
     # Bottom UPRIGHT in a turned core is left out, and the picture OVER
     # it is not drawn.
@@ -3848,14 +3880,14 @@ def screen_linear_files(driver):
     return files
 
 
-def run_errors(rows, bpp, runs, blended):
+def run_errors(rows, bpp, runs, blended, tolerance=TOLERANCE):
     """The errors of @runs: with @blended each must have a pixel of
     neither colour, without it none may and each colour must be there,
     so an undrawn screen's black is not taken for one."""
     errors = []
     for x0, x1, y, a, b in runs:
         pixels = [tuple(rows[y][x * bpp:x * bpp + 3]) for x in range(x0, x1)]
-        has = [[all(abs(g - e) <= TOLERANCE for g, e in zip(p, c))
+        has = [[all(abs(g - e) <= tolerance for g, e in zip(p, c))
                 for c in (a, b)] for p in pixels]
         odd = [x0 + i for i, h in enumerate(has) if not any(h)]
         if blended and not odd:
@@ -3879,11 +3911,14 @@ def run_screen_shader_case(retroarch, root, driver, case):
     preset = extra.pop('preset', False)
     hard = extra.pop('hard', ())
     blended = extra.pop('blended', ())
+    extra.pop('drivers', None)
     d = case_dir(root, driver, name)
     settings = dict(extra.get('settings', {}))
     if preset:
         path = os.path.join(HERE, SCREENS_PRESETS[driver])
-        if preset == 'linear':
+        if preset not in (True, 'linear'):
+            path = preset
+        elif preset == 'linear':
             files = screen_linear_files(driver)
             extra['files'] = dict(extra.get('files', {}), **files)
             path = os.path.join(d, 'linear', SCREENS_PRESETS[driver])
@@ -3896,10 +3931,13 @@ def run_screen_shader_case(retroarch, root, driver, case):
     shots = sorted(x for x in os.listdir(os.path.join(d, 'shots'))
                    if x.endswith('.png'))
     if shots:
-        w, h, bpp, rows = read_png(os.path.join(d, 'shots', shots[0]))
+        shot = os.path.join(d, 'shots', shots[0])
+        w, h, bpp, rows = read_png(shot)
+        # A PQ screenshot decoded back to SDR, as run_case() reads it
+        tolerance = HDR_TOLERANCE if png_depth(shot) == 16 else TOLERANCE
         if (w, h) == (W, H):
-            errors += run_errors(rows, bpp, hard, False)
-            errors += run_errors(rows, bpp, blended, True)
+            errors += run_errors(rows, bpp, hard, False, tolerance)
+            errors += run_errors(rows, bpp, blended, True, tolerance)
     return errors
 
 
@@ -4437,8 +4475,9 @@ def driver_jobs(retroarch, root, driver):
                        if driver in SCREEN_NONE_DRIVERS else [])
              + (SCREEN_FILTER_CASES
                 if driver in SCREEN_FILTER_DRIVERS else [])
-             if wanted(c[0]) and not (driver in SCREEN_NO_TOGGLE_DRIVERS
-                                      and c[3].get('toggle', 0) % 2)]
+             if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
+             and not (driver in SCREEN_NO_TOGGLE_DRIVERS
+                      and c[3].get('toggle', 0) % 2)]
     jobs += [lambda c=c, hw=hw: screens_image(c, hw)
              for c in SCREENS_IMAGE_CASES
              if driver in c[3].get('drivers', IMAGES_DRIVERS)
