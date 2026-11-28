@@ -5241,6 +5241,11 @@ void gl3_filter_chain_free(gl3_filter_chain_t *chain)
    input_driver_set_shader_uses_sensors(false);
 }
 
+void gl3_filter_chain_free_retired(gl3_filter_chain_t *chain)
+{
+   gl3_chain_free(chain);
+}
+
 void gl3_filter_chain_set_shader(
       gl3_filter_chain_t *chain,
       unsigned pass,
