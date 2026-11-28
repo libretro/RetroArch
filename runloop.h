@@ -1016,6 +1016,10 @@ void runloop_path_fill_names(void);
  * be performed, otherwise false (0).
  **/
 bool runloop_environment_cb(unsigned cmd, void *data);
+bool runloop_environment_inst(struct retro_core_t *inst,
+      unsigned cmd, void *data);
+/* Handed to the core: runloop_environment_cb for the entered instance. */
+bool runloop_environment_core(unsigned cmd, void *data);
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration,

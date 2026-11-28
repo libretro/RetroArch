@@ -34,6 +34,7 @@
 #include <boolean.h>
 
 #include "../../../runloop.h"
+#include "../../../core_instance.h"
 #include "../../../retroarch.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
@@ -7074,6 +7075,7 @@ static void lane_pacing_rate(void)
    void (*run_us)(unsigned) = lib
       ? (void (*)(unsigned))dylib_proc(lib, "harness_core_set_run_us") : NULL;
    unsigned c, ts;
+   struct retro_core_t *prev;
 
    CHECK(run_us != NULL, "pacing-rate lane: harness core has no run time");
    if (!run_us)
@@ -7083,8 +7085,11 @@ static void lane_pacing_rate(void)
    run_frames(3);
    expect_wrapper(true, "pacing-rate lane");
    /* The core takes 1.3 ms, as prboom does at 2560x1600: the loop has
-    * that to spend inside every period on top of the hold. */
+    * that to spend inside every period on top of the hold. The core
+    * asks its environment, so this runs inside its instance. */
+   prev = core_instance_enter(core_instance_main());
    run_us(1300);
+   core_instance_leave(prev);
    if (menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    CHECK(!menu_is_up(), "pacing-rate lane: menu still up");
@@ -12838,11 +12843,17 @@ static void pixlane_once(unsigned fmt, bool threaded, unsigned lend_mode)
    const video_poke_interface_t *saved_poke = NULL;
    uint8_t *scratch = NULL;
    size_t scratch_bytes = 0;
+   struct retro_core_t *prev;
+   bool set;
 
    CHECK(set_format && freeze, "harness core lacks the format exports");
    if (!set_format || !freeze)
       return;
-   CHECK(set_format(fmt), "pixel format lane: %s refused", name);
+   /* the core says it through its environment, inside its instance */
+   prev = core_instance_enter(core_instance_main());
+   set  = set_format(fmt);
+   core_instance_leave(prev);
+   CHECK(set, "pixel format lane: %s refused", name);
 
    /* The converters are made with the driver */
    set_threaded_via_setting(threaded);
@@ -12982,6 +12993,7 @@ static void lane_pixel_format(void)
    int flags        = DRIVER_VIDEO_MASK;
    enum retro_pixel_format was = video_state_get_ptr()->pix_fmt;
    unsigned lend_mode;
+   struct retro_core_t *prev;
 
    if (menu_was_up)
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
@@ -12999,7 +13011,11 @@ static void lane_pixel_format(void)
 
    /* Back to the core's own format, the driver made for it */
    if (set_format)
+   {
+      prev = core_instance_enter(core_instance_main());
       set_format((unsigned)was);
+      core_instance_leave(prev);
+   }
    set_threaded_via_setting(false);
    command_event(CMD_EVENT_REINIT, &flags);
    run_frames(2);

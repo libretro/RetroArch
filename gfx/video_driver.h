@@ -3295,6 +3295,9 @@ void video_driver_free_internal(void);
  * Returns: pointer to hardware framebuffer object, otherwise 0.
  **/
 uintptr_t video_driver_get_current_framebuffer(void);
+/* Handed to the core: video_driver_get_current_framebuffer for the
+ * entered instance. */
+uintptr_t video_driver_get_current_framebuffer_core(void);
 
 retro_proc_address_t video_driver_get_proc_address(const char *sym);
 

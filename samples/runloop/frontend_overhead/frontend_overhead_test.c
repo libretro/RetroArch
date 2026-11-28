@@ -10570,12 +10570,16 @@ static void lane_runahead_second_instance(void)
       uint64_t    shown    = 0;
       unsigned    waited;
       char        why[256];
+      struct retro_core_t *prev;
 
       if (pass)
       {
-         /* the copy takes the mode at load, the running core now */
+         /* the copy takes the mode at load, the running core now, from
+          * inside its instance as a core would */
          setenv("HARNESS_CORE_MUST_INITIALIZE", "1", 1);
+         prev = core_instance_enter(&runloop_st->current_core);
          must_initialize(1);
+         core_instance_leave(prev);
       }
       runahead_clear_variables(runloop_st);
       /* an input change resyncs it, and one an earlier lane made is
@@ -10635,7 +10639,9 @@ static void lane_runahead_second_instance(void)
       runahead_secondary_core_destroy(runloop_st);
       if (pass)
       {
+         prev = core_instance_enter(&runloop_st->current_core);
          must_initialize(0);
+         core_instance_leave(prev);
          unsetenv("HARNESS_CORE_MUST_INITIALIZE");
       }
    }
@@ -11148,7 +11154,7 @@ static const char *instance_fmt[INSTANCE_OTHER][HARNESS_ENTRY_COUNT];
 /* Bodies split into an _inst and a _core, given the entered instance. */
 static const char *const instance_split_bodies[] = {
    "video", "audio_sample", "audio_batch", "input_poll", "input_state",
-   NULL };
+   "env", "log", NULL };
 
 /* The core's hw-render callbacks, which the frontend calls: always in
  * the main instance. */
@@ -11215,6 +11221,16 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_BODY("audio_batch"),
    INSTANCE_MAIN_BODY("input_poll"),
    INSTANCE_MAIN_BODY("input_state"),
+   INSTANCE_MAIN_BODY("env"),
+   /* the frontend's own call */
+   { "env (none)", -1, "env", INSTANCE_NONE, INSTANCE_NONE, INSTANCE_MAIN,
+      false },
+   INSTANCE_MAIN_BODY("log"),
+#ifdef HAVE_THREADS
+   /* from a thread the core started */
+   { "log off main", -1, "log", INSTANCE_NONE, INSTANCE_NONE,
+      INSTANCE_MAIN, true },
+#endif
    { "context_destroy", -1, "context_destroy",
       INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_NONE, false },
    { "context_reset", -1, "context_reset",
@@ -11250,7 +11266,11 @@ static const struct instance_row instance_rows[] = {
     * last input */
    INSTANCE_COPY_BODY("video"),
    INSTANCE_COPY_BODY("audio_sample"),
-   INSTANCE_COPY_BODY("audio_batch")
+   INSTANCE_COPY_BODY("audio_batch"),
+   /* the copy's environment answers in the main instance */
+   { "env (copy)", -1, "env", INSTANCE_NONE, INSTANCE_COPY, INSTANCE_MAIN,
+      false },
+   INSTANCE_COPY_BODY("log")
 #endif
 };
 
@@ -11635,6 +11655,10 @@ static void instance_mode_start(void)
 #endif
 #ifndef _WIN32
    setenv("HARNESS_CORE_INSTANCE", "1", 1);
+#ifdef HAVE_THREADS
+   /* without threads every thread counts as main */
+   setenv("HARNESS_CORE_LOG_THREAD", "1", 1);
+#endif
 #endif
 }
 
@@ -11650,6 +11674,7 @@ static void lane_core_instances(void)
    unsigned had = failures;
    unsigned i;
    bool read;
+   bool updated;
    void *core;
    void *state;
    char *info_dir;
@@ -11699,6 +11724,10 @@ static void lane_core_instances(void)
    retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
    command_event(CMD_EVENT_UNPAUSE, NULL);
    instance_step("the paused frames");
+
+   /* the frontend's own call, outside any entry */
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated);
+   instance_step("the frontend's environment call");
 
    serial_info.size       = core_serialize_size();
    instance_step("core_serialize_size");

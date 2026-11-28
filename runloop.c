@@ -1649,14 +1649,12 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
    return true;
 }
 
-static void libretro_log_cb(
-      enum retro_log_level level,
-      const char *fmt, ...)
+static void libretro_log_inst(struct retro_core_t *inst,
+      enum retro_log_level level, const char *fmt, va_list ap)
 {
-   va_list vp;
    unsigned libretro_log_level = config_get_ptr()->uints.libretro_log_level;
 
-   CORE_INSTANCE_PROBE("log", fmt, &runloop_state.current_core);
+   CORE_INSTANCE_PROBE("log", fmt, inst);
 
    if ((unsigned)level < libretro_log_level)
       return;
@@ -1664,30 +1662,48 @@ static void libretro_log_cb(
    if (!verbosity_is_enabled())
       return;
 
-   va_start(vp, fmt);
-
    switch (level)
    {
       case RETRO_LOG_DEBUG:
-         RARCH_LOG_V("[libretro DEBUG]", fmt, vp);
+         RARCH_LOG_V("[libretro DEBUG]", fmt, ap);
          break;
 
       case RETRO_LOG_INFO:
-         RARCH_LOG_OUTPUT_V("[libretro INFO]", fmt, vp);
+         RARCH_LOG_OUTPUT_V("[libretro INFO]", fmt, ap);
          break;
 
       case RETRO_LOG_WARN:
-         RARCH_WARN_V("[libretro WARN]", fmt, vp);
+         RARCH_WARN_V("[libretro WARN]", fmt, ap);
          break;
 
       case RETRO_LOG_ERROR:
-         RARCH_ERR_V("[libretro ERROR]", fmt, vp);
+         RARCH_ERR_V("[libretro ERROR]", fmt, ap);
          break;
 
       default:
          break;
    }
+}
 
+#ifdef HAVE_GAME_AI
+static void libretro_log_cb(
+      enum retro_log_level level,
+      const char *fmt, ...)
+{
+   va_list vp;
+   va_start(vp, fmt);
+   libretro_log_inst(core_instance_main(), level, fmt, vp);
+   va_end(vp);
+}
+#endif
+
+static void libretro_log_core(
+      enum retro_log_level level,
+      const char *fmt, ...)
+{
+   va_list vp;
+   va_start(vp, fmt);
+   libretro_log_inst(core_instance_checked(), level, fmt, vp);
    va_end(vp);
 }
 
@@ -2316,12 +2332,15 @@ static bool runloop_aspect_hint_changes_viewport(const settings_t *settings,
    return provided != (float)geom->base_width / geom->base_height;
 }
 
-bool runloop_environment_cb(unsigned cmd, void *data)
+bool runloop_environment_inst(struct retro_core_t *inst,
+      unsigned cmd, void *data)
 {
    unsigned p;
    runloop_state_t *runloop_st            = &runloop_state;
    settings_t         *settings;
    rarch_system_info_t *sys_info;
+
+   CORE_INSTANCE_PROBE("env", NULL, inst);
 
    if (runloop_st->flags & RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB)
       return false;
@@ -3376,7 +3395,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          }
 #endif
 
-         cb->get_current_framebuffer = video_driver_get_current_framebuffer;
+         cb->get_current_framebuffer = video_driver_get_current_framebuffer_core;
          cb->get_proc_address        = video_driver_get_proc_address;
 
          /* Old ABI. Don't copy garbage. */
@@ -3654,7 +3673,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          struct retro_log_callback *cb = (struct retro_log_callback*)data;
 
          RARCH_LOG("[Environ] GET_LOG_INTERFACE.\n");
-         cb->log = libretro_log_cb;
+         cb->log = libretro_log_core;
          break;
       }
 
@@ -5072,6 +5091,16 @@ bool runloop_environment_cb(unsigned cmd, void *data)
    return true;
 }
 
+bool runloop_environment_cb(unsigned cmd, void *data)
+{
+   return runloop_environment_inst(core_instance_main(), cmd, data);
+}
+
+bool runloop_environment_core(unsigned cmd, void *data)
+{
+   return runloop_environment_inst(core_instance_checked(), cmd, data);
+}
+
 #ifdef HAVE_DYNAMIC
 /* The records, one per core file probed; touched only on the main
  * thread (libretro_get_system_info and the load's own lookups). */
@@ -5368,6 +5397,8 @@ bool libretro_get_system_info(
    dylib_t lib;
    bool no_game                 = false;
    bool live                    = false;
+#else
+   struct retro_core_t *prev;
 #endif
    runloop_state_t *runloop_st  = &runloop_state;
 
@@ -5452,6 +5483,7 @@ bool libretro_get_system_info(
          core_probe_write_file();
    }
 #else
+   prev = core_instance_enter(&runloop_st->current_core);
    /* the linked core is the running one once initialised: what it
     * declared is taken from the running state */
    if (load_no_content
@@ -5471,11 +5503,12 @@ bool libretro_get_system_info(
        * Ignore any environment callbacks here in case we're running
        * on the non-current core. */
       runloop_st->flags |=  RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB;
-      retro_set_environment(runloop_environment_cb);
+      retro_set_environment(runloop_environment_core);
       runloop_st->flags &= ~RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB;
    }
 
    retro_get_system_info(&dummy_info);
+   core_instance_leave(prev);
 #endif
 
    memcpy(sysinfo, &dummy_info, sizeof(*sysinfo));
@@ -7207,7 +7240,7 @@ bool runloop_event_init_core(
     * retro_set_environment, so the flag starts clear for this one. */
    sys_info->load_no_content = false;
    core_instance_retro_set_environment(&runloop_st->current_core,
-         runloop_environment_cb);
+         runloop_environment_core);
 
    /* The dummy stands in for the selected core, which the menu
     * describes - on static builds, the linked core. */

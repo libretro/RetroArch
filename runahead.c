@@ -1375,6 +1375,7 @@ static bool runloop_environment_secondary_core_hook(
 {
    runloop_state_t *runloop_st    = runloop_state_get_ptr();
    int filtered                   = runahead_secondary_env_filter(cmd);
+   struct retro_core_t *parent;
    bool result;
 
    if (filtered >= 0)
@@ -1391,7 +1392,11 @@ static bool runloop_environment_secondary_core_hook(
       return true;
    }
 
-   result                         = runloop_environment_cb(cmd, data);
+   /* the copy's environment answers in the instance it shadows */
+   parent                         = core_instance_parent(
+         core_instance_checked());
+   result                         = runloop_environment_inst(
+         parent ? parent : core_instance_main(), cmd, data);
 
    if (runloop_st->flags & RUNLOOP_FLAG_HAS_VARIABLE_UPDATE)
    {

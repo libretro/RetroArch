@@ -3725,13 +3725,25 @@ bool video_context_driver_set(const gfx_ctx_driver_t *data)
    return true;
 }
 
-uintptr_t video_driver_get_current_framebuffer(void)
+static uintptr_t video_driver_get_current_framebuffer_inst(
+      struct retro_core_t *inst)
 {
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
+   CORE_INSTANCE_PROBE("framebuffer", NULL, inst);
    if (poke && poke->get_current_framebuffer)
       return poke->get_current_framebuffer(video_st->data);
    return 0;
+}
+
+uintptr_t video_driver_get_current_framebuffer(void)
+{
+   return video_driver_get_current_framebuffer_inst(core_instance_main());
+}
+
+uintptr_t video_driver_get_current_framebuffer_core(void)
+{
+   return video_driver_get_current_framebuffer_inst(core_instance_checked());
 }
 
 retro_proc_address_t video_driver_get_proc_address(const char *sym)

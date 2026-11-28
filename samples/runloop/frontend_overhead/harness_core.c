@@ -13,6 +13,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include <libretro.h>
 
 #include "harness_core_entries.h"
@@ -547,7 +550,28 @@ bool   retro_load_game(const struct retro_game_info *game)
    refuse_states = getenv("HARNESS_CORE_REFUSE_STATES") != NULL;
    return true;
 }
-void   retro_unload_game(void) { log_entry(HARNESS_ENTRY_unload_game); }
+#ifndef _WIN32
+/* for the instance lane's off-main log row */
+static void *log_thread(void *arg)
+{
+   (void)arg;
+   entry_log(RETRO_LOG_DEBUG, "harness core: a log from its own thread\n");
+   return NULL;
+}
+#endif
+
+void   retro_unload_game(void)
+{
+#ifndef _WIN32
+   pthread_t thread;
+#endif
+   log_entry(HARNESS_ENTRY_unload_game);
+#ifndef _WIN32
+   if (     entry_log && getenv("HARNESS_CORE_LOG_THREAD")
+         && !pthread_create(&thread, NULL, log_thread, NULL))
+      pthread_join(thread, NULL);
+#endif
+}
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 bool   retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n) { (void)t; (void)i; (void)n; return false; }
 static size_t state_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
