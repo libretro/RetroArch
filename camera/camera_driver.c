@@ -21,6 +21,7 @@
 #include <compat/strl.h>
 
 #include "../configuration.h"
+#include "../core_instance.h"
 #include "../driver.h"
 #include "../list_special.h"
 #include "../runloop.h"
@@ -141,7 +142,11 @@ static void RETRO_CALLCONV camera_dispatch_raw(const uint32_t *buf,
 {
    camera_driver_state_t *st = &camera_driver_st;
    if (st->forward_core && st->cb.frame_raw_framebuffer)
+   {
+      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       st->cb.frame_raw_framebuffer(buf, width, height, pitch);
+      core_instance_leave(prev);
+   }
    if (st->preview_on && st->preview.raw)
       st->preview.raw(st->preview.user, buf, width, height, pitch);
 }
@@ -220,7 +225,11 @@ static void RETRO_CALLCONV camera_dispatch_planar(
 {
    camera_driver_state_t *st = &camera_driver_st;
    if (st->forward_core && st->cb.frame_planar)
+   {
+      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       st->cb.frame_planar(f);
+      core_instance_leave(prev);
+   }
    if (st->preview_on && st->preview.planar)
    {
       struct retro_camera_planar_frame upright;
@@ -248,16 +257,19 @@ static void camera_driver_poll_with(camera_driver_state_t *st,
 void camera_driver_poll(void)
 {
    camera_driver_state_t *st = &camera_driver_st;
+   struct retro_core_t *prev = core_instance_enter(core_instance_main());
    if (!st->preview_on)
    {
       st->driver->poll(st->data,
             st->cb.frame_raw_framebuffer,
             st->cb.frame_opengl_texture,
             st->cb.frame_planar);
+      core_instance_leave(prev);
       return;
    }
    st->core_polled = true;
    camera_driver_poll_with(st, st->driver, st->data, true);
+   core_instance_leave(prev);
 }
 
 void camera_driver_preview_open(const camera_preview_sink_t *sink)

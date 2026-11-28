@@ -15,6 +15,7 @@
 #include <string/stdstring.h>
 
 #include "../../../configuration.h"
+#include "../../../core_instance.h"
 #include "../../../runloop.h"
 #include "../../../camera/camera_driver.h"
 #include "../../../list_special.h"
@@ -157,14 +158,35 @@ camera_driver_t camera_v4l2 = {
 static unsigned core_raw, core_planar, core_gl, sink_raw, sink_planar;
 static unsigned core_rotation, sink_rotation, sink_w, sink_h, sink_flags;
 static uint8_t  sink_y[64], sink_cb[16], sink_cr[16];
+#ifdef DEBUG
+/* The instance each of the core's callbacks last ran inside. */
+static struct retro_core_t *core_raw_in, *core_gl_in, *core_planar_in;
+#define CORE_ENTERED(in) ((in) = core_instance_entered_raw())
+#else
+#define CORE_ENTERED(in) ((void)0)
+#endif
 
 static void RETRO_CALLCONV core_raw_cb(const uint32_t *b, unsigned w,
-      unsigned h, size_t p) { (void)b; (void)w; (void)h; (void)p; core_raw++; }
+      unsigned h, size_t p)
+{
+   (void)b; (void)w; (void)h; (void)p;
+   core_raw++;
+   CORE_ENTERED(core_raw_in);
+}
 static void RETRO_CALLCONV core_gl_cb(unsigned id, unsigned target,
-      const float *affine) { (void)id; (void)target; (void)affine; core_gl++; }
+      const float *affine)
+{
+   (void)id; (void)target; (void)affine;
+   core_gl++;
+   CORE_ENTERED(core_gl_in);
+}
 static void RETRO_CALLCONV core_planar_cb(
       const struct retro_camera_planar_frame *f)
-{ core_rotation = f->rotation; core_planar++; }
+{
+   core_rotation = f->rotation;
+   core_planar++;
+   CORE_ENTERED(core_planar_in);
+}
 static void sink_planar_cb(void *user,
       const struct retro_camera_planar_frame *f)
 {
@@ -208,7 +230,23 @@ static void counters_reset(void)
    fake_inits = fake_frees = fake_starts = fake_stops = fake_polls = 0;
    core_raw = core_planar = core_gl = sink_raw = sink_planar = 0;
    sink_user = 0;
+#ifdef DEBUG
+   core_raw_in = core_gl_in = core_planar_in = NULL;
+#endif
 }
+
+#ifdef DEBUG
+/* Every core callback since the reset ran inside instance 0, and
+ * nothing is left entered. */
+static bool core_ran_in_main(void)
+{
+   struct retro_core_t *inst0 = core_instance_main();
+   return    (!core_raw    || core_raw_in    == inst0)
+          && (!core_gl     || core_gl_in     == inst0)
+          && (!core_planar || core_planar_in == inst0)
+          && !core_instance_entered_raw();
+}
+#endif
 
 static void open_preview(void)
 {
@@ -417,6 +455,9 @@ int main(void)
    camera_driver_poll();
    CHECK(fake_polls == 2 && core_raw == 1 && core_gl == 1 && sink_raw == 2,
          "the core's poll reaches the core and the sink");
+#ifdef DEBUG
+   CHECK(core_ran_in_main(), "the core's frames run inside instance 0");
+#endif
    CHECK(camera_driver_preview_poll() == CAMERA_PREVIEW_SHARED
          && fake_polls == 2, "no second poll in a frame the core polled");
    CHECK(camera_driver_preview_poll() == CAMERA_PREVIEW_SHARED
@@ -429,6 +470,10 @@ int main(void)
    camera_driver_poll();
    CHECK(fake_polls == 1 && core_raw == 1 && sink_raw == 0 && sink_user == 0,
          "the core's poll reaches the core alone");
+#ifdef DEBUG
+   CHECK(core_ran_in_main() && core_gl == 1,
+         "the core's frames run inside instance 0 with no preview");
+#endif
    CHECK(fake_frees == 0 && fake_stops == 0,
          "the core's camera is left as it was");
 

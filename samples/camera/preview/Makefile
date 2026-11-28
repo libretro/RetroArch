@@ -11,6 +11,7 @@ LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
 SOURCES_C := \
 	camera_preview_test.c \
 	$(CORE_DIR)/camera/camera_driver.c \
+	$(CORE_DIR)/core_instance.c \
 	$(LIBRETRO_COMM_DIR)/string/stdstring.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c
@@ -18,7 +19,7 @@ SOURCES_C := \
 OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 INCDIRS := -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR)
-CFLAGS  += -Wall $(INCDIRS) -DHAVE_V4L2
+CFLAGS  += -Wall $(INCDIRS) -DHAVE_V4L2 -DDEBUG
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g1 $(CFLAGS)

@@ -10359,7 +10359,12 @@ int runloop_iterate(void)
       }
 
       if (!core_paused)
+      {
+         struct retro_core_t *prev = core_instance_enter(
+               &runloop_st->current_core);
          runloop_st->frame_time.callback(delta);
+         core_instance_leave(prev);
+      }
    }
 
    /* Update audio buffer occupancy if buffer status
@@ -10398,8 +10403,13 @@ int runloop_iterate(void)
       }
 
       if (!core_paused)
+      {
+         struct retro_core_t *prev = core_instance_enter(
+               &runloop_st->current_core);
          runloop_st->audio_buffer_status.callback(
                audio_buf_active, audio_buf_occupancy, audio_buf_underrun);
+         core_instance_leave(prev);
+      }
    }
 
    /* A driver's request to be reinitialised - a device change or an

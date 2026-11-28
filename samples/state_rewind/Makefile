@@ -14,6 +14,8 @@ flags   += -std=gnu99
 # ring directly; the frontend it calls into is stubbed.
 SOURCES_C := \
 	state_rewind_test.c \
+	$(CORE_DIR)/core_instance.c \
+	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
 	$(LIBRETRO_COMM_DIR)/memmap/memalign.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c

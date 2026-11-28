@@ -46,6 +46,7 @@
 #include "configuration.h"
 #include "content.h"
 #include "core.h"
+#include "core_instance.h"
 #include "dynamic.h"
 #include "driver.h"
 #include "audio/audio_driver.h"
@@ -105,13 +106,16 @@ bool serialization_register(const struct retro_savestate_lifetime *iface)
 
 static void serialization_release_buffer(void *data, size_t size, bool *owned)
 {
+   struct retro_core_t *prev;
    if (!*owned)
       return;
    *owned = false;
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
+   prev = core_instance_enter(core_instance_main());
    serialization_interface.release(data, size);
+   core_instance_leave(prev);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -153,7 +157,8 @@ static bool serialization_save(void *data, size_t size, bool *owned)
    bool ret;
    bool special = (runloop_st->flags & RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE) != 0;
    if (!serialization_interface.release)
-      return runloop_st->current_core.retro_serialize(data, size);
+      return core_instance_retro_serialize(&runloop_st->current_core,
+            data, size);
 
    runloop_st->flags |= RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 #ifdef HAVE_THREADS
@@ -161,11 +166,14 @@ static bool serialization_save(void *data, size_t size, bool *owned)
 #endif
    if (*owned)
    {
+      struct retro_core_t *prev = core_instance_enter(
+            core_instance_main());
       *owned = false;
       serialization_interface.release(data, size);
+      core_instance_leave(prev);
    }
    serialization_managed = true;
-   ret = runloop_st->current_core.retro_serialize(data, size);
+   ret = core_instance_retro_serialize(&runloop_st->current_core, data, size);
    serialization_managed = false;
    *owned = ret;
 #ifdef HAVE_THREADS
@@ -182,14 +190,16 @@ static bool serialization_load(const void *data, size_t size)
    bool ret;
    bool special = (runloop_st->flags & RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE) != 0;
    if (!serialization_interface.release)
-      return runloop_st->current_core.retro_unserialize(data, size);
+      return core_instance_retro_unserialize(&runloop_st->current_core,
+            data, size);
 
    runloop_st->flags |= RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
    serialization_managed = true;
-   ret = runloop_st->current_core.retro_unserialize(data, size);
+   ret = core_instance_retro_unserialize(&runloop_st->current_core,
+         data, size);
    serialization_managed = false;
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
@@ -203,13 +213,13 @@ static void serialization_run(struct retro_core_t *core)
 {
    if (!serialization_interface.release)
    {
-      core->retro_run();
+      core_instance_retro_run(core);
       return;
    }
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
-   core->retro_run();
+   core_instance_retro_run(core);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -1655,7 +1665,8 @@ static void runahead_add_input_state_hook(runloop_state_t *runloop_st)
          runahead_dense = (runahead_dense_cache_t*)calloc(1, sizeof(*runahead_dense));
       runloop_st->input_state_callback_original = cbs->state_cb;
       cbs->state_cb                             = runahead_input_state_with_logging;
-      runloop_st->current_core.retro_set_input_state(cbs->state_cb);
+      core_instance_retro_set_input_state(&runloop_st->current_core,
+            cbs->state_cb);
    }
 
    if (!runloop_st->retro_reset_callback_original)
@@ -1680,7 +1691,8 @@ static void runahead_remove_input_state_hook(runloop_state_t *runloop_st)
    {
       cbs->state_cb                             =
          runloop_st->input_state_callback_original;
-      runloop_st->current_core.retro_set_input_state(cbs->state_cb);
+      core_instance_retro_set_input_state(&runloop_st->current_core,
+            cbs->state_cb);
       runloop_st->input_state_callback_original = NULL;
       runahead_input_list_free(&runahead_input_list);
       free(runahead_dense);
@@ -1776,7 +1788,7 @@ static void runahead_unload_hook(void)
    runahead_destroy(runloop_st);
    runahead_secondary_core_destroy(runloop_st);
    if (runloop_st->current_core.retro_unload_game)
-      runloop_st->current_core.retro_unload_game();
+      core_instance_retro_unload_game(&runloop_st->current_core);
    runloop_st->core_poll_type_override = POLL_TYPE_OVERRIDE_DONTCARE;
 }
 
@@ -1788,7 +1800,7 @@ static void runahead_deinit_hook(void)
    runahead_destroy(runloop_st);
    runahead_secondary_core_destroy(runloop_st);
    if (runloop_st->current_core.retro_deinit)
-      runloop_st->current_core.retro_deinit();
+      core_instance_retro_deinit(&runloop_st->current_core);
 }
 
 static void runahead_add_closing_hooks(runloop_state_t *runloop_st)
@@ -1923,8 +1935,10 @@ static void runahead_core_run_use_last_input(runloop_state_t *runloop_st)
    cbs->poll_cb                           = retro_input_poll_null;
    cbs->state_cb                          = input_state_get_last;
 
-   runloop_st->current_core.retro_set_input_poll(cbs->poll_cb);
-   runloop_st->current_core.retro_set_input_state(cbs->state_cb);
+   core_instance_retro_set_input_poll(&runloop_st->current_core,
+         cbs->poll_cb);
+   core_instance_retro_set_input_state(&runloop_st->current_core,
+         cbs->state_cb);
 
    serialization_run(&runloop_st->current_core);
    if (runloop_st->auto_state_load_pending)
@@ -1943,9 +1957,10 @@ static void runahead_core_run_use_last_input(runloop_state_t *runloop_st)
     * twice - and went on doing so after run-ahead was switched off,
     * until the core was reloaded. Turbo counts polls, so it ran at
     * twice its rate. */
-   runloop_st->current_core.retro_set_input_poll(
+   core_instance_retro_set_input_poll(&runloop_st->current_core,
          runloop_st->input_poll_callback_original);
-   runloop_st->current_core.retro_set_input_state(cbs->state_cb);
+   core_instance_retro_set_input_state(&runloop_st->current_core,
+         cbs->state_cb);
 }
 
 static bool runahead_run_impl(void *data,
@@ -2303,9 +2318,11 @@ void preempt_deinit(void *data)
          | RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE);
 
    if (current_core->retro_set_input_poll)
-      current_core->retro_set_input_poll(runloop_st->input_poll_callback_original);
+      core_instance_retro_set_input_poll(current_core,
+            runloop_st->input_poll_callback_original);
    if (current_core->retro_set_input_state)
-      current_core->retro_set_input_state(runloop_st->retro_ctx.state_cb);
+      core_instance_retro_set_input_state(current_core,
+            runloop_st->retro_ctx.state_cb);
 }
 
 /**
@@ -2356,9 +2373,11 @@ bool preempt_init(void *data)
       goto error;
 
    /* Only poll in preempt_run() */
-   runloop_st->current_core.retro_set_input_poll(retro_input_poll_null);
+   core_instance_retro_set_input_poll(&runloop_st->current_core,
+         retro_input_poll_null);
    /* Track requested analog states and pointing device types */
-   runloop_st->current_core.retro_set_input_state(preempt_input_state);
+   core_instance_retro_set_input_state(&runloop_st->current_core,
+         preempt_input_state);
 
    return true;
 

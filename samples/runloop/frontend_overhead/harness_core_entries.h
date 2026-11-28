@@ -32,6 +32,7 @@
    X(keyboard) \
    X(frame_time) \
    X(audio_buffer_status) \
+   X(options_update_display) \
    X(audio_callback) \
    X(audio_set_state) \
    X(disk_get_num_images) \

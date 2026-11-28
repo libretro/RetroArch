@@ -45,6 +45,28 @@ static void log_entry(enum harness_core_entry entry)
       entry_log(RETRO_LOG_DEBUG, harness_core_entry_fmt[entry]);
 }
 
+/* Callbacks the frontend calls outside the core's own entry points. */
+static void RETRO_CALLCONV entry_frame_time(retro_usec_t usec)
+{
+   (void)usec;
+   log_entry(HARNESS_ENTRY_frame_time);
+}
+
+static void RETRO_CALLCONV entry_audio_buffer_status(bool active,
+      unsigned occupancy, bool underrun_likely)
+{
+   (void)active;
+   (void)occupancy;
+   (void)underrun_likely;
+   log_entry(HARNESS_ENTRY_audio_buffer_status);
+}
+
+static bool RETRO_CALLCONV entry_options_update_display(void)
+{
+   log_entry(HARNESS_ENTRY_options_update_display);
+   return false;
+}
+
 /* The frames this instance has run, kept in its state so that an
  * instance given another's state carries on from that count. In
  * MUST_INITIALIZE mode no state goes in or out before this instance's
@@ -202,10 +224,20 @@ void retro_set_environment(retro_environment_t cb)
    environ_cb = cb;
    if (getenv("HARNESS_CORE_INSTANCE"))
    {
+      /* update-display is called only for a core with options */
+      static const struct retro_variable vars[] = {
+         { "harness_option", "Harness option; on|off" },
+         { NULL, NULL }
+      };
+      struct retro_core_options_update_display_callback update_display;
       struct retro_log_callback log;
       if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
          entry_log = log.log;
       log_entry(HARNESS_ENTRY_set_environment);
+      update_display.callback = entry_options_update_display;
+      cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars);
+      cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
+            &update_display);
    }
    cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_content);
@@ -417,6 +449,17 @@ bool   retro_load_game(const struct retro_game_info *game)
    log_entry(HARNESS_ENTRY_load_game);
    (void)game;
    harness_core_describe();
+   if (entry_log)
+   {
+      struct retro_frame_time_callback frame_time;
+      struct retro_audio_buffer_status_callback buffer_status;
+      frame_time.callback    = entry_frame_time;
+      frame_time.reference   = 1000000 / 60;
+      buffer_status.callback = entry_audio_buffer_status;
+      environ_cb(RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK, &frame_time);
+      environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK,
+            &buffer_status);
+   }
    if (getenv("HARNESS_CORE_MUST_INITIALIZE"))
       harness_core_must_initialize(1);
    refuse_states = getenv("HARNESS_CORE_REFUSE_STATES") != NULL;

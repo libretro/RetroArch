@@ -11169,6 +11169,9 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(get_memory_size),
    INSTANCE_MAIN_ENTRY(cheat_reset),
    INSTANCE_MAIN_ENTRY(cheat_set),
+   INSTANCE_MAIN_ENTRY(frame_time),
+   INSTANCE_MAIN_ENTRY(audio_buffer_status),
+   INSTANCE_MAIN_ENTRY(options_update_display),
    INSTANCE_MAIN_ENTRY(unload_game),
    INSTANCE_MAIN_ENTRY(deinit),
    INSTANCE_MAIN_ENTRY(destructor)
@@ -11385,6 +11388,18 @@ static void lane_core_instances(void)
    retro_ctx_controller_info_t pad;
    retro_ctx_memory_info_t mem;
    retro_ctx_cheat_info_t cheat;
+#ifdef HAVE_RUNAHEAD
+   bool     saved_on      = settings->bools.run_ahead_enabled;
+   bool     saved_second  = settings->bools.run_ahead_secondary_instance;
+   bool     saved_hide    = settings->bools.run_ahead_hide_warnings;
+   bool     saved_preempt = settings->bools.preemptive_frames_enable;
+   unsigned saved_frames  = settings->uints.run_ahead_frames;
+#endif
+#ifdef HAVE_REWIND
+   bool     saved_rewind  = settings->bools.rewind_enable;
+   char     rewind_msg[128];
+   unsigned rewind_time   = 0;
+#endif
 
    /* read now: the image goes with the unload */
    core = dlopen(core_path_g, RTLD_NOW | RTLD_NOLOAD);
@@ -11444,6 +11459,55 @@ static void lane_core_instances(void)
             sizeof(settings->paths.path_libretro_info));
    free(info_dir);
    instance_step("libretro_get_system_info");
+
+#ifdef HAVE_RUNAHEAD
+   /* run-ahead in one instance, then the preemptive frames */
+   runahead_clear_variables(runloop_st);
+   settings->bools.run_ahead_enabled            = true;
+   settings->bools.run_ahead_secondary_instance = false;
+   settings->bools.run_ahead_hide_warnings      = true;
+   settings->uints.run_ahead_frames             = 2;
+   run_loop_frames(10);
+   CHECK(runloop_get_flags() & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE,
+         "core instances: run-ahead turned itself off");
+   settings->bools.run_ahead_enabled            = false;
+   instance_step("run-ahead");
+
+   settings->bools.preemptive_frames_enable     = true;
+   command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+   CHECK(runloop_st->preempt_data != NULL,
+         "core instances: the preemptive frames did not start");
+   run_loop_frames(10);
+   settings->bools.preemptive_frames_enable     = saved_preempt;
+   command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+   settings->bools.run_ahead_enabled            = saved_on;
+   settings->bools.run_ahead_secondary_instance = saved_second;
+   settings->bools.run_ahead_hide_warnings      = saved_hide;
+   settings->uints.run_ahead_frames             = saved_frames;
+   instance_step("the preemptive frames");
+#endif
+
+#ifdef HAVE_REWIND
+   settings->bools.rewind_enable = true;
+   command_event(CMD_EVENT_REWIND_INIT, NULL);
+   run_loop_frames(10);
+   CHECK(runloop_st->rewind_st.state != NULL,
+         "core instances: rewind did not start");
+   /* one step back, as the hotkey takes it */
+   CHECK(state_manager_check_rewind(&runloop_st->rewind_st,
+            &runloop_st->current_core, true,
+            settings->uints.rewind_granularity, false,
+            rewind_msg, sizeof(rewind_msg), &rewind_time),
+         "core instances: the rewind step did not rewind");
+   instance_step("the rewind step");
+   run_loop_frames(1);
+   settings->bools.rewind_enable = saved_rewind;
+   command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+   instance_step("rewind");
+#endif
+
+   retroarch_ctl(RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY, NULL);
+   instance_step("the options' update-display");
 
    /* serialized on a task thread; no content, so the state is named
     * here */

@@ -9,6 +9,7 @@ on:
       - 'libretro-common/queues/**'
       - 'libretro-common/include/retro_spsc.h'
       - 'libretro-common/include/retro_atomic.h'
+      - 'camera/camera_driver.c'
       - 'camera/drivers/**'
       - 'samples/camera/**'
       - 'samples/cores/**'
@@ -21,6 +22,7 @@ on:
       - 'libretro-common/queues/**'
       - 'libretro-common/include/retro_spsc.h'
       - 'libretro-common/include/retro_atomic.h'
+      - 'camera/camera_driver.c'
       - 'camera/drivers/**'
       - 'samples/camera/**'
       - 'samples/cores/**'
@@ -152,6 +154,19 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 ./pipewire_poll_test
           echo "[pass] pipewire_poll_test (ASan)"
+
+      - name: Build and run camera_preview_test (plain, ASan + UBSan)
+        working-directory: samples/camera/preview
+        run: |
+          set -eu
+          # The camera driver's preview against a scripted driver: who
+          # opens the camera, who polls it and who is handed its frames.
+          # Built with DEBUG, it also checks that the core's frame
+          # callbacks run inside instance 0.
+          make clean check
+          make clean
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            make check SANITIZER=address,undefined
 
       - name: FFmpeg hardware-context replacement (plain, ASan + UBSan)
         working-directory: samples/cores/ffmpeg_hw_context

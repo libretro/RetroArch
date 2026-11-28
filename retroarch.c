@@ -684,7 +684,12 @@ static bool init_location(
       }
 
       if (sys_info->location_cb.initialized)
+      {
+         struct retro_core_t *prev = core_instance_enter(
+               core_instance_main());
          sys_info->location_cb.initialized();
+         core_instance_leave(prev);
+      }
    }
 
    return true;
@@ -696,7 +701,12 @@ static void uninit_location(void *data, location_driver_state_t *location_st)
    {
       rarch_system_info_t *sys_info = (rarch_system_info_t*)data;
       if (sys_info->location_cb.deinitialized)
+      {
+         struct retro_core_t *prev = core_instance_enter(
+               core_instance_main());
          sys_info->location_cb.deinitialized();
+         core_instance_leave(prev);
+      }
 
       if (location_st->driver->free)
          location_st->driver->free(location_st->data);
@@ -2007,7 +2017,12 @@ void drivers_init(
                }
 
                if (camera_st->cb.initialized)
+               {
+                  struct retro_core_t *prev = core_instance_enter(
+                        core_instance_main());
                   camera_st->cb.initialized();
+                  core_instance_leave(prev);
+               }
             }
          }
       }
@@ -2260,7 +2275,12 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       if (camera_st->data && camera_st->driver)
       {
          if (camera_st->cb.deinitialized)
+         {
+            struct retro_core_t *prev = core_instance_enter(
+                  core_instance_main());
             camera_st->cb.deinitialized();
+            core_instance_leave(prev);
+         }
 
          if (camera_st->driver->free)
             camera_st->driver->free(camera_st->data);
@@ -10978,7 +10998,11 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
              * state and restore it after the update_display() function
              * returns */
             bool values_updated  = runloop_st->core_options->updated;
-            bool display_updated = runloop_st->core_options_callback.update_display();
+            bool display_updated;
+            struct retro_core_t *prev = core_instance_enter(
+                  core_instance_main());
+            display_updated = runloop_st->core_options_callback.update_display();
+            core_instance_leave(prev);
 
             runloop_st->core_options->updated = values_updated;
             return display_updated;
