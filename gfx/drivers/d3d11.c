@@ -7405,7 +7405,8 @@ struct d3d11_views_draw
 
 static void d3d11_views_draw_direct(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void d3d11_views_draw_image(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -7420,18 +7421,21 @@ static void d3d11_views_fill(d3d11_video_t *d3d11,
 static bool d3d11_views_make(d3d11_video_t *d3d11, d3d11_texture_t *t,
       unsigned dims);
 static bool d3d11_views_retire(d3d11_video_t *d3d11, d3d11_texture_t *t);
+static void d3d11_views_bind(d3d11_video_t *d3d11);
 
 /* The views compositor, with these calls bound in. The stock chain's
- * views are drawn straight from the frame, so their chain is the main
- * one, never drawn; a preset's are copies of the main chain's, which
- * read its parameters. */
+ * views are drawn straight from the frame in their screen's filter, so
+ * their chain is the main one, never drawn; a preset's are copies of the
+ * main chain's, which read its parameters. */
 #define VV_FN(name)                     d3d11_vv_##name
 #define VV_DRV                          d3d11_video_t
 #define VV_CHAIN                        d3d11_chain_t
+#define VV_PER_SCREEN
+#define VV_STOCK_FILTER_AT_DRAW
 #define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->chain)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d11_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     d3d11_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d11_views_draw_direct(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       d3d11_views_draw_pass(p, d, f, r, c)
 #define VV_ALPHA(p, d, a)               d3d11_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d11_views_fill(p, d, c, a)
@@ -7463,15 +7467,17 @@ static void d3d11_views_publish(d3d11_video_t *d3d11)
 }
 
 /* Without a map, whether one would be drawn whole: views not allowed,
- * a @rolling scanline, or a view's preset chain that could not be made
- * while the views take the preset's */
+ * a @rolling scanline, or the chains its views would take could not be
+ * made */
 static bool d3d11_views_whole(const d3d11_video_t *d3d11,
       bool shader_active, bool rolling)
 {
+   bool stock = !shader_active || !d3d11->chain.shader_preset
+      || !d3d11->chain.shader_preset->passes;
    return !d3d11_views_allowed(d3d11) || rolling
-      || (   shader_active && d3d11->chain.shader_preset
-          && d3d11->chain.shader_preset->passes
-          && d3d11->views.chains.preset_failed);
+      || (stock ? d3d11->views.chains.stock_failed
+                : (d3d11->views.chains.preset_failed
+                   && d3d11->views.chains.drew_preset));
 }
 
 static void d3d11_views_release(d3d11_video_t *d3d11)
@@ -7640,15 +7646,18 @@ static void d3d11_views_vp(const video_views_rect_t *r, D3D11_VIEWPORT *vp)
 }
 
 /* View @view of the frame over @dst, cut to @cut, as the stock chain
- * draws a copy of it: the same texels, the same filter, stopping at the
- * view's edge as at a texture's. */
+ * draws a copy of it: the same texels, sampled nearest when @nearest,
+ * stopping at the view's edge as at a texture's. A preset view's last
+ * pass may have bound its own stages before. */
 static void d3d11_views_draw_direct(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
 {
    D3D11_VIEWPORT vp;
    D3D11_RECT sc;
    float rect[4], clamp[4];
+   D3D11DeviceContext ctx           = d3d11->context;
    const struct retro_video_view *v = &d->video_info->views.views[view];
    float tw = (float)VIDEO_SCALE_W(d->src_dims);
    float th = (float)VIDEO_SCALE_H(d->src_dims);
@@ -7661,16 +7670,22 @@ static void d3d11_views_draw_direct(d3d11_video_t *d3d11,
    clamp[1] = rect[1] + 0.5f / th;
    clamp[2] = rect[2] - 0.5f / tw;
    clamp[3] = rect[3] - 0.5f / th;
+   d3d11_views_bind(d3d11);
    d3d11_views_ubo(d3d11, &d3d11->mvp, rect, clamp);
+   ctx->lpVtbl->PSSetShader(ctx, d3d11->views.rect.ps, NULL, 0);
+   ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &d->src);
+   ctx->lpVtbl->PSSetSamplers(ctx, 0, 1,
+         &d3d11->samplers[nearest ? RARCH_FILTER_NEAREST
+         : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE]);
 
    d3d11_views_vp(dst, &vp);
    sc.left   = VIDEO_POS_X(cut->pos);
    sc.top    = VIDEO_POS_Y(cut->pos);
    sc.right  = sc.left + (LONG)VIDEO_SCALE_W(cut->dims);
    sc.bottom = sc.top  + (LONG)VIDEO_SCALE_H(cut->dims);
-   d3d11->context->lpVtbl->RSSetViewports(d3d11->context, 1, &vp);
-   d3d11->context->lpVtbl->RSSetScissorRects(d3d11->context, 1, &sc);
-   d3d11->context->lpVtbl->Draw(d3d11->context, 4, 0);
+   ctx->lpVtbl->RSSetViewports(ctx, 1, &vp);
+   ctx->lpVtbl->RSSetScissorRects(ctx, 1, &sc);
+   ctx->lpVtbl->Draw(ctx, 4, 0);
 }
 
 /* Draws @view over the whole of @vp through @shader's pixel shader,
@@ -7752,7 +7767,7 @@ static void d3d11_views_fill(d3d11_video_t *d3d11,
 
 /* Screen @screen's picture whole over @dst, cut to @cut, its first row
  * at the top and never turned. A chain's last pass may have bound its
- * own stages; the direct draws read the frame's texture and filter. */
+ * own stages. */
 static void d3d11_views_draw_image(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -7774,9 +7789,6 @@ static void d3d11_views_draw_image(d3d11_video_t *d3d11,
    d3d11_views_quad(d3d11, &d3d11->views.rect, tex->view,
          d3d11->samplers[nearest ? RARCH_FILTER_NEAREST
          : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE], &vp);
-   ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &d->src);
-   ctx->lpVtbl->PSSetSamplers(ctx, 0, 1,
-         &d3d11->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
 }
 
 /* A COM reference more, where there is the object */
@@ -8103,16 +8115,19 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
 
 /* Whether this frame draws its views, with each drawn view's chain
  * picked and the rectangle its first placement takes; in *blend whether
- * they draw into the canvas, in *direct whether straight from the frame
- * (the stock chain), in *in_place whether a preset's chains read each
- * view where it lies in the frame. */
+ * they draw into the canvas, in *direct the views, a bit a view, drawn
+ * straight from the frame (the stock chain's), in *in_place whether the
+ * other views' chains read each view where it lies in the frame, and in
+ * *copies whether they take copies of theirs instead. */
 static bool d3d11_views_setup(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, const void *frame,
-      bool *blend, bool *direct, bool *in_place, d3d11_chain_t **chains,
-      video_views_rect_t *rects, video_views_picks_t *picks)
+      bool *blend, unsigned *direct, bool *in_place, bool *copies,
+      d3d11_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    unsigned i;
    bool views;
+   unsigned chained                   = 0;
    const video_views_layout_t *layout = &video_info->views_layout;
    bool offscreen = video_info->views.num_views && layout->offscreen;
    bool stock     = !video_info->shader_active
@@ -8143,13 +8158,26 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
             *blend ? layout->canvas_dims : video_info->dims, chains, rects,
             picks);
    *blend    = views && *blend;
-   *direct   = views && stock;
-   /* A preset keeping no history whose passes all read the frame where
-    * it lies reads each view there too: no copy. */
-   *in_place = views && !stock && !d3d11->chain.shader_preset->history_size;
-   for (i = 0; *in_place && i < d3d11->chain.shader_preset->passes; i++)
-      if (!d3d11->chain.pass[i].semantics.frame_in_place)
+   *direct   = views ? picks->stocked : 0;
+   for (i = 0; views && i < video_info->views.num_views; i++)
+      if (chains[i] && !(*direct & (1u << i)))
+         chained |= 1u << i;
+   /* Chains keeping no history whose passes all read the frame where it
+    * lies read each view there too: no copy. */
+   *in_place = chained != 0;
+   for (i = 0; *in_place && i < video_info->views.num_views; i++)
+   {
+      unsigned k;
+      const d3d11_chain_t *c = chains[i];
+      if (!(chained & (1u << i)))
+         continue;
+      if (c->shader_preset->history_size)
          *in_place = false;
+      for (k = 0; *in_place && k < c->shader_preset->passes; k++)
+         if (!c->pass[k].semantics.frame_in_place)
+            *in_place = false;
+   }
+   *copies = chained && !*in_place;
    if (*direct && !d3d11->views.direct_seen)
    {
       d3d11->views.direct_seen = true;
@@ -8165,17 +8193,17 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
 
 /* Draws the views of frame @src into @rtv, sized as the window, or with
  * @blend into the canvas, whose halves one pass then blends into @rtv:
- * with @direct straight from @src, else each through its chain, whose
- * passes are drawn first, for a @fresh frame from its view written
- * straight out of software frame @sw or copied out of @src, unless they
- * read it @in_place. */
+ * those in @direct, a bit a view, straight from @src, the others each
+ * through its chain, whose passes are drawn first, for a @fresh frame
+ * from its view written straight out of software frame @sw or copied
+ * out of @src, unless they read it @in_place. */
 static void d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, d3d11_chain_t **chains,
       const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D11RenderTargetView rtv,
-      D3D11ShaderResourceView src, bool blend, bool direct, bool in_place,
-      bool fresh, const void *sw, unsigned pitch, uint64_t frame_count,
-      bool one_subframe)
+      D3D11ShaderResourceView src, bool blend, unsigned direct,
+      bool in_place, bool fresh, const void *sw, unsigned pitch,
+      uint64_t frame_count, bool one_subframe)
 {
    static const float clear[4]        = { 0.0f, 0.0f, 0.0f, 0.0f };
    unsigned i;
@@ -8185,10 +8213,10 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    D3D11RenderTargetView target       = blend
       ? d3d11->views.canvas.rt_view : rtv;
 
-   for (i = 0; !direct && i < video_info->views.num_views; i++)
+   for (i = 0; i < video_info->views.num_views; i++)
    {
       d3d11_chain_t *c = chains[i];
-      if (!c)
+      if (!c || (direct & (1u << i)))
          continue;
       d3d11_views_chain_frame(d3d11, c, &video_info->views.views[i],
             rects[i].dims, src, d3d11->views.src_dims, in_place, fresh,
@@ -8204,10 +8232,6 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    ctx->lpVtbl->OMSetBlendState(ctx, d3d11->blend_disable, NULL,
          D3D11_DEFAULT_SAMPLE_MASK);
    ctx->lpVtbl->RSSetState(ctx, d3d11->scissor_enabled);
-   ctx->lpVtbl->PSSetShader(ctx, d3d11->views.rect.ps, NULL, 0);
-   ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &src);
-   ctx->lpVtbl->PSSetSamplers(ctx, 0, 1,
-         &d3d11->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
 
    d.video_info = video_info;
    d.target     = target;
@@ -8215,8 +8239,7 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    d.src_dims   = d3d11->views.src_dims;
    d3d11_vv_draw_placements(d3d11, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : video_info->dims, picks,
-         direct ? picks->stocked : 0);
+         blend ? layout->canvas_dims : video_info->dims, picks, direct);
    ctx->lpVtbl->RSSetState(ctx, d3d11->scissor_disabled);
 
    if (blend)
@@ -8478,8 +8501,9 @@ static bool d3d11_gfx_frame_body(
    video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
-   bool views_direct              = false;
+   unsigned views_direct          = 0;
    bool views_in_place            = false;
+   bool views_copies              = false;
    bool views_per_eye             = false;
    bool views_ui                  = false;
    /* A software frame a preset may draw as views: written once the
@@ -8930,13 +8954,13 @@ static bool d3d11_gfx_frame_body(
    }
 
    views = d3d11_views_setup(d3d11, video_info, frame, &views_blend,
-         &views_direct, &views_in_place, view_chains, view_rects,
-         &view_picks);
+         &views_direct, &views_in_place, &views_copies, view_chains,
+         view_rects, &view_picks);
    /* Views through a preset have theirs written straight in
-    * (d3d11_views_chain_frame); otherwise a software frame is drawn from
-    * where it was written, by the stock chain or a preset that reads it
-    * in place. */
-   if (sw_pending && views && !views_direct && !views_in_place)
+    * (d3d11_views_chain_frame); otherwise, and for views drawn straight
+    * from it beside them, a software frame is drawn from where it was
+    * written, by the stock chain or a preset that reads it in place. */
+   if (sw_pending && views_copies)
    {
       d3d11->hw_direct.view = NULL;
       if (!d3d11->views.written_seen)
@@ -8946,17 +8970,20 @@ static bool d3d11_gfx_frame_body(
                "frame written straight in.\n");
       }
    }
-   else if (sw_pending)
+   if (sw_pending && (!views_copies || views_direct))
    {
-      sw_pending = false;
       /* Rendered into a lent slot: copied on the GPU, drawn from
-       * history[0] like any staged frame */
-      if ((video_info->shader_active && d3d11_frame_mem_push(d3d11,
-                  context, frame, width, height, pitch))
-            || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
-                  sw_lend_x, sw_lend_y, width, height))
+       * history[0] like any staged frame. Not while views are still to
+       * be written from the slot: the push unmaps it. Nor is the main
+       * chain drawn then, so no history[0]. */
+      if (     !views_copies
+            && (   (video_info->shader_active && d3d11_frame_mem_push(d3d11,
+                     context, frame, width, height, pitch))
+                || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
+                     sw_lend_x, sw_lend_y, width, height)))
          ;
-      else if ((   !(d3d11->chain.shader_preset && video_info->shader_active)
+      else if ((   views_copies
+                || !(d3d11->chain.shader_preset && video_info->shader_active)
                 || d3d11_preset_reads_in_place(d3d11, NULL,
                    width, height))
             && d3d11_sw_direct_upload(d3d11, context,
@@ -8966,6 +8993,7 @@ static bool d3d11_gfx_frame_body(
          d3d11_update_texture(context, width, height, pitch,
                d3d11->format, frame, &d3d11->chain.history[0]);
    }
+   sw_pending = sw_pending && views_copies;
    /* d3d11->vp is the whole window while views draw. */
    if (views != d3d11->views.active)
    {
