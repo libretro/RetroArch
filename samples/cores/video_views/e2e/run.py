@@ -1397,6 +1397,14 @@ SHADER_APPLIED_RE = re.compile(r'\[Shaders\] (?:Applying shader: '
                                r'|Deferred shader load failed\.)')
 # Their views ignore the toggle: no case left toggled off.
 SCREEN_NO_TOGGLE_DRIVERS = ('d3d9_hlsl', 'd3d10')
+# A None screen drawn straight from a software frame beside a preset's
+# views: the frame uploaded once, the preset's views copied out of it on
+# the GPU, none written straight in.
+SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
+                      'screens-shader-threaded', 'screens-shader-inset',
+                      'screens-shader-filter-game',
+                      'screens-shader-filter-toggle',
+                      'screens-shader-filter-toggle-back')
 # A screen's Integer Scale, laid out as video_views_test's
 # test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
 # without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
@@ -4085,6 +4093,10 @@ def run_screen_shader_case(retroarch, root, driver, case):
         errors.append('never logged /%s/' % direct.pattern)
     if until and not direct_drawn(d, until):
         errors.append('never logged /%s/' % until.pattern)
+    if name in SCREEN_MIXED_CASES and driver in WRITE_SW_VIEWS \
+            and direct_drawn(d, WRITE_SW_RE):
+        errors.append('views written straight in beside views drawn '
+                      'straight from the frame')
     if window is not None and HDR and driver == 'vulkan':
         print('[e2e] %s: window runs not checked under HDR10' % name,
               flush=True)
