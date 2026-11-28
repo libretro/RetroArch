@@ -452,6 +452,8 @@ struct gl2
       unsigned              ui_direct;
       unsigned              ui_dims;
       const char           *ui_msg;
+      /* Logged once: a window drew a view straight from the frame */
+      bool                  direct_seen;
    } windows;
 #endif
 
