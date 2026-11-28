@@ -1388,6 +1388,35 @@ SHADER_APPLIED_RE = re.compile(r'\[Shaders\] (?:Applying shader: '
                                r'|Deferred shader load failed\.)')
 # Their views ignore the toggle: no case left toggled off.
 SCREEN_NO_TOGGLE_DRIVERS = ('d3d9_hlsl', 'd3d10')
+# A screen's Integer Scale, laid out as video_views_test's
+# test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
+# without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
+# (x, y, w, h, colour) the screens fill, as rect_errors() reads them.
+SCREEN_INTEGER_DRIVERS = ('gl', 'vulkan', 'd3d11')
+SCREEN_INTEGER_CASES = [
+    # Alone in each eye's 800x960 half: 3 pixels to a core pixel, not
+    # 3.125.
+    ('screens-integer-alone', 'integer', [],
+     {'settings': {'video_stereo_mode': '2'},
+      'files': {CORE_FILE: 'video_screen1_display = "off"\n'},
+      'rects': [(16, 192, 768, 576, YELLOW), (816, 192, 768, 576, YELLOW)]}),
+    # Sharing the window, the core's INTEGER is skipped: not integer,
+    # though the user has Top On.
+    ('screens-integer-shared', 'integer', [],
+     {'files': {CORE_FILE: 'video_screen1_integer = "true"\n'},
+      'rects': [(0, 180, 800, 600, GREEN), (800, 180, 800, 600, YELLOW)]}),
+    # The user's On on both: integer.
+    ('screens-integer-shared-on', 'integer', [],
+     {'files': {CORE_FILE: 'video_screen1_integer = "true"\n'
+                           'video_screen2_integer = "true"\n'},
+      'rects': [(32, 192, 768, 576, GREEN), (800, 192, 768, 576, YELLOW)]}),
+    # Made Top's inset by the user: 192 high, not 240, its bottom right
+    # corner where it was.
+    ('screens-integer-inset', 'integer', [],
+     {'files': {CORE_FILE: 'video_screen2_display = "over:1"\n'},
+      'rects': [(160, 0, 1280, 960, GREEN),
+                (1184, 768, 256, 192, YELLOW)]}),
+]
 # What the frontend makes of show, state, the user's setting and the
 # core's file: on SCREENS_DRIVERS. Each file a case starts with must be
 # the same after it. Entries as SCREENS_DRAW_CASES'.
@@ -3979,14 +4008,47 @@ def run_errors(rows, bpp, runs, blended, tolerance=TOLERANCE):
     return errors
 
 
+def rect_errors(rows, bpp, rects, tolerance=TOLERANCE):
+    """The errors of @rects, (x, y, w, h, colour) each: the run of the
+    colour through the rectangle's centre, across and down, must end at
+    its edges, give or take a pixel."""
+    errors = []
+    for x, y, w, h, colour in rects:
+        def has(px, py, colour=colour):
+            p = rows[py][px * bpp:px * bpp + 3]
+            return all(abs(g - e) <= tolerance for g, e in zip(p, colour))
+        cx, cy = x + w // 2, y + h // 2
+        if not has(cx, cy):
+            errors.append('(%d,%d) got %s, want %s'
+                          % (cx, cy, tuple(rows[cy][cx * bpp:cx * bpp + 3]),
+                             colour))
+            continue
+        x0, x1, y0, y1 = cx, cx, cy, cy
+        while x0 > 0 and has(x0 - 1, cy):
+            x0 -= 1
+        while x1 < W - 1 and has(x1 + 1, cy):
+            x1 += 1
+        while y0 > 0 and has(cx, y0 - 1):
+            y0 -= 1
+        while y1 < H - 1 and has(cx, y1 + 1):
+            y1 += 1
+        got = (x0, y0, x1 + 1 - x0, y1 + 1 - y0)
+        if any(abs(g - e) > 1 for g, e in zip(got, (x, y, w, h))):
+            errors.append('%s at (%d,%d %dx%d), want (%d,%d %dx%d)'
+                          % ((colour,) + got + (x, y, w, h)))
+    return errors
+
+
 def run_screen_shader_case(retroarch, root, driver, case):
-    """A SCREEN_NONE_CASES or SCREEN_FILTER_CASES entry: as
-    run_screens_show_case() has it, with its preset, toggle and runs."""
+    """A SCREEN_NONE_CASES, SCREEN_FILTER_CASES or SCREEN_INTEGER_CASES
+    entry: as run_screens_show_case() has it, with its preset, toggle,
+    runs and rectangles."""
     name, mode, points, extra = case
     extra = dict(extra)
     preset = extra.pop('preset', False)
     hard = extra.pop('hard', ())
     blended = extra.pop('blended', ())
+    rects = extra.pop('rects', ())
     window = extra.pop('window', None)
     direct = extra.pop('direct', None)
     until = extra.get('until')
@@ -4029,6 +4091,7 @@ def run_screen_shader_case(retroarch, root, driver, case):
         if (w, h) == (W, H):
             errors += run_errors(rows, bpp, hard, False, tolerance)
             errors += run_errors(rows, bpp, blended, True, tolerance)
+            errors += rect_errors(rows, bpp, rects, tolerance)
     return errors
 
 
@@ -4586,6 +4649,8 @@ def driver_jobs(retroarch, root, driver):
                        if driver in SCREEN_NONE_DRIVERS else [])
              + (SCREEN_FILTER_CASES
                 if driver in SCREEN_FILTER_DRIVERS else [])
+             + (SCREEN_INTEGER_CASES
+                if driver in SCREEN_INTEGER_DRIVERS else [])
              if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
              and (XVFB and not WINE or 'window' not in c[3])
              and not (driver in SCREEN_NO_TOGGLE_DRIVERS
