@@ -121,9 +121,13 @@ typedef struct d3d9_views
    bool                  active;
    bool                  direct_seen;
    bool                  preset_seen;
-   /* The frame drawn is a hardware core's texture: the preset chains'
-    * frames are render targets each view is copied into */
+   /* The frame drawn is a hardware core's texture */
    bool                  hw_frame;
+   /* The preset chains' frames are render targets each view is copied
+    * into on the GPU: from a hardware frame, or beside a view drawn
+    * straight from a software frame, from the texture it was written
+    * into once */
+   bool                  gpu_copy;
    bool                  hw_seen;
 } d3d9_views_t;
 #endif
