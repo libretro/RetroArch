@@ -1212,6 +1212,10 @@ MSG_HASH(
    "deferred_video_screen_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST,
+   "deferred_video_screen_shader_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_VIDEO_DLSS_NR_SETTINGS_LIST,
    "deferred_video_dlss_nr_settings_list"
    )
