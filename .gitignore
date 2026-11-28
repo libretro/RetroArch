@@ -408,6 +408,7 @@ samples/gfx/integer_scale_axis/integer_scale_axis_test
 samples/gfx/set_rotation_deferred/set_rotation_driver.h
 samples/gfx/window_fit/window_fit_driver.h
 samples/input/wayland_locked_motion/locked_motion_driver.h
+samples/input/wayland_read_pipe/read_pipe_driver.h
 
 # os/wiiu/slang host tool
 /os/wiiu/slang/slang-cafe

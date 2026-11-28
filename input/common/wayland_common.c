@@ -1274,71 +1274,52 @@ static int wl_ioready(int fd, int flags, int timeoutMS)
    return result;
 }
 
-static ssize_t wl_read_pipe(int fd, void** buffer, size_t* total_length,
-      bool null_terminate)
+/* Reads the pipe to its end straight into one allocation, grown by
+ * doubling, so the bytes land where the caller gets them; a stall,
+ * an error or a failed growth ends it with what has arrived. Returns
+ * NULL with *len 0 when nothing did. */
+static void *wl_read_pipe_all(int fd, size_t *len, bool null_terminate)
 {
-   char temp[PIPE_BUF];
-   void* output_buffer = NULL;
-   size_t _len         = 0;
-   ssize_t bytes_read  = 0;
-   size_t pos          = 0;
-   int ready           = wl_ioready(fd, IOR_READ, PIPE_MS_TIMEOUT);
+   char  *buf = NULL;
+   size_t cap = 0;
+   size_t pos = 0;
 
-   if (ready == 0)     /* Pipe timeout? */
-      bytes_read = -1;
-   else if (ready < 0) /* Pipe select error? */
-      bytes_read = -1;
-   else
+   for (;;)
    {
-      if ((bytes_read = read(fd, temp, sizeof(temp))) > 0)
+      ssize_t got;
+      /* A whole pipe's worth of room, and one byte for the end */
+      if (cap - pos < PIPE_BUF + 1)
       {
-         pos              = *total_length;
-         *total_length   += bytes_read;
-
-         if (null_terminate)
-            _len          = *total_length + 1;
-         else
-            _len          = *total_length;
-
-         if (*buffer == NULL)
-            output_buffer = malloc(_len);
-         else
-            output_buffer = realloc(*buffer, _len);
-
-         if (output_buffer)
-         {
-            memcpy((uint8_t*)output_buffer + pos, temp, bytes_read);
-
-            if (null_terminate)
-               memset((uint8_t*)output_buffer + (_len - 1), 0, 1);
-
-            *buffer = output_buffer;
-         }
-         else
-         {
-            /* Allocation failed.  Previously this branch silently
-             * dropped the bytes_read data, left *total_length
-             * incremented (so the caller thought the buffer had
-             * grown), and returned a positive bytes_read - the
-             * caller's 'while (wl_read_pipe(...) > 0)' loop then
-             * continued and the next iteration wrote at offset
-             * 'pos = *total_length' which sat past the end of the
-             * still-unchanged *buffer, corrupting whatever lived
-             * there.  On realloc failure *buffer is also left
-             * pointing at the old (smaller) allocation, so the
-             * old data is still valid, but the length accounting
-             * is a lie.
-             *
-             * Restore the invariant by rewinding *total_length
-             * and reporting -1 to the caller so its while-loop
-             * terminates. */
-            *total_length = pos;
-            bytes_read    = -1;
-         }
+         size_t ncap = cap ? cap * 2 : PIPE_BUF * 2;
+         char  *nbuf = (char*)realloc(buf, ncap);
+         if (!nbuf)
+            break;
+         buf         = nbuf;
+         cap         = ncap;
       }
+      if (wl_ioready(fd, IOR_READ, PIPE_MS_TIMEOUT) <= 0)
+         break;
+      if ((got = read(fd, buf + pos, cap - pos - 1)) < 0)
+      {
+         if (errno == EINTR)
+            continue;
+         break;
+      }
+      if (!got)
+         break;
+      pos += (size_t)got;
    }
 
-   return bytes_read;
+   if (!pos)
+   {
+      free(buf);
+      *len = 0;
+      return NULL;
+   }
+   if (null_terminate)
+      buf[pos] = '\0';
+   *len = pos;
+   return buf;
 }
 
 static void *wayland_data_offer_receive(
@@ -1362,7 +1343,7 @@ static void *wayland_data_offer_receive(
 
       close(pipefd[1]);
 
-      while (wl_read_pipe(pipefd[0], &buffer, length, null_terminate) > 0);
+      buffer = wl_read_pipe_all(pipefd[0], length, null_terminate);
       close(pipefd[0]);
    }
    return buffer;
