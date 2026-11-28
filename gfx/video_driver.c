@@ -8938,15 +8938,33 @@ const char* video_driver_get_gpu_api_version_string(void)
    return video_st->gpu_api_version_string;
 }
 
-/* The largest window at the chosen aspect ratio inside the display,
- * less the margin; 'Full' takes all of that space */
+/* The largest window at 'aspect' (0: any shape) inside an area, kept
+ * 'margin' in from each edge; the margin gives way where it would
+ * leave less than a quarter of an axis */
+static unsigned video_driver_window_fit_dims(unsigned area,
+      unsigned margin, float aspect)
+{
+   unsigned w  = VIDEO_SCALE_W(area);
+   unsigned h  = VIDEO_SCALE_H(area);
+   unsigned mw = MIN(margin, w * 3 / 8);
+   unsigned mh = MIN(margin, h * 3 / 8);
+
+   w          -= mw * 2;
+   h          -= mh * 2;
+   if (aspect <= 0.0f || !w || !h)
+      return VIDEO_SCALE_PACK(w, h);
+   if ((float)w / (float)h > aspect)
+      return VIDEO_SCALE_PACK(MAX((unsigned)(h * aspect + 0.5f), 1), h);
+   return VIDEO_SCALE_PACK(w, MAX((unsigned)(w / aspect + 0.5f), 1));
+}
+
+/* The window Fit Window to Display asks for: the display in the
+ * compositor's units where it scales, else its pixels */
 static void video_driver_window_fit_size(settings_t *settings,
       unsigned *out_width, unsigned *out_height)
 {
    unsigned idx    = settings->uints.video_window_fit_aspect_ratio_idx;
-   unsigned margin = settings->uints.video_window_fit_margin;
    unsigned dims   = 0;
-   unsigned area_w, area_h;
    float logical_w = 0.0f;
    float logical_h = 0.0f;
    float aspect    = 0.0f;
@@ -8969,13 +8987,6 @@ static void video_driver_window_fit_size(settings_t *settings,
             DEFAULT_WINDOW_AUTO_WIDTH_MAX,
             DEFAULT_WINDOW_AUTO_HEIGHT_MAX);
 
-   area_w = VIDEO_SCALE_W(dims);
-   area_h = VIDEO_SCALE_H(dims);
-   if (area_w > margin)
-      area_w -= margin;
-   if (area_h > margin)
-      area_h -= margin;
-
    switch (idx)
    {
       case ASPECT_RATIO_FULL:
@@ -8994,21 +9005,10 @@ static void video_driver_window_fit_size(settings_t *settings,
          break;
    }
 
-   if (aspect <= 0.0f)
-   {
-      *out_width  = area_w;
-      *out_height = area_h;
-   }
-   else if ((float)area_w / (float)area_h > aspect)
-   {
-      *out_height = area_h;
-      *out_width  = MAX((unsigned)(area_h * aspect + 0.5f), 1);
-   }
-   else
-   {
-      *out_width  = area_w;
-      *out_height = MAX((unsigned)(area_w / aspect + 0.5f), 1);
-   }
+   dims        = video_driver_window_fit_dims(dims,
+         settings->uints.video_window_fit_margin, aspect);
+   *out_width  = VIDEO_SCALE_W(dims);
+   *out_height = VIDEO_SCALE_H(dims);
 }
 
 /* The size the video driver asks its window for: the configured

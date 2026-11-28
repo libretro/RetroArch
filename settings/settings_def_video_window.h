@@ -52,9 +52,9 @@ S_UINT_EX(video_window_fit_aspect_ratio_idx, VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX
       "Set the aspect ratio of the window when fitting it to the display. 'Full' fills the space left by 'Window Margin'.")
 S_UINT(video_window_fit_margin, VIDEO_WINDOW_FIT_MARGIN,
       "video_window_fit_margin",
-      DEFAULT_WINDOW_FIT_MARGIN, SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0, 1024, 8, 0, setting_action_ok_uint_special, NULL,
+      DEFAULT_WINDOW_FIT_MARGIN, SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0, 512, 8, 0, setting_action_ok_uint_special, NULL,
       "Window Margin",
-      "Set the least space left between the window and the edges of the display when fitting the window to the display.")
+      "Set the space left between the window and each edge of the display when fitting the window to the display.")
 S_UINT(video_window_opacity, VIDEO_WINDOW_OPACITY,
       "video_window_opacity",
       DEFAULT_WINDOW_OPACITY, SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 1, 100, 1, 1, setting_action_ok_uint, NULL,
