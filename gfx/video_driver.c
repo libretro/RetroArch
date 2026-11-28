@@ -6963,6 +6963,8 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    to->anchor   = from->anchor;
    to->image    = from->image;
    to->nearest  = from->nearest;
+   to->integer  = from->integer;
+   to->integer_core = from->integer_core;
    to->rules_out = from->rules_out;
    to->layer    = from->layer;
    to->upright  = from->upright;
@@ -7182,6 +7184,8 @@ static VIDEO_NOINLINE void video_driver_views_frame(
          memcpy(video_info->views.image_gen, laid->image_gen,
                sizeof(laid->image_gen));
          video_info->views.nearest = laid->nearest;
+         video_info->views.integer = laid->integer;
+         video_info->views.integer_core = laid->integer_core;
       }
 #ifdef HAVE_OPENXR
       /* An accepted tracked map's eyes, while the headset tracks. */

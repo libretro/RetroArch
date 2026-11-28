@@ -219,6 +219,9 @@ typedef struct video_views_map
    uintptr_t image_tex[RETRO_VIDEO_VIEWS_MAX];  /* 0 until a picture landed */
    uint8_t image_gen[RETRO_VIDEO_VIEWS_MAX];    /* moves when one lands */
    unsigned nearest;                            /* image screens sampled nearest */
+   /* The frontend's, set by arrange. */
+   unsigned integer;       /* resolved Integer Scale On, INTEGER included */
+   unsigned integer_core;  /* integer's value came from the core's INTEGER */
 } video_views_map_t;
 
 #define VIDEO_VIEWS_NIBBLE(bits, s) (((bits) >> ((s) * 4)) & 0xfu)
@@ -424,7 +427,7 @@ typedef struct video_views_layout_settings
    unsigned rotation;
    bool stretch;
    bool swap_eyes;
-   bool scale_integer;
+   bool scale_integer;   /* global; the map's integer bits decide */
 } video_views_layout_settings_t;
 
 typedef struct video_views_layout_params
@@ -442,6 +445,8 @@ typedef struct video_views_layout_params
    unsigned exclude_screens;
    unsigned rotation;
    bool swap_eyes;
+   /* The global Integer Scale, read only for a root sharing its area
+    * whose On came from the core's INTEGER; the map's bits decide */
    bool scale_integer;
 } video_views_layout_params_t;
 
