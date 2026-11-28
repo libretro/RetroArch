@@ -8207,7 +8207,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_INTEGER,
-   "Scale this game screen by whole multiples of its size only; screens that share an area do so only while each of them is On. Auto follows the core, then Integer Scale. It is kept for this core."
+   "Scale this game screen by whole multiples of its size only. A core's default counts only for a screen alone or drawn over another: screens that share an area do so only while each of them is On here or through Integer Scale. Auto follows the core, then Integer Scale. It is kept for this core."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME,
