@@ -4471,6 +4471,104 @@ def check_screens_upright_over(left_out):
     return check
 
 
+# The ds map's views, each 256x192 in the core's frame.
+DS_VIEW = (256, 192)
+
+
+def ds_quads(res, distance=1.8):
+    """The last snapshot's frame and its Top and Bottom quads, each where
+    it is with both shown at distance, or (None, errors)."""
+    fr = last_snap(res)
+    if not fr:
+        return None, no_quads(res)
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    top = [x for x in q if at(x, DS_TOP[:2] + (-distance,))
+           and sized(x, DS_SIZE)]
+    bottom = [x for x in q if at(x, DS_BOTTOM[:2] + (-distance,))
+              and sized(x, DS_SIZE)]
+    if len(q) != 2 or len(top) != 1 or len(bottom) != 1:
+        return None, ['want Top\'s and Bottom\'s quads, got %s'
+                      % [(x['pose'][:3], x['size']) for x in q]]
+    return (fr, top[0], bottom[0]), []
+
+
+def check_screens_shader_none(res):
+    """NO_SHADER's Bottom beside the preset's Top: Top drawn by the
+    preset, at no less than its source's pixels; Bottom by the stock
+    chain, in its colour, at the size the headset shows, below its
+    source's."""
+    found, errors = ds_quads(res)
+    if not found:
+        return errors
+    fr, top, bottom = found
+    errors = sized_like(res, fr, top, 'Top') + image_size(res, top, DS_VIEW)
+    errors += image_size(res, bottom)
+    sc = res.chains.get(bottom['sc'])
+    if sc and sc['w'] >= DS_VIEW[0]:
+        errors.append('Bottom\'s image is %dx%d, want it below its source'
+                      % (sc['w'], sc['h']))
+    c, _ = colour(image(res, fr, bottom), 0.5, 0.5)
+    if not near(c, YELLOW):
+        errors.append('Bottom shows %s, want %s' % (c, YELLOW))
+    return errors
+
+
+def blend_errors(res, fr, q, what, box=(0.2, 0.2, 0.8, 0.8)):
+    """A one-pixel checkerboard in q's image enlarged smoothly: over box
+    (fractions of the image), black to white with greys between."""
+    w, h, bpp, rows = read_png(image(res, fr, q))
+    lo, hi, grey, n = 255, 0, 0, 0
+    for y in range(int(box[1] * h), int(box[3] * h)):
+        for x in range(int(box[0] * w), int(box[2] * w)):
+            px = tuple(rows[y][x * bpp:x * bpp + 3])
+            v = sum(px) // 3
+            lo, hi, n = min(lo, v), max(hi, v), n + 1
+            if near(px, MID, 64):
+                grey += 1
+    if hi - lo < 192 or grey * 10 < n:
+        return ['%s runs %d to %d, %d of %d pixels grey: want its '
+                'checkerboard enlarged smoothly' % (what, lo, hi, grey, n)]
+    return []
+
+
+def check_screens_shader_filter(res):
+    """SHARP's Bottom beside Top under Bilinear Filtering, both enlarged
+    by the stock chain half a metre away: Bottom's checkerboard
+    unfiltered, Top's blended."""
+    found, errors = ds_quads(res, 0.5)
+    if not found:
+        return errors
+    fr, top, bottom = found
+    return (pattern_errors(res, fr, bottom, 'Bottom', False)
+            + blend_errors(res, fr, top, 'Top'))
+
+
+def check_screens_shader_inset(res):
+    """NO_SHADER's Bottom OVER the preset's Top at half opacity: drawn by
+    the stock chain, blended over Top's image from the preset."""
+    fr = last_snap(res)
+    if not fr:
+        return no_quads(res)
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    if len(q) != 1 or not at(q[0], DS_TOP) or not sized(q[0], DS_SIZE):
+        return ['want Top\'s quad alone, got %s'
+                % [(x['pose'][:3], x['size']) for x in q]]
+    sc = res.chains.get(q[0]['sc'])
+    if not sc:
+        return ['no swapchain for Top']
+    under = size_colour(sc['w'], sc['h'])
+    inset = tuple((u + y + 1) // 2 for u, y in zip(under, YELLOW))
+    path = image(res, fr, q[0])
+    errors = []
+    for points, want in ((DS_INSET_OUT, under), (DS_INSET_IN, inset)):
+        for fx, fy in points:
+            c, _ = colour(path, fx, fy)
+            if not near(c, want):
+                errors.append('Top\'s image at %g,%g shows %s, want %s'
+                              % (fx, fy, c, want))
+    return errors
+
+
 def check_tracked_screen_off(res):
     """The tracked eyes' screen with Display Off is left out: its map is
     taken, no projection is sent, and the bottom screen keeps its quad
@@ -4548,6 +4646,21 @@ SCREENS_CASES = [
      'options': {'video_views_test_vr': 'local'},
      'settings': {'video_screen1_display': 'off'}, 'steps': SETTLE,
      'check': check_tracked_screen_off},
+]
+# A screen drawn without a shader, and a screen's Filter: on vulkan.
+SCREEN_SHADER_CASES = [
+    {'name': 'screens-shader-none', 'map': 'ds',
+     'options': {'video_views_test_screens': 'noshader'},
+     'settings': SIZED, 'args': ['--set-shader=' + PRESET],
+     'steps': SETTLE, 'check': check_screens_shader_none},
+    {'name': 'screens-shader-filter', 'map': 'ds',
+     'options': dict(CHECKER, video_views_test_screens='sharp_view'),
+     'settings': {'video_openxr_distance': '0.5', 'video_smooth': 'true'},
+     'steps': SETTLE, 'check': check_screens_shader_filter},
+    {'name': 'screens-shader-inset', 'map': 'ds',
+     'options': {'video_views_test_screens': 'noshader_inset'},
+     'settings': SIZED, 'args': ['--set-shader=' + PRESET],
+     'steps': SETTLE, 'check': check_screens_shader_inset},
 ]
 
 
@@ -9175,6 +9288,7 @@ GL_EXTRA = [
 ]
 CASES += CUSTOM_CASES
 CASES += SCREENS_CASES
+CASES += SCREEN_SHADER_CASES
 CASES += EDIT_CASES
 
 # The cases each GL driver's lanes run, by name in CASES or GL_EXTRA.

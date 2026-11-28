@@ -176,9 +176,7 @@ typedef struct video_xr_params
    bool menu_follow;
    /* The whole frame is the window, with the menu drawn in it. */
    bool window;
-   /* The screens are drawn by the stock chain, which shrinks smoothly:
-    * their images are the shown size, even below the source's. */
-   bool stock;
+   unsigned stock; /* screens drawn by the stock chain: images the shown size */
 } video_xr_params_t;
 
 /* Where video_xr_place starts each floating item, in the anchor's

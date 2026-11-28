@@ -320,13 +320,13 @@ static void test_screen_density(void)
    screens[1].x = screens[1].z = 0.0f;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[1].dims, 320, 240));
-   p.stock = true;
+   p.stock = ~0u;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[1].dims, 72, 54));
    p.px_per_rad = 0.0f;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[1].dims, 320, 240));
-   p.stock = false;
+   p.stock = 0;
    p.px_per_rad = 1000.0f;
    screens[1].scale = 1.0f;
    screens[1].y = 0.992f;
@@ -2218,7 +2218,7 @@ static void test_place_stock(void)
    /* Shown larger than the source: the shown size, as with a preset. */
    map_3ds(&map);
    params_init(&p, &map);
-   p.stock = true;
+   p.stock = ~0u;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 837, 502));
    CHECK(dims_is(set.slots[1].dims, 684, 513));
@@ -2229,33 +2229,51 @@ static void test_place_stock(void)
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 168, 101));
    CHECK(dims_is(set.slots[1].dims, 137, 103));
-   p.stock = false;
+   p.stock = 0;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 400, 240));
    CHECK(dims_is(set.slots[1].dims, 320, 240));
 
+   /* Per screen: a stock one at the shown size beside a preset's at its
+    * source's. */
+   p.stock = 1u << 1;
+   video_xr_place(&p, &set);
+   CHECK(dims_is(set.slots[0].dims, 400, 240));
+   CHECK(dims_is(set.slots[1].dims, 137, 103));
+   p.stock = 1u << 0;
+   video_xr_place(&p, &set);
+   CHECK(dims_is(set.slots[0].dims, 168, 101));
+   CHECK(dims_is(set.slots[1].dims, 320, 240));
+
    /* Still at most max_dim a side, in its shape. */
-   p.stock   = true;
+   p.stock   = ~0u;
    p.max_dim = 100;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 100, 60));
 
    /* A whole frame the same; the menu's image as before. */
    params_init(&p, NULL);
-   p.stock      = true;
+   p.stock      = ~0u;
    p.frame_dims = VIDEO_SCALE_PACK(800, 480);
    p.px_per_rad = 200.0f;
    p.ui_dims    = VIDEO_SCALE_PACK(1600, 960);
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 168, 101));
    CHECK(dims_is(set.slots[VIDEO_XR_MENU_SLOT].dims, 352, 211));
-   p.stock = false;
+   p.stock = 0;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 800, 480));
    CHECK(dims_is(set.slots[VIDEO_XR_MENU_SLOT].dims, 352, 211));
+   /* The whole frame is screen 0. */
+   p.stock = 1u << 1;
+   video_xr_place(&p, &set);
+   CHECK(dims_is(set.slots[0].dims, 800, 480));
+   p.stock = 1u << 0;
+   video_xr_place(&p, &set);
+   CHECK(dims_is(set.slots[0].dims, 168, 101));
 
    /* Without a density, the source's size either way. */
-   p.stock      = true;
+   p.stock      = ~0u;
    p.px_per_rad = 0.0f;
    video_xr_place(&p, &set);
    CHECK(dims_is(set.slots[0].dims, 800, 480));
@@ -9030,7 +9048,7 @@ static void test_xr_image_slot_dims(void)
 
    map_dsi(&map);
    params_init(&p, &map);
-   p.stock      = true;
+   p.stock      = ~0u;
    p.px_per_rad = 100.0f;
    video_xr_place(&p, &set);
    CHECK(xr_quad_of(&set, 2) >= 0);
@@ -9047,7 +9065,7 @@ static void test_xr_image_slot_dims(void)
    map.size[2] = 0.0f;
 
    /* 3 m wide and 1.8 m away. */
-   p.stock      = false;
+   p.stock      = 0;
    p.px_per_rad = 1000.0f;
    video_views_xr_reset(screens, RETRO_VIDEO_VIEWS_MAX);
    screens[2].scale = 10.0f;
