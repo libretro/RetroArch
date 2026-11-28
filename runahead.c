@@ -61,6 +61,12 @@
 #include "core_load_file.h"
 #endif
 
+/* Video back on unless run-ahead found it off */
+#define RUNAHEAD_VIDEO_RESTORE(video_st) \
+   ((video_st)->main_flags = ((video_st)->main_flags & ~VIDEO_FLAG_ACTIVE) \
+      | (((uint32_t)retro_atomic_load_relaxed_int(&(video_st)->flags) \
+            & VIDEO_FLAG_RUNAHEAD_IS_ACTIVE) ? VIDEO_FLAG_ACTIVE : 0))
+
 static struct retro_savestate_lifetime serialization_interface;
 static enum retro_execution_phase serialization_phase_value;
 static bool serialization_managed;
@@ -1332,6 +1338,8 @@ void runahead_clear_controller_port_map(void *data)
       runloop_st->port_map[i] = -1;
 }
 
+static void secondary_core_input_poll_null(void) { }
+
 static enum runahead_copy_status secondary_core_create(
       runloop_state_t *runloop_st,
       const char *path_directory_libretro, unsigned num_active_users)
@@ -1379,7 +1387,7 @@ static enum runahead_copy_status secondary_core_create(
             CORE_TYPE_PLAIN, &runloop_st->secondary_core,
             copied_path ? copied_path : path_get(RARCH_PATH_CORE),
             &runloop_st->secondary_lib_handle))
-      return false;
+      goto error;
 
    runloop_st->secondary_core.flags |= RETRO_CORE_FLAG_SYMBOLS_INITED;
    runloop_st->secondary_core.retro_set_environment(
@@ -1394,11 +1402,6 @@ static enum runahead_copy_status secondary_core_create(
       runloop_st->secondary_core.flags &= ~RETRO_CORE_FLAG_INITED;
 
    /* Load Content */
-   /* disabled due to crashes */
-   if (    (!runloop_st->load_content_info)
-         || (runloop_st->load_content_info->special))
-      return false;
-
    if ( (   runloop_st->load_content_info->content->size > 0)
          && runloop_st->load_content_info->content->elems[0].data)
    {
@@ -1425,7 +1428,10 @@ static enum runahead_copy_status secondary_core_create(
    if (!(runloop_st->secondary_core.flags & RETRO_CORE_FLAG_INITED))
       goto error;
 
+   /* It only ever runs a frame ahead on the input last polled */
    core_set_default_callbacks(&runloop_st->secondary_callbacks);
+   runloop_st->secondary_callbacks.poll_cb  = secondary_core_input_poll_null;
+   runloop_st->secondary_callbacks.state_cb = input_state_get_last;
    runloop_st->secondary_core.retro_set_video_refresh(
          runloop_st->secondary_callbacks.frame_cb);
    runloop_st->secondary_core.retro_set_audio_sample(
@@ -1504,47 +1510,38 @@ static bool secondary_core_deserialize(runloop_state_t *runloop_st,
 }
 #endif
 
-static void secondary_core_input_poll_null(void) { }
-
 static bool secondary_core_run_use_last_input(runloop_state_t *runloop_st)
 {
-   retro_input_poll_t old_poll_function;
-   retro_input_state_t old_input_function;
-
+   enum runahead_copy_status status =
+      secondary_core_ensure_exists(runloop_st, config_get_ptr());
+   if (status != RUNAHEAD_COPY_READY)
    {
-      enum runahead_copy_status status =
-         secondary_core_ensure_exists(runloop_st, config_get_ptr());
-      if (status != RUNAHEAD_COPY_READY)
-      {
-         if (status == RUNAHEAD_COPY_UNAVAILABLE)
-            runahead_secondary_core_destroy(runloop_st);
-         /* PENDING: leave the copy task running */
-         return false;
-      }
+      if (status == RUNAHEAD_COPY_UNAVAILABLE)
+         runahead_secondary_core_destroy(runloop_st);
+      /* PENDING: leave the copy task running */
+      return false;
    }
-
-   old_poll_function                        = runloop_st->secondary_callbacks.poll_cb;
-   old_input_function                       = runloop_st->secondary_callbacks.state_cb;
-
-   runloop_st->secondary_callbacks.poll_cb  = secondary_core_input_poll_null;
-   runloop_st->secondary_callbacks.state_cb = input_state_get_last;
-
-   runloop_st->secondary_core.retro_set_input_poll(
-         runloop_st->secondary_callbacks.poll_cb);
-   runloop_st->secondary_core.retro_set_input_state(
-         runloop_st->secondary_callbacks.state_cb);
-
    runloop_st->secondary_core.retro_run();
-   runloop_st->secondary_core.flags        |= RETRO_CORE_FLAG_HAS_RUN;
-   runloop_st->secondary_callbacks.poll_cb  = old_poll_function;
-   runloop_st->secondary_callbacks.state_cb = old_input_function;
-
-   runloop_st->secondary_core.retro_set_input_poll(
-         runloop_st->secondary_callbacks.poll_cb);
-   runloop_st->secondary_core.retro_set_input_state(
-         runloop_st->secondary_callbacks.state_cb);
-
+   runloop_st->secondary_core.flags |= RETRO_CORE_FLAG_HAS_RUN;
    return true;
+}
+
+/* A run of the second instance with its audio dropped, and its video
+ * too unless @show; whether it ran sets whether it is used */
+static void secondary_core_run_quiet(runloop_state_t *runloop_st,
+      video_driver_state_t *video_st, audio_driver_state_t *audio_st,
+      bool show)
+{
+   if (!show)
+      video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
+   AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
+   if (secondary_core_run_use_last_input(runloop_st))
+      runloop_st->flags |=  RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE;
+   else
+      runloop_st->flags &= ~RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE;
+   AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
+   if (!show)
+      RUNAHEAD_VIDEO_RESTORE(video_st);
 }
 
 void runahead_remember_controller_port_device(void *data,
@@ -1872,18 +1869,8 @@ static bool runahead_load_state_secondary(runloop_state_t *runloop_st, settings_
    /* A MUST_INITIALIZE core takes no state before it has run once */
    if (     !(runloop_st->secondary_core.flags & RETRO_CORE_FLAG_HAS_RUN)
          &&  (core_serialization_quirks() & RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE))
-   {
-      video_driver_state_t *video_st = video_state_get_ptr();
-      audio_driver_state_t *audio_st = audio_state_get_ptr();
-      video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
-      AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
-      secondary_core_run_use_last_input(runloop_st);
-      AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
-      if ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_RUNAHEAD_IS_ACTIVE)
-         video_st->main_flags |=  VIDEO_FLAG_ACTIVE;
-      else
-         video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
-   }
+      secondary_core_run_quiet(runloop_st, video_state_get_ptr(),
+            audio_state_get_ptr(), false);
 
    if (!secondary_core_deserialize(runloop_st, settings,
             info->data_const, info->size))
@@ -2055,11 +2042,7 @@ static bool runahead_run_impl(void *data,
 
          if (suspended_frame)
          {
-            if ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_RUNAHEAD_IS_ACTIVE)
-               video_st->main_flags |=  VIDEO_FLAG_ACTIVE;
-            else
-               video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
-
+            RUNAHEAD_VIDEO_RESTORE(video_st);
             AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED);
          }
 
@@ -2105,10 +2088,7 @@ static bool runahead_run_impl(void *data,
       serialization_phase_value = RETRO_EXECUTION_PHASE_RETAINED;
       video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
       advanced = core_run();
-      if ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_RUNAHEAD_IS_ACTIVE)
-         video_st->main_flags |=  VIDEO_FLAG_ACTIVE;
-      else
-         video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
+      RUNAHEAD_VIDEO_RESTORE(video_st);
 
       if (!advanced)
          return false;
@@ -2138,27 +2118,10 @@ static bool runahead_run_impl(void *data,
          }
 
          for (frame_number = 0; frame_number < runahead_count - 1; frame_number++)
-         {
-            video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
-            AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
-            if (secondary_core_run_use_last_input(runloop_st))
-               runloop_st->flags        |=  RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE;
-            else
-               runloop_st->flags        &= ~RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE;
-            AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
-            if ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_RUNAHEAD_IS_ACTIVE)
-               video_st->main_flags |=  VIDEO_FLAG_ACTIVE;
-            else
-               video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
-         }
+            secondary_core_run_quiet(runloop_st, video_st, audio_st, false);
       }
       serialization_phase_value = RETRO_EXECUTION_PHASE_SPECULATIVE;
-      AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
-      if (secondary_core_run_use_last_input(runloop_st))
-         runloop_st->flags              |=  RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE;
-      else
-         runloop_st->flags              &= ~RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE;
-      AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED | AUDIO_FLAG_HARD_DISABLE);
+      secondary_core_run_quiet(runloop_st, video_st, audio_st, true);
 #endif
    }
    runloop_st->flags &= ~RUNLOOP_FLAG_RUNAHEAD_FORCE_INPUT_DIRTY;
