@@ -11555,18 +11555,19 @@ recording_resize_deferred:;
    views = d3d12_views_setup(d3d12, video_info, frame, &views_blend,
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);
-   if (sw_pending && views_copies && !d3d12->views.written_seen)
+   if (     sw_pending && views_copies && !views_direct
+         && !d3d12->views.written_seen)
    {
       d3d12->views.written_seen = true;
       RARCH_LOG("[D3D12] Views' presets have each view of a software "
             "frame written straight in.\n");
    }
    /* Also uploaded as the stock path does for views drawn straight from
-    * it beside them */
+    * it beside them; the preset views copy theirs out of it */
    if (sw_pending && (!views_copies || views_direct))
       d3d12_sw_upload(d3d12, &d3d12->filter.history[0], &sw_src, 0, 0,
             width, height);
-   sw_pending = sw_pending && views_copies;
+   sw_pending = sw_pending && views_copies && !views_direct;
    /* d3d12->vp is the whole window while views draw. */
    if (views != d3d12->views.active)
    {

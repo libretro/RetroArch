@@ -6423,14 +6423,15 @@ static bool gl3_stock_rect_ready(gl3_t *gl,
  * texture instead, and in *in_place whether the other chains read each
  * view where it lies in the frame: either way with no copy. */
 /* xr_views, a bit a view: the views the headset draws, from copies, so
- * those are copied too and none is read in place. @sw: a software frame
+ * those are copied too and none is read in place. *sw: a software frame
  * not yet written, whose views are written straight into their own
- * textures instead of copied. */
+ * textures instead of copied; beside views drawn straight from it,
+ * written whole here, *sw cleared, and theirs copied out of it. */
 static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
       const void *frame, const struct gl3_filter_chain_texture *texture,
       unsigned dims, bool *blend, unsigned *direct, bool *in_place,
       gl3_filter_chain_t **chains, video_views_rect_t *rects,
-      video_views_picks_t *picks, unsigned xr_views, const void *sw,
+      video_views_picks_t *picks, unsigned xr_views, const void **sw,
       unsigned pitch, bool *held)
 {
    unsigned i;
@@ -6478,8 +6479,15 @@ static bool gl3_views_setup(gl3_t *gl, const video_frame_info_t *video_info,
    copies = chained | xr_views;
    if (views && copies && !*in_place)
    {
-      if (sw)
-         gl3_views_write(gl, video_info, copies, texture, sw, pitch);
+      if (*sw && *direct)
+      {
+         glBindTexture(GL_TEXTURE_2D, texture->image);
+         gl3_write_cpu_texture(gl, *sw, VIDEO_SCALE_W(texture->dims),
+               VIDEO_SCALE_H(texture->dims), pitch);
+         *sw = NULL;
+      }
+      if (*sw)
+         gl3_views_write(gl, video_info, copies, texture, *sw, pitch);
       else if (frame)
          views = gl3_views_copy(gl, video_info, copies, texture,
                hw && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT),
@@ -7982,7 +7990,7 @@ static bool gl3_frame(void *data, const void *frame,
 #else
          0,
 #endif
-         views_sw, pitch, &views_held);
+         &views_sw, pitch, &views_held);
    /* Views that would have been copied have theirs written straight
     * in; drawn any other way the frame is written now. */
    if (views_sw && !(views && !views_direct && !views_in_place))

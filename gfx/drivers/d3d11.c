@@ -8957,10 +8957,11 @@ static bool d3d11_gfx_frame_body(
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);
    /* Views through a preset have theirs written straight in
-    * (d3d11_views_chain_frame); otherwise, and for views drawn straight
-    * from it beside them, a software frame is drawn from where it was
-    * written, by the stock chain or a preset that reads it in place. */
-   if (sw_pending && views_copies)
+    * (d3d11_views_chain_frame); otherwise, and beside views drawn
+    * straight from it, a software frame is drawn from where it was
+    * written, by the stock chain, a preset that reads it in place or the
+    * preset views' copies of it. */
+   if (sw_pending && views_copies && !views_direct)
    {
       d3d11->hw_direct.view = NULL;
       if (!d3d11->views.written_seen)
@@ -8973,14 +8974,11 @@ static bool d3d11_gfx_frame_body(
    if (sw_pending && (!views_copies || views_direct))
    {
       /* Rendered into a lent slot: copied on the GPU, drawn from
-       * history[0] like any staged frame. Not while views are still to
-       * be written from the slot: the push unmaps it. Nor is the main
-       * chain drawn then, so no history[0]. */
-      if (     !views_copies
-            && (   (video_info->shader_active && d3d11_frame_mem_push(d3d11,
-                     context, frame, width, height, pitch))
-                || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
-                     sw_lend_x, sw_lend_y, width, height)))
+       * history[0] like any staged frame. */
+      if (     (video_info->shader_active && d3d11_frame_mem_push(d3d11,
+                  context, frame, width, height, pitch))
+            || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
+                  sw_lend_x, sw_lend_y, width, height))
          ;
       else if ((   views_copies
                 || !(d3d11->chain.shader_preset && video_info->shader_active)
@@ -8993,7 +8991,7 @@ static bool d3d11_gfx_frame_body(
          d3d11_update_texture(context, width, height, pitch,
                d3d11->format, frame, &d3d11->chain.history[0]);
    }
-   sw_pending = sw_pending && views_copies;
+   sw_pending = sw_pending && views_copies && !views_direct;
    /* d3d11->vp is the whole window while views draw. */
    if (views != d3d11->views.active)
    {
