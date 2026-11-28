@@ -7562,11 +7562,11 @@ static bool gl2_window_make(gl2_t *gl, const video_windows_frame_t *f,
 }
 
 /* The preset's targets made to hold its passes for each of @chains'
- * views at its rectangle in @rects, which a window larger than the main
- * one draws past */
+ * views but those in @direct at its rectangle in @rects, which a window
+ * larger than the main one draws past */
 static void gl2_windows_fit_chain(gl2_t *gl,
       const video_frame_info_t *video_info, void *const *chains,
-      const video_views_rect_t *rects)
+      const video_views_rect_t *rects, unsigned direct)
 {
    unsigned i;
    gl2_renderchain_data_t *chain = (gl2_renderchain_data_t*)
@@ -7576,12 +7576,22 @@ static void gl2_windows_fit_chain(gl2_t *gl,
    for (i = 0; i < video_info->views.num_views; i++)
    {
       const struct retro_video_view *v = &video_info->views.views[i];
-      if (!chains[i])
+      if (!chains[i] || (direct & (1u << i)))
          continue;
       gl2_renderchain_recompute_pass_sizes(gl, chain,
             VIDEO_SCALE_PACK(v->width, v->height), rects[i].dims);
       gl2_renderchain_grow_fbos(gl, chain);
    }
+}
+
+/* Whether a screen window shows a screen drawn without a shader, whose
+ * views it draws straight from the frame */
+static bool gl2_windows_unshaded(const video_frame_info_t *video_info)
+{
+   return video_info->windows
+      && (video_views_with_insets(&video_info->views,
+               video_info->windows->plan.separate_mask)
+         & video_info->views.unshaded) != 0;
 }
 
 /* Window @w drawn: its screens as the main window's views were this
@@ -7643,10 +7653,16 @@ static bool gl2_window_draw(gl2_t *gl,
    if (screens)
    {
       if (!stock)
-         gl2_windows_fit_chain(gl, video_info, chains, rects);
+         gl2_windows_fit_chain(gl, video_info, chains, rects, picks.stocked);
+      if (picks.stocked && !gl->windows.direct_seen)
+      {
+         gl->windows.direct_seen = true;
+         RARCH_LOG("[GL] Screen windows draw views straight from the "
+               "frame.\n");
+      }
       gl2_views_render(gl, video_info, layout, dims, &win->canvas, chains,
-            &picks, rects, blend, stock ? picks.stocked : 0, new_frame, NULL,
-            0, false, gl->windows.frame_count);
+            &picks, rects, blend, picks.stocked, new_frame, NULL, 0, false,
+            gl->windows.frame_count);
    }
    else
    {
@@ -8144,8 +8160,13 @@ static bool gl2_frame(void *data, const void *frame,
          &views_direct, &views_fallback, view_chains, view_rects,
          &view_picks);
    /* Views through the preset have theirs written straight in; drawn
-    * any other way the frame is written now. */
-   if (views_sw && (!views || views_direct))
+    * any other way, here or in a screen window, the frame is written
+    * now. */
+   if (     views_sw && (!views || views_direct
+#ifdef HAVE_VIDEO_WINDOWS
+         || gl2_windows_unshaded(video_info)
+#endif
+         ))
    {
       glBindTexture(GL_TEXTURE_2D, gl->texture[gl->tex_index]);
       gl2_renderchain_copy_frame(gl, chain, use_rgba,
