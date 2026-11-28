@@ -11136,6 +11136,11 @@ static const char *instance_fmt[INSTANCE_OTHER][HARNESS_ENTRY_COUNT];
 /* Bodies split into an _inst and a _core, given the entered instance. */
 static const char *const instance_split_bodies[] = { NULL };
 
+/* The core's hw-render callbacks, which the frontend calls: always in
+ * the main instance. */
+static const char *const instance_hw_bodies[] = {
+   "context_destroy", "context_reset", NULL };
+
 struct instance_row
 {
    const char *name;
@@ -11181,6 +11186,10 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(keyboard),
    INSTANCE_MAIN_ENTRY(disk_get_num_images),
    INSTANCE_MAIN_ENTRY(disk_get_image_index),
+   { "context_destroy", -1, "context_destroy",
+      INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_NONE, false },
+   { "context_reset", -1, "context_reset",
+      INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_NONE, false },
 #ifdef HAVE_THREADS
 #ifdef HAVE_THREAD_STORAGE
    /* called only on the audio thread */
@@ -11246,11 +11255,11 @@ static bool instance_read_image(enum instance_who who, void *handle)
    return true;
 }
 
-static bool instance_body_split(const char *body)
+static bool instance_body_in(const char *const *bodies, const char *body)
 {
    unsigned i;
-   for (i = 0; instance_split_bodies[i]; i++)
-      if (!strcmp(instance_split_bodies[i], body))
+   for (i = 0; bodies[i]; i++)
+      if (!strcmp(bodies[i], body))
          return true;
    return false;
 }
@@ -11328,7 +11337,12 @@ static void instance_check_records(void)
          instance_violation(instance_entry_name[entry], image, rec->on_main,
                entered, given);
 
-      if (instance_body_split(rec->body))
+      if (instance_body_in(instance_hw_bodies, rec->body)
+            && entered != INSTANCE_MAIN)
+         instance_violation(rec->body, INSTANCE_MAIN, rec->on_main,
+               entered, given);
+
+      if (instance_body_in(instance_split_bodies, rec->body))
       {
          bool ok;
          if (entered == INSTANCE_NONE)
@@ -11372,6 +11386,88 @@ static void instance_step(const char *step)
             step);
       failures++;
    }
+}
+
+/* Stand-ins for a GPU core's context callbacks. */
+static unsigned instance_hw_resets, instance_hw_destroys;
+static struct retro_hw_render_interface instance_hw_iface;
+
+static void instance_hw_context_reset(void)
+{
+   instance_hw_resets++;
+   instance_probe("context_reset", NULL, NULL, core_instance_entered_raw());
+}
+
+static void instance_hw_context_destroy(void)
+{
+   instance_hw_destroys++;
+   instance_probe("context_destroy", NULL, NULL,
+         core_instance_entered_raw());
+}
+
+#if defined(HAVE_OPENGL)
+/* A context driver that kept its contexts says so as the driver starts. */
+static void *instance_hw_init_kept(const video_info_t *video)
+{
+   video_driver_cache_context_ack_set();
+   return video_null.init(video);
+}
+#endif
+
+/* lane_hw_context_restart's driver restart under a GPU core, then one
+ * that keeps the context while another interface is in front, so the
+ * core is destroyed and reset after all. */
+static void instance_hw_context_restarts(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+#if defined(HAVE_OPENGL)
+   video_driver_t saved_driver;
+#ifdef HAVE_OPENGL_CORE
+   video_driver_t *hw_driver = &video_gl3;
+#else
+   video_driver_t *hw_driver = &video_gl2;
+#endif
+
+   saved_driver      = *hw_driver;
+   *hw_driver        = video_null;
+   hw_driver->ident  = saved_driver.ident;
+#endif
+
+   memset(&video_st->hw_render, 0, sizeof(video_st->hw_render));
+   video_st->hw_render.context_type    = RETRO_HW_CONTEXT_OPENGL;
+   video_st->hw_render.context_reset   = instance_hw_context_reset;
+   video_st->hw_render.context_destroy = instance_hw_context_destroy;
+   retro_atomic_store_release_int(&video_st->hw_context_type,
+         (int)RETRO_HW_CONTEXT_OPENGL);
+   instance_hw_resets = instance_hw_destroys = 0;
+
+   command_event(CMD_EVENT_REINIT, NULL);
+   run_loop_frames(2);
+   CHECK(instance_hw_destroys == 1 && instance_hw_resets == 1,
+         "core instances: a driver restart did not destroy and reset the core's context once");
+   instance_step("the hw context restart");
+
+#if defined(HAVE_OPENGL)
+   video_st->hw_render.cache_context = true;
+   video_driver_hw_render_interface_note(&instance_hw_iface);
+   hw_driver->init = instance_hw_init_kept;
+   command_event(CMD_EVENT_REINIT, NULL);
+   run_loop_frames(2);
+   CHECK(instance_hw_destroys == 2 && instance_hw_resets == 2,
+         "core instances: a kept context under another interface was not destroyed and reset once");
+   instance_step("the kept hw context restart");
+#endif
+
+   /* as the steps after this found it */
+   memset(&video_st->hw_render, 0, sizeof(video_st->hw_render));
+   retro_atomic_store_release_int(&video_st->hw_context_type,
+         (int)RETRO_HW_CONTEXT_NONE);
+   video_driver_restore_cached(config_get_ptr());
+   command_event(CMD_EVENT_REINIT, NULL);
+   run_loop_frames(2);
+#if defined(HAVE_OPENGL)
+   *hw_driver = saved_driver;
+#endif
 }
 
 #ifdef HAVE_THREADS
@@ -11590,6 +11686,8 @@ static void lane_core_instances(void)
    disk_control_get_num_images(&runloop_st->system.disk_control);
    disk_control_get_image_index(&runloop_st->system.disk_control);
    instance_step("the disk control calls");
+
+   instance_hw_context_restarts();
 
 #ifdef HAVE_THREADS
    /* The callback runs on the threaded wrapper's thread, which needs a

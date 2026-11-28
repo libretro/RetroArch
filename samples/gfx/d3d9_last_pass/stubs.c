@@ -1,7 +1,9 @@
 /* What gfx/drivers/d3d9hlsl.c and d3d9cg.c link against beyond the
- * preset setup under test: none of it is reached there, so each is an
- * empty stand-in, declared without the headers as only the names have
- * to resolve. */
+ * preset setup under test. A STUB is not reached there, so it is an
+ * empty stand-in, declared without the headers as only the name has to
+ * resolve. */
+
+#include <stdint.h>
 
 #define STUB(name) void name(void); void name(void) { }
 
@@ -85,6 +87,15 @@ STUB(win32_window_was_taken)
 
 unsigned g_win32_resize_width;
 unsigned g_win32_resize_height;
+
+/* core_instance.c's callees, doing what the real ones do on Windows:
+ * the thread id as rthreads.c reads it, and the runloop state that
+ * holds instance 0. */
+unsigned long __stdcall GetCurrentThreadId(void);
+uintptr_t sthread_get_current_thread_id(void);
+uintptr_t sthread_get_current_thread_id(void) { return GetCurrentThreadId(); }
+void *runloop_state_get_ptr(void);
+void *runloop_state_get_ptr(void) { static char st[1 << 16]; return st; }
 
 #ifdef D3D9_LAST_PASS_CG
 /* The Cg runtime: direct calls, and the D3D9 runtime's import pointers. */

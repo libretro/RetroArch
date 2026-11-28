@@ -28,10 +28,11 @@ LDFLAGS += -static
 
 COMPAT_OBJ := $(call sample_objs,$(LIBRETRO_COMM_DIR)/compat/compat_strl.o)
 MEMALIGN_OBJ := $(call sample_objs,$(LIBRETRO_COMM_DIR)/memmap/memalign.o)
+INSTANCE_OBJ := $(call sample_objs,$(CORE_DIR)/core_instance.o)
 
 all: $(TARGETS)
 
-d3d9hlsl_menu_ring_test.exe: d3d9hlsl_menu_ring_test.o stubs_hlsl.o $(COMPAT_OBJ) $(MEMALIGN_OBJ)
+d3d9hlsl_menu_ring_test.exe: d3d9hlsl_menu_ring_test.o stubs_hlsl.o $(COMPAT_OBJ) $(MEMALIGN_OBJ) $(INSTANCE_OBJ)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 d3d9cg_menu_ring_test.exe: d3d9cg_menu_ring_test.o stubs_cg.o $(COMPAT_OBJ) $(MEMALIGN_OBJ)

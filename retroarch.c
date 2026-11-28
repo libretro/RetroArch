@@ -1888,14 +1888,29 @@ void drivers_init(
             serialization_clear_history();
 #endif
             if (hwr->context_destroy)
+            {
+               struct retro_core_t *prev = core_instance_enter(
+                     core_instance_main());
                hwr->context_destroy();
+               core_instance_leave(prev);
+            }
             video_driver_hw_render_interface_note(NULL);
             if (hwr->context_reset)
+            {
+               struct retro_core_t *prev = core_instance_enter(
+                     core_instance_main());
                hwr->context_reset();
+               core_instance_leave(prev);
+            }
          }
       }
       else if (hwr->context_reset)
+      {
+         struct retro_core_t *prev = core_instance_enter(
+               core_instance_main());
          hwr->context_reset();
+         core_instance_leave(prev);
+      }
 #ifdef HAVE_THREADS
       /* Taken for context_reset by video_thread_hw_bind_core_context;
        * the core's next run takes it again. */

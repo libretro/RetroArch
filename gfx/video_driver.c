@@ -178,6 +178,7 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 #include "../list_special.h"
 #include "../performance_counters.h"
 #include "../retroarch.h"
+#include "../core_instance.h"
 #include "../verbosity.h"
 #include "../command.h"
 #include "../configuration.h"
@@ -3972,10 +3973,13 @@ void video_driver_free_hw_context(void)
    }
    if (video_st->hw_render.context_destroy)
    {
+      struct retro_core_t *prev;
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
+      prev = core_instance_enter(core_instance_main());
       video_st->hw_render.context_destroy();
+      core_instance_leave(prev);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif

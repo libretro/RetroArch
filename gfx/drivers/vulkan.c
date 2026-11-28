@@ -111,6 +111,7 @@
 #if defined(ANDROID) && defined(HAVE_RECORD_MEDIACODEC)
 #include "../../record/record_android_capture_renderer.h"
 #endif
+#include "../../core_instance.h"
 #include "../../retroarch.h"
 #include "../../verbosity.h"
 
@@ -19725,7 +19726,9 @@ static void vulkan_hw_context_destroyed(void *data)
    vk_t *vk = (vk_t*)data;
    if (vk && vk->context && vk->context->destroy_device)
    {
+      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       vk->context->destroy_device();
+      core_instance_leave(prev);
       vk->context->destroy_device = NULL;
    }
 }

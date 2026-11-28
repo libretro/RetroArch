@@ -17,6 +17,7 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 SOURCES := vulkan_validation_test.c \
            stubs_retroarch.c \
            $(REPO_ROOT)/gfx/common/vulkan_common.c \
+           $(REPO_ROOT)/core_instance.c \
            $(LIBRETRO_COMM_DIR)/vulkan/vulkan_symbol_wrapper.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
            $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \

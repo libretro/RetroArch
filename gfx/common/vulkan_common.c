@@ -84,6 +84,7 @@ static void sw2_kept_release(gfx_ctx_vulkan_data_t *vk, bool surface);
 
 #include "../../verbosity.h"
 #include "../../configuration.h"
+#include "../../core_instance.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -2116,7 +2117,11 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
       sw2_kept_release(vk, false);
 
       if (cached_destroy_device_vk)
+      {
+         struct retro_core_t *prev = core_instance_enter(core_instance_main());
          cached_destroy_device_vk();
+         core_instance_leave(prev);
+      }
 
       cached_destroy_device_vk = NULL;
       vkDestroyDevice(cached_device_vk, NULL);
@@ -2145,11 +2150,13 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
       if (     (iface->interface_version >= 2)
             &&  iface->create_device2)
       {
+         struct retro_core_t *prev = core_instance_enter(core_instance_main());
          ret = iface->create_device2(&context, vk->context.instance,
                vk->context.gpu,
                vk->vk_surface,
                vulkan_symbol_wrapper_instance_proc_addr(),
                vulkan_context_create_device_wrapper, vk);
+         core_instance_leave(prev);
 
          if (!ret)
          {
@@ -2163,11 +2170,13 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
             }
 #endif
             vk->context.gpu = VK_NULL_HANDLE;
+            prev = core_instance_enter(core_instance_main());
             ret = iface->create_device2(&context, vk->context.instance,
                   vk->context.gpu,
                   vk->vk_surface,
                   vulkan_symbol_wrapper_instance_proc_addr(),
                   vulkan_context_create_device_wrapper, vk);
+            core_instance_leave(prev);
          }
       }
       else
@@ -2179,6 +2188,7 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
 #endif
             ];
          uint32_t num_dev_exts = 0;
+         struct retro_core_t *prev;
 #ifdef HAVE_OPENXR
          vulkan_context_openxr_device_exts(vk, dev_exts, &num_dev_exts,
                ARRAY_SIZE(dev_exts));
@@ -2194,6 +2204,7 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
          vulkan_v1_device.vk           = vk;
          vulkan_v1_device.required     = dev_exts;
          vulkan_v1_device.num_required = num_dev_exts;
+         prev = core_instance_enter(core_instance_main());
          ret = iface->create_device(&context, vk->context.instance,
                vk->context.gpu,
                vk->vk_surface,
@@ -2203,6 +2214,7 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
                NULL,
                0,
                &features);
+         core_instance_leave(prev);
          if (ret && vulkan_v1_device.added[0])
             RARCH_WARN("[Vulkan] The core's create_device left out required device extensions: %s; added them.\n",
                   vulkan_v1_device.added);
@@ -6579,7 +6591,9 @@ bool vulkan_context_init(gfx_ctx_vulkan_data_t *vk,
 
       if (iface->get_application_info)
       {
+         struct retro_core_t *prev = core_instance_enter(core_instance_main());
          const VkApplicationInfo *app_info = iface->get_application_info();
+         core_instance_leave(prev);
 
          if (!app_info && iface->interface_version >= 2)
          {
@@ -6647,9 +6661,13 @@ bool vulkan_context_init(gfx_ctx_vulkan_data_t *vk,
       if (     iface
             && iface->interface_version >= 2
             && iface->create_instance)
+      {
+         struct retro_core_t *prev = core_instance_enter(core_instance_main());
          vk->context.instance = iface->create_instance(
                GetInstanceProcAddr, &app,
                vulkan_context_create_instance_wrapper, vk);
+         core_instance_leave(prev);
+      }
       else
       {
          VkInstanceCreateInfo info;
@@ -6893,7 +6911,11 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
          && vk->context.session_device_key)
    {
       if (vk->context.destroy_device)
+      {
+         struct retro_core_t *prev = core_instance_enter(core_instance_main());
          vk->context.destroy_device();
+         core_instance_leave(prev);
+      }
       vk->context.destroy_device = NULL;
       vulkan_session_discard();
       vulkan_session_move(&kept_dlss_session, &vk->context);
@@ -6973,7 +6995,12 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
           * per-device resources while the device handle is still
           * valid. */
          if (vk->context.destroy_device)
+         {
+            struct retro_core_t *prev = core_instance_enter(
+                  core_instance_main());
             vk->context.destroy_device();
+            core_instance_leave(prev);
+         }
          vk->context.destroy_device = NULL;
 #if defined(ANDROID) \
       && (defined(HAVE_RMP4) || defined(HAVE_RVP9) || defined(HAVE_RAV1) \

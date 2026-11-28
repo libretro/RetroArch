@@ -22,6 +22,7 @@ LDFLAGS  += -static -flto
 THREAD_SRCS := $(CORE_DIR)/libretro-common/rthreads/rthreads.c \
 	$(CORE_DIR)/libretro-common/rthreads/retro_eventcount.c
 MEMORY_SRC := $(CORE_DIR)/libretro-common/memmap/memalign.c
+INSTANCE_SRC := $(CORE_DIR)/core_instance.c
 
 TARGET := d3d9_ex_test.exe
 
@@ -31,8 +32,9 @@ $(TARGET): d3d9_ex_test.c $(CORE_DIR)/gfx/common/d3d9_tex.h \
 		$(CORE_DIR)/gfx/common/d3d9_sw_fb.h $(CORE_DIR)/gfx/common/d3d9_common.c \
 		$(CORE_DIR)/gfx/drivers/d3d9hlsl.c $(CORE_DIR)/gfx/video_thread_hw.c \
 		$(CORE_DIR)/gfx/video_thread_hw.h $(CORE_DIR)/gfx/video_thread_wrapper.h \
-		$(CORE_DIR)/gfx/video_thread_hw_fence.h $(THREAD_SRCS) $(MEMORY_SRC)
-	$(CC) $(CFLAGS) -o $@ $< $(THREAD_SRCS) $(MEMORY_SRC) $(LDFLAGS)
+		$(CORE_DIR)/gfx/video_thread_hw_fence.h $(THREAD_SRCS) $(MEMORY_SRC) \
+		$(INSTANCE_SRC)
+	$(CC) $(CFLAGS) -o $@ $< $(THREAD_SRCS) $(MEMORY_SRC) $(INSTANCE_SRC) $(LDFLAGS)
 
 ifeq ($(OS),Windows_NT)
 RUN :=

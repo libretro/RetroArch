@@ -81,6 +81,8 @@ static char s_settings[1 << 18];
 void *config_get_ptr(void) { return s_settings; }
 
 void *video_state_get_ptr(void) { static char st[1 << 16]; return st; }
+/* core_instance.c's: instance 0 lives in the runloop state */
+void *runloop_state_get_ptr(void) { static char st[1 << 16]; return st; }
 
 const char *msg_hash_to_str(int e) { (void)e; return "stub"; }
 const char *stub_video_ident = "vulkan";
