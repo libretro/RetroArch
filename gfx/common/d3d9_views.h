@@ -30,6 +30,8 @@
  *                              if it can't be made
  *   D3D9V_PS_FREE(d3d, i)      views.ps[i] let go
  *   D3D9V_PS_BIND(d3d, i)      views.ps[i] bound
+ *   D3D9V_PER_SCREEN           defined where each view takes its
+ *                              screen's None and Filter
  *   D3D9V_PRESETS              defined where a preset draws views:
  *   D3D9V_CHAINS_BUILD(d3d, map)   a preset chain in views.chains for
  *                              each of the map's views that has none
@@ -48,7 +50,8 @@
 /* What a frame's placement draws read: the frame, @pitch bytes a row,
  * its texture, that's size, filter and rotation, and the rectangle each
  * view's chain is sized for. views_render adds the size of what they
- * are drawn into, and whether straight from the frame. */
+ * are drawn into, and whether all straight from the frame, in one
+ * scene. */
 struct d3d9_views_draw
 {
    const video_frame_info_t *video_info;
@@ -71,8 +74,10 @@ struct d3d9_views_vertex
 
 static void D3D9V_FN(views_draw_direct)(d3d9_video_t *d3d,
       const struct d3d9_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut);
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest);
 static void D3D9V_FN(views_alpha)(d3d9_video_t *d3d, unsigned alpha);
+static void D3D9V_FN(views_viewport)(d3d9_video_t *d3d, unsigned dims);
 static void D3D9V_FN(views_fill)(d3d9_video_t *d3d,
       const struct d3d9_views_draw *d, const video_views_rect_t *cut);
 static bool D3D9V_FN(views_target_make)(d3d9_video_t *d3d,
@@ -90,13 +95,19 @@ static bool D3D9V_FN(views_target_retire)(d3d9_video_t *d3d,
 #define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d9_views_draw
-#define VV_DIRECT(p, d, v, r, c, n)     D3D9V_FN(views_draw_direct)(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n) \
+   D3D9V_FN(views_draw_direct)(p, d, v, r, c, n)
 #define VV_PASS(p, d, f, r, c, a)       D3D9V_PASS(p, d, f, r, c, a)
 #define VV_ALPHA(p, d, a)               D3D9V_FN(views_alpha)(p, a)
 #define VV_FILL(p, d, c, a)             D3D9V_FN(views_fill)(p, d, c)
 #define VV_TARGET                       d3d9_views_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    D3D9V_FN(views_target_make)(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        D3D9V_FN(views_target_retire)(drv, t)
+/* The stock "chain" is the driver, which samples as each view asks */
+#ifdef D3D9V_PER_SCREEN
+#define VV_PER_SCREEN
+#define VV_STOCK_FILTER_AT_DRAW
+#endif
 #include "../video_views_draw.h"
 
 /* Whether a preset is loaded */
@@ -239,7 +250,8 @@ static bool D3D9V_FN(views_whole)(const d3d9_video_t *d3d, unsigned stereo,
 {
    return !D3D9V_FN(views_allowed)(d3d)
 #ifdef D3D9V_PRESETS
-      || (D3D9V_FN(views_preset)(d3d) && d3d->views.chains.preset_failed)
+      || (   D3D9V_FN(views_preset)(d3d) && d3d->views.chains.preset_failed
+          && d3d->views.chains.drew_preset)
 #endif
       || (   d3d->views.tried
           && (   (   !d3d->views.blend
@@ -320,16 +332,13 @@ static void D3D9V_FN(views_sample)(d3d9_video_t *d3d,
          D3DTADDRESS_CLAMP);
 }
 
-/* View @view over @dst, cut to @cut, straight from the frame */
-static void D3D9V_FN(views_draw_direct)(d3d9_video_t *d3d,
-      const struct d3d9_views_draw *d, unsigned view,
-      const video_views_rect_t *dst, const video_views_rect_t *cut)
+/* View @v's texture coordinates @uv in the frame's texture, and the
+ * rect shader's constant @c, its first and last texel centres */
+static void D3D9V_FN(views_src)(const struct d3d9_views_draw *d,
+      const struct retro_video_view *v, float *uv, float *c)
 {
-   float uv[4], c[4];
-   const struct retro_video_view *v = &d->video_info->views.views[view];
    float tw = (float)VIDEO_SCALE_W(d->tex_dims);
    float th = (float)VIDEO_SCALE_H(d->tex_dims);
-
    uv[0] = (float)v->x / tw;
    uv[1] = (float)v->y / th;
    uv[2] = (float)(v->x + v->width)  / tw;
@@ -338,21 +347,54 @@ static void D3D9V_FN(views_draw_direct)(d3d9_video_t *d3d,
    c[1]  = ((float)v->y + 0.5f) / th;
    c[2]  = ((float)(v->x + v->width)  - 0.5f) / tw;
    c[3]  = ((float)(v->y + v->height) - 0.5f) / th;
+}
+
+/* View @view over @dst, cut to @cut, straight from the frame, nearest
+ * when @nearest where each view takes its screen's Filter. Beside views
+ * drawn through presets, whose passes leave their own state, in a scene
+ * of its own. */
+static void D3D9V_FN(views_draw_direct)(d3d9_video_t *d3d,
+      const struct d3d9_views_draw *d, unsigned view,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest)
+{
+   float uv[4], c[4];
+   const struct retro_video_view *v = &d->video_info->views.views[view];
+   DWORD filter                     = d->filter;
+#ifdef D3D9V_PER_SCREEN
+   filter = nearest ? D3DTEXF_POINT : D3DTEXF_LINEAR;
+#endif
+
+   D3D9V_FN(views_src)(d, v, uv, c);
+   if (!d->direct)
+      IDirect3DDevice9_BeginScene(d3d->dev);
+   IDirect3DDevice9_SetVertexShader(d3d->dev, NULL);
+   D3D9V_FN(views_viewport)(d3d, d->dims);
+   D3D9V_PS_BIND(d3d, D3D9_VIEWS_PS_RECT);
+   D3D9V_FN(views_sample)(d3d, d->tex, filter);
    IDirect3DDevice9_SetPixelShaderConstantF(d3d->dev,
          d3d->views.ps_reg[D3D9_VIEWS_PS_RECT], c, 1);
    D3D9V_FN(views_cut)(d3d, cut);
    D3D9V_FN(views_quad)(d3d, dst, uv, d->rotation);
+   if (!d->direct)
+   {
+      video_views_rect_t whole;
+      whole.pos  = 0;
+      whole.dims = d->dims;
+      IDirect3DDevice9_EndScene(d3d->dev);
+      D3D9V_FN(views_cut)(d3d, &whole);
+   }
 }
 
 /* Whether this frame draws its views, with each drawn view's chain
  * picked and the rectangle its first placement takes, in *blend
- * whether into the canvas, in *direct whether straight from the
+ * whether into the canvas, in *direct the views drawn straight from the
  * frame, and in *fallback whether a map, sent or not, is drawn whole.
  * Drawn whole when the stereo mode or the UI would need a canvas or
  * layer that can't be had. @menu: the menu is up. */
 static bool D3D9V_FN(views_setup)(d3d9_video_t *d3d,
       video_frame_info_t *video_info, const char *msg, bool menu,
-      bool *blend, bool *direct, bool *fallback, void **chains,
+      bool *blend, unsigned *direct, bool *fallback, void **chains,
       video_views_rect_t *rects, video_views_picks_t *picks)
 {
    bool views, per_eye, ui, whole;
@@ -391,7 +433,7 @@ static bool D3D9V_FN(views_setup)(d3d9_video_t *d3d,
             *blend ? layout->canvas_dims : video_info->dims, chains, rects,
             picks);
    *blend  = views && *blend;
-   *direct = views && stock;
+   *direct = views ? picks->stocked : 0;
    /* Without a map, what one would get */
    whole   = D3D9V_FN(views_whole)(d3d, stereo, VIDEO_VIEWS_UI_WANTED(
             stereo == VIDEO_STEREO_MODE_SBS_HALF
@@ -410,7 +452,7 @@ static bool D3D9V_FN(views_setup)(d3d9_video_t *d3d,
       d3d->views.preset_seen = true;
       RARCH_LOG(D3D9V_TAG " Views drawn through the preset, each by a "
             "chain of its own.\n");
-      if (!d3d->views.hw_frame)
+      if (!d3d->views.gpu_copy)
          RARCH_LOG(D3D9V_TAG " Views' presets have each view of a "
                "software frame written straight in.\n");
    }
@@ -489,13 +531,14 @@ static void D3D9V_FN(views_fill)(d3d9_video_t *d3d,
 }
 
 /* Draws the views into the back buffer, or with @blend into the canvas,
- * whose halves one pass then blends into the back buffer: with @direct
- * each straight from the frame, else through its chain. Leaves the
- * driver's shaders to be bound again. */
+ * whose halves one pass then blends into the back buffer: those in
+ * @direct straight from the frame, the others through their chains.
+ * Leaves the driver's shaders to be bound again. */
 static void D3D9V_FN(views_render)(d3d9_video_t *d3d,
       struct d3d9_views_draw *d, void **chains,
-      const video_views_picks_t *picks, bool blend, bool direct)
+      const video_views_picks_t *picks, bool blend, unsigned direct)
 {
+   unsigned i;
    video_views_rect_t whole;
    LPDIRECT3DSURFACE9 back            = NULL;
    const video_frame_info_t *info     = d->video_info;
@@ -503,7 +546,10 @@ static void D3D9V_FN(views_render)(d3d9_video_t *d3d,
    unsigned dims = blend ? layout->canvas_dims : info->dims;
 
    d->dims          = dims;
-   d->direct        = direct;
+   d->direct        = direct != 0;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (chains[i] && !(direct & (1u << i)))
+         d->direct = false;
    d3d->views.alpha = 255;
    IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_ALPHABLENDENABLE, FALSE);
    IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_ZENABLE, FALSE);
@@ -521,16 +567,11 @@ static void D3D9V_FN(views_render)(d3d9_video_t *d3d,
    if (blend)
       IDirect3DDevice9_Clear(d3d->dev, 0, NULL, D3DCLEAR_TARGET, 0, 1.0f, 0);
 
-   if (direct)
-   {
+   if (d->direct)
       IDirect3DDevice9_BeginScene(d3d->dev);
-      D3D9V_PS_BIND(d3d, D3D9_VIEWS_PS_RECT);
-      D3D9V_FN(views_sample)(d3d, d->tex, d->filter);
-   }
    D3D9V_FN(vv_draw_placements)(d3d, d, layout, chains,
-         blend || !layout->offscreen, dims, picks,
-         direct ? picks->stocked : 0);
-   if (direct)
+         blend || !layout->offscreen, dims, picks, direct);
+   if (d->direct)
       IDirect3DDevice9_EndScene(d3d->dev);
 
    if (blend)
@@ -685,6 +726,7 @@ static void D3D9V_FN(set_view_count)(void *data, unsigned count)
 #undef D3D9V_PS_MAKE
 #undef D3D9V_PS_FREE
 #undef D3D9V_PS_BIND
+#undef D3D9V_PER_SCREEN
 #undef D3D9V_PRESETS
 #undef D3D9V_CHAINS_BUILD
 #undef D3D9V_CHAINS_FREE

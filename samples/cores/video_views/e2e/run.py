@@ -1247,8 +1247,10 @@ SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
 SCREENS_PRESET_CHECKED_SOLID = {'d3d12': SCREENS_PRESET_HALF}
 # A screen drawn without a shader (the core's NO_SHADER, the user's
 # "none") and a screen's Filter: on the drivers that draw them.
-SCREEN_NONE_DRIVERS = ('glcore', 'vulkan', 'd3d10', 'd3d11', 'd3d12')
-SCREEN_FILTER_DRIVERS = ('glcore', 'vulkan', 'd3d10', 'd3d11', 'd3d12')
+SCREEN_NONE_DRIVERS = ('glcore', 'vulkan', 'd3d9_hlsl', 'd3d10', 'd3d11',
+                       'd3d12')
+SCREEN_FILTER_DRIVERS = ('glcore', 'vulkan', 'd3d9_hlsl', 'd3d10', 'd3d11',
+                         'd3d12')
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
 # white marker's right edge in each screen as SCREENS_AIM_SETTINGS lays
 # them out, 3.125 pixels to a core pixel from (0, 180) and (800, 180),
@@ -1287,7 +1289,8 @@ SCREEN_NONE_CASES = [
     # preset with history: the None screen reads the frame.
     ('screens-shader-none-threaded', 'noshader', SCREENS_BOTH,
      {'preset': HISTORY_PRESET,
-      'drivers': ('glcore', 'vulkan', 'd3d10', 'd3d11', 'd3d12'),
+      'drivers': ('glcore', 'vulkan', 'd3d9_hlsl', 'd3d10', 'd3d11',
+                  'd3d12'),
       'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
     # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
@@ -3961,7 +3964,10 @@ def run_screen_shader_case(retroarch, root, driver, case):
     if preset:
         path = os.path.join(HERE, SCREENS_PRESETS[driver])
         if preset not in (True, 'linear'):
-            path = preset
+            # d3d9_hlsl's history preset is in Cg
+            path = (os.path.join(HERE, 'prev.cgp')
+                    if driver == 'd3d9_hlsl' and preset == HISTORY_PRESET
+                    else preset)
         elif preset == 'linear':
             files = screen_linear_files(driver)
             extra['files'] = dict(extra.get('files', {}), **files)
