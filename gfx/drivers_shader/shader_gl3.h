@@ -89,6 +89,8 @@ gl3_filter_chain_t *gl3_filter_chain_new(void);
 
 void gl3_filter_chain_free(
       gl3_filter_chain_t *chain);
+/* Freed at once, as GL keeps what queued commands use */
+void gl3_filter_chain_free_retired(gl3_filter_chain_t *chain);
 
 void gl3_filter_chain_set_shader(
       gl3_filter_chain_t *chain,

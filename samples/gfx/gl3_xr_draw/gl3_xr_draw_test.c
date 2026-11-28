@@ -109,8 +109,12 @@ typedef struct gl3
          video_xr_inset_t insets[RETRO_VIDEO_VIEWS_MAX];
          unsigned num_quads;
          unsigned num_insets;
+         unsigned stock_screens;
+         unsigned nearest;
          bool published;
       } shown[VIDEO_XR_MAX_SLOTS];
+      unsigned stock_screens;
+      unsigned nearest;
       float mvp[16];
       GLuint fbo;
       GLuint samplers[2];
@@ -294,13 +298,14 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
       bool views, bool eyes, unsigned frame_dims, unsigned src_dims,
       unsigned ui_dims)
 {
-   (void)video_info;
    (void)views;
    (void)eyes;
    (void)frame_dims;
    (void)src_dims;
    (void)ui_dims;
-   gl->xr.set = planned;
+   gl->xr.set           = planned;
+   gl->xr.stock_screens = video_info->views.unshaded;
+   gl->xr.nearest       = video_info->views.nearest;
 }
 static void gl3_xr_forget(gl3_t *gl, unsigned s, bool yield)
 {
@@ -505,6 +510,32 @@ static void test_repeat_changed(void)
    draw(&gl, false);
    CHECK(replays == 1 && offscreen_passes == 0 && frames_ended == 0);
    CHECK(published[0] == 3);
+}
+
+/* A repeat draws a slot again when its screen's Shader or Filter, or an
+ * inset's, changed over a pause, and only that slot: slots 0 and 2, with
+ * screen 1 an inset over slot 0. */
+static void test_repeat_choice(void)
+{
+   static const unsigned unshaded[] = { 0x0, 0x0, 0x2, 0x2, 0x6 };
+   static const unsigned nearest[]  = { 0x0, 0x4, 0x4, 0x4, 0x4 };
+   static const unsigned shown0[]   = { 1, 1, 2, 2, 2 };
+   static const unsigned shown2[]   = { 1, 2, 2, 2, 3 };
+   unsigned i;
+   gl3_t gl;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   reset(&gl);
+   plan(dims, 3, 0.0f);
+   planned.slots[1].dims = 0;
+   plan_inset(-1);
+   draw(&gl, true);
+   for (i = 0; i < 5; i++)
+   {
+      frame_map.unshaded = unshaded[i];
+      frame_map.nearest  = nearest[i];
+      draw(&gl, false);
+      CHECK(published[0] == shown0[i] && published[2] == shown2[i]);
+   }
 }
 
 /* A chain with no frame drawn since it was built has nothing to replay:
@@ -748,6 +779,7 @@ int main(void)
    test_direct();
    test_repeat_same();
    test_repeat_changed();
+   test_repeat_choice();
    test_repeat_unready();
    test_blank();
    test_projection_blank();
@@ -757,6 +789,6 @@ int main(void)
    test_inset_stereo();
    test_image();
    test_image_inset();
-   printf("%u failed (12 GL3 headset draw cases)\n", failures);
+   printf("%u failed (13 GL3 headset draw cases)\n", failures);
    return failures ? 1 : 0;
 }

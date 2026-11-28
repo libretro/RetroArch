@@ -4543,30 +4543,35 @@ def check_screens_shader_filter(res):
             + blend_errors(res, fr, top, 'Top'))
 
 
-def check_screens_shader_inset(res):
+def check_screens_shader_inset(half):
     """NO_SHADER's Bottom OVER the preset's Top at half opacity: drawn by
-    the stock chain, blended over Top's image from the preset."""
-    fr = last_snap(res)
-    if not fr:
-        return no_quads(res)
-    q = [x for x in quads(fr) if not x['flags'] & BLEND]
-    if len(q) != 1 or not at(q[0], DS_TOP) or not sized(q[0], DS_SIZE):
-        return ['want Top\'s quad alone, got %s'
-                % [(x['pose'][:3], x['size']) for x in q]]
-    sc = res.chains.get(q[0]['sc'])
-    if not sc:
-        return ['no swapchain for Top']
-    under = size_colour(sc['w'], sc['h'])
-    inset = tuple((u + y + 1) // 2 for u, y in zip(under, YELLOW))
-    path = image(res, fr, q[0])
-    errors = []
-    for points, want in ((DS_INSET_OUT, under), (DS_INSET_IN, inset)):
-        for fx, fy in points:
-            c, _ = colour(path, fx, fy)
-            if not near(c, want):
-                errors.append('Top\'s image at %g,%g shows %s, want %s'
-                              % (fx, fy, c, want))
-    return errors
+    the stock chain over Top's image from the preset, blended when half,
+    else solid, as glcore's headset insets draw."""
+
+    def check(res):
+        fr = last_snap(res)
+        if not fr:
+            return no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        if len(q) != 1 or not at(q[0], DS_TOP) or not sized(q[0], DS_SIZE):
+            return ['want Top\'s quad alone, got %s'
+                    % [(x['pose'][:3], x['size']) for x in q]]
+        sc = res.chains.get(q[0]['sc'])
+        if not sc:
+            return ['no swapchain for Top']
+        under = size_colour(sc['w'], sc['h'])
+        inset = (tuple((u + y + 1) // 2 for u, y in zip(under, YELLOW))
+                 if half else YELLOW)
+        path = image(res, fr, q[0])
+        errors = []
+        for points, want in ((DS_INSET_OUT, under), (DS_INSET_IN, inset)):
+            for fx, fy in points:
+                c, _ = colour(path, fx, fy)
+                if not near(c, want):
+                    errors.append('Top\'s image at %g,%g shows %s, want %s'
+                                  % (fx, fy, c, want))
+        return errors
+    return check
 
 
 def check_tracked_screen_off(res):
@@ -4647,7 +4652,8 @@ SCREENS_CASES = [
      'settings': {'video_screen1_display': 'off'}, 'steps': SETTLE,
      'check': check_tracked_screen_off},
 ]
-# A screen drawn without a shader, and a screen's Filter: on vulkan.
+# A screen drawn without a shader, and a screen's Filter: on vulkan and
+# glcore.
 SCREEN_SHADER_CASES = [
     {'name': 'screens-shader-none', 'map': 'ds',
      'options': {'video_views_test_screens': 'noshader'},
@@ -4660,7 +4666,7 @@ SCREEN_SHADER_CASES = [
     {'name': 'screens-shader-inset', 'map': 'ds',
      'options': {'video_views_test_screens': 'noshader_inset'},
      'settings': SIZED, 'args': ['--set-shader=' + PRESET],
-     'steps': SETTLE, 'check': check_screens_shader_inset},
+     'steps': SETTLE, 'check': check_screens_shader_inset(True)},
 ]
 
 
@@ -9369,12 +9375,14 @@ for custom_driver in GL_BASE:
     GL_BASE[custom_driver] += [c['name'] for c in CUSTOM_CASES] + GL_EDIT
     GL_BASE[custom_driver] += [c['name'] for c in SCREENS_CASES]
 GL_BASE['glcore'] += GL_EDIT_MENU
+GL_BASE['glcore'] += [c['name'] for c in SCREEN_SHADER_CASES]
 
 # Where a GL host's answer is its own, by driver.
 GL_CHECKS = {
     'glcore': {'session-fails': check_session_fails_gl,
                'hw-teardown': check_hw_teardown_gl,
-               'hw-teardown-threaded': threaded(check_hw_teardown_gl)},
+               'hw-teardown-threaded': threaded(check_hw_teardown_gl),
+               'screens-shader-inset': check_screens_shader_inset(False)},
     'gl': {'custom-repeat': check_custom('repeat', legacy=True),
            'custom-menu': check_custom('menu', legacy=True),
            'custom-tracked': check_custom('tracked', legacy=True),

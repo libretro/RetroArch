@@ -553,7 +553,7 @@ static void run_frame(bool direct)
    if (gl3_views_prepare(&gl, &info, true, VIDEO_SCALE_PACK(640, 480),
             chains, rects, &picks, &stock))
       gl3_views_render(&gl, &info, chains, &picks, rects, false,
-            VIDEO_SCALE_PACK(640, 480), &src, false, direct, false);
+            VIDEO_SCALE_PACK(640, 480), &src, false, direct ? ~0u : 0, false);
    if (gl.windows.ui_window || in_main)
       gl3_windows_ui(&gl, &info, in_main);
 }
