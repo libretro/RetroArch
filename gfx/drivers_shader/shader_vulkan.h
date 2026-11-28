@@ -127,6 +127,9 @@ struct vulkan_filter_chain_create_info
 vulkan_filter_chain_t *vulkan_filter_chain_new(
       const struct vulkan_filter_chain_create_info *info);
 void vulkan_filter_chain_free(vulkan_filter_chain_t *chain);
+/* @chain freed without waiting on the submissions, once no frame that
+ * drew with it is in flight. */
+void vulkan_filter_chain_free_retired(vulkan_filter_chain_t *chain);
 
 void vulkan_filter_chain_set_shader(vulkan_filter_chain_t *chain,
       unsigned pass,

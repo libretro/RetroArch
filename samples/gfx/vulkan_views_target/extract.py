@@ -28,7 +28,8 @@ def function(source, name):
 
 
 parts = [function(driver, name) for name in
-         ('vulkan_views_retire', 'vulkan_window_image_target',
+         ('vulkan_views_retire', 'vulkan_views_free_retired',
+          'vulkan_views_retire_chain', 'vulkan_window_image_target',
           'vulkan_views_make',
           'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
           'vulkan_views_fp16_update', 'vulkan_views_chain_target',
@@ -44,9 +45,11 @@ parts = [function(driver, name) for name in
           'vulkan_window_kept_wanted', 'vulkan_window_pass_for',
           'vulkan_window_output', 'vulkan_window_acquire',
           'vulkan_window_present')]
-for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
-             'VV_TARGET_RETIRE'):
-    match = re.search(r'^#define ' + name + r'(?:\(|\s).*$', driver, re.M)
+for name in ('VV_FN', 'VV_DRV', 'VV_CHAIN', 'VV_PER_SCREEN',
+             'VV_CREATE_STOCK', 'VV_RETIRE_CHAIN', 'VV_SYNC_PARAMS',
+             'VV_TARGET', 'VV_TARGET_MAKE', 'VV_TARGET_RETIRE'):
+    match = re.search(r'^#define ' + name + r'(?:\(|[ \t]|$).*$', driver,
+                      re.M)
     if not match:
         raise RuntimeError('binding missing: ' + name)
     parts.append(match[0])
@@ -70,8 +73,11 @@ parts.append(function(driver, 'vulkan_xr_pick_format'))
 parts.append(function(driver, 'vulkan_window_repeat'))
 parts.append(function(driver, 'vulkan_views_allowed'))
 parts.append(function(driver, 'vulkan_views_stock'))
+parts.append(function(driver, 'vulkan_views_direct_ok'))
 parts.append(function(driver, 'vulkan_views_hdr_drawable'))
 parts.append(function(driver, 'vulkan_views_whole'))
+parts.append(function(shared, 'VV_FN(pick_chains)'))
+parts.append(function(driver, 'vulkan_views_prepare'))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
         '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'
