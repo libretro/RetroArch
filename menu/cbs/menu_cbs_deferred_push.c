@@ -184,6 +184,7 @@ GENERIC_DEFERRED_PUSH(deferred_push_video_game_screens_settings_list, DISPLAYLIS
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
 GENERIC_DEFERRED_PUSH(deferred_push_video_screen_settings_list,     DISPLAYLIST_VIDEO_SCREEN_SETTINGS_LIST)
 #endif
+GENERIC_DEFERRED_PUSH(deferred_push_video_screen_shader_list,       DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_video_headset_settings_list,    DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_video_dlss_nr_settings_list,    DISPLAYLIST_VIDEO_DLSS_NR_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_crt_switchres_settings_list,    DISPLAYLIST_CRT_SWITCHRES_SETTINGS_LIST)
@@ -806,6 +807,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST, deferred_push_video_screen_settings_list},
 #endif
+      {MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST, deferred_push_video_screen_shader_list},
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_HEADSET_SETTINGS_LIST, deferred_push_video_headset_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_DLSS_NR_SETTINGS_LIST, deferred_push_video_dlss_nr_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_CRT_SWITCHRES_SETTINGS_LIST, deferred_push_crt_switchres_settings_list},
@@ -1044,6 +1046,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST, deferred_push_video_screen_settings_list },
 #endif
+         { MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST, deferred_push_video_screen_shader_list },
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_HEADSET_SETTINGS_LIST, deferred_push_video_headset_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_DLSS_NR_SETTINGS_LIST, deferred_push_video_dlss_nr_settings_list },
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST, deferred_push_video_scaling_settings_list },

@@ -11510,8 +11510,8 @@ static void test_screen_menu_inset_rows_follow_display(void)
 }
 
 /* With the screens' windows on, an inset's page and the companion's
- * list have its Display, the three rows, Filter and Integer Scale and
- * none of its window rows; its saved window size stays */
+ * list have its Display, the three rows, Shader, Filter and Integer
+ * Scale and none of its window rows; its saved window size stays */
 static void test_screen_menu_inset_window_rows(void)
 {
 #ifndef ANDROID
@@ -11542,7 +11542,7 @@ static void test_screen_menu_inset_window_rows(void)
    window_menu_page_build(&list, 1);
    CHECK(window_menu_index(&list, "video_screen2_display") == 0);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
-   CHECK(list.size == 6);
+   CHECK(list.size == 7);
    CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
    CHECK(!window_menu_has(&list, "video_screen2_window_width"));
    CHECK(!window_menu_has(&list, "video_screen2_window_x"));
@@ -11757,12 +11757,12 @@ static void test_screen_menu_inset_steps_inherited(void)
    screen_menu_end();
 }
 
-/* How many of Filter and Integer Scale follow Game Screen @screen + 1's
- * Display and inset rows in @list, in that order; -1 for one listed
- * elsewhere */
+/* How many of Shader, Filter and Integer Scale follow Game Screen
+ * @screen + 1's Display and inset rows in @list, in that order; -1 for
+ * one listed elsewhere */
 static int screen_menu_shader_rows(const file_list_t *list, unsigned screen)
 {
-   static const char *const rows[] = { "filter", "integer" };
+   static const char *const rows[] = { "shader", "filter", "integer" };
    char name[64];
    size_t at;
    unsigned r;
@@ -11786,10 +11786,10 @@ static int screen_menu_shader_rows(const file_list_t *list, unsigned screen)
    return count;
 }
 
-/* A views core's screens have Filter and Integer Scale after their
- * Display and inset rows and before their window rows, in each form
- * Game Screens takes; a LAYER has no Integer Scale. A row reads what
- * its screen resolves to, the core's value marked. */
+/* A views core's screens have Shader, Filter and Integer Scale after
+ * their Display and inset rows and before their window rows, in each
+ * form Game Screens takes; a LAYER has no Integer Scale. A row reads
+ * what its screen resolves to, the core's value marked. */
 static void test_screen_menu_shader_rows(void)
 {
    static struct retro_video_view views[2];
@@ -11806,24 +11806,30 @@ static void test_screen_menu_shader_rows(void)
    video_driver_clear_views();
    screen_menu_list(&list);
    CHECK(window_menu_has(&list, "video_screen1_display"));
+   CHECK(!window_menu_has(&list, "video_screen1_shader"));
    CHECK(!window_menu_has(&list, "video_screen1_filter"));
    CHECK(!window_menu_has(&list, "video_screen1_integer"));
    file_list_deinitialize(&list);
    screens_test_core();
    screen_menu_list(&list);
+   CHECK(!window_menu_has(&list, "video_screen1_shader"));
    CHECK(!window_menu_has(&list, "video_screen1_filter"));
    CHECK(!window_menu_has(&list, "video_screen1_integer"));
    file_list_deinitialize(&list);
 
-   /* Top takes the globals, VMU A1 its SHARP and INTEGER */
+   /* Top takes the globals, VMU A1 its NO_SHADER, SHARP and INTEGER */
    screen_menu_begin(&map, views, screens);
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(&map));
    settings->bools.video_smooth        = true;
    settings->bools.video_scale_integer = false;
    window_test_run();
    screen_menu_list(&list);
-   CHECK(screen_menu_shader_rows(&list, 0) == 2);
-   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   CHECK(screen_menu_shader_rows(&list, 0) == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
    file_list_deinitialize(&list);
+   menu_value("video_screen1_shader", "Same as Game");
+   menu_value("video_screen2_shader", "None (core default)");
    menu_value("video_screen1_filter", "Smooth");
    menu_value("video_screen1_integer", "OFF");
    menu_value("video_screen2_filter", "Sharp (core default)");
@@ -11833,11 +11839,17 @@ static void test_screen_menu_shader_rows(void)
    window_test_run();
    menu_value("video_screen1_filter", "Sharp");
    menu_value("video_screen1_integer", "ON");
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER, 1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Shader"));
    screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER, 1, s, sizeof(s));
    CHECK(string_is_equal(s, "Filter"));
    screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER, 1, s,
          sizeof(s));
    CHECK(string_is_equal(s, "Integer Scale"));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SHADER)));
    menu_cbs_sublabel_for_enum((enum msg_hash_enums)
          (MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER + 1), 0, 0, s, sizeof(s));
    CHECK(string_is_equal(s,
@@ -11853,14 +11865,14 @@ static void test_screen_menu_shader_rows(void)
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
-   CHECK(screen_menu_shader_rows(&list, 0) == 2);
-   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   CHECK(screen_menu_shader_rows(&list, 0) == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
    file_list_deinitialize(&list);
    memset(&list, 0, sizeof(list));
    window_menu_page_build(&list, 1);
    CHECK(window_menu_index(&list, "video_screen2_display") == 0);
-   CHECK(screen_menu_shader_rows(&list, 1) == 2);
-   CHECK(window_menu_index(&list, "video_screen2_window_fullscreen") == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
+   CHECK(window_menu_index(&list, "video_screen2_window_fullscreen") == 4);
    file_list_deinitialize(&list);
    settings->bools.video_windows_enable = false;
 #endif
@@ -11877,11 +11889,11 @@ static void test_screen_menu_shader_rows(void)
    window_test_run();
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
-   CHECK(screen_menu_shader_rows(&list, 1) == 2);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
    file_list_deinitialize(&list);
    screen_menu_end();
 
-   /* A LAYER, Gel: Filter alone */
+   /* A LAYER, Gel: Shader and Filter, no Integer Scale */
    load_fixture("");
    screens_test_core();
    window_test_begin();
@@ -11891,19 +11903,21 @@ static void test_screen_menu_shader_rows(void)
    window_test_run();
    screen_menu_list(&list);
    CHECK(window_menu_has(&list, "video_screen4_display"));
-   CHECK(screen_menu_shader_rows(&list, 3) == 1);
+   CHECK(screen_menu_shader_rows(&list, 3) == 2);
+   CHECK(window_menu_has(&list, "video_screen4_shader"));
    CHECK(window_menu_has(&list, "video_screen4_filter"));
    CHECK(!window_menu_has(&list, "video_screen4_integer"));
-   CHECK(screen_menu_shader_rows(&list, 0) == 2);
+   CHECK(screen_menu_shader_rows(&list, 0) == 3);
    file_list_deinitialize(&list);
    video_st->views_images = false;
    screen_menu_end();
 }
 
-/* Filter steps Auto, Smooth and Sharp and Integer Scale Auto, On and
- * Off, round again, Auto passed over while it would show the value
- * shown now; Auto and Start clear the entry. Each change is this core's
- * and marks its file; settings_t is untouched. */
+/* Shader steps Same as Game and None, both kept; Filter steps Auto,
+ * Smooth and Sharp and Integer Scale Auto, On and Off, round again,
+ * Auto passed over while it would show the value shown now; Auto and
+ * Start clear the entry. Each change is this core's and marks its file;
+ * settings_t is untouched. */
 static void test_screen_menu_shader_steps(void)
 {
    static settings_t kept;
@@ -11912,11 +11926,15 @@ static void test_screen_menu_shader_steps(void)
    struct retro_video_views map;
    settings_t *settings        = config_get_ptr();
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned shader       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
    const unsigned filter       =
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
    const unsigned integer      =
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
    screen_menu_begin(&map, views, screens);
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(&map));
    settings->bools.video_smooth        = true;
    settings->bools.video_scale_integer = false;
    window_test_run();
@@ -11924,6 +11942,26 @@ static void test_screen_menu_shader_steps(void)
    memcpy(&kept, settings, sizeof(kept));
 
    /* Top, on the globals */
+   menu_value("video_screen1_shader", "Same as Game");
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "None");
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "Same as Game");
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_GAME);
+   menu_action("video_screen1_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen1_shader", "None");
+   CHECK(prefs->set[0] == shader
+         && prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen1_shader", MENU_ACTION_START);
+   menu_value("video_screen1_shader", "Same as Game");
+   CHECK(!prefs->set[0] && prefs->dirty);
+
+   prefs->dirty = false;
    menu_value("video_screen1_filter", "Smooth");
    menu_action("video_screen1_filter", MENU_ACTION_RIGHT);
    menu_value("video_screen1_filter", "Sharp");
@@ -11961,7 +11999,22 @@ static void test_screen_menu_shader_steps(void)
    menu_value("video_screen1_integer", "OFF");
    CHECK(!prefs->set[0] && prefs->dirty);
 
-   /* VMU A1, on the core's SHARP and INTEGER */
+   /* VMU A1, on the core's NO_SHADER, SHARP and INTEGER */
+   prefs->dirty = false;
+   menu_value("video_screen2_shader", "None (core default)");
+   menu_action("video_screen2_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_shader", "Same as Game");
+   CHECK(prefs->set[1] == shader && prefs->dirty);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_GAME);
+   menu_action("video_screen2_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen2_shader", "None");
+   CHECK(prefs->set[1] == shader
+         && prefs->values[1].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen2_shader", MENU_ACTION_START);
+   menu_value("video_screen2_shader", "None (core default)");
+   CHECK(!prefs->set[1] && prefs->dirty);
+
    prefs->dirty = false;
    menu_value("video_screen2_filter", "Sharp (core default)");
    menu_action("video_screen2_filter", MENU_ACTION_RIGHT);
@@ -11981,6 +12034,103 @@ static void test_screen_menu_shader_steps(void)
    menu_value("video_screen2_integer", "ON (core default)");
    CHECK(!prefs->set[1] && prefs->dirty);
    CHECK(!memcmp(&kept, settings, sizeof(kept)));
+   screen_menu_end();
+}
+
+/* OK on a Shader row opens the screen's list under the row's name: Same
+ * as Game, then None, what it shows now checked. A pick is this core's,
+ * kept even where it is the core's default, marks its file and goes
+ * back. */
+static void test_screen_menu_shader_list(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   const menu_ctx_driver_t *saved_ctx = menu_st->driver_ctx;
+   menu_handle_t *saved_menu          = menu_st->driver_data;
+   menu_list_t *saved_list            = menu_st->entries.list;
+   size_t saved_selection             = menu_st->selection_ptr;
+   uint16_t saved_menu_flags          = menu_st->flags;
+   video_screen_prefs_t *prefs        =
+      &video_state_get_ptr()->screen_prefs;
+   const unsigned shader              =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   file_list_t *shown                 = &window_menu_shown;
+   menu_file_list_cbs_t *cbs;
+   char s[64];
+   screen_menu_begin(&map, views, screens);
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   prefs->dirty = false;
+   window_menu_open();
+   window_menu_go(msg_hash_to_str(
+            MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+
+   /* VMU A1's: None, the core's, checked; picked, it is kept */
+   window_menu_go("video_screen2_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Game Screen 2 Shader"));
+   CHECK(shown->size == 2);
+   if (shown->size == 2)
+   {
+      CHECK(string_is_equal(shown->list[0].path, "Same as Game"));
+      CHECK(string_is_equal(shown->list[1].path, "None"));
+      cbs = (menu_file_list_cbs_t*)shown->list[0].actiondata;
+      CHECK(cbs && !cbs->checked);
+      cbs = (menu_file_list_cbs_t*)shown->list[1].actiondata;
+      CHECK(cbs && cbs->checked);
+      CHECK(menu_st->selection_ptr == 1);
+      window_menu_press(MENU_ACTION_OK);
+   }
+   CHECK(prefs->set[1] == shader && prefs->dirty);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   menu_value("video_screen2_shader", "None");
+
+   /* Same as Game */
+   prefs->dirty = false;
+   window_menu_go("video_screen2_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   CHECK(shown->size == 2);
+   menu_st->selection_ptr = 0;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(prefs->set[1] == shader && prefs->dirty);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   menu_value("video_screen2_shader", "Same as Game");
+
+   /* Top's, Same as Game from the global default */
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Game Screen 1 Shader"));
+   CHECK(menu_st->selection_ptr == 0);
+   menu_st->selection_ptr = 1;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(prefs->set[0] == shader
+         && prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   menu_value("video_screen1_shader", "None");
+
+   file_list_deinitialize(&window_menu_stack);
+   file_list_deinitialize(&window_menu_shown);
+   memset(&window_menu_stack, 0, sizeof(window_menu_stack));
+   memset(&window_menu_shown, 0, sizeof(window_menu_shown));
+   menu_st->driver_ctx    = saved_ctx;
+   menu_st->driver_data   = saved_menu;
+   menu_st->entries.list  = saved_list;
+   menu_st->selection_ptr = saved_selection;
+   menu_st->flags         = saved_menu_flags;
    screen_menu_end();
 }
 
@@ -15138,6 +15288,7 @@ int main(int argc, char **argv)
    test_screen_menu_inset_steps_inherited();
    test_screen_menu_shader_rows();
    test_screen_menu_shader_steps();
+   test_screen_menu_shader_list();
    test_screen_shown_read();
    test_screen_menu_repr_writes_nothing();
    test_screen_menu_follows_published();
