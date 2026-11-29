@@ -10228,6 +10228,24 @@ bool retroarch_main_init_core(int argc, char *argv[],
             }
          }
       }
+#elif defined(HAVE_LIBNX)
+      {
+         frontend_state_t *frontend_st = frontend_state_get_ptr();
+         frontend_ctx_driver_t *frontend = frontend_st
+            ? frontend_st->current_frontend_ctx : NULL;
+
+         if (frontend && frontend->get_name && frontend->get_os)
+         {
+            char name[64];
+            char osbuf[64];
+            int major = 0, minor = 0;
+            frontend->get_name(name, sizeof(name));
+            frontend->get_os(osbuf, sizeof(osbuf), &major, &minor);
+            RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+                  " Running on: %s (%s %d.%d)\n",
+                  name, osbuf, major, minor);
+         }
+      }
 #endif
 #ifdef HAVE_OPENXR
       {
