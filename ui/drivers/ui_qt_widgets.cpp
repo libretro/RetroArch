@@ -9645,6 +9645,7 @@ QWidget *VideoPage::widget()
    QVBoxLayout *rightColumn = new QVBoxLayout;
 
    SettingsGroup *outputGroup = new SettingsGroup("Output");
+   SettingsGroup *threadingGroup = new SettingsGroup("Threading");
    SettingsGroup *aspectGroup = new SettingsGroup("Scaling");
    SettingsGroup *fullscreenGroup = new SettingsGroup("Fullscreen Mode");
    SettingsGroup *windowedGroup = new SettingsGroup("Windowed Mode");
@@ -9819,6 +9820,9 @@ QWidget *VideoPage::widget()
       }
    }
 
+   qt_settings_group_add_displaylist(threadingGroup,
+         DISPLAYLIST_VIDEO_THREADING_SETTINGS_LIST, NULL, 0, NULL, 0);
+
    qt_settings_group_add_displaylist(aspectGroup,
          DISPLAYLIST_VIDEO_SCALING_SETTINGS_LIST,
          scalingSkip, ARRAY_SIZE(scalingSkip), NULL, 0);
@@ -9897,6 +9901,7 @@ QWidget *VideoPage::widget()
          filterEntries, ARRAY_SIZE(filterEntries), NULL, 0);
 
    leftColumn->addWidget(outputGroup);
+   leftColumn->addWidget(threadingGroup);
    leftColumn->addWidget(windowedGroup);
    leftColumn->addWidget(fullscreenGroup);
    leftColumn->addWidget(syncGroup);
