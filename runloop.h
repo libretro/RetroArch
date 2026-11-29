@@ -1248,11 +1248,9 @@ void runloop_path_deinit_subsystem(void);
  * @return true on success, or false if symbols could not be loaded.
  **/
 bool runloop_init_libretro_symbols(
-      void *data,
       enum rarch_core_type type,
-      struct retro_core_t *current_core,
-      const char *lib_path,
-      void *_lib_handle_p);
+      struct retro_core_t *inst,
+      const char *lib_path);
 
 runloop_state_t *runloop_state_get_ptr(void);
 

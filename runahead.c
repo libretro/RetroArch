@@ -535,9 +535,11 @@ void runahead_secondary_core_destroy(void *data)
 {
    struct retro_core_t *prev;
    runloop_state_t *runloop_st      = (runloop_state_t*)data;
+   dylib_t *lib_handle_p            = core_instance_lib_handle(
+         &runloop_st->secondary_core);
 
    /* Nothing calls into the copy once it is closed */
-   runloop_st->secondary_key_event  = NULL;
+   *core_instance_key_event(&runloop_st->secondary_core) = NULL;
 
    /* Drop any unconsumed async copy result (deleting its temp
     * file) and tell an in-flight copy task to discard its result;
@@ -545,7 +547,7 @@ void runahead_secondary_core_destroy(void *data)
     * ever actually created. */
    runahead_copy_reset(true);
 
-   if (!runloop_st->secondary_lib_handle)
+   if (!*lib_handle_p)
       return;
 
    /* unload game from core */
@@ -559,9 +561,9 @@ void runahead_secondary_core_destroy(void *data)
    memset(&runloop_st->secondary_core, 0, sizeof(struct retro_core_t));
 
    prev = core_instance_enter(&runloop_st->secondary_core);
-   dylib_close(runloop_st->secondary_lib_handle);
+   dylib_close(*lib_handle_p);
    core_instance_leave(prev);
-   runloop_st->secondary_lib_handle = NULL;
+   *lib_handle_p                    = NULL;
    /* Delete the on-disk copy of the secondary core and free the
     * path string. The NULL check guards both: filestream_delete
     * is currently NULL-safe but the explicit guard here also
@@ -1432,7 +1434,10 @@ static enum runahead_copy_status secondary_core_create(
    dylib_t copied_lib            = NULL;
    const enum rarch_core_type
       last_core_type             = runloop_st->last_core_type;
-   rarch_system_info_t *sys_info = &runloop_st->system;
+   rarch_system_info_t *sys_info = core_instance_system(
+         &runloop_st->secondary_core);
+   struct retro_callbacks *callbacks = core_instance_callbacks(
+         &runloop_st->secondary_core);
    uint8_t flags                 = content_get_flags();
 
    /* Between the cores of a content switch: the next core asks again */
@@ -1463,13 +1468,12 @@ static enum runahead_copy_status secondary_core_create(
    runloop_st->secondary_library_path = copied_path;
    /* Opened by the task; runloop_init_libretro_symbols takes it as
     * it is and opens the path itself only when this is NULL. */
-   runloop_st->secondary_lib_handle   = copied_lib;
+   *core_instance_lib_handle(&runloop_st->secondary_core) = copied_lib;
 
    /* Load Core */
-   if (!runloop_init_libretro_symbols(runloop_st,
-            CORE_TYPE_PLAIN, &runloop_st->secondary_core,
-            copied_path ? copied_path : path_get(RARCH_PATH_CORE),
-            &runloop_st->secondary_lib_handle))
+   if (!runloop_init_libretro_symbols(CORE_TYPE_PLAIN,
+            &runloop_st->secondary_core,
+            copied_path ? copied_path : path_get(RARCH_PATH_CORE)))
       goto error;
 
    runloop_st->secondary_core.flags |= RETRO_CORE_FLAG_SYMBOLS_INITED;
@@ -1512,19 +1516,19 @@ static enum runahead_copy_status secondary_core_create(
       goto error;
 
    /* It only ever runs a frame ahead on the input last polled */
-   core_set_default_callbacks(&runloop_st->secondary_callbacks);
-   runloop_st->secondary_callbacks.poll_cb  = secondary_core_input_poll_null;
-   runloop_st->secondary_callbacks.state_cb = input_state_get_last;
+   core_set_default_callbacks(callbacks);
+   callbacks->poll_cb  = secondary_core_input_poll_null;
+   callbacks->state_cb = input_state_get_last;
    core_instance_retro_set_video_refresh(&runloop_st->secondary_core,
-         runloop_st->secondary_callbacks.frame_cb);
+         callbacks->frame_cb);
    core_instance_retro_set_audio_sample(&runloop_st->secondary_core,
-         runloop_st->secondary_callbacks.sample_cb);
+         callbacks->sample_cb);
    core_instance_retro_set_audio_sample_batch(&runloop_st->secondary_core,
-         runloop_st->secondary_callbacks.sample_batch_cb);
+         callbacks->sample_batch_cb);
    core_instance_retro_set_input_state(&runloop_st->secondary_core,
-         runloop_st->secondary_callbacks.state_cb);
+         callbacks->state_cb);
    core_instance_retro_set_input_poll(&runloop_st->secondary_core,
-         runloop_st->secondary_callbacks.poll_cb);
+         callbacks->poll_cb);
 
    if (sys_info)
    {

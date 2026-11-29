@@ -375,37 +375,37 @@ static void runloop_game_ai_think_cb(void *userdata,
 #ifdef HAVE_DYNAMIC
 #define SYMBOL(x) do { \
    function_t func = dylib_proc(lib_handle_local, #x); \
-   memcpy(&current_core->x, &func, sizeof(func)); \
-   if (!current_core->x) { RARCH_ERR("Failed to load symbol: \"%s\"\n", #x); retroarch_fail(1, "runloop_init_libretro_symbols()"); } \
+   memcpy(&inst->x, &func, sizeof(func)); \
+   if (!inst->x) { RARCH_ERR("Failed to load symbol: \"%s\"\n", #x); retroarch_fail(1, "runloop_init_libretro_symbols()"); } \
 } while (0)
 #else
-#define SYMBOL(x) current_core->x = x
+#define SYMBOL(x) inst->x = x
 #endif
 
-#define SYMBOL_DUMMY(x) current_core->x = libretro_dummy_##x
+#define SYMBOL_DUMMY(x) inst->x = libretro_dummy_##x
 
 #ifdef HAVE_FFMPEG
-#define SYMBOL_FFMPEG(x) current_core->x = libretro_ffmpeg_##x
+#define SYMBOL_FFMPEG(x) inst->x = libretro_ffmpeg_##x
 #endif
 
 #ifdef HAVE_MPV
-#define SYMBOL_MPV(x) current_core->x = libretro_mpv_##x
+#define SYMBOL_MPV(x) inst->x = libretro_mpv_##x
 #endif
 
 #ifdef HAVE_WEBMPLAYER
-#define SYMBOL_MEDIA(x) current_core->x = libretro_media_##x
+#define SYMBOL_MEDIA(x) inst->x = libretro_media_##x
 #endif
 
 #ifdef HAVE_IMAGEVIEWER
-#define SYMBOL_IMAGEVIEWER(x) current_core->x = libretro_imageviewer_##x
+#define SYMBOL_IMAGEVIEWER(x) inst->x = libretro_imageviewer_##x
 #endif
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-#define SYMBOL_NETRETROPAD(x) current_core->x = libretro_netretropad_##x
+#define SYMBOL_NETRETROPAD(x) inst->x = libretro_netretropad_##x
 #endif
 
 #if defined(HAVE_VIDEOPROCESSOR)
-#define SYMBOL_VIDEOPROCESSOR(x) current_core->x = libretro_videoprocessor_##x
+#define SYMBOL_VIDEOPROCESSOR(x) inst->x = libretro_videoprocessor_##x
 #endif
 
 #define CORE_SYMBOLS(x) \
@@ -5548,16 +5548,14 @@ bool libretro_get_system_info(
 }
 
 bool runloop_init_libretro_symbols(
-      void *data,
       enum rarch_core_type type,
-      struct retro_core_t *current_core,
-      const char *lib_path,
-      void *_lib_handle_p)
+      struct retro_core_t *inst,
+      const char *lib_path)
 {
 #ifdef HAVE_DYNAMIC
    /* the library handle for use with the SYMBOL macro */
    dylib_t lib_handle_local;
-   runloop_state_t *runloop_st = (runloop_state_t*)data;
+   dylib_t *lib_handle_p = core_instance_lib_handle(inst);
 #endif
 
    switch (type)
@@ -5566,8 +5564,7 @@ bool runloop_init_libretro_symbols(
          {
 #ifdef HAVE_DYNAMIC
 #ifdef HAVE_RUNAHEAD
-            dylib_t *lib_handle_p = (dylib_t*)_lib_handle_p;
-            if (!lib_path || !lib_handle_p)
+            if (!core_instance_parent(inst))
 #endif
             {
                const char *path = path_get(RARCH_PATH_CORE);
@@ -5582,7 +5579,7 @@ bool runloop_init_libretro_symbols(
                RARCH_LOG("[Core] Loading dynamic libretro core from: \"%s\".\n",
                      path);
 
-               if (!(runloop_st->lib_handle = load_dynamic_core(
+               if (!(*lib_handle_p = load_dynamic_core(
                            path,
                            path_get_ptr(RARCH_PATH_CORE),
                            path_get_realsize(RARCH_PATH_CORE)
@@ -5603,7 +5600,7 @@ bool runloop_init_libretro_symbols(
                         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
                   return false;
                }
-               lib_handle_local = runloop_st->lib_handle;
+               lib_handle_local = *lib_handle_p;
             }
 #ifdef HAVE_RUNAHEAD
             else
@@ -5614,7 +5611,10 @@ bool runloop_init_libretro_symbols(
                 * unless the caller has opened it already */
                if (!(lib_handle_local = *lib_handle_p))
                {
-                  if (!(lib_handle_local = runloop_core_dylib_load(lib_path, false)))
+                  struct retro_core_t *prev = core_instance_enter(inst);
+                  lib_handle_local = runloop_core_dylib_load(lib_path, false);
+                  core_instance_leave(prev);
+                  if (!lib_handle_local)
                      return false;
                   *lib_handle_p = lib_handle_local;
                }
@@ -5803,7 +5803,7 @@ void runloop_state_free(runloop_state_t *runloop_st)
  * unbinds all libretro callback symbols.
  **/
 static void uninit_libretro_symbols(
-      struct retro_core_t *current_core)
+      struct retro_core_t *inst)
 {
    runloop_state_t *runloop_st      = &runloop_state;
    input_driver_state_t *input_st   = input_state_get_ptr();
@@ -5811,9 +5811,10 @@ static void uninit_libretro_symbols(
    camera_driver_state_t *camera_st = camera_state_get_ptr();
    location_driver_state_t *loc_st  = location_state_get_ptr();
 #ifdef HAVE_DYNAMIC
-   dylib_t lib_handle_local         = runloop_st->lib_handle;
+   dylib_t *lib_handle_p            = core_instance_lib_handle(inst);
+   dylib_t lib_handle_local         = *lib_handle_p;
 
-   runloop_st->lib_handle           = NULL;
+   *lib_handle_p                    = NULL;
 #endif
 
    /* Clear the callback pointers BEFORE the core library is unmapped.
@@ -5825,13 +5826,12 @@ static void uninit_libretro_symbols(
     * save files via core_get_system_info() - would pass the non-NULL
     * pointer check and then jump into unmapped memory. Zeroing first
     * degrades that race to a benign NULL check instead of a SIGSEGV. */
-   memset(current_core, 0, sizeof(struct retro_core_t));
+   memset(inst, 0, sizeof(struct retro_core_t));
 
 #ifdef HAVE_DYNAMIC
    if (lib_handle_local)
    {
-      struct retro_core_t *prev = core_instance_enter(
-            &runloop_st->current_core);
+      struct retro_core_t *prev = core_instance_enter(inst);
       dylib_close(lib_handle_local);
       core_instance_leave(prev);
    }
@@ -7101,7 +7101,8 @@ bool runloop_event_init_core(
    bool show_set_initial_disk_msg  = false;
    unsigned poll_type_behavior     = 0;
    float fastforward_ratio         = 0.0f;
-   rarch_system_info_t *sys_info   = &runloop_st->system;
+   rarch_system_info_t *sys_info   = core_instance_system(
+         &runloop_st->current_core);
 
    /* Init core info files */
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
@@ -7119,8 +7120,7 @@ bool runloop_event_init_core(
    }
 
    /* Load symbols */
-   if (!runloop_init_libretro_symbols(runloop_st,
-            type, &runloop_st->current_core, NULL, NULL))
+   if (!runloop_init_libretro_symbols(type, &runloop_st->current_core, NULL))
       return false;
 #ifdef HAVE_CORE_LOAD_CHECK
    /* A plain core's load tells the check itself */
