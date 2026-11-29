@@ -908,13 +908,13 @@ static void content_file_patch_stream_drop(void **ps, void **patch_data)
 static uint8_t *content_file_pump_source(data_transfer_t *dt,
       void *patch_stream, size_t *out_len)
 {
-   uint8_t *out   = NULL;
-   size_t   avail = 0;
+   uint8_t *out           = NULL;
 #ifdef HAVE_PATCH
    patch_stream_t *ps     = (patch_stream_t*)patch_stream;
    const uint8_t  *base   = NULL;
    size_t          fed    = 0;
    size_t          total  = 0;
+   size_t          avail  = 0;
 
    if (ps)
    {
@@ -931,8 +931,8 @@ static uint8_t *content_file_pump_source(data_transfer_t *dt,
    while (     !data_transfer_complete(dt)
             && !data_transfer_failed(dt))
    {
-      avail = data_transfer_iterate(dt, 0);
 #ifdef HAVE_PATCH
+      avail = data_transfer_iterate(dt, 0);
       if (ps && avail > fed)
       {
          patch_stream_feed(ps, base + fed, avail - fed);
@@ -943,6 +943,8 @@ static uint8_t *content_file_pump_source(data_transfer_t *dt,
          if (patch_stream_failed(ps))
             ps = NULL;
       }
+#else
+      data_transfer_iterate(dt, 0);
 #endif
    }
 
