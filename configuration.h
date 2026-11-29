@@ -997,6 +997,7 @@ typedef struct settings
       bool menu_xmb_ribbon_particles_enable;
       bool menu_xmb_show_horizontal_list;
       bool menu_xmb_show_title_header;
+      bool menu_xmb_title_icons;
       bool menu_xmb_entry_icons;
       bool menu_xmb_switch_icons;
       bool menu_xmb_vertical_thumbnails;

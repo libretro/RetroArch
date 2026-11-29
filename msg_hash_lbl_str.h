@@ -1367,6 +1367,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE)
 #define MENU_ENUM_LABEL_XMB_LAYOUT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_LAYOUT)
 #define MENU_ENUM_LABEL_XMB_THEME_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_THEME)
+#define MENU_ENUM_LABEL_XMB_TITLE_ICONS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_TITLE_ICONS)
 #define MENU_ENUM_LABEL_XMB_ENTRY_ICONS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_ENTRY_ICONS)
 #define MENU_ENUM_LABEL_XMB_SWITCH_ICONS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_SWITCH_ICONS)
 #define MENU_ENUM_LABEL_XMB_SHADOWS_ENABLE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_XMB_SHADOWS_ENABLE)
@@ -3211,6 +3212,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_MENU_FONT_COLOR_BLUE_STR "menu_font_color_blue"
 #define MENU_ENUM_LABEL_XMB_LAYOUT_STR "xmb_layout"
 #define MENU_ENUM_LABEL_XMB_THEME_STR "xmb_theme"
+#define MENU_ENUM_LABEL_XMB_TITLE_ICONS_STR "xmb_title_icons"
 #define MENU_ENUM_LABEL_XMB_ENTRY_ICONS_STR "xmb_entry_icons"
 #define MENU_ENUM_LABEL_XMB_SWITCH_ICONS_STR "xmb_switch_icons"
 #define MENU_ENUM_LABEL_XMB_SHADOWS_ENABLE_STR "xmb_shadows_enable"

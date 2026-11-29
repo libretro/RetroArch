@@ -176,6 +176,7 @@ bool	content_show_history	1	1
 bool	content_show_playlists	1	1
 bool	content_show_playlist_tabs	1	1
 bool	content_show_explore	1	1
+bool	xmb_title_icons	1	1
 bool	xmb_entry_icons	1	1
 bool	xmb_switch_icons	1	1
 bool	xmb_shadows_enable	1	1
@@ -933,6 +934,7 @@ bool	content_show_history	1	1
 bool	content_show_playlists	1	1
 bool	content_show_playlist_tabs	1	1
 bool	content_show_explore	1	1
+bool	xmb_title_icons	1	1
 bool	xmb_entry_icons	1	1
 bool	xmb_switch_icons	1	1
 bool	xmb_shadows_enable	1	1
@@ -1685,6 +1687,7 @@ bool	content_show_history	1	1
 bool	content_show_playlists	1	1
 bool	content_show_playlist_tabs	1	1
 bool	content_show_explore	1	1
+bool	xmb_title_icons	1	1
 bool	xmb_entry_icons	1	1
 bool	xmb_switch_icons	1	1
 bool	xmb_shadows_enable	1	1

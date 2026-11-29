@@ -72,6 +72,19 @@ S_UINT_EX(menu_xmb_theme, XMB_THEME,
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_BOOL(menu_xmb_title_icons, XMB_TITLE_ICONS,
+      "xmb_title_icons",
+      DEFAULT_XMB_TITLE_ICONS, SD_FLAG_NONE, 0, 0,
+      "Title Icons",
+      "Draw icons for title clock and battery.")
+#endif
+#endif
+/* Descriptor and configuration rows are #ifdef HAVE_XMB; the string
+ * tables always carry this row via the strings pass. */
+#if defined(HAVE_XMB) || defined(SETTINGS_DEF_STRINGS_PASS)
+/* The configuration row lives under defined(HAVE_MENU); other passes are
+ * unaffected. */
+#if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_BOOL(menu_xmb_entry_icons, XMB_ENTRY_ICONS,
       "xmb_entry_icons",
       DEFAULT_XMB_ENTRY_ICONS, SD_FLAG_NONE, 0, 0,

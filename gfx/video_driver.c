@@ -8378,6 +8378,8 @@ void video_driver_build_info(video_frame_info_t *video_info)
          video_info->menu.flags |= VIDEO_MENU_FLAG_XMB_VERTICAL_THUMBNAILS;
       if (settings->bools.menu_ticker_smooth)
          video_info->menu.flags |= VIDEO_MENU_FLAG_TICKER_SMOOTH;
+      if (settings->bools.menu_xmb_title_icons)
+         video_info->menu.flags |= VIDEO_MENU_FLAG_XMB_TITLE_ICONS;
       if (settings->bools.menu_xmb_entry_icons)
          video_info->menu.flags |= VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
       if (settings->bools.menu_xmb_switch_icons)
