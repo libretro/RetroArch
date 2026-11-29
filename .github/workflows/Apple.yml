@@ -18,6 +18,7 @@ on:
       - '!samples/**'
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
+      - 'samples/menu/ios_menu/**'
       - '.github/workflows/Apple.yml'
     # ci_paths: end
   pull_request:
@@ -27,6 +28,7 @@ on:
       - '!samples/**'
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
+      - 'samples/menu/ios_menu/**'
       - '.github/workflows/Apple.yml'
     # ci_paths: end
 
