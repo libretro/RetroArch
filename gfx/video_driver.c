@@ -8347,6 +8347,7 @@ void video_driver_build_info(video_frame_info_t *video_info)
       video_info->menu.xmb_title_margin_horizontal_offset     = settings->ints.menu_xmb_title_margin_horizontal_offset;
 #endif
       video_info->menu.backdrop_blur                          = settings->bools.menu_backdrop_blur;
+      video_info->menu.disable_search_button                  = settings->bools.menu_disable_search_button;
       video_info->menu.flags = 0;
       if (settings->bools.menu_rgui_shadows)
          video_info->menu.flags |= VIDEO_MENU_FLAG_RGUI_SHADOWS;
@@ -8390,8 +8391,6 @@ void video_driver_build_info(video_frame_info_t *video_info)
          video_info->menu.flags |= VIDEO_MENU_FLAG_OZONE_SCROLL_CONTENT_METADATA;
       if (settings->bools.menu_show_sublabels_current_selection_only)
          video_info->menu.flags |= VIDEO_MENU_FLAG_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY;
-      if (settings->bools.menu_disable_search_button)
-         video_info->menu.flags |= VIDEO_MENU_FLAG_DISABLE_SEARCH_BUTTON;
       if (settings->bools.playlist_show_entry_idx)
          video_info->menu.flags |= VIDEO_MENU_FLAG_PLAYLIST_SHOW_ENTRY_IDX;
       if (settings->bools.kiosk_mode_enable)

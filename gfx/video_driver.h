@@ -512,20 +512,19 @@ enum video_frame_menu_flags
    VIDEO_MENU_FLAG_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME      = (1u << 18),
    VIDEO_MENU_FLAG_OZONE_SCROLL_CONTENT_METADATA                = (1u << 19),
    VIDEO_MENU_FLAG_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY        = (1u << 20),
-   VIDEO_MENU_FLAG_DISABLE_SEARCH_BUTTON                        = (1u << 21),
-   VIDEO_MENU_FLAG_PLAYLIST_SHOW_ENTRY_IDX                      = (1u << 22),
-   VIDEO_MENU_FLAG_KIOSK_MODE_ENABLE                            = (1u << 23),
-   VIDEO_MENU_FLAG_CONTENT_RUNTIME_LOG                          = (1u << 24),
-   VIDEO_MENU_FLAG_CONTENT_RUNTIME_LOG_AGGREGATE                = (1u << 25),
-   VIDEO_MENU_FLAG_XMB_FONT_IS_DEFAULT                          = (1u << 26),
-   VIDEO_MENU_FLAG_USE_PREFERRED_SYSTEM_COLOR_THEME             = (1u << 27),
-   VIDEO_MENU_FLAG_SAVESTATE_THUMBNAIL_ENABLE                   = (1u << 28),
-   VIDEO_MENU_FLAG_SHOW_SUBLABELS                               = (1u << 29),
-   VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE                    = (1u << 30),
-   VIDEO_MENU_FLAG_XMB_RIBBON_BLOOM_ENABLE                      = (1u << 31)
+   VIDEO_MENU_FLAG_PLAYLIST_SHOW_ENTRY_IDX                      = (1u << 21),
+   VIDEO_MENU_FLAG_KIOSK_MODE_ENABLE                            = (1u << 22),
+   VIDEO_MENU_FLAG_CONTENT_RUNTIME_LOG                          = (1u << 23),
+   VIDEO_MENU_FLAG_CONTENT_RUNTIME_LOG_AGGREGATE                = (1u << 24),
+   VIDEO_MENU_FLAG_XMB_FONT_IS_DEFAULT                          = (1u << 25),
+   VIDEO_MENU_FLAG_USE_PREFERRED_SYSTEM_COLOR_THEME             = (1u << 26),
+   VIDEO_MENU_FLAG_SAVESTATE_THUMBNAIL_ENABLE                   = (1u << 27),
+   VIDEO_MENU_FLAG_SHOW_SUBLABELS                               = (1u << 28),
+   VIDEO_MENU_FLAG_XMB_RIBBON_BLOOM_ENABLE                      = (1u << 29),
+   VIDEO_MENU_FLAG_XMB_RIBBON_PARTICLES_ENABLE                  = (1u << 30)
 };
 /* Past what an enum constant may hold in C89 */
-#define VIDEO_MENU_FLAG_XMB_RIBBON_PARTICLES_ENABLE (1u << 31)
+#define VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE (1u << 31)
 
 typedef struct video_frame_menu_settings
 {
@@ -561,6 +560,7 @@ typedef struct video_frame_menu_settings
    int      xmb_title_margin_horizontal_offset;
    uint32_t flags; /* enum video_frame_menu_flags */
    bool     backdrop_blur;
+   bool     disable_search_button;
    /* Derived: whether path_menu_xmb_font is the FILE_PATH_UNKNOWN
     * placeholder, i.e. no custom menu font is configured. The path
     * itself stays out of the per-frame snapshot; the one frame-path
