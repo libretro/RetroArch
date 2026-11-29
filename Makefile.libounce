@@ -166,8 +166,10 @@ endif
 # add things from Makefile.common
 CFLAGS += $(DEF_FLAGS)
 
-LIBS := -lswresample -lavformat -lavcodec -lavutil -lswscale -lstdc++ -lbz2 -lpng -lz -lnx -lvpx -lopus -llzma -lnx -lm
-LIBS += -Wl,--whole-archive -lkaihen -Wl,--no-whole-archive
+# libkaihen is only weakly referenced, which never pulls an archive member,
+# so it is linked whole; it sits ahead of the last -lnx so its own libnx
+# references resolve.
+LIBS := -lswresample -lavformat -lavcodec -lavutil -lswscale -lstdc++ -lbz2 -lpng -lz -lnx -lvpx -lopus -llzma -Wl,--whole-archive -lkaihen -Wl,--no-whole-archive -lnx -lm
 
 ifeq ($(HAVE_OPENGL), 1)
   LIBS := -lGLESv2 -lEGL -lglapi -ldrm_nouveau $(LIBS)
