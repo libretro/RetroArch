@@ -2337,6 +2337,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
 {
    unsigned p;
    runloop_state_t *runloop_st            = &runloop_state;
+   core_option_manager_t **core_options   = core_instance_options(inst);
    settings_t         *settings;
    rarch_system_info_t *sys_info;
 
@@ -2346,7 +2347,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
       return false;
 
    settings  = config_get_ptr();
-   sys_info  = &runloop_st->system;
+   sys_info  = core_instance_system(inst);
 
    /* RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE gets called
     * by every core on every frame. Handle it first,
@@ -2354,8 +2355,8 @@ bool runloop_environment_inst(struct retro_core_t *inst,
     * (enormous) case statement */
    if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE)
    {
-      if (runloop_st->core_options)
-         *(bool*)data = runloop_st->core_options->updated;
+      if (*core_options)
+         *(bool*)data = (*core_options)->updated;
       else
          *(bool*)data = false;
 
@@ -2388,7 +2389,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
 
             var->value = NULL;
 
-            if (!runloop_st->core_options)
+            if (!*core_options)
             {
                RARCH_ERR("[Environ] GET_VARIABLE: %s - %s.\n",
                      var->key, "Not implemented");
@@ -2396,15 +2397,15 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             }
 
 #ifdef HAVE_RUNAHEAD
-            if (runloop_st->core_options->updated)
+            if ((*core_options)->updated)
                runloop_st->flags |= RUNLOOP_FLAG_HAS_VARIABLE_UPDATE;
 #endif
-            runloop_st->core_options->updated = false;
+            (*core_options)->updated = false;
 
-            if (core_option_manager_get_idx(runloop_st->core_options,
+            if (core_option_manager_get_idx(*core_options,
                   var->key, &opt_idx))
                var->value = core_option_manager_get_val(
-                     runloop_st->core_options, opt_idx);
+                     *core_options, opt_idx);
 
             if (!var->value)
             {
@@ -2415,7 +2416,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
 
             /* Log initial environment gets here and handle
              * runtime logging in 'core_option_manager.c' */
-            if (runloop_st->core_options->log)
+            if ((*core_options)->log)
                RARCH_DBG("[Environ] GET_VARIABLE: %s = \"%s\"\n",
                      var->key, var->value);
          }
@@ -2435,7 +2436,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                   || (!var->value || !*var->value))
                return false;
 
-            if (!runloop_st->core_options)
+            if (!*core_options)
             {
                RARCH_ERR("[Environ] SET_VARIABLE: %s - %s.\n",
                      var->key, "Not implemented");
@@ -2443,7 +2444,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             }
 
             /* Check whether key is valid */
-            if (!core_option_manager_get_idx(runloop_st->core_options,
+            if (!core_option_manager_get_idx(*core_options,
                   var->key, &opt_idx))
             {
                RARCH_ERR("[Environ] SET_VARIABLE: %s - %s.\n",
@@ -2452,7 +2453,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             }
 
             /* Check whether value is valid */
-            if (!core_option_manager_get_val_idx(runloop_st->core_options,
+            if (!core_option_manager_get_val_idx(*core_options,
                   opt_idx, var->value, &val_idx))
             {
                RARCH_ERR("[Environ] SET_VARIABLE: %s - %s: %s\n",
@@ -2462,8 +2463,8 @@ bool runloop_environment_inst(struct retro_core_t *inst,
 
             /* Update option value if core-requested value
              * is not currently set */
-            if (val_idx != runloop_st->core_options->opts[opt_idx].index)
-               core_option_manager_set_val(runloop_st->core_options,
+            if (val_idx != (*core_options)->opts[opt_idx].index)
+               core_option_manager_set_val(*core_options,
                      opt_idx, val_idx, true);
 
             RARCH_DBG("[Environ] SET_VARIABLE: %s = \"%s\"\n",
@@ -2478,16 +2479,16 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          {
             core_option_manager_t *new_vars = NULL;
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags           &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options     = NULL;
+               *core_options                = NULL;
             }
 
             if ((new_vars = runloop_init_core_variables(
@@ -2495,7 +2496,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                         !settings->bools.global_core_options,
                         settings->paths.path_core_options,
                         (const struct retro_variable *)data)))
-               runloop_st->core_options     = new_vars;
+               *core_options                = new_vars;
          }
          break;
 
@@ -2509,16 +2510,16 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                   core_option_manager_convert_v1(
                         (const struct retro_core_option_definition*)data);
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2532,7 +2533,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options   = new_vars;
+                  *core_options = new_vars;
 
                /* Clean up */
                core_option_manager_free_converted(options_v2);
@@ -2550,16 +2551,16 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                   core_option_manager_convert_v1_intl(
                         (const struct retro_core_options_intl*)data);
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2573,7 +2574,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options = new_vars;
+                  *core_options = new_vars;
 
                /* Clean up */
                core_option_manager_free_converted(options_v2);
@@ -2591,16 +2592,16 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             bool categories_enabled                        =
                   settings->bools.core_option_category_enable;
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2613,7 +2614,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options = new_vars;
+                  *core_options = new_vars;
             }
 
             /* Return value does not indicate success.
@@ -2637,17 +2638,17 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             bool categories_enabled                  =
                   settings->bools.core_option_category_enable;
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE)
                      ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2661,7 +2662,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options = new_vars;
+                  *core_options = new_vars;
 
                /* Clean up */
                core_option_manager_free_converted(options_v2);
@@ -2680,14 +2681,14 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             const struct retro_core_option_display *core_options_display =
                   (const struct retro_core_option_display *)data;
 
-            if (runloop_st->core_options && core_options_display)
+            if (*core_options && core_options_display)
             {
-               if (runloop_st->core_options->log)
+               if ((*core_options)->log)
                   RARCH_DBG("[Environ] SET_CORE_OPTIONS_DISPLAY: %s = %s\n",
                         core_options_display->key,
                         core_options_display->visible ? "visible" : "hidden");
                core_option_manager_set_display(
-                     runloop_st->core_options,
+                     *core_options,
                      core_options_display->key,
                      core_options_display->visible);
             }
@@ -2706,10 +2707,10 @@ bool runloop_environment_inst(struct retro_core_t *inst,
 
             if (   update_display_callback
                 && update_display_callback->callback)
-               runloop_st->core_options_callback.update_display =
+               core_instance_options_update_display(inst)->update_display =
                      update_display_callback->callback;
             else
-               runloop_st->core_options_callback.update_display = NULL;
+               core_instance_options_update_display(inst)->update_display = NULL;
          }
          break;
 
@@ -3232,7 +3233,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                }
             }
 
-            runloop_st->current_core.flags |=
+            inst->flags |=
                RETRO_CORE_FLAG_HAS_SET_INPUT_DESCRIPTORS;
          }
          break;
@@ -3245,7 +3246,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          const struct retro_keyboard_callback *info =
             (const struct retro_keyboard_callback*)data;
          retro_keyboard_event_t *frontend_key_event = &runloop_st->frontend_key_event;
-         retro_keyboard_event_t *key_event          = &runloop_st->key_event;
+         retro_keyboard_event_t *key_event          = core_instance_key_event(inst);
 
          RARCH_LOG("[Environ] SET_KEYBOARD_CALLBACK.\n");
 
@@ -3425,7 +3426,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          bool state = *(const bool*)data;
          RARCH_LOG("[Environ] SET_SUPPORT_NO_GAME: %s.\n", state ? "yes" : "no");
 
-         runloop_st->system.load_no_content = state;
+         sys_info->load_no_content = state;
          if (state)
             content_set_does_not_need_content();
          else
@@ -3480,7 +3481,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
             return false;
 #endif
-         runloop_st->frame_time = *info;
+         *core_instance_frame_time(inst) = *info;
          break;
       }
 
@@ -3492,9 +3493,9 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          RARCH_LOG("[Environ] SET_AUDIO_BUFFER_STATUS_CALLBACK.\n");
 
          if (info)
-            runloop_st->audio_buffer_status.callback = info->callback;
+            core_instance_audio_buffer_status(inst)->callback = info->callback;
          else
-            runloop_st->audio_buffer_status.callback = NULL;
+            core_instance_audio_buffer_status(inst)->callback = NULL;
 
          break;
       }
@@ -3917,7 +3918,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
                   i <= SUBSYSTEM_MAX_SUBSYSTEMS
                   ? (unsigned)i
                   : SUBSYSTEM_MAX_SUBSYSTEMS;
-            runloop_st->current_core.flags          |=
+            inst->flags                             |=
                   RETRO_CORE_FLAG_HAS_SET_SUBSYSTEMS;
          }
          break;
@@ -4198,7 +4199,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          uint64_t *quirks = (uint64_t *) data;
 
          RARCH_LOG("[Environ] SET_SERIALIZATION_QUIRKS.\n");
-         runloop_st->current_core.serialization_quirks_v = *quirks;
+         inst->serialization_quirks_v = *quirks;
          break;
       }
 
