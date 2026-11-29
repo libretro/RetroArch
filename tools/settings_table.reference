@@ -475,7 +475,7 @@ uint	menu_icon_thumbnails	1	0
 uint	menu_xmb_animation_opening_main_menu	1	0
 uint	menu_xmb_animation_horizontal_highlight	1	0
 uint	menu_xmb_animation_move_up_down	1	0
-uint	menu_shader_pipeline	1	2
+uint	menu_shader_pipeline	1	XMB_SHADER_PIPELINE_RIBBON
 uint	audio_out_rate	1	48000
 uint	audio_latency	0	0
 uint	microphone_latency	0	0
@@ -1224,7 +1224,7 @@ uint	menu_icon_thumbnails	1	0
 uint	menu_xmb_animation_opening_main_menu	1	0
 uint	menu_xmb_animation_horizontal_highlight	1	0
 uint	menu_xmb_animation_move_up_down	1	0
-uint	menu_shader_pipeline	1	2
+uint	menu_shader_pipeline	1	XMB_SHADER_PIPELINE_RIBBON
 uint	audio_out_rate	1	48000
 uint	audio_latency	0	0
 uint	microphone_latency	0	0
@@ -1979,7 +1979,7 @@ uint	menu_icon_thumbnails	1	0
 uint	menu_xmb_animation_opening_main_menu	1	0
 uint	menu_xmb_animation_horizontal_highlight	1	0
 uint	menu_xmb_animation_move_up_down	1	0
-uint	menu_shader_pipeline	1	2
+uint	menu_shader_pipeline	1	XMB_SHADER_PIPELINE_RIBBON
 uint	audio_out_rate	1	48000
 uint	audio_latency	0	0
 uint	microphone_latency	0	0
