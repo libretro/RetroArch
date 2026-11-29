@@ -225,6 +225,48 @@ static int decl_tail(const char *p, const char *e, const char **nb,
    return q == e || lit(q, e, "/*") || lit(q, e, "//");
 }
 
+static int funcptr_decl_tail(const char *p, const char *e, const char **nb,
+      const char **ne)
+{
+   const char *q = blanks(p, e), *s;
+   int depth = 1;
+   if (q >= e || *q != '(')
+      return 0;
+   q = blanks(q + 1, e);
+   while (q < e && CK_IS_IDENT0(*q))
+   {
+      s = word_end(q, e);
+      q = blanks(s, e);
+   }
+   if (q >= e || *q != '*')
+      return 0;
+   q = blanks(q + 1, e);
+   if (q >= e || !CK_IS_IDENT0(*q))
+      return 0;
+   *nb = q;
+   *ne = word_end(q, e);
+   q  = blanks(*ne, e);
+   if (q >= e || *q != ')')
+      return 0;
+   q = blanks(q + 1, e);
+   if (q >= e || *q != '(')
+      return 0;
+   for (q++; q < e && depth; q++)
+   {
+      if (*q == '(')
+         depth++;
+      else if (*q == ')')
+         depth--;
+   }
+   if (depth)
+      return 0;
+   q = blanks(q, e);
+   if (q >= e || *q != ';')
+      return 0;
+   q = blanks(q + 1, e);
+   return q == e || lit(q, e, "/*") || lit(q, e, "//");
+}
+
 /* DECL.match(line): the member name a line declares */
 static int decl_match(const char *b, const char *e, const char **nb,
       const char **ne)
@@ -241,7 +283,8 @@ static int decl_match(const char *b, const char *e, const char **nb,
       const char *ends[64];
       size_t nt = type_ends(starts[i], e, ends), t;
       for (t = 0; t < nt; t++)
-         if (decl_tail(ends[t], e, nb, ne))
+         if (funcptr_decl_tail(ends[t], e, nb, ne)
+               || decl_tail(ends[t], e, nb, ne))
             return 1;
    }
    return 0;
@@ -258,6 +301,42 @@ static int is_ident(const char *b, const char *e)
    return 1;
 }
 
+static int property_getter(const char *b, const char *e, const char **nb,
+      const char **ne)
+{
+   const char *p = blanks(b, e), *q, *r;
+   if (!(q = lit(p, e, "@property"))
+         || (q < e && CK_IS_WORD(*q)))
+      return 0;
+   p = blanks(q, e);
+   if (p >= e || *p != '(')
+      return 0;
+   for (p++; p < e && *p != ')'; )
+   {
+      q = blanks(p, e);
+      r = lit(q, e, "getter");
+      if (r && (r == e || !CK_IS_WORD(*r)))
+      {
+         r = blanks(r, e);
+         if (r < e && *r == '=')
+         {
+            r = blanks(r + 1, e);
+            if (r < e && CK_IS_IDENT0(*r))
+            {
+               *nb = r;
+               *ne = word_end(r, e);
+               return 1;
+            }
+         }
+      }
+      while (p < e && *p != ',' && *p != ')')
+         p++;
+      if (p < e && *p == ',')
+         p++;
+   }
+   return 0;
+}
+
 /* every name a line declares, read as liberally as is safe */
 static void declared_names(const char *b, const char *e,
       struct ck_set *out)
@@ -271,6 +350,8 @@ static void declared_names(const char *b, const char *e,
    size_t nq, i;
    const char *p;
 
+   if (property_getter(b, e, &nb, &ne))
+      ck_set_add(out, nb, (size_t)(ne - nb));
    if (decl_match(b, e, &nb, &ne))
    {
       ck_set_add(out, nb, (size_t)(ne - nb));
@@ -333,6 +414,49 @@ static void declared_names(const char *b, const char *e,
       }
       ck_sb_free(&part);
       return;
+   }
+}
+
+static int funcptr_marker(const char *b, const char *e)
+{
+   const char *open = (const char*)memchr(b, '(', (size_t)(e - b));
+   const char *star = (const char*)memchr(b, '*', (size_t)(e - b));
+   return open && star && open < star;
+}
+
+static void declared_multiline_funcptrs(const char *b, const char *e,
+      struct ck_set *out)
+{
+   const char *p = b;
+   while (p < e)
+   {
+      const char *nl = (const char*)memchr(p, '\n', (size_t)(e - p));
+      const char *end = nl ? nl : e;
+      if (funcptr_marker(p, end))
+      {
+         struct ck_sb decl = {0};
+         const char *q = p;
+         for (;;)
+         {
+            const char *next = (const char*)memchr(q, '\n',
+                  (size_t)(e - q));
+            const char *line_end = next ? next : e;
+            const char *c;
+            if (decl.len)
+               ck_sb_putc(&decl, ' ');
+            for (c = q; c < line_end; c++)
+               ck_sb_putc(&decl, *c);
+            if (memchr(q, ';', (size_t)(line_end - q)) || !next)
+               break;
+            q = next + 1;
+         }
+         if (decl.p)
+            declared_names(decl.p, decl.p + decl.len, out);
+         ck_sb_free(&decl);
+      }
+      if (!nl)
+         break;
+      p = nl + 1;
    }
 }
 
@@ -447,6 +571,7 @@ static void scan(const struct ck_strv *names, const struct ck_strv *paths,
             break;
          p = nl + 1;
       }
+      declared_multiline_funcptrs(texts[f], texts[f] + lens[f], &declared);
    }
    for (i = 0; i < names->n; i++)
       if (!ck_set_find(&declared, names->v[i], strlen(names->v[i])))
@@ -590,7 +715,23 @@ static const struct fixture fixtures[] = {
      "-   unsigned held;\n",
      { "a.c", "unsigned held : ;\n"
               "v = report->held;\n", NULL, NULL },
-     1 }
+     1 },
+   { "a function pointer declaration keeps a same-named member",
+     "-   int MemoryBarrier;\n",
+     { "a.h", "void (APIENTRY *MemoryBarrier)(GLenum);\n",
+       "b.c", "test.api.MemoryBarrier(0x200);\n" },
+     0 },
+   { "a multiline function pointer declaration keeps a same-named member",
+     "-   int wait_vblank;\n",
+     { "a.h", "unsigned (*wait_vblank)(void *data, unsigned seen,\n"
+               "      unsigned timeout_us, retro_time_t *at);\n",
+       "b.c", "test.server.wait_vblank(NULL, 0, 0, &at);\n" },
+     0 },
+   { "an Objective-C property getter keeps its selector",
+     "-   bool isRunning;\n",
+     { "a.h", "@property (readonly, getter=isRunning) BOOL running;\n",
+       "b.m", "if (!session.isRunning)\n   generateColorBars();\n" },
+     0 }
 };
 
 static int selftest(void)
