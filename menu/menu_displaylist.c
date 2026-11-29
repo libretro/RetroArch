@@ -21616,6 +21616,12 @@ static bool menu_displaylist_ctl_internal(
                                           && !recording_driver_streaming_mode_supported(
                                              settings->arrays.record_driver, (unsigned)val))
                                        continue;
+                                    /* Size and Opacity: Default, then 10 %
+                                     * and up */
+                                    if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+                                          && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
+                                          && val > 0 && val < 10)
+                                       continue;
                                     /* Mouse Index: the mice there are,
                                      * and the one chosen now whatever
                                      * it is */
@@ -22051,6 +22057,12 @@ static bool menu_displaylist_ctl_internal(
                                  char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                  if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
                                        && !video_driver_hw_decode_offered((unsigned)val))
+                                    continue;
+                                 /* Size and Opacity: Default, then 10 %
+                                  * and up */
+                                 if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+                                       && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
+                                       && val > 0 && val < 10)
                                     continue;
                                  /* Mouse Index: the mice there are, and
                                   * the one chosen now whatever it is */

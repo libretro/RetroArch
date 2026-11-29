@@ -11615,8 +11615,9 @@ static void screen_menu_display_label(unsigned screen, char *s, size_t len)
          len);
 }
 
-/* A screen's Display row's value, as a list draws it */
-static void screen_menu_display_value(unsigned screen, char *s, size_t len)
+/* The value @row draws in a list, found before any candidate went in:
+ * a lookup reads the row again */
+static void screen_menu_row_value(rarch_setting_t *row, char *s, size_t len)
 {
    menu_file_list_cbs_t cbs;
    struct item_file item;
@@ -11626,9 +11627,8 @@ static void screen_menu_display_value(unsigned screen, char *s, size_t len)
    memset(&cbs, 0, sizeof(cbs));
    memset(&item, 0, sizeof(item));
    memset(&list, 0, sizeof(list));
-   cbs.enum_idx    = (enum msg_hash_enums)
-      (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen);
-   cbs.setting     = menu_setting_find_enum(cbs.enum_idx);
+   cbs.enum_idx    = row->enum_idx;
+   cbs.setting     = row;
    item.actiondata = &cbs;
    list.list       = &item;
    list.capacity   = 1;
@@ -11710,7 +11710,7 @@ static void test_screen_menu_basic_rows(void)
       strlcpy(row->value.target.string, "over:1", row->size);
       menu_setting_video_screen_display_repr(1, s, sizeof(s));
       CHECK(string_is_equal(s, "OFF (core default)"));
-      screen_menu_display_value(1, s, sizeof(s));
+      screen_menu_row_value(row, s, sizeof(s));
       CHECK(string_is_equal(s, "OFF (core default)"));
       strlcpy(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF,
             row->size);
@@ -12723,6 +12723,65 @@ static void test_screen_menu_inset_steps(void)
    screen_menu_end();
 }
 
+/* Row @name's Default as its dropdown lists it */
+static void screen_menu_default_value(const char *name, const char *value)
+{
+   char text[64];
+   rarch_setting_t *setting = menu_setting_find(name);
+   CHECK(setting != NULL);
+   if (!setting)
+      return;
+   *setting->value.target.unsigned_integer = 0;
+   text[0] = '\0';
+   setting->actions->repr(setting, text, sizeof(text));
+   CHECK(string_is_equal(text, value));
+   setting->actions->read(setting);
+}
+
+/* Default names what it gives: while a views core runs, the core's
+ * value or else the global one; with none, the built-in value */
+static void test_screen_menu_inset_default_text(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].anchor  = RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT;
+   screens[1].size    = 0.33f;
+   screens[1].opacity = 0.5f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   settings->uints.video_screen_size[1] = 40;
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_opacity", MENU_ACTION_RIGHT);
+   screen_menu_default_value("video_screen2_corner", "Default (Top Left)");
+   screen_menu_default_value("video_screen2_size", "Default (33%)");
+   screen_menu_default_value("video_screen2_opacity", "Default (50%)");
+
+   /* A core that sends none */
+   screens[1].anchor  = 0;
+   screens[1].size    = 0.0f;
+   screens[1].opacity = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_default_value("video_screen2_size", "Default (40%)");
+   screen_menu_default_value("video_screen2_opacity", "Default (100%)");
+   settings->uints.video_screen_size[1] = 0;
+   screen_menu_end();
+
+   /* No views core: the global value is reset */
+   settings->uints.video_screen_size[1] = 40;
+   screen_menu_default_value("video_screen2_size", "Default (25%)");
+   settings->uints.video_screen_size[1] = 0;
+}
+
 /* A step at a list's end over a value the row does not store, the
  * core's or the global one while a core runs, goes past Default, which
  * would show that value again; from a stored value Default clears it */
@@ -13297,11 +13356,11 @@ static void test_screen_menu_repr_writes_nothing(void)
 #endif
    display->actions->repr(display, s, sizeof(s));
    CHECK(string_is_equal(s, "OFF"));
-   corner->actions->repr(corner, s, sizeof(s));
+   screen_menu_row_value(corner, s, sizeof(s));
    CHECK(string_is_equal(s, "Top Left"));
-   size->actions->repr(size, s, sizeof(s));
+   screen_menu_row_value(size, s, sizeof(s));
    CHECK(string_is_equal(s, "40%"));
-   opacity->actions->repr(opacity, s, sizeof(s));
+   screen_menu_row_value(opacity, s, sizeof(s));
    CHECK(string_is_equal(s, "60%"));
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
    fullscreen->actions->repr(fullscreen, s, sizeof(s));
@@ -13338,12 +13397,12 @@ static void test_screen_menu_repr_writes_nothing(void)
     * next frame: the text calls no resolver */
    prefs->values[1].size = 55;
    prefs->values[1].xr.x = 2.5f;
-   size->actions->repr(size, s, sizeof(s));
+   screen_menu_row_value(size, s, sizeof(s));
    CHECK(string_is_equal(s, "40%"));
    xr_x->actions->repr(xr_x, s, sizeof(s));
    CHECK(string_is_equal(s, "1.5 m"));
    window_test_run();
-   size->actions->repr(size, s, sizeof(s));
+   screen_menu_row_value(size, s, sizeof(s));
    CHECK(string_is_equal(s, "55%"));
    xr_x->actions->repr(xr_x, s, sizeof(s));
    CHECK(string_is_equal(s, "2.5 m"));
@@ -13567,6 +13626,145 @@ static void test_screen_menu_follows_published(void)
    video_driver_screen_set(1, display, &values);
    menu_setting_video_screens_shown();
    CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
+   screen_menu_end();
+}
+
+/* Corner, Size, Opacity, Shader, Filter and Integer Scale offer their
+ * values by name, as a dropdown and the Qt companion list them, the
+ * core's marked only where it is the one shown; the list draws what is
+ * shown whatever the row holds */
+static void test_screen_menu_rows_offer_values(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static const struct
+   {
+      const char *name;
+      float max;
+      float step;
+      const char *shown;
+   } rows[] = {
+      { "video_screen2_corner", 8.0f, 1.0f, "Top Right (core default)" },
+      { "video_screen2_size", 100.0f, 5.0f, "40%" },
+      { "video_screen2_opacity", 100.0f, 5.0f, "Default (100%)" },
+      { "video_screen2_shader", 1.0f, 1.0f, "Same as Game" },
+      { "video_screen2_filter", 2.0f, 1.0f, "Sharp (core default)" },
+      { "video_screen2_integer", 2.0f, 1.0f, "ON (core default)" }
+   };
+   /* Row, value, its text */
+   static const struct
+   {
+      unsigned row;
+      unsigned value;
+      const char *text;
+   } offered[] = {
+      { 0, 0, "Default (Top Right)" }, { 0, 1, "Top Left" },
+      { 0, 3, "Top Right (core default)" }, { 0, 8, "Bottom Right" },
+      { 1, 0, "Default (50%)" }, { 1, 40, "40%" }, { 1, 55, "55%" },
+      { 2, 0, "Default (100%)" }, { 2, 100, "100%" },
+      { 3, 0, "Same as Game" }, { 3, 1, "None" },
+      { 4, 0, "Auto" }, { 4, 1, "Smooth" }, { 4, 2, "Sharp (core default)" },
+      { 5, 0, "Auto" }, { 5, 1, "ON (core default)" }, { 5, 2, "OFF" }
+   };
+   /* Row, the value it reads, entries listed, the checked entry and the
+    * entry after it, picked */
+   static const struct
+   {
+      unsigned row;
+      unsigned value;
+      size_t listed;
+      size_t checked;
+      const char *next;
+   } dropdowns[] = {
+      { 0, 3, 9, 3, "Left" },
+      { 1, 40, 20, 7, "45%" },
+      { 2, 0, 20, 0, "10%" },
+      { 4, 2, 3, 2, NULL },
+      { 5, 1, 3, 1, "OFF" }
+   };
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *row[6];
+   menu_file_list_cbs_t *cbs;
+   file_list_t list;
+   char s[64];
+   unsigned i;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   screen_menu_begin(&map, views, screens);
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_SHARP;
+   CHECK(video_driver_set_views(&map));
+   video_driver_screen_get(1, &values);
+   values.size = 40;
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE),
+         &values);
+   window_test_run();
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      row[i] = menu_setting_find(rows[i].name);
+      CHECK(row[i] != NULL);
+      if (!row[i])
+      {
+         screen_menu_end();
+         return;
+      }
+      CHECK(row[i]->flags & SD_FLAG_ENFORCE_MINRANGE);
+      CHECK(row[i]->flags & SD_FLAG_ENFORCE_MAXRANGE);
+      CHECK(row[i]->min == 0.0f);
+      CHECK(row[i]->max == rows[i].max);
+      CHECK(row[i]->step == rows[i].step);
+      *row[i]->value.target.unsigned_integer = 77;
+      screen_menu_row_value(row[i], s, sizeof(s));
+      CHECK(string_is_equal(s, rows[i].shown));
+   }
+   for (i = 0; i < ARRAY_SIZE(offered); i++)
+   {
+      rarch_setting_t *r = row[offered[i].row];
+      *r->value.target.unsigned_integer = offered[i].value;
+      r->actions->repr(r, s, sizeof(s));
+      CHECK(string_is_equal(s, offered[i].text));
+   }
+
+   /* OK opens a dropdown of the values; Size and Opacity skip the
+    * percents under 10 */
+   for (i = 0; menu_ctx_drivers[i]; i++)
+      if (string_is_equal(menu_ctx_drivers[i]->ident, "null"))
+         menu_st->driver_ctx = menu_ctx_drivers[i];
+   CHECK(menu_st->driver_ctx != NULL);
+   for (i = 0; i < ARRAY_SIZE(dropdowns) && menu_st->driver_ctx; i++)
+   {
+      rarch_setting_t *r = row[dropdowns[i].row];
+      *r->value.target.unsigned_integer = dropdowns[i].value;
+      CHECK(window_display_ok(r) == 1);
+      CHECK(window_display_dropdown(&list, r) == dropdowns[i].listed);
+      CHECK(*r->value.target.unsigned_integer == dropdowns[i].value);
+      if (list.size == dropdowns[i].listed)
+      {
+         size_t c = dropdowns[i].checked;
+         cbs = (menu_file_list_cbs_t*)list.list[c].actiondata;
+         CHECK(cbs && cbs->checked);
+         CHECK(list.list[c].entry_idx == dropdowns[i].value);
+         if (dropdowns[i].row == 1 || dropdowns[i].row == 2)
+         {
+            CHECK(list.list[1].entry_idx == 10);
+            CHECK(string_is_equal(list.list[1].path, "10%"));
+         }
+         if (dropdowns[i].next)
+         {
+            CHECK(string_is_equal(list.list[c + 1].path, dropdowns[i].next));
+            window_display_pick(&list, c + 1);
+            CHECK(*r->value.target.unsigned_integer
+                  == (unsigned)list.list[c + 1].entry_idx);
+         }
+      }
+      file_list_deinitialize(&list);
+   }
+   video_driver_screen_get(1, &values);
+   CHECK(values.corner == RETRO_VIDEO_SCREEN_ANCHOR_LEFT);
+   CHECK(values.size == 45);
+   CHECK(values.opacity == 10);
+   CHECK(values.integer == VIDEO_SCREEN_INTEGER_OFF);
+   menu_st->driver_ctx = NULL;
    screen_menu_end();
 }
 
@@ -17290,6 +17488,7 @@ int main(int argc, char **argv)
    test_screen_menu_inset_rows_no_content();
    test_screen_menu_inset_steps();
    test_screen_menu_inset_steps_inherited();
+   test_screen_menu_inset_default_text();
    test_screen_menu_shader_rows();
    test_screen_menu_shader_steps();
    test_screen_menu_shader_list();
@@ -17300,6 +17499,7 @@ int main(int argc, char **argv)
    test_screen_rows_companion_pump();
 #endif
    test_screen_menu_follows_published();
+   test_screen_menu_rows_offer_values();
    test_window_menu_one_place();
    test_blank_unused_strings();
    test_blank_unused_hotkey();
