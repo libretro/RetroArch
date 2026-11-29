@@ -1244,11 +1244,23 @@ static void xmb_draw_icon(
          0.0f, 0.0f, 0.0f, 0.0f,
          0.0f, 0.0f, 0.0f, 0.0f,
       };
-      gfx_display_set_alpha(shadow_color, color[3] * GFX_SHADOW_ALPHA * 0.18f);
 
-      coords.color      = shadow_color;
-      draw.pos          = VIDEO_POS_PACK(VIDEO_PX(x),
-            VIDEO_PX(height - y + shadow_offset));
+      if (plastic)
+      {
+         gfx_display_set_alpha(shadow_color, color[3] * GFX_SHADOW_ALPHA * 0.18f);
+
+         coords.color      = shadow_color;
+         draw.pos          = VIDEO_POS_PACK(VIDEO_PX(x),
+               VIDEO_PX(height - y + shadow_offset));
+      }
+      else
+      {
+         gfx_display_set_alpha(shadow_color, color[3] * GFX_SHADOW_ALPHA);
+
+         coords.color      = shadow_color;
+         draw.pos          = VIDEO_POS_PACK(VIDEO_PX(x + shadow_offset),
+               VIDEO_PX(height - y - shadow_offset));
+      }
 
 #if defined(VITA) || defined(WIIU) || defined(__PS3__)
       if (scale_factor < 1)
