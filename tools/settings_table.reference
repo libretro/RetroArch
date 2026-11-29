@@ -358,6 +358,7 @@ bool	settings_show_logging	1	1
 bool	settings_show_file_browser	1	1
 bool	settings_show_frame_throttle	1	1
 bool	settings_show_recording	1	1
+bool	settings_show_camera	1	1
 bool	settings_show_onscreen_display	1	1
 bool	settings_show_user_interface	1	1
 bool	settings_show_ai_service	1	1
@@ -1112,6 +1113,7 @@ bool	settings_show_logging	1	1
 bool	settings_show_file_browser	1	1
 bool	settings_show_frame_throttle	1	1
 bool	settings_show_recording	1	1
+bool	settings_show_camera	1	1
 bool	settings_show_onscreen_display	1	1
 bool	settings_show_user_interface	1	1
 bool	settings_show_ai_service	1	1
@@ -1865,6 +1867,7 @@ bool	settings_show_logging	1	1
 bool	settings_show_file_browser	1	1
 bool	settings_show_frame_throttle	1	1
 bool	settings_show_recording	1	1
+bool	settings_show_camera	1	1
 bool	settings_show_onscreen_display	1	1
 bool	settings_show_user_interface	1	1
 bool	settings_show_ai_service	1	1

@@ -1031,6 +1031,7 @@ typedef struct settings
       bool settings_show_file_browser;
       bool settings_show_frame_throttle;
       bool settings_show_recording;
+      bool settings_show_camera;
       bool settings_show_onscreen_display;
       bool settings_show_user_interface;
       bool settings_show_ai_service;

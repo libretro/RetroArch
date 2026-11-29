@@ -64,6 +64,11 @@ S_BOOL(settings_show_recording, SETTINGS_SHOW_RECORDING,
       DEFAULT_SETTINGS_SHOW_RECORDING, SD_FLAG_NONE, 0, 0,
       "Show 'Recording'",
       "Show 'Recording' settings.")
+S_BOOL(settings_show_camera, SETTINGS_SHOW_CAMERA,
+      "settings_show_camera",
+      DEFAULT_SETTINGS_SHOW_CAMERA, SD_FLAG_NONE, 0, 0,
+      "Show 'Camera'",
+      "Show 'Camera' settings.")
 S_BOOL(settings_show_onscreen_display, SETTINGS_SHOW_ONSCREEN_DISPLAY,
       "settings_show_onscreen_display",
       DEFAULT_SETTINGS_SHOW_ONSCREEN_DISPLAY, SD_FLAG_NONE, 0, 0,
