@@ -7880,17 +7880,17 @@ OZONE_NOINLINE static void ozone_draw_osk(
    const char *text               = str;
    unsigned text_color            = 0xffffffff;
    float ozone_osk_backdrop[16] = {
-      0.15, 0.15, 0.15, 0.25,
-      0.15, 0.15, 0.15, 0.25,
-      0.15, 0.15, 0.15, 0.25,
-      0.15, 0.15, 0.15, 0.25,
+      0.10, 0.10, 0.10, 1.00,
+      0.10, 0.10, 0.10, 1.00,
+      0.10, 0.10, 0.10, 1.00,
+      0.10, 0.10, 0.10, 1.00,
    };
    unsigned i                     = 0;
    static retro_time_t last_time  = 0;
    unsigned list_size             = 0;
    float scale_factor             = ozone->last_scale_factor;
-   unsigned margin                = 75 * scale_factor;
-   unsigned padding               = 10 * scale_factor;
+   unsigned margin                = 100 * scale_factor;
+   unsigned padding               = 20 * scale_factor;
    unsigned bottom_end            = video_height / 2;
    unsigned y_offset              = 0;
    bool draw_placeholder          = !str || !*str;

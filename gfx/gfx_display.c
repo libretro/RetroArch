@@ -1886,10 +1886,10 @@ void gfx_display_draw_keyboard(
       1.00f, 1.00f, 1.00f, 1.00f,
    };
    static const float osk_dark[16] =  {
-      0.00f, 0.00f, 0.00f, 0.85f,
-      0.00f, 0.00f, 0.00f, 0.85f,
-      0.00f, 0.00f, 0.00f, 0.85f,
-      0.00f, 0.00f, 0.00f, 0.85f,
+      0.00f, 0.00f, 0.00f, 1.00f,
+      0.00f, 0.00f, 0.00f, 1.00f,
+      0.00f, 0.00f, 0.00f, 1.00f,
+      0.00f, 0.00f, 0.00f, 1.00f,
    };
 
    /* A native keyboard panel is already covering the screen; drawing
