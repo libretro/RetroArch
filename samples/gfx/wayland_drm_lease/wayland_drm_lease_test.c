@@ -457,6 +457,23 @@ static void wlr_mgr_bind(struct wl_client *client, void *data,
 static bool out_offer;  /* a wl_output global */
 static bool xdg_offer;  /* ...and an xdg-output manager for it */
 
+/* Two outputs as a desktop of two monitors has them: the first as
+ * above, the second a 1920x1080 panel at 1x running 50 Hz */
+typedef struct
+{
+   const char *name;
+   int mode_w, mode_h, mhz, mm_w, mm_h, logical_w, logical_h;
+} test_output_t;
+static const test_output_t test_outputs[2] = {
+   { "DP-1",     OUT_MODE_W, OUT_MODE_H, 60000, 597, 336,
+                 OUT_LOGICAL_W, OUT_LOGICAL_H },
+   { "HDMI-A-1", 1920,       1080,       50000, 527, 296, 1920, 1080 }
+};
+static bool two_outputs;           /* offer test_outputs[1] as well */
+static int  remove_second_after;   /* ms; 0: never */
+static struct wl_global *second_global;
+static struct wl_event_source *remove_timer;
+
 static void out_handle_release(struct wl_client *client,
       struct wl_resource *resource)
 {
@@ -470,17 +487,21 @@ static const struct wl_output_interface out_impl = {
 static void out_bind(struct wl_client *client, void *data,
       uint32_t version, uint32_t id)
 {
+   const test_output_t *t  = data ? (const test_output_t*)data
+                                  : &test_outputs[0];
    struct wl_resource *out = wl_resource_create(client,
          &wl_output_interface, version, id);
    if (!out)
       return;
-   wl_resource_set_implementation(out, &out_impl, NULL, NULL);
-   wl_output_send_geometry(out, 0, 0, 597, 336,
+   wl_resource_set_implementation(out, &out_impl, (void*)t, NULL);
+   wl_output_send_geometry(out, 0, 0, t->mm_w, t->mm_h,
          WL_OUTPUT_SUBPIXEL_UNKNOWN, "Test", "Panel",
          WL_OUTPUT_TRANSFORM_NORMAL);
    wl_output_send_mode(out,
          WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
-         OUT_MODE_W, OUT_MODE_H, 60000);
+         t->mode_w, t->mode_h, t->mhz);
+   if (version >= 4)
+      wl_output_send_name(out, t->name);
    if (version >= 2)
    {
       wl_output_send_scale(out, 2);
@@ -503,13 +524,17 @@ static void xdg_mgr_get_output(struct wl_client *client,
       struct wl_resource *output)
 {
    int version = wl_resource_get_version(resource);
+   const test_output_t *t = (const test_output_t*)
+      wl_resource_get_user_data(output);
    struct wl_resource *xo = wl_resource_create(client,
          &zxdg_output_v1_interface, version, id);
    if (!xo)
       return;
+   if (!t)
+      t = &test_outputs[0];
    wl_resource_set_implementation(xo, &xdg_out_impl, NULL, NULL);
    zxdg_output_v1_send_logical_position(xo, 0, 0);
-   zxdg_output_v1_send_logical_size(xo, OUT_LOGICAL_W, OUT_LOGICAL_H);
+   zxdg_output_v1_send_logical_size(xo, t->logical_w, t->logical_h);
    /* From version 3 wl_output.done ends the batch, not xdg_output's */
    if (version < 3)
       zxdg_output_v1_send_done(xo);
@@ -529,6 +554,15 @@ static void xdg_mgr_bind(struct wl_client *client, void *data,
          &zxdg_output_manager_v1_interface, version, id);
    if (mgr)
       wl_resource_set_implementation(mgr, &xdg_mgr_impl, NULL, NULL);
+}
+
+/* The second monitor unplugged */
+static int remove_second(void *data)
+{
+   if (second_global)
+      wl_global_destroy(second_global);
+   second_global = NULL;
+   return 0;
 }
 
 static void *comp_thread(void *arg)
@@ -557,8 +591,20 @@ static bool comp_start(int nconn, bool offer_global)
             &zwlr_output_manager_v1_interface, 4, NULL, wlr_mgr_bind))
       return false;
    if (out_offer && !wl_global_create(comp.dpy,
-            &wl_output_interface, 4, NULL, out_bind))
+            &wl_output_interface, 4, (void*)&test_outputs[0], out_bind))
       return false;
+   second_global = NULL;
+   remove_timer  = NULL;
+   if (two_outputs && !(second_global = wl_global_create(comp.dpy,
+            &wl_output_interface, 4, (void*)&test_outputs[1], out_bind)))
+      return false;
+   if (two_outputs && remove_second_after > 0)
+   {
+      if (!(remove_timer = wl_event_loop_add_timer(
+                  wl_display_get_event_loop(comp.dpy), remove_second, NULL)))
+         return false;
+      wl_event_source_timer_update(remove_timer, remove_second_after);
+   }
    if (xdg_offer && !wl_global_create(comp.dpy,
             &zxdg_output_manager_v1_interface, 3, NULL, xdg_mgr_bind))
       return false;
@@ -611,6 +657,9 @@ static void finish(void *serv)
    pthread_join(comp_tid, NULL);
    if (comp.wlr_timer)
       wl_event_source_remove(comp.wlr_timer);
+   if (remove_timer)
+      wl_event_source_remove(remove_timer);
+   remove_timer = NULL;
    /* A client whose hangup the loop had not read yet is still listed */
    wl_display_destroy_clients(comp.dpy);
    wl_display_destroy(comp.dpy);
@@ -904,6 +953,99 @@ static void test_wlr_window_head(void)
    wlr_offer = WLR_NONE;
 }
 
+/* ---- the window's output among several ---- */
+
+static bool metric_is(void *serv, enum display_metric_types type, float want)
+{
+   float v = 0.0f;
+   return dispserv_wl.get_metrics(serv, type, &v) && v == want;
+}
+
+/* Metrics, the refresh rate and the output size are the output the
+ * window is on, not the first bound; with none told, one not listed,
+ * or the window's monitor unplugged, the first's */
+static void test_window_output_metrics(void)
+{
+   void *serv;
+   unsigned dims = 0;
+   int i;
+   bool fell_back = false;
+
+   printf("\n-- two outputs, the window on the second --\n");
+   log_count           = 0;
+   out_offer           = true;
+   xdg_offer           = true;
+   two_outputs         = true;
+   remove_second_after = 400;
+   if (!comp_start(0, false))
+   {
+      printf("[FAIL] could not start the test compositor\n");
+      exit(1);
+   }
+   comp_running = false;
+   wl_event_loop_add_idle(wl_display_get_event_loop(comp.dpy),
+         comp_mark_running, NULL);
+   pthread_create(&comp_tid, NULL, comp_thread, NULL);
+   while (!__atomic_load_n(&comp_running, __ATOMIC_ACQUIRE))
+      usleep(1000);
+
+   serv = dispserv_wl.init();
+   check("the display server came up", serv != NULL);
+   if (!serv)
+      exit(1);
+
+   gfx_ctx_wl_window_connector_set(0);
+   check("no window output: the first's pixel width",
+         metric_is(serv, DISPLAY_METRIC_PIXEL_WIDTH, 2560.0f));
+   check("no window output: the first's logical width",
+         metric_is(serv, DISPLAY_METRIC_LOGICAL_WIDTH, OUT_LOGICAL_W));
+
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("HDMI-A-1"));
+   check("on HDMI-A-1: its pixel size",
+            metric_is(serv, DISPLAY_METRIC_PIXEL_WIDTH,  1920.0f)
+         && metric_is(serv, DISPLAY_METRIC_PIXEL_HEIGHT, 1080.0f));
+   check("on HDMI-A-1: its physical size",
+            metric_is(serv, DISPLAY_METRIC_MM_WIDTH,  527.0f)
+         && metric_is(serv, DISPLAY_METRIC_MM_HEIGHT, 296.0f));
+   check("on HDMI-A-1: its logical size",
+            metric_is(serv, DISPLAY_METRIC_LOGICAL_WIDTH,  1920.0f)
+         && metric_is(serv, DISPLAY_METRIC_LOGICAL_HEIGHT, 1080.0f));
+   check("on HDMI-A-1: its refresh rate",
+         dispserv_wl.get_refresh_rate(serv) == 50.0f);
+   dispserv_wl.get_video_output_size(serv, &dims, NULL, 0);
+   check("on HDMI-A-1: its output size",
+         dims == VIDEO_SCALE_PACK(1920, 1080));
+
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("DP-1"));
+   check("back on DP-1: its pixel width and rate",
+            metric_is(serv, DISPLAY_METRIC_PIXEL_WIDTH, 2560.0f)
+         && dispserv_wl.get_refresh_rate(serv) == 60.0f);
+
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("DP-9"));
+   check("on an output not listed: the first's",
+         metric_is(serv, DISPLAY_METRIC_PIXEL_WIDTH, 2560.0f));
+
+   /* The window's monitor goes away: the first's, and nothing read
+    * from what was released */
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("HDMI-A-1"));
+   for (i = 0; i < 300 && !fell_back; i++)
+   {
+      fell_back = metric_is(serv, DISPLAY_METRIC_PIXEL_WIDTH, 2560.0f);
+      if (!fell_back)
+         usleep(10000);
+   }
+   check("HDMI-A-1 unplugged: the first's again", fell_back);
+   check("and the refresh rate follows",
+         dispserv_wl.get_refresh_rate(serv) == 60.0f);
+   gfx_ctx_wl_window_connector_set(0);
+
+   finish(serv);
+   out_offer           = false;
+   xdg_offer           = false;
+   two_outputs         = false;
+   remove_second_after = 0;
+}
+
 /* ---- the output's logical size ---- */
 
 static void logical_case(const char *title, bool offer_xdg,
@@ -1011,6 +1153,9 @@ static void lease_comp_stop(void)
    pthread_join(comp_tid, NULL);
    if (comp.wlr_timer)
       wl_event_source_remove(comp.wlr_timer);
+   if (remove_timer)
+      wl_event_source_remove(remove_timer);
+   remove_timer = NULL;
    /* A client whose hangup the loop had not read yet is still listed */
    wl_display_destroy_clients(comp.dpy);
    wl_display_destroy(comp.dpy);
@@ -1175,6 +1320,7 @@ int main(int argc, char **argv)
    test_wlr_heads_later();
    test_wlr_no_heads();
    test_wlr_window_head();
+   test_window_output_metrics();
 
    test_logical_size();
    test_logical_size_with_management();

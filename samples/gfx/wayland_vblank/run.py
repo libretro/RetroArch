@@ -49,8 +49,8 @@ for fn in ('static void *wl_display_server_get_resolution_list(',
            'static bool wl_display_server_set_resolution(',
            'static int wl_display_server_get_edid('):
     body = block(serv, fn)
-    assert 'wl_display_server_target(serv->name,' in body, fn
-    assert 'serv->name[0] ? serv->name' not in body, fn
+    assert 'wl_display_server_target(' in body, fn
+    assert 'serv->name' not in body, fn
 
 with tempfile.TemporaryDirectory(prefix='wl-vblank-') as tmp:
     tmp = Path(tmp)

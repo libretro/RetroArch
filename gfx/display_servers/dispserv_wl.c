@@ -54,33 +54,49 @@
 #define WL_DISPSERV_OUTPUT_WAITS        5
 #define WL_DISPSERV_OUTPUT_WAIT_MS      20
 
+unsigned gfx_ctx_wl_connector_code(const char *name);
+
+/* Outputs this server keeps a description of; more than this many at
+ * once and the later ones go undescribed */
+#define WL_DISPSERV_MAX_OUTPUTS         8
+
+/* One wl_output and what it has said about itself */
 typedef struct
 {
-   struct wl_display    *dpy;
-   struct wl_registry   *registry;
-   struct wl_output     *output;
+   struct wl_output       *output;   /* NULL: the slot is free */
+   struct zxdg_output_v1  *xdg_output;
+   uint32_t global;                  /* its registry name */
+   uint32_t seq;                     /* bind order: lowest is first */
+   unsigned connector;               /* gfx_ctx_wl_connector_code(name) */
    int      width;
    int      height;
-   int      physical_width;   /* mm */
-   int      physical_height;  /* mm */
-   int      refresh;          /* mHz */
-   bool     have_mode;
-   bool     have_geometry;
+   int      physical_width;          /* mm */
+   int      physical_height;         /* mm */
+   int      refresh;                 /* mHz */
    /* The output's size after the compositor's scale */
-   struct zxdg_output_manager_v1 *xdg_output_manager;
-   struct zxdg_output_v1         *xdg_output;
    int      logical_width;
    int      logical_height;
-   bool     have_logical;
    /* wl_output v4 name: the DRM connector ("HDMI-A-1"), which is the
     * sysfs node the EDID lives under; Wayland itself has no
     * protocol for the EDID */
    char     name[32];
-   bool     lease_reported;
+   bool     have_mode;
+   bool     have_geometry;
+   bool     have_logical;
+} wl_dispserv_output_t;
+
+typedef struct
+{
+   struct wl_display    *dpy;
+   struct wl_registry   *registry;
+   struct zxdg_output_manager_v1 *xdg_output_manager;
    /* KWin's outputs and their modes, where the compositor is KWin */
    kwin_outputs_t kwin;
    /* wlroots compositors' heads and modes (sway, Hyprland, river) */
    wlr_outputs_t  wlr;
+   wl_dispserv_output_t outputs[WL_DISPSERV_MAX_OUTPUTS];
+   uint32_t next_seq;
+   bool     lease_reported;
 } dispserv_wl_t;
 
 /* wl_output listener callbacks */
@@ -92,10 +108,10 @@ static void output_handle_geometry(void *data,
       const char *make, const char *model,
       int32_t transform)
 {
-   dispserv_wl_t *serv  = (dispserv_wl_t*)data;
-   serv->physical_width  = physical_width;
-   serv->physical_height = physical_height;
-   serv->have_geometry   = true;
+   wl_dispserv_output_t *o = (wl_dispserv_output_t*)data;
+   o->physical_width       = physical_width;
+   o->physical_height      = physical_height;
+   o->have_geometry        = true;
 }
 
 static void output_handle_mode(void *data,
@@ -104,14 +120,14 @@ static void output_handle_mode(void *data,
       int32_t width, int32_t height,
       int32_t refresh)
 {
-   dispserv_wl_t *serv = (dispserv_wl_t*)data;
+   wl_dispserv_output_t *o = (wl_dispserv_output_t*)data;
    /* Only use the current/preferred mode */
    if (flags & WL_OUTPUT_MODE_CURRENT)
    {
-      serv->width     = width;
-      serv->height    = height;
-      serv->refresh   = refresh;
-      serv->have_mode = true;
+      o->width     = width;
+      o->height    = height;
+      o->refresh   = refresh;
+      o->have_mode = true;
    }
 }
 
@@ -124,8 +140,9 @@ static void output_handle_scale(void *data,
 static void output_handle_name(void *data,
       struct wl_output *output, const char *name)
 {
-   dispserv_wl_t *serv = (dispserv_wl_t*)data;
-   strlcpy(serv->name, name ? name : "", sizeof(serv->name));
+   wl_dispserv_output_t *o = (wl_dispserv_output_t*)data;
+   strlcpy(o->name, name ? name : "", sizeof(o->name));
+   o->connector = gfx_ctx_wl_connector_code(o->name);
 }
 static void output_handle_description(void *data,
       struct wl_output *output, const char *description) { }
@@ -148,10 +165,10 @@ static void xdg_output_handle_logical_position(void *data,
 static void xdg_output_handle_logical_size(void *data,
       struct zxdg_output_v1 *xdg_output, int32_t width, int32_t height)
 {
-   dispserv_wl_t *serv  = (dispserv_wl_t*)data;
-   serv->logical_width  = width;
-   serv->logical_height = height;
-   serv->have_logical   = width > 0 && height > 0;
+   wl_dispserv_output_t *o = (wl_dispserv_output_t*)data;
+   o->logical_width        = width;
+   o->logical_height       = height;
+   o->have_logical         = width > 0 && height > 0;
 }
 
 static void xdg_output_handle_done(void *data,
@@ -169,16 +186,39 @@ static const struct zxdg_output_v1_listener xdg_output_listener = {
    xdg_output_handle_description,
 };
 
-/* The registry may announce the manager and the output in either order */
-static void wl_display_server_get_xdg_output(dispserv_wl_t *serv)
+/* The registry may announce the manager and the outputs in any order */
+static void wl_display_server_get_xdg_outputs(dispserv_wl_t *serv)
 {
-   if (!serv->xdg_output && serv->xdg_output_manager && serv->output)
+   unsigned i;
+   if (!serv->xdg_output_manager)
+      return;
+   for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
    {
-      serv->xdg_output = zxdg_output_manager_v1_get_xdg_output(
-            serv->xdg_output_manager, serv->output);
-      zxdg_output_v1_add_listener(serv->xdg_output,
-            &xdg_output_listener, serv);
+      wl_dispserv_output_t *o = &serv->outputs[i];
+      if (o->output && !o->xdg_output)
+      {
+         o->xdg_output = zxdg_output_manager_v1_get_xdg_output(
+               serv->xdg_output_manager, o->output);
+         zxdg_output_v1_add_listener(o->xdg_output,
+               &xdg_output_listener, o);
+      }
    }
+}
+
+static void wl_dispserv_output_release(wl_dispserv_output_t *o)
+{
+   if (o->xdg_output)
+      zxdg_output_v1_destroy(o->xdg_output);
+   if (o->output)
+   {
+#ifdef WL_OUTPUT_RELEASE_SINCE_VERSION
+      if (wl_output_get_version(o->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+         wl_output_release(o->output);
+      else
+#endif
+         wl_output_destroy(o->output);
+   }
+   memset(o, 0, sizeof(*o));
 }
 
 /* wl_registry listener */
@@ -194,19 +234,27 @@ static void registry_handle_global(void *data,
    if (wlr_outputs_bind(&serv->wlr, registry, name, interface, version))
       return;
 
-   /* Bind to the first wl_output we find */
-   if (!serv->output && strcmp(interface, "wl_output") == 0)
+   if (strcmp(interface, "wl_output") == 0)
    {
+      unsigned i;
       uint32_t want = 2;
+      wl_dispserv_output_t *o = NULL;
+      for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS && !o; i++)
+         if (!serv->outputs[i].output)
+            o = &serv->outputs[i];
+      if (!o)
+         return;
 #ifdef WL_OUTPUT_NAME_SINCE_VERSION
       /* v4 adds the name event; take it when the compositor has it */
       if (version >= WL_OUTPUT_NAME_SINCE_VERSION)
          want = WL_OUTPUT_NAME_SINCE_VERSION;
 #endif
-      serv->output = (struct wl_output*)
+      o->global = name;
+      o->seq    = ++serv->next_seq;
+      o->output = (struct wl_output*)
          wl_registry_bind(registry, name, &wl_output_interface, want);
-      wl_output_add_listener(serv->output, &output_listener, serv);
-      wl_display_server_get_xdg_output(serv);
+      wl_output_add_listener(o->output, &output_listener, o);
+      wl_display_server_get_xdg_outputs(serv);
    }
    else if (!serv->xdg_output_manager
          && strcmp(interface, zxdg_output_manager_v1_interface.name) == 0)
@@ -214,12 +262,21 @@ static void registry_handle_global(void *data,
       serv->xdg_output_manager = (struct zxdg_output_manager_v1*)
          wl_registry_bind(registry, name,
                &zxdg_output_manager_v1_interface, MIN(version, 3));
-      wl_display_server_get_xdg_output(serv);
+      wl_display_server_get_xdg_outputs(serv);
    }
 }
 
+/* An output unplugged: its slot is freed, and the first bound of
+ * those left is the fallback from then on */
 static void registry_handle_global_remove(void *data,
-      struct wl_registry *registry, uint32_t name) { }
+      struct wl_registry *registry, uint32_t name)
+{
+   unsigned i;
+   dispserv_wl_t *serv = (dispserv_wl_t*)data;
+   for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
+      if (serv->outputs[i].output && serv->outputs[i].global == name)
+         wl_dispserv_output_release(&serv->outputs[i]);
+}
 
 static const struct wl_registry_listener registry_listener = {
    registry_handle_global,
@@ -281,10 +338,20 @@ void wl_display_server_report_lease(void *data)
 #endif
 }
 
+/* Whether every output given an xdg-output has had its logical size */
+static bool wl_display_server_logical_ready(const dispserv_wl_t *serv)
+{
+   unsigned i;
+   for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
+      if (serv->outputs[i].xdg_output && !serv->outputs[i].have_logical)
+         return false;
+   return true;
+}
+
 static bool wl_display_server_outputs_ready(const dispserv_wl_t *serv)
 {
    return (kwin_outputs_ready(&serv->kwin) || wlr_outputs_ready(&serv->wlr))
-      && (!serv->xdg_output || serv->have_logical);
+      && wl_display_server_logical_ready(serv);
 }
 
 /* Has KWin's or wlroots' output management describe its outputs before
@@ -299,7 +366,7 @@ static void wl_display_server_wait_outputs(dispserv_wl_t *serv)
    if (!serv->kwin.management && !serv->wlr.manager)
    {
       /* xdg-output's sizes come with the bound objects' state */
-      if (serv->xdg_output)
+      if (!wl_display_server_logical_ready(serv))
          wl_display_roundtrip(serv->dpy);
       return;
    }
@@ -370,8 +437,6 @@ static void *wl_display_server_init(void)
 
    return serv;
 }
-
-unsigned gfx_ctx_wl_connector_code(const char *name);
 
 /* The kinds of connector by DRM_MODE_CONNECTOR_* value, as the
  * kernel names them */
@@ -487,6 +552,7 @@ static unsigned wl_display_server_wait_vblank(void *data, unsigned seen,
 
 static void wl_display_server_destroy(void *data)
 {
+   unsigned i;
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    if (!serv)
       return;
@@ -495,24 +561,44 @@ static void wl_display_server_destroy(void *data)
 #endif
    kwin_outputs_destroy(&serv->kwin);
    wlr_outputs_destroy(&serv->wlr);
-   if (serv->xdg_output)
-      zxdg_output_v1_destroy(serv->xdg_output);
+   for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
+      wl_dispserv_output_release(&serv->outputs[i]);
    if (serv->xdg_output_manager)
       zxdg_output_manager_v1_destroy(serv->xdg_output_manager);
-   if (serv->output)
-   {
-#ifdef WL_OUTPUT_RELEASE_SINCE_VERSION
-      if (wl_output_get_version(serv->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
-         wl_output_release(serv->output);
-      else
-#endif
-         wl_output_destroy(serv->output);
-   }
    if (serv->registry)
       wl_registry_destroy(serv->registry);
    if (serv->dpy)
       wl_display_disconnect(serv->dpy);
    free(serv);
+}
+
+/* The output first bound of those still there, or NULL */
+static const wl_dispserv_output_t *wl_display_server_first(
+      const dispserv_wl_t *serv)
+{
+   unsigned i;
+   const wl_dispserv_output_t *first = NULL;
+   for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
+   {
+      const wl_dispserv_output_t *o = &serv->outputs[i];
+      if (o->output && (!first || o->seq < first->seq))
+         first = o;
+   }
+   return first;
+}
+
+/* The output the window is on, as the context tells it by connector;
+ * else the first bound; NULL with none */
+static const wl_dispserv_output_t *wl_display_server_window_output(
+      const dispserv_wl_t *serv)
+{
+   unsigned i;
+   unsigned code = gfx_ctx_wl_window_connector();
+   if (code)
+      for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
+         if (serv->outputs[i].output && serv->outputs[i].connector == code)
+            return &serv->outputs[i];
+   return wl_display_server_first(serv);
 }
 
 /* The connector of the output the window is on, else first's (the
@@ -523,6 +609,13 @@ static const char *wl_display_server_target(const char *first,
    if (wl_connector_name(gfx_ctx_wl_window_connector(), s, len))
       return s;
    return (first && *first) ? first : NULL;
+}
+
+/* The name of the output first bound, "" with none */
+static const char *wl_display_server_first_name(const dispserv_wl_t *serv)
+{
+   const wl_dispserv_output_t *o = wl_display_server_first(serv);
+   return o ? o->name : "";
 }
 
 #ifdef RARCH_HAVE_MUTTER_DC
@@ -552,7 +645,8 @@ static void *wl_display_server_get_resolution_list(void *data,
    *len = 0;
    if (!serv)
       return NULL;
-   connector = wl_display_server_target(serv->name, target, sizeof(target));
+   connector = wl_display_server_target(wl_display_server_first_name(serv),
+            target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
    {
@@ -584,7 +678,8 @@ static bool wl_display_server_has_refresh_rate(void *data,
 
    if (!serv)
       return false;
-   connector = wl_display_server_target(serv->name, target, sizeof(target));
+   connector = wl_display_server_target(wl_display_server_first_name(serv),
+            target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
    {
@@ -611,7 +706,8 @@ static bool wl_display_server_set_resolution(void *data,
 
    if (!serv)
       return false;
-   connector = wl_display_server_target(serv->name, target, sizeof(target));
+   connector = wl_display_server_target(wl_display_server_first_name(serv),
+            target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
    {
@@ -653,73 +749,77 @@ static uint32_t wl_display_server_get_flags(void *data)
 }
 
 
+/* The rest answer for the output the window is on, else the first */
 static float wl_display_server_get_refresh_rate(void *data)
 {
+   const wl_dispserv_output_t *o;
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    wl_display_server_pump((dispserv_wl_t*)data);
-   if (!serv || !serv->have_mode || serv->refresh <= 0)
+   if (     !serv || !(o = wl_display_server_window_output(serv))
+         || !o->have_mode || o->refresh <= 0)
       return 0.0f;
-   return (float)serv->refresh / 1000.0f;
+   return (float)o->refresh / 1000.0f;
 }
 
 static void wl_display_server_get_video_output_size(void *data,
       unsigned *dims, char *s, size_t len)
 {
+   const wl_dispserv_output_t *o;
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    wl_display_server_pump((dispserv_wl_t*)data);
-   if (!serv || !serv->have_mode)
+   if (     !serv || !(o = wl_display_server_window_output(serv))
+         || !o->have_mode)
       return;
    if (dims)
-      *dims = VIDEO_SCALE_PACK(serv->width, serv->height);
+      *dims = VIDEO_SCALE_PACK(o->width, o->height);
 }
 
 static bool wl_display_server_get_metrics(void *data,
       enum display_metric_types type, float *value)
 {
+   const wl_dispserv_output_t *o;
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    wl_display_server_pump((dispserv_wl_t*)data);
 
-   if (!serv || !value)
+   if (!serv || !value || !(o = wl_display_server_window_output(serv)))
       return false;
 
    switch (type)
    {
       case DISPLAY_METRIC_MM_WIDTH:
-         if (!serv->have_geometry)
+         if (!o->have_geometry)
             return false;
-         *value = (float)serv->physical_width;
+         *value = (float)o->physical_width;
          break;
       case DISPLAY_METRIC_MM_HEIGHT:
-         if (!serv->have_geometry)
+         if (!o->have_geometry)
             return false;
-         *value = (float)serv->physical_height;
+         *value = (float)o->physical_height;
          break;
       case DISPLAY_METRIC_DPI:
-         if (!serv->have_mode || !serv->have_geometry
-               || serv->physical_width <= 0)
+         if (!o->have_mode || !o->have_geometry || o->physical_width <= 0)
             return false;
-         *value = (float)serv->width * 25.4f
-               / (float)serv->physical_width;
+         *value = (float)o->width * 25.4f / (float)o->physical_width;
          break;
       case DISPLAY_METRIC_PIXEL_WIDTH:
-         if (!serv->have_mode)
+         if (!o->have_mode)
             return false;
-         *value = (float)serv->width;
+         *value = (float)o->width;
          break;
       case DISPLAY_METRIC_PIXEL_HEIGHT:
-         if (!serv->have_mode)
+         if (!o->have_mode)
             return false;
-         *value = (float)serv->height;
+         *value = (float)o->height;
          break;
       case DISPLAY_METRIC_LOGICAL_WIDTH:
-         if (!serv->have_logical)
+         if (!o->have_logical)
             return false;
-         *value = (float)serv->logical_width;
+         *value = (float)o->logical_width;
          break;
       case DISPLAY_METRIC_LOGICAL_HEIGHT:
-         if (!serv->have_logical)
+         if (!o->have_logical)
             return false;
-         *value = (float)serv->logical_height;
+         *value = (float)o->logical_height;
          break;
       case DISPLAY_METRIC_NONE:
       default:
@@ -738,7 +838,8 @@ static int wl_display_server_get_edid(void *data, uint8_t *out, size_t max)
    char target[32];
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    const char *name    = serv
-      ? wl_display_server_target(serv->name, target, sizeof(target))
+      ? wl_display_server_target(wl_display_server_first_name(serv),
+            target, sizeof(target))
       : NULL;
    int n               = edid_sysfs_read(name, out, max);
    wl_display_server_pump((dispserv_wl_t*)data);
