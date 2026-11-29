@@ -371,6 +371,70 @@ static void *wl_display_server_init(void)
    return serv;
 }
 
+unsigned gfx_ctx_wl_connector_code(const char *name);
+
+/* The kinds of connector by DRM_MODE_CONNECTOR_* value, as the
+ * kernel names them */
+static const char *const wl_connector_kinds[] = {
+   "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO",
+   "LVDS", "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP",
+   "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB"
+};
+
+unsigned gfx_ctx_wl_connector_code(const char *name)
+{
+   unsigned i;
+   unsigned number    = 0;
+   const char *dash   = name ? strrchr(name, '-') : NULL;
+   const char *digit  = dash ? dash + 1 : NULL;
+   size_t kind_len    = dash ? (size_t)(dash - name) : 0;
+   if (!kind_len || !*digit)
+      return 0;
+   for (; *digit; digit++)
+   {
+      if (*digit < '0' || *digit > '9' || number > 6553)
+         return 0;
+      number = number * 10 + (unsigned)(*digit - '0');
+   }
+   if (!number)
+      return 0;
+   for (i = 1; i < ARRAY_SIZE(wl_connector_kinds); i++)
+      if (     strlen(wl_connector_kinds[i]) == kind_len
+            && !memcmp(wl_connector_kinds[i], name, kind_len))
+         return (i << 16) | number;
+   /* either kind of HDMI: DRM_VBLANK_CONNECTOR_HDMI */
+   if (kind_len == 4 && !memcmp(name, "HDMI", 4))
+      return (0xffu << 16) | number;
+   return 0;
+}
+
+/* The name a connector code was made from, into s */
+static bool wl_connector_name(unsigned code, char *s, size_t len)
+{
+   char digits[8];
+   size_t n, d     = sizeof(digits);
+   unsigned kind   = code >> 16;
+   unsigned number = code & 0xffffu;
+   if (!number || !len)
+      return false;
+   if (kind == 0xffu)
+      n = strlcpy(s, "HDMI", len);
+   else if (kind && kind < ARRAY_SIZE(wl_connector_kinds))
+      n = strlcpy(s, wl_connector_kinds[kind], len);
+   else
+      return false;
+   digits[--d] = '\0';
+   do
+   {
+      digits[--d] = (char)('0' + number % 10);
+      number     /= 10;
+   } while (number);
+   digits[--d] = '-';
+   if (n < len)
+      strlcpy(s + n, digits + d, len - n);
+   return true;
+}
+
 /* The connector of the output the window is on, as the context tells
  * it (input/common/wayland_common.h, whose listeners are named as the
  * ones here are) */
@@ -451,14 +515,14 @@ static void wl_display_server_destroy(void *data)
    free(serv);
 }
 
-/* The output the window is on, else the one first bound */
-static const char *wl_display_server_target_name(
-      const dispserv_wl_t *serv, char *buf, size_t len)
+/* The connector of the output the window is on, else first's (the
+ * output this server bound first), else NULL */
+static const char *wl_display_server_target(const char *first,
+      char *s, size_t len)
 {
-   wayland_window_output_name(buf, len);
-   if (*buf)
-      return buf;
-   return serv->name[0] ? serv->name : NULL;
+   if (wl_connector_name(gfx_ctx_wl_window_connector(), s, len))
+      return s;
+   return (first && *first) ? first : NULL;
 }
 
 #ifdef RARCH_HAVE_MUTTER_DC
@@ -488,7 +552,7 @@ static void *wl_display_server_get_resolution_list(void *data,
    *len = 0;
    if (!serv)
       return NULL;
-   connector = wl_display_server_target_name(serv, target, sizeof(target));
+   connector = wl_display_server_target(serv->name, target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
    {
@@ -519,7 +583,7 @@ static bool wl_display_server_set_resolution(void *data,
 
    if (!serv)
       return false;
-   connector = wl_display_server_target_name(serv, target, sizeof(target));
+   connector = wl_display_server_target(serv->name, target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
    {
@@ -639,14 +703,14 @@ static bool wl_display_server_get_metrics(void *data,
 }
 
 /* No Wayland protocol exposes the EDID; the kernel's sysfs copy for
- * the output's connector name is the only route. Without a name (a
+ * the connector the window is on is the only route. Without a name (a
  * compositor below wl_output v4) the first enabled connector's. */
 static int wl_display_server_get_edid(void *data, uint8_t *out, size_t max)
 {
    char target[32];
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    const char *name    = serv
-      ? wl_display_server_target_name(serv, target, sizeof(target))
+      ? wl_display_server_target(serv->name, target, sizeof(target))
       : NULL;
    int n               = edid_sysfs_read(name, out, max);
    wl_display_server_pump((dispserv_wl_t*)data);

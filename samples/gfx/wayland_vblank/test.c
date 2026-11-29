@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <boolean.h>
+/* strlcpy, which the display server names connectors with */
+#include "libretro-common/compat/compat_strl.c"
 
 typedef long retro_time_t;
 typedef int retro_atomic_int_t;
@@ -104,6 +106,48 @@ int main(void)
    assert(!gfx_ctx_wl_connector_code("dp-1"));
    assert(!gfx_ctx_wl_connector_code("DPX-1"));
 
+   /* ---- a code gives back the name it was made from ---- */
+   {
+      static const char *const names[] = {
+         "DP-1", "DP-12", "HDMI-A-1", "HDMI-B-2", "eDP-1", "DVI-D-1",
+         "Virtual-1", "VGA-1", "USB-3", "HDMI-1", "DP-65535"
+      };
+      char buf[32];
+      size_t i;
+      for (i = 0; i < ARRAY_SIZE(names); i++)
+      {
+         memset(buf, 0, sizeof(buf));
+         assert(wl_connector_name(gfx_ctx_wl_connector_code(names[i]),
+                  buf, sizeof(buf)));
+         assert(!strcmp(buf, names[i]));
+      }
+      assert(!wl_connector_name(0, buf, sizeof(buf)));
+      assert(!wl_connector_name(CODE(10, 0), buf, sizeof(buf)));
+      assert(!wl_connector_name(CODE(0, 1), buf, sizeof(buf)));
+      assert(!wl_connector_name(CODE(21, 1), buf, sizeof(buf)));
+      /* cut to the buffer, never past it */
+      memset(buf, 'x', sizeof(buf));
+      assert(wl_connector_name(CODE(11, 1), buf, 5));
+      assert(!strcmp(buf, "HDMI") && buf[5] == 'x');
+   }
+
+   /* ---- the display server aims at the window's output: modes,
+    * switches and the EDID go there, not to the first output ---- */
+   {
+      char buf[32];
+      gfx_ctx_wl_window_connector_set(CODE(11, 2));
+      assert(!strcmp(wl_display_server_target("DP-1", buf, sizeof(buf)),
+               "HDMI-A-2"));
+      assert(!strcmp(wl_display_server_target("", buf, sizeof(buf)),
+               "HDMI-A-2"));
+      /* the window's output unnamed or unknown: the first one's */
+      gfx_ctx_wl_window_connector_set(0);
+      assert(!strcmp(wl_display_server_target("DP-1", buf, sizeof(buf)),
+               "DP-1"));
+      assert(!wl_display_server_target("", buf, sizeof(buf)));
+      assert(!wl_display_server_target(NULL, buf, sizeof(buf)));
+   }
+
    /* ---- named after the window is on it: told then ---- */
    out.connector    = 0;
    other.connector  = 0;
@@ -167,6 +211,6 @@ int main(void)
    wl_present_feedback_presented(&wl.present, NULL, 0, 5, 800, 16666666,
          0, 9, WP_PRESENTATION_FEEDBACK_KIND_VSYNC);
    assert(!gfx_ctx_wl_present_immediate_common(&wl));
-   puts("PASS Wayland vblank pacing: connector names, the clock's connector and tearing feedback");
+   puts("PASS Wayland vblank pacing: connector names, the clock's connector, the display server's target and tearing feedback");
    return 0;
 }

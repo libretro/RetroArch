@@ -43,15 +43,25 @@ report = block(inputc, 'static void wl_report_window_output(')
 assert 'gfx_ctx_wl_window_connector_set(' in report
 destroy = block(common, 'void gfx_ctx_wl_destroy_resources_common(')
 assert 'gfx_ctx_wl_window_connector_set(0);' in destroy
+# Modes are listed and switched, and the EDID read, for the output the
+# window is on, through the one function that picks it.
+for fn in ('static void *wl_display_server_get_resolution_list(',
+           'static bool wl_display_server_set_resolution(',
+           'static int wl_display_server_get_edid('):
+    body = block(serv, fn)
+    assert 'wl_display_server_target(serv->name,' in body, fn
+    assert 'serv->name[0] ? serv->name' not in body, fn
 
 with tempfile.TemporaryDirectory(prefix='wl-vblank-') as tmp:
     tmp = Path(tmp)
     (tmp / 'shipping.inc').write_text('\n'.join((
-        block(common, 'static const char *const wl_connector_kinds[]'),
+        block(serv, 'static const char *const wl_connector_kinds[]'),
         'static retro_atomic_int_t wl_window_connector;',
-        block(common, 'unsigned gfx_ctx_wl_connector_code('),
+        block(serv, 'unsigned gfx_ctx_wl_connector_code(const char *name)\n{'),
+        block(serv, 'static bool wl_connector_name('),
         block(serv, 'void gfx_ctx_wl_window_connector_set(unsigned code)\n{'),
         block(serv, 'unsigned gfx_ctx_wl_window_connector(void)\n{'),
+        block(serv, 'static const char *wl_display_server_target('),
         block(common, 'bool gfx_ctx_wl_present_immediate_common('),
         block(present, 'static void wl_present_feedback_presented('),
         block(inputc, 'static void wl_output_handle_name('),

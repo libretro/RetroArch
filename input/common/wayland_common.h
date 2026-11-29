@@ -212,7 +212,6 @@ typedef struct output_info
    /* wl_output v4's, e.g. "DP-2"; NULL below it */
    char *name;
 #endif
-   char connector_name[32];
 } output_info_t;
 
 typedef struct display_output

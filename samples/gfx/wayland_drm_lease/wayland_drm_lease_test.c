@@ -121,11 +121,9 @@ LOG_FN(RARCH_WARN)
 LOG_FN(RARCH_ERR)
 LOG_FN(RARCH_DBG)
 
-void wayland_window_output_name(char *s, size_t len)
-{
-   if (len)
-      s[0] = '\0';
-}
+/* dispserv_wl.c's, as the context calls them */
+unsigned gfx_ctx_wl_connector_code(const char *name);
+void gfx_ctx_wl_window_connector_set(unsigned code);
 
 static bool log_saw(const char *needle)
 {
@@ -334,7 +332,9 @@ enum wlr_offer
    WLR_NONE = 0,
    WLR_HEADS_AT_BIND,  /* the head comes with the bind */
    WLR_HEADS_LATER,    /* the bind is answered empty, the head later */
-   WLR_NO_HEADS        /* the bind is answered empty, and stays so */
+   WLR_NO_HEADS,       /* the bind is answered empty, and stays so */
+   WLR_TWO_HEADS       /* two heads with the bind, the second with
+                        * three modes to the first's two */
 };
 
 static enum wlr_offer wlr_offer;
@@ -368,9 +368,10 @@ static const struct zwlr_output_manager_v1_interface wlr_mgr_impl = {
    wlr_mgr_stop
 };
 
-static void wlr_send_head(struct wl_resource *mgr)
+static void wlr_send_named_head(struct wl_resource *mgr,
+      const char *name, int nmodes)
 {
-   static const int32_t mhz[2] = { 60000, 50000 };
+   static const int32_t mhz[3] = { 60000, 50000, 30000 };
    int i;
    struct wl_client   *client = wl_resource_get_client(mgr);
    uint32_t            ver    = wl_resource_get_version(mgr);
@@ -380,8 +381,8 @@ static void wlr_send_head(struct wl_resource *mgr)
 
    wl_resource_set_implementation(head, &wlr_head_impl, NULL, NULL);
    zwlr_output_manager_v1_send_head(mgr, head);
-   zwlr_output_head_v1_send_name(head, "DP-1");
-   for (i = 0; i < 2; i++)
+   zwlr_output_head_v1_send_name(head, name);
+   for (i = 0; i < nmodes; i++)
    {
       struct wl_resource *mode = wl_resource_create(client,
             &zwlr_output_mode_v1_interface, ver, 0);
@@ -394,6 +395,11 @@ static void wlr_send_head(struct wl_resource *mgr)
    }
    zwlr_output_head_v1_send_enabled(head, 1);
    zwlr_output_head_v1_send_current_mode(head, cur);
+}
+
+static void wlr_send_head(struct wl_resource *mgr)
+{
+   wlr_send_named_head(mgr, "DP-1", 2);
 }
 
 static int wlr_heads_later(void *data)
@@ -423,6 +429,11 @@ static void wlr_mgr_bind(struct wl_client *client, void *data,
    comp.wlr_mgr = mgr;
    if (wlr_offer == WLR_HEADS_AT_BIND)
       wlr_send_head(mgr);
+   else if (wlr_offer == WLR_TWO_HEADS)
+   {
+      wlr_send_named_head(mgr, "DP-1", 2);
+      wlr_send_named_head(mgr, "HDMI-A-1", 3);
+   }
    zwlr_output_manager_v1_send_done(mgr, 1);
    /* Later than the client's roundtrips, sooner than its waits end */
    if (wlr_offer == WLR_HEADS_LATER)
@@ -771,6 +782,59 @@ static void test_wlr_no_heads(void)
          WLR_NO_HEADS, false);
 }
 
+/* Modes are listed for the output the window is on, as the context
+ * tells it by connector, not for the first one; with none told, or
+ * one the compositor does not list, for the first */
+static void test_wlr_window_head(void)
+{
+   void *serv;
+   unsigned len_first = 0, len_window = 0, len_back = 0, len_gone = 0;
+   void *list;
+
+   printf("\n-- output management, the window on the second head --\n");
+   log_count = 0;
+   wlr_offer = WLR_TWO_HEADS;
+   if (!comp_start(0, false))
+   {
+      printf("[FAIL] could not start the test compositor\n");
+      exit(1);
+   }
+   comp_running = false;
+   wl_event_loop_add_idle(wl_display_get_event_loop(comp.dpy),
+         comp_mark_running, NULL);
+   pthread_create(&comp_tid, NULL, comp_thread, NULL);
+   while (!__atomic_load_n(&comp_running, __ATOMIC_ACQUIRE))
+      usleep(1000);
+
+   serv = dispserv_wl.init();
+   check("the display server came up", serv != NULL);
+
+   gfx_ctx_wl_window_connector_set(0);
+   list = serv ? dispserv_wl.get_resolution_list(serv, &len_first) : NULL;
+   free(list);
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("HDMI-A-1"));
+   list = serv ? dispserv_wl.get_resolution_list(serv, &len_window) : NULL;
+   free(list);
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("DP-1"));
+   list = serv ? dispserv_wl.get_resolution_list(serv, &len_back) : NULL;
+   free(list);
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("DP-9"));
+   list = serv ? dispserv_wl.get_resolution_list(serv, &len_gone) : NULL;
+   free(list);
+   gfx_ctx_wl_window_connector_set(0);
+
+   check("with no window output, the first head's two modes",
+         len_first == 2);
+   check("with the window on HDMI-A-1, that head's three modes",
+         len_window == 3);
+   check("moved back to DP-1, its two modes", len_back == 2);
+   check("on a connector the compositor does not list, the first's",
+         len_gone == 2);
+
+   finish(serv);
+   wlr_offer = WLR_NONE;
+}
+
 /* ---- the output's logical size ---- */
 
 static void logical_case(const char *title, bool offer_xdg,
@@ -1041,6 +1105,7 @@ int main(int argc, char **argv)
    test_wlr_heads_at_bind();
    test_wlr_heads_later();
    test_wlr_no_heads();
+   test_wlr_window_head();
 
    test_logical_size();
    test_logical_size_with_management();
