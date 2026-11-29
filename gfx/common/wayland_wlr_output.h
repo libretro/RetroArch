@@ -79,6 +79,12 @@ bool wlr_outputs_ready(const wlr_outputs_t *wo);
 video_display_config_t *wlr_outputs_resolution_list(wlr_outputs_t *wo,
       const char *connector, unsigned *len);
 
+/* Whether that head (as for the list) lists a mode of size dims
+ * (packed) at hz, read from its modes in place. False while not
+ * ready. */
+bool wlr_outputs_has_rate(wlr_outputs_t *wo, const char *connector,
+      unsigned dims, float hz);
+
 /* Asks the compositor to switch that head to its listed mode of that
  * size nearest 'hz' (or 'int_hz'); a zero width or height keeps the
  * current one. Every other head is sent as it is, as the protocol

@@ -84,6 +84,12 @@ bool kwin_outputs_ready(const kwin_outputs_t *kw);
 video_display_config_t *kwin_outputs_resolution_list(kwin_outputs_t *kw,
       const char *connector, unsigned *len);
 
+/* Whether that output (as for the list) lists a mode of size dims
+ * (packed) at hz, read from its modes in place. False while not
+ * ready. */
+bool kwin_outputs_has_rate(kwin_outputs_t *kw, const char *connector,
+      unsigned dims, float hz);
+
 /* Asks KWin to switch that output to its listed mode of that size
  * nearest 'hz' (or 'int_hz'); a zero width or height keeps the
  * current one. False for a mode it does not list. */

@@ -66,6 +66,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -782,6 +783,52 @@ static void test_wlr_no_heads(void)
          WLR_NO_HEADS, false);
 }
 
+/* What video_display_server_has_refresh_rate() answers from a built
+ * list, written as it was before servers answered in place */
+static bool list_has_rate(const video_display_config_t *l, unsigned n,
+      unsigned dims, float hz)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+      if (     l[i].dims == dims
+            && (     (double)l[i].refreshrate == floor(hz)
+                  || fabsf(l[i].refreshrate_float - hz) < 0.06f))
+         return true;
+   return false;
+}
+
+/* The display server's in-place answer and the list's agree on the
+ * window's head for every listed size and one unlisted, across
+ * 20-250 Hz in hundredths */
+static bool rate_answers_match(void *serv)
+{
+   unsigned i, n = 0, found = 0;
+   video_display_config_t *l = (video_display_config_t*)
+      dispserv_wl.get_resolution_list(serv, &n);
+   if (!l)
+      return false;
+   for (i = 0; i <= n; i++)
+   {
+      int c;
+      unsigned dims = i < n ? l[i].dims : VIDEO_SCALE_PACK(1234, 567);
+      for (c = 2000; c <= 25000; c++)
+      {
+         float hz = (float)c / 100.0f;
+         bool want = list_has_rate(l, n, dims, hz);
+         if (want != dispserv_wl.has_refresh_rate(serv, dims, hz))
+         {
+            printf("   %ux%u at %.2f Hz: list %d\n",
+                  VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hz, want);
+            free(l);
+            return false;
+         }
+         found += want;
+      }
+   }
+   free(l);
+   return found > 0;
+}
+
 /* Modes are listed for the output the window is on, as the context
  * tells it by connector, not for the first one; with none told, or
  * one the compositor does not list, for the first */
@@ -821,6 +868,28 @@ static void test_wlr_window_head(void)
    gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("DP-9"));
    list = serv ? dispserv_wl.get_resolution_list(serv, &len_gone) : NULL;
    free(list);
+
+   /* Whether a rate is listed, answered in place from the window's
+    * head: 30 Hz is only HDMI-A-1's */
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("HDMI-A-1"));
+   check("the window's head answers rates in place as its list does",
+         serv && dispserv_wl.has_refresh_rate
+         && rate_answers_match(serv));
+   check("30 Hz is listed on HDMI-A-1", serv
+         && dispserv_wl.has_refresh_rate(serv,
+            VIDEO_SCALE_PACK(1920, 1080), 30.0f));
+   check("49.95 Hz is the 50 Hz mode", serv
+         && dispserv_wl.has_refresh_rate(serv,
+            VIDEO_SCALE_PACK(1920, 1080), 49.95f));
+   gfx_ctx_wl_window_connector_set(gfx_ctx_wl_connector_code("DP-1"));
+   check("DP-1 answers as its list does too",
+         serv && rate_answers_match(serv));
+   check("30 Hz is not listed on DP-1", serv
+         && !dispserv_wl.has_refresh_rate(serv,
+            VIDEO_SCALE_PACK(1920, 1080), 30.0f));
+   check("nor is a size no head has", serv
+         && !dispserv_wl.has_refresh_rate(serv,
+            VIDEO_SCALE_PACK(1280, 720), 60.0f));
    gfx_ctx_wl_window_connector_set(0);
 
    check("with no window output, the first head's two modes",

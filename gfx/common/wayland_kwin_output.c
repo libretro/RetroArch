@@ -535,6 +535,27 @@ video_display_config_t *kwin_outputs_resolution_list(kwin_outputs_t *kw,
    return list;
 }
 
+bool kwin_outputs_has_rate(kwin_outputs_t *kw, const char *connector,
+      unsigned dims, float hz)
+{
+   unsigned i;
+   const kwin_output_device_t *dev;
+
+   if (!kw || !kw->management || !(dev = kwin_pick(kw, connector)))
+      return false;
+   for (i = 0; i < dev->nmodes; i++)
+   {
+      const kwin_output_mode_t *m = &dev->modes[i];
+      if (m->width <= 0 || m->height <= 0 || m->refresh_mhz <= 0)
+         continue;
+      if (     VIDEO_SCALE_PACK(m->width, m->height) == dims
+            && VIDEO_MODE_RATE_MATCHES((m->refresh_mhz + 500) / 1000,
+                  (float)m->refresh_mhz / 1000.0f, hz))
+         return true;
+   }
+   return false;
+}
+
 bool kwin_outputs_set_mode(kwin_outputs_t *kw, const char *connector,
       unsigned width, unsigned height, int int_hz, float hz)
 {

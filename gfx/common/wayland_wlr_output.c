@@ -388,6 +388,27 @@ video_display_config_t *wlr_outputs_resolution_list(wlr_outputs_t *wo,
    return list;
 }
 
+bool wlr_outputs_has_rate(wlr_outputs_t *wo, const char *connector,
+      unsigned dims, float hz)
+{
+   unsigned i;
+   const wlr_output_head_info_t *h;
+
+   if (!wlr_outputs_ready(wo) || !(h = wlr_pick(wo, connector)))
+      return false;
+   for (i = 0; i < h->nmodes; i++)
+   {
+      const wlr_output_mode_info_t *m = &h->modes[i];
+      if (m->width <= 0 || m->height <= 0 || m->refresh_mhz <= 0)
+         continue;
+      if (     VIDEO_SCALE_PACK(m->width, m->height) == dims
+            && VIDEO_MODE_RATE_MATCHES((m->refresh_mhz + 500) / 1000,
+                  (float)m->refresh_mhz / 1000.0f, hz))
+         return true;
+   }
+   return false;
+}
+
 bool wlr_outputs_set_mode(wlr_outputs_t *wo, const char *connector,
       unsigned width, unsigned height, int int_hz, float hz)
 {

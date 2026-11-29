@@ -53,6 +53,15 @@ typedef bool (*video_mode_get_fn)(void *ctx, unsigned index,
 int video_mode_find_nearest(void *ctx, video_mode_get_fn get,
       unsigned count, unsigned dims, int int_hz, float hz);
 
+/* Whether a listed mode of label 'label_hz' (the whole-hertz rate the
+ * list shows) and rate 'refresh' is the rate 'hz' asks for: hz in that
+ * whole hertz, or within 0.06 Hz of it (49.95 Hz modelines for PAL) */
+#define VIDEO_MODE_RATE_MATCHES(label_hz, refresh, hz) \
+   (     ((hz) >= 0.0f && (hz) < 65536.0f \
+            && (unsigned)(hz) == (unsigned)(label_hz)) \
+      || (     (float)(refresh) - (float)(hz) <  0.06f \
+            && (float)(refresh) - (float)(hz) > -0.06f))
+
 /**
  * Puts a resolution list in the order the menu shows it - by size,
  * progressive before interlaced, then rate - and numbers the entries.

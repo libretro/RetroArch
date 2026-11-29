@@ -572,6 +572,34 @@ static void *wl_display_server_get_resolution_list(void *data,
    return NULL;
 }
 
+/* Answered from the same backend and head the list comes from, in
+ * place */
+static bool wl_display_server_has_refresh_rate(void *data,
+      unsigned dims, float hz)
+{
+   char target[32];
+   const char *connector;
+   dispserv_wl_t *serv = (dispserv_wl_t*)data;
+   wl_display_server_pump((dispserv_wl_t*)data);
+
+   if (!serv)
+      return false;
+   connector = wl_display_server_target(serv->name, target, sizeof(target));
+#ifdef RARCH_HAVE_MUTTER_DC
+   if (mutter_displayconfig_available())
+   {
+      mutter_dc_target_t t;
+      wl_display_server_mutter_target(connector, 0, &t);
+      return mutter_displayconfig_has_rate(&t, dims, hz) == MUTTER_DC_OK;
+   }
+#endif
+   if (kwin_outputs_ready(&serv->kwin))
+      return kwin_outputs_has_rate(&serv->kwin, connector, dims, hz);
+   if (wlr_outputs_ready(&serv->wlr))
+      return wlr_outputs_has_rate(&serv->wlr, connector, dims, hz);
+   return false;
+}
+
 static bool wl_display_server_set_resolution(void *data,
       unsigned dims, int int_hz, float hz, int center,
       int monitor_index, int xoffset, int padjust)
@@ -764,5 +792,10 @@ const video_display_server_t dispserv_wl = {
    NULL, /* modeline_flush */
    wl_display_server_get_edid,
    NULL /* idle_wait: see the note above */,
-   "wayland"
+   "wayland",
+   NULL, /* get_window_refresh_rate */
+   NULL, /* begin_media_refresh */
+   NULL, /* end_media_refresh */
+   NULL, /* media_refresh_current */
+   wl_display_server_has_refresh_rate
 };

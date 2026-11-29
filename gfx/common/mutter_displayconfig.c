@@ -1246,6 +1246,37 @@ enum mutter_dc_result mutter_displayconfig_get_resolution_list(
    return ret;
 }
 
+enum mutter_dc_result mutter_displayconfig_has_rate(
+      const mutter_dc_target_t *target, unsigned dims, float hz)
+{
+   int i;
+   const mdc_state_t *st;
+   enum mutter_dc_result ret = MUTTER_DC_UNAVAILABLE;
+   mdc_ctl_t *ctl            = mdc_start();
+
+   if (!ctl)
+      return MUTTER_DC_UNAVAILABLE;
+   if ((st = mdc_state_get(ctl)))
+   {
+      const mdc_monitor_t *mon =
+         &st->mon[st->lm[mdc_pick_logical(st, target)].mon[0]];
+      ret = MUTTER_DC_FAILED;
+      for (i = 0; i < mon->nmodes; i++)
+      {
+         const mdc_mode_t *m = &mon->modes[i];
+         if (     VIDEO_SCALE_PACK(m->w, m->h) == dims
+               && VIDEO_MODE_RATE_MATCHES((unsigned)(m->refresh + 0.001),
+                     m->refresh, hz))
+         {
+            ret = MUTTER_DC_OK;
+            break;
+         }
+      }
+   }
+   mdc_state_put(ctl);
+   return ret;
+}
+
 enum mutter_dc_result mutter_displayconfig_set_resolution(
       const mutter_dc_target_t *target,
       unsigned dims, int int_hz, float hz)

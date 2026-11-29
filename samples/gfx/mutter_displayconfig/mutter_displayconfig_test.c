@@ -64,6 +64,7 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include <dbus/dbus.h>
 #include <retro_miscellaneous.h>
@@ -164,6 +165,62 @@ static void mock_reset(void)
 /* ------------------------------------------------------------------
  * Checks
  * ------------------------------------------------------------------ */
+
+/* What video_display_server_has_refresh_rate() answers from a built
+ * list, written as it was before servers answered in place */
+static bool list_has_rate(const video_display_config_t *l, unsigned n,
+      unsigned dims, float hz)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+      if (     l[i].dims == dims
+            && (     (double)l[i].refreshrate == floor(hz)
+                  || fabsf(l[i].refreshrate_float - hz) < 0.06f))
+         return true;
+   return false;
+}
+
+/* The in-place answer and the list's agree for every listed size and
+ * one unlisted, across 20-250 Hz in hundredths */
+static int rate_answers_match(const mutter_dc_target_t *t, const char *what)
+{
+   unsigned i, n = 0, checked = 0;
+   video_display_config_t *l = NULL;
+   if (mutter_displayconfig_get_resolution_list(t, &l, &n) != MUTTER_DC_OK)
+   {
+      fprintf(stderr, "FAIL: %s: no list\n", what);
+      return 1;
+   }
+   for (i = 0; i <= n; i++)
+   {
+      int c;
+      unsigned dims = i < n ? l[i].dims : VIDEO_SCALE_PACK(1234, 567);
+      for (c = 2000; c <= 25000; c++)
+      {
+         float hz  = (float)c / 100.0f;
+         bool want = list_has_rate(l, n, dims, hz);
+         bool got  = mutter_displayconfig_has_rate(t, dims, hz)
+            == MUTTER_DC_OK;
+         if (want != got)
+         {
+            fprintf(stderr, "FAIL: %s: %ux%u at %.2f Hz: list %d, in place %d\n",
+                  what, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hz,
+                  want, got);
+            free(l);
+            return 1;
+         }
+         checked += want;
+      }
+   }
+   free(l);
+   if (!checked)
+   {
+      fprintf(stderr, "FAIL: %s: no rate found at all\n", what);
+      return 1;
+   }
+   printf("[pass] %s: in place answers as the list does\n", what);
+   return 0;
+}
 
 #define FAIL(...) do { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } while (0)
 
@@ -348,6 +405,12 @@ static int case_mutter(void)
    if (expect_last("method=1 serial=11 lm=0,0,1.00,0,p[DP-1=1920x1080@60.000{color-mode:1}]"
             " 1920,0,1.00,0,-[HDMI-1=1280x720@60.000{enable_underscanning:true}] " LAYOUT,
             "head chosen by connector"))
+      return 1;
+
+   /* Whether a rate is listed, read in place */
+   if (rate_answers_match(NULL, "primary head rates"))
+      return 1;
+   if (rate_answers_match(&hdmi, "HDMI-1 rates"))
       return 1;
 
    /* Refusals: a size no head lists, and a rate that one does not */

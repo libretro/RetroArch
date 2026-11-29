@@ -182,6 +182,11 @@ typedef struct video_display_server
    void     (*end_media_refresh)(void *data, void *lease);
    bool     (*media_refresh_current)(void *data, void *lease,
          unsigned num, unsigned den);
+   /* Whether the output lists a mode of size dims (packed) at hz, read
+    * from the server's own mode state in place - what
+    * video_display_server_has_refresh_rate() would otherwise build the
+    * whole resolution list for. Optional; NULL takes that route. */
+   bool     (*has_refresh_rate)(void *data, unsigned dims, float hz);
 } video_display_server_t;
 
 void* video_display_server_init(enum rarch_display_type type);

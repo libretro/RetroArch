@@ -59,7 +59,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O0 \
            -I$(LRC)/include \
            $(shell pkg-config --cflags wayland-client wayland-server)
 
-LDFLAGS += $(shell pkg-config --libs wayland-client wayland-server) -lpthread
+LDFLAGS += $(shell pkg-config --libs wayland-client wayland-server) -lpthread -lm
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 

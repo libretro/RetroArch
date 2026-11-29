@@ -78,6 +78,13 @@ enum mutter_dc_result mutter_displayconfig_get_resolution_list(
       const mutter_dc_target_t *target,
       video_display_config_t **list, unsigned *len);
 
+/* Whether the target head lists a mode of size dims (packed) at hz,
+ * read from the published state in place, as the list would show it.
+ * MUTTER_DC_OK or MUTTER_DC_FAILED; MUTTER_DC_UNAVAILABLE without
+ * Mutter. */
+enum mutter_dc_result mutter_displayconfig_has_rate(
+      const mutter_dc_target_t *target, unsigned dims, float hz);
+
 /* Switch the target head to the listed mode of that size nearest the
  * rate; a zero width or height keeps the current one. Checked against
  * the published state at once - MUTTER_DC_FAILED for a mode the head

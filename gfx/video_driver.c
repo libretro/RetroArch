@@ -43,6 +43,7 @@
 #include <formats/video_hw_frame.h>
 #include "../cores/internal_cores.h"
 #include "video_driver.h"
+#include "common/video_mode_select.h"
 #include "video_hdr_metadata.h"
 #include "gfx_media_display.h"
 #if defined(HAVE_X11) && defined(HAVE_XRANDR)
@@ -3394,29 +3395,27 @@ bool video_display_server_has_refresh_rate(float hz)
 {
    unsigned i, size            = 0;
    bool rate_exists            = false;
+   video_driver_state_t *video_st = &video_driver_st;
+   unsigned output_size        = VIDEO_DRIVER_OUTPUT_DIMS(video_st);
+   struct video_display_config *video_list;
 
-   struct video_display_config *video_list = (struct video_display_config*)
-         video_display_server_get_resolution_list(&size);
+   if (!video_display_server_has_resolution_list())
+      return false;
+   if (current_display_server->has_refresh_rate)
+      return current_display_server->has_refresh_rate(
+            video_st->current_display_server_data, output_size, hz);
 
-   if (video_list)
+   if ((video_list = (struct video_display_config*)
+            video_display_server_get_resolution_list(&size)))
    {
-      unsigned output_size           = VIDEO_DRIVER_OUTPUT_DIMS(&video_driver_st);
-      unsigned video_driver_width    = VIDEO_SCALE_W(output_size);
-      unsigned video_driver_height   = VIDEO_SCALE_H(output_size);
-
+      /* Actual mode selection will be done in context driver, with
+       * some logic in video_switch_refresh_rate_maybe and in
+       * action_cb_push_dropdown_item_resolution */
       for (i = 0; i < size && !rate_exists; i++)
-      {
-         /* Float difference added to enable 49.95Hz modelines for PAL. *
-          * Actual mode selection will be done in context driver,       *
-          * with some logic in video_switch_refresh_rate_maybe          *
-          * and in action_cb_push_dropdown_item_resolution              */
-         if (   (VIDEO_SCALE_W(video_list[i].dims)        == video_driver_width)
-             && (VIDEO_SCALE_H(video_list[i].dims)       == video_driver_height)
-             && ((video_list[i].refreshrate == floor(hz)) ||
-                 (fabsf(video_list[i].refreshrate_float - hz) < 0.06f)))
+         if (     video_list[i].dims == output_size
+               && VIDEO_MODE_RATE_MATCHES(video_list[i].refreshrate,
+                     video_list[i].refreshrate_float, hz))
             rate_exists = true;
-      }
-
       free(video_list);
    }
 
