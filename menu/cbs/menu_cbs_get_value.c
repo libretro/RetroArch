@@ -2161,6 +2161,23 @@ static size_t menu_action_setting_disp_set_label_video_screen_settings(
    return _len;
 }
 
+/* A screen's Corner to Integer Scale row, as published */
+static size_t menu_action_setting_disp_set_label_video_screen_row(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+      list->list[i].actiondata;
+   *w                        = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   return menu_setting_video_screen_row_repr(cbs->setting, s, len);
+}
+
 static size_t menu_action_setting_disp_set_label_setting_bool(file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
@@ -2845,6 +2862,15 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
          default:
             break;
       }
+   }
+
+   if (     cbs->setting
+         && cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_video_screen_row);
+      return 0;
    }
 
    if (     (cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
