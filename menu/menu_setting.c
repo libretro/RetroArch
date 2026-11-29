@@ -12364,6 +12364,13 @@ static void general_write_handler(rarch_setting_t *setting)
          /* Reset wallpaper by menu context rebuild */
          menu_driver_context_rebuild();
          break;
+#ifdef HAVE_XMB
+      case MENU_ENUM_LABEL_XMB_RIBBON_ENABLE:
+         struct menu_state *menu_st = menu_state_get_ptr();
+         menu_st->flags            |= MENU_ST_FLAG_PREVENT_POPULATE
+                                    | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+         break;
+#endif
 #if HAVE_CLOUDSYNC
       case MENU_ENUM_LABEL_CLOUD_SYNC_DRIVER:
          {
