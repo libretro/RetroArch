@@ -300,7 +300,6 @@ static const struct
    char s_8c7495e3[17];
    char s_ad7c73f6[15];
    char s_30acd6fb[15];
-   char s_35dcde4f[28];
    char s_ce7da552[32];
    char s_04b30c51[25];
    char s_e5aeacf9[23];
@@ -2887,7 +2886,6 @@ static const struct
    char s_d11127dc[118];
    char s_7b51019e[60];
    char s_ebf9affa[73];
-   char s_f743a358[107];
    char s_aa6534cc[28];
    char s_51d334ea[33];
    char s_95de8c94[33];
@@ -5031,7 +5029,6 @@ static const struct
    "Stan: zatrzymane",
    "Synchronizacja",
    "Synchronizacja",
-   "Wielow\304\205tkowe przetwarzanie",
    "Zwi\304\231ksz priorytet w\304\205tku audio",
    "Poziom g\305\202o\305\233no\305\233ci (dB)",
    "Wy\305\202\304\205czny tryb WASAPI",
@@ -7812,8 +7809,6 @@ static const struct
    "Wy\305\233wietl informacje o w\305\202o\305\274onych dyskach multimedialnych.",
    "Wybierz now\304\205 p\305\202yt\304\231 z systemu plik\303\263w i do\305\202\304\205cz j\304\205"
    " do listy indeksu.",
-   "Wybierz bie\305\274\304\205c\304\205 p\305\202yt\304\231 z listy dost\304\231pnych obraz\303\263"
-   "w. Wirtualna tacka p\305\202yt mo\305\274e pozosta\304\207 zamkni\304\231ta.",
    "Zarz\304\205dzanie obrazem dysku.",
    "Otw\303\263rz wirtualn\304\205 tack\304\231 p\305\202yt.",
    "Zamknij wirtualn\304\205 tack\304\231 p\305\202yt.",
@@ -10218,7 +10213,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_pl_blob_check[
-      (sizeof(msg_hash_pl_blob) == (198576u
+      (sizeof(msg_hash_pl_blob) == (198441u
 #ifdef ANDROID
        + 385u
 #endif
@@ -11015,7 +11010,6 @@ static const msg_hash_id_t msg_hash_pl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_STREAM_STATE_STOPPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREADED_PIPELINE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_VOLUME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_WASAPI_EXCLUSIVE_MODE,
@@ -13598,7 +13592,6 @@ static const msg_hash_id_t msg_hash_pl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,

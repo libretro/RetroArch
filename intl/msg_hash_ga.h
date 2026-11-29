@@ -311,7 +311,6 @@ static const struct
    char s_8c7495e3[15];
    char s_ad7c73f6[12];
    char s_30acd6fb[12];
-   char s_35dcde4f[22];
    char s_ce7da552[35];
    char s_6b5e88c4[41];
    char s_79fff0ec[46];
@@ -1920,6 +1919,10 @@ static const struct
    char s_e5d4f181[14];
    char s_7217fd0f[14];
    char s_abfa790d[37];
+   char s_3a1630fb[11];
+   char s_cba16c03[19];
+   char s_cba1ac81[26];
+   char s_96fba728[19];
    char s_6d0b3292[5];
    char s_08785e85[20];
    char s_3313a0d7[5];
@@ -3036,8 +3039,6 @@ static const struct
    char s_f0838a35_1[141];
    char s_95821d83[31];
    char s_bdeebb68[35];
-   char s_84b03e36_0[500];
-   char s_84b03e36_1[96];
    char s_f9005edc[206];
    char s_6ade80dd[45];
    char s_ec7aa7a0[487];
@@ -3051,7 +3052,6 @@ static const struct
    char s_3c3598a9[42];
    char s_3bac47bd_0[500];
    char s_3bac47bd_1[32];
-   char s_90e7db40[492];
    char s_b07cd572_0[500];
    char s_b07cd572_1[65];
    char s_1b3f0b9a[462];
@@ -3271,7 +3271,6 @@ static const struct
    char s_d11127dc[119];
    char s_7b51019e[63];
    char s_ebf9affa[78];
-   char s_f743a358[125];
    char s_aa6534cc[30];
    char s_51d334ea[38];
    char s_95de8c94[36];
@@ -4345,6 +4344,7 @@ static const struct
    char s_cfa51e8c_0[500];
    char s_cfa51e8c_1[18];
    char s_b62c2f7e[364];
+   char s_456fcbc9[484];
    char s_ba8ff8ce[392];
    char s_82fab47a[30];
    char s_72e21512[263];
@@ -4475,6 +4475,8 @@ static const struct
    char s_5d342d82[324];
    char s_bd0312ce[84];
    char s_3ba8b64d[209];
+   char s_d62ed5dc_0[500];
+   char s_d62ed5dc_1[4];
    char s_2e69508b[399];
    char s_7e96b5ce[41];
    char s_1c796a6e_0[500];
@@ -4526,6 +4528,7 @@ static const struct
    char s_d96182c1[36];
    char s_6e4181b1[290];
    char s_d740017d[76];
+   char s_675acf1d[250];
    char s_93bbb839[120];
    char s_4d0b4ce0[123];
    char s_f99a7d5e[257];
@@ -5910,7 +5913,6 @@ static const struct
    "St\303\241t: Stoptha",
    "Sioncr\303\263n\303\272",
    "Sioncr\303\263n\303\272",
-   "P\303\255bl\303\255ne Sn\303\241ithithe",
    "Ardaigh Tosa\303\255ocht Sn\303\241ithe Fuaime",
    "Athruithe Luais a Chaomhna\303\255onn an Airde",
    "Scagaire Pas-\303\215seal at\303\241 Nasctha leis an Luas",
@@ -7547,6 +7549,10 @@ static const struct
    "Cuir Pas leis",
    "Glan Gach Pas",
    "N\303\255 th\303\251ann aon sc\303\241th\303\263ir tharainn.",
+   "Aicearra\303\255",
+   "Cuir le Aicearra\303\255",
+   "Bior\303\241in chuig Aicearra\303\255",
+   "Bain \303\263 Aicearra\303\255",
    "Stad",
    "Brabhs\303\241la\303\255 Comhad",
    "Barr",
@@ -8760,16 +8766,6 @@ static const struct
    "teiri\303\263.",
    "R\303\241ta samplach aschuir fuaime.",
    "Athraigh socruithe aschuir fuaime.",
-   "Coinnigh scuaine an Ph\303\255bl\303\255ne Shn\303\241ithithe de r\303\251ir mar a choinn\303"
-   "\255onn an cos\303\241n fr\303\241ma-shioncr\303\263nach, le haghaidh an mhoill is \303\255sle: "
-   "coinn\303\255onn rial\303\272 r\303\241ta leath den Mhoill Fuaime scuaine seachas beagnach an io"
-   "ml\303\241n de agus fr\303\241ma amh\303\241in ar a bharr. Le Sioncr\303\263n\303\272 ar si\303"
-   "\272l agus luas fuaime ag an gcro\303\255l\303\241r, amhail le Sioncr\303\263n\303\272 Ingearach"
-   " m\303\272chta, coinn\303\255tear an cro\303\255l\303\241r san \303\241it a choinneodh scr\303"
-   "\255obh fr\303\241ma-shioncr\303\263nach \303\251 seachas ag scuaine l\303\241n. Le Sioncr\303"
-   "\263n\303\272 m\303\272chta, n\303\255 choinn\303\255onn a",
-   "n scuaine luach breise de Mhoill Fuaime mar mhaol\303\241n i gcoinne fr\303\241ma\303\255 d\303"
-   "\251anacha a thuilleadh.",
    "Cabhra\303\255onn s\303\251 le lochtanna san am a mhaol\303\272 agus fuaim agus f\303\255se\303"
    "\241n \303\241 sioncr\303\263n\303\272. B\303\255odh a fhios agat, mura bhfuil s\303\251 sin ar "
    "f\303\241il, go bhfuil s\303\251 beagnach dodh\303\251anta sioncr\303\263n\303\272 ceart a bhain"
@@ -8812,14 +8808,6 @@ static const struct
    " fuaime nach bhfuil in ann an gl\303\251as a mh\303\272scailt ag \303\272s\303\241id na conaire "
    "at\303\241 ",
    "sioncronaithe leis an bhfr\303\241ma.",
-   "Iarr ar an gc\303\263ras oibri\303\272ch\303\241in an sn\303\241ithe fuaime a sceideal\303\272 r"
-   "oimh an gcuid eile den tosaigh, ionas go mbeidh fr\303\241ma gn\303\263thach n\303\255os l\303"
-   "\272 seans ann go gcuirfidh s\303\251 isteach ar an ngl\303\251as fuaime. Ligeann s\303\251 don "
-   "Mhoill Fuaime dul n\303\255os \303\255sle ar ch\303\263rais a dheona\303\255onn \303\251; coinn"
-   "\303\255onn c\303\263ras a dhi\303\272lta\303\255onn an tosa\303\255ocht r\303\251amhshocraithe "
-   "agus n\303\255 athra\303\255onn aon rud eile. Baineann s\303\251 seo leis an sn\303\241ithe fuai"
-   "me a ritheann an P\303\255bl\303\255ne Sn\303\241ithithe agus na glaonna ais fuaime l\303\241rna"
-   "cha air.",
    "Coinnigh an ph\303\241irc le linn gluaiseachta mall agus luasghluaiseachta. Taca\303\255onn s"
    "\303\251 le hathsheinm sn\303\241ithithe agus sioncr\303\263nach fr\303\241ma, lena n-\303\241ir"
    "\303\255tear fuaim ilchain\303\251il chaibidlithe. Cuireann s\303\251 costas pr\303\263ise\303"
@@ -9226,9 +9214,6 @@ static const struct
    "F\303\251ach ar fhaisn\303\251is faoi dhiosca\303\255 me\303\241n at\303\241 curtha isteach.",
    "Roghnaigh diosca nua \303\263n gc\303\263ras comhad agus cuir leis an liosta inn\303\251acs \303"
    "\251.",
-   "Roghnaigh an diosca reatha \303\263n liosta d\342\200\231\303\255omh\303\241nna at\303\241 ar f"
-   "\303\241il. Is f\303\251idir an tr\303\241idire diosca f\303\255or\303\272il fanacht d\303\272nt"
-   "a.",
    "Bainist\303\255ocht \303\255omh\303\241 diosca.",
    "Oscail an tr\303\241idire diosca f\303\255or\303\272il.",
    "D\303\272n an tr\303\241idire diosca f\303\255or\303\272il.",
@@ -11469,6 +11454,13 @@ static const struct
    "\303\251idir \303\251 seo a shocr\303\272 go dt\303\255 na nits is airde de do thaispe\303\241nt"
    "as agus gile do thaispe\303\241ntais a \303\255sli\303\272 go dt\303\255 go mbeidh cuma cheart a"
    "ir.",
+   "Cumasaigh l\303\255nte scanadh HDR. Is iad l\303\255nte scanadh an phr\303\255omhch\303\272is le"
+   " HDR a \303\272s\303\241id i RetroArch; m\303\241 chuirtear l\303\255nte scanadh i bhfeidhm go c"
+   "ruinn, m\303\272chtar an chuid is m\303\263 den sc\303\241ile\303\241n, agus cuid\303\255onn HDR"
+   " le cuid den gile a cailleadh a thabhairt ar ais. M\303\241 theasta\303\255onn n\303\255os m\303"
+   "\263 smachta uait ar na l\303\255nte scanadh, bain \303\272s\303\241id as sc\303\241th\303\263ir"
+   "\303\255 saincheaptha at\303\241 ar f\303\241il i RetroArch. N\303\255 tharraing\303\255tear "
+   "\303\251 le haghaidh cluich\303\255 a bhfuil a sc\303\241ile\303\241in tarraingthe mar radhairc.",
    "Cuir in i\303\272l do chomhshuiteoir Wayland c\303\251n raon gile at\303\241 i gceist leis an bh"
    "fr\303\241ma, ionas go nd\303\251anfaidh s\303\251 \303\241bhar HDR a mhap\303\241il bunaithe ar"
    " an m\303\251id at\303\241 sa bhfr\303\241ma f\303\251in seachas ar bhonn toimhde. Nuair a bh"
@@ -11844,6 +11836,15 @@ static const struct
    "Bain \303\272s\303\241id as seo le haghaidh f\303\251achana tras-sh\303\272ileach, n\303\263 nua"
    "ir a bh\303\255onn na s\303\272ile n\303\263 na sraitheanna ar taispe\303\241int in ord contr"
    "\303\241ilte.",
+   "Doimhneacht giot\303\241n an dromchla aschuir deiridh nuair a bh\303\255onn HDR m\303\272chta. B"
+   "aintear banda\303\255 a thugtar isteach le sc\303\241thaitheoir\303\255 a dhorcha\303\255onn an "
+   "\303\255omh\303\241 go m\303\263r le 10-giot\303\241n, amhail pr\303\263if\303\255l\303\255 bh"
+   "\303\255oma CRT agus maisc ghreille cr\303\263. Titeann s\303\251 ar ais go 8-giot\303\241n mura"
+   " dtugann an taispe\303\241ntas n\303\263 an cumad\303\263ir \303\251. D\303\251antar neamhaird d"
+   "e seo nuair a bh\303\255onn HDR casta air, mar roghna\303\255onn HDR a fhorm\303\241id f\303\251"
+   "in. \303\232s\303\241idtear \303\251 i gc\303\263na\303\255 ar thaispe\303\241ntais eile nach bh"
+   "fuil in ann HDR a thaispe\303\241i",
+   "nt.",
    "\303\232s\303\241id eatramh malartaithe saincheaptha le haghaidh VSync. Laghda\303\255onn s\303"
    "\251 r\303\241ta athnuachana an mhonat\303\263ra go h\303\251ifeachtach faoin bhfacht\303\263ir "
    "sonraithe. Socra\303\255onn 'Auto' an facht\303\263ir bunaithe ar an r\303\241ta fr\303\241ma a "
@@ -12001,6 +12002,10 @@ static const struct
    "\303\241n. N\303\255 bh\303\255onn tionchar ar an m\303\263d l\303\241nsc\303\241ile\303\241in.",
    "Ceadaigh do sc\303\241ile\303\241in th\303\241naisteacha fuinneoga deisce ar leith a \303\272s"
    "\303\241id.",
+   "Lig do sc\303\241ile\303\241in cluich\303\255 agus don roghchl\303\241r taispe\303\241ntais eile"
+   " a \303\272s\303\241id. Coinn\303\255onn an modh 'M\303\272ch' gach rud i bhfuinneog amh\303\241"
+   "in. Le HDR ar si\303\272l, f\303\251adfaidh Android an dara sc\303\241ile\303\241n a fh\303\241g"
+   "\303\241il n\303\255os laige; ardaigh a ghile chun meaitse\303\241il.",
    "Socraigh uasairde na fuinneoige taispe\303\241na nuair a athra\303\255tear m\303\251id go huatho"
    "ibr\303\255och bunaithe ar 'Sc\303\241la Fuinneoige'.",
    "Socraigh uasleithead na fuinneoige taispe\303\241na nuair a athra\303\255tear m\303\251id go hua"
@@ -12999,7 +13004,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (289314u
+      (sizeof(msg_hash_ga_blob) == (289392u
 #ifdef ANDROID
        + 390u
 #endif
@@ -13878,7 +13883,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_STREAM_STATE_STOPPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREADED_PIPELINE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH_LOWPASS,
@@ -15486,6 +15490,10 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_NO_PASSES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_ADD,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_PIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_REMOVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_STOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER_TOP,
@@ -16598,7 +16606,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_PIPELINE_FILL_CAP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING,
@@ -16610,7 +16617,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREADED_PIPELINE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH_LOWPASS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_VOLUME,
@@ -16829,7 +16835,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,
@@ -17893,6 +17898,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SEND_LUMINANCE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
@@ -18022,6 +18028,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_SWAP_EYES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
@@ -18067,6 +18074,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_VRR_WORKAROUND,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,

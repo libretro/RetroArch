@@ -2703,7 +2703,6 @@ static const struct
    char s_d11127dc[122];
    char s_7b51019e[49];
    char s_ebf9affa[80];
-   char s_f743a358[96];
    char s_aa6534cc[40];
    char s_51d334ea[31];
    char s_95de8c94[28];
@@ -7188,8 +7187,6 @@ static const struct
    "a indi\304\235ena labortabla kliento.",
    "Vidi informojn pri enigitaj a\305\255dvida\304\265aj diskoj.",
    "Elekti novan diskon el la dosiersistemo kaj postaldoni \304\235in en la indeksolisto.",
-   "Elekti kurantan diskon el listo de disponeblaj kopioj. Virtuala diskpleto povas da\305\255ri fer"
-   "mita.",
    "Administrado de ekzakta kopio de disko.",
    "Malfermi virtualan diskpleton.",
    "Fermi virtualan diskpleton.",
@@ -9138,7 +9135,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (169574u
+      (sizeof(msg_hash_eo_blob) == (169478u
 #ifdef ANDROID
        + 312u
 #endif
@@ -12266,7 +12263,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,

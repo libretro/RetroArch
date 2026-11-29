@@ -2617,7 +2617,6 @@ static const struct
    char s_d11127dc[123];
    char s_7b51019e[61];
    char s_ebf9affa[74];
-   char s_f743a358[113];
    char s_aa6534cc[28];
    char s_51d334ea[35];
    char s_95de8c94[35];
@@ -7304,8 +7303,6 @@ static const struct
    "Inform\303\241ci\303\263k megtekint\303\251se a behelyezett m\303\251dialemezekr\305\221l.",
    "\303\232j lemez kiv\303\241laszt\303\241sa a f\303\241jlrendszerb\305\221l \303\251s hozz\303"
    "\241ad\303\241s a list\303\241hoz.",
-   "Az aktu\303\241lis lemez kiv\303\241laszt\303\241sa az el\303\251rhet\305\221 lemezek list\303"
-   "\241j\303\241b\303\263l. A virtu\303\241lis lemezt\303\241lca maradhat csukva.",
    "Lemezk\303\251pf\303\241jlok kezel\303\251se.",
    "Virtu\303\241lis lemezt\303\241lca kinyit\303\241sa.",
    "Virtu\303\241lis lemezt\303\241lca bez\303\241r\303\241sa.",
@@ -9775,7 +9772,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_hu_blob_check[
-      (sizeof(msg_hash_hu_blob) == (185808u
+      (sizeof(msg_hash_hu_blob) == (185695u
 #ifdef ANDROID
        + 316u
 #endif
@@ -12815,7 +12812,6 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,

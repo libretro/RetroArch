@@ -309,7 +309,6 @@ static const struct
    char s_8c7495e3[17];
    char s_ad7c73f6[16];
    char s_30acd6fb[16];
-   char s_35dcde4f[24];
    char s_ce7da552[37];
    char s_6b5e88c4[40];
    char s_79fff0ec[45];
@@ -1783,6 +1782,9 @@ static const struct
    char s_b67675ad[11];
    char s_3361e11d[43];
    char s_9b3ca94b[46];
+   char s_34b33bd8[26];
+   char s_fd49f5cf[19];
+   char s_08f750cb[29];
    char s_6d025795[8];
    char s_3181d160[25];
    char s_9433fa60[21];
@@ -3006,8 +3008,6 @@ static const struct
    char s_f0838a35_1[212];
    char s_95821d83[56];
    char s_bdeebb68[42];
-   char s_84b03e36_0[500];
-   char s_84b03e36_1[136];
    char s_f9005edc[155];
    char s_6ade80dd[68];
    char s_ec7aa7a0_0[500];
@@ -3022,7 +3022,6 @@ static const struct
    char s_3c3598a9[48];
    char s_3bac47bd_0[500];
    char s_3bac47bd_1[31];
-   char s_90e7db40[499];
    char s_b07cd572_0[500];
    char s_b07cd572_1[155];
    char s_1b3f0b9a[422];
@@ -3235,7 +3234,6 @@ static const struct
    char s_d11127dc[167];
    char s_7b51019e[52];
    char s_ebf9affa[86];
-   char s_f743a358[112];
    char s_aa6534cc[35];
    char s_51d334ea[34];
    char s_95de8c94[36];
@@ -4426,6 +4424,8 @@ static const struct
    char s_36033606[159];
    char s_5d342d82[315];
    char s_3ba8b64d[164];
+   char s_d62ed5dc_0[500];
+   char s_d62ed5dc_1[42];
    char s_2e69508b[433];
    char s_7e96b5ce[49];
    char s_1c796a6e_0[500];
@@ -5751,7 +5751,6 @@ static const struct
    "Estado: detenida",
    "Sincronizaci\303\263n",
    "Sincronizaci\303\263n",
-   "Canalizaci\303\263n multihilo",
    "Aumentar prioridad del hilo de audio",
    "Cambios de velocidad con tono constante",
    "Filtro de paso bajo vinculado a la velocidad",
@@ -7234,6 +7233,9 @@ static const struct
    "&Elegir...",
    "\302\277Seguro que quieres eliminar la lista %1?",
    "\302\277Seguro que quieres eliminar el elemento %1?",
+   "Pulsa un bot\303\263n del mando",
+   "%s en el puerto %u",
+   "No hay mando en el puerto %u",
    "N\303\272cleo",
    "Informaci\303\263n del n\303\272cleo",
    "Opciones del n\303\272cleo",
@@ -8529,14 +8531,6 @@ static const struct
    "\303\251reo, solo reproducir\303\241n sonido en est\303\251reo.",
    "Ajusta la frecuencia de muestreo de la salida de audio.",
    "Cambia los ajustes de la salida de audio.",
-   "Limita la cola de la canalizaci\303\263n multihilo a los contenidos de la ruta sincronizada a fo"
-   "togramas para minimizar la latencia: el control de frecuencias mantendr\303\241 la mitad de la l"
-   "atencia de audio en cola, en vez de mantener su valor entero m\303\241s un fotograma. Si activas"
-   " la sincronizaci\303\263n y el n\303\272cleo gestiona el ritmo de audio, como har\303\255a al de"
-   "sactivar la sincron\303\255a vertical, se retendr\303\241 el n\303\272cleo cuando haya una escri"
-   "tura sincronizada a fotogramas en vez de esperar a llenar la cola. Al desa",
-   "ctivar la sincronizaci\303\263n, la cola dejar\303\241 de almacenar una cantidad extra de latenc"
-   "ia de audio para mitigar los fotogramas retrasados.",
    "Suaviza las imperfecciones de ritmo al sincronizar audio y v\303\255deo. Cuidado: Si se desactiv"
    "a esta opci\303\263n, es casi imposible tener una sincron\303\255a correcta.",
    "Selecciona el controlador de remuestreo de audio que se utilizar\303\241.",
@@ -8570,12 +8564,6 @@ static const struct
    "\241ndose al dispositivo que si se utilizase la ruta sincronizada a fotogramas. Los controladore"
    "s de audio que no puedan activar el dispositivo mantendr\303\241n la r",
    "uta sincronizada a fotogramas.",
-   "Solicita al sistema operativo que programe el hilo de audio con m\303\241s prioridad que el rest"
-   "o del front-end, de esta forma, un fotograma que cargue m\303\241s a la CPU tendr\303\241 menos "
-   "probabilidad de privar al dispositivo de audio. Baja la latencia de audio en aquellos sistemas q"
-   "ue lo permitan, si un sistema lo rechaza, la prioridad sigue siendo la predeterminada sin m\303"
-   "\241s cambios. Esta opci\303\263n se aplica al hilo de audio en el que se ejecutan la canalizaci"
-   "\303\263n multihilo y las llamadas al n\303\272cleo de audio.",
    "Conserva el tono al aplicar los modos de c\303\241mara lenta y avance r\303\241pido. Esta opci"
    "\303\263n es compatible con la reproducci\303\263n multihilo y con la sincronizada a fotogramas,"
    " as\303\255 como con el audio multicanal negociado. Activar esta opci\303\263n aumenta los coste"
@@ -8912,8 +8900,6 @@ static const struct
    "Muestra la informaci\303\263n de los discos introducidos.",
    "Selecciona un disco nuevo del sistema de archivos y lo a\303\261ade a la lista del \303\255ndice"
    ".",
-   "Selecciona un disco de la lista de im\303\241genes disponibles. La bandeja de disco virtual pued"
-   "e permanecer cerrada.",
    "Administra las im\303\241genes de disco.",
    "Abre la bandeja de disco virtual.",
    "Cierra la bandeja de disco virtual.",
@@ -11093,6 +11079,13 @@ static const struct
    "r encima/por debajo son ideales para televisores 3D.",
    "Intercambia las im\303\241genes de los ojos izquierdo y derecho. Utilizar en casos de visualizac"
    "i\303\263n cruzada o cuando una imagen muestre los ojos o las filas invertidos.",
+   "Establece la profundidad de bits de la superficie final de salida cuando el modo HDR est\303\251"
+   " desactivado. 10\302\240bits elimina el efecto de bandas de color que introducen aquellos shader"
+   "s que oscurecen la imagen, como los perfiles de rayos CRT y las m\303\241scaras de rejilla de ap"
+   "ertura. Se utilizar\303\241 el modo de 8\302\240bits si la pantalla o el compositor no ofrecen e"
+   "l otro modo. Se ignorar\303\241 al activar el modo HDR, ya que este selecciona un formato propio"
+   ". Las im\303\241genes que se muestren en otras pantallas que n",
+   "o puedan mostrar HDR a\303\272n podr\303\241n usarla.",
    "Utiliza un valor personalizado para el intervalo de intercambio de la sincron\303\255a vertical."
    " Esto reducir\303\241 la frecuencia de actualizaci\303\263n del monitor seg\303\272n el factor e"
    "specificado. El valor autom\303\241tico cambiar\303\241 el factor seg\303\272n la velocidad de f"
@@ -12115,7 +12108,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (289059u
+      (sizeof(msg_hash_es_blob) == (288404u
 #ifdef ANDROID
        + 329u
 #endif
@@ -13002,7 +12995,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_STREAM_STATE_STOPPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREADED_PIPELINE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH_LOWPASS,
@@ -14476,6 +14468,9 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST_ITEM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DEVICE_ON_PORT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_DEVICE_ON_PORT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_INFO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS,
@@ -15694,7 +15689,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_PIPELINE_FILL_CAP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING,
@@ -15706,7 +15700,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREADED_PIPELINE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH_LOWPASS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_VOLUME,
@@ -15918,7 +15911,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,
@@ -17101,6 +17093,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_SWAP_EYES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,

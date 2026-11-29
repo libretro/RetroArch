@@ -2536,7 +2536,6 @@ static const struct
    char s_b0d3045a[48];
    char s_fe3fb37b[56];
    char s_7b51019e[53];
-   char s_f743a358[107];
    char s_aa6534cc[18];
    char s_51d334ea[29];
    char s_95de8c94[30];
@@ -6772,8 +6771,6 @@ static const struct
    "Verwijder afspeellijst van het bestandssysteem.",
    "Wijzig de standaardmappen waar bestanden zich bevinden.",
    "Informatie over ingevoegde media-schijven weergeven.",
-   "Kies huidige schijf uit lijst van beschikbare schijfkopie\303\253n. De virtuele schijfbalk kan g"
-   "esloten blijven.",
    "Schijfkopiebeheer",
    "Open het virtuele schijfvak.",
    "Sluit het virtuele schijfvak.",
@@ -8623,7 +8620,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_nl_blob_check[
-      (sizeof(msg_hash_nl_blob) == (171625u
+      (sizeof(msg_hash_nl_blob) == (171518u
 #ifdef ANDROID
        + 375u
 #endif
@@ -11587,7 +11584,6 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DIRECTORY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,

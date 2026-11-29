@@ -310,7 +310,6 @@ static const struct
    char s_8c7495e3[16];
    char s_ad7c73f6[16];
    char s_30acd6fb[22];
-   char s_35dcde4f[41];
    char s_ce7da552[49];
    char s_6b5e88c4[61];
    char s_79fff0ec[36];
@@ -2813,8 +2812,6 @@ static const struct
    char s_f0838a35_1[320];
    char s_95821d83[50];
    char s_bdeebb68[43];
-   char s_84b03e36_0[500];
-   char s_84b03e36_1[280];
    char s_f9005edc[181];
    char s_6ade80dd[49];
    char s_ec7aa7a0_0[500];
@@ -2829,8 +2826,6 @@ static const struct
    char s_3c3598a9[49];
    char s_3bac47bd_0[500];
    char s_3bac47bd_1[123];
-   char s_90e7db40_0[500];
-   char s_90e7db40_1[80];
    char s_b07cd572_0[500];
    char s_b07cd572_1[205];
    char s_1b3f0b9a[454];
@@ -3044,7 +3039,6 @@ static const struct
    char s_d11127dc[135];
    char s_7b51019e[56];
    char s_ebf9affa[102];
-   char s_f743a358[130];
    char s_aa6534cc[30];
    char s_51d334ea[48];
    char s_95de8c94[48];
@@ -5351,7 +5345,6 @@ static const struct
    "Etat : Arr\303\252t\303\251",
    "Synchronisation",
    "Synchronisation audio",
-   "Pipeline sur plusieurs fils d'ex\303\251cution",
    "Augmenter la priorit\303\251 du fil d'ex\303\251cution audio",
    "Changements de vitesse pr\303\251servant la hauteur tonale (pitch)",
    "Filtre passe-bas li\303\251 \303\240 la vitesse",
@@ -7958,17 +7951,6 @@ static const struct
    "\303\251o.",
    "Fr\303\251quence d'\303\251chantillonnage de la sortie audio.",
    "Modifier les r\303\251glages de la sortie audio.",
-   "Pour obtenir la latence la plus faible, limiter la file d'attente du pipeline \303\240 ce que re"
-   "quiert la m\303\251thode synchrone avec les images : le contr\303\264le du d\303\251bit maintien"
-   "t en file d'attente une quantit\303\251 d'audio \303\251quivalant \303\240 la moiti\303\251 de l"
-   "a latence audio, plut\303\264t que la quasi-totalit\303\251 de celle-ci augment\303\251e d'une i"
-   "mage suppl\303\251mentaire. Lorsque la synchronisation est activ\303\251e et que l'audio cadence"
-   " le c\305\223ur, par exemple, avec la synchronisation verticale d\303\251sactiv\303\251e, le c"
-   "\305\223ur est maintenu \303\240 l",
-   "a position qu'imposerait une \303\251criture synchrone avec les images, au lieu d'\303\252tre bl"
-   "oqu\303\251 par une file d'attente satur\303\251e. Si la synchronisation est d\303\251sactiv\303"
-   "\251e, la file d'attente ne conserve plus cette r\303\251serve audio suppl\303\251mentaire desti"
-   "n\303\251e \303\240 compenser les retards d'images.",
    "Aide \303\240 att\303\251nuer les imperfections de timing lors de la synchronisation audio et vi"
    "d\303\251o. Sachez que si d\303\251sactiv\303\251, une synchronisation correcte est presque impo"
    "ssible \303\240 obtenir.",
@@ -8009,14 +7991,6 @@ static const struct
    " la m\303\251thode synchronis\303\251e sur les images. Les pilo",
    "tes audio incapables de sortir le p\303\251riph\303\251rique de veille continuent d'utiliser la "
    "m\303\251thode synchronis\303\251e sur les images.",
-   "Demande au syst\303\250me d'exploitation de planifier le fil d'ex\303\251cution audio avec une p"
-   "riorit\303\251 sup\303\251rieure \303\240 celle du reste de l'interface graphique, afin de r\303"
-   "\251duire le risque qu'une image gourmande en ressources ne prive le p\303\251riph\303\251rique "
-   "audio de donn\303\251es. Cela permet d'obtenir une latence audio plus faible sur les syst\303"
-   "\250mes qui le prennent en charge ; si le syst\303\250me refuse, la priorit\303\251 par d\303"
-   "\251faut est conserv\303\251e et rien d'autre ne change. Cette mesure s'applique au fil d'ex\303"
-   "\251cution audio sur",
-   " lequel s'ex\303\251cutent le pipeline multithread et les callbacks audio principaux.",
    "Pr\303\251serve la hauteur tonale (le pitch) lors des ralentis et des avances rapides. Prend en "
    "charge la lecture sur plusieurs fils d'ex\303\251cution et la lecture synchronis\303\251e \303"
    "\240 l'image, y compris l'audio multicanal n\303\251goci\303\251. Augmente la charge de traiteme"
@@ -8366,8 +8340,6 @@ static const struct
    "Voir des informations sur les disques m\303\251dia ins\303\251r\303\251s.",
    "S\303\251lectionner un nouveau disque \303\240 partir du syst\303\250me de fichiers et l'ajouter"
    " dans la liste d'index.",
-   "Choisir le disque actuel dans la liste des images disque disponibles. Le plateau du lecteur de d"
-   "isque virtuel peut rester ferm\303\251.",
    "Gestionnaire d'images disque.",
    "Ouvrir le plateau du lecteur de disque virtuel.",
    "Fermer le plateau du lecteur de disque virtuel.",
@@ -11173,7 +11145,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fr_blob_check[
-      (sizeof(msg_hash_fr_blob) == (259691u
+      (sizeof(msg_hash_fr_blob) == (258160u
 #ifdef ANDROID
        + 373u
 #endif
@@ -12034,7 +12006,6 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_STREAM_STATE_STOPPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREADED_PIPELINE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH_LOWPASS,
@@ -14532,7 +14503,6 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_PIPELINE_FILL_CAP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING,
@@ -14544,7 +14514,6 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREADED_PIPELINE,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH_LOWPASS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_VOLUME,
@@ -14755,7 +14724,6 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,
