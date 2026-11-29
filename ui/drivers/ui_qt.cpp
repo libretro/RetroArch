@@ -2448,6 +2448,18 @@ void MainWindow::setupSignalConnections()
          this, SLOT(onCoreUpdaterTableContextMenuRequested(const QPoint&)));
    connect(m_coreUpdaterTable, SIGNAL(doubleClicked(const QModelIndex&)),
          this, SLOT(onUpdaterTableDoubleClicked(const QModelIndex&)));
+
+   /* Quick Menu windows are independent top-level windows by default. */
+   if (m_coreOptionsDialog)
+      m_coreOptionsDialog->setParent(NULL, Qt::Dialog);
+   if (m_controlsDialog)
+      m_controlsDialog->setParent(NULL, Qt::Dialog);
+#if defined(HAVE_MENU)
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   if (m_shaderParamsDialog)
+      m_shaderParamsDialog->setParent(NULL, Qt::Dialog);
+#endif
+#endif
 }
 
 MainWindow::~MainWindow()
