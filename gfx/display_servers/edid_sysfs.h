@@ -31,45 +31,54 @@
 
 #ifdef __linux__
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include <compat/strl.h>
 
 #ifdef __linux__
-static int edid_sysfs_read_node(const char *node, uint8_t *out, size_t max)
+/* Reads node's attribute file straight into out, at most max bytes;
+ * -1 when it cannot be opened */
+static long edid_sysfs_read_attr(const char *node, const char *attr,
+      void *out, size_t max)
 {
    char path[512];
-   size_t n = 0;
-   FILE *f;
+   int fd;
+   size_t n    = 0;
    size_t _len = strlcpy(path, "/sys/class/drm/", sizeof(path));
    _len       += strlcpy(path + _len, node, sizeof(path) - _len);
-   strlcpy(path + _len, "/edid", sizeof(path) - _len);
-   f = fopen(path, "rb");
-   if (!f)
+   strlcpy(path + _len, attr, sizeof(path) - _len);
+   if ((fd = open(path, O_RDONLY)) < 0)
       return -1;
-   n = fread(out, 1, max, f);
-   fclose(f);
+   while (n < max)
+   {
+      ssize_t r = read(fd, (uint8_t*)out + n, max - n);
+      if (r < 0 && errno == EINTR)
+         continue;
+      if (r <= 0)
+         break;
+      n += (size_t)r;
+   }
+   close(fd);
+   return (long)n;
+}
+
+static int edid_sysfs_read_node(const char *node, uint8_t *out, size_t max)
+{
+   long n = edid_sysfs_read_attr(node, "/edid", out, max);
    /* whole blocks only; a connector with nothing attached reads 0 */
-   n -= n % 128;
-   return n ? (int)n : -1;
+   if (n > 0)
+      n -= n % 128;
+   return n > 0 ? (int)n : -1;
 }
 
 static bool edid_sysfs_node_enabled(const char *node)
 {
-   char path[512];
-   char buf[16];
-   FILE *f;
-   size_t _len = strlcpy(path, "/sys/class/drm/", sizeof(path));
-   _len       += strlcpy(path + _len, node, sizeof(path) - _len);
-   strlcpy(path + _len, "/enabled", sizeof(path) - _len);
-   f = fopen(path, "rb");
-   if (!f)
-      return false;
-   buf[0] = '\0';
-   if (!fgets(buf, sizeof(buf), f))
-      buf[0] = '\0';
-   fclose(f);
-   return !strncmp(buf, "enabled", 7);
+   char buf[8];
+   return edid_sysfs_read_attr(node, "/enabled", buf, sizeof(buf)) >= 7
+      && !strncmp(buf, "enabled", 7);
 }
 #endif
 
