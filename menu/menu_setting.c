@@ -4991,22 +4991,20 @@ static int setting_video_screen_inset_start(rarch_setting_t *setting)
    return 0;
 }
 
-/* Default names what it gives; the core's value is marked as its */
-static size_t setting_get_string_representation_video_screen_inset(
-      rarch_setting_t *setting, char *s, size_t len)
+/* Row @setting's @value: Default names what it gives, @given or else
+ * the built-in value, and the core's value is marked as its where it is
+ * the one @shown */
+static size_t setting_video_screen_inset_text(const rarch_setting_t *setting,
+      video_screen_shown_t *shown, unsigned value, unsigned given, char *s,
+      size_t len)
 {
    char text[64];
-   video_screen_shown_t shown;
-   unsigned pref, core, value;
-   if (!setting)
-      return 0;
-   pref  = setting_video_screen_inset_pref(setting);
-   video_driver_screen_shown_read(setting->index_offset, &shown);
-   core  = shown.defaults;
-   value = *setting_video_screen_inset_member(&shown.values, pref);
+   unsigned pref = setting_video_screen_inset_pref(setting);
+   if (value)
+      given = value;
    if (pref == VIDEO_SCREEN_PREF_CORNER)
    {
-      unsigned corner = value;
+      unsigned corner = given;
       if (!corner || corner > RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT)
          corner = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
       strlcpy(text, msg_hash_to_str((enum msg_hash_enums)
@@ -5015,16 +5013,55 @@ static size_t setting_get_string_representation_video_screen_inset(
             sizeof(text));
    }
    else
-      snprintf(text, sizeof(text), "%u%%", value ? value
+      snprintf(text, sizeof(text), "%u%%", given ? given
             : pref == VIDEO_SCREEN_PREF_SIZE ? VIDEO_SCREEN_SIZE_DEFAULT
             : VIDEO_SCREEN_OPACITY_DEFAULT);
    if (!value)
       return snprintf(s, len, msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INSET_DEFAULT), text);
-   if (core & VIDEO_SCREEN_PREF_BIT(pref))
+   if (     (shown->defaults & VIDEO_SCREEN_PREF_BIT(pref))
+         && value == *setting_video_screen_inset_member(&shown->values, pref))
       return snprintf(s, len, msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT), text);
    return strlcpy(s, text, len);
+}
+
+/* What Default gives row @setting, 0 for the built-in value: a views
+ * core's entry cleared shows the core's value or the global one; with
+ * none, the global value is reset */
+static unsigned setting_video_screen_inset_default(
+      const rarch_setting_t *setting)
+{
+   video_screen_values_t global, out;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned s                     = setting->index_offset;
+   memset(&global, 0, sizeof(global));
+   if (video_st->screen_prefs.in_use)
+   {
+      global.corner  = settings->uints.video_screen_corner[s];
+      global.size    = settings->uints.video_screen_size[s];
+      global.opacity = settings->uints.video_screen_opacity[s];
+   }
+   video_screen_prefs_resolve(NULL, &video_st->views_screens, &global, s,
+         &out);
+   return *setting_video_screen_inset_member(&out,
+         setting_video_screen_inset_pref(setting));
+}
+
+/* The value the row holds, which may be a candidate a dropdown or the
+ * Qt companion put there */
+static size_t setting_get_string_representation_video_screen_inset(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   video_screen_shown_t shown;
+   unsigned value;
+   if (!setting)
+      return 0;
+   video_driver_screen_shown_read(setting->index_offset, &shown);
+   value = *setting->value.target.unsigned_integer;
+   return setting_video_screen_inset_text(setting, &shown, value,
+         value ? 0 : setting_video_screen_inset_default(setting), s, len);
 }
 
 /* The Shader, Filter and Integer Scale rows step these, read before
@@ -5166,32 +5203,65 @@ static int setting_action_ok_video_screen_shader(
    return 0;
 }
 
-/* What the screen is drawn with; the core's value is marked as its */
+/* Row @setting's @value; the core's value is marked as its where it is
+ * the one @shown */
+static size_t setting_video_screen_draw_text(const rarch_setting_t *setting,
+      video_screen_shown_t *shown, unsigned value, char *s, size_t len)
+{
+   const char *text;
+   unsigned pref = setting_video_screen_draw_pref(setting);
+   if (pref == VIDEO_SCREEN_PREF_SHADER)
+      text = msg_hash_to_str(value == VIDEO_SCREEN_SHADER_NONE
+            ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
+            : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME);
+   else if (!value)
+      text = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO);
+   else if (pref == VIDEO_SCREEN_PREF_INTEGER)
+      text = msg_hash_to_str(value == VIDEO_SCREEN_INTEGER_ON
+            ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF);
+   else
+      text = msg_hash_to_str(value == VIDEO_SCREEN_FILTER_SHARP
+            ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SHARP
+            : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH);
+   if (     (shown->defaults & VIDEO_SCREEN_PREF_BIT(pref))
+         && value == *setting_video_screen_draw_member(&shown->values, pref))
+      return snprintf(s, len, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT), text);
+   return strlcpy(s, text, len);
+}
+
+/* The value the row holds, which may be a candidate a dropdown or the
+ * Qt companion put there */
 static size_t setting_get_string_representation_video_screen_draw(
       rarch_setting_t *setting, char *s, size_t len)
 {
    video_screen_shown_t shown;
-   const char *text;
-   unsigned pref;
    if (!setting)
       return 0;
-   pref = setting_video_screen_draw_pref(setting);
    video_driver_screen_shown_read(setting->index_offset, &shown);
-   if (pref == VIDEO_SCREEN_PREF_INTEGER)
-      text = msg_hash_to_str(shown.values.integer == VIDEO_SCREEN_INTEGER_ON
-            ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF);
-   else if (pref == VIDEO_SCREEN_PREF_FILTER)
-      text = msg_hash_to_str(shown.values.filter == VIDEO_SCREEN_FILTER_SHARP
-            ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SHARP
-            : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH);
-   else
-      text = msg_hash_to_str(shown.values.shader == VIDEO_SCREEN_SHADER_NONE
-            ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
-            : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME);
-   if (shown.defaults & VIDEO_SCREEN_PREF_BIT(pref))
-      return snprintf(s, len, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT), text);
-   return strlcpy(s, text, len);
+   return setting_video_screen_draw_text(setting, &shown,
+         *setting->value.target.unsigned_integer, s, len);
+}
+
+size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
+      char *s, size_t len)
+{
+   video_screen_shown_t shown;
+   unsigned pref, value;
+   video_driver_screen_shown_read(setting->index_offset, &shown);
+   if (setting->actions->repr
+         == setting_get_string_representation_video_screen_inset)
+      return setting_video_screen_inset_text(setting, &shown,
+            *setting_video_screen_inset_member(&shown.values,
+               setting_video_screen_inset_pref(setting)), 0, s, len);
+   pref  = setting_video_screen_draw_pref(setting);
+   value = *setting_video_screen_draw_member(&shown.values, pref);
+   /* Drawn as Smooth or Off, never Auto */
+   if (!value && pref == VIDEO_SCREEN_PREF_INTEGER)
+      value = VIDEO_SCREEN_INTEGER_OFF;
+   else if (!value && pref == VIDEO_SCREEN_PREF_FILTER)
+      value = VIDEO_SCREEN_FILTER_SMOOTH;
+   return setting_video_screen_draw_text(setting, &shown, value, s, len);
 }
 
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
@@ -18626,8 +18696,13 @@ static void setting_append_list_video_screen_display(
                setting_video_screen_inset_change,
                setting_video_screen_inset_read);
          (*list)[list_info->index - 1].index_offset = screen;
+         /* Default, then the anchors or the percents */
+         menu_settings_list_current_add_range(list, list_info, 0,
+               r ? 100 : RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT, r ? 5 : 1,
+               true, true);
          SETTINGS_ACTION_SET(left, &(*list)[list_info->index - 1], &setting_uint_action_left_video_screen_inset)
          SETTINGS_ACTION_SET(right, &(*list)[list_info->index - 1], &setting_uint_action_right_video_screen_inset)
+         SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
          SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_video_screen_inset_start)
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_inset)
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
@@ -18657,8 +18732,14 @@ static void setting_append_list_video_screen_display(
          SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_screen_draw)
          if (draws[r].row == MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER)
             SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_video_screen_shader)
+         else
+            SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
          MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                (enum msg_hash_enums)(draws[r].row + screen));
+         /* Auto, then the values; Shader has no Auto */
+         menu_settings_list_current_add_range(list, list_info, 0,
+               setting_video_screen_draw_last(setting_video_screen_draw_pref(
+                     &(*list)[list_info->index - 1])), 1, true, true);
       }
    }
 }

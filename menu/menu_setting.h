@@ -163,6 +163,12 @@ void menu_setting_video_screens_shown(void);
 size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
       size_t len);
 
+/* Any thread: a screen's Corner, Size, Opacity, Shader, Filter or
+ * Integer Scale row as it reads; the row's own repr names the value it
+ * holds, which may be a candidate */
+size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
+      char *s, size_t len);
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* " (model WxH)", or what of it is known, for the display @displays
  * lists under @key; nothing for one not listed */
