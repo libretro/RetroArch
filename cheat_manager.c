@@ -55,6 +55,20 @@
 /* TODO/FIXME - public global variables */
 cheat_manager_t cheat_manager_state;
 
+/* A map descriptor that cheats search and write: system RAM with
+ * memory behind it */
+#define CHEAT_DESC_IS_RAM(d) \
+   (((d)->flags & RETRO_MEMDESC_SYSTEM_RAM) && (d)->ptr && (d)->len > 0)
+
+/* The regions go, freed when they are an array of their own */
+#define CHEAT_MEMORY_REGIONS_FREE(st) \
+   do { \
+      if ((st)->memory_regions != &(st)->memory_region_one) \
+         free((st)->memory_regions); \
+      (st)->memory_regions     = NULL; \
+      (st)->num_memory_buffers = 0; \
+   } while (0)
+
 unsigned cheat_manager_get_buf_size(void)
 {
    cheat_manager_t *cheat_st = &cheat_manager_state;
@@ -396,19 +410,13 @@ static void cheat_manager_free(void)
    if (cheat_st->matches)
       free(cheat_st->matches);
 
-   if (cheat_st->memory_buf_list)
-      free(cheat_st->memory_buf_list);
-
-   if (cheat_st->memory_size_list)
-      free(cheat_st->memory_size_list);
+   CHEAT_MEMORY_REGIONS_FREE(cheat_st);
 
    cheat_st->cheats                    = NULL;
    cheat_st->size                      = 0;
    cheat_st->buf_size                  = 0;
    cheat_st->prev_memory_buf           = NULL;
    cheat_st->curr_memory_buf           = NULL;
-   cheat_st->memory_buf_list           = NULL;
-   cheat_st->memory_size_list          = NULL;
    cheat_st->matches                   = NULL;
    cheat_st->num_memory_buffers        = 0;
    cheat_st->total_memory_size         = 0;
@@ -992,12 +1000,12 @@ static bool cheat_region_seek(cheat_region_t *r, unsigned address,
 
    for (i = 0; i < cheat_st->num_memory_buffers; i++)
    {
-      unsigned len = cheat_st->memory_size_list[i];
+      unsigned len = cheat_st->memory_regions[i].size;
       if (address - start < len)
       {
          if (size > len - (address - start))
             return false;
-         r->base  = cheat_st->memory_buf_list[i];
+         r->base  = cheat_st->memory_regions[i].base;
          r->start = start;
          r->len   = len;
          return true;
@@ -1025,83 +1033,44 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
    struct menu_state *menu_st             = menu_state_get_ptr();
 #endif
 
-   cheat_st->num_memory_buffers           = 0;
+   CHEAT_MEMORY_REGIONS_FREE(cheat_st);
    cheat_st->total_memory_size            = 0;
    cheat_st->curr_memory_buf              = NULL;
 
-   if (cheat_st->memory_buf_list)
-   {
-      free(cheat_st->memory_buf_list);
-      cheat_st->memory_buf_list = NULL;
-   }
-
-   if (cheat_st->memory_size_list)
-   {
-      free(cheat_st->memory_size_list);
-      cheat_st->memory_size_list = NULL;
-   }
-
+   /* The map's system RAM, where its data starts: ptr + offset */
    if (sys_info && sys_info->mmaps.num_descriptors > 0)
    {
+      const struct retro_memory_descriptor *desc = sys_info->mmaps.descriptors;
+      unsigned count                             = 0;
+      struct cheat_memory_region *regions        = NULL;
+
       for (i = 0; i < sys_info->mmaps.num_descriptors; i++)
+         if (CHEAT_DESC_IS_RAM(&desc[i]))
+            count++;
+
+      if (count == 1)
+         regions = &cheat_st->memory_region_one;
+      else if (count > 1)
+         regions = (struct cheat_memory_region*)malloc(
+               count * sizeof(*regions));
+
+      /* on OOM, the core's RETRO_MEMORY_SYSTEM_RAM below */
+      if (regions)
       {
-         if ((sys_info->mmaps.descriptors[i].flags
-                  & RETRO_MEMDESC_SYSTEM_RAM) != 0
-               && sys_info->mmaps.descriptors[i].ptr
-               && sys_info->mmaps.descriptors[i].len > 0)
+         unsigned n = 0;
+         for (i = 0; i < sys_info->mmaps.num_descriptors; i++)
          {
-            /* Grow both lists atomically and bail on OOM.
-             * Pre-patch:
-             *   - num_memory_buffers++ was done first
-             *   - memory_buf_list = realloc(memory_buf_list, ...)
-             *     self-assigned on OOM (leak + NULL-deref at [i])
-             *   - memory_size_list used realloc-into-tmp with a
-             *     NULL-check but ignored the failure, which left
-             *     the array one element too small while
-             *     num_memory_buffers claimed the new size -
-             *     heap buffer overflow on the [num-1] write
-             *     below.
-             *
-             * Fix: compute new_count and grow both lists into
-             * temp pointers before incrementing num_memory_buffers.
-             * Skip this descriptor on OOM (continue outer loop);
-             * the loop's post-check 'if (cheat_st->num_memory_
-             * buffers == 0)' then falls through to the
-             * RETRO_MEMORY_SYSTEM_RAM fallback path below. */
-            unsigned new_count = cheat_st->num_memory_buffers + 1;
-            uint8_t **new_bufs;
-            unsigned *new_sizes;
-
-            if (!cheat_st->memory_buf_list)
-               new_bufs = (uint8_t**)calloc(1, sizeof(uint8_t *));
-            else
-               new_bufs = (uint8_t**)realloc(
-                     cheat_st->memory_buf_list,
-                     sizeof(uint8_t *) * new_count);
-
-            if (!new_bufs)
+            if (!CHEAT_DESC_IS_RAM(&desc[i]))
                continue;
-            cheat_st->memory_buf_list = new_bufs;
-
-            if (!cheat_st->memory_size_list)
-               new_sizes = (unsigned*)calloc(1, sizeof(unsigned));
-            else
-               new_sizes = (unsigned*)realloc(
-                     cheat_st->memory_size_list,
-                     sizeof(unsigned) * new_count);
-
-            if (!new_sizes)
-               continue;
-            cheat_st->memory_size_list = new_sizes;
-
-            cheat_st->num_memory_buffers                           = new_count;
-            cheat_st->memory_buf_list[new_count  - 1]              = (uint8_t*)sys_info->mmaps.descriptors[i].ptr;
-            cheat_st->memory_size_list[new_count - 1]              = (unsigned)sys_info->mmaps.descriptors[i].len;
-            cheat_st->total_memory_size                           += sys_info->mmaps.descriptors[i].len;
-
-            if (!cheat_st->curr_memory_buf)
-               cheat_st->curr_memory_buf = (uint8_t*)sys_info->mmaps.descriptors[i].ptr;
+            regions[n].base              = (uint8_t*)desc[i].ptr
+               + desc[i].offset;
+            regions[n].size              = (unsigned)desc[i].len;
+            cheat_st->total_memory_size += (unsigned)desc[i].len;
+            n++;
          }
+         cheat_st->memory_regions     = regions;
+         cheat_st->num_memory_buffers = count;
+         cheat_st->curr_memory_buf    = regions[0].base;
       }
    }
 
@@ -1120,32 +1089,12 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
       if (meminfo.size == 0)
          return 0;
 
-      cheat_st->memory_buf_list     = (uint8_t**)
-            calloc(1, sizeof(uint8_t *));
-      cheat_st->memory_size_list    = (unsigned*)
-            calloc(1, sizeof(unsigned));
-      /* NULL-check both callocs: the [0] writes below NULL-deref
-       * on OOM.  If either failed, free whichever succeeded and
-       * bail out to MSG_CHEAT_INIT_FAIL with the same path as
-       * the meminfo failure above. */
-      if (!cheat_st->memory_buf_list || !cheat_st->memory_size_list)
-      {
-         char msg[128];
-         size_t _len = strlcpy(msg, msg_hash_to_str(MSG_CHEAT_INIT_FAIL), sizeof(msg));
-         free(cheat_st->memory_buf_list);
-         cheat_st->memory_buf_list = NULL;
-         free(cheat_st->memory_size_list);
-         cheat_st->memory_size_list = NULL;
-         runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-         return 0;
-      }
-      cheat_st->num_memory_buffers  = 1;
-      cheat_st->memory_buf_list[0]  = (uint8_t*)meminfo.data;
-      cheat_st->memory_size_list[0] = (unsigned)meminfo.size;
-      cheat_st->total_memory_size   = (unsigned)meminfo.size;
-      cheat_st->curr_memory_buf     = (uint8_t*)meminfo.data;
-
+      cheat_st->memory_region_one.base = (uint8_t*)meminfo.data;
+      cheat_st->memory_region_one.size = (unsigned)meminfo.size;
+      cheat_st->memory_regions         = &cheat_st->memory_region_one;
+      cheat_st->num_memory_buffers     = 1;
+      cheat_st->total_memory_size      = (unsigned)meminfo.size;
+      cheat_st->curr_memory_buf        = (uint8_t*)meminfo.data;
    }
 
    cheat_st->num_matches = (cheat_st->total_memory_size * 8) / (1 << cheat_st->search_bit_size);
@@ -1158,8 +1107,9 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
          cheat_st->prev_memory_buf = NULL;
       }
 
-      cheat_st->prev_memory_buf = (uint8_t*)calloc(
-            cheat_st->total_memory_size, sizeof(uint8_t));
+      /* filled from the core's memory below */
+      cheat_st->prev_memory_buf = (uint8_t*)malloc(
+            cheat_st->total_memory_size);
 
       if (!cheat_st->prev_memory_buf)
       {
@@ -1176,8 +1126,8 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
          cheat_st->matches = NULL;
       }
 
-      cheat_st->matches = (uint8_t*)calloc(
-            cheat_st->total_memory_size, sizeof(uint8_t));
+      /* set to 0xFF below */
+      cheat_st->matches = (uint8_t*)malloc(cheat_st->total_memory_size);
 
       if (!cheat_st->matches)
       {
@@ -1219,9 +1169,9 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
       for (i = 0; i < cheat_st->num_memory_buffers; i++)
       {
          memcpy(cheat_st->prev_memory_buf + offset,
-               cheat_st->memory_buf_list[i],
-               cheat_st->memory_size_list[i]);
-         offset += cheat_st->memory_size_list[i];
+               cheat_st->memory_regions[i].base,
+               cheat_st->memory_regions[i].size);
+         offset += cheat_st->memory_regions[i].size;
       }
 
       {
@@ -1554,10 +1504,10 @@ static int cheat_manager_search(enum cheat_search_type search_type)
     * the first search or two that is nearly all of memory.
     * little endian FF000000 = 256 */
    for (r = 0, region_start = 0; r < cheat_st->num_memory_buffers;
-         region_start += cheat_st->memory_size_list[r], r++)
+         region_start += cheat_st->memory_regions[r].size, r++)
    {
-      unsigned region_end = region_start + cheat_st->memory_size_list[r];
-      curr   = cheat_st->memory_buf_list[r];
+      unsigned region_end = region_start + cheat_st->memory_regions[r].size;
+      curr   = cheat_st->memory_regions[r].base;
       offset = region_start;
       idx    = (region_start + bytes_per_item - 1)
          / bytes_per_item * bytes_per_item;
@@ -1681,8 +1631,10 @@ static int cheat_manager_search(enum cheat_search_type search_type)
 
    for (i = 0; i < cheat_st->num_memory_buffers; i++)
    {
-      memcpy(cheat_st->prev_memory_buf + offset, cheat_st->memory_buf_list[i], cheat_st->memory_size_list[i]);
-      offset += cheat_st->memory_size_list[i];
+      memcpy(cheat_st->prev_memory_buf + offset,
+            cheat_st->memory_regions[i].base,
+            cheat_st->memory_regions[i].size);
+      offset += cheat_st->memory_regions[i].size;
    }
 
    _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_CHEAT_SEARCH_FOUND_MATCHES), cheat_st->num_matches);

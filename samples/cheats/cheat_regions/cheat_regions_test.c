@@ -207,11 +207,66 @@ static void test_search(void)
    CHECK(curr == 0xABCD && prev == 0xABCD);
 }
 
+/* A descriptor's data starts at ptr + offset; a descriptor that is not
+ * system RAM, or has nothing behind it, is no region; a map with one
+ * region and the reads after a map changes size see the new regions. */
+static void test_map_shapes(void)
+{
+   struct retro_memory_descriptor one[3];
+   unsigned char chip[16];
+   unsigned char other[8];
+   struct item_cheat *c;
+   unsigned i;
+
+   memset(one, 0, sizeof(one));
+   memset(chip, 0, sizeof(chip));
+   memset(other, 0, sizeof(other));
+   one[0].flags  = RETRO_MEMDESC_SAVE_RAM;
+   one[0].ptr    = other;
+   one[0].len    = sizeof(other);
+   one[1].flags  = RETRO_MEMDESC_SYSTEM_RAM;
+   one[1].ptr    = chip;
+   one[1].offset = 4;
+   one[1].len    = 8;
+   one[2].flags  = RETRO_MEMDESC_SYSTEM_RAM; /* no memory behind it */
+   one[2].len    = 4;
+   test_runloop.system.mmaps.descriptors     = one;
+   test_runloop.system.mmaps.num_descriptors = 3;
+
+   /* re-initialised over and over: the sanitizer sees any region array
+    * that is not given back */
+   for (i = 0; i < 4; i++)
+      cheat_manager_initialize_memory(NULL, 0, false);
+   CHECK(cheat_manager_state.num_memory_buffers == 1);
+   CHECK(cheat_manager_state.total_memory_size  == 8);
+   CHECK(cheat_manager_state.curr_memory_buf    == chip + 4);
+
+   c = cheats(2);
+   c[0].address = 0;
+   c[0].value   = 0x5A;
+   c[1].address = 7;
+   c[1].value   = 0xA5;
+   cheat_manager_apply_retro_cheats();
+   CHECK(chip[4] == 0x5A && chip[11] == 0xA5);
+   CHECK(chip[0] == 0 && chip[3] == 0 && chip[12] == 0);
+   for (i = 0; i < sizeof(other); i++)
+      CHECK(other[i] == 0);
+
+   /* and back to the three-region map */
+   test_runloop.system.mmaps.descriptors     = descs;
+   test_runloop.system.mmaps.num_descriptors = 3;
+   cheat_manager_initialize_memory(NULL, 0, false);
+   CHECK(cheat_manager_state.num_memory_buffers == 3);
+   CHECK(cheat_manager_state.total_memory_size  == 19);
+}
+
 int main(void)
 {
    map_memory();
    test_apply();
    test_search();
+   test_map_shapes();
+   cheat_manager_state_free();
    printf("cheat_regions: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;

@@ -114,12 +114,12 @@ static bool ref_seek(unsigned address, unsigned size, unsigned char **base,
    cheat_manager_t *st = &cheat_manager_state;
    for (i = 0; i < st->num_memory_buffers; i++)
    {
-      unsigned len = st->memory_size_list[i];
+      unsigned len = st->memory_regions[i].size;
       if (address - s < len)
       {
          if (size > len - (address - s))
             return false;
-         *base  = st->memory_buf_list[i];
+         *base  = st->memory_regions[i].base;
          *start = s;
          return true;
       }
@@ -209,8 +209,9 @@ static void ref_search(enum cheat_search_type type, uint8_t *matches,
    }
    for (i = 0; i < st->num_memory_buffers; i++)
    {
-      memcpy(prev + off, st->memory_buf_list[i], st->memory_size_list[i]);
-      off += st->memory_size_list[i];
+      memcpy(prev + off, st->memory_regions[i].base,
+            st->memory_regions[i].size);
+      off += st->memory_regions[i].size;
    }
 }
 

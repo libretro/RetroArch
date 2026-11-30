@@ -155,6 +155,14 @@ struct item_cheat
    bool big_endian;
 };
 
+/* One stretch of the core's RAM a search and the retro cheats see, in
+ * address order: lent from the core, never copied. */
+struct cheat_memory_region
+{
+   uint8_t *base;
+   unsigned size;
+};
+
 struct cheat_manager
 {
    struct item_cheat working_cheat; /* retro_time_t alignment */
@@ -162,8 +170,10 @@ struct cheat_manager
    uint8_t *curr_memory_buf;
    uint8_t *prev_memory_buf;
    uint8_t *matches;
-   uint8_t **memory_buf_list;
-   unsigned *memory_size_list;
+   /* num_memory_buffers regions: memory_region_one when there is one,
+    * which needs no allocation, else an array of their own */
+   struct cheat_memory_region *memory_regions;
+   struct cheat_memory_region memory_region_one;
    unsigned ptr;
    unsigned size;
    unsigned buf_size;
