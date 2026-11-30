@@ -51,7 +51,10 @@ static void config_free(void *p)
 }
 #define calloc config_calloc
 #define free config_free
-#include "../../../record/record_android_capture_config.c"
+#define RECORD_ANDROID_CAPTURE_ONLY
+#define RECORD_ANDROID_CAPTURE_WITH_CONFIG
+#include "../../../record/record_android_capture.c"
+#undef RECORD_ANDROID_CAPTURE_WITH_CONFIG
 #undef calloc
 #undef free
 

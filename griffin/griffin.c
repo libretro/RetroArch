@@ -1761,16 +1761,7 @@ RECORDING
 #include "../record/record_dispatch_mediacodec.c"
 #include "../record/record_gpu_dispatch_mediacodec.c"
 #include "../record/record_mediacodec_gpu_worker.c"
-#include "../record/record_android_capture_config.c"
-#include "../record/record_android_capture_request.c"
-#include "../record/record_android_capture_images.c"
-#include "../record/record_android_capture_submit.c"
-#include "../record/record_android_capture_pipe.c"
-#include "../record/record_android_capture_pool.c"
-#include "../record/record_android_capture_ops.c"
-#include "../record/record_android_capture_egl.c"
-#include "../record/record_android_capture_gl.c"
-#include "../record/record_android_capture_draw.c"
+#include "../record/record_android_capture.c"
 #ifndef HAVE_PYROWAVE
 #include "../record/record_gpu_queue.c"
 #endif

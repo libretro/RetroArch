@@ -106,12 +106,15 @@ jobs:
           set -eu
           bin="$MEDIA_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           unity="$RUNNER_TEMP/android-record-unity.c"
-          : > "$unity"
+          # The unity takes record_android_capture.c's images, submit, GL and
+          # draw pieces, as it took those files before they were joined.
+          printf '%s\n' '#define RECORD_ANDROID_CAPTURE_ONLY' '#define RECORD_ANDROID_CAPTURE_WITH_IMAGES' \
+            '#define RECORD_ANDROID_CAPTURE_WITH_SUBMIT' '#define RECORD_ANDROID_CAPTURE_WITH_GL' \
+            '#define RECORD_ANDROID_CAPTURE_WITH_DRAW' > "$unity"
           for source in gfx/common/mediacodec_inventory.c record/record_mediacodec_encoder.c \
               record/record_mux_mediacodec.c record/record_mediacodec_worker.c \
-              record/record_mediacodec_surface.c record/record_android_capture_images.c \
-              record/record_android_capture_submit.c record/record_android_capture_gl.c \
-              record/record_android_capture_draw.c record/record_mediacodec_gpu_worker.c \
+              record/record_mediacodec_surface.c record/record_android_capture.c \
+              record/record_mediacodec_gpu_worker.c \
               record/record_mediacodec_file.c record/record_gpu_queue.c \
               record/record_audio_queue.c libretro-common/queues/retro_spsc.c; do
             printf '#include "%s/%s"\n' "$PWD" "$source" >> "$unity"

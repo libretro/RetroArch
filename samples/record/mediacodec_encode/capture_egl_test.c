@@ -3,7 +3,10 @@
 #include <assert.h>
 #include <string.h>
 #define RECORD_ANDROID_CAPTURE_EGL_TEST
-#include "../../../record/record_android_capture_egl.c"
+#define RECORD_ANDROID_CAPTURE_ONLY
+#define RECORD_ANDROID_CAPTURE_WITH_EGL
+#include "../../../record/record_android_capture.c"
+#undef RECORD_ANDROID_CAPTURE_WITH_EGL
 static unsigned libraries, refs, terminated, fault, mode;
 static const char *missing;
 static bool fallback, bad_configs;

@@ -4,7 +4,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../../record/record_android_capture_request.c"
+#define RECORD_ANDROID_CAPTURE_ONLY
+#define RECORD_ANDROID_CAPTURE_WITH_REQUEST
+#include "../../../record/record_android_capture.c"
+#undef RECORD_ANDROID_CAPTURE_WITH_REQUEST
 
 struct record_android_capture_pool
 {

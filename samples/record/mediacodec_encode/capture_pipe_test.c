@@ -128,7 +128,10 @@ enum record_dispatch_mediacodec_state record_gpu_dispatch_mediacodec_status(
    (void)system_error;
    return g->state;
 }
-#include "../../../record/record_android_capture_pipe.c"
+#define RECORD_ANDROID_CAPTURE_ONLY
+#define RECORD_ANDROID_CAPTURE_WITH_PIPE
+#include "../../../record/record_android_capture.c"
+#undef RECORD_ANDROID_CAPTURE_WITH_PIPE
 static void lane(int fd, int deferred, int failure)
 {
    record_android_capture_submit_t entry = {0};

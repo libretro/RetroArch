@@ -82,7 +82,8 @@ with tempfile.TemporaryDirectory(prefix="capture-draw-") as tmp:
         "-Werror", "-Wno-long-long", "-Wframe-larger-than=2048",
         "-I" + str(root / "gfx/include/ANGLE"),
         "-I" + str(root / "libretro-common/include"),
-        str(root / "record/record_android_capture_draw.c"), "-o", str(binary)]
+        "-DRECORD_ANDROID_CAPTURE_ONLY", "-DRECORD_ANDROID_CAPTURE_WITH_DRAW",
+        str(root / "record/record_android_capture.c"), "-o", str(binary)]
     if "clang" in subprocess.check_output(compiler + ["--version"], text=True).lower():
         command += ["-Wno-c99-extensions"]
     subprocess.run(command, check=True)

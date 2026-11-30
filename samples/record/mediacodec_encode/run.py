@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
                             str(root / "libretro-common/queues/retro_spsc.c")]
         if source in ("capture_ops_test.c", "capture_egl_test.c"):
             command += ["-DUSE_SYSTEM_EGL", "-I" + str(root / "gfx/include/ANGLE"),
-                        str(root / "record/record_android_capture_ops.c")]
+                        "-DRECORD_ANDROID_CAPTURE_LINK_OPS", str(here / "record_android_capture_link.c")]
         if source == "surface_test.c":
             command += ["-DUSE_SYSTEM_EGL", "-I" + str(root / "gfx/include/ANGLE"),
                         str(root / "record/record_mediacodec_surface.c")]
@@ -101,13 +101,13 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
                         str(root / "libretro-common/queues/retro_spsc.c")]
         if source == "draw_test.c":
             command += ["-I" + str(root / "gfx/include/ANGLE"),
-                        str(root / "record/record_android_capture_draw.c")]
+                        "-DRECORD_ANDROID_CAPTURE_LINK_DRAW", str(here / "record_android_capture_link.c")]
         if source == "capture_gl_test.c":
             command += ["-DUSE_SYSTEM_EGL", "-I" + str(root / "gfx/include/ANGLE"),
-                        str(root / "record/record_android_capture_gl.c")]
+                        "-DRECORD_ANDROID_CAPTURE_LINK_GL", str(here / "record_android_capture_link.c")]
         if source == "capture_images_test.c":
             command += ["-I" + str(root / "gfx/include"),
-                        str(root / "record/record_android_capture_images.c")]
+                        "-DRECORD_ANDROID_CAPTURE_LINK_IMAGES", str(here / "record_android_capture_link.c")]
         if source in ("capture_pipe_test.c", "capture_pool_test.c"):
             command += ["-DUSE_SYSTEM_EGL", "-I" + str(root / "gfx/include"),
                         "-I" + str(root / "gfx/include/ANGLE")]
@@ -115,8 +115,8 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
             command += ["-I" + str(root / "gfx/include"),
                         "-DHAVE_THREADS", "-DUSE_SYSTEM_EGL",
                         "-I" + str(root / "gfx/include/ANGLE"),
-                        str(root / "record/record_android_capture_submit.c"),
-                        str(root / "record/record_android_capture_pipe.c"),
+                        "-DRECORD_ANDROID_CAPTURE_LINK_SUBMIT", "-DRECORD_ANDROID_CAPTURE_LINK_PIPE",
+                        str(here / "record_android_capture_link.c"),
                         str(root / "record/record_gpu_queue.c"),
                         str(root / "libretro-common/queues/retro_spsc.c"),
                         str(root / "gfx/common/vulkan_android_queue.c")]

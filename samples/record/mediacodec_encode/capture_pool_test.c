@@ -258,7 +258,10 @@ bool record_android_capture_pipe_free(record_android_capture_pipe_t *p)
    return true;
 }
 #include "../../../record/record_android_capture_device.c"
-#include "../../../record/record_android_capture_pool.c"
+#define RECORD_ANDROID_CAPTURE_ONLY
+#define RECORD_ANDROID_CAPTURE_WITH_POOL
+#include "../../../record/record_android_capture.c"
+#undef RECORD_ANDROID_CAPTURE_WITH_POOL
 static void close_fd(void *context, int fd)
 {
    (void)context;
