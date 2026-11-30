@@ -6637,8 +6637,57 @@ void ShaderParamsDialog::buildLayout()
 
    simulatedResolutionGroup = new CheckableSettingsGroup(
          MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES);
-   simulatedResolutionGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
-   simulatedResolutionGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+   {
+      rarch_setting_t *widthSetting = menu_setting_find_enum(
+            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
+      rarch_setting_t *heightSetting = menu_setting_find_enum(
+            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+
+      if (widthSetting && heightSetting)
+      {
+         QSpinBox *widthSpinBox = new QSpinBox(simulatedResolutionGroup);
+         QSpinBox *heightSpinBox = new QSpinBox(simulatedResolutionGroup);
+         QPushButton *setButton = new QPushButton(QStringLiteral("Set"),
+               simulatedResolutionGroup);
+         QHBoxLayout *row;
+         row = new QHBoxLayout;
+         QLabel *textLabel;
+         textLabel = new QLabel(form_label(heightSetting));
+
+         widthSpinBox->setRange(
+               qt_setting_bound(widthSetting, SD_FLAG_ENFORCE_MINRANGE,
+                  widthSetting->min, 0),
+               qt_setting_bound(widthSetting, SD_FLAG_ENFORCE_MAXRANGE,
+                  widthSetting->max, INT_MAX));
+         heightSpinBox->setRange(
+               qt_setting_bound(heightSetting, SD_FLAG_ENFORCE_MINRANGE,
+                  heightSetting->min, 0),
+               qt_setting_bound(heightSetting, SD_FLAG_ENFORCE_MAXRANGE,
+                  heightSetting->max, INT_MAX));
+         widthSpinBox->setValue((int)setting_uint_get(widthSetting));
+         heightSpinBox->setValue((int)setting_uint_get(heightSetting));
+         widthSpinBox->setSingleStep(widthSetting->step);
+         heightSpinBox->setSingleStep(heightSetting->step);
+         add_sublabel_and_whats_this(widthSpinBox, widthSetting);
+         add_sublabel_and_whats_this(heightSpinBox, heightSetting);
+
+         simulatedResolutionGroup->addRow(form_label(widthSetting), widthSpinBox);
+         row->addWidget(textLabel);
+         heightSpinBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+         row->addWidget(heightSpinBox);
+         setButton->setMaximumWidth(40);
+         row->addWidget(setButton);
+         simulatedResolutionGroup->addRow(row);
+
+         connect(setButton, &QPushButton::clicked, this,
+               [widthSetting, heightSetting, widthSpinBox, heightSpinBox]()
+         {
+            setting_uint_set(widthSetting, (unsigned)widthSpinBox->value());
+            setting_uint_set(heightSetting, (unsigned)heightSpinBox->value());
+            command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
+         });
+      }
+   }
    shaderSettingsLayout = new QHBoxLayout();
    shaderSettingsLayout->addWidget(topSettingsGroup, 1);
    shaderSettingsLayout->addWidget(simulatedResolutionGroup, 1);
