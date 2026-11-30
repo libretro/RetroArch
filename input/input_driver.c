@@ -5039,12 +5039,9 @@ static bool input_poll_no_frame;
 
 void input_driver_poll_between_frames(void (*poll)(void))
 {
-   /* @poll can be the core's checked one (retro_ctx.poll_cb) */
-   struct retro_core_t *prev = core_instance_enter(core_instance_main());
    input_poll_no_frame = true;
    poll();
    input_poll_no_frame = false;
-   core_instance_leave(prev);
 }
 
 /* A macro stops for a user: nothing more is pressed for them. */
@@ -8824,13 +8821,13 @@ bool input_set_sensor_state(unsigned port,
 /* Core-facing wrappers that track which sensors the core has enabled.
  * Used as the retro_sensor_interface callbacks so the frontend knows
  * what the core requested independently of shader/platform enables. */
-static bool input_core_set_sensor_state_inst(struct retro_core_t *inst,
+static bool input_core_set_sensor_state_inst(unsigned slot,
       unsigned port, enum retro_sensor_action action, unsigned rate)
 {
    input_driver_state_t *input_st = &input_driver_st;
    unsigned idx                   = RETRO_SENSOR_INDEX(action);
 
-   CORE_INSTANCE_PROBE("sensor_set", NULL, inst);
+   CORE_INSTANCE_PROBE("sensor_set", NULL, slot);
 
    /* A sub-device's sensor (RETRO_SENSOR_SUBDEVICE): passed on as it
     * came, for a joypad driver that knows the controller's parts */
@@ -8889,24 +8886,31 @@ static bool input_core_set_sensor_state_inst(struct retro_core_t *inst,
 bool input_core_set_sensor_state(unsigned port,
       enum retro_sensor_action action, unsigned rate)
 {
-   return input_core_set_sensor_state_inst(core_instance_main(), port,
+   return input_core_set_sensor_state_inst(CORE_INSTANCE_MAIN_SLOT, port,
          action, rate);
 }
 
-bool input_core_set_sensor_state_core(unsigned port,
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static bool input_core_set_sensor_state_shadow(unsigned port,
       enum retro_sensor_action action, unsigned rate)
 {
-   return input_core_set_sensor_state_inst(core_instance_checked(), port,
+   return input_core_set_sensor_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          action, rate);
 }
+#endif
 
-static float input_core_get_sensor_state_inst(struct retro_core_t *inst,
+const retro_set_sensor_state_t
+input_core_set_sensor_state_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(input_core_set_sensor_state,
+         input_core_set_sensor_state_shadow);
+
+static float input_core_get_sensor_state_inst(unsigned slot,
       unsigned port, unsigned id)
 {
    input_driver_state_t *input_st = &input_driver_st;
    unsigned idx                   = RETRO_SENSOR_INDEX(id);
 
-   CORE_INSTANCE_PROBE("sensor_get", NULL, inst);
+   CORE_INSTANCE_PROBE("sensor_get", NULL, slot);
 
    if (idx)
    {
@@ -8938,14 +8942,22 @@ static float input_core_get_sensor_state_inst(struct retro_core_t *inst,
 
 float input_core_get_sensor_state(unsigned port, unsigned id)
 {
-   return input_core_get_sensor_state_inst(core_instance_main(), port, id);
-}
-
-float input_core_get_sensor_state_core(unsigned port, unsigned id)
-{
-   return input_core_get_sensor_state_inst(core_instance_checked(), port,
+   return input_core_get_sensor_state_inst(CORE_INSTANCE_MAIN_SLOT, port,
          id);
 }
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static float input_core_get_sensor_state_shadow(unsigned port, unsigned id)
+{
+   return input_core_get_sensor_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
+         id);
+}
+#endif
+
+const retro_sensor_get_input_t
+input_core_get_sensor_state_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(input_core_get_sensor_state,
+         input_core_get_sensor_state_shadow);
 /* ===== END input core sensor wrappers ===== */
 
 const char *joypad_driver_name(unsigned i)
@@ -9937,7 +9949,7 @@ static void input_rumble_write(unsigned slot, int value, void *userdata)
  * @return what the driver answered the last time this motor was
  * written; before the first write, whether a driver could take it.
  **/
-static bool input_set_rumble_state_inst(struct retro_core_t *inst,
+static bool input_set_rumble_state_inst(unsigned inst_slot,
       unsigned port, enum retro_rumble_effect effect, uint16_t strength)
 {
    const input_device_driver_t *primary_joypad;
@@ -9946,7 +9958,7 @@ static bool input_set_rumble_state_inst(struct retro_core_t *inst,
    unsigned slot;
    int answer;
 
-   CORE_INSTANCE_PROBE("rumble", NULL, inst);
+   CORE_INSTANCE_PROBE("rumble", NULL, inst_slot);
 
    /* Both come from the core. */
    if (     port >= MAX_USERS
@@ -9982,16 +9994,22 @@ static bool input_set_rumble_state_inst(struct retro_core_t *inst,
 bool input_set_rumble_state(unsigned port,
       enum retro_rumble_effect effect, uint16_t strength)
 {
-   return input_set_rumble_state_inst(core_instance_main(), port, effect,
+   return input_set_rumble_state_inst(CORE_INSTANCE_MAIN_SLOT, port, effect,
          strength);
 }
 
-bool input_set_rumble_state_core(unsigned port,
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static bool input_set_rumble_state_shadow(unsigned port,
       enum retro_rumble_effect effect, uint16_t strength)
 {
-   return input_set_rumble_state_inst(core_instance_checked(), port, effect,
-         strength);
+   return input_set_rumble_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
+         effect, strength);
 }
+#endif
+
+const retro_set_rumble_state_t input_set_rumble_state_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(input_set_rumble_state,
+         input_set_rumble_state_shadow);
 
 /* Write what the core's rumble calls left this frame: one driver call
  * for each motor it set, with the last strength. Main thread, with the
@@ -18848,7 +18866,7 @@ static void input_player_lights(const input_device_driver_t *joypad,
       joypad->set_player(u, player[u]);
 }
 
-void input_driver_poll_inst(struct retro_core_t *inst)
+void input_driver_poll(void)
 {
    size_t i, j;
    rarch_joypad_info_t joypad_info[MAX_USERS];
@@ -18866,7 +18884,7 @@ void input_driver_poll_inst(struct retro_core_t *inst)
          > MAX_USERS) ? MAX_USERS
          : (uint8_t)settings->uints.input_max_users;
 
-   CORE_INSTANCE_PROBE("input_poll", NULL, inst);
+   CORE_INSTANCE_PROBE("input_poll", NULL, CORE_INSTANCE_MAIN_SLOT);
 
 #ifdef HAVE_THREADS
    /* a restart of the joypad driver that another thread asked for:
@@ -19669,16 +19687,6 @@ void input_driver_poll_inst(struct retro_core_t *inst)
          input_core_read_gate_set(input_st);
       }
    }
-}
-
-void input_driver_poll(void)
-{
-   input_driver_poll_inst(core_instance_main());
-}
-
-void input_driver_poll_core(void)
-{
-   input_driver_poll_inst(core_instance_checked());
 }
 
 /* The quarter turns to turn a core's directions by: the setting, or
@@ -21529,7 +21537,6 @@ static void input_keys_let_go(void)
 void input_keyboard_event_core(bool down, unsigned code,
       uint32_t character, uint16_t mod, bool replayed)
 {
-   struct retro_core_t *prev;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 #ifdef HAVE_BSV_MOVIE
    input_driver_state_t *input_st = input_state_get_ptr();
@@ -21549,19 +21556,9 @@ void input_keyboard_event_core(bool down, unsigned code,
 #endif
    if (!runloop_st->frontend_key_event)
       return;
-   prev = core_instance_enter(core_instance_main());
    runloop_st->frontend_key_event(down, code, character, mod);
-   core_instance_leave(prev);
    if (runloop_st->secondary_key_event)
-   {
-#ifdef CORE_INSTANCE_HAVE_SHADOW
-      prev = core_instance_enter(&runloop_st->secondary_core);
-#endif
       runloop_st->secondary_key_event(down, code, character, mod);
-#ifdef CORE_INSTANCE_HAVE_SHADOW
-      core_instance_leave(prev);
-#endif
-   }
 }
 /* ===== END input core key event ===== */
 
@@ -21844,12 +21841,7 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
          if (*key_event == runloop_st->frontend_key_event)
             input_keyboard_event_core(down, code, character, mod, false);
          else
-         {
-            struct retro_core_t *prev = core_instance_enter(
-                  core_instance_main());
             (*key_event)(down, code, character, mod);
-            core_instance_leave(prev);
-         }
       }
    }
 }

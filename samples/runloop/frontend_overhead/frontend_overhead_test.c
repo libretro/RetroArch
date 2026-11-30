@@ -10570,16 +10570,12 @@ static void lane_runahead_second_instance(void)
       uint64_t    shown    = 0;
       unsigned    waited;
       char        why[256];
-      struct retro_core_t *prev;
 
       if (pass)
       {
-         /* the copy takes the mode at load, the running core now, from
-          * inside its instance as a core would */
+         /* the copy takes the mode at load, the running core now */
          setenv("HARNESS_CORE_MUST_INITIALIZE", "1", 1);
-         prev = core_instance_enter(&runloop_st->current_core);
          must_initialize(1);
-         core_instance_leave(prev);
       }
       runahead_clear_variables(runloop_st);
       /* an input change resyncs it, and one an earlier lane made is
@@ -10639,9 +10635,7 @@ static void lane_runahead_second_instance(void)
       runahead_secondary_core_destroy(runloop_st);
       if (pass)
       {
-         prev = core_instance_enter(&runloop_st->current_core);
          must_initialize(0);
-         core_instance_leave(prev);
          unsetenv("HARNESS_CORE_MUST_INITIALIZE");
       }
    }
@@ -11086,10 +11080,11 @@ static void lane_runahead_menu_no_core(void)
 #endif
 }
 
-/* Which instance each entry into the core runs in. In instance mode
- * (HARNESS_INSTANCE) this lane runs alone: each of the harness core's
- * entry points logs its own string first, and the probe at the top of
- * the frontend's log callback records what was entered then. */
+/* Which instance each call from the core is the frontend's for. In
+ * instance mode (HARNESS_INSTANCE) this lane runs alone: each of the
+ * harness core's entry points logs its own string first through the
+ * log callback it was handed, and the probe in each body the core calls
+ * records the slot of the function the core called. */
 #if defined(DEBUG) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 #define HARNESS_INSTANCE_LANE 1
 #endif
@@ -11108,8 +11103,7 @@ static const char *const instance_who_name[] = { "none", "MAIN", "COPY", "other"
 enum instance_phase
 {
    INSTANCE_PHASE_ANY = 0,
-   INSTANCE_PHASE_PAUSED,
-   INSTANCE_PHASE_UNENTERED
+   INSTANCE_PHASE_PAUSED
 };
 
 #define HARNESS_ENTRY_NAME(name) #name,
@@ -11128,7 +11122,6 @@ struct instance_record
    const char *body;
    const void *detail;
    const struct retro_core_t *given;
-   const struct retro_core_t *entered;
    bool on_main;
    int phase;
    retro_atomic_int_t written;
@@ -11139,8 +11132,6 @@ static retro_atomic_int_t instance_records_next;
 static retro_atomic_int_t instance_records_full;
 /* the lane step the records are made in, for a row that needs one */
 static retro_atomic_int_t instance_phase;
-/* every trip of the check, the repeats too */
-static retro_atomic_int_t instance_checks;
 #ifdef HAVE_THREADS
 static uintptr_t instance_main_thread;
 /* notified on each record, for a lane waiting on another thread's */
@@ -11151,39 +11142,26 @@ static bool instance_records_ec_ok;
 /* Each image's entry strings, read while it is loaded. */
 static const char *instance_fmt[INSTANCE_OTHER][HARNESS_ENTRY_COUNT];
 
-/* Bodies split into an _inst and a _core, given the entered instance. */
-static const char *const instance_split_bodies[] = {
-   "video", "audio_sample", "audio_batch", "input_poll", "input_state",
-   "env", "log", "audio_float", "audio_multi_int16", "audio_multi_float",
-   "rumble", "sensor_set", "sensor_get", "led", "netpacket_send",
-   "netpacket_poll", NULL };
-
-/* The core's hw-render callbacks, which the frontend calls: always in
- * the main instance. */
-static const char *const instance_hw_bodies[] = {
-   "context_destroy", "context_reset", NULL };
-
 struct instance_row
 {
    const char *name;
    int entry;                 /* HARNESS_ENTRY_*, or -1 for a body */
    const char *body;
    enum instance_who image;   /* entry rows */
-   enum instance_who entered;
    enum instance_who given;   /* body rows */
    bool off_main;
    int phase;                 /* INSTANCE_PHASE_ANY: any step */
 };
 
 #define INSTANCE_MAIN_ENTRY(e) \
-   { #e, HARNESS_ENTRY_##e, NULL, INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, false }
+   { #e, HARNESS_ENTRY_##e, NULL, INSTANCE_MAIN, INSTANCE_MAIN, false }
 #define INSTANCE_COPY_ENTRY(e) \
    { #e " (copy)", HARNESS_ENTRY_##e, NULL, INSTANCE_COPY, INSTANCE_COPY, \
-      INSTANCE_COPY, false }
+      false }
 #define INSTANCE_MAIN_BODY(b) \
-   { b, -1, b, INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_MAIN, false }
+   { b, -1, b, INSTANCE_NONE, INSTANCE_MAIN, false }
 #define INSTANCE_COPY_BODY(b) \
-   { b " (copy)", -1, b, INSTANCE_NONE, INSTANCE_COPY, INSTANCE_COPY, false }
+   { b " (copy)", -1, b, INSTANCE_NONE, INSTANCE_COPY, false }
 
 static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(set_environment),
@@ -11199,9 +11177,10 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(run),
    INSTANCE_MAIN_ENTRY(serialize_size),
    INSTANCE_MAIN_ENTRY(serialize),
-#if defined(HAVE_THREADS) && defined(HAVE_THREAD_STORAGE)
+#ifdef HAVE_THREADS
+   /* the background save's task thread */
    { "serialize off main", HARNESS_ENTRY_serialize, NULL,
-      INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, true },
+      INSTANCE_MAIN, INSTANCE_MAIN, true },
 #endif
    INSTANCE_MAIN_ENTRY(unserialize),
    INSTANCE_MAIN_ENTRY(reset),
@@ -11217,37 +11196,26 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_ENTRY(disk_get_num_images),
    INSTANCE_MAIN_ENTRY(disk_get_image_index),
    INSTANCE_MAIN_BODY("video"),
-   { "video (paused)", -1, "video", INSTANCE_NONE, INSTANCE_MAIN,
-      INSTANCE_MAIN, false, INSTANCE_PHASE_PAUSED },
+   { "video (paused)", -1, "video", INSTANCE_NONE, INSTANCE_MAIN, false,
+      INSTANCE_PHASE_PAUSED },
    INSTANCE_MAIN_BODY("audio_sample"),
    INSTANCE_MAIN_BODY("audio_batch"),
    INSTANCE_MAIN_BODY("input_poll"),
    INSTANCE_MAIN_BODY("input_state"),
    INSTANCE_MAIN_BODY("env"),
-   /* the frontend's own call */
-   { "env (none)", -1, "env", INSTANCE_NONE, INSTANCE_NONE, INSTANCE_MAIN,
-      false },
    INSTANCE_MAIN_BODY("log"),
-#ifdef HAVE_THREADS
-   /* from a thread the core started */
-   { "log off main", -1, "log", INSTANCE_NONE, INSTANCE_NONE,
-      INSTANCE_MAIN, true },
-#endif
    INSTANCE_MAIN_BODY("rumble"),
    INSTANCE_MAIN_BODY("sensor_set"),
    INSTANCE_MAIN_BODY("sensor_get"),
    INSTANCE_MAIN_BODY("led"),
-   { "context_destroy", -1, "context_destroy",
-      INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_NONE, false },
-   { "context_reset", -1, "context_reset",
-      INSTANCE_NONE, INSTANCE_MAIN, INSTANCE_NONE, false },
 #ifdef HAVE_THREADS
-#ifdef HAVE_THREAD_STORAGE
    /* called only on the audio thread */
    { "audio_callback", HARNESS_ENTRY_audio_callback, NULL,
-      INSTANCE_MAIN, INSTANCE_MAIN, INSTANCE_MAIN, true },
-#endif
+      INSTANCE_MAIN, INSTANCE_MAIN, true },
    INSTANCE_MAIN_ENTRY(audio_set_state),
+   /* from a thread the core started */
+   { "log_thread off main", HARNESS_ENTRY_log_thread, NULL,
+      INSTANCE_MAIN, INSTANCE_MAIN, true },
 #endif
    INSTANCE_MAIN_ENTRY(unload_game),
    INSTANCE_MAIN_ENTRY(deinit),
@@ -11268,14 +11236,17 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_COPY_ENTRY(unload_game),
    INSTANCE_COPY_ENTRY(deinit),
    INSTANCE_COPY_ENTRY(destructor),
+#ifdef HAVE_THREADS
+   /* the copy's own thread: the copy's whatever thread calls */
+   { "log_thread off main (copy)", HARNESS_ENTRY_log_thread, NULL,
+      INSTANCE_COPY, INSTANCE_COPY, true },
+#endif
    /* none for input: the copy's run gets run-ahead's null poll and the
     * last input */
    INSTANCE_COPY_BODY("video"),
    INSTANCE_COPY_BODY("audio_sample"),
    INSTANCE_COPY_BODY("audio_batch"),
-   /* the copy's environment answers in the main instance */
-   { "env (copy)", -1, "env", INSTANCE_NONE, INSTANCE_COPY, INSTANCE_MAIN,
-      false },
+   INSTANCE_COPY_BODY("env"),
    INSTANCE_COPY_BODY("log"),
    INSTANCE_COPY_BODY("rumble"),
    INSTANCE_COPY_BODY("sensor_set"),
@@ -11284,19 +11255,17 @@ static const struct instance_row instance_rows[] = {
 #endif
 };
 
-/* Called on any thread; never reads @detail. A record equal to one
- * made before is dropped: the checks read only what differs, and every
- * frame would add its own. */
+/* Called on any thread. A record equal to one made before is dropped:
+ * the checks read only what differs, and every frame would add its
+ * own. */
 static void instance_probe(const char *body, const void *detail,
-      const struct retro_core_t *given, const struct retro_core_t *entered)
+      const struct retro_core_t *given)
 {
    struct instance_record *rec;
    int phase = retro_atomic_load_acquire_int(&instance_phase);
    int n     = retro_atomic_load_acquire_int(&instance_records_next);
    int i;
    bool on_main;
-   if (!strcmp(body, "check"))
-      retro_atomic_fetch_add_int(&instance_checks, 1);
 #ifdef HAVE_THREADS
    on_main = sthread_get_current_thread_id() == instance_main_thread;
 #else
@@ -11311,7 +11280,6 @@ static void instance_probe(const char *body, const void *detail,
             && rec->body    == body
             && rec->detail  == detail
             && rec->given   == given
-            && rec->entered == entered
             && rec->on_main == on_main
             && rec->phase   == phase)
          return;
@@ -11326,7 +11294,6 @@ static void instance_probe(const char *body, const void *detail,
    rec->body    = body;
    rec->detail  = detail;
    rec->given   = given;
-   rec->entered = entered;
    rec->on_main = on_main;
    rec->phase   = phase;
    retro_atomic_store_release_int(&rec->written, 1);
@@ -11360,27 +11327,17 @@ static bool instance_read_image(enum instance_who who, void *handle)
    return true;
 }
 
-static bool instance_body_in(const char *const *bodies, const char *body)
-{
-   unsigned i;
-   for (i = 0; bodies[i]; i++)
-      if (!strcmp(bodies[i], body))
-         return true;
-   return false;
-}
-
 /* Prints each distinct violation once. */
 static void instance_violation(const char *name, enum instance_who image,
-      bool on_main, enum instance_who entered, enum instance_who given)
+      bool on_main, enum instance_who given)
 {
    static char shown[32][96];
    static unsigned shown_count;
    char line[96];
    unsigned i;
-   snprintf(line, sizeof(line), "instance row %s%s%s: entered %s, given %s",
+   snprintf(line, sizeof(line), "instance row %s%s%s: given %s",
          name, image == INSTANCE_COPY ? " (copy)" : "",
-         on_main ? "" : " off main",
-         instance_who_name[entered], instance_who_name[given]);
+         on_main ? "" : " off main", instance_who_name[given]);
    for (i = 0; i < shown_count; i++)
       if (!strcmp(shown[i], line))
          return;
@@ -11393,7 +11350,6 @@ static void instance_violation(const char *name, enum instance_who image,
 static void instance_check_records(void)
 {
    bool seen[ARRAY_SIZE(instance_rows)] = {0};
-   bool tripped = false;
    int n = retro_atomic_load_acquire_int(&instance_records_next);
    int i;
    unsigned r;
@@ -11410,28 +11366,12 @@ static void instance_check_records(void)
    {
       struct instance_record *rec = &instance_records[i];
       enum instance_who image     = INSTANCE_NONE;
-      enum instance_who entered;
       enum instance_who given;
       int entry                   = -1;
 
       if (!retro_atomic_load_acquire_int(&rec->written))
          continue;
-      entered = instance_who_of(rec->entered);
-      given   = instance_who_of(rec->given);
-
-      /* the entry that missed its enter still fails its own row */
-      if (!strcmp(rec->body, "check"))
-      {
-         /* the lane trips it on purpose with nothing entered */
-         if (!tripped && rec->phase != INSTANCE_PHASE_UNENTERED)
-         {
-            fprintf(stderr,
-                  "FAIL: the check tripped: nothing entered on main\n");
-            failures++;
-            tripped = true;
-         }
-         continue;
-      }
+      given = instance_who_of(rec->given);
 
       if (!strcmp(rec->body, "log"))
       {
@@ -11447,45 +11387,21 @@ static void instance_check_records(void)
                }
       }
 
-      /* an entry runs in its own image's instance */
-      if (entry >= 0 && entered != image
-#ifndef HAVE_THREAD_STORAGE
-            /* off main the layer keeps nothing entered */
-            && rec->on_main
-#endif
-         )
+      /* an image logs through its own slot's callback, from any thread */
+      if (entry >= 0 && given != image)
          instance_violation(instance_entry_name[entry], image, rec->on_main,
-               entered, given);
-
-      if (instance_body_in(instance_hw_bodies, rec->body)
-            && entered != INSTANCE_MAIN)
-         instance_violation(rec->body, INSTANCE_MAIN, rec->on_main,
-               entered, given);
-
-      if (instance_body_in(instance_split_bodies, rec->body))
-      {
-         bool ok;
-         if (entered == INSTANCE_NONE)
-            ok = given == INSTANCE_MAIN;
-         else if (entered == INSTANCE_COPY && !strcmp(rec->body, "env"))
-            ok = given == INSTANCE_MAIN;
-         else
-            ok = given == entered;
-         if (!ok)
-            instance_violation(rec->body, entered, rec->on_main,
-                  entered, given);
-      }
+               given);
 
       for (r = 0; r < ARRAY_SIZE(instance_rows); r++)
       {
          const struct instance_row *row = &instance_rows[r];
          if (     seen[r]
                || rec->on_main == row->off_main
-               || entered      != row->entered
                || (row->phase && rec->phase != row->phase))
             continue;
          if (row->entry >= 0)
-            seen[r] = entry == row->entry && image == row->image;
+            seen[r] = entry == row->entry && image == row->image
+               && given == row->given;
          else
             seen[r] = !strcmp(rec->body, row->body) && given == row->given;
       }
@@ -11499,29 +11415,6 @@ static void instance_check_records(void)
       }
 }
 
-static void instance_step(const char *step)
-{
-   if (core_instance_entered_raw())
-   {
-      fprintf(stderr, "FAIL: an entry left an instance entered, after %s\n",
-            step);
-      failures++;
-   }
-}
-
-#if defined(HAVE_REWIND) && defined(HAVE_THREADS)
-/* The core's audio callback, called with nothing entered: true when it
- * reached the check. */
-static bool instance_unentered_trips(void (*send_audio)(int), int batch)
-{
-   int before = retro_atomic_load_acquire_int(&instance_checks);
-   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_UNENTERED);
-   send_audio(batch);
-   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
-   return retro_atomic_load_acquire_int(&instance_checks) != before;
-}
-#endif
-
 /* Stand-ins for a GPU core's context callbacks. */
 static unsigned instance_hw_resets, instance_hw_destroys;
 static struct retro_hw_render_interface instance_hw_iface;
@@ -11529,14 +11422,11 @@ static struct retro_hw_render_interface instance_hw_iface;
 static void instance_hw_context_reset(void)
 {
    instance_hw_resets++;
-   instance_probe("context_reset", NULL, NULL, core_instance_entered_raw());
 }
 
 static void instance_hw_context_destroy(void)
 {
    instance_hw_destroys++;
-   instance_probe("context_destroy", NULL, NULL,
-         core_instance_entered_raw());
 }
 
 #if defined(HAVE_OPENGL)
@@ -11579,7 +11469,6 @@ static void instance_hw_context_restarts(void)
    run_loop_frames(2);
    CHECK(instance_hw_destroys == 1 && instance_hw_resets == 1,
          "core instances: a driver restart did not destroy and reset the core's context once");
-   instance_step("the hw context restart");
 
 #if defined(HAVE_OPENGL)
    video_st->hw_render.cache_context = true;
@@ -11589,7 +11478,6 @@ static void instance_hw_context_restarts(void)
    run_loop_frames(2);
    CHECK(instance_hw_destroys == 2 && instance_hw_resets == 2,
          "core instances: a kept context under another interface was not destroyed and reset once");
-   instance_step("the kept hw context restart");
 #endif
 
    /* as the steps after this found it */
@@ -11666,7 +11554,6 @@ static void instance_mode_start(void)
 #ifndef _WIN32
    setenv("HARNESS_CORE_INSTANCE", "1", 1);
 #ifdef HAVE_THREADS
-   /* without threads every thread counts as main */
    setenv("HARNESS_CORE_LOG_THREAD", "1", 1);
 #endif
 #endif
@@ -11704,9 +11591,6 @@ static void lane_core_instances(void)
    bool     saved_rewind  = settings->bools.rewind_enable;
    char     rewind_msg[128];
    unsigned rewind_time   = 0;
-#ifdef HAVE_THREADS
-   void (*send_audio)(int);
-#endif
 #endif
 #ifdef HAVE_THREADS
    audio_driver_t saved_audio = audio_null;
@@ -11725,7 +11609,6 @@ static void lane_core_instances(void)
    }
 
    run_frames(5);
-   instance_step("5 frames");
 
    /* a paused frame sends the last one again */
    command_event(CMD_EVENT_PAUSE, NULL);
@@ -11733,41 +11616,31 @@ static void lane_core_instances(void)
    run_loop_frames(3);
    retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
    command_event(CMD_EVENT_UNPAUSE, NULL);
-   instance_step("the paused frames");
 
    /* the frontend's own call, outside any entry */
    runloop_environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated);
-   instance_step("the frontend's environment call");
 
    serial_info.size       = core_serialize_size();
-   instance_step("core_serialize_size");
    state                  = malloc(serial_info.size);
    serial_info.data       = state;
    serial_info.data_const = state;
    CHECK(state && core_serialize(&serial_info),
          "core instances: core_serialize failed");
-   instance_step("core_serialize");
    CHECK(state && core_unserialize(&serial_info),
          "core instances: core_unserialize failed");
-   instance_step("core_unserialize");
    free(state);
 
    core_reset();
-   instance_step("core_reset");
    pad.port   = 0;
    pad.device = RETRO_DEVICE_JOYPAD;
    core_set_controller_port_device(&pad);
-   instance_step("core_set_controller_port_device");
    mem.id     = RETRO_MEMORY_SAVE_RAM;
    core_get_memory(&mem);
-   instance_step("core_get_memory");
    core_reset_cheat();
-   instance_step("core_reset_cheat");
    cheat.index   = 0;
    cheat.enabled = true;
    cheat.code    = "0";
    core_set_cheat(&cheat);
-   instance_step("core_set_cheat");
 
    /* the probe opens the running core only when its cache misses */
    runloop_core_probe_cache_free();
@@ -11782,7 +11655,6 @@ static void lane_core_instances(void)
       strlcpy(settings->paths.path_libretro_info, info_dir,
             sizeof(settings->paths.path_libretro_info));
    free(info_dir);
-   instance_step("libretro_get_system_info");
 
 #ifdef HAVE_RUNAHEAD
    /* run-ahead in one instance, then the preemptive frames */
@@ -11795,7 +11667,6 @@ static void lane_core_instances(void)
    CHECK(runloop_get_flags() & RUNLOOP_FLAG_RUNAHEAD_AVAILABLE,
          "core instances: run-ahead turned itself off");
    settings->bools.run_ahead_enabled            = false;
-   instance_step("run-ahead");
 
    settings->bools.preemptive_frames_enable     = true;
    command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
@@ -11808,19 +11679,9 @@ static void lane_core_instances(void)
    settings->bools.run_ahead_secondary_instance = saved_second;
    settings->bools.run_ahead_hide_warnings      = saved_hide;
    settings->uints.run_ahead_frames             = saved_frames;
-   instance_step("the preemptive frames");
 #endif
 
 #ifdef HAVE_REWIND
-#ifdef HAVE_THREADS
-   core       = dlopen(core_path_g, RTLD_NOW | RTLD_NOLOAD);
-   send_audio = core
-      ? (void (*)(int))dlsym(core, "harness_core_send_audio") : NULL;
-   if (core)
-      dlclose(core);
-   CHECK(send_audio != NULL,
-         "core instances: the core's audio sender was not found");
-#endif
    settings->bools.rewind_enable = true;
    command_event(CMD_EVENT_REWIND_INIT, NULL);
    run_loop_frames(10);
@@ -11832,35 +11693,18 @@ static void lane_core_instances(void)
             settings->uints.rewind_granularity, false,
             rewind_msg, sizeof(rewind_msg), &rewind_time),
          "core instances: the rewind step did not rewind");
-   instance_step("the rewind step");
    run_loop_frames(1);
-#ifdef HAVE_THREADS
-   /* what rewind binds is the checked callback */
-   CHECK(!send_audio || (instance_unentered_trips(send_audio, 0)
-            && instance_unentered_trips(send_audio, 1)),
-         "core instances: rewind's audio callbacks missed the check");
-#endif
    settings->bools.rewind_enable = saved_rewind;
    command_event(CMD_EVENT_REWIND_DEINIT, NULL);
-#ifdef HAVE_THREADS
-   CHECK(!send_audio || (instance_unentered_trips(send_audio, 0)
-            && instance_unentered_trips(send_audio, 1)),
-         "core instances: the audio callbacks rewind restores missed"
-         " the check");
-#endif
-   instance_step("rewind");
 #endif
 
    retroarch_ctl(RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY, NULL);
-   instance_step("the options' update-display");
 
    input_keyboard_event(true, RETROK_a, 'a', 0, RETRO_DEVICE_KEYBOARD);
    input_keyboard_event(false, RETROK_a, 0, 0, RETRO_DEVICE_KEYBOARD);
-   instance_step("the key events");
 
    disk_control_get_num_images(&runloop_st->system.disk_control);
    disk_control_get_image_index(&runloop_st->system.disk_control);
-   instance_step("the disk control calls");
 
    instance_hw_context_restarts();
 
@@ -11897,7 +11741,6 @@ static void lane_core_instances(void)
       audio_null = saved_audio;
       command_event(CMD_EVENT_AUDIO_REINIT, NULL);
    }
-   instance_step("the audio callback");
 #endif
 
    /* serialized on a task thread; no content, so the state is named
@@ -11913,7 +11756,6 @@ static void lane_core_instances(void)
    runloop_st->name.savestate[0] = '\0';
    CHECK(!content_save_state_in_progress(NULL),
          "core instances: the background save did not finish");
-   instance_step("the background save");
 
 #ifdef CORE_INSTANCE_HAVE_SHADOW
    /* run-ahead's second instance, from its attach to its destroy */
@@ -11928,18 +11770,14 @@ static void lane_core_instances(void)
          && instance_read_image(INSTANCE_COPY,
             runloop_st->secondary_lib_handle),
          "core instances: run-ahead's second instance did not attach");
-   instance_step("the second instance's attach");
    run_loop_frames(10);
-   instance_step("the second instance's frames");
    input_keyboard_event(true, RETROK_a, 'a', 0, RETRO_DEVICE_KEYBOARD);
    input_keyboard_event(false, RETROK_a, 0, 0, RETRO_DEVICE_KEYBOARD);
-   instance_step("the second instance's key events");
    settings->bools.run_ahead_enabled            = saved_on;
    settings->bools.run_ahead_secondary_instance = saved_second;
    settings->bools.run_ahead_hide_warnings      = saved_hide;
    settings->uints.run_ahead_frames             = saved_frames;
    runahead_secondary_core_destroy(runloop_st);
-   instance_step("the second instance's destroy");
 #endif
 
    /* the core closes a frame or more later, as a staged load does */
@@ -11947,12 +11785,11 @@ static void lane_core_instances(void)
    for (i = 0; i < 60 && runloop_st->lib_handle; i++)
       run_loop_frames(1);
    CHECK(!runloop_st->lib_handle, "core instances: the core was not closed");
-   instance_step("the unload");
 
    instance_check_records();
    if (failures == had)
-      printf("[pass] core instances: every entry into the core ran inside"
-            " its own instance, and none was left entered\n");
+      printf("[pass] core instances: every call from each image, on any"
+            " thread, came through its own instance's callbacks\n");
 #endif
 }
 

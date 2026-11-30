@@ -8,7 +8,6 @@ LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
 SOURCES := \
 	led_driver_test.c \
 	$(CORE_DIR)/led/led_driver.c \
-	$(CORE_DIR)/core_instance.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))

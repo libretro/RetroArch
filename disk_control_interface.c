@@ -30,7 +30,6 @@
 #include "verbosity.h"
 #include "msg_hash.h"
 
-#include "core_instance.h"
 #include "disk_control_interface.h"
 
 #ifdef HAVE_GFX_WIDGETS
@@ -210,14 +209,9 @@ bool disk_control_initial_image_enabled(
 bool disk_control_get_eject_state(
       disk_control_interface_t *disk_control)
 {
-   bool ejected;
-   struct retro_core_t *prev;
    if (!disk_control || !disk_control->cb.get_eject_state)
       return false;
-   prev    = core_instance_enter(core_instance_main());
-   ejected = disk_control->cb.get_eject_state();
-   core_instance_leave(prev);
-   return ejected;
+   return disk_control->cb.get_eject_state();
 }
 
 /**
@@ -228,14 +222,9 @@ bool disk_control_get_eject_state(
 unsigned disk_control_get_num_images(
       disk_control_interface_t *disk_control)
 {
-   unsigned num_images;
-   struct retro_core_t *prev;
    if (!disk_control || !disk_control->cb.get_num_images)
       return 0;
-   prev       = core_instance_enter(core_instance_main());
-   num_images = disk_control->cb.get_num_images();
-   core_instance_leave(prev);
-   return num_images;
+   return disk_control->cb.get_num_images();
 }
 
 /**
@@ -246,14 +235,9 @@ unsigned disk_control_get_num_images(
 unsigned disk_control_get_image_index(
       disk_control_interface_t *disk_control)
 {
-   unsigned image_index;
-   struct retro_core_t *prev;
    if (!disk_control || !disk_control->cb.get_image_index)
       return 0;
-   prev        = core_instance_enter(core_instance_main());
-   image_index = disk_control->cb.get_image_index();
-   core_instance_leave(prev);
-   return image_index;
+   return disk_control->cb.get_image_index();
 }
 
 /**
@@ -267,9 +251,6 @@ void disk_control_get_image_label(
       disk_control_interface_t *disk_control,
       unsigned index, char *s, size_t len)
 {
-   bool has_label;
-   struct retro_core_t *prev;
-
    if (!s || len < 1)
       return;
 
@@ -279,10 +260,7 @@ void disk_control_get_image_label(
    if (!disk_control->cb.get_image_label)
       goto error;
 
-   prev      = core_instance_enter(core_instance_main());
-   has_label = disk_control->cb.get_image_label(index, s, len);
-   core_instance_leave(prev);
-   if (!has_label)
+   if (!disk_control->cb.get_image_label(index, s, len))
       goto error;
 
    return;
@@ -369,19 +347,14 @@ bool disk_control_set_eject_state(
       bool eject, bool verbosity)
 {
    bool err = false;
-   bool set;
    char msg[128];
    size_t _len;
-   struct retro_core_t *prev;
 
    if (!disk_control || !disk_control->cb.set_eject_state)
       return err;
 
    /* Set eject state */
-   prev = core_instance_enter(core_instance_main());
-   set  = disk_control->cb.set_eject_state(eject);
-   core_instance_leave(prev);
-   if (set)
+   if (disk_control->cb.set_eject_state(eject))
    {
       /* An explicit tray action replaces any scheduled insert */
       runloop_state_get_ptr()->pending_disk_control_insert = 0;
@@ -392,15 +365,10 @@ bool disk_control_set_eject_state(
             && disk_control->cb.get_image_index
             && disk_control->cb.get_num_images)
       {
-         unsigned index;
-         unsigned num_images;
-         prev       = core_instance_enter(core_instance_main());
-         index      = disk_control->cb.get_image_index();
-         num_images = disk_control->cb.get_num_images();
-         core_instance_leave(prev);
+         unsigned index = disk_control->cb.get_image_index();
          /* Same "number: label" form as the Disc Index row; the
           * core writes the label in place, leaving room for ')' */
-         if (     index < num_images
+         if (     index < disk_control->cb.get_num_images()
                && _len < sizeof(msg))
          {
             size_t base = _len;
@@ -455,15 +423,9 @@ bool disk_control_set_eject_state(
       if (disk_control->cb.get_image_index && disk_control->cb.get_image_path)
       {
          char image_path[PATH_MAX_LENGTH] = "";
-         unsigned image_index;
-         bool has_path;
+         unsigned image_index = disk_control->cb.get_image_index();
 
-         prev        = core_instance_enter(core_instance_main());
-         image_index = disk_control->cb.get_image_index();
-         has_path    = disk_control->cb.get_image_path(image_index,
-               image_path, sizeof(image_path));
-         core_instance_leave(prev);
-         if (has_path)
+         if (disk_control->cb.get_image_path(image_index, image_path, sizeof(image_path)))
             rcheevos_change_disc(image_path, false);
       }
    }
@@ -489,9 +451,6 @@ bool disk_control_set_index(
    unsigned msg_duration       = 0;
    bool insert                 = false;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   unsigned current;
-   bool ejected;
-   struct retro_core_t *prev;
    char msg[128];
 
    msg[0] = '\0';
@@ -504,10 +463,7 @@ bool disk_control_set_index(
       return err;
 
    /* Do nothing if the desired disc is already in */
-   prev    = core_instance_enter(core_instance_main());
-   current = disk_control->cb.get_image_index();
-   core_instance_leave(prev);
-   if (current == index)
+   if (disk_control->cb.get_image_index() == index)
       return !err;
 
    /* An automatic insert already scheduled carries over to
@@ -518,10 +474,7 @@ bool disk_control_set_index(
    insert = runloop_st->pending_disk_control_insert != 0;
    runloop_st->pending_disk_control_insert = 0;
 
-   prev    = core_instance_enter(core_instance_main());
-   ejected = disk_control->cb.get_eject_state();
-   core_instance_leave(prev);
-   if (!ejected)
+   if (!disk_control->cb.get_eject_state())
    {
       if (!disk_control_set_eject_state(disk_control, true, false))
          return false;
@@ -529,12 +482,10 @@ bool disk_control_set_index(
    }
 
    /* Get current number of disk images */
-   prev       = core_instance_enter(core_instance_main());
    num_images = disk_control->cb.get_num_images();
 
    /* Perform 'set index' action */
    err = !disk_control->cb.set_image_index(index);
-   core_instance_leave(prev);
 
    if (insert)
       runloop_st->pending_disk_control_insert = 100;
@@ -575,16 +526,10 @@ bool disk_control_set_index(
          /* The index changed, so the record is modified whatever
           * the path: the core writes the path into it in place */
          disk_index_file_t *record = &disk_control->index_record;
-         bool has_path;
-         prev                      = core_instance_enter(
-               core_instance_main());
          record->image_index       = disk_control->cb.get_image_index();
          record->modified          = true;
-         has_path                  = disk_control->cb.get_image_path(
-               record->image_index, record->image_path,
-               sizeof(record->image_path));
-         core_instance_leave(prev);
-         if (has_path)
+         if (disk_control->cb.get_image_path(record->image_index,
+                  record->image_path, sizeof(record->image_path)))
             record->image_path[sizeof(record->image_path) - 1] = '\0';
          else
          {
@@ -609,7 +554,6 @@ bool disk_control_set_index_next(
    unsigned num_images   = 0;
    unsigned image_index  = 0;
    bool disk_next_enable = false;
-   struct retro_core_t *prev;
 
    if (!disk_control)
       return false;
@@ -618,10 +562,8 @@ bool disk_control_set_index_next(
        || !disk_control->cb.get_image_index)
       return false;
 
-   prev        = core_instance_enter(core_instance_main());
    num_images  = disk_control->cb.get_num_images();
    image_index = disk_control->cb.get_image_index();
-   core_instance_leave(prev);
 
    /* Would seem more sensible to check (num_images > 1)
     * here, but seems we need to be able to cycle the
@@ -652,7 +594,6 @@ bool disk_control_set_index_prev(
    unsigned num_images   = 0;
    unsigned image_index  = 0;
    bool disk_prev_enable = false;
-   struct retro_core_t *prev;
 
    if (!disk_control)
       return false;
@@ -661,10 +602,8 @@ bool disk_control_set_index_prev(
        || !disk_control->cb.get_image_index)
       return false;
 
-   prev             = core_instance_enter(core_instance_main());
    num_images       = disk_control->cb.get_num_images();
    image_index      = disk_control->cb.get_image_index();
-   core_instance_leave(prev);
    /* Would seem more sensible to check (num_images > 1)
     * here, but seems we need to be able to cycle the
     * same image for legacy reasons... */
@@ -697,9 +636,6 @@ bool disk_control_append_image(
    unsigned new_index          = 0;
    const char *image_filename  = NULL;
    struct retro_game_info info = {0};
-   bool appended;
-   bool replaced;
-   struct retro_core_t *prev;
    char msg[128];
 
    /* Sanity check. If any of these fail then a
@@ -727,9 +663,7 @@ bool disk_control_append_image(
    initial_disk_ejected = disk_control_get_eject_state(disk_control);
 
    /* Cache initial image index */
-   prev                 = core_instance_enter(core_instance_main());
    initial_index        = disk_control->cb.get_image_index();
-   core_instance_leave(prev);
 
    /* If tray is currently closed, eject disk */
    if (!initial_disk_ejected &&
@@ -737,25 +671,16 @@ bool disk_control_append_image(
       goto error;
 
    /* Append image */
-   prev     = core_instance_enter(core_instance_main());
-   appended = disk_control->cb.add_image_index();
-   core_instance_leave(prev);
-   if (!appended)
+   if (!disk_control->cb.add_image_index())
       goto error;
 
-   prev      = core_instance_enter(core_instance_main());
-   new_index = disk_control->cb.get_num_images();
-   core_instance_leave(prev);
-   if (new_index < 1)
+   if ((new_index = disk_control->cb.get_num_images()) < 1)
       goto error;
 
    new_index--;
    info.path = image_path;
 
-   prev     = core_instance_enter(core_instance_main());
-   replaced = disk_control->cb.replace_image_index(new_index, &info);
-   core_instance_leave(prev);
-   if (!replaced)
+   if (!disk_control->cb.replace_image_index(new_index, &info))
       goto error;
 
    /* If tray was initially closed, insert disk */
@@ -851,12 +776,9 @@ bool disk_control_set_initial_index(
    if (    disk_control->record_enabled
        && (disk_control->index_record.image_index != 0))
    {
-      struct retro_core_t *prev = core_instance_enter(core_instance_main());
-      bool set                  = disk_control->cb.set_initial_image(
+      if ( !disk_control->cb.set_initial_image(
             disk_control->index_record.image_index,
-            disk_control->index_record.image_path);
-      core_instance_leave(prev);
-      if (!set)
+            disk_control->index_record.image_path))
       {
          /* Note: We don't bother with an on-screen
           * notification at this stage, since an error
@@ -894,8 +816,6 @@ bool disk_control_verify_initial_index(
 {
    bool success         = false;
    unsigned image_index = 0;
-   bool has_path;
-   struct retro_core_t *prev;
    char image_path[PATH_MAX_LENGTH];
 
    image_path[0] = '\0';
@@ -917,10 +837,8 @@ bool disk_control_verify_initial_index(
    /* Cache initial number of images
     * (required for error checking when saving
     * disk index file) */
-   prev = core_instance_enter(core_instance_main());
    disk_control->initial_num_images =
          disk_control->cb.get_num_images();
-   core_instance_leave(prev);
 
    /* A core that reports no images has no disk state to
     * restore. Cores are not required to confine the disk
@@ -937,13 +855,10 @@ bool disk_control_verify_initial_index(
       return true;
 
    /* Get current image index + path */
-   prev        = core_instance_enter(core_instance_main());
    image_index = disk_control->cb.get_image_index();
-   has_path    = disk_control->cb.get_image_path(
-         image_index, image_path, sizeof(image_path));
-   core_instance_leave(prev);
 
-   if (has_path)
+   if (disk_control->cb.get_image_path(
+         image_index, image_path, sizeof(image_path)))
    {
       /* Check whether index + path match set
        * values

@@ -17,7 +17,6 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 SOURCES := bsv_replay_init_test.c \
            $(REPO_ROOT)/tasks/task_movie.c \
            $(REPO_ROOT)/input/bsv/bsvmovie.c \
-           $(REPO_ROOT)/core_instance.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
            $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_rzstd.c \

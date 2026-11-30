@@ -48,10 +48,6 @@ struct retro_hw_render_callback *video_driver_get_hw_context(void)
    return &hw_callbacks;
 }
 
-/* core_instance.c's: instance 0 lives in the runloop state */
-static runloop_state_t runloop_st;
-runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
-
 void video_driver_cached_frame_retire(void)     { retires++; }
 
 /* d3d9_present times itself on the perf counter, told in microseconds

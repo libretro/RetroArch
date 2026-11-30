@@ -224,8 +224,8 @@ jobs:
           MODE=old timeout 20 samples/tasks/exit_drain/exit_drain_test
 
   frontend-overhead-debug:
-    # core_instance's entry check and probe exist only under DEBUG.
-    name: DEBUG ${{ matrix.san }} build, instance entries
+    # core_instance's probe exists only under DEBUG.
+    name: DEBUG ${{ matrix.san }} build, instance slots
     runs-on: ubuntu-latest
     env:
       APT_PKGS: ffmpeg build-essential libxkbcommon-dev libx11-xcb-dev zlib1g-dev libfreetype-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libavcodec-dev libsdl2-dev libxml2-dev yasm

@@ -1,7 +1,7 @@
 name: CI Linux state_manager + runahead tests
 
 # The rewind codec and ring, the run-ahead core-copy protocol and the
-# entered-instance layer, driven directly by harnesses that include or
+# instance slots, driven directly by harnesses that include or
 # extract the shipping code: samples/state_rewind, samples/runahead and
 # samples/runloop/core_instance. Plain, then under ASan and UBSan with
 # halt_on_error.

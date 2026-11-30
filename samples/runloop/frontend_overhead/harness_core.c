@@ -254,15 +254,6 @@ void harness_core_no_states(int on) { no_states = on; }
  * core calls its environment. */
 void harness_core_audio_callback(void) { audio_cb_wanted = 1; }
 
-/* The audio callbacks this core holds, called from outside it. */
-void harness_core_send_audio(int batch)
-{
-   if (batch)
-      audio_cb(audio, AUDIO_FRAMES);
-   else
-      sample_cb(0, 0);
-}
-
 /* What was measured since: frames, and nanoseconds in input_poll, in
  * each frame's first input_state call (which carries the poll when the
  * frontend polls late, its default), and in the other calls. */
@@ -572,11 +563,12 @@ bool   retro_load_game(const struct retro_game_info *game)
    return true;
 }
 #ifndef _WIN32
-/* for the instance lane's off-main log row */
+/* A thread of the core's own logs through the callback it was handed:
+ * the instance lane's off-main log rows. */
 static void *log_thread(void *arg)
 {
    (void)arg;
-   entry_log(RETRO_LOG_DEBUG, "harness core: a log from its own thread\n");
+   log_entry(HARNESS_ENTRY_log_thread);
    return NULL;
 }
 #endif

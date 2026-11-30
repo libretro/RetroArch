@@ -50,7 +50,6 @@ ifneq ($(findstring mingw,$(CC)),)
    # session cache is Win64-only
    SOURCES += ../vulkan_output/stubs_win32.c \
               $(REPO_ROOT)/gfx/common/d3d_driver_pacing.c \
-              $(REPO_ROOT)/core_instance.c \
               $(LIBRETRO_COMM_DIR)/gfx/nvidia/nvapi_loader.c \
               $(LIBRETRO_COMM_DIR)/dynamic/dylib.c
    EXE    := .exe

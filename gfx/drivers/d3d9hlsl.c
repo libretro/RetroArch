@@ -84,7 +84,6 @@
 #include "../font_driver.h"
 
 #include "../../core.h"
-#include "../../core_instance.h"
 #include "../../verbosity.h"
 #include "../../retroarch.h"
 
@@ -7378,11 +7377,7 @@ static void d3d9_hlsl_hw_context_destroy(d3d9_video_t *d3d)
    serialization_clear_history();
 #endif
    if (hwr->context_destroy)
-   {
-      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       hwr->context_destroy();
-      core_instance_leave(prev);
-   }
 }
 
 static void d3d9_hlsl_hw_context_reset(d3d9_video_t *d3d)
@@ -7392,11 +7387,7 @@ static void d3d9_hlsl_hw_context_reset(d3d9_video_t *d3d)
    d3d->hw.lost          = false;
    d3d->hw.frontend_used = true;
    if (hwr->context_reset)
-   {
-      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       hwr->context_reset();
-      core_instance_leave(prev);
-   }
 }
 
 /* The state the driver's drawing assumes, which the core may change */

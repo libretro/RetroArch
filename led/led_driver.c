@@ -93,10 +93,9 @@ void led_driver_free(void)
  * own stack - a sysfs open, write and close, an X11 round trip, an
  * injected key press. led_driver_flush() writes the frame's last
  * state once the core has run. */
-static void led_driver_set_led_inst(struct retro_core_t *inst, int led,
-      int value)
+static void led_driver_set_led_inst(unsigned slot, int led, int value)
 {
-   CORE_INSTANCE_PROBE("led", NULL, inst);
+   CORE_INSTANCE_PROBE("led", NULL, slot);
 
    /* Every driver drops an index outside this range. */
    if (led < 0 || led >= MAX_LEDS)
@@ -107,13 +106,18 @@ static void led_driver_set_led_inst(struct retro_core_t *inst, int led,
 
 void led_driver_set_led(int led, int value)
 {
-   led_driver_set_led_inst(core_instance_main(), led, value);
+   led_driver_set_led_inst(CORE_INSTANCE_MAIN_SLOT, led, value);
 }
 
-void led_driver_set_led_core(int led, int value)
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void led_driver_set_led_shadow(int led, int value)
 {
-   led_driver_set_led_inst(core_instance_checked(), led, value);
+   led_driver_set_led_inst(CORE_INSTANCE_SHADOW_SLOT, led, value);
 }
+#endif
+
+const retro_set_led_state_t led_driver_set_led_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(led_driver_set_led, led_driver_set_led_shadow);
 
 static void led_driver_write(unsigned led, int value, void *userdata)
 {

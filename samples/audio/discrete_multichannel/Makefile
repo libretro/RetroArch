@@ -26,7 +26,6 @@ SOURCES_C := \
 	$(LIBRETRO_COMM_DIR)/queues/fifo_queue.c \
 	stubs_retroarch.c \
 	../../../state_manager.c \
-	../../../core_instance.c \
 	../../../audio/drivers_resampler/cc_resampler.c \
 	../../../audio/drivers_resampler/cc_resampler_int16.c \
 	../../../audio/audio_stretch.c \

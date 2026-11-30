@@ -33,13 +33,11 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio, unsigned
       bool flush, char *title, enum message_queue_icon icon, enum message_queue_category category)
 { (void)msg; (void)len; (void)prio; (void)duration; (void)flush; (void)title; (void)icon; (void)category; }
 bool retroarch_ctl(enum rarch_ctl_state state, void *data) { (void)state; (void)data; return false; }
-static runloop_state_t runloop_st;
-runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
 bool audio_driver_has_callback(void) { return false; }
 void audio_driver_frame_is_reverse(void) {}
 void audio_driver_setup_rewind(void) {}
-void audio_driver_sample_core(int16_t l, int16_t r) { (void)l; (void)r; }
-size_t audio_driver_sample_batch_core(const int16_t *d, size_t f) { (void)d; return f; }
+void audio_driver_sample(int16_t l, int16_t r) { (void)l; (void)r; }
+size_t audio_driver_sample_batch(const int16_t *d, size_t f) { (void)d; return f; }
 void audio_driver_sample_rewind(int16_t l, int16_t r) { (void)l; (void)r; }
 size_t audio_driver_sample_batch_rewind(const int16_t *d, size_t f) { (void)d; return f; }
 

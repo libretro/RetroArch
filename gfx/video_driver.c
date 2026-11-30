@@ -3725,12 +3725,11 @@ bool video_context_driver_set(const gfx_ctx_driver_t *data)
    return true;
 }
 
-static uintptr_t video_driver_get_current_framebuffer_inst(
-      struct retro_core_t *inst)
+static uintptr_t video_driver_get_current_framebuffer_inst(unsigned slot)
 {
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
-   CORE_INSTANCE_PROBE("framebuffer", NULL, inst);
+   CORE_INSTANCE_PROBE("framebuffer", NULL, slot);
    if (poke && poke->get_current_framebuffer)
       return poke->get_current_framebuffer(video_st->data);
    return 0;
@@ -3738,13 +3737,21 @@ static uintptr_t video_driver_get_current_framebuffer_inst(
 
 uintptr_t video_driver_get_current_framebuffer(void)
 {
-   return video_driver_get_current_framebuffer_inst(core_instance_main());
+   return video_driver_get_current_framebuffer_inst(CORE_INSTANCE_MAIN_SLOT);
 }
 
-uintptr_t video_driver_get_current_framebuffer_core(void)
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static uintptr_t video_driver_get_current_framebuffer_shadow(void)
 {
-   return video_driver_get_current_framebuffer_inst(core_instance_checked());
+   return video_driver_get_current_framebuffer_inst(
+         CORE_INSTANCE_SHADOW_SLOT);
 }
+#endif
+
+const retro_hw_get_current_framebuffer_t
+video_driver_get_current_framebuffer_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(video_driver_get_current_framebuffer,
+         video_driver_get_current_framebuffer_shadow);
 
 retro_proc_address_t video_driver_get_proc_address(const char *sym)
 {
@@ -3985,13 +3992,10 @@ void video_driver_free_hw_context(void)
    }
    if (video_st->hw_render.context_destroy)
    {
-      struct retro_core_t *prev;
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
-      prev = core_instance_enter(core_instance_main());
       video_st->hw_render.context_destroy();
-      core_instance_leave(prev);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -7330,7 +7334,6 @@ void video_driver_cached_frame(void)
       const void *data;
       unsigned    dims;
       size_t      pitch;
-      struct retro_core_t *prev;
 
       /* The tuple has to arrive whole: a pointer paired with another
        * frame's dimensions has the driver read height * pitch bytes
@@ -7341,12 +7344,9 @@ void video_driver_cached_frame(void)
       frame_cache_snapshot(&data, &dims, &pitch);
 
       video_driver_st.frame_repeat = true;
-      /* the core's checked frame callback, called by the frontend */
-      prev = core_instance_enter(core_instance_main());
       cbs->frame_cb(
             (data != RETRO_HW_FRAME_BUFFER_VALID) ? data : NULL,
             VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
-      core_instance_leave(prev);
       video_driver_st.frame_repeat = false;
    }
 
@@ -10630,8 +10630,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 }
 
-static void video_driver_frame_inst(struct retro_core_t *inst,
-      const void *data, unsigned width, unsigned height, size_t pitch)
+static void video_driver_frame_inst(unsigned slot, const void *data, unsigned width, unsigned height, size_t pitch)
 {
    char status_text[256];
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
@@ -10681,7 +10680,7 @@ static void video_driver_frame_inst(struct retro_core_t *inst,
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
 
-   CORE_INSTANCE_PROBE("video", NULL, inst);
+   CORE_INSTANCE_PROBE("video", NULL, slot);
 
    /* Per-frame catch-all publish of the viewport-parameter snapshot
     * (main thread; plain settings toggles land within a frame, the
@@ -11615,15 +11614,21 @@ static void video_driver_frame_inst(struct retro_core_t *inst,
 void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
-   video_driver_frame_inst(core_instance_main(), data, width, height, pitch);
-}
-
-void video_driver_frame_core(const void *data, unsigned width,
-      unsigned height, size_t pitch)
-{
-   video_driver_frame_inst(core_instance_checked(), data, width, height,
+   video_driver_frame_inst(CORE_INSTANCE_MAIN_SLOT, data, width, height,
          pitch);
 }
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void video_driver_frame_shadow(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   video_driver_frame_inst(CORE_INSTANCE_SHADOW_SLOT, data, width, height,
+         pitch);
+}
+#endif
+
+const retro_video_refresh_t video_driver_frame_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(video_driver_frame, video_driver_frame_shadow);
 
 static void video_driver_reinit_context(settings_t *settings, int flags)
 {

@@ -245,7 +245,6 @@
 #include "led/led_driver.h"
 #include "midi_driver.h"
 #include "core.h"
-#include "core_instance.h"
 #include "configuration.h"
 #include "list_special.h"
 #include "manual_content_scan.h"
@@ -684,12 +683,7 @@ static bool init_location(
       }
 
       if (sys_info->location_cb.initialized)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               core_instance_main());
          sys_info->location_cb.initialized();
-         core_instance_leave(prev);
-      }
    }
 
    return true;
@@ -701,12 +695,7 @@ static void uninit_location(void *data, location_driver_state_t *location_st)
    {
       rarch_system_info_t *sys_info = (rarch_system_info_t*)data;
       if (sys_info->location_cb.deinitialized)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               core_instance_main());
          sys_info->location_cb.deinitialized();
-         core_instance_leave(prev);
-      }
 
       if (location_st->driver->free)
          location_st->driver->free(location_st->data);
@@ -1888,29 +1877,14 @@ void drivers_init(
             serialization_clear_history();
 #endif
             if (hwr->context_destroy)
-            {
-               struct retro_core_t *prev = core_instance_enter(
-                     core_instance_main());
                hwr->context_destroy();
-               core_instance_leave(prev);
-            }
             video_driver_hw_render_interface_note(NULL);
             if (hwr->context_reset)
-            {
-               struct retro_core_t *prev = core_instance_enter(
-                     core_instance_main());
                hwr->context_reset();
-               core_instance_leave(prev);
-            }
          }
       }
       else if (hwr->context_reset)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               core_instance_main());
          hwr->context_reset();
-         core_instance_leave(prev);
-      }
 #ifdef HAVE_THREADS
       /* Taken for context_reset by video_thread_hw_bind_core_context;
        * the core's next run takes it again. */
@@ -2032,12 +2006,7 @@ void drivers_init(
                }
 
                if (camera_st->cb.initialized)
-               {
-                  struct retro_core_t *prev = core_instance_enter(
-                        core_instance_main());
                   camera_st->cb.initialized();
-                  core_instance_leave(prev);
-               }
             }
          }
       }
@@ -2290,12 +2259,7 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       if (camera_st->data && camera_st->driver)
       {
          if (camera_st->cb.deinitialized)
-         {
-            struct retro_core_t *prev = core_instance_enter(
-                  core_instance_main());
             camera_st->cb.deinitialized();
-            core_instance_leave(prev);
-         }
 
          if (camera_st->driver->free)
             camera_st->driver->free(camera_st->data);
@@ -7343,7 +7307,6 @@ void main_exit(void *args)
    retroarch_ctl(RARCH_CTL_STATE_FREE,  NULL);
    global_free(p_rarch);
    task_queue_deinit();
-   core_instance_deinit();
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    gfx_music_player_reap();
 #endif
@@ -10079,7 +10042,6 @@ bool retroarch_main_init_core(int argc, char *argv[],
    struct menu_state *menu_st    = menu_state_get_ptr();
 #endif
 
-   core_instance_init();
    core_info_set_savestate_probe(retroarch_core_info_savestate_probe);
 
 #ifdef HAVE_MENU
@@ -11013,11 +10975,7 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
              * state and restore it after the update_display() function
              * returns */
             bool values_updated  = runloop_st->core_options->updated;
-            bool display_updated;
-            struct retro_core_t *prev = core_instance_enter(
-                  core_instance_main());
-            display_updated = runloop_st->core_options_callback.update_display();
-            core_instance_leave(prev);
+            bool display_updated = runloop_st->core_options_callback.update_display();
 
             runloop_st->core_options->updated = values_updated;
             return display_updated;

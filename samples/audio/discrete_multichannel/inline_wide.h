@@ -217,8 +217,8 @@ static void rewind_state_cases(void)
       memset(&core, 0, sizeof(core));
       core.retro_set_audio_sample = rewind_set_sample;
       core.retro_set_audio_sample_batch = rewind_set_batch;
-      rewind_core_sample = audio_driver_sample_core;
-      rewind_core_batch = audio_driver_sample_batch_core;
+      rewind_core_sample = audio_driver_sample;
+      rewind_core_batch = audio_driver_sample_batch;
       CHECK(up(native, AUDIO_LAYOUT_STEREO, native), "state rewind stand-up");
       free(cap); cap = NULL; cap_cap = cap_frames = 0;
       if (!native)
@@ -254,8 +254,8 @@ static void rewind_state_cases(void)
          state_manager_check_rewind(&rewind_st, &core, reverse, 1, false,
                message, sizeof(message), &duration);
          CHECK(state_manager_frame_is_reversed() == reverse, "state manager reversal flag");
-         CHECK(rewind_core_batch == (reverse ? audio_driver_sample_batch_rewind : audio_driver_sample_batch_core)
-               && rewind_core_sample == (reverse ? audio_driver_sample_rewind : audio_driver_sample_core),
+         CHECK(rewind_core_batch == (reverse ? audio_driver_sample_batch_rewind : audio_driver_sample_batch)
+               && rewind_core_sample == (reverse ? audio_driver_sample_rewind : audio_driver_sample),
                "state manager callback binding");
          CHECK(test_rewind_core_frame == (reverse ? 11-tick : tick), "savestate restored wrong source frame");
          for (f = 0; f < 257; f++)
@@ -280,7 +280,7 @@ static void rewind_state_cases(void)
       state_manager_check_rewind(&rewind_st, &core, false, 1, false,
             message, sizeof(message), &duration);
       CHECK(!state_manager_frame_is_reversed() && test_rewind_restores == 3
-            && rewind_core_batch == audio_driver_sample_batch_core, "rewind release did not restore forward audio");
+            && rewind_core_batch == audio_driver_sample_batch, "rewind release did not restore forward audio");
       if (native) audio_driver_sample_batch_multi_float(input.f, 257, 6, AUDIO_LAYOUT_5POINT1);
       else rewind_core_batch(input.i, 257);
       audio_driver_frame_end();
@@ -290,8 +290,8 @@ static void rewind_state_cases(void)
             && allocations == transport_allocations, "state rewind did not recover prepared transport");
       transport_track = false;
       state_manager_event_deinit(&rewind_st, &core);
-      CHECK(!rewind_st.state && rewind_core_sample == audio_driver_sample_core
-            && rewind_core_batch == audio_driver_sample_batch_core, "state manager teardown binding");
+      CHECK(!rewind_st.state && rewind_core_sample == audio_driver_sample
+            && rewind_core_batch == audio_driver_sample_batch, "state manager teardown binding");
       test_rewind_state = NULL;
       st->rewind_buf = NULL; st->rewind_buf_f = NULL;
       audio_driver_deinit_internal(true);

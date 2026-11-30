@@ -54,7 +54,6 @@
 #include "../../command.h"
 #include "../../content.h"
 #include "../../core.h"
-#include "../../core_instance.h"
 #include "../../driver.h"
 #include "../../file_path_special.h"
 #include "../../paths.h"
@@ -976,9 +975,9 @@ static bool netplay_password_hash_eq(const void *a, const void *b, size_t len)
 
 static void netplay_send_cmd_netpacket(netplay_t *netplay, size_t conn_i,
       const void* buf, size_t len, uint16_t client_id);
-static void RETRO_CALLCONV netplay_netpacket_send_core(int flags,
+static void RETRO_CALLCONV netplay_netpacket_send_cb(int flags,
       const void* buf, size_t len, uint16_t client_id);
-static void RETRO_CALLCONV netplay_netpacket_poll_receive_core(void);
+static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void);
 
 /*
  * netplay_init_socket_buffer
@@ -2231,13 +2230,9 @@ static bool netplay_handshake_pre_sync(netplay_t *netplay,
    /* Tell a core that uses the netpacket interface that the client is ready */
    if (networking_driver_st.core_netpacket_interface &&
          networking_driver_st.core_netpacket_interface->start)
-   {
-      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       networking_driver_st.core_netpacket_interface->start(
             (uint16_t)netplay->self_client_num,
-            netplay_netpacket_send_core, netplay_netpacket_poll_receive_core);
-      core_instance_leave(prev);
-   }
+            netplay_netpacket_send_cb, netplay_netpacket_poll_receive_cb);
 
    /* Ask to switch to playing mode if we should */
    if (!settings->bools.netplay_start_as_spectator)
@@ -5021,12 +5016,8 @@ static void netplay_hangup(netplay_t *netplay,
    if (networking_driver_st.core_netpacket_interface
          && was_playing && (netplay->flags & NETPLAY_FLAG_IS_SERVER)
          && networking_driver_st.core_netpacket_interface->disconnected)
-   {
-      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       networking_driver_st.core_netpacket_interface->disconnected
             ((uint16_t)(connection - netplay->connections + 1));
-      core_instance_leave(prev);
-   }
 
    RARCH_LOG("[Netplay] %s\n", _msg);
    /* This notification is really only important to the server if the client was playing.
@@ -5782,25 +5773,18 @@ static void netplay_handle_play_spectate(netplay_t *netplay,
                payload.mode = htonl(mode | NETPLAY_CMD_MODE_BIT_YOU);
 
                if (networking_driver_st.core_netpacket_interface
-                   && networking_driver_st.core_netpacket_interface->connected)
+                   && networking_driver_st.core_netpacket_interface->connected
+                   && !networking_driver_st.core_netpacket_interface->connected(
+                         (uint16_t)(connection - netplay->connections + 1)))
                {
-                  bool kept;
-                  struct retro_core_t *prev = core_instance_enter(
-                        core_instance_main());
-                  kept = networking_driver_st.core_netpacket_interface->connected(
-                        (uint16_t)(connection - netplay->connections + 1));
-                  core_instance_leave(prev);
-                  if (!kept)
-                  {
-                     /* core wants us to drop this new client */
-                     uint32_t reason = htonl(
-                        NETPLAY_CMD_MODE_REFUSED_REASON_OTHER);
-                     connection->mode = NETPLAY_CONNECTION_CONNECTED;
-                     netplay_send_raw_cmd(netplay, connection,
-                        NETPLAY_CMD_MODE_REFUSED, &reason, sizeof(reason));
-                     netplay_hangup(netplay, connection);
-                     return;
-                  }
+                  /* core wants us to drop this new client */
+                   uint32_t reason = htonl(
+                      NETPLAY_CMD_MODE_REFUSED_REASON_OTHER);
+                  connection->mode = NETPLAY_CONNECTION_CONNECTED;
+                   netplay_send_raw_cmd(netplay, connection,
+                      NETPLAY_CMD_MODE_REFUSED, &reason, sizeof(reason));
+                   netplay_hangup(netplay, connection);
+                   return;
                }
 
                /* Tell the player */
@@ -7330,13 +7314,8 @@ static bool netplay_get_cmd(netplay_t *netplay,
                /* packets arriving at a client are always meant for us
                 * pkt_client_id contains the original sender of the packet */
                if (networking_driver_st.core_netpacket_interface->receive)
-               {
-                  struct retro_core_t *prev = core_instance_enter(
-                        core_instance_main());
                   networking_driver_st.core_netpacket_interface->receive
                      (buf, cmd_size, (uint16_t)pkt_client_id);
-                  core_instance_leave(prev);
-               }
             }
             else
             {
@@ -7348,13 +7327,8 @@ static bool netplay_get_cmd(netplay_t *netplay,
                 * pkt_client_id designates the recipient of the packet */
                if ((broadcast || pkt_client_id == 0)
                      && networking_driver_st.core_netpacket_interface->receive)
-               {
-                  struct retro_core_t *prev = core_instance_enter(
-                        core_instance_main());
                   networking_driver_st.core_netpacket_interface->receive
                      (buf, cmd_size, incoming_client_id);
-                  core_instance_leave(prev);
-               }
 
                if (broadcast)
                {
@@ -9136,9 +9110,6 @@ static bool get_self_input_state(
          uint32_t *state        = istate->data;
          retro_input_state_t cb = netplay->cbs.state_cb;
          unsigned dtype         = netplay->config_devices[devi]&RETRO_DEVICE_MASK;
-         /* cb is the core's checked one, read here by the frontend */
-         struct retro_core_t *prev = core_instance_enter(
-               core_instance_main());
 
          switch (dtype)
          {
@@ -9202,7 +9173,6 @@ static bool get_self_input_state(
                break;
             }
          }
-         core_instance_leave(prev);
       }
    }
 
@@ -9256,12 +9226,7 @@ static bool netplay_poll(netplay_t *netplay, bool block_libretro_input)
       if (networking_driver_st.core_netpacket_interface
             && networking_driver_st.core_netpacket_interface->poll
             && netplay->self_mode == NETPLAY_CONNECTION_PLAYING)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               core_instance_main());
          networking_driver_st.core_netpacket_interface->poll();
-         core_instance_leave(prev);
-      }
       return true;
    }
 
@@ -10631,12 +10596,7 @@ void deinit_netplay(void)
 
       if (net_st->core_netpacket_interface
             && net_st->core_netpacket_interface->stop)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               core_instance_main());
          net_st->core_netpacket_interface->stop();
-         core_instance_leave(prev);
-      }
    }
 
    free(net_st->client_info);
@@ -10824,12 +10784,8 @@ bool init_netplay(const char *server, unsigned port, const char *mitm_session)
    /* Tell a core that uses the netpacket interface that the host is ready */
    if ((netplay->flags & NETPLAY_FLAG_IS_SERVER) && net_st->core_netpacket_interface &&
          net_st->core_netpacket_interface->start)
-   {
-      struct retro_core_t *prev = core_instance_enter(core_instance_main());
       net_st->core_netpacket_interface->start(0,
-            netplay_netpacket_send_core, netplay_netpacket_poll_receive_core);
-      core_instance_leave(prev);
-   }
+            netplay_netpacket_send_cb, netplay_netpacket_poll_receive_cb);
 
 #ifdef HAVE_MENU
    /* The core runs behind the menu while netplay forbids pausing; bring
@@ -11540,12 +11496,11 @@ static void netplay_send_cmd_netpacket(netplay_t *netplay, size_t conn_idx,
       netplay_hangup(netplay, connection);
 }
 
-static void netplay_netpacket_send_inst(struct retro_core_t *inst,
-      int flags, const void* buf, size_t len, uint16_t client_id)
+static void RETRO_CALLCONV netplay_netpacket_send_cb(int flags,
+      const void* buf, size_t len, uint16_t client_id)
 {
    net_driver_state_t *net_st = &networking_driver_st;
    netplay_t *netplay         = net_st->data;
-   CORE_INSTANCE_PROBE("netpacket_send", NULL, inst);
    if (!netplay) return;
 
    if (buf && len)
@@ -11576,26 +11531,13 @@ static void netplay_netpacket_send_inst(struct retro_core_t *inst,
    }
 }
 
-static void RETRO_CALLCONV netplay_netpacket_send_core(int flags,
-      const void* buf, size_t len, uint16_t client_id)
-{
-   netplay_netpacket_send_inst(core_instance_checked(), flags, buf, len,
-         client_id);
-}
-
-static void netplay_netpacket_poll_receive_inst(struct retro_core_t *inst)
+static void RETRO_CALLCONV netplay_netpacket_poll_receive_cb(void)
 {
    net_driver_state_t *net_st = &networking_driver_st;
    netplay_t *netplay         = net_st->data;
-   CORE_INSTANCE_PROBE("netpacket_poll", NULL, inst);
    if (!netplay) return;
 
    netplay_poll_net_input(netplay);
-}
-
-static void RETRO_CALLCONV netplay_netpacket_poll_receive_core(void)
-{
-   netplay_netpacket_poll_receive_inst(core_instance_checked());
 }
 
 /* Netplay Widgets */

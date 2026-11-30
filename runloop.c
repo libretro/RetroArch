@@ -1179,12 +1179,7 @@ static dylib_t load_dynamic_core(const char *path, char *s,
          lib = runloop_core_check_take(path);
 #endif
       if (!lib)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               &runloop_state.current_core);
          lib = runloop_core_dylib_load(path, false);
-         core_instance_leave(prev);
-      }
 #ifdef HAVE_CORE_LOAD_CHECK
       if (lib)
          core_load_check_loaded();
@@ -1201,12 +1196,9 @@ static dylib_t libretro_get_system_info_lib(const char *path,
       struct retro_system_info *sysinfo, bool *load_no_content,
       bool *live)
 {
-   struct retro_core_t *prev = core_instance_enter(
-         &runloop_state.current_core);
    dylib_t lib = runloop_core_dylib_load(path, false);
    void (*proc)(struct retro_system_info*);
 
-   core_instance_leave(prev);
    *live = false;
    if (!lib)
       return NULL;
@@ -1216,15 +1208,11 @@ static dylib_t libretro_get_system_info_lib(const char *path,
 
    if (!proc)
    {
-      prev = core_instance_enter(&runloop_state.current_core);
       dylib_close(lib);
-      core_instance_leave(prev);
       return NULL;
    }
 
-   prev = core_instance_enter(&runloop_state.current_core);
    proc(sysinfo);
-   core_instance_leave(prev);
 
    if (lib == runloop_state.lib_handle)
    {
@@ -1649,12 +1637,12 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
    return true;
 }
 
-static void libretro_log_inst(struct retro_core_t *inst,
+static void libretro_log_inst(unsigned slot,
       enum retro_log_level level, const char *fmt, va_list ap)
 {
    unsigned libretro_log_level = config_get_ptr()->uints.libretro_log_level;
 
-   CORE_INSTANCE_PROBE("log", fmt, inst);
+   CORE_INSTANCE_PROBE("log", fmt, slot);
 
    if ((unsigned)level < libretro_log_level)
       return;
@@ -1685,27 +1673,30 @@ static void libretro_log_inst(struct retro_core_t *inst,
    }
 }
 
-#ifdef HAVE_GAME_AI
 static void libretro_log_cb(
       enum retro_log_level level,
       const char *fmt, ...)
 {
    va_list vp;
    va_start(vp, fmt);
-   libretro_log_inst(core_instance_main(), level, fmt, vp);
+   libretro_log_inst(CORE_INSTANCE_MAIN_SLOT, level, fmt, vp);
    va_end(vp);
 }
-#endif
 
-static void libretro_log_core(
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void libretro_log_shadow(
       enum retro_log_level level,
       const char *fmt, ...)
 {
    va_list vp;
    va_start(vp, fmt);
-   libretro_log_inst(core_instance_checked(), level, fmt, vp);
+   libretro_log_inst(CORE_INSTANCE_SHADOW_SLOT, level, fmt, vp);
    va_end(vp);
 }
+#endif
+
+static const retro_log_printf_t libretro_log_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(libretro_log_cb, libretro_log_shadow);
 
 static size_t mmap_add_bits_down(size_t n)
 {
@@ -2332,16 +2323,18 @@ static bool runloop_aspect_hint_changes_viewport(const settings_t *settings,
    return provided != (float)geom->base_width / geom->base_height;
 }
 
-bool runloop_environment_inst(struct retro_core_t *inst,
-      unsigned cmd, void *data)
+bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
    runloop_state_t *runloop_st            = &runloop_state;
+   /* Every slot answers in instance 0: the shadow follows it. The
+    * callbacks handed out are the asking slot's. */
+   struct retro_core_t *inst              = &runloop_st->current_core;
    core_option_manager_t **core_options   = core_instance_options(inst);
    settings_t         *settings;
    rarch_system_info_t *sys_info;
 
-   CORE_INSTANCE_PROBE("env", NULL, inst);
+   CORE_INSTANCE_PROBE("env", NULL, slot);
 
    if (runloop_st->flags & RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB)
       return false;
@@ -3396,7 +3389,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          }
 #endif
 
-         cb->get_current_framebuffer = video_driver_get_current_framebuffer_core;
+         cb->get_current_framebuffer = video_driver_get_current_framebuffer_slot[slot];
          cb->get_proc_address        = video_driver_get_proc_address;
 
          /* Old ABI. Don't copy garbage. */
@@ -3563,7 +3556,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
             (struct retro_rumble_interface*)data;
 
          RARCH_LOG("[Environ] GET_RUMBLE_INTERFACE.\n");
-         iface->set_rumble_state = input_set_rumble_state_core;
+         iface->set_rumble_state = input_set_rumble_state_slot[slot];
          break;
       }
 
@@ -3594,8 +3587,8 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          if (!input_sensors_enable)
             return false;
 
-         iface->set_sensor_state = input_core_set_sensor_state_core;
-         iface->get_sensor_input = input_core_get_sensor_state_core;
+         iface->set_sensor_state = input_core_set_sensor_state_slot[slot];
+         iface->get_sensor_input = input_core_get_sensor_state_slot[slot];
          break;
       }
       case RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE:
@@ -3674,7 +3667,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          struct retro_log_callback *cb = (struct retro_log_callback*)data;
 
          RARCH_LOG("[Environ] GET_LOG_INTERFACE.\n");
-         cb->log = libretro_log_core;
+         cb->log = libretro_log_slot[slot];
          break;
       }
 
@@ -4301,7 +4294,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
          struct retro_led_interface *ledintf = (struct retro_led_interface *)data;
 
          if (ledintf)
-            ledintf->set_led_state = led_driver_set_led_core;
+            ledintf->set_led_state = led_driver_set_led_slot[slot];
 
          RARCH_LOG("[Environ] GET_LED_INTERFACE.\n");
          break;
@@ -4896,7 +4889,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
           * core-packet audio interception (audio_sample_batch_net), which
           * swaps the int16 batch callback the float core no longer uses;
           * that path remains int16-only. */
-         cb->batch = audio_driver_sample_batch_float_core;
+         cb->batch = audio_driver_sample_batch_float_slot[slot];
          audio_driver_set_core_float(true);
          break;
       }
@@ -4913,9 +4906,9 @@ bool runloop_environment_inst(struct retro_core_t *inst,
           * here when it was granted. Both fold to the stereo pipeline;
           * the device's layout is the upmix's affair, as for a stereo
           * core. */
-         cb->batch_int16 = audio_driver_sample_batch_multi_int16_core;
+         cb->batch_int16 = audio_driver_sample_batch_multi_int16_slot[slot];
          cb->batch_float = audio_state_get_ptr()->core_float
-               ? audio_driver_sample_batch_multi_float_core : NULL;
+               ? audio_driver_sample_batch_multi_float_slot[slot] : NULL;
          audio_driver_set_core_multi(true);
          break;
       }
@@ -5094,12 +5087,7 @@ bool runloop_environment_inst(struct retro_core_t *inst,
 
 bool runloop_environment_cb(unsigned cmd, void *data)
 {
-   return runloop_environment_inst(core_instance_main(), cmd, data);
-}
-
-bool runloop_environment_core(unsigned cmd, void *data)
-{
-   return runloop_environment_inst(core_instance_checked(), cmd, data);
+   return runloop_environment_inst(CORE_INSTANCE_MAIN_SLOT, cmd, data);
 }
 
 #ifdef HAVE_DYNAMIC
@@ -5398,8 +5386,6 @@ bool libretro_get_system_info(
    dylib_t lib;
    bool no_game                 = false;
    bool live                    = false;
-#else
-   struct retro_core_t *prev;
 #endif
    runloop_state_t *runloop_st  = &runloop_state;
 
@@ -5484,7 +5470,6 @@ bool libretro_get_system_info(
          core_probe_write_file();
    }
 #else
-   prev = core_instance_enter(&runloop_st->current_core);
    /* the linked core is the running one once initialised: what it
     * declared is taken from the running state */
    if (load_no_content
@@ -5504,12 +5489,11 @@ bool libretro_get_system_info(
        * Ignore any environment callbacks here in case we're running
        * on the non-current core. */
       runloop_st->flags |=  RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB;
-      retro_set_environment(runloop_environment_core);
+      retro_set_environment(runloop_environment_cb);
       runloop_st->flags &= ~RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB;
    }
 
    retro_get_system_info(&dummy_info);
-   core_instance_leave(prev);
 #endif
 
    memcpy(sysinfo, &dummy_info, sizeof(*sysinfo));
@@ -5538,12 +5522,7 @@ bool libretro_get_system_info(
 
 #ifdef HAVE_DYNAMIC
    if (lib)
-   {
-      struct retro_core_t *prev = core_instance_enter(
-            &runloop_st->current_core);
       dylib_close(lib);
-      core_instance_leave(prev);
-   }
 #endif
    return true;
 }
@@ -5612,10 +5591,7 @@ bool runloop_init_libretro_symbols(
                 * unless the caller has opened it already */
                if (!(lib_handle_local = *lib_handle_p))
                {
-                  struct retro_core_t *prev = core_instance_enter(inst);
-                  lib_handle_local = runloop_core_dylib_load(lib_path, false);
-                  core_instance_leave(prev);
-                  if (!lib_handle_local)
+                  if (!(lib_handle_local = runloop_core_dylib_load(lib_path, false)))
                      return false;
                   *lib_handle_p = lib_handle_local;
                }
@@ -5831,11 +5807,7 @@ static void uninit_libretro_symbols(
 
 #ifdef HAVE_DYNAMIC
    if (lib_handle_local)
-   {
-      struct retro_core_t *prev = core_instance_enter(inst);
       dylib_close(lib_handle_local);
-      core_instance_leave(prev);
-   }
 #ifdef HAVE_CORE_LOAD_CHECK
    core_load_check_unloaded();
 #endif
@@ -5950,7 +5922,7 @@ static bool core_unload_game(void)
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
-      core_instance_retro_unload_game(&runloop_st->current_core);
+      runloop_st->current_core.retro_unload_game();
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -6230,7 +6202,7 @@ void runloop_event_deinit_core(void)
       /* The core may still free its GL objects in retro_deinit() */
       video_thread_core_context_take();
 #endif
-      core_instance_retro_deinit(&runloop_st->current_core);
+      runloop_st->current_core.retro_deinit();
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -6897,8 +6869,7 @@ static void retro_run_null(void) { } /* Stub function callback impl. */
 
 static bool core_verify_api_version(runloop_state_t *runloop_st)
 {
-   unsigned api_version        = core_instance_retro_api_version(
-         &runloop_st->current_core);
+   unsigned api_version        = runloop_st->current_core.retro_api_version();
    if (api_version != RETRO_API_VERSION)
    {
       RARCH_WARN("[Core] %s\n", msg_hash_to_str(MSG_LIBRETRO_ABI_BREAK));
@@ -6955,42 +6926,29 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
  * for - before retro_run() (early), in input_poll (normal), or here
  * (late) - so past the frame's poll a query costs one test in every
  * mode. */
-static int16_t core_input_state_inst(struct retro_core_t *inst,
-      unsigned port, unsigned device, unsigned idx, unsigned id)
+static int16_t core_input_state_cb(unsigned port,
+      unsigned device, unsigned idx, unsigned id)
 {
-   CORE_INSTANCE_PROBE("input_state", NULL, inst);
+   CORE_INSTANCE_PROBE("input_state", NULL, CORE_INSTANCE_MAIN_SLOT);
    if (     !(runloop_state.current_core.flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
    {
       runloop_driver_pacing_input_sampled();
-      input_driver_poll_inst(inst);
+      input_driver_poll();
       runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
    }
 
    return input_driver_state_wrapper(port, device, idx, id);
 }
 
-static int16_t core_input_state_core(unsigned port,
-      unsigned device, unsigned idx, unsigned id)
+static void core_input_state_poll_maybe(void)
 {
-   return core_input_state_inst(core_instance_checked(), port, device, idx,
-         id);
-}
-
-static void core_input_state_poll_maybe_inst(struct retro_core_t *inst)
-{
-   CORE_INSTANCE_PROBE("input_poll", NULL, inst);
    if (core_poll_type_current() == POLL_TYPE_NORMAL)
    {
       runloop_driver_pacing_input_sampled();
-      input_driver_poll_inst(inst);
+      input_driver_poll();
       runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
    }
-}
-
-static void core_input_state_poll_maybe_core(void)
-{
-   core_input_state_poll_maybe_inst(core_instance_checked());
 }
 
 
@@ -7004,19 +6962,15 @@ static void core_input_state_poll_maybe_core(void)
 static void core_init_libretro_cbs(runloop_state_t *runloop_st,
       struct retro_callbacks *cbs)
 {
-   retro_input_state_t state_cb = core_input_state_core;
+   retro_input_state_t state_cb = core_input_state_cb;
 
-   core_instance_retro_set_video_refresh(&runloop_st->current_core,
-         video_driver_frame_core);
-   core_instance_retro_set_audio_sample(&runloop_st->current_core,
-         audio_driver_sample_core);
-   core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
-         audio_driver_sample_batch_core);
-   core_instance_retro_set_input_state(&runloop_st->current_core, state_cb);
-   core_instance_retro_set_input_poll(&runloop_st->current_core,
-         core_input_state_poll_maybe_core);
+   runloop_st->current_core.retro_set_video_refresh(video_driver_frame);
+   runloop_st->current_core.retro_set_audio_sample(audio_driver_sample);
+   runloop_st->current_core.retro_set_audio_sample_batch(audio_driver_sample_batch);
+   runloop_st->current_core.retro_set_input_state(state_cb);
+   runloop_st->current_core.retro_set_input_poll(core_input_state_poll_maybe);
 
-   runloop_st->input_poll_callback_original    = core_input_state_poll_maybe_core;
+   runloop_st->input_poll_callback_original    = core_input_state_poll_maybe;
 
    core_set_default_callbacks(cbs);
 
@@ -7037,8 +6991,7 @@ static bool runloop_event_load_core(runloop_state_t *runloop_st,
       return false;
    core_init_libretro_cbs(runloop_st, &runloop_st->retro_ctx);
 
-   core_instance_retro_get_system_av_info(&runloop_st->current_core,
-         &video_st->av_info);
+   runloop_st->current_core.retro_get_system_av_info(&video_st->av_info);
 
    RARCH_LOG("[Core] Geometry: %ux%u, Aspect: %.4f, FPS: %.4f, Sample rate: %.0f Hz.\n",
          video_st->av_info.geometry.base_width, video_st->av_info.geometry.base_height,
@@ -7136,8 +7089,7 @@ bool runloop_event_init_core(
    if (!runloop_st->current_core.retro_run)
       runloop_st->current_core.retro_run   = retro_run_null;
    runloop_st->current_core.flags         |= RETRO_CORE_FLAG_SYMBOLS_INITED;
-   core_instance_retro_get_system_info(&runloop_st->current_core,
-         &sys_info->info);
+   runloop_st->current_core.retro_get_system_info(&sys_info->info);
 
    runloop_st->current_library_name[0]     = '\0';
    runloop_st->current_library_version[0]  = '\0';
@@ -7240,8 +7192,7 @@ bool runloop_event_init_core(
    /* Set core environment.  A core declares no-game support from
     * retro_set_environment, so the flag starts clear for this one. */
    sys_info->load_no_content = false;
-   core_instance_retro_set_environment(&runloop_st->current_core,
-         runloop_environment_core);
+   runloop_st->current_core.retro_set_environment(runloop_environment_cb);
 
    /* The dummy stands in for the selected core, which the menu
     * describes - on static builds, the linked core. */
@@ -7287,7 +7238,7 @@ bool runloop_event_init_core(
 
    video_driver_cached_frame_invalidate();
 
-   core_instance_retro_init(&runloop_st->current_core);
+   runloop_st->current_core.retro_init();
    runloop_st->current_core.flags         |= RETRO_CORE_FLAG_INITED;
 
    /* Attempt to set initial disk index */
@@ -10407,12 +10358,7 @@ int runloop_iterate(void)
       }
 
       if (!core_paused)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               &runloop_st->current_core);
          runloop_st->frame_time.callback(delta);
-         core_instance_leave(prev);
-      }
    }
 
    /* Update audio buffer occupancy if buffer status
@@ -10451,13 +10397,8 @@ int runloop_iterate(void)
       }
 
       if (!core_paused)
-      {
-         struct retro_core_t *prev = core_instance_enter(
-               &runloop_st->current_core);
          runloop_st->audio_buffer_status.callback(
                audio_buf_active, audio_buf_occupancy, audio_buf_underrun);
-         core_instance_leave(prev);
-      }
    }
 
    /* A driver's request to be reinitialised - a device change or an
@@ -11295,13 +11236,13 @@ void runloop_set_current_core_type(
 bool core_set_default_callbacks(void *data)
 {
    struct retro_callbacks *cbs  = (struct retro_callbacks*)data;
-   retro_input_state_t state_cb = core_input_state_core;
+   retro_input_state_t state_cb = core_input_state_cb;
 
-   cbs->frame_cb                = video_driver_frame_core;
-   cbs->sample_cb               = audio_driver_sample_core;
-   cbs->sample_batch_cb         = audio_driver_sample_batch_core;
+   cbs->frame_cb                = video_driver_frame;
+   cbs->sample_cb               = audio_driver_sample;
+   cbs->sample_batch_cb         = audio_driver_sample_batch;
    cbs->state_cb                = state_cb;
-   cbs->poll_cb                 = input_driver_poll_core;
+   cbs->poll_cb                 = input_driver_poll;
 
    return true;
 }
@@ -11323,14 +11264,10 @@ bool core_set_netplay_callbacks(void)
       runloop_st->current_core.poll_type = POLL_TYPE_NORMAL;
 
       /* And use netplay's interceding callbacks */
-      core_instance_retro_set_video_refresh(&runloop_st->current_core,
-            video_frame_net);
-      core_instance_retro_set_audio_sample(&runloop_st->current_core,
-            audio_sample_net);
-      core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
-            audio_sample_batch_net);
-      core_instance_retro_set_input_state(&runloop_st->current_core,
-            input_state_net);
+      runloop_st->current_core.retro_set_video_refresh(video_frame_net);
+      runloop_st->current_core.retro_set_audio_sample(audio_sample_net);
+      runloop_st->current_core.retro_set_audio_sample_batch(audio_sample_batch_net);
+      runloop_st->current_core.retro_set_input_state(input_state_net);
       /* The float batch entry the core holds by pointer is gated, not
        * swapped. */
       audio_driver_set_float_gate(audio_float_gate_net);
@@ -11353,14 +11290,11 @@ bool core_unset_netplay_callbacks(void)
    if (!core_set_default_callbacks(&cbs))
       return false;
 
-   core_instance_retro_set_video_refresh(&runloop_st->current_core,
-         cbs.frame_cb);
-   core_instance_retro_set_audio_sample(&runloop_st->current_core,
-         cbs.sample_cb);
-   core_instance_retro_set_audio_sample_batch(&runloop_st->current_core,
-         cbs.sample_batch_cb);
+   runloop_st->current_core.retro_set_video_refresh(cbs.frame_cb);
+   runloop_st->current_core.retro_set_audio_sample(cbs.sample_cb);
+   runloop_st->current_core.retro_set_audio_sample_batch(cbs.sample_batch_cb);
    audio_driver_set_float_gate(NULL);
-   core_instance_retro_set_input_state(&runloop_st->current_core, cbs.state_cb);
+   runloop_st->current_core.retro_set_input_state(cbs.state_cb);
 
    return true;
 }
@@ -11391,8 +11325,7 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
    }
 #endif
 
-   core_instance_retro_cheat_set(&runloop_st->current_core,
-         info->index, info->enabled, info->code);
+   runloop_st->current_core.retro_cheat_set(info->index, info->enabled, info->code);
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
    if (     (want_runahead)
@@ -11401,7 +11334,7 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
          && (secondary_core_ensure_exists(runloop_st, settings)
              == RUNAHEAD_COPY_READY)
          && (runloop_st->secondary_core.retro_cheat_set))
-      core_instance_retro_cheat_set(&runloop_st->secondary_core,
+      runloop_st->secondary_core.retro_cheat_set(
             info->index, info->enabled, info->code);
 #endif
 
@@ -11433,7 +11366,7 @@ bool core_reset_cheat(void)
    }
 #endif
 
-   core_instance_retro_cheat_reset(&runloop_st->current_core);
+   runloop_st->current_core.retro_cheat_reset();
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
    if (   (want_runahead)
@@ -11442,7 +11375,7 @@ bool core_reset_cheat(void)
        && (secondary_core_ensure_exists(runloop_st, settings)
            == RUNAHEAD_COPY_READY)
        && (runloop_st->secondary_core.retro_cheat_reset))
-      core_instance_retro_cheat_reset(&runloop_st->secondary_core);
+      runloop_st->secondary_core.retro_cheat_reset();
 #endif
 
    return true;
@@ -11482,8 +11415,7 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
 #endif
 #endif
 
-   core_instance_retro_set_controller_port_device(&runloop_st->current_core,
-         pad->port, pad->device);
+   runloop_st->current_core.retro_set_controller_port_device(pad->port, pad->device);
    return true;
 }
 
@@ -11492,10 +11424,8 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
    runloop_state_t *runloop_st    = &runloop_state;
    if (!info)
       return false;
-   info->size  = core_instance_retro_get_memory_size(
-         &runloop_st->current_core, info->id);
-   info->data  = core_instance_retro_get_memory_data(
-         &runloop_st->current_core, info->id);
+   info->size  = runloop_st->current_core.retro_get_memory_size(info->id);
+   info->data  = runloop_st->current_core.retro_get_memory_data(info->id);
    return true;
 }
 
@@ -11527,15 +11457,12 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
    calendar_time_capture();
 
    if (load_info && load_info->special)
-      game_loaded = core_instance_retro_load_game_special(
-            &runloop_st->current_core,
+      game_loaded = runloop_st->current_core.retro_load_game_special(
             load_info->special->id, load_info->info, load_info->content->size);
    else if (load_info && (load_info->content->elems[0].data && *load_info->content->elems[0].data))
-      game_loaded = core_instance_retro_load_game(&runloop_st->current_core,
-            load_info->info);
+      game_loaded = runloop_st->current_core.retro_load_game(load_info->info);
    else if (content_get_flags() & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
-      game_loaded = core_instance_retro_load_game(&runloop_st->current_core,
-            NULL);
+      game_loaded = runloop_st->current_core.retro_load_game(NULL);
 
    /* Whatever the core set while loading: its first frame may be some
     * way off, behind the menu or a pause. */
@@ -11553,7 +11480,7 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
 
 #ifdef HAVE_GAME_AI
       /* load models */
-      game_ai_load(load_info->info->path, core_instance_retro_get_memory_data(&runloop_st->current_core, RETRO_MEMORY_SYSTEM_RAM), core_instance_retro_get_memory_size(&runloop_st->current_core, RETRO_MEMORY_SYSTEM_RAM), libretro_log_cb);
+      game_ai_load(load_info->info->path, runloop_st->current_core.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM), runloop_st->current_core.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), libretro_log_cb);
 #endif
       return true;
    }
@@ -11567,7 +11494,7 @@ bool core_get_system_info(struct retro_system_info *sysinfo)
    runloop_state_t *runloop_st  = &runloop_state;
    if (!sysinfo || !runloop_st->current_core.retro_get_system_info)
       return false;
-   core_instance_retro_get_system_info(&runloop_st->current_core, sysinfo);
+   runloop_st->current_core.retro_get_system_info(sysinfo);
    return true;
 }
 
@@ -11580,8 +11507,7 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
-   ok = core_instance_retro_unserialize(&runloop_st->current_core,
-         info->data_const, info->size);
+   ok = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -11610,8 +11536,7 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
       return false;
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-   ret = core_instance_retro_unserialize(&runloop_st->current_core,
-         info->data_const, info->size);
+   ret = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
 #ifdef HAVE_NETWORKING
@@ -11625,8 +11550,7 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
    runloop_state_t *runloop_st  = &runloop_state;
-   if (!info || !core_instance_retro_serialize(&runloop_st->current_core,
-         info->data, info->size))
+   if (!info || !runloop_st->current_core.retro_serialize(info->data, info->size))
       return false;
    return true;
 }
@@ -11640,7 +11564,7 @@ bool core_serialize_special(retro_ctx_serialize_info_t *info)
       return false;
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-   ret                = core_instance_retro_serialize(&runloop_st->current_core,
+   ret                = runloop_st->current_core.retro_serialize(
                         info->data, info->size);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
@@ -11650,7 +11574,7 @@ bool core_serialize_special(retro_ctx_serialize_info_t *info)
 size_t core_serialize_size(void)
 {
    runloop_state_t *runloop_st  = &runloop_state;
-   return core_instance_retro_serialize_size(&runloop_st->current_core);
+   return runloop_st->current_core.retro_serialize_size();
 }
 
 size_t core_serialize_size_special(void)
@@ -11658,8 +11582,7 @@ size_t core_serialize_size_special(void)
    size_t val;
    runloop_state_t *runloop_st = &runloop_state;
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
-   val                = core_instance_retro_serialize_size(
-                        &runloop_st->current_core);
+   val                = runloop_st->current_core.retro_serialize_size();
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
    return val;
@@ -11689,7 +11612,7 @@ void core_reset(void)
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
-   core_instance_retro_reset(&runloop_st->current_core);
+   runloop_st->current_core.retro_reset();
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -11826,7 +11749,7 @@ bool core_run(void)
        * frame, the video thread's between frames. */
       video_thread_core_context_take();
 #endif
-      core_instance_retro_run(current_core);
+      current_core->retro_run();
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
