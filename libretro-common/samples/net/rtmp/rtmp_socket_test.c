@@ -27,7 +27,17 @@
 #define ssl_socket_send_all_nonblocking fake_tls_send
 #define ssl_socket_flush_nonblocking fake_tls_flush
 #endif
-#include "../../../net/net_rtmp_socket.c"
+#define NET_RTMP_ONLY
+#define NET_RTMP_WITH_CHUNK
+#define NET_RTMP_WITH_HANDSHAKE
+#define NET_RTMP_WITH_RECEIVE
+#define NET_RTMP_WITH_CONTROL
+#define NET_RTMP_WITH_COMMAND
+#define NET_RTMP_WITH_REPLY
+#define NET_RTMP_WITH_PUBLISH
+#define NET_RTMP_WITH_SESSION
+#define NET_RTMP_WITH_SOCKET
+#include "../../../net/net_rtmp.c"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

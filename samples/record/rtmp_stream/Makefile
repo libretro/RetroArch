@@ -12,7 +12,10 @@ CFLAGS += -fno-sanitize-recover=undefined
 endif
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
-SESSION := $(LRC)/net/net_rtmp_session.c $(LRC)/net/net_rtmp_handshake.c $(LRC)/net/net_rtmp_chunk.c $(LRC)/net/net_rtmp_receive.c $(LRC)/net/net_rtmp_publish.c $(LRC)/net/net_rtmp_command.c $(LRC)/net/net_rtmp_reply.c $(LRC)/net/net_rtmp_control.c
+SESSION := $(LRC)/net/net_rtmp.c
+# The session pieces of net_rtmp.c, without its socket and client.
+CFLAGS += -DNET_RTMP_ONLY -DNET_RTMP_WITH_SESSION -DNET_RTMP_WITH_HANDSHAKE -DNET_RTMP_WITH_CHUNK \
+ -DNET_RTMP_WITH_RECEIVE -DNET_RTMP_WITH_PUBLISH -DNET_RTMP_WITH_COMMAND -DNET_RTMP_WITH_REPLY -DNET_RTMP_WITH_CONTROL
 SOURCES := $(RA)/record/record_stream_gpu.c $(RA)/record/record_aac_audio.c $(RA)/record/record_stream_d3d12.c ../gpu_av_output/mock_worker.c $(LRC)/queues/retro_spsc.c $(LRC)/formats/flv/rflv_mux.c $(SESSION)
 GPU_HEADERS := $(RA)/record/record_aac_audio.h $(RA)/record/record_mf_audio.h $(RA)/record/record_stream_gpu.h $(RA)/record/record_gpu_output_config.h
 all: aac_audio_threadless_test$(EXE) aac_stream_test$(EXE) aac_audio_test$(EXE) vulkan_pressure_test$(EXE) vulkan_session_test$(EXE) vulkan_output_test$(EXE) vulkan_mapping_test$(EXE) vulkan_contract_test$(EXE) contract_test$(EXE) wrapper_test$(EXE) vt_contract_test$(EXE) vt_output_test$(EXE)

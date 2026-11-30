@@ -1896,16 +1896,7 @@ NETPLAY
 #include "../libretro-common/net/net_resolve.c"
 #include "../libretro-common/net/net_http.c"
 #ifdef HAVE_RTMP
-#include "../libretro-common/net/net_rtmp_chunk.c"
-#include "../libretro-common/net/net_rtmp_command.c"
-#include "../libretro-common/net/net_rtmp_control.c"
-#include "../libretro-common/net/net_rtmp_handshake.c"
-#include "../libretro-common/net/net_rtmp_publish.c"
-#include "../libretro-common/net/net_rtmp_receive.c"
-#include "../libretro-common/net/net_rtmp_reply.c"
-#include "../libretro-common/net/net_rtmp_session.c"
-#include "../libretro-common/net/net_rtmp_socket.c"
-#include "../libretro-common/net/net_rtmp_client.c"
+#include "../libretro-common/net/net_rtmp.c"
 #endif
 #ifdef HAVE_IFINFO
 #include "../libretro-common/net/net_ifinfo.c"

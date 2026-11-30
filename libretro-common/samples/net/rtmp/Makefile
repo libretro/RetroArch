@@ -24,15 +24,18 @@ rtmp_connect_test$(EXE): rtmp_connect_test.c $(LRC)/net/net_socket.c $(LRC)/incl
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -Wno-unused-function -Wno-unused-parameter -ffunction-sections -fdata-sections -o $@ $< $(LDFLAGS) -Wl,--gc-sections $(NETWORK_LIBS)
 rtmp_connect_select_test$(EXE): rtmp_connect_test.c $(LRC)/net/net_socket.c $(LRC)/include/net/net_socket.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -DCONNECT_FORCE_SELECT -Wno-unused-function -Wno-unused-parameter -ffunction-sections -fdata-sections -o $@ $< $(LDFLAGS) -Wl,--gc-sections $(NETWORK_LIBS)
-SESSION := $(LRC)/net/net_rtmp_session.c $(LRC)/net/net_rtmp_handshake.c $(LRC)/net/net_rtmp_chunk.c $(LRC)/net/net_rtmp_receive.c $(LRC)/net/net_rtmp_publish.c $(LRC)/net/net_rtmp_command.c $(LRC)/net/net_rtmp_reply.c $(LRC)/net/net_rtmp_control.c
-CLIENT := $(LRC)/net/net_rtmp_client.c $(LRC)/net/net_rtmp_socket.c $(LRC)/net/net_resolve.c
+RTMP := $(LRC)/net/net_rtmp.c
+RTMP_SESSION := -DNET_RTMP_ONLY -DNET_RTMP_WITH_SESSION -DNET_RTMP_WITH_HANDSHAKE -DNET_RTMP_WITH_CHUNK \
+ -DNET_RTMP_WITH_RECEIVE -DNET_RTMP_WITH_PUBLISH -DNET_RTMP_WITH_COMMAND -DNET_RTMP_WITH_REPLY -DNET_RTMP_WITH_CONTROL
+SESSION := $(RTMP)
+CLIENT := $(LRC)/net/net_resolve.c
 FLV := $(LRC)/formats/flv/rflv_mux.c
 rtmp_session_test$(EXE): rtmp_session_test.c $(SESSION) $(FLV) $(LRC)/include/formats/rflv_mux.h $(wildcard $(LRC)/include/net/net_rtmp*.h)
-	$(CC) $(CFLAGS) -o $@ rtmp_session_test.c $(SESSION) $(FLV) $(LDFLAGS)
-rtmp_socket_test$(EXE): rtmp_socket_test.c $(SESSION) $(LRC)/net/net_rtmp_socket.c $(wildcard $(LRC)/include/net/net_rtmp*.h)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -o $@ rtmp_socket_test.c $(SESSION) $(LDFLAGS)
-rtmps_socket_test$(EXE): rtmp_socket_test.c $(SESSION) $(LRC)/net/net_rtmp_socket.c $(LRC)/include/net/net_socket_ssl.h $(wildcard $(LRC)/include/net/net_rtmp*.h)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_SSL -o $@ rtmp_socket_test.c $(SESSION) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(RTMP_SESSION) -o $@ rtmp_session_test.c $(SESSION) $(FLV) $(LDFLAGS)
+rtmp_socket_test$(EXE): rtmp_socket_test.c $(RTMP) $(wildcard $(LRC)/include/net/net_rtmp*.h)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -o $@ rtmp_socket_test.c $(LDFLAGS)
+rtmps_socket_test$(EXE): rtmp_socket_test.c $(RTMP) $(LRC)/include/net/net_socket_ssl.h $(wildcard $(LRC)/include/net/net_rtmp*.h)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_SSL -o $@ rtmp_socket_test.c $(LDFLAGS)
 NETWORK := $(LRC)/net/net_socket.c $(LRC)/net/net_compat.c $(LRC)/features/features_cpu.c $(LRC)/string/stdstring.c $(LRC)/string/rstrtod.c $(LRC)/compat/compat_strl.c $(LRC)/compat/compat_posix_string.c $(LRC)/encodings/encoding_utf.c $(LRC)/time/rtime.c
 NETWORK_OBJS := $(call sample_objs,$(NETWORK:.c=.o))
 TLS_SRC := $(LRC)/net/net_socket_ssl_retro.c $(LRC)/crypto/crypto.c $(LRC)/crypto/kdf.c $(LRC)/crypto/pk.c $(LRC)/crypto/x509.c \
@@ -48,10 +51,10 @@ $(RESOLVE_THREAD_OBJ): $(LRC)/rthreads/rthreads.c
 	$(CC) $(filter-out -pedantic -Werror,$(CFLAGS)) -D_GNU_SOURCE -DHAVE_THREADS -c -o $@ $<
 rtmp_resolve_native_test$(EXE): rtmp_resolve_native_test.c $(LRC)/net/net_resolve.c $(LRC)/include/net/net_resolve.h $(RESOLVE_THREAD_OBJ) $(NETWORK_OBJS)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_THREADS -o $@ $< $(LRC)/net/net_resolve.c $(RESOLVE_THREAD_OBJ) $(NETWORK_OBJS) $(LDFLAGS) $(NETWORK_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-pthread)
-rtmp_socket_native_test$(EXE): rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/include/formats/rflv_mux.h $(NETWORK_OBJS) $(RESOLVE_THREAD_OBJ) $(LRC)/net/net_resolve.c $(LRC)/include/net/net_resolve.h $(LRC)/net/net_rtmp_socket.c $(wildcard $(LRC)/include/net/net_rtmp*.h)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_THREADS -o $@ rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/net/net_rtmp_socket.c $(LRC)/net/net_resolve.c $(RESOLVE_THREAD_OBJ) $(NETWORK_OBJS) $(LDFLAGS) $(NETWORK_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-pthread)
-rtmps_socket_native_test$(EXE): rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/include/formats/rflv_mux.h $(NETWORK_OBJS) $(TLS_OBJS) $(RESOLVE_THREAD_OBJ) $(LRC)/net/net_resolve.c $(LRC)/include/net/net_resolve.h $(LRC)/net/net_rtmp_socket.c $(LRC)/include/net/net_socket_ssl.h $(wildcard $(LRC)/include/net/net_rtmp*.h)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_THREADS -DHAVE_SSL -DHAVE_RETROSSL -DHAVE_CRYPTO -o $@ rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/net/net_rtmp_socket.c $(LRC)/net/net_resolve.c $(RESOLVE_THREAD_OBJ) $(NETWORK_OBJS) $(TLS_OBJS) $(LDFLAGS) $(NETWORK_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-pthread)
+rtmp_socket_native_test$(EXE): rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/include/formats/rflv_mux.h $(NETWORK_OBJS) $(RESOLVE_THREAD_OBJ) $(LRC)/net/net_resolve.c $(LRC)/include/net/net_resolve.h $(wildcard $(LRC)/include/net/net_rtmp*.h)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_THREADS $(RTMP_SESSION) -DNET_RTMP_WITH_SOCKET -o $@ rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/net/net_resolve.c $(RESOLVE_THREAD_OBJ) $(NETWORK_OBJS) $(LDFLAGS) $(NETWORK_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-pthread)
+rtmps_socket_native_test$(EXE): rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/include/formats/rflv_mux.h $(NETWORK_OBJS) $(TLS_OBJS) $(RESOLVE_THREAD_OBJ) $(LRC)/net/net_resolve.c $(LRC)/include/net/net_resolve.h $(LRC)/include/net/net_socket_ssl.h $(wildcard $(LRC)/include/net/net_rtmp*.h)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_THREADS -DHAVE_SSL -DHAVE_RETROSSL -DHAVE_CRYPTO $(RTMP_SESSION) -DNET_RTMP_WITH_SOCKET -o $@ rtmp_socket_native_test.c $(SESSION) $(FLV) $(LRC)/net/net_resolve.c $(RESOLVE_THREAD_OBJ) $(NETWORK_OBJS) $(TLS_OBJS) $(LDFLAGS) $(NETWORK_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-pthread)
 rtmp_client_test$(EXE): rtmp_client_test.c $(CLIENT) $(SESSION) $(NETWORK_OBJS) $(wildcard $(LRC)/include/net/net_rtmp*.h)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -DHAVE_THREADS -o $@ $< $(CLIENT) $(SESSION) $(NETWORK_OBJS) $(LDFLAGS) $(NETWORK_LIBS) $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-pthread)
 rtmp_client_native_test$(EXE): rtmp_client_native_test.c rtmp_socket_native_test.c $(CLIENT) $(SESSION) $(FLV) $(NETWORK_OBJS) $(RESOLVE_THREAD_OBJ) $(wildcard $(LRC)/include/net/net_rtmp*.h)
@@ -61,22 +64,22 @@ rtmps_client_native_test$(EXE): rtmp_client_native_test.c rtmp_socket_native_tes
 $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	@mkdir -p $(@D)
 	$(CC) $(filter-out -pedantic -Werror,$(CFLAGS)) -D_GNU_SOURCE -c -o $@ $<
-rtmp_control_test$(EXE): rtmp_control_test.c $(LRC)/net/net_rtmp_control.c $(LRC)/net/net_rtmp_receive.c $(LRC)/include/net/net_rtmp_control.h
-	$(CC) $(CFLAGS) -o $@ rtmp_control_test.c $(LRC)/net/net_rtmp_control.c $(LRC)/net/net_rtmp_receive.c $(LDFLAGS)
-rtmp_chunk_test$(EXE): rtmp_chunk_test.c $(LRC)/net/net_rtmp_chunk.c $(LRC)/include/net/net_rtmp_chunk.h
-	$(CC) $(CFLAGS) -o $@ rtmp_chunk_test.c $(LRC)/net/net_rtmp_chunk.c $(LDFLAGS)
-rtmp_handshake_test$(EXE): rtmp_handshake_test.c $(LRC)/net/net_rtmp_handshake.c $(LRC)/include/net/net_rtmp_handshake.h $(LRC)/include/net/net_rtmp_chunk.h
-	$(CC) $(CFLAGS) -o $@ rtmp_handshake_test.c $(LRC)/net/net_rtmp_handshake.c $(LDFLAGS)
-rtmp_receive_test$(EXE): rtmp_receive_test.c $(LRC)/net/net_rtmp_receive.c $(LRC)/include/net/net_rtmp_receive.h $(LRC)/include/net/net_rtmp_chunk.h
-	$(CC) $(CFLAGS) -o $@ rtmp_receive_test.c $(LRC)/net/net_rtmp_receive.c $(LDFLAGS)
-rtmp_command_test$(EXE): rtmp_command_test.c $(LRC)/net/net_rtmp_command.c $(LRC)/include/net/net_rtmp_command.h $(LRC)/include/net/net_rtmp_chunk.h
-	$(CC) $(CFLAGS) -o $@ rtmp_command_test.c $(LRC)/net/net_rtmp_command.c $(LDFLAGS)
-rtmp_reply_test$(EXE): rtmp_reply_test.c $(LRC)/net/net_rtmp_reply.c $(LRC)/include/net/net_rtmp_reply.h $(LRC)/include/net/net_rtmp_chunk.h
-	$(CC) $(CFLAGS) -o $@ rtmp_reply_test.c $(LRC)/net/net_rtmp_reply.c $(LDFLAGS)
-PUBLISH := $(LRC)/net/net_rtmp_publish.c $(LRC)/net/net_rtmp_command.c $(LRC)/net/net_rtmp_reply.c
+rtmp_control_test$(EXE): rtmp_control_test.c $(RTMP) $(LRC)/include/net/net_rtmp_control.h
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_CONTROL -DNET_RTMP_WITH_RECEIVE -o $@ rtmp_control_test.c $(RTMP) $(LDFLAGS)
+rtmp_chunk_test$(EXE): rtmp_chunk_test.c $(RTMP) $(LRC)/include/net/net_rtmp_chunk.h
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_CHUNK -o $@ rtmp_chunk_test.c $(RTMP) $(LDFLAGS)
+rtmp_handshake_test$(EXE): rtmp_handshake_test.c $(RTMP) $(LRC)/include/net/net_rtmp_handshake.h $(LRC)/include/net/net_rtmp_chunk.h
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_HANDSHAKE -o $@ rtmp_handshake_test.c $(RTMP) $(LDFLAGS)
+rtmp_receive_test$(EXE): rtmp_receive_test.c $(RTMP) $(LRC)/include/net/net_rtmp_receive.h $(LRC)/include/net/net_rtmp_chunk.h
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_RECEIVE -o $@ rtmp_receive_test.c $(RTMP) $(LDFLAGS)
+rtmp_command_test$(EXE): rtmp_command_test.c $(RTMP) $(LRC)/include/net/net_rtmp_command.h $(LRC)/include/net/net_rtmp_chunk.h
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_COMMAND -o $@ rtmp_command_test.c $(RTMP) $(LDFLAGS)
+rtmp_reply_test$(EXE): rtmp_reply_test.c $(RTMP) $(LRC)/include/net/net_rtmp_reply.h $(LRC)/include/net/net_rtmp_chunk.h
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_REPLY -o $@ rtmp_reply_test.c $(RTMP) $(LDFLAGS)
+PUBLISH := $(RTMP)
 PUBLISH_HEADERS := $(LRC)/include/net/net_rtmp_publish.h $(LRC)/include/net/net_rtmp_command.h $(LRC)/include/net/net_rtmp_reply.h $(LRC)/include/net/net_rtmp_receive.h $(LRC)/include/net/net_rtmp_chunk.h
 rtmp_publish_test$(EXE): rtmp_publish_test.c $(PUBLISH) $(PUBLISH_HEADERS)
-	$(CC) $(CFLAGS) -o $@ rtmp_publish_test.c $(PUBLISH) $(LDFLAGS)
+	$(CC) $(CFLAGS) -DNET_RTMP_ONLY -DNET_RTMP_WITH_PUBLISH -DNET_RTMP_WITH_COMMAND -DNET_RTMP_WITH_REPLY -o $@ rtmp_publish_test.c $(PUBLISH) $(LDFLAGS)
 check: all
 	$(RUNNER) ./rtmp_client_test$(EXE)
 	$(RUNNER) ./rtmp_resolve_test$(EXE)

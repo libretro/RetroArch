@@ -2860,16 +2860,7 @@ ifeq ($(HAVE_NETWORKING), 1)
    endif
    ifeq ($(HAVE_RTMP), 1)
       DEFINES += -DHAVE_RTMP
-      OBJ += $(LIBRETRO_COMM_DIR)/net/net_rtmp_chunk.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_command.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_control.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_handshake.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_publish.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_receive.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_reply.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_session.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_socket.o \
-             $(LIBRETRO_COMM_DIR)/net/net_rtmp_client.o
+      OBJ += $(LIBRETRO_COMM_DIR)/net/net_rtmp.o
    endif
    OBJ += $(LIBRETRO_COMM_DIR)/net/net_compat.o \
           $(LIBRETRO_COMM_DIR)/net/net_http.o \
