@@ -174,8 +174,12 @@ static void downmix_f32_scalar(float *out, const float *in, size_t frames,
    }
 }
 
-static void downmix_s16_scalar(int16_t *out, const int16_t *in,
-      size_t frames, unsigned n, const int32_t *ql, const int32_t *qr)
+/* The int16 forms write int16 to @out, or with @outf set float to it:
+ * each folded sample as convert_s16_to_float() makes it, the exact
+ * widen and one multiply by @factor (gain / 32768). */
+static void downmix_s16_scalar(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
+      const int32_t *qr)
 {
    unsigned c;
    size_t f;
@@ -189,10 +193,19 @@ static void downmix_s16_scalar(int16_t *out, const int16_t *in,
       }
       l = (l + 16384) >> 15;
       r = (r + 16384) >> 15;
-      out[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-      out[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-      out   += 2;
-      in    += n;
+      l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+      r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+      if (outf)
+      {
+         outf[f * 2]     = (float)l * factor;
+         outf[f * 2 + 1] = (float)r * factor;
+      }
+      else
+      {
+         out[f * 2]      = (int16_t)l;
+         out[f * 2 + 1]  = (int16_t)r;
+      }
+      in += n;
    }
 }
 
@@ -224,11 +237,13 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
  * sample twice and the gain split into halves (a unit gain is 32768,
  * which no int16 holds); the sums are widened to 64 bits, as the
  * scalar form's are, before they can overflow. */
-static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
-      size_t frames, unsigned n, const int32_t *ql, const int32_t *qr)
+static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
+      const int32_t *qr)
 {
    __m128i g[11];
    const __m128i half = _mm_set_epi32(0, 16384, 0, 16384);
+   const __m128 factor4 = _mm_set1_ps(factor);
    unsigned c;
    size_t f;
    for (c = 0; c < n; c++)
@@ -243,8 +258,7 @@ static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
       const int16_t *b = a + n;
       __m128i lo       = half;
       __m128i hi       = half;
-      int64_t t[4];
-      unsigned k;
+      __m128i sat;
       for (c = 0; c < n; c++)
       {
          __m128i v = _mm_cvtsi32_si128((int)((uint32_t)(uint16_t)a[c]
@@ -257,13 +271,18 @@ static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
          lo = _mm_add_epi64(lo, _mm_unpacklo_epi32(p, s));
          hi = _mm_add_epi64(hi, _mm_unpackhi_epi32(p, s));
       }
-      _mm_storeu_si128((__m128i*)t, lo);
-      _mm_storeu_si128((__m128i*)(t + 2), hi);
-      for (k = 0; k < 4; k++)
-      {
-         int64_t x      = t[k] >> 15;
-         out[f * 2 + k] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
-      }
+      /* The sums are under 2^34, so the shifted value is in the low
+       * dword of each lane whichever way the shift fills; the saturating
+       * pack is the clamp. */
+      lo  = _mm_shuffle_epi32(_mm_srli_epi64(lo, 15), _MM_SHUFFLE(3, 1, 2, 0));
+      hi  = _mm_shuffle_epi32(_mm_srli_epi64(hi, 15), _MM_SHUFFLE(3, 1, 2, 0));
+      sat = _mm_packs_epi32(_mm_unpacklo_epi64(lo, hi), lo);
+      if (outf)
+         _mm_storeu_ps(outf + f * 2, _mm_mul_ps(_mm_cvtepi32_ps(
+                     _mm_srai_epi32(_mm_unpacklo_epi16(sat, sat), 16)),
+                  factor4));
+      else
+         _mm_storel_epi64((__m128i*)(out + f * 2), sat);
    }
    return f;
 }
@@ -294,8 +313,9 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
 
 /* vmlal_s32 widens each product to 64 bits, as the scalar form does;
  * the rounding shift and the saturating narrows are its clamp. */
-static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
-      size_t frames, unsigned n, const int32_t *ql, const int32_t *qr)
+static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
+      const int32_t *qr)
 {
    int32x2_t g[11];
    const int64x2_t half = vdupq_n_s64(16384);
@@ -317,7 +337,12 @@ static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
       }
       both = vcombine_s32(vqmovn_s64(vshrq_n_s64(acc0, 15)),
             vqmovn_s64(vshrq_n_s64(acc1, 15)));
-      vst1_s16(out + f * 2, vqmovn_s32(both));
+      if (outf)
+         /* the int16 the narrow below makes, widened back exactly */
+         vst1q_f32(outf + f * 2, vmulq_n_f32(vcvtq_f32_s32(
+                     vmovl_s16(vqmovn_s32(both))), factor));
+      else
+         vst1_s16(out + f * 2, vqmovn_s32(both));
    }
    return f;
 }
@@ -354,10 +379,12 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
 }
 
 /* No 64-bit lanes to widen the products into: the scalar form. */
-static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
-      size_t frames, unsigned n, const int32_t *ql, const int32_t *qr)
+static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
+      const int32_t *qr)
 {
-   (void)out; (void)in; (void)frames; (void)n; (void)ql; (void)qr;
+   (void)out; (void)outf; (void)factor; (void)in; (void)frames; (void)n;
+   (void)ql; (void)qr;
    return 0;
 }
 #else
@@ -368,10 +395,12 @@ static size_t downmix_f32_simd(float *out, const float *in, size_t frames,
    return 0;
 }
 
-static size_t downmix_s16_simd(int16_t *out, const int16_t *in,
-      size_t frames, unsigned n, const int32_t *ql, const int32_t *qr)
+static size_t downmix_s16_simd(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, unsigned n, const int32_t *ql,
+      const int32_t *qr)
 {
-   (void)out; (void)in; (void)frames; (void)n; (void)ql; (void)qr;
+   (void)out; (void)outf; (void)factor; (void)in; (void)frames; (void)n;
+   (void)ql; (void)qr;
    return 0;
 }
 #endif
@@ -388,7 +417,8 @@ void audio_downmix_f32(float *out, const float *in, size_t frames, uint32_t layo
    downmix_f32_scalar(out + done * 2, in + done * n, frames - done, n, gl, gr);
 }
 
-void audio_downmix_s16(int16_t *out, const int16_t *in, size_t frames, uint32_t layout, unsigned channels)
+static void downmix_s16_to(int16_t *out, float *outf, float factor,
+      const int16_t *in, size_t frames, uint32_t layout, unsigned channels)
 {
    float gl[11], gr[11];
    int32_t ql[11], qr[11];
@@ -402,8 +432,21 @@ void audio_downmix_s16(int16_t *out, const int16_t *in, size_t frames, uint32_t 
       ql[c] = (int32_t)(gl[c] * 32768.0f + 0.5f);
       qr[c] = (int32_t)(gr[c] * 32768.0f + 0.5f);
    }
-   done = downmix_s16_simd(out, in, frames, n, ql, qr);
-   downmix_s16_scalar(out + done * 2, in + done * n, frames - done, n, ql, qr);
+   done = downmix_s16_simd(out, outf, factor, in, frames, n, ql, qr);
+   downmix_s16_scalar(out ? out + done * 2 : NULL,
+         outf ? outf + done * 2 : NULL, factor, in + done * n,
+         frames - done, n, ql, qr);
+}
+
+void audio_downmix_s16(int16_t *out, const int16_t *in, size_t frames, uint32_t layout, unsigned channels)
+{
+   downmix_s16_to(out, NULL, 0.0f, in, frames, layout, channels);
+}
+
+void audio_downmix_s16_to_float(float *out, const int16_t *in, size_t frames,
+      uint32_t layout, unsigned channels, float gain)
+{
+   downmix_s16_to(NULL, out, gain / 0x8000, in, frames, layout, channels);
 }
 
 void audio_layout_remap_s16(int16_t *out, uint32_t out_layout,

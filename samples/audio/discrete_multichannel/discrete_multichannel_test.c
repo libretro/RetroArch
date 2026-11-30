@@ -976,6 +976,150 @@ static void fold_case(void)
    free(inf);
 }
 
+/* An int16 5.1 core to a stereo device without the threaded pipeline,
+ * through each branch of the flush: what the device gets is what the
+ * fold handed to the stereo entry gives, to the bit, and where the
+ * flush converts to float the fold is made in that pass - the staging
+ * is left untouched. */
+enum unthreaded_fold_branch
+{
+   UFOLD_RESAMPLE = 0,  /* float path, resampled, float device */
+   UFOLD_RESAMPLE_S16,  /* float path, resampled, int16 device */
+   UFOLD_GAIN,          /* float path, the gain on the way in */
+   UFOLD_BYPASS,        /* float path at unity, float device */
+   UFOLD_IDENTITY,      /* float path at unity, int16 device: as it is */
+   UFOLD_INT16,         /* the integer path */
+   UFOLD_RAW,           /* the driver's own resampler */
+   UFOLD_COUNT
+};
+
+static const char *const ufold_name[UFOLD_COUNT] = {
+   "resampled to a float device", "resampled to an int16 device",
+   "at half volume", "at unity to a float device",
+   "at unity to an int16 device", "on the integer path",
+   "through the driver's resampler" };
+
+static int16_t *ufold_raw;
+static size_t   ufold_raw_frames, ufold_raw_cap;
+static ssize_t ufold_write_raw(void *d, const int16_t *samples, size_t frames,
+      unsigned in_rate, double rate_adjust, float gain)
+{
+   (void)d; (void)in_rate; (void)rate_adjust; (void)gain;
+   if (ufold_raw_frames + frames > ufold_raw_cap)
+   {
+      ufold_raw_cap = (ufold_raw_frames + frames) * 2;
+      ufold_raw     = (int16_t*)realloc(ufold_raw, ufold_raw_cap * 2 * sizeof(int16_t));
+   }
+   memcpy(ufold_raw + ufold_raw_frames * 2, samples, frames * 2 * sizeof(int16_t));
+   ufold_raw_frames += frames;
+   return (ssize_t)frames;
+}
+
+static audio_driver_t ufold_raw_driver;
+
+static bool ufold_up(enum unthreaded_fold_branch b)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   bool float_dev = b == UFOLD_RESAMPLE || b == UFOLD_GAIN || b == UFOLD_BYPASS;
+   if (!up(false, AUDIO_LAYOUT_STEREO, float_dev))
+      return false;
+   if (b == UFOLD_GAIN)
+      st->volume_gain = 0.5f;
+   if (b == UFOLD_BYPASS || b == UFOLD_IDENTITY)
+   {
+      st->input          = 48000.0;
+      st->src_ratio_orig = st->src_ratio_curr = 1.0;
+   }
+   if (b == UFOLD_INT16)
+   {
+      config_get_ptr()->bools.audio_fastpath_s16 = true;
+      st->resampler_data_int16    = audio_driver_int16_resampler_new(st);
+      st->resampler_int16_process = sinc_resampler_int16_process;
+      st->resampler_int16_free    = sinc_resampler_int16_free;
+      st->resampler_int16_reset   = sinc_resampler_int16_reset;
+      snap_pause(false);
+      if (!st->resampler_data_int16)
+         return false;
+   }
+   if (b == UFOLD_RAW)
+   {
+      ufold_raw_driver           = scripted;
+      ufold_raw_driver.write_raw = ufold_write_raw;
+      st->current_audio          = &ufold_raw_driver;
+   }
+   ufold_raw_frames = 0;
+   return true;
+}
+
+static void unthreaded_fold_case(enum unthreaded_fold_branch b)
+{
+   const size_t frames = 4410;
+   audio_driver_state_t *st = &audio_driver_st;
+   int16_t *in    = (int16_t*)malloc(frames * 6 * sizeof(int16_t));
+   int16_t *fold  = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
+   float   *first = NULL;
+   size_t   first_frames = 0, f, i;
+   bool     touched = false;
+   unsigned run;
+   uint8_t *poison;
+   printf("   5.1 int16 core folded without the threaded pipeline, %s\n",
+         ufold_name[b]);
+   for (f = 0; f < frames * 6; f++)
+      in[f] = (int16_t)((int)(f * 7919 % 50000) - 25000);
+   audio_driver_sample_batch_multi_int16(NULL, 0, 6, AUDIO_LAYOUT_5POINT1);
+   audio_downmix_s16(fold, in, frames, AUDIO_LAYOUT_5POINT1, 6);
+   /* run 0 through the wide entry, run 1 the fold through the stereo one */
+   for (run = 0; run < 2; run++)
+   {
+      CHECK(ufold_up(b), "unthreaded fold stand-up");
+      poison = (uint8_t*)st->multi_fold;
+      memset(poison, 0xa5, st->multi_fold_frames * 2 * sizeof(float));
+      for (f = 0; f < frames; f += 735)
+      {
+         size_t n = frames - f < 735 ? frames - f : 735;
+         size_t took = run == 0
+            ? audio_driver_sample_batch_multi_int16(in + f * 6, n, 6, AUDIO_LAYOUT_5POINT1)
+            : audio_driver_sample_batch(fold + f * 2, n);
+         CHECK(took == n, "a batch of %u took %u", (unsigned)n, (unsigned)took);
+      }
+      CHECK(!st->fold_src, "a fold was left pending");
+      if (run == 0)
+      {
+         for (i = 0; i < st->multi_fold_frames * 2 * sizeof(float); i++)
+            if (poison[i] != 0xa5)
+               touched = true;
+         if (b == UFOLD_RAW)
+         {
+            first_frames = ufold_raw_frames;
+            first = (float*)malloc(first_frames * 2 * sizeof(int16_t) + 1);
+            memcpy(first, ufold_raw, first_frames * 2 * sizeof(int16_t));
+         }
+         else
+         {
+            first_frames = cap_frames;
+            first = (float*)malloc(first_frames * 2 * sizeof(float) + 1);
+            memcpy(first, cap, first_frames * 2 * sizeof(float));
+         }
+      }
+      else if (b == UFOLD_RAW)
+         CHECK(first_frames == ufold_raw_frames && first_frames == frames
+               && !memcmp(first, ufold_raw, first_frames * 2 * sizeof(int16_t)),
+               "the driver got other frames than the fold's (%u, %u)",
+               (unsigned)first_frames, (unsigned)ufold_raw_frames);
+      else
+         CHECK(first_frames == cap_frames && first_frames > frames / 2
+               && !memcmp(first, cap, first_frames * 2 * sizeof(float)),
+               "the device got other frames than the fold's (%u, %u)",
+               (unsigned)first_frames, (unsigned)cap_frames);
+   }
+   /* converted to float by the flush: folded in that pass */
+   if (b == UFOLD_RESAMPLE || b == UFOLD_RESAMPLE_S16 || b == UFOLD_GAIN)
+      CHECK(!touched, "the fold went through the staging");
+   else
+      CHECK(touched, "the int16 reader got no fold");
+   free(first); free(fold); free(in);
+}
+
 static void large_inline_batch_case(bool floating, bool fold)
 {
    const size_t chunk = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
@@ -3155,6 +3299,11 @@ int main(void)
    RUN("ringfold", stereo_ring_fold_case(true, true));
    RUN("ringfold", stereo_ring_fold_case(false, true));
    RUN("ringfold", stereo_ring_fold_case(true, false));
+   {
+      unsigned b;
+      for (b = 0; b < UFOLD_COUNT; b++)
+         RUN("unthreadedfold", unthreaded_fold_case((enum unthreaded_fold_branch)b));
+   }
    RUN("fold",     large_inline_batch_case(true, true));
    RUN("fold",     large_inline_batch_case(false, true));
    audio_driver_deinit_internal(true);

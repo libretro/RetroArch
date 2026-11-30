@@ -519,6 +519,12 @@ typedef struct
    uint64_t free_samples_count;
 
    struct audio_record_source *record_source;
+   /* producer-only: a wider int16 batch whose fold to stereo into
+    * fold_dst has not been made; the flush folds it where it converts
+    * to float, or makes it there for a reader of the int16 frames.
+    * NULL: none pending. */
+   const int16_t *fold_src;
+   void *fold_dst;
 #if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
    audio_driver_ptr_t record_tap;       /* struct record_audio_tap */
    /* Taken out of record_tap, not yet past the passes that saw it. */
@@ -770,6 +776,8 @@ typedef struct
    unsigned pipe_layout; /* producer-only requested layout */
    /* producer-only: the layout a stereo ring's publish folds from, 0 none */
    unsigned pipe_fold_layout;
+   unsigned fold_channels;   /* with fold_src */
+   unsigned fold_layout;
    /* The output rate setting as of the driver's init - what the device
     * was asked to open at. The flush's sink accounting divides by it,
     * and the flush runs on the pipeline consumer, so it is latched

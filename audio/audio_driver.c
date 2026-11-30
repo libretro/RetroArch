@@ -3888,6 +3888,35 @@ static void audio_driver_gain_s16(int16_t *dst, const int16_t *src,
    }
 }
 
+/* A fold handed over unmade (fold_src): made into @data, which is its
+ * destination, for a reader that needs the int16 frames themselves. */
+static void audio_driver_fold_make(audio_driver_state_t *audio_st,
+      const void *data, size_t frames)
+{
+   if (audio_st->fold_src && data == audio_st->fold_dst)
+   {
+      audio_downmix_s16((int16_t*)audio_st->fold_dst, audio_st->fold_src,
+            frames, audio_st->fold_layout, audio_st->fold_channels);
+      audio_st->fold_src = NULL;
+   }
+}
+
+/* The int16 batch @data to float in input_data: where it is a fold not
+ * yet made, folded and converted in one pass. */
+static void audio_driver_flush_to_float(audio_driver_state_t *audio_st,
+      const int16_t *data, size_t samples, float gain)
+{
+   if (audio_st->fold_src && (const void*)data == audio_st->fold_dst)
+   {
+      audio_downmix_s16_to_float(audio_st->input_data, audio_st->fold_src,
+            samples >> 1, audio_st->fold_layout, audio_st->fold_channels,
+            gain);
+      audio_st->fold_src = NULL;
+   }
+   else
+      convert_s16_to_float(audio_st->input_data, data, samples, gain);
+}
+
 static void audio_driver_flush(audio_driver_state_t *audio_st,
       float slowmotion_ratio,
       const void *data, size_t samples, bool is_float,
@@ -4001,6 +4030,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
        * gain (0.0 when muted) to its output - a driver that drops it
        * silently disables the volume and mute settings. */
       audio_st->stat_frontend_is_float = false;
+      audio_driver_fold_make(audio_st, data, frames);
       {
          ssize_t  w    = audio->write_raw(audio_st->context_audio_data,
                data, frames, input_rate, rate_adjust, audio_volume_gain);
@@ -4110,6 +4140,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          int16_t *work        = (rs_in == audio_st->sample_accum)
                ? audio_st->sample_accum : NULL;
 
+         audio_driver_fold_make(audio_st, data, samples >> 1);
          audio_st->stat_frontend_is_float = false;
 
          /* If an in-process synth is sounding, render its PCM at the input
@@ -4488,8 +4519,8 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          }
          else
          {
-            convert_s16_to_float(audio_st->input_data,
-                  (const int16_t*)data, samples, audio_volume_gain);
+            audio_driver_flush_to_float(audio_st, (const int16_t*)data,
+                  samples, audio_volume_gain);
             if (synth_on)
             {
                size_t s;
@@ -4646,10 +4677,13 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          audio_st->resampler_bypassed     = true;
          audio_driver_extra_resample(audio_st, src_data.ratio,
                src_data.input_frames, true, false);
+         audio_driver_fold_make(audio_st, s16_in, src_data.input_frames);
          audio_driver_write_identity_s16(audio_st, audio, s16_in,
                src_data.input_frames);
          return;
       }
+      /* The output stage converts the int16 straight into its buffer */
+      audio_driver_fold_make(audio_st, s16_in, src_data.input_frames);
       audio_st->resampler_bypassed = true;
    }
    else
@@ -4673,7 +4707,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
       if (s16_in)
       {
          /* The conversion the deferral held back. */
-         convert_s16_to_float(audio_st->input_data, s16_in,
+         audio_driver_flush_to_float(audio_st, s16_in,
                src_data.input_frames * 2, 1.0f);
          src_data.data_in = audio_st->input_data;
       }
@@ -4991,12 +5025,18 @@ static void audio_driver_inline_render(audio_driver_state_t *audio_st,
          audio_downmix_f32((float*)t->front, (const float*)data, frames,
                (1u << AUDIO_PIPE_CANON_CHANNELS) - 1, t->channels);
       else
-         audio_downmix_s16((int16_t*)t->front, (const int16_t*)data, frames,
-               (1u << AUDIO_PIPE_CANON_CHANNELS) - 1, t->channels);
+      {
+         /* folded by the flush, where it converts to float */
+         audio_st->fold_src      = (const int16_t*)data;
+         audio_st->fold_dst      = t->front;
+         audio_st->fold_channels = t->channels;
+         audio_st->fold_layout   = (1u << AUDIO_PIPE_CANON_CHANNELS) - 1;
+      }
       front = t->front;
    }
    audio_driver_flush(audio_st, slowmotion_ratio, front, frames * 2,
          t->floating, slowmotion, fastforward);
+   audio_st->fold_src      = NULL;
    audio_st->extra.pending = false;
 }
 
@@ -5123,6 +5163,7 @@ static bool audio_driver_inline_flush(audio_driver_state_t *audio_st,
 {
    struct audio_inline_transport *t = audio_st->inline_transport;
    if (!t) return false;
+   audio_driver_fold_make(audio_st, data, samples >> 1);
    if (t->channels > 2 && floating == t->floating)
    {
       if (samples > AUDIO_CHUNK_SIZE_NONBLOCKING) return false;
@@ -9469,6 +9510,9 @@ static size_t audio_driver_sample_batch_multi_int16_inst(
 #endif
    {
       size_t done = 0;
+      /* Unthreaded, the flush folds where it converts to float, and
+       * makes the fold in the staging for a reader of the int16 */
+      bool lazy   = !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_PIPELINE_THREADED);
       while (done < frames)
       {
          size_t n = frames - done, taken;
@@ -9476,10 +9520,19 @@ static size_t audio_driver_sample_batch_multi_int16_inst(
             n = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
          if (!audio_driver_multi_fold_room(audio_st, n, sizeof(int16_t)))
             return done;
-         audio_downmix_s16((int16_t*)audio_st->multi_fold,
-               data + done * channels, n, layout, channels);
+         if (lazy)
+         {
+            audio_st->fold_src      = data + done * channels;
+            audio_st->fold_dst      = audio_st->multi_fold;
+            audio_st->fold_channels = channels;
+            audio_st->fold_layout   = layout;
+         }
+         else
+            audio_downmix_s16((int16_t*)audio_st->multi_fold,
+                  data + done * channels, n, layout, channels);
          taken = audio_driver_record_multi(slot, audio_st, data + done * channels,
                n, channels, layout, false);
+         audio_st->fold_src = NULL;
          done += taken;
          if (taken < n) break;
       }

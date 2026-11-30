@@ -82,6 +82,11 @@ bool audio_layout_supported(uint32_t layout);
  * is the layout's count, which the caller has checked. */
 void audio_downmix_f32(float *out, const float *in, size_t frames, uint32_t layout, unsigned channels);
 void audio_downmix_s16(int16_t *out, const int16_t *in, size_t frames, uint32_t layout, unsigned channels);
+/* audio_downmix_s16() and convert_s16_to_float() in one pass: the
+ * int16 fold, each sample widened and scaled by gain / 32768 as the
+ * conversion does, so the floats are the two steps' to the bit. */
+void audio_downmix_s16_to_float(float *out, const int16_t *in, size_t frames,
+      uint32_t layout, unsigned channels, float gain);
 
 /* A frame of one layout to a frame of another: positions both have
  * copied to their slots, positions only the destination has left

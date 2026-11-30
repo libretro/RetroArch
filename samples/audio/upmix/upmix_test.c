@@ -243,7 +243,7 @@ int main(void)
     * int16 to the bit, float to its rounding; nothing written past the
     * last frame. make check-aarch64 / check-armhf / check-ppc run the
     * same lane under qemu. */
-   printf("   downmix arms: every layout, int16 to the bit\n");
+   printf("   downmix arms: every layout, int16 and int16 to float to the bit\n");
    {
       static const float g[11][2] = {
          { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.70710678f, 0.70710678f },
@@ -256,6 +256,8 @@ int main(void)
       float   *f32 = (float*)malloc(MAXF * 11 * sizeof(float));
       int16_t *o16 = (int16_t*)malloc((MAXF * 2 + 1) * sizeof(int16_t));
       float   *of  = (float*)malloc((MAXF * 2 + 1) * sizeof(float));
+      float   *o2f = (float*)malloc((MAXF * 2 + 1) * sizeof(float));
+      static const float gains[3] = { 1.0f, 0.5f, 0.3f };
       unsigned bad = 0, seed = 12345;
       uint32_t layout;
       for (i = 0; i < (size_t)MAXF * 11; i++)
@@ -288,14 +290,19 @@ int main(void)
          for (ci = 0; ci < 10 && !bad; ci++)
          {
             size_t frames = counts[ci], f;
+            const float gain = gains[ci % 3];
+            const float k    = gain / 0x8000;
             o16[frames * 2] = 0x5a5a;
             of[frames * 2]  = 12345.0f;
+            o2f[frames * 2] = 12345.0f;
             audio_downmix_s16(o16, i16, frames, layout, nc);
             audio_downmix_f32(of, f32, frames, layout, nc);
+            audio_downmix_s16_to_float(o2f, i16, frames, layout, nc, gain);
             for (f = 0; f < frames && !bad; f++)
             {
                int64_t l = 16384, r = 16384;
                double  dl = 0, dr = 0;
+               volatile float el, er;
                const int16_t *a = i16 + f * nc;
                const float   *b = f32 + f * nc;
                for (c = 0; c < nc; c++)
@@ -309,7 +316,18 @@ int main(void)
                r >>= 15;
                l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
                r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
-               if (o16[f * 2] != (int16_t)l || o16[f * 2 + 1] != (int16_t)r)
+               /* stored, so an x87 build compares floats, not its
+                * wider registers */
+               el = (float)l * k;
+               er = (float)r * k;
+               if (o2f[f * 2] != el || o2f[f * 2 + 1] != er)
+               {
+                  CHECK(0, "int16 to float layout 0x%03x, %u frames at gain %g: frame %u is %g %g, expected %g %g",
+                        (unsigned)layout, (unsigned)frames, gain, (unsigned)f,
+                        o2f[f * 2], o2f[f * 2 + 1], (double)el, (double)er);
+                  bad++;
+               }
+               else if (o16[f * 2] != (int16_t)l || o16[f * 2 + 1] != (int16_t)r)
                {
                   CHECK(0, "int16 layout 0x%03x, %u frames: frame %u is %d %d, expected %d %d",
                         (unsigned)layout, (unsigned)frames, (unsigned)f,
@@ -325,7 +343,8 @@ int main(void)
                   bad++;
                }
             }
-            if (!bad && (o16[frames * 2] != 0x5a5a || of[frames * 2] != 12345.0f))
+            if (!bad && (o16[frames * 2] != 0x5a5a || of[frames * 2] != 12345.0f
+                     || o2f[frames * 2] != 12345.0f))
             {
                CHECK(0, "layout 0x%03x, %u frames: written past the last frame",
                      (unsigned)layout, (unsigned)frames);
@@ -333,7 +352,7 @@ int main(void)
             }
          }
       }
-      free(i16); free(f32); free(o16); free(of);
+      free(i16); free(f32); free(o16); free(of); free(o2f);
    }
 
    /* The remap the recorder's push uses: a batch of one layout to a
