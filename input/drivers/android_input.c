@@ -69,6 +69,7 @@
 #include "../../audio/audio_driver.h"
 #include "../input_driver.h"
 #include "android_pointers.h"
+#include "android_input.h"
 
 #ifdef HAVE_THREADS
 #include "../../gfx/video_thread_wrapper.h"
