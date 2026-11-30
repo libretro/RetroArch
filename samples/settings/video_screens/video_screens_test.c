@@ -222,6 +222,17 @@ static screens_test_combo_t screens_test_combos[8];
 static unsigned screens_test_combos_count;
 #endif
 
+/* The table's fixture presets in the shader directory, run as a slang
+ * driver runs them, Video Shaders on */
+static char screens_saved_shader_dir[PATH_MAX_LENGTH];
+static unsigned screens_saved_presets;
+static bool screens_saved_shader_enable;
+
+#ifdef HAVE_THREADS
+static const struct video_shader *screens_seen_preset;
+static int screens_seen_gen;
+#endif
+
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
       unsigned capacity)
@@ -9003,11 +9014,16 @@ static void test_screen_shader_release(void)
    screens_shaders_frame(values, 1, slang, true, &map);
    CHECK(store->retired && !store->retired->next);
    CHECK(store->retired && store->retired->gen == gen);
+   /* Released through the next drawn frame */
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !map.own_preset[slot]
+         && map.own_gen[slot] == gen);
    screens_shaders_frame(values, 1, slang, true, &map);
    CHECK(store->retired != NULL);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && map.own_gen[slot] == gen);
    screens_shaders_release(slot, gen);
    screens_shaders_frame(values, 1, slang, true, &map);
    CHECK(!store->retired);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !map.own_gen[slot]);
 
    /* Never named: shaders off */
    values[0].shader = VIDEO_SCREEN_SHADER_FILE;
@@ -9035,6 +9051,39 @@ static void test_screen_shader_release(void)
    }
    screens_shaders_frame(values, 1, slang, true, &map);
    CHECK(!store->retired && screens_shaders_alive() == 1);
+   screens_shaders_done();
+}
+
+/* Two retired generations of one slot: the frame names the newer, so
+ * one release frees both */
+static void test_screen_shader_retired_gen(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   unsigned slot;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   strlcpy(store->path[0], "b.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   gen = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   values[0].shader = VIDEO_SCREEN_SHADER_NONE;
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(screens_shaders_alive() == 2);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !map.own_preset[slot]
+         && map.own_gen[slot] == gen);
+   screens_shaders_release(slot, gen);
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(!store->retired && !screens_shaders_alive());
    screens_shaders_done();
 }
 
@@ -16388,6 +16437,57 @@ static void screens_test_shader_map(struct retro_video_views *map,
          &values);
 }
 
+static void screens_test_presets_begin(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   screens_presets_write();
+   strlcpy(screens_saved_shader_dir, settings->paths.directory_video_shader,
+         sizeof(screens_saved_shader_dir));
+   strlcpy(settings->paths.directory_video_shader, screens_preset_dir,
+         sizeof(settings->paths.directory_video_shader));
+   screens_saved_presets               = video_st->screen_presets;
+   screens_saved_shader_enable         = settings->bools.video_shader_enable;
+   video_st->screen_presets            = 1u << RARCH_SHADER_SLANG;
+   settings->bools.video_shader_enable = true;
+}
+
+/* After the content's unload: the driver's teardown frees what it held */
+static void screens_test_presets_end(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   strlcpy(settings->paths.directory_video_shader, screens_saved_shader_dir,
+         sizeof(settings->paths.directory_video_shader));
+   video_st->screen_presets            = screens_saved_presets;
+   settings->bools.video_shader_enable = screens_saved_shader_enable;
+   video_screen_shaders_driver_gone(screens_shaders());
+   CHECK(!screens_shaders()->retired);
+}
+
+/* Screen @s's lent preset and its generation in @map, through its slot */
+static const struct video_shader *screens_own_preset(
+      const video_views_map_t *map, unsigned s)
+{
+   unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, s);
+   return slot < VIDEO_SCREEN_SHADERS_SLOTS ? map->own_preset[slot] : NULL;
+}
+
+static int screens_own_gen(const video_views_map_t *map, unsigned s)
+{
+   unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, s);
+   return slot < VIDEO_SCREEN_SHADERS_SLOTS ? map->own_gen[slot] : 0;
+}
+
+/* Takes the next queued notification: @expected, or with NULL none */
+static bool screens_test_msg(const char *expected)
+{
+   static msg_queue_entry_t entry;
+   if (!msg_queue_extract(&runloop_state_get_ptr()->msg_queue, &entry))
+      return !expected;
+   return expected && string_is_equal(entry.msg, expected);
+}
+
 /* Each frame's None screens, and every screen's resolved Filter */
 static void test_screen_shader_map_frame(void)
 {
@@ -16432,9 +16532,21 @@ static void test_screen_shader_map_frame(void)
    window_test_run();
    CHECK(video_st->views_frame.nearest == 0x3u);
    CHECK(video_st->views_frame.unshaded == 0x4u);
+   /* a.slangp on screen 2 in place of its user None; NO_SHADER's None
+    * on 1 again */
+   screens_test_presets_begin();
+   video_driver_screen_set(1, shader, NULL);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x2u);
+   CHECK(video_st->views_frame.own == 0x4u);
+   CHECK(window_test_seen_views.unshaded == 0x2u);
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_own_preset(&window_test_seen_views, 2) != NULL);
    settings->bools.video_smooth = saved_smooth;
    window_test_end();
    screens_test_core_done();
+   screens_test_presets_end();
 }
 
 /* Without screen information no screen is unshaded, whatever the
@@ -16463,24 +16575,39 @@ static void test_screen_shader_no_screens(void)
          && video_st->views_frame.nearest == 0x3u);
    CHECK(!window_test_seen_views.unshaded
          && window_test_seen_views.nearest == 0x3u);
+   /* Nor any screen's own file */
+   screens_test_presets_begin();
+   video_driver_screen_set_shader(1, "a.slangp");
+   CHECK(video_driver_screen_get(1, &values) == 0
+         && values.shader == VIDEO_SCREEN_SHADER_FILE);
+   window_test_run();
+   CHECK(!video_st->views_frame.own && !video_st->views_frame.unshaded);
+   CHECK(!window_test_seen_views.own);
    settings->bools.video_smooth = saved_smooth;
    window_test_end();
    screens_test_core_done();
+   screens_test_presets_end();
 }
 
 #ifdef HAVE_THREADS
-/* screens_test_shader_map() with a user On on screen 0, as drawn */
+/* screens_test_shader_map() with a user On and a.slangp on screen 0, as
+ * drawn */
 static bool screens_test_shader_seen(void)
 {
    return window_test_seen_views.unshaded     == 0x6u
        && window_test_seen_views.nearest      == 0x6u
        && window_test_seen_views.integer      == 0x3u
-       && window_test_seen_views.integer_core == 0x2u;
+       && window_test_seen_views.integer_core == 0x2u
+       && window_test_seen_views.own          == 0x1u
+       && screens_own_preset(&window_test_seen_views, 0)
+          == screens_seen_preset
+       && screens_own_gen(&window_test_seen_views, 0) == screens_seen_gen;
 }
 #endif
 
-/* A redraw draws the last presented frame's unshaded, nearest and
- * integer bits, not zeros or the main thread's next frame's */
+/* A redraw draws the last presented frame's unshaded, nearest, integer
+ * and own bits and its lent presets, not zeros or the main thread's next
+ * frame's */
 static void test_screen_shader_redraw_box(void)
 {
 #ifdef HAVE_THREADS
@@ -16509,16 +16636,21 @@ static void test_screen_shader_redraw_box(void)
    settings->bools.video_smooth        = true;
    settings->bools.video_scale_integer = false;
    screens_test_core();
+   screens_test_presets_begin();
    window_test_begin();
    screens_test_shader_map(&map, views, screens);
    memset(&values, 0, sizeof(values));
    values.integer = VIDEO_SCREEN_INTEGER_ON;
    video_driver_screen_set(0,
          VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER), &values);
+   video_driver_screen_set_shader(0, "a.slangp");
    if (video_init_thread(&threaded, &data, &driver, info))
    {
       video_st->thread_wrapper_active = false;
       window_test_run();
+      screens_seen_preset = screens_own_preset(&video_st->views_frame, 0);
+      screens_seen_gen    = screens_own_gen(&video_st->views_frame, 0);
+      CHECK(screens_seen_preset && screens_seen_gen > 0);
       CHECK(screens_test_shader_seen());
       memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
       window_test_redraw(threaded, data);
@@ -16532,6 +16664,16 @@ static void test_screen_shader_redraw_box(void)
       video_st->views_frame.nearest      = 0x1u;
       video_st->views_frame.integer      = 0x4u;
       video_st->views_frame.integer_core = 0x4u;
+      video_st->views_core.own           = 0;
+      video_st->views_frame.own          = 0;
+      memset(video_st->views_core.own_preset, 0,
+            sizeof(video_st->views_core.own_preset));
+      memset(video_st->views_frame.own_preset, 0,
+            sizeof(video_st->views_frame.own_preset));
+      memset(video_st->views_core.own_gen, 0,
+            sizeof(video_st->views_core.own_gen));
+      memset(video_st->views_frame.own_gen, 0,
+            sizeof(video_st->views_frame.own_gen));
       memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
       window_test_redraw(threaded, data);
       CHECK(screens_test_shader_seen());
@@ -16543,7 +16685,245 @@ static void test_screen_shader_redraw_box(void)
    settings->bools.video_scale_integer = saved_integer;
    window_test_end();
    screens_test_core_done();
+   screens_test_presets_end();
 #endif
+}
+
+/* With Video Shaders off, or shaders toggled off for the frame, from the
+ * first frame: a file screen is drawn as None, a Same as Game screen is
+ * in neither mask */
+static void test_screen_shader_off_cold(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+#ifdef HAVE_MENU
+   static struct video_shader toggled;
+#endif
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+#ifdef HAVE_MENU
+   struct video_shader *saved_menu = video_st->menu_driver_shader;
+#endif
+   screens_test_core();
+   screens_test_presets_begin();
+   settings->bools.video_shader_enable = false;
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x6u);
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(!video_st->views_frame.own && !window_test_seen_views.own);
+#ifdef HAVE_MENU
+   /* Video Shaders on, shaders toggled off */
+   settings->bools.video_shader_enable = true;
+   toggled.flags                = SHDR_FLAG_DISABLED;
+   video_st->menu_driver_shader = &toggled;
+   window_test_flags           |= 1u << GFX_CTX_FLAGS_SHADERS_SLANG;
+   window_test_run();
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(!window_test_seen_views.own);
+   toggled.flags                = 0;
+#else
+   settings->bools.video_shader_enable = true;
+#endif
+   /* Both on: its own preset */
+   window_test_run();
+   CHECK(window_test_seen_views.unshaded == 0x2u);
+   CHECK(window_test_seen_views.own == 0x4u);
+#ifdef HAVE_MENU
+   video_st->menu_driver_shader = saved_menu;
+#endif
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+/* One notification a failed file, numbered from 1: a missing file posts
+ * once and later frames nothing; a generation the driver refuses posts
+ * once */
+static void test_screen_shader_notify(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   char expected[NAME_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   bool saved_font      = settings->bools.video_font_enable;
+   unsigned slot;
+   snprintf(expected, sizeof(expected),
+         msg_hash_to_str(MSG_VIDEO_SCREEN_SHADER_FAILED), 3);
+   /* The frame's own OSD would take it from the queue */
+   settings->bools.video_font_enable = false;
+   runloop_msg_queue_init();
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "missing.slangp");
+   window_test_run();
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(screens_test_msg(expected));
+   CHECK(screens_test_msg(NULL));
+   window_test_run();
+   window_test_run();
+   CHECK(screens_test_msg(NULL));
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_test_msg(NULL));
+   /* As a gl2 driver under a Cg main preset answers */
+   slot = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      retro_atomic_store_release_int(&screens_shaders()->report.refused[slot],
+            screens_own_gen(&window_test_seen_views, 2));
+   window_test_run();
+   CHECK(!window_test_seen_views.own);
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(screens_test_msg(expected));
+   CHECK(screens_test_msg(NULL));
+   window_test_run();
+   CHECK(screens_test_msg(NULL));
+   window_test_end();
+   runloop_msg_queue_deinit();
+   settings->bools.video_font_enable = saved_font;
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+static bool screens_test_set_shader(void *data,
+      enum rarch_shader_type type, const char *path)
+{
+   (void)data;
+   (void)type;
+   (void)path;
+   return true;
+}
+
+static bool screens_test_load_step(void *data, shader_load_deferred_t *d)
+{
+   (void)data;
+   (void)d;
+   return false;
+}
+
+/* Screen 2's file refused at the generation drawn, as gl2 under a Cg
+ * main preset answers: drawn as None. Returns that generation. */
+static int screens_test_refuse(void)
+{
+   unsigned slot = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+   int gen       = screens_own_gen(&window_test_seen_views, 2);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      retro_atomic_store_release_int(&screens_shaders()->report.refused[slot],
+            gen);
+   window_test_run();
+   CHECK(!window_test_seen_views.own);
+   return gen;
+}
+
+/* A refused file runs again at a new generation once the main preset
+ * changes: through set_shader, and at a deferred load's end */
+static void test_screen_shader_main_changed(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   shader_load_deferred_t *d      = &video_st->shader_deferred;
+   int gen;
+   runloop_msg_queue_init();
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   window_test_driver.set_shader       = screens_test_set_shader;
+   window_test_driver.shader_load_step = screens_test_load_step;
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   gen = screens_test_refuse();
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            NULL, false));
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+   gen = screens_test_refuse();
+   d->state          = SHADER_LOAD_DONE;
+   d->preset_path[0] = '\0';
+   video_driver_shader_deferred_tick();
+   CHECK(d->state == SHADER_LOAD_IDLE);
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+   window_test_end();
+   runloop_msg_queue_deinit();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+/* A driver restart while content runs keeps a screen's preset at a new
+ * generation and leaves no map naming it; content closed (the unload,
+ * then the drivers' teardown): the presets go, the report is cleared,
+ * and the file loaded again gets a generation no earlier one had */
+static void test_screen_shader_lifecycle(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_shaders_t *store  = screens_shaders();
+   const struct video_shader *preset;
+   unsigned slot, s;
+   int gen;
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   preset = screens_own_preset(&window_test_seen_views, 2);
+   gen    = screens_own_gen(&window_test_seen_views, 2);
+   slot   = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+   CHECK(preset && gen > 0 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      retro_atomic_store_release_int(&store->report.built[slot], gen);
+      window_test_driver.free = window_test_free;
+      video_driver_free_internal();
+      CHECK(!retro_atomic_load_acquire_int(&store->report.built[slot]));
+      CHECK(!video_st->views_core.own && !video_st->views_frame.own);
+      for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+         CHECK(   !video_st->views_core.own_preset[s]
+               && !video_st->views_frame.own_preset[s]);
+#ifdef HAVE_THREADS
+      CHECK(   !video_st->views_published.core.own_preset[slot]
+            && !video_st->views_published.frame.own_preset[slot]);
+#endif
+      video_st->data = &window_test_driver;
+      video_st->poke = &window_test_poke;
+      window_test_run();
+      CHECK(screens_own_preset(&window_test_seen_views, 2) == preset);
+      CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+      gen = screens_own_gen(&window_test_seen_views, 2);
+      /* Content closed: unloaded, then the drivers go */
+      retro_atomic_store_release_int(&store->report.built[slot], gen);
+      video_st->screen_prefs.dirty = false;
+      runloop_event_deinit_core();
+      CHECK(!store->retired && !screens_shaders_alive());
+      CHECK(!retro_atomic_load_acquire_int(&store->report.built[slot]));
+      video_st->data = &window_test_driver;
+      video_st->poke = &window_test_poke;
+      /* The next content */
+      screens_test_core();
+      screens_test_shader_map(&map, views, screens);
+      video_driver_screen_set_shader(2, "a.slangp");
+      window_test_run();
+      CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+   }
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
 }
 
 /* A UI layer in another window lays out at its target's size, waiting
@@ -18158,6 +18538,7 @@ int main(int argc, char **argv)
       test_screen_shader_missing_kept();
       test_screen_shader_off();
       test_screen_shader_release();
+      test_screen_shader_retired_gen();
       test_screen_shader_old_chain_kept();
       test_screen_shader_refused();
       test_screen_shader_pick_churn();
@@ -18342,6 +18723,10 @@ int main(int argc, char **argv)
    test_screen_shader_map_frame();
    test_screen_shader_no_screens();
    test_screen_shader_redraw_box();
+   test_screen_shader_off_cold();
+   test_screen_shader_notify();
+   test_screen_shader_main_changed();
+   test_screen_shader_lifecycle();
    test_screen_frame_snapshot();
    test_xr_screen_menu();
    test_xr_menu_map_change();
