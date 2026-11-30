@@ -58,7 +58,8 @@ enum video_screen_pref
 enum video_screen_shader
 {
    VIDEO_SCREEN_SHADER_GAME = 0,
-   VIDEO_SCREEN_SHADER_NONE
+   VIDEO_SCREEN_SHADER_NONE,
+   VIDEO_SCREEN_SHADER_FILE   /* the path in video_screen_shaders_t */
 };
 
 /* Auto is never stored: setting it clears the entry */

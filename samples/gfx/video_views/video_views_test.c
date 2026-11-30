@@ -4436,6 +4436,13 @@ static void test_resolve_shader(void)
    video_screen_prefs_set(&prefs, 1, T_PREF(SHADER), &mine);
    CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
    CHECK(out.shader == VIDEO_SCREEN_SHADER_NONE);
+   /* A file of the user's over NO_SHADER */
+   scr.screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   mine.shader          = VIDEO_SCREEN_SHADER_FILE;
+   video_screen_prefs_set(&prefs, 1, T_PREF(SHADER), &mine);
+   CHECK(prefs.set[1] == T_PREF(SHADER));
+   CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
+   CHECK(out.shader == VIDEO_SCREEN_SHADER_FILE);
 }
 
 /* Filter: the user's, else Sharp for SHARP, else the global */

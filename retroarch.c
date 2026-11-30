@@ -7239,8 +7239,9 @@ void retroarch_save_for_suspend(void)
 #ifdef HAVE_CONFIGFILE
    /* The running core's screen choices, likewise */
    {
-      video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
-      config_save_video_screen_prefs(prefs->library_name, prefs);
+      video_driver_state_t *video_st = video_state_get_ptr();
+      config_save_video_screen_prefs(video_st->screen_prefs.library_name,
+            &video_st->screen_prefs, &video_st->screen_shaders);
    }
 #endif
 

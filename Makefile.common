@@ -348,6 +348,7 @@ OBJ += \
        gfx/gfx_instrument.o \
        gfx/gfx_surface.o \
        gfx/video_screen_images.o \
+       gfx/video_screen_shaders.o \
        gfx/gfx_thumbnail.o \
        gfx/gfx_thumbnail_match.o \
        gfx/gfx_thumbnail_results.o \

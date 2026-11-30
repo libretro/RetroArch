@@ -9474,7 +9474,7 @@ static float *config_video_screen_prefs_xr(video_screen_xr_t *xr,
 }
 
 bool config_load_video_screen_prefs(const char *library_name,
-      video_screen_prefs_t *prefs)
+      video_screen_prefs_t *prefs, video_screen_shaders_t *shaders)
 {
    unsigned i, p;
    config_file_t *conf;
@@ -9544,16 +9544,26 @@ bool config_load_video_screen_prefs(const char *library_name,
                values.opacity = config_get_video_screen_inset(conf, key, p);
                valid          = values.opacity != 0;
                break;
-            /* Any other value is no entry */
             case VIDEO_SCREEN_PREF_SHADER:
                entry = config_get_entry(conf, key);
-               if (entry && string_is_equal(entry->value, "none"))
+               if (!entry || string_is_empty(entry->value))
+                  break;
+               if (string_is_equal(entry->value, "game"))
+                  valid = true;
+               else if (string_is_equal(entry->value, "none"))
                {
                   values.shader = VIDEO_SCREEN_SHADER_NONE;
                   valid         = true;
                }
-               else
-                  valid = entry && string_is_equal(entry->value, "game");
+               /* A preset path, kept as written */
+               else if (   shaders
+                        && strlen(entry->value) < sizeof(shaders->path[i]))
+               {
+                  strlcpy(shaders->path[i], entry->value,
+                        sizeof(shaders->path[i]));
+                  values.shader = VIDEO_SCREEN_SHADER_FILE;
+                  valid         = true;
+               }
                break;
             case VIDEO_SCREEN_PREF_FILTER:
                entry = config_get_entry(conf, key);
@@ -11859,7 +11869,7 @@ bool config_save_file(const char *path)
 }
 
 bool config_save_video_screen_prefs(const char *library_name,
-      video_screen_prefs_t *prefs)
+      video_screen_prefs_t *prefs, const video_screen_shaders_t *shaders)
 {
    unsigned i, p;
    config_file_t *conf;
@@ -11931,9 +11941,15 @@ bool config_save_video_screen_prefs(const char *library_name,
                config_set_uint(conf, key, values->opacity);
                break;
             case VIDEO_SCREEN_PREF_SHADER:
-               config_set_string(conf, key,
-                     values->shader == VIDEO_SCREEN_SHADER_NONE
-                     ? "none" : "game");
+               if (values->shader == VIDEO_SCREEN_SHADER_FILE)
+               {
+                  if (shaders && *shaders->path[i])
+                     config_set_string(conf, key, shaders->path[i]);
+               }
+               else
+                  config_set_string(conf, key,
+                        values->shader == VIDEO_SCREEN_SHADER_NONE
+                        ? "none" : "game");
                break;
             case VIDEO_SCREEN_PREF_FILTER:
                config_set_string(conf, key,
