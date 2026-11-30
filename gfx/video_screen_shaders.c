@@ -78,6 +78,63 @@ static void video_screen_shaders_fill(video_screen_shaders_t *store,
 #endif
 }
 
+/* A new generation of @slot's file: nothing posted, built or refused */
+static void video_screen_shaders_regen(video_screen_shaders_t *store,
+      video_screen_shaders_slot_t *slot)
+{
+   slot->gen     = ++store->next_gen;
+   slot->posted  = 0;
+   slot->failed  = !slot->preset;
+   slot->refused = false;
+   slot->built   = false;
+}
+
+/* Slot @i's preset onto the retired list, the slot free */
+static void video_screen_shaders_retire(video_screen_shaders_t *store,
+      unsigned i)
+{
+   video_screen_shaders_slot_t *slot = &store->slots[i];
+   if (slot->preset)
+   {
+      video_screen_shaders_retired_t *retired =
+         (video_screen_shaders_retired_t*)malloc(sizeof(*retired));
+      if (retired)
+      {
+         retired->next   = store->retired;
+         retired->preset = slot->preset;
+         retired->slot   = i;
+         retired->gen    = slot->gen;
+         retired->named  = slot->named;
+         store->retired  = retired;
+      }
+      /* A lent preset is leaked rather than freed under a chain */
+      else if (!slot->named)
+         free(slot->preset);
+   }
+   memset(slot, 0, sizeof(*slot));
+}
+
+/* Frees each retired preset whose generation was never named or is
+ * released */
+static void video_screen_shaders_reap(video_screen_shaders_t *store)
+{
+   video_screen_shaders_retired_t **link = &store->retired;
+   while (*link)
+   {
+      video_screen_shaders_retired_t *retired = *link;
+      if (     retired->named
+            && retro_atomic_load_acquire_int(
+                  &store->report.released[retired->slot]) < retired->gen)
+      {
+         link = &retired->next;
+         continue;
+      }
+      *link = retired->next;
+      free(retired->preset);
+      free(retired);
+   }
+}
+
 unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       const video_screen_values_t *resolved, unsigned num_screens,
       const char *shader_dir, unsigned types, bool shaders_on,
@@ -89,9 +146,21 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
 
    if (num_screens > RETRO_VIDEO_SCREENS_MAX)
       num_screens = RETRO_VIDEO_SCREENS_MAX;
+   store->types = types;
 
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      store->slots[i].screens = 0;
+   {
+      video_screen_shaders_slot_t *slot = &store->slots[i];
+      slot->screens = 0;
+      if (!*slot->path)
+         continue;
+      if (retro_atomic_load_acquire_int(&store->report.failed[i])
+            == slot->gen)
+         slot->failed  = true;
+      if (retro_atomic_load_acquire_int(&store->report.refused[i])
+            == slot->gen)
+         slot->refused = true;
+   }
    for (s = 0; s < num_screens; s++)
    {
       if (     resolved[s].shader != VIDEO_SCREEN_SHADER_FILE
@@ -104,16 +173,10 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
          files |= 1u << s;
    }
 
-   /* Freed before the new files take slots, so there is always one */
+   /* Retired before the new files take slots, so there is always one */
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-   {
-      video_screen_shaders_slot_t *slot = &store->slots[i];
-      if (*slot->path && !slot->screens)
-      {
-         free(slot->preset);
-         memset(slot, 0, sizeof(*slot));
-      }
-   }
+      if (*store->slots[i].path && !store->slots[i].screens)
+         video_screen_shaders_retire(store, i);
 
    for (s = 0; s < num_screens; s++)
    {
@@ -154,7 +217,9 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
          continue;
       }
       slot = &store->slots[i];
-      if (slot->failed || !(types & (1u << slot->type)))
+      if (     slot->failed
+            || slot->refused
+            || !(types & (1u << slot->type)))
       {
          map->unshaded |= bit;
          if (!(slot->posted & bit))
@@ -174,6 +239,7 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
          map->own_slot       |= (uint32_t)i << (s * 4);
          map->own_preset[i]   = slot->preset;
          map->own_gen[i]      = slot->gen;
+         slot->named          = true;
       }
    }
 
@@ -191,12 +257,80 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
                path_basename(slot->path));
       }
    }
+   video_screen_shaders_reap(store);
    return posts;
+}
+
+void video_screen_shaders_main_changed(video_screen_shaders_t *store)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+   {
+      video_screen_shaders_slot_t *slot = &store->slots[i];
+      if (     *slot->path
+            && (   slot->refused
+                || retro_atomic_load_acquire_int(&store->report.refused[i])
+                   == slot->gen))
+         video_screen_shaders_regen(store, slot);
+   }
 }
 
 void video_screen_shaders_unload(video_screen_shaders_t *store)
 {
-   unsigned s;
+   unsigned i, s;
    for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
       store->path[s][0] = '\0';
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (*store->slots[i].path)
+         video_screen_shaders_retire(store, i);
+   video_screen_shaders_reap(store);
+}
+
+void video_screen_shaders_driver_gone(video_screen_shaders_t *store)
+{
+   unsigned i;
+   while (store->retired)
+   {
+      video_screen_shaders_retired_t *retired = store->retired;
+      store->retired = retired->next;
+      free(retired->preset);
+      free(retired);
+   }
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+   {
+      video_screen_shaders_slot_t *slot = &store->slots[i];
+      retro_atomic_store_release_int(&store->report.built[i], 0);
+      retro_atomic_store_release_int(&store->report.failed[i], 0);
+      retro_atomic_store_release_int(&store->report.refused[i], 0);
+      retro_atomic_store_release_int(&store->report.released[i], 0);
+      retro_atomic_store_release_int(&store->report.wanted[i], 0);
+      /* A file that did not parse had nothing on the driver */
+      if (slot->preset)
+      {
+         video_screen_shaders_regen(store, slot);
+         slot->named = false;
+      }
+   }
+}
+
+enum video_screen_shader_state video_screen_shaders_state(
+      const video_screen_shaders_t *store, unsigned screen)
+{
+   unsigned i;
+   const video_screen_shaders_slot_t *slot;
+   if (screen >= RETRO_VIDEO_SCREENS_MAX)
+      return VIDEO_SCREEN_SHADER_STATE_NONE;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (store->slots[i].screens & (1u << screen))
+         break;
+   if (i == VIDEO_SCREEN_SHADERS_SLOTS)
+      return VIDEO_SCREEN_SHADER_STATE_NONE;
+   slot = &store->slots[i];
+   if (     slot->failed
+         || slot->refused
+         || !(store->types & (1u << slot->type)))
+      return VIDEO_SCREEN_SHADER_STATE_FAILED;
+   if (slot->built)
+      return VIDEO_SCREEN_SHADER_STATE_RUNNING;
+   return VIDEO_SCREEN_SHADER_STATE_LOADING;
 }

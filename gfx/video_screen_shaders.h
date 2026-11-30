@@ -50,9 +50,29 @@ typedef struct video_screen_shaders_slot
    unsigned screens;                  /* the screens on it */
    unsigned posted;                   /* screens returned for this generation */
    int gen;
-   bool failed;                       /* parse failed: None */
+   bool failed;                       /* parse or build failed: None */
+   bool refused;                      /* the driver cannot run it now */
+   bool named;                        /* a map has lent its preset */
    bool built;                        /* its built line logged */
 } video_screen_shaders_slot_t;
+
+/* A preset no slot holds, kept until no chain from it is left */
+typedef struct video_screen_shaders_retired
+{
+   struct video_screen_shaders_retired *next;
+   struct video_shader *preset;
+   unsigned slot;
+   int gen;
+   bool named;
+} video_screen_shaders_retired_t;
+
+enum video_screen_shader_state
+{
+   VIDEO_SCREEN_SHADER_STATE_NONE = 0, /* no file */
+   VIDEO_SCREEN_SHADER_STATE_LOADING,
+   VIDEO_SCREEN_SHADER_STATE_RUNNING,
+   VIDEO_SCREEN_SHADER_STATE_FAILED    /* drawn as None */
+};
 
 /* The screens' own shader preset files. Main thread only, but for the
  * report the driver writes. */
@@ -64,25 +84,37 @@ typedef struct video_screen_shaders
    char path[RETRO_VIDEO_SCREENS_MAX][PATH_MAX_LENGTH];
    video_screen_shaders_slot_t slots[VIDEO_SCREEN_SHADERS_SLOTS];
    video_screen_shaders_report_t report;
+   video_screen_shaders_retired_t *retired;
    char scratch[PATH_MAX_LENGTH];     /* the frame's: a file resolved */
+   unsigned types;                    /* the last frame's @types */
    int next_gen;
 } video_screen_shaders_t;
 
-/* Main thread, once a frame. Fills, shares and frees slots from the
+/* Main thread, once a frame. Fills, shares and retires slots from the
  * @num_screens screens' @resolved Shader (File: @store->path[s], a
- * relative one against @shader_dir), parsing a new file here; sets
- * @map's unshaded (whole: the None screens too), own, own_slot,
- * own_preset, own_gen and own_report. @types: the
- * 1u << RARCH_SHADER_ bits the driver runs for a screen. @shaders_on:
- * video_shader_enable and shader_active. Returns the screens whose file
- * failed or does not run here since the last call. */
+ * relative one against @shader_dir), parsing a new file here; takes
+ * the driver's report; frees each retired preset whose generation was
+ * never named or is released; sets @map's unshaded (whole: the None
+ * screens too), own, own_slot, own_preset, own_gen and own_report.
+ * @types: the 1u << RARCH_SHADER_ bits the driver runs for a screen.
+ * @shaders_on: video_shader_enable and shader_active. Returns the
+ * screens whose file failed, was refused or does not run here since
+ * the last call. */
 unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       const video_screen_values_t *resolved, unsigned num_screens,
       const char *shader_dir, unsigned types, bool shaders_on,
       video_views_map_t *map);
 
-/* Content unloaded: the paths cleared. */
+/* The main preset changed: each refused slot gets a new generation. */
+void video_screen_shaders_main_changed(video_screen_shaders_t *store);
+/* Content unloaded: every slot retired, the paths cleared. */
 void video_screen_shaders_unload(video_screen_shaders_t *store);
+/* The driver is gone, its chains and loads with it: retired presets
+ * freed, the report cleared, each parsed file a new generation. */
+void video_screen_shaders_driver_gone(video_screen_shaders_t *store);
+/* Screen @screen's file as of the last frame */
+enum video_screen_shader_state video_screen_shaders_state(
+      const video_screen_shaders_t *store, unsigned screen);
 
 RETRO_END_DECLS
 
