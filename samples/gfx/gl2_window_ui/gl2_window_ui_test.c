@@ -8,7 +8,11 @@
  * Also a software frame's views through a preset with a screen in its
  * own window: each view, the window's too, is written straight in, and
  * the window draws what was written, with no copy out of the frame,
- * and a view's texture takes its filter and wrap only when they move. */
+ * and a view's texture takes its filter and wrap only when they move.
+ *
+ * And the overlay as a window's UI layer (Overlay on Touch Screen): it
+ * leaves the main window and is drawn in the window, once, with the
+ * window bound. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,6 +142,67 @@ static void setup(unsigned dims, bool wait)
    stub_menu_frames            = 0;
    stub_menu_bound             = 0;
    stub_bound_window           = 0;
+}
+
+/* The overlay's draws: how many, and with which window bound */
+static unsigned overlay_draws, overlay_window;
+static bool fake_overlay_coords(void *shader_data,
+      const struct video_coords *coords)
+{ (void)shader_data; (void)coords; return true; }
+static bool fake_overlay_mvp(void *shader_data, const void *mat)
+{
+   (void)shader_data; (void)mat;
+   overlay_draws++;
+   overlay_window = stub_bound_window;
+   return true;
+}
+
+static void test_overlay_layer(void)
+{
+   static shader_backend_t shader;
+   static GLfloat coords[8];
+   GLuint tex = 77;
+   unsigned away, draw;
+   bool in_main;
+
+   printf("[gl2_window_ui] the overlay as a window's layer\n");
+   setup(WIN_DIMS, false);
+   memset(&frame.ui[VIDEO_WINDOW_UI_MENU], 0, sizeof(frame.ui[0]));
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].dims   = WIN_DIMS;
+   frame.window_ui[1]       = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
+   gl.flags                &= ~GL2_FLAG_MENU_TEXTURE_ENABLE;
+   shader.use               = fake_shader_use;
+   shader.set_coords        = fake_overlay_coords;
+   shader.set_mvp           = fake_overlay_mvp;
+   gl.shader                = &shader;
+   gl.overlays              = 1;
+   gl.overlay_tex           = &tex;
+   gl.overlay_vertex_coord  = coords;
+   gl.overlay_tex_coord     = coords;
+   gl.overlay_color_coord   = coords;
+   overlay_draws            = 0;
+
+   /* hidden: nothing to draw away */
+   away = gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)
+         && !gl.windows.ui_direct && !draw,
+         "a hidden overlay is routed away with nothing drawn");
+
+   gl.flags |= GL2_FLAG_OVERLAY_ENABLE;
+   away = gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY),
+         "the overlay leaves the main window");
+   CHECK(gl.windows.ui_direct == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)
+         && !draw && !in_main, "it goes straight to the window");
+   CHECK(gl2_window_draw(&gl, &vi, 1, true), "the window is drawn");
+   CHECK(overlay_draws == 1 && overlay_window == 1,
+         "the overlay drawn once, with the window bound");
+   CHECK(!(gl.flags & GL2_FLAG_OVERLAY_FULLSCREEN),
+         "the overlay's own full-screen flag as it was");
+   CHECK(!stub_menu_frames, "no menu frame for it");
+   gl.overlays     = 0;
+   gl.overlay_tex  = NULL;
 }
 
 /* Two 16x16 views side by side, screen 1's in its own window */
@@ -347,6 +412,7 @@ int main(void)
    CHECK(!gl2_window_ui_fallback(&gl, &vi), "nothing goes to the main window");
    CHECK(!stub_menu_frames && !fbos_made, "nor is anything drawn");
 
+   test_overlay_layer();
    gl2_vv_target_drop(&gl, &gl.windows.ui_target, &gl.windows.ui);
    test_views_written();
    test_views_in_place();

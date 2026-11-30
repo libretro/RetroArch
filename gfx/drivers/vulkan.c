@@ -12765,7 +12765,8 @@ static unsigned vulkan_window_ui_prepare(vk_t *vk,
    }
    if (!vulkan_views_allowed(vk) || !vk->pipelines.alpha_premult)
       return 0;
-   drawn = VIDEO_WINDOW_UI_DRAWN(layers, menu, msg,
+   drawn = VIDEO_WINDOW_UI_DRAWN(layers, menu,
+         (vk->flags & VK_FLAG_OVERLAY_ENABLE) ? true : false, msg,
          video_info->statistics_show, video_info->widgets_visible);
    if (!drawn)
       return layers;
@@ -12801,11 +12802,30 @@ static unsigned vulkan_window_ui_prepare(vk_t *vk,
    return layers;
 }
 
+#ifdef HAVE_OVERLAY
+/* The overlay across the whole target of @dims, as the touch screen's
+ * touches are read */
+static void vulkan_window_ui_overlay(vk_t *vk, unsigned dims)
+{
+   uint32_t full = vk->flags & VK_FLAG_OVERLAY_FULLSCREEN;
+   vk->flags    |= VK_FLAG_OVERLAY_FULLSCREEN;
+   vulkan_render_overlay(vk, dims);
+   if (!full)
+      vk->flags &= ~VK_FLAG_OVERLAY_FULLSCREEN;
+}
+#endif
+
 /* Layers @layers, VIDEO_WINDOW_UI_BIT()s, in the pass begun on a
  * target laid out at @dims */
 static void vulkan_window_ui_layers(vk_t *vk, video_frame_info_t *video_info,
       const char *msg, unsigned layers, unsigned dims)
 {
+#ifdef HAVE_OVERLAY
+   bool overlay = (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY))
+      && (vk->flags & VK_FLAG_OVERLAY_ENABLE);
+   if (overlay && video_info->overlay_behind_menu)
+      vulkan_window_ui_overlay(vk, dims);
+#endif
 #if defined(HAVE_MENU)
    if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
          && (vk->flags & VK_FLAG_MENU_ENABLE))
@@ -12828,6 +12848,10 @@ static void vulkan_window_ui_layers(vk_t *vk, video_frame_info_t *video_info,
          gfx_widgets_frame(video_info);
 #endif
    }
+#ifdef HAVE_OVERLAY
+   if (overlay && !video_info->overlay_behind_menu)
+      vulkan_window_ui_overlay(vk, dims);
+#endif
 }
 
 /* The direct layers in window ui_window's pass, begun on its image of
@@ -14938,6 +14962,9 @@ static bool vulkan_frame(void *data, const void *frame,
    /* The menu and the notifications are drawn in the main window */
    bool menu_here                                = true;
    bool notes_here                               = true;
+#ifdef HAVE_OVERLAY
+   bool overlay_here                             = true;
+#endif
 #ifdef HAVE_OPENXR
    vulkan_filter_chain_t *xr_chains[RETRO_VIDEO_VIEWS_MAX];
    vulkan_filter_chain_t *xr_frame               = NULL;
@@ -15992,6 +16019,10 @@ static bool vulkan_frame(void *data, const void *frame,
          & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
    notes_here     = !(window_ui_away
          & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS));
+#ifdef HAVE_OVERLAY
+   overlay_here   = !(window_ui_away
+         & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY));
+#endif
 #endif
    /* The UI layer is drawn and composited only when there is UI in
     * this window, by the same test the HDR composite makes. Overlays
@@ -16234,7 +16265,7 @@ static bool vulkan_frame(void *data, const void *frame,
        * layer a headset shows. */
 #ifdef HAVE_OVERLAY
       if (     (vk->flags & VK_FLAG_OVERLAY_ENABLE) && overlay_behind_menu
-            && !views_per_eye)
+            && !views_per_eye && overlay_here)
          vulkan_render_overlay(vk, video_info->dims);
 #endif
 
@@ -16277,7 +16308,7 @@ static bool vulkan_frame(void *data, const void *frame,
 
 #ifdef HAVE_OVERLAY
       if (     (vk->flags & VK_FLAG_OVERLAY_ENABLE) && !overlay_behind_menu
-            && !views_per_eye && !views_ui)
+            && !views_per_eye && !views_ui && overlay_here)
          vulkan_render_overlay(vk, video_info->dims);
 #endif
 
@@ -16310,7 +16341,7 @@ static bool vulkan_frame(void *data, const void *frame,
 
 #ifdef HAVE_OVERLAY
       if (     (vk->flags & VK_FLAG_OVERLAY_ENABLE) && !overlay_behind_menu
-            && !views_per_eye && views_ui)
+            && !views_per_eye && views_ui && overlay_here)
          vulkan_render_overlay(vk, video_info->dims);
 #endif
 

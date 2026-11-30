@@ -4592,6 +4592,11 @@ static bool input_state_pointer_second(input_driver_state_t *input_st,
 
    if (!input_driver_has_device_state())
       return false;
+   /* The overlay on the second display holds its touches as it holds
+    * the main window's */
+   if (     (input_st->flags & INP_FLAG_BLOCK_POINTER_INPUT)
+         && video_driver_overlay_on_touch_screen())
+      return false;
    second = input_driver_device_state(port, RARCH_DEVICE_POINTER_SECOND,
          0, RETRO_DEVICE_ID_POINTER_COUNT);
    if (second <= 0)
@@ -18193,6 +18198,17 @@ bool input_driver_overlay_active_page(void)
 {
    const input_overlay_t *ol = input_driver_st.overlay_ptr;
    return ol && (ol->flags & INPUT_OVERLAY_ALIVE) && ol->active;
+}
+
+bool input_driver_overlay_shown(void)
+{
+   const input_overlay_t *ol = input_driver_st.overlay_ptr;
+   return     ol
+           && (ol->flags & (INPUT_OVERLAY_ALIVE | INPUT_OVERLAY_ENABLE))
+              == (INPUT_OVERLAY_ALIVE | INPUT_OVERLAY_ENABLE)
+           && !(ol->flags & (INPUT_OVERLAY_STYLUS_HIDDEN
+                 | INPUT_OVERLAY_GAMEPAD_HIDDEN))
+           && ol->active;
 }
 
 /* An overlay is up whose page takes input. */

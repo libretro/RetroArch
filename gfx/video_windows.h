@@ -349,17 +349,22 @@ enum video_window_ui_layer
 {
    VIDEO_WINDOW_UI_MENU = 0,
    VIDEO_WINDOW_UI_NOTIFICATIONS,
+   /* The overlay, across the whole window, on a built-in touch panel
+    * whose touches are then the overlay's (input_overlay_touch_screen) */
+   VIDEO_WINDOW_UI_OVERLAY,
    VIDEO_WINDOW_UI_LAYERS
 };
 
 #define VIDEO_WINDOW_UI_BIT(layer) (1u << (layer))
 
 /* Of @layers, VIDEO_WINDOW_UI_BIT()s, those with something to draw: the
- * menu while open, the notifications as VIDEO_VIEWS_UI_WANTED() asks.
- * A macro, so @widgets is asked last. */
-#define VIDEO_WINDOW_UI_DRAWN(layers, menu, msg, statistics, widgets) \
+ * menu while open, the overlay while shown, the notifications as
+ * VIDEO_VIEWS_UI_WANTED() asks. A macro, so @widgets is asked last. */
+#define VIDEO_WINDOW_UI_DRAWN(layers, menu, overlay, msg, statistics, widgets) \
    (  ((((layers) & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU)) && (menu)) \
          ? VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU) : 0u) \
+    | ((((layers) & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)) && (overlay)) \
+         ? VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY) : 0u) \
     | (VIDEO_VIEWS_UI_WANTED((layers) \
             & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS), \
             0, msg, statistics, widgets) \
@@ -398,6 +403,9 @@ typedef struct video_windows_place_in
    retro_time_t now;
    bool mapless;
    bool menu_open;
+   /* The overlay is shown and Overlay on Touch Screen is on: it goes on
+    * a built-in touch panel's Presentation, one of its own if need be */
+   bool overlay;
    /* A staged content load is under way (content_switching) */
    bool switching;
 } video_windows_place_in_t;
@@ -765,6 +773,13 @@ bool video_driver_translate_window_point(unsigned window,
 /* Main thread: whether @window's last published layout is of
  * @generation; false once it is closed or made again. */
 bool video_driver_window_live(unsigned window, unsigned generation);
+
+/* Main thread: a point in screen window @window, -0x7fff to 0x7fff
+ * across the whole window, -0x8000 off it, while the overlay is drawn
+ * there across it (VIDEO_WINDOW_UI_OVERLAY); false otherwise or unless
+ * its last published layout is of @generation. */
+bool video_driver_window_overlay_point(unsigned window,
+      unsigned generation, int x, int y, uint32_t *result);
 
 /* App thread: the display window @window has drawn on since it was
  * made, 0 while it has not or is gone, or has not drawn since the

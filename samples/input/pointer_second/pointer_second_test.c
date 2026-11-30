@@ -85,6 +85,13 @@ int16_t input_driver_device_state(unsigned port,
    return driver_state(device, idx, id);
 }
 
+/* The overlay is drawn on the second display, its touches its own */
+static bool overlay_on_second;
+bool video_driver_overlay_on_touch_screen(void)
+{
+   return overlay_on_second;
+}
+
 bool input_driver_pointer_is_offscreen(int16_t x, int16_t y)
 {
    return x == -0x8000 || y == -0x8000;
@@ -145,6 +152,7 @@ static void reset(bool second)
       binds[i] = valid;
 
    memset(&state, 0, sizeof(state));
+   overlay_on_second = false;
    memset(&settings, 0, sizeof(settings));
    memset(&overlay, 0, sizeof(overlay));
    memset(main_list, 0, sizeof(main_list));
@@ -260,12 +268,30 @@ static void t_second_blocked(void)
    puts("[pass] overlay button held: the second list alone");
 }
 
+static void t_second_overlay_there(void)
+{
+   /* The overlay on the second display, nothing of it held: the
+    * second list reaches the core */
+   reset(true);
+   overlay_on_second = true;
+   CHECK(core_read(0, RETRO_DEVICE_ID_POINTER_COUNT) == 5);
+   check_finger(2, -300, 400, true);
+   /* one of its buttons held: it holds that display's touches back */
+   reset(true);
+   overlay_blocks();
+   overlay_on_second = true;
+   CHECK(core_read(0, RETRO_DEVICE_ID_POINTER_COUNT) == 0);
+   check_finger(0, 0, 0, false);
+   puts("[pass] overlay on the second display: its button held holds that list back");
+}
+
 int main(void)
 {
    t_no_second();
    t_second_alone();
    t_second_overlay();
    t_second_blocked();
+   t_second_overlay_there();
    puts("pointer second: PASS");
    return 0;
 }

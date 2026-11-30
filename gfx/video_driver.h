@@ -2618,8 +2618,9 @@ bool video_driver_get_overlay_interface(
  * overlay on (video_overlay_interface_t.touch_screen). */
 bool video_driver_overlay_has_touch_screen(void);
 #endif
-/* Video thread or main: the driver draws the overlay across its own
- * touch screen this frame, or no longer does. */
+/* The overlay is drawn across a touch screen of the driver's own this
+ * frame, or no longer is: said by a driver with one (the 3DS), and by
+ * placement for a screen window's UI layer (VIDEO_WINDOW_UI_OVERLAY). */
 void video_driver_set_overlay_on_touch_screen(bool on);
 /* Whether the overlay is on the driver's own touch screen, that
  * screen's touches being the overlay's. False without an overlay. */

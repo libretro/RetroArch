@@ -7091,7 +7091,8 @@ static unsigned gl2_window_ui_prepare(gl2_t *gl,
       gl2_views_init(gl);
    if (gl->views.failed || gl->scrgb.active)
       return 0;
-   drawn = VIDEO_WINDOW_UI_DRAWN(layers, menu, msg,
+   drawn = VIDEO_WINDOW_UI_DRAWN(layers, menu,
+         (gl->flags & GL2_FLAG_OVERLAY_ENABLE) ? true : false, msg,
          video_info->statistics_show, video_info->widgets_visible);
    if (!drawn)
       return layers;
@@ -7120,10 +7121,29 @@ static unsigned gl2_window_ui_prepare(gl2_t *gl,
    return layers;
 }
 
+#ifdef HAVE_OVERLAY
+/* The overlay across the whole bound target, as the touch screen's
+ * touches are read */
+static void gl2_window_ui_overlay(gl2_t *gl)
+{
+   uint32_t full = gl->flags & GL2_FLAG_OVERLAY_FULLSCREEN;
+   gl->flags    |= GL2_FLAG_OVERLAY_FULLSCREEN;
+   gl2_render_overlay(gl);
+   if (!full)
+      gl->flags &= ~GL2_FLAG_OVERLAY_FULLSCREEN;
+}
+#endif
+
 /* Layers @layers, VIDEO_WINDOW_UI_BIT()s, on the bound target */
 static void gl2_window_ui_layers(gl2_t *gl, video_frame_info_t *video_info,
       const char *msg, unsigned layers)
 {
+#ifdef HAVE_OVERLAY
+   bool overlay = (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY))
+      && (gl->flags & GL2_FLAG_OVERLAY_ENABLE);
+   if (overlay && video_info->overlay_behind_menu)
+      gl2_window_ui_overlay(gl);
+#endif
 #if defined(HAVE_MENU)
    if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
          && (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
@@ -7150,6 +7170,10 @@ static void gl2_window_ui_layers(gl2_t *gl, video_frame_info_t *video_info,
       if (msg && *msg)
          font_driver_render_msg(gl, msg, strlen(msg), NULL, NULL);
    }
+#ifdef HAVE_OVERLAY
+   if (overlay && !video_info->overlay_behind_menu)
+      gl2_window_ui_overlay(gl);
+#endif
 }
 
 /* The direct layers on the bound window's back buffer of @dims, the
@@ -7657,6 +7681,9 @@ static bool gl2_frame(void *data, const void *frame,
    /* The menu and the notifications are drawn in the main window */
    bool menu_here                      = true;
    bool notes_here                     = true;
+#ifdef HAVE_OVERLAY
+   bool overlay_here                   = true;
+#endif
    bool movie_frame                    = false;
 #if defined(GL2_VIEWS) && defined(HAVE_VIDEO_WINDOWS)
    video_views_ui_dims_t window_ui_saved;
@@ -8016,6 +8043,10 @@ static bool gl2_frame(void *data, const void *frame,
          & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
    notes_here     = !(window_ui_away
          & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS));
+#ifdef HAVE_OVERLAY
+   overlay_here   = !(window_ui_away
+         & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY));
+#endif
 #endif
    /* As the main thread laid the UI out, also in a frame drawn whole:
     * it lays out later frames whole once it reads the fallback. */
@@ -8045,7 +8076,7 @@ static bool gl2_frame(void *data, const void *frame,
    /* Touch overlays would straddle both eyes. */
 #ifdef HAVE_OVERLAY
    if (     (gl->flags & GL2_FLAG_OVERLAY_ENABLE) && overlay_behind_menu
-         && !views_per_eye)
+         && !views_per_eye && overlay_here)
       gl2_render_overlay(gl);
 #endif
 
@@ -8087,7 +8118,7 @@ static bool gl2_frame(void *data, const void *frame,
 
 #ifdef HAVE_OVERLAY
    if (     (gl->flags & GL2_FLAG_OVERLAY_ENABLE) && !overlay_behind_menu
-         && !views_per_eye)
+         && !views_per_eye && overlay_here)
       gl2_render_overlay(gl);
 #endif
 

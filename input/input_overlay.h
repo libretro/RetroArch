@@ -218,7 +218,11 @@ typedef struct video_overlay_interface
     * While it draws it there, as input_overlay_touch_screen asks, it
     * says so through video_driver_set_overlay_on_touch_screen(), and
     * the input driver gives that screen's touches to the overlay as
-    * RARCH_DEVICE_POINTER_SCREEN, across the whole screen. Optional. */
+    * RARCH_DEVICE_POINTER_SCREEN, across the whole screen. Optional.
+    * Screen windows need none: placement puts the overlay on a
+    * built-in touch panel's Presentation as a UI layer
+    * (VIDEO_WINDOW_UI_OVERLAY), says where it is, and the second
+    * display's touches are the overlay's there. */
    bool (*touch_screen)(void *data);
 } video_overlay_interface_t;
 

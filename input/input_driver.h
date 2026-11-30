@@ -1374,6 +1374,9 @@ bool input_driver_game_focus_core_requested(void);
 bool input_driver_overlay_alive(void);
 bool input_driver_overlay_takes_input(void);
 bool input_driver_overlay_active_page(void);
+/* An overlay page is up and drawn: enabled, not hidden for a pen or a
+ * connected controller. */
+bool input_driver_overlay_shown(void);
 /* Whatever is down now is held back, control by control, until each is
  * let go: from the core (its buttons, keys, mouse and lightgun buttons
  * and the pointer press) and from what the run loop and the menu see

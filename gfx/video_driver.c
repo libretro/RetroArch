@@ -1332,6 +1332,28 @@ bool video_driver_window_live(unsigned window, unsigned generation)
    return video_window_layout_of(window, generation) != NULL;
 }
 
+bool video_driver_window_overlay_point(unsigned window,
+      unsigned generation, int x, int y, uint32_t *result)
+{
+   const video_window_layout_t *slot;
+   int w, h;
+   if (     !window
+         || window != video_driver_st.windows_ui[VIDEO_WINDOW_UI_OVERLAY].window
+         || !video_driver_overlay_on_touch_screen()
+         || !(slot = video_window_layout_of(window, generation)))
+      return false;
+   w = (int)VIDEO_SCALE_W(slot->window_dims);
+   h = (int)VIDEO_SCALE_H(slot->window_dims);
+   if (w < 2 || h < 2)
+      return false;
+   if (x < 0 || y < 0 || x >= w || y >= h)
+      *result = VIDEO_POS_PACK(-0x8000, -0x8000);
+   else
+      *result = VIDEO_POS_PACK(x * 0xfffe / (w - 1) - 0x7fff,
+            y * 0xfffe / (h - 1) - 0x7fff);
+   return true;
+}
+
 bool video_driver_translate_window_point(unsigned window,
       unsigned generation, int x, int y, bool report_oob,
       uint32_t *result)
@@ -2133,6 +2155,13 @@ bool video_driver_overlay_has_touch_screen(void)
 {
    const video_overlay_interface_t *iface = NULL;
    void *iface_data                       = NULL;
+#if defined(HAVE_VIDEO_WINDOWS) && defined(ANDROID)
+   /* Placement puts the overlay on a built-in touch panel's
+    * Presentation (VIDEO_WINDOW_UI_OVERLAY) */
+   if (     config_get_ptr()->bools.video_windows_enable
+         && video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS))
+      return true;
+#endif
    return     video_driver_get_overlay_interface(&iface, &iface_data)
            && iface
            && iface->touch_screen
@@ -4893,6 +4922,12 @@ static void video_driver_windows_place(video_driver_state_t *video_st,
    in->num_screens    = !running ? 0
       : video_st->views.num_views ? video_st->views.num_screens : 1;
    in->mapless        = running && !video_st->views.num_views;
+#ifdef HAVE_OVERLAY
+   in->overlay        = settings->bools.input_overlay_touch_screen
+      && input_driver_overlay_shown();
+#else
+   in->overlay        = false;
+#endif
    in->switching      = runloop_st->content_switching;
    in->failed_move    = 0;
 #ifdef ANDROID
@@ -4943,6 +4978,7 @@ static void video_driver_windows_ui(video_driver_state_t *video_st,
    {
       if (in->menu_open)
          use |= route->ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+      use |= route->ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
       if (use || route->screens)
          use |= route->ui
             & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
@@ -4993,6 +5029,10 @@ static void video_driver_windows_ui(video_driver_state_t *video_st,
       t->dims   = planned;
       t->wait   = !shown;
    }
+   /* Its touches the overlay's once the window shows it */
+   video_driver_set_overlay_on_touch_screen(
+            video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window
+         && !video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].wait);
 }
 
 /* App thread: a window @out asks for differently from the last
@@ -5398,6 +5438,9 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
     * idle logo */
    video_info->windows = video_driver_windows_frame(video_st, settings,
          flags.flags, redraw, now);
+   /* With no screen windows the overlay is in the main window */
+   if (!video_info->windows && !redraw)
+      video_driver_set_overlay_on_touch_screen(false);
 #else
    (void)now;
 #endif

@@ -434,6 +434,7 @@ static void test_display_default(void)
 
 #define PLACE_MENU VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU)
 #define PLACE_NOTE VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS)
+#define PLACE_OVL  VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)
 
 static video_window_display_t place_d[3];
 static char place_screen[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
@@ -1463,6 +1464,74 @@ static void test_place_moves(void)
 
 /* A display listed without an ordinal is never Auto's, even listed
  * after the panel it would replace */
+/* Overlay on Touch Screen: the overlay goes with a Presentation on a
+ * built-in touch panel, one made for it if need be, and never on a
+ * monitor or the default display */
+static void test_place_overlay(void)
+{
+   /* A one-screen game on the top panel: the bottom panel's
+    * Presentation is made for the overlay */
+   place_reset(1, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(1, true);
+   place_at(0);
+   CHECK(placed(0, 0u, 1u, 0u, 0));
+   place_in.overlay = true;
+   place_at(0);
+   CHECK(placed(2, 0u, 1u, PLACE_OVL, 0));
+   /* with a map, too */
+   place_game(1, false);
+   place_in.overlay = true;
+   strcpy(place_screen[0], "Built-in Screen");
+   place_at(0);
+   CHECK(placed(2, 0u, 1u, PLACE_OVL, 0));
+   /* Hidden: no Presentation for it */
+   place_in.overlay = false;
+   place_at(0);
+   CHECK(placed(0, 0u, 1u, 0u, 0));
+   /* A two-screen game with its second screen there: the overlay over
+    * it, with the notifications */
+   place_reset(1, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(2, false);
+   place_in.overlay = true;
+   place_at(0);
+   CHECK(place_r.display == 2 && (place_r.ui & PLACE_OVL)
+         && place_r.screens == 2u);
+   /* A Presentation on a monitor: no overlay there */
+   strcpy(place_screen[1], "DP Screen");
+   place_at(0);
+   CHECK(place_r.display == 3 && !(place_r.ui & PLACE_OVL));
+   /* An untyped panel is not known to take touches */
+   place_reset(1, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(1, true);
+   place_in.overlay = true;
+   place_at(0);
+   CHECK(placed(0, 0u, 1u, 0u, 0));
+   /* RetroArch on the bottom panel, the game's to be on the top one:
+    * the Presentation for the overlay is made there before it moves */
+   place_reset(2, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(1, true);
+   place_in.overlay = true;
+   place_at(0);
+   CHECK(place_r.display == 2 && (place_r.ui & PLACE_OVL));
+   /* The game kept on the bottom panel: the top one is the default
+    * display, which takes no Presentation */
+   place_reset(2, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(1, true);
+   strcpy(place_screen[0], "Screen-2");
+   place_in.overlay = true;
+   place_at(0);
+   CHECK(place_r.display == 0 && !(place_r.ui & PLACE_OVL));
+}
+
 static void test_place_no_ordinal(void)
 {
    place_reset(1, 3);
@@ -2829,31 +2898,42 @@ static void test_window_ui_drawn(void)
    const char *empty    = "";
    const char *text     = "Saved state";
    /* Nothing away, nothing drawn away */
-   CHECK(VIDEO_WINDOW_UI_DRAWN(0u, true, text, true, true) == 0);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(0u, true, false, text, true, true) == 0);
    /* A closed menu has nothing to draw; a message is not the menu's */
-   CHECK(VIDEO_WINDOW_UI_DRAWN(menu, false, text, true, true) == 0);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(menu, true, none, false, false) == menu);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, true, none, false, false) == 0);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, empty, false, false) == 0);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, text, false, false) == notes);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, none, true, false) == notes);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, none, false, true) == notes);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(menu | notes, true, none, false, false)
+   CHECK(VIDEO_WINDOW_UI_DRAWN(menu, false, false, text, true, true) == 0);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(menu, true, false, none, false, false) == menu);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, true, false, none, false, false) == 0);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, empty, false, false) == 0);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, text, false, false) == notes);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, none, true, false) == notes);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, none, false, true) == notes);
+   CHECK(VIDEO_WINDOW_UI_DRAWN(menu | notes, true, false, none, false, false)
          == menu);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(menu | notes, false, none, false, true)
+   CHECK(VIDEO_WINDOW_UI_DRAWN(menu | notes, false, false, none, false, true)
          == notes);
    /* The widgets are asked only when nothing else answered */
    widgets_asked = 0;
-   CHECK(VIDEO_WINDOW_UI_DRAWN(menu, true, none, false,
+   CHECK(VIDEO_WINDOW_UI_DRAWN(menu, true, false, none, false,
             widgets_visible(true)) == menu);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, text, false,
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, text, false,
             widgets_visible(true)) == notes);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, none, true,
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, none, true,
             widgets_visible(true)) == notes);
    CHECK(widgets_asked == 0);
-   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, none, false,
+   CHECK(VIDEO_WINDOW_UI_DRAWN(notes, false, false, none, false,
             widgets_visible(false)) == 0);
    CHECK(widgets_asked == 1);
+   /* The overlay while shown, with or beside the others */
+   {
+      const unsigned ovl = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
+      CHECK(VIDEO_WINDOW_UI_DRAWN(ovl, true, false, text, true, true) == 0);
+      CHECK(VIDEO_WINDOW_UI_DRAWN(ovl, false, true, none, false, false)
+            == ovl);
+      CHECK(VIDEO_WINDOW_UI_DRAWN(menu, false, true, none, false, false)
+            == 0);
+      CHECK(VIDEO_WINDOW_UI_DRAWN(menu | ovl | notes, true, true, text,
+               false, false) == (menu | ovl | notes));
+   }
 }
 
 int main(void)
@@ -2871,6 +2951,7 @@ int main(void)
    test_place_where();
    test_place_external();
    test_place_moves();
+   test_place_overlay();
    test_place_no_ordinal();
    test_blank_wanted();
    test_blank_ids();

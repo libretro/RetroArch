@@ -393,20 +393,45 @@ static bool video_windows_place_free(const video_windows_place_in_t *in,
       && !video_windows_refused(in->displays, in->count, d);
 }
 
+/* Display @d is a built-in touch panel the Presentation may go on:
+ * never a monitor, a cast or Android's default display */
+static bool video_windows_touch_panel(const video_windows_place_in_t *in,
+      unsigned d)
+{
+   unsigned i;
+   for (i = 0; i < in->count && i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+      if (in->displays[i].ordinal == d)
+         return in->displays[i].physical
+            && in->displays[i].type == VIDEO_WINDOW_TYPE_INTERNAL
+            && video_windows_place_eligible(&in->displays[i])
+            && !in->displays[i].is_default;
+   return false;
+}
+
 /* The Presentation's display: the lowest screen's, else the menu's when
- * @menu is in use */
+ * @menu is in use, else for the overlay (in->overlay) the first free
+ * built-in touch panel */
 static unsigned video_windows_place_pick(const video_windows_place_in_t *in,
       const video_windows_route_t *r, unsigned unable, unsigned host,
       bool menu)
 {
-   unsigned s;
+   unsigned s, i;
    /* A game without a map draws in the main window only */
    if (!in->mapless)
       for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
          if (video_windows_place_free(in, unable, host, r->target[s]))
             return r->target[s];
-   return (menu && video_windows_place_free(in, unable, host, r->menu))
-      ? r->menu : 0;
+   if (menu && video_windows_place_free(in, unable, host, r->menu))
+      return r->menu;
+   if (in->overlay)
+      for (i = 0; i < in->count && i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+      {
+         unsigned d = in->displays[i].ordinal;
+         if (     video_windows_place_free(in, unable, host, d)
+               && video_windows_touch_panel(in, d))
+            return d;
+      }
+   return 0;
 }
 
 /* The Presentation, what each window shows and the logo, with the main
@@ -451,6 +476,10 @@ static void video_windows_place_route(const video_windows_place_in_t *in,
    }
    else if (lowest < RETRO_VIDEO_VIEWS_MAX && (r->screens & (1u << lowest)))
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
+   /* The overlay goes with the Presentation on a touch panel */
+   if (     in->overlay && r->display
+         && video_windows_touch_panel(in, r->display))
+      r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
    r->logo = !no_game && !in->mapless && !r->main_screens
       && !(in->menu_open && menu_main);
 }

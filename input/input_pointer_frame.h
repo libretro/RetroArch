@@ -225,7 +225,11 @@ static unsigned input_pointer_of_port(unsigned port, unsigned device)
 static bool input_pointer_window_place(const input_video_window_t *w,
       uint32_t pos, bool confined, uint32_t *place, uint32_t *screen_pos)
 {
+   /* No place on the main window's screen; across its own while the
+    * overlay is drawn there */
    *screen_pos = VIDEO_POS_PACK(-0x8000, -0x8000);
+   video_driver_window_overlay_point(w->window, w->generation,
+         VIDEO_POS_X(pos), VIDEO_POS_Y(pos), screen_pos);
    if (video_driver_translate_window_point(w->window, w->generation,
             VIDEO_POS_X(pos), VIDEO_POS_Y(pos), !confined, place))
       return true;
@@ -328,6 +332,19 @@ static bool input_touch_place(unsigned t, bool confined,
    *pos        = *kept;
    *screen_pos = input_pointers.touch_screen_pos[t];
    return true;
+}
+
+/* The on-screen pointer (RARCH_DEVICE_POINTER_SCREEN) is the second
+ * list's: the overlay is drawn across a screen's own window on a touch
+ * panel (VIDEO_WINDOW_UI_OVERLAY), whose touches the second list has */
+static bool input_pointer_screen_second(void)
+{
+#ifdef HAVE_VIDEO_WINDOWS
+   return (input_pointers.flags & INPUT_POINTERS_WINDOWS_SECOND)
+      && video_driver_overlay_on_touch_screen();
+#else
+   return false;
+#endif
 }
 
 /* Whether touch @t is the second list's (@second) or the main one's:
@@ -564,6 +581,7 @@ static int input_pointer_frame_finger(unsigned port, unsigned device,
    uint32_t vp_pos     = 0;
    uint32_t screen_pos = 0;
    bool screen         = (device == RARCH_DEVICE_POINTER_SCREEN);
+   bool second         = screen && input_pointer_screen_second();
    bool down;
 
    if (!input_pointers.count)
@@ -572,10 +590,10 @@ static int input_pointer_frame_finger(unsigned port, unsigned device,
    i    = input_pointer_of_port(port, device);
    if (i < input_pointers.count && i < MAX_USERS)
       input_pointers.read_as[i] = device;
-   slot = input_touch_slot(idx, false);
+   slot = input_touch_slot(idx, second);
    real = slot >= 0
       && (input_pointers.touch_present & ((uint32_t)1 << slot));
-   if (!input_pointer_touch(i, idx, false, slot, &vp_pos, &screen_pos,
+   if (!input_pointer_touch(i, idx, second, slot, &vp_pos, &screen_pos,
             &down))
       return 0;
    *pos = screen ? screen_pos : vp_pos;
@@ -708,8 +726,9 @@ static bool input_pointer_frame_read(unsigned port, unsigned device,
          {
             uint32_t screen_pos;
             bool down;
-            bool second = (device == RARCH_DEVICE_POINTER_SECOND);
             bool screen = (device == RARCH_DEVICE_POINTER_SCREEN);
+            bool second = (device == RARCH_DEVICE_POINTER_SECOND)
+               || (screen && input_pointer_screen_second());
             int slot;
             bool real;
             if (id == RETRO_DEVICE_ID_POINTER_COUNT)

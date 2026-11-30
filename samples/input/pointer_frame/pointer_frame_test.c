@@ -116,6 +116,28 @@ bool video_driver_translate_window_point(unsigned window,
    return true;
 }
 
+/* The overlay drawn across window 1 (VIDEO_WINDOW_UI_OVERLAY): a place
+ * in it is -0x7fff to 0x7fff across its 100x100, -0x8000 off it */
+static bool overlay_on_window;
+bool video_driver_overlay_on_touch_screen(void)
+{
+   return overlay_on_window;
+}
+
+bool video_driver_window_overlay_point(unsigned window,
+      unsigned generation, int x, int y, uint32_t *result)
+{
+   if (     !overlay_on_window
+         || !video_driver_window_live(window, generation))
+      return false;
+   if (x < 0 || y < 0 || x >= 100 || y >= 100)
+      *result = VIDEO_POS_PACK(-0x8000, -0x8000);
+   else
+      *result = VIDEO_POS_PACK(x * 0xfffe / 99 - 0x7fff,
+            y * 0xfffe / 99 - 0x7fff);
+   return true;
+}
+
 /* Window shown_window has drawn, shown_dims big, on display 4 */
 static unsigned shown_window, shown_dims;
 unsigned video_driver_window_shown(unsigned window, unsigned *dims)
@@ -233,6 +255,26 @@ static void test_flags(void)
       &&  rd(0, RARCH_DEVICE_POINTER_SECOND, 2, RETRO_DEVICE_ID_POINTER_X) == 0
       &&  rd(0, RARCH_DEVICE_POINTER_SECOND, 2, RETRO_DEVICE_ID_POINTER_PRESSED) == 0,
          "and the others are a second list, in the order published");
+   overlay_on_window = true;
+   input_pointer_touches_set(touch, tw, 3, 7, 7);
+   CHECK( rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_X)
+            == 10 * 0xfffe / 99 - 0x7fff
+      &&  rd(0, RARCH_DEVICE_POINTER_SCREEN, 1, RETRO_DEVICE_ID_POINTER_Y)
+            == 40 * 0xfffe / 99 - 0x7fff
+      &&  rd(0, RARCH_DEVICE_POINTER_SCREEN, 1, RETRO_DEVICE_ID_POINTER_PRESSED) == 1
+      &&  rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 2
+      &&  rd(0, RARCH_DEVICE_POINTER_SCREEN, 2, RETRO_DEVICE_ID_POINTER_PRESSED) == 0
+      &&  input_pointer_frame_finger(0, RARCH_DEVICE_POINTER_SCREEN, 1, &pos) == 1
+      &&  pos == VIDEO_POS_PACK(30 * 0xfffe / 99 - 0x7fff,
+               40 * 0xfffe / 99 - 0x7fff)
+      &&  rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == 50
+      &&  rd(0, RARCH_DEVICE_POINTER_SECOND, 0, RETRO_DEVICE_ID_POINTER_X) == 2010,
+         "with the overlay across the second list's window, the screen pointer is that list, across it");
+   overlay_on_window = false;
+   input_pointer_touches_set(touch, tw, 3, 7, 7);
+   CHECK( rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_X) == 1050
+      &&  rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 1,
+         "and without it the main window's again");
    input_pointer_touches_set(touch, tw, 0, 0, 0);
    CHECK( rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 1
       &&  rd(0, RARCH_DEVICE_POINTER_SECOND, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0
