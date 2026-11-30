@@ -55,7 +55,7 @@ fi
 # relocation line.
 count_in() {
    objdump -dr --no-show-raw-insn "$1" 2>/dev/null | awk -v f="$2" '
-      $0 ~ "<"f">:"                          { in_fn = 1; next }
+      $0 ~ "<"f"(\\.[a-z]+\\.[0-9]+)*>:"   { in_fn = 1; next }
       in_fn && /^$/                          { exit }
       in_fn && /R_X86_64_[A-Z0-9]*[ \t]+slock_lock-/     { c++ }
       in_fn && /R_X86_64_[A-Z0-9]*[ \t]+slock_try_lock-/ { c++ }
@@ -69,7 +69,7 @@ measure() {
       echo "SKIP  $fn (no $o)"
       return
    fi
-   if ! objdump -d "$o" 2>/dev/null | grep -q "<$fn>:"; then
+   if ! objdump -d "$o" 2>/dev/null | grep -Eq "<$fn(\.[a-z]+\.[0-9]+)*>:"; then
       echo "SKIP  $fn (not in $1)"
       return
    fi
@@ -126,10 +126,10 @@ measure record/drivers/record_ffmpeg.o  ffmpeg_push_video
 measure record/drivers/record_ffmpeg.o  ffmpeg_push_audio
 measure record/drivers/record_ffmpeg.o  ffmpeg_thread
 
-# The frame and the batch. Neither takes a lock today, and the reason
-# to record that is how much runs under them.
-measure gfx/video_driver.o    video_driver_frame
-measure audio/audio_driver.o  audio_driver_sample_batch
+# The frame and the batch, by their bodies. Neither takes a lock
+# today, and the reason to record that is how much runs under them.
+measure gfx/video_driver.o    video_driver_frame_inst
+measure audio/audio_driver.o  audio_driver_sample_batch_inst
 measure runloop.o             runloop_iterate
 
 # The Vulkan context. The emulated mailbox's two threads pass a

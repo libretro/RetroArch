@@ -26,10 +26,12 @@ on:
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
       - 'libretro-common/samples/encodings/rbzip2/**'
+      - 'samples/frontend/android_second_surface/**'
       - 'samples/runloop/auto_state_load/**'
       - 'samples/runloop/autosave_snapshot/**'
       - 'samples/runloop/cloudsync_unload/**'
       - 'samples/runloop/content_closing/**'
+      - 'samples/runloop/core_instance/**'
       - 'samples/runloop/core_status_defer/**'
       - 'samples/runloop/frontend_overhead/**'
       - 'samples/runloop/hw_context_request/**'
@@ -93,10 +95,12 @@ on:
       - '!libretro-common/samples/**'
       - '!.github/workflows/*.yml'
       - 'libretro-common/samples/encodings/rbzip2/**'
+      - 'samples/frontend/android_second_surface/**'
       - 'samples/runloop/auto_state_load/**'
       - 'samples/runloop/autosave_snapshot/**'
       - 'samples/runloop/cloudsync_unload/**'
       - 'samples/runloop/content_closing/**'
+      - 'samples/runloop/core_instance/**'
       - 'samples/runloop/core_status_defer/**'
       - 'samples/runloop/frontend_overhead/**'
       - 'samples/runloop/hw_context_request/**'
@@ -218,3 +222,63 @@ jobs:
           samples/tasks/exit_drain/build.sh
           samples/tasks/exit_drain/check_music.sh
           MODE=old timeout 20 samples/tasks/exit_drain/exit_drain_test
+
+  frontend-overhead-debug:
+    # core_instance's probe exists only under DEBUG.
+    name: DEBUG ${{ matrix.san }} build, instance slots
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: ffmpeg build-essential libxkbcommon-dev libx11-xcb-dev zlib1g-dev libfreetype-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libavcodec-dev libsdl2-dev libxml2-dev yasm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - san: address
+            make_args: "SANITIZER=address,undefined DEBUG=1"
+          - san: thread
+            make_args: "SANITIZER=thread DEBUG=1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Configure
+        run: ./configure --disable-qt --enable-rwma
+
+      - name: Build (DEBUG, ${{ matrix.san }})
+        run: make -j$(getconf _NPROCESSORS_ONLN) ${{ matrix.make_args }}
+
+      - name: Run the frontend-overhead harness
+        shell: bash
+        run: |
+          # The instance lane skips without DEBUG, which checks nothing:
+          # that is a failure here.
+          SAN=${{ matrix.san }} make -C samples/runloop/frontend_overhead check | tee frontend-overhead.log
+          grep -qF '[pass] core instances' frontend-overhead.log
+          rm -f frontend-overhead.log

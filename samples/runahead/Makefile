@@ -21,6 +21,7 @@ flags   += -std=gnu99
 SOURCES_C := \
 	runahead_copy_test.c \
 	$(CORE_DIR)/tasks/task_nbio_slice.c \
+	$(CORE_DIR)/core_instance.c \
 	$(LIBRETRO_COMM_DIR)/queues/task_queue.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strldup.c \

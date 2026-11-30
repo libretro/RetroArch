@@ -159,6 +159,7 @@ static float audio_driver_input_rate(const audio_driver_state_t *audio_st);
 
 #include "../command.h"
 #include "../configuration.h"
+#include "../core_instance.h"
 #include "../driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../retroarch.h"
@@ -8841,9 +8842,11 @@ static void audio_driver_sample_accum_flush(audio_driver_state_t *audio_st)
    audio_st->data_ptr = 0;
 }
 
-void audio_driver_sample(int16_t left, int16_t right)
+static void audio_driver_sample_inst(unsigned slot,
+      int16_t left, int16_t right)
 {
    audio_driver_state_t *audio_st  = &audio_driver_st;
+   CORE_INSTANCE_PROBE("audio_sample", NULL, slot);
    if (!audio_st->sample_accum)
       return;
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
@@ -8858,6 +8861,21 @@ void audio_driver_sample(int16_t left, int16_t right)
 
    audio_driver_sample_accum_flush(audio_st);
 }
+
+void audio_driver_sample(int16_t left, int16_t right)
+{
+   audio_driver_sample_inst(CORE_INSTANCE_MAIN_SLOT, left, right);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void audio_driver_sample_shadow(int16_t left, int16_t right)
+{
+   audio_driver_sample_inst(CORE_INSTANCE_SHADOW_SLOT, left, right);
+}
+#endif
+
+const retro_audio_sample_t audio_driver_sample_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(audio_driver_sample, audio_driver_sample_shadow);
 
 void audio_driver_frame_end(void)
 {
@@ -8906,7 +8924,8 @@ void audio_driver_frame_end(void)
    audio_driver_pipeline_signal(audio_st);
 }
 
-size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
+static size_t audio_driver_sample_batch_inst(unsigned slot,
+      const int16_t *data, size_t frames)
 {
    uint32_t runloop_flags;
    bool recording_push_audio      = false;
@@ -8916,6 +8935,8 @@ size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
    audio_driver_state_t *audio_st = &audio_driver_st;
    int aflags                     = AUDIO_FLAGS_GET(audio_st);
    float slowmotion_ratio;
+
+   CORE_INSTANCE_PROBE("audio_batch", NULL, slot);
 
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
       return frames;
@@ -8963,6 +8984,27 @@ size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
 
    return frames;
 }
+
+size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
+{
+   return audio_driver_sample_batch_inst(CORE_INSTANCE_MAIN_SLOT, data, frames);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static size_t audio_driver_sample_batch_shadow(const int16_t *data,
+      size_t frames)
+{
+   return audio_driver_sample_batch_inst(CORE_INSTANCE_SHADOW_SLOT, data,
+         frames);
+}
+#endif
+
+const retro_audio_sample_batch_t audio_driver_sample_batch_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(audio_driver_sample_batch,
+         audio_driver_sample_batch_shadow);
+
+static size_t audio_driver_sample_batch_float_inst(unsigned slot,
+      const float *data, size_t frames);
 
 /* Multichannel batches use bounded native staging before the classic
  * stereo entry. Discrete layouts carry extras beside the front pair;
@@ -9178,7 +9220,8 @@ static bool audio_driver_inline_multi(audio_driver_state_t *audio_st,
 
 #ifdef HAVE_REWIND
 /* Cached multichannel callbacks cannot be swapped by the state manager. */
-static size_t audio_driver_multi_rewind(audio_driver_state_t *audio_st,
+static size_t audio_driver_multi_rewind(unsigned slot,
+      audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, unsigned layout,
       bool floating)
 {
@@ -9188,7 +9231,8 @@ static size_t audio_driver_multi_rewind(audio_driver_state_t *audio_st,
          || (audio_st->float_gate && audio_st->float_gate()))
       return frames;
    if (layout == AUDIO_LAYOUT_STEREO)
-      return floating ? audio_driver_sample_batch_float((const float*)data, frames)
+      return floating
+         ? audio_driver_sample_batch_float_inst(slot, (const float*)data, frames)
          : audio_driver_sample_batch_rewind((const int16_t*)data, frames);
    while (done < frames && audio_st->rewind_ptr >= 2)
    {
@@ -9201,7 +9245,8 @@ static size_t audio_driver_multi_rewind(audio_driver_state_t *audio_st,
       {
          audio_downmix_f32((float*)audio_st->multi_fold,
                (const float*)data + done * channels, n, layout, channels);
-         audio_driver_sample_batch_float((const float*)audio_st->multi_fold, n);
+         audio_driver_sample_batch_float_inst(slot,
+               (const float*)audio_st->multi_fold, n);
       }
       else
       {
@@ -9215,7 +9260,8 @@ static size_t audio_driver_multi_rewind(audio_driver_state_t *audio_st,
 }
 #endif
 
-static size_t audio_driver_record_multi(audio_driver_state_t *audio_st,
+static size_t audio_driver_record_multi(unsigned slot,
+      audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, uint32_t layout,
       bool floating)
 {
@@ -9229,25 +9275,29 @@ static size_t audio_driver_record_multi(audio_driver_state_t *audio_st,
    source.floating = floating;
    audio_st->record_source = &source;
    taken = floating
-      ? audio_driver_sample_batch_float((const float*)audio_st->multi_fold, frames)
-      : audio_driver_sample_batch((const int16_t*)audio_st->multi_fold, frames);
+      ? audio_driver_sample_batch_float_inst(slot,
+            (const float*)audio_st->multi_fold, frames)
+      : audio_driver_sample_batch_inst(slot,
+            (const int16_t*)audio_st->multi_fold, frames);
    audio_st->record_source = previous;
    return taken;
 }
 
-size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
+static size_t audio_driver_sample_batch_multi_int16_inst(
+      unsigned slot, const int16_t *data, size_t frames,
       unsigned channels, unsigned layout)
 {
    audio_driver_state_t *audio_st = &audio_driver_st;
+   CORE_INSTANCE_PROBE("audio_multi_int16", NULL, slot);
    if (!data || !audio_driver_multi_layout_ok(channels, layout))
       return 0;
    audio_st->core_layout = layout;
 #ifdef HAVE_REWIND
    if (state_manager_frame_is_reversed())
-      return audio_driver_multi_rewind(audio_st, data, frames, channels, layout, false);
+      return audio_driver_multi_rewind(slot, audio_st, data, frames, channels, layout, false);
 #endif
    if (layout == AUDIO_LAYOUT_STEREO)
-      return audio_driver_sample_batch(data, frames);
+      return audio_driver_sample_batch_inst(slot, data, frames);
    if (!frames)
       return 0;
    audio_driver_inline_settle(audio_st);
@@ -9273,7 +9323,7 @@ size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
                      n, channels, layout))
                audio_downmix_s16((int16_t*)audio_st->multi_fold,
                      data + done * channels, n, layout, channels);
-            taken = audio_driver_record_multi(audio_st, data + done * channels,
+            taken = audio_driver_record_multi(slot, audio_st, data + done * channels,
                n, channels, layout, false);
             audio_st->extra.pending = false;
             done += taken;
@@ -9295,7 +9345,7 @@ size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
             return done;
          audio_downmix_s16((int16_t*)audio_st->multi_fold,
                data + done * channels, n, layout, channels);
-         taken = audio_driver_record_multi(audio_st, data + done * channels,
+         taken = audio_driver_record_multi(slot, audio_st, data + done * channels,
                n, channels, layout, false);
          done += taken;
          if (taken < n) break;
@@ -9304,19 +9354,21 @@ size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
    }
 }
 
-size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
+static size_t audio_driver_sample_batch_multi_float_inst(
+      unsigned slot, const float *data, size_t frames,
       unsigned channels, unsigned layout)
 {
    audio_driver_state_t *audio_st = &audio_driver_st;
+   CORE_INSTANCE_PROBE("audio_multi_float", NULL, slot);
    if (!data || !audio_driver_multi_layout_ok(channels, layout))
       return 0;
    audio_st->core_layout = layout;
 #ifdef HAVE_REWIND
    if (state_manager_frame_is_reversed())
-      return audio_driver_multi_rewind(audio_st, data, frames, channels, layout, true);
+      return audio_driver_multi_rewind(slot, audio_st, data, frames, channels, layout, true);
 #endif
    if (layout == AUDIO_LAYOUT_STEREO)
-      return audio_driver_sample_batch_float(data, frames);
+      return audio_driver_sample_batch_float_inst(slot, data, frames);
    if (!frames)
       return 0;
    audio_driver_inline_settle(audio_st);
@@ -9342,7 +9394,7 @@ size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
                      n, channels, layout))
                audio_downmix_f32((float*)audio_st->multi_fold,
                      data + done * channels, n, layout, channels);
-            taken = audio_driver_record_multi(audio_st, data + done * channels,
+            taken = audio_driver_record_multi(slot, audio_st, data + done * channels,
                n, channels, layout, true);
             audio_st->extra.pending = false;
             done += taken;
@@ -9364,7 +9416,7 @@ size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
             return done;
          audio_downmix_f32((float*)audio_st->multi_fold,
                data + done * channels, n, layout, channels);
-         taken = audio_driver_record_multi(audio_st, data + done * channels,
+         taken = audio_driver_record_multi(slot, audio_st, data + done * channels,
                n, channels, layout, true);
          done += taken;
          if (taken < n) break;
@@ -9372,6 +9424,48 @@ size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
       return done;
    }
 }
+
+size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
+      unsigned channels, unsigned layout)
+{
+   return audio_driver_sample_batch_multi_int16_inst(CORE_INSTANCE_MAIN_SLOT,
+         data, frames, channels, layout);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static size_t audio_driver_sample_batch_multi_int16_shadow(
+      const int16_t *data, size_t frames, unsigned channels, unsigned layout)
+{
+   return audio_driver_sample_batch_multi_int16_inst(
+         CORE_INSTANCE_SHADOW_SLOT, data, frames, channels, layout);
+}
+#endif
+
+const retro_audio_sample_batch_multi_int16_t
+audio_driver_sample_batch_multi_int16_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(audio_driver_sample_batch_multi_int16,
+         audio_driver_sample_batch_multi_int16_shadow);
+
+size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
+      unsigned channels, unsigned layout)
+{
+   return audio_driver_sample_batch_multi_float_inst(CORE_INSTANCE_MAIN_SLOT,
+         data, frames, channels, layout);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static size_t audio_driver_sample_batch_multi_float_shadow(
+      const float *data, size_t frames, unsigned channels, unsigned layout)
+{
+   return audio_driver_sample_batch_multi_float_inst(
+         CORE_INSTANCE_SHADOW_SLOT, data, frames, channels, layout);
+}
+#endif
+
+const retro_audio_sample_batch_multi_float_t
+audio_driver_sample_batch_multi_float_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(audio_driver_sample_batch_multi_float,
+         audio_driver_sample_batch_multi_float_shadow);
 
 /* Float counterpart of audio_driver_sample_batch(). Used only when the
  * core negotiated float output via
@@ -9381,7 +9475,8 @@ size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
  * but with is_float=true so the redundant int16->float conversion is
  * skipped. Recording and reverse-audio (rewind), which are int16
  * subsystems, are bridged here by converting only the affected chunk. */
-size_t audio_driver_sample_batch_float(const float *data, size_t frames)
+static size_t audio_driver_sample_batch_float_inst(unsigned slot,
+      const float *data, size_t frames)
 {
    uint32_t runloop_flags;
    bool recording_push_audio      = false;
@@ -9391,6 +9486,8 @@ size_t audio_driver_sample_batch_float(const float *data, size_t frames)
    audio_driver_state_t *audio_st = &audio_driver_st;
    int aflags                     = AUDIO_FLAGS_GET(audio_st);
    float slowmotion_ratio         = 1.0f;
+
+   CORE_INSTANCE_PROBE("audio_float", NULL, slot);
 
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
       return frames;
@@ -9499,6 +9596,26 @@ size_t audio_driver_sample_batch_float(const float *data, size_t frames)
 
    return frames;
 }
+
+size_t audio_driver_sample_batch_float(const float *data, size_t frames)
+{
+   return audio_driver_sample_batch_float_inst(CORE_INSTANCE_MAIN_SLOT, data,
+         frames);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static size_t audio_driver_sample_batch_float_shadow(const float *data,
+      size_t frames)
+{
+   return audio_driver_sample_batch_float_inst(CORE_INSTANCE_SHADOW_SLOT,
+         data, frames);
+}
+#endif
+
+const retro_audio_sample_batch_float_t
+audio_driver_sample_batch_float_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(audio_driver_sample_batch_float,
+         audio_driver_sample_batch_float_shadow);
 
 #ifdef HAVE_REWIND
 void audio_driver_sample_rewind(int16_t left, int16_t right)

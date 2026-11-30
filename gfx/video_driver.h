@@ -3296,6 +3296,9 @@ void video_driver_free_internal(void);
  * Returns: pointer to hardware framebuffer object, otherwise 0.
  **/
 uintptr_t video_driver_get_current_framebuffer(void);
+/* By instance slot (core_instance.h); slot 0's is the function itself. */
+extern const retro_hw_get_current_framebuffer_t
+   video_driver_get_current_framebuffer_slot[];
 
 retro_proc_address_t video_driver_get_proc_address(const char *sym);
 
@@ -3346,6 +3349,8 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
  **/
 void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch);
+/* By instance slot (core_instance.h); slot 0's is the function itself. */
+extern const retro_video_refresh_t video_driver_frame_slot[];
 
 /**
  * video_driver_ff_frameskip_decide:

@@ -178,6 +178,7 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 #include "../list_special.h"
 #include "../performance_counters.h"
 #include "../retroarch.h"
+#include "../core_instance.h"
 #include "../verbosity.h"
 #include "../command.h"
 #include "../configuration.h"
@@ -3724,14 +3725,33 @@ bool video_context_driver_set(const gfx_ctx_driver_t *data)
    return true;
 }
 
-uintptr_t video_driver_get_current_framebuffer(void)
+static uintptr_t video_driver_get_current_framebuffer_inst(unsigned slot)
 {
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
+   CORE_INSTANCE_PROBE("framebuffer", NULL, slot);
    if (poke && poke->get_current_framebuffer)
       return poke->get_current_framebuffer(video_st->data);
    return 0;
 }
+
+uintptr_t video_driver_get_current_framebuffer(void)
+{
+   return video_driver_get_current_framebuffer_inst(CORE_INSTANCE_MAIN_SLOT);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static uintptr_t video_driver_get_current_framebuffer_shadow(void)
+{
+   return video_driver_get_current_framebuffer_inst(
+         CORE_INSTANCE_SHADOW_SLOT);
+}
+#endif
+
+const retro_hw_get_current_framebuffer_t
+video_driver_get_current_framebuffer_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(video_driver_get_current_framebuffer,
+         video_driver_get_current_framebuffer_shadow);
 
 retro_proc_address_t video_driver_get_proc_address(const char *sym)
 {
@@ -10611,8 +10631,7 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 }
 
-void video_driver_frame(const void *data, unsigned width,
-      unsigned height, size_t pitch)
+static void video_driver_frame_inst(unsigned slot, const void *data, unsigned width, unsigned height, size_t pitch)
 {
    char status_text[256];
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
@@ -10661,6 +10680,8 @@ void video_driver_frame(const void *data, unsigned width,
    bool widgets_active            = p_dispwidget->active;
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
+
+   CORE_INSTANCE_PROBE("video", NULL, slot);
 
    /* Per-frame catch-all publish of the viewport-parameter snapshot
     * (main thread; plain settings toggles land within a frame, the
@@ -11590,6 +11611,25 @@ void video_driver_frame(const void *data, unsigned width,
       video_driver_scanline_after_frame(video_st,
             video_info.frame_time_target, runloop_st->core_run_time);
 }
+
+void video_driver_frame(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   video_driver_frame_inst(CORE_INSTANCE_MAIN_SLOT, data, width, height,
+         pitch);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void video_driver_frame_shadow(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   video_driver_frame_inst(CORE_INSTANCE_SHADOW_SLOT, data, width, height,
+         pitch);
+}
+#endif
+
+const retro_video_refresh_t video_driver_frame_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(video_driver_frame, video_driver_frame_shadow);
 
 static void video_driver_reinit_context(settings_t *settings, int flags)
 {

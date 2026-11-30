@@ -40,6 +40,8 @@ void led_driver_init(const char *led_driver);
 void led_driver_free(void);
 
 void led_driver_set_led(int led, int value);
+/* By instance slot (core_instance.h); slot 0's is the function itself. */
+extern const retro_set_led_state_t led_driver_set_led_slot[];
 
 /* Write the LED states a core's calls left this frame. Main thread,
  * once the core has run. */

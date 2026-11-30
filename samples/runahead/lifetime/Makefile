@@ -23,8 +23,10 @@ CFLAGS += -O2 -g1 -std=gnu89 -Wall -Werror=declaration-after-statement \
           -I$(ROOT) -I$(ROOT)/deps -I$(ROOT)/libretro-common/include
 # The test includes all of runahead.c; the linker drops what it does not call.
 TEST_FLAGS := -DHAVE_RUNAHEAD -ffunction-sections -fdata-sections
+LINKED_SOURCES := $(ROOT)/core_instance.c
 ifeq ($(THREADS),1)
 TEST_FLAGS += -DHAVE_THREADS
+LINKED_SOURCES += $(ROOT)/libretro-common/rthreads/rthreads.c
 endif
 TEST_LDFLAGS := -Wl,--gc-sections
 ifneq ($(SANITIZER),)
@@ -37,8 +39,8 @@ all: $(TARGET) $(CORE)
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(TARGET): $(TEST_SOURCE) reference_core.c reference_core.h $(ROOT)/runahead.c $(ROOT)/runahead.h $(ROOT)/runloop.h $(ROOT)/core.h $(ROOT)/command.h $(ROOT)/libretro-common/include/libretro.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(TEST_FLAGS) "$(TEST_SOURCE)" reference_core.c -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $(CORE_LIBS)
+$(TARGET): $(TEST_SOURCE) reference_core.c reference_core.h $(ROOT)/runahead.c $(ROOT)/runahead.h $(ROOT)/runloop.h $(ROOT)/core.h $(ROOT)/command.h $(ROOT)/core_instance.h $(LINKED_SOURCES) $(ROOT)/libretro-common/include/libretro.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(TEST_FLAGS) "$(TEST_SOURCE)" reference_core.c $(LINKED_SOURCES) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $(CORE_LIBS)
 
 $(CORE): reference_core.c reference_core.h $(ROOT)/libretro-common/include/libretro.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SHARED) reference_core.c -o $@ $(LDFLAGS) $(CORE_LIBS)

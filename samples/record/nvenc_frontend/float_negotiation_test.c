@@ -8,10 +8,14 @@ static settings_t settings;
 audio_driver_state_t *audio_state_get_ptr(void) { return &audio; }
 settings_t *config_get_ptr(void) { return &settings; }
 void audio_driver_set_core_float(bool enabled) { audio.core_float = enabled; }
-size_t audio_driver_sample_batch_float(const float *data, size_t frames)
+static size_t audio_driver_sample_batch_float_stub(const float *data,
+      size_t frames)
 { (void)data; return frames; }
+const retro_audio_sample_batch_float_t audio_driver_sample_batch_float_slot[1] =
+   { audio_driver_sample_batch_float_stub };
 static bool query(unsigned cmd, void *data)
 {
+   unsigned slot = 0; /* the environment's: the asking instance */
    switch (cmd)
    {
 #include "float_fragment.c"

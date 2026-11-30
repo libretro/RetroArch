@@ -1251,6 +1251,17 @@ check "runahead: HAVE_DYLIB only"  "$RADEFS -DHAVE_DYLIB"               runahead
 check "runahead: HAVE_DYNAMIC"     "$RADEFS -DHAVE_DYNAMIC"             runahead.c
 check "runahead: both"             "$RADEFS -DHAVE_DYNAMIC -DHAVE_DYLIB" runahead.c
 
+echo "== core_instance: with and without run-ahead's shadow, and DEBUG =="
+# The slot tables hold one function a slot: two with a shadow, one
+# without; the probe compiles only under DEBUG.
+for ci_dbg in "" -DDEBUG; do
+   check "core_instance: shadow${ci_dbg:+, DEBUG}" \
+      "-DHAVE_RUNAHEAD -DHAVE_DYNAMIC $ci_dbg" core_instance.c led/led_driver.c
+   check "core_instance: no shadow${ci_dbg:+, DEBUG}" \
+      "-DHAVE_RUNAHEAD $ci_dbg" core_instance.c led/led_driver.c
+done
+check "core_instance: static" "" core_instance.c led/led_driver.c
+
 # The Metal driver, as Objective-C against stand-ins for the parts of the
 # macOS SDK it uses (tools/platform_stubs/metal). No runner here has the
 # SDK, so the Apple jobs used to be the first to compile it. A selector

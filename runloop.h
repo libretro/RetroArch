@@ -1016,6 +1016,9 @@ void runloop_path_fill_names(void);
  * be performed, otherwise false (0).
  **/
 bool runloop_environment_cb(unsigned cmd, void *data);
+/* For the instance in @slot (core_instance.h); runloop_environment_cb
+ * is slot 0's. */
+bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data);
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration,
@@ -1244,11 +1247,9 @@ void runloop_path_deinit_subsystem(void);
  * @return true on success, or false if symbols could not be loaded.
  **/
 bool runloop_init_libretro_symbols(
-      void *data,
       enum rarch_core_type type,
-      struct retro_core_t *current_core,
-      const char *lib_path,
-      void *_lib_handle_p);
+      struct retro_core_t *inst,
+      const char *lib_path);
 
 runloop_state_t *runloop_state_get_ptr(void);
 

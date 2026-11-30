@@ -17,11 +17,17 @@
 #
 # The functions, and why each is here:
 #   runloop_iterate            the frame's orchestration
-#   video_driver_frame         the frontend's hottest function by its
-#                              own comment; also the largest frame
+#   video_driver_frame_inst    video_driver_frame's body: the
+#                              frontend's hottest function by its own
+#                              comment; also the largest frame
 #   video_thread_frame         the handover, on the paced path
-#   audio_driver_sample_batch  called once per core frame, more with
-#                              per-sample cores
+#   audio_driver_sample_batch_inst
+#                              audio_driver_sample_batch's body: called
+#                              once per core frame, more with per-sample
+#                              cores
+#
+# GCC may emit a static body as a clone (foo.isra.0), which counts as
+# the function.
 set -eu
 
 cd "$(dirname "$0")/../../.."
@@ -42,7 +48,7 @@ measure() {
    # mawk has no strtonum(); the hex comes back as text and the shell
    # converts it.
    frame_hex=$(objdump -d --no-show-raw-insn "$o" 2>/dev/null | awk -v f="$fn" '
-      $0 ~ "<"f">:" { in_fn = 1; next }
+      $0 ~ "<"f"(\\.[a-z]+\\.[0-9]+)*>:" { in_fn = 1; next }
       in_fn && /^$/ { exit }
       in_fn && /sub +\$0x[0-9a-f]+,%rsp/ {
          match($0, /0x[0-9a-f]+/); print substr($0, RSTART + 2, RLENGTH - 2); exit }')
@@ -69,9 +75,9 @@ measure() {
 
 echo "== hot function budget =="
 measure "$obj/runloop.o"                      runloop_iterate
-measure "$obj/gfx/video_driver.o"             video_driver_frame
+measure "$obj/gfx/video_driver.o"             video_driver_frame_inst
 measure "$obj/gfx/video_thread_wrapper.o"     video_thread_frame
-measure "$obj/audio/audio_driver.o"           audio_driver_sample_batch
+measure "$obj/audio/audio_driver.o"           audio_driver_sample_batch_inst
 
 if [ "$fail" = 1 ]; then
    echo

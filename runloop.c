@@ -137,6 +137,7 @@ bool android_get_vfs_authorized_locations(
 
 #include "runtime_file.h"
 #include "runloop.h"
+#include "core_instance.h"
 #include "calendar_time.h"
 #include "camera/camera_driver.h"
 #include "location_driver.h"
@@ -374,37 +375,37 @@ static void runloop_game_ai_think_cb(void *userdata,
 #ifdef HAVE_DYNAMIC
 #define SYMBOL(x) do { \
    function_t func = dylib_proc(lib_handle_local, #x); \
-   memcpy(&current_core->x, &func, sizeof(func)); \
-   if (!current_core->x) { RARCH_ERR("Failed to load symbol: \"%s\"\n", #x); retroarch_fail(1, "runloop_init_libretro_symbols()"); } \
+   memcpy(&inst->x, &func, sizeof(func)); \
+   if (!inst->x) { RARCH_ERR("Failed to load symbol: \"%s\"\n", #x); retroarch_fail(1, "runloop_init_libretro_symbols()"); } \
 } while (0)
 #else
-#define SYMBOL(x) current_core->x = x
+#define SYMBOL(x) inst->x = x
 #endif
 
-#define SYMBOL_DUMMY(x) current_core->x = libretro_dummy_##x
+#define SYMBOL_DUMMY(x) inst->x = libretro_dummy_##x
 
 #ifdef HAVE_FFMPEG
-#define SYMBOL_FFMPEG(x) current_core->x = libretro_ffmpeg_##x
+#define SYMBOL_FFMPEG(x) inst->x = libretro_ffmpeg_##x
 #endif
 
 #ifdef HAVE_MPV
-#define SYMBOL_MPV(x) current_core->x = libretro_mpv_##x
+#define SYMBOL_MPV(x) inst->x = libretro_mpv_##x
 #endif
 
 #ifdef HAVE_WEBMPLAYER
-#define SYMBOL_MEDIA(x) current_core->x = libretro_media_##x
+#define SYMBOL_MEDIA(x) inst->x = libretro_media_##x
 #endif
 
 #ifdef HAVE_IMAGEVIEWER
-#define SYMBOL_IMAGEVIEWER(x) current_core->x = libretro_imageviewer_##x
+#define SYMBOL_IMAGEVIEWER(x) inst->x = libretro_imageviewer_##x
 #endif
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-#define SYMBOL_NETRETROPAD(x) current_core->x = libretro_netretropad_##x
+#define SYMBOL_NETRETROPAD(x) inst->x = libretro_netretropad_##x
 #endif
 
 #if defined(HAVE_VIDEOPROCESSOR)
-#define SYMBOL_VIDEOPROCESSOR(x) current_core->x = libretro_videoprocessor_##x
+#define SYMBOL_VIDEOPROCESSOR(x) inst->x = libretro_videoprocessor_##x
 #endif
 
 #define CORE_SYMBOLS(x) \
@@ -1636,12 +1637,12 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
    return true;
 }
 
-static void libretro_log_cb(
-      enum retro_log_level level,
-      const char *fmt, ...)
+static void libretro_log_inst(unsigned slot,
+      enum retro_log_level level, const char *fmt, va_list ap)
 {
-   va_list vp;
    unsigned libretro_log_level = config_get_ptr()->uints.libretro_log_level;
+
+   CORE_INSTANCE_PROBE("log", fmt, slot);
 
    if ((unsigned)level < libretro_log_level)
       return;
@@ -1649,32 +1650,53 @@ static void libretro_log_cb(
    if (!verbosity_is_enabled())
       return;
 
-   va_start(vp, fmt);
-
    switch (level)
    {
       case RETRO_LOG_DEBUG:
-         RARCH_LOG_V("[libretro DEBUG]", fmt, vp);
+         RARCH_LOG_V("[libretro DEBUG]", fmt, ap);
          break;
 
       case RETRO_LOG_INFO:
-         RARCH_LOG_OUTPUT_V("[libretro INFO]", fmt, vp);
+         RARCH_LOG_OUTPUT_V("[libretro INFO]", fmt, ap);
          break;
 
       case RETRO_LOG_WARN:
-         RARCH_WARN_V("[libretro WARN]", fmt, vp);
+         RARCH_WARN_V("[libretro WARN]", fmt, ap);
          break;
 
       case RETRO_LOG_ERROR:
-         RARCH_ERR_V("[libretro ERROR]", fmt, vp);
+         RARCH_ERR_V("[libretro ERROR]", fmt, ap);
          break;
 
       default:
          break;
    }
+}
 
+static void libretro_log_cb(
+      enum retro_log_level level,
+      const char *fmt, ...)
+{
+   va_list vp;
+   va_start(vp, fmt);
+   libretro_log_inst(CORE_INSTANCE_MAIN_SLOT, level, fmt, vp);
    va_end(vp);
 }
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void libretro_log_shadow(
+      enum retro_log_level level,
+      const char *fmt, ...)
+{
+   va_list vp;
+   va_start(vp, fmt);
+   libretro_log_inst(CORE_INSTANCE_SHADOW_SLOT, level, fmt, vp);
+   va_end(vp);
+}
+#endif
+
+static const retro_log_printf_t libretro_log_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(libretro_log_cb, libretro_log_shadow);
 
 static size_t mmap_add_bits_down(size_t n)
 {
@@ -2301,18 +2323,24 @@ static bool runloop_aspect_hint_changes_viewport(const settings_t *settings,
    return provided != (float)geom->base_width / geom->base_height;
 }
 
-bool runloop_environment_cb(unsigned cmd, void *data)
+bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
    runloop_state_t *runloop_st            = &runloop_state;
+   /* Every slot answers in instance 0: the shadow follows it. The
+    * callbacks handed out are the asking slot's. */
+   struct retro_core_t *inst              = &runloop_st->current_core;
+   core_option_manager_t **core_options   = core_instance_options(inst);
    settings_t         *settings;
    rarch_system_info_t *sys_info;
+
+   CORE_INSTANCE_PROBE("env", NULL, slot);
 
    if (runloop_st->flags & RUNLOOP_FLAG_IGNORE_ENVIRONMENT_CB)
       return false;
 
    settings  = config_get_ptr();
-   sys_info  = &runloop_st->system;
+   sys_info  = core_instance_system(inst);
 
    /* RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE gets called
     * by every core on every frame. Handle it first,
@@ -2320,8 +2348,8 @@ bool runloop_environment_cb(unsigned cmd, void *data)
     * (enormous) case statement */
    if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE)
    {
-      if (runloop_st->core_options)
-         *(bool*)data = runloop_st->core_options->updated;
+      if (*core_options)
+         *(bool*)data = (*core_options)->updated;
       else
          *(bool*)data = false;
 
@@ -2354,7 +2382,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
 
             var->value = NULL;
 
-            if (!runloop_st->core_options)
+            if (!*core_options)
             {
                RARCH_ERR("[Environ] GET_VARIABLE: %s - %s.\n",
                      var->key, "Not implemented");
@@ -2362,15 +2390,15 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             }
 
 #ifdef HAVE_RUNAHEAD
-            if (runloop_st->core_options->updated)
+            if ((*core_options)->updated)
                runloop_st->flags |= RUNLOOP_FLAG_HAS_VARIABLE_UPDATE;
 #endif
-            runloop_st->core_options->updated = false;
+            (*core_options)->updated = false;
 
-            if (core_option_manager_get_idx(runloop_st->core_options,
+            if (core_option_manager_get_idx(*core_options,
                   var->key, &opt_idx))
                var->value = core_option_manager_get_val(
-                     runloop_st->core_options, opt_idx);
+                     *core_options, opt_idx);
 
             if (!var->value)
             {
@@ -2381,7 +2409,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
 
             /* Log initial environment gets here and handle
              * runtime logging in 'core_option_manager.c' */
-            if (runloop_st->core_options->log)
+            if ((*core_options)->log)
                RARCH_DBG("[Environ] GET_VARIABLE: %s = \"%s\"\n",
                      var->key, var->value);
          }
@@ -2401,7 +2429,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                   || (!var->value || !*var->value))
                return false;
 
-            if (!runloop_st->core_options)
+            if (!*core_options)
             {
                RARCH_ERR("[Environ] SET_VARIABLE: %s - %s.\n",
                      var->key, "Not implemented");
@@ -2409,7 +2437,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             }
 
             /* Check whether key is valid */
-            if (!core_option_manager_get_idx(runloop_st->core_options,
+            if (!core_option_manager_get_idx(*core_options,
                   var->key, &opt_idx))
             {
                RARCH_ERR("[Environ] SET_VARIABLE: %s - %s.\n",
@@ -2418,7 +2446,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             }
 
             /* Check whether value is valid */
-            if (!core_option_manager_get_val_idx(runloop_st->core_options,
+            if (!core_option_manager_get_val_idx(*core_options,
                   opt_idx, var->value, &val_idx))
             {
                RARCH_ERR("[Environ] SET_VARIABLE: %s - %s: %s\n",
@@ -2428,8 +2456,8 @@ bool runloop_environment_cb(unsigned cmd, void *data)
 
             /* Update option value if core-requested value
              * is not currently set */
-            if (val_idx != runloop_st->core_options->opts[opt_idx].index)
-               core_option_manager_set_val(runloop_st->core_options,
+            if (val_idx != (*core_options)->opts[opt_idx].index)
+               core_option_manager_set_val(*core_options,
                      opt_idx, val_idx, true);
 
             RARCH_DBG("[Environ] SET_VARIABLE: %s = \"%s\"\n",
@@ -2444,16 +2472,16 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          {
             core_option_manager_t *new_vars = NULL;
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags           &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options     = NULL;
+               *core_options                = NULL;
             }
 
             if ((new_vars = runloop_init_core_variables(
@@ -2461,7 +2489,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                         !settings->bools.global_core_options,
                         settings->paths.path_core_options,
                         (const struct retro_variable *)data)))
-               runloop_st->core_options     = new_vars;
+               *core_options                = new_vars;
          }
          break;
 
@@ -2475,16 +2503,16 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                   core_option_manager_convert_v1(
                         (const struct retro_core_option_definition*)data);
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2498,7 +2526,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options   = new_vars;
+                  *core_options = new_vars;
 
                /* Clean up */
                core_option_manager_free_converted(options_v2);
@@ -2516,16 +2544,16 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                   core_option_manager_convert_v1_intl(
                         (const struct retro_core_options_intl*)data);
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2539,7 +2567,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options = new_vars;
+                  *core_options = new_vars;
 
                /* Clean up */
                core_option_manager_free_converted(options_v2);
@@ -2557,16 +2585,16 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             bool categories_enabled                        =
                   settings->bools.core_option_category_enable;
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2579,7 +2607,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options = new_vars;
+                  *core_options = new_vars;
             }
 
             /* Return value does not indicate success.
@@ -2603,17 +2631,17 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             bool categories_enabled                  =
                   settings->bools.core_option_category_enable;
 
-            if (runloop_st->core_options)
+            if (*core_options)
             {
                runloop_deinit_core_options(
                      (runloop_st->flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE)
                      ? true : false,
                      path_get(RARCH_PATH_CORE_OPTIONS),
-                     runloop_st->core_options);
+                     *core_options);
                runloop_st->flags                &=
                   ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
                   | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
-               runloop_st->core_options          = NULL;
+               *core_options                     = NULL;
             }
 
             if (options_v2)
@@ -2627,7 +2655,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                      options_v2);
 
                if (new_vars)
-                  runloop_st->core_options = new_vars;
+                  *core_options = new_vars;
 
                /* Clean up */
                core_option_manager_free_converted(options_v2);
@@ -2646,14 +2674,14 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             const struct retro_core_option_display *core_options_display =
                   (const struct retro_core_option_display *)data;
 
-            if (runloop_st->core_options && core_options_display)
+            if (*core_options && core_options_display)
             {
-               if (runloop_st->core_options->log)
+               if ((*core_options)->log)
                   RARCH_DBG("[Environ] SET_CORE_OPTIONS_DISPLAY: %s = %s\n",
                         core_options_display->key,
                         core_options_display->visible ? "visible" : "hidden");
                core_option_manager_set_display(
-                     runloop_st->core_options,
+                     *core_options,
                      core_options_display->key,
                      core_options_display->visible);
             }
@@ -2672,10 +2700,10 @@ bool runloop_environment_cb(unsigned cmd, void *data)
 
             if (   update_display_callback
                 && update_display_callback->callback)
-               runloop_st->core_options_callback.update_display =
+               core_instance_options_update_display(inst)->update_display =
                      update_display_callback->callback;
             else
-               runloop_st->core_options_callback.update_display = NULL;
+               core_instance_options_update_display(inst)->update_display = NULL;
          }
          break;
 
@@ -3198,7 +3226,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                }
             }
 
-            runloop_st->current_core.flags |=
+            inst->flags |=
                RETRO_CORE_FLAG_HAS_SET_INPUT_DESCRIPTORS;
          }
          break;
@@ -3211,7 +3239,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          const struct retro_keyboard_callback *info =
             (const struct retro_keyboard_callback*)data;
          retro_keyboard_event_t *frontend_key_event = &runloop_st->frontend_key_event;
-         retro_keyboard_event_t *key_event          = &runloop_st->key_event;
+         retro_keyboard_event_t *key_event          = core_instance_key_event(inst);
 
          RARCH_LOG("[Environ] SET_KEYBOARD_CALLBACK.\n");
 
@@ -3361,7 +3389,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          }
 #endif
 
-         cb->get_current_framebuffer = video_driver_get_current_framebuffer;
+         cb->get_current_framebuffer = video_driver_get_current_framebuffer_slot[slot];
          cb->get_proc_address        = video_driver_get_proc_address;
 
          /* Old ABI. Don't copy garbage. */
@@ -3391,7 +3419,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          bool state = *(const bool*)data;
          RARCH_LOG("[Environ] SET_SUPPORT_NO_GAME: %s.\n", state ? "yes" : "no");
 
-         runloop_st->system.load_no_content = state;
+         sys_info->load_no_content = state;
          if (state)
             content_set_does_not_need_content();
          else
@@ -3446,7 +3474,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
             return false;
 #endif
-         runloop_st->frame_time = *info;
+         *core_instance_frame_time(inst) = *info;
          break;
       }
 
@@ -3458,9 +3486,9 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          RARCH_LOG("[Environ] SET_AUDIO_BUFFER_STATUS_CALLBACK.\n");
 
          if (info)
-            runloop_st->audio_buffer_status.callback = info->callback;
+            core_instance_audio_buffer_status(inst)->callback = info->callback;
          else
-            runloop_st->audio_buffer_status.callback = NULL;
+            core_instance_audio_buffer_status(inst)->callback = NULL;
 
          break;
       }
@@ -3528,7 +3556,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
             (struct retro_rumble_interface*)data;
 
          RARCH_LOG("[Environ] GET_RUMBLE_INTERFACE.\n");
-         iface->set_rumble_state = input_set_rumble_state;
+         iface->set_rumble_state = input_set_rumble_state_slot[slot];
          break;
       }
 
@@ -3559,8 +3587,8 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          if (!input_sensors_enable)
             return false;
 
-         iface->set_sensor_state = input_core_set_sensor_state;
-         iface->get_sensor_input = input_core_get_sensor_state;
+         iface->set_sensor_state = input_core_set_sensor_state_slot[slot];
+         iface->get_sensor_input = input_core_get_sensor_state_slot[slot];
          break;
       }
       case RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE:
@@ -3639,7 +3667,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          struct retro_log_callback *cb = (struct retro_log_callback*)data;
 
          RARCH_LOG("[Environ] GET_LOG_INTERFACE.\n");
-         cb->log = libretro_log_cb;
+         cb->log = libretro_log_slot[slot];
          break;
       }
 
@@ -3883,7 +3911,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
                   i <= SUBSYSTEM_MAX_SUBSYSTEMS
                   ? (unsigned)i
                   : SUBSYSTEM_MAX_SUBSYSTEMS;
-            runloop_st->current_core.flags          |=
+            inst->flags                             |=
                   RETRO_CORE_FLAG_HAS_SET_SUBSYSTEMS;
          }
          break;
@@ -4164,7 +4192,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          uint64_t *quirks = (uint64_t *) data;
 
          RARCH_LOG("[Environ] SET_SERIALIZATION_QUIRKS.\n");
-         runloop_st->current_core.serialization_quirks_v = *quirks;
+         inst->serialization_quirks_v = *quirks;
          break;
       }
 
@@ -4266,7 +4294,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          struct retro_led_interface *ledintf = (struct retro_led_interface *)data;
 
          if (ledintf)
-            ledintf->set_led_state = led_driver_set_led;
+            ledintf->set_led_state = led_driver_set_led_slot[slot];
 
          RARCH_LOG("[Environ] GET_LED_INTERFACE.\n");
          break;
@@ -4861,7 +4889,7 @@ bool runloop_environment_cb(unsigned cmd, void *data)
           * core-packet audio interception (audio_sample_batch_net), which
           * swaps the int16 batch callback the float core no longer uses;
           * that path remains int16-only. */
-         cb->batch = audio_driver_sample_batch_float;
+         cb->batch = audio_driver_sample_batch_float_slot[slot];
          audio_driver_set_core_float(true);
          break;
       }
@@ -4878,9 +4906,9 @@ bool runloop_environment_cb(unsigned cmd, void *data)
           * here when it was granted. Both fold to the stereo pipeline;
           * the device's layout is the upmix's affair, as for a stereo
           * core. */
-         cb->batch_int16 = audio_driver_sample_batch_multi_int16;
+         cb->batch_int16 = audio_driver_sample_batch_multi_int16_slot[slot];
          cb->batch_float = audio_state_get_ptr()->core_float
-               ? audio_driver_sample_batch_multi_float : NULL;
+               ? audio_driver_sample_batch_multi_float_slot[slot] : NULL;
          audio_driver_set_core_multi(true);
          break;
       }
@@ -5055,6 +5083,11 @@ bool runloop_environment_cb(unsigned cmd, void *data)
    }
 
    return true;
+}
+
+bool runloop_environment_cb(unsigned cmd, void *data)
+{
+   return runloop_environment_inst(CORE_INSTANCE_MAIN_SLOT, cmd, data);
 }
 
 #ifdef HAVE_DYNAMIC
@@ -5495,16 +5528,14 @@ bool libretro_get_system_info(
 }
 
 bool runloop_init_libretro_symbols(
-      void *data,
       enum rarch_core_type type,
-      struct retro_core_t *current_core,
-      const char *lib_path,
-      void *_lib_handle_p)
+      struct retro_core_t *inst,
+      const char *lib_path)
 {
 #ifdef HAVE_DYNAMIC
    /* the library handle for use with the SYMBOL macro */
    dylib_t lib_handle_local;
-   runloop_state_t *runloop_st = (runloop_state_t*)data;
+   dylib_t *lib_handle_p = core_instance_lib_handle(inst);
 #endif
 
    switch (type)
@@ -5513,8 +5544,7 @@ bool runloop_init_libretro_symbols(
          {
 #ifdef HAVE_DYNAMIC
 #ifdef HAVE_RUNAHEAD
-            dylib_t *lib_handle_p = (dylib_t*)_lib_handle_p;
-            if (!lib_path || !lib_handle_p)
+            if (!core_instance_parent(inst))
 #endif
             {
                const char *path = path_get(RARCH_PATH_CORE);
@@ -5529,7 +5559,7 @@ bool runloop_init_libretro_symbols(
                RARCH_LOG("[Core] Loading dynamic libretro core from: \"%s\".\n",
                      path);
 
-               if (!(runloop_st->lib_handle = load_dynamic_core(
+               if (!(*lib_handle_p = load_dynamic_core(
                            path,
                            path_get_ptr(RARCH_PATH_CORE),
                            path_get_realsize(RARCH_PATH_CORE)
@@ -5550,7 +5580,7 @@ bool runloop_init_libretro_symbols(
                         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
                   return false;
                }
-               lib_handle_local = runloop_st->lib_handle;
+               lib_handle_local = *lib_handle_p;
             }
 #ifdef HAVE_RUNAHEAD
             else
@@ -5750,7 +5780,7 @@ void runloop_state_free(runloop_state_t *runloop_st)
  * unbinds all libretro callback symbols.
  **/
 static void uninit_libretro_symbols(
-      struct retro_core_t *current_core)
+      struct retro_core_t *inst)
 {
    runloop_state_t *runloop_st      = &runloop_state;
    input_driver_state_t *input_st   = input_state_get_ptr();
@@ -5758,9 +5788,10 @@ static void uninit_libretro_symbols(
    camera_driver_state_t *camera_st = camera_state_get_ptr();
    location_driver_state_t *loc_st  = location_state_get_ptr();
 #ifdef HAVE_DYNAMIC
-   dylib_t lib_handle_local         = runloop_st->lib_handle;
+   dylib_t *lib_handle_p            = core_instance_lib_handle(inst);
+   dylib_t lib_handle_local         = *lib_handle_p;
 
-   runloop_st->lib_handle           = NULL;
+   *lib_handle_p                    = NULL;
 #endif
 
    /* Clear the callback pointers BEFORE the core library is unmapped.
@@ -5772,7 +5803,7 @@ static void uninit_libretro_symbols(
     * save files via core_get_system_info() - would pass the non-NULL
     * pointer check and then jump into unmapped memory. Zeroing first
     * degrades that race to a benign NULL check instead of a SIGSEGV. */
-   memset(current_core, 0, sizeof(struct retro_core_t));
+   memset(inst, 0, sizeof(struct retro_core_t));
 
 #ifdef HAVE_DYNAMIC
    if (lib_handle_local)
@@ -6898,6 +6929,7 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
 static int16_t core_input_state_cb(unsigned port,
       unsigned device, unsigned idx, unsigned id)
 {
+   CORE_INSTANCE_PROBE("input_state", NULL, CORE_INSTANCE_MAIN_SLOT);
    if (     !(runloop_state.current_core.flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
    {
@@ -7023,7 +7055,8 @@ bool runloop_event_init_core(
    bool show_set_initial_disk_msg  = false;
    unsigned poll_type_behavior     = 0;
    float fastforward_ratio         = 0.0f;
-   rarch_system_info_t *sys_info   = &runloop_st->system;
+   rarch_system_info_t *sys_info   = core_instance_system(
+         &runloop_st->current_core);
 
    /* Init core info files */
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
@@ -7041,8 +7074,7 @@ bool runloop_event_init_core(
    }
 
    /* Load symbols */
-   if (!runloop_init_libretro_symbols(runloop_st,
-            type, &runloop_st->current_core, NULL, NULL))
+   if (!runloop_init_libretro_symbols(type, &runloop_st->current_core, NULL))
       return false;
 #ifdef HAVE_CORE_LOAD_CHECK
    /* A plain core's load tells the check itself */

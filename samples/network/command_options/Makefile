@@ -4,11 +4,13 @@ TARGET := command_options_test
 TEARDOWN_TARGET := command_teardown_test
 HARDCORE_TARGET := command_hardcore_test
 HARDCORE_SOURCES := command_hardcore_test.c $(ROOT)/input/input_driver.c \
+   $(ROOT)/core_instance.c \
    $(ROOT)/libretro-common/string/stdstring.c \
    $(ROOT)/libretro-common/encodings/encoding_utf.c \
    $(ROOT)/libretro-common/compat/compat_strl.c \
    $(ROOT)/libretro-common/features/features_cpu.c
 SOURCES := command_options_test.c $(ROOT)/command.c $(ROOT)/runloop.c \
+   $(ROOT)/core_instance.c \
    $(ROOT)/libretro-common/string/stdstring.c \
    $(ROOT)/libretro-common/compat/compat_strl.c \
    $(ROOT)/libretro-common/features/features_cpu.c
@@ -30,8 +32,8 @@ endif
 all: $(TARGET) $(TEARDOWN_TARGET) $(HARDCORE_TARGET)
 $(TARGET): $(SOURCES) $(ROOT)/runloop.h $(ROOT)/command.h
 	$(compiler) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS)
-$(TEARDOWN_TARGET): command_teardown_test.c $(ROOT)/input/input_driver.c $(ROOT)/input/input_driver.h
-	$(compiler) $(CFLAGS) command_teardown_test.c $(ROOT)/input/input_driver.c -o $@ $(LDFLAGS)
+$(TEARDOWN_TARGET): command_teardown_test.c $(ROOT)/input/input_driver.c $(ROOT)/core_instance.c $(ROOT)/input/input_driver.h
+	$(compiler) $(CFLAGS) command_teardown_test.c $(ROOT)/input/input_driver.c $(ROOT)/core_instance.c -o $@ $(LDFLAGS)
 $(HARDCORE_TARGET): $(HARDCORE_SOURCES) $(ROOT)/input/input_driver.h
 	$(compiler) $(CFLAGS) $(HARDCORE_SOURCES) -o $@ $(LDFLAGS)
 check: all

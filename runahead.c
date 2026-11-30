@@ -46,6 +46,7 @@
 #include "configuration.h"
 #include "content.h"
 #include "core.h"
+#include "core_instance.h"
 #include "dynamic.h"
 #include "driver.h"
 #include "audio/audio_driver.h"
@@ -59,6 +60,9 @@
 #ifdef HAVE_CORE_LOAD_CHECK
 #include "core_load_check.h"
 #include "core_load_file.h"
+#endif
+#ifdef ANDROID
+#include "frontend/drivers/platform_unix.h"
 #endif
 
 /* Video back on unless run-ahead found it off */
@@ -521,9 +525,11 @@ static void strcat_alloc(char **dst, const char *s)
 void runahead_secondary_core_destroy(void *data)
 {
    runloop_state_t *runloop_st      = (runloop_state_t*)data;
+   dylib_t *lib_handle_p            = core_instance_lib_handle(
+         &runloop_st->secondary_core);
 
    /* Nothing calls into the copy once it is closed */
-   runloop_st->secondary_key_event  = NULL;
+   *core_instance_key_event(&runloop_st->secondary_core) = NULL;
 
    /* Drop any unconsumed async copy result (deleting its temp
     * file) and tell an in-flight copy task to discard its result;
@@ -531,7 +537,7 @@ void runahead_secondary_core_destroy(void *data)
     * ever actually created. */
    runahead_copy_reset(true);
 
-   if (!runloop_st->secondary_lib_handle)
+   if (!*lib_handle_p)
       return;
 
    /* unload game from core */
@@ -544,8 +550,8 @@ void runahead_secondary_core_destroy(void *data)
       runloop_st->secondary_core.retro_deinit();
    memset(&runloop_st->secondary_core, 0, sizeof(struct retro_core_t));
 
-   dylib_close(runloop_st->secondary_lib_handle);
-   runloop_st->secondary_lib_handle = NULL;
+   dylib_close(*lib_handle_p);
+   *lib_handle_p                    = NULL;
    /* Delete the on-disk copy of the secondary core and free the
     * path string. The NULL check guards both: filestream_delete
     * is currently NULL-safe but the explicit guard here also
@@ -704,6 +710,9 @@ static bool runahead_copy_task_pending   = false;
 typedef struct runahead_copy_handle
 {
    char *src_path;
+#ifdef ANDROID
+   char *read_path;  /* the file the copy reads: src_path, resolved */
+#endif
    char *dir_libretro;
    char *out_path;   /* produced temp file on success */
    /* In-flight VFS copy, advanced one window's worth per handler
@@ -851,10 +860,25 @@ static void runahead_copy_task_begin(runahead_copy_handle_t *h)
    char tmp_path[PATH_MAX_LENGTH];
    char *tmpdir          = NULL;
    char *dst             = NULL;
+   const char *src       = h->src_path;
    const char *core_base = path_basename_nocompression(h->src_path);
 
    h->started = true;
    h->failed  = true;
+
+#ifdef ANDROID
+   /* Read from where the check resolves the core, as its open did: its
+    * path may lead elsewhere by now. The copy keeps the path's name. */
+   if (!android_core_path_resolve(h->src_path, tmp_path, sizeof(tmp_path)))
+   {
+      RARCH_WARN("[Run-Ahead] Not copying \"%s\": not found in the app's own folders.\n",
+            h->src_path);
+      return;
+   }
+   if (!(h->read_path = strdup(tmp_path)))
+      return;
+   src = h->read_path;
+#endif
 
    if (     !core_base || !*core_base
          || !(tmpdir = get_tmpdir_alloc(h->dir_libretro)))
@@ -869,7 +893,7 @@ static void runahead_copy_task_begin(runahead_copy_handle_t *h)
       strcat_alloc(&dst, PATH_DEFAULT_SLASH());
       strcat_alloc(&dst, core_base);
 
-      if ((h->copy = filestream_copy_begin(h->src_path, dst,
+      if ((h->copy = filestream_copy_begin(src, dst,
                   RETRO_VFS_COPY_OVERWRITE)))
       {
          h->copy_dst = dst;
@@ -879,7 +903,7 @@ static void runahead_copy_task_begin(runahead_copy_handle_t *h)
       /* Basename taken (another instance is running this core):
        * fall back to a random name under the same directory. */
       else if ((h->copy = copy_begin_with_random_name(&dst, tmp_path,
-                  h->src_path)))
+                  src)))
       {
          h->copy_dst = dst;
          dst         = NULL;
@@ -1006,8 +1030,13 @@ static void runahead_copy_task_handler(retro_task_t *task)
 #ifdef HAVE_CORE_LOAD_CHECK
       if (h->check)
       {
+#ifdef ANDROID
+         const char *read_path = h->read_path;
+#else
+         const char *read_path = h->src_path;
+#endif
          /* Hashed over the next ticks, then loaded from the file hashed */
-         if ((h->match = core_load_match_new(h->out_path, h->src_path,
+         if ((h->match = core_load_match_new(h->out_path, read_path,
                      &h->src)))
             return;
          h->mismatch = true;
@@ -1105,6 +1134,10 @@ static void runahead_copy_task_free(retro_task_t *task)
          free(h->copy_dst);
       if (h->src_path)
          free(h->src_path);
+#ifdef ANDROID
+      if (h->read_path)
+         free(h->read_path);
+#endif
       if (h->dir_libretro)
          free(h->dir_libretro);
       if (h->out_path)
@@ -1313,7 +1346,8 @@ static bool runloop_environment_secondary_core_hook(
       return true;
    }
 
-   result                         = runloop_environment_cb(cmd, data);
+   result                         = runloop_environment_inst(
+         CORE_INSTANCE_SHADOW_SLOT, cmd, data);
 
    if (runloop_st->flags & RUNLOOP_FLAG_HAS_VARIABLE_UPDATE)
    {
@@ -1349,7 +1383,10 @@ static enum runahead_copy_status secondary_core_create(
    dylib_t copied_lib            = NULL;
    const enum rarch_core_type
       last_core_type             = runloop_st->last_core_type;
-   rarch_system_info_t *sys_info = &runloop_st->system;
+   rarch_system_info_t *sys_info = core_instance_system(
+         &runloop_st->secondary_core);
+   struct retro_callbacks *callbacks = core_instance_callbacks(
+         &runloop_st->secondary_core);
    uint8_t flags                 = content_get_flags();
 
    /* Between the cores of a content switch: the next core asks again */
@@ -1380,13 +1417,12 @@ static enum runahead_copy_status secondary_core_create(
    runloop_st->secondary_library_path = copied_path;
    /* Opened by the task; runloop_init_libretro_symbols takes it as
     * it is and opens the path itself only when this is NULL. */
-   runloop_st->secondary_lib_handle   = copied_lib;
+   *core_instance_lib_handle(&runloop_st->secondary_core) = copied_lib;
 
    /* Load Core */
-   if (!runloop_init_libretro_symbols(runloop_st,
-            CORE_TYPE_PLAIN, &runloop_st->secondary_core,
-            copied_path ? copied_path : path_get(RARCH_PATH_CORE),
-            &runloop_st->secondary_lib_handle))
+   if (!runloop_init_libretro_symbols(CORE_TYPE_PLAIN,
+            &runloop_st->secondary_core,
+            copied_path ? copied_path : path_get(RARCH_PATH_CORE)))
       goto error;
 
    runloop_st->secondary_core.flags |= RETRO_CORE_FLAG_SYMBOLS_INITED;
@@ -1429,19 +1465,25 @@ static enum runahead_copy_status secondary_core_create(
       goto error;
 
    /* It only ever runs a frame ahead on the input last polled */
-   core_set_default_callbacks(&runloop_st->secondary_callbacks);
-   runloop_st->secondary_callbacks.poll_cb  = secondary_core_input_poll_null;
-   runloop_st->secondary_callbacks.state_cb = input_state_get_last;
+   core_set_default_callbacks(callbacks);
+   callbacks->frame_cb        =
+      video_driver_frame_slot[CORE_INSTANCE_SHADOW_SLOT];
+   callbacks->sample_cb       =
+      audio_driver_sample_slot[CORE_INSTANCE_SHADOW_SLOT];
+   callbacks->sample_batch_cb =
+      audio_driver_sample_batch_slot[CORE_INSTANCE_SHADOW_SLOT];
+   callbacks->poll_cb  = secondary_core_input_poll_null;
+   callbacks->state_cb = input_state_get_last;
    runloop_st->secondary_core.retro_set_video_refresh(
-         runloop_st->secondary_callbacks.frame_cb);
+         callbacks->frame_cb);
    runloop_st->secondary_core.retro_set_audio_sample(
-         runloop_st->secondary_callbacks.sample_cb);
+         callbacks->sample_cb);
    runloop_st->secondary_core.retro_set_audio_sample_batch(
-         runloop_st->secondary_callbacks.sample_batch_cb);
+         callbacks->sample_batch_cb);
    runloop_st->secondary_core.retro_set_input_state(
-         runloop_st->secondary_callbacks.state_cb);
+         callbacks->state_cb);
    runloop_st->secondary_core.retro_set_input_poll(
-         runloop_st->secondary_callbacks.poll_cb);
+         callbacks->poll_cb);
 
    if (sys_info)
    {

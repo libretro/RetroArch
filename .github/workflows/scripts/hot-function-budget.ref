@@ -4,6 +4,6 @@
 # Measured again under GCC 15 when ubuntu-latest moved to 26.04: from the same
 # source it emits 12-22% more code than GCC 13 did for three of these.
 runloop_iterate             8026  120
-video_driver_frame          8191  3992
+video_driver_frame_inst     8191  3992
 video_thread_frame          4825  200
-audio_driver_sample_batch    623  24
+audio_driver_sample_batch_inst 623  24

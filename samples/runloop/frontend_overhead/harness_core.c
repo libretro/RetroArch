@@ -13,13 +13,19 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include <libretro.h>
+
+#include "harness_core_entries.h"
 
 #define W 320
 #define H 240
 #define AUDIO_FRAMES 735
 
 static retro_video_refresh_t       video_cb;
+static retro_audio_sample_t        sample_cb;
 static retro_audio_sample_batch_t  audio_cb;
 static retro_input_poll_t          poll_cb;
 static retro_input_state_t         state_cb;
@@ -27,6 +33,88 @@ static retro_environment_t         environ_cb;
 static uint16_t frame[W * H];
 static int16_t  audio[AUDIO_FRAMES * 2];
 static unsigned runs;
+
+/* Logged first by each entry point in instance mode. */
+#define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
+const char *const harness_core_entry_fmt[HARNESS_ENTRY_COUNT] = {
+   HARNESS_CORE_ENTRIES(HARNESS_ENTRY_FMT)
+};
+#undef HARNESS_ENTRY_FMT
+static retro_log_printf_t entry_log;
+
+static void log_entry(enum harness_core_entry entry)
+{
+   if (entry_log)
+      entry_log(RETRO_LOG_DEBUG, harness_core_entry_fmt[entry]);
+}
+
+/* Callbacks the frontend calls outside the core's own entry points. */
+static void RETRO_CALLCONV entry_frame_time(retro_usec_t usec)
+{
+   (void)usec;
+   log_entry(HARNESS_ENTRY_frame_time);
+}
+
+static void RETRO_CALLCONV entry_audio_buffer_status(bool active,
+      unsigned occupancy, bool underrun_likely)
+{
+   (void)active;
+   (void)occupancy;
+   (void)underrun_likely;
+   log_entry(HARNESS_ENTRY_audio_buffer_status);
+}
+
+static bool RETRO_CALLCONV entry_options_update_display(void)
+{
+   log_entry(HARNESS_ENTRY_options_update_display);
+   return false;
+}
+
+static void RETRO_CALLCONV entry_keyboard(bool down, unsigned keycode,
+      uint32_t character, uint16_t key_modifiers)
+{
+   (void)down;
+   (void)keycode;
+   (void)character;
+   (void)key_modifiers;
+   log_entry(HARNESS_ENTRY_keyboard);
+}
+
+static unsigned RETRO_CALLCONV entry_disk_get_num_images(void)
+{
+   log_entry(HARNESS_ENTRY_disk_get_num_images);
+   return 1;
+}
+
+static unsigned RETRO_CALLCONV entry_disk_get_image_index(void)
+{
+   log_entry(HARNESS_ENTRY_disk_get_image_index);
+   return 0;
+}
+
+/* While set_state has the audio callback on, retro_run writes no
+ * audio, as a callback core does. The callback's first call after each
+ * enable writes one batch; later calls write nothing, so the audio
+ * thread waits between them instead of calling again at once. */
+static int audio_cb_enabled;
+static int audio_cb_fresh;
+static int audio_cb_wanted;
+
+static void RETRO_CALLCONV entry_audio_callback(void)
+{
+   if (!audio_cb_fresh)
+      return;
+   audio_cb_fresh = 0;
+   log_entry(HARNESS_ENTRY_audio_callback);
+   audio_cb(audio, AUDIO_FRAMES);
+}
+
+static void RETRO_CALLCONV entry_audio_set_state(bool enabled)
+{
+   log_entry(HARNESS_ENTRY_audio_set_state);
+   audio_cb_enabled = enabled;
+   audio_cb_fresh   = enabled;
+}
 
 /* The frames this instance has run, kept in its state so that an
  * instance given another's state carries on from that count. In
@@ -96,6 +184,10 @@ static unsigned      rumble_calls;
 static unsigned long rumble_made;
 static unsigned long rumble_true;
 
+/* asked for in instance mode */
+static struct retro_sensor_interface sensor;
+static struct retro_led_interface    led;
+
 void harness_core_rumble(unsigned calls)
 {
    rumble_calls = calls;
@@ -157,6 +249,11 @@ void harness_core_must_initialize(int on)
 
 void harness_core_no_states(int on) { no_states = on; }
 
+/* Asked for by the harness after its rewind steps: a core with an
+ * audio callback gets no rewind. Registered from inside retro_run, as a
+ * core calls its environment. */
+void harness_core_audio_callback(void) { audio_cb_wanted = 1; }
+
 /* What was measured since: frames, and nanoseconds in input_poll, in
  * each frame's first input_state call (which carries the poll when the
  * frontend polls late, its default), and in the other calls. */
@@ -183,21 +280,64 @@ void retro_set_environment(retro_environment_t cb)
    bool no_content = true;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
    environ_cb = cb;
+   if (getenv("HARNESS_CORE_INSTANCE"))
+   {
+      /* update-display is called only for a core with options */
+      static const struct retro_variable vars[] = {
+         { "harness_option", "Harness option; on|off" },
+         { NULL, NULL }
+      };
+      struct retro_core_options_update_display_callback update_display;
+      struct retro_log_callback log;
+      if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+         entry_log = log.log;
+      log_entry(HARNESS_ENTRY_set_environment);
+      update_display.callback = entry_options_update_display;
+      cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars);
+      cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
+            &update_display);
+   }
    cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_content);
    cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
 }
-void retro_set_video_refresh(retro_video_refresh_t cb)      { video_cb = cb; }
-void retro_set_audio_sample(retro_audio_sample_t cb)        { (void)cb; }
-void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_cb = cb; }
-void retro_set_input_poll(retro_input_poll_t cb)            { poll_cb = cb; }
-void retro_set_input_state(retro_input_state_t cb)          { state_cb = cb; }
+void retro_set_video_refresh(retro_video_refresh_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_video_refresh);
+   video_cb = cb;
+}
+void retro_set_audio_sample(retro_audio_sample_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_audio_sample);
+   sample_cb = cb;
+}
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_audio_sample_batch);
+   audio_cb = cb;
+}
+void retro_set_input_poll(retro_input_poll_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_input_poll);
+   poll_cb = cb;
+}
+void retro_set_input_state(retro_input_state_t cb)
+{
+   log_entry(HARNESS_ENTRY_set_input_state);
+   state_cb = cb;
+}
 void retro_init(void)
 {
+   log_entry(HARNESS_ENTRY_init);
    if (environ_cb)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
+   if (environ_cb && entry_log)
+   {
+      environ_cb(RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE, &sensor);
+      environ_cb(RETRO_ENVIRONMENT_GET_LED_INTERFACE, &led);
+   }
 }
-void retro_deinit(void) { }
+void retro_deinit(void) { log_entry(HARNESS_ENTRY_deinit); }
 
 /* For the lane that closes content with a remap in use: the first
  * port's buttons are described, as a core describes them. */
@@ -216,6 +356,7 @@ void harness_core_describe(void)
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info)
 {
+   log_entry(HARNESS_ENTRY_get_system_info);
    memset(info, 0, sizeof(*info));
    info->library_name     = "frontend_overhead_harness";
    info->library_version  = "1";
@@ -223,6 +364,7 @@ void retro_get_system_info(struct retro_system_info *info)
 }
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
+   log_entry(HARNESS_ENTRY_get_system_av_info);
    memset(info, 0, sizeof(*info));
    info->timing.fps            = 60.0;
    info->timing.sample_rate    = 44100.0;
@@ -240,6 +382,7 @@ static int      in_run;
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
+   log_entry(HARNESS_ENTRY_set_controller_port_device);
    if (port < 8)
       port_device[port] = device;
    port_device_calls++;
@@ -254,10 +397,11 @@ void harness_core_port_device(unsigned port, unsigned *device,
    *calls        = port_device_calls;
    *calls_in_run = port_device_calls_in_run;
 }
-void retro_reset(void) { }
+void retro_reset(void) { log_entry(HARNESS_ENTRY_reset); }
 
 void retro_run(void)
 {
+   log_entry(HARNESS_ENTRY_run);
    /* One pixel changes per frame so nothing upstream can treat the
     * frame as a duplicate. */
    frame[runs % (W * H)] ^= 0xffff;
@@ -356,8 +500,34 @@ void retro_run(void)
       if (in_probe)
          in_probe(3);
    }
+   if (audio_cb_wanted)
+   {
+      struct retro_audio_callback cb;
+      cb.callback     = entry_audio_callback;
+      cb.set_state    = entry_audio_set_state;
+      audio_cb_wanted = 0;
+      environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK, &cb);
+   }
+   /* for the instance lane's rumble, sensor and LED rows */
+   if (entry_log)
+   {
+      if (rumble.set_rumble_state)
+         rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 0);
+      if (sensor.set_sensor_state)
+         sensor.set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+      if (sensor.get_sensor_input)
+         sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
+      if (led.set_led_state)
+         led.set_led_state(0, 0);
+   }
    video_cb(frame, W, H, W * 2);
-   audio_cb(audio, AUDIO_FRAMES);
+   if (!audio_cb_enabled)
+   {
+      audio_cb(audio, AUDIO_FRAMES);
+      /* for the instance lane's single-sample rows */
+      if (entry_log)
+         sample_cb(0, 0);
+   }
    in_run = 0;
 }
 
@@ -365,20 +535,68 @@ void   harness_core_describe(void);
 /* the buttons are described at load, as a core describes them */
 bool   retro_load_game(const struct retro_game_info *game)
 {
+   log_entry(HARNESS_ENTRY_load_game);
    (void)game;
    harness_core_describe();
+   if (entry_log)
+   {
+      struct retro_frame_time_callback frame_time;
+      struct retro_audio_buffer_status_callback buffer_status;
+      struct retro_keyboard_callback keyboard;
+      struct retro_disk_control_ext_callback disk;
+      frame_time.callback    = entry_frame_time;
+      frame_time.reference   = 1000000 / 60;
+      buffer_status.callback = entry_audio_buffer_status;
+      keyboard.callback      = entry_keyboard;
+      memset(&disk, 0, sizeof(disk));
+      disk.get_num_images    = entry_disk_get_num_images;
+      disk.get_image_index   = entry_disk_get_image_index;
+      environ_cb(RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK, &frame_time);
+      environ_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK,
+            &buffer_status);
+      environ_cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &keyboard);
+      environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &disk);
+   }
    if (getenv("HARNESS_CORE_MUST_INITIALIZE"))
       harness_core_must_initialize(1);
    refuse_states = getenv("HARNESS_CORE_REFUSE_STATES") != NULL;
    return true;
 }
-void   retro_unload_game(void) { }
+#ifndef _WIN32
+/* A thread of the core's own logs through the callback it was handed:
+ * the instance lane's off-main log rows. */
+static void *log_thread(void *arg)
+{
+   (void)arg;
+   log_entry(HARNESS_ENTRY_log_thread);
+   return NULL;
+}
+#endif
+
+void   retro_unload_game(void)
+{
+#ifndef _WIN32
+   pthread_t thread;
+#endif
+   log_entry(HARNESS_ENTRY_unload_game);
+#ifndef _WIN32
+   if (     entry_log && getenv("HARNESS_CORE_LOG_THREAD")
+         && !pthread_create(&thread, NULL, log_thread, NULL))
+      pthread_join(thread, NULL);
+#endif
+}
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 bool   retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n) { (void)t; (void)i; (void)n; return false; }
-size_t retro_serialize_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
+static size_t state_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
+size_t retro_serialize_size(void)
+{
+   log_entry(HARNESS_ENTRY_serialize_size);
+   return state_size();
+}
 bool   retro_serialize(void *d, size_t n)
 {
-   if (no_states || n < retro_serialize_size() || (must_initialize && !runs))
+   log_entry(HARNESS_ENTRY_serialize);
+   if (no_states || n < state_size() || (must_initialize && !runs))
       return false;
    memcpy(d, frame, sizeof(frame));
    memcpy((uint8_t*)d + sizeof(frame), &frame_number, sizeof(frame_number));
@@ -386,13 +604,37 @@ bool   retro_serialize(void *d, size_t n)
 }
 bool   retro_unserialize(const void *d, size_t n)
 {
-   if (no_states || n < retro_serialize_size() || (must_initialize && !runs) || refuse_states)
+   log_entry(HARNESS_ENTRY_unserialize);
+   if (no_states || n < state_size() || (must_initialize && !runs) || refuse_states)
       return false;
    memcpy(frame, d, sizeof(frame));
    memcpy(&frame_number, (const uint8_t*)d + sizeof(frame), sizeof(frame_number));
    return true;
 }
-void   retro_cheat_reset(void) { }
-void   retro_cheat_set(unsigned i, bool e, const char *c) { (void)i; (void)e; (void)c; }
-void  *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
-size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
+void   retro_cheat_reset(void) { log_entry(HARNESS_ENTRY_cheat_reset); }
+void   retro_cheat_set(unsigned i, bool e, const char *c)
+{
+   log_entry(HARNESS_ENTRY_cheat_set);
+   (void)i; (void)e; (void)c;
+}
+void  *retro_get_memory_data(unsigned id)
+{
+   log_entry(HARNESS_ENTRY_get_memory_data);
+   (void)id;
+   return NULL;
+}
+size_t retro_get_memory_size(unsigned id)
+{
+   log_entry(HARNESS_ENTRY_get_memory_size);
+   (void)id;
+   return 0;
+}
+
+#if defined(__GNUC__)
+/* Runs in the dlclose that unmaps this image. */
+static void harness_core_unmapped(void) __attribute__((destructor));
+static void harness_core_unmapped(void)
+{
+   log_entry(HARNESS_ENTRY_destructor);
+}
+#endif

@@ -1615,6 +1615,9 @@ bool audio_driver_find_driver(const char *audio_drv,
  * Audio sample render callback function.
  **/
 void audio_driver_sample(int16_t left, int16_t right);
+/* Each core-facing entry by instance slot (core_instance.h); slot 0's
+ * is the entry itself. */
+extern const retro_audio_sample_t audio_driver_sample_slot[];
 
 /**
  * audio_driver_sample_batch:
@@ -1626,24 +1629,32 @@ void audio_driver_sample(int16_t left, int16_t right);
  * Returns: amount of frames sampled.
  **/
 size_t audio_driver_sample_batch(const int16_t *data, size_t frames);
+extern const retro_audio_sample_batch_t audio_driver_sample_batch_slot[];
 
 /**
  * audio_driver_sample_batch_float:
  *
- * Float counterpart of audio_driver_sample_batch(), handed to a core via
- * RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT. Samples are interleaved
+ * Float counterpart of audio_driver_sample_batch(). Samples are interleaved
  * stereo float normalized to [-1.0, 1.0].
  *
  * @return Number of frames processed.
  **/
 size_t audio_driver_sample_batch_float(const float *data, size_t frames);
+/* Handed to a core via RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT. */
+extern const retro_audio_sample_batch_float_t
+   audio_driver_sample_batch_float_slot[];
 
-/* The multi-channel batch entries handed to a core that negotiated
- * RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_MULTI: a frame of the
- * layout's channels, folded to stereo and passed to the classic
- * entry of the same sample format. 0 for a layout not taken. */
+/* The multi-channel batch entries: a frame of the layout's channels,
+ * folded to stereo and passed to the classic entry of the same sample
+ * format. 0 for a layout not taken. */
 size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames, unsigned channels, unsigned layout);
 size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames, unsigned channels, unsigned layout);
+/* Handed to a core that negotiated
+ * RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_MULTI. */
+extern const retro_audio_sample_batch_multi_int16_t
+   audio_driver_sample_batch_multi_int16_slot[];
+extern const retro_audio_sample_batch_multi_float_t
+   audio_driver_sample_batch_multi_float_slot[];
 
 #ifdef HAVE_REWIND
 /**
