@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
         command = compiler + flags + extra + [str(here / source), "-o", str(binary)]
         if source in ("worker_test.c", "calibrated_worker_test.c"):
             command += ["-DHAVE_THREADS",
-                        str(root / "record/record_mediacodec_worker.c"),
+                        "-DRECORD_MEDIACODEC_LINK_WORKER", str(here / "record_mediacodec_link.c"),
                         str(root / "record/record_audio_queue.c"),
                         str(root / "libretro-common/queues/retro_spsc.c")]
             if source == "worker_test.c":
@@ -86,17 +86,17 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
                         "-DRECORD_ANDROID_CAPTURE_LINK_OPS", str(here / "record_android_capture_link.c")]
         if source == "surface_test.c":
             command += ["-DUSE_SYSTEM_EGL", "-I" + str(root / "gfx/include/ANGLE"),
-                        str(root / "record/record_mediacodec_surface.c")]
+                        "-DRECORD_MEDIACODEC_LINK_SURFACE", str(here / "record_mediacodec_link.c")]
         if source == "file_edit_test.c":
             command += [str(root / "record/record_mediacodec_file.c"),
-                        str(root / "record/record_mediacodec_file_edit.c"),
+                        "-DRECORD_MEDIACODEC_LINK_FILE_EDIT", str(here / "record_mediacodec_link.c"),
                         str(root / "record/record_mp4_audio_edit.c")]
         if source in ("file_test.c", "file_edit_test.c") and os.name != "nt":
             command += ["-D_POSIX_C_SOURCE=200809L"]
         if source == "gpu_worker_test.c":
             command += ["-DHAVE_THREADS", "-DUSE_SYSTEM_EGL",
                         "-I" + str(root / "gfx/include/ANGLE"),
-                        str(root / "record/record_mediacodec_gpu_worker.c"),
+                        "-DRECORD_MEDIACODEC_LINK_GPU_WORKER", str(here / "record_mediacodec_link.c"),
                         str(root / "record/record_gpu_queue.c"),
                         str(root / "libretro-common/queues/retro_spsc.c")]
         if source == "draw_test.c":

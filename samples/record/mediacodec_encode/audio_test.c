@@ -245,7 +245,10 @@ function_t dylib_proc(dylib_t lib, const char *name)
    return NULL;
 }
 #define calloc test_allocate
-#include "../../../record/record_mediacodec_encoder.c"
+#define RECORD_MEDIACODEC_ONLY
+#define RECORD_MEDIACODEC_WITH_ENCODER
+#include "../../../record/record_mediacodec.c"
+#undef RECORD_MEDIACODEC_WITH_ENCODER
 #undef calloc
 static void balanced(void)
 {

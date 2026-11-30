@@ -106,15 +106,16 @@ jobs:
           set -eu
           bin="$MEDIA_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           unity="$RUNNER_TEMP/android-record-unity.c"
-          # The unity takes record_android_capture.c's images, submit, GL and
-          # draw pieces, as it took those files before they were joined.
+          # The unity takes the pieces of record_android_capture.c and
+          # record_mediacodec.c it took as files before they were joined.
           printf '%s\n' '#define RECORD_ANDROID_CAPTURE_ONLY' '#define RECORD_ANDROID_CAPTURE_WITH_IMAGES' \
             '#define RECORD_ANDROID_CAPTURE_WITH_SUBMIT' '#define RECORD_ANDROID_CAPTURE_WITH_GL' \
-            '#define RECORD_ANDROID_CAPTURE_WITH_DRAW' > "$unity"
-          for source in gfx/common/mediacodec_inventory.c record/record_mediacodec_encoder.c \
-              record/record_mux_mediacodec.c record/record_mediacodec_worker.c \
-              record/record_mediacodec_surface.c record/record_android_capture.c \
-              record/record_mediacodec_gpu_worker.c \
+            '#define RECORD_ANDROID_CAPTURE_WITH_DRAW' \
+            '#define RECORD_MEDIACODEC_ONLY' '#define RECORD_MEDIACODEC_WITH_ENCODER' \
+            '#define RECORD_MEDIACODEC_WITH_WORKER' '#define RECORD_MEDIACODEC_WITH_SURFACE' \
+            '#define RECORD_MEDIACODEC_WITH_GPU_WORKER' > "$unity"
+          for source in gfx/common/mediacodec_inventory.c record/record_mediacodec.c \
+              record/record_mux_mediacodec.c record/record_android_capture.c \
               record/record_mediacodec_file.c record/record_gpu_queue.c \
               record/record_audio_queue.c libretro-common/queues/retro_spsc.c; do
             printf '#include "%s/%s"\n' "$PWD" "$source" >> "$unity"
