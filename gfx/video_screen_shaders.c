@@ -61,8 +61,9 @@ static void video_screen_shaders_fill(video_screen_shaders_t *store,
       video_screen_shaders_slot_t *slot)
 {
    strlcpy(slot->path, store->scratch, sizeof(slot->path));
-   slot->type   = video_shader_parse_type(slot->path);
    slot->gen    = ++store->next_gen;
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   slot->type   = video_shader_parse_type(slot->path);
    slot->preset = (struct video_shader*)calloc(1, sizeof(*slot->preset));
    if (     !slot->preset
          || !video_shader_load_preset_unwatched(slot->path, slot->preset)
@@ -72,6 +73,9 @@ static void video_screen_shaders_fill(video_screen_shaders_t *store,
       slot->preset = NULL;
       slot->failed = true;
    }
+#else
+   slot->failed = true;
+#endif
 }
 
 unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
