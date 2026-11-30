@@ -300,12 +300,15 @@ SYMBOL_MAP := -Wl,-Map=output.map
 # Windows caps a command line at 32767 characters, which the object list
 # outgrew: it goes to the linker as a response file, written by make
 # itself rather than through a shell. $(file) is GNU make 4.0 and later;
-# an older make (macOS ships 3.81) keeps the plain command line.
+# an older make (macOS ships 3.81) keeps the plain command line, and
+# so does make -n: the sample harnesses rebuild the link from its
+# printed object list.
+LINK_DRY_RUN = $(findstring n,$(firstword -$(MAKEFLAGS)))
 ifeq ($(filter 1.% 2.% 3.%,$(MAKE_VERSION)),)
 $(TARGET): $(RARCH_OBJ)
 	@$(if $(Q), $(shell echo echo LD $@),)
-	$(file >$@.objs,$(RARCH_OBJ))
-	$(Q)$(LINK) -o $@ @$@.objs $(LIBS) $(LDFLAGS) $(LIBRARY_DIRS)
+	$(if $(LINK_DRY_RUN),,$(file >$@.objs,$(RARCH_OBJ)))
+	$(Q)$(LINK) -o $@ $(if $(LINK_DRY_RUN),$(RARCH_OBJ),@$@.objs) $(LIBS) $(LDFLAGS) $(LIBRARY_DIRS)
 else
 $(TARGET): $(RARCH_OBJ)
 	@$(if $(Q), $(shell echo echo LD $@),)
