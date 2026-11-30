@@ -1,10 +1,7 @@
 TARGET := subtitle_srt_test
 ROOT := ../../..
 SUBTITLE_SOURCES := $(ROOT)/formats/subtitle/rsubtitle_srt.c \
-                    $(ROOT)/formats/subtitle/rsubtitle_vtt.c \
-                    $(ROOT)/formats/subtitle/rsubtitle_vtt_css.c \
-                    $(ROOT)/formats/subtitle/rsubtitle_vtt_css_tree.c \
-                    $(ROOT)/formats/subtitle/rsubtitle_vtt_selector.c
+                    $(ROOT)/formats/subtitle/rsubtitle_vtt.c
 HEADERS := $(ROOT)/include/formats/rsubtitle_srt.h \
            $(ROOT)/include/formats/rsubtitle_vtt.h \
            $(ROOT)/formats/subtitle/rsubtitle_vtt_internal.h \
@@ -27,8 +24,8 @@ subtitle_language_registry_test: subtitle_language_registry_test.c $(SUBTITLE_SO
 subtitle_selector_test: subtitle_selector_test.c $(SUBTITLE_SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) subtitle_selector_test.c $(SUBTITLE_SOURCES) -o $@ $(LDFLAGS)
 
-subtitle_css_test: subtitle_css_test.c $(ROOT)/formats/subtitle/rsubtitle_vtt_css.c $(ROOT)/formats/subtitle/rsubtitle_vtt_css_tree.c $(HEADERS)
-	$(CC) $(CFLAGS) subtitle_css_test.c $(ROOT)/formats/subtitle/rsubtitle_vtt_css.c $(ROOT)/formats/subtitle/rsubtitle_vtt_css_tree.c -o $@ $(LDFLAGS)
+subtitle_css_test: subtitle_css_test.c $(SUBTITLE_SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) subtitle_css_test.c $(SUBTITLE_SOURCES) -o $@ $(LDFLAGS)
 
 subtitle_cues_test: subtitle_cues_test.c $(SUBTITLE_SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) subtitle_cues_test.c $(SUBTITLE_SOURCES) -o $@ $(LDFLAGS)
@@ -39,7 +36,7 @@ subtitle_vtt_test: subtitle_vtt_test.c $(SUBTITLE_SOURCES) $(HEADERS)
 $(TARGET): $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS)
 
-subtitle_srt_fault_test: subtitle_srt_fault_test.c $(SUBTITLE_SOURCES) $(ROOT)/formats/subtitle/rsubtitle_vtt_css.c $(HEADERS)
+subtitle_srt_fault_test: subtitle_srt_fault_test.c $(SUBTITLE_SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
 check: all

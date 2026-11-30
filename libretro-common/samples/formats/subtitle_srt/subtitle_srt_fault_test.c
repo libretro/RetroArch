@@ -70,9 +70,6 @@ static void fault_free(void *p)
 #define realloc fault_realloc
 #define free fault_free
 #include "../../../formats/subtitle/rsubtitle_vtt.c"
-#include "../../../formats/subtitle/rsubtitle_vtt_css.c"
-#include "../../../formats/subtitle/rsubtitle_vtt_css_tree.c"
-#include "../../../formats/subtitle/rsubtitle_vtt_selector.c"
 #include "../../../formats/subtitle/rsubtitle_srt.c"
 #undef malloc
 #undef calloc

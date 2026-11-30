@@ -7,8 +7,6 @@ THREADS ?= 1
 SOURCES := subtitle_load_test.c $(ROOT)/tasks/task_subtitle.c \
            $(ROOT)/tasks/task_nbio_slice.c \
            $(LRC)/formats/subtitle/rsubtitle_srt.c $(LRC)/formats/subtitle/rsubtitle_vtt.c \
-           $(LRC)/formats/subtitle/rsubtitle_vtt_css.c $(LRC)/formats/subtitle/rsubtitle_vtt_css_tree.c \
-           $(LRC)/formats/subtitle/rsubtitle_vtt_selector.c \
            $(LRC)/formats/mp4/rmp4.c $(LRC)/formats/webm/rwebm.c $(LRC)/formats/data_transfer.c $(LRC)/streams/data_transfer_file.c \
            $(LRC)/memmap/memmap.c \
            $(LRC)/queues/task_queue.c $(LRC)/rthreads/rthreads.c \
@@ -41,9 +39,10 @@ endif
 
 all: $(TARGET)
 
-$(call sample_objs,$(LRC)/formats/subtitle/rsubtitle_vtt_selector.o): \
+$(call sample_objs,$(LRC)/formats/subtitle/rsubtitle_vtt.o): \
    $(LRC)/formats/subtitle/rsubtitle_vtt_internal.h \
-   $(LRC)/formats/subtitle/rsubtitle_languages.h
+   $(LRC)/formats/subtitle/rsubtitle_languages.h \
+   $(LRC)/formats/subtitle/rsubtitle_entities.h
 
 $(call sample_objs,$(LRC)/streams/file_stream.o): CFLAGS += \
    -Dfilestream_read=subtitle_test_filestream_read_real \
