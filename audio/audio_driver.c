@@ -699,6 +699,90 @@ static void audio_binaural_process(audio_binaural_t *b, float *out, const float 
 #include "../midi_driver.h"
 #include "../verbosity.h"
 
+/* Used only here: declared static ahead of their uses. */
+/**
+ * audio_driver_core_silenced:
+ *
+ * True between the pause tail and the resume ramp, while the frontend has
+ * deliberately ended the core's audio. Lets a caller that would ramp out for
+ * its own reasons - a state load - leave an already-down stream alone rather
+ * than bring it back up on the way out.
+ **/
+static bool audio_driver_core_silenced(void);
+#ifdef HAVE_THREADS
+/* Main producer thread, without worker locks held. Prepare on an empty source
+ * ring with no pending device output; replacement starts a new DSP epoch.
+ * Prepared sessions are consumed by the audio callback. The caller supplies
+ * source-ordered controls; normal callbacks do not declare EOF.
+ * Failure preserves an existing session. Release explicitly cancels retained
+ * output/history. Both transactions park and restore the real wrapper.
+ * Empty-ring format renegotiation rebuilds the session; allocation failure
+ * releases it while preserving the new native ring format. */
+static bool audio_driver_pipeline_transport_prepare(unsigned rate, uint32_t search_channels);
+/* Prepare and seed current runloop tempo/cutoff in one parked transaction.
+ * Empty source/no pending device output required. Failure preserves the old
+ * transport and metadata; unsupported speed is rejected before allocation.
+ * Explicit startup API: does not register an automatic update caller. */
+static bool audio_driver_pipeline_transport_prepare_runloop(unsigned rate,
+      uint32_t search_channels, bool lowpass);
+/* Opt in to producer updates before the first publish of each frame.
+ * Unsupported speed cancels retained DSP/device output and returns to the
+ * legacy pipeline while retaining transport storage. Supported speed resumes
+ * after queued source and pending device output drain; no forced source drop
+ * or allocation on recovery. Metadata pressure drops that publish and retries
+ * at the next one. Same preparation preconditions. */
+static bool audio_driver_pipeline_transport_start_runloop(unsigned rate,
+      uint32_t search_channels, bool lowpass);
+/* Main source producer only, before publishing the affected audio. Tempo is
+ * source frames/output frame in Q16, 0.25..32 when active (ignored when inactive).
+ * cutoff is core-rate Hz, or zero to disable filtering. Preserve the current
+ * source layout; publish layout changes before this call at the same boundary.
+ * A missing session, invalid tempo or full queue returns false without changing
+ * the request. Retry before publishing affected audio. No mode activation. */
+static bool audio_driver_pipeline_transport_request(uint32_t tempo_q16,
+      bool active, bool reset, uint32_t cutoff);
+/* Same transaction, with optional speed-linked low-pass coloration.
+ * The cutoff uses the prepared core rate and requested Q16 speed; unity
+ * and slow motion are dry. Filtering is independent of active (WSOLA).
+ * On failure retry before publishing source. */
+static bool audio_driver_pipeline_transport_request_speed(uint32_t tempo_q16,
+      bool active, bool reset, bool lowpass);
+/* Consumer thread, or main thread with the wrapper parked; no worker locks
+ * held. Cancel owned transport/device output and reset DSP history, skipping
+ * exactly frames of queued native source. Zero preserves queued source.
+ * Invalid/oversized requests leave state untouched. Notify the producer when
+ * source space is released. This does not acknowledge a device underrun. */
+static bool audio_driver_pipeline_transport_discard(size_t frames);
+#endif
+/**
+ * audio_driver_state_lock:
+ * audio_driver_state_unlock:
+ *
+ * Brackets a pass over the DSP filter, the record tap and the device;
+ * a mutex only where the atomics have no pointer operations. Cheap and
+ * safe to call before the audio driver is up.
+ **/
+static void audio_driver_state_lock(void);
+static void audio_driver_state_unlock(void);
+#ifdef HAVE_AUDIOMIXER
+/* Main thread, once a frame: settles the plays the mix has finished. */
+static void audio_driver_mixer_reap(void);
+#endif
+/**
+ * audio_driver_sample_batch_float:
+ *
+ * Float counterpart of audio_driver_sample_batch(). Samples are interleaved
+ * stereo float normalized to [-1.0, 1.0].
+ *
+ * @return Number of frames processed.
+ **/
+static size_t audio_driver_sample_batch_float(const float *data, size_t frames);
+/* The multi-channel batch entries: a frame of the layout's channels,
+ * folded to stereo and passed to the classic entry of the same sample
+ * format. 0 for a layout not taken. */
+static size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames, unsigned channels, unsigned layout);
+static size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames, unsigned channels, unsigned layout);
+
 /* Largest number of int16 samples handed to audio_driver_flush() in one
  * call. The batch callback slices anything bigger into pieces of this
  * many samples, and the single-sample accumulator is the same size, so
@@ -1059,7 +1143,6 @@ static INLINE size_t audio_driver_dev_frame_bytes(const audio_driver_state_t *au
    return ch * ((AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_USE_FLOAT)
          ? sizeof(float) : sizeof(int16_t));
 }
-
 
 /**************************************/
 
@@ -5454,12 +5537,6 @@ const char *audio_driver_mixer_get_stream_name(unsigned i)
    return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE);
 }
 
-unsigned audio_driver_mixer_get_streams_playing(void)
-{
-   return (unsigned)retro_atomic_load_acquire_int(
-         &audio_driver_st.mixer_streams_playing);
-}
-
 #endif
 
 static bool audio_driver_multi_discrete(audio_driver_state_t *audio_st, unsigned layout);
@@ -6633,7 +6710,7 @@ static void audio_driver_pipeline_signal(audio_driver_state_t *audio_st)
  * claim()). Only a backend without pointer atomics makes the state
  * lock behind it a mutex.
  **/
-void audio_driver_state_lock(void)
+static void audio_driver_state_lock(void)
 {
 #if defined(HAVE_THREADS) && !defined(AUDIO_DRIVER_PASS_EPOCH)
    if (audio_driver_st.state_lock)
@@ -6647,7 +6724,7 @@ void audio_driver_state_lock(void)
 #endif
 }
 
-void audio_driver_state_unlock(void)
+static void audio_driver_state_unlock(void)
 {
 #ifdef AUDIO_DRIVER_PASS_EPOCH
    retro_atomic_fetch_add_int(&audio_driver_st.pass_seq, 1);
@@ -6872,7 +6949,7 @@ static unsigned audio_driver_pause_tail_period(
  * stops core_run() without setting it, so a core with its own audio thread
  * carries on after the tail, and a state load is not paused at all. Only
  * the core's own audio is gated; the menu filler and mixer share the flush. */
-bool audio_driver_core_silenced(void)
+static bool audio_driver_core_silenced(void)
 {
    return retro_atomic_load_acquire_int(
          &audio_driver_st.core_silenced) != 0;
@@ -8457,7 +8534,7 @@ static INLINE void audio_driver_pipeline_render(audio_driver_state_t *audio_st,
    audio_driver_state_unlock();
 }
 
-bool audio_driver_pipeline_transport_request_speed(uint32_t tempo_q16,
+static bool audio_driver_pipeline_transport_request_speed(uint32_t tempo_q16,
       bool active, bool reset, bool lowpass)
 {
    return audio_driver_pipeline_transport_request(tempo_q16, active, reset,
@@ -8587,7 +8664,7 @@ static bool audio_driver_pipeline_transport_publish(uint32_t tempo_q16,
    return result;
 }
 
-bool audio_driver_pipeline_transport_request(uint32_t tempo_q16,
+static bool audio_driver_pipeline_transport_request(uint32_t tempo_q16,
       bool active, bool reset, uint32_t cutoff)
 {
    return audio_driver_pipeline_transport_publish(tempo_q16, active, reset,
@@ -8612,7 +8689,7 @@ static bool audio_driver_transport_discard(size_t frames, bool draining)
    return true;
 }
 
-bool audio_driver_pipeline_transport_discard(size_t frames)
+static bool audio_driver_pipeline_transport_discard(size_t frames)
 {
    return audio_driver_transport_discard(frames, true);
 }
@@ -10142,7 +10219,7 @@ static size_t audio_driver_sample_batch_multi_float_inst(
    }
 }
 
-size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
+static size_t audio_driver_sample_batch_multi_int16(const int16_t *data, size_t frames,
       unsigned channels, unsigned layout)
 {
    return audio_driver_sample_batch_multi_int16_inst(CORE_INSTANCE_MAIN_SLOT,
@@ -10163,7 +10240,7 @@ audio_driver_sample_batch_multi_int16_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(audio_driver_sample_batch_multi_int16,
          audio_driver_sample_batch_multi_int16_shadow);
 
-size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
+static size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
       unsigned channels, unsigned layout)
 {
    return audio_driver_sample_batch_multi_float_inst(CORE_INSTANCE_MAIN_SLOT,
@@ -10314,7 +10391,7 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
    return frames;
 }
 
-size_t audio_driver_sample_batch_float(const float *data, size_t frames)
+static size_t audio_driver_sample_batch_float(const float *data, size_t frames)
 {
    return audio_driver_sample_batch_float_inst(CORE_INSTANCE_MAIN_SLOT, data,
          frames);
@@ -10821,7 +10898,7 @@ static void audio_driver_mixer_reap_held(void)
 
 /* Main thread, once a frame: finished plays are settled even when
  * nothing else reaches the table. */
-void audio_driver_mixer_reap(void)
+static void audio_driver_mixer_reap(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
    if (     retro_atomic_load_acquire_int(&st->mixer_finish_seq)
@@ -12234,7 +12311,7 @@ static bool audio_driver_transport_recover(bool resume, uint32_t tempo)
    return request.result;
 }
 
-bool audio_driver_pipeline_transport_prepare(unsigned rate, uint32_t search_channels)
+static bool audio_driver_pipeline_transport_prepare(unsigned rate, uint32_t search_channels)
 {
    struct audio_transport_prepare request;
    request.rate = rate; request.search = search_channels;
@@ -12244,7 +12321,7 @@ bool audio_driver_pipeline_transport_prepare(unsigned rate, uint32_t search_chan
    return request.result;
 }
 
-bool audio_driver_pipeline_transport_prepare_runloop(unsigned rate,
+static bool audio_driver_pipeline_transport_prepare_runloop(unsigned rate,
       uint32_t search_channels, bool lowpass)
 {
    struct audio_transport_prepare request;
@@ -12259,7 +12336,7 @@ bool audio_driver_pipeline_transport_prepare_runloop(unsigned rate,
    return request.result;
 }
 
-bool audio_driver_pipeline_transport_start_runloop(unsigned rate,
+static bool audio_driver_pipeline_transport_start_runloop(unsigned rate,
       uint32_t search_channels, bool lowpass)
 {
    if (!audio_driver_pipeline_transport_prepare_runloop(rate, search_channels, lowpass))
@@ -12933,20 +13010,6 @@ void audio_set_float(enum audio_action action, float val)
       default:
          break;
    }
-}
-
-float *audio_get_float_ptr(enum audio_action action)
-{
-   switch (action)
-   {
-      case AUDIO_ACTION_RATE_CONTROL_DELTA:
-         return &audio_driver_st.rate_control_delta;
-      case AUDIO_ACTION_NONE:
-      default:
-         break;
-   }
-
-   return NULL;
 }
 
 bool *audio_get_bool_ptr(enum audio_action action)

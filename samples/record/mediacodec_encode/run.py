@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory(prefix="mediacodec-encode-") as directory:
                       "static float audio_driver_pause_read(",
                       "static void audio_driver_pause_write(",
                       "static void audio_driver_pause_track(",
-                      "void audio_driver_state_lock(",
-                      "void audio_driver_state_unlock(",
+                      "void audio_driver_state_lock(void)\n{",
+                      "void audio_driver_state_unlock(void)\n{",
                       "int audio_driver_record_tap_install(",
                       "bool audio_driver_record_tap_remove("):
         start = shipping_audio.index(signature)
