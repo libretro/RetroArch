@@ -146,7 +146,7 @@ display_header = (root / "gfx/video_display_server.h").read_text(encoding="utf-8
 config_start = display_header.index("typedef struct video_display_config\n")
 config_end = display_header.index("} video_display_config_t;", config_start) + len("} video_display_config_t;")
 unit += display_header[config_start:config_end] + "\n"
-selector = (root / "gfx/gfx_media_display.c").read_text(encoding="utf-8")
+selector = (root / "gfx/gfx_media.c").read_text(encoding="utf-8")
 rate_start = selector.index("float gfx_media_display_rate(")
 rate_end = selector.index("\n}", rate_start) + 2
 unit += selector[rate_start:rate_end] + "\n"

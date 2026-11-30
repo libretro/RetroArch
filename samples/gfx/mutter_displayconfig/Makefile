@@ -21,10 +21,12 @@ WLR_CODE := wlr-output-management-unstable-v1-protocol.c
 XDG_XML  := $(REPO_ROOT)/deps/wayland-protocols/unstable/xdg-output
 XDG_HDRS := $(REPO_ROOT)/gfx/common/wayland/xdg-output-unstable-v1.h
 XDG_CODE := xdg-output-unstable-v1-protocol.c
+# The display piece of gfx_media.c
+CFLAGS += -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_DISPLAY
 SOURCES := mutter_displayconfig_test.c \
            $(REPO_ROOT)/gfx/common/mutter_displayconfig.c \
            $(REPO_ROOT)/gfx/display_servers/dispserv_x11.c \
-           $(REPO_ROOT)/gfx/gfx_media_display.c \
+           $(REPO_ROOT)/gfx/gfx_media.c \
            $(REPO_ROOT)/gfx/display_servers/dispserv_wl.c \
            $(REPO_ROOT)/gfx/common/xinerama_common.c \
            $(REPO_ROOT)/gfx/common/dbus_runtime.c \

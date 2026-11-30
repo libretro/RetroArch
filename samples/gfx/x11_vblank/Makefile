@@ -6,9 +6,11 @@ TARGET := x11_vblank_test
 # driver both count vblanks off a timer.
 REPO_ROOT := ../../..
 
+# The display piece of gfx_media.c
+CFLAGS += -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_DISPLAY
 SOURCES := x11_vblank_test.c \
            $(REPO_ROOT)/gfx/display_servers/dispserv_x11.c \
-           $(REPO_ROOT)/gfx/gfx_media_display.c \
+           $(REPO_ROOT)/gfx/gfx_media.c \
            $(REPO_ROOT)/libretro-common/features/features_cpu.c \
            $(REPO_ROOT)/libretro-common/compat/compat_strl.c
 

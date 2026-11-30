@@ -1405,10 +1405,7 @@ DRIVERS
 #include "../gfx/gfx_thumbnail.c"
 #include "../gfx/gfx_thumbnail_match.c"
 #include "../gfx/gfx_thumbnail_results.c"
-#include "../gfx/gfx_media_controls.c"
-#include "../gfx/gfx_media_display.c"
-#include "../gfx/gfx_media_player.c"
-#include "../gfx/gfx_media_cpu.c"
+#include "../gfx/gfx_media.c"
 #include "../gfx/gfx_anim_preview.c"
 
 /* rflac is used by the audio mixer (HAVE_RFLAC) and by the CHD FLAC

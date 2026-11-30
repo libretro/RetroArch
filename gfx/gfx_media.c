@@ -1,0 +1,964 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <boolean.h>
+
+#include "video_defines.h"
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_DISPLAY)
+#include "gfx_media_display.h"
+#endif
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_PLAYER)
+#include "gfx_anim_preview.h"
+#include "gfx_media_player.h"
+#endif
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CONTROLS)
+#include "gfx_anim_preview.h"
+#include "gfx_media_controls.h"
+#endif
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU)
+#include "gfx_media_cpu.h"
+#endif
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER) \
+      && (!defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CONTROLS) \
+         || defined(GFX_MEDIA_WITH_CPU))
+#include "gfx_music_player.h"
+#endif
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER) \
+      && (!defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU))
+#include "gfx_music_visualizer.h"
+#endif
+
+/* Every piece builds by default. The tests build the pieces they need:
+ * define GFX_MEDIA_ONLY and a GFX_MEDIA_WITH_<piece> per piece wanted,
+ * of DISPLAY, PLAYER, CONTROLS, CPU. */
+
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU)
+struct gfx_media_cpu
+{
+   gfx_anim_preview_t *session;
+   video_player_t *player;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   gfx_music_player_t *music;
+#endif
+   gfx_media_cpu_present_t present;
+   void *user;
+   uint32_t *slots[2];
+   unsigned num_slots;
+   bool ended, completed_pending;
+   struct gfx_media_cpu *retired_next;
+};
+
+static gfx_media_cpu_t *gfx_media_cpu_retired;
+#endif
+
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_DISPLAY)
+bool gfx_media_display_source(const gfx_media_playback_state_t *state,
+      unsigned *dims, float *hz)
+{
+   double rate;
+   if (dims) *dims = 0;
+   if (hz) *hz = 0.0f;
+   if (!state || !state->cadence_num || !state->cadence_den
+         || !VIDEO_SCALE_W(state->dims) || VIDEO_SCALE_H(state->dims) <= 4
+         || state->seeking || state->seek_failed || state->cadence_unstable)
+      return false;
+   rate = (double)state->cadence_num / state->cadence_den;
+   if (!(rate >= 5.0 && rate <= 240.0)) return false;
+   if (dims) *dims = state->dims;
+   if (hz) *hz = (float)rate;
+   return true;
+}
+
+float gfx_media_display_rate(const video_display_config_t *modes,
+      unsigned count, unsigned dims, unsigned bpp,
+      unsigned cadence_num, unsigned cadence_den, float current_hz)
+{
+   double fps, best_error = 1.0, best_distance = 1.0e30;
+   float best = 0.0f;
+   unsigned i;
+   if (!modes || !dims || !cadence_num || !cadence_den)
+      return 0.0f;
+   fps = (double)cadence_num / cadence_den;
+   if (!(fps >= 5.0 && fps <= 240.0))
+      return 0.0f;
+   for (i = 0; i < count; i++)
+   {
+      double hz, error, distance;
+      unsigned multiple;
+      if (modes[i].dims != dims || modes[i].interlaced || modes[i].dblscan
+            || (bpp && modes[i].bpp && modes[i].bpp != bpp))
+         continue;
+      hz = modes[i].refreshrate_float > 0.0f
+         ? modes[i].refreshrate_float : modes[i].refreshrate;
+      if (!(hz >= 20.0 && hz <= 1000.0))
+         continue;
+      multiple = (unsigned)(hz / fps + 0.5);
+      if (!multiple)
+         continue;
+      error = fabs(hz - fps * multiple) / hz;
+      if (error > 0.0015)
+         continue;
+      distance = current_hz > 0.0f ? fabs(hz - current_hz) : hz;
+      if (error + 0.000001 < best_error
+            || (fabs(error - best_error) <= 0.000001
+               && (distance < best_distance
+                  || (distance == best_distance && hz < best))))
+      {
+         best = (float)hz;
+         best_error = error;
+         best_distance = distance;
+      }
+   }
+   return best;
+}
+
+void gfx_media_display_owner_reset(gfx_media_display_owner_t *owner)
+{
+   if (owner->lease && owner->server && owner->server->end_media_refresh)
+      owner->server->end_media_refresh(owner->data, owner->lease);
+   memset(owner, 0, sizeof(*owner));
+}
+
+void gfx_media_display_owner_update(gfx_media_display_owner_t *owner,
+      const video_display_server_t *server, void *data,
+      unsigned num, unsigned den, bool output_changed)
+{
+   if (!num || !den || !server || !data)
+   {
+      gfx_media_display_owner_reset(owner);
+      return;
+   }
+   if (owner->server == server && owner->data == data)
+   {
+      if (!output_changed && owner->num == num && owner->den == den)
+         return;
+      if (owner->lease && server->media_refresh_current
+            && server->media_refresh_current(data, owner->lease, num, den))
+      {
+         owner->num = num;
+         owner->den = den;
+         return;
+      }
+   }
+   gfx_media_display_owner_reset(owner);
+   owner->server = server;
+   owner->data = data;
+   owner->num = num;
+   owner->den = den;
+   if (server->begin_media_refresh && server->end_media_refresh)
+      owner->lease = server->begin_media_refresh(data, num, den);
+}
+#endif
+
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_PLAYER)
+bool gfx_media_player_set_repeat(gfx_anim_preview_t *session,
+      video_player_t *player, bool repeat)
+{
+   if (!session || !player) return false;
+   if (session->loop_count == (repeat ? 0 : 1)) return true;
+   if (!video_player_set_repeat(player, repeat)) return false;
+   gfx_anim_preview_set_repeat(session, repeat);
+   return true;
+}
+
+bool gfx_media_player_set_paused(gfx_anim_preview_t *session,
+      video_player_t *player, bool paused, bool audio_ready, int64_t wall_us)
+{
+   int64_t now = wall_us;
+   if (!player || (session && session->seek_failed && !paused)) return false;
+   if (session)
+   {
+      now = gfx_anim_preview_clock(session, now);
+      gfx_anim_preview_set_paused(session, paused);
+      if (!paused && session->playback_started && audio_ready)
+         gfx_anim_preview_audio_begin(session);
+   }
+   video_player_set_paused(player, paused, now);
+   return true;
+}
+
+bool gfx_media_player_state(gfx_anim_preview_t *session,
+      video_player_t *player, int64_t wall_us, gfx_media_playback_state_t *state)
+{
+   int64_t now, elapsed = 0, duration;
+   uint64_t delta;
+   const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
+   if (!state) return false;
+   memset(state, 0, sizeof(*state));
+   if (!session || (session->type != IMAGE_TYPE_MP4
+            && session->type != IMAGE_TYPE_WEBM))
+      return false;
+   now = gfx_anim_preview_clock(session, wall_us);
+   duration = image_transfer_anim_stream_duration_ns(session->stream, session->type);
+   state->duration_us = duration > 0 ? duration / 1000 : 0;
+   state->duration_us = state->duration_us > session->timeline_start_us
+      ? state->duration_us - session->timeline_start_us : 0;
+   if (session->media_clock_valid && now > session->media_clock_us)
+   {
+      delta = (uint64_t)now - (uint64_t)session->media_clock_us;
+      elapsed = delta > (uint64_t)maximum ? maximum : (int64_t)delta;
+   }
+   state->position_us = session->seeking ? session->media_requested_us
+      : session->media_origin_us > maximum - elapsed ? maximum
+      : session->media_origin_us + elapsed;
+   if (!session->seeking && (session->type == IMAGE_TYPE_MP4 || session->type == IMAGE_TYPE_WEBM)
+         && !session->loop_count && state->duration_us
+         && state->position_us > state->duration_us)
+      state->position_us %= state->duration_us;
+   if (state->duration_us && state->position_us > state->duration_us)
+      state->position_us = state->duration_us;
+   video_player_cadence(player, &state->cadence_num, &state->cadence_den);
+   state->cadence_unstable = video_player_cadence_unstable(player);
+   state->dims = session->dims;
+   state->paused = session->paused;
+   state->seeking = session->seeking;
+   state->seekable = session->seekable;
+   state->seek_failed = session->seek_failed;
+   state->seek_target_us = session->media_requested_us;
+   return true;
+}
+
+static bool gfx_media_player_seek_internal(gfx_anim_preview_t *session,
+      video_player_t *player, int64_t target_us, unsigned mix_rate,
+      bool s16, int64_t wall_us, bool preserve_position)
+{
+   int64_t duration;
+   if (!session || !player || !session->seekable) return false;
+   if (mix_rate > 0x3fffffffU) mix_rate = 0;
+   if (target_us < 0) target_us = 0;
+   duration = image_transfer_anim_stream_duration_ns(session->stream, session->type);
+   duration = duration > 0 ? duration / 1000 : 0;
+   duration = duration > session->timeline_start_us ? duration - session->timeline_start_us : 0;
+   if (duration && target_us > duration) target_us = duration;
+   if (!video_player_seek(player, target_us)) return false;
+   session->media_requested_us = target_us;
+   gfx_anim_preview_clock(session, wall_us);
+   return gfx_anim_preview_seek_request(session, mix_rate, s16, preserve_position);
+}
+
+bool gfx_media_player_seek(gfx_anim_preview_t *session,
+      video_player_t *player, int64_t target_us, unsigned mix_rate,
+      bool s16, int64_t wall_us)
+{
+   return gfx_media_player_seek_internal(session, player, target_us, mix_rate,
+         s16, wall_us, false);
+}
+
+bool gfx_media_player_select_audio(gfx_anim_preview_t *session,
+      video_player_t *player, int index, unsigned mix_rate, bool s16, int64_t wall_us)
+{
+   gfx_media_playback_state_t state;
+   unsigned i;
+   int previous;
+   if (!session || !mix_rate || mix_rate > 0x3fffffffU) return false;
+   for (i = 0; i < session->audio_track_count; i++)
+      if (session->audio_tracks[i].info.index == index
+            && session->audio_tracks[i].supported) break;
+   if (i == session->audio_track_count
+         || !gfx_media_player_state(session, player, wall_us, &state)) return false;
+   previous = retro_atomic_load_acquire_int(&session->requested_audio_track);
+   if (!gfx_anim_preview_audio_set_track(session, index)) return false;
+   if (gfx_media_player_seek_internal(session, player, state.position_us, mix_rate,
+            s16, wall_us, true))
+      return true;
+   retro_atomic_store_release_int(&session->requested_audio_track, previous);
+   return false;
+}
+
+enum video_player_state gfx_media_player_poll(gfx_anim_preview_t *session,
+      video_player_t *player, int64_t wall_us)
+{
+   int64_t now = session ? gfx_anim_preview_clock(session, wall_us) : wall_us;
+   enum video_player_state result = video_player_poll(player, now);
+   if (result == VIDEO_PLAYER_SEEK_FAILED)
+   {
+      if (session && session->seeking)
+      {
+         gfx_anim_preview_seek_cancel(session);
+         video_player_set_paused(player, true, now);
+      }
+      return VIDEO_PLAYER_PLAYING;
+   }
+   if (result != VIDEO_PLAYER_ENDED && session && video_player_started(player))
+   {
+      int64_t position_us;
+      if (session->seeking && video_player_seek_position(player, &position_us))
+         gfx_anim_preview_seek_commit(session, position_us);
+      if (!session->playback_started)
+      {
+         session->media_clock_us = now;
+         session->media_clock_valid = true;
+         session->playback_started = true;
+         gfx_anim_preview_audio_begin(session);
+      }
+   }
+   return result;
+}
+#endif
+
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CONTROLS)
+static bool gfx_media_inside(const gfx_media_rect_t *r, int x, int y)
+{
+   return r->w > 0 && r->h > 0 && x >= r->x && y >= r->y
+      && x - r->x < r->w && y - r->y < r->h;
+}
+
+static unsigned gfx_media_audio_count(const gfx_media_target_t *target)
+{
+   unsigned i, count = 0;
+   if (!target->select_audio || !target->audio_tracks) return 0;
+   for (i = 0; i < target->audio_track_count; i++)
+      if (target->audio_tracks[i].supported) count++;
+   return count;
+}
+
+static unsigned gfx_media_audio_current(const gfx_media_target_t *target)
+{
+   unsigned i;
+   for (i = 0; i < target->audio_track_count; i++)
+      if (target->audio_tracks[i].supported
+            && (target->audio_track_index < 0
+               || target->audio_tracks[i].info.index == target->audio_track_index)) return i;
+   return target->audio_track_count;
+}
+
+void gfx_media_controls_cancel(gfx_media_controls_t *c)
+{
+   if (!c) return;
+   c->held = c->dragging = c->row_focus = false;
+   c->hover = c->press_target = -1;
+   c->release_inhibit = true;
+}
+
+void gfx_media_controls_reset(gfx_media_controls_t *c)
+{
+   if (!c) return;
+   memset(c, 0, sizeof(*c));
+   c->last_x = c->last_y = c->hover = c->press_target = -1;
+}
+
+void gfx_media_controls_configure(gfx_media_controls_t *c,
+      unsigned seek_seconds, unsigned hide_seconds)
+{
+   if (!c) return;
+   c->seek_seconds = seek_seconds && seek_seconds <= 600 ? seek_seconds : 5;
+   c->hide_seconds = hide_seconds <= 60 ? hide_seconds : 3;
+   c->configured = true;
+}
+
+static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
+{
+   int offset = x - c->layout.timeline.x;
+   int width = c->layout.timeline.w;
+   int64_t duration = c->playback.duration_us;
+   if (width <= 0 || duration <= 0 || offset <= 0) return 0;
+   if (offset >= width) return duration;
+   return (duration / width) * offset + (duration % width) * offset / width;
+}
+
+bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
+      unsigned width, unsigned height, int64_t now)
+{
+   int unit, gap, bw, i, left, count;
+   if (!c) return false;
+   if (!target || !target->user || !target->state || (!target->image && (!target->pause || !target->seek))
+         || width < 96 || height < 96 || width > 65535 || height > 65535)
+   {
+      gfx_media_controls_reset(c);
+      return false;
+   }
+   if (c->target.user != target->user || c->target.identity != target->identity
+         || c->target.state != target->state)
+   {
+      unsigned seek_seconds = c->configured ? c->seek_seconds : 5;
+      unsigned hide_seconds = c->configured ? c->hide_seconds : 3;
+      gfx_media_controls_reset(c);
+      gfx_media_controls_configure(c, seek_seconds, hide_seconds);
+      c->target = *target;
+      c->release_inhibit = true;
+      c->last_activity = now;
+      c->visible = true;
+   }
+   c->target = *target;
+   if (!target->state(target->user, now, &c->playback))
+   {
+      gfx_media_controls_reset(c);
+      return false;
+   }
+   unit = (int)height / 24;
+   if (unit < 16) unit = 16;
+   if (unit > 72) unit = 72;
+   gap = unit / 3;
+   c->layout.unit = unit;
+   c->layout.panel.x = gap;
+   c->layout.panel.w = (int)width - 2 * gap;
+   c->layout.panel.h = target->image ? unit + 2 * gap
+      : (target->subtitle_tracks ? 4 : 3) * unit + 3 * gap;
+   c->layout.panel.y = (int)height - c->layout.panel.h - gap;
+   c->layout.timeline.x = 2 * gap;
+   c->layout.timeline.y = c->layout.panel.y + unit + gap;
+   c->layout.timeline.w = (int)width - 4 * gap;
+   c->layout.timeline.h = unit / 2;
+   count = (target->settings ? 7 : target->step ? 6 : 4)
+      + (target->subtitle_tracks ? 1 : 0)
+      + (c->playback.seekable && gfx_media_audio_count(target) > 1 ? 1 : 0);
+   if (target->shaders) count++;
+   if (target->image) count = target->shaders ? 1 : 0;
+   if (!count) { gfx_media_controls_reset(c); return false; }
+   c->layout.button_count = (unsigned)count;
+   if (c->focus >= (unsigned)count) c->focus = 0;
+   bw = (c->layout.panel.w - (count + 1) * gap) / count;
+   if (bw > 3 * unit) bw = 3 * unit;
+   left = ((int)width - (count * bw + (count - 1) * gap)) / 2;
+   for (i = 0; i < count; i++)
+   {
+      c->layout.buttons[i].x = left + i * (bw + gap);
+      c->layout.buttons[i].y = c->layout.panel.y
+         + (target->image ? gap : 2 * unit + gap);
+      c->layout.buttons[i].w = bw;
+      c->layout.buttons[i].h = unit;
+   }
+   if (!c->hide_seconds) c->visible = true;
+   if (c->hide_seconds && !c->playback.paused && !c->playback.seeking && !c->row_focus
+         && !c->dragging && c->hover < 0 && now > c->last_activity
+         && (uint64_t)now - (uint64_t)c->last_activity > (uint64_t)c->hide_seconds * 1000000)
+      c->visible = false;
+   if (c->playback.paused || c->playback.seeking || c->row_focus || c->dragging)
+      c->visible = true;
+   return true;
+}
+
+static bool gfx_media_button(gfx_media_controls_t *c, unsigned button, int64_t now)
+{
+   int64_t position = c->playback.seek_failed ? c->playback.seek_target_us
+      : c->playback.position_us;
+   const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
+   int64_t step = (int64_t)(c->seek_seconds ? c->seek_seconds : 5) * 1000000;
+   if (c->target.image && button != 0) return false;
+   if ((c->target.image && button == 0)
+         || (c->target.shaders && button + 1 == c->layout.button_count))
+      return c->target.shaders && c->target.shaders(c->target.settings_user);
+   if (button == 0)
+   {
+      if (c->playback.paused && c->playback.duration_us > 0
+            && c->playback.position_us >= c->playback.duration_us
+            && !c->target.seek(c->target.user, 0, now)) return false;
+      return c->target.pause(c->target.user, !c->playback.paused, now);
+   }
+   if (c->playback.seekable && gfx_media_audio_count(&c->target) > 1
+         && button + (c->target.subtitle_tracks ? 2 : 1) + (c->target.shaders ? 1 : 0) == c->layout.button_count)
+   {
+      unsigned i, current = gfx_media_audio_current(&c->target);
+      for (i = 0; i < c->target.audio_track_count; i++)
+      {
+         current = current + 1 < c->target.audio_track_count ? current + 1 : 0;
+         if (c->target.audio_tracks[current].supported)
+         {
+            int index = c->target.audio_tracks[current].info.index;
+            if (!c->target.select_audio(c->target.user, index, now)) return false;
+            c->target.audio_track_index = index;
+            return true;
+         }
+      }
+      return false;
+   }
+   if (c->target.subtitle_tracks && button + 1 + (c->target.shaders ? 1 : 0) == c->layout.button_count)
+   {
+      c->subtitle_requested = true;
+      return true;
+   }
+   if (button == 6)
+      return c->target.settings && c->target.settings(c->target.settings_user);
+   if (button >= 4)
+   {
+      unsigned mask = button == 4 ? 1 : 2;
+      return button < 6 && c->target.step && (c->target.directions & mask)
+         && c->target.step(c->target.navigation_user, button == 4 ? -1 : 1);
+   }
+   if (!c->playback.seekable) return false;
+   if (button == 3)
+   {
+      if (!c->target.pause(c->target.user, true, now)) return false;
+      return c->target.seek(c->target.user, 0, now);
+   }
+   position = button == 1 ? (position > step ? position - step : 0)
+      : position > maximum - step ? maximum : position + step;
+   return c->target.seek(c->target.user, position, now);
+}
+
+bool gfx_media_controls_action(gfx_media_controls_t *c,
+      enum gfx_media_action action, int64_t now)
+{
+   if (!c || !c->target.user) return false;
+   if (!c->target.state(c->target.user, now, &c->playback))
+   {
+      gfx_media_controls_reset(c);
+      return false;
+   }
+   c->visible = true;
+   c->last_activity = now;
+   if (c->target.image && action != GFX_MEDIA_FOCUS
+         && action != GFX_MEDIA_UNFOCUS && action != GFX_MEDIA_ACTIVATE
+         && action != GFX_MEDIA_PREVIOUS && action != GFX_MEDIA_NEXT)
+      return false;
+   switch (action)
+   {
+      case GFX_MEDIA_FOCUS: c->row_focus = true; return true;
+      case GFX_MEDIA_UNFOCUS: c->row_focus = false; return true;
+      case GFX_MEDIA_PREVIOUS:
+      case GFX_MEDIA_NEXT:
+         if (c->row_focus)
+         {
+            c->focus = (c->focus + (action == GFX_MEDIA_PREVIOUS
+                  ? c->layout.button_count - 1 : 1)) % c->layout.button_count;
+            return true;
+         }
+         return gfx_media_button(c, action == GFX_MEDIA_PREVIOUS ? 1 : 2, now);
+      case GFX_MEDIA_ACTIVATE:
+         /* Confirm plays or pauses a movie; an image has nothing to
+          * play, so only its focused toolbar (Shaders) acts */
+         if (c->target.image && !c->row_focus)
+            return false;
+         return gfx_media_button(c, c->row_focus ? c->focus : 0, now);
+      case GFX_MEDIA_PLAY:
+         return !c->playback.paused || gfx_media_button(c, 0, now);
+      case GFX_MEDIA_PAUSE:
+         return c->playback.paused || c->target.pause(c->target.user, true, now);
+      case GFX_MEDIA_PREVIOUS_FILE:
+         return c->target.step && gfx_media_button(c, 4, now);
+      case GFX_MEDIA_NEXT_FILE:
+         return c->target.step && gfx_media_button(c, 5, now);
+      case GFX_MEDIA_SETTINGS:
+         return c->target.settings && gfx_media_button(c, 6, now);
+      case GFX_MEDIA_STOP: return gfx_media_button(c, 3, now);
+      case GFX_MEDIA_SEEK_BACK: return gfx_media_button(c, 1, now);
+      case GFX_MEDIA_SEEK_FORWARD: return gfx_media_button(c, 2, now);
+   }
+   return false;
+}
+
+void gfx_media_controls_pointer(gfx_media_controls_t *c, int x, int y,
+      bool pressed, bool valid, int64_t now)
+{
+   int i;
+   bool lost_release;
+   if (!c || !c->target.user) return;
+   if (!valid)
+   {
+      c->held = c->dragging = false;
+      c->hover = c->press_target = -1;
+      c->release_inhibit = true;
+      return;
+   }
+   if (x != c->last_x || y != c->last_y || pressed)
+   {
+      c->visible = true;
+      c->last_activity = now;
+   }
+   c->last_x = x; c->last_y = y;
+   c->hover = gfx_media_inside(&c->layout.panel, x, y) ? (int)c->layout.button_count : -1;
+   for (i = 0; i < (int)c->layout.button_count; i++)
+      if (gfx_media_inside(&c->layout.buttons[i], x, y)) c->hover = i;
+   if (pressed && !c->held)
+      c->press_target = c->hover >= 0 && c->hover < (int)c->layout.button_count ? c->hover : -1;
+   if (pressed && !c->release_inhibit && !c->held && c->playback.seekable && c->playback.duration_us > 0
+         && gfx_media_inside(&c->layout.timeline, x, y))
+      c->dragging = true;
+   if (pressed && c->dragging) c->drag_us = gfx_media_drag_position(c, x);
+   /* Release commands come from the menu's pointer-up edge. A reset or
+    * lost release cancels, rather than committing a stale drag later. */
+   lost_release = !pressed && c->held;
+   if (lost_release) gfx_media_controls_cancel(c);
+   c->held = pressed;
+   if (!pressed && !lost_release) c->release_inhibit = false;
+}
+
+void gfx_media_controls_release(gfx_media_controls_t *c, int x, int y,
+      int64_t now)
+{
+   int i;
+   if (!c || !c->target.user) return;
+   if (c->release_inhibit) return;
+   if (!c->target.state(c->target.user, now, &c->playback))
+   {
+      gfx_media_controls_reset(c);
+      return;
+   }
+   c->visible = true; c->last_activity = now;
+   if (c->dragging || (!c->held && gfx_media_inside(&c->layout.timeline, x, y)))
+   {
+      if (c->playback.seekable && c->playback.duration_us > 0)
+         c->target.seek(c->target.user, gfx_media_drag_position(c, x), now);
+   }
+   else
+      for (i = 0; i < (int)c->layout.button_count; i++)
+         if (gfx_media_inside(&c->layout.buttons[i], x, y))
+         {
+            if (c->held && c->press_target != i) break;
+            gfx_media_button(c, (unsigned)i, now);
+            break;
+         }
+   c->held = c->dragging = false;
+   c->press_target = -1;
+}
+
+static bool gfx_media_thumbnail_state(void *user, int64_t now,
+      gfx_media_playback_state_t *out)
+{ return gfx_thumbnail_get_playback_state((gfx_thumbnail_t*)user, now, out); }
+static bool gfx_media_thumbnail_pause(void *user, bool paused, int64_t now)
+{ return gfx_thumbnail_set_paused((gfx_thumbnail_t*)user, paused, now); }
+static bool gfx_media_thumbnail_seek(void *user, int64_t target, int64_t now)
+{ return gfx_thumbnail_seek((gfx_thumbnail_t*)user, target, now); }
+
+static bool gfx_media_thumbnail_audio(void *user, int index, int64_t now)
+{ return gfx_thumbnail_select_audio((gfx_thumbnail_t*)user, index, now); }
+
+static bool gfx_media_thumbnail_request_audio(void *user, int index)
+{ return gfx_thumbnail_request_audio((gfx_thumbnail_t*)user, index); }
+
+void gfx_media_controls_audio_target(gfx_media_target_t *target,
+      const gfx_anim_preview_t *session,
+      bool (*select_audio)(void *user, int index, int64_t now),
+      bool (*request_audio)(void *user, int index))
+{
+   if (!target) return;
+   target->audio_tracks = session ? session->audio_tracks : NULL;
+   target->audio_track_count = session ? session->audio_track_count : 0;
+   target->audio_track_index = session
+      ? retro_atomic_load_acquire_int(&session->requested_audio_track) - 1 : -1;
+   target->select_audio = session ? select_audio : NULL;
+   target->request_audio = session ? request_audio : NULL;
+}
+
+void gfx_media_controls_thumbnail_target(gfx_thumbnail_t *thumbnail, gfx_media_target_t *out)
+{
+   if (!out) return;
+   memset(out, 0, sizeof(*out));
+   if (!thumbnail) return;
+   out->user = thumbnail;
+   out->identity = thumbnail->anim_sess;
+   out->source_path = thumbnail->anim_sess
+      ? ((const gfx_anim_preview_t*)thumbnail->anim_sess)->path : NULL;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail->music_player)
+   {
+      out->identity = thumbnail->music_player;
+      out->source_path = gfx_music_player_path((const gfx_music_player_t*)thumbnail->music_player);
+   }
+#endif
+   out->state = gfx_media_thumbnail_state;
+   out->pause = gfx_media_thumbnail_pause;
+   out->seek = gfx_media_thumbnail_seek;
+   gfx_media_controls_audio_target(out, (const gfx_anim_preview_t*)thumbnail->anim_sess,
+         gfx_media_thumbnail_audio, gfx_media_thumbnail_request_audio);
+}
+
+void gfx_media_controls_publish(const gfx_media_controls_t *c, gfx_media_mailbox_t *m)
+{
+   unsigned slot, i;
+   gfx_media_view_t *v;
+   if (!m) return;
+   for (slot = 0; slot < 3; slot++)
+      if (retro_atomic_cas_int(&m->states[slot], 0, 1)) break;
+   if (slot == 3) return;
+   v = &m->views[slot];
+   memset(v, 0, sizeof(*v));
+   if (c) v->settings_preview = c->settings_preview;
+   if (c && c->target.user)
+   {
+      v->layout = c->layout;
+      v->playback = c->playback;
+      v->drag_us = c->drag_us;
+      v->focus = c->focus;
+      v->seek_seconds = c->seek_seconds ? c->seek_seconds : 5;
+      v->directions = c->target.directions;
+      v->subtitle_tracks = c->target.subtitle_tracks;
+      v->shaders = c->target.shaders != NULL;
+      v->image = c->target.image;
+      v->audio_tracks = c->playback.seekable && gfx_media_audio_count(&c->target) > 1;
+      if (c->target.select_audio && c->target.audio_tracks && c->target.audio_track_count)
+      {
+         unsigned current = gfx_media_audio_current(&c->target);
+         if (current < c->target.audio_track_count)
+         {
+            v->audio_track_number = current + 1;
+            memcpy(v->audio_language, c->target.audio_tracks[current].language,
+                  sizeof(v->audio_language));
+            v->audio_language[sizeof(v->audio_language) - 1] = '\0';
+         }
+      }
+      v->hover = c->hover;
+      v->visible = c->visible;
+      v->row_focus = c->row_focus;
+      v->dragging = c->dragging;
+   }
+   for (i = 0; i < 3; i++)
+      if (i != slot) retro_atomic_cas_int(&m->states[i], 2, 0);
+   retro_atomic_store_release_int(&m->states[slot], 2);
+}
+
+bool gfx_media_controls_consume(gfx_media_mailbox_t *m, gfx_media_view_t *out)
+{
+   unsigned i;
+   if (!m || !out) return false;
+   for (i = 0; i < 3; i++)
+      if (retro_atomic_cas_int(&m->states[i], 2, 3))
+      {
+         *out = m->views[i];
+         retro_atomic_store_release_int(&m->states[i], 0);
+         return true;
+      }
+   return false;
+}
+#endif
+
+#if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU)
+
+static int gfx_media_cpu_start(void *user, unsigned width,
+      unsigned height, unsigned num_slots)
+{
+   gfx_media_cpu_t *p = (gfx_media_cpu_t*)user;
+   uint64_t pixels = (uint64_t)width * height;
+   unsigned i;
+   if (!width || !height || !num_slots || num_slots > 2
+         || pixels > (size_t)-1 / sizeof(uint32_t)
+         || !gfx_anim_preview_mem_ok(p->session, pixels))
+      return -1;
+   for (i = 0; i < num_slots; i++)
+      if (!p->slots[i] && !(p->slots[i] = (uint32_t*)malloc(
+                  (size_t)pixels * sizeof(uint32_t))))
+         return -1;
+   p->num_slots = num_slots;
+   return 0;
+}
+
+static uint32_t *gfx_media_cpu_slot(void *user, unsigned slot)
+{
+   gfx_media_cpu_t *p = (gfx_media_cpu_t*)user;
+   return slot < p->num_slots ? p->slots[slot] : NULL;
+}
+
+static enum video_player_present gfx_media_cpu_present(void *user,
+      const video_player_frame_t *frame)
+{
+   gfx_media_cpu_t *p = (gfx_media_cpu_t*)user;
+   video_player_frame_t view = *frame;
+   if (view.hw || view.slot >= p->num_slots)
+      return VIDEO_PLAYER_PRESENT_FAILED;
+   if (!view.pixels) view.pixels = p->slots[view.slot];
+   return view.pixels && p->present && p->present(p->user, &view)
+      ? VIDEO_PLAYER_PRESENT_DONE : VIDEO_PLAYER_PRESENT_FAILED;
+}
+
+static bool gfx_media_cpu_feed(void *user)
+{
+   return gfx_anim_preview_feed(((gfx_media_cpu_t*)user)->session);
+}
+
+gfx_media_cpu_t *gfx_media_cpu_new(gfx_anim_preview_t *session,
+      gfx_media_cpu_present_t present, void *user, unsigned flags)
+{
+   gfx_media_cpu_t *p;
+   video_player_sink_t sink;
+   if (!session || !session->stream || !present
+         || (flags & ~VIDEO_PLAYER_INLINE)) return NULL;
+   if (!(p = (gfx_media_cpu_t*)calloc(1, sizeof(*p)))) return NULL;
+   p->session = session;
+   p->present = present;
+   p->user = user;
+   memset(&sink, 0, sizeof(sink));
+   sink.user = p;
+   sink.start = gfx_media_cpu_start;
+   sink.slot_begin = gfx_media_cpu_slot;
+   sink.present = gfx_media_cpu_present;
+   sink.feed = gfx_media_cpu_feed;
+   p->player = video_player_new(session->stream, session->type,
+         session->loop_count, &sink, flags);
+   if (!p->player)
+   {
+      free(p);
+      return NULL;
+   }
+   video_player_set_seek_handler(p->player, gfx_anim_preview_seek_step, session);
+   return p;
+}
+
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+gfx_media_cpu_t *gfx_media_cpu_new_music(const char *path,
+      gfx_media_cpu_present_t present, void *user)
+{
+   gfx_media_cpu_t *p;
+   if (!present || !(p = (gfx_media_cpu_t*)calloc(1, sizeof(*p)))) return NULL;
+   p->present = present;
+   p->user = user;
+   p->slots[0] = (uint32_t*)malloc(GFX_MUSIC_VISUALIZER_WIDTH
+         * GFX_MUSIC_VISUALIZER_HEIGHT * sizeof(uint32_t));
+   if (!p->slots[0] || !(p->music = gfx_music_player_new(path)))
+   {
+      free(p->slots[0]);
+      free(p);
+      return NULL;
+   }
+   p->num_slots = 1;
+   return p;
+}
+#endif
+
+enum video_player_state gfx_media_cpu_poll(gfx_media_cpu_t *p, int64_t wall_us)
+{
+   enum video_player_state result;
+   if (!p || p->ended) return VIDEO_PLAYER_ENDED;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (p->music)
+   {
+      if (gfx_music_player_render(p->music, p->slots[0],
+               GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), false))
+      {
+         video_player_frame_t frame;
+         memset(&frame, 0, sizeof(frame));
+         frame.pixels = p->slots[0];
+         frame.width = GFX_MUSIC_VISUALIZER_WIDTH;
+         frame.height = GFX_MUSIC_VISUALIZER_HEIGHT;
+         frame.native = true;
+         frame.how = VIDEO_PLAYER_DIRECT;
+         if (!p->present(p->user, &frame)) gfx_music_player_invalidate(p->music);
+      }
+      return VIDEO_PLAYER_PLAYING;
+   }
+#endif
+   gfx_anim_preview_audio_feed(p->session);
+   result = gfx_media_player_poll(p->session, p->player, wall_us);
+   if (result == VIDEO_PLAYER_ENDED && video_player_completed(p->player))
+   {
+      p->ended = p->completed_pending = true;
+      gfx_media_player_set_paused(p->session, p->player, true, false, wall_us);
+   }
+   return result;
+}
+
+bool gfx_media_cpu_set_repeat(gfx_media_cpu_t *p, bool repeat)
+{
+   return p && gfx_media_player_set_repeat(p->session, p->player, repeat);
+}
+
+bool gfx_media_cpu_completed(gfx_media_cpu_t *p)
+{
+   return p && p->ended;
+}
+
+bool gfx_media_cpu_take_completed(gfx_media_cpu_t *p)
+{
+   if (!p || !p->completed_pending) return false;
+   p->completed_pending = false;
+   return true;
+}
+
+bool gfx_media_cpu_pause(gfx_media_cpu_t *p, bool paused, int64_t wall_us)
+{
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (p && p->music) return gfx_music_player_pause(p->music, paused);
+#endif
+   return p && gfx_media_player_set_paused(p->session, p->player,
+         paused, true, wall_us);
+}
+
+bool gfx_media_cpu_seek(gfx_media_cpu_t *p, int64_t target_us,
+      unsigned mix_rate, bool s16, int64_t wall_us)
+{
+   bool result = p && gfx_media_player_seek(p->session, p->player, target_us,
+         mix_rate, s16, wall_us);
+   if (result) p->ended = p->completed_pending = false;
+   return result;
+}
+
+const gfx_anim_preview_t *gfx_media_cpu_session(const gfx_media_cpu_t *p)
+{
+   return p ? p->session : NULL;
+}
+
+bool gfx_media_cpu_request_audio(gfx_media_cpu_t *p, int index)
+{
+   return p && gfx_anim_preview_audio_set_track(p->session, index);
+}
+
+bool gfx_media_cpu_select_audio(gfx_media_cpu_t *p, int index,
+      unsigned mix_rate, bool s16, int64_t wall_us)
+{
+   bool result = p && gfx_media_player_select_audio(p->session, p->player,
+         index, mix_rate, s16, wall_us);
+   if (result) p->ended = p->completed_pending = false;
+   return result;
+}
+
+bool gfx_media_cpu_state(gfx_media_cpu_t *p, int64_t wall_us,
+      gfx_media_playback_state_t *state)
+{
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (p && p->music) return gfx_music_player_state(p->music, state);
+#endif
+   return gfx_media_player_state(p ? p->session : NULL,
+         p ? p->player : NULL, wall_us, state);
+}
+
+bool gfx_media_cpu_free(gfx_media_cpu_t *p)
+{
+   unsigned i;
+   if (!p) return true;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (p->music)
+   {
+      gfx_music_player_close(p->music);
+      free(p->slots[0]);
+      free(p);
+      return true;
+   }
+#endif
+   gfx_anim_preview_audio_stop(p->session);
+   if (!video_player_stop(p->player)) return false;
+   video_player_free(p->player);
+   gfx_anim_preview_close(p->session);
+   for (i = 0; i < 2; i++) free(p->slots[i]);
+   free(p);
+   return true;
+}
+
+void gfx_media_cpu_reap(void)
+{
+   gfx_media_cpu_t **link = &gfx_media_cpu_retired;
+   while (*link)
+   {
+      gfx_media_cpu_t *p = *link;
+      gfx_media_cpu_t *next = p->retired_next;
+      if (gfx_media_cpu_free(p)) *link = next;
+      else link = &p->retired_next;
+   }
+}
+
+void gfx_media_cpu_retire(gfx_media_cpu_t *p)
+{
+   if (!p) return;
+   p->present = NULL;
+   p->user = NULL;
+   if (!gfx_media_cpu_free(p))
+   {
+      p->retired_next = gfx_media_cpu_retired;
+      gfx_media_cpu_retired = p;
+   }
+}
+#endif

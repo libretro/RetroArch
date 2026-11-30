@@ -8,10 +8,12 @@ TARGET := x11_refresh_rate_test
 # config); Xvfb lists no modes to switch between.
 REPO_ROOT := ../../..
 
+# The display piece of gfx_media.c
+CFLAGS += -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_DISPLAY
 SOURCES := x11_refresh_rate_test.c \
            $(REPO_ROOT)/gfx/common/x11_common.c \
            $(REPO_ROOT)/gfx/display_servers/dispserv_x11.c \
-           $(REPO_ROOT)/gfx/gfx_media_display.c \
+           $(REPO_ROOT)/gfx/gfx_media.c \
            $(REPO_ROOT)/gfx/common/xinerama_common.c \
            $(REPO_ROOT)/gfx/modeline/modeline_core.c \
            $(REPO_ROOT)/gfx/modeline/modeline_monitor.c \

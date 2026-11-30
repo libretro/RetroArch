@@ -40,11 +40,12 @@ PLAYER_OBJ := gfx_surface_player_uut.o
 # UUT_CFLAGS so they match what the UUT's configuration.h produces.
 LAYOUT_OBJ := settings_layout_uut.o
 
+# The player and CPU pieces of gfx_media.c
+CFLAGS += -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_PLAYER -DGFX_MEDIA_WITH_CPU
 SOURCES := gfx_thumbnail_preview_test.c \
            $(REPO_ROOT)/gfx/gfx_thumbnail_results.c \
            $(REPO_ROOT)/gfx/gfx_thumbnail_match.c \
-           $(REPO_ROOT)/gfx/gfx_media_player.c \
-           $(REPO_ROOT)/gfx/gfx_media_cpu.c \
+           $(REPO_ROOT)/gfx/gfx_media.c \
            stubs_retroarch.c music_player_stubs.c \
            $(REPO_ROOT)/libretro-common/audio/audio_mixer.c \
            $(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \

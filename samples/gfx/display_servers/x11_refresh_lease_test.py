@@ -164,7 +164,7 @@ header = (root / "gfx/video_display_server.h").read_text(encoding="utf-8")
 config_start = header.index("typedef struct video_display_config")
 config_end = header.index("} video_display_config_t;", config_start) + len("} video_display_config_t;")
 unit += header[config_start:config_end]
-policy = (root / "gfx/gfx_media_display.c").read_text(encoding="utf-8")
+policy = (root / "gfx/gfx_media.c").read_text(encoding="utf-8")
 unit += policy[policy.index("float gfx_media_display_rate("):policy.index("void gfx_media_display_owner_reset(")]
 unit += "\n" + function("x11_res_find_mode") + "\n" + function("x11_res_mode_rate")
 unit += "\n" + function("x11_res_is_xwayland") + "\n" + source[start:end]

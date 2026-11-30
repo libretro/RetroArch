@@ -12,9 +12,11 @@ TARGET := display_servers_win32_live_test.exe
 REPO_ROOT := ../../..
 CC        := x86_64-w64-mingw32-gcc
 
+# The display piece of gfx_media.c
+CFLAGS += -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_DISPLAY
 SOURCES := display_servers_win32_live_test.c \
            $(REPO_ROOT)/gfx/display_servers/dispserv_win32.c \
-           $(REPO_ROOT)/gfx/gfx_media_display.c \
+           $(REPO_ROOT)/gfx/gfx_media.c \
            $(REPO_ROOT)/gfx/display_servers/win32_modeline_adl.c \
            $(REPO_ROOT)/gfx/display_servers/win32_modeline_ati.c \
            $(REPO_ROOT)/gfx/display_servers/win32_modeline_pstrip.c \
