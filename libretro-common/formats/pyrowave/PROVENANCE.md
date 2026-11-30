@@ -398,7 +398,7 @@ the full video/PCM session, plus refusal, occupied ports, cancellation and
 failed adoption ownership. Removing the connect-error check or retaining
 the transferred descriptor in the endpoint makes the native TCP test fail.
 
-`record_pyrowave_pcm.c` reuses RetroArch's SPSC slot queue for fixed S16LE
+`record_pyrowave_core.c` (its PCM piece) reuses RetroArch's SPSC slot queue for fixed S16LE
 buffers. A transport receiver writes into the producer reservation itself;
 the downstream reader borrows that same span until release. No PCM payload
 staging or copies are added by the pool. Source sample-frame indices remain

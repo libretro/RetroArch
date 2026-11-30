@@ -11,12 +11,8 @@ SHADERDIR := .pyrowave-shaders
 PYTHON ?= python3
 DEVICE5_ABI := pyrowave_device5_abi$(EXE)
 CFLAGS += -O2 -std=c89 -pedantic -Wall -Wextra -Werror -I$(COMMON)/include
-SHARED_SRC := $(RA)/record/record_pyrowave_pcm.c \
-       $(RA)/record/record_pyrowave_dispatch.c \
-       $(RA)/record/record_pyrowave_connection.c $(COMMON)/net/rpyrowave_socket.c \
-       $(RA)/record/record_pyrowave_clock.c \
-       $(RA)/record/record_pyrowave_audio_clock.c \
-       $(RA)/record/record_pyrowave_session.c \
+SHARED_SRC := $(RA)/record/record_pyrowave_core.c \
+       $(COMMON)/net/rpyrowave_socket.c \
        $(RA)/record/record_gpu_queue.c $(COMMON)/queues/retro_spsc.c \
        $(COMMON)/formats/pyrowave/rpyrowave_stream.c \
        $(COMMON)/formats/pyrowave/rpyrowave.c

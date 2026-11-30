@@ -2813,10 +2813,7 @@ ifeq ($(HAVE_NETWORKING), 1)
          $(LIBRETRO_COMM_DIR)/formats/pyrowave/rpyrowave_gpu.o \
          $(LIBRETRO_COMM_DIR)/formats/pyrowave/rpyrowave_stream.o \
          $(LIBRETRO_COMM_DIR)/net/rpyrowave_socket.o \
-         record/record_gpu_queue.o record/record_pyrowave_pcm.o \
-         record/record_pyrowave_clock.o record/record_pyrowave_audio_clock.o \
-         record/record_pyrowave_session.o \
-         record/record_pyrowave_connection.o record/record_pyrowave_dispatch.o
+         record/record_gpu_queue.o record/record_pyrowave_core.o
       PYROWAVE_OBJ += $(LIBRETRO_COMM_DIR)/net/net_mdns.o $(LIBRETRO_COMM_DIR)/net/net_mdns_socket.o record/record_pyrowave_lan.o
       PYROWAVE_OBJ += record/record_pyrowave_video_link.o
       ifneq ($(HAVE_RECORD_MEDIACODEC), 1)

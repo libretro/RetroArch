@@ -12,9 +12,11 @@ SHADERDIR ?= .pyrowave-dxbc
 FXC ?= fxc
 PYTHON ?= python3
 CFLAGS += -I$(SHADERDIR) -O2 -std=c89 -pedantic -Wall -Wextra -Werror -I$(COMMON)/include
+# The session and PCM pieces of record_pyrowave_core.c
+CFLAGS += -DRECORD_PYROWAVE_CORE_ONLY -DRECORD_PYROWAVE_CORE_WITH_SESSION -DRECORD_PYROWAVE_CORE_WITH_PCM
 LDLIBS += -ld3d12 -ldxgi -ldxguid -lm
 SRC := pyrowave_d3d12_test.c $(RA)/record/record_pyrowave_d3d12.c \
-       $(RA)/record/record_pyrowave_session.c $(RA)/record/record_pyrowave_pcm.c \
+       $(RA)/record/record_pyrowave_core.c \
        $(COMMON)/formats/pyrowave/rpyrowave_stream.c \
        $(RA)/record/record_gpu_queue.c $(COMMON)/queues/retro_spsc.c \
        $(COMMON)/formats/pyrowave/rpyrowave.c $(COMMON)/formats/pyrowave/rpyrowave_image.c \
