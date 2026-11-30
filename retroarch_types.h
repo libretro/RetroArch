@@ -276,9 +276,11 @@ typedef struct content_file_info
    char *ext;
    char *meta; /* Unused at present */
    void *data;
+   struct content_lend *lend; /* data's, while lent; main thread */
    size_t data_size;
    bool file_in_archive;
    bool persistent_data;
+   bool patched;              /* soft-patched */
    /* data is another list's, which outlives this one: not freed */
    bool data_borrowed;
 } content_file_info_t;

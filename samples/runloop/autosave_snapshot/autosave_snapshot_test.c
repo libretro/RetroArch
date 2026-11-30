@@ -282,6 +282,17 @@ bool save_backups_recovery_alike(const char *a, const char *b)
    return false;
 }
 
+/* No session facts are set here, so no record is kept */
+bool save_backups_record_write(const char *file, const struct save_record *r,
+      const char *now, bool sync)
+{
+   (void)file;
+   (void)r;
+   (void)now;
+   (void)sync;
+   return false;
+}
+
 /* save_file_hold()'s: no recovery file is made here, so none holds an
  * image or is replaced. */
 bool filestream_matches_buf(const char *path, const void *data, size_t len)

@@ -173,6 +173,14 @@ class Run:
             time.sleep(0.01)
         return path.exists()
 
+    def wait_until(self, cond, timeout=30):
+        """@cond() polled while RetroArch runs; the timeout is a watchdog."""
+        deadline = time.time() + timeout
+        while not cond() and self.proc.poll() is None \
+                and time.time() < deadline:
+            time.sleep(0.01)
+        return cond()
+
 
 # RetroArch's log lines for a port it could not bind.
 BIND_FAILED = ('[NetCMD] Failed to bind socket',
@@ -431,11 +439,7 @@ def lane_late_core_autosaved(args, n):
     failures = []
     check(failures, r.wait_for(r.dir / 'touched'),
           'core never touched save RAM')
-    deadline = time.time() + 10
-    while r.srm.read_bytes() != new and r.proc.poll() is None \
-            and time.time() < deadline:
-        time.sleep(0.01)
-    written = r.srm.read_bytes() == new
+    written = r.wait_until(lambda: r.srm.read_bytes() == new, 10)
     r.kill()
     r.drain.join()
     copies = r.copies('not-loaded')
@@ -830,22 +834,32 @@ def lane_flush_points(args, n):
 
 def lane_changed_elsewhere(args, n):
     """A second RetroArch writes the save while the first runs.
-    The first's next write (its worker, or its close without one) backs
-    up the second's save first; its own writes never do."""
+    The first's worker backs up the second's save before its next
+    write; its own writes never do.  Touch 74 comes once the second has
+    closed, and the first quits once its worker wrote it."""
     r = Run(args.run_dir, 'changed_elsewhere-%d' % n)
     other = Run(r.dir, 'other')
-    cfg = r.config()
+    # The same content: at another path the save is another game's.
+    other.content = r.content
+    port = free_port()
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port))
     cfg2 = other.config(savefile_directory=r.saves, autosave_interval='0')
-    r.start(args, cfg, 1500, r.env(SAVE_E2E_TOUCHES='30:71,150:72,1000:74',
+    go = r.dir / 'go'
+    for seed in (71, 72):
+        Path('%s-%d' % (go, seed)).write_bytes(b'')
+    # Ended by QUIT; the frames are a watchdog.
+    r.start(args, cfg, 6000, r.env(SAVE_E2E_TOUCHES='30:71,150:72,150:74',
+                                   SAVE_E2E_TOUCH_GO=go,
                                    SAVE_E2E_FRAME_MS=10))
     failures = []
     mark = r.dir / 'touched'
     check(failures, r.wait_for(Path('%s-72' % mark)), 'no touch 72')
-    deadline = time.time() + 5
-    while not (r.srm.exists() and r.srm.read_bytes() == pattern(72)) \
-            and time.time() < deadline:
-        time.sleep(0.05)
-    worker = r.srm.exists() and r.srm.read_bytes() == pattern(72)
+    # The worker writes the save's record after the save: the other,
+    # loading the save without it, would owe a core-changed copy.
+    rec = r.saves / 'backups' / 'records' / 'game.srm.json'
+    check(failures, r.wait_until(lambda: rec.exists() and r.srm.exists()
+                                 and r.srm.read_bytes() == pattern(72)),
+          'no save and record before the other started')
     other.start(args, cfg2, 100, other.env(SAVE_E2E_TOUCHES='30:73',
                                            SAVE_E2E_FRAME_MS=10))
     rc2 = other.wait(60)
@@ -853,6 +867,12 @@ def lane_changed_elsewhere(args, n):
           "the other's save not written")
     check(failures, not Path('%s-74' % mark).exists(),
           'touch 74 came before the other wrote')
+    Path('%s-74' % go).write_bytes(b'')
+    check(failures, r.wait_until(lambda: r.srm.read_bytes() == pattern(74)),
+          'touch 74 not written')
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.sendto(b'QUIT', ('127.0.0.1', port))
+    sock.close()
     rc = r.wait(60)
     copies = r.copies('changed-elsewhere')
     log = r.log.read_text(errors='replace')
@@ -863,13 +883,14 @@ def lane_changed_elsewhere(args, n):
           "the copy is not the other's save")
     backups = r.saves / 'backups'
     extra = sorted(p.name for p in backups.iterdir()
-                   if p not in copies) if backups.is_dir() else []
+                   if p not in copies and p.name != 'records') \
+        if backups.is_dir() else []
     check(failures, not extra, 'other copies or recovery files %s' % extra)
     check(failures, r.srm.read_bytes() == pattern(74), '.srm not written')
+    # The worker's notice is on screen only.
     told = 'changed outside RetroArch; that version is in %s.' % (
         copies[0].parent if copies else backups)
-    check(failures, log.count(told) == (0 if worker else 1),
-          'changed-elsewhere log lines')
+    check(failures, log.count(told) == 0, 'changed-elsewhere log lines')
     check(failures, 'changed outside RetroArch' not in
           other.log.read_text(errors='replace'), 'the other told')
     return r, failures
@@ -1643,11 +1664,8 @@ def lane_archive_member_climbs(args, n):
             r.start(args, c, 6000 if held else 60, env, extra=extra)
             if held:
                 # Past a tick: until a worker has held the image
-                deadline = time.time() + 60
-                while not any(recovery.glob('game - * - unsaved.srm')) \
-                        and r.proc.poll() is None \
-                        and time.time() < deadline:
-                    time.sleep(0.01)
+                r.wait_until(lambda: any(
+                    recovery.glob('game - * - unsaved.srm')), 60)
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 sock.sendto(b'QUIT', ('127.0.0.1', port))
                 sock.close()

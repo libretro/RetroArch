@@ -617,6 +617,32 @@ bool take_screenshot_notify(
 bool take_frame_notify(unsigned max_width, unsigned max_height,
       retro_task_callback_t cb, void *user_data);
 
+/* What wrote this session's saves, for their records */
+struct save_records_session
+{
+   const char *core_name;    /* system.info.library_name */
+   const char *core_version; /* system.info.library_version */
+   const char *system;       /* core info systemname, NULL when none */
+   const char *content_path; /* path_get(RARCH_PATH_CONTENT) */
+   int64_t content_size;     /* -1 when unknown */
+   uint32_t crc;             /* the content's, with has_crc */
+   bool has_crc;
+   bool off;                 /* no records this session */
+};
+
+/* Main thread, at each content load before event_load_save_files():
+ * the facts this session's records carry. Copied. */
+void event_save_records_session(const struct save_records_session *s);
+
+struct content_lend;
+
+/* Takes @lend; CRCs it (CONTENT_LEND_STEP per call on an unthreaded
+ * queue) and hands the CRC to event_save_records_crc(). False: @lend
+ * returned. */
+bool task_push_save_crc(struct content_lend *lend, unsigned gen);
+/* Main thread: the session's content CRC, for load @gen only */
+void event_save_records_crc(uint32_t crc, unsigned gen);
+
 /* Once a content load, it first sweeps leftover temps of each save
  * and item file, and of their copies. */
 bool event_load_save_files(bool is_sram_load_disabled);

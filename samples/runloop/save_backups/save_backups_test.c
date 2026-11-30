@@ -212,6 +212,9 @@ static long path_max = SAVE_BACKUPS_PATH_MAX;
 #undef SAVE_BACKUPS_PATH_MAX
 #define SAVE_BACKUPS_PATH_MAX path_max
 #endif
+#ifdef SAVE_BACKUPS_TEST_IOS
+#define TARGET_OS_IPHONE 1
+#endif
 #include "../../../save_backups.c"
 #undef path_is_valid
 #undef rtime_localtime
@@ -2680,6 +2683,265 @@ static void copy_complete(void)
    filestream_delete(dst);
 }
 
+static void record_roots(void)
+{
+   save_backups_set_roots(ROOT "/s", ROOT "/st", ROOT "/c", ROOT "/sys",
+         ROOT "/config", ROOT "/appdata", "Snes9x");
+}
+
+/* Whether @save's record file is @want */
+static bool rec_is(const char *save, const char *want)
+{
+   char s[PATH_MAX_LENGTH];
+   size_t n = save_backups_record_path(s, sizeof(s), save);
+   return n && n == strlen(s) && same_path(s, want);
+}
+
+/* The same under @root */
+static bool rec_in(const char *root, const char *save, const char *want)
+{
+   char s[PATH_MAX_LENGTH];
+   size_t n = save_backups_record_path_in(s, sizeof(s), root, save);
+   return n && n == strlen(s) && same_path(s, want);
+}
+
+static bool rec_str_equal(const char *a, const char *b)
+{
+   return (!a && !b) || (a && b && !strcmp(a, b));
+}
+
+static bool rec_equal(const struct save_record *a,
+      const struct save_record *b)
+{
+   size_t i;
+   if (     !rec_str_equal(a->save, b->save)
+         || !rec_str_equal(a->content_path, b->content_path)
+         || !rec_str_equal(a->core_name, b->core_name)
+         || !rec_str_equal(a->core_version, b->core_version)
+         || !rec_str_equal(a->system, b->system)
+         || !rec_str_equal(a->type_id, b->type_id)
+         || !rec_str_equal(a->type_format, b->type_format)
+         || !rec_str_equal(a->type_cut_format, b->type_cut_format)
+         || a->num_declined  != b->num_declined
+         || a->content_size  != b->content_size
+         || a->type_size     != b->type_size
+         || a->type_cut_size != b->type_cut_size
+         || a->type_storage  != b->type_storage
+         || a->has_crc       != b->has_crc
+         || (a->has_crc && a->crc != b->crc)
+         || strcmp(a->first_written, b->first_written)
+         || strcmp(a->last_written, b->last_written))
+      return false;
+   for (i = 0; i < a->num_declined; i++)
+      if (     !rec_str_equal(a->declined[i].path, b->declined[i].path)
+            || a->declined[i].size  != b->declined[i].size
+            || a->declined[i].mtime != b->declined[i].mtime)
+         return false;
+   return true;
+}
+
+/* <root>/backups/records/<rel>/<name>.json; the system folder's under
+ * the save root's records/system; a file under no root beside itself */
+static void record_path_layout(void)
+{
+   char p[PATH_MAX_LENGTH];
+   record_roots();
+   CHECK(rec_is(ROOT "/s/Snes9x/Game.srm", ROOT "/s/backups/records/Snes9x/Game.srm.json"));
+   CHECK(rec_is(ROOT "/s/Game.rtc",        ROOT "/s/backups/records/Game.rtc.json"));
+   CHECK(rec_is(ROOT "/c/Game.srm",        ROOT "/c/backups/records/Game.srm.json"));
+   CHECK(rec_is(ROOT "/sys/dc/vmu_a1.bin", ROOT "/s/backups/records/system/dc/vmu_a1.bin.json"));
+   CHECK(rec_is(ROOT "/x/Game.srm",        ROOT "/x/backups/records/Game.srm.json"));
+   CHECK(rec_is(ROOT "/s/../Game.srm",     ROOT "/s/../backups/records/Game.srm.json"));
+   CHECK(rec_in(ROOT "/old", ROOT "/old/Core/Game.srm", ROOT "/old/backups/records/Core/Game.srm.json"));
+   CHECK(rec_in(ROOT "/old", ROOT "/old/../Game.srm", ROOT "/old/../backups/records/Game.srm.json"));
+   CHECK(save_backups_record_path_in(p, sizeof(p), ROOT "/old", ROOT "/x/Game.srm") == 0);
+   roots();
+}
+
+static struct save_record_declined rec_declined[2] =
+{
+   { (char*)ROOT "/other/Game.srm", (int64_t)5000000 * 1000, 1761800000 },
+   { (char*)ROOT "/s/Other Core/Game.srm", 8192, 1761900000 }
+};
+
+/* A record with every field set */
+static void rec_fill(struct save_record *w)
+{
+   memset(w, 0, sizeof(*w));
+   w->save            = (char*)ROOT "/s/Snes9x/Game.srm";
+   w->content_path    = (char*)ROOT "/c/Pok\xc3\xa9mon \"1\" \\ x.sfc";
+   w->core_name       = (char*)"Snes9x";
+   w->core_version    = (char*)"1.62.3";
+   w->system          = (char*)"Nintendo - Super Nintendo Entertainment System";
+   w->type_id         = (char*)"eeprom";
+   w->type_format     = (char*)"eep4k";
+   w->type_cut_format = (char*)"eep512";
+   w->declined        = rec_declined;
+   w->num_declined    = 2;
+   w->content_size    = 1048576;
+   w->type_size       = 512;
+   w->type_cut_size   = 512;
+   w->type_storage    = 1;
+   w->crc             = 0x1a2b3c4d;
+   w->has_crc         = true;
+   strlcpy(w->first_written, "2026-11-03T12:00:00", sizeof(w->first_written));
+}
+
+/* Every field written and read back; first_written kept, else now */
+static void record_round_trip(void)
+{
+   struct save_record w, r, c;
+   const char *rec = ROOT "/s/backups/records/Snes9x/Game.srm.json";
+   record_roots();
+   rec_fill(&w);
+   plain_writes = synced_writes = 0;
+   CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
+   CHECK(plain_writes == 1 && synced_writes == 0);
+   strlcpy(w.last_written, "2026-11-03T13:10:00", sizeof(w.last_written));
+   CHECK(save_backups_record_read(rec, &r) && rec_equal(&r, &w));
+   CHECK(r.has_crc && r.crc == 0x1a2b3c4d && r.num_declined == 2 && r.declined[1].mtime == 1761900000);
+   CHECK(!strcmp(r.first_written, "2026-11-03T12:00:00") && !strcmp(r.last_written, "2026-11-03T13:10:00"));
+   CHECK(file_has(rec, "\"1a2b3c4d\"") && file_has(rec, "\"device\": \"kqmz\"") && !r.other_device);
+   CHECK(save_backups_record_copy(&c, &r) && rec_equal(&c, &w) && c.save != r.save);
+   save_backups_record_free(&c);
+   save_backups_record_free(&r);
+   CHECK(!r.save && !r.declined && !r.num_declined);
+   /* read by another device */
+   use_device("abcd");
+   CHECK(save_backups_record_read(rec, &r) && r.other_device && rec_equal(&r, &w));
+   save_backups_record_free(&r);
+   use_device("kqmz");
+
+   w.first_written[0] = '\0';
+   CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
+   CHECK(save_backups_record_read(rec, &r));
+   CHECK(!strcmp(r.first_written, "2026-11-03T13:10:00") && !strcmp(r.last_written, "2026-11-03T13:10:00"));
+   save_backups_record_free(&r);
+   /* no time given: the local time; synced */
+   set_time(14, 0, 0);
+   CHECK(save_backups_record_write(rec, &w, NULL, true));
+   CHECK(plain_writes == 2 && synced_writes == 1);
+   CHECK(save_backups_record_read(rec, &r) && !strcmp(r.last_written, "2026-11-03T14:00:00"));
+   save_backups_record_free(&r);
+
+   /* no type, nothing declined, no CRC: none written, all read absent */
+   memset(&w, 0, sizeof(w));
+   w.content_size = w.type_size = w.type_cut_size = -1;
+   CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
+   CHECK(!file_has(rec, "\"type\"") && !file_has(rec, "\"declined\"") && !file_has(rec, "\"crc32\""));
+   CHECK(save_backups_record_read(rec, &r) && !r.save && !r.has_crc && !r.num_declined);
+   CHECK(r.content_size == -1 && r.type_size == -1 && r.type_cut_size == -1);
+   save_backups_record_free(&r);
+   roots();
+}
+
+#if TARGET_OS_IPHONE
+/* An update moved the app's folder: a record's paths in it are read as
+ * they are now, others as they were */
+static void record_app_moved(void)
+{
+   struct save_record w, r;
+   struct save_record_declined d;
+   const char *rec = ROOT "/s/backups/records/Game.srm.json";
+   record_roots();
+   memset(&w, 0, sizeof(w));
+   w.content_size = w.type_size = w.type_cut_size = -1;
+   w.content_path = (char*)"/app/old/Documents/Game.cue";
+   w.declined     = &d;
+   w.num_declined = 1;
+   d.path         = (char*)"/app/old/Documents/saves/Game.srm";
+   d.size         = 8192;
+   d.mtime        = 1761800000;
+   setenv("HOME", "/app/old", 1);
+   CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
+   CHECK(!file_has(rec, "/app/old"));
+   setenv("HOME", "/app/new", 1);
+   CHECK(save_backups_record_read(rec, &r) && r.num_declined == 1);
+   CHECK(rec_str_equal(r.content_path, "/app/new/Documents/Game.cue"));
+   CHECK(r.num_declined && rec_str_equal(r.declined[0].path, "/app/new/Documents/saves/Game.srm"));
+   save_backups_record_free(&r);
+   w.content_path = (char*)"/card/Game.cue";
+   CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
+   CHECK(save_backups_record_read(rec, &r) && rec_str_equal(r.content_path, "/card/Game.cue"));
+   save_backups_record_free(&r);
+   roots();
+}
+#endif
+
+/* A later version's record, with keys this one does not know, nested
+ * among the known ones: those are read, the rest skipped */
+static void record_unknown_keys(void)
+{
+   struct save_record r;
+   const char *rec = ROOT "/s/backups/records/Game.srm.json";
+   put(rec, "{\"version\": 2, \"save\": \"" ROOT "/s/Game.srm\",\n"
+         " \"later\": {\"core\": {\"name\": \"Other\"}, \"size\": 1},\n"
+         " \"content\": {\"path\": \"Game.sfc\", \"size\": 1048576,"
+         " \"more\": [{\"size\": 5}]},\n"
+         " \"also\": [{\"path\": \"x\", \"size\": 1, \"mtime\": 2}, [\"path\"]],\n"
+         " \"core\": {\"next\": {\"name\": \"Other\"}, \"name\": \"Snes9x\"}}\n");
+   CHECK(save_backups_record_read(rec, &r) && !strcmp(r.core_name, "Snes9x") && r.content_size == 1048576);
+   CHECK(r.content_path && !strcmp(r.content_path, "Game.sfc") && !r.core_version && !r.num_declined && !r.other_device);
+   save_backups_record_free(&r);
+}
+
+/* A record cut short reads as none, nothing kept; so does a missing one */
+static void record_unreadable(void)
+{
+   struct save_record w, r;
+   void *buf   = NULL;
+   int64_t len = 0;
+   char *cut   = NULL;
+   const char *rec = ROOT "/s/backups/records/Snes9x/Game.srm.json";
+   record_roots();
+   rec_fill(&w);
+   CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
+   CHECK(filestream_read_file(rec, &buf, &len));
+   CHECK(buf && (cut = strstr((char*)buf, "\"core\": {")));
+   if (cut)
+   {
+      cut[STRLEN_CONST("\"core\": {")] = '\0';
+      put(rec, (const char*)buf);
+      CHECK(!save_backups_record_read(rec, &r) && !r.save);
+   }
+   free(buf);
+   CHECK(!save_backups_record_read(ROOT "/s/backups/records/none.json", &r) && !r.save);
+   roots();
+}
+
+/* The longest name of a save whose record fits in @records: the name's
+ * 199 bytes less ".json", and where a path has a limit, no more than is
+ * left after the folder, ".json" and ".tmp" */
+static long record_room(const char *records)
+{
+   long n = 199 - 5;
+#ifdef SAVE_BACKUPS_PATH_MAX
+   long room = SAVE_BACKUPS_PATH_MAX - 4 - (full_units(records) + 1) - 5;
+   if (room < n)
+      n = room;
+#endif
+   return n;
+}
+
+/* A save named to the limit has a record; one byte longer, its copies
+ * still have a folder, but its record name does not fit */
+static void record_path_too_long(void)
+{
+   char p[PATH_MAX_LENGTH], long_save[PATH_MAX_LENGTH];
+   long n      = record_room(ROOT "/s/backups/records");
+   size_t _len = STRLEN_CONST(ROOT "/s/");
+   record_roots();
+   strlcpy(long_save, ROOT "/s/", sizeof(long_save));
+   memset(long_save + _len, 'g', (size_t)n - 4);
+   strlcpy(long_save + _len + n - 4, ".srm", 5);
+   CHECK(save_backups_record_path(p, sizeof(p), long_save) != 0);
+   memset(long_save + _len, 'g', (size_t)n - 3);
+   strlcpy(long_save + _len + n - 3, ".srm", 5);
+   CHECK(save_backups_dir(p, sizeof(p), long_save) != 0);
+   CHECK(save_backups_record_path(p, sizeof(p), long_save) == 0);
+   roots();
+}
+
 /* save_backups_list_at() in @path's own folders */
 int main(void)
 {
@@ -2758,6 +3020,14 @@ int main(void)
    save_folders_corrupt_kept();
    device_tag();
    device_tag_adopted();
+   record_path_layout();
+   record_round_trip();
+#if TARGET_OS_IPHONE
+   record_app_moved();
+#endif
+   record_unknown_keys();
+   record_unreadable();
+   record_path_too_long();
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
    rm_tree(ROOT);
    puts(failures ? "FAIL save_backups_test" : "PASS save_backups_test");

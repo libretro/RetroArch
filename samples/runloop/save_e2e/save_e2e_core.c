@@ -3,6 +3,8 @@
  *
  * SAVE_E2E_TOUCH_FRAME=n: at frame n, fills save RAM with the bytes
  *    run.py expects (seed SAVE_E2E_SEED) and creates SAVE_E2E_MARK.
+ * SAVE_E2E_TOUCH_GO=<prefix>: a SAVE_E2E_TOUCHES touch comes at its
+ *    frame or later, once <prefix>-<seed> exists, so run.py says when.
  * SAVE_E2E_FRAME_MS: sleeps that long each frame, so frames take time
  *    with the null drivers.
  * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there.
@@ -34,6 +36,7 @@ static unsigned fb[16 * 16];
 /* SAVE_E2E_TOUCHES: "frame:seed,..."; each makes <mark>-<seed> */
 #define MAX_TOUCHES 8
 static long touches[MAX_TOUCHES][2];
+static bool touch_done[MAX_TOUCHES];
 static unsigned touch_num;
 
 static long env_long(const char *name, long fallback)
@@ -137,12 +140,29 @@ static void fill_target(unsigned s)
       fill(sram, sram_size, s);
 }
 
+static bool touch_due(unsigned i)
+{
+   char path[1024];
+   const char *go = getenv("SAVE_E2E_TOUCH_GO");
+   FILE *f;
+   if (!go || !*go)
+      return frame == touches[i][0];
+   if (touch_done[i] || frame < touches[i][0])
+      return false;
+   snprintf(path, sizeof(path), "%s-%ld", go, touches[i][1]);
+   if (!(f = fopen(path, "rb")))
+      return false;
+   fclose(f);
+   touch_done[i] = true;
+   return true;
+}
+
 static void touch_list(void)
 {
    unsigned i;
    for (i = 0; i < touch_num; i++)
    {
-      if (frame == touches[i][0])
+      if (touch_due(i))
       {
          char path[1024];
          const char *mark = getenv("SAVE_E2E_MARK");

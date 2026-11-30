@@ -38,6 +38,10 @@
 #include <time/rtime.h>
 #include <vfs/vfs_implementation.h>
 
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
+
 #include "save_backups.h"
 
 /* A whole name stays under this many bytes. */
@@ -58,6 +62,7 @@
 #define SAVE_BACKUPS_TIME_LEN    19
 /* A copy is written through "<path>.tmp" */
 #define SAVE_BACKUPS_TEMP_LEN    4
+#define SAVE_BACKUPS_RECORD_EXT  ".json"
 /* A copy of a file is read and written this much at a time. */
 #define SAVE_BACKUPS_COPY_PIECE  (1024 * 1024)
 /* Ends a game cut to fit its path, so retention can tell, wherever the
@@ -134,6 +139,38 @@ struct save_backups_copies
    bool mark;
    char stamp[SAVE_BACKUPS_TIME_LEN + 1];
    char device[SAVE_BACKUPS_TAG_LEN + 1];
+};
+
+enum save_record_key
+{
+   SAVE_RECORD_VERSION = 0,
+   SAVE_RECORD_SAVE,
+   SAVE_RECORD_CONTENT,
+   SAVE_RECORD_CORE,
+   SAVE_RECORD_FIRST_WRITTEN,
+   SAVE_RECORD_LAST_WRITTEN,
+   SAVE_RECORD_DECLINED,
+   SAVE_RECORD_TYPE,
+   SAVE_RECORD_CRC32,
+   SAVE_RECORD_PATH,
+   SAVE_RECORD_SIZE,
+   SAVE_RECORD_MTIME,
+   SAVE_RECORD_NAME,
+   SAVE_RECORD_SYSTEM,
+   SAVE_RECORD_ID,
+   SAVE_RECORD_FORMAT,
+   SAVE_RECORD_CUT_FORMAT,
+   SAVE_RECORD_CUT_SIZE,
+   SAVE_RECORD_STORAGE,
+   SAVE_RECORD_DEVICE,
+   SAVE_RECORD_KEY_LAST
+};
+
+static const char *const save_record_keys[SAVE_RECORD_KEY_LAST] =
+{
+   "version", "save", "content", "core", "first_written", "last_written",
+   "declined", "type", "crc32", "path", "size", "mtime", "name", "system",
+   "id", "format", "cut_format", "cut_size", "storage", "device"
 };
 
 enum save_folders_key
@@ -395,18 +432,13 @@ static bool save_backups_climbs(const char *rest)
    return false;
 }
 
-size_t save_backups_dir(char *s, size_t len, const char *path)
+/* The root @path's copies are placed by, its part below it in *@rest;
+ * -1 for none */
+static int save_backups_root_of(const char *path, const char **rest)
 {
    unsigned i;
-   size_t _len;
-   size_t root_len  = 0;
-   int which        = -1;
-   const char *rest = NULL;
-   const char *base;
-
-   s[0] = '\0';
-   if (string_is_empty(path))
-      return 0;
+   size_t root_len = 0;
+   int which       = -1;
    for (i = SAVE_BACKUPS_ROOT_SAVEFILE; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
    {
       const char *below = save_backups_below(save_backups_roots[i], path);
@@ -414,15 +446,47 @@ size_t save_backups_dir(char *s, size_t len, const char *path)
             && strlen(save_backups_roots[i]) > root_len)
       {
          root_len = strlen(save_backups_roots[i]);
-         rest     = below;
+         *rest    = below;
          which    = (int)i;
       }
    }
    if (which == SAVE_BACKUPS_ROOT_SYSTEM
          && !save_backups_roots[SAVE_BACKUPS_ROOT_SAVEFILE])
       which = -1;
+   return which;
+}
 
-   if (which < 0)
+/* Adds to folder @s, @_len long, the folders between a root and the
+ * file @rest below it */
+static size_t save_backups_join_rest(char *s, size_t len, size_t _len,
+      const char *rest)
+{
+   const char *base = path_basename_nocompression(rest);
+   if (base > rest)
+   {
+      size_t n = (size_t)(base - rest);
+      _len     = fill_pathname_slash(s, len);
+      if (_len + n >= len)
+         return 0;
+      memcpy(s + _len, rest, n);
+      _len    += n;
+      while (_len && PATH_CHAR_IS_SLASH(s[_len - 1]))
+         _len--;
+      s[_len]  = '\0';
+   }
+   return _len < len ? _len : 0;
+}
+
+size_t save_backups_dir(char *s, size_t len, const char *path)
+{
+   size_t _len;
+   int which;
+   const char *rest = NULL;
+
+   s[0] = '\0';
+   if (string_is_empty(path))
+      return 0;
+   if ((which = save_backups_root_of(path, &rest)) < 0)
    {
       fill_pathname_basedir(s, path, len);
       _len = fill_pathname_join(s, s, SAVE_BACKUPS_DIR, len);
@@ -440,20 +504,7 @@ size_t save_backups_dir(char *s, size_t len, const char *path)
             SAVE_BACKUPS_DIR, len);
 
    /* The folders between the root and the file */
-   base = path_basename_nocompression(rest);
-   if (base > rest)
-   {
-      size_t n = (size_t)(base - rest);
-      _len     = fill_pathname_slash(s, len);
-      if (_len + n >= len)
-         return 0;
-      memcpy(s + _len, rest, n);
-      _len    += n;
-      while (_len && PATH_CHAR_IS_SLASH(s[_len - 1]))
-         _len--;
-      s[_len]  = '\0';
-   }
-   return _len < len ? _len : 0;
+   return save_backups_join_rest(s, len, _len, rest);
 }
 
 /* The extension of @name: from its last '.', and a final ".auto"
@@ -767,6 +818,90 @@ static size_t save_backups_game_fit(long dir_units, const char *game,
    }
 #endif
    return n;
+}
+
+/* Ends folder @s, @_len long, with @path's record name: 0 when that is
+ * longer than a copy's name may be, or than a path may be with the
+ * atomic write's temporary */
+static size_t save_backups_record_name(char *s, size_t len, size_t _len,
+      const char *path)
+{
+   const char *name = path_basename_nocompression(path);
+   size_t n         = strlen(name);
+#ifdef SAVE_BACKUPS_PATH_MAX
+   long units;
+#endif
+   if (     !_len || !n
+         || n + STRLEN_CONST(SAVE_BACKUPS_RECORD_EXT) >= SAVE_BACKUPS_NAME_MAX)
+      return 0;
+#ifdef SAVE_BACKUPS_PATH_MAX
+   if (     (units = save_backups_dir_units(s)) >= 0
+         && units + (long)save_backups_units(name, n)
+            + (long)STRLEN_CONST(SAVE_BACKUPS_RECORD_EXT)
+            + SAVE_BACKUPS_TEMP_LEN > (long)SAVE_BACKUPS_PATH_MAX)
+      return 0;
+#endif
+   _len = fill_pathname_slash(s, len);
+   if (_len + n + STRLEN_CONST(SAVE_BACKUPS_RECORD_EXT) >= len)
+      return 0;
+   memcpy(s + _len, name, n);
+   _len += n;
+   memcpy(s + _len, SAVE_BACKUPS_RECORD_EXT, sizeof(SAVE_BACKUPS_RECORD_EXT));
+   return _len + STRLEN_CONST(SAVE_BACKUPS_RECORD_EXT);
+}
+
+/* <root>/backups/records[/system]/<the folders of @rest>/<name>.json;
+ * @root may be @s */
+static size_t save_backups_record_at(char *s, size_t len, const char *root,
+      bool system, const char *rest, const char *path)
+{
+   size_t _len;
+   fill_pathname_join(s, root, SAVE_BACKUPS_DIR, len);
+   _len = fill_pathname_join(s, s, SAVE_BACKUPS_RECORDS_DIR, len);
+   if (system)
+      _len = fill_pathname_join(s, s, SAVE_BACKUPS_SYSTEM_DIR, len);
+   if (_len >= len)
+      return 0;
+   return save_backups_record_name(s, len,
+         save_backups_join_rest(s, len, _len, rest), path);
+}
+
+/* The record of a file under no root is beside it */
+static size_t save_backups_record_beside(char *s, size_t len,
+      const char *path)
+{
+   fill_pathname_basedir(s, path, len);
+   return save_backups_record_at(s, len, s, false,
+         path_basename_nocompression(path), path);
+}
+
+size_t save_backups_record_path(char *s, size_t len, const char *path)
+{
+   int which;
+   const char *rest = NULL;
+
+   s[0] = '\0';
+   if (string_is_empty(path))
+      return 0;
+   if ((which = save_backups_root_of(path, &rest)) < 0)
+      return save_backups_record_beside(s, len, path);
+   return save_backups_record_at(s, len,
+         save_backups_roots[which == SAVE_BACKUPS_ROOT_SYSTEM
+            ? SAVE_BACKUPS_ROOT_SAVEFILE : which],
+         which == SAVE_BACKUPS_ROOT_SYSTEM, rest, path);
+}
+
+size_t save_backups_record_path_in(char *s, size_t len, const char *root,
+      const char *path)
+{
+   const char *rest;
+   s[0] = '\0';
+   if (     string_is_empty(root) || string_is_empty(path)
+         || !(rest = save_backups_below(root, path)))
+      return 0;
+   if (save_backups_climbs(rest))
+      return save_backups_record_beside(s, len, path);
+   return save_backups_record_at(s, len, root, false, rest, path);
 }
 
 /* A name with no number (a renamed copy's) sorts before every numbered
@@ -1837,6 +1972,436 @@ bool save_backups_recovery_alike(const char *a, const char *b)
    free(dir);
    free(field);
    return alike;
+}
+
+/* A whole number of up to 18 digits, else -1 */
+static int64_t save_record_number(const char *s)
+{
+   unsigned n;
+   int64_t v = 0;
+   for (n = 0; s[n] >= '0' && s[n] <= '9'; n++)
+      if (n < 18)
+         v = v * 10 + (s[n] - '0');
+   return (n && n <= 18 && !s[n]) ? v : -1;
+}
+
+/* Eight hex digits */
+static bool save_record_crc(const char *s, uint32_t *crc)
+{
+   unsigned i;
+   uint32_t v = 0;
+   for (i = 0; i < 8; i++)
+   {
+      char c = s[i];
+      if (c >= '0' && c <= '9')
+         v = v << 4 | (uint32_t)(c - '0');
+      else if (c >= 'a' && c <= 'f')
+         v = v << 4 | (uint32_t)(c - 'a' + 10);
+      else if (c >= 'A' && c <= 'F')
+         v = v << 4 | (uint32_t)(c - 'A' + 10);
+      else
+         return false;
+   }
+   if (s[8])
+      return false;
+   *crc = v;
+   return true;
+}
+
+/* A declined candidate added, its numbers absent */
+static bool save_record_decline(struct save_record *r)
+{
+   struct save_record_declined *d = (struct save_record_declined*)
+      realloc(r->declined, (r->num_declined + 1) * sizeof(*d));
+   if (!d)
+      return false;
+   r->declined = d;
+   d          += r->num_declined++;
+   d->path     = NULL;
+   d->size     = -1;
+   d->mtime    = -1;
+   return true;
+}
+
+/* Value @str, of type @t, of @key in member @in of @r (KEY_LAST: the
+ * record itself). False on OOM. */
+static bool save_record_take(struct save_record *r, int in, int key,
+      enum rjson_type t, const char *str)
+{
+   char **to       = NULL;
+   int64_t *num    = NULL;
+   int64_t storage = -1;
+   switch (in)
+   {
+      case SAVE_RECORD_KEY_LAST:
+         if (key == SAVE_RECORD_SAVE)
+            to = &r->save;
+         else if (key == SAVE_RECORD_DEVICE && t == RJSON_STRING)
+         {
+            char device[SAVE_BACKUPS_TAG_LEN + 1];
+            save_backups_device_get(device);
+            r->other_device = !string_is_equal(str, device);
+         }
+         else if ((key == SAVE_RECORD_FIRST_WRITTEN
+                  || key == SAVE_RECORD_LAST_WRITTEN)
+               && t == RJSON_STRING && strlen(str) < sizeof(r->last_written))
+            strlcpy(key == SAVE_RECORD_FIRST_WRITTEN
+                  ? r->first_written : r->last_written,
+                  str, sizeof(r->last_written));
+         break;
+      case SAVE_RECORD_CONTENT:
+         if (key == SAVE_RECORD_CRC32 && t == RJSON_STRING)
+            r->has_crc = save_record_crc(str, &r->crc);
+         else if (key == SAVE_RECORD_PATH)
+            to  = &r->content_path;
+         else if (key == SAVE_RECORD_SIZE)
+            num = &r->content_size;
+         break;
+      case SAVE_RECORD_CORE:
+         if (key == SAVE_RECORD_NAME)
+            to = &r->core_name;
+         else if (key == SAVE_RECORD_VERSION)
+            to = &r->core_version;
+         else if (key == SAVE_RECORD_SYSTEM)
+            to = &r->system;
+         break;
+      case SAVE_RECORD_TYPE:
+         if (key == SAVE_RECORD_ID)
+            to  = &r->type_id;
+         else if (key == SAVE_RECORD_FORMAT)
+            to  = &r->type_format;
+         else if (key == SAVE_RECORD_CUT_FORMAT)
+            to  = &r->type_cut_format;
+         else if (key == SAVE_RECORD_SIZE)
+            num = &r->type_size;
+         else if (key == SAVE_RECORD_CUT_SIZE)
+            num = &r->type_cut_size;
+         else if (key == SAVE_RECORD_STORAGE)
+            num = &storage;
+         break;
+      case SAVE_RECORD_DECLINED:
+         if (!r->num_declined)
+            break;
+         if (key == SAVE_RECORD_PATH)
+            to  = &r->declined[r->num_declined - 1].path;
+         else if (key == SAVE_RECORD_SIZE)
+            num = &r->declined[r->num_declined - 1].size;
+         else if (key == SAVE_RECORD_MTIME)
+            num = &r->declined[r->num_declined - 1].mtime;
+         break;
+   }
+   if (to && t == RJSON_STRING && !*to)
+   {
+#if TARGET_OS_IPHONE
+      char path[PATH_MAX_LENGTH];
+      if (key == SAVE_RECORD_PATH)
+      {
+         fill_pathname_expand_special(path, str, sizeof(path));
+         str = path;
+      }
+#endif
+      return (*to = strdup(str)) != NULL;
+   }
+   if (num && t == RJSON_NUMBER)
+      *num = save_record_number(str);
+   if (storage >= 0)
+      r->type_storage = (unsigned)storage;
+   return true;
+}
+
+bool save_backups_record_read(const char *file, struct save_record *r)
+{
+   void *buf     = NULL;
+   int64_t len   = 0;
+   rjson_t *json = NULL;
+   int top       = -1;
+   int key       = -1;
+   bool whole    = false;
+
+   memset(r, 0, sizeof(*r));
+   r->content_size  = -1;
+   r->type_size     = -1;
+   r->type_cut_size = -1;
+   if (!filestream_read_file(file, &buf, &len))
+   {
+      memset(r, 0, sizeof(*r));
+      return false;
+   }
+   if ((json = rjson_open_buffer(buf, (size_t)len)))
+   {
+      whole = rjson_next(json) == RJSON_OBJECT;
+      while (whole)
+      {
+         int in;
+         const char *str;
+         unsigned depth;
+         enum rjson_type t = rjson_next(json);
+         if (t == RJSON_DONE)
+            break;
+         if (t == RJSON_ERROR)
+         {
+            whole = false;
+            break;
+         }
+         depth = rjson_get_context_depth(json);
+         if (t == RJSON_OBJECT)
+         {
+            if (     top == SAVE_RECORD_DECLINED
+                  && rjson_check_context(json, 3,
+                     RJSON_OBJECT, RJSON_ARRAY, RJSON_OBJECT))
+               whole = save_record_decline(r);
+            continue;
+         }
+         if (     (t != RJSON_STRING && t != RJSON_NUMBER)
+               || rjson_get_context_type(json) != RJSON_OBJECT)
+            continue;
+         str = rjson_get_string(json, NULL);
+         if (t == RJSON_STRING && (rjson_get_context_count(json) & 1))
+         {
+            for (key = 0; key < SAVE_RECORD_KEY_LAST; key++)
+               if (string_is_equal(str, save_record_keys[key]))
+                  break;
+            if (depth == 1)
+               top = key;
+            continue;
+         }
+         if (depth == 1)
+            in = SAVE_RECORD_KEY_LAST;
+         else if (depth == 2 && (top == SAVE_RECORD_CONTENT
+                  || top == SAVE_RECORD_CORE || top == SAVE_RECORD_TYPE)
+               && rjson_check_context(json, 2, RJSON_OBJECT, RJSON_OBJECT))
+            in = top;
+         else if (depth == 3 && top == SAVE_RECORD_DECLINED
+               && rjson_check_context(json, 3,
+                  RJSON_OBJECT, RJSON_ARRAY, RJSON_OBJECT))
+            in = top;
+         else
+            continue;
+         whole = save_record_take(r, in, key, t, str);
+      }
+      rjson_free(json);
+   }
+   free(buf);
+   if (!whole)
+      save_backups_record_free(r);
+   return whole;
+}
+
+/* "@key": after @sep, unless *@first */
+static void save_record_put_key(rjsonwriter_t *w, const char *sep,
+      bool *first, int key)
+{
+   if (!*first)
+      rjsonwriter_raw(w, sep, (int)strlen(sep));
+   *first = false;
+   rjsonwriter_add_string(w, save_record_keys[key]);
+   rjsonwriter_raw(w, ": ", 2);
+}
+
+static void save_record_put_str(rjsonwriter_t *w, const char *sep,
+      bool *first, int key, const char *value)
+{
+   if (!value)
+      return;
+   save_record_put_key(w, sep, first, key);
+   rjsonwriter_add_string(w, value);
+}
+
+/* @path, abbreviated as a playlist's on iOS, where an app's folders
+ * can move with its update; the read expands it */
+static void save_record_put_path(rjsonwriter_t *w, bool *first,
+      const char *path)
+{
+#if TARGET_OS_IPHONE
+   char s[PATH_MAX_LENGTH];
+   if (path)
+   {
+      fill_pathname_abbreviate_special(s, path, sizeof(s));
+      path = s;
+   }
+#endif
+   save_record_put_str(w, ", ", first, SAVE_RECORD_PATH, path);
+}
+
+/* Below 0 is absent */
+static void save_record_put_num(rjsonwriter_t *w, const char *sep,
+      bool *first, int key, int64_t value)
+{
+   if (value < 0)
+      return;
+   save_record_put_key(w, sep, first, key);
+   rjsonwriter_rawf(w, STRING_REP_INT64, value);
+}
+
+bool save_backups_record_write(const char *file,
+      const struct save_record *r, const char *now, bool sync)
+{
+   size_t i;
+   int len;
+   char stamp[24];
+   char crc[9];
+   char device[SAVE_BACKUPS_TAG_LEN + 1];
+   bool sub;
+   bool first       = true;
+   bool ok          = false;
+   char *buf        = NULL;
+   size_t size      = strlen(file) + 1;
+   char *dir        = (char*)malloc(size);
+   rjsonwriter_t *w = NULL;
+   const char *sep  = ",\n  ";
+
+   if (!dir)
+      return false;
+   fill_pathname_basedir(dir, file, size);
+   path_mkdir(dir);
+   free(dir);
+   if (!now)
+   {
+      time_t t;
+      struct tm tm_;
+      memset(&tm_, 0, sizeof(tm_));
+      time(&t);
+      rtime_localtime(&t, &tm_);
+      if (!strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S", &tm_))
+         stamp[0] = '\0';
+      now = stamp;
+   }
+   if (!(w = rjsonwriter_open_memory()))
+      return false;
+
+   rjsonwriter_raw(w, "{\n  ", 4);
+   save_record_put_num(w, sep, &first, SAVE_RECORD_VERSION,
+         SAVE_BACKUPS_RECORD_VERSION);
+   save_backups_device_get(device);
+   save_record_put_str(w, sep, &first, SAVE_RECORD_DEVICE, device);
+   save_record_put_str(w, sep, &first, SAVE_RECORD_SAVE, r->save);
+
+   save_record_put_key(w, sep, &first, SAVE_RECORD_CONTENT);
+   rjsonwriter_raw(w, "{", 1);
+   sub = true;
+   if (r->has_crc)
+   {
+      snprintf(crc, sizeof(crc), "%08lx", (unsigned long)r->crc);
+      save_record_put_str(w, ", ", &sub, SAVE_RECORD_CRC32, crc);
+   }
+   save_record_put_path(w, &sub, r->content_path);
+   save_record_put_num(w, ", ", &sub, SAVE_RECORD_SIZE, r->content_size);
+   rjsonwriter_raw(w, "}", 1);
+
+   save_record_put_key(w, sep, &first, SAVE_RECORD_CORE);
+   rjsonwriter_raw(w, "{", 1);
+   sub = true;
+   save_record_put_str(w, ", ", &sub, SAVE_RECORD_NAME, r->core_name);
+   save_record_put_str(w, ", ", &sub, SAVE_RECORD_VERSION, r->core_version);
+   save_record_put_str(w, ", ", &sub, SAVE_RECORD_SYSTEM, r->system);
+   rjsonwriter_raw(w, "}", 1);
+
+   save_record_put_str(w, sep, &first, SAVE_RECORD_FIRST_WRITTEN,
+         r->first_written[0] ? r->first_written : *now ? now : NULL);
+   save_record_put_str(w, sep, &first, SAVE_RECORD_LAST_WRITTEN,
+         *now ? now : NULL);
+
+   if (r->num_declined)
+   {
+      save_record_put_key(w, sep, &first, SAVE_RECORD_DECLINED);
+      rjsonwriter_raw(w, "[", 1);
+      for (i = 0; i < r->num_declined; i++)
+      {
+         sub = true;
+         rjsonwriter_raw(w, i ? ",\n    {" : "\n    {", i ? 7 : 6);
+         save_record_put_path(w, &sub, r->declined[i].path);
+         save_record_put_num(w, ", ", &sub, SAVE_RECORD_SIZE,
+               r->declined[i].size);
+         save_record_put_num(w, ", ", &sub, SAVE_RECORD_MTIME,
+               r->declined[i].mtime);
+         rjsonwriter_raw(w, "}", 1);
+      }
+      rjsonwriter_raw(w, "\n  ]", 4);
+   }
+
+   if (r->type_id || r->type_format)
+   {
+      save_record_put_key(w, sep, &first, SAVE_RECORD_TYPE);
+      rjsonwriter_raw(w, "{", 1);
+      sub = true;
+      save_record_put_str(w, ", ", &sub, SAVE_RECORD_ID, r->type_id);
+      save_record_put_str(w, ", ", &sub, SAVE_RECORD_FORMAT, r->type_format);
+      save_record_put_num(w, ", ", &sub, SAVE_RECORD_SIZE, r->type_size);
+      save_record_put_str(w, ", ", &sub, SAVE_RECORD_CUT_FORMAT,
+            r->type_cut_format);
+      save_record_put_num(w, ", ", &sub, SAVE_RECORD_CUT_SIZE,
+            r->type_cut_size);
+      save_record_put_num(w, ", ", &sub, SAVE_RECORD_STORAGE,
+            (int64_t)r->type_storage);
+      rjsonwriter_raw(w, "}", 1);
+   }
+   rjsonwriter_raw(w, "\n}\n", 3);
+
+   if ((buf = rjsonwriter_get_memory_buffer(w, &len)))
+      ok = save_backups_write_file(file, buf, len, sync);
+   rjsonwriter_free(w);
+   return ok;
+}
+
+/* A copy of @from, or NULL, into *@to. False on OOM. */
+static bool save_record_dup(char **to, const char *from)
+{
+   *to = from ? strdup(from) : NULL;
+   return !from || *to;
+}
+
+bool save_backups_record_copy(struct save_record *to,
+      const struct save_record *from)
+{
+   size_t i;
+   bool ok          = true;
+   *to              = *from;
+   to->declined     = NULL;
+   to->num_declined = 0;
+   ok = save_record_dup(&to->save, from->save) && ok;
+   ok = save_record_dup(&to->content_path, from->content_path) && ok;
+   ok = save_record_dup(&to->core_name, from->core_name) && ok;
+   ok = save_record_dup(&to->core_version, from->core_version) && ok;
+   ok = save_record_dup(&to->system, from->system) && ok;
+   ok = save_record_dup(&to->type_id, from->type_id) && ok;
+   ok = save_record_dup(&to->type_format, from->type_format) && ok;
+   ok = save_record_dup(&to->type_cut_format, from->type_cut_format) && ok;
+   if (from->num_declined)
+   {
+      if ((to->declined = (struct save_record_declined*)calloc(
+            from->num_declined, sizeof(*to->declined))))
+      {
+         to->num_declined = from->num_declined;
+         for (i = 0; i < from->num_declined; i++)
+         {
+            to->declined[i] = from->declined[i];
+            ok = save_record_dup(&to->declined[i].path,
+                  from->declined[i].path) && ok;
+         }
+      }
+      else
+         ok = false;
+   }
+   if (!ok)
+      save_backups_record_free(to);
+   return ok;
+}
+
+void save_backups_record_free(struct save_record *r)
+{
+   size_t i;
+   for (i = 0; i < r->num_declined; i++)
+      free(r->declined[i].path);
+   free(r->declined);
+   free(r->save);
+   free(r->content_path);
+   free(r->core_name);
+   free(r->core_version);
+   free(r->system);
+   free(r->type_id);
+   free(r->type_format);
+   free(r->type_cut_format);
+   memset(r, 0, sizeof(*r));
 }
 
 static struct save_folders_entry *save_folders_add(

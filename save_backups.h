@@ -32,6 +32,7 @@ RETRO_BEGIN_DECLS
 #define SAVE_BACKUPS_RECOVERY_DIR    "recovery"
 /* Kept free under the save root for save records. */
 #define SAVE_BACKUPS_RECORDS_DIR     "records"
+#define SAVE_BACKUPS_RECORD_VERSION  1
 /* The system folder's copies go in <save root>/backups/system. */
 #define SAVE_BACKUPS_SYSTEM_DIR      "system"
 /* The core field of cloud sync's own backups. */
@@ -314,6 +315,54 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
 /* Whether recovery files of @a and @b can go by one name: in a folder
  * both are looked for in, a cut leaves the same game and extension */
 bool save_backups_recovery_alike(const char *a, const char *b);
+
+struct save_record_declined
+{
+   char *path;
+   int64_t size;
+   int64_t mtime;
+};
+
+/* What last wrote a save. Strings may be NULL; sizes -1 when absent. */
+struct save_record
+{
+   char *save;
+   char *content_path;
+   char *core_name;
+   char *core_version;
+   char *system;
+   char *type_id;          /* a frontend-owned item's held type */
+   char *type_format;
+   char *type_cut_format;
+   struct save_record_declined *declined;
+   size_t num_declined;
+   int64_t content_size;
+   int64_t type_size;
+   int64_t type_cut_size;
+   unsigned type_storage;
+   uint32_t crc;
+   bool has_crc;
+   bool other_device;      /* as read: written by another device */
+   char first_written[20]; /* "YYYY-MM-DDTHH:MM:SS", "" when none */
+   char last_written[20];
+};
+
+/* @path's record file under the current roots; 0 when it does not fit */
+size_t save_backups_record_path(char *s, size_t len, const char *path);
+/* The same under @root, for a file under no current root; 0 when
+ * @path is not under @root or the name does not fit */
+size_t save_backups_record_path_in(char *s, size_t len, const char *root,
+      const char *path);
+/* False, @r zeroed, when @file is missing or not read whole */
+bool save_backups_record_read(const char *file, struct save_record *r);
+/* Writes @r with last_written @now (NULL: local time now), and
+ * first_written @now too when @r has none; folder made; atomic, synced
+ * with @sync */
+bool save_backups_record_write(const char *file, const struct save_record *r,
+      const char *now, bool sync);
+bool save_backups_record_copy(struct save_record *to,
+      const struct save_record *from);
+void save_backups_record_free(struct save_record *r);
 
 #define SAVE_BACKUPS_FOLDERS_FILE "save_folders.json"
 

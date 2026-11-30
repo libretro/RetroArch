@@ -72,6 +72,7 @@
 #include "../paths.h"
 #include "../command.h"
 #include "../configuration.h"
+#include "../content.h"
 #include "../performance_counters.h"
 #include "../msg_hash.h"
 #include "../retroarch.h"
@@ -107,6 +108,7 @@ static rcheevos_locals_t rcheevos_locals =
    RETRO_ATOMIC_INT_INITIALIZER(0), /* hash_done_generation */
 #endif
    NULL, /* hash_data */
+   NULL, /* hash_lend */
    "",   /* user_agent_prefix */
    "",   /* user_agent_core */
 #ifdef HAVE_MENU
@@ -867,19 +869,23 @@ static bool rcheevos_hash_in_flight(void)
 /* Once the load callback has run, or the client dropped the load */
 static void rcheevos_hash_data_release(void)
 {
-   if (rcheevos_locals.hash_data_owned)
+   if (rcheevos_locals.hash_lend)
+      content_lend_return(rcheevos_locals.hash_lend);
+   else if (rcheevos_locals.hash_data_owned)
       free(rcheevos_locals.hash_data);
    rcheevos_locals.hash_data       = NULL;
+   rcheevos_locals.hash_lend       = NULL;
    rcheevos_locals.hash_data_owned = false;
 }
 
-bool rcheevos_hash_data_take(void* data)
+bool rcheevos_hash_data_take(void* data, struct content_lend* lend)
 {
    if (     !data
          || data != rcheevos_locals.hash_data
          || rcheevos_locals.hash_data_owned
          || !rcheevos_hash_in_flight())
       return false;
+   rcheevos_locals.hash_lend       = lend;
    rcheevos_locals.hash_data_owned = true;
    return true;
 }
