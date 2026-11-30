@@ -15,20 +15,71 @@
 #ifndef __VIDEO_SCREEN_SHADERS_H
 #define __VIDEO_SCREEN_SHADERS_H
 
+#include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
+#include <retro_atomic.h>
 #include <libretro.h>
+
+#include "video_screen_prefs.h"
 
 RETRO_BEGIN_DECLS
 
-/* The screens' own shader preset files. Main thread only. */
+#define VIDEO_SCREEN_SHADERS_SLOTS RETRO_VIDEO_SCREENS_MAX
+
+struct video_shader;
+
+/* The driver's answers about each slot, by release stores; the main
+ * thread reads them with acquire in its frame step. Generations are
+ * never 0 and never reused. */
+typedef struct video_screen_shaders_report
+{
+   retro_atomic_int_t built[VIDEO_SCREEN_SHADERS_SLOTS];    /* last generation built (a chain or a template) */
+   retro_atomic_int_t failed[VIDEO_SCREEN_SHADERS_SLOTS];   /* last generation that could not be built */
+   retro_atomic_int_t refused[VIDEO_SCREEN_SHADERS_SLOTS];  /* last generation it cannot run now */
+   retro_atomic_int_t released[VIDEO_SCREEN_SHADERS_SLOTS]; /* no chain from a generation up to this is left */
+   retro_atomic_int_t wanted[VIDEO_SCREEN_SHADERS_SLOTS];   /* vulkan, glcore: chains still needed from the current one */
+} video_screen_shaders_report_t;
+
+/* One preset file in use */
+typedef struct video_screen_shaders_slot
+{
+   char path[PATH_MAX_LENGTH];        /* resolved; "" free */
+   struct video_shader *preset;       /* parsed here, then only lent */
+   unsigned type;                     /* enum rarch_shader_type */
+   unsigned screens;                  /* the screens on it */
+   unsigned posted;                   /* screens returned for this generation */
+   int gen;
+   bool failed;                       /* parse failed: None */
+   bool built;                        /* its built line logged */
+} video_screen_shaders_slot_t;
+
+/* The screens' own shader preset files. Main thread only, but for the
+ * report the driver writes. */
 typedef struct video_screen_shaders
 {
    /* Each screen's own file as the user picked it or the file holds it;
     * kept while its Shader is not File, for the row's Left and Right.
     * "" none. */
    char path[RETRO_VIDEO_SCREENS_MAX][PATH_MAX_LENGTH];
+   video_screen_shaders_slot_t slots[VIDEO_SCREEN_SHADERS_SLOTS];
+   video_screen_shaders_report_t report;
+   char scratch[PATH_MAX_LENGTH];     /* the frame's: a file resolved */
+   int next_gen;
 } video_screen_shaders_t;
+
+/* Main thread, once a frame. Fills, shares and frees slots from the
+ * @num_screens screens' @resolved Shader (File: @store->path[s], a
+ * relative one against @shader_dir), parsing a new file here; sets
+ * @map's unshaded (whole: the None screens too), own, own_slot,
+ * own_preset, own_gen and own_report. @types: the
+ * 1u << RARCH_SHADER_ bits the driver runs for a screen. @shaders_on:
+ * video_shader_enable and shader_active. Returns the screens whose file
+ * failed or does not run here since the last call. */
+unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
+      const video_screen_values_t *resolved, unsigned num_screens,
+      const char *shader_dir, unsigned types, bool shaders_on,
+      video_views_map_t *map);
 
 /* Content unloaded: the paths cleared. */
 void video_screen_shaders_unload(video_screen_shaders_t *store);
