@@ -199,6 +199,9 @@ static unsigned screens_test_kept_count;
 static char screens_config_dir[2048];
 static char screens_kept_config_dir[PATH_MAX_LENGTH];
 
+/* The table's fixture presets, in the output dir */
+static char screens_preset_dir[PATH_MAX_LENGTH];
+
 /* Screen 1's window as a context keeps it, for the geometry below */
 static video_window_common_t screens_test_window;
 static video_window_native_t screens_test_native;
@@ -8674,6 +8677,268 @@ static void test_screen_shader_unload_paths(void)
    screens_test_core_done();
    filestream_delete(path);
    screens_file_end();
+}
+
+static void screens_presets_write(void)
+{
+   static const char *const files[][2] = {
+      {"a.slangp", "shaders = 1\nshader0 = a.slang\n"},
+      {"b.slangp", "shaders = 1\nshader0 = b.slang\n"},
+      {"a.glslp", "shaders = 1\nshader0 = a.glsl\n"},
+      {"main.slangp", "shaders = 1\nshader0 = main.slang\n"},
+      {"a.slang", "#version 450\n#pragma parameter TINT \"Tint\" 0.5 0.0 1.0 0.1\n"},
+      {"b.slang", "#version 450\n#pragma parameter TINT \"Tint\" 0.5 0.0 1.0 0.1\n"},
+      {"a.glsl", "#pragma parameter TINT \"Tint\" 0.5 0.0 1.0 0.1\n"},
+      {"main.slang", "#version 450\n"}
+   };
+   char dir[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   fill_pathname_basedir(dir, fixture_path, sizeof(dir));
+   fill_pathname_join(screens_preset_dir, dir, "presets",
+         sizeof(screens_preset_dir));
+   path_mkdir(screens_preset_dir);
+   for (i = 0; i < ARRAY_SIZE(files); i++)
+   {
+      fill_pathname_join(path, screens_preset_dir, files[i][0], sizeof(path));
+      write_config(path, files[i][1]);
+   }
+}
+
+static unsigned screens_shaders_frame(const video_screen_values_t *values,
+      unsigned num_screens, unsigned types, bool shaders_on,
+      video_views_map_t *map)
+{
+   return video_screen_shaders_frame(screens_shaders(), values, num_screens,
+         screens_preset_dir, types, shaders_on, map);
+}
+
+/* The slot screen @s's file is in, or VIDEO_SCREEN_SHADERS_SLOTS */
+static unsigned screens_shaders_slot(unsigned s)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (screens_shaders()->slots[i].screens & (1u << s))
+         break;
+   return i;
+}
+
+/* A frame with no screens frees every slot */
+static void screens_shaders_done(void)
+{
+   video_views_map_t map;
+   unsigned i;
+   screens_shaders_frame(NULL, 0, 0, true, &map);
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      CHECK(!*screens_shaders()->slots[i].path
+            && !screens_shaders()->slots[i].preset);
+   screens_test_core_done();
+}
+
+/* Two screens on one file share a slot, parsed with its parameters */
+static void test_screen_shader_slots(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[3];
+   video_views_map_t map;
+   const struct video_shader *preset;
+   unsigned slot, other;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = values[1].shader = values[2].shader =
+      VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   fill_pathname_join(store->path[1], screens_preset_dir, "a.slangp",
+         sizeof(store->path[1]));
+   strlcpy(store->path[2], "b.slangp", sizeof(store->path[2]));
+   memset(&map, 0, sizeof(map));
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   CHECK(map.own == 0x7 && !map.unshaded);
+   slot  = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   other = VIDEO_VIEWS_NIBBLE(map.own_slot, 2);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   CHECK(other < VIDEO_SCREEN_SHADERS_SLOTS && other != slot);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 1) == slot);
+   preset = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_preset[slot] : NULL;
+   CHECK(preset != NULL);
+   if (preset)
+   {
+      CHECK(preset->passes == 1);
+      CHECK(preset->num_parameters == 1);
+      CHECK(string_is_equal(preset->parameters[0].id, "TINT"));
+      CHECK(video_shader_param_get(&preset->parameters[0]) == 0.5f);
+   }
+   gen = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   if (other < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      CHECK(map.own_preset[other] && map.own_preset[other] != preset);
+      CHECK(map.own_gen[other] > 0 && map.own_gen[other] != gen);
+   }
+   CHECK(map.own_report == &store->report);
+   /* The next frame lends the same preset, not parsed again */
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      CHECK(map.own_preset[slot] == preset && map.own_gen[slot] == gen);
+   screens_shaders_done();
+}
+
+/* Filling a slot leaves the main preset's file watch as it was */
+static void test_screen_shader_watch_kept(void)
+{
+   settings_t *settings        = config_get_ptr();
+   bool watch                  = settings->bools.video_shader_watch_files;
+   const unsigned slang        = 1u << RARCH_SHADER_SLANG;
+   struct video_shader *shader =
+      (struct video_shader*)calloc(1, sizeof(*shader));
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   char path[PATH_MAX_LENGTH];
+   screens_presets_write();
+   screens_test_core();
+   settings->bools.video_shader_watch_files = true;
+   fill_pathname_join(path, screens_preset_dir, "main.slangp", sizeof(path));
+   CHECK(shader && video_shader_load_preset_into_shader(path, shader));
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(screens_shaders()->path[0], "a.slangp",
+         sizeof(screens_shaders()->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(map.own == 0x1);
+#if defined(__linux__)
+   /* inotify reports an edit before the write returns; other backends
+    * report it later */
+   fill_pathname_join(path, screens_preset_dir, "a.slangp", sizeof(path));
+   write_config(path, "shaders = 1\nshader0 = a.slang\n");
+   CHECK(!video_shader_check_for_changes());
+   fill_pathname_join(path, screens_preset_dir, "main.slangp", sizeof(path));
+   write_config(path, "shaders = 1\nshader0 = main.slang\n");
+   CHECK(video_shader_check_for_changes());
+#endif
+   settings->bools.video_shader_watch_files = watch;
+   free(shader);
+   screens_shaders_done();
+}
+
+/* A type the driver does not run: None, posted once, kept parsed; it
+ * runs when the types change */
+static void test_screen_shader_types(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   const unsigned glsl           = 1u << RARCH_SHADER_GLSL;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   const struct video_shader *preset = NULL;
+   unsigned slot, i;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   CHECK(screens_shaders_frame(values, 1, glsl, true, &map) == 0x1);
+   CHECK(map.unshaded == 0x1 && !map.own);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!map.own_preset[i] && !map.own_gen[i]);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   slot = screens_shaders_slot(0);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      preset = store->slots[slot].preset;
+   CHECK(preset != NULL);
+   CHECK(!screens_shaders_frame(values, 1, glsl | slang, true, &map));
+   CHECK(map.own == 0x1 && !map.unshaded);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      CHECK(map.own_preset[slot] == preset);
+   screens_shaders_done();
+}
+
+/* A missing file: None, posted once, and the core's file keeps its
+ * line */
+static void test_screen_shader_missing_kept(void)
+{
+   static const char name[] = "video_views shader missing";
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned shader         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   load_fixture("");
+   screens_presets_write();
+   screens_file_begin(name, path, sizeof(path));
+   screens_file_write(path, "video_screen1_shader = \"missing.slangp\"\n");
+   screens_test_core();
+   strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+   prefs->in_use = true;
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   CHECK(video_driver_screen_get(0, values) == 0);
+   CHECK(values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(screens_shaders_frame(values, 1, slang, true, &map) == 0x1);
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(!screens_shaders_frame(values, 1, slang, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(!prefs->dirty);
+   CHECK(prefs->set[0] == shader);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[0], "missing.slangp"));
+   prefs->dirty = true;
+   CHECK(config_save_video_screen_prefs(name, prefs, store));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 1);
+      CHECK(config_get_array(conf, "video_screen1_shader", text, sizeof(text))
+            && string_is_equal(text, "missing.slangp"));
+      config_file_free(conf);
+   }
+   screens_shaders_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* Video Shaders off: own files drawn as None, Same as Game neither; on
+ * again, the same generation */
+static void test_screen_shader_off(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[3];
+   video_views_map_t map;
+   unsigned slot, i;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   values[1].shader = VIDEO_SCREEN_SHADER_GAME;
+   values[2].shader = VIDEO_SCREEN_SHADER_NONE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   CHECK(map.own == 0x1 && map.unshaded == 0x4);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   gen  = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   CHECK(!screens_shaders_frame(values, 3, slang, false, &map));
+   CHECK(!map.own && map.unshaded == 0x5);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!map.own_preset[i]);
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   CHECK(map.own == 0x1 && map.unshaded == 0x4);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      CHECK(map.own_gen[slot] == gen);
+   screens_shaders_done();
 }
 
 /* The global values: used where the core gives none, out of range
@@ -17549,6 +17814,11 @@ int main(int argc, char **argv)
       test_screen_shader_path_keys();
       test_screen_shader_set();
       test_screen_shader_unload_paths();
+      test_screen_shader_slots();
+      test_screen_shader_watch_kept();
+      test_screen_shader_types();
+      test_screen_shader_missing_kept();
+      test_screen_shader_off();
       test_config_inset_globals();
    }
    test_window_layout();

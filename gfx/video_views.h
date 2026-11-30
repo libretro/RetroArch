@@ -183,6 +183,9 @@ typedef struct video_views_rect
    unsigned dims;
 } video_views_rect_t;
 
+struct video_shader;
+struct video_screen_shaders_report;
+
 /* A validated copy of a core's view map. */
 typedef struct video_views_map
 {
@@ -223,7 +226,15 @@ typedef struct video_views_map
    unsigned integer;       /* resolved Integer Scale On, INTEGER included */
    unsigned integer_core;  /* integer's value came from the core's INTEGER */
    /* The frontend's, set per frame; validation leaves it 0. */
-   unsigned unshaded;      /* drawn without a shader: None */
+   unsigned unshaded;      /* drawn without a shader: None, or a file that cannot run */
+   /* The frontend's, set per frame by video_screen_shaders_frame();
+    * validation leaves them 0. own_preset and own_gen are by slot: a
+    * screen's slot is VIDEO_VIEWS_NIBBLE(own_slot, s). */
+   unsigned own;           /* a file of its own, running */
+   uint32_t own_slot;      /* 4 bits a screen: its file's slot */
+   const struct video_shader *own_preset[RETRO_VIDEO_SCREENS_MAX]; /* lent; NULL unused */
+   int own_gen[RETRO_VIDEO_SCREENS_MAX];
+   struct video_screen_shaders_report *own_report;
 } video_views_map_t;
 
 #define VIDEO_VIEWS_NIBBLE(bits, s) (((bits) >> ((s) * 4)) & 0xfu)
