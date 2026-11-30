@@ -8,6 +8,7 @@
 #include <retro_common_api.h>
 
 #include "core_signature.h"
+#include "core_load_file.h"
 
 RETRO_BEGIN_DECLS
 
@@ -146,11 +147,11 @@ enum core_load_copy
 enum core_load_copy core_load_check_copy_source(const char *path,
       struct core_load_source *src);
 
-#ifdef ANDROID
+#ifdef CORE_LOAD_FILE_INSTANCE
 /* Main thread: the running core's file at path for a second instance
  * to load as it is (core_load_file_instance), the caller's to close,
  * and in *load_path (malloc'd, the caller's to free) the path to load
- * it by, as the running core was. With checks on, only the file the
+ * it by, as the running core was (Android: its real path). With checks on, only the file the
  * running core passed its check from, unchanged since; NULL otherwise,
  * and the copy is made. */
 core_file_t *core_load_check_instance_file(const char *path,

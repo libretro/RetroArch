@@ -675,9 +675,9 @@ static bool runahead_tmp_dir_private(const char *dir)
  * shared per-frame I/O window, not this. */
 #define RUNAHEAD_COPY_STEP_BYTES ((int64_t)4 * 1024 * 1024)
 
-/* Android 6+ maps the second instance from the running core's own
- * file instead: no copy, nothing to hash */
-#if defined(ANDROID) && defined(HAVE_CORE_LOAD_CHECK) \
+/* Android 6+ and glibc map the second instance from the running core's
+ * own file instead: no copy, nothing to hash */
+#if defined(CORE_LOAD_FILE_INSTANCE) && defined(HAVE_CORE_LOAD_CHECK) \
       && !defined(RUNAHEAD_INSTANCE_LOAD)
 #define RUNAHEAD_INSTANCE_LOAD 1
 #endif
@@ -927,7 +927,12 @@ static bool runahead_instance_load(runahead_copy_handle_t *h)
    core_file_close(h->instance);
    h->instance = NULL;
    if (!lib)
+   {
+      const char *why = dylib_error();
+      RARCH_LOG("[Run-Ahead] No second instance from the core's own file (%s); copying it.\n",
+            why ? why : "not available");
       return false;
+   }
    if (     !h->primary_run
          || dylib_proc(lib, "retro_run") == h->primary_run)
    {

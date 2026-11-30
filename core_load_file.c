@@ -1,5 +1,11 @@
 /* Copyright (C) 2026 The RetroArch team
  * SPDX-License-Identifier: GPL-3.0-or-later */
+/* dlmopen and LM_ID_NEWLM, before the first header */
+#if defined(__linux__) && !defined(ANDROID) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
+#include <stdio.h>
 #include <string.h>
 
 #ifdef ANDROID
@@ -12,6 +18,10 @@
 #include <string/stdstring.h>
 
 #include "core_load_file.h"
+
+#if defined(CORE_LOAD_FILE_INSTANCE) && !defined(ANDROID)
+#include <dlfcn.h>
+#endif
 
 #ifdef ANDROID
 typedef void *(*core_dlopen_ext_t)(const char *name, int flags,
@@ -62,5 +72,37 @@ dylib_t core_load_file_instance(core_file_t *f, const char *path)
 {
    bool have_ext;
    return core_load_fd(f, path, CORE_DLEXT_FORCE_LOAD, &have_ext);
+}
+#elif defined(CORE_LOAD_FILE_INSTANCE)
+/* ThreadSanitizer knows only the threads its own libc starts: one the
+ * second instance's libc starts and that calls into the frontend is a
+ * thread it has never seen, and it faults. Under it the copy is made. */
+#if defined(__SANITIZE_THREAD__)
+#define CORE_LOAD_FILE_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define CORE_LOAD_FILE_TSAN 1
+#endif
+#endif
+
+/* A namespace of its own: the linker maps the file again, with its
+ * own copies of its dependencies, whatever is loaded already. Opened
+ * through f's descriptor, so it is the file f holds and not whatever
+ * the path names by now. */
+dylib_t core_load_file_instance(core_file_t *f, const char *path)
+{
+   char fd_path[32];
+   void *lib;
+   (void)path;
+#ifdef CORE_LOAD_FILE_TSAN
+   (void)f;
+   (void)fd_path;
+   (void)lib;
+   return NULL;
+#else
+   snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", core_file_fd(f));
+   lib = dlmopen(LM_ID_NEWLM, fd_path, RTLD_LAZY | RTLD_LOCAL);
+   return (dylib_t)lib;
+#endif
 }
 #endif

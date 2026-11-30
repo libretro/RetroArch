@@ -19,12 +19,26 @@ RETRO_BEGIN_DECLS
  * holds the file; elsewhere by path. f stays open: close it after. */
 dylib_t core_load_file(core_file_t *f, const char *path);
 
-#ifdef ANDROID
+/* Where a second instance of a core can be mapped from the core's own
+ * file: Android 6+ (android_dlopen_ext's forced load) and glibc
+ * (dlmopen into a namespace of its own). uClibc and musl have no
+ * dlmopen. */
+#if defined(ANDROID)
+#define CORE_LOAD_FILE_INSTANCE 1
+#elif defined(__linux__)
+#include <limits.h> /* glibc's features.h: __GLIBC__ */
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+#define CORE_LOAD_FILE_INSTANCE 1
+#endif
+#endif
+
+#ifdef CORE_LOAD_FILE_INSTANCE
 /* A second instance of the core f (non-NULL) was opened from, mapped
  * from f with its own data, beside any instance loaded already: no
- * copy of the file. NULL where the linker can't (before Android 6).
- * The caller makes sure the result is not the loaded instance itself,
- * from a linker that ignored the request. f stays open. */
+ * copy of the file. NULL where the linker can't (Android before 6, a
+ * glibc out of namespaces or of static TLS). The caller makes sure the
+ * result is not the loaded instance itself, from a linker that ignored
+ * the request. f stays open. */
 dylib_t core_load_file_instance(core_file_t *f, const char *path);
 #endif
 

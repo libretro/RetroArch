@@ -1457,7 +1457,7 @@ enum core_load_copy core_load_check_copy_source(const char *path,
    return CORE_LOAD_COPY_CHECK;
 }
 
-#ifdef ANDROID
+#ifdef CORE_LOAD_FILE_INSTANCE
 core_file_t *core_load_check_instance_file(const char *path,
       char **load_path)
 {
@@ -1466,10 +1466,16 @@ core_file_t *core_load_check_instance_file(const char *path,
    core_file_t *own  = NULL;
    bool lent;
    *load_path = NULL;
-   /* As the running core was loaded: by its real path */
+   /* As the running core was loaded: on Android by its real path */
+#ifdef ANDROID
    if (!android_core_path_resolve(path, core_load_rt.check_path,
             sizeof(core_load_rt.check_path)))
       return NULL;
+#else
+   if (strlcpy(core_load_rt.check_path, path, sizeof(core_load_rt.check_path))
+         >= sizeof(core_load_rt.check_path))
+      return NULL;
+#endif
    path = core_load_rt.check_path;
    if (!core_trust_runtime_active() || !core_trust_runtime_checks_on())
       own = core_file_open(path);

@@ -255,11 +255,21 @@ function_t dylib_proc(dylib_t lib, const char *proc)
    return (uintptr_t)lib == 0x1fff ? primary_run : instance_run;
 }
 
+/* A refusal says why, once: the linker's reason as dylib_error has it */
+static unsigned instance_refusals_logged;
+char *dylib_error(void) { return (char*)"no namespace left"; }
+void RARCH_LOG(const char *fmt, ...)
+{
+   if (strstr(fmt, "No second instance"))
+      instance_refusals_logged++;
+}
+
 static void reset_instance(int file_mode, int lib_mode)
 {
    instance_file_mode = file_mode;
    instance_lib_mode  = lib_mode;
    instance_files     = instance_closes = instance_loads = 0;
+   instance_refusals_logged = 0;
    instance_path[0]   = '\0';
 }
 
@@ -322,6 +332,9 @@ static time_t test_time(time_t *t)
 #define time(t) test_time(t)
 #ifdef RUNAHEAD_INSTANCE_LOAD
 #define ANDROID 1
+#else
+/* the copy alone, as a build with no second instance from the file */
+#undef CORE_LOAD_FILE_INSTANCE
 #endif
 #include "runahead_copy_fragment.c"
 #undef time
@@ -914,6 +927,8 @@ static void t_instance_fallback(int file_mode, int lib_mode, const char *what)
          instance_files, instance_closes);
    CHECK(lib_closes == (lib_mode == 2 ? 1u : 0u),
          "%u libraries closed", lib_closes);
+   CHECK(instance_refusals_logged == (file_mode && !lib_mode ? 1u : 0u),
+         "%u refusals logged", instance_refusals_logged);
    if (out) free(out);
    copy_mode = CORE_LOAD_COPY_OFF;
    reset_instance(0, 0);
