@@ -1893,34 +1893,15 @@ ifeq ($(HAVE_VULKAN), 1)
    ifeq ($(HAVE_VAAPI), 1)
       DEFINES += -DHAVE_VAAPI
       OBJ += gfx/common/vaapi_frame.o \
-             gfx/common/vaapi_hevc_decoder.o \
-             gfx/common/vaapi_hevc_owner.o \
-             gfx/common/vaapi_hevc_backend.o \
-             gfx/common/vaapi_hevc_session.o \
-             gfx/common/vaapi_hevc_runtime.o \
-             gfx/common/vaapi_hevc_submit.o \
-             gfx/common/vaapi_hevc_pool.o \
-             gfx/common/vaapi_hevc_export.o \
+             gfx/common/vaapi_hevc.o \
              gfx/common/vulkan_prime_image.o \
-             gfx/common/vaapi_hevc_vulkan_frame.o \
-             gfx/common/vaapi_hevc_vulkan_submit.o \
-             gfx/common/vaapi_hevc_vulkan_lease.o \
-             gfx/common/vaapi_hevc_vulkan_resources.o \
-             gfx/common/vaapi_hevc_vulkan_cache.o \
+             gfx/common/vaapi_hevc_vulkan.o \
              gfx/common/vulkan_android_queue.o
       ifeq ($(HAVE_RVP9), 1)
-         OBJ += gfx/common/vaapi_vp9_backend.o \
-                gfx/common/vaapi_vp9_owner.o \
-                gfx/common/vaapi_vp9_decoder.o \
-                gfx/common/vaapi_vp9_submit.o \
-                gfx/common/vaapi_vp9_pool.o
+         OBJ += gfx/common/vaapi_vp9.o
       endif
       ifeq ($(HAVE_RAV1), 1)
-         OBJ += gfx/common/vaapi_av1_submit.o \
-                gfx/common/vaapi_av1_pool.o \
-                gfx/common/vaapi_av1_decoder.o \
-                gfx/common/vaapi_av1_owner.o \
-                gfx/common/vaapi_av1_backend.o
+         OBJ += gfx/common/vaapi_av1.o
       endif
    endif
 

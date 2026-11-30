@@ -7,7 +7,10 @@
 #include "submit_test.c"
 #undef main
 #define VAAPI_HEVC_RUNTIME_TEST
-#include "../../../gfx/common/vaapi_hevc_runtime.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_RUNTIME
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_RUNTIME
 #ifndef VAAPI_RUNTIME_TEST_CONTEXT
 static vaapi_hevc_runtime_t runtime;
 #else

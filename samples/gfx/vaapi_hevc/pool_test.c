@@ -3,7 +3,10 @@
 #define main vaapi_packet_reference_main
 #include "test.c"
 #undef main
-#include "../../../gfx/common/vaapi_hevc_pool.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_POOL
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_POOL
 static vaapi_hevc_pool_t po_pool;
 static vaapi_hevc_session_t po_session;
 static vaapi_hevc_short_work_t po_work;

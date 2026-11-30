@@ -11,7 +11,10 @@ static void *session_alloc(size_t n, size_t size)
    return allocation_fail ? NULL : calloc(n, size);
 }
 #define calloc session_alloc
-#include "../../../gfx/common/vaapi_hevc_session.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_SESSION
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_SESSION
 #undef calloc
 enum fault
 {

@@ -157,7 +157,10 @@ static void test_notify(retro_eventcount_t *wake);
 #define pthread_attr_init test_attr_init
 #define pthread_attr_setdetachstate test_detach
 #define pthread_create test_thread
-#include "../../../gfx/common/vaapi_av1_backend.c"
+#define VAAPI_AV1_ONLY
+#define VAAPI_AV1_WITH_BACKEND
+#include "../../../gfx/common/vaapi_av1.c"
+#undef VAAPI_AV1_WITH_BACKEND
 #undef pthread_create
 #undef pthread_attr_setdetachstate
 #undef pthread_attr_init

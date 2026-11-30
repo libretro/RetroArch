@@ -25,7 +25,10 @@ static void *owner_malloc(size_t size)
 
 #define calloc owner_calloc
 #define malloc owner_malloc
-#include "../../../gfx/common/vaapi_hevc_owner.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_OWNER
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_OWNER
 #undef malloc
 #undef calloc
 

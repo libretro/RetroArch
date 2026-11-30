@@ -6,7 +6,10 @@
 #define main resources_unit_main
 #include "resources_test.c"
 #undef main
-#include "../../../gfx/common/vaapi_hevc_vulkan_cache.c"
+#define VAAPI_HEVC_VULKAN_ONLY
+#define VAAPI_HEVC_VULKAN_WITH_CACHE
+#include "../../../gfx/common/vaapi_hevc_vulkan.c"
+#undef VAAPI_HEVC_VULKAN_WITH_CACHE
 
 static vaapi_hevc_vulkan_cache_t *cache;
 static vaapi_frame_pool_t *carrier;

@@ -17,7 +17,10 @@ static void *owner_alloc(size_t count, size_t bytes)
    return owner_allocations == owner_alloc_fail ? NULL : calloc(count, bytes);
 }
 #define calloc owner_alloc
-#include "../../../gfx/common/vaapi_vp9_owner.c"
+#define VAAPI_VP9_ONLY
+#define VAAPI_VP9_WITH_OWNER
+#include "../../../gfx/common/vaapi_vp9.c"
+#undef VAAPI_VP9_WITH_OWNER
 #undef calloc
 
 static vaapi_vp9_owner_t *owner;

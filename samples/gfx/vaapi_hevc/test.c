@@ -5,7 +5,10 @@
 #include "../../../gfx/common/vaapi_hevc.h"
 #include "../../../gfx/common/vaapi_hevc_packet.h"
 #include "../../../gfx/common/vaapi_hevc_long_packet.h"
-#include "../../../gfx/common/vaapi_hevc_submit.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_SUBMIT
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_SUBMIT
 typedef struct codec_case
 {
    const char *name;

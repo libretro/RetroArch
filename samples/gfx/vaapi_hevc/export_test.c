@@ -2,9 +2,18 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
 #include <stdio.h>
-#include "../../../gfx/common/vaapi_hevc_submit.c"
-#include "../../../gfx/common/vaapi_hevc_pool.c"
-#include "../../../gfx/common/vaapi_hevc_export.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_SUBMIT
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_SUBMIT
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_POOL
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_POOL
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_EXPORT
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_EXPORT
 static vaapi_hevc_session_t ex_session;
 static vaapi_hevc_pool_t ex_pool;
 static vaapi_hevc_export_t ex_frame, ex_second;

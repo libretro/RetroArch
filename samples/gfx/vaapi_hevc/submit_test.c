@@ -2,7 +2,10 @@
  * GPL-3.0-or-later */
 #include <assert.h>
 #include <stdio.h>
-#include "../../../gfx/common/vaapi_hevc_submit.c"
+#define VAAPI_HEVC_ONLY
+#define VAAPI_HEVC_WITH_SUBMIT
+#include "../../../gfx/common/vaapi_hevc.c"
+#undef VAAPI_HEVC_WITH_SUBMIT
 static vaapi_hevc_session_t ss_session;
 static vaapi_hevc_submit_t ss_tx;
 static VAPictureParameterBufferHEVC ss_picture;
