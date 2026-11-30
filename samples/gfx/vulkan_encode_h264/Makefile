@@ -17,11 +17,13 @@ all: hevc_encoder_test$(EXE) hevc_worker_test$(EXE)
 
 hevc_encoder_test$(EXE): hevc_encoder_test.c $(RA)/gfx/common/vulkan_encode_hevc.c $(RA)/gfx/common/vulkan_encode_hevc.h $(RA)/gfx/common/vulkan_encode_hevc_submit.h $(RA)/gfx/common/vulkan_encode_hevc_picture.h
 	$(CC) $(CFLAGS) hevc_encoder_test.c -o $@ $(LDFLAGS)
-HEVC_WORKER_SOURCES := hevc_worker_test.c $(RA)/record/record_gpu_worker_vulkan.c \
+# record_gpu_vulkan.c pieces the tests link, named on their command lines
+RECORD_GPU_VULKAN_LINK := ../../record/gpu_av_output/record_gpu_vulkan_link.c
+HEVC_WORKER_SOURCES := hevc_worker_test.c $(RECORD_GPU_VULKAN_LINK) \
    $(RA)/record/record_gpu_worker_vulkan_hevc.c $(RA)/record/record_gpu_queue.c \
    $(RA)/libretro-common/queues/retro_spsc.c
 hevc_worker_test$(EXE): $(HEVC_WORKER_SOURCES) worker_test.c $(RA)/record/record_gpu_worker_vulkan_hevc.h $(RA)/record/record_gpu_worker_vulkan.h
-	$(CC) $(CFLAGS) $(HEVC_WORKER_SOURCES) -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) -DRECORD_GPU_VULKAN_LINK_WORKER $(HEVC_WORKER_SOURCES) -o $@ $(LDFLAGS)
 
 hevc_picture_test$(EXE): hevc_picture_test.c $(RA)/gfx/common/vulkan_encode_hevc_picture.h $(RA)/gfx/include/vk_video/vulkan_video_codec_h265std_encode.h
 	$(CC) $(CFLAGS) hevc_picture_test.c -o $@ $(LDFLAGS)
@@ -58,7 +60,7 @@ HEVC_NATIVE_WORKER_SOURCES := $(filter-out hevc_native_adapter_test.c,$(HEVC_ADA
    hevc_native_worker_test.c $(filter-out hevc_worker_test.c,$(HEVC_WORKER_SOURCES)) \
    $(RA)/gfx/common/vulkan_encode_h264.c
 hevc_native_worker_test$(EXE): $(HEVC_NATIVE_WORKER_SOURCES) hevc_native_adapter_test.c hevc_native_encode_test.c hevc_native_context.h $(RA)/record/record_gpu_worker_vulkan_hevc.h $(RA)/record/record_gpu_worker_vulkan.h
-	$(CC) $(CFLAGS) -DHAVE_DYLIB $(HEVC_NATIVE_WORKER_SOURCES) -o $@ $(LDFLAGS) $(if $(or $(filter Windows_NT,$(OS)),$(filter .exe,$(EXE))),,-ldl)
+	$(CC) $(CFLAGS) -DHAVE_DYLIB -DRECORD_GPU_VULKAN_LINK_WORKER $(HEVC_NATIVE_WORKER_SOURCES) -o $@ $(LDFLAGS) $(if $(or $(filter Windows_NT,$(OS)),$(filter .exe,$(EXE))),,-ldl)
 hevc-native-worker-check: hevc_native_worker_test$(EXE)
 	python3 hevc_native_encode_run.py --native-test ./hevc_native_worker_test$(EXE) --with-cancel
 .PHONY: hevc-native-adapter-check hevc-native-worker-check
@@ -68,7 +70,7 @@ native_test$(EXE) encoder_test$(EXE) worker_test$(EXE) hevc_encoder_test$(EXE) h
 hevc_params_test$(EXE): hevc_params_test.c $(RA)/gfx/common/vulkan_encode_hevc_params.h $(RA)/gfx/include/vk_video/vulkan_video_codec_h265std.h
 	$(CC) $(CFLAGS) hevc_params_test.c -o $@ $(LDFLAGS)
 
-renderer_test$(EXE): renderer_test.c $(RA)/record/record_gpu_renderer_vulkan.c $(RA)/record/record_gpu_renderer_vulkan.h $(RA)/record/record_gpu_dispatch_vulkan.h $(RA)/record/record_gpu_session_vulkan.h $(RA)/gfx/common/vulkan_encode_capture.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/record/record_gpu_queue.h
+renderer_test$(EXE): renderer_test.c $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_renderer_vulkan.h $(RA)/record/record_gpu_dispatch_vulkan.h $(RA)/record/record_gpu_session_vulkan.h $(RA)/gfx/common/vulkan_encode_capture.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/record/record_gpu_queue.h
 	$(CC) $(CFLAGS) renderer_test.c -o $@ $(LDFLAGS)
 device_plan_test$(EXE): device_plan_test.c $(RA)/gfx/common/vulkan_encode_device.c $(RA)/gfx/common/vulkan_encode_device.h
 	$(CC) $(CFLAGS) device_plan_test.c -o $@ $(LDFLAGS)
@@ -84,8 +86,8 @@ pool_test$(EXE): pool_test.c $(RA)/gfx/common/vulkan_encode_pool.c $(RA)/gfx/com
 	$(CC) $(CFLAGS) pool_test.c -o $@ $(LDFLAGS)
 encoder_test$(EXE): encoder_test.c $(RA)/gfx/common/vulkan_encode_h264.c $(RA)/gfx/common/vulkan_encode_h264.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/gfx/common/vulkan_encode_h264_submit.h $(RA)/gfx/common/vulkan_encode_h264_picture.h $(RA)/gfx/common/vulkan_encode_h264_session.h $(RA)/gfx/common/vulkan_encode_h264_params.h
 	$(CC) $(CFLAGS) encoder_test.c -o $@ $(LDFLAGS)
-worker_test$(EXE): worker_test.c $(RA)/record/record_gpu_worker_vulkan.c $(RA)/record/record_gpu_worker_vulkan.h $(RA)/record/record_gpu_queue.c $(RA)/record/record_gpu_queue.h $(RA)/libretro-common/queues/retro_spsc.c $(RA)/gfx/common/vulkan_encode_h264.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/gfx/common/vulkan_encode_h264_submit.h $(RA)/gfx/common/vulkan_encode_h264_picture.h $(RA)/gfx/common/vulkan_encode_h264_session.h $(RA)/gfx/common/vulkan_encode_h264_params.h
-	$(CC) $(CFLAGS) worker_test.c $(RA)/record/record_gpu_worker_vulkan.c $(RA)/record/record_gpu_queue.c $(RA)/libretro-common/queues/retro_spsc.c -o $@ $(LDFLAGS)
+worker_test$(EXE): worker_test.c $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_worker_vulkan.h $(RA)/record/record_gpu_queue.c $(RA)/record/record_gpu_queue.h $(RA)/libretro-common/queues/retro_spsc.c $(RA)/gfx/common/vulkan_encode_h264.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/gfx/common/vulkan_encode_h264_submit.h $(RA)/gfx/common/vulkan_encode_h264_picture.h $(RA)/gfx/common/vulkan_encode_h264_session.h $(RA)/gfx/common/vulkan_encode_h264_params.h
+	$(CC) $(CFLAGS) -DRECORD_GPU_VULKAN_LINK_WORKER worker_test.c $(RECORD_GPU_VULKAN_LINK) $(RA)/record/record_gpu_queue.c $(RA)/libretro-common/queues/retro_spsc.c -o $@ $(LDFLAGS)
 CAPTURE_HEADERS := $(RA)/gfx/common/vulkan_encode_capture.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/gfx/common/vulkan_encode_capture_p010.h
 CAPTURE_SHADER_SOURCES := capture_shader_test.c $(RA)/gfx/common/vulkan_encode_capture_shader.c \
    $(RA)/libretro-common/gfx/shaders/rslc_front.c \
@@ -137,14 +139,13 @@ NATIVE_SOURCES := native_test.c $(RA)/gfx/common/vulkan_encode_h264.c \
 NATIVE_SOURCES += $(RA)/gfx/common/vulkan_encode_capture.c $(RA)/gfx/common/vulkan_encode_capture_shader.c \
    $(RA)/libretro-common/gfx/shaders/rslc_front.c $(RA)/libretro-common/gfx/shaders/rslc_ir.c \
    $(RA)/libretro-common/gfx/shaders/rslc_emit.c
-NATIVE_SOURCES += $(RA)/record/record_gpu_session_vulkan.c $(RA)/record/record_gpu_worker_vulkan.c \
-   $(RA)/record/record_gpu_queue.c $(RA)/record/record_gpu_output_vulkan.c $(RA)/record/record_mux_mp4.c \
+NATIVE_SOURCES += $(RA)/record/record_gpu_vulkan.c \
+   $(RA)/record/record_gpu_queue.c $(RA)/record/record_mux_mp4.c \
    $(RA)/record/record_file_posix.c $(RA)/record/record_mediacodec_file.c \
    $(RA)/libretro-common/queues/retro_spsc.c $(RA)/libretro-common/formats/ac3/rac3_frame.c \
    $(RA)/libretro-common/formats/ac3/rac3_encode.c
-NATIVE_SOURCES += $(RA)/record/record_gpu_dispatch_vulkan.c ../../record/gpu_av_output/rthreads_compat.c $(RA)/libretro-common/rthreads/retro_eventcount.c
+NATIVE_SOURCES += ../../record/gpu_av_output/rthreads_compat.c $(RA)/libretro-common/rthreads/retro_eventcount.c
 NATIVE_SOURCES += $(RA)/gfx/common/vulkan_encode_device.c
-NATIVE_SOURCES += $(RA)/record/record_gpu_renderer_vulkan.c
 native_test$(EXE): $(NATIVE_SOURCES) native_capture.h native_session.h $(RA)/record/record_gpu_dispatch_vulkan.h $(RA)/record/record_gpu_renderer_vulkan.h
 	$(CC) $(CFLAGS) -DHAVE_THREADS -D_POSIX_C_SOURCE=200809L -DHAVE_DYLIB -DRSLC_EXTENDED -DRSLC_NO_DXBC $(if $(filter .exe,$(EXE)),-DRECORD_FILE_POSIX_TEST -DRECORD_MEDIACODEC_FILE_TEST,) $(NATIVE_SOURCES) -o $@ $(LDFLAGS) $(if $(filter Windows_NT,$(OS)),,-pthread) $(if $(or $(filter Windows_NT,$(OS)),$(filter .exe,$(EXE))),,-ldl) -lm
 native-check: native_test$(EXE)
@@ -191,14 +192,14 @@ hevc-native-hdr-check: hevc_native_hdr_test$(EXE)
 .PHONY: hevc-native-hdr-check
 
 LRC := $(RA)/libretro-common
-STREAM_NET := $(wildcard $(LRC)/net/net_rtmp_*.c) $(LRC)/net/net_resolve.c $(LRC)/net/net_socket.c $(LRC)/net/net_compat.c
+STREAM_NET := $(LRC)/net/net_rtmp.c $(LRC)/net/net_resolve.c $(LRC)/net/net_socket.c $(LRC)/net/net_compat.c
 STREAM_COMMON := $(LRC)/features/features_cpu.c $(LRC)/string/stdstring.c $(LRC)/string/rstrtod.c $(LRC)/compat/compat_posix_string.c $(LRC)/time/rtime.c $(LRC)/rthreads/rthreads.c $(LRC)/rthreads/retro_eventcount.c $(LRC)/crypto/kdf.c $(LRC)/formats/flv/rflv_mux.c
 STREAM_COMMON += $(LRC)/crypto/crypto.c $(LRC)/hash/lrc_hash.c $(LRC)/utils/md5.c
 STREAM_COMMON += $(LRC)/net/net_socket_ssl_retro.c $(LRC)/crypto/pk.c $(LRC)/crypto/x509.c $(LRC)/encodings/encoding_base64.c $(LRC)/streams/file_stream.c $(LRC)/vfs/vfs_implementation.c $(LRC)/file/file_path.c $(LRC)/file/file_path_io.c $(LRC)/compat/fopen_utf8.c
-HEVC_STREAM_SOURCES := $(filter-out hevc_native_capture_test.c,$(HEVC_CAPTURE_SOURCES)) hevc_native_stream_test.c $(RA)/record/record_gpu_worker_vulkan.c $(RA)/record/record_gpu_worker_vulkan_hevc.c $(RA)/record/record_gpu_queue.c $(RA)/record/record_stream_gpu.c $(RA)/record/record_aac_audio.c $(RA)/record/record_mf_audio.c $(RA)/record/record_gpu_dispatch_vulkan.c $(RA)/record/record_gpu_session_vulkan.c $(RA)/record/record_gpu_output_vulkan.c $(RA)/record/record_mux_mp4.c $(RA)/record/record_file_posix.c $(RA)/record/record_mediacodec_file.c $(LRC)/formats/ac3/rac3_frame.c $(LRC)/formats/ac3/rac3_encode.c $(RA)/gfx/common/vulkan_encode_h264.c $(RA)/gfx/common/vulkan_encode_h264.c $(RA)/gfx/common/vulkan_encode_h264.c $(LRC)/queues/retro_spsc.c $(STREAM_NET) $(STREAM_COMMON)
+HEVC_STREAM_SOURCES := $(filter-out hevc_native_capture_test.c,$(HEVC_CAPTURE_SOURCES)) hevc_native_stream_test.c $(RECORD_GPU_VULKAN_LINK) $(RA)/record/record_gpu_worker_vulkan_hevc.c $(RA)/record/record_gpu_queue.c $(RA)/record/record_stream_gpu.c $(RA)/record/record_aac_audio.c $(RA)/record/record_mf_audio.c $(RA)/record/record_mux_mp4.c $(RA)/record/record_file_posix.c $(RA)/record/record_mediacodec_file.c $(LRC)/formats/ac3/rac3_frame.c $(LRC)/formats/ac3/rac3_encode.c $(RA)/gfx/common/vulkan_encode_h264.c $(LRC)/queues/retro_spsc.c $(STREAM_NET) $(STREAM_COMMON)
 HEVC_STREAM_HEADERS := $(RA)/record/record_aac_audio.h $(RA)/record/record_mf_audio.h $(RA)/record/record_gpu_dispatch_vulkan.h $(RA)/record/record_gpu_dispatch_vulkan_backend.h $(RA)/record/record_gpu_output_vulkan.h $(RA)/record/record_gpu_output_config.h $(RA)/record/record_stream_gpu.h $(RA)/record/record_gpu_session_vulkan.h $(RA)/record/record_gpu_session_vulkan_hevc.h
 hevc_native_stream_test.exe: $(HEVC_STREAM_SOURCES) $(HEVC_STREAM_HEADERS) $(RA)/record/record_gpu_session_vulkan_hevc.c $(RA)/record/record_gpu_session_vulkan_backend.h hevc_native_capture_test.c $(RA)/record/record_stream_vulkan.c $(RA)/record/record_stream_vulkan.h
-	$(CC) $(filter-out -Werror -std=c89 -pedantic,$(CFLAGS)) -std=gnu89 -Werror=declaration-after-statement -DHAVE_THREADS -DHAVE_DYLIB -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DHAVE_CRYPTO -DHAVE_SSL -DHAVE_RETROSSL -D_WIN32_WINNT=0x0601 -DRECORD_FILE_POSIX_TEST -DRECORD_MEDIACODEC_FILE_TEST -DRSLC_EXTENDED -DRSLC_NO_DXBC $(HEVC_STREAM_SOURCES) -o $@ $(LDFLAGS) -lm -lws2_32
+	$(CC) $(filter-out -Werror -std=c89 -pedantic,$(CFLAGS)) -std=gnu89 -Werror=declaration-after-statement -DRECORD_GPU_VULKAN_LINK_WORKER -DRECORD_GPU_VULKAN_LINK_DISPATCH -DRECORD_GPU_VULKAN_LINK_SESSION -DRECORD_GPU_VULKAN_LINK_OUTPUT -DHAVE_THREADS -DHAVE_DYLIB -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DHAVE_CRYPTO -DHAVE_SSL -DHAVE_RETROSSL -D_WIN32_WINNT=0x0601 -DRECORD_FILE_POSIX_TEST -DRECORD_MEDIACODEC_FILE_TEST -DRSLC_EXTENDED -DRSLC_NO_DXBC $(HEVC_STREAM_SOURCES) -o $@ $(LDFLAGS) -lm -lws2_32
 hevc-native-stream-check: hevc_native_stream_test.exe
 	python3 hevc_native_stream_run.py --native-test ./hevc_native_stream_test.exe
 .PHONY: hevc-native-stream-check

@@ -74,27 +74,27 @@ vulkan_contract_test$(EXE): vulkan_contract_test.c contract_test.c $(SOURCES) $(
 vulkan_mapping_test$(EXE): vulkan_mapping_test.c $(GPU_HEADERS) $(RA)/record/record_stream_vulkan.c $(RA)/record/record_stream_vulkan.h
 	$(CC) $(CFLAGS) -Wno-long-long -I$(RA)/gfx/include -o $@ $< $(LDFLAGS)
 
-VULKAN_OUTPUT_SOURCES := $(RA)/record/record_gpu_output_vulkan.c $(RA)/record/record_mux_mp4.c ../gpu_av_output/vulkan_mock_file.c $(LRC)/formats/ac3/rac3_frame.c $(LRC)/formats/ac3/rac3_encode.c
+VULKAN_OUTPUT_SOURCES := ../gpu_av_output/record_gpu_vulkan_link.c $(RA)/record/record_mux_mp4.c ../gpu_av_output/vulkan_mock_file.c $(LRC)/formats/ac3/rac3_frame.c $(LRC)/formats/ac3/rac3_encode.c
 vulkan_output_test$(EXE): vulkan_output_test.c vulkan_contract_test.c contract_test.c $(SOURCES) $(VULKAN_OUTPUT_SOURCES) $(GPU_HEADERS) $(RA)/record/record_stream_vulkan.c $(RA)/record/record_gpu_output_vulkan.h
-	$(CC) $(CFLAGS) -Wno-long-long -Wno-unused-function -I$(RA)/gfx/include -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -o $@ vulkan_output_test.c $(filter-out $(RA)/record/record_stream_d3d12.c,$(SOURCES)) $(RA)/record/record_stream_vulkan.c $(VULKAN_OUTPUT_SOURCES) $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -Wno-long-long -Wno-unused-function -I$(RA)/gfx/include -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DRECORD_GPU_VULKAN_LINK_OUTPUT -o $@ vulkan_output_test.c $(filter-out $(RA)/record/record_stream_d3d12.c,$(SOURCES)) $(RA)/record/record_stream_vulkan.c $(VULKAN_OUTPUT_SOURCES) $(LDFLAGS) -lm
 
-VULKAN_SESSION_SOURCES := $(filter-out $(RA)/record/record_gpu_output_vulkan.c,$(VULKAN_OUTPUT_SOURCES)) $(RA)/record/record_gpu_worker_vulkan.c $(RA)/record/record_gpu_queue.c
-vulkan_session_test$(EXE): vulkan_session_test.c contract_test.c ../gpu_av_output/vulkan_session_test.c $(SOURCES) $(VULKAN_SESSION_SOURCES) $(RA)/record/record_stream_vulkan.c $(RA)/record/record_gpu_session_vulkan.c $(RA)/record/record_gpu_session_vulkan.h $(RA)/record/record_gpu_output_vulkan.c $(RA)/record/record_gpu_output_vulkan.h
-	$(CC) $(CFLAGS) -Wno-long-long -Wno-unused-function -I$(RA)/gfx/include -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -o $@ vulkan_session_test.c $(filter-out $(RA)/record/record_stream_d3d12.c,$(SOURCES)) $(RA)/record/record_stream_vulkan.c $(VULKAN_SESSION_SOURCES) $(LDFLAGS) -lm
+VULKAN_SESSION_SOURCES := $(VULKAN_OUTPUT_SOURCES) $(RA)/record/record_gpu_queue.c
+vulkan_session_test$(EXE): vulkan_session_test.c contract_test.c ../gpu_av_output/vulkan_session_test.c $(SOURCES) $(VULKAN_SESSION_SOURCES) $(RA)/record/record_stream_vulkan.c $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_session_vulkan.h $(RA)/record/record_gpu_output_vulkan.h
+	$(CC) $(CFLAGS) -Wno-long-long -Wno-unused-function -I$(RA)/gfx/include -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DRECORD_GPU_VULKAN_LINK_WORKER -o $@ vulkan_session_test.c $(filter-out $(RA)/record/record_stream_d3d12.c,$(SOURCES)) $(RA)/record/record_stream_vulkan.c $(VULKAN_SESSION_SOURCES) $(LDFLAGS) -lm
 
 ifeq ($(EXE),.exe)
 all: vulkan_dispatch_stream_test$(EXE)
 check: vulkan-dispatch-stream-check
 vulkan-dispatch-stream-check: vulkan_dispatch_stream_test$(EXE)
 	$(RUNNER) ./vulkan_dispatch_stream_test$(EXE)
-vulkan_dispatch_stream_test$(EXE): vulkan_dispatch_stream_test.c $(RA)/record/record_gpu_dispatch_vulkan.c $(RA)/record/record_gpu_dispatch_vulkan_backend.h $(RA)/record/record_gpu_dispatch_vulkan.h $(RA)/record/record_gpu_session_vulkan.h
+vulkan_dispatch_stream_test$(EXE): vulkan_dispatch_stream_test.c $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_dispatch_vulkan_backend.h $(RA)/record/record_gpu_dispatch_vulkan.h $(RA)/record/record_gpu_session_vulkan.h
 	$(CC) $(CFLAGS) -Wno-long-long -DHAVE_THREADS -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DHAVE_CRYPTO -I$(RA)/gfx/include $< ../gpu_av_output/rthreads_compat.c $(LRC)/rthreads/retro_eventcount.c $(RA)/record/record_gpu_queue.c $(LRC)/queues/retro_spsc.c -lws2_32 -o $@ $(LDFLAGS)
 .PHONY: vulkan-dispatch-stream-check
 endif
 
 # Account for allocation calls in every production TU of this fixture.
-vulkan_pressure_test$(EXE): pressure_alloc.c pressure_alloc.h vulkan_pressure_test.c vulkan_session_test.c contract_test.c ../gpu_av_output/vulkan_session_test.c $(SOURCES) $(VULKAN_SESSION_SOURCES) $(RA)/record/record_stream_vulkan.c $(RA)/record/record_gpu_session_vulkan.c
-	$(CC) $(CFLAGS) -Wno-long-long -Wno-unused-function -I$(RA)/gfx/include -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -include pressure_alloc.h -o $@ vulkan_pressure_test.c pressure_alloc.c $(filter-out $(RA)/record/record_stream_d3d12.c,$(SOURCES)) $(RA)/record/record_stream_vulkan.c $(VULKAN_SESSION_SOURCES) $(LDFLAGS) -lm
+vulkan_pressure_test$(EXE): pressure_alloc.c pressure_alloc.h vulkan_pressure_test.c vulkan_session_test.c contract_test.c ../gpu_av_output/vulkan_session_test.c $(SOURCES) $(VULKAN_SESSION_SOURCES) $(RA)/record/record_stream_vulkan.c $(RA)/record/record_gpu_vulkan.c
+	$(CC) $(CFLAGS) -Wno-long-long -Wno-unused-function -I$(RA)/gfx/include -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DRECORD_GPU_VULKAN_LINK_WORKER -include pressure_alloc.h -o $@ vulkan_pressure_test.c pressure_alloc.c $(filter-out $(RA)/record/record_stream_d3d12.c,$(SOURCES)) $(RA)/record/record_stream_vulkan.c $(VULKAN_SESSION_SOURCES) $(LDFLAGS) -lm
 
 AAC_AUDIO_SOURCES := pressure_alloc.c aac_audio_test.c $(RA)/record/record_aac_audio.c $(LRC)/formats/aac/raac_encode.c
 AAC_AUDIO_HEADERS := pressure_alloc.h $(RA)/record/record_mf_audio.h $(RA)/record/record_aac_audio.h $(LRC)/include/formats/raac_encode.h

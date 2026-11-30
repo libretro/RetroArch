@@ -95,13 +95,12 @@ if not args.binary:
                'libretro-common/gfx/shaders/rslc_ir.c', 'libretro-common/gfx/shaders/rslc_emit.c',
                'libretro-common/dynamic/dylib.c',
                'libretro-common/encodings/encoding_utf.c', 'libretro-common/compat/compat_strl.c']
-    sources += ['record/record_gpu_session_vulkan.c', 'record/record_gpu_worker_vulkan.c',
-        'record/record_gpu_queue.c', 'record/record_gpu_output_vulkan.c', 'record/record_mux_mp4.c',
+    sources += ['record/record_gpu_vulkan.c',
+        'record/record_gpu_queue.c', 'record/record_mux_mp4.c',
         'record/record_file_posix.c', 'record/record_mediacodec_file.c', 'libretro-common/queues/retro_spsc.c',
         'libretro-common/formats/ac3/rac3_frame.c', 'libretro-common/formats/ac3/rac3_encode.c']
-    sources += ['record/record_gpu_dispatch_vulkan.c', 'samples/record/gpu_av_output/rthreads_compat.c',
-        'libretro-common/rthreads/retro_eventcount.c', 'gfx/common/vulkan_encode_device.c',
-        'record/record_gpu_renderer_vulkan.c']
+    sources += ['samples/record/gpu_av_output/rthreads_compat.c',
+        'libretro-common/rthreads/retro_eventcount.c', 'gfx/common/vulkan_encode_device.c']
     result = run(compiler + flags + [str(repo / name) for name in sources] + ['-o', str(binary)]
                  + (['-lm'] if os.name == 'nt' else ['-pthread', '-ldl', '-lm']), 120)
     if result.returncode:

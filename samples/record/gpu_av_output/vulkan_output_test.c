@@ -4,7 +4,10 @@
 #include <stdio.h>
 #include "vulkan_mock_worker.h"
 #include "vulkan_mock_file.h"
-#include "../../../record/record_gpu_output_vulkan.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_OUTPUT
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_OUTPUT
 #define CHECK(x)                                                                       \
    do                                                                                  \
    {                                                                                   \

@@ -1,7 +1,10 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
 #include <stdio.h>
-#include "../../../record/record_gpu_dispatch_vulkan.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_DISPATCH
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_DISPATCH
 
 struct net_rtmp_client { bool cancelled; };
 struct record_gpu_session_vulkan

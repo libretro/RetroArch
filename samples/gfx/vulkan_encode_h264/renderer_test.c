@@ -2,7 +2,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../../record/record_gpu_renderer_vulkan.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_RENDERER
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_RENDERER
 static vulkan_encode_pool_t pool;
 static record_gpu_dispatch_vulkan_t *job = (record_gpu_dispatch_vulkan_t*)(uintptr_t)1;
 static vulkan_encode_capture_t *capture = (vulkan_encode_capture_t*)(uintptr_t)2;

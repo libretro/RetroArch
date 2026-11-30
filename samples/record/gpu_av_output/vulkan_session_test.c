@@ -4,8 +4,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "vulkan_mock_file.h"
-#include "../../../record/record_gpu_session_vulkan.c"
-#include "../../../record/record_gpu_output_vulkan.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_SESSION
+#define RECORD_GPU_VULKAN_WITH_OUTPUT
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_SESSION
+#undef RECORD_GPU_VULKAN_WITH_OUTPUT
 
 struct vulkan_encode_h264
 {

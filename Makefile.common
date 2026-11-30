@@ -3501,9 +3501,7 @@ ifeq ($(HAVE_RECORD_VULKAN), 1)
       gfx/common/vulkan_encode_hevc_submit.o record/record_gpu_dispatch_vulkan_hevc.o \
       record/record_gpu_session_vulkan_hevc.o record/record_gpu_worker_vulkan_hevc.o \
       gfx/common/vulkan_encode_capture.o gfx/common/vulkan_encode_capture_shader.o \
-      record/record_gpu_dispatch_vulkan.o record/record_gpu_renderer_vulkan.o \
-      record/record_gpu_session_vulkan.o record/record_gpu_worker_vulkan.o \
-      record/record_gpu_output_vulkan.o record/record_gpu_queue.o \
+      record/record_gpu_vulkan.o record/record_gpu_queue.o \
       record/record_mux_mp4.o record/record_file_posix.o record/record_mediacodec_file.o
    OBJ += $(filter-out $(OBJ),$(VULKAN_RECORD_OBJ))
    $(addprefix $(OBJDIR)/,$(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_front.o \
