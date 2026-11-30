@@ -319,6 +319,11 @@ void video_shader_copy_for_menu(struct video_shader *dst,
 
 bool video_shader_load_preset_into_shader(const char *path, struct video_shader *shader);
 
+/* As video_shader_load_preset_into_shader, registering no file watch;
+ * parameters resolved. */
+bool video_shader_load_preset_unwatched(const char *path,
+      struct video_shader *shader);
+
 /**
  * video_shader_write_preset:
  * @path              : File to write to
