@@ -4241,6 +4241,7 @@ bool video_shader_apply_shader(
       if ((video_st->current_video->set_shader(
                   video_st->data, type, preset_path)))
       {
+         video_screen_shaders_main_changed(&video_st->screen_shaders);
          if (preset_path && *preset_path)
          {
             if (runloop_st->runtime_shader_preset_path != preset_path)

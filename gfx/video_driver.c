@@ -1992,6 +1992,7 @@ void video_driver_shader_deferred_tick(void)
       {
          settings_t *settings = config_get_ptr();
 
+         video_screen_shaders_main_changed(&video_st->screen_shaders);
          if (d->preset_path[0] != '\0')
          {
             configuration_set_bool(settings,
@@ -4201,6 +4202,18 @@ void video_driver_free_internal(void)
          sizeof(video_st->views_core.image_tex));
    memset(video_st->views_frame.image_tex, 0,
          sizeof(video_st->views_frame.image_tex));
+   /* So did its chains: no map names a preset the table frees here */
+   video_screen_shaders_driver_gone(&video_st->screen_shaders);
+   video_st->views_core.own  = 0;
+   video_st->views_frame.own = 0;
+   memset(video_st->views_core.own_preset, 0,
+         sizeof(video_st->views_core.own_preset));
+   memset(video_st->views_frame.own_preset, 0,
+         sizeof(video_st->views_frame.own_preset));
+   memset(video_st->views_core.own_gen, 0,
+         sizeof(video_st->views_core.own_gen));
+   memset(video_st->views_frame.own_gen, 0,
+         sizeof(video_st->views_frame.own_gen));
 #ifdef HAVE_THREADS
    video_driver_views_core_publish(video_st);
 #endif
@@ -5839,6 +5852,23 @@ static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
 }
 #endif
 
+/* One notification a screen whose own preset cannot run */
+static VIDEO_NOINLINE void video_driver_screen_shaders_failed(
+      unsigned screens)
+{
+   char msg[NAME_MAX_LENGTH];
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+   {
+      if (!(screens & (1u << s)))
+         continue;
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_VIDEO_SCREEN_SHADER_FAILED), s + 1);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   }
+}
+
 /* @from's masks, arrangement and images, without its views */
 static void video_driver_views_take_arrangement(video_views_map_t *to,
       const video_views_map_t *from)
@@ -5855,6 +5885,9 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    to->integer  = from->integer;
    to->integer_core = from->integer_core;
    to->unshaded = from->unshaded;
+   to->own      = from->own;
+   to->own_slot = from->own_slot;
+   to->own_report = from->own_report;
    to->rules_out = from->rules_out;
    to->layer    = from->layer;
    to->upright  = from->upright;
@@ -5864,6 +5897,8 @@ static void video_driver_views_take_arrangement(video_views_map_t *to,
    memcpy(to->image_aspect, from->image_aspect, sizeof(to->image_aspect));
    memcpy(to->image_tex,    from->image_tex,    sizeof(to->image_tex));
    memcpy(to->image_gen,    from->image_gen,    sizeof(to->image_gen));
+   memcpy(to->own_preset,   from->own_preset,   sizeof(to->own_preset));
+   memcpy(to->own_gen,      from->own_gen,      sizeof(to->own_gen));
 }
 
 /* Fills the frame's views and layout. A repeated frame (no data), or one
@@ -5981,21 +6016,22 @@ static VIDEO_NOINLINE void video_driver_views_frame(
    if (render_frame && !redraw)
    {
       unsigned nearest  = 0;
-      unsigned unshaded = 0;
+      unsigned failed;
       unsigned s;
       /* Without screen information every screen takes Bilinear
        * Filtering */
       if (!video_st->views_screens.count && !settings->bools.video_smooth)
          nearest = (1u << core->num_screens) - 1u;
       for (s = 0; s < video_st->views_screens.count; s++)
-      {
-         const video_screen_values_t *v = &video_st->screens_resolved[s];
-         if (v->filter == VIDEO_SCREEN_FILTER_SHARP)
-            nearest  |= 1u << s;
-         if (v->shader == VIDEO_SCREEN_SHADER_NONE)
-            unshaded |= 1u << s;
-      }
-      core->unshaded = unshaded;
+         if (video_st->screens_resolved[s].filter == VIDEO_SCREEN_FILTER_SHARP)
+            nearest |= 1u << s;
+      failed = video_screen_shaders_frame(&video_st->screen_shaders,
+            video_st->screens_resolved, video_st->views_screens.count,
+            settings->paths.directory_video_shader, video_st->screen_presets,
+            settings->bools.video_shader_enable && video_info->shader_active,
+            core);
+      if (failed)
+         video_driver_screen_shaders_failed(failed);
       video_screen_images_frame(core, presented
             ? core->image & ~(core->left_out | core->blank) : 0, nearest);
    }
@@ -6027,6 +6063,13 @@ static VIDEO_NOINLINE void video_driver_views_frame(
          video_info->views.integer = laid->integer;
          video_info->views.integer_core = laid->integer_core;
          video_info->views.unshaded = laid->unshaded;
+         video_info->views.own      = laid->own;
+         video_info->views.own_slot = laid->own_slot;
+         video_info->views.own_report = laid->own_report;
+         memcpy(video_info->views.own_preset, laid->own_preset,
+               sizeof(laid->own_preset));
+         memcpy(video_info->views.own_gen, laid->own_gen,
+               sizeof(laid->own_gen));
       }
 #ifdef HAVE_OPENXR
       /* An accepted tracked map's eyes, while the headset tracks. */
@@ -10453,6 +10496,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
       video_st->max_geometry_capacity = 0;
       video_st->max_geometry_format = video_st->pix_fmt;
       video_st->views_images        = driver->views_images;
+      video_st->screen_presets      = driver->screen_presets;
       if (     driver->max_geometry_in_place
             && !video_driver_is_hw_context()
 #ifdef HAVE_VIDEO_FILTER

@@ -95,7 +95,8 @@ typedef struct video_screen_shaders
  * relative one against @shader_dir), parsing a new file here; takes
  * the driver's report; frees each retired preset whose generation was
  * never named or is released; sets @map's unshaded (whole: the None
- * screens too), own, own_slot, own_preset, own_gen and own_report.
+ * screens too), own, own_slot, own_preset, own_gen and own_report,
+ * own_gen of a slot with no own_preset its newest retired generation.
  * @types: the 1u << RARCH_SHADER_ bits the driver runs for a screen.
  * @shaders_on: video_shader_enable and shader_active. Returns the
  * screens whose file failed, was refused or does not run here since

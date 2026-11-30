@@ -141,6 +141,7 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       video_views_map_t *map)
 {
    unsigned i, s;
+   const video_screen_shaders_retired_t *retired;
    unsigned files = 0;
    unsigned posts = 0;
 
@@ -258,6 +259,12 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       }
    }
    video_screen_shaders_reap(store);
+   /* A slot no screen draws from releases its newest retired
+    * generation through the driver's frame */
+   for (retired = store->retired; retired; retired = retired->next)
+      if (     !map->own_preset[retired->slot]
+            && map->own_gen[retired->slot] < retired->gen)
+         map->own_gen[retired->slot] = retired->gen;
    return posts;
 }
 

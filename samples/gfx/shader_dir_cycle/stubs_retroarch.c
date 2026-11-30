@@ -80,6 +80,12 @@ void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end)
    abort();
 }
 
+/* No screen has a file of its own here, so nothing to renew */
+void video_screen_shaders_main_changed(video_screen_shaders_t *store)
+{
+   (void)store;
+}
+
 static struct menu_state menu_st;
 struct menu_state *menu_state_get_ptr(void) { return &menu_st; }
 
