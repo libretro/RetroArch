@@ -2171,14 +2171,22 @@ bool video_driver_overlay_has_touch_screen(void)
 
 void video_driver_set_overlay_on_touch_screen(bool on)
 {
+#ifdef HAVE_OVERLAY
    retro_atomic_store_release_int(&video_driver_st.overlay_touch_screen,
          on ? 1 : 0);
+#else
+   (void)on;
+#endif
 }
 
 bool video_driver_overlay_on_touch_screen(void)
 {
+#ifdef HAVE_OVERLAY
    return retro_atomic_load_acquire_int(
          &video_driver_st.overlay_touch_screen) != 0;
+#else
+   return false;
+#endif
 }
 
 void *video_driver_get_ptr(void)
