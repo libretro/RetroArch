@@ -6030,11 +6030,6 @@ bool command_drivers_reinit(command_t *cmd, const char* arg)
    return true;
 }
 
-static const struct retro_memory_descriptor* command_memory_get_descriptor(const rarch_memory_map_t* mmap, unsigned address, size_t* offset)
-{
-   return memdesc_find(mmap->descriptors, mmap->num_descriptors, address, offset);
-}
-
 /* A core with no memory map still hands over its RAM as blocks, once a
  * game is loaded: system RAM from address 0 and save RAM straight after
  * it, as the achievements lay them out when they know no console - for
@@ -6098,7 +6093,9 @@ static uint8_t *command_memory_get_pointer(struct command_mem *m,
    else
    {
       size_t offset;
-      const struct retro_memory_descriptor* desc = command_memory_get_descriptor(&sys_info->mmaps, address, &offset);
+      const struct retro_memory_descriptor* desc = memdesc_find(
+            sys_info->mmaps.descriptors, sys_info->mmaps.num_descriptors,
+            address, &offset);
       if (!desc)
          strlcpy_lit(s, " -1 no descriptor for address\n", len);
       else if (!desc->ptr)

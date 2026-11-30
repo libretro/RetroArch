@@ -29,7 +29,8 @@ SCAN_SOURCES := rolling_state_scan_test.c $(ROOT)/command.c \
                 $(ROOT)/libretro-common/lists/string_list.c \
                 $(ROOT)/libretro-common/streams/file_stream.c \
                 $(ROOT)/libretro-common/string/stdstring.c \
-                $(ROOT)/libretro-common/vfs/vfs_implementation.c
+                $(ROOT)/libretro-common/vfs/vfs_implementation.c \
+                $(ROOT)/libretro-common/memory/memdesc.c
 ifneq ($(SANITIZER),)
 CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)

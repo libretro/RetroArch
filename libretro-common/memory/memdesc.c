@@ -20,6 +20,8 @@
  * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <stdint.h>
+
 #include <memory/memdesc.h>
 
 static size_t memdesc_add_bits_down(size_t n)
@@ -158,7 +160,11 @@ const struct retro_memory_descriptor *memdesc_find(
       else
       {
          /* otherwise, attempt to match the address by matching the select bits */
-         if (((desc->start ^ address) & desc->select) == 0)
+         /* An accepted descriptor's start has no bits outside select,
+          * so every address it claims is at or above start; one below
+          * start is never claimed, on any host width. */
+         if (     address >= desc->start
+               && ((desc->start ^ address) & desc->select) == 0)
          {
             /* adjust the address to the start of the descriptor */
             size_t desc_offset = address - desc->start;

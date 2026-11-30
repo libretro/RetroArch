@@ -229,6 +229,18 @@ static void test_refused(void)
    set(&d[0], 0x7E1000, 0, 0, 0x2000, 0);
    expect_bool(t, "unaligned prep", memdesc_preprocess(d, 1), false);
    expect_size(t, "unaligned d0.select", d[0].select, 0x7FE000);
+   /* It is matched by select from its start upwards only. Below start
+    * the select bits still match, and the core's disconnect bits fold
+    * the wrapped offset back inside len on a 32-bit host; no host
+    * width claims it. */
+   d[0].disconnect = 0xFFFFE000UL;
+   expect_at(t, d, 1, 0x7E1000, 0, 0);
+   expect_at(t, d, 1, 0x7E1FFF, 0, 0xFFF);
+   expect_at(t, d, 1, 0x7E0800, -1, 0);
+   expect_at(t, d, 1, 0x7E0000, -1, 0);
+   /* The lookup moves on to the next descriptor that claims it. */
+   set(&d[1], 0x7E0000, 0xFFF000, 0, 0x1000, 0);
+   expect_at(t, d, 2, 0x7E0800, 1, 0x800);
 
    set(&d[0], 0x8100, 0x408000, 0, 0x8000, 0);
    expect_bool(t, "start outside select prep",

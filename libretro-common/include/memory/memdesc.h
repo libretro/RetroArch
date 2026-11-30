@@ -36,12 +36,14 @@ RETRO_BEGIN_DECLS
  * index the buffer are disconnected. Returns false at the first
  * descriptor it cannot complete and leaves the ones after it as they
  * were. One refused for start bits outside select keeps the select or
- * len just worked out for it, so memdesc_find matches it by select.
+ * len just worked out for it, so memdesc_find matches it by select,
+ * from its start upwards.
  * @first may be NULL when @count is 0. */
 bool memdesc_preprocess(struct retro_memory_descriptor *first,
       unsigned count);
 
 /* The first of @count descriptors that claims @address, or NULL.
+ * A descriptor with a select never claims an address below its start.
  * On a match, *offset is where @address lies after the descriptor's
  * ptr + offset; on NULL, *offset means nothing. @descs may be NULL
  * when @count is 0. */
