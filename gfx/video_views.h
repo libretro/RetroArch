@@ -45,6 +45,19 @@ enum video_screen_layout
    VIDEO_SCREEN_LAYOUT_LAST
 };
 
+/* video_split_screens: a frame from a core that gives no view map, cut
+ * into two screens of its own (video_views_split()) */
+enum video_split_screens
+{
+   VIDEO_SPLIT_SCREENS_OFF = 0,
+   VIDEO_SPLIT_SCREENS_STACKED,
+   VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
+   VIDEO_SPLIT_SCREENS_LAST
+};
+
+/* video_split_gap's most frame pixels between the two screens */
+#define VIDEO_SPLIT_GAP_MAX 256
+
 /* Headset input settings (video_openxr_controllers, video_openxr_laser,
  * video_openxr_laser_beam, video_openxr_touch_hands,
  * video_openxr_touch_button). */
@@ -223,6 +236,15 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2]);
 bool video_views_select_screens(const video_views_map_t *map,
       unsigned first, unsigned count, video_views_map_t *out,
       unsigned *index);
+
+/* The map a frame of @frame_dims is cut into by @mode, a
+ * video_split_screens: two screens, top and bottom or left and right,
+ * of the same size, with @gap frame pixels between them that neither
+ * shows. @pixel_aspect is the frame's pixel aspect ratio, 0 or less for
+ * square pixels. False, with @out emptied, when @mode is Off or the
+ * frame leaves no pixel to a screen. */
+bool video_views_split(unsigned mode, unsigned gap, unsigned frame_dims,
+      float pixel_aspect, video_views_map_t *out);
 
 /* The map for one frame: a copy scaled from the core's frame size to the
  * size the driver receives. False, with out emptied, when there is no map

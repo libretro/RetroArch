@@ -13393,6 +13393,15 @@ unsigned menu_displaylist_build_list(
                   MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT,
                   PARSE_ONLY_UINT, false) == 0)
             count++;
+         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                  MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS,
+                  PARSE_ONLY_UINT, false) == 0)
+            count++;
+         if (     settings->uints.video_split_screens
+               && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                  MENU_ENUM_LABEL_VIDEO_SPLIT_GAP,
+                  PARSE_ONLY_UINT, false) == 0)
+            count++;
 #ifdef HAVE_VIDEO_WINDOWS
          if (video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS))
          {

@@ -2247,6 +2247,9 @@ typedef struct
     * video_driver_frame() writes them on the main thread; the video
     * thread's redraw of the cached frame only reads them. */
    video_views_map_t views;
+   /* Split Frame Into Screens' map for a core without one, from its
+    * last frame */
+   video_views_map_t views_split;
    video_views_map_t views_core;
    video_views_map_t views_frame;
    video_views_layout_t views_layout;

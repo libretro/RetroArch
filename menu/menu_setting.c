@@ -3924,6 +3924,28 @@ static size_t setting_get_string_representation_video_stereo_mode(
    return 0;
 }
 
+static size_t setting_get_string_representation_video_split_screens(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case VIDEO_SPLIT_SCREENS_OFF:
+            return strlcpy(s, msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_OFF), len);
+         case VIDEO_SPLIT_SCREENS_STACKED:
+            return strlcpy(s, msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_STACKED), len);
+         case VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE:
+            return strlcpy(s, msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE),
+                  len);
+      }
+   }
+   return 0;
+}
+
 static size_t setting_get_string_representation_video_screen_layout(
       rarch_setting_t *setting, char *s, size_t len)
 {

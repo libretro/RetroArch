@@ -262,6 +262,43 @@ bool video_views_select_screens(const video_views_map_t *map,
    return out->num_views != 0;
 }
 
+bool video_views_split(unsigned mode, unsigned gap, unsigned frame_dims,
+      float pixel_aspect, video_views_map_t *out)
+{
+   unsigned i;
+   struct retro_video_view v[2];
+   unsigned w = VIDEO_SCALE_W(frame_dims);
+   unsigned h = VIDEO_SCALE_H(frame_dims);
+   bool stacked = (mode == VIDEO_SPLIT_SCREENS_STACKED);
+   unsigned len = stacked ? h : w;
+
+   memset(out, 0, sizeof(*out));
+   if (     (mode != VIDEO_SPLIT_SCREENS_STACKED
+          && mode != VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE)
+         || !w || !h || gap >= len || (len - gap) < 2)
+      return false;
+   len = (len - gap) / 2;
+   for (i = 0; i < 2; i++)
+   {
+      v[i].x            = stacked ? 0 : i * (len + gap);
+      v[i].y            = stacked ? i * (len + gap) : 0;
+      v[i].width        = stacked ? w : len;
+      v[i].height       = stacked ? len : h;
+      v[i].screen       = i;
+      v[i].eye          = RETRO_VIDEO_VIEW_EYE_NONE;
+      v[i].aspect_ratio = 0.0f;
+      if (pixel_aspect > 0.0f)
+      {
+         float aspect = pixel_aspect * (float)v[i].width
+            / (float)v[i].height;
+         /* the range video_views_validate() takes */
+         if (aspect >= 0.01f && aspect <= 100.0f)
+            v[i].aspect_ratio = aspect;
+      }
+   }
+   return video_views_validate(v, 2, out);
+}
+
 bool video_views_snapshot(const video_views_map_t *map,
       unsigned frame_dims, unsigned out_dims,
       video_views_map_t *out)

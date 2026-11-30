@@ -195,6 +195,67 @@ static void test_validate(void)
    CHECK(video_views_validate(v, 1, &map));
 }
 
+static int view_is(const struct retro_video_view *v, unsigned x,
+      unsigned y, unsigned w, unsigned h, unsigned screen)
+{
+   return v->x == x && v->y == y && v->width == w && v->height == h
+      && v->screen == screen && v->eye == RETRO_VIDEO_VIEW_EYE_NONE;
+}
+
+/* Split Frame Into Screens: a frame cut in two, a gap left out */
+static void test_split(void)
+{
+   video_views_map_t map;
+
+   map.num_views = 5;
+   CHECK(!video_views_split(VIDEO_SPLIT_SCREENS_OFF, 0,
+            VIDEO_SCALE_PACK(256, 384), 0.0f, &map));
+   CHECK(map.num_views == 0);
+   CHECK(!video_views_split(VIDEO_SPLIT_SCREENS_LAST, 0,
+            VIDEO_SCALE_PACK(256, 384), 0.0f, &map));
+
+   /* DS stacking, no gap: two 256x192 screens */
+   CHECK(video_views_split(VIDEO_SPLIT_SCREENS_STACKED, 0,
+            VIDEO_SCALE_PACK(256, 384), 0.0f, &map));
+   CHECK(map.num_views == 2 && map.num_screens == 2);
+   CHECK(view_is(&map.views[0], 0,   0, 256, 192, 0));
+   CHECK(view_is(&map.views[1], 0, 192, 256, 192, 1));
+   CHECK(map.views[0].aspect_ratio == 0.0f);
+   CHECK(video_views_fit_frame(&map, VIDEO_SCALE_PACK(256, 384)));
+
+   /* a gap: neither screen shows it */
+   CHECK(video_views_split(VIDEO_SPLIT_SCREENS_STACKED, 16,
+            VIDEO_SCALE_PACK(256, 400), 0.0f, &map));
+   CHECK(view_is(&map.views[0], 0,   0, 256, 192, 0));
+   CHECK(view_is(&map.views[1], 0, 208, 256, 192, 1));
+   /* an odd row left over goes below */
+   CHECK(video_views_split(VIDEO_SPLIT_SCREENS_STACKED, 0,
+            VIDEO_SCALE_PACK(256, 385), 0.0f, &map));
+   CHECK(view_is(&map.views[1], 0, 192, 256, 192, 1));
+   CHECK(video_views_fit_frame(&map, VIDEO_SCALE_PACK(256, 385)));
+
+   /* side by side */
+   CHECK(video_views_split(VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE, 2,
+            VIDEO_SCALE_PACK(514, 192), 0.0f, &map));
+   CHECK(view_is(&map.views[0],   0, 0, 256, 192, 0));
+   CHECK(view_is(&map.views[1], 258, 0, 256, 192, 1));
+
+   /* a pixel aspect ratio: each screen's display aspect from it */
+   CHECK(video_views_split(VIDEO_SPLIT_SCREENS_STACKED, 0,
+            VIDEO_SCALE_PACK(256, 384), 1.5f, &map));
+   CHECK(map.views[0].aspect_ratio == 1.5f * 256.0f / 192.0f
+      && map.views[1].aspect_ratio == map.views[0].aspect_ratio);
+
+   /* nothing left for a screen */
+   CHECK(!video_views_split(VIDEO_SPLIT_SCREENS_STACKED, 384,
+            VIDEO_SCALE_PACK(256, 384), 0.0f, &map));
+   CHECK(map.num_views == 0);
+   CHECK(!video_views_split(VIDEO_SPLIT_SCREENS_STACKED, 1,
+            VIDEO_SCALE_PACK(256, 2), 0.0f, &map));
+   CHECK(!video_views_split(VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE, 0,
+            0, 0.0f, &map));
+}
+
 static void test_frame_helpers(void)
 {
    video_views_map_t map, out;
@@ -1388,6 +1449,7 @@ int main(void)
    test_screen_normalize();
    test_validate();
    test_frame_helpers();
+   test_split();
    test_eye_pair();
    test_select_screens();
    test_blend();

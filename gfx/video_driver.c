@@ -4537,6 +4537,7 @@ void video_driver_clear_views(void)
    video_driver_state_t *video_st = &video_driver_st;
    video_driver_views_set_count(video_st, 0);
    memset(&video_st->views,        0, sizeof(video_st->views));
+   memset(&video_st->views_split,  0, sizeof(video_st->views_split));
    memset(&video_st->views_core,   0, sizeof(video_st->views_core));
    memset(&video_st->views_frame,  0, sizeof(video_st->views_frame));
    memset(&video_st->views_layout, 0, sizeof(video_st->views_layout));
@@ -4928,8 +4929,11 @@ static void video_driver_windows_place(video_driver_state_t *video_st,
    in->menu_follows   = settings->uints.video_menu_follows;
    in->notifications  = settings->uints.video_notifications_window;
    in->num_screens    = !running ? 0
-      : video_st->views.num_views ? video_st->views.num_screens : 1;
-   in->mapless        = running && !video_st->views.num_views;
+      : video_st->views.num_views ? video_st->views.num_screens
+      : video_st->views_split.num_views ? video_st->views_split.num_screens
+      : 1;
+   in->mapless        = running && !video_st->views.num_views
+      && !video_st->views_split.num_views;
 #ifdef HAVE_OVERLAY
    in->overlay        = settings->bools.input_overlay_touch_screen
       && input_driver_overlay_shown();
@@ -5399,6 +5403,27 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
 }
 #endif
 
+/* For a core without a map: the one Split Frame Into Screens cuts its
+ * frames into, empty when the setting is Off or the frame too small.
+ * Worked out again for a @fresh frame of @core_dims, else kept. */
+static VIDEO_NOINLINE const video_views_map_t *video_driver_views_split(
+      video_driver_state_t *video_st, const settings_t *settings,
+      unsigned core_dims, bool fresh)
+{
+   const struct retro_game_geometry *g = &video_st->av_info.geometry;
+   float pixel_aspect                  = 0.0f;
+   if (!fresh)
+      return &video_st->views_split;
+   if (g->aspect_ratio > 0.0f && g->base_width && g->base_height)
+      pixel_aspect = g->aspect_ratio * (float)g->base_height
+         / (float)g->base_width;
+   /* Empties it when Off, or the frame leaves no screen */
+   video_views_split(settings->uints.video_split_screens,
+         settings->uints.video_split_gap, core_dims, pixel_aspect,
+         &video_st->views_split);
+   return &video_st->views_split;
+}
+
 /* Fills the frame's views and layout. A repeated frame (no data), or one
  * that will not be presented (frameskip), reuses the last map, since the
  * driver's last presented (or repeated) textures still match it. @now
@@ -5409,6 +5434,7 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
       video_frame_info_t *video_info)
 {
    gfx_ctx_flags_t flags;
+   const video_views_map_t *map;
    bool allowed;
    bool presented;
    bool redraw = false;
@@ -5422,10 +5448,15 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
 #ifdef HAVE_VIDEO_WINDOWS
    windows     = settings->bools.video_windows_enable;
 #endif
+   /* The core's map, or one its frames are cut into */
+   map         = &video_st->views;
+   if (!map->num_views)
+      map      = video_driver_views_split(video_st, settings, core_dims,
+            data && render_frame && !redraw);
    flags.flags = 0;
-   if (video_st->views.num_views || windows)
+   if (map->num_views || windows)
       video_context_driver_get_flags(&flags);
-   allowed     = video_st->views.num_views
+   allowed     = map->num_views
       && BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
    memset(&video_info->views,        0, sizeof(video_info->views));
    memset(&video_info->views_layout, 0, sizeof(video_info->views_layout));
@@ -5433,11 +5464,11 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
    presented   = allowed && video_st->views_presented;
    if (allowed && data && render_frame && !redraw)
    {
-      presented = video_views_snapshot(&video_st->views,
+      presented = video_views_snapshot(map,
             core_dims, dims, &video_st->views_frame);
       if (presented)
       {
-         video_st->views_core       = video_st->views;
+         video_st->views_core       = *map;
          video_st->views_frame_dims = core_dims;
       }
    }
@@ -5491,7 +5522,7 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
     * is about to build, not the one presenting until then. */
    if (!runloop_is_content_switching())
       video_driver_views_set_count(video_st,
-            allowed ? video_st->views.num_views : 0);
+            allowed ? map->num_views : 0);
 }
 
 #ifdef HAVE_OVERLAY

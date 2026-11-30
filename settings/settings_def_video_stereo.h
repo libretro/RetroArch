@@ -27,6 +27,16 @@ S_UINT_EX(video_screen_layout, VIDEO_SCREEN_LAYOUT,
       0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_screen_layout, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
       "Screen Layout",
       "How to arrange the screens of multi-screen systems.")
+S_UINT_EX(video_split_screens, VIDEO_SPLIT_SCREENS,
+      "video_split_screens",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_video_split_screens, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,
+      "Split Frame Into Screens",
+      "Show a game whose core gives no screen layout as two screens, cut from its image top and bottom or left and right, for cores that draw two screens into one image. A core that gives its own layout keeps it.")
+S_UINT_EX(video_split_gap, VIDEO_SPLIT_GAP,
+      "video_split_gap",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, VIDEO_SPLIT_GAP_MAX, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Split Gap",
+      "Image pixels between the two screens that neither shows, for a core that leaves a gap between them.")
 #if defined(HAVE_VIDEO_WINDOWS) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_BOOL(video_windows_enable, VIDEO_WINDOWS_ENABLE,
       "video_windows_enable",
