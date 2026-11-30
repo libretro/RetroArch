@@ -90,6 +90,9 @@ static int srm_left;
 /* snapshot: can_snapshot() said true for item 1 since the load. */
 static unsigned eep_ready;
 static double fps = 60.0;
+static const char *library_version = "1";
+/* typeboot: item 0's type at the next load. */
+static int boot_type;
 static unsigned runs;
 static const char *const legacy_names[] = { "old", "older", NULL };
 static const char *const net_legacy[]   = { "old.sav", NULL };
@@ -111,6 +114,9 @@ unsigned save_core_eep_ready(void) { return eep_ready; }
 void save_core_snap_arm(void) { snap_armed = 1; }
 /* The rate the next load reports. */
 void save_core_set_fps(double rate) { fps = rate; }
+/* The version the next retro_get_system_info() reports. */
+void save_core_set_version(const char *v) { library_version = v; }
+void save_core_set_boot_type(int other) { boot_type = other; }
 void save_core_set_state_pad(int on) { state_pad = on; }
 
 /* After @frames more retro_run() calls, register "card" at @path.
@@ -352,7 +358,8 @@ static void register_items(unsigned n)
    /* Another id at item 0's file: another tag, or a cart moving port. */
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
          || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
-         || !strcmp(mode, "roots") || !strcmp(mode, "initname"))
+         || !strcmp(mode, "roots") || !strcmp(mode, "initname")
+         || !strcmp(mode, "typeboot"))
    {
       items[0].format       = moved ? "save_core:b" : "save_core:a";
       items[0].id           = moved ? "srm2" : "srm";
@@ -479,13 +486,15 @@ void retro_deinit(void)
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
+/* SAVE_CORE_IN_MEMORY set: the content comes in memory */
 void retro_get_system_info(struct retro_system_info *info)
 {
+   bool in_memory = getenv("SAVE_CORE_IN_MEMORY") != NULL;
    memset(info, 0, sizeof(*info));
    info->library_name     = "save_core";
-   info->library_version  = "1";
-   info->valid_extensions = "bin";
-   info->need_fullpath    = true;
+   info->library_version  = library_version;
+   info->valid_extensions = in_memory ? "bin|ips" : "bin";
+   info->need_fullpath    = !in_memory;
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
@@ -710,6 +719,8 @@ bool retro_load_game(const struct retro_game_info *game)
       /* initname: another type than retro_init() named. */
       if (!strcmp(mode, "initname"))
          moved = 1;
+      if (!strcmp(mode, "typeboot"))
+         moved = boot_type;
       if (net_mode() && base)
          snprintf(card_path, sizeof(card_path), "%.*sabs/cart.sav",
                (int)(base + 1 - game->path), game->path);

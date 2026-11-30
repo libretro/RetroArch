@@ -7,6 +7,7 @@
 STUB(RARCH_ERR)
 STUB(RARCH_LOG)
 STUB(command_event)
+STUB(content_lend_return)
 STUB(core_get_memory)
 STUB(core_option_manager_get_val)
 STUB(cpu_features_get_time_usec)

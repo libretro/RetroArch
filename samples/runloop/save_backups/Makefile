@@ -5,7 +5,8 @@
 #   make check SANITIZER=address,undefined
 #   make CC=x86_64-w64-mingw32-gcc EXE=.exe LDFLAGS=-static
 #
-# _pathmax has the Windows path limit a copy's name fits to.
+# _pathmax has the Windows path limit a copy's name fits to; _ios keeps
+# a record's paths as iOS does (not for Windows: it has no setenv()).
 
 ROOT              := ../../..
 LIBRETRO_COMM_DIR := $(ROOT)/libretro-common
@@ -46,6 +47,9 @@ LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 
 all: $(TARGET)$(EXE) $(TARGET)_nothreads$(EXE) $(TARGET)_pathmax$(EXE)
+ifeq ($(EXE),)
+all: $(TARGET)_ios
+endif
 
 $(TARGET)$(EXE): $(SOURCES) $(ROOT)/save_backups.c $(ROOT)/save_backups.h
 	$(CC) $(CFLAGS) -DHAVE_THREADS $(SOURCES) $(THREAD_SOURCES) $(LDFLAGS) -lpthread -o $@
@@ -56,14 +60,20 @@ $(TARGET)_nothreads$(EXE): $(SOURCES) $(ROOT)/save_backups.c $(ROOT)/save_backup
 $(TARGET)_pathmax$(EXE): $(SOURCES) $(ROOT)/save_backups.c $(ROOT)/save_backups.h
 	$(CC) $(CFLAGS) -DSAVE_BACKUPS_PATH_MAX=259 $(SOURCES) $(LDFLAGS) -o $@
 
+$(TARGET)_ios: $(SOURCES) $(ROOT)/save_backups.c $(ROOT)/save_backups.h
+	$(CC) $(CFLAGS) -DSAVE_BACKUPS_TEST_IOS $(SOURCES) $(LDFLAGS) -o $@
+
 check: all
 	./$(TARGET)$(EXE)
 	./$(TARGET)_nothreads$(EXE)
 	./$(TARGET)_pathmax$(EXE)
+ifeq ($(EXE),)
+	./$(TARGET)_ios
+endif
 
 clean:
 	rm -f $(TARGET) $(TARGET).exe $(TARGET)_nothreads $(TARGET)_nothreads.exe
-	rm -f $(TARGET)_pathmax $(TARGET)_pathmax.exe
+	rm -f $(TARGET)_pathmax $(TARGET)_pathmax.exe $(TARGET)_ios
 	rm -rf save_backups_test_files
 
 .PHONY: all check clean

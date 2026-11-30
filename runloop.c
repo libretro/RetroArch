@@ -7342,6 +7342,17 @@ void runloop_save_load_release(uint8_t bit)
    runloop_state.save_load_hold &= (uint8_t)~bit;
 }
 
+#ifdef HAVE_NETWORKING
+/* A netplay client: its save RAM is the host's */
+static bool runloop_netplay_client(void)
+{
+   return     netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
+         && !netplay_driver_ctl(
+               RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL);
+}
+#endif
+
 static bool event_init_content(
       runloop_state_t *runloop_st,
       settings_t *settings,
@@ -7354,6 +7365,7 @@ static bool event_init_content(
    runloop_st->save_load_hold                   = 0;
    runloop_st->core_run_held                    = false;
    runloop_st->save_load_rescan                 = false;
+   runloop_st->save_load_gen++;
    runloop_st->runtime_log_slot                 = -1;
 
    if (current_core_type == CORE_TYPE_PLAIN)
@@ -7402,7 +7414,8 @@ static bool event_init_content(
    runloop_path_init_savefile(runloop_st);
    runloop_set_save_backup_roots(runloop_st, settings);
 #ifdef HAVE_BSV_MOVIE
-   /* console 0's input alone cannot replay a session */
+   /* console 0's input alone cannot replay a session. Before the record,
+    * which a replay keeps off */
    if (     core_session_pending()
          && (input_st->bsv_movie_state.flags
             & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK)))
@@ -7412,6 +7425,55 @@ static bool event_init_content(
       RARCH_WARN("[Session] Replays are off in a session.\n");
    }
 #endif
+   {
+      struct save_records_session s;
+      core_info_t *core_info    = NULL;
+      struct content_lend *lend = content_lend_take();
+      bool borrow               = false;
+      memset(&s, 0, sizeof(s));
+      s.core_name    = runloop_st->system.info.library_name;
+      s.core_version = runloop_st->system.info.library_version;
+      if (core_info_get_current_core(&core_info) && core_info)
+         s.system    = core_info->systemname;
+      s.content_path = path_get(RARCH_PATH_CONTENT);
+      s.content_size = -1;
+#ifdef HAVE_NETWORKING
+      s.off          = runloop_netplay_client();
+#endif
+#ifdef HAVE_BSV_MOVIE
+      if (input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_START_RECORDING
+               | BSV_FLAG_MOVIE_START_PLAYBACK))
+         s.off       = true;
+#endif
+      if (!s.off)
+      {
+         if (lend)
+            s.content_size = (int64_t)content_lend_size(lend);
+         if (task_content_load_crc32(&s.crc))
+            s.has_crc      = true;
+#ifdef HAVE_COMPRESSION
+         else if (path_contains_compressed_file(s.content_path))
+         {
+            uint64_t size  = 0;
+            if ((s.crc = file_archive_get_file_crc32_and_size(
+                     s.content_path, &size)))
+            {
+               s.has_crc      = true;
+               s.content_size = (int64_t)size;
+            }
+            else
+               borrow         = lend != NULL;
+         }
+#endif
+         else
+            borrow         = lend != NULL;
+      }
+      event_save_records_session(&s);
+      if (borrow)
+         task_push_save_crc(lend, runloop_st->save_load_gen);
+      else
+         content_lend_return(lend);
+   }
    {
       /* A not-loaded .auto an earlier session left held */
       char *auto_path = (char*)malloc(PATH_MAX_LENGTH);
@@ -15055,10 +15117,7 @@ void runloop_path_set_redirect(settings_t *settings,
 
 #ifdef HAVE_NETWORKING
    /* A netplay client's save RAM is the host's: no recovery files */
-   if (      runloop_save_folder_off
-         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+   if (runloop_save_folder_off && runloop_netplay_client())
    {
       runloop_save_folder_off   = false;
       runloop_save_folder_seed  = false;
@@ -15066,10 +15125,8 @@ void runloop_path_set_redirect(settings_t *settings,
    }
 
    /* Special save directory for netplay clients. */
-   if (      runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
-         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+   if (     runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
+         && runloop_netplay_client())
    {
       fill_pathname_join(new_savefile_dir,
             new_savefile_dir, ".netplay",

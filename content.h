@@ -40,6 +40,25 @@ typedef struct content_ctx_info
    int argc;                       /* Argument count. */
 } content_ctx_info_t;
 
+#define CONTENT_LEND_MAX  (64 * 1024 * 1024)
+#define CONTENT_LEND_STEP (1024 * 1024)
+
+struct content_lend;
+
+/* Main thread, during the load: the CRC of the load's playlist entry
+ * or companion-UI entry when it is a real value */
+bool task_content_load_crc32(uint32_t *crc);
+/* Main thread, after content_init(): the loaded content's buffer lent
+ * for one CRC; NULL when not one file, over CONTENT_LEND_MAX,
+ * soft-patched, or fullpath. Handed to exactly one task. */
+struct content_lend *content_lend_take(void);
+size_t content_lend_size(const struct content_lend *lend);
+/* The borrower's thread: up to @step more bytes (0: the rest); true
+ * with *crc once all are done */
+bool content_lend_crc(struct content_lend *lend, uint32_t *crc, size_t step);
+/* Each share's holder, once: the last one frees the bytes */
+void content_lend_return(struct content_lend *lend);
+
 /* Load a state from memory. */
 bool content_load_state_from_ram(void);
 

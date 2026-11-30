@@ -129,6 +129,7 @@ typedef struct rcheevos_locals_t
     * a server reply. Main thread only; owned once content hands it
     * over with rcheevos_hash_data_take(). */
    void* hash_data;
+   struct content_lend* hash_lend;    /* hash_data's, returned in place of a free */
 
    char user_agent_prefix[128];       /* RetroArch/OS version information */
    char user_agent_core[256];         /* RetroArch/OS/Core version information */

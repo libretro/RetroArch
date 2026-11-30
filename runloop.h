@@ -571,6 +571,9 @@ struct runloop
     * run since: a recording asked for opens after its next run, which
     * sets the layout and size it opens with. Main-thread only. */
    bool core_run_held;
+   /* Bumped at each event_init_content(): the load a task's result is
+    * for. Main-thread only. */
+   unsigned save_load_gen;
    /* The remembered state slot, read while the saves were held and
     * checked against the state folder once they load; -1 for none.
     * Main thread only. */

@@ -22,6 +22,7 @@ on:
       - 'samples/tasks/bsv_replay_init/**'
       - 'samples/tasks/bsv_statestream/**'
       - 'samples/tasks/cloudsync/**'
+      - 'samples/tasks/content_lend/**'
       - 'samples/tasks/content_prefetch/**'
       - 'samples/tasks/core_backup/**'
       - 'samples/tasks/core_install_check/**'
@@ -76,6 +77,7 @@ on:
       - 'samples/tasks/bsv_replay_init/**'
       - 'samples/tasks/bsv_statestream/**'
       - 'samples/tasks/cloudsync/**'
+      - 'samples/tasks/content_lend/**'
       - 'samples/tasks/content_prefetch/**'
       - 'samples/tasks/core_backup/**'
       - 'samples/tasks/core_install_check/**'
@@ -1242,6 +1244,28 @@ jobs:
           # and the startup check in place.
           make clean && UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              make -j$(nproc) SANITIZER=address,undefined \
+             RUNNER="timeout 600" check
+          make clean && TSAN_OPTIONS=halt_on_error=1 \
+             make -j$(nproc) SANITIZER=thread RUNNER="timeout 600" check
+          make clean
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          make -j$(nproc) CC=x86_64-w64-mingw32-gcc \
+             RUNNER="timeout 600 wine" check
+          make clean
+
+      - name: Build and run content_lend_test (ASan + UBSan, TSan, mingw-w64)
+        shell: bash
+        working-directory: samples/tasks/content_lend
+        run: |
+          set -eu
+          # A loaded file that the content CRC and the achievements
+          # hasher both read, in a build without run-ahead: freed once,
+          # after the later of the two.
+          make clean && UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             make -j$(nproc) SANITIZER=address,undefined \
+             RUNNER="timeout 600" check
+          make clean && UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             make -j$(nproc) SANITIZER=address,undefined THREADS=0 \
              RUNNER="timeout 600" check
           make clean && TSAN_OPTIONS=halt_on_error=1 \
              make -j$(nproc) SANITIZER=thread RUNNER="timeout 600" check

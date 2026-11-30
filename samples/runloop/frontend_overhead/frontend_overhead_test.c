@@ -10145,7 +10145,7 @@ static void lane_cheevos_hash_lend(void)
    rom       = (uint8_t*)calloc(1, info.size);
    info.data = rom;
    rcheevos_load(&info);
-   CHECK(!rcheevos_hash_data_take(rom),
+   CHECK(!rcheevos_hash_data_take(rom, NULL),
          "hash lend: taken with achievements off");
    free(rom);
 
@@ -10156,7 +10156,7 @@ static void lane_cheevos_hash_lend(void)
    CHECK(lane_hash_lend_identifies == 1 && lane_hash_lend_held == 1,
          "hash lend: no identify request held");
    /* what content_file_load() does with its transient data */
-   if (!rcheevos_hash_data_take(rom))
+   if (!rcheevos_hash_data_take(rom, NULL))
    {
       CHECK(0, "hash lend: not taken while the hasher can read it");
       free(rom);
@@ -15840,6 +15840,15 @@ static void lane_session_close(void)
          && file_holds("a (P3).srm", 2, runs[2])
          && file_holds("a.srm", 0, runs[0]),
          "session lifecycle: a console's SRAM was not written before its unload");
+   /* the run asks for a replay, which a session drops before it looks at
+    * the save: a replay's session keeps no record */
+   {
+      char record[600];
+      snprintf(record, sizeof(record), "%s/saves/backups/records/a.srm.json",
+            harness_dir_g);
+      CHECK(path_is_valid(record),
+            "session close: no record of what wrote console 0's save");
+   }
 
 #ifdef HARNESS_INSTANCE_LANE
    for (e = 0; e < 9; e++)
