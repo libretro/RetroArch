@@ -92,12 +92,18 @@ static ULONG cap_fence_release(ID3D12Fence *p)
 #define ID3D12Resource_Release cap_resource_release
 #define ID3D12Fence_AddRef cap_fence_add
 #define ID3D12Fence_Release cap_fence_release
-#include "../../../record/record_gpu_capture_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_CAPTURE
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_CAPTURE
 #pragma pop_macro("ID3D12Fence_Release")
 #pragma pop_macro("ID3D12Fence_AddRef")
 #pragma pop_macro("ID3D12Resource_Release")
 #pragma pop_macro("ID3D12Resource_AddRef")
-#include "../../../record/record_gpu_worker_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_WORKER
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_WORKER
 #include "../../../record/record_mux_mp4.c"
 #define W 320
 #define H 192
@@ -856,8 +862,14 @@ done:
 }
 #else
 #include "../../../gfx/common/nvenc_d3d12.c"
-#include "../../../record/record_gpu_capture_d3d12.c"
-#include "../../../record/record_gpu_worker_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_CAPTURE
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_CAPTURE
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_WORKER
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_WORKER
 #include "../../../record/record_mux_mp4.c"
 int main(void)
 {

@@ -6,22 +6,24 @@ CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 COMMON := mock_worker.c $(RA)/record/record_mux_mp4.c $(RA)/libretro-common/formats/ac3/rac3_frame.c $(RA)/libretro-common/formats/ac3/rac3_encode.c $(RA)/libretro-common/queues/retro_spsc.c
-OUTPUT := $(RA)/record/record_gpu_output_d3d12.c $(RA)/record/record_gpu_output_d3d12.h
+OUTPUT := $(RA)/record/record_gpu_d3d12.c $(RA)/record/record_gpu_output_d3d12.h
 FILE := file_backend.c $(RA)/record/record_file_win32.c $(RA)/libretro-common/encodings/encoding_utf.c $(RA)/libretro-common/compat/compat_strl.c
 all: output_test$(EXE) pipeline_file$(EXE) thread_test$(EXE) session_test$(EXE) session_threadless$(EXE) vulkan_file_test$(EXE) vulkan_output_test$(EXE) vulkan_thread_test$(EXE) vulkan_native_file_test$(EXE) vulkan_session_test$(EXE) vulkan_session_thread_test$(EXE)
 all: vulkan_dispatch_test$(EXE) vulkan_dispatch_threadless$(EXE) vulkan_dispatch_fallback$(EXE)
 output_test$(EXE): output_test.c mock_file.c mock_file.h mock_worker.h $(COMMON) $(OUTPUT)
 	$(CC) $(CFLAGS) -o $@ output_test.c mock_file.c $(COMMON) $(LDFLAGS) -lm
 pipeline_file$(EXE): pipeline_file.c $(COMMON) $(FILE) $(OUTPUT)
-	$(CC) $(CFLAGS) -o $@ pipeline_file.c $(COMMON) file_backend.c $(RA)/record/record_gpu_output_d3d12.c $(RA)/libretro-common/encodings/encoding_utf.c $(RA)/libretro-common/compat/compat_strl.c $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -DRECORD_GPU_D3D12_LINK_OUTPUT -o $@ pipeline_file.c $(COMMON) file_backend.c record_gpu_d3d12_link.c $(RA)/libretro-common/encodings/encoding_utf.c $(RA)/libretro-common/compat/compat_strl.c $(LDFLAGS) -lm
 thread_test$(EXE): thread_test.c mock_file.c mock_file.h mock_worker.h $(COMMON) $(OUTPUT)
 	$(CC) $(CFLAGS) -DHAVE_THREADS $(if $(filter .exe,$(EXE)),,-pthread) -o $@ thread_test.c mock_file.c $(COMMON) $(LDFLAGS) -lm
-SESSION := $(RA)/record/record_gpu_session_d3d12.c $(RA)/record/record_gpu_worker_d3d12.c $(RA)/record/record_gpu_queue.c $(filter-out mock_worker.c,$(COMMON))
+# record_gpu_d3d12.c pieces the session tests link
+D3D12_LINK_SESSION := -DRECORD_GPU_D3D12_LINK_SESSION -DRECORD_GPU_D3D12_LINK_WORKER -DRECORD_GPU_D3D12_LINK_OUTPUT
+SESSION := record_gpu_d3d12_link.c $(RA)/record/record_gpu_queue.c $(filter-out mock_worker.c,$(COMMON))
 SESSION_HEADERS := $(RA)/record/record_gpu_session_d3d12.h $(RA)/record/record_gpu_capture_d3d12.h $(RA)/record/record_gpu_worker_d3d12.h $(RA)/record/record_gpu_queue.h $(RA)/record/record_mux_mp4.h $(RA)/gfx/common/nvenc_d3d12.h
 session_test$(EXE): session_test.c mock_file.c mock_file.h $(SESSION) $(OUTPUT) $(SESSION_HEADERS)
-	$(CC) $(CFLAGS) -DHAVE_THREADS $(if $(filter .exe,$(EXE)),,-pthread) -o $@ session_test.c mock_file.c $(SESSION) $(RA)/record/record_gpu_output_d3d12.c $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -DHAVE_THREADS $(if $(filter .exe,$(EXE)),,-pthread) $(D3D12_LINK_SESSION) -o $@ session_test.c mock_file.c $(SESSION) $(LDFLAGS) -lm
 session_threadless$(EXE): session_test.c mock_file.c mock_file.h $(SESSION) $(OUTPUT) $(SESSION_HEADERS)
-	$(CC) $(CFLAGS) -UHAVE_THREADS -o $@ session_test.c mock_file.c $(SESSION) $(RA)/record/record_gpu_output_d3d12.c $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -UHAVE_THREADS $(D3D12_LINK_SESSION) -o $@ session_test.c mock_file.c $(SESSION) $(LDFLAGS) -lm
 VULKAN_CFLAGS := -std=c89 -pedantic -Werror -Wno-long-long -Wframe-larger-than=2048 -I$(RA)/gfx/include
 ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
 VULKAN_CFLAGS += -Wno-c99-extensions

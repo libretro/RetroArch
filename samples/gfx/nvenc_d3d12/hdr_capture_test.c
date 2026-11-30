@@ -82,7 +82,10 @@ static void capture_copy(ID3D12GraphicsCommandList *list,
 #define ID3D12Device_CheckFeatureSupport capture_support
 #define ID3D12Device_CreateCommittedResource capture_texture
 #define ID3D12GraphicsCommandList_CopyTextureRegion capture_copy
-#include "../../../record/record_gpu_capture_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_CAPTURE
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_CAPTURE
 #pragma pop_macro("ID3D12GraphicsCommandList_CopyTextureRegion")
 #pragma pop_macro("ID3D12Device_CreateCommittedResource")
 #pragma pop_macro("ID3D12Device_CheckFeatureSupport")

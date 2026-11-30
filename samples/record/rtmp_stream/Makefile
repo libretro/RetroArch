@@ -21,9 +21,9 @@ GPU_HEADERS := $(RA)/record/record_aac_audio.h $(RA)/record/record_mf_audio.h $(
 all: aac_audio_threadless_test$(EXE) aac_stream_test$(EXE) aac_audio_test$(EXE) vulkan_pressure_test$(EXE) vulkan_session_test$(EXE) vulkan_output_test$(EXE) vulkan_mapping_test$(EXE) vulkan_contract_test$(EXE) contract_test$(EXE) wrapper_test$(EXE) vt_contract_test$(EXE) vt_output_test$(EXE)
 contract_test$(EXE): contract_test.c $(SOURCES) $(GPU_HEADERS) $(RA)/record/record_stream_d3d12.h $(LRC)/samples/net/rtmp/rtmp_session_test.c
 	$(CC) $(CFLAGS) -o $@ contract_test.c $(SOURCES) $(LDFLAGS)
-FILE_OUTPUT := $(RA)/record/record_gpu_output_d3d12.c $(RA)/record/record_mux_mp4.c ../gpu_av_output/mock_file.c $(LRC)/formats/ac3/rac3_frame.c $(LRC)/formats/ac3/rac3_encode.c
+FILE_OUTPUT := ../gpu_av_output/record_gpu_d3d12_link.c $(RA)/record/record_mux_mp4.c ../gpu_av_output/mock_file.c $(LRC)/formats/ac3/rac3_frame.c $(LRC)/formats/ac3/rac3_encode.c
 wrapper_test$(EXE): wrapper_test.c contract_test.c $(SOURCES) $(FILE_OUTPUT) $(GPU_HEADERS)
-	$(CC) $(CFLAGS) -DHAVE_D3D12 -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -o $@ wrapper_test.c $(SOURCES) $(FILE_OUTPUT) $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -DHAVE_D3D12 -DHAVE_MF_AUDIO -DHAVE_RTMP -DHAVE_RFLV -DRECORD_GPU_D3D12_LINK_OUTPUT -o $@ wrapper_test.c $(SOURCES) $(FILE_OUTPUT) $(LDFLAGS) -lm
 check: all
 	$(RUNNER) ./aac_audio_threadless_test$(EXE)
 	python3 aac_oracle.py --runner "$(RUNNER)" ./aac_audio_test$(EXE) ./aac_stream_test$(EXE)

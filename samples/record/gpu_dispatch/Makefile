@@ -13,7 +13,7 @@ PLATFORM := -D_WIN32 -Iwin32 -pthread
 SHIM := win32.o
 endif
 HEADERS := $(RA)/record/record_gpu_dispatch_d3d12.h $(RA)/record/record_gpu_session_d3d12.h
-SOURCE := $(RA)/record/record_gpu_dispatch_d3d12.c
+SOURCE := $(RA)/record/record_gpu_d3d12.c
 all: dispatch_test$(EXE) threadless_test$(EXE) session_integration$(EXE)
 ifeq ($(EXE),.exe)
 all: stream_dispatch_test.exe
@@ -27,11 +27,11 @@ dispatch_test$(EXE): dispatch_test.c $(SOURCE) $(HEADERS) $(SHIM)
 threadless_test$(EXE): dispatch_test.c $(SOURCE) $(HEADERS)
 	$(CC) $(CFLAGS) -UHAVE_THREADS -o $@ dispatch_test.c $(LDFLAGS)
 FIXTURE := ../gpu_av_output
-SESSION_SOURCES := $(RA)/record/record_gpu_session_d3d12.c $(RA)/record/record_gpu_worker_d3d12.c $(RA)/record/record_gpu_queue.c $(RA)/record/record_gpu_output_d3d12.c $(RA)/record/record_mux_mp4.c $(RA)/libretro-common/formats/ac3/rac3_frame.c $(RA)/libretro-common/formats/ac3/rac3_encode.c $(RA)/libretro-common/queues/retro_spsc.c
+SESSION_SOURCES := $(FIXTURE)/record_gpu_d3d12_link.c $(RA)/record/record_gpu_queue.c $(RA)/record/record_mux_mp4.c $(RA)/libretro-common/formats/ac3/rac3_frame.c $(RA)/libretro-common/formats/ac3/rac3_encode.c $(RA)/libretro-common/queues/retro_spsc.c
 dispatch_uut.o: $(SOURCE) $(HEADERS)
-	$(CC) $(CFLAGS) -DHAVE_THREADS $(PLATFORM) -c $(SOURCE) -o $@
+	$(CC) $(CFLAGS) -DHAVE_THREADS $(PLATFORM) -DRECORD_GPU_D3D12_ONLY -DRECORD_GPU_D3D12_WITH_DISPATCH -c $(SOURCE) -o $@
 session_integration$(EXE): session_integration.c $(FIXTURE)/session_test.c $(FIXTURE)/mock_file.c $(FIXTURE)/mock_file.h $(SESSION_SOURCES) dispatch_uut.o $(SHIM)
-	$(CC) $(CFLAGS) -DHAVE_THREADS $(if $(filter .exe,$(EXE)),,-pthread) -o $@ session_integration.c $(FIXTURE)/mock_file.c $(SESSION_SOURCES) dispatch_uut.o $(SHIM) $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) -DHAVE_THREADS $(if $(filter .exe,$(EXE)),,-pthread) -DRECORD_GPU_D3D12_LINK_SESSION -DRECORD_GPU_D3D12_LINK_WORKER -DRECORD_GPU_D3D12_LINK_OUTPUT -o $@ session_integration.c $(FIXTURE)/mock_file.c $(SESSION_SOURCES) dispatch_uut.o $(SHIM) $(LDFLAGS) -lm
 check: all
 	$(RUNNER) ./dispatch_test$(EXE)
 	$(RUNNER) ./threadless_test$(EXE)

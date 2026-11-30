@@ -763,18 +763,18 @@ VIDEO DRIVER
 #ifndef HAVE_PYROWAVE
 #include "../record/record_gpu_queue.c"
 #endif
-#include "../record/record_gpu_capture_d3d12.c"
-#include "../record/record_gpu_worker_d3d12.c"
+/* The output, session and dispatch pieces need the AC3 encoder. */
+#ifndef HAVE_RAC3
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_CAPTURE
+#define RECORD_GPU_D3D12_WITH_WORKER
+#endif
+#include "../record/record_gpu_d3d12.c"
 #ifndef HAVE_RAC3
 #include "../libretro-common/formats/ac3/rac3_frame.c"
 #endif
 #include "../record/record_mux_mp4.c"
 #include "../record/record_file_win32.c"
-#ifdef HAVE_RAC3
-#include "../record/record_gpu_output_d3d12.c"
-#include "../record/record_gpu_session_d3d12.c"
-#include "../record/record_gpu_dispatch_d3d12.c"
-#endif
 #include "../gfx/drivers/d3d12.c"
 #endif
 

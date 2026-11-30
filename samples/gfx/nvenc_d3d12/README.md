@@ -57,7 +57,7 @@ the slot. Producer close reaches EOS before outstanding GPU output drains.
 The native harness uses separate producer and encoder threads; frontend
 capture and core audio callback routing remain pending.
 
-`record/record_gpu_capture_d3d12.c` supplies the GPU capture pool for that
+`record/record_gpu_d3d12.c` supplies the GPU capture pool for that
 handoff. It allocates textures and per-slot command resources at startup,
 copies a compatible source into an available slot and publishes its GPU
 completion fence/value. RGB sources can be cropped to a viewport; RGBA is

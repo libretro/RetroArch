@@ -56,7 +56,10 @@ static HANDLE WINAPI test_thread(void *a, size_t n, DWORD (WINAPI *run)(void*), 
 #undef CreateEvent
 #define CreateEvent test_event
 #define CreateThread test_thread
-#include "../../../record/record_gpu_dispatch_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_DISPATCH
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_DISPATCH
 #undef ResetEvent
 #undef WaitForMultipleObjects
 #undef CreateEvent
@@ -419,7 +422,10 @@ int main(void)
    return 0;
 }
 #else
-#include "../../../record/record_gpu_dispatch_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_DISPATCH
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_DISPATCH
 int main(void)
 {
    uint64_t ready_value = 123;

@@ -4,7 +4,10 @@
 #include <stdio.h>
 #include "mock_worker.h"
 #include "mock_file.h"
-#include "../../../record/record_gpu_output_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_OUTPUT
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_OUTPUT
 #ifdef _WIN32
 #include <windows.h>
 #define YIELD() Sleep(1)

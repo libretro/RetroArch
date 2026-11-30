@@ -4,7 +4,10 @@
 #include <stdio.h>
 #include "mock_worker.h"
 #include "mock_file.h"
-#include "../../../record/record_gpu_output_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_OUTPUT
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_OUTPUT
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %u: %s\n", (unsigned)__LINE__, #x); return 1; } } while (0)
 static const uint8_t headers[] = {0,0,0,1,0x67,0x42,0,0x1e,0x80,0,0,0,1,0x68,0x80};
 static void setup(record_gpu_output_config_t *c, record_gpu_worker_d3d12_t *w)

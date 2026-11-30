@@ -2061,13 +2061,9 @@ ifeq ($(HAVE_D3D12), 1)
    OBJ += gfx/drivers/d3d12.o \
           gfx/common/nvenc_d3d12.o \
           record/record_gpu_queue.o \
-          record/record_gpu_capture_d3d12.o \
-          record/record_gpu_worker_d3d12.o \
+          record/record_gpu_d3d12.o \
           record/record_mux_mp4.o \
-          record/record_file_win32.o \
-          record/record_gpu_output_d3d12.o \
-          record/record_gpu_session_d3d12.o \
-          record/record_gpu_dispatch_d3d12.o
+          record/record_file_win32.o
    DEFINES += -DHAVE_D3D12
 endif
 

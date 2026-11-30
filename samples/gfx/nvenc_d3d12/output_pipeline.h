@@ -20,11 +20,18 @@ static int nve_pipeline_worker_step(record_gpu_worker_d3d12_t *worker, nvenc_d3d
 #include "../../../record/record_stream_gpu.c"
 #include "../../../record/record_stream_d3d12.c"
 #endif
-#include "../../../record/record_gpu_output_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_OUTPUT
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_OUTPUT
 #undef record_gpu_worker_d3d12_step
 #include "../../../record/record_file_win32.c"
-#include "../../../record/record_gpu_session_d3d12.c"
-#include "../../../record/record_gpu_dispatch_d3d12.c"
+#define RECORD_GPU_D3D12_ONLY
+#define RECORD_GPU_D3D12_WITH_SESSION
+#define RECORD_GPU_D3D12_WITH_DISPATCH
+#include "../../../record/record_gpu_d3d12.c"
+#undef RECORD_GPU_D3D12_WITH_SESSION
+#undef RECORD_GPU_D3D12_WITH_DISPATCH
 struct nve_pcm_producer
 {
    record_gpu_dispatch_d3d12_t *dispatch;
