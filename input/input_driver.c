@@ -16860,6 +16860,9 @@ static INPUT_FORCEINLINE void input_keys_pressed(
          && !(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED)
          && (hk->flags & INPUT_HK_MENU_SHARES_KEY))
    {
+      input_driver_t *input = input_st->current_driver;
+      bool menu_key_down    = false;
+
       i = RARCH_MENU_TOGGLE;
 
       /* The two share a key where neither has one, too - every port but
@@ -16867,16 +16870,29 @@ static INPUT_FORCEINLINE void input_keys_pressed(
        * the driver like any other, each frame for each of them. No key
        * is not a key that can be down. */
       if (     (hk->flags & INPUT_HK_MENU_VALID)
-            && hk->menu_key != RETROK_UNKNOWN
-            && input_state_wrap(
-                  input_st->current_driver,
+            && hk->menu_key != RETROK_UNKNOWN)
+      {
+         /* Read from the keys the poll listed, as the hotkey pass below
+          * does: a key the driver saw go down since would be down here
+          * and up there, and open the menu on the press. */
+         if (input && input->keys_down && port < MAX_USERS)
+            menu_key_down = ((input_port_keys_get(input,
+                        input_st->current_data, port)->key_down[
+                        RARCH_MENU_TOGGLE >> 5]
+                     >> (RARCH_MENU_TOGGLE & 31)) & 1) != 0;
+         else
+            menu_key_down = input_state_wrap(
+                  input,
                   input_st->current_data,
                   joypad,
                   joypad_info,
                   binds,
                   !!(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED),
                   port, RETRO_DEVICE_KEYBOARD, 0,
-                  hk->menu_key))
+                  hk->menu_key) != 0;
+      }
+
+      if (menu_key_down)
          input_st->flags |= INP_FLAG_MENU_PRESS_PENDING;
       else if (input_st->flags & INP_FLAG_MENU_PRESS_PENDING)
          /* Also set 'enable_hotkey' to prevent hotkey delay untrigger */
