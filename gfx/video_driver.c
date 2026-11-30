@@ -4880,6 +4880,28 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
          ? video_driver_screens_insets(video_st) : video_st->screens_insets);
 }
 
+void video_driver_screen_set_shader(unsigned screen, const char *path)
+{
+   video_screen_values_t values;
+   video_driver_state_t *video_st = &video_driver_st;
+   char *kept;
+   if (     screen >= RETRO_VIDEO_SCREENS_MAX
+         || !video_st->screen_prefs.in_use
+         || string_is_empty(path)
+         || strlen(path) >= sizeof(video_st->screen_shaders.path[screen]))
+      return;
+   kept = video_st->screen_shaders.path[screen];
+   if (!string_is_equal(kept, path))
+   {
+      strlcpy(kept, path, sizeof(video_st->screen_shaders.path[screen]));
+      video_st->screen_prefs.dirty = true;
+   }
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_FILE;
+   video_driver_screen_set(screen,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER), &values);
+}
+
 int video_driver_get_screen_names(video_views_names_t *out)
 {
    return video_views_names_read(&video_driver_st.views_names, out);

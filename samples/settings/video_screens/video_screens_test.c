@@ -6355,11 +6355,18 @@ static void test_window_image_frame(void)
    window_test_end();
 }
 
+/* The screens' own files, beside the store */
+static video_screen_shaders_t *screens_shaders(void)
+{
+   return &video_state_get_ptr()->screen_shaders;
+}
+
 /* As a core load leaves the store: empty, and the core's */
 static void screens_test_core(void)
 {
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    memset(prefs, 0, sizeof(*prefs));
+   video_screen_shaders_unload(screens_shaders());
    prefs->core_loaded = true;
 }
 
@@ -6367,6 +6374,7 @@ static void screens_test_core_done(void)
 {
    video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    memset(prefs, 0, sizeof(*prefs));
+   video_screen_shaders_unload(screens_shaders());
 }
 
 /* screens_test_full() in window_test_run()'s 8x2 frame, without the
@@ -6987,7 +6995,7 @@ static void test_screen_prefs_file_roundtrip(void)
    video_screen_prefs_set(&prefs, 0,
          VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_VISIBLE), &values);
    CHECK(prefs.dirty);
-   CHECK(config_save_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
    CHECK(!prefs.dirty);
    conf = config_file_new_from_path_to_string(path);
    CHECK(conf != NULL);
@@ -7004,7 +7012,7 @@ static void test_screen_prefs_file_roundtrip(void)
       config_file_free(conf);
    }
    memset(&got, 0, sizeof(got));
-   CHECK(config_load_video_screen_prefs("video_views test", &got));
+   CHECK(config_load_video_screen_prefs("video_views test", &got, NULL));
    CHECK(got.in_use && !got.dirty);
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       CHECK(got.set[i] == prefs.set[i]);
@@ -7032,16 +7040,16 @@ static void test_screen_prefs_two_cores(void)
    strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
    video_screen_prefs_set(&prefs, 1,
          VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
-   CHECK(config_save_video_screen_prefs("Core A", &prefs));
+   CHECK(config_save_video_screen_prefs("Core A", &prefs, NULL));
    memset(&prefs, 0, sizeof(prefs));
-   CHECK(!config_load_video_screen_prefs("Core B", &prefs));
+   CHECK(!config_load_video_screen_prefs("Core B", &prefs, NULL));
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       CHECK(!prefs.set[i]);
    CHECK(!prefs.in_use && !prefs.dirty);
-   CHECK(!config_save_video_screen_prefs("Core B", &prefs));
+   CHECK(!config_save_video_screen_prefs("Core B", &prefs, NULL));
    CHECK(!path_is_valid(path));
    memset(&prefs, 0, sizeof(prefs));
-   CHECK(config_load_video_screen_prefs("Core A", &prefs));
+   CHECK(config_load_video_screen_prefs("Core A", &prefs, NULL));
    CHECK(prefs.set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
    CHECK(string_is_equal(prefs.values[1].display, VIDEO_WINDOW_DISPLAY_OFF));
    screens_file_end();
@@ -7055,14 +7063,14 @@ static void test_screen_prefs_clean_not_written(void)
    char path[PATH_MAX_LENGTH];
    screens_file_begin("video_views test", path, sizeof(path));
    memset(&prefs, 0, sizeof(prefs));
-   CHECK(!config_load_video_screen_prefs("video_views test", &prefs));
-   config_save_video_screen_prefs("video_views test", &prefs);
+   CHECK(!config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   config_save_video_screen_prefs("video_views test", &prefs, NULL);
    CHECK(!path_is_valid(path));
    screens_file_write(path, "video_screen2_display = \"off\"\n");
    memset(&prefs, 0, sizeof(prefs));
-   CHECK(config_load_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
    write_config(path, sentinel);
-   config_save_video_screen_prefs("video_views test", &prefs);
+   config_save_video_screen_prefs("video_views test", &prefs, NULL);
    CHECK(screens_file_holds(path, sentinel));
    screens_file_end();
 }
@@ -7078,11 +7086,11 @@ static void test_screen_prefs_all_unset_removes(void)
          "video_screen1_xr_scale = \"2\"\n"
          "video_screen2_display = \"off\"\n");
    memset(&prefs, 0, sizeof(prefs));
-   CHECK(config_load_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       video_screen_prefs_set(&prefs, i, prefs.set[i], NULL);
    CHECK(prefs.dirty);
-   CHECK(config_save_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
    CHECK(!prefs.dirty);
    CHECK(!path_is_valid(path));
    screens_file_end();
@@ -7104,7 +7112,7 @@ static void test_screen_prefs_invalid_entries(void)
          "video_screen2_display = \"off\"\n"
          "video_screen4_window_width = \"320\"\n");
    memset(&prefs, 0, sizeof(prefs));
-   CHECK(config_load_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
    CHECK(prefs.set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
    CHECK(string_is_equal(prefs.values[1].display, VIDEO_WINDOW_DISPLAY_OFF));
    /* A width alone is kept, and resolves to an automatic size */
@@ -7133,11 +7141,11 @@ static void test_screen_prefs_window_keys_kept(void)
          "video_screen2_window_height = \"240\"\n");
    memset(&prefs, 0, sizeof(prefs));
    memset(&values, 0, sizeof(values));
-   CHECK(config_load_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
    strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
    video_screen_prefs_set(&prefs, 0,
          VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
-   CHECK(config_save_video_screen_prefs("video_views test", &prefs));
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
    conf = config_file_new_from_path_to_string(path);
    CHECK(conf != NULL);
    if (conf)
@@ -7261,7 +7269,8 @@ static void test_screen_prefs_inset_keys(void)
    screens_test_core();
    strlcpy(prefs->library_name, "video_views inset",
          sizeof(prefs->library_name));
-   CHECK(config_load_video_screen_prefs(prefs->library_name, prefs));
+   CHECK(config_load_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
    CHECK(prefs->set[1] == inset);
    CHECK(prefs->values[1].corner == 3);
    CHECK(prefs->values[1].size == 40);
@@ -7275,7 +7284,8 @@ static void test_screen_prefs_inset_keys(void)
    video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE),
          &values);
    CHECK(prefs->dirty);
-   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs));
+   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
    conf = config_file_new_from_path_to_string(path);
    CHECK(conf != NULL);
    if (conf)
@@ -7320,7 +7330,8 @@ static void test_screen_prefs_inset_invalid(void)
             "video_screen3_size = \"150\"\n", over[i]);
       screens_file_write(path, text);
       screens_test_core();
-      CHECK(config_load_video_screen_prefs("video_views inset", prefs));
+      CHECK(config_load_video_screen_prefs("video_views inset", prefs,
+            screens_shaders()));
       CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
       CHECK(!prefs->set[2]);
       window_test_begin();
@@ -7339,7 +7350,8 @@ static void test_screen_prefs_inset_invalid(void)
       values.size = 30;
       video_driver_screen_set(0, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE),
             &values);
-      CHECK(config_save_video_screen_prefs("video_views inset", prefs));
+      CHECK(config_save_video_screen_prefs("video_views inset", prefs,
+            screens_shaders()));
       conf = config_file_new_from_path_to_string(path);
       CHECK(conf != NULL);
       if (conf)
@@ -7412,7 +7424,8 @@ static void test_screen_shader_keys(void)
    video_driver_screen_set(2, size, &values);
    CHECK(prefs->set[0] == (shader | filter));
    CHECK(prefs->set[1] == integer && prefs->set[2] == size);
-   CHECK(config_save_video_screen_prefs("video_views shader", prefs));
+   CHECK(config_save_video_screen_prefs("video_views shader", prefs,
+         screens_shaders()));
    conf = config_file_new_from_path_to_string(path);
    CHECK(conf != NULL);
    if (conf)
@@ -7437,7 +7450,8 @@ static void test_screen_shader_keys(void)
       config_file_free(conf);
    }
    screens_test_core();
-   CHECK(config_load_video_screen_prefs("video_views shader", prefs));
+   CHECK(config_load_video_screen_prefs("video_views shader", prefs,
+         screens_shaders()));
    CHECK(prefs->set[0] == (shader | filter));
    CHECK(prefs->set[1] == integer && prefs->set[2] == size);
    for (i = 3; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -7450,7 +7464,8 @@ static void test_screen_shader_keys(void)
    video_driver_screen_set(0, shader | filter, NULL);
    video_driver_screen_set(1, integer, NULL);
    CHECK(prefs->dirty);
-   CHECK(config_save_video_screen_prefs("video_views shader", prefs));
+   CHECK(config_save_video_screen_prefs("video_views shader", prefs,
+         screens_shaders()));
    conf = config_file_new_from_path_to_string(path);
    CHECK(conf != NULL);
    if (conf)
@@ -7495,11 +7510,14 @@ static void test_screen_shader_keys_junk(void)
    bool kept_integer           = settings->bools.video_scale_integer;
    video_screen_values_t got;
    char path[PATH_MAX_LENGTH];
+   char *text;
+   size_t len;
    unsigned i;
    screens_file_begin("video_views junk", path, sizeof(path));
    screens_file_write(path, junk);
    screens_test_core();
-   CHECK(config_load_video_screen_prefs("video_views junk", prefs));
+   CHECK(config_load_video_screen_prefs("video_views junk", prefs,
+         screens_shaders()));
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       CHECK(!prefs->set[i]);
    CHECK(prefs->in_use && !prefs->dirty);
@@ -7526,10 +7544,170 @@ static void test_screen_shader_keys_junk(void)
    CHECK(got.filter == VIDEO_SCREEN_FILTER_SHARP);
    CHECK(got.integer == VIDEO_SCREEN_INTEGER_ON);
    video_driver_clear_views();
-   config_save_video_screen_prefs("video_views junk", prefs);
+   config_save_video_screen_prefs("video_views junk", prefs,
+         screens_shaders());
    CHECK(screens_file_holds(path, junk));
+   /* A path with nowhere to keep it, or too long for one, is none */
+   screens_file_write(path, "video_screen1_shader = \"/x/crt.slangp\"\n");
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs("video_views junk", prefs, NULL));
+   CHECK(!prefs->set[0]);
+   if ((text = (char*)malloc(PATH_MAX_LENGTH + 32)))
+   {
+      len = strlcpy(text, "video_screen1_shader = \"", PATH_MAX_LENGTH + 32);
+      memset(text + len, 'a', PATH_MAX_LENGTH);
+      strlcpy(text + len + PATH_MAX_LENGTH, "\"\n", 3);
+      screens_file_write(path, text);
+      screens_test_core();
+      CHECK(config_load_video_screen_prefs("video_views junk", prefs,
+            screens_shaders()));
+      CHECK(!prefs->set[0] && !*screens_shaders()->path[0]);
+      config_save_video_screen_prefs("video_views junk", prefs,
+            screens_shaders());
+      CHECK(screens_file_holds(path, text));
+      free(text);
+   }
    settings->bools.video_smooth        = kept_smooth;
    settings->bools.video_scale_integer = kept_integer;
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* A screen's own file goes to the core's file as written and comes back
+ * as File with its path; Start clears the entry and keeps the path */
+static void test_screen_shader_path_keys(void)
+{
+   static const char name[] = "video_views shader path";
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned shader         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin(name, path, sizeof(path));
+   screens_file_write(path, "video_screen4_shader = \"crt/a.slangp\"\n");
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   CHECK(prefs->set[3] == shader);
+   CHECK(prefs->values[3].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[3], "crt/a.slangp"));
+   memset(&values, 0, sizeof(values));
+   video_driver_screen_set(0, shader, &values);
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   values.shader = VIDEO_SCREEN_SHADER_NONE;
+   video_driver_screen_set(2, shader, &values);
+   CHECK(config_save_video_screen_prefs(name, prefs, store));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 4);
+      CHECK(config_get_array(conf, "video_screen1_shader", text, sizeof(text))
+            && string_is_equal(text, "game"));
+      CHECK(config_get_array(conf, "video_screen2_shader", text, sizeof(text))
+            && string_is_equal(text, "/x/crt.slangp"));
+      CHECK(config_get_array(conf, "video_screen3_shader", text, sizeof(text))
+            && string_is_equal(text, "none"));
+      CHECK(config_get_array(conf, "video_screen4_shader", text, sizeof(text))
+            && string_is_equal(text, "crt/a.slangp"));
+      config_file_free(conf);
+   }
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(prefs->set[i] == (i < 4 ? shader : 0));
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(prefs->values[2].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(prefs->values[3].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[1], "/x/crt.slangp"));
+   CHECK(string_is_equal(store->path[3], "crt/a.slangp"));
+   CHECK(!*store->path[0] && !*store->path[2]);
+   CHECK(!prefs->dirty);
+   /* Start */
+   video_driver_screen_set(1, shader, NULL);
+   CHECK(!prefs->set[1] && prefs->dirty);
+   CHECK(string_is_equal(store->path[1], "/x/crt.slangp"));
+   CHECK(config_save_video_screen_prefs(name, prefs, store));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 3);
+      CHECK(!config_get_entry(conf, "video_screen2_shader"));
+      CHECK(config_get_array(conf, "video_screen4_shader", text, sizeof(text))
+            && string_is_equal(text, "crt/a.slangp"));
+      config_file_free(conf);
+   }
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* A file picked for a screen: File, its path, dirty; with no views core,
+ * nothing */
+static void test_screen_shader_set(void)
+{
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   video_screen_values_t got;
+   screens_test_core();
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   CHECK(!prefs->set[1] && !prefs->dirty && !*store->path[1]);
+   prefs->in_use = true;
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER));
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[1], "/x/crt.slangp"));
+   CHECK(prefs->dirty);
+   CHECK(video_driver_screen_get(1, &got) == 0);
+   CHECK(got.shader == VIDEO_SCREEN_SHADER_FILE);
+   /* Another file is a change, the same one is not */
+   prefs->dirty = false;
+   video_driver_screen_set_shader(1, "/x/lcd.slangp");
+   CHECK(prefs->dirty && string_is_equal(store->path[1], "/x/lcd.slangp"));
+   prefs->dirty = false;
+   video_driver_screen_set_shader(1, "/x/lcd.slangp");
+   CHECK(!prefs->dirty);
+   screens_test_core_done();
+}
+
+/* Content unload saves the core's file, then clears the paths */
+static void test_screen_shader_unload_paths(void)
+{
+   static const char name[] = "video_views shader unload";
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin(name, path, sizeof(path));
+   screens_test_core();
+   strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+   prefs->in_use = true;
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   /* Kept for Left and Right, not written */
+   strlcpy(store->path[2], "/x/lcd.slangp", sizeof(store->path[2]));
+   runloop_event_deinit_core();
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!*store->path[i]);
+   CHECK(!prefs->in_use && !prefs->set[1]);
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 1);
+      CHECK(config_get_array(conf, "video_screen2_shader", text, sizeof(text))
+            && string_is_equal(text, "/x/crt.slangp"));
+      config_file_free(conf);
+   }
    screens_test_core_done();
    filestream_delete(path);
    screens_file_end();
@@ -11355,7 +11533,8 @@ static void test_screen_menu_layer_rows(void)
    screens_test_core();
    strlcpy(prefs->library_name, "video_views layer",
          sizeof(prefs->library_name));
-   CHECK(config_load_video_screen_prefs(prefs->library_name, prefs));
+   CHECK(config_load_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
    CHECK(prefs->set[3] == display);
    window_test_begin();
    settings->bools.video_windows_enable = false;
@@ -11386,7 +11565,8 @@ static void test_screen_menu_layer_rows(void)
    CHECK(prefs->set[3] == display && !prefs->dirty);
    CHECK(string_is_equal(prefs->values[3].display, "over:1"));
    /* The unload's save */
-   config_save_video_screen_prefs(prefs->library_name, prefs);
+   config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders());
    CHECK(screens_file_holds(path, stored));
 
    menu_action("video_screen4_display", MENU_ACTION_RIGHT);
@@ -11394,7 +11574,8 @@ static void test_screen_menu_layer_rows(void)
    CHECK(prefs->set[3] == display);
    CHECK(string_is_equal(prefs->values[3].display,
             VIDEO_WINDOW_DISPLAY_OFF));
-   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs));
+   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
    conf = config_file_new_from_path_to_string(path);
    CHECK(conf != NULL);
    if (conf)
@@ -15280,6 +15461,9 @@ int main(int argc, char **argv)
       test_screen_prefs_inset_invalid();
       test_screen_shader_keys();
       test_screen_shader_keys_junk();
+      test_screen_shader_path_keys();
+      test_screen_shader_set();
+      test_screen_shader_unload_paths();
       test_config_inset_globals();
    }
    test_window_layout();

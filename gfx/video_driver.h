@@ -47,6 +47,7 @@
 #include "video_views.h"
 #include "video_windows.h"
 #include "video_screen_prefs.h"
+#include "video_screen_shaders.h"
 
 #ifdef HAVE_MODELINE
 #include "video_crt_switch.h"
@@ -2303,11 +2304,12 @@ typedef struct
    /* The core's screens, main thread, and their names for any thread */
    video_views_screens_t views_screens;
    video_views_names_box_t views_names;
-   /* The running core's per-screen choices, and each screen's values
-    * as RetroArch uses them, with the VIDEO_SCREEN_PREF_BIT()s of those
-    * that are the core's defaults. Main thread; a redraw reads the
-    * values through views_redraw_box. */
+   /* The running core's per-screen choices and its screens' own files,
+    * and each screen's values as RetroArch uses them, with the
+    * VIDEO_SCREEN_PREF_BIT()s of those that are the core's defaults.
+    * Main thread; a redraw reads the values through views_redraw_box. */
    video_screen_prefs_t screen_prefs;
+   video_screen_shaders_t screen_shaders;
    video_screen_values_t screens_resolved[RETRO_VIDEO_VIEWS_MAX];
    unsigned screens_defaults[RETRO_VIDEO_VIEWS_MAX];
    /* What the menu's rows show: the main thread's last published copy
@@ -2796,6 +2798,9 @@ unsigned video_driver_screen_get(unsigned screen, video_screen_values_t *out);
  * of 0, Default, clears the core's entry too. */
 void video_driver_screen_set(unsigned screen, unsigned bits,
       const video_screen_values_t *values);
+/* Main thread, only while screen_prefs.in_use: screen @screen's Shader
+ * set to the file @path, kept as given. */
+void video_driver_screen_set_shader(unsigned screen, const char *path);
 /* Any thread: the core's screen names, "" where it gave none; returns
  * the stamp they were read at. */
 int video_driver_get_screen_names(video_views_names_t *out);
