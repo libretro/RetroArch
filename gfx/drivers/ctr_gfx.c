@@ -177,6 +177,10 @@ typedef struct ctr_video
 #ifdef HAVE_OVERLAY
    struct ctr_overlay_data *overlay;
    unsigned overlays;
+   /* Where the overlay's images were placed, on a framebuffer of
+    * overlay_fb_dims */
+   video_views_rect_t overlay_rect;
+   unsigned overlay_fb_dims;
 #endif
 
    aptHookCookie lcd_aptHook;
@@ -219,6 +223,8 @@ typedef struct ctr_video
    bool overlay_full_screen;
    /* overlay[].texture are the overlay pack's (load_textures) */
    bool overlay_borrowed;
+   /* The overlay is drawn on the bottom screen, its touches its own */
+   bool overlay_bottom;
 #endif
    /* Linear buffers lent to the core, in turn: the GPU copies a frame
     * out of the one it was drawn in after that frame has been pushed,
@@ -271,6 +277,8 @@ struct ctr_overlay_data
    ctr_vertex_t* frame_coords;
    ctr_scale_vector_t scale_vector;
    float alpha_mod;
+   /* vertex_geom's rectangle, 0 to 1 across where the overlay goes */
+   float x, y, w, h;
 };
 #endif
 
@@ -301,12 +309,17 @@ typedef struct
  * when reinitialising... */
 static bool ctr_bottom_screen_enabled  = true;
 
+/* ctr_video_t.overlay_bottom, for the input driver */
+static retro_atomic_int_t ctr_overlay_bottom_flag;
+
 /*
  * FORWARD DECLARATIONS
  */
 
 #ifdef HAVE_OVERLAY
 static void ctr_render_overlay(ctr_video_t *ctr);
+static void ctr_overlay_setup(ctr_video_t *ctr, bool lcd_bottom);
+static void ctr_overlay_place(ctr_video_t *ctr);
 #endif
 static uintptr_t ctr_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type);
@@ -1765,6 +1778,11 @@ bool ctr_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y)
    return video_views_touch_point(&ctr_views_touch_map, x, y, res_x, res_y);
 }
 
+bool ctr_overlay_on_bottom(void)
+{
+   return retro_atomic_load_acquire_int(&ctr_overlay_bottom_flag) != 0;
+}
+
 /* @q over @dst, sampling @v, turned as ctr_set_screen_coords turns the
  * frame */
 static void ctr_views_quad(ctr_vertex_t *q, unsigned rotation,
@@ -2284,9 +2302,16 @@ static bool ctr_frame(void* data, const void* frame,
             width  < ctr->texture_width  ? width  : ctr->texture_width,
             height < ctr->texture_height ? height : ctr->texture_height);
    views = ctr_views_setup(ctr, &video_info->views, lcd_bottom);
-   /* The core's screen takes the bottom screen and its touches: drawn
-    * and shown every frame. */
-   if (ctr->views.bottom)
+#ifdef HAVE_OVERLAY
+   ctr_overlay_setup(ctr, lcd_bottom);
+#endif
+   /* The core's screen or the overlay takes the bottom screen and its
+    * touches: drawn and shown every frame. */
+   if (     ctr->views.bottom
+#ifdef HAVE_OVERLAY
+         || ctr->overlay_bottom
+#endif
+      )
    {
       input_driver_set_platform_menu_button(false);
       ctr->refresh_bottom_menu = true;
@@ -2434,6 +2459,9 @@ static bool ctr_frame(void* data, const void* frame,
 
    if (ctr->should_resize)
       ctr_update_viewport(ctr);
+#ifdef HAVE_OVERLAY
+   ctr_overlay_place(ctr);
+#endif
 
    if (ctr->refresh_bottom_menu)
       ctrGuSetMemoryFill(true,
@@ -2652,6 +2680,9 @@ static bool ctr_frame(void* data, const void* frame,
 #ifndef CONSOLE_LOG
    if (     ctr_bottom_screen_enabled
          && !ctr->views.bottom
+#ifdef HAVE_OVERLAY
+         && !ctr->overlay_bottom
+#endif
          && (flags & RUNLOOP_FLAG_CORE_RUNNING))
    {
       if (!ctr->bottom_is_idle)
@@ -2886,6 +2917,7 @@ static void ctr_free(void* data)
    if (ctr->views.coords)
       linearFree(ctr->views.coords);
    video_views_touch_publish(&ctr_views_touch_map, NULL, NULL, NULL, 0, 0);
+   retro_atomic_store_release_int(&ctr_overlay_bottom_flag, 0);
    if (ctr->white_texture)
    {
       linearFree(ctr->white_texture->data);
@@ -3132,10 +3164,33 @@ static void ctr_overlay_tex_geom(void *data,
 
    o = (struct ctr_overlay_data *)&ctr->overlay[image];
 
-   o->frame_coords->u0 = x*o->texture.width;
-   o->frame_coords->v0 = y*o->texture.height;
-   o->frame_coords->u1 = w*o->texture.width;
-   o->frame_coords->v1 = h*o->texture.height;
+   /* Across the image, which is the top left of its texture */
+   o->frame_coords->u0 = x       * o->texture.active_width;
+   o->frame_coords->v0 = y       * o->texture.active_height;
+   o->frame_coords->u1 = (x + w) * o->texture.active_width;
+   o->frame_coords->v1 = (y + h) * o->texture.active_height;
+
+   GSPGPU_FlushDataCache(o->frame_coords, sizeof(ctr_vertex_t));
+}
+
+/* @o's quad over overlay_rect, on a framebuffer of overlay_fb_dims */
+static void ctr_overlay_place_image(ctr_video_t *ctr,
+      struct ctr_overlay_data *o)
+{
+   int   rx = VIDEO_POS_X(ctr->overlay_rect.pos);
+   int   ry = VIDEO_POS_Y(ctr->overlay_rect.pos);
+   float rw = (float)VIDEO_SCALE_W(ctr->overlay_rect.dims);
+   float rh = (float)VIDEO_SCALE_H(ctr->overlay_rect.dims);
+
+   o->frame_coords->x0 = rx + (s16)(o->x          * rw);
+   o->frame_coords->y0 = ry + (s16)(o->y          * rh);
+   o->frame_coords->x1 = rx + (s16)((o->x + o->w) * rw);
+   o->frame_coords->y1 = ry + (s16)((o->y + o->h) * rh);
+   CTR_SET_SCALE_VECTOR(&o->scale_vector,
+         VIDEO_SCALE_W(ctr->overlay_fb_dims),
+         VIDEO_SCALE_H(ctr->overlay_fb_dims),
+         o->texture.width,
+         o->texture.height);
 
    GSPGPU_FlushDataCache(o->frame_coords, sizeof(ctr_vertex_t));
 }
@@ -3154,12 +3209,11 @@ static void ctr_overlay_vertex_geom(void *data,
 
    o = (struct ctr_overlay_data *)&ctr->overlay[image];
 
-   o->frame_coords->x0 = x * CTR_TOP_FRAMEBUFFER_WIDTH;
-   o->frame_coords->y0 = y * CTR_TOP_FRAMEBUFFER_HEIGHT;
-   o->frame_coords->x1 = w * (o->frame_coords->x0 + o->texture.width);
-   o->frame_coords->y1 = h * (o->frame_coords->y0 + o->texture.height);
-
-   GSPGPU_FlushDataCache(o->frame_coords, sizeof(ctr_vertex_t));
+   o->x = x;
+   o->y = y;
+   o->w = w;
+   o->h = h;
+   ctr_overlay_place_image(ctr, o);
 }
 
 static bool ctr_overlay_load(void *data,
@@ -3186,7 +3240,6 @@ static bool ctr_overlay_load(void *data,
 
    for (i = 0; i < num_images; i++)
    {
-      ctr_scale_vector_t    *vec = NULL;
       struct ctr_overlay_data *o = &ctr->overlay[i];
 
       if (images[i].width > 1024 || images[i].height > 1024)
@@ -3196,6 +3249,8 @@ static bool ctr_overlay_load(void *data,
 
       o->texture.width              = next_pow2(images[i].width);
       o->texture.height             = next_pow2(images[i].height);
+      o->texture.active_width       = images[i].width;
+      o->texture.active_height      = images[i].height;
       if (!(o->texture.data         = linearAlloc(
             o->texture.width * o->texture.height * sizeof(uint32_t))))
          return false;
@@ -3207,13 +3262,6 @@ static bool ctr_overlay_load(void *data,
 
       ctr_overlay_tex_geom(ctr, i, 0, 0, 1, 1);
       ctr_overlay_vertex_geom(ctr, i, 0, 0, 1, 1);
-
-      vec = &o->scale_vector;
-      CTR_SET_SCALE_VECTOR(vec,
-                       CTR_TOP_FRAMEBUFFER_WIDTH,
-                       CTR_TOP_FRAMEBUFFER_HEIGHT,
-                       o->texture.width,
-                       o->texture.height);
 
       ctr->overlay[i].alpha_mod = 1.0f;
    }
@@ -3244,7 +3292,6 @@ static bool ctr_overlay_load_textures(void *data,
 
    for (i = 0; i < num_textures; i++)
    {
-      ctr_scale_vector_t    *vec = NULL;
       struct ctr_overlay_data *o = &ctr->overlay[i];
 
       if (!(o->frame_coords = linearAlloc(sizeof(ctr_vertex_t))))
@@ -3257,13 +3304,6 @@ static bool ctr_overlay_load_textures(void *data,
 
       ctr_overlay_tex_geom(ctr, i, 0, 0, 1, 1);
       ctr_overlay_vertex_geom(ctr, i, 0, 0, 1, 1);
-
-      vec = &o->scale_vector;
-      CTR_SET_SCALE_VECTOR(vec,
-                       CTR_TOP_FRAMEBUFFER_WIDTH,
-                       CTR_TOP_FRAMEBUFFER_HEIGHT,
-                       o->texture.width,
-                       o->texture.height);
 
       o->alpha_mod = 1.0f;
    }
@@ -3288,6 +3328,74 @@ static void ctr_overlay_full_screen(void *data, bool enable)
 /* TODO/FIXME - implement? */
 static void ctr_overlay_set_alpha(void *data, unsigned image, float mod) { }
 
+/* Which screen the overlay goes on this frame: the bottom one while it
+ * is on and the overlay is shown, the bottom screen's touches then being
+ * the overlay's; else the top one. */
+static void ctr_overlay_setup(ctr_video_t *ctr, bool lcd_bottom)
+{
+   bool bottom = false;
+
+#ifndef CONSOLE_LOG
+   bottom = lcd_bottom && ctr->overlay_enabled && ctr->overlays;
+#endif
+   if (bottom != ctr->overlay_bottom)
+   {
+      ctr->overlay_bottom = bottom;
+      retro_atomic_store_release_int(&ctr_overlay_bottom_flag,
+            bottom ? 1 : 0);
+      if (bottom && ctr->bottom_is_idle)
+      {
+         ctr->bottom_is_idle = false;
+         ctr_set_bottom_screen_enable(true, true);
+      }
+      ctr->bottom_check_idle   = false;
+      ctr->refresh_bottom_menu = true;
+   }
+}
+
+/* Where on its screen the overlay goes: the whole bottom screen, or the
+ * whole top screen or the game's viewport there. Places the images again
+ * when that moved. */
+static void ctr_overlay_place(ctr_video_t *ctr)
+{
+   unsigned i;
+   video_views_rect_t rect;
+   unsigned fb_dims;
+
+   if (ctr->overlay_bottom)
+   {
+      fb_dims   = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+            CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
+      rect.pos  = 0;
+      rect.dims = fb_dims;
+   }
+   else
+   {
+      fb_dims   = VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+            CTR_TOP_FRAMEBUFFER_HEIGHT);
+      if (ctr->overlay_full_screen || ctr->views.active)
+      {
+         rect.pos  = 0;
+         rect.dims = fb_dims;
+      }
+      else
+      {
+         rect.pos  = ctr->vp.pos;
+         rect.dims = ctr->vp.dims;
+      }
+   }
+
+   if (     rect.pos  == ctr->overlay_rect.pos
+         && rect.dims == ctr->overlay_rect.dims
+         && fb_dims   == ctr->overlay_fb_dims)
+      return;
+   ctr->overlay_rect    = rect;
+   ctr->overlay_fb_dims = fb_dims;
+   for (i = 0; i < ctr->overlays; i++)
+      if (ctr->overlay[i].frame_coords)
+         ctr_overlay_place_image(ctr, &ctr->overlay[i]);
+}
+
 static void ctr_render_overlay(ctr_video_t *ctr)
 {
    size_t i;
@@ -3304,6 +3412,16 @@ static void ctr_render_overlay(ctr_video_t *ctr)
       GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
       ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->overlay[i].scale_vector, 1);
       ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->overlay[i].frame_coords));
+
+      if (ctr->overlay_bottom)
+      {
+         GPU_SetViewport(NULL,
+                         VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+                         0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+                         CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+         continue;
+      }
 
       GPU_SetViewport(NULL,
                       VIRT_TO_PHYS(ctr->drawbuffers.top.left),

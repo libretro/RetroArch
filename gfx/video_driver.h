@@ -2743,6 +2743,9 @@ void video_driver_views_layout_flat(const video_views_map_t *map,
  * -0x8000 off them. False, with @res_x and @res_y as they were, when it
  * shows none. */
 bool ctr_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y);
+/* Whether the overlay is drawn on the bottom screen, across the whole
+ * of it, the bottom screen's touches then being the overlay's. */
+bool ctr_overlay_on_bottom(void);
 #endif
 #ifdef WIIU
 /* A GamePad touch, -0x7fff to 0x7fff across its screen, to the core's

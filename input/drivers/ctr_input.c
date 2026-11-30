@@ -37,9 +37,11 @@ static void ctr_input_free_input(void *data) { }
 
 static void* ctr_input_init(const char *a) { return (void*)-1; }
 
-/* The core's pointer: the bottom screen's touch, while it shows the
- * core's screens, at that point of its packed frame. The joypad's poll
- * has scanned the touchscreen. */
+/* The bottom screen's touch. The core's pointer: at that point of its
+ * packed frame while the bottom screen shows the core's screens, else
+ * across the bottom screen while the overlay is drawn there. The
+ * on-screen pointer: across the bottom screen while the overlay is drawn
+ * there. The joypad's poll has scanned the touchscreen. */
 static int16_t ctr_input_state(
       void *data,
       const input_device_driver_t *joypad,
@@ -53,7 +55,9 @@ static int16_t ctr_input_state(
    touchPosition touch;
    int16_t x, y;
 
-   if (device != RETRO_DEVICE_POINTER || port || idx)
+   if (     (device != RETRO_DEVICE_POINTER
+            && device != RARCH_DEVICE_POINTER_SCREEN)
+         || port || idx)
       return 0;
    if (!(hidKeysHeld() & KEY_TOUCH))
       return 0;
@@ -61,7 +65,13 @@ static int16_t ctr_input_state(
    /* The touch across the screen, as the views map it */
    x = (int16_t)((int)touch.px * 0xfffe / (CTR_BOTTOM_WIDTH  - 1) - 0x7fff);
    y = (int16_t)((int)touch.py * 0xfffe / (CTR_BOTTOM_HEIGHT - 1) - 0x7fff);
-   if (!ctr_views_touch(x, y, &x, &y))
+   if (device == RARCH_DEVICE_POINTER_SCREEN)
+   {
+      if (!ctr_overlay_on_bottom())
+         return 0;
+   }
+   else if (     !ctr_views_touch(x, y, &x, &y)
+              && !ctr_overlay_on_bottom())
       return 0;
    switch (id)
    {

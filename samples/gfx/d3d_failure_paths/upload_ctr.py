@@ -9,6 +9,7 @@ import tempfile
 root = Path(__file__).resolve().parents[3]
 driver = (root / "gfx/drivers/ctr_gfx.c").read_text(encoding="utf-8")
 gu = (root / "gfx/drivers/ctr_gu.h").read_text(encoding="utf-8")
+views = (root / "gfx/video_views.h").read_text(encoding="utf-8")
 
 def function(source, signature):
     """The definition, not a prototype ahead of it"""
@@ -28,6 +29,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-ctr-upload-") as directory:
         span(driver, "typedef struct\n{\n   float v;", "} ctr_vertex_t;"),
         span(driver, "typedef struct ctr_texture\n", "} ctr_texture_t;"),
         span(driver, "struct ctr_overlay_data\n{", "};"),
+        span(views, "typedef struct video_views_rect\n", "} video_views_rect_t;"),
         span(driver, "struct ctr_bottom_texture_data\n{", "};"))), encoding="utf-8")
     (temp / "upload.inc").write_text("\n".join((
         function(gu, "static INLINE int ctrgu_swizzle_coords("),
@@ -38,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-ctr-upload-") as directory:
         function(driver, "static void ctr_unload_texture("),
         function(driver, "static void ctr_free_overlay("),
         function(driver, "static void ctr_overlay_tex_geom("),
+        function(driver, "static void ctr_overlay_place_image("),
         function(driver, "static void ctr_overlay_vertex_geom("),
         function(driver, "static bool ctr_overlay_load("),
         function(driver, "static void ctr_state_thumbnail_copy("))), encoding="utf-8")
@@ -46,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-ctr-upload-") as directory:
     flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-pointer-to-int-cast",
         "-Werror=declaration-after-statement"]
     flags += shlex.split(os.environ.get("CFLAGS", ""))
-    subprocess.run(cc + flags + ["-I" + str(temp), "-I" + str(root / "libretro-common/include"),
+    subprocess.run(cc + flags + ["-I" + str(temp), "-I" + str(root),
+        "-I" + str(root / "libretro-common/include"),
         str(Path(__file__).with_name("upload_ctr_test.c")), "-o", str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)

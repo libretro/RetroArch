@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <boolean.h>
 #include <formats/image.h>
+#include "gfx/video_defines.h"
 
 
 typedef uint32_t u32;
@@ -24,7 +25,6 @@ typedef int16_t  s16;
 #define CTR_TEXTURE_STATE_THUMBNAIL 1
 #define CTR_TEXTURE_LAST 2
 
-enum texture_filter_type { TEXTURE_FILTER_LINEAR = 0 };
 enum video_texture_update
 {
    VIDEO_TEXTURE_UPDATE_REFUSED = 0,
@@ -123,6 +123,8 @@ typedef struct
    struct ctr_bottom_texture_data *bottom_textures;
    void                           *texture_swizzled;
    unsigned overlays;
+   video_views_rect_t overlay_rect;
+   unsigned overlay_fb_dims;
    bool overlay_borrowed;
    bool ppf_event_pending;
    bool render_state_from_png_file;
