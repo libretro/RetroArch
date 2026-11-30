@@ -812,6 +812,10 @@
 #define DEFAULT_INPUT_OVERLAY_X_OFFSET_PORTRAIT 0.0f
 #define DEFAULT_INPUT_OVERLAY_Y_OFFSET_PORTRAIT 0.0f
 
+/* Draw the overlay on a touch screen of the device's own, apart from
+ * the game's display, where the video driver has one */
+#define DEFAULT_OVERLAY_TOUCH_SCREEN true
+
 #if defined(RARCH_MOBILE)
 #define DEFAULT_OVERLAY_AUTO_ROTATE true
 #else

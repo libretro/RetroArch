@@ -405,6 +405,7 @@ bool	cheevos_hardcore_mode_enable	1	1
 bool	cheevos_visibility_lboard_trackers	1	1
 bool	input_osk_overlay_auto_scale	1	1
 bool	input_overlay_auto_rotate	1	1
+bool	input_overlay_touch_screen	1	1
 bool	video_notch_write_over_enable	1	0
 bool	video_window_save_positions	1	0
 bool	menu_enable_widgets	1	1
@@ -1161,6 +1162,7 @@ bool	cheevos_hardcore_mode_enable	1	1
 bool	cheevos_visibility_lboard_trackers	1	1
 bool	input_osk_overlay_auto_scale	1	0
 bool	input_overlay_auto_rotate	1	0
+bool	input_overlay_touch_screen	1	1
 bool	video_notch_write_over_enable	1	0
 bool	video_window_save_positions	1	0
 bool	menu_enable_widgets	1	1
@@ -1916,6 +1918,7 @@ bool	cheevos_hardcore_mode_enable	1	1
 bool	cheevos_visibility_lboard_trackers	1	1
 bool	input_osk_overlay_auto_scale	1	0
 bool	input_overlay_auto_rotate	1	0
+bool	input_overlay_touch_screen	1	1
 bool	video_notch_write_over_enable	1	0
 bool	video_window_save_positions	1	0
 bool	menu_enable_widgets	1	1

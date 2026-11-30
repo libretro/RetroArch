@@ -64,6 +64,13 @@ typedef struct { int unused; } retro_keybind_set;
 
 #include "overlay_types.inc"
 
+/* The frontend's half of the touch screen: what the driver says, what
+ * the input driver reads */
+static struct
+{
+   retro_atomic_int_t overlay_touch_screen;
+} video_driver_st;
+
 typedef struct
 {
    struct ctr_overlay_data *overlay;
@@ -97,10 +104,11 @@ typedef struct
 #define UV(q, a, b, c, d) \
    ((q)->u0 == (a) && (q)->v0 == (b) && (q)->u1 == (c) && (q)->v1 == (d))
 
-/* A frame's two steps: which screen, then where on it */
-static void frame(ctr_video_t *ctr, bool lcd_bottom)
+/* A frame's two steps: which screen, then where on it. @touch_screen:
+ * the setting, with the bottom screen on */
+static void frame(ctr_video_t *ctr, bool touch_screen)
 {
-   ctr_overlay_setup(ctr, lcd_bottom);
+   ctr_overlay_setup(ctr, touch_screen);
    ctr_overlay_place(ctr);
 }
 
@@ -149,7 +157,7 @@ int main(void)
    ctr.overlay_enabled = true;
    ctr.bottom_is_idle  = true;
    frame(&ctr, true);
-   CHECK(ctr.overlay_bottom && ctr_overlay_on_bottom());
+   CHECK(ctr.overlay_bottom && video_driver_overlay_on_touch_screen());
    CHECK(wakes == 1 && !ctr.bottom_is_idle && ctr.refresh_bottom_menu);
    CHECK(QUAD(&coords[0], 0, 0, 320, 240));
    CHECK(QUAD(&coords[1], 80, 120, 240, 240));
@@ -199,7 +207,7 @@ int main(void)
     * be drawn again, its touches not the overlay's */
    ctr.overlay_enabled = false;
    frame(&ctr, true);
-   CHECK(!ctr.overlay_bottom && !ctr_overlay_on_bottom() && ctr.refresh_bottom_menu);
+   CHECK(!ctr.overlay_bottom && !video_driver_overlay_on_touch_screen() && ctr.refresh_bottom_menu);
    held = KEY_TOUCH;
    CHECK(state(RARCH_DEVICE_POINTER_SCREEN, RETRO_DEVICE_ID_POINTER_PRESSED) == 0);
    CHECK(state(RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_PRESSED) == 0);
@@ -226,10 +234,11 @@ int main(void)
    frame(&ctr, true);
    CHECK(QUAD(&coords[0], 0, 0, 300, 200));
 
-   /* Shown with the bottom screen off: the top screen */
+   /* Shown with the bottom screen off, or the setting off: the top
+    * screen */
    ctr.overlay_enabled = true;
    frame(&ctr, false);
-   CHECK(!ctr.overlay_bottom && !ctr_overlay_on_bottom());
+   CHECK(!ctr.overlay_bottom && !video_driver_overlay_on_touch_screen());
    CHECK(QUAD(&coords[0], 0, 0, 300, 200));
    /* and on again: the bottom screen */
    frame(&ctr, true);
@@ -237,7 +246,7 @@ int main(void)
    /* No images: not on the bottom screen */
    ctr.overlays = 0;
    frame(&ctr, true);
-   CHECK(!ctr.overlay_bottom && !ctr_overlay_on_bottom());
+   CHECK(!ctr.overlay_bottom && !video_driver_overlay_on_touch_screen());
 
    puts("overlay_ctr: OK");
    return 0;

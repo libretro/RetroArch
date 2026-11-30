@@ -15654,6 +15654,14 @@ MSG_HASH(
    MENU_ENUM_SUBLABEL_INPUT_OVERLAY_AUTO_ROTATE,
    "If supported by current overlay, automatically rotate layout to match screen orientation/aspect ratio."
    )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_TOUCH_SCREEN,
+   "Overlay on Touch Screen"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_OVERLAY_TOUCH_SCREEN,
+   "Draw the overlay on the device's own touch screen, such as the 3DS's bottom screen, where it takes that screen's touches, instead of over the game."
+   )
 /* GENERATED REGION: overlay auto-scale setting (see settings_def_overlay_auto_scale.h). */
 #define SETTINGS_DEF_STRINGS_PASS
 #define S_BOOL(f, T, n, d, sd, df, c, us, sub) \

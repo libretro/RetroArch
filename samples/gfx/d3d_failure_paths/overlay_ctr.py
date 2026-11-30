@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the shipping 3DS overlay placement and its bottom-screen touches."""
+"""Check the shipping 3DS overlay placement and its touch-screen touches."""
 from pathlib import Path
 import os
 import shlex
@@ -10,6 +10,7 @@ root = Path(__file__).resolve().parents[3]
 driver = (root / "gfx/drivers/ctr_gfx.c").read_text(encoding="utf-8")
 inp = (root / "input/drivers/ctr_input.c").read_text(encoding="utf-8")
 views = (root / "gfx/video_views.h").read_text(encoding="utf-8")
+video = (root / "gfx/video_driver.c").read_text(encoding="utf-8")
 defines = (root / "input/input_defines.h").read_text(encoding="utf-8")
 
 def function(source, signature):
@@ -36,13 +37,13 @@ with tempfile.TemporaryDirectory(prefix="retroarch-ctr-overlay-") as directory:
         span(views, "typedef struct video_views_rect\n", "} video_views_rect_t;"))),
         encoding="utf-8")
     (temp / "overlay.inc").write_text("\n".join((
-        span(driver, "static retro_atomic_int_t ctr_overlay_bottom_flag;", "\n"),
+        function(video, "void video_driver_set_overlay_on_touch_screen("),
+        function(video, "bool video_driver_overlay_on_touch_screen("),
         function(driver, "static void ctr_overlay_tex_geom("),
         function(driver, "static void ctr_overlay_place_image("),
         function(driver, "static void ctr_overlay_vertex_geom("),
         function(driver, "static void ctr_overlay_setup("),
         function(driver, "static void ctr_overlay_place("),
-        function(driver, "bool ctr_overlay_on_bottom("),
         function(inp, "static int16_t ctr_input_state("))), encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = temp / ("overlay_ctr.exe" if os.name == "nt" or "mingw" in cc[0] else "overlay_ctr")

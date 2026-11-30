@@ -67,11 +67,11 @@ static int16_t ctr_input_state(
    y = (int16_t)((int)touch.py * 0xfffe / (CTR_BOTTOM_HEIGHT - 1) - 0x7fff);
    if (device == RARCH_DEVICE_POINTER_SCREEN)
    {
-      if (!ctr_overlay_on_bottom())
+      if (!video_driver_overlay_on_touch_screen())
          return 0;
    }
    else if (     !ctr_views_touch(x, y, &x, &y)
-              && !ctr_overlay_on_bottom())
+              && !video_driver_overlay_on_touch_screen())
       return 0;
    switch (id)
    {

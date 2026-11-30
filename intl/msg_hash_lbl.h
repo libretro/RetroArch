@@ -1652,6 +1652,10 @@ MSG_HASH(
    "input_overlay_auto_rotate"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_INPUT_OVERLAY_TOUCH_SCREEN,
+   "input_overlay_touch_screen"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE,
    "input_osk_overlay_auto_scale"
    )

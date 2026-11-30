@@ -309,16 +309,13 @@ typedef struct
  * when reinitialising... */
 static bool ctr_bottom_screen_enabled  = true;
 
-/* ctr_video_t.overlay_bottom, for the input driver */
-static retro_atomic_int_t ctr_overlay_bottom_flag;
-
 /*
  * FORWARD DECLARATIONS
  */
 
 #ifdef HAVE_OVERLAY
 static void ctr_render_overlay(ctr_video_t *ctr);
-static void ctr_overlay_setup(ctr_video_t *ctr, bool lcd_bottom);
+static void ctr_overlay_setup(ctr_video_t *ctr, bool touch_screen);
 static void ctr_overlay_place(ctr_video_t *ctr);
 #endif
 static uintptr_t ctr_load_texture(void *video_data, void *data,
@@ -1778,11 +1775,6 @@ bool ctr_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y)
    return video_views_touch_point(&ctr_views_touch_map, x, y, res_x, res_y);
 }
 
-bool ctr_overlay_on_bottom(void)
-{
-   return retro_atomic_load_acquire_int(&ctr_overlay_bottom_flag) != 0;
-}
-
 /* @q over @dst, sampling @v, turned as ctr_set_screen_coords turns the
  * frame */
 static void ctr_views_quad(ctr_vertex_t *q, unsigned rotation,
@@ -2303,7 +2295,7 @@ static bool ctr_frame(void* data, const void* frame,
             height < ctr->texture_height ? height : ctr->texture_height);
    views = ctr_views_setup(ctr, &video_info->views, lcd_bottom);
 #ifdef HAVE_OVERLAY
-   ctr_overlay_setup(ctr, lcd_bottom);
+   ctr_overlay_setup(ctr, lcd_bottom && video_info->overlay_touch_screen);
 #endif
    /* The core's screen or the overlay takes the bottom screen and its
     * touches: drawn and shown every frame. */
@@ -2917,7 +2909,6 @@ static void ctr_free(void* data)
    if (ctr->views.coords)
       linearFree(ctr->views.coords);
    video_views_touch_publish(&ctr_views_touch_map, NULL, NULL, NULL, 0, 0);
-   retro_atomic_store_release_int(&ctr_overlay_bottom_flag, 0);
    if (ctr->white_texture)
    {
       linearFree(ctr->white_texture->data);
@@ -3328,21 +3319,31 @@ static void ctr_overlay_full_screen(void *data, bool enable)
 /* TODO/FIXME - implement? */
 static void ctr_overlay_set_alpha(void *data, unsigned image, float mod) { }
 
-/* Which screen the overlay goes on this frame: the bottom one while it
- * is on and the overlay is shown, the bottom screen's touches then being
- * the overlay's; else the top one. */
-static void ctr_overlay_setup(ctr_video_t *ctr, bool lcd_bottom)
+/* The bottom screen, unless it shows the console log */
+static bool ctr_overlay_touch_screen(void *data)
+{
+#ifdef CONSOLE_LOG
+   return false;
+#else
+   return true;
+#endif
+}
+
+/* Which screen the overlay goes on this frame: the bottom one, the touch
+ * screen, while @touch_screen (the setting, with the bottom screen on)
+ * and the overlay is shown, the bottom screen's touches then being the
+ * overlay's; else the top one. */
+static void ctr_overlay_setup(ctr_video_t *ctr, bool touch_screen)
 {
    bool bottom = false;
 
 #ifndef CONSOLE_LOG
-   bottom = lcd_bottom && ctr->overlay_enabled && ctr->overlays;
+   bottom = touch_screen && ctr->overlay_enabled && ctr->overlays;
 #endif
    if (bottom != ctr->overlay_bottom)
    {
       ctr->overlay_bottom = bottom;
-      retro_atomic_store_release_int(&ctr_overlay_bottom_flag,
-            bottom ? 1 : 0);
+      video_driver_set_overlay_on_touch_screen(bottom);
       if (bottom && ctr->bottom_is_idle)
       {
          ctr->bottom_is_idle = false;
@@ -3448,6 +3449,7 @@ static const video_overlay_interface_t ctr_overlay = {
    ctr_overlay_vertex_geom,
    ctr_overlay_full_screen,
    ctr_overlay_set_alpha,
+   ctr_overlay_touch_screen,
 };
 
 void ctr_overlay_interface(void *data, const video_overlay_interface_t **iface)

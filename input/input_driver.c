@@ -7607,9 +7607,12 @@ INPUT_NOINLINE static void input_poll_overlay(
    {
       rarch_joypad_info_t joypad_info;
       /* Views draw a non-fullscreen overlay over the whole window, and
-       * the pointer device reports packed-frame coordinates. */
+       * the pointer device reports packed-frame coordinates; a driver's
+       * own touch screen has the overlay across all of it. */
       unsigned device                 =
-            ((ol->active->flags & OVERLAY_FULL_SCREEN) || views)
+            (     (ol->active->flags & OVERLAY_FULL_SCREEN)
+               || views
+               || video_driver_overlay_on_touch_screen())
          ? RARCH_DEVICE_POINTER_SCREEN
          : RETRO_DEVICE_POINTER;
       const input_device_driver_t

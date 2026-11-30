@@ -213,6 +213,13 @@ typedef struct video_overlay_interface
          float x, float y, float w, float h);
    void (*full_screen)(void *data, bool enable);
    void (*set_alpha)(void *data, unsigned image, float mod);
+   /* Whether the driver can draw the overlay across a touch screen of
+    * its own, apart from the game's display (the 3DS's bottom screen).
+    * While it draws it there, as input_overlay_touch_screen asks, it
+    * says so through video_driver_set_overlay_on_touch_screen(), and
+    * the input driver gives that screen's touches to the overlay as
+    * RARCH_DEVICE_POINTER_SCREEN, across the whole screen. Optional. */
+   bool (*touch_screen)(void *data);
 } video_overlay_interface_t;
 
 typedef struct overlay_eightway_config

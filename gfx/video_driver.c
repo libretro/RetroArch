@@ -2128,7 +2128,29 @@ bool video_driver_get_overlay_interface(
    video_st->current_video->overlay_interface(video_st->data, iface);
    return true;
 }
+
+bool video_driver_overlay_has_touch_screen(void)
+{
+   const video_overlay_interface_t *iface = NULL;
+   void *iface_data                       = NULL;
+   return     video_driver_get_overlay_interface(&iface, &iface_data)
+           && iface
+           && iface->touch_screen
+           && iface->touch_screen(iface_data);
+}
 #endif
+
+void video_driver_set_overlay_on_touch_screen(bool on)
+{
+   retro_atomic_store_release_int(&video_driver_st.overlay_touch_screen,
+         on ? 1 : 0);
+}
+
+bool video_driver_overlay_on_touch_screen(void)
+{
+   return retro_atomic_load_acquire_int(
+         &video_driver_st.overlay_touch_screen) != 0;
+}
 
 void *video_driver_get_ptr(void)
 {
@@ -4101,6 +4123,7 @@ void video_driver_free_internal(void)
    /* The unload above parks the pack in the cache with its textures;
     * those are this driver's, which is about to go. */
    input_overlay_video_teardown();
+   video_driver_set_overlay_on_touch_screen(false);
 #endif
 
 #ifdef HAVE_WEBMPLAYER
@@ -8304,6 +8327,7 @@ void video_driver_build_info(video_frame_info_t *video_info)
 
    video_info->fps_update_interval         = settings->uints.fps_update_interval;
    video_info->memory_update_interval      = settings->uints.memory_update_interval;
+   video_info->overlay_touch_screen        = settings->bools.input_overlay_touch_screen;
 
 #ifdef HAVE_MENU
    video_info->menu_st_flags               = menu_st->flags;
