@@ -238,6 +238,104 @@ int main(void)
             "layout_known is wrong at the edges");
    }
 
+   /* The vector arms (SSE2, NEON, AltiVec) against scalar forms kept
+    * here, over every layout and frame counts that leave each a tail:
+    * int16 to the bit, float to its rounding; nothing written past the
+    * last frame. make check-aarch64 / check-armhf / check-ppc run the
+    * same lane under qemu. */
+   printf("   downmix arms: every layout, int16 to the bit\n");
+   {
+      static const float g[11][2] = {
+         { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.70710678f, 0.70710678f },
+         { 0.0f, 0.0f }, { 0.70710678f, 0.0f }, { 0.0f, 0.70710678f },
+         { 0.70710678f, 0.0f }, { 0.0f, 0.70710678f }, { 0.5f, 0.5f },
+         { 0.70710678f, 0.0f }, { 0.0f, 0.70710678f } };
+      static const size_t counts[10] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 2049 };
+      enum { MAXF = 2049 };
+      int16_t *i16 = (int16_t*)malloc(MAXF * 11 * sizeof(int16_t));
+      float   *f32 = (float*)malloc(MAXF * 11 * sizeof(float));
+      int16_t *o16 = (int16_t*)malloc((MAXF * 2 + 1) * sizeof(int16_t));
+      float   *of  = (float*)malloc((MAXF * 2 + 1) * sizeof(float));
+      unsigned bad = 0, seed = 12345;
+      uint32_t layout;
+      for (i = 0; i < (size_t)MAXF * 11; i++)
+      {
+         seed   = seed * 1103515245u + 12345u;
+         i16[i] = (int16_t)(seed >> 16);
+         if (i % 37 == 0) i16[i] = -32768;
+         if (i % 41 == 0) i16[i] = 32767;
+         f32[i] = (float)i16[i] * (1.5f / 32768.0f);
+      }
+      for (layout = 1; layout < 0x800u && !bad; layout++)
+      {
+         float gl[11], gr[11];
+         int32_t ql[11], qr[11];
+         unsigned nc = 0, c, bit, ci;
+         for (bit = 0; bit < 11; bit++)
+            if (layout & (1u << bit))
+            {
+               gl[nc] = g[bit][0];
+               gr[nc] = g[bit][1];
+               nc++;
+            }
+         if (nc == 1)
+            gl[0] = gr[0] = 1.0f;
+         for (c = 0; c < nc; c++)
+         {
+            ql[c] = (int32_t)(gl[c] * 32768.0f + 0.5f);
+            qr[c] = (int32_t)(gr[c] * 32768.0f + 0.5f);
+         }
+         for (ci = 0; ci < 10 && !bad; ci++)
+         {
+            size_t frames = counts[ci], f;
+            o16[frames * 2] = 0x5a5a;
+            of[frames * 2]  = 12345.0f;
+            audio_downmix_s16(o16, i16, frames, layout, nc);
+            audio_downmix_f32(of, f32, frames, layout, nc);
+            for (f = 0; f < frames && !bad; f++)
+            {
+               int64_t l = 16384, r = 16384;
+               double  dl = 0, dr = 0;
+               const int16_t *a = i16 + f * nc;
+               const float   *b = f32 + f * nc;
+               for (c = 0; c < nc; c++)
+               {
+                  l  += (int64_t)a[c] * ql[c];
+                  r  += (int64_t)a[c] * qr[c];
+                  dl += (double)b[c] * gl[c];
+                  dr += (double)b[c] * gr[c];
+               }
+               l >>= 15;
+               r >>= 15;
+               l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+               r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+               if (o16[f * 2] != (int16_t)l || o16[f * 2 + 1] != (int16_t)r)
+               {
+                  CHECK(0, "int16 layout 0x%03x, %u frames: frame %u is %d %d, expected %d %d",
+                        (unsigned)layout, (unsigned)frames, (unsigned)f,
+                        o16[f * 2], o16[f * 2 + 1], (int)l, (int)r);
+                  bad++;
+               }
+               else if (fabs(of[f * 2] - dl) > 1e-5 * (1.0 + fabs(dl))
+                     || fabs(of[f * 2 + 1] - dr) > 1e-5 * (1.0 + fabs(dr)))
+               {
+                  CHECK(0, "float layout 0x%03x, %u frames: frame %u is %g %g, expected %g %g",
+                        (unsigned)layout, (unsigned)frames, (unsigned)f,
+                        of[f * 2], of[f * 2 + 1], dl, dr);
+                  bad++;
+               }
+            }
+            if (!bad && (o16[frames * 2] != 0x5a5a || of[frames * 2] != 12345.0f))
+            {
+               CHECK(0, "layout 0x%03x, %u frames: written past the last frame",
+                     (unsigned)layout, (unsigned)frames);
+               bad++;
+            }
+         }
+      }
+      free(i16); free(f32); free(o16); free(of);
+   }
+
    /* The remap the recorder's push uses: a batch of one layout to a
     * recording of another. */
    printf("   remap: a batch to a recording of another layout\n");
