@@ -2921,6 +2921,9 @@ static const struct
    char s_83e8dc72[36];
    char s_7cf985f0[51];
    char s_cfc4e36b[28];
+   char s_968f118c[33];
+   char s_26b7ebed[50];
+   char s_df4bbfb5[16];
    char s_0f5266ce[23];
    char s_a458159a[18];
    char s_ea2674d3[36];
@@ -4592,6 +4595,9 @@ static const struct
    char s_93bbb839[139];
    char s_4d0b4ce0[142];
    char s_f99a7d5e[286];
+   char s_e09a0ffa[193];
+   char s_e674831b[298];
+   char s_e51b2923[140];
    char s_f83a493c[61];
    char s_ac90aac1[137];
    char s_ac90aac2[137];
@@ -9366,6 +9372,10 @@ static const struct
    "S\341\273\255 d\341\273\245ng K\303\255ch th\306\260\341\273\233c c\341\273\255a s\341\273\225 t"
    "\303\271y ch\341\273\211nh",
    "M\303\240n h\303\254nh hi\341\273\203n th\341\273\213: %s",
+   "T\341\273\267 l\341\273\207 khung h\303\254nh c\341\273\255a s\341\273\225",
+   "\304\220i\341\273\201u ch\341\273\211nh c\341\273\255a s\341\273\225 v\341\273\253a v\341\273"
+   "\233i m\303\240n h\303\254nh",
+   "L\341\273\201 c\341\273\255a s\341\273\225",
    "Chi\341\273\201u cao c\341\273\255a s\341\273\225",
    "C\341\273\255a s\341\273\225 ch\303\255nh",
    "\304\220\341\273\231 l\341\273\207ch ngang c\341\273\247a m\303\240n h\303\254nh",
@@ -15091,6 +15101,23 @@ static const struct
    " c\341\273\255a s\341\273\225 s\341\272\275 \304\221\306\260\341\273\243c thi\341\272\277t l\341"
    "\272\255p \304\221\341\273\231ng d\341\273\261a tr\303\252n 'T\341\273\267 l\341\273\207 c\341"
    "\273\255a s\341\273\225'.",
+   "\304\220\341\272\267t t\341\273\267 l\341\273\207 khung h\303\254nh c\341\273\247a c\341\273\255"
+   "a s\341\273\225 khi \304\221i\341\273\201u ch\341\273\211nh cho v\341\273\253a v\341\273\233i m"
+   "\303\240n h\303\254nh. 'To\303\240n m\303\240n h\303\254nh' s\341\272\275 l\341\272\245p \304"
+   "\221\341\272\247y kho\341\272\243ng tr\341\273\221ng c\303\262n l\341\272\241i sau khi ch\341"
+   "\273\253a 'L\341\273\201 c\341\273\255a s\341\273\225'.",
+   "\304\220i\341\273\201u ch\341\273\211nh k\303\255ch th\306\260\341\273\233c c\341\273\255a s\341"
+   "\273\225 \304\221\341\272\277n m\341\273\251c l\341\273\233n nh\341\272\245t c\303\263 th\341"
+   "\273\203 v\341\273\253a v\341\273\233i m\303\240n h\303\254nh, ch\341\273\253a l\341\272\241i kh"
+   "o\341\272\243ng c\303\241ch b\341\272\261ng 'L\341\273\201 c\341\273\255a s\341\273\225', theo '"
+   "T\341\273\267 l\341\273\207 khung h\303\254nh c\341\273\255a s\341\273\225'. \304\220\306\260"
+   "\341\273\243c \306\260u ti\303\252n h\306\241n 'T\341\273\267 l\341\273\207 ph\303\263ng to c"
+   "\341\273\255a s\341\273\225' v\303\240 k\303\255ch th\306\260\341\273\233c c\341\273\255a s\341"
+   "\273\225 t\303\271y ch\341\273\211nh.",
+   "\304\220\341\272\267t kho\341\272\243ng c\303\241ch ch\341\273\253a l\341\272\241i gi\341\273"
+   "\257a c\341\273\255a s\341\273\225 v\303\240 m\341\273\227i c\341\272\241nh m\303\240n h\303\254"
+   "nh khi \304\221i\341\273\201u ch\341\273\211nh c\341\273\255a s\341\273\225 cho v\341\273\253a v"
+   "\341\273\233i m\303\240n h\303\254nh.",
    "\304\220\341\272\267t chi\341\273\201u cao t\303\271y ch\341\273\211nh cho c\341\273\255a s\341"
    "\273\225 hi\341\273\203n th\341\273\213.",
    "\303\201p d\341\273\245ng m\341\273\231t \304\221\341\273\231 l\341\273\207ch nh\341\272\245t "
@@ -16550,7 +16577,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (334932u
+      (sizeof(msg_hash_vn_blob) == (335662u
 #ifdef ANDROID
        + 373u
 #endif
@@ -20044,6 +20071,9 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_MARGIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_MAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,
@@ -21668,6 +21698,9 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_MARGIN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OFFSET_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OFFSET_Y,

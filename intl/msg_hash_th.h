@@ -3948,6 +3948,7 @@ static const struct
    char s_9506fc7d[129];
    char s_9506fc7e[130];
    char s_47ae341f[206];
+   char s_ca351f14[3];
    char s_48696c85[198];
 #if defined (WIIU)
 #ifdef WIIU
@@ -23896,6 +23897,7 @@ static const struct
    "\243\340\270\265\340\271\200\340\270\237\340\270\243\340\270\212\340\270\202\340\270\255\340\270"
    "\207\340\270\253\340\270\231\340\271\211\340\270\262\340\270\210\340\270\255 (\340\271\201\340"
    "\270\231\340\270\260\340\270\231\340\270\263)",
+   "%s",
    "\340\270\213\340\270\264\340\270\207\340\270\204\340\271\214 CPU \340\271\201\340\270\245\340"
    "\270\260 GPU \340\270\255\340\270\242\340\271\210\340\270\262\340\270\207\340\271\200\340\270"
    "\202\340\271\211\340\270\241\340\270\207\340\270\247\340\270\224 \340\270\212\340\271\210\340"
@@ -26517,7 +26519,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_th_blob_check[
-      (sizeof(msg_hash_th_blob) == (453974u
+      (sizeof(msg_hash_th_blob) == (453977u
 #ifdef ANDROID
        + 757u
 #endif
@@ -30848,6 +30850,7 @@ static const msg_hash_id_t msg_hash_th_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_Y,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VSYNC,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_NOT_USED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WAITABLE_SWAPCHAINS,
 #if defined (WIIU)
 #ifdef WIIU
