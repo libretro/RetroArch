@@ -297,9 +297,20 @@ endif
 
 SYMBOL_MAP := -Wl,-Map=output.map
 
+# Windows caps a command line at 32767 characters, which the object list
+# outgrew: it goes to the linker as a response file, written by make
+# itself rather than through a shell. $(file) is GNU make 4.0 and later;
+# an older make (macOS ships 3.81) keeps the plain command line.
+ifeq ($(filter 1.% 2.% 3.%,$(MAKE_VERSION)),)
+$(TARGET): $(RARCH_OBJ)
+	@$(if $(Q), $(shell echo echo LD $@),)
+	$(file >$@.objs,$(RARCH_OBJ))
+	$(Q)$(LINK) -o $@ @$@.objs $(LIBS) $(LDFLAGS) $(LIBRARY_DIRS)
+else
 $(TARGET): $(RARCH_OBJ)
 	@$(if $(Q), $(shell echo echo LD $@),)
 	$(Q)$(LINK) -o $@ $(RARCH_OBJ) $(LIBS) $(LDFLAGS) $(LIBRARY_DIRS)
+endif
 
 # Compile the Metal shader library used by gfx/drivers/metal.m via
 # [device newDefaultLibrary]. Xcode produces this automatically for the
@@ -433,7 +444,7 @@ uninstall:
 clean:
 	@$(if $(Q), echo $@,)
 	$(Q)rm -rf $(OBJDIR_BASE)
-	$(Q)rm -f $(TARGET)
+	$(Q)rm -f $(TARGET) $(TARGET).objs
 	$(Q)rm -f *.d
 	$(Q)rm -f default.metallib gfx/drivers/metal_shaders/*.air
 	$(Q)rm -rf $(BUNDLE)

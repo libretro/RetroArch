@@ -34,6 +34,7 @@ gmon.out
 /retroarch
 /retroarch.cfg
 /retroarch.exe
+/retroarch*.objs
 /retroarch_debug.exe
 /config.h
 /config.mk
