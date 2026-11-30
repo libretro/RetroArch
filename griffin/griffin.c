@@ -1394,6 +1394,7 @@ DRIVERS
 #include "../gfx/gfx_instrument.c"
 #include "../gfx/gfx_surface.c"
 #include "../gfx/video_screen_images.c"
+#include "../gfx/video_screen_shaders.c"
 #include "../gfx/gfx_thumbnail.c"
 #include "../gfx/gfx_thumbnail_match.c"
 #include "../gfx/gfx_thumbnail_results.c"

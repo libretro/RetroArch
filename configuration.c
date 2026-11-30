@@ -9515,11 +9515,13 @@ static bool config_load_file(const char *path, settings_t *settings)
 static bool config_video_screen_prefs_path(char *s, size_t len,
       const char *library_name, bool make_dir)
 {
-   char config_directory[DIR_MAX_LENGTH];
+   char *config_directory;
    if (!library_name || !*library_name)
       return false;
+   if (!(config_directory = (char*)malloc(DIR_MAX_LENGTH)))
+      return false;
    fill_pathname_application_special(config_directory,
-         sizeof(config_directory), APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+         DIR_MAX_LENGTH, APPLICATION_SPECIAL_DIRECTORY_CONFIG);
    if (make_dir)
    {
       fill_pathname_join_special(s, config_directory, library_name, len);
@@ -9528,6 +9530,7 @@ static bool config_video_screen_prefs_path(char *s, size_t len,
    }
    fill_pathname_join_special_ext(s, config_directory, library_name,
          library_name, ".screens.cfg", len);
+   free(config_directory);
    return true;
 }
 
@@ -9558,15 +9561,21 @@ static float *config_video_screen_prefs_xr(video_screen_xr_t *xr,
 }
 
 bool config_load_video_screen_prefs(const char *library_name,
-      video_screen_prefs_t *prefs)
+      video_screen_prefs_t *prefs, video_screen_shaders_t *shaders)
 {
    unsigned i, p;
    config_file_t *conf;
-   char path[PATH_MAX_LENGTH];
-   if (   !config_video_screen_prefs_path(path, sizeof(path),
+   char *path;
+   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+      return false;
+   if (   !config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
             library_name, false)
        || !(conf = config_file_new_from_path_to_string(path)))
+   {
+      free(path);
       return false;
+   }
+   free(path);
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
@@ -9628,16 +9637,26 @@ bool config_load_video_screen_prefs(const char *library_name,
                values.opacity = config_get_video_screen_inset(conf, key, p);
                valid          = values.opacity != 0;
                break;
-            /* Any other value is no entry */
             case VIDEO_SCREEN_PREF_SHADER:
                entry = config_get_entry(conf, key);
-               if (entry && string_is_equal(entry->value, "none"))
+               if (!entry || string_is_empty(entry->value))
+                  break;
+               if (string_is_equal(entry->value, "game"))
+                  valid = true;
+               else if (string_is_equal(entry->value, "none"))
                {
                   values.shader = VIDEO_SCREEN_SHADER_NONE;
                   valid         = true;
                }
-               else
-                  valid = entry && string_is_equal(entry->value, "game");
+               /* A preset path, kept as written */
+               else if (   shaders
+                        && strlen(entry->value) < sizeof(shaders->path[i]))
+               {
+                  strlcpy(shaders->path[i], entry->value,
+                        sizeof(shaders->path[i]));
+                  values.shader = VIDEO_SCREEN_SHADER_FILE;
+                  valid         = true;
+               }
                break;
             case VIDEO_SCREEN_PREF_FILTER:
                entry = config_get_entry(conf, key);
@@ -11920,11 +11939,11 @@ bool config_save_file(const char *path)
 }
 
 bool config_save_video_screen_prefs(const char *library_name,
-      video_screen_prefs_t *prefs)
+      video_screen_prefs_t *prefs, const video_screen_shaders_t *shaders)
 {
    unsigned i, p;
    config_file_t *conf;
-   char path[PATH_MAX_LENGTH];
+   char *path;
    bool any = false;
    bool ret = false;
    if (!prefs->dirty)
@@ -11932,17 +11951,26 @@ bool config_save_video_screen_prefs(const char *library_name,
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (prefs->set[i])
          any = true;
-   if (!config_video_screen_prefs_path(path, sizeof(path),
-            library_name, any))
+   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
+   if (!config_video_screen_prefs_path(path, PATH_MAX_LENGTH,
+            library_name, any))
+   {
+      free(path);
+      return false;
+   }
    if (!any)
    {
       if (!path_is_valid(path) || filestream_delete(path) == 0)
          prefs->dirty = false;
+      free(path);
       return !prefs->dirty;
    }
    if (!(conf = config_file_new_alloc()))
+   {
+      free(path);
       return false;
+   }
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       video_screen_values_t *values = &prefs->values[i];
@@ -11992,9 +12020,15 @@ bool config_save_video_screen_prefs(const char *library_name,
                config_set_uint(conf, key, values->opacity);
                break;
             case VIDEO_SCREEN_PREF_SHADER:
-               config_set_string(conf, key,
-                     values->shader == VIDEO_SCREEN_SHADER_NONE
-                     ? "none" : "game");
+               if (values->shader == VIDEO_SCREEN_SHADER_FILE)
+               {
+                  if (shaders && *shaders->path[i])
+                     config_set_string(conf, key, shaders->path[i]);
+               }
+               else
+                  config_set_string(conf, key,
+                        values->shader == VIDEO_SCREEN_SHADER_NONE
+                        ? "none" : "game");
                break;
             case VIDEO_SCREEN_PREF_FILTER:
                config_set_string(conf, key,
@@ -12015,6 +12049,7 @@ bool config_save_video_screen_prefs(const char *library_name,
    }
    if ((ret = config_file_write(conf, path, true)))
       prefs->dirty = false;
+   free(path);
    config_file_free(conf);
    return ret;
 }
