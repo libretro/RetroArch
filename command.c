@@ -3289,6 +3289,12 @@ static uint8_t *command_memory_get_pointer(struct command_mem *m,
  * @sub_lo, or @sub_hi:@sub_lo: how far apart two things are, signed. */
 struct command_cond
 {
+   /* The bytes at @lo, @hi, @sub_lo and @sub_hi, lent from the core's
+    * memory map of generation @gen, so a condition read every frame
+    * finds its bytes once rather than walking the map each time; NULL
+    * until found, and only kept while the core has a map */
+   const uint8_t *at[4];
+   unsigned gen;
    unsigned hi;
    unsigned lo;
    unsigned sub_hi;
@@ -3323,28 +3329,58 @@ static int command_cond_address(const char *s, struct command_cond *c,
    return 0;
 }
 
-/* The byte at @lo, or with @wide the value @hi * 256 + @lo. */
-static bool command_cond_value(struct command_mem *m, unsigned hi,
-      unsigned lo, bool wide, unsigned *out, char *why, size_t why_len)
+/* The byte at @address, slot @slot of @c's lent bytes: found in the
+ * map once and kept while the map stays the same one. */
+static const uint8_t *command_cond_byte(struct command_mem *m,
+      struct command_cond *c, unsigned slot, unsigned address,
+      char *why, size_t why_len)
 {
-   unsigned       avail = 0;
-   const uint8_t *l     = command_memory_get_pointer(m, lo, &avail, 0,
-         why, why_len);
-   const uint8_t *h     = NULL;
-   if (!l || (wide && !(h = command_memory_get_pointer(m, hi,
-                  &avail, 0, why, why_len))))
+   const rarch_memory_map_t *mmap = &m->sys->mmaps;
+   unsigned       avail           = 0;
+   const uint8_t *p;
+   if (mmap->num_descriptors)
+   {
+      if (c->gen != mmap->generation)
+      {
+         c->at[0] = c->at[1] = c->at[2] = c->at[3] = NULL;
+         c->gen   = mmap->generation;
+      }
+      else if (c->at[slot])
+         return c->at[slot];
+   }
+   p = command_memory_get_pointer(m, address, &avail, 0, why, why_len);
+   if (p && mmap->num_descriptors)
+      c->at[slot] = p;
+   return p;
+}
+
+/* The byte at @lo, or with @wide the value @hi * 256 + @lo, from
+ * slots @slot (low) and @slot + 1 (high). */
+static bool command_cond_value(struct command_mem *m,
+      struct command_cond *c, unsigned slot, unsigned hi, unsigned lo,
+      bool wide, unsigned *out, char *why, size_t why_len)
+{
+   const uint8_t *l = command_cond_byte(m, c, slot, lo, why, why_len);
+   const uint8_t *h = NULL;
+   if (!l || (wide && !(h = command_cond_byte(m, c, slot + 1, hi,
+                  why, why_len))))
       return false;
    *out = h ? ((unsigned)*h << 8) | *l : *l;
    return true;
 }
 
+/* What @c's memory holds now; false where nothing maps it, with the
+ * reason as line clients read it in @why. A new map, or none, finds
+ * the bytes again; the RAM a core without a map hands over is asked for
+ * on every read, since a core may move it while the content runs. */
 static bool command_cond_read(struct command_mem *m,
-      const struct command_cond *c, int *out, char *why, size_t why_len)
+      struct command_cond *c, int *out, char *why, size_t why_len)
 {
    unsigned a = 0;
    unsigned b = 0;
-   if (     !command_cond_value(m, c->hi, c->lo, c->wide, &a, why, why_len)
-         || (c->diff && !command_cond_value(m, c->sub_hi, c->sub_lo,
+   if (     !command_cond_value(m, c, 0, c->hi, c->lo, c->wide, &a,
+               why, why_len)
+         || (c->diff && !command_cond_value(m, c, 2, c->sub_hi, c->sub_lo,
                c->sub_wide, &b, why, why_len)))
       return false;
    if (c->mask)
@@ -3370,8 +3406,9 @@ static const char *command_memory_why(char *reason)
  * player is, then read the enemies, then read the game mode - so the
  * look rides along with the step instead of being three more requests.
  *
- * Each is looked up afresh on every reply rather than kept as a
- * pointer: a core may move its memory without closing the content. */
+ * Each is read as a condition is: through a pointer kept while the
+ * core's memory map stands, and afresh from the RAM a core without a
+ * map hands over, which it may move without closing the content. */
 #define COMMAND_WATCH_MAX 16
 /* the most one watch's line takes: label, address and value */
 #define COMMAND_WATCH_LINE 48
@@ -3403,7 +3440,7 @@ static size_t command_watch_lines(char *s, size_t len)
    for (i = 0; i < command_watch_count && _len + COMMAND_WATCH_LINE < len;
          i++)
    {
-      const struct command_watch_entry *e = &command_watches[i];
+      struct command_watch_entry *e = &command_watches[i];
       int now = 0;
       if (command_cond_read(&mem, &e->where, &now, reason, sizeof(reason)))
          snprintf(value, sizeof(value), "%d", now);
@@ -3565,9 +3602,6 @@ static bool command_cond_parse(const char *s, struct command_cond *c,
    return true;
 }
 
-/* What @c's memory holds now, looked up afresh as WATCH's bytes are,
- * since a core may move its memory while the content runs; false where
- * nothing maps it, with the reason as line clients read it in @why. */
 static bool command_cond_met(const struct command_cond *c, int now)
 {
    switch (c->op)
@@ -3587,7 +3621,7 @@ static bool command_cond_met(const struct command_cond *c, int now)
  * where it is not, so a wait that could not end is refused before any
  * frame runs. */
 static bool command_cond_mapped(command_t *cmd, const char *name,
-      const struct command_cond *c)
+      struct command_cond *c)
 {
    char     reason[128];
    struct command_mem mem;

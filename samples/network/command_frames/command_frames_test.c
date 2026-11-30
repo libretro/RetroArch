@@ -733,30 +733,42 @@ int main(int argc, char **argv)
    reply[0]=0;
    CHECK(command_run_until(&cmd,"1002 == 34") && !strcmp(reply,
          "MET 0\none\t1003\t51\ntwo\t1002\t34\nVALUE 34\n"));
-   /* RUN_UNTIL and the watches look the byte up every frame, so a
-    * core that moves its memory is followed, and one that stops mapping
-    * it is told apart from a byte that holds a value */
+   /* RUN_UNTIL and the watches follow a core that moves its memory and
+    * sets its map again, and tell one that stops mapping it apart from
+    * a byte that holds a value */
    {
       uint8_t alt[16];
-      struct retro_memory_descriptor *d = &loop->system.mmaps.descriptors[0];
-      void *was = d->ptr;
+      struct retro_memory_descriptor moved[16];
+      struct retro_memory_map map;
+      unsigned n = loop->system.mmaps.num_descriptors;
+      void *was  = loop->system.mmaps.descriptors[0].ptr;
+      CHECK(n > 0 && n <= 16);
+      memcpy(moved,loop->system.mmaps.descriptors,n*sizeof(*moved));
+      map.descriptors     = moved;
+      map.num_descriptors = n;
       memcpy(alt,was,sizeof(alt));
       alt[2]=99;
       reply[0]=0;
       CHECK(command_run_until(&cmd,"1002 == 99") && !reply[0]);
-      d->ptr=alt;
+      /* one frame on the old map: its bytes are lent now */
       runloop_iterate();
-      CHECK(!strcmp(reply,"MET 1\none\t1003\t51\ntwo\t1002\t99\nVALUE 99\n"));
+      CHECK(!reply[0]);
+      moved[0].ptr=alt;
+      CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&map));
+      runloop_iterate();
+      CHECK(!strcmp(reply,"MET 2\none\t1003\t51\ntwo\t1002\t99\nVALUE 99\n"));
       reply[0]=0;
       CHECK(command_run_until(&cmd,"1002 == 1") && !reply[0]);
-      d->ptr=NULL;
+      moved[0].ptr=NULL;
+      CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&map));
       runloop_iterate();
       CHECK(!strcmp(reply,"RUN_UNTIL ERROR nothing maps the address waited on now")
             && !(loop->frame_work & RUNLOOP_WORK_RUN_FRAMES));
       reply[0]=0;
       CHECK(command_watch(&cmd,"")
             && !strcmp(reply,"one\t1003\tnone\ntwo\t1002\tnone\n"));
-      d->ptr=was;
+      moved[0].ptr=was;
+      CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&map));
       /* a later RUN_FRAMES carries no VALUE of its own */
       reply[0]=0;
       CHECK(command_run_frames(&cmd,"1"));
