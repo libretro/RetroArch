@@ -30,7 +30,7 @@ cd "$root"
 
 cc_line=$(mktemp)
 ld_line=$(mktemp)
-trap 'rm -f "$cc_line" "$ld_line"' EXIT
+trap 'rm -f "$cc_line" "$ld_line" "$ld_line.harness"' EXIT
 
 # The project's own compile line for retroarch.o, which also tells us
 # which object directory this configuration builds into.
@@ -140,7 +140,24 @@ wrap="-Wl,--wrap=calloc -Wl,--wrap=cpu_features_get_time_usec"
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o $cocoa_objs#" \
     -e "s#-o retroarch #$wrap -o $out/threaded_video_test #" \
     -e "s#-o retroarch_debug #$wrap -o $out/threaded_video_test #" \
-   "$ld_line" | sh
+   "$ld_line" > "$ld_line.harness"
+# Windows caps a command line at 32767 characters, which the object
+# list outgrew: the objects go to the linker as a response file there,
+# as the tree's own link does.
+case "$(uname -s)" in
+   MINGW*|MSYS*|CYGWIN*)
+      tr ' ' '\n' < "$ld_line.harness" | grep '\.o$' > "$out/threaded_video_test.objs"
+      awk -v rsp="@$out/threaded_video_test.objs" '{
+         out = ""; put = 0
+         for (i = 1; i <= NF; i++)
+         {
+            if ($i ~ /\.o$/) { if (!put) { out = out " " rsp; put = 1 } continue }
+            out = out " " $i
+         }
+         print substr(out, 2)
+      }' "$ld_line.harness" | sh ;;
+   *) sh "$ld_line.harness" ;;
+esac
 
 # Every substitution above is checked by its result. The link line
 # used to be rewritten with \?, which BSD sed (macOS) does not take:
