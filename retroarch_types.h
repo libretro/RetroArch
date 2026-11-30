@@ -160,6 +160,10 @@ typedef struct rarch_memory_map
 {
    struct retro_memory_descriptor *descriptors;
    unsigned num_descriptors;
+   /* Changes whenever the map is set or freed: a pointer resolved
+    * through it holds while this is the value it was resolved at.
+    * Never 0 once a map has been set. */
+   unsigned generation;
 } rarch_memory_map_t;
 
 typedef struct rarch_system_info

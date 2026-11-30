@@ -443,6 +443,9 @@ static void runloop_game_ai_think_cb(void *userdata,
 #endif
 
 static runloop_state_t runloop_state;
+/* What the memory map's generation is set from: counts on across every
+ * map and every core, so no two maps ever share a generation */
+static unsigned runloop_mmap_generation;
 
 /* Defined here, before its first user: the SET_MESSAGE_EXT STATUS
  * path in the environment callback defers through this machinery,
@@ -3863,26 +3866,42 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             size_t i;
             const struct retro_memory_map *mmaps        =
                   (const struct retro_memory_map*)data;
-            struct retro_memory_descriptor *descriptors = NULL;
+            struct retro_memory_descriptor *descriptors =
+                  sys_info->mmaps.descriptors;
+            unsigned count                              = mmaps->num_descriptors;
             unsigned int log_level                      = settings->uints.libretro_log_level;
 
             RARCH_LOG("[Environ] SET_MEMORY_MAPS.\n");
 
-            free((void*)sys_info->mmaps.descriptors);
-            sys_info->mmaps.descriptors     = 0;
-            sys_info->mmaps.num_descriptors = 0;
+            sys_info->mmaps.generation = ++runloop_mmap_generation;
 
-            if (!(descriptors = (struct retro_memory_descriptor*)calloc(mmaps->num_descriptors,
-                  sizeof(*descriptors))))
-               return false;
+            /* A map of the same size is completed in the array the last
+             * one used; preprocessing rewrites descriptors, so the core's
+             * own array cannot be lent */
+            if (count != sys_info->mmaps.num_descriptors)
+            {
+               free(descriptors);
+               descriptors                     = NULL;
+               sys_info->mmaps.descriptors     = NULL;
+               sys_info->mmaps.num_descriptors = 0;
+               if (count)
+               {
+                  if (count > (size_t)-1 / sizeof(*descriptors))
+                     return false;
+                  if (!(descriptors = (struct retro_memory_descriptor*)
+                           malloc(count * sizeof(*descriptors))))
+                     return false;
+               }
+            }
+
+            if (count)
+               memcpy(descriptors, mmaps->descriptors,
+                     count * sizeof(*descriptors));
 
             sys_info->mmaps.descriptors     = descriptors;
-            sys_info->mmaps.num_descriptors = mmaps->num_descriptors;
+            sys_info->mmaps.num_descriptors = count;
 
-            for (i = 0; i < mmaps->num_descriptors; i++)
-               sys_info->mmaps.descriptors[i] = mmaps->descriptors[i];
-
-            memdesc_preprocess(descriptors, mmaps->num_descriptors);
+            memdesc_preprocess(descriptors, count);
 
 #ifdef HAVE_CHEEVOS
             rcheevos_refresh_memory();
@@ -5585,6 +5604,7 @@ void runloop_system_info_free(void)
 
    sys_info->mmaps.descriptors                        = NULL;
    sys_info->mmaps.num_descriptors                    = 0;
+   sys_info->mmaps.generation                         = ++runloop_mmap_generation;
 
 #ifdef HAVE_MENU
    /* The menu's lists name the core (Unload Core, the Quick Menu):
