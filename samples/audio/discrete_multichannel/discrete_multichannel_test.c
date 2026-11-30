@@ -1111,6 +1111,79 @@ end:
    free(actual); free(expected); free(ini); free(inf);
 }
 
+/* A wider core over the threaded pipeline into a stereo ring: the
+ * fold lands in the ring as the classic entry would have published it,
+ * in one pass - the fold staging is not touched - for every source and
+ * ring format, across batches that split the slices. */
+static void stereo_ring_fold_case(bool source_float, bool ring_float)
+{
+   const size_t frames = 3 * (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) + 37;
+   audio_driver_state_t *st = &audio_driver_st;
+   size_t sample = ring_float ? sizeof(float) : sizeof(int16_t);
+   float   *inf  = (float*)malloc(frames * 6 * sizeof(float));
+   int16_t *ini  = (int16_t*)malloc(frames * 6 * sizeof(int16_t));
+   float   *ff   = (float*)malloc(frames * 2 * sizeof(float));
+   int16_t *fi   = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
+   uint8_t *expected = (uint8_t*)malloc(frames * 2 * sizeof(float));
+   uint8_t *actual   = (uint8_t*)malloc(frames * 2 * sizeof(float));
+   uint8_t *poison;
+   size_t f, done, took;
+   printf("   5.1 core (%s) folded into a stereo threaded ring (%s)\n",
+         source_float ? "float" : "int16", ring_float ? "float" : "int16");
+   CHECK(inf && ini && ff && fi && expected && actual, "fold buffers");
+   if (!inf || !ini || !ff || !fi || !expected || !actual) goto end;
+   CHECK(pipe_up(source_float, ring_float), "fold stand-up");
+   /* the device and the ring are stereo */
+   dev_layout           = AUDIO_LAYOUT_STEREO;
+   dev_channels         = 2;
+   st->out_layout       = AUDIO_LAYOUT_STEREO;
+   st->out_channels     = 2;
+   st->pipe_channels    = 2;
+   st->pipe_frame_bytes = 2 * sample;
+   for (f = 0; f < frames * 6; f++)
+   {
+      ini[f] = (int16_t)((int)(f * 7919 % 65536) - 32768);
+      inf[f] = ini[f] / 20000.0f;
+   }
+   audio_downmix_s16(fi, ini, frames, AUDIO_LAYOUT_5POINT1, 6);
+   audio_downmix_f32(ff, inf, frames, AUDIO_LAYOUT_5POINT1, 6);
+   if (source_float == ring_float)
+      memcpy(expected, source_float ? (const void*)ff : (const void*)fi,
+            frames * 2 * sample);
+   else if (ring_float)
+      convert_s16_to_float((float*)expected, fi, frames * 2, 1.0f);
+   else
+      convert_float_to_s16((int16_t*)expected, ff, frames * 2);
+   poison = (uint8_t*)st->multi_fold;
+   memset(poison, 0xa5, st->multi_fold_frames * 2 * sizeof(float));
+   for (done = 0; done < frames; done += took)
+   {
+      size_t n = frames - done < 1000 ? frames - done : 1000;
+      took = source_float
+         ? audio_driver_sample_batch_multi_float(inf + done * 6, n, 6, AUDIO_LAYOUT_5POINT1)
+         : audio_driver_sample_batch_multi_int16(ini + done * 6, n, 6, AUDIO_LAYOUT_5POINT1);
+      CHECK(took == n, "fold batch of %u took %u", (unsigned)n, (unsigned)took);
+      if (took != n) goto end;
+   }
+   CHECK(retro_spsc_read(&st->pipe_ring, actual, frames * 2 * sample)
+         == frames * 2 * sample, "the stereo ring lost folded frames");
+   CHECK(!retro_spsc_read_avail(&st->pipe_ring), "the stereo ring holds more than the fold");
+   for (f = 0; f < frames; f++)
+      if (memcmp(actual + f * 2 * sample, expected + f * 2 * sample, 2 * sample))
+      {
+         CHECK(0, "folded frame %u differs from the fold", (unsigned)f);
+         break;
+      }
+   for (f = 0; f < st->multi_fold_frames * 2 * sizeof(float); f++)
+      if (poison[f] != 0xa5)
+      {
+         CHECK(0, "the fold went through the staging (byte %u)", (unsigned)f);
+         break;
+      }
+end:
+   free(actual); free(expected); free(fi); free(ff); free(ini); free(inf);
+}
+
 static void full_wide_ring_case(bool floating)
 {
    union { float f[8 * AUDIO_PIPE_CANON_CHANNELS]; int16_t i[8 * AUDIO_PIPE_CANON_CHANNELS]; } input, output;
@@ -3078,6 +3151,10 @@ int main(void)
    RUN("ac3",      ac3_bitstream_case());
    RUN("virtual",  virtual_surround_case());
    RUN("fold",     fold_case());
+   RUN("ringfold", stereo_ring_fold_case(false, false));
+   RUN("ringfold", stereo_ring_fold_case(true, true));
+   RUN("ringfold", stereo_ring_fold_case(false, true));
+   RUN("ringfold", stereo_ring_fold_case(true, false));
    RUN("fold",     large_inline_batch_case(true, true));
    RUN("fold",     large_inline_batch_case(false, true));
    audio_driver_deinit_internal(true);

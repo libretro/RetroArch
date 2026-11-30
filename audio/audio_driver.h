@@ -768,6 +768,8 @@ typedef struct
     * the consumer renders them where they lie. */
    unsigned pipe_channels;
    unsigned pipe_layout; /* producer-only requested layout */
+   /* producer-only: the layout a stereo ring's publish folds from, 0 none */
+   unsigned pipe_fold_layout;
    /* The output rate setting as of the driver's init - what the device
     * was asked to open at. The flush's sink accounting divides by it,
     * and the flush runs on the pipeline consumer, so it is latched
