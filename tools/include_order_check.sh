@@ -69,7 +69,7 @@ fi
 
 cmd=$(printf '%s\n' "$line" \
    | sed -e 's# -o obj-unix/[^ ]*/retroarch\.o# -fsyntax-only#' \
-         -e 's# -MMD##' -e 's# -MT [^ ]*##')
+         -e 's# -MMD##' -e 's# -MP##' -e 's# -MT [^ ]*##')
 if ! out=$(eval "$cmd" 2>&1); then
    echo "FAIL  a system header was picked over the tree's:"
    printf '%s\n' "$out" | grep -E 'error' | head -8 | sed 's/^/      /'
