@@ -490,6 +490,24 @@ typedef struct video_windows_host
    unsigned num_screens;
    bool switching;
    bool mapless;
+   /* What the last settled route was placed from: a frame with all of
+    * it again keeps that route (video_windows_place()) */
+   struct
+   {
+      video_window_display_t displays[VIDEO_WINDOW_DISPLAYS_MAX];
+      char screen_display[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      char menu_display[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+      unsigned count;
+      unsigned menu_follows;
+      unsigned notifications;
+      unsigned num_screens;
+      unsigned shown;
+      bool mapless;
+      bool menu_open;
+      bool overlay;
+      bool switching;
+      bool valid;
+   } placed;
 } video_windows_host_t;
 
 /* Where a UI layer is drawn this frame */
@@ -572,8 +590,12 @@ void video_windows_display_key(const video_window_display_t *displays,
       unsigned index, char *out, size_t size);
 
 /* App thread, each frame windows are on: where the screens, the menu
- * and notifications go, and RetroArch's moves. Pure. */
-void video_windows_place(video_windows_host_t *host,
+ * and notifications go, and RetroArch's moves, into @out, which holds
+ * the route this host last placed. A frame whose inputs are those the
+ * last settled route was placed from - no move, Presentation made
+ * first or display kept under way - leaves it as it is and returns
+ * false; true when it was placed again. Pure. */
+bool video_windows_place(video_windows_host_t *host,
       const video_windows_place_in_t *in, video_windows_route_t *out);
 
 /* Desktop, a frame's worth: Game Screen N's own window and its monitor

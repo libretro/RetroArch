@@ -4912,11 +4912,12 @@ void video_driver_window_layout_screens(const video_windows_frame_t *frame,
 /* App thread: placement's inputs from the settings, the content and the
  * menu, and RetroArch's move asked for. @in has the frame's shown, now
  * and menu_open. */
-static void video_driver_windows_place(video_driver_state_t *video_st,
+static bool video_driver_windows_place(video_driver_state_t *video_st,
       settings_t *settings, const video_window_display_t *list,
       unsigned count, video_windows_place_in_t *in,
       video_windows_route_t *route)
 {
+   bool placed;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    bool running                =
          (runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
@@ -4953,7 +4954,8 @@ static void video_driver_windows_place(video_driver_state_t *video_st,
          in->failed_move = android_activity_move_failed();
    }
 #endif
-   video_windows_place(&video_st->windows_host, in, route);
+   if (!(placed = video_windows_place(&video_st->windows_host, in, route)))
+      return false;
 #ifdef ANDROID
    /* An ordinal is its display's place in the list, from 1 */
    if (route->move)
@@ -4964,6 +4966,7 @@ static void video_driver_windows_place(video_driver_state_t *video_st,
    /* A redraw reuses the stored route; it must not ask again */
    route->move     = 0;
    route->move_seq = 0;
+   return placed;
 }
 
 /* App thread: the snapshot's UI targets are those this frame was laid
@@ -5282,10 +5285,12 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       unsigned client = 0;
       const video_window_display_t *list;
       video_windows_routes_t *box = &video_st->windows_routes;
-      /* Laid out in the slot it is published in */
-      video_windows_route_t *lent = &box->slot[box->next];
-      memset(lent, 0, sizeof(*lent));
-      route        = lent;
+      /* Placed in place: a frame placed from what the last was keeps it
+       * with no copy; a new one is copied once into the slot it is
+       * published in */
+      video_windows_route_t *placed = &video_st->windows_route;
+      bool changed                  = true;
+      route        = placed;
       display_was = out->display;
       out->serial++;
       /* Read once, so placement and the UI agree */
@@ -5319,28 +5324,42 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       forced = video_st->windows_forced_attached
              | video_st->windows_closed_attached;
       if (list && !list[0].monitor)
-         video_driver_windows_place(video_st, settings, list, count,
-               &in, lent);
-#ifndef ANDROID
+         changed = video_driver_windows_place(video_st, settings, list,
+               count, &in, placed);
       else
+      {
+         /* Not placement's route any more: placed again from scratch */
+         video_st->windows_host.placed.valid = false;
+#ifndef ANDROID
          video_windows_resolve(list, count,
                (const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
                settings->arrays.video_screen_display, out->settings,
-               lent);
+               placed);
+#else
+         memset(placed, 0, sizeof(*placed));
 #endif
-      video_driver_windows_ui(video_st, list, count, lent, &in, client,
+      }
+      video_driver_windows_ui(video_st, list, count, placed, &in, client,
             out);
 #ifdef ANDROID
-      video_st->windows_blank.placed = lent->display;
+      video_st->windows_blank.placed = placed->display;
       if (video_windows_blank_active(&video_st->windows_blank,
                settings->uints.video_blank_unused_screens))
          video_driver_blank_unused(video_st, settings, list, count);
 #endif
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-         lent->edit[i] = video_st->windows_edit[i];
-      if (memcmp(lent, &video_st->windows_route, sizeof(*lent)))
+         if (placed->edit[i] != video_st->windows_edit[i])
+         {
+            placed->edit[i] = video_st->windows_edit[i];
+            changed         = true;
+         }
+      /* Published when it differs from the last published */
+      if (     changed
+            && (  !box->last
+               || memcmp(placed, &box->slot[box->last - 1],
+                  sizeof(*placed))))
       {
-         video_st->windows_route = *lent;
+         box->slot[box->next] = *placed;
          video_window_slot_publish(&box->published, &box->next,
                &box->last);
       }

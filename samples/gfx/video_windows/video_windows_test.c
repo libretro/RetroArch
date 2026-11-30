@@ -1532,6 +1532,67 @@ static void test_place_overlay(void)
    CHECK(place_r.display == 0 && !(place_r.ui & PLACE_OVL));
 }
 
+/* A frame placed from what the last settled one was keeps its route,
+ * placed nothing again; anything placement reads changing, a move or
+ * a failure under way, places it again */
+static void test_place_kept(void)
+{
+   video_windows_route_t before;
+   place_reset(1, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(2, false);
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   CHECK(placed(2, 2u, 1u, 0u, 0));
+   before = place_r;
+   /* the same again, later: kept as it is */
+   place_in.now = 5000000;
+   CHECK(!video_windows_place(&place_host, &place_in, &place_r));
+   CHECK(!memcmp(&before, &place_r, sizeof(before)));
+   /* a route the caller lost is not made up: it is the caller's */
+   memset(&place_r, 0, sizeof(place_r));
+   CHECK(!video_windows_place(&place_host, &place_in, &place_r));
+   place_r = before;
+   /* each input places it again */
+   place_in.menu_open = true;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   CHECK(!video_windows_place(&place_host, &place_in, &place_r));
+   strcpy(place_screen[1], "DP Screen");
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   CHECK(place_r.display == 3);
+   CHECK(!video_windows_place(&place_host, &place_in, &place_r));
+   strcpy(place_menu, "DP Screen");
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_in.overlay = true;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_in.shown = 3;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_in.menu_follows = 1;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_in.notifications = VIDEO_NOTIFICATIONS_WITH_MENU;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_in.num_screens = 3;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_d[2].on = false;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   CHECK(!video_windows_place(&place_host, &place_in, &place_r));
+   place_in.failed_move = 7;
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   place_in.failed_move = 0;
+   /* a reset host places again */
+   video_windows_host_reset(&place_host);
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   /* a move under way is never kept: each frame places it */
+   place_reset(2, 3);
+   place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_game(1, true);
+   strcpy(place_screen[0], "Built-in Screen");
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+   CHECK(place_host.moving || place_host.make);
+   CHECK(video_windows_place(&place_host, &place_in, &place_r));
+}
+
 static void test_place_no_ordinal(void)
 {
    place_reset(1, 3);
@@ -2952,6 +3013,7 @@ int main(void)
    test_place_external();
    test_place_moves();
    test_place_overlay();
+   test_place_kept();
    test_place_no_ordinal();
    test_blank_wanted();
    test_blank_ids();

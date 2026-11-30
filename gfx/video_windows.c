@@ -537,14 +537,85 @@ static unsigned video_windows_place_decide(
    return r->menu;
 }
 
-void video_windows_place(video_windows_host_t *host,
+/* Whether @in is what the last settled route was placed from */
+static bool video_windows_placed_same(const video_windows_host_t *host,
+      const video_windows_place_in_t *in)
+{
+   unsigned s;
+   if (     !host->placed.valid
+         || in->failed_move
+         || in->count         != host->placed.count
+         || in->num_screens   != host->placed.num_screens
+         || in->shown         != host->placed.shown
+         || in->menu_follows  != host->placed.menu_follows
+         || in->notifications != host->placed.notifications
+         || in->mapless       != host->placed.mapless
+         || in->menu_open     != host->placed.menu_open
+         || in->overlay       != host->placed.overlay
+         || in->switching     != host->placed.switching
+         || !in->displays
+         || in->count > VIDEO_WINDOW_DISPLAYS_MAX
+         || memcmp(in->displays, host->placed.displays,
+               in->count * sizeof(*in->displays)))
+      return false;
+   if (strcmp(in->menu_display ? in->menu_display : "",
+            host->placed.menu_display))
+      return false;
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      if (strcmp(in->screen_display ? in->screen_display[s] : "",
+               host->placed.screen_display[s]))
+         return false;
+   return true;
+}
+
+/* @src into @dst of VIDEO_WINDOW_DISPLAY_NAME_SIZE, cut to fit; pure
+ * string.h, as the rest of this file */
+static void video_windows_name_copy(char *dst, const char *src)
+{
+   size_t len = src ? strlen(src) : 0;
+   if (len > VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1)
+      len = VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1;
+   memcpy(dst, src ? src : "", len);
+   dst[len] = '\0';
+}
+
+/* Keeps @in as what a settled route was placed from */
+static void video_windows_placed_keep(video_windows_host_t *host,
+      const video_windows_place_in_t *in)
+{
+   unsigned s;
+   host->placed.valid = false;
+   if (!in->displays || in->count > VIDEO_WINDOW_DISPLAYS_MAX)
+      return;
+   memcpy(host->placed.displays, in->displays,
+         in->count * sizeof(*in->displays));
+   video_windows_name_copy(host->placed.menu_display, in->menu_display);
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      video_windows_name_copy(host->placed.screen_display[s],
+            in->screen_display ? in->screen_display[s] : NULL);
+   host->placed.count         = in->count;
+   host->placed.num_screens   = in->num_screens;
+   host->placed.shown         = in->shown;
+   host->placed.menu_follows  = in->menu_follows;
+   host->placed.notifications = in->notifications;
+   host->placed.mapless       = in->mapless;
+   host->placed.menu_open     = in->menu_open;
+   host->placed.overlay       = in->overlay;
+   host->placed.switching     = in->switching;
+   host->placed.valid         = true;
+}
+
+bool video_windows_place(video_windows_host_t *host,
       const video_windows_place_in_t *in, video_windows_route_t *out)
 {
    unsigned names, settings, refused;
    unsigned move = 0;
    bool event    = false;
+   if (video_windows_placed_same(host, in))
+      return false;
+   host->placed.valid = false;
    if (!video_windows_place_targets(in, out))
-      return;
+      return true;
    names    = video_windows_names_hash(in->displays, in->count);
    settings = video_windows_settings_hash(in);
    refused  = video_windows_refusals(in);
@@ -682,6 +753,10 @@ void video_windows_place(video_windows_host_t *host,
    }
    out->move     = move;
    out->move_seq = move ? host->move_seq : 0;
+   /* Settled: the same inputs place the same route */
+   if (!move && !host->moving && !host->make && !host->keep)
+      video_windows_placed_keep(host, in);
+   return true;
 }
 
 unsigned video_window_title_screen(const video_window_request_t *request)
