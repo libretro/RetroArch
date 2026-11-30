@@ -419,12 +419,10 @@ VIDEO CONTEXT
 #include "../gfx/common/mediacodec_hevc.c"
 #endif
 #ifdef HAVE_RVP9
-#include "../gfx/common/mediacodec_vp9_decoder.c"
-#include "../gfx/common/mediacodec_vp9_backend.c"
+#include "../gfx/common/mediacodec_vp9.c"
 #endif
 #ifdef HAVE_RAV1
-#include "../gfx/common/mediacodec_av1_decoder.c"
-#include "../gfx/common/mediacodec_av1_backend.c"
+#include "../gfx/common/mediacodec_av1.c"
 #endif
 #endif
 #endif

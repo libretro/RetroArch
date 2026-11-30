@@ -182,7 +182,10 @@ bool mediacodec_av1_decoder_retire_poll(mediacodec_av1_decoder_t *decoder)
 #define pthread_attr_setdetachstate backend_test_pthread_attr_setdetachstate
 #define retro_eventcount_init backend_test_eventcount_init
 #define retro_eventcount_notify backend_test_notify
-#include "../../../gfx/common/mediacodec_av1_backend.c"
+#define MEDIACODEC_AV1_ONLY
+#define MEDIACODEC_AV1_WITH_BACKEND
+#include "../../../gfx/common/mediacodec_av1.c"
+#undef MEDIACODEC_AV1_WITH_BACKEND
 #undef pthread_create
 #undef pthread_attr_init
 #undef pthread_attr_setdetachstate

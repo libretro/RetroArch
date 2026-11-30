@@ -1923,12 +1923,10 @@ ifeq ($(HAVE_VULKAN), 1)
                OBJ += gfx/common/mediacodec_hevc.o
             endif
             ifeq ($(HAVE_RVP9), 1)
-               OBJ += gfx/common/mediacodec_vp9_decoder.o \
-                      gfx/common/mediacodec_vp9_backend.o
+               OBJ += gfx/common/mediacodec_vp9.o
             endif
             ifeq ($(HAVE_RAV1), 1)
-               OBJ += gfx/common/mediacodec_av1_decoder.o \
-                      gfx/common/mediacodec_av1_backend.o
+               OBJ += gfx/common/mediacodec_av1.o
             endif
          endif
       endif
