@@ -332,8 +332,6 @@ OBJ += \
        audio/audio_upmix.o \
        audio/audio_stretch.o \
        audio/audio_speed_lpf.o \
-       audio/audio_pipeline_stretch.o \
-       audio/audio_binaural.o \
        input/input_driver.o \
        input/input_driver_choice.o \
        input/input_overlay_textures.o \

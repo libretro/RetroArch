@@ -1,6 +1,7 @@
 #define STRETCH_EPOCH_EMBEDDED
 #include "stretch_epoch_test.c"
-#include "../../../audio/audio_pipeline_stretch.h"
+/* The stretch stage is static in audio_driver.c. */
+#include "../../../audio/audio_driver.c"
 #include <rthreads/rthreads.h>
 #include <retro_timers.h>
 

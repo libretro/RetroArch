@@ -26,7 +26,6 @@
 #include "fake_wasapi.h"
 
 #include <memalign.h>
-#include "../../../audio/audio_pipeline_stretch.h"
 static bool transport_fail_output, transport_fail_stage, transport_track;
 static unsigned transport_allocations, transport_frees;
 static bool canonical_fail, canonical_track;
@@ -50,18 +49,18 @@ static void transport_test_free(void *p)
    if (p && transport_track) transport_frees++;
    memalign_free(p);
 }
-static audio_pipeline_stretch_t *transport_test_new(unsigned rate,
+/* Stage creation, hooked: the driver's call goes through a function-like
+ * macro to the wrapper below, which reaches the real, static stage by its
+ * parenthesised name. */
+#include <retro_spsc.h>
+#include "../../../audio/audio_pipeline_layout.h"
+static struct audio_pipeline_stretch *transport_test_new(unsigned rate,
       unsigned channels, bool floating, uint32_t search,
       retro_spsc_t *ring, audio_pipeline_layout_t *metadata,
-      void *output, size_t frames)
-{
-   if (transport_fail_stage) return NULL;
-   return audio_pipeline_stretch_new(rate, channels, floating, search,
-         ring, metadata, output, frames);
-}
+      void *output, size_t frames);
 #define memalign_alloc transport_test_alloc
 #define memalign_free transport_test_free
-#define audio_pipeline_stretch_new transport_test_new
+#define audio_pipeline_stretch_new(...) transport_test_new(__VA_ARGS__)
 #define realloc canonical_test_realloc
 /* The consumer's bound on an idle wait, a second in the frontend, is
  * what the scheduler cases run into when they call a pass with nothing
@@ -85,6 +84,15 @@ static retro_time_t harness_time_usec(void)
 #define cpu_features_get_time_usec   harness_time_usec
 #include "../../../audio/audio_driver.c"
 #undef cpu_features_get_time_usec
+static struct audio_pipeline_stretch *transport_test_new(unsigned rate,
+      unsigned channels, bool floating, uint32_t search,
+      retro_spsc_t *ring, audio_pipeline_layout_t *metadata,
+      void *output, size_t frames)
+{
+   if (transport_fail_stage) return NULL;
+   return (audio_pipeline_stretch_new)(rate, channels, floating, search,
+         ring, metadata, output, frames);
+}
 #undef retro_resampler_realloc_hq
 #undef retro_resampler_int16_new
 #undef realloc

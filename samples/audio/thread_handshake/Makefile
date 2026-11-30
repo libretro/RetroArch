@@ -14,7 +14,6 @@ SOURCES_C := \
 	thread_handshake_test.c \
 	terminal_ack_test.c \
 	../../../audio/audio_upmix.c \
-	../../../audio/audio_binaural.c \
 	stubs_retroarch.c \
 	$(CORE_DIR)/audio/audio_thread_wrapper.c \
 	$(CORE_DIR)/frontend/thread_elevation.c \

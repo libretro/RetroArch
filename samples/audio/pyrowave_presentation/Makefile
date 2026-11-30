@@ -10,7 +10,7 @@ CFLAGS += -DHAVE_WASAPI -D_WIN32_WINNT=0x0602
 LDLIBS := -lole32 -lksuser -luuid -lwinmm -lm
 SOURCES := wasapi_presentation_test.c wasapi_presentation_oracle.c stubs_retroarch.c \
            $(RA)/audio/common/mmdevice_common.c \
-           $(RA)/audio/audio_upmix.c $(RA)/audio/audio_binaural.c \
+           $(RA)/audio/audio_upmix.c \
            $(RA)/record/record_pyrowave_clock.c \
            $(COMMON)/formats/ac3/rac3_frame.c $(COMMON)/formats/ac3/rac3_decode.c \
            $(COMMON)/formats/ac3/rac3_encode.c $(COMMON)/formats/iec61937/iec61937.c \
@@ -26,7 +26,7 @@ TARGET := alsa_presentation_test
 CFLAGS += -DHAVE_ALSA -D_GNU_SOURCE
 SOURCES := alsa_presentation_test.c stubs_retroarch.c \
            $(RA)/audio/drivers/alsa.c $(RA)/audio/common/alsa.c \
-           $(RA)/audio/audio_upmix.c $(RA)/audio/audio_binaural.c \
+           $(RA)/audio/audio_upmix.c \
            $(COMMON)/lists/string_list.c $(COMMON)/rthreads/rthreads.c \
            $(COMMON)/compat/compat_strl.c $(COMMON)/compat/compat_strldup.c \
            $(COMMON)/string/stdstring.c $(COMMON)/encodings/encoding_utf.c

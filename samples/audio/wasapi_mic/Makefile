@@ -12,7 +12,6 @@ TARGET    := wasapi_mic_test
 GEN       := wasapi_mic_sim.c
 SOURCES_C := wasapi_mic_test.c $(FAKE_DIR)/fake_wasapi.c $(FAKE_DIR)/stubs_retroarch.c \
 	../../../audio/audio_upmix.c \
-	../../../audio/audio_binaural.c \
 	$(LIBRETRO_COMM_DIR)/formats/ac3/rac3_frame.c \
 	$(LIBRETRO_COMM_DIR)/formats/ac3/rac3_decode.c \
 	$(LIBRETRO_COMM_DIR)/formats/ac3/rac3_encode.c \

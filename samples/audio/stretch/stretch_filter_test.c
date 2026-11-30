@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../../audio/audio_pipeline_stretch.h"
+/* The stretch stage is static in audio_driver.c. */
+#include "../../../audio/audio_driver.c"
 #include "../../../audio/audio_speed_lpf.h"
 
 static unsigned failures, heap_calls;

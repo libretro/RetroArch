@@ -121,7 +121,406 @@ static void audio_driver_dsp_reap(audio_driver_state_t *audio_st);
 
 #ifdef HAVE_THREADS
 #include "audio_thread_wrapper.h"
-#include "audio_pipeline_stretch.h"
+#include "audio_pipeline_layout.h"
+
+/* ---- the pipeline's stretch stage ---- */
+
+typedef struct audio_pipeline_stretch audio_pipeline_stretch_t;
+
+struct audio_pipeline_stretch_block
+{
+   const void *data;
+   size_t frames;
+   /* Source frames released immediately by WSOLA/LPF; direct views release their
+    * source only when acknowledged with consume(). */
+   size_t input_used;
+   unsigned layout;
+   uint32_t reset_serial;
+   /* Unchanged source frames; consume() releases their ring storage.
+    * The view may use one-frame wrap scratch. */
+   bool passthrough;
+};
+
+/* Create while processing is stopped. The caller owns ring, metadata and the
+ * aligned native output buffer for the lifetime of the stage. The output
+ * buffer must not overlap ring storage. The producer
+ * publishes whole native frames and preceding transport metadata. This stage
+ * exclusively owns the ring tail and metadata retirement; do not read/skip
+ * either queue elsewhere. Ordered cutoff metadata enables native filtering
+ * after transport, in the existing output buffer. Dry inactive blocks retain
+ * direct ring views. No SRC, device pacing or format conversion here. */
+static audio_pipeline_stretch_t *(audio_pipeline_stretch_new)(unsigned rate,
+      unsigned channels, bool is_float, uint32_t search_channels,
+      retro_spsc_t *ring, audio_pipeline_layout_t *metadata,
+      void *output, size_t output_frames);
+static void audio_pipeline_stretch_free(audio_pipeline_stretch_t *state);
+/* Consumer only. True guarantees no retained output/synthesis can run without
+ * more source. Pending metadata must still be serviced before waiting.
+ * False is conservative: call next() to determine whether progress is possible. */
+static bool audio_pipeline_stretch_needs_input(const audio_pipeline_stretch_t *state);
+
+/* Consumer only. One bounded processing step. Pending output is returned
+ * before any new source/control is read. Input budget bounds new source work;
+ * zero allows pending synthesis/exit to drain. Zero output budget is inert.
+ * A successful step may consume input without producing output. Compare the
+ * returned reset serial even on empty blocks, resetting downstream SRC when
+ * it changes. Layout changes drain the old native tail with its old layout
+ * before advancing the serial; explicit resets discard that tail instead.
+ * Data stays valid until consume/discard/free. Do not write to a direct view. */
+static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *state,
+      size_t input_budget, size_t output_budget,
+      struct audio_pipeline_stretch_block *block);
+
+/* Acknowledge at most the last offered frame count. Partial acknowledgement
+ * retains the rest without copying. Zero acknowledges nothing. */
+static bool audio_pipeline_stretch_consume(audio_pipeline_stretch_t *state,
+      size_t frames);
+
+/* EOF, after all queued source has been consumed. Drain bounded native output
+ * until complete, acknowledging each block as usual. No padding is appended.
+ * Further source requires a discontinuity/reset. Zero output budget is inert. */
+static bool audio_pipeline_stretch_finish(audio_pipeline_stretch_t *state,
+      size_t output_budget, struct audio_pipeline_stretch_block *block,
+      bool *complete);
+
+/* Discontinuity: cancel retained output/history, discard exactly frames from
+ * the source ring and advance reset_serial. Zero resets history without
+ * dropping queued source. Oversized requests fail without changing anything.
+ * The caller must also abandon/reset its downstream pending output and SRC. */
+static bool audio_pipeline_stretch_discard(audio_pipeline_stretch_t *state,
+      size_t frames);
+
+struct audio_pipeline_stretch
+{
+   audio_stretch_stream_t *stream;
+   retro_spsc_t *ring;
+   audio_pipeline_layout_t *metadata;
+   const uint8_t *direct;
+   void *output;
+   size_t output_frames, filtered;
+   audio_speed_lpf_t lpf;
+   size_t direct_frames, offered, frame_bytes, sample_bytes;
+   unsigned layout;
+   uint32_t seen_reset, reset_serial, cutoff, control;
+   bool draining_layout, direct_source;
+   union { float f[AUDIO_STRETCH_MAX_CHANNELS]; int16_t i[AUDIO_STRETCH_MAX_CHANNELS]; } wrap;
+};
+
+/* The name in parentheses: a harness may hook the call with a function-like
+ * macro and still reach this one. */
+static audio_pipeline_stretch_t *(audio_pipeline_stretch_new)(unsigned rate,
+      unsigned channels, bool is_float, uint32_t search_channels,
+      retro_spsc_t *ring, audio_pipeline_layout_t *metadata,
+      void *output, size_t output_frames)
+{
+   audio_pipeline_stretch_t *s;
+   size_t sample = is_float ? sizeof(float) : sizeof(int16_t);
+   if (!ring || !metadata || !output || !output_frames
+         || !channels || channels > AUDIO_STRETCH_MAX_CHANNELS
+         || (uintptr_t)output % sample || output_frames > SIZE_MAX / (channels * sample)
+         || ring->capacity < channels * sample) return NULL;
+   s = (audio_pipeline_stretch_t*)calloc(1, sizeof(*s));
+   if (!s)
+      return NULL;
+   s->stream = audio_stretch_stream_new(rate, channels, is_float, search_channels);
+   if (!s->stream || !audio_stretch_stream_bind(s->stream, output, output_frames))
+   {
+      audio_pipeline_stretch_free(s);
+      return NULL;
+   }
+   s->ring          = ring;
+   s->metadata      = metadata;
+   s->output        = output;
+   s->output_frames = output_frames;
+   audio_speed_lpf_init(&s->lpf, rate, channels, is_float);
+   s->frame_bytes   = channels * sample;
+   s->sample_bytes  = sample;
+   s->layout        = metadata->current_layout;
+   s->seen_reset    = metadata->reset_serial;
+   s->control       = 65536;
+   return s;
+}
+
+static void audio_pipeline_stretch_free(audio_pipeline_stretch_t *s)
+{
+   if (s)
+   {
+      audio_stretch_stream_free(s->stream);
+      free(s);
+   }
+}
+
+static bool audio_pipeline_stretch_needs_input(const audio_pipeline_stretch_t *s)
+{
+   /* An event may be retired while its application waits for old output.
+    * Keep running until the stream has seen that processing request. */
+   return s && !s->direct_frames && !s->draining_layout
+      && s->control    == s->metadata->current_control
+      && s->cutoff     == s->metadata->current_cutoff
+      && s->layout     == s->metadata->current_layout
+      && s->seen_reset == s->metadata->reset_serial
+      && audio_stretch_stream_needs_input(s->stream);
+}
+
+static void apstretch_offer(audio_pipeline_stretch_t *s,
+      struct audio_pipeline_stretch_block *block, const void *data,
+      size_t frames, size_t budget)
+{
+   if (frames > budget)
+      frames = budget;
+   if (frames && !s->direct_frames && !s->filtered)
+   {
+      if (!audio_speed_lpf_quiescent(&s->lpf))
+         audio_speed_lpf_process(&s->lpf, (void*)data, frames);
+      s->filtered      = frames;
+   }
+   /* A smaller retry budget must not expose an unfiltered suffix. */
+   if (!s->direct_frames && s->filtered && frames > s->filtered)
+      frames           = s->filtered;
+   block->data         = frames ? data : NULL;
+   block->frames       = s->offered = frames;
+   block->passthrough  = frames && s->direct_frames && s->direct_source;
+   block->layout       = s->layout;
+   block->reset_serial = s->reset_serial;
+}
+
+static bool audio_pipeline_stretch_next(audio_pipeline_stretch_t *s,
+      size_t input_budget, size_t output_budget,
+      struct audio_pipeline_stretch_block *block)
+{
+   const void *data;
+   size_t frames, bytes, span, used = 0;
+   uint32_t control;
+   bool active;
+   if (!block)
+      return false;
+   block->data         = NULL;
+   block->frames       = block->input_used = 0;
+   block->passthrough  = false;
+   block->layout       = s ? s->layout : 0;
+   block->reset_serial = s ? s->reset_serial : 0;
+   if (!s)
+      return false;
+   if (!output_budget)
+      return true;
+   if (s->direct_frames)
+   {
+      apstretch_offer(s, block, s->direct, s->direct_frames, output_budget);
+      return true;
+   }
+   data = audio_stretch_stream_peek(s->stream, &frames);
+   if (frames)
+   {
+      apstretch_offer(s, block, data, frames, output_budget);
+      return true;
+   }
+   if (s->draining_layout)
+   {
+      bool complete;
+      if (!audio_stretch_stream_finish_limit(s->stream, &complete, output_budget))
+         return false;
+      if (!complete)
+      {
+         data = audio_stretch_stream_peek(s->stream, &frames);
+         apstretch_offer(s, block, data, frames, output_budget);
+         return true;
+      }
+      audio_stretch_stream_reset(s->stream);
+      audio_speed_lpf_reset(&s->lpf);
+      s->layout = s->metadata->current_layout;
+      s->seen_reset = s->metadata->reset_serial;
+      s->reset_serial++;
+      s->draining_layout = false;
+   }
+   bytes = retro_spsc_read_avail(s->ring);
+   if (bytes % s->frame_bytes) return false;
+   frames = bytes / s->frame_bytes;
+   if (frames > input_budget) frames = input_budget;
+   bytes = audio_pipeline_layout_limit_transport(s->metadata,
+         retro_atomic_load_relaxed_size(&s->ring->tail),
+         frames * s->frame_bytes, s->ring->capacity);
+   if (bytes % s->frame_bytes) return false;
+   if (s->layout != s->metadata->current_layout
+         && s->seen_reset == s->metadata->reset_serial
+         && !audio_stretch_stream_quiescent(s->stream))
+   {
+      bool complete;
+      if (!audio_stretch_stream_finish_limit(s->stream, &complete, output_budget))
+         return false;
+      if (!complete)
+      {
+         s->draining_layout = true;
+         data = audio_stretch_stream_peek(s->stream, &frames);
+         apstretch_offer(s, block, data, frames, output_budget);
+         return true;
+      }
+   }
+   if (s->layout != s->metadata->current_layout
+         || s->seen_reset != s->metadata->reset_serial)
+   {
+      audio_stretch_stream_reset(s->stream);
+      audio_speed_lpf_reset(&s->lpf);
+      s->layout = s->metadata->current_layout;
+      s->seen_reset = s->metadata->reset_serial;
+      s->reset_serial++;
+   }
+   frames = bytes / s->frame_bytes;
+   if (s->cutoff != s->metadata->current_cutoff)
+   {
+      uint32_t cutoff = s->metadata->current_cutoff;
+      /* A consumed source boundary can precede still-synthesizable output.
+       * Render that prefix with its old cutoff before changing the filter. */
+      if (!audio_stretch_stream_quiescent(s->stream))
+      {
+         if (!audio_stretch_stream_push_limit(s->stream, NULL, 0, &used,
+                  (double)(s->control & AUDIO_PIPELINE_TEMPO_MASK) / 65536.0,
+                  (s->control & AUDIO_PIPELINE_STRETCH) != 0, output_budget))
+            return false;
+         data = audio_stretch_stream_peek(s->stream, &span);
+         if (span)
+         {
+            apstretch_offer(s, block, data, span, output_budget);
+            return true;
+         }
+      }
+      audio_speed_lpf_set(&s->lpf, cutoff != 0,
+            cutoff ? cutoff : (s->cutoff ? s->cutoff : 20));
+      s->cutoff = cutoff;
+   }
+   data = NULL;
+   if (frames)
+   {
+      span = retro_spsc_read_begin(s->ring, &data) / s->frame_bytes;
+      /* An incomplete or unaligned physical frame needs just one-frame
+       * staging. The source remains owned by the ring until acknowledged. */
+      if (!span || (uintptr_t)data % s->sample_bytes)
+      {
+         retro_spsc_read_end(s->ring, 0);
+         if (retro_spsc_peek(s->ring, &s->wrap, s->frame_bytes) != s->frame_bytes)
+            return false;
+         data = &s->wrap; frames = 1;
+      }
+      else
+      {
+         if (frames > span)
+            frames = span;
+         retro_spsc_read_end(s->ring, 0);
+      }
+   }
+   control    = s->metadata->current_control;
+   s->control = control;
+   active     = (control & AUDIO_PIPELINE_STRETCH) != 0;
+   if (!active && audio_stretch_stream_quiescent(s->stream))
+   {
+      if (frames > output_budget)
+         frames = output_budget;
+      s->direct_source = true;
+      if (frames && !audio_speed_lpf_quiescent(&s->lpf))
+      {
+         if (frames > s->output_frames)
+            frames = s->output_frames;
+         if (!audio_speed_lpf_process_into(&s->lpf, data, s->output, frames))
+            return false;
+         if (retro_spsc_skip(s->ring, frames * s->frame_bytes) != frames * s->frame_bytes)
+            return false;
+         block->input_used = frames;
+         data              = s->output;
+         s->direct_source  = false;
+      }
+      s->direct        = (const uint8_t*)data;
+      s->direct_frames = frames;
+   }
+   else
+   {
+      if (!audio_stretch_stream_push_limit(s->stream, data, frames, &used,
+               (double)(control & AUDIO_PIPELINE_TEMPO_MASK) / 65536.0,
+               active, output_budget)) return false;
+      if (used && retro_spsc_skip(s->ring, used * s->frame_bytes) != used * s->frame_bytes)
+         return false;
+      block->input_used = used;
+      data = audio_stretch_stream_peek(s->stream, &frames);
+   }
+   apstretch_offer(s, block, data, frames, output_budget);
+   return true;
+}
+
+static bool audio_pipeline_stretch_consume(audio_pipeline_stretch_t *s, size_t frames)
+{
+   if (!s || frames > s->offered)
+      return false;
+   if (frames)
+   {
+      if (s->direct_frames)
+      {
+         size_t bytes = frames * s->frame_bytes;
+         if (s->direct_source && retro_spsc_skip(s->ring, bytes) != bytes)
+            return false;
+         s->direct        += bytes;
+         s->direct_frames -= frames;
+      }
+      else
+      {
+         if (!audio_stretch_stream_consume(s->stream, frames))
+            return false;
+         s->filtered -= frames;
+      }
+      s->offered -= frames;
+   }
+   return true;
+}
+
+static bool audio_pipeline_stretch_finish(audio_pipeline_stretch_t *s,
+      size_t output_budget, struct audio_pipeline_stretch_block *block,
+      bool *complete)
+{
+   const void *data;
+   size_t frames;
+   if (complete)
+      *complete = false;
+   if (!block || !complete)
+      return false;
+   block->data         = NULL;
+   block->frames       = block->input_used = 0;
+   block->passthrough  = false;
+   block->layout       = s ? s->layout : 0;
+   block->reset_serial = s ? s->reset_serial : 0;
+   if (!s || retro_spsc_read_avail(s->ring))
+      return false;
+   if (s->direct_frames)
+   {
+      if (output_budget)
+         apstretch_offer(s, block, s->direct, s->direct_frames, output_budget);
+   }
+   else
+   {
+      if (!audio_stretch_stream_finish_limit(s->stream, complete, output_budget))
+         return false;
+      if (!output_budget) return true;
+      data = audio_stretch_stream_peek(s->stream, &frames);
+      apstretch_offer(s, block, data, frames, output_budget);
+   }
+   return true;
+}
+
+static bool audio_pipeline_stretch_discard(audio_pipeline_stretch_t *s, size_t frames)
+{
+   if (!s || frames > retro_spsc_read_avail(s->ring) / s->frame_bytes)
+      return false;
+   if (frames && retro_spsc_skip(s->ring, frames * s->frame_bytes) != frames * s->frame_bytes)
+      return false;
+   audio_stretch_stream_reset(s->stream);
+   audio_speed_lpf_reset(&s->lpf);
+   s->filtered        = 0;
+   s->direct          = NULL;
+   s->direct_frames   = 0;
+   s->offered         = 0;
+   s->draining_layout = false;
+   s->reset_serial++;
+   return true;
+}
+
+/* ---- end of the stretch stage ---- */
+
 #define AUDIO_TRANSPORT_FOLLOW 1
 #define AUDIO_TRANSPORT_LOWPASS 2
 #define AUDIO_TRANSPORT_UPDATE 4
@@ -148,6 +547,132 @@ static float audio_driver_input_rate(const audio_driver_state_t *audio_st);
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
 #endif
+
+/* ---- the binaural render ---- */
+
+#include <string.h>
+
+/* layout is one audio_layout_supported() accepts; stereo is rendered
+ * too (fronts at +/-30 degrees, a mild crossfeed). */
+static bool audio_binaural_init(audio_binaural_t *b, uint32_t layout, unsigned rate);
+
+/* frames of interleaved layout in, frames * 2 floats out. out may
+ * not overlap in. */
+static void audio_binaural_process(audio_binaural_t *b, float *out, const float *in, size_t frames);
+
+#define PI_F 3.14159265358979f
+
+/* A speaker's direction and how the head treats it. Azimuth in
+ * degrees, 0 ahead, positive to the right; the far-ear level and
+ * low-pass corner by how far round it is; the rear low-pass for
+ * everything behind the ears. */
+static void speaker_at(audio_binaural_speaker_t *s, int slot, float azimuth_deg,
+      bool behind, unsigned rate)
+{
+   float az     = azimuth_deg * PI_F / 180.0f;
+   float sa     = sinf(az);                  /* -1 left .. +1 right */
+   /* Woodworth's head: the far ear's extra path is r * (a + sin a) for
+    * a head of radius r, about 8.75 cm; at the side that is about
+    * 0.65 ms. Whole samples at the rate. */
+   float itd_s  = 0.0875f * (fabsf(az) + fabsf(sa)) / 343.0f;
+   int   itd    = (int)(itd_s * (float)rate + 0.5f);
+   /* Far-ear level: down to -6 dB at the side. Far-ear low-pass:
+    * from open ahead down to about 2 kHz at the side. */
+   float far_g  = 1.0f - 0.5f * fabsf(sa);
+   float far_hz = 12000.0f - 10000.0f * fabsf(sa);
+   float far_lp = 1.0f - expf(-2.0f * PI_F * far_hz / (float)rate);
+   float rear_lp = behind ? 1.0f - expf(-2.0f * PI_F * 6000.0f / (float)rate) : 1.0f;
+
+   if (itd > AUDIO_BINAURAL_MAX_DELAY - 1)
+      itd = AUDIO_BINAURAL_MAX_DELAY - 1;
+   s->slot = slot;
+   s->lp_state_l = s->lp_state_r = 0.0f;
+   if (sa < 0.0f)   /* on the left: left ear near */
+   {
+      s->gain_l = 1.0f;       s->gain_r = far_g;
+      s->delay_l = 0;         s->delay_r = itd;
+      s->lp_l = rear_lp;      s->lp_r = far_lp < rear_lp ? far_lp : rear_lp;
+   }
+   else if (sa > 0.0f)
+   {
+      s->gain_r = 1.0f;       s->gain_l = far_g;
+      s->delay_r = 0;         s->delay_l = itd;
+      s->lp_r = rear_lp;      s->lp_l = far_lp < rear_lp ? far_lp : rear_lp;
+   }
+   else                       /* ahead or behind on the midline */
+   {
+      s->gain_l = s->gain_r = 0.70710678f;   /* -3 dB each: the sum is unity power */
+      s->delay_l = s->delay_r = 0;
+      s->lp_l = s->lp_r = rear_lp;
+   }
+}
+
+static bool audio_binaural_init(audio_binaural_t *b, uint32_t layout, unsigned rate)
+{
+   audio_upmix_t slots;
+   memset(b, 0, sizeof(*b));
+   if (!audio_layout_supported(layout))
+      return false;
+   if (!rate)
+      rate = 48000;
+   /* The slot of each position, from the upmix's layout logic. */
+   audio_upmix_init(&slots, layout, rate);
+   b->layout   = layout;
+   b->channels = slots.channels;
+   /* Directions: ITU-R BS.775 for the fronts and rears; sides at 90. */
+   if (slots.fl  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.fl,  -30.0f, false, rate);
+   if (slots.fr  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.fr,   30.0f, false, rate);
+   if (slots.fc  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.fc,    0.0f, false, rate);
+   if (slots.lfe >= 0)
+   {
+      /* The LFE has no direction and no shadow: both ears, no filter. */
+      audio_binaural_speaker_t *s = &b->speakers[b->nspeakers++];
+      speaker_at(s, slots.lfe, 0.0f, false, rate);
+      s->lp_l = s->lp_r = 1.0f;
+   }
+   if (slots.bl  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.bl, -110.0f, true,  rate);
+   if (slots.br  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.br,  110.0f, true,  rate);
+   if (slots.sl  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.sl,  -90.0f, true,  rate);
+   if (slots.sr  >= 0) speaker_at(&b->speakers[b->nspeakers++], slots.sr,   90.0f, true,  rate);
+   /* Each ear hears its near front speaker at unity and the far one
+    * at its shadowed level, so a source in the middle of the stereo
+    * would arrive louder than it left; the whole render is scaled so
+    * that it does not. */
+   b->gain = 1.0f / (1.0f + b->speakers[0].gain_r);
+   return true;
+}
+
+static void audio_binaural_process(audio_binaural_t *b, float *out, const float *in, size_t frames)
+{
+   size_t i;
+   unsigned ch = b->channels;
+   for (i = 0; i < frames; i++)
+   {
+      unsigned k;
+      float l = 0.0f, r = 0.0f;
+      unsigned at = b->at;
+      /* This frame into every channel's delay line, then each speaker
+       * read at its own two delays. */
+      for (k = 0; k < ch; k++)
+         b->delay[k][at] = in[i * ch + k];
+      for (k = 0; k < b->nspeakers; k++)
+      {
+         audio_binaural_speaker_t *s = &b->speakers[k];
+         const float *line = b->delay[s->slot];
+         float xl = line[(at + AUDIO_BINAURAL_MAX_DELAY - s->delay_l) & (AUDIO_BINAURAL_MAX_DELAY - 1)];
+         float xr = line[(at + AUDIO_BINAURAL_MAX_DELAY - s->delay_r) & (AUDIO_BINAURAL_MAX_DELAY - 1)];
+         s->lp_state_l += s->lp_l * (xl - s->lp_state_l);
+         s->lp_state_r += s->lp_r * (xr - s->lp_state_r);
+         l += s->gain_l * s->lp_state_l;
+         r += s->gain_r * s->lp_state_r;
+      }
+      out[2 * i]     = l * b->gain;
+      out[2 * i + 1] = r * b->gain;
+      b->at = (at + 1) & (AUDIO_BINAURAL_MAX_DELAY - 1);
+   }
+}
+
+/* ---- end of the binaural render ---- */
 
 #ifdef HAVE_NETWORKING
 #include "../network/netplay/netplay.h"
