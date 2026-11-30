@@ -20,6 +20,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <string.h>
 #include <memalign.h>
 
 #if defined(__SSE__)
@@ -35,6 +36,74 @@
 #ifdef HAVE_PYROWAVE
 #include "audio_pyrowave.h"
 #include "../record/record_pyrowave_receiver.h"
+#endif
+
+#include "../defaults.h"
+#include "audio_stretch.h"
+#include "audio_speed_lpf.h"
+
+#include <retro_assert.h>
+#include <string/stdstring.h>
+#include <encodings/utf.h>
+#include <retro_miscellaneous.h>
+#include <clamping.h>
+#include <audio/conversion/float_to_s16.h>
+#include <audio/conversion/s16_to_float.h>
+#include <audio/sinc_resampler_int16.h>
+#ifdef HAVE_NEAREST_RESAMPLER
+#include <audio/nearest_resampler_int16.h>
+#endif
+#ifdef HAVE_CC_RESAMPLER
+#include <audio/cc_resampler_int16.h>
+#endif
+#include <audio/conversion/dual_mono.h>
+#ifdef HAVE_AUDIOMIXER
+#include <audio/audio_mixer.h>
+#include "../tasks/task_audio_mixer.h"
+#endif
+#ifdef HAVE_DSP_FILTER
+#include <audio/dsp_filter.h>
+#endif
+#include <lists/string_list.h>
+#include <lists/dir_list.h>
+
+#include <compat/strl.h>
+
+#ifdef HAVE_THREADS
+#include "audio_thread_wrapper.h"
+#include "audio_pipeline_layout.h"
+#endif
+
+#ifdef HAVE_MENU
+#include "../menu/menu_driver.h"
+#endif
+
+#ifdef HAVE_NETWORKING
+#include "../network/netplay/netplay.h"
+#endif
+
+#ifdef HAVE_MICROPHONE
+#include "microphone_driver.h"
+#endif
+
+#include "../command.h"
+#include "../configuration.h"
+#include "../core_instance.h"
+#include "../driver.h"
+#include "../frontend/frontend_driver.h"
+#include "../retroarch.h"
+#include "../list_special.h"
+#include "../file_path_special.h"
+#include "../record/record_driver.h"
+#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
+#include "../record/record_audio_tap.h"
+#endif
+#include "../tasks/task_content.h"
+#include "../runloop.h"
+#include "../midi_driver.h"
+#include "../verbosity.h"
+
+#ifdef HAVE_PYROWAVE
 /* Audio-owner borrows only; detach precedes binding destruction. */
 static record_pyrowave_audio_clock_t *audio_driver_pyrowave_output;
 static record_pyrowave_audio_clock_t *audio_driver_pyrowave_pending;
@@ -87,41 +156,7 @@ static void audio_driver_dsp_reap(audio_driver_state_t *audio_st);
 #define AUDIO_MIXER_TABLE_OWNERSHIP
 #endif
 
-#include "../defaults.h"
-#include "audio_stretch.h"
-#include "audio_speed_lpf.h"
-
-#include <retro_assert.h>
-#include <string/stdstring.h>
-#include <encodings/utf.h>
-#include <retro_miscellaneous.h>
-#include <clamping.h>
-#include <memalign.h>
-#include <audio/conversion/float_to_s16.h>
-#include <audio/conversion/s16_to_float.h>
-#include <audio/sinc_resampler_int16.h>
-#ifdef HAVE_NEAREST_RESAMPLER
-#include <audio/nearest_resampler_int16.h>
-#endif
-#ifdef HAVE_CC_RESAMPLER
-#include <audio/cc_resampler_int16.h>
-#endif
-#include <audio/conversion/dual_mono.h>
-#ifdef HAVE_AUDIOMIXER
-#include <audio/audio_mixer.h>
-#include "../tasks/task_audio_mixer.h"
-#endif
-#ifdef HAVE_DSP_FILTER
-#include <audio/dsp_filter.h>
-#endif
-#include <lists/string_list.h>
-#include <lists/dir_list.h>
-
-#include <compat/strl.h>
-
 #ifdef HAVE_THREADS
-#include "audio_thread_wrapper.h"
-#include "audio_pipeline_layout.h"
 
 /* ---- the pipeline's stretch stage ---- */
 
@@ -544,13 +579,7 @@ static float audio_driver_input_rate(const audio_driver_state_t *audio_st);
 #endif
 #endif
 
-#ifdef HAVE_MENU
-#include "../menu/menu_driver.h"
-#endif
-
 /* ---- the binaural render ---- */
-
-#include <string.h>
 
 /* layout is one audio_layout_supported() accepts; stereo is rendered
  * too (fronts at +/-30 degrees, a mild crossfeed). */
@@ -674,30 +703,6 @@ static void audio_binaural_process(audio_binaural_t *b, float *out, const float 
 
 /* ---- end of the binaural render ---- */
 
-#ifdef HAVE_NETWORKING
-#include "../network/netplay/netplay.h"
-#endif
-
-#ifdef HAVE_MICROPHONE
-#include "microphone_driver.h"
-#endif
-
-#include "../command.h"
-#include "../configuration.h"
-#include "../core_instance.h"
-#include "../driver.h"
-#include "../frontend/frontend_driver.h"
-#include "../retroarch.h"
-#include "../list_special.h"
-#include "../file_path_special.h"
-#include "../record/record_driver.h"
-#if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
-#include "../record/record_audio_tap.h"
-#endif
-#include "../tasks/task_content.h"
-#include "../runloop.h"
-#include "../midi_driver.h"
-#include "../verbosity.h"
 
 /* Used only here: declared static ahead of their uses. */
 /**
