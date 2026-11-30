@@ -12,7 +12,10 @@ static void *test_calloc(size_t count, size_t size)
    return ++allocations == fail_allocation ? NULL : calloc(count, size);
 }
 #define calloc test_calloc
-#include "../../../gfx/common/vulkan_encode_h264_session.c"
+#define VULKAN_ENCODE_H264_ONLY
+#define VULKAN_ENCODE_H264_WITH_SESSION
+#include "../../../gfx/common/vulkan_encode_h264.c"
+#undef VULKAN_ENCODE_H264_WITH_SESSION
 #undef calloc
 #define HANDLE(type,n) ((type)(uintptr_t)(n))
 static VkResult result(void)

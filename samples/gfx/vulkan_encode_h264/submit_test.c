@@ -2,7 +2,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../../../gfx/common/vulkan_encode_h264_submit.h"
-#include "../../../gfx/common/vulkan_encode_h264_submit.c"
+#define VULKAN_ENCODE_H264_ONLY
+#define VULKAN_ENCODE_H264_WITH_SUBMIT
+#include "../../../gfx/common/vulkan_encode_h264.c"
+#undef VULKAN_ENCODE_H264_WITH_SUBMIT
 #define HANDLE(type,n) ((type)(uintptr_t)(n))
 static vulkan_encode_h264_session_t session;
 static vulkan_encode_h264_resources_t resources;

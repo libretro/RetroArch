@@ -90,7 +90,6 @@ if not args.binary:
     if os.name == 'nt':
         flags += ['-DRECORD_FILE_POSIX_TEST', '-DRECORD_MEDIACODEC_FILE_TEST']
     sources = ['samples/gfx/vulkan_encode_h264/native_test.c', 'gfx/common/vulkan_encode_h264.c',
-               'gfx/common/vulkan_encode_h264_session.c', 'gfx/common/vulkan_encode_h264_submit.c',
                'gfx/common/vulkan_encode_pool.c', 'gfx/common/vulkan_encode_capture.c',
                'gfx/common/vulkan_encode_capture_shader.c', 'libretro-common/gfx/shaders/rslc_front.c',
                'libretro-common/gfx/shaders/rslc_ir.c', 'libretro-common/gfx/shaders/rslc_emit.c',

@@ -10,7 +10,10 @@ static void *test_calloc(size_t count, size_t bytes)
    return ++allocations == fail_allocation ? NULL : calloc(count,bytes);
 }
 #define calloc test_calloc
+#define VULKAN_ENCODE_H264_ONLY
+#define VULKAN_ENCODE_H264_WITH_ENCODER
 #include "../../../gfx/common/vulkan_encode_h264.c"
+#undef VULKAN_ENCODE_H264_WITH_ENCODER
 #undef calloc
 #define HANDLE(type,id) ((type)(uintptr_t)(id))
 static vulkan_encode_h264_ops_t ops;

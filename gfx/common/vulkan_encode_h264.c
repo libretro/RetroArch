@@ -1,7 +1,16 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
-#include "vulkan_encode_h264.h"
 #include <stdlib.h>
 
+#include "vulkan_encode_h264.h"
+#include "vulkan_encode_h264_session.h"
+#include "vulkan_encode_h264_submit.h"
+
+/* Every piece builds by default. The tests build a piece at a time
+ * around fakes of the others: define VULKAN_ENCODE_H264_ONLY and a
+ * VULKAN_ENCODE_H264_WITH_<piece> per piece wanted, of SESSION, SUBMIT,
+ * ENCODER. */
+
+#if !defined(VULKAN_ENCODE_H264_ONLY) || defined(VULKAN_ENCODE_H264_WITH_ENCODER)
 struct vulkan_encode_h264
 {
    const vulkan_encode_h264_ops_t *ops;
@@ -18,6 +27,634 @@ struct vulkan_encode_h264
    unsigned head, count, initialized, gop, qp;
    bool closing, failed, borrowed;
 };
+#endif
+
+#if !defined(VULKAN_ENCODE_H264_ONLY) || defined(VULKAN_ENCODE_H264_WITH_SESSION)
+static bool vehs_family(const vulkan_encode_h264_session_config_t *config,
+      const vulkan_encode_h264_session_ops_t *ops)
+{
+   struct family_properties
+   {
+      VkQueueFamilyProperties2 family[64];
+      VkQueueFamilyVideoPropertiesKHR video[64];
+   } *properties;
+   uint32_t count = 0, i;
+   bool valid;
+   ops->families(config->physical, &count, NULL);
+   if (!count || count > 64 || config->family >= count)
+      return false;
+   properties = (struct family_properties*)calloc(1, sizeof(*properties));
+   if (!properties)
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      properties->family[i].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+      properties->family[i].pNext = &properties->video[i];
+      properties->video[i].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR;
+      properties->video[i].pNext = NULL;
+   }
+   ops->families(config->physical, &count, properties->family);
+   valid = count <= 64 && config->family < count &&
+         properties->family[config->family].queueFamilyProperties.queueCount &&
+         (properties->family[config->family].queueFamilyProperties.queueFlags &
+               VK_QUEUE_VIDEO_ENCODE_BIT_KHR) &&
+         (properties->video[config->family].videoCodecOperations &
+               VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR);
+   free(properties);
+   return valid;
+}
+
+static bool vehs_format(const vulkan_encode_h264_session_config_t *config,
+      vulkan_encode_h264_session_t *s, VkImageUsageFlags usage)
+{
+   VkPhysicalDeviceVideoFormatInfoKHR info;
+   VkVideoFormatPropertiesKHR *formats;
+   uint32_t count = 0, i, capacity;
+   bool found = false;
+   info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR;
+   info.pNext = &s->profiles;
+   info.imageUsage = usage;
+   if (s->ops->formats(config->physical, &info, &count, NULL) != VK_SUCCESS ||
+         !count || count > 64)
+      return false;
+   formats = (VkVideoFormatPropertiesKHR*)calloc(count, sizeof(*formats));
+   if (!formats)
+      return false;
+   capacity = count;
+   for (i = 0; i < count; i++)
+   {
+      formats[i].sType = VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR;
+      formats[i].pNext = NULL;
+   }
+   if (s->ops->formats(config->physical, &info, &count, formats) == VK_SUCCESS &&
+         count <= capacity)
+      for (i = 0; i < count; i++)
+         if (formats[i].format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+             formats[i].imageType == VK_IMAGE_TYPE_2D &&
+             formats[i].imageTiling == VK_IMAGE_TILING_OPTIMAL &&
+             (formats[i].imageUsageFlags & usage) == usage)
+            found = true;
+   free(formats);
+   return found;
+}
+
+static bool vehs_bind(vulkan_encode_h264_session_t *s,
+      VkPhysicalDevice physical)
+{
+   struct session_memory
+   {
+      VkVideoSessionMemoryRequirementsKHR requirements[32];
+      VkBindVideoSessionMemoryInfoKHR bind[32];
+      VkPhysicalDeviceMemoryProperties properties;
+   } *memory;
+   VkMemoryAllocateInfo allocate;
+   uint32_t count = 0, i, j, chosen;
+   bool bound = false;
+   if (s->ops->requirements(s->device, s->session, &count, NULL) != VK_SUCCESS ||
+       count > 32)
+      return false;
+   if (!count)
+      return true;
+   memory = (struct session_memory*)calloc(1, sizeof(*memory));
+   if (!memory)
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      memory->requirements[i].sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR;
+      memory->requirements[i].pNext = NULL;
+   }
+   s->ops->memory(physical, &memory->properties);
+   if (s->ops->requirements(s->device, s->session, &count,
+            memory->requirements) != VK_SUCCESS || count > 32 ||
+         memory->properties.memoryTypeCount > VK_MAX_MEMORY_TYPES)
+      goto done;
+   if (!count)
+   {
+      bound = true;
+      goto done;
+   }
+   for (i = 0; i < count; i++)
+   {
+      const VkMemoryRequirements *req = &memory->requirements[i].memoryRequirements;
+      chosen = VK_MAX_MEMORY_TYPES;
+      for (j = 0; j < memory->properties.memoryTypeCount; j++)
+      {
+         VkMemoryPropertyFlags flags = memory->properties.memoryTypes[j].propertyFlags;
+         if (!(req->memoryTypeBits & (1u << j)) ||
+               (flags & VK_MEMORY_PROPERTY_PROTECTED_BIT))
+            continue;
+         if (chosen == VK_MAX_MEMORY_TYPES)
+            chosen = j;
+         if (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+         {
+            chosen = j;
+            break;
+         }
+      }
+      if (!req->size || chosen == VK_MAX_MEMORY_TYPES)
+         goto done;
+      allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+      allocate.pNext = NULL;
+      allocate.allocationSize = req->size;
+      allocate.memoryTypeIndex = chosen;
+      if (s->ops->allocate(s->device, &allocate, NULL,
+               &s->memory[s->memory_count]) != VK_SUCCESS)
+         goto done;
+      memory->bind[i].sType = VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR;
+      memory->bind[i].pNext = NULL;
+      memory->bind[i].memoryBindIndex = memory->requirements[i].memoryBindIndex;
+      memory->bind[i].memory = s->memory[s->memory_count++];
+      memory->bind[i].memoryOffset = 0;
+      memory->bind[i].memorySize = req->size;
+   }
+   bound = s->ops->bind(s->device, s->session, count, memory->bind) == VK_SUCCESS;
+done:
+   free(memory);
+   return bound;
+}
+
+void vulkan_encode_h264_session_free(vulkan_encode_h264_session_t *s)
+{
+   unsigned i;
+   if (!s)
+      return;
+   if (s->parameters)
+      s->ops->destroy_parameters(s->device, s->parameters, NULL);
+   if (s->session)
+      s->ops->destroy(s->device, s->session, NULL);
+   for (i = 0; i < s->memory_count; i++)
+      s->ops->free_memory(s->device, s->memory[i], NULL);
+   free(s);
+}
+
+vulkan_encode_h264_session_t *vulkan_encode_h264_session_new(
+      const vulkan_encode_h264_session_config_t *config,
+      const vulkan_encode_h264_session_ops_t *ops)
+{
+   vulkan_encode_h264_session_t *s;
+   VkVideoSessionCreateInfoKHR create;
+   VkVideoSessionKHR session;
+   VkVideoSessionParametersKHR native_parameters;
+   VkVideoSessionParametersCreateInfoKHR parameters;
+   VkVideoEncodeH264SessionParametersCreateInfoKHR codec;
+   VkVideoEncodeH264SessionParametersAddInfoKHR add;
+   if (!config || !config->physical || !config->device || !ops ||
+       !ops->families || !ops->memory || !ops->capabilities || !ops->formats ||
+       !ops->create || !ops->destroy || !ops->requirements || !ops->bind ||
+       !ops->allocate || !ops->free_memory || !ops->parameters ||
+       !ops->destroy_parameters || !ops->headers || !vehs_family(config, ops))
+      return NULL;
+   s = (vulkan_encode_h264_session_t*)calloc(1, sizeof(*s));
+   if (!s)
+      return NULL;
+   s->ops = ops;
+   s->device = config->device;
+   s->codec_profile.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR;
+   s->codec_profile.pNext = NULL;
+   s->codec_profile.stdProfileIdc = STD_VIDEO_H264_PROFILE_IDC_HIGH;
+   s->profile.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR;
+   s->profile.pNext = &s->codec_profile;
+   s->profile.videoCodecOperation = VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR;
+   s->profile.chromaSubsampling = VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR;
+   s->profile.lumaBitDepth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
+   s->profile.chromaBitDepth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
+   s->profiles.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR;
+   s->profiles.pNext = NULL;
+   s->profiles.profileCount = 1;
+   s->profiles.pProfiles = &s->profile;
+   s->capabilities.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR;
+   s->capabilities.pNext = &s->encode;
+   s->encode.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR;
+   s->encode.pNext = &s->codec;
+   s->codec.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR;
+   s->codec.pNext = NULL;
+   if (ops->capabilities(config->physical, &s->profile, &s->capabilities) != VK_SUCCESS ||
+       !vulkan_encode_h264_params(&s->params, &config->video, s->codec.maxLevelIdc) ||
+       s->capabilities.maxDpbSlots < 2 || s->capabilities.maxActiveReferencePictures < 1 ||
+       !(s->encode.rateControlModes & VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR) ||
+       !s->encode.maxQualityLevels || !s->codec.maxPPictureL0ReferenceCount ||
+       s->capabilities.stdHeaderVersion.specVersion !=
+             VK_STD_VULKAN_VIDEO_CODEC_H264_ENCODE_SPEC_VERSION ||
+       strcmp(s->capabilities.stdHeaderVersion.extensionName,
+             VK_STD_VULKAN_VIDEO_CODEC_H264_ENCODE_EXTENSION_NAME) ||
+       !s->capabilities.pictureAccessGranularity.width ||
+       !s->capabilities.pictureAccessGranularity.height ||
+       s->params.coded_width % s->capabilities.pictureAccessGranularity.width ||
+       s->params.coded_height % s->capabilities.pictureAccessGranularity.height ||
+       s->params.coded_width < s->capabilities.minCodedExtent.width ||
+       s->params.coded_height < s->capabilities.minCodedExtent.height ||
+       s->params.coded_width > s->capabilities.maxCodedExtent.width ||
+       s->params.coded_height > s->capabilities.maxCodedExtent.height ||
+       !vehs_format(config, s, VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR) ||
+       !vehs_format(config, s, VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR))
+      goto fail;
+   create.sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR;
+   create.pNext = NULL;
+   create.queueFamilyIndex = config->family;
+   create.flags = 0;
+   create.pVideoProfile = &s->profile;
+   create.pictureFormat = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+   create.maxCodedExtent.width = s->params.coded_width;
+   create.maxCodedExtent.height = s->params.coded_height;
+   create.referencePictureFormat = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+   create.maxDpbSlots = 2;
+   create.maxActiveReferencePictures = 1;
+   create.pStdHeaderVersion = &s->capabilities.stdHeaderVersion;
+   if (ops->create(s->device, &create, NULL, &session) != VK_SUCCESS)
+      goto fail;
+   s->session = session;
+   if (!vehs_bind(s, config->physical))
+      goto fail;
+   add.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR;
+   add.pNext = NULL;
+   add.stdSPSCount = 1;
+   add.pStdSPSs = &s->params.sps;
+   add.stdPPSCount = 1;
+   add.pStdPPSs = &s->params.pps;
+   codec.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR;
+   codec.pNext = NULL;
+   codec.maxStdSPSCount = 1;
+   codec.maxStdPPSCount = 1;
+   codec.pParametersAddInfo = &add;
+   parameters.sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR;
+   parameters.pNext = &codec;
+   parameters.flags = 0;
+   parameters.videoSessionParametersTemplate = VK_NULL_HANDLE;
+   parameters.videoSession = s->session;
+   if (ops->parameters(s->device, &parameters, NULL, &native_parameters) != VK_SUCCESS)
+      goto fail;
+   s->parameters = native_parameters;
+   return s;
+fail:
+   vulkan_encode_h264_session_free(s);
+   return NULL;
+}
+
+bool vulkan_encode_h264_session_headers(vulkan_encode_h264_session_t *s,
+      void *data, size_t capacity, size_t *size)
+{
+   VkVideoEncodeH264SessionParametersGetInfoKHR codec;
+   VkVideoEncodeSessionParametersGetInfoKHR info;
+   VkVideoEncodeSessionParametersFeedbackInfoKHR feedback;
+   size_t required = 0, written;
+   if (!s || !size)
+      return false;
+   *size = 0;
+   codec.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR;
+   codec.pNext = NULL;
+   codec.writeStdSPS = VK_TRUE;
+   codec.writeStdPPS = VK_TRUE;
+   codec.stdSPSId = 0;
+   codec.stdPPSId = 0;
+   info.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR;
+   info.pNext = &codec;
+   info.videoSessionParameters = s->parameters;
+   feedback.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR;
+   feedback.pNext = NULL;
+   if (s->ops->headers(s->device, &info, &feedback, &required, NULL) != VK_SUCCESS ||
+         !required || required > 65536)
+      return false;
+   *size = required;
+   if (!data || capacity < required)
+      return false;
+   written = required;
+   if (s->ops->headers(s->device, &info, &feedback, &written, data) != VK_SUCCESS ||
+         !written || written > required)
+   {
+      *size = 0;
+      return false;
+   }
+   *size = written;
+   return true;
+}
+#endif
+
+#if !defined(VULKAN_ENCODE_H264_ONLY) || defined(VULKAN_ENCODE_H264_WITH_SUBMIT)
+static void veht_image(VkImageMemoryBarrier2 *barrier, VkImage image,
+      VkImageLayout old_layout, VkImageLayout layout,
+      VkPipelineStageFlags2 source, VkAccessFlags2 read,
+      VkPipelineStageFlags2 destination, VkAccessFlags2 write)
+{
+   barrier->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+   barrier->pNext = NULL;
+   barrier->srcStageMask = source;
+   barrier->srcAccessMask = read;
+   barrier->dstStageMask = destination;
+   barrier->dstAccessMask = write;
+   barrier->oldLayout = old_layout;
+   barrier->newLayout = layout;
+   barrier->srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+   barrier->dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+   barrier->image = image;
+   barrier->subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+   barrier->subresourceRange.baseMipLevel = 0;
+   barrier->subresourceRange.levelCount = 1;
+   barrier->subresourceRange.baseArrayLayer = 0;
+   barrier->subresourceRange.layerCount = 1;
+}
+static void veht_resource(VkVideoPictureResourceInfoKHR *out,
+      const vulkan_encode_h264_session_t *s, VkImageView view)
+{
+   out->sType = VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR;
+   out->pNext = NULL;
+   out->codedOffset.x = out->codedOffset.y = 0;
+   out->codedExtent.width = s->params.coded_width;
+   out->codedExtent.height = s->params.coded_height;
+   out->baseArrayLayer = 0;
+   out->imageViewBinding = view;
+}
+static int veht_error(vulkan_encode_h264_submit_t *t, VkResult error, bool uncertain)
+{
+   t->error = error;
+   t->poisoned = uncertain;
+   t->gpu_complete = !uncertain;
+   return VULKAN_ENCODE_H264_ERROR;
+}
+int vulkan_encode_h264_submit_start(vulkan_encode_h264_submit_t *t,
+      const vulkan_encode_h264_session_t *s,
+      const vulkan_encode_h264_submit_ops_t *ops,
+      const vulkan_encode_h264_resources_t *r,
+      const vulkan_encode_h264_picture_t *picture,
+      const vulkan_encode_h264_picture_t *previous,
+      unsigned initialized_mask, bool reset)
+{
+   VkResult result;
+   unsigned target, reference, count;
+   bool keyframe, initialized;
+   if (!t)
+      return VULKAN_ENCODE_H264_ERROR;
+   if (t->active)
+      return VULKAN_ENCODE_H264_BUSY;
+   if (!s || !s->device || !s->session || !s->parameters || !r || !ops || !picture ||
+       picture->slot > 1 || initialized_mask > 3 ||
+       !ops->reset_command || !ops->begin || !ops->end || !ops->barrier ||
+       !ops->reset_query || !ops->begin_query || !ops->end_query ||
+       !ops->begin_coding || !ops->control || !ops->encode || !ops->end_coding ||
+       !ops->reset_fence || !ops->submit || !ops->status || !ops->feedback ||
+       !ops->wait ||
+       !r->dpb || !r->mapped || !r->capacity || r->capacity > 64u * 1024u * 1024u ||
+       !s->capabilities.minBitstreamBufferSizeAlignment ||
+       r->capacity % s->capabilities.minBitstreamBufferSizeAlignment ||
+       r->query == UINT32_MAX || !r->queue || !r->command || !r->fence || !r->queries || !r->bitstream ||
+       !r->input || !r->input_view || !r->ready || !r->done || r->ready == r->done ||
+       !r->ready_value || !r->done_value ||
+       !r->dpb->image[0] || !r->dpb->image[1] || !r->dpb->view[0] || !r->dpb->view[1] ||
+       r->dpb->image[0] == r->dpb->image[1] || r->dpb->view[0] == r->dpb->view[1] ||
+       r->input == r->dpb->image[0] || r->input == r->dpb->image[1] ||
+       r->input_view == r->dpb->view[0] || r->input_view == r->dpb->view[1] ||
+       picture->header.pRefLists != &picture->lists ||
+       !picture->header.flags.is_reference ||
+       picture->position > 65535 ||
+       picture->header.frame_num != (picture->position & 15) ||
+       picture->header.PicOrderCnt != (int32_t)(2 * picture->position) ||
+       picture->header.flags.IdrPicFlag != !picture->position ||
+       picture->info.naluSliceEntryCount != 1 ||
+       picture->info.pStdPictureInfo != &picture->header ||
+       picture->info.pNaluSliceEntries != &picture->nalu ||
+       picture->nalu.pStdSliceHeader != &picture->slice ||
+       picture->dpb.pStdReferenceInfo != &picture->reference ||
+       picture->nalu.constantQp < s->codec.minQp || picture->nalu.constantQp > s->codec.maxQp)
+      return VULKAN_ENCODE_H264_ERROR;
+   target = picture->slot;
+   reference = target ^ 1;
+   keyframe = picture->header.flags.IdrPicFlag;
+   if ((!keyframe && (!previous || previous->slot != reference ||
+              previous->dpb.pStdReferenceInfo != &previous->reference ||
+              picture->position != previous->position + 1 ||
+              picture->header.idr_pic_id != previous->header.idr_pic_id ||
+              !(initialized_mask & (1u << reference)) ||
+              picture->lists.RefPicList0[0] != reference)) ||
+         (reset && !keyframe))
+      return VULKAN_ENCODE_H264_ERROR;
+   t->session = s;
+   t->ops = ops;
+   t->resources = r;
+   t->packet = NULL;
+   t->packet_size = 0;
+   t->active = true;
+   t->gpu_complete = t->packet_ready = t->poisoned = false;
+   t->error = VK_SUCCESS;
+   t->completion_status = 0;
+   result = ops->reset_command(r->command, 0);
+   if (result != VK_SUCCESS)
+      return veht_error(t, result, false);
+   t->command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+   t->command.pNext = NULL;
+   t->command.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+   t->command.pInheritanceInfo = NULL;
+   result = ops->begin(r->command, &t->command);
+   if (result != VK_SUCCESS)
+      return veht_error(t, result, false);
+   veht_image(&t->images[0], r->input, VK_IMAGE_LAYOUT_GENERAL,
+         VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR, VK_PIPELINE_STAGE_2_NONE, 0,
+         VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR);
+   initialized = !!(initialized_mask & (1u << target));
+   veht_image(&t->images[1], r->dpb->image[target], initialized ?
+         VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR : VK_IMAGE_LAYOUT_UNDEFINED,
+         VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR,
+         initialized ? VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR : VK_PIPELINE_STAGE_2_NONE,
+         initialized ? VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR : 0,
+         VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR);
+   count = 2;
+   if (!keyframe)
+   {
+      veht_image(&t->images[2], r->dpb->image[reference],
+            VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR, VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR,
+            VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
+            VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR, VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR);
+      count++;
+   }
+   t->buffer.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+   t->buffer.pNext = NULL;
+   t->buffer.srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+   t->buffer.srcAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+   t->buffer.dstStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR;
+   t->buffer.dstAccessMask = VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR;
+   t->buffer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+   t->buffer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+   t->buffer.buffer = r->bitstream;
+   t->buffer.offset = 0;
+   t->buffer.size = r->capacity;
+   t->dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+   t->dependency.pNext = NULL;
+   t->dependency.dependencyFlags = 0;
+   t->dependency.memoryBarrierCount = 0;
+   t->dependency.pMemoryBarriers = NULL;
+   t->dependency.bufferMemoryBarrierCount = 1;
+   t->dependency.pBufferMemoryBarriers = &t->buffer;
+   t->dependency.imageMemoryBarrierCount = count;
+   t->dependency.pImageMemoryBarriers = t->images;
+   ops->barrier(r->command, &t->dependency);
+   ops->reset_query(r->command, r->queries, r->query, 1);
+   veht_resource(&t->encode.srcPictureResource, s, r->input_view);
+   veht_resource(&t->dpb[target], s, r->dpb->view[target]);
+   t->bound[0].sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR;
+   t->bound[0].pNext = &picture->dpb;
+   t->bound[0].slotIndex = -1;
+   t->bound[0].pPictureResource = &t->dpb[target];
+   if (!keyframe)
+   {
+      veht_resource(&t->dpb[reference], s, r->dpb->view[reference]);
+      t->bound[1].sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR;
+      t->bound[1].pNext = &previous->dpb;
+      t->bound[1].slotIndex = (int32_t)reference;
+      t->bound[1].pPictureResource = &t->dpb[reference];
+   }
+   t->rate.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR;
+   t->rate.pNext = reset ? NULL : &picture->remaining;
+   t->rate.flags = 0;
+   t->rate.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR;
+   t->rate.layerCount = 0;
+   t->rate.pLayers = NULL;
+   t->rate.virtualBufferSizeInMs = t->rate.initialVirtualBufferSizeInMs = 0;
+   t->begin.sType = VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR;
+   t->begin.pNext = reset ? (const void*)&picture->remaining : (const void*)&t->rate;
+   t->begin.flags = 0;
+   t->begin.videoSession = s->session;
+   t->begin.videoSessionParameters = s->parameters;
+   t->begin.referenceSlotCount = keyframe ? 1 : 2;
+   t->begin.pReferenceSlots = t->bound;
+   ops->begin_coding(r->command, &t->begin);
+   if (reset)
+   {
+      t->control.sType = VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR;
+      t->control.pNext = &t->rate;
+      t->control.flags = VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR |
+            VK_VIDEO_CODING_CONTROL_ENCODE_RATE_CONTROL_BIT_KHR;
+      ops->control(r->command, &t->control);
+   }
+   t->bound[0].slotIndex = (int32_t)target;
+   t->encode.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR;
+   t->encode.pNext = &picture->info;
+   t->encode.flags = 0;
+   t->encode.dstBuffer = r->bitstream;
+   t->encode.dstBufferOffset = 0;
+   t->encode.dstBufferRange = r->capacity;
+   t->encode.pSetupReferenceSlot = &t->bound[0];
+   t->encode.referenceSlotCount = keyframe ? 0 : 1;
+   t->encode.pReferenceSlots = keyframe ? NULL : &t->bound[1];
+   t->encode.precedingExternallyEncodedBytes = 0;
+   ops->begin_query(r->command, r->queries, r->query, 0);
+   ops->encode(r->command, &t->encode);
+   ops->end_query(r->command, r->queries, r->query);
+   t->end.sType = VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR;
+   t->end.pNext = NULL;
+   t->end.flags = 0;
+   ops->end_coding(r->command, &t->end);
+   veht_image(&t->images[0], r->input, VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR,
+         VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
+         VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR, VK_PIPELINE_STAGE_2_NONE, 0);
+   t->buffer.srcStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR;
+   t->buffer.srcAccessMask = VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR;
+   t->buffer.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+   t->buffer.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+   t->dependency.imageMemoryBarrierCount = 1;
+   ops->barrier(r->command, &t->dependency);
+   result = ops->end(r->command);
+   if (result != VK_SUCCESS)
+      return veht_error(t, result, false);
+   result = ops->reset_fence(s->device, 1, &r->fence);
+   if (result != VK_SUCCESS)
+      return veht_error(t, result, false);
+   t->timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+   t->timeline.pNext = NULL;
+   t->timeline.waitSemaphoreValueCount = 1;
+   t->timeline.pWaitSemaphoreValues = &r->ready_value;
+   t->timeline.signalSemaphoreValueCount = 1;
+   t->timeline.pSignalSemaphoreValues = &r->done_value;
+   t->wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+   t->submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+   t->submit.pNext = &t->timeline;
+   t->submit.waitSemaphoreCount = 1;
+   t->submit.pWaitSemaphores = &r->ready;
+   t->submit.pWaitDstStageMask = &t->wait_stage;
+   t->submit.commandBufferCount = 1;
+   t->submit.pCommandBuffers = &r->command;
+   t->submit.signalSemaphoreCount = 1;
+   t->submit.pSignalSemaphores = &r->done;
+   result = ops->submit(r->queue, 1, &t->submit, r->fence);
+   if (result != VK_SUCCESS)
+   {
+      /* Queue OOM leaves submitted resources untouched. */
+      bool uncertain = result != VK_ERROR_OUT_OF_HOST_MEMORY &&
+            result != VK_ERROR_OUT_OF_DEVICE_MEMORY;
+      return veht_error(t, result, uncertain);
+   }
+   return VULKAN_ENCODE_H264_OK;
+}
+int vulkan_encode_h264_submit_poll(vulkan_encode_h264_submit_t *t,
+      const void **data, size_t *size)
+{
+   uint32_t feedback[3];
+   VkResult result;
+   if (!t || !data || !size)
+      return VULKAN_ENCODE_H264_ERROR;
+   *data = NULL;
+   *size = 0;
+   if (!t->active || (t->error != VK_SUCCESS && !t->poisoned))
+      return VULKAN_ENCODE_H264_ERROR;
+   if (!t->gpu_complete)
+   {
+      result = t->ops->status(t->session->device, t->resources->fence);
+      if (result == VK_NOT_READY)
+         return t->error == VK_SUCCESS ? VULKAN_ENCODE_H264_BUSY : VULKAN_ENCODE_H264_ERROR;
+      if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+         return veht_error(t, result, true);
+      t->gpu_complete = true;
+      t->poisoned = false;
+      if (result == VK_ERROR_DEVICE_LOST)
+         return veht_error(t, result, false);
+      if (t->error != VK_SUCCESS)
+         return VULKAN_ENCODE_H264_ERROR;
+   }
+   if (!t->packet_ready)
+   {
+      result = t->ops->feedback(t->session->device, t->resources->queries,
+            t->resources->query, 1, sizeof(feedback), feedback, sizeof(feedback),
+            VK_QUERY_RESULT_WITH_STATUS_BIT_KHR);
+      if (result == VK_NOT_READY)
+         return VULKAN_ENCODE_H264_BUSY;
+      if (result != VK_SUCCESS)
+         return veht_error(t, result, false);
+      t->completion_status = (int32_t)feedback[2];
+      if (!t->completion_status)
+         return VULKAN_ENCODE_H264_BUSY;
+      if (t->completion_status < 0 || !feedback[1] ||
+          feedback[0] > t->resources->capacity ||
+          feedback[1] > t->resources->capacity - feedback[0])
+         return veht_error(t, VK_ERROR_UNKNOWN, false);
+      t->packet = (const uint8_t*)t->resources->mapped + feedback[0];
+      t->packet_size = feedback[1];
+      t->packet_ready = true;
+   }
+   *data = t->packet;
+   *size = t->packet_size;
+   return VULKAN_ENCODE_H264_OK;
+}
+bool vulkan_encode_h264_submit_retire(vulkan_encode_h264_submit_t *t)
+{
+   if (!t || (t->active && (!t->gpu_complete || t->poisoned)))
+      return false;
+   t->active = t->packet_ready = false;
+   t->session = NULL;
+   t->ops = NULL;
+   t->resources = NULL;
+   t->packet = NULL;
+   t->packet_size = 0;
+   return true;
+}
+
+bool vulkan_encode_h264_submit_wait(const vulkan_encode_h264_submit_t *t,
+      uint64_t timeout_ns)
+{
+   if (!t || !t->active || t->gpu_complete)
+      return false;
+   t->ops->wait(t->session->device, 1, &t->resources->fence, VK_TRUE, timeout_ns);
+   return true;
+}
+#endif
+
+#if !defined(VULKAN_ENCODE_H264_ONLY) || defined(VULKAN_ENCODE_H264_WITH_ENCODER)
 
 vulkan_encode_h264_t *vulkan_encode_h264_open(
       const vulkan_encode_h264_open_t *c, const vulkan_encode_h264_ops_t *ops)
@@ -240,3 +877,4 @@ bool vulkan_encode_h264_free(vulkan_encode_h264_t *e)
    free(e);
    return true;
 }
+#endif
