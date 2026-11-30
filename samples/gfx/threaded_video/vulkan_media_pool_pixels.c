@@ -7,7 +7,10 @@
 #include <string.h>
 #include <boolean.h>
 #include <formats/image_yuv_blit.h>
-#include "gfx/common/vulkan_android_pipeline.c"
+#define VULKAN_ANDROID_ONLY
+#define VULKAN_ANDROID_WITH_PIPELINE
+#include "gfx/common/vulkan_android.c"
+#undef VULKAN_ANDROID_WITH_PIPELINE
 #include <queues/mpsc_stack.h>
 #include "gfx/video_defines.h"
 #define VK_PLANAR_ATLAS_SLOTS 4

@@ -35,7 +35,8 @@ export = [common / name for name in ("mediacodec_frame_export.c", "mediacodec_co
           "android_frame.c", "android_image_queue.c")]
 threads = [root / "libretro-common" / name for name in ("rthreads/rthreads.c",
            "rthreads/retro_eventcount.c", "time/rtime.c")]
-backends = [common / ("mediacodec_" + codec + "_backend.c") for codec in ("hevc", "vp9", "av1")]
+backends = [common / "mediacodec_hevc.c", "-DMEDIACODEC_HEVC_ONLY", "-DMEDIACODEC_HEVC_WITH_BACKEND"]
+backends += [common / ("mediacodec_" + codec + "_backend.c") for codec in ("vp9", "av1")]
 cases = [
     ("backend_nothreads_test", "backend_disabled_test.c", backends, []),
     ("backend_volatile_test", "backend_disabled_test.c", backends,
@@ -50,8 +51,12 @@ cases = [
     ("color_refine_test", "color_refine_test.c", [], []),
 ]
 for codec in ("hevc", "vp9", "av1"):
-    sources = [common / ("mediacodec_" + codec + "_decoder.c"), common / "android_image_queue.c"]
-    sources += [common / ("mediacodec_hevc_packet.c" if codec == "hevc" else "mediacodec_color.c")]
+    if codec == "hevc":
+        sources = [common / "mediacodec_hevc.c", "-DMEDIACODEC_HEVC_ONLY",
+                   "-DMEDIACODEC_HEVC_WITH_DECODER", common / "android_image_queue.c"]
+    else:
+        sources = [common / ("mediacodec_" + codec + "_decoder.c"), common / "android_image_queue.c",
+                   common / "mediacodec_color.c"]
     cases.append((codec + "_decoder_test", codec + "_decoder_test.c", sources, ["-DHAVE_THREADS"]))
     extra = ["-DHAVE_THREADS", "-pthread"] + (["-lwinmm"] if os.name == "nt" else [])
     cases.append((codec + "_backend_test", codec + "_backend_test.c", export + threads, extra))

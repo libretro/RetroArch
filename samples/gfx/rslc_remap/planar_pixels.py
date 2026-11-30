@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory(prefix="slang-planar-") as directory:
         "-I" + str(root / "libretro-common/include"), "-I" + str(root / "gfx/include")]
     args += shlex.split(os.environ.get("CFLAGS", ""))
     args += [str(Path(__file__).with_suffix(".c")),
-             str(root / "gfx/common/vulkan_android_pipeline.c"),
+             str(root / "gfx/common/vulkan_android.c"),
+             "-DVULKAN_ANDROID_ONLY", "-DVULKAN_ANDROID_WITH_PIPELINE",
              str(root / "libretro-common/formats/image/image_yuv_blit.c")]
     args += [str(root / "libretro-common/gfx/shaders" / name) for name in (
         "rslc_front.c", "rslc_ir.c", "rslc_emit.c", "rslc_dxbc.c")]

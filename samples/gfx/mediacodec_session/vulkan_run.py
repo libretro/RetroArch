@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory(prefix="android-vulkan-") as directory:
         binary = Path(directory) / (name + (".exe" if os.name == "nt" else ""))
         source = "pipeline" if unit == "rgb_gpu" else unit
         command = compiler + flags + shader_flags + [str(here / (name + ".c")),
-            str(root / "gfx/common" / ("vulkan_android_" + source + ".c")), "-o", str(binary)]
+            str(root / "gfx/common/vulkan_android.c"), "-DVULKAN_ANDROID_ONLY",
+            "-DVULKAN_ANDROID_WITH_" + source.upper(), "-o", str(binary)]
         if args.gpu:
             command += ["-lvulkan-1" if os.name == "nt" else "-lvulkan", "-lm"]
         print("+", shlex.join(command), flush=True)

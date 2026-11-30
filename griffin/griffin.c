@@ -405,16 +405,10 @@ VIDEO CONTEXT
 #if defined(ANDROID) \
       && (defined(HAVE_RMP4) || defined(HAVE_RVP9) || defined(HAVE_RAV1) \
             || defined(HAVE_RECORD_MEDIACODEC))
-#include "../gfx/common/vulkan_android_device.c"
+#include "../gfx/common/vulkan_android.c"
 #include "../gfx/common/android_image_queue.c"
 #include "../gfx/common/android_frame.c"
-#include "../gfx/common/vulkan_android_image.c"
-#include "../gfx/common/vulkan_android_sync.c"
-#include "../gfx/common/vulkan_android_pipeline.c"
-#include "../gfx/common/vulkan_android_submit.c"
 #include "../gfx/common/vulkan_android_queue.c"
-#include "../gfx/common/vulkan_android_cache_entry.c"
-#include "../gfx/common/vulkan_android_cache.c"
 #ifdef HAVE_THREADS
 #include "../gfx/common/mediacodec_inventory.c"
 #include "../gfx/common/android_image_ndk.c"
@@ -422,9 +416,7 @@ VIDEO CONTEXT
 #include "../gfx/common/mediacodec_color.c"
 #include "../gfx/common/mediacodec_frame_export.c"
 #ifdef HAVE_RMP4
-#include "../gfx/common/mediacodec_hevc_packet.c"
-#include "../gfx/common/mediacodec_hevc_decoder.c"
-#include "../gfx/common/mediacodec_hevc_backend.c"
+#include "../gfx/common/mediacodec_hevc.c"
 #endif
 #ifdef HAVE_RVP9
 #include "../gfx/common/mediacodec_vp9_decoder.c"

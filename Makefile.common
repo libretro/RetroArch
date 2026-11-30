@@ -1912,16 +1912,10 @@ ifeq ($(HAVE_VULKAN), 1)
 
    ifneq ($(filter 1,$(HAVE_RMP4) $(HAVE_RVP9) $(HAVE_RAV1) $(HAVE_RECORD_MEDIACODEC)),)
       ifeq ($(ANDROID), 1)
-         OBJ += gfx/common/vulkan_android_device.o \
+         OBJ += gfx/common/vulkan_android.o \
                 gfx/common/android_image_queue.o \
                 gfx/common/android_frame.o \
-                gfx/common/vulkan_android_image.o \
-                gfx/common/vulkan_android_sync.o \
-                gfx/common/vulkan_android_pipeline.o \
-                gfx/common/vulkan_android_submit.o \
-                gfx/common/vulkan_android_queue.o \
-                gfx/common/vulkan_android_cache_entry.o \
-                gfx/common/vulkan_android_cache.o
+                gfx/common/vulkan_android_queue.o
          ifeq ($(HAVE_THREADS), 1)
             OBJ += gfx/common/mediacodec_inventory.o \
                    gfx/common/android_image_ndk.o \
@@ -1929,9 +1923,7 @@ ifeq ($(HAVE_VULKAN), 1)
                    gfx/common/mediacodec_color.o \
                    gfx/common/mediacodec_frame_export.o
             ifeq ($(HAVE_RMP4), 1)
-               OBJ += gfx/common/mediacodec_hevc_packet.o \
-                      gfx/common/mediacodec_hevc_decoder.o \
-                      gfx/common/mediacodec_hevc_backend.o
+               OBJ += gfx/common/mediacodec_hevc.o
             endif
             ifeq ($(HAVE_RVP9), 1)
                OBJ += gfx/common/mediacodec_vp9_decoder.o \
