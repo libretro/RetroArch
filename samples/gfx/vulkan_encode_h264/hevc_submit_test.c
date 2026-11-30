@@ -2,7 +2,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../../../gfx/common/vulkan_encode_hevc_submit.h"
-#include "../../../gfx/common/vulkan_encode_hevc_submit.c"
+#define VULKAN_ENCODE_HEVC_ONLY
+#define VULKAN_ENCODE_HEVC_WITH_SUBMIT
+#include "../../../gfx/common/vulkan_encode_hevc.c"
+#undef VULKAN_ENCODE_HEVC_WITH_SUBMIT
 #define HANDLE(type,n) ((type)(uintptr_t)(n))
 static vulkan_encode_hevc_session_t session;
 static vulkan_encode_hevc_resources_t resources;

@@ -53,7 +53,10 @@ static bool stream_session_headers(vulkan_encode_hevc_t *encoder,
 }
 /* Observe the real session encoder's cold headers, not a separate seed. */
 #define vulkan_encode_hevc_headers stream_session_headers
-#include "../../../record/record_gpu_session_vulkan_hevc.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_HEVC_SESSION
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_HEVC_SESSION
 #undef vulkan_encode_hevc_headers
 
 struct native_stream_fixture

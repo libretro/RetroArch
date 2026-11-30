@@ -5,7 +5,10 @@ static record_gpu_session_vulkan_t *test_hevc_session_new(bool audio);
 #define main h264_shared_session_contracts
 #include "vulkan_session_test.c"
 #undef main
-#include "../../../record/record_gpu_session_vulkan_hevc.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_HEVC_SESSION
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_HEVC_SESSION
 static unsigned hevc_opens, hevc_drains, hevc_frees;
 static unsigned test_depth = 8, test_color = VULKAN_ENCODE_HEVC_BT709;
 static bool test_full;

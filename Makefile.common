@@ -3497,9 +3497,7 @@ ifeq ($(HAVE_RECORD_VULKAN), 1)
    DEFINES += -DHAVE_RECORD_VULKAN
    VULKAN_RECORD_OBJ := record/drivers/record_vulkan.o \
       gfx/common/vulkan_encode_h264.o gfx/common/vulkan_encode_pool.o \
-      gfx/common/vulkan_encode_hevc.o gfx/common/vulkan_encode_hevc_session.o \
-      gfx/common/vulkan_encode_hevc_submit.o record/record_gpu_dispatch_vulkan_hevc.o \
-      record/record_gpu_session_vulkan_hevc.o record/record_gpu_worker_vulkan_hevc.o \
+      gfx/common/vulkan_encode_hevc.o \
       gfx/common/vulkan_encode_capture.o gfx/common/vulkan_encode_capture_shader.o \
       record/record_gpu_vulkan.o record/record_gpu_queue.o \
       record/record_mux_mp4.o record/record_file_posix.o record/record_mediacodec_file.o

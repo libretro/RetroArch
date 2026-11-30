@@ -84,15 +84,16 @@ clean:
 	rm -f session_threadless session_threadless.exe session_test session_test.exe output_test output_test.exe thread_test thread_test.exe pipeline_file pipeline_file.exe vulkan_file_test vulkan_file_test.exe vulkan_output_test vulkan_output_test.exe vulkan_thread_test vulkan_thread_test.exe vulkan_native_file_test vulkan_native_file_test.exe
 .PHONY: all check clean
 
-HEVC_SESSION_SOURCES := vulkan_hevc_session_test.c $(filter-out vulkan_session_test.c,$(VULKAN_SESSION_SOURCES)) $(RA)/record/record_gpu_worker_vulkan_hevc.c
-vulkan_hevc_session_test$(EXE): $(HEVC_SESSION_SOURCES) vulkan_session_test.c $(VULKAN_SESSION) $(VULKAN_HEADERS) $(VULKAN_OUTPUT) $(VULKAN_COMMON) $(RA)/record/record_gpu_session_vulkan_hevc.c $(RA)/record/record_gpu_session_vulkan_hevc.h
-	$(CC) $(CFLAGS) $(VULKAN_CFLAGS) -UHAVE_THREADS $(VK_LINK_SESSION) $(HEVC_SESSION_SOURCES) -o $@ $(LDFLAGS) -lm
+VK_LINK_HEVC_SESSION := $(VK_LINK_SESSION) -DRECORD_GPU_VULKAN_LINK_HEVC_WORKER
+HEVC_SESSION_SOURCES := vulkan_hevc_session_test.c $(filter-out vulkan_session_test.c,$(VULKAN_SESSION_SOURCES))
+vulkan_hevc_session_test$(EXE): $(HEVC_SESSION_SOURCES) vulkan_session_test.c $(VULKAN_SESSION) $(VULKAN_HEADERS) $(VULKAN_OUTPUT) $(VULKAN_COMMON) $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_session_vulkan_hevc.h
+	$(CC) $(CFLAGS) $(VULKAN_CFLAGS) -UHAVE_THREADS $(VK_LINK_HEVC_SESSION) $(HEVC_SESSION_SOURCES) -o $@ $(LDFLAGS) -lm
 
-vulkan_hevc_session_thread_test$(EXE): $(HEVC_SESSION_SOURCES) vulkan_session_test.c $(VULKAN_SESSION) $(VULKAN_HEADERS) $(VULKAN_OUTPUT) $(VULKAN_COMMON) $(RA)/record/record_gpu_session_vulkan_hevc.c $(RA)/record/record_gpu_session_vulkan_hevc.h
-	$(CC) $(CFLAGS) $(VULKAN_CFLAGS) -DHAVE_THREADS -D_POSIX_C_SOURCE=200809L $(if $(filter .exe,$(EXE)),,-pthread) $(VK_LINK_SESSION) $(HEVC_SESSION_SOURCES) -o $@ $(LDFLAGS) -lm
+vulkan_hevc_session_thread_test$(EXE): $(HEVC_SESSION_SOURCES) vulkan_session_test.c $(VULKAN_SESSION) $(VULKAN_HEADERS) $(VULKAN_OUTPUT) $(VULKAN_COMMON) $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_session_vulkan_hevc.h
+	$(CC) $(CFLAGS) $(VULKAN_CFLAGS) -DHAVE_THREADS -D_POSIX_C_SOURCE=200809L $(if $(filter .exe,$(EXE)),,-pthread) $(VK_LINK_HEVC_SESSION) $(HEVC_SESSION_SOURCES) -o $@ $(LDFLAGS) -lm
 all: vulkan_hevc_session_test$(EXE) vulkan_hevc_session_thread_test$(EXE)
 
-HEVC_DISPATCH_HEADERS := $(RA)/record/record_gpu_dispatch_vulkan_backend.h $(RA)/record/record_gpu_dispatch_vulkan_hevc.h $(RA)/record/record_gpu_dispatch_vulkan_hevc.c
+HEVC_DISPATCH_HEADERS := $(RA)/record/record_gpu_dispatch_vulkan_backend.h $(RA)/record/record_gpu_dispatch_vulkan_hevc.h $(RA)/record/record_gpu_vulkan.c
 vulkan_hevc_dispatch_factory_test$(EXE): vulkan_hevc_dispatch_factory_test.c $(HEVC_DISPATCH_HEADERS)
 	$(CC) $(CFLAGS) $(VULKAN_CFLAGS) $< -o $@ $(LDFLAGS)
 vulkan_hevc_dispatch_threadless_test$(EXE): vulkan_hevc_dispatch_threadless_test.c $(VULKAN_DISPATCH) $(HEVC_DISPATCH_HEADERS)

@@ -2,7 +2,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../../record/record_gpu_dispatch_vulkan_hevc.c"
+#define RECORD_GPU_VULKAN_ONLY
+#define RECORD_GPU_VULKAN_WITH_HEVC_DISPATCH
+#include "../../../record/record_gpu_vulkan.c"
+#undef RECORD_GPU_VULKAN_WITH_HEVC_DISPATCH
 static record_gpu_dispatch_vulkan_config_t copied;
 static record_gpu_dispatch_vulkan_start_t worker_start;
 static unsigned phase, queries, opened, expected_depth, expected_ctb;

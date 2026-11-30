@@ -89,6 +89,9 @@ if not args.binary:
         flags += ['-Wno-c99-extensions']
     if os.name == 'nt':
         flags += ['-DRECORD_FILE_POSIX_TEST', '-DRECORD_MEDIACODEC_FILE_TEST']
+    # record_gpu_vulkan.c without its HEVC pieces: this test is H.264 only.
+    flags += ['-DRECORD_GPU_VULKAN_ONLY'] + ['-DRECORD_GPU_VULKAN_WITH_' + piece
+        for piece in ('WORKER', 'OUTPUT', 'SESSION', 'DISPATCH', 'RENDERER')]
     sources = ['samples/gfx/vulkan_encode_h264/native_test.c', 'gfx/common/vulkan_encode_h264.c',
                'gfx/common/vulkan_encode_pool.c', 'gfx/common/vulkan_encode_capture.c',
                'gfx/common/vulkan_encode_capture_shader.c', 'libretro-common/gfx/shaders/rslc_front.c',

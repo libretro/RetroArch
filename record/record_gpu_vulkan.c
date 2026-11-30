@@ -25,6 +25,18 @@
 #if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_RENDERER)
 #include "record_gpu_renderer_vulkan.h"
 #endif
+#if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_HEVC_WORKER)
+#include "record_gpu_worker_vulkan_hevc.h"
+#endif
+#if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_HEVC_SESSION)
+#include "record_gpu_session_vulkan_hevc.h"
+#include "record_gpu_session_vulkan_backend.h"
+#include "record_gpu_worker_vulkan_hevc.h"
+#endif
+#if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_HEVC_DISPATCH)
+#include "record_gpu_dispatch_vulkan_hevc.h"
+#include "record_gpu_dispatch_vulkan_backend.h"
+#endif
 #if (!defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_OUTPUT)) \
       && defined(HAVE_MF_AUDIO) && defined(HAVE_RTMP) && defined(HAVE_RFLV)
 #define RECORD_VULKAN_OUTPUT_STREAM
@@ -50,7 +62,7 @@
 /* Every piece builds by default. The tests build a piece at a time
  * around fakes of the others: define RECORD_GPU_VULKAN_ONLY and a
  * RECORD_GPU_VULKAN_WITH_<piece> per piece wanted, of WORKER, OUTPUT,
- * SESSION, DISPATCH, RENDERER. */
+ * SESSION, DISPATCH, RENDERER, HEVC_WORKER, HEVC_SESSION, HEVC_DISPATCH. */
 
 #if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_WORKER)
 struct record_gpu_worker_vulkan
@@ -2137,5 +2149,184 @@ bool record_gpu_renderer_vulkan_free(record_gpu_renderer_vulkan_t *r)
       return false;
    free(r);
    return true;
+}
+#endif
+
+#if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_HEVC_WORKER)
+static int rvgw_hevc_submit(void *encoder, unsigned slot, uint64_t timestamp,
+      uint64_t duration, uint64_t ready, bool keyframe)
+{
+   return vulkan_encode_hevc_submit((vulkan_encode_hevc_t*)encoder, slot,
+         timestamp, duration, ready, keyframe);
+}
+
+static int rvgw_hevc_poll(void *encoder, vulkan_encode_packet_t *packet)
+{
+   return vulkan_encode_hevc_poll((vulkan_encode_hevc_t*)encoder, packet);
+}
+
+static bool rvgw_hevc_release(void *encoder)
+{
+   return vulkan_encode_hevc_release((vulkan_encode_hevc_t*)encoder);
+}
+
+static int rvgw_hevc_finish(void *encoder)
+{
+   return vulkan_encode_hevc_finish((vulkan_encode_hevc_t*)encoder);
+}
+
+static bool rvgw_hevc_wait(void *encoder, uint64_t timeout_ns)
+{
+   return vulkan_encode_hevc_wait((vulkan_encode_hevc_t*)encoder, timeout_ns);
+}
+
+record_gpu_worker_vulkan_t *record_gpu_worker_vulkan_new_hevc(
+      record_gpu_queue_t *queue, vulkan_encode_hevc_t *encoder)
+{
+   static const record_gpu_worker_vulkan_encoder_ops_t ops = {
+      rvgw_hevc_submit, rvgw_hevc_poll, rvgw_hevc_release, rvgw_hevc_finish,
+      rvgw_hevc_wait
+   };
+   return record_gpu_worker_vulkan_new_encoder(queue, encoder, &ops);
+}
+#endif
+
+#if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_HEVC_SESSION)
+static bool record_vulkan_hevc_drain(void *encoder)
+{
+   return vulkan_encode_hevc_drain((vulkan_encode_hevc_t*)encoder);
+}
+
+static bool record_vulkan_hevc_free(void *encoder)
+{
+   return vulkan_encode_hevc_free((vulkan_encode_hevc_t*)encoder);
+}
+
+record_gpu_session_vulkan_t *record_gpu_session_vulkan_new_hevc(
+      const vulkan_encode_hevc_open_t *config,
+      const vulkan_encode_hevc_ops_t *ops,
+      const record_gpu_output_vulkan_config_t *output, const char *path)
+{
+   static const record_gpu_session_vulkan_backend_t backend = {
+      record_vulkan_hevc_drain, record_vulkan_hevc_free
+   };
+   record_gpu_session_vulkan_t *s;
+   vulkan_encode_hevc_t *encoder = NULL;
+   record_gpu_worker_vulkan_t *worker = NULL;
+   record_gpu_output_vulkan_config_t mux;
+   void *headers;
+   size_t size = 0;
+   if (!config || !ops || (unsigned)config->session.video.color > VULKAN_ENCODE_HEVC_HLG)
+      return NULL;
+   s = record_gpu_session_vulkan_allocate(config->slots, output, path);
+   if (!s)
+      return NULL;
+   mux = *output;
+   headers = malloc(65536);
+   if (headers)
+   {
+      encoder = vulkan_encode_hevc_open(config, ops);
+      if (encoder && vulkan_encode_hevc_headers(encoder, headers, 65536, &size))
+      {
+         static const unsigned colors[4][3] = {
+            {2, 2, 2}, {1, 1, 1}, {9, 16, 9}, {9, 18, 9}
+         };
+         unsigned color = (unsigned)config->session.video.color;
+         worker = record_gpu_worker_vulkan_new_hevc(
+               record_gpu_session_vulkan_queue(s), encoder);
+         mux.video.headers = headers;
+         mux.video.headers_size = size;
+         mux.video.codec = RECORD_MP4_HEVC;
+         mux.video.bit_depth = config->session.video.bit_depth;
+         mux.video.width = config->session.video.width;
+         mux.video.height = config->session.video.height;
+         mux.video.timescale = config->session.video.fps_num;
+         mux.video.color_primaries = colors[color][0];
+         mux.video.transfer_characteristics = colors[color][1];
+         mux.video.matrix_coefficients = colors[color][2];
+         mux.video.full_range = config->session.video.full_range;
+      }
+   }
+   record_gpu_session_vulkan_start(s, encoder, &backend,
+         encoder ? vulkan_encode_hevc_pool(encoder) : NULL,
+         worker, &mux, path);
+   free(headers);
+   return s;
+}
+#endif
+
+#if !defined(RECORD_GPU_VULKAN_ONLY) || defined(RECORD_GPU_VULKAN_WITH_HEVC_DISPATCH)
+static record_gpu_session_vulkan_t *record_vkd_hevc_start(
+      const record_gpu_dispatch_vulkan_config_t *config,
+      const record_gpu_output_vulkan_config_t *output, const char *path)
+{
+   vulkan_encode_hevc_open_t encoder = config->hevc.encoder;
+   if (!encoder.session.video.ctb_size)
+   {
+      VkVideoProfileInfoKHR profile;
+      VkVideoEncodeH265ProfileInfoKHR codec;
+      VkVideoCapabilitiesKHR capabilities;
+      VkVideoEncodeCapabilitiesKHR encode;
+      VkVideoEncodeH265CapabilitiesKHR hevc;
+      if (!config->hevc.ops.session.capabilities)
+         return NULL;
+      memset(&profile, 0, sizeof(profile));
+      memset(&codec, 0, sizeof(codec));
+      memset(&capabilities, 0, sizeof(capabilities));
+      memset(&encode, 0, sizeof(encode));
+      memset(&hevc, 0, sizeof(hevc));
+      profile.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR;
+      profile.pNext = &codec;
+      profile.videoCodecOperation = VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR;
+      profile.chromaSubsampling = VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR;
+      profile.lumaBitDepth = profile.chromaBitDepth = encoder.session.video.bit_depth == 10
+         ? VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR : VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
+      codec.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR;
+      codec.stdProfileIdc = encoder.session.video.bit_depth == 10
+         ? STD_VIDEO_H265_PROFILE_IDC_MAIN_10 : STD_VIDEO_H265_PROFILE_IDC_MAIN;
+      capabilities.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR;
+      capabilities.pNext = &encode;
+      encode.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR;
+      encode.pNext = &hevc;
+      hevc.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_CAPABILITIES_KHR;
+      if (config->hevc.ops.session.capabilities(encoder.session.physical,
+               &profile, &capabilities) != VK_SUCCESS)
+         return NULL;
+      encoder.session.video.ctb_size = (hevc.ctbSizes & VK_VIDEO_ENCODE_H265_CTB_SIZE_64_BIT_KHR) ? 64
+         : (hevc.ctbSizes & VK_VIDEO_ENCODE_H265_CTB_SIZE_32_BIT_KHR) ? 32
+         : (hevc.ctbSizes & VK_VIDEO_ENCODE_H265_CTB_SIZE_16_BIT_KHR) ? 16 : 0;
+      if (!encoder.session.video.ctb_size)
+         return NULL;
+   }
+   return record_gpu_session_vulkan_new_hevc(&encoder, &config->hevc.ops, output, path);
+}
+record_gpu_dispatch_vulkan_t *record_gpu_dispatch_vulkan_new_hevc(
+      const vulkan_encode_hevc_open_t *encoder,
+      const vulkan_encode_hevc_ops_t *ops,
+      const record_gpu_output_vulkan_config_t *output, const char *path,
+      const vulkan_encode_capture_ops_t *capture_ops)
+{
+   record_gpu_dispatch_vulkan_config_t config;
+   if (!encoder || !ops)
+      return NULL;
+   config.hevc.encoder = *encoder;
+   config.hevc.ops = *ops;
+   return record_gpu_dispatch_vulkan_new_backend(&config, record_vkd_hevc_start,
+         output, path, capture_ops);
+}
+
+record_gpu_dispatch_vulkan_t *record_gpu_dispatch_vulkan_new_hevc_stream(
+      const vulkan_encode_hevc_open_t *encoder,
+      const vulkan_encode_hevc_ops_t *ops,
+      const record_gpu_output_vulkan_config_t *output, const char *url,
+      const vulkan_encode_capture_ops_t *capture_ops, bool legacy)
+{
+   record_gpu_dispatch_vulkan_config_t config;
+   if (!encoder || !ops || !output || output->video.codec != RECORD_MP4_HEVC)
+      return NULL;
+   config.hevc.encoder = *encoder;
+   config.hevc.ops = *ops;
+   return record_gpu_dispatch_vulkan_new_backend_stream(&config, record_vkd_hevc_start,
+         output, url, capture_ops, legacy);
 }
 #endif
