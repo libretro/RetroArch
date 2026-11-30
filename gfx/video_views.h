@@ -229,7 +229,9 @@ typedef struct video_views_map
    unsigned unshaded;      /* drawn without a shader: None, or a file that cannot run */
    /* The frontend's, set per frame by video_screen_shaders_frame();
     * validation leaves them 0. own_preset and own_gen are by slot: a
-    * screen's slot is VIDEO_VIEWS_NIBBLE(own_slot, s). */
+    * screen's slot is VIDEO_VIEWS_NIBBLE(own_slot, s). An own_gen with
+    * a NULL own_preset is a retired generation to release, never to
+    * build. */
    unsigned own;           /* a file of its own, running */
    uint32_t own_slot;      /* 4 bits a screen: its file's slot */
    const struct video_shader *own_preset[RETRO_VIDEO_SCREENS_MAX]; /* lent; NULL unused */

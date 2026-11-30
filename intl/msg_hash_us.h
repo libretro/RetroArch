@@ -35667,6 +35667,10 @@ MSG_HASH(
    MSG_OPENXR_EDIT_TAG_MENU,
    "Menu"
    )
+MSG_HASH(
+   MSG_VIDEO_SCREEN_SHADER_FAILED,
+   "Screen %u's shader could not be loaded; shown without one"
+   )
 
 
 /* Lakka */

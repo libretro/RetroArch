@@ -1749,6 +1749,8 @@ typedef struct video_driver
    /* Draws image screens on every output it has, or reports
     * GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK there. */
    bool views_images;
+   /* 1u << RARCH_SHADER_ type bits it runs a screen's own preset in */
+   unsigned screen_presets;
 } video_driver_t;
 
 #ifdef HAVE_OPENXR
@@ -2159,10 +2161,12 @@ typedef struct
    /* Initial software-frame capacity, in pixels on each axis; zero opts out. */
    unsigned max_geometry_capacity;
    enum retro_pixel_format max_geometry_format;
-   /* The (inner) driver's views_images, cached at init, and whether the
-    * last arranged frame had RETRO_VIDEO_VIEWS_STATUS_IMAGES */
+   /* The (inner) driver's views_images and screen_presets, cached at
+    * init, and whether the last arranged frame had
+    * RETRO_VIDEO_VIEWS_STATUS_IMAGES */
    bool views_images;
    bool views_images_arranged;
+   unsigned screen_presets;
 
 #ifdef HAVE_VIDEO_FILTER
    unsigned state_scale;
