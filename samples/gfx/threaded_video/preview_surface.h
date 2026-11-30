@@ -1,7 +1,7 @@
 #include <rthreads/retro_eventcount.h>
 #include "../../../gfx/gfx_thumbnail.h"
 #include "../../../gfx/gfx_anim_preview.h"
-#include "../../../gfx/gfx_surface_player.h"
+#include "../../../gfx/gfx_surface.h"
 
 static retro_eventcount_t preview_test_wake;
 static retro_atomic_int_t preview_test_entered;

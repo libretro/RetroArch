@@ -129,7 +129,7 @@ hevc_device_fixture_test$(EXE): hevc_device_fixture_test.c hevc_device_data.h \
 	   $(RA)/libretro-common/formats/h265/rh265.c $(LDFLAGS) -lm
 
 video_hw_format_test$(EXE): video_hw_format_test.c \
-      $(RA)/gfx/gfx_surface_player.c $(RA)/libretro-common/include/formats/video_hw_frame.h
+      $(RA)/gfx/gfx_surface.c $(RA)/libretro-common/include/formats/video_hw_frame.h
 	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ \
 	   video_hw_format_test.c $(LDFLAGS) -Wl,--gc-sections
 

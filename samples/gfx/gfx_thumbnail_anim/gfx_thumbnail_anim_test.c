@@ -73,7 +73,6 @@
 #include <queues/task_queue.h>
 #include "gfx/gfx_thumbnail.h"
 #include "gfx/gfx_surface.h"
-#include "gfx/gfx_surface_player.h"
 #include "gfx/gfx_instrument.h"
 #include <formats/image_yuv_blit.h>
 

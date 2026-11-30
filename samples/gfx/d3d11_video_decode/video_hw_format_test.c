@@ -1,7 +1,10 @@
 /* Copyright (C) 2026 The RetroArch team. SPDX-License-Identifier: GPL-3.0-or-later */
 #include <stdio.h>
 #include <string.h>
-#include "../../../gfx/gfx_surface_player.c"
+#define GFX_SURFACE_ONLY
+#define GFX_SURFACE_WITH_PLAYER
+#include "../../../gfx/gfx_surface.c"
+#undef GFX_SURFACE_WITH_PLAYER
 
 static unsigned imported, shown, failures;
 static uint32_t received;

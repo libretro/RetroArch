@@ -526,7 +526,7 @@ static void lane_still_sets(void)
 #include <retro_atomic.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
-#include "../../../gfx/gfx_surface_player.h"
+#include "../../../gfx/gfx_surface.h"
 
 static retro_eventcount_t retire_wake;
 static retro_atomic_int_t retire_entered;

@@ -66,7 +66,6 @@
 
 /* Playback - pacing, loops, the decode worker - is video_player's;
  * the surface side of it gfx_surface_player's. */
-#include "gfx_surface_player.h"
 
 #include "../configuration.h"
 #include "../msg_hash.h"

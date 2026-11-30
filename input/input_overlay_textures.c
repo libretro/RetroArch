@@ -34,7 +34,6 @@
 #include "input_overlay.h"
 #include "../gfx/gfx_instrument.h"
 #include "../gfx/gfx_surface.h"
-#include "../gfx/gfx_surface_player.h"
 #include "../gfx/video_driver.h"
 #ifdef HAVE_THREADS
 #include "../gfx/video_thread_wrapper.h"

@@ -28,7 +28,6 @@
 #include <streams/file_stream.h>
 
 #include "../../../gfx/gfx_surface.h"
-#include "../../../gfx/gfx_surface_player.h"
 
 static unsigned failures;
 #define CHECK(cond, ...) do { \

@@ -49,7 +49,7 @@ static int test_release(test_viewer_t *v,unsigned x,unsigned y) { return ozone_p
 #include "../../../gfx/common/win32_common.h"
 #endif
 #include <retro_timers.h>
-#include "../../../gfx/gfx_surface_player.h"
+#include "../../../gfx/gfx_surface.h"
 #include "../../../gfx/gfx_anim_preview.h"
 
 static unsigned test_hdr_transfer(void)

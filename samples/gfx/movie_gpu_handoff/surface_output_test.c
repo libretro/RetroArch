@@ -6,7 +6,7 @@
 #include "gfx/gfx_thumbnail.h"
 #include "gfx/gfx_anim_preview.h"
 #include <string/stdstring.h>
-#include "gfx/gfx_surface_player.h"
+#include "gfx/gfx_surface.h"
 static unsigned formats, shown, failures;
 static bool hdr_source, requirements_ok;
 static bool strided_upload = true;

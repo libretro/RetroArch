@@ -7,6 +7,8 @@ RA     := ../../..
 CC     ?= gcc
 CFLAGS += -Wall -Wextra -g1 -O1 -std=gnu99 -I$(RA) -I$(RA)/libretro-common/include \
           -I$(RA)/deps -DHAVE_THREADS -DRARCH_INTERNAL -include copy_count.h $(EXTRA_CFLAGS)
+# The surface piece of gfx_surface.c, without its player
+CFLAGS += -DGFX_SURFACE_ONLY -DGFX_SURFACE_WITH_SURFACE
 SRC    := gfx_surface_still_test.c \
           $(RA)/gfx/gfx_surface.c $(RA)/libretro-common/formats/image/image_yuv_blit.c $(RA)/gfx/gfx_instrument.c \
           $(RA)/libretro-common/formats/image_texture_set.c \

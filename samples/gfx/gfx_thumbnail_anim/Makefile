@@ -17,13 +17,11 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 UUT_SRC := $(REPO_ROOT)/gfx/gfx_thumbnail.c
 ANIM_PREVIEW_SRC := $(REPO_ROOT)/gfx/gfx_anim_preview.c
 UUT_OBJ := gfx_thumbnail_uut.o
-# The streaming surface the animation frames go through, real: its
-# video-thread edge (the post) is stubbed and parked like the loads.
+# The streaming surface the animation frames go through, real, with
+# the playback that feeds it: its video-thread edge (the post) is
+# stubbed and parked like the loads.
 SURFACE_SRC := $(REPO_ROOT)/gfx/gfx_surface.c
 SURFACE_OBJ := gfx_surface_uut.o
-# The playback the animation goes through, and its surface side.
-PLAYER_SRC := $(REPO_ROOT)/gfx/gfx_surface_player.c
-PLAYER_OBJ := gfx_surface_player_uut.o
 MEDIA_OBJ := gfx_media_uut.o
 # Direct-video outcomes of the surface, slot by slot; it includes
 # gfx_surface.h, so it takes the unit's flags.
@@ -120,9 +118,6 @@ $(ANIM_PREVIEW_OBJ): $(ANIM_PREVIEW_SRC)
 $(SURFACE_OBJ): $(SURFACE_SRC)
 	$(CC) -c -o $@ $< $(UUT_CFLAGS)
 
-$(PLAYER_OBJ): $(PLAYER_SRC)
-	$(CC) -c -o $@ $< $(UUT_CFLAGS)
-
 # The player and CPU pieces of gfx_media.c
 $(MEDIA_OBJ): $(REPO_ROOT)/gfx/gfx_media.c
 	$(CC) -c -o $@ $< $(UUT_CFLAGS) -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_PLAYER -DGFX_MEDIA_WITH_CPU
@@ -134,7 +129,7 @@ $(LOOKUP_OBJ): thumbnail_lookup_test.c
 	$(CC) -c -o $@ $< $(UUT_CFLAGS)
 
 $(TARGET): $(OBJS) $(UUT_OBJ) $(ANIM_PREVIEW_OBJ) $(SURFACE_OBJ) \
-      $(PLAYER_OBJ) $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ)
+      $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 # ASan and TSan are mutually exclusive, hence separate passes.
@@ -150,6 +145,6 @@ sweep:
 clean:
 	rm -rf $(SAMPLE_OBJDIR) lookup-fixture
 	rm -f $(TARGET) $(OBJS) $(UUT_OBJ) $(ANIM_PREVIEW_OBJ) $(SURFACE_OBJ) \
-	   $(PLAYER_OBJ) $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ)
+	   $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ)
 
 .PHONY: all sweep clean

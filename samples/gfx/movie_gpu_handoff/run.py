@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as directory:
 
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
-    source = (root / 'gfx/gfx_surface_player.c').read_text(encoding='utf-8')
+    source = (root / 'gfx/gfx_surface.c').read_text(encoding='utf-8')
     (tmp / 'surface.inc').write_text('\n'.join(body(source, s) for s in
         ('static int gfx_surface_player_start(',
          'static int gfx_surface_player_start_hw(',

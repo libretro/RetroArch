@@ -5,7 +5,7 @@
 #include "../../../tasks/task_content.h"
 #include "../../../paths.h"
 #include "../../../frontend/frontend.h"
-#include "../../../gfx/gfx_surface_player.h"
+#include "../../../gfx/gfx_surface.h"
 #include "../../../driver.h"
 #include <time/rtime.h>
 #ifdef _WIN32

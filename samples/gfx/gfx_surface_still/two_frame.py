@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory(prefix="retroarch-two-frame-") as directory:
     flags = ["-std=gnu99", "-O1", "-g1", "-Wall", "-Wextra", "-DHAVE_THREADS", "-DRARCH_INTERNAL",
         "-I" + str(root), "-I" + str(root / "libretro-common/include"), "-I" + str(root / "deps")]
     flags += ["-include", str(root / "samples/gfx/gfx_surface_still/copy_count.h")]
+    # The surface piece of gfx_surface.c, without its player
+    flags += ["-DGFX_SURFACE_ONLY", "-DGFX_SURFACE_WITH_SURFACE"]
     flags += shlex.split(os.environ.get("CFLAGS", ""))
     subprocess.run(cc + flags + [str(src)] + [str(root / s) for s in sources] + ["-lm", "-lpthread", "-o", str(exe)], check=True)
     subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)
