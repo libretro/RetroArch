@@ -18553,7 +18553,6 @@ static struct vk_stream_state *vulkan_import_state_get(vk_t *vk,
 #if defined(ANDROID) \
       && (defined(HAVE_RMP4) || defined(HAVE_RVP9) || defined(HAVE_RAV1) \
             || defined(HAVE_RECORD_MEDIACODEC))
-/* Included by vulkan.c after its private renderer types and queue helpers. */
 static void vulkan_android_renderer_destroy_destination(
       VkDevice device, void *destination)
 {

@@ -69,12 +69,13 @@ with tempfile.TemporaryDirectory(prefix="vulkan-media-pool-") as directory:
         "static void vulkan_deferred_textures_flush(")), encoding="utf-8")
     (tmp / "pool_destroy.inc").write_text(function("static void vulkan_destroy_texture("), encoding="utf-8")
     opaque = []
-    for platform in ("android", "vaapi"):
-        adapter = (root / ("gfx/drivers/vulkan_" + platform + "_video.h")).read_text()
+    for platform, source in (("android", "gfx/drivers/vulkan.c"),
+                             ("vaapi", "gfx/drivers/vulkan_vaapi_video.h")):
+        adapter = (root / source).read_text(encoding="utf-8")
         for suffix in ("destroy_destination", "flush", "import"):
             name = "vulkan_" + platform + "_renderer_" + suffix
-            start = adapter.index(name + "(")
-            start = adapter.rfind("static ", 0, start)
+            start = re.search(r"^static [^;{(]*\b" + name + r"\([^;{]*\{",
+                              adapter, re.M).start()
             opaque.append(adapter[start:adapter.index("\n}", start) + 2])
     (tmp / "pool_opaque.inc").write_text("\n".join(opaque) + "\n", encoding="utf-8")
 
