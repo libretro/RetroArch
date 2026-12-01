@@ -136,6 +136,82 @@ static void monitor_display(video_window_display_t *d, unsigned ordinal,
    strcpy(d->name, name);
 }
 
+/* Desktop: the overlay goes across the lowest screen window past Game
+ * Screen 1 that is on a touch monitor other than RetroArch's, by its
+ * Display, Auto's monitor or where its saved bounds have it */
+static void test_overlay_window(void)
+{
+   video_window_display_t d[2];
+   video_window_settings_t s[RETRO_VIDEO_VIEWS_MAX];
+   static char keys[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   video_windows_route_t r;
+   memset(s, 0, sizeof(s));
+   memset(keys, 0, sizeof(keys));
+   /* Two touch panels, one above the other: RetroArch on the top one */
+   monitor_display(&d[0], 1, "\\\\.\\DISPLAY1", true);
+   monitor_display(&d[1], 2, "\\\\.\\DISPLAY2", false);
+   d[0].dims  = VIDEO_SCALE_PACK(2880, 1800);
+   d[1].dims  = VIDEO_SCALE_PACK(2880, 1800);
+   d[0].pos   = VIDEO_POS_PACK(0, 0);
+   d[1].pos   = VIDEO_POS_PACK(0, 1800);
+   d[0].touch = true;
+   d[1].touch = true;
+#define OKEYS ((const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])keys)
+   /* Game Screen 2 on the lower one, by Auto */
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(r.target[1] == 2);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 1);
+   /* By name too */
+   strcpy(keys[1], d[1].name);
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 1);
+   /* Not without touch there */
+   d[1].touch = false;
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   d[1].touch = true;
+   /* Not on RetroArch's own monitor: its touches are the main window's */
+   strcpy(keys[1], d[0].name);
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(r.target[1] == 1);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   /* Saved bounds: where their centre is */
+   keys[1][0]    = '\0';
+   s[1].dims     = VIDEO_SCALE_PACK(1000, 800);
+   s[1].pos      = VIDEO_POS_PACK(400, 2000);
+   s[1].pos_set  = true;
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(r.target[1] == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 1);
+   s[1].pos      = VIDEO_POS_PACK(400, 1000);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   /* Off the monitors: none */
+   s[1].pos      = VIDEO_POS_PACK(9000, 2000);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   memset(&s[1], 0, sizeof(s[1]));
+   /* Game Screen 1's own window never: its id is a spare one */
+   strcpy(keys[0], d[1].name);
+   strcpy(keys[1], VIDEO_WINDOW_DISPLAY_OFF);
+   strcpy(keys[2], VIDEO_WINDOW_DISPLAY_OFF);
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(r.target[0] == 2 && !(r.screens & 2u));
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   /* The lowest of two */
+   strcpy(keys[1], d[1].name);
+   strcpy(keys[2], d[1].name);
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 3) == 1);
+   strcpy(keys[1], VIDEO_WINDOW_DISPLAY_OFF);
+   video_windows_resolve(d, 2, OKEYS, s, &r);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 3) == 2);
+   /* Only the content's screens */
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   /* Not a placed route */
+   r.monitors = false;
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(NULL, 0, s, &r, 2) == 0);
+#undef OKEYS
+}
+
 static void test_resolve(void)
 {
    video_window_display_t d[3];
@@ -401,10 +477,11 @@ static void test_display_key_unnamed(void)
 }
 
 /* Eight records sit on the display list's JNI frame: a field that
- * grows them is a choice, not an accident */
+ * grows them is a choice, not an accident. A monitor's desktop place
+ * and whether it takes touch, for the overlay's window. */
 static void test_display_record(void)
 {
-   CHECK(sizeof(video_window_display_t) == 124);
+   CHECK(sizeof(video_window_display_t) == 128);
 }
 
 /* Auto falls back on the display marked default */
@@ -3110,6 +3187,7 @@ int main(void)
    test_display_key();
    test_display_key_unnamed();
    test_display_record();
+   test_overlay_window();
    test_display_default();
    test_place_where();
    test_place_both();

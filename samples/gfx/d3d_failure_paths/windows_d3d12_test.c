@@ -64,6 +64,10 @@ enum
 #define VIDEO_NOINLINE
 #define GFX_MAX_SHADERS 64
 #define D3D12_WINDOWS
+#define HAVE_OVERLAY
+#define D3D12_ST_FLAG_OVERLAYS_ENABLE (1 << 5)
+#define D3D12_ST_FLAG_SPRITES_ENABLE  (1 << 7)
+#define FALSE 0
 
 typedef struct
 {
@@ -81,6 +85,11 @@ typedef struct
    UINT SwapEffect, Flags;
 } DXGI_SWAP_CHAIN_DESC;
 typedef struct { size_t ptr; } D3D12_CPU_DESCRIPTOR_HANDLE;
+typedef struct
+{
+   float TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth;
+} D3D12_VIEWPORT;
+typedef struct { LONG left, top, right, bottom; } D3D12_RECT;
 typedef struct { UINT64 ptr; } D3D12_GPU_DESCRIPTOR_HANDLE;
 typedef struct { UINT Type, NumDescriptors, Flags, NodeMask; }
    D3D12_DESCRIPTOR_HEAP_DESC;
@@ -97,6 +106,8 @@ struct fake_vtbl
          D3D12_CPU_DESCRIPTOR_HANDLE);
    void (*ClearRenderTargetView)(fake_obj*, D3D12_CPU_DESCRIPTOR_HANDLE,
          const float*, UINT, const void*);
+   void (*OMSetRenderTargets)(fake_obj*, UINT,
+         const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const void*);
 };
 struct fake_obj
 {
@@ -257,8 +268,14 @@ static void fake_clear(fake_obj *o, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
    if (colour[3] == 1.0f && !colour[0] && !colour[1] && !colour[2])
       mark('k');
 }
+static size_t overlay_target;
+static void fake_om(fake_obj *o, UINT n,
+      const D3D12_CPU_DESCRIPTOR_HANDLE *rtvs, BOOL single, const void *dsv)
+{
+   overlay_target = n ? rtvs[0].ptr : 0;
+}
 static const struct fake_vtbl vtbl = {
-   fake_get_buffer, fake_rtv, fake_clear
+   fake_get_buffer, fake_rtv, fake_clear, fake_om
 };
 
 static d3d12_video_t d3d12;
@@ -504,6 +521,23 @@ static void win32_video_windows_free(void *owner,
 static bool d3d12_views_make(d3d12_video_t *d3d12, d3d12_texture_t *t,
       unsigned dims);
 
+/* The overlay, after the views, over the window's whole size */
+static unsigned overlays_drawn;
+static D3D12_VIEWPORT overlay_vp;
+static D3D12_RECT overlay_scissor;
+static void d3d12_sprites_begin(d3d12_video_t *d)
+{
+   d->flags |= D3D12_ST_FLAG_SPRITES_ENABLE;
+}
+static void d3d12_render_overlay(d3d12_video_t *d, const D3D12_VIEWPORT *vp,
+      const D3D12_RECT *scissor)
+{
+   overlays_drawn++;
+   overlay_vp      = *vp;
+   overlay_scissor = *scissor;
+   mark('o');
+}
+
 /* The compositor, as video_views_draw.h binds it */
 static bool d3d12_vv_target_ensure(d3d12_video_t *d,
       video_views_target_t *t, d3d12_texture_t *target, unsigned dims)
@@ -745,6 +779,30 @@ int main(void)
    d3d12_windows_free(&d3d12);
    CHECK(fe.kept == 1 && !fe.destroyed && fe.swept == 1);
    CHECK(!d3d12.windows.held.live && live_objects == base);
+
+   /* The overlay routed to it: across the whole window on its buffer,
+    * after its screens and before it goes back to present, the sprites
+    * put back after */
+   reset();
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   d3d12.flags   |= D3D12_ST_FLAG_OVERLAYS_ENABLE;
+   overlays_drawn = 0;
+   run_frame(true, main_chains, true, false);
+   CHECK(!strcmp(dx.order, "ctkvop|s"));
+   CHECK(overlays_drawn == 1 && overlay_vp.Width == 320.0f
+         && overlay_vp.Height == 240.0f && overlay_scissor.right == 320
+         && overlay_scissor.bottom == 240);
+   CHECK(overlay_target == d3d12.windows.win[1].rtv_heap.cpu.ptr);
+   CHECK(!(d3d12.flags & D3D12_ST_FLAG_SPRITES_ENABLE));
+   /* Routed elsewhere, or with the overlay off: not here */
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 2;
+   run_frame(true, main_chains, true, false);
+   CHECK(overlays_drawn == 1);
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   d3d12.flags &= ~D3D12_ST_FLAG_OVERLAYS_ENABLE;
+   run_frame(true, main_chains, true, false);
+   CHECK(overlays_drawn == 1);
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 0;
 
    reset();
    Release(d3d12.device);

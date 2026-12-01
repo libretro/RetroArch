@@ -1156,6 +1156,9 @@ const video_window_display_t *video_driver_borrow_window_displays(
 /* windows_failed and windows_closed: the screens in the low byte, the
  * retry or restore count of the frames they went in above it */
 #define VIDEO_WINDOWS_FAILED_TAG(count) ((int)(((count) & 0x7fffffu) << 8))
+/* windows_ui_display for a desktop screen window's UI: past any
+ * display ordinal */
+#define VIDEO_WINDOWS_UI_WINDOW_KEY(w) (0x100u + (w))
 
 static void video_driver_windows_word(retro_atomic_int_t *word,
       unsigned screens, unsigned count)
@@ -4984,6 +4987,15 @@ static void video_driver_windows_ui(video_driver_state_t *video_st,
    unsigned use     = 0;
    unsigned ui_dims = video_driver_get_ui_dims();
    unsigned on      = route->display ? route->display : route->menu;
+   /* A desktop screen window's, else the Presentation's, which a
+    * closed menu lays out for with none up */
+   unsigned ui_w    = route->ui_window ? route->ui_window
+      : route->display ? VIDEO_WINDOWS_PRESENTATION : 0;
+   /* Its wait's: the Presentation's display, or past any ordinal the
+    * desktop window's id */
+   unsigned key     = route->display ? route->display
+      : route->ui_window ? VIDEO_WINDOWS_UI_WINDOW_KEY(route->ui_window)
+      : 0;
    retro_time_t now = in->now;
    bool shown       = route->display && in->shown == route->display;
    bool waiting;
@@ -4999,11 +5011,22 @@ static void video_driver_windows_ui(video_driver_state_t *video_st,
          use |= route->ui
             & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
    }
-   out->window_ui[VIDEO_WINDOWS_PRESENTATION] = use;
-   /* A Presentation on another display gets its own wait */
-   if (route->display != video_st->windows_ui_display)
+   else if (ui_w)
    {
-      video_st->windows_ui_display = route->display;
+      /* The overlay alone: a desktop window's size is its own, once it
+       * has drawn */
+      const video_window_layout_t *slot = video_driver_window_drawn(ui_w);
+      use    = route->ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
+      on     = 0;
+      shown  = slot != NULL;
+      client = slot ? slot->window_dims : 0;
+   }
+   if (ui_w)
+      out->window_ui[ui_w] = use;
+   /* A UI window elsewhere gets its own wait */
+   if (key != video_st->windows_ui_display)
+   {
+      video_st->windows_ui_display = key;
       video_st->windows_ui_asked   = 0;
    }
    /* 1 once shown, so a later loss falls back at once */
@@ -5041,7 +5064,8 @@ static void video_driver_windows_ui(video_driver_state_t *video_st,
        * on the frame it opens */
       else if (layer != VIDEO_WINDOW_UI_MENU)
          continue;
-      t->window = VIDEO_WINDOWS_PRESENTATION;
+      t->window = route->ui_window ? route->ui_window
+         : VIDEO_WINDOWS_PRESENTATION;
       t->dims   = planned;
       t->wait   = !shown;
    }
@@ -5282,6 +5306,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       memset(out->ui, 0, sizeof(out->ui));
       if (route->display)
          out->window_ui[VIDEO_WINDOWS_PRESENTATION] = route->ui;
+      else if (route->ui_window)
+         out->window_ui[route->ui_window] = route->ui;
    }
    else
    {
@@ -5340,6 +5366,16 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
                (const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
                settings->arrays.video_screen_display, out->settings,
                placed);
+#ifdef HAVE_OVERLAY
+         /* The overlay across a screen's own window on another touch
+          * monitor, whose touches are then the overlay's */
+         if (     settings->bools.input_overlay_touch_screen
+               && input_driver_overlay_shown())
+            placed->ui_window = video_windows_overlay_window(list, count,
+                  out->settings, placed, out->core.num_screens);
+         if (placed->ui_window)
+            placed->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
+#endif
 #else
          memset(placed, 0, sizeof(*placed));
 #endif

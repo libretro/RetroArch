@@ -28,6 +28,8 @@ typedef float GLfloat;
 #define GL_BLEND 0x0BE2
 #define VIDEO_NOINLINE
 #define GL3_WINDOWS
+#define HAVE_OVERLAY
+#define GL3_FLAG_OVERLAY_ENABLE        (1 << 2)
 #define GL3_FLAG_HW_RENDER_ENABLE      (1 << 0)
 #define GL3_FLAG_HW_RENDER_BOTTOM_LEFT (1 << 1)
 
@@ -343,6 +345,16 @@ static void gl3_filter_chain_end_frame(gl3_filter_chain_t *c)
    mark('e');
 }
 static GLuint gl3_frame_target_fbo(gl3_t *gl, unsigned dims) { return 0; }
+/* The overlay: across the bound window's back buffer */
+static unsigned overlay_w, overlay_h, overlay_fbo = 99, overlays_drawn;
+static void gl3_render_overlay(gl3_t *gl, unsigned width, unsigned height)
+{
+   overlays_drawn++;
+   overlay_w   = width;
+   overlay_h   = height;
+   overlay_fbo = bound_fbo;
+   mark('O');
+}
 static void gl3_views_vp(const video_views_rect_t *r, unsigned h,
       struct gl3_viewport *vp)
 {
@@ -492,6 +504,31 @@ int main(void)
    pick_main[0] = &chain_a;
    run_frame(false);
    CHECK(!gl.windows.held.live && fe.attached == (1u << 1) && warnings);
+
+   /* The overlay routed to it: across its whole back buffer, after its
+    * screens and their blend, before its swap */
+   reset();
+   pick_main[0]   = &chain_a;
+   pick_window[1] = &chain_b;
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   gl.flags      |= GL3_FLAG_OVERLAY_ENABLE;
+   run_frame(false);
+   CHECK(!strcmp(order, "oombwOsnee"));
+   CHECK(overlays_drawn == 1 && overlay_w == 320 && overlay_h == 240
+         && overlay_fbo == 0);
+   fe.offscreen = true;
+   order_reset();
+   run_frame(false);
+   CHECK(strstr(order, "bwqOsn") != NULL && overlay_fbo == 0);
+   fe.offscreen = false;
+   /* Routed elsewhere, or with the overlay off: not here */
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 2;
+   run_frame(false);
+   CHECK(overlays_drawn == 2);
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   gl.flags &= ~GL3_FLAG_OVERLAY_ENABLE;
+   run_frame(false);
+   CHECK(overlays_drawn == 2);
 
    /* At teardown: kept as last drawn */
    reset();

@@ -340,21 +340,29 @@ static bool input_touch_place(unsigned t, bool confined,
 static bool input_pointer_screen_second(void)
 {
 #ifdef HAVE_VIDEO_WINDOWS
-   return (input_pointers.flags & INPUT_POINTERS_WINDOWS_SECOND)
-      && video_driver_overlay_on_touch_screen();
+   return video_driver_overlay_on_touch_screen();
 #else
    return false;
 #endif
 }
 
 /* Whether touch @t is the second list's (@second) or the main one's:
- * with WINDOWS_SECOND by its window, else every touch is the main
+ * with WINDOWS_SECOND by its window; else the second is the touches in
+ * the window the overlay is drawn across, and every touch is the main
  * list's. */
 static bool input_touch_in_list(unsigned t, bool second)
 {
 #ifdef HAVE_VIDEO_WINDOWS
    if (input_pointers.flags & INPUT_POINTERS_WINDOWS_SECOND)
       return ((input_pointers.touch_in_window >> t) & 1) == (second ? 1u : 0u);
+   if (second)
+   {
+      uint32_t at;
+      return ((input_pointers.touch_in_window >> t) & 1)
+         && video_driver_window_overlay_point(
+               input_pointers.touch_window[t].window,
+               input_pointers.touch_window[t].generation, 0, 0, &at);
+   }
 #else
    (void)t;
 #endif

@@ -4208,23 +4208,17 @@ static void d3d12_get_overlay_interface(void* data, const video_overlay_interfac
    *iface = &overlay_interface;
 }
 
-static void d3d12_render_overlay(d3d12_video_t *d3d12)
+/* The overlay in @vp, clipped to @scissor: the window's, fullscreen
+ * or across a touch screen's own window, else the frame's */
+static void d3d12_render_overlay(d3d12_video_t *d3d12,
+      const D3D12_VIEWPORT *vp, const D3D12_RECT *scissor)
 {
    size_t i;
    D3D12_VERTEX_BUFFER_VIEW vbo_view;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
 
-   if (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_FULLSCREEN)
-   {
-      cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->chain.viewport);
-      cmd->lpVtbl->RSSetScissorRects(cmd, 1, &d3d12->chain.scissorRect);
-   }
-   else
-   {
-      cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->frame.viewport);
-      cmd->lpVtbl->RSSetScissorRects(cmd, 1, &d3d12->frame.scissorRect);
-
-   }
+   cmd->lpVtbl->RSSetViewports(cmd, 1, vp);
+   cmd->lpVtbl->RSSetScissorRects(cmd, 1, scissor);
 
    /* The frame's slot of the buffer */
    vbo_view                 = d3d12->overlays.vbo_view;
@@ -11136,6 +11130,29 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    cmd->lpVtbl->ClearRenderTargetView(cmd, rtv, black, 0, NULL);
    d3d12_views_render(d3d12, video_info, layout, dims, &win->canvas,
          chains, rects, rtv, blend, src);
+#ifdef HAVE_OVERLAY
+   /* The overlay across the whole window, as its touches are read */
+   if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
+         && (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_ENABLE))
+   {
+      D3D12_VIEWPORT vp;
+      D3D12_RECT scissor;
+      vp.TopLeftX    = 0.0f;
+      vp.TopLeftY    = 0.0f;
+      vp.Width       = (float)VIDEO_SCALE_W(dims);
+      vp.Height      = (float)VIDEO_SCALE_H(dims);
+      vp.MinDepth    = 0.0f;
+      vp.MaxDepth    = 1.0f;
+      scissor.left   = 0;
+      scissor.top    = 0;
+      scissor.right  = (LONG)VIDEO_SCALE_W(dims);
+      scissor.bottom = (LONG)VIDEO_SCALE_H(dims);
+      cmd->lpVtbl->OMSetRenderTargets(cmd, 1, &rtv, FALSE, NULL);
+      d3d12_sprites_begin(d3d12);
+      d3d12_render_overlay(d3d12, &vp, &scissor);
+      d3d12->flags &= ~D3D12_ST_FLAG_SPRITES_ENABLE;
+   }
+#endif
    D3D12_RESOURCE_TRANSITION(cmd, win->buffers[win->index],
          D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
    win->drawn = true;
@@ -11332,6 +11349,11 @@ static bool d3d12_gfx_frame_body(
    struct d3d12_sw_src sw_src;
    bool sw_pending                = false;
    bool views_per_eye             = false;
+#ifdef HAVE_OVERLAY
+   /* Across a screen's own window (VIDEO_WINDOW_UI_OVERLAY), not here */
+   bool overlay_away              = video_info->windows
+      && video_info->windows->ui[VIDEO_WINDOW_UI_OVERLAY].window;
+#endif
    bool views_ui                  = false;
    bool message_visible;
    bool draw_direct               = false;
@@ -12416,8 +12438,12 @@ recording_resize_deferred:;
 #ifdef HAVE_OVERLAY
    /* Touch overlays would straddle both eyes. */
    if (     (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_ENABLE) && overlay_behind_menu
-         && !views_per_eye)
-      d3d12_render_overlay(d3d12);
+         && !views_per_eye && !overlay_away)
+      d3d12_render_overlay(d3d12,
+            (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_FULLSCREEN)
+            ? &d3d12->chain.viewport : &d3d12->frame.viewport,
+            (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_FULLSCREEN)
+            ? &d3d12->chain.scissorRect : &d3d12->frame.scissorRect);
 #endif
 
 #ifdef HAVE_MENU
@@ -12458,8 +12484,12 @@ recording_resize_deferred:;
       }
 #ifdef HAVE_OVERLAY
    if (     (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_ENABLE) && !overlay_behind_menu
-         && !views_per_eye)
-      d3d12_render_overlay(d3d12);
+         && !views_per_eye && !overlay_away)
+      d3d12_render_overlay(d3d12,
+            (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_FULLSCREEN)
+            ? &d3d12->chain.viewport : &d3d12->frame.viewport,
+            (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_FULLSCREEN)
+            ? &d3d12->chain.scissorRect : &d3d12->frame.scissorRect);
 #endif
 
 #ifdef HAVE_GFX_WIDGETS

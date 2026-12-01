@@ -347,6 +347,9 @@ typedef struct video_window_display
    bool refused;
    /* The platform's default display: Android's DEFAULT_DISPLAY */
    bool is_default;
+   /* Touches on it reach RetroArch's windows there: a touch screen or
+    * a pen digitizer is on it */
+   bool touch;
    /* A video_window_display_type */
    unsigned char type;
    /* A desktop monitor: a screen sent there gets a window of its own,
@@ -358,6 +361,8 @@ typedef struct video_window_display
    /* VIDEO_SCALE_PACK of its size in the platform's logical pixels,
     * 0 where unknown */
    unsigned dims;
+   /* VIDEO_POS_PACK of its top left on the desktop, where @monitor */
+   unsigned pos;
 } video_window_display_t;
 
 /* The UI drawn over the screens, as placement sends it to a window */
@@ -463,6 +468,9 @@ typedef struct video_windows_route
    unsigned move_seq;
    /* A bit per listed ordinal (bit 0 = ordinal 1) */
    unsigned present;
+   /* With @monitors: the screen window @ui's layers go to, 0 for none
+    * (video_windows_overlay_window()) */
+   unsigned ui_window;
    /* Screens whose Display names a listed monitor */
    unsigned named;
    /* The main window has nothing to show: the idle logo */
@@ -633,6 +641,16 @@ void video_windows_resolve(const video_window_display_t *displays,
       const char (*screen_display)[VIDEO_WINDOW_DISPLAY_NAME_SIZE],
       const video_window_settings_t *settings,
       video_windows_route_t *out);
+
+/* Desktop: the own window the overlay goes to with "Overlay on Touch
+ * Screen", as video_windows_resolve() routed @r: the lowest of the
+ * content's @num_screens past Game Screen 1 on a touch monitor other
+ * than RetroArch's own - its Display's, Auto's, else the one its saved
+ * bounds' centre is on. Its window id is its screen's; 0 for none.
+ * Pure. */
+unsigned video_windows_overlay_window(const video_window_display_t *displays,
+      unsigned count, const video_window_settings_t *settings,
+      const video_windows_route_t *r, unsigned num_screens);
 
 /* A window id for Game Screen 1's own window, whose id 0 is the main
  * window's: the first past the content's screens, else one no screen

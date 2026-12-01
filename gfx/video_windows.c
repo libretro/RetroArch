@@ -17,6 +17,7 @@
 
 #include <retro_miscellaneous.h>
 
+#include "video_defines.h"
 #include "video_windows.h"
 
 void video_windows_plan(const video_views_map_t *map,
@@ -366,6 +367,62 @@ unsigned video_windows_spare_window(unsigned separate_mask,
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (!(separate_mask & (1u << w)))
          return w;
+   return 0;
+}
+
+/* The monitor screen @s's own window is on, as routed in @r: its
+ * Display's or Auto's, else the one its saved bounds' centre is on; 0
+ * where none is known */
+static unsigned video_windows_monitor_of(
+      const video_window_display_t *displays, unsigned count,
+      const video_window_settings_t *settings,
+      const video_windows_route_t *r, unsigned s)
+{
+   unsigned i;
+   int cx, cy;
+   if (r->target[s])
+      return r->target[s];
+   if (!settings || !settings[s].pos_set || !settings[s].dims)
+      return 0;
+   cx = VIDEO_POS_X(settings[s].pos)
+      + (int)VIDEO_SCALE_W(settings[s].dims) / 2;
+   cy = VIDEO_POS_Y(settings[s].pos)
+      + (int)VIDEO_SCALE_H(settings[s].dims) / 2;
+   for (i = 0; i < count; i++)
+   {
+      int x = VIDEO_POS_X(displays[i].pos);
+      int y = VIDEO_POS_Y(displays[i].pos);
+      if (     displays[i].dims
+            && cx >= x && cx < x + (int)VIDEO_SCALE_W(displays[i].dims)
+            && cy >= y && cy < y + (int)VIDEO_SCALE_H(displays[i].dims))
+         return displays[i].ordinal;
+   }
+   return 0;
+}
+
+unsigned video_windows_overlay_window(const video_window_display_t *displays,
+      unsigned count, const video_window_settings_t *settings,
+      const video_windows_route_t *r, unsigned num_screens)
+{
+   unsigned i, s;
+   unsigned own = 0;
+   if (!displays || !r->monitors)
+      return 0;
+   for (i = 0; i < count; i++)
+      if (displays[i].own)
+         own = displays[i].ordinal;
+   for (s = 1; s < num_screens && s < RETRO_VIDEO_VIEWS_MAX; s++)
+   {
+      unsigned m;
+      if (!(r->screens & (1u << s)))
+         continue;
+      m = video_windows_monitor_of(displays, count, settings, r, s);
+      if (!m || m == own)
+         continue;
+      for (i = 0; i < count; i++)
+         if (displays[i].ordinal == m && displays[i].touch)
+            return s;
+   }
    return 0;
 }
 

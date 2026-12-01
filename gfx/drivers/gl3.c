@@ -6421,6 +6421,16 @@ static void gl3_windows_draw(gl3_t *gl, const struct gl3_views_draw *d,
             gl3_views_quad(gl, gl->pipelines.stereo_anaglyph,
                   &gl->pipelines.stereo_anaglyph_loc, win->canvas.tex);
       }
+#ifdef HAVE_OVERLAY
+      /* The overlay across the whole window, as its touches are read */
+      if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
+            && (gl->flags & GL3_FLAG_OVERLAY_ENABLE))
+      {
+         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+         glViewport(0, 0, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+         gl3_render_overlay(gl, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+      }
+#endif
       /* False: not shown this time, its last image stays */
       ctx->present_gl(gl->ctx_data, &win->native);
       video_driver_publish_window_layout(w, win->native.generation,
@@ -7716,6 +7726,11 @@ static bool gl3_frame(void *data, const void *frame,
    unsigned xr_ui_dims                     = 0;
 #endif
    bool views_per_eye                      = false;
+#ifdef HAVE_OVERLAY
+   /* Across a screen's own window (VIDEO_WINDOW_UI_OVERLAY), not here */
+   bool overlay_away                       = video_info->windows
+      && video_info->windows->ui[VIDEO_WINDOW_UI_OVERLAY].window;
+#endif
    gl3_t *gl                               = (gl3_t*)data;
    unsigned width                          = VIDEO_SCALE_W(video_info->dims);
    unsigned height                         = VIDEO_SCALE_H(video_info->dims);
@@ -8459,7 +8474,7 @@ static bool gl3_frame(void *data, const void *frame,
     * layer a headset shows. */
 #ifdef HAVE_OVERLAY
    if (     (gl->flags & GL3_FLAG_OVERLAY_ENABLE) && overlay_behind_menu
-         && !views_per_eye)
+         && !views_per_eye && !overlay_away)
       gl3_render_overlay(gl, width, height);
 #endif
 
@@ -8489,7 +8504,7 @@ static bool gl3_frame(void *data, const void *frame,
 
 #ifdef HAVE_OVERLAY
    if (     (gl->flags & GL3_FLAG_OVERLAY_ENABLE) && !overlay_behind_menu
-         && !views_per_eye
+         && !views_per_eye && !overlay_away
 #ifdef HAVE_SLANG
          && !views_ui
 #endif
@@ -8517,7 +8532,7 @@ static bool gl3_frame(void *data, const void *frame,
    }
 #ifdef HAVE_OVERLAY
    if (     (gl->flags & GL3_FLAG_OVERLAY_ENABLE) && !overlay_behind_menu
-         && !views_per_eye && views_ui)
+         && !views_per_eye && views_ui && !overlay_away)
       gl3_render_overlay(gl, width, height);
 #endif
 #endif

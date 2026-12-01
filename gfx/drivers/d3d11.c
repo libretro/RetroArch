@@ -3427,7 +3427,10 @@ static void d3d11_get_overlay_interface(
    *iface = &overlay_interface;
 }
 
-static void d3d11_render_overlay(d3d11_video_t *d3d11)
+/* The overlay in @vp: the window's, fullscreen or across a touch
+ * screen's own window, else the frame's */
+static void d3d11_render_overlay(d3d11_video_t *d3d11,
+      const D3D11_VIEWPORT *vp)
 {
    int i;
 
@@ -3449,10 +3452,7 @@ static void d3d11_render_overlay(d3d11_video_t *d3d11)
       }
    }
 
-   if (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_FULLSCREEN)
-      d3d11->context->lpVtbl->RSSetViewports(d3d11->context, 1, &d3d11->viewport);
-   else
-      d3d11->context->lpVtbl->RSSetViewports(d3d11->context, 1, &d3d11->frame.viewport);
+   d3d11->context->lpVtbl->RSSetViewports(d3d11->context, 1, vp);
 
    d3d11->context->lpVtbl->OMSetBlendState(d3d11->context, d3d11->blend_enable,
          NULL, D3D11_DEFAULT_SAMPLE_MASK);
@@ -8625,6 +8625,23 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
          black);
    d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
          chains, rects, win->rtv, blend, src);
+#ifdef HAVE_OVERLAY
+   /* The overlay across the whole window, as its touches are read */
+   if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
+         && (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_ENABLE))
+   {
+      D3D11_VIEWPORT vp;
+      vp.TopLeftX = 0.0f;
+      vp.TopLeftY = 0.0f;
+      vp.Width    = (float)VIDEO_SCALE_W(dims);
+      vp.Height   = (float)VIDEO_SCALE_H(dims);
+      vp.MinDepth = 0.0f;
+      vp.MaxDepth = 1.0f;
+      d3d11_sprites_begin(d3d11);
+      d3d11_render_overlay(d3d11, &vp);
+      d3d11->flags &= ~D3D11_ST_FLAG_SPRITES_ENABLE;
+   }
+#endif
    hr = DXGIPresent(win->swap_chain, 0, win->present_flags);
    /* A full queue keeps its last image: no wait for it */
    if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING)
@@ -8804,6 +8821,11 @@ static bool d3d11_gfx_frame_body(
    bool views_direct              = false;
    bool views_in_place            = false;
    bool views_per_eye             = false;
+#ifdef HAVE_OVERLAY
+   /* Across a screen's own window (VIDEO_WINDOW_UI_OVERLAY), not here */
+   bool overlay_away              = video_info->windows
+      && video_info->windows->ui[VIDEO_WINDOW_UI_OVERLAY].window;
+#endif
    bool views_ui                  = false;
    /* A software frame a preset may draw as views: written once the
     * views are decided, straight into each view's texture if they are */
@@ -9657,8 +9679,10 @@ static bool d3d11_gfx_frame_body(
 #ifdef HAVE_OVERLAY
    /* Touch overlays would straddle both eyes. */
    if (     (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_ENABLE) && overlay_behind_menu
-         && !views_per_eye)
-      d3d11_render_overlay(d3d11);
+         && !views_per_eye && !overlay_away)
+      d3d11_render_overlay(d3d11,
+            (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_FULLSCREEN)
+            ? &d3d11->viewport : &d3d11->frame.viewport);
 #endif
 
 #ifdef HAVE_MENU
@@ -9705,8 +9729,10 @@ static bool d3d11_gfx_frame_body(
 
 #ifdef HAVE_OVERLAY
    if (     (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_ENABLE) && !overlay_behind_menu
-         && !views_per_eye)
-      d3d11_render_overlay(d3d11);
+         && !views_per_eye && !overlay_away)
+      d3d11_render_overlay(d3d11,
+            (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_FULLSCREEN)
+            ? &d3d11->viewport : &d3d11->frame.viewport);
 #endif
 
 #ifdef HAVE_GFX_WIDGETS

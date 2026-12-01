@@ -280,6 +280,33 @@ static void test_flags(void)
       &&  rd(0, RARCH_DEVICE_POINTER_SECOND, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0
       &&  rd(0, RARCH_DEVICE_POINTER_SECOND, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 0,
          "no mouse stands for a touch of the second list");
+   /* Without WINDOWS_SECOND (Windows' touches): with the overlay across
+    * window 1, the screen pointer is that window's touches alone, the
+    * main window's not on the overlay; the pointer still has all */
+   input_pointer_frames_set(&f, NULL, 1, INPUT_POINTERS_GUN_AT_TOUCH);
+   overlay_on_window = true;
+   input_pointer_touches_set(touch, tw, 3, 7, 7);
+   CHECK( rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 2
+      &&  rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_X)
+            == 10 * 0xfffe / 99 - 0x7fff
+      &&  input_pointer_frame_finger(0, RARCH_DEVICE_POINTER_SCREEN, 1, &pos) == 1
+      &&  pos == VIDEO_POS_PACK(30 * 0xfffe / 99 - 0x7fff,
+               40 * 0xfffe / 99 - 0x7fff)
+      &&  input_pointer_frame_finger(0, RARCH_DEVICE_POINTER_SCREEN, 2, &pos) == 0
+      &&  rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 3
+      &&  rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == 2010,
+         "without WINDOWS_SECOND the overlay's window's touches are the screen pointer's alone");
+   /* Its window gone: no touch is the overlay's */
+   window_generation++;
+   input_pointer_touches_set(touch, tw, 3, 7, 7);
+   CHECK( rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 0,
+         "and none once its window is gone");
+   window_generation--;
+   overlay_on_window = false;
+   input_pointer_touches_set(touch, tw, 3, 7, 7);
+   CHECK( rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 3,
+         "without the overlay there, the screen pointer has every touch again");
+   input_pointer_touches_set(touch, tw, 0, 0, 0);
 
    /* MOUSE_BY_DRIVER */
    f.rel     = VIDEO_POS_PACK(3, 4);

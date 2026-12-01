@@ -2714,6 +2714,66 @@ static BOOL CALLBACK win32_video_window_monitor(HMONITOR hm,
    return TRUE;
 }
 
+/* GetPointerDevices() (Windows 8): POINTER_DEVICE_INFO, as the SDK has
+ * it, where older ones have none */
+typedef struct
+{
+   DWORD    displayOrientation;
+   HANDLE   device;
+   DWORD    pointerDeviceType;
+   HMONITOR monitor;
+   ULONG    startingCursorId;
+   USHORT   maxActiveContacts;
+   WCHAR    productString[520];
+} win32_pointer_device_info_t;
+typedef BOOL (WINAPI *win32_get_pointer_devices_t)(UINT32*,
+      win32_pointer_device_info_t*);
+/* POINTER_DEVICE_TYPE_INTEGRATED_PEN and _TOUCH: on a monitor */
+#define WIN32_POINTER_DEVICE_INTEGRATED_PEN 1
+#define WIN32_POINTER_DEVICE_TOUCH          3
+#define WIN32_POINTER_DEVICES_MAX           16
+
+/* Each of @count monitors in @all that a touch screen or a pen
+ * digitizer is on marked touch in @list; none before Windows 8 */
+static void win32_video_monitors_touch(video_window_display_t *list,
+      const HMONITOR *all, unsigned count)
+{
+   static win32_get_pointer_devices_t get_devices;
+   static bool tried;
+   win32_pointer_device_info_t *devices;
+   UINT32 n = 0;
+   UINT32 d;
+   unsigned i;
+   if (!tried)
+   {
+      HMODULE user32 = GetModuleHandle("user32.dll");
+      tried          = true;
+      if (user32)
+         get_devices = (win32_get_pointer_devices_t)GetProcAddress(user32,
+               "GetPointerDevices");
+   }
+   if (!get_devices || !get_devices(&n, NULL) || !n)
+      return;
+   if (n > WIN32_POINTER_DEVICES_MAX)
+      n = WIN32_POINTER_DEVICES_MAX;
+   /* Not on the stack: over a kilobyte each */
+   if (!(devices = (win32_pointer_device_info_t*)
+            calloc(n, sizeof(*devices))))
+      return;
+   if (get_devices(&n, devices))
+      for (d = 0; d < n; d++)
+      {
+         if (     devices[d].pointerDeviceType != WIN32_POINTER_DEVICE_TOUCH
+               && devices[d].pointerDeviceType
+                  != WIN32_POINTER_DEVICE_INTEGRATED_PEN)
+            continue;
+         for (i = 0; i < count; i++)
+            if (all[i] == devices[d].monitor)
+               list[i].touch = true;
+      }
+   free(devices);
+}
+
 /* The monitors for the screens' Display setting, in the order the
  * windows' monitor setting counts them (win32_video_window_place()).
  * Enumerated only when dirty; else only the main window's is found
@@ -2775,10 +2835,13 @@ static void win32_video_monitors_publish(void)
             w = info.rcMonitor.right  - info.rcMonitor.left;
             h = info.rcMonitor.bottom - info.rcMonitor.top;
             strlcpy(display->name, info.szDevice, sizeof(display->name));
+            display->pos = VIDEO_POS_PACK(info.rcMonitor.left,
+                  info.rcMonitor.top);
          }
          if (VIDEO_SCALE_FITS(w, h))
             display->dims = VIDEO_SCALE_PACK(w, h);
       }
+      win32_video_monitors_touch(list, monitors.all, count);
       win32_display_config_connectors(list, count);
       if (     win32_video_monitors_published
             && count == was_count

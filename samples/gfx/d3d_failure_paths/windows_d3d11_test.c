@@ -41,6 +41,9 @@ enum { DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED = 0 };
 enum { DXGI_MODE_SCALING_UNSPECIFIED = 0 };
 #define uuidof(x) ((const void*)0)
 #define VIDEO_NOINLINE
+#define HAVE_OVERLAY
+#define D3D11_ST_FLAG_SPRITES_ENABLE      (1 << 12)
+#define D3D11_ST_FLAG_OVERLAYS_ENABLE     (1 << 13)
 #define D3D11_ST_FLAG_HAS_FLIP_MODEL      (1 << 7)
 #define D3D11_ST_FLAG_HAS_ALLOW_TEARING   (1 << 8)
 
@@ -234,6 +237,10 @@ typedef struct
    D3D11RenderTargetView rt_view;
    D3D11ShaderResourceView view;
 } d3d11_texture_t;
+typedef struct
+{
+   float TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth;
+} D3D11_VIEWPORT;
 typedef struct d3d11_chain { int id; } d3d11_chain_t;
 
 typedef struct
@@ -390,6 +397,22 @@ static bool d3d11_vv_pick_chains(d3d11_video_t *d3d11,
    memcpy(chains, fe.pick, sizeof(fe.pick));
    return true;
 }
+/* The overlay: drawn after the views, over the window's whole size */
+static unsigned overlays_drawn;
+static float overlay_w, overlay_h;
+static void d3d11_sprites_begin(d3d11_video_t *d3d11)
+{
+   d3d11->flags |= D3D11_ST_FLAG_SPRITES_ENABLE;
+}
+static void d3d11_render_overlay(d3d11_video_t *d3d11,
+      const D3D11_VIEWPORT *vp)
+{
+   overlays_drawn++;
+   overlay_w = vp->Width;
+   overlay_h = vp->Height;
+   mark('o');
+}
+
 static void d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
@@ -583,6 +606,25 @@ int main(void)
    d3d11_windows_free(&d3d11);
    CHECK(fe.kept == 1 && !fe.destroyed && fe.swept == 1);
    CHECK(!d3d11.windows.held.live && live_objects == base);
+
+   /* The overlay routed to it: drawn across the whole window after its
+    * screens, before the present, the sprites put back after */
+   reset(0);
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   d3d11.flags |= D3D11_ST_FLAG_OVERLAYS_ENABLE;
+   overlays_drawn = 0;
+   run_frame(true, main_chains, true);
+   CHECK(overlays_drawn == 1 && overlay_w == 320.0f && overlay_h == 240.0f);
+   CHECK(!strncmp(dx.order, "cswko", 5));
+   CHECK(!(d3d11.flags & D3D11_ST_FLAG_SPRITES_ENABLE));
+   /* Routed elsewhere, or with the overlay off: not here */
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 2;
+   run_frame(true, main_chains, true);
+   CHECK(overlays_drawn == 1);
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   d3d11.flags &= ~D3D11_ST_FLAG_OVERLAYS_ENABLE;
+   run_frame(true, main_chains, true);
+   CHECK(overlays_drawn == 1);
 
    /* Made only where creation can */
    reset(0);
