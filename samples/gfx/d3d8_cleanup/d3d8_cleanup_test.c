@@ -1,4 +1,6 @@
-/* Reset failure and partial initialization can repeat resource cleanup. */
+/* Reset failure and partial initialization can repeat resource cleanup;
+ * a frame texture lent to the core is unlocked, and the cached frame
+ * that may lie in it retired, before the texture goes. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,7 +8,12 @@
 struct resource { unsigned releases; };
 typedef struct resource *LPDIRECT3DVERTEXBUFFER8;
 typedef struct resource *LPDIRECT3DTEXTURE8;
-typedef struct { void *tex, *vertex_buf; } d3d8_renderchain_t;
+typedef struct
+{
+   void *tex, *vertex_buf;
+   unsigned char *lent;
+   const unsigned char *held;
+} d3d8_renderchain_t;
 typedef struct
 {
    void *renderchain_data;
@@ -24,7 +31,21 @@ static void release(struct resource *resource)
       resource->releases++;
    }
 }
-#define IDirect3DTexture8_Release(p) release(p)
+static unsigned unlocks, retires, retired_before_release;
+static void unlock(struct resource *resource)
+{
+   CHECK(resource && !resource->releases);
+   unlocks++;
+}
+static void video_driver_cached_frame_retire(void) { retires++; }
+static void release_texture(struct resource *resource)
+{
+   if (retires)
+      retired_before_release++;
+   release(resource);
+}
+#define IDirect3DTexture8_UnlockRect(p, level) unlock(p)
+#define IDirect3DTexture8_Release(p) release_texture(p)
 #define IDirect3DVertexBuffer8_Release(p) release(p)
 #include "driver_code.inc"
 
@@ -61,6 +82,33 @@ int main(void)
       d3d8_deinitialize(&video);
       d3d8_deinitialize(&video);
       CHECK(replacement.releases == 1);
+   }
+   /* A loan out, and a frame held in the texture */
+   {
+      struct resource texture = { 0 };
+      unsigned char bits[4];
+      d3d8_video_t video;
+      d3d8_renderchain_t *chain = (d3d8_renderchain_t*)calloc(1, sizeof(*chain));
+      if (!chain)
+         return 1;
+      memset(&video, 0, sizeof(video));
+      chain->tex  = &texture;
+      chain->lent = bits;
+      video.renderchain_data = chain;
+      unlocks = retires = retired_before_release = 0;
+      d3d8_deinitialize(&video);
+      CHECK(unlocks == 1 && retires == 1 && retired_before_release == 1);
+      CHECK(texture.releases == 1);
+      chain = (d3d8_renderchain_t*)calloc(1, sizeof(*chain));
+      if (!chain)
+         return 1;
+      texture.releases = 0;
+      chain->tex  = &texture;
+      chain->held = bits;
+      video.renderchain_data = chain;
+      unlocks = retires = 0;
+      d3d8_deinitialize(&video);
+      CHECK(!unlocks && retires == 1 && texture.releases == 1);
    }
    if (!failures)
       puts("ok: D3D8 partial initialization, repeated cleanup and replacement resources");
