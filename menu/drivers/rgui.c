@@ -6722,14 +6722,24 @@ static bool rgui_frame_loan(rgui_t *rgui, unsigned fb_dims,
    uint16_t *lent;
    unsigned fb_width = VIDEO_SCALE_W(fb_dims);
 
-   if (     upscale_level != RGUI_UPSCALE_NONE
-         || !rgui->frame_buf.data
+   if (     !rgui->frame_buf.data
          || fb_width != rgui->frame_buf.width
          || VIDEO_SCALE_H(fb_dims) != rgui->frame_buf.height
          || fb_pitch != (size_t)fb_width << 1
          || (    !rgui->background_buf.data
               && !(rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)))
       return false;
+   /* Upscaling publishes the frame at its own size, as rgui_set_texture
+    * does, only while the viewport is no bigger than it; else the
+    * upscale reads RGUI's own buffer */
+   if (upscale_level != RGUI_UPSCALE_NONE)
+   {
+      struct video_viewport vp;
+      if (     !video_driver_get_viewport_info(&vp)
+            || VIDEO_SCALE_W(vp.dims) > fb_width
+            || VIDEO_SCALE_H(vp.dims) > VIDEO_SCALE_H(fb_dims))
+         return false;
+   }
 
    pitch = fb_pitch;
    lent  = (uint16_t*)video_driver_get_menu_framebuffer(fb_dims, false,

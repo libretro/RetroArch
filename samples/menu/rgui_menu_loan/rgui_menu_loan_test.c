@@ -98,9 +98,12 @@ static gfx_display_t *disp_get_ptr(void) { return &display; }
 static settings_t *config_get_ptr(void) { return &settings; }
 static video_driver_state_t *video_state_get_ptr(void) { return &video_st; }
 static int menu_driver_media_startup_token(void) { return 0; }
-static void video_driver_get_viewport_info(struct video_viewport *vp)
+/* The viewport: four times the menu unless a test sets it */
+static unsigned viewport_dims = VIDEO_SCALE_PACK(W * 4, H * 4);
+static bool video_driver_get_viewport_info(struct video_viewport *vp)
 {
-   vp->dims = VIDEO_SCALE_PACK(W * 4, H * 4);
+   vp->dims = viewport_dims;
+   return true;
 }
 #define configuration_set_uint(s, field, value) ((field) = (value))
 
@@ -380,8 +383,23 @@ int main(void)
    CHECK(loans == before);
    CHECK(published != own && published != loan_mem);
    CHECK(!memcmp(own, ref_b, sizeof(ref_b)));
-   settings.uints.menu_rgui_internal_upscale_level = RGUI_UPSCALE_NONE;
    CHECK(!(rgui.flags & RGUI_FLAG_FB_LENT));
+
+   /* Upscaling set, the viewport no bigger than the menu: published at
+    * its own size, so composed in the loan */
+   viewport_dims = VIDEO_SCALE_PACK(W, H);
+   before        = loans;
+   compose(&rgui, "OthC", true);
+   CHECK(loans == before + 1 && published == loan_mem);
+   CHECK(rgui.flags & RGUI_FLAG_FB_LENT);
+   /* and one wider than the menu: upscaled from the own buffer again */
+   viewport_dims = VIDEO_SCALE_PACK(W + 1, H);
+   before        = loans;
+   compose(&rgui, "OthB", true);
+   CHECK(loans == before);
+   CHECK(published != own && published != loan_mem);
+   viewport_dims = VIDEO_SCALE_PACK(W * 4, H * 4);
+   settings.uints.menu_rgui_internal_upscale_level = RGUI_UPSCALE_NONE;
 
    /* Nothing to cover the frame with: no loan, whatever is drawn */
    rgui.background_buf.data = NULL;
