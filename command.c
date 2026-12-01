@@ -5621,19 +5621,24 @@ static void command_query_append(struct command_query *q, size_t *cap,
    q->reply_len += n;
 }
 
-/* One LIST_PLAYLISTS row, or the MORE that says the reply is full;
- * false when it was that. */
+/* One LIST_PLAYLISTS row, written into the reply where it lies, or the
+ * MORE that says the reply is full; false when it was that. */
 static bool command_query_list_row(struct command_query *q, size_t *cap,
       const char *base)
 {
-   char line[NAME_MAX_LENGTH + 2];
-   snprintf(line, sizeof(line), "%s\n", base);
-   if (q->reply_len + strlen(line) + 6 > *cap)
+   size_t n = strlen(base);
+   if (!q->reply)
+      return false;
+   /* room kept for the MORE */
+   if (q->reply_len + n + 1 + 6 > *cap)
    {
       command_query_append(q, cap, "MORE\n");
       return false;
    }
-   command_query_append(q, cap, line);
+   memcpy(q->reply + q->reply_len, base, n);
+   q->reply_len             += n;
+   q->reply[q->reply_len++]  = '\n';
+   q->reply[q->reply_len]    = '\0';
    return true;
 }
 
@@ -5647,29 +5652,41 @@ static void command_query_handler(retro_task_t *task)
 
    if (q->list_playlists)
    {
-      struct string_list *files = dir_list_new(q->dir, "lpl",
-            false, false, false, false);
-      size_t i;
-      bool   cut = false;
-      for (i = 0; files && i < files->size && !cut; i++)
-         cut = !command_query_list_row(q, &cap,
-               path_basename(files->elems[i].data));
-      if (files)
-         string_list_free(files);
+      /* the names go from the directory straight into the reply, as
+       * dir_list would list them: files, not hidden, ending in .lpl */
+      struct RDIR *dir   = retro_opendir_include_hidden(q->dir, false);
+      const char  *own[2];
+      bool         seen[2];
+      size_t       i;
+      bool         cut   = false;
+      own[0]  = *q->history   ? path_basename(q->history)   : NULL;
+      own[1]  = *q->favorites ? path_basename(q->favorites) : NULL;
+      seen[0] = seen[1] = false;
+      if (dir && !retro_dirent_error(dir))
+      {
+         while (!cut && retro_readdir(dir))
+         {
+            const char *name = retro_dirent_get_name(dir);
+            if (     !name || name[0] == '.' || name[0] == '$'
+                  || retro_dirent_is_dir(dir, NULL)
+                  || !string_is_equal_noncase(path_get_extension(name),
+                     "lpl"))
+               continue;
+            for (i = 0; i < 2; i++)
+               if (own[i] && string_is_equal(name, own[i]))
+                  seen[i] = true;
+            cut = !command_query_list_row(q, &cap, name);
+         }
+      }
+      if (dir)
+         retro_closedir(dir);
       /* then the history and the favourites, by their file names: a
        * playlist directory holding a file of the same name has listed
        * it already, and GET_PLAYLIST would read that one */
       for (i = 0; i < 2 && !cut; i++)
-      {
-         char        in_dir[PATH_MAX_LENGTH];
-         const char *path = i ? q->favorites : q->history;
-         if (!*path || !path_is_valid(path))
-            continue;
-         fill_pathname_join_special(in_dir, q->dir, path_basename(path),
-               sizeof(in_dir));
-         if (!path_is_valid(in_dir))
-            cut = !command_query_list_row(q, &cap, path_basename(path));
-      }
+         if (own[i] && !seen[i] && path_is_valid(i ? q->favorites
+                  : q->history))
+            cut = !command_query_list_row(q, &cap, own[i]);
       if (!q->reply_len)
          command_query_append(q, &cap, "LIST_PLAYLISTS none\n");
    }
@@ -5692,8 +5709,7 @@ static void command_query_handler(retro_task_t *task)
           * the name LIST_PLAYLISTS gave */
          if (!path_is_valid(config->path))
          {
-            char base[NAME_MAX_LENGTH];
-            strlcpy(base, path_basename(config->path), sizeof(base));
+            const char *base = path_basename(config->path);
             if (     *q->history
                   && string_is_equal(base, path_basename(q->history)))
                strlcpy(config->path, q->history, sizeof(config->path));
