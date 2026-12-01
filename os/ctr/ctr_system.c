@@ -311,7 +311,12 @@ void wait_for_input(void)
 void error_and_quit(const char* errorStr)
 {
    errorConf error;
-#ifdef IS_SALAMANDER
+#ifdef USE_CTRULIB_2
+   /* The error applet needs the screens: set them up unless whatever
+    * came before already did */
+   if (!gspHasGpuRight())
+      gfxInitDefault();
+#elif defined(IS_SALAMANDER)
    gfxInitDefault();
 #endif
    errorInit(&error, ERROR_TEXT, CFG_LANGUAGE_EN);
