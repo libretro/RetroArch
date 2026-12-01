@@ -8205,9 +8205,8 @@ static VIDEO_NOINLINE void runloop_rewind_init_pending(
  * in the menu's date/time style; appends nothing for an empty slot.
  * A time-only style still gets the date, which is what tells slots
  * apart. */
-static VIDEO_NOINLINE size_t runloop_state_slot_append_date(
-      char *s, size_t len, const char *name_savestate, int state_slot,
-      const settings_t *settings)
+VIDEO_NOINLINE size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot)
 {
    char path[PATH_MAX_LENGTH];
    char date[64];
@@ -8227,7 +8226,8 @@ static VIDEO_NOINLINE size_t runloop_state_slot_append_date(
 
 #ifdef HAVE_MENU
    {
-      unsigned style = settings->uints.menu_timedate_style;
+      settings_t *settings = config_get_ptr();
+      unsigned style       = settings->uints.menu_timedate_style;
       switch (style)
       {
          case MENU_TIMEDATE_STYLE_HMS:
@@ -8249,7 +8249,6 @@ static VIDEO_NOINLINE size_t runloop_state_slot_append_date(
             settings->uints.menu_timedate_date_separator, &tm_);
    }
 #else
-   (void)settings;
    _len = strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm_);
 #endif
 
@@ -9889,8 +9888,9 @@ static enum runloop_state_enum runloop_check_state(
          if (_len >= sizeof(msg))
             _len = sizeof(msg) - 1;
          date_len = runloop_state_slot_append_date(msg + _len,
-               sizeof(msg) - _len, runloop_st->name.savestate,
-               state_slot, settings);
+               sizeof(msg) - _len,
+               runloop_st->name.savestate,
+               state_slot);
          _len    += date_len;
 
 #ifdef HAVE_GFX_WIDGETS
