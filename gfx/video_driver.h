@@ -791,9 +791,6 @@ typedef struct video_frame_info
    /* Use Display Peak: a screen window's display gives its own */
    bool hdr_use_display_peak;
    bool overlay_behind_menu;
-   /* input_overlay_touch_screen: a driver with a touch screen of its own
-    * draws the overlay there (video_overlay_interface_t.touch_screen) */
-   bool overlay_touch_screen;
    bool scan_subframes;
    bool shader_active;
    /* Ask the driver to keep a copy of what this frame put on screen,
@@ -2617,13 +2614,14 @@ void video_driver_show_mouse(bool state);
 #ifdef HAVE_OVERLAY
 bool video_driver_get_overlay_interface(
       const video_overlay_interface_t **iface, void **iface_data);
-/* Whether the driver has a touch screen of its own it can draw the
- * overlay on (video_overlay_interface_t.touch_screen). */
+/* Whether placement can put the overlay on a built-in touch panel
+ * (VIDEO_WINDOW_UI_OVERLAY): the windows driver is up on a platform
+ * that places (VIDEO_WINDOWS_PLACED). */
 bool video_driver_overlay_has_touch_screen(void);
 #endif
-/* The overlay is drawn across a touch screen of the driver's own this
- * frame, or no longer is: said by a driver with one (the 3DS), and by
- * placement for a screen window's UI layer (VIDEO_WINDOW_UI_OVERLAY). */
+/* The overlay is drawn across a touch panel this frame, or no longer
+ * is: said by placement for a screen window's UI layer
+ * (VIDEO_WINDOW_UI_OVERLAY). */
 void video_driver_set_overlay_on_touch_screen(bool on);
 /* Whether the overlay is on the driver's own touch screen, that
  * screen's touches being the overlay's. False without an overlay. */
@@ -2756,11 +2754,11 @@ const video_views_layout_t *video_driver_get_views_layout(void);
 void video_driver_views_layout_flat(const video_views_map_t *map,
       unsigned dims, bool window, video_views_layout_t *out);
 #ifdef _3DS
-/* A bottom screen touch, -0x7fff to 0x7fff across it, to the core's
- * pointer in its packed frame, while it shows the core's screens;
- * -0x8000 off them. False, with @res_x and @res_y as they were, when it
- * shows none. */
-bool ctr_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y);
+/* A bottom screen touch at pixel @x, @y to the core's pointer in its
+ * packed frame, while placement shows screens there (window 1's
+ * published layout); -0x8000 off them. False, with @res_x and @res_y as
+ * they were, when it shows none. */
+bool ctr_views_touch(int x, int y, int16_t *res_x, int16_t *res_y);
 #endif
 #ifdef WIIU
 /* A GamePad touch, -0x7fff to 0x7fff across its screen, to the core's

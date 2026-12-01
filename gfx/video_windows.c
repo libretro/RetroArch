@@ -326,7 +326,7 @@ unsigned video_windows_spare_window(unsigned separate_mask,
 bool video_windows_offer_main(const video_window_display_t *displays,
       unsigned count)
 {
-#ifdef ANDROID
+#ifdef VIDEO_WINDOWS_PLACED
    return false;
 #else
    return !count || !displays || displays[0].monitor;
@@ -552,6 +552,7 @@ static bool video_windows_placed_same(const video_windows_host_t *host,
          || in->mapless       != host->placed.mapless
          || in->menu_open     != host->placed.menu_open
          || in->overlay       != host->placed.overlay
+         || in->fixed         != host->placed.fixed
          || in->switching     != host->placed.switching
          || !in->displays
          || in->count > VIDEO_WINDOW_DISPLAYS_MAX
@@ -601,6 +602,7 @@ static void video_windows_placed_keep(video_windows_host_t *host,
    host->placed.mapless       = in->mapless;
    host->placed.menu_open     = in->menu_open;
    host->placed.overlay       = in->overlay;
+   host->placed.fixed         = in->fixed;
    host->placed.switching     = in->switching;
    host->placed.valid         = true;
 }
@@ -685,7 +687,7 @@ bool video_windows_place(video_windows_host_t *host,
    if (event && !host->moving)
    {
       unsigned d = video_windows_place_decide(in, out, host->refused);
-      if (host->unable & VIDEO_WINDOWS_ORDINAL_BIT(d))
+      if (in->fixed || (host->unable & VIDEO_WINDOWS_ORDINAL_BIT(d)))
          d = out->own;
       host->host = d;
       host->make = 0;

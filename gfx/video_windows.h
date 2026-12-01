@@ -64,6 +64,15 @@ typedef struct video_window_settings
    bool pos_set;
 } video_window_settings_t;
 
+/* A platform whose game screens go to its displays by placement - a
+ * Presentation on a display other than RetroArch's, the menu and the
+ * notifications with them (video_windows_place()) - rather than to
+ * desktop windows of their own: Android's displays, the 3DS's two
+ * screens */
+#if defined(ANDROID) || defined(_3DS)
+#define VIDEO_WINDOWS_PLACED 1
+#endif
+
 enum video_window_native_kind
 {
    VIDEO_WINDOW_NATIVE_X11 = 1,
@@ -406,6 +415,9 @@ typedef struct video_windows_place_in
    /* The overlay is shown and Overlay on Touch Screen is on: it goes on
     * a built-in touch panel's Presentation, one of its own if need be */
    bool overlay;
+   /* RetroArch's window cannot move to another display (the 3DS's top
+    * screen): it stays on its own, the others taking the Presentation */
+   bool fixed;
    /* A staged content load is under way (content_switching) */
    bool switching;
 } video_windows_place_in_t;
@@ -505,6 +517,7 @@ typedef struct video_windows_host
       bool mapless;
       bool menu_open;
       bool overlay;
+      bool fixed;
       bool switching;
       bool valid;
    } placed;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the shipping 3DS overlay placement and its touch-screen touches."""
+"""Check the shipping 3DS overlay placement, the bottom screen as placement
+routes it, and its touch-screen touches."""
 from pathlib import Path
 import os
 import shlex
@@ -12,6 +13,7 @@ inp = (root / "input/drivers/ctr_input.c").read_text(encoding="utf-8")
 views = (root / "gfx/video_views.h").read_text(encoding="utf-8")
 video = (root / "gfx/video_driver.c").read_text(encoding="utf-8")
 defines = (root / "input/input_defines.h").read_text(encoding="utf-8")
+windows = (root / "gfx/video_windows.h").read_text(encoding="utf-8")
 
 def function(source, signature):
     """The definition, not a prototype ahead of it"""
@@ -34,7 +36,12 @@ with tempfile.TemporaryDirectory(prefix="retroarch-ctr-overlay-") as directory:
         span(driver, "typedef struct\n{\n   s16 x0", "} ctr_vertex_t;"),
         span(driver, "typedef struct ctr_texture\n", "} ctr_texture_t;"),
         span(driver, "struct ctr_overlay_data\n{", "};"),
-        span(views, "typedef struct video_views_rect\n", "} video_views_rect_t;"))),
+        span(views, "typedef struct video_views_rect\n", "} video_views_rect_t;"),
+        span(windows, "enum video_window_ui_layer\n", "};"),
+        span(windows, "#define VIDEO_WINDOW_UI_BIT(", "\n"),
+        span(windows, "#define VIDEO_WINDOWS_PRESENTATION", "\n"),
+        span(windows, "typedef struct video_window_ui_target\n", "} video_window_ui_target_t;"),
+        span(driver, "#define CTR_DISPLAY_TOP", "#define CTR_DISPLAY_BOTTOM 2\n"))),
         encoding="utf-8")
     (temp / "overlay.inc").write_text("\n".join((
         function(video, "void video_driver_set_overlay_on_touch_screen("),
@@ -42,13 +49,13 @@ with tempfile.TemporaryDirectory(prefix="retroarch-ctr-overlay-") as directory:
         function(driver, "static void ctr_overlay_tex_geom("),
         function(driver, "static void ctr_overlay_place_image("),
         function(driver, "static void ctr_overlay_vertex_geom("),
-        function(driver, "static void ctr_overlay_setup("),
+        function(driver, "static void ctr_bottom_setup("),
         function(driver, "static void ctr_overlay_place("),
         function(inp, "static int16_t ctr_input_state("))), encoding="utf-8")
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = temp / ("overlay_ctr.exe" if os.name == "nt" or "mingw" in cc[0] else "overlay_ctr")
     flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter",
-        "-Werror=declaration-after-statement"]
+        "-Werror=declaration-after-statement", "-DHAVE_OVERLAY", "-DHAVE_VIDEO_WINDOWS"]
     flags += shlex.split(os.environ.get("CFLAGS", ""))
     subprocess.run(cc + flags + ["-I" + str(temp), "-I" + str(root),
         "-I" + str(root / "libretro-common/include"),

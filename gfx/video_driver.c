@@ -2153,19 +2153,14 @@ bool video_driver_get_overlay_interface(
 
 bool video_driver_overlay_has_touch_screen(void)
 {
-   const video_overlay_interface_t *iface = NULL;
-   void *iface_data                       = NULL;
-#if defined(HAVE_VIDEO_WINDOWS) && defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && defined(VIDEO_WINDOWS_PLACED)
    /* Placement puts the overlay on a built-in touch panel's
     * Presentation (VIDEO_WINDOW_UI_OVERLAY) */
-   if (     config_get_ptr()->bools.video_windows_enable
-         && video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS))
-      return true;
+   return     config_get_ptr()->bools.video_windows_enable
+           && video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS);
+#else
+   return false;
 #endif
-   return     video_driver_get_overlay_interface(&iface, &iface_data)
-           && iface
-           && iface->touch_screen
-           && iface->touch_screen(iface_data);
 }
 #endif
 
@@ -4941,6 +4936,12 @@ static bool video_driver_windows_place(video_driver_state_t *video_st,
 #else
    in->overlay        = false;
 #endif
+#ifdef ANDROID
+   in->fixed          = false;
+#else
+   /* Only Android moves its activity between displays */
+   in->fixed          = true;
+#endif
    in->switching      = runloop_st->content_switching;
    in->failed_move    = 0;
 #ifdef ANDROID
@@ -5255,7 +5256,10 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
    out->core_dims     = video_st->views_frame_dims;
    video_driver_views_params(settings, &params);
    out->single_aspect = params.single_aspect;
-   out->stereo_mode   = params.stereo_mode;
+   /* A driver with its own eyes lays its windows out flat, as its main
+    * one (the 3DS's bottom screen) */
+   out->stereo_mode   = BIT32_GET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES)
+      ? VIDEO_STEREO_MODE_2D : params.stereo_mode;
    out->screen_layout = params.screen_layout;
    out->rotation      = params.rotation;
    out->stretch       = params.stretch;
@@ -5330,7 +5334,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       {
          /* Not placement's route any more: placed again from scratch */
          video_st->windows_host.placed.valid = false;
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
          video_windows_resolve(list, count,
                (const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
                settings->arrays.video_screen_display, out->settings,
@@ -8428,7 +8432,6 @@ void video_driver_build_info(video_frame_info_t *video_info)
 
    video_info->fps_update_interval         = settings->uints.fps_update_interval;
    video_info->memory_update_interval      = settings->uints.memory_update_interval;
-   video_info->overlay_touch_screen        = settings->bools.input_overlay_touch_screen;
 
 #ifdef HAVE_MENU
    video_info->menu_st_flags               = menu_st->flags;

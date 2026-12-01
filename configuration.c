@@ -7183,7 +7183,7 @@ CONFIG_NOINLINE static void config_load_video_windows(settings_t *settings, conf
             strlcpy(settings->arrays.video_screen_display[i],
                   VIDEO_WINDOW_DISPLAY_OFF,
                   sizeof(settings->arrays.video_screen_display[i]));
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
          /* Attached was the main window's */
          else if (i && old_mode == VIDEO_WINDOW_ATTACHED)
             strlcpy(settings->arrays.video_screen_display[i],

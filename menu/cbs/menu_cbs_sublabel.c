@@ -486,7 +486,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_overlay_hide_when_gamepad_conn
 #else
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_overlay_hide_when_gamepad_connected, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_HIDE_WHEN_GAMEPAD_CONNECTED)
 #endif
-#if defined(ANDROID)
+#if defined(VIDEO_WINDOWS_PLACED)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_windows_enable_android, MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE_ANDROID)
 #else
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_windows_enable, MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE)
@@ -4103,7 +4103,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
 #endif
             break;
          case MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE:
-#if defined(ANDROID)
+#if defined(VIDEO_WINDOWS_PLACED)
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_windows_enable_android);
 #else
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_windows_enable);

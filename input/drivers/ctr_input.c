@@ -70,7 +70,7 @@ static int16_t ctr_input_state(
       if (!video_driver_overlay_on_touch_screen())
          return 0;
    }
-   else if (     !ctr_views_touch(x, y, &x, &y)
+   else if (     !ctr_views_touch(touch.px, touch.py, &x, &y)
               && !video_driver_overlay_on_touch_screen())
       return 0;
    switch (id)

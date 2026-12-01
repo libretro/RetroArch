@@ -946,6 +946,28 @@ static void test_place_moves(void)
    strcpy(place_d[1].name, "Screen-3");
    place_at(400000);
    CHECK(place_r.move == 1);
+   /* RetroArch's window cannot move (the 3DS's top screen): the same
+    * refusal moves nothing */
+   place_reset(1, 3);
+   strcpy(place_screen[1], "DP Screen");
+   place_in.fixed = true;
+   place_game(2, false);
+   place_at(0);
+   place_d[2].refused = true;
+   place_at(100000);
+   place_in.shown = 1;
+   place_at(200000);
+   CHECK(!place_r.move && !place_host.moving && place_r.own == 1);
+   /* and Game Screen 1 sent elsewhere goes there on the Presentation,
+    * RetroArch staying put */
+   place_reset(1, 3);
+   strcpy(place_screen[0], "Screen-2");
+   place_in.fixed = true;
+   place_game(1, false);
+   place_at(0);
+   CHECK(!place_r.move && place_r.own == 1);
+   CHECK(place_r.display == 2 && (place_r.screens & 1u)
+      && !(place_r.main_screens & 1u));
    /* Two displays that refuse: Game Screen 2's before the menu's */
    place_reset(1, 3);
    place_d[1].refused    = true;

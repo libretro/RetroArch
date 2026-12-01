@@ -2689,7 +2689,7 @@ static rarch_setting_t setting_int_setting(const char* name,
    return result;
 }
 
-#if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID))
+#if defined(HAVE_NETWORKING) || (defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED))
 static void config_bool_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -2790,7 +2790,7 @@ static void config_int(
    MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_VALUE_IDX(list, list_info, SHORT_enum_idx);
 }
 
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 static void config_int_alt(
       rarch_setting_t **list,
       rarch_setting_info_t *list_info,
@@ -4090,7 +4090,7 @@ static bool setting_video_screen_display_offered(const char *key)
       && !string_is_equal(key, VIDEO_WINDOW_DISPLAY_MAIN);
 }
 
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
 bool menu_setting_video_screen_window_own(unsigned screen)
 {
    unsigned count;
@@ -4302,7 +4302,7 @@ static int setting_video_screen_display_step(rarch_setting_t *setting,
       video_windows_display_key(displays, listed[pos - 1 - m], value,
             setting->size);
    config_get_ptr()->flags |= SETTINGS_FLG_MODIFIED;
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
    /* A screen's window rows follow its choice */
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                                |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -4337,7 +4337,7 @@ static int setting_string_action_start_video_screen_display(
    if (!setting)
       return -1;
    setting->value.target.string[0] = '\0';
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
    /* A screen's window rows follow its choice */
    menu_state_get_ptr()->flags |= MENU_ST_FLAG_PREVENT_POPULATE
                                |  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -4345,7 +4345,7 @@ static int setting_string_action_start_video_screen_display(
    return 0;
 }
 
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
 /* The window rows step these; the settings keep both axes in a word.
  * Read again on each use: a moved window changes only the settings. */
 static int setting_video_screen_window_xy[RETRO_VIDEO_VIEWS_MAX][2];
@@ -9928,7 +9928,7 @@ int menu_action_handle_setting(rarch_setting_t *setting,
    if (!setting)
       return -1;
 
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
    if (setting->actions->read == setting_video_screen_window_read)
       setting_video_screen_window_read(setting);
 #endif
@@ -17279,7 +17279,7 @@ static void setting_append_list_video_screen_windows(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
             (enum msg_hash_enums)(MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen));
 
-#ifndef ANDROID
+#ifndef VIDEO_WINDOWS_PLACED
       snprintf(name, sizeof(name),
             MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_STR, screen + 1);
       snprintf(label, sizeof(label), msg_hash_to_str(

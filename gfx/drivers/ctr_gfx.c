@@ -155,6 +155,8 @@ typedef struct ctr_video
       int texture_width;
       int texture_height;
       ctr_scale_vector_t scale_vector;
+      /* frame_coords[1]'s: the menu on the bottom screen */
+      ctr_scale_vector_t scale_vector_bottom;
    }menu;
 
    uint32_t *display_list;
@@ -173,6 +175,9 @@ typedef struct ctr_video
    video_viewport_t vp;
 
    unsigned rotation;
+   /* VIDEO_WINDOW_UI_BIT()s: the UI layers placement put on the bottom
+    * screen this frame */
+   unsigned bottom_ui;
 
 #ifdef HAVE_OVERLAY
    struct ctr_overlay_data *overlay;
@@ -206,7 +211,7 @@ typedef struct ctr_video
       /* For get_flags: the last frame with a map was drawn whole */
       retro_atomic_int_t fallback;
       bool active;
-      /* The bottom screen shows the core's screens past the first */
+      /* The bottom screen shows the screens placement put there */
       bool bottom;
       bool direct_seen;
    } views;
@@ -216,6 +221,9 @@ typedef struct ctr_video
    ctr_bottom_menu bottom_menu;
    ctr_bottom_menu prev_bottom_menu;
    struct ctr_bottom_texture_data *bottom_textures;
+   /* The bottom screen's screens, as published this frame: the slot is
+    * the publisher's until its next publish */
+   const video_views_layout_t *bottom_layout;
 
    volatile bool vsync_event_pending;
 #ifdef HAVE_OVERLAY
@@ -226,6 +234,13 @@ typedef struct ctr_video
    /* The overlay is drawn on the bottom screen, its touches its own */
    bool overlay_bottom;
 #endif
+   /* Placement's Presentation is the bottom screen: drawn and shown every
+    * frame, the bottom menu put away */
+   bool bottom_live;
+   /* Window 1's layout is published for it */
+   bool bottom_published;
+   /* The bottom screen is on in the display list published */
+   bool displays_bottom;
    /* Linear buffers lent to the core, in turn: the GPU copies a frame
     * out of the one it was drawn in after that frame has been pushed,
     * so the next is drawn in the other. */
@@ -250,7 +265,8 @@ typedef struct ctr_video
    bool ppf_event_pending;
    bool init_bottom_menu;
    bool refresh_bottom_menu;
-   bool render_font_bottom;
+   /* The font and display drivers draw on the bottom screen */
+   bool draw_bottom;
    bool render_state_from_png_file;
    bool state_data_exist;
    bool state_capture_pending;
@@ -309,13 +325,16 @@ typedef struct
  * when reinitialising... */
 static bool ctr_bottom_screen_enabled  = true;
 
+/* Window 1's, the bottom screen's: from ctr_init, 0 while there is none
+ * or the counter ran out. Read by the input driver. */
+static unsigned ctr_bottom_generation;
+
 /*
  * FORWARD DECLARATIONS
  */
 
 #ifdef HAVE_OVERLAY
 static void ctr_render_overlay(ctr_video_t *ctr);
-static void ctr_overlay_setup(ctr_video_t *ctr, bool touch_screen);
 static void ctr_overlay_place(ctr_video_t *ctr);
 #endif
 static uintptr_t ctr_load_texture(void *video_data, void *data,
@@ -323,6 +342,50 @@ static uintptr_t ctr_load_texture(void *video_data, void *data,
 static void ctr_unload_texture(void *data, bool threaded,
       uintptr_t handle);
 static void ctr_set_bottom_screen_enable(bool enabled, bool idle);
+
+/* The menu frame of @dims centred on each screen, scaled down where it
+ * is larger: frame_coords[0] on the top one, [1] on the bottom one */
+static void ctr_menu_coords(ctr_video_t *ctr, unsigned dims)
+{
+   unsigned i;
+   static const unsigned screens[2] = {
+      VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+            CTR_TOP_FRAMEBUFFER_HEIGHT),
+      VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+            CTR_BOTTOM_FRAMEBUFFER_HEIGHT) };
+   unsigned w = VIDEO_SCALE_W(dims);
+   unsigned h = VIDEO_SCALE_H(dims);
+
+   if (!w || !h)
+      return;
+   for (i = 0; i < 2; i++)
+   {
+      ctr_vertex_t *q = &ctr->menu.frame_coords[i];
+      unsigned sw     = VIDEO_SCALE_W(screens[i]);
+      unsigned sh     = VIDEO_SCALE_H(screens[i]);
+      unsigned dw     = w;
+      unsigned dh     = h;
+      if (dw > sw)
+      {
+         dh = dh * sw / dw;
+         dw = sw;
+      }
+      if (dh > sh)
+      {
+         dw = dw * sh / dh;
+         dh = sh;
+      }
+      q->x0 = (s16)((sw - dw) / 2);
+      q->y0 = (s16)((sh - dh) / 2);
+      q->x1 = (s16)(q->x0 + dw);
+      q->y1 = (s16)(q->y0 + dh);
+      q->u0 = 0;
+      q->v0 = 0;
+      q->u1 = (s16)w;
+      q->v1 = (s16)h;
+   }
+   GSPGPU_FlushDataCache(ctr->menu.frame_coords, 2 * sizeof(ctr_vertex_t));
+}
 
 /*
  * DISPLAY DRIVER
@@ -352,7 +415,8 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
    vec                = &scale_vector;
    CTR_SET_SCALE_VECTOR(
          vec,
-         CTR_TOP_FRAMEBUFFER_WIDTH,
+         ctr->draw_bottom
+         ? CTR_BOTTOM_FRAMEBUFFER_WIDTH : CTR_TOP_FRAMEBUFFER_WIDTH,
          CTR_TOP_FRAMEBUFFER_HEIGHT,
          texture->width,
          texture->height);
@@ -415,16 +479,22 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
          | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
          GPU_RGBA8);
 
-   GPU_SetViewport(NULL,
-         VIRT_TO_PHYS(ctr->drawbuffers.top.left),
-         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
-         ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
-         : CTR_TOP_FRAMEBUFFER_WIDTH);
+   if (ctr->draw_bottom)
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+            0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+            CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+   else
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.top.left),
+            0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+            ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
+            ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
+            : CTR_TOP_FRAMEBUFFER_WIDTH);
 
    GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
 
-   if (ctr->video_mode == CTR_VIDEO_MODE_3D)
+   if (!ctr->draw_bottom && ctr->video_mode == CTR_VIDEO_MODE_3D)
    {
       GPU_SetViewport(NULL,
             VIRT_TO_PHYS(ctr->drawbuffers.top.right),
@@ -568,7 +638,7 @@ static void ctr_font_draw_line(ctr_video_t *ctr, ctr_font_t *font,
       ctr_vertex_t *v, const unsigned int color)
 {
    GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
-   if (!ctr->render_font_bottom)
+   if (!ctr->draw_bottom)
       ctrGuSetVertexShaderFloatUniform(0, (float*)&font->scale_vector_top, 1);
    else
       ctrGuSetVertexShaderFloatUniform(0, (float*)&font->scale_vector_bottom, 1);
@@ -595,7 +665,7 @@ static void ctr_font_draw_line(ctr_video_t *ctr, ctr_font_t *font,
          GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
          GPU_L8);
 
-   if (!ctr->render_font_bottom)
+   if (!ctr->draw_bottom)
    {
       GPU_SetViewport(NULL,
             VIRT_TO_PHYS(ctr->drawbuffers.top.left),
@@ -705,9 +775,9 @@ static void ctr_font_render_msg(
    float x, y, scale, drop_mod, drop_alpha;
    ctr_font_t *font           = (ctr_font_t*)data;
    ctr_video_t *ctr           = (ctr_video_t*)userdata;
-   unsigned width             = ctr->render_font_bottom ?
+   unsigned width             = ctr->draw_bottom ?
       CTR_BOTTOM_FRAMEBUFFER_WIDTH : CTR_TOP_FRAMEBUFFER_WIDTH;
-   unsigned height            = ctr->render_font_bottom ?
+   unsigned height            = ctr->draw_bottom ?
       CTR_BOTTOM_FRAMEBUFFER_HEIGHT : CTR_TOP_FRAMEBUFFER_HEIGHT;
 
    if (!font || !msg || !*msg)
@@ -1405,9 +1475,9 @@ static void font_driver_render_msg_bottom(ctr_video_t *ctr,
 {
    if (!msg)
       return;
-   ctr->render_font_bottom = true;
+   ctr->draw_bottom = true;
    font_driver_render_msg(ctr, msg, strlen(msg), _params, NULL);
-   ctr->render_font_bottom = false;
+   ctr->draw_bottom = false;
 }
 
 static void ctr_render_bottom_screen(void *data)
@@ -1761,18 +1831,33 @@ task_finder_data_t ctr_tasks_finder_data = {ctr_tasks_finder, NULL};
 /*
  * VIEWS
  *
- * A core's first screen goes to the top screen, its left eye into the
- * left framebuffer and its right eye into the right one while the 3D
- * slider is up; the screens after it go to the bottom screen when that
- * is on. Each view is a quad sampling the frame's texture.
+ * The top screen is RetroArch's own display, the bottom one the
+ * Presentation placement can put screens and UI layers on: the top
+ * screen's screens as the frontend laid them out, their left eye into
+ * the left framebuffer and their right eye into the right one while the
+ * 3D slider is up; the bottom screen's laid out in the window layout
+ * slot they are published in. Each view is a quad sampling the frame's
+ * texture.
  */
 
-/* Where the bottom screen's touches land, for the input driver */
-static video_views_touch_t ctr_views_touch_map;
+/* The screens' places in the display list the driver publishes */
+#define CTR_DISPLAY_TOP    1
+#define CTR_DISPLAY_BOTTOM 2
 
-bool ctr_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y)
+bool ctr_views_touch(int x, int y, int16_t *res_x, int16_t *res_y)
 {
-   return video_views_touch_point(&ctr_views_touch_map, x, y, res_x, res_y);
+#ifdef HAVE_VIDEO_WINDOWS
+   uint32_t pos;
+   if (     !ctr_bottom_generation
+         || !video_driver_translate_window_point(VIDEO_WINDOWS_PRESENTATION,
+               ctr_bottom_generation, x, y, true, &pos))
+      return false;
+   *res_x = (int16_t)VIDEO_POS_X(pos);
+   *res_y = (int16_t)VIDEO_POS_Y(pos);
+   return true;
+#else
+   return false;
+#endif
 }
 
 /* @q over @dst, sampling @v, turned as ctr_set_screen_coords turns the
@@ -1805,55 +1890,43 @@ static void ctr_views_quad(ctr_vertex_t *q, unsigned rotation,
    q->v1 = (s16)(v->y + v->height);
 }
 
-/* Screens [@first, @first + @screens) of @map laid out on a display of
- * size @dims, their left eye's quads into target @left and, unless it
- * is CTR_VIEWS_TARGETS, their right eye's into @right. @window: the
- * display the custom viewport is in. */
-static void ctr_views_place(ctr_video_t *ctr, const video_views_map_t *map,
-      unsigned first, unsigned screens, unsigned dims, bool window,
-      unsigned left, unsigned right)
+/* @layout's placements of @map's views as quads: their left eye's into
+ * target @left and, unless it is CTR_VIEWS_TARGETS, their right eye's
+ * into @right */
+static void ctr_views_quads(ctr_video_t *ctr, const video_views_map_t *map,
+      const video_views_layout_t *layout, unsigned left, unsigned right)
 {
    unsigned i, e;
-   video_views_map_t sub;
-   video_views_layout_t layout;
-   unsigned index[RETRO_VIDEO_VIEWS_MAX];
    unsigned targets[2];
    static const unsigned eyes[2] = {
       RETRO_VIDEO_VIEW_EYE_LEFT, RETRO_VIDEO_VIEW_EYE_RIGHT };
 
    targets[0] = left;
    targets[1] = right;
-   if (!video_views_select_screens(map, first, screens, &sub, index))
-      return;
-   video_driver_views_layout_flat(&sub, dims, window, &layout);
-   if (left == CTR_VIEWS_BOTTOM)
-      video_views_touch_publish(&ctr_views_touch_map, map, &layout, index,
-            dims, ctr->views.frame_dims);
    for (e = 0; e < 2 && targets[e] < CTR_VIEWS_TARGETS; e++)
    {
       ctr_vertex_t *q = ctr->views.coords
          + targets[e] * RETRO_VIDEO_VIEWS_MAX;
       unsigned *n     = &ctr->views.count[targets[e]];
-      for (i = 0; i < layout.num_placements
+      for (i = 0; i < layout->num_placements
             && *n < RETRO_VIDEO_VIEWS_MAX; i++)
       {
-         const video_views_placement_t *p = &layout.placements[i];
-         int k = video_views_find(&sub, sub.views[p->view].screen, eyes[e]);
+         const video_views_placement_t *p = &layout->placements[i];
+         int k;
+         if (p->view >= map->num_views)
+            continue;
+         k = video_views_find(map, map->views[p->view].screen, eyes[e]);
          if (k >= 0)
             ctr_views_quad(&q[(*n)++], ctr->rotation, &p->dst,
-                  &map->views[index[k]]);
+                  &map->views[k]);
       }
    }
 }
 
 /* Whether this frame draws its views: the map fits the part of the
- * frame the texture holds, and there is memory for the quads. Sets
- * views.bottom, waking the bottom screen when it takes it, and redrawing
- * the bottom menu when it gives it back. */
-static bool ctr_views_setup(ctr_video_t *ctr,
-      const video_views_map_t *map, bool lcd_bottom)
+ * frame the texture holds, and there is memory for the quads. */
+static bool ctr_views_setup(ctr_video_t *ctr, const video_views_map_t *map)
 {
-   bool bottom = false;
    bool views  = map->num_views
       && video_views_fit_frame(map, ctr->views.frame_dims);
 
@@ -1862,23 +1935,6 @@ static bool ctr_views_setup(ctr_video_t *ctr,
       ctr->views.coords = (ctr_vertex_t*)linearAlloc(CTR_VIEWS_TARGETS
             * RETRO_VIDEO_VIEWS_MAX * sizeof(ctr_vertex_t));
       views             = ctr->views.coords != NULL;
-   }
-#ifndef CONSOLE_LOG
-   bottom = views && lcd_bottom && map->num_screens > 1;
-#endif
-   if (bottom != ctr->views.bottom)
-   {
-      ctr->views.bottom = bottom;
-      if (!bottom)
-         video_views_touch_publish(&ctr_views_touch_map, NULL, NULL, NULL,
-               0, 0);
-      if (bottom && ctr->bottom_is_idle)
-      {
-         ctr->bottom_is_idle = false;
-         ctr_set_bottom_screen_enable(true, true);
-      }
-      ctr->bottom_check_idle   = false;
-      ctr->refresh_bottom_menu = true;
    }
    if (views != ctr->views.active)
    {
@@ -1896,28 +1952,150 @@ static bool ctr_views_setup(ctr_video_t *ctr,
    return views;
 }
 
-/* Draws @map's views from the bound frame texture, with the frame's
+#ifdef HAVE_VIDEO_WINDOWS
+/* The screens for placement, the top one RetroArch's own, written in the
+ * slot they are published from. The bottom one, unless it shows the
+ * console log, is on while its backlight setting is. */
+static void ctr_publish_displays(ctr_video_t *ctr, bool bottom_on)
+{
+   unsigned count               = 1;
+   video_window_display_t *list = video_driver_lend_window_displays();
+
+   memset(list, 0, 2 * sizeof(*list));
+   list[0].ordinal    = CTR_DISPLAY_TOP;
+   list[0].connection = VIDEO_WINDOW_CONNECTION_BUILT_IN;
+   list[0].own        = true;
+   list[0].valid      = true;
+   list[0].on         = true;
+   list[0].physical   = true;
+   list[0].is_default = true;
+   list[0].type       = VIDEO_WINDOW_TYPE_INTERNAL;
+   list[0].dims       = VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+         CTR_TOP_FRAMEBUFFER_HEIGHT);
+   strlcpy(list[0].name, "Top Screen", sizeof(list[0].name));
+#ifndef CONSOLE_LOG
+   list[1]            = list[0];
+   list[1].ordinal    = CTR_DISPLAY_BOTTOM;
+   list[1].own        = false;
+   list[1].on         = bottom_on;
+   list[1].is_default = false;
+   list[1].dims       = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+         CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
+   strlcpy(list[1].name, "Bottom Screen", sizeof(list[1].name));
+   count              = 2;
+#endif
+   ctr->displays_bottom = bottom_on;
+   video_driver_publish_lent_window_displays(count, false);
+}
+#endif
+
+/* The bottom screen this frame, as the route has it: whether it is the
+ * Presentation, and its screens (views.bottom, with @views) and UI
+ * layers. Wakes it when it takes it; the bottom menu is drawn again when
+ * it gives it back. */
+static void ctr_bottom_setup(ctr_video_t *ctr,
+      const video_frame_info_t *video_info, bool views)
+{
+   bool live   = false;
+   unsigned ui = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   const video_windows_frame_t *f = video_info->windows;
+   if (f && f->display == CTR_DISPLAY_BOTTOM)
+   {
+      unsigned l;
+      live = true;
+      /* Always ready: drawn and shown this frame, whatever waits */
+      for (l = 0; l < VIDEO_WINDOW_UI_LAYERS; l++)
+         if (f->ui[l].window == VIDEO_WINDOWS_PRESENTATION)
+            ui |= VIDEO_WINDOW_UI_BIT(l);
+      views = views && f->window_screens[VIDEO_WINDOWS_PRESENTATION];
+   }
+   else
+#endif
+      views = false;
+   ctr->views.bottom = views;
+   ctr->bottom_ui    = ui;
+#ifdef HAVE_OVERLAY
+   ctr->overlay_bottom = (ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY))
+      && ctr->overlay_enabled && ctr->overlays;
+#endif
+   if (live != ctr->bottom_live)
+   {
+      ctr->bottom_live = live;
+      if (live && ctr->bottom_is_idle)
+      {
+         ctr->bottom_is_idle = false;
+         ctr_set_bottom_screen_enable(true, true);
+      }
+      ctr->bottom_check_idle   = false;
+      ctr->refresh_bottom_menu = true;
+   }
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* Window 1's layout, laid out in the slot it is published in: the bottom
+ * screen's screens, or none under its UI alone, so the frontend sees the
+ * Presentation shown and the bottom screen's touches map through it.
+ * Withdrawn once the route gives the bottom screen back. */
+static void ctr_bottom_publish(ctr_video_t *ctr,
+      const video_windows_frame_t *f)
+{
+   video_views_layout_t *layout;
+   unsigned dims = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+         CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
+
+   if (!ctr->bottom_live || !ctr_bottom_generation)
+   {
+      ctr->bottom_layout = NULL;
+      if (ctr->bottom_published)
+      {
+         ctr->bottom_published = false;
+         video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
+               0, 0, NULL, NULL, 0, 0);
+      }
+      return;
+   }
+   layout = video_driver_lend_window_layout(VIDEO_WINDOWS_PRESENTATION);
+   if (ctr->views.bottom)
+      video_driver_window_layout_screens(f,
+            f->window_screens[VIDEO_WINDOWS_PRESENTATION], dims, layout);
+   else
+   {
+      /* Its touches map off-screen */
+      layout->num_placements = 0;
+      layout->num_areas      = 0;
+      layout->offscreen      = false;
+      layout->canvas_dims    = dims;
+      layout->ui_dims        = dims;
+   }
+   video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
+         ctr_bottom_generation, f->display, layout, &f->core,
+         f->core_dims, dims);
+   ctr->bottom_published = true;
+   ctr->bottom_layout    = layout;
+}
+#endif
+
+/* Draws the frame's views from the bound frame texture, with the frame's
  * shader state set: the bottom screen's, then the top screen's eyes,
  * leaving the top screen's scale and viewport as the frame's draw
  * does. */
-static void ctr_views_draw(ctr_video_t *ctr, const video_views_map_t *map)
+static void ctr_views_draw(ctr_video_t *ctr,
+      const video_frame_info_t *video_info)
 {
    unsigned i, t;
-   unsigned top_screens = ctr->views.bottom ? 1 : map->num_screens;
-   bool stereo          = ctr->video_mode == CTR_VIDEO_MODE_3D;
+   const video_views_map_t *map = &video_info->views;
+   bool stereo                  = ctr->video_mode == CTR_VIDEO_MODE_3D;
 
    for (t = 0; t < CTR_VIEWS_TARGETS; t++)
       ctr->views.count[t] = 0;
-   ctr_views_place(ctr, map, 0, top_screens,
-         VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
-            CTR_TOP_FRAMEBUFFER_HEIGHT), true,
-         CTR_VIEWS_TOP_LEFT,
+   /* The frontend laid the top screen's out: without the screens placed
+    * elsewhere, flat as this driver's own eyes ask */
+   ctr_views_quads(ctr, map, &video_info->views_layout, CTR_VIEWS_TOP_LEFT,
          stereo ? CTR_VIEWS_TOP_RIGHT : CTR_VIEWS_TARGETS);
-   if (ctr->views.bottom)
-      ctr_views_place(ctr, map, 1, map->num_screens - 1,
-            VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
-               CTR_BOTTOM_FRAMEBUFFER_HEIGHT), false,
-            CTR_VIEWS_BOTTOM, CTR_VIEWS_TARGETS);
+   if (ctr->views.bottom && ctr->bottom_layout)
+      ctr_views_quads(ctr, map, ctr->bottom_layout, CTR_VIEWS_BOTTOM,
+            CTR_VIEWS_TARGETS);
    GSPGPU_FlushDataCache(ctr->views.coords, CTR_VIEWS_TARGETS
          * RETRO_VIDEO_VIEWS_MAX * sizeof(ctr_vertex_t));
 
@@ -2006,7 +2184,7 @@ static void* ctr_init(const video_info_t* video)
 
    ctr->init_bottom_menu           = false;
    ctr->state_data_exist           = false;
-   ctr->render_font_bottom         = false;
+   ctr->draw_bottom         = false;
    ctr->refresh_bottom_menu        = true;
    ctr->render_state_from_png_file = false;
    ctr->bottom_menu                = CTR_BOTTOM_MENU_NOT_AVAILABLE;
@@ -2044,7 +2222,8 @@ static void* ctr_init(const video_info_t* video)
    ctr->menu.texture_swizzled      =
          linearMemAlign(ctr->menu.texture_width * ctr->menu.texture_height * sizeof(uint16_t), 128);
 
-   ctr->menu.frame_coords          = linearAlloc(sizeof(ctr_vertex_t));
+   /* [0] on the top screen, [1] on the bottom one */
+   ctr->menu.frame_coords          = linearAlloc(2 * sizeof(ctr_vertex_t));
 
    {
       static const uint32_t white = 0xffffffffu;
@@ -2057,15 +2236,8 @@ static void* ctr_init(const video_info_t* video)
             &image, false, TEXTURE_FILTER_NEAREST);
    }
 
-   ctr->menu.frame_coords->x0      = 40;
-   ctr->menu.frame_coords->y0      = 0;
-   ctr->menu.frame_coords->x1      = CTR_TOP_FRAMEBUFFER_WIDTH - 40;
-   ctr->menu.frame_coords->y1      = CTR_TOP_FRAMEBUFFER_HEIGHT;
-   ctr->menu.frame_coords->u0      = 0;
-   ctr->menu.frame_coords->v0      = 0;
-   ctr->menu.frame_coords->u1      = CTR_TOP_FRAMEBUFFER_WIDTH - 80;
-   ctr->menu.frame_coords->v1      = CTR_TOP_FRAMEBUFFER_HEIGHT;
-   GSPGPU_FlushDataCache(ctr->menu.frame_coords, sizeof(ctr_vertex_t));
+   ctr_menu_coords(ctr, VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+            CTR_BOTTOM_FRAMEBUFFER_HEIGHT));
    vec                             = &ctr->scale_vector;
    menu_vec                        = &ctr->menu.scale_vector;
 
@@ -2077,6 +2249,11 @@ static void* ctr_init(const video_info_t* video)
    CTR_SET_SCALE_VECTOR(menu_vec,
                         CTR_TOP_FRAMEBUFFER_WIDTH,
                         CTR_TOP_FRAMEBUFFER_HEIGHT,
+                        ctr->menu.texture_width,
+                        ctr->menu.texture_height);
+   CTR_SET_SCALE_VECTOR(&ctr->menu.scale_vector_bottom,
+                        CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+                        CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
                         ctr->menu.texture_width,
                         ctr->menu.texture_height);
 
@@ -2166,6 +2343,12 @@ static void* ctr_init(const video_info_t* video)
    if (lcd_bottom != ctr_bottom_screen_enabled)
       ctr_set_bottom_screen_enable(lcd_bottom, false);
 
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Placement's two displays, and the bottom one's window */
+   ctr_publish_displays(ctr, lcd_bottom);
+   ctr_bottom_generation = video_driver_window_generation();
+#endif
+
    gspSetEventCallback(GSPGPU_EVENT_VBlank0,
          (ThreadFunc)ctr_vsync_hook, ctr, false);
 
@@ -2232,6 +2415,100 @@ static bool ctr_get_current_software_framebuffer(void *data,
    return true;
 }
 
+#ifdef HAVE_MENU
+/* The menu's frame on the screen the display driver draws on */
+static void ctr_draw_menu_texture(ctr_video_t *ctr)
+{
+   ctrGuSetTexture(GPU_TEXUNIT0, VIRT_TO_PHYS(ctr->menu.texture_swizzled),
+         ctr->menu.texture_width, ctr->menu.texture_height,
+           GPU_TEXTURE_MAG_FILTER(GPU_LINEAR)
+         | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR)
+         | GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE)
+         | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
+         GPU_RGBA4);
+   GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
+
+   if (ctr->draw_bottom)
+   {
+      ctrGuSetVertexShaderFloatUniform(0,
+            (float*)&ctr->menu.scale_vector_bottom, 1);
+      ctrGuSetAttributeBuffersAddress(
+            VIRT_TO_PHYS(&ctr->menu.frame_coords[1]));
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+            0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+            CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+      GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+      return;
+   }
+
+   ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->menu.scale_vector, 1);
+   ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->menu.frame_coords));
+   GPU_SetViewport(NULL,
+         VIRT_TO_PHYS(ctr->drawbuffers.top.left),
+         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
+         ? CTR_TOP_FRAMEBUFFER_WIDTH * 2 : CTR_TOP_FRAMEBUFFER_WIDTH);
+   GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+
+   if (ctr->video_mode == CTR_VIDEO_MODE_3D)
+   {
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.top.right),
+            0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+            CTR_TOP_FRAMEBUFFER_WIDTH);
+      GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+   }
+}
+#endif
+
+/* The UI layers in @layers (VIDEO_WINDOW_UI_BIT()s) on the screen the
+ * display and font drivers draw on: the overlay where it is placed,
+ * behind the menu or over it */
+static void ctr_ui_layers(ctr_video_t *ctr, video_frame_info_t *video_info,
+      const char *msg, unsigned layers)
+{
+#ifdef HAVE_OVERLAY
+   bool overlay = (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY))
+      && ctr->overlay_enabled;
+   if (overlay && video_info->overlay_behind_menu)
+      ctr_render_overlay(ctr);
+#endif
+
+#ifdef HAVE_MENU
+   if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
+         && ctr->menu_texture_enable)
+   {
+      if (ctr->menu_texture_frame_enable)
+         ctr_draw_menu_texture(ctr);
+      menu_driver_frame(
+            (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false,
+            video_info);
+   }
+   else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
+         && !ctr->menu_texture_enable
+         && video_info->statistics_show)
+      font_driver_render_msg(ctr, video_info->stat_text,
+            video_info->stat_text_len,
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
+#endif
+
+#ifdef HAVE_OVERLAY
+   if (overlay && !video_info->overlay_behind_menu)
+      ctr_render_overlay(ctr);
+#endif
+
+   if (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
+   {
+#ifdef HAVE_GFX_WIDGETS
+      if (video_info->widgets_active)
+         gfx_widgets_frame(video_info);
+#endif
+      if (msg)
+         font_driver_render_msg(ctr, msg, strlen(msg), NULL, NULL);
+   }
+}
+
 static bool ctr_frame(void* data, const void* frame,
       unsigned dims,
       uint64_t frame_count,
@@ -2254,18 +2531,7 @@ static bool ctr_frame(void* data, const void* frame,
    ctr_video_t       *ctr         = (ctr_video_t*)data;
    settings_t    *settings        = config_get_ptr();
    unsigned disp_mode             = settings->uints.video_3ds_display_mode;
-   bool statistics_show           = video_info->statistics_show;
-   const char *stat_text          = video_info->stat_text;
    float video_refresh_rate       = video_info->refresh_rate;
-   struct font_params *osd_params = (struct font_params*)
-      &video_info->osd_stat_params;
-#ifdef HAVE_MENU
-   bool menu_is_alive             = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
-#endif
-#ifdef HAVE_GFX_WIDGETS
-   bool widgets_active            = video_info->widgets_active;
-#endif
-   bool overlay_behind_menu       = video_info->overlay_behind_menu;
    bool lcd_bottom                = false;
    bool views                     = false;
    uint32_t flags                 = runloop_get_flags();
@@ -2293,17 +2559,19 @@ static bool ctr_frame(void* data, const void* frame,
       ctr->views.frame_dims = VIDEO_SCALE_PACK(
             width  < ctr->texture_width  ? width  : ctr->texture_width,
             height < ctr->texture_height ? height : ctr->texture_height);
-   views = ctr_views_setup(ctr, &video_info->views, lcd_bottom);
-#ifdef HAVE_OVERLAY
-   ctr_overlay_setup(ctr, lcd_bottom && video_info->overlay_touch_screen);
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Placement hears the bottom screen go on or off */
+   if (lcd_bottom != ctr->displays_bottom)
+      ctr_publish_displays(ctr, lcd_bottom);
 #endif
-   /* The core's screen or the overlay takes the bottom screen and its
-    * touches: drawn and shown every frame. */
-   if (     ctr->views.bottom
-#ifdef HAVE_OVERLAY
-         || ctr->overlay_bottom
+   views = ctr_views_setup(ctr, &video_info->views);
+   ctr_bottom_setup(ctr, video_info, views);
+#ifdef HAVE_VIDEO_WINDOWS
+   ctr_bottom_publish(ctr, video_info->windows);
 #endif
-      )
+   /* Placement's Presentation takes the bottom screen and its touches:
+    * drawn and shown every frame. */
+   if (ctr->bottom_live)
    {
       input_driver_set_platform_menu_button(false);
       ctr->refresh_bottom_menu = true;
@@ -2568,7 +2836,7 @@ static bool ctr_frame(void* data, const void* frame,
    }
 
    if (views)
-      ctr_views_draw(ctr, &video_info->views);
+      ctr_views_draw(ctr, video_info);
    else
    {
       GPU_SetViewport(NULL,
@@ -2610,71 +2878,14 @@ static bool ctr_frame(void* data, const void* frame,
       GPU_SetTexEnv(2, GPU_PREVIOUS, GPU_PREVIOUS, 0, 0, 0, 0, 0);
    }
 
-#ifdef HAVE_OVERLAY
-   if (ctr->overlay_enabled && overlay_behind_menu)
-      ctr_render_overlay(ctr);
-#endif
-
-#ifdef HAVE_MENU
-   if (ctr->menu_texture_enable)
-   {
-      if (ctr->menu_texture_frame_enable)
-      {
-         ctrGuSetTexture(GPU_TEXUNIT0, VIRT_TO_PHYS(ctr->menu.texture_swizzled), ctr->menu.texture_width, ctr->menu.texture_height,
-                        GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
-                        GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
-                        GPU_RGBA4);
-
-         GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
-         ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->menu.scale_vector, 1);
-         ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->menu.frame_coords));
-
-         GPU_SetViewport(NULL,
-                         VIRT_TO_PHYS(ctr->drawbuffers.top.left),
-                         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-                         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240 ? CTR_TOP_FRAMEBUFFER_WIDTH * 2 : CTR_TOP_FRAMEBUFFER_WIDTH);
-         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
-
-         if (ctr->video_mode == CTR_VIDEO_MODE_3D)
-         {
-            GPU_SetViewport(NULL,
-                            VIRT_TO_PHYS(ctr->drawbuffers.top.right),
-                            0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-                            CTR_TOP_FRAMEBUFFER_WIDTH);
-            GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
-         }
-      }
-
-#ifdef HAVE_MENU
-      menu_driver_frame(menu_is_alive, video_info);
-#endif
-   }
-   else if (statistics_show)
-   {
-      if (osd_params)
-      {
-         font_driver_render_msg(ctr, stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params, NULL);
-      }
-   }
-#endif
-
-#ifdef HAVE_OVERLAY
-   if (ctr->overlay_enabled && !overlay_behind_menu)
-      ctr_render_overlay(ctr);
-#endif
-
-#ifdef HAVE_GFX_WIDGETS
-   if (widgets_active)
-      gfx_widgets_frame(video_info);
-#endif
+   /* The UI on the top screen, but for the layers placement put on the
+    * bottom one */
+   ctr_ui_layers(ctr, video_info, msg,
+         ((1u << VIDEO_WINDOW_UI_LAYERS) - 1) & ~ctr->bottom_ui);
 
 #ifndef CONSOLE_LOG
    if (     ctr_bottom_screen_enabled
-         && !ctr->views.bottom
-#ifdef HAVE_OVERLAY
-         && !ctr->overlay_bottom
-#endif
+         && !ctr->bottom_live
          && (flags & RUNLOOP_FLAG_CORE_RUNNING))
    {
       if (!ctr->bottom_is_idle)
@@ -2686,8 +2897,19 @@ static bool ctr_frame(void* data, const void* frame,
    }
 #endif
 
-   if (msg)
-      font_driver_render_msg(ctr, msg, strlen(msg), NULL, NULL);
+   if (ctr->bottom_ui)
+   {
+      /* Laid out at the bottom screen's size, drawn there */
+      video_views_ui_dims_t saved;
+      unsigned video_dims = video_info->dims;
+      ctr->draw_bottom    = true;
+      video_views_ui_enter(&saved, &video_info->dims, &video_dims,
+            VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+               CTR_BOTTOM_FRAMEBUFFER_HEIGHT));
+      ctr_ui_layers(ctr, video_info, msg, ctr->bottom_ui);
+      video_views_ui_leave(&saved, &video_info->dims, &video_dims);
+      ctr->draw_bottom    = false;
+   }
 
    GPU_FinishDrawing();
    GPU_Finalize();
@@ -2908,7 +3130,14 @@ static void ctr_free(void* data)
    linearFree(ctr->vertex_cache.buffer);
    if (ctr->views.coords)
       linearFree(ctr->views.coords);
-   video_views_touch_publish(&ctr_views_touch_map, NULL, NULL, NULL, 0, 0);
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Its touches and the displays go with the driver */
+   ctr_bottom_generation = 0;
+   if (ctr->bottom_published)
+      video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
+            0, 0, NULL, NULL, 0, 0);
+   video_driver_publish_window_displays(NULL, 0);
+#endif
    if (ctr->white_texture)
    {
       linearFree(ctr->white_texture->data);
@@ -2946,15 +3175,7 @@ static void ctr_set_texture_frame(void* data, const void* frame, bool rgb32,
       src += VIDEO_SCALE_W(dims);
    }
 
-   ctr->menu.frame_coords->x0 = (CTR_TOP_FRAMEBUFFER_WIDTH - VIDEO_SCALE_W(dims)) / 2;
-   ctr->menu.frame_coords->y0 = (CTR_TOP_FRAMEBUFFER_HEIGHT - VIDEO_SCALE_H(dims)) / 2;
-   ctr->menu.frame_coords->x1 = ctr->menu.frame_coords->x0 + VIDEO_SCALE_W(dims);
-   ctr->menu.frame_coords->y1 = ctr->menu.frame_coords->y0 + VIDEO_SCALE_H(dims);
-   ctr->menu.frame_coords->u0 = 0;
-   ctr->menu.frame_coords->v0 = 0;
-   ctr->menu.frame_coords->u1 = VIDEO_SCALE_W(dims);
-   ctr->menu.frame_coords->v1 = VIDEO_SCALE_H(dims);
-   GSPGPU_FlushDataCache(ctr->menu.frame_coords, sizeof(ctr_vertex_t));
+   ctr_menu_coords(ctr, dims);
    ctr->menu_texture_frame_enable = true;
    GSPGPU_FlushDataCache(ctr->menu.texture_linear,
                          ctr->menu.texture_width * ctr->menu.texture_height * sizeof(uint16_t));
@@ -3319,41 +3540,6 @@ static void ctr_overlay_full_screen(void *data, bool enable)
 /* TODO/FIXME - implement? */
 static void ctr_overlay_set_alpha(void *data, unsigned image, float mod) { }
 
-/* The bottom screen, unless it shows the console log */
-static bool ctr_overlay_touch_screen(void *data)
-{
-#ifdef CONSOLE_LOG
-   return false;
-#else
-   return true;
-#endif
-}
-
-/* Which screen the overlay goes on this frame: the bottom one, the touch
- * screen, while @touch_screen (the setting, with the bottom screen on)
- * and the overlay is shown, the bottom screen's touches then being the
- * overlay's; else the top one. */
-static void ctr_overlay_setup(ctr_video_t *ctr, bool touch_screen)
-{
-   bool bottom = false;
-
-#ifndef CONSOLE_LOG
-   bottom = touch_screen && ctr->overlay_enabled && ctr->overlays;
-#endif
-   if (bottom != ctr->overlay_bottom)
-   {
-      ctr->overlay_bottom = bottom;
-      video_driver_set_overlay_on_touch_screen(bottom);
-      if (bottom && ctr->bottom_is_idle)
-      {
-         ctr->bottom_is_idle = false;
-         ctr_set_bottom_screen_enable(true, true);
-      }
-      ctr->bottom_check_idle   = false;
-      ctr->refresh_bottom_menu = true;
-   }
-}
-
 /* Where on its screen the overlay goes: the whole bottom screen, or the
  * whole top screen or the game's viewport there. Places the images again
  * when that moved. */
@@ -3449,7 +3635,6 @@ static const video_overlay_interface_t ctr_overlay = {
    ctr_overlay_vertex_geom,
    ctr_overlay_full_screen,
    ctr_overlay_set_alpha,
-   ctr_overlay_touch_screen,
 };
 
 void ctr_overlay_interface(void *data, const video_overlay_interface_t **iface)
@@ -3481,6 +3666,10 @@ static uint32_t ctr_get_flags(void *data)
    {
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES);
+#ifdef HAVE_VIDEO_WINDOWS
+      /* The bottom screen is placement's Presentation */
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
+#endif
       if (retro_atomic_load_acquire_int(&ctr->views.fallback))
          BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
       /* Both eyes show in 3D mode with the slider up, as

@@ -9379,7 +9379,7 @@ static unsigned menu_displaylist_parse_settings_rows(
    return count;
 }
 
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 /* Game Screen @screen's own window: fullscreen and size, and where it
  * goes once it has a size */
 static unsigned menu_displaylist_video_screen_window_rows(
@@ -13413,12 +13413,12 @@ unsigned menu_displaylist_build_list(
             {
                unsigned screens = menu_setting_video_screens();
                unsigned screen;
-#ifdef ANDROID
+#ifdef VIDEO_WINDOWS_PLACED
                menu_setting_video_screen_display_values();
 #endif
                for (screen = 0; screen < screens; screen++)
                {
-#ifdef ANDROID
+#ifdef VIDEO_WINDOWS_PLACED
                   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                            (enum msg_hash_enums)
                            (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
@@ -13446,8 +13446,8 @@ unsigned menu_displaylist_build_list(
                      count++;
 #endif
                }
-#ifdef ANDROID
-               /* Only Android places the menu and notifications */
+#ifdef VIDEO_WINDOWS_PLACED
+               /* Placement puts the menu and notifications on a display */
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS,
                         PARSE_ONLY_UINT, false) == 0)
@@ -19218,7 +19218,7 @@ static bool menu_displaylist_ctl_internal(
             info->flags      |=  MD_FLAG_NEED_ENTRIES_REFRESH;
             break;
          case DISPLAYLIST_VIDEO_SCREEN_SETTINGS_LIST:
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
             {
                unsigned screen = menu_setting_video_screen_page(info->path);
                menu_entries_clear(info->list);
