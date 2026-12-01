@@ -8,7 +8,11 @@
  * whose chain the main window runs is drawn through it there only,
  * though straight from the frame anywhere; a window that can't be
  * bound puts its screens back in the main window; the layout drawn is
- * the slot it is published from. */
+ * the slot it is published from. The UI layers sent to a window (the
+ * menu, the notifications, the overlay) are drawn there: on its back
+ * buffer where laid out at its size, else through an image; in a
+ * window of no screens after the main window's UI; over the main
+ * window when theirs can't draw, unless they wait for it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,12 +30,24 @@ typedef float GLfloat;
 #define GL_COLOR_BUFFER_BIT 0x4000
 #define GL_SCISSOR_TEST 0x0C11
 #define GL_BLEND 0x0BE2
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_TEXTURE_MIN_FILTER 0x2801
+#define GL_TEXTURE_MAG_FILTER 0x2800
+#define GL_LINEAR 0x2601
+#define GL_ONE 1
+#define GL_ONE_MINUS_SRC_ALPHA 0x0303
+#define GL_FUNC_ADD 0x8006
 #define VIDEO_NOINLINE
 #define GL3_WINDOWS
 #define HAVE_OVERLAY
+#define HAVE_MENU
 #define GL3_FLAG_OVERLAY_ENABLE        (1 << 2)
 #define GL3_FLAG_HW_RENDER_ENABLE      (1 << 0)
 #define GL3_FLAG_HW_RENDER_BOTTOM_LEFT (1 << 1)
+#define GL3_FLAG_MENU_TEXTURE_ENABLE   (1 << 3)
+#define GL3_FLAG_OVERLAY_FULLSCREEN    (1 << 4)
+#define GL3_FLAG_FRAME_DUPE_LOCK       (1 << 5)
+#define MENU_ST_FLAG_ALIVE             (1 << 0)
 
 static int warnings;
 #define RARCH_WARN(...) (warnings++)
@@ -52,9 +68,18 @@ struct gl3_buffer_locations { int unused; };
 typedef struct
 {
    const video_windows_frame_t *windows;
+   const char *stat_text;
    video_views_map_t views;
    video_views_layout_t views_layout;
+   struct font_params osd_stat_params;
+   size_t stat_text_len;
+   unsigned dims;
+   unsigned menu_st_flags;
    bool shader_active;
+   bool statistics_show;
+   bool widgets_visible;
+   bool widgets_active;
+   bool overlay_behind_menu;
 } video_frame_info_t;
 
 typedef struct
@@ -71,14 +96,21 @@ typedef struct gl3
    void *ctx_data;
    gl3_filter_chain_t *filter_chain;
    gl3_filter_chain_t *filter_chain_default;
+   GLuint menu_texture;
+   unsigned video_dims;
+   unsigned out_vp_dims;
    struct { float data[16]; } mvp, mvp_yflip, mvp_no_rot;
-   struct { unsigned pos, dims; } vp;
+   struct video_viewport vp;
+   struct gl3_viewport filter_chain_vp;
+   struct { bool active; } scrgb;
    struct
    {
       GLuint stereo_anaglyph;
       GLuint stereo_interlaced;
+      GLuint alpha_blend;
       struct gl3_buffer_locations stereo_anaglyph_loc;
       struct gl3_buffer_locations stereo_interlaced_loc;
+      struct gl3_buffer_locations alpha_blend_loc;
    } pipelines;
    struct
    {
@@ -88,11 +120,18 @@ typedef struct gl3
       GLenum tex_format[RETRO_VIDEO_VIEWS_MAX];
       struct gl3_views_fbo canvas;
       bool blend_tried;
+      bool ui_pass;
    } views;
    struct
    {
       struct gl3_window    win[RETRO_VIDEO_VIEWS_MAX];
+      const char          *ui_msg;
       video_windows_held_t held;
+      struct gl3_views_fbo ui;
+      video_views_target_t ui_target;
+      unsigned             ui_layers;
+      unsigned             ui_dims;
+      unsigned             ui_window;
    } windows;
 } gl3_t;
 
@@ -100,7 +139,7 @@ typedef struct gl3
  * chain (o), a draw of placements into the main window (m) and into a
  * window (w), a chain's frame ended (e), a window bound (b), the main
  * one bound again (n), a window swapped (s), a window destroyed (d),
- * a blend quad (q) */
+ * a blend quad (q), the overlay (O), the menu (M), a message (F) */
 static char order[256];
 static unsigned order_len;
 static void mark(char c)
@@ -126,7 +165,17 @@ static void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 static float window_clear_alpha = -1.0f;
 static void glClear(GLenum m);
 static void glDisable(GLenum c) { }
-static void glViewport(GLint x, GLint y, GLint w, GLint h) { }
+static void glEnable(GLenum c) { }
+static void glBlendFunc(GLenum s, GLenum d) { }
+static void glBlendEquation(GLenum m) { }
+static void glBindTexture(GLenum t, GLuint tex) { }
+static void glTexParameteri(GLenum t, GLenum p, GLint v) { }
+static GLint viewport_w, viewport_h;
+static void glViewport(GLint x, GLint y, GLint w, GLint h)
+{
+   viewport_w = w;
+   viewport_h = h;
+}
 
 /* The scripted window context */
 #define CX_MAIN 1000
@@ -345,10 +394,51 @@ static void gl3_filter_chain_end_frame(gl3_filter_chain_t *c)
    mark('e');
 }
 static GLuint gl3_frame_target_fbo(gl3_t *gl, unsigned dims) { return 0; }
+/* The UI: what it was drawn into, at what size, and how blended */
+static struct
+{
+   GLuint fbo;
+   unsigned bound;
+   unsigned dims;
+   unsigned width;
+   unsigned menus, msgs;
+   bool ui_pass;
+} ui;
+static void gl3_set_viewport(gl3_t *gl, unsigned dims, bool force_full,
+      bool allow_rotate)
+{
+   gl->vp.full_dims = dims;
+   gl->vp.dims      = dims;
+   gl->out_vp_dims  = dims;
+}
+static void menu_driver_frame(bool alive, video_frame_info_t *video_info)
+{
+   ui.dims = video_info->dims;
+}
+static void gl3_draw_menu_texture(gl3_t *gl, unsigned width,
+      unsigned height)
+{
+   ui.menus++;
+   ui.fbo     = bound_fbo;
+   ui.bound   = cx.bound;
+   ui.width   = width;
+   ui.ui_pass = gl->views.ui_pass;
+   mark('M');
+}
+static void font_driver_render_msg(void *data, const char *msg,
+      size_t len, const struct font_params *params, void *font)
+{
+   ui.msgs++;
+   ui.fbo   = bound_fbo;
+   ui.bound = cx.bound;
+   mark('F');
+}
 /* The overlay: across the bound window's back buffer */
 static unsigned overlay_w, overlay_h, overlay_fbo = 99, overlays_drawn;
+static bool overlay_full;
 static void gl3_render_overlay(gl3_t *gl, unsigned width, unsigned height)
 {
+   overlay_full = (gl->flags & GL3_FLAG_OVERLAY_FULLSCREEN) ? true : false;
    overlays_drawn++;
    overlay_w   = width;
    overlay_h   = height;
@@ -391,6 +481,7 @@ static void reset(void)
    memset(pick_window, 0, sizeof(pick_window));
    memset(passes, 0, sizeof(passes));
    memset(ends, 0, sizeof(ends));
+   memset(&ui, 0, sizeof(ui));
    canvas_ok             = true;
    warnings              = 0;
    gl.ctx_driver         = &ctx_driver;
@@ -399,28 +490,47 @@ static void reset(void)
    cx.create_ok          = true;
    frame.window_screens[1] = 1u << 1;
    info.windows          = &frame;
+   info.dims             = VIDEO_SCALE_PACK(640, 480);
+   gl.video_dims         = info.dims;
    info.views.num_views  = 2;
    info.shader_active    = true;
    gl.filter_chain       = &chain_a;
    order_reset();
 }
 
-/* A frame as gl3_frame() runs it: the windows prepared, the views
- * picked, then rendered */
+/* What the main window leaves to another, this frame */
+static unsigned away;
+static const char *frame_msg;
+
+/* A frame as gl3_frame() runs it: the windows prepared and their UI,
+ * the views picked, then rendered; the main window's UI, then the
+ * window UI no window of screens drew */
 static void run_frame(bool direct)
 {
    bool stock;
+   bool in_main = false;
    gl3_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    struct gl3_filter_chain_texture src;
    memset(&src, 0, sizeof(src));
    fe.create = 1u << 1;
-   gl3_windows_prepare(&gl, &info);
-   if (!gl3_views_prepare(&gl, &info, true, VIDEO_SCALE_PACK(640, 480),
+   if (!(gl.flags & GL3_FLAG_FRAME_DUPE_LOCK))
+      gl3_windows_prepare(&gl, &info);
+   away = gl3_window_ui_prepare(&gl, &info, frame_msg, &in_main);
+   if (gl3_views_prepare(&gl, &info, true, VIDEO_SCALE_PACK(640, 480),
             chains, rects, &stock))
-      return;
-   gl3_views_render(&gl, &info, chains, rects, false,
-         VIDEO_SCALE_PACK(640, 480), &src, false, direct, false);
+      gl3_views_render(&gl, &info, chains, rects, false,
+            VIDEO_SCALE_PACK(640, 480), &src, false, direct, false);
+   if (gl.windows.ui_window || in_main)
+      gl3_windows_ui(&gl, &info, in_main);
+}
+
+/* Layer @l sent to window @w, laid out at @dims */
+static void route(unsigned l, unsigned w, unsigned dims, bool wait)
+{
+   frame.ui[l].window = w;
+   frame.ui[l].dims   = dims;
+   frame.ui[l].wait   = wait;
 }
 
 int main(void)
@@ -510,25 +620,165 @@ int main(void)
    reset();
    pick_main[0]   = &chain_a;
    pick_window[1] = &chain_b;
-   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   route(VIDEO_WINDOW_UI_OVERLAY, 1, VIDEO_SCALE_PACK(320, 240), false);
    gl.flags      |= GL3_FLAG_OVERLAY_ENABLE;
    run_frame(false);
    CHECK(!strcmp(order, "oombwOsnee"));
    CHECK(overlays_drawn == 1 && overlay_w == 320 && overlay_h == 240
-         && overlay_fbo == 0);
+         && overlay_fbo == 0 && overlay_full);
+   /* Left out of the main window, its own setting kept */
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY));
+   CHECK(!(gl.flags & GL3_FLAG_OVERLAY_FULLSCREEN));
    fe.offscreen = true;
    order_reset();
    run_frame(false);
    CHECK(strstr(order, "bwqOsn") != NULL && overlay_fbo == 0);
    fe.offscreen = false;
-   /* Routed elsewhere, or with the overlay off: not here */
+   /* Routed to a window that isn't up, not waiting for it: over the
+    * main window through the image; with the overlay off, nowhere */
    frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 2;
    run_frame(false);
-   CHECK(overlays_drawn == 2);
+   CHECK(overlays_drawn == 3 && overlay_fbo == 55 && overlay_w == 320);
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 0;
    frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
    gl.flags &= ~GL3_FLAG_OVERLAY_ENABLE;
    run_frame(false);
-   CHECK(overlays_drawn == 2);
+   CHECK(overlays_drawn == 3);
+
+   /* The menu sent to the window of screens, laid out at its size: on
+    * its back buffer, at its size, straight alpha, between its screens
+    * and its swap; the main window's viewport and sizes as they were */
+   reset();
+   pick_main[0]   = &chain_a;
+   pick_window[1] = &chain_b;
+   gl.flags      |= GL3_FLAG_MENU_TEXTURE_ENABLE;
+   gl.menu_texture = 9;
+   gl.vp.dims     = VIDEO_SCALE_PACK(600, 450);
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(320, 240), false);
+   run_frame(false);
+   CHECK(!strcmp(order, "oombwMsnee"));
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
+   CHECK(ui.menus == 1 && ui.fbo == 0 && ui.bound != CX_MAIN);
+   CHECK(ui.dims == VIDEO_SCALE_PACK(320, 240) && ui.width == 320);
+   CHECK(!ui.ui_pass && !gl.windows.ui_target.made);
+   CHECK(info.dims == VIDEO_SCALE_PACK(640, 480)
+         && gl.video_dims == VIDEO_SCALE_PACK(640, 480)
+         && gl.vp.dims == VIDEO_SCALE_PACK(600, 450)
+         && viewport_w == 600);
+   CHECK(!gl.windows.ui_window);
+
+   /* Laid out at another size: into the image at that size, which is
+    * then blended over its back buffer */
+   order_reset();
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(640, 360), false);
+   run_frame(false);
+   CHECK(!strcmp(order, "oombwMqsnee"));
+   CHECK(ui.fbo == 55 && ui.ui_pass && ui.width == 640);
+   CHECK(gl.windows.ui_target.made && !gl.views.ui_pass);
+
+   /* The menu closed: nothing to draw, still left out of the main one */
+   order_reset();
+   gl.flags &= ~GL3_FLAG_MENU_TEXTURE_ENABLE;
+   run_frame(false);
+   CHECK(!strcmp(order, "oombwsnee") && ui.menus == 2);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
+   gl.flags |= GL3_FLAG_MENU_TEXTURE_ENABLE;
+
+   /* A window of the UI alone: after the main window's frame, cleared
+    * opaque, the menu, swapped, its touches mapping off-screen */
+   reset();
+   pick_main[0]            = &chain_a;
+   frame.window_screens[1] = 0;
+   frame.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   gl.flags               |= GL3_FLAG_MENU_TEXTURE_ENABLE;
+   gl.menu_texture         = 9;
+   fe.slot[1].num_areas    = 3;
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(320, 240), false);
+   window_clear_alpha      = -1.0f;
+   run_frame(false);
+   CHECK(!strcmp(order, "omebMsn"));
+   CHECK(window_clear_alpha == 1.0f && ui.fbo == 0 && ui.bound != CX_MAIN);
+   CHECK(fe.published[1] == &fe.slot[1] && !fe.slot[1].num_areas
+         && fe.slot[1].canvas_dims == VIDEO_SCALE_PACK(320, 240));
+   CHECK(cx.bound == CX_MAIN && bound_fbo == 0 && clear_alpha == 0.0f);
+
+   /* Notifications with it: the message there, not in the main one */
+   order_reset();
+   frame_msg = "hello";
+   route(VIDEO_WINDOW_UI_NOTIFICATIONS, 1, VIDEO_SCALE_PACK(320, 240),
+         false);
+   run_frame(false);
+   CHECK(!strcmp(order, "omebMFsn") && ui.bound != CX_MAIN);
+   CHECK(away == (VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU)
+            | VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS)));
+   frame_msg = NULL;
+   frame.ui[VIDEO_WINDOW_UI_NOTIFICATIONS].window = 0;
+
+   /* The BFI light dupes draw it nowhere, nor in the main window */
+   order_reset();
+   gl.flags |= GL3_FLAG_FRAME_DUPE_LOCK;
+   run_frame(false);
+   CHECK(!strcmp(order, "ome") && ui.menus == 2);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
+   gl.flags &= ~GL3_FLAG_FRAME_DUPE_LOCK;
+
+   /* Under scRGB it stays in the main window */
+   gl.scrgb.active = true;
+   order_reset();
+   run_frame(false);
+   CHECK(!away && !strcmp(order, "ome") && ui.menus == 2);
+   gl.scrgb.active = false;
+
+   /* Its window can't draw yet: over the main window's back buffer
+    * through the image at once, unless it waits for the window */
+   gl.windows.win[1].native.presentable = false;
+   order_reset();
+   run_frame(false);
+   CHECK(!strcmp(order, "omeMq") && ui.fbo == 55 && ui.bound == CX_MAIN);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
+   CHECK(viewport_w == (GLint)VIDEO_SCALE_W(gl.vp.dims));
+   order_reset();
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(320, 240), true);
+   run_frame(false);
+   CHECK(!strcmp(order, "ome") && ui.menus == 3);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
+   gl.windows.win[1].native.presentable = true;
+
+   /* Laid out at the main window's size, over it: no image */
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(640, 480), false);
+   gl.windows.win[1].native.presentable = false;
+   order_reset();
+   run_frame(false);
+   CHECK(!strcmp(order, "omeM") && ui.fbo == 0 && ui.bound == CX_MAIN);
+   gl.windows.win[1].native.presentable = true;
+
+   /* A window of the UI alone that can't be bound: back in the main
+    * window, its UI over it, unless it waits */
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(320, 240), false);
+   cx.bind_ok = false;
+   order_reset();
+   run_frame(false);
+   CHECK(!strcmp(order, "omendMq") && warnings);
+   CHECK(ui.bound == CX_MAIN && ui.fbo == 55 && !gl.windows.held.live);
+   CHECK(gl.windows.held.failed == (1u << 1));
+   reset();
+   pick_main[0]            = &chain_a;
+   frame.window_screens[1] = 0;
+   frame.window_ui[1]      = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   gl.flags               |= GL3_FLAG_MENU_TEXTURE_ENABLE;
+   gl.menu_texture         = 9;
+   route(VIDEO_WINDOW_UI_MENU, 1, VIDEO_SCALE_PACK(320, 240), true);
+   run_frame(false);
+   cx.bind_ok = false;
+   order_reset();
+   run_frame(false);
+   CHECK(!strcmp(order, "omend") && ui.menus == 1);
+
+   /* Nothing sent anywhere: the image let go */
+   frame.ui[VIDEO_WINDOW_UI_MENU].window = 0;
+   gl.windows.ui_target.made = true;
+   run_frame(false);
+   CHECK(!away && !gl.windows.ui_target.made);
 
    /* At teardown: kept as last drawn */
    reset();

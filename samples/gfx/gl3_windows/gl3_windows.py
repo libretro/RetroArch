@@ -29,12 +29,18 @@ with tempfile.TemporaryDirectory(prefix="retroarch-gl3-windows-") as directory:
     (temp / "windows.inc").write_text("\n".join(function(name) for name in (
         "static void gl3_window_retire(",
         "static void gl3_windows_retire_all(",
+        "static bool gl3_window_ready(",
         "static void gl3_windows_take(",
         "static void gl3_window_attach(",
         "static void gl3_window_request(",
         "static bool gl3_window_make(",
         "static VIDEO_NOINLINE void gl3_windows_prepare(",
         "static void gl3_windows_pick(",
+        "static unsigned gl3_window_ui_prepare(",
+        "static void gl3_window_ui_overlay(",
+        "static void gl3_window_ui_layers(",
+        "static void gl3_window_ui_draw(",
+        "static VIDEO_NOINLINE void gl3_windows_ui(",
         "static void gl3_windows_draw(",
         "static bool gl3_views_prepare(",
         "static void gl3_views_render(")), encoding="utf-8")
