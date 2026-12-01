@@ -2662,13 +2662,7 @@ ifeq ($(HAVE_RMPEG1), 1)
    DEFINES += -DHAVE_RMPEG1
    OBJ += $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_ps.o \
           $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_video.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_lpcm.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_ac3.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_demux.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_packet.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_spu.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_ifo.o \
-          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd_source.o \
+          $(LIBRETRO_COMM_DIR)/formats/dvd/rdvd.o \
           $(LIBRETRO_COMM_DIR)/streams/rdvd_stream.o \
           $(LIBRETRO_COMM_DIR)/streams/rdvd_vfs.o
    # MPEG-1 audio is layer II, which rmp3 already decodes; a consumer that
