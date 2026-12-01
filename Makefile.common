@@ -2200,12 +2200,7 @@ endif
 ifeq ($(HAVE_OPENXR), 1)
    NEED_CXX_LINKER = 1
    DEFINES += -DHAVE_OPENXR
-   OBJ += gfx/common/openxr_runtime.o \
-          gfx/common/openxr_session.o \
-          gfx/common/openxr_tracking.o \
-          gfx/common/openxr_host.o \
-          gfx/common/openxr_swapchain.o \
-          gfx/common/openxr_frame.o \
+   OBJ += gfx/common/openxr.o \
           gfx/video_xr.o \
           input/common/input_openxr.o
 

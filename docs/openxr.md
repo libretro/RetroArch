@@ -358,7 +358,8 @@ aim and palm poses as well as the hands joints.
 Everything that does not depend on a graphics API or a platform is
 shared. A headset path adds only what differs.
 
-Shared, in `gfx/common/` unless noted:
+Shared, in `gfx/common/` unless noted; the first five rows are parts of
+`gfx/common/openxr.c`, each with a header of its own:
 
 | Unit | What it does |
 | --- | --- |

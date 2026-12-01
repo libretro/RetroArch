@@ -452,7 +452,7 @@ jobs:
           grep -q '^HAVE_VULKAN = 0' config.mk
           grep -q '^HAVE_SDL2 = 1' config.mk
           make -j$(nproc)
-          test -f obj-unix/release/gfx/common/openxr_frame.o
+          test -f obj-unix/release/gfx/common/openxr.o
           test -f obj-unix/release/gfx/common/gl_openxr.o
           test ! -e obj-unix/release/gfx/common/vulkan_openxr.o
 

@@ -13,37 +13,1637 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <stdio.h>
 
-#include <features/features_cpu.h>
-#include <retro_atomic.h>
+#include <boolean.h>
 #include <retro_miscellaneous.h>
-#include <retro_timers.h>
 #include <compat/strl.h>
+#include <string/stdstring.h>
+#include <retro_atomic.h>
+#include <features/features_cpu.h>
+#include <retro_timers.h>
 #include <encodings/utf.h>
 
-#include "openxr_frame.h"
+#ifdef HAVE_CONFIG_H
+#include "../../config.h"
+#endif
 
-#include "../video_defines.h"
-#include "../font_driver.h"
+#include "openxr_runtime.h"
 #include "../../msg_hash.h"
-
 #include "../../runloop.h"
 #include "../../verbosity.h"
+#include "openxr_session.h"
+#include "openxr_tracking.h"
+#include "openxr_host.h"
+#include "../video_xr.h"
+#include "openxr_swapchain.h"
+#include "../video_defines.h"
+#include "openxr_frame.h"
+#include "../font_driver.h"
+
+/* Sessions any host made, so a reinit's next session is another. */
+static int openxr_host_sessions;
+/* The last stopped host's, for the next to start after a reinit. */
+static openxr_host_kept_t openxr_host_record;
 
 /* The seqlock's copy holds the largest thing it publishes. */
 #define OPENXR_SEQ_WORDS \
    ((OPENXR_WORDS(openxr_grabs_t) > OPENXR_WORDS(video_xr_quad_set_t)) \
     ? OPENXR_WORDS(openxr_grabs_t) : OPENXR_WORDS(video_xr_quad_set_t))
+
 typedef char openxr_seq_fits[
       (   OPENXR_WORDS(openxr_tracked_t)    <= OPENXR_SEQ_WORDS
        && OPENXR_WORDS(openxr_screens_t)    <= OPENXR_SEQ_WORDS
        && OPENXR_WORDS(openxr_projection_t) <= OPENXR_SEQ_WORDS
        && OPENXR_WORDS(openxr_aims_t)       <= OPENXR_SEQ_WORDS)
       ? 1 : -1];
+
+/* A new session's frame loop holds nothing, whatever the input does:
+ * its own copy is cleared and what is published now is passed over,
+ * the main thread staying the one writer of the grabs. */
+static const openxr_grabs_t openxr_frame_no_grabs;
+static const openxr_aims_t openxr_frame_no_aims;
+
+static openxr_input_hooks_t openxr_frame_input_hooks;
+
+/* ---- openxr_runtime ---- */
+
+/* The Steam Frame's controllers; newer than the bundled headers. */
+#define OPENXR_FRAME_EXT "XR_VALVE_frame_controller_interaction"
+
+PFN_xrVoidFunction openxr_runtime_proc(const openxr_runtime_t *rt,
+      const char *name)
+{
+   PFN_xrVoidFunction fn = NULL;
+   if (rt->GetInstanceProcAddr(rt->instance, name, &fn) != XR_SUCCESS)
+      return NULL;
+   return fn;
+}
+
+void openxr_runtime_notify(unsigned msg)
+{
+   const char *s = msg_hash_to_str((enum msg_hash_enums)msg);
+   runloop_msg_queue_push(s, strlen(s), 2, 240, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
+static bool openxr_runtime_has_extension(
+      PFN_xrEnumerateInstanceExtensionProperties enum_exts,
+      uint32_t count, const char *name)
+{
+   uint32_t i;
+   bool found                   = false;
+   XrExtensionProperties *props = (XrExtensionProperties*)
+      calloc(count, sizeof(*props));
+   if (!props)
+      return false;
+   for (i = 0; i < count; i++)
+      props[i].type = XR_TYPE_EXTENSION_PROPERTIES;
+   if (XR_SUCCEEDED(enum_exts(NULL, count, &count, props)))
+      for (i = 0; i < count && !found; i++)
+         found = string_is_equal(props[i].extensionName, name);
+   free(props);
+   return found;
+}
+
+/* Before anything else is asked of the loader. */
+static bool openxr_runtime_start_loader(openxr_runtime_t *rt)
+{
+   XrResult res;
+   PFN_xrInitializeLoaderKHR init = NULL;
+   if (     XR_FAILED(res = rt->GetInstanceProcAddr(XR_NULL_HANDLE,
+               "xrInitializeLoaderKHR", (PFN_xrVoidFunction*)&init))
+         || !init
+         || XR_FAILED(res = init(rt->platform.loader)))
+   {
+      RARCH_WARN("[OpenXR] The loader could not be started (%d).\n",
+            (int)res);
+      return false;
+   }
+   return true;
+}
+
+/* An optional extension the runtime has, while there is room for it. */
+static bool openxr_runtime_want_extension(
+      PFN_xrEnumerateInstanceExtensionProperties enum_exts, uint32_t count,
+      const char **exts, uint32_t *num_exts, uint32_t cap, const char *name)
+{
+   if (!openxr_runtime_has_extension(enum_exts, count, name))
+      return false;
+   if (*num_exts >= cap)
+   {
+      RARCH_WARN("[OpenXR] No room to enable %s.\n", name);
+      return false;
+   }
+   exts[(*num_exts)++] = name;
+   return true;
+}
+
+#define OPENXR_RUNTIME_WANT(name) openxr_runtime_want_extension(enum_exts, \
+      count, exts, &num_exts, cap, (name))
+
+enum openxr_runtime_result openxr_runtime_create_instance(
+      openxr_runtime_t *rt, PFN_xrGetInstanceProcAddr get_proc,
+      const char *graphics_ext)
+{
+   XrResult res;
+   uint32_t count = 0;
+   uint32_t num_exts;
+   uint32_t cap;
+   /* The graphics and binding extensions, then the optional ones. */
+   const char *exts[10];
+   XrInstanceCreateInfo ici;
+   PFN_xrEnumerateInstanceExtensionProperties enum_exts;
+   PFN_xrCreateInstance create_instance;
+
+   rt->GetInstanceProcAddr = get_proc;
+   if (rt->platform.loader && !openxr_runtime_start_loader(rt))
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   enum_exts       = (PFN_xrEnumerateInstanceExtensionProperties)
+      openxr_runtime_proc(rt, "xrEnumerateInstanceExtensionProperties");
+   create_instance = (PFN_xrCreateInstance)
+      openxr_runtime_proc(rt, "xrCreateInstance");
+   if (!enum_exts || !create_instance)
+   {
+      RARCH_WARN("[OpenXR] No runtime (the loader lacks xrCreateInstance or xrEnumerateInstanceExtensionProperties).\n");
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   }
+   if (XR_FAILED(res = enum_exts(NULL, 0, &count, NULL)))
+   {
+      RARCH_WARN("[OpenXR] No runtime (xrEnumerateInstanceExtensionProperties: %d).\n",
+            (int)res);
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   }
+   if (!openxr_runtime_has_extension(enum_exts, count, graphics_ext))
+   {
+      RARCH_WARN("[OpenXR] The runtime lacks %s.\n", graphics_ext);
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   }
+   exts[0]  = graphics_ext;
+   num_exts = 1;
+   if (     rt->binding_ext
+         && !string_is_equal(rt->binding_ext, graphics_ext))
+   {
+      if (!openxr_runtime_has_extension(enum_exts, count, rt->binding_ext))
+      {
+         RARCH_WARN("[OpenXR] The runtime lacks %s.\n", rt->binding_ext);
+         return OPENXR_RUNTIME_UNAVAILABLE;
+      }
+      exts[num_exts++] = rt->binding_ext;
+   }
+   /* The platform's goes last, its room kept. */
+   cap = (uint32_t)ARRAY_SIZE(exts) - (rt->platform.instance_ext ? 1 : 0);
+   rt->frame_controller = OPENXR_RUNTIME_WANT(OPENXR_FRAME_EXT);
+   rt->refresh_ext      = OPENXR_RUNTIME_WANT(
+         XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+   /* The hands for a core's RETRO_ENVIRONMENT_GET_VR_CONTROLLER_POSES:
+    * the palm pose, and the joints where the headset sees them. */
+   rt->palm_pose        = OPENXR_RUNTIME_WANT(
+         XR_EXT_PALM_POSE_EXTENSION_NAME);
+   rt->hand_tracking    = OPENXR_RUNTIME_WANT(
+         XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+   if (rt->hand_tracking)
+      rt->hand_data_source = OPENXR_RUNTIME_WANT(
+            XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
+   /* To ask for the clocks a core's frame needs: see
+    * openxr_frame_ask_perf. */
+   rt->perf_settings    = OPENXR_RUNTIME_WANT(
+         XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+   cap = (uint32_t)ARRAY_SIZE(exts);
+   if (rt->platform.instance_ext)
+      OPENXR_RUNTIME_WANT(rt->platform.instance_ext);
+
+   ici.type                               = XR_TYPE_INSTANCE_CREATE_INFO;
+   ici.createFlags                        = 0;
+   ici.applicationInfo.applicationVersion = 0;
+   ici.applicationInfo.engineVersion      = 0;
+   ici.enabledApiLayerCount               = 0;
+   ici.enabledApiLayerNames               = NULL;
+   ici.next                               = rt->platform.instance_next;
+   strlcpy(ici.applicationInfo.applicationName, "RetroArch",
+         sizeof(ici.applicationInfo.applicationName));
+   strlcpy(ici.applicationInfo.engineName, "RetroArch",
+         sizeof(ici.applicationInfo.engineName));
+   ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+   ici.enabledExtensionCount      = num_exts;
+   ici.enabledExtensionNames      = exts;
+   if (XR_FAILED(res = create_instance(&ici, &rt->instance)))
+   {
+      RARCH_WARN("[OpenXR] No runtime (xrCreateInstance: %d).\n", (int)res);
+      rt->instance = XR_NULL_HANDLE;
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   }
+   if (!OPENXR_FN(rt, rt, DestroyInstance))
+   {
+      RARCH_ERR("[OpenXR] The runtime lacks functions headset output needs.\n");
+      return OPENXR_RUNTIME_FAILED;
+   }
+   /* Without them the rate is still measured, never asked for. */
+   if (     rt->refresh_ext
+         && (  !OPENXR_FN(rt, rt, EnumerateDisplayRefreshRatesFB)
+            || !OPENXR_FN(rt, rt, RequestDisplayRefreshRateFB)))
+      rt->refresh_ext = false;
+   if (     rt->perf_settings
+         && !OPENXR_FN(rt, rt, PerfSettingsSetPerformanceLevelEXT))
+      rt->perf_settings = false;
+   return OPENXR_RUNTIME_OK;
+}
+
+enum openxr_runtime_result openxr_runtime_find_system(openxr_runtime_t *rt)
+{
+   XrResult res;
+   uint32_t count = 0;
+   XrSystemGetInfo sgi;
+   XrSystemProperties props;
+   XrSystemHandTrackingPropertiesEXT hand_props;
+   XrViewConfigurationView views[2];
+   XrEnvironmentBlendMode modes[8];
+   PFN_xrGetSystem get_system;
+   PFN_xrGetSystemProperties get_system_properties;
+   PFN_xrEnumerateViewConfigurationViews enum_views;
+   PFN_xrEnumerateEnvironmentBlendModes enum_modes;
+
+   get_system            = (PFN_xrGetSystem)
+      openxr_runtime_proc(rt, "xrGetSystem");
+   get_system_properties = (PFN_xrGetSystemProperties)
+      openxr_runtime_proc(rt, "xrGetSystemProperties");
+   enum_views            = (PFN_xrEnumerateViewConfigurationViews)
+      openxr_runtime_proc(rt, "xrEnumerateViewConfigurationViews");
+   enum_modes            = (PFN_xrEnumerateEnvironmentBlendModes)
+      openxr_runtime_proc(rt, "xrEnumerateEnvironmentBlendModes");
+   if (!get_system || !get_system_properties || !enum_views || !enum_modes)
+   {
+      RARCH_ERR("[OpenXR] The runtime lacks functions headset output needs.\n");
+      return OPENXR_RUNTIME_FAILED;
+   }
+
+   sgi.type       = XR_TYPE_SYSTEM_GET_INFO;
+   sgi.next       = NULL;
+   sgi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+   if (XR_FAILED(res = get_system(rt->instance, &sgi, &rt->system)))
+   {
+      RARCH_WARN("[OpenXR] No headset (xrGetSystem: %d).\n", (int)res);
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   }
+
+   rt->max_dim    = 4096;
+   rt->max_width  = 0;
+   rt->max_layers = XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
+   props.type      = XR_TYPE_SYSTEM_PROPERTIES;
+   props.next      = NULL;
+   hand_props.type = XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT;
+   hand_props.next = NULL;
+   if (rt->hand_tracking)
+      props.next   = &hand_props;
+   if (XR_SUCCEEDED(get_system_properties(rt->instance, rt->system, &props)))
+   {
+      uint32_t mw = props.graphicsProperties.maxSwapchainImageWidth;
+      uint32_t mh = props.graphicsProperties.maxSwapchainImageHeight;
+      rt->max_width = mw;
+      if (mw && mw < rt->max_dim)
+         rt->max_dim = mw;
+      if (mh && mh < rt->max_dim)
+         rt->max_dim = mh;
+      if (props.graphicsProperties.maxLayerCount)
+         rt->max_layers = props.graphicsProperties.maxLayerCount;
+      if (rt->hand_tracking && !hand_props.supportsHandTracking)
+         rt->hand_tracking = false;
+      RARCH_LOG("[OpenXR] Headset: %s.\n", props.systemName);
+   }
+
+   views[0].type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+   views[0].next = NULL;
+   views[1].type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+   views[1].next = NULL;
+   count         = 0;
+   if (     XR_FAILED(enum_views(rt->instance, rt->system,
+               XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, views))
+         || count < 1)
+   {
+      RARCH_WARN("[OpenXR] No headset (no stereo view configuration).\n");
+      return OPENXR_RUNTIME_UNAVAILABLE;
+   }
+   rt->rec_width  = views[0].recommendedImageRectWidth;
+   rt->rec_height = views[0].recommendedImageRectHeight;
+
+   count          = 0;
+   rt->blend_mode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+   if (     XR_SUCCEEDED(enum_modes(rt->instance, rt->system,
+               XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 8, &count, modes))
+         && count)
+   {
+      uint32_t i;
+      /* A runtime with passthrough may list a blend first. */
+      rt->blend_mode = modes[0];
+      for (i = 0; i < count && i < 8; i++)
+         if (modes[i] == XR_ENVIRONMENT_BLEND_MODE_OPAQUE)
+            rt->blend_mode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+   }
+   return OPENXR_RUNTIME_OK;
+}
+
+void openxr_runtime_deinit(openxr_runtime_t *rt)
+{
+   if (rt->instance && rt->DestroyInstance)
+      rt->DestroyInstance(rt->instance);
+   rt->instance = XR_NULL_HANDLE;
+}
+
+/* ---- openxr_session ---- */
+
+const char *openxr_session_state_name(XrSessionState state)
+{
+   switch (state)
+   {
+      case XR_SESSION_STATE_IDLE:
+         return "idle";
+      case XR_SESSION_STATE_READY:
+         return "ready";
+      case XR_SESSION_STATE_SYNCHRONIZED:
+         return "synchronized";
+      case XR_SESSION_STATE_VISIBLE:
+         return "visible";
+      case XR_SESSION_STATE_FOCUSED:
+         return "focused";
+      case XR_SESSION_STATE_STOPPING:
+         return "stopping";
+      case XR_SESSION_STATE_LOSS_PENDING:
+         return "loss pending";
+      case XR_SESSION_STATE_EXITING:
+         return "exiting";
+      default:
+         break;
+   }
+   return "unknown";
+}
+
+void openxr_session_end(openxr_session_t *s, bool instance_lost)
+{
+   retro_atomic_store_release_int(&s->running, 0);
+   if (instance_lost)
+      s->lost = true;
+   if (retro_atomic_load_acquire_int(&s->ended))
+      return;
+   retro_atomic_store_release_int(&s->ended, 1);
+   retro_atomic_store_release_int(&s->alive, 0);
+   if (s->hooks.ended)
+      s->hooks.ended(s->hooks.user);
+}
+
+void openxr_session_lock(openxr_session_t *s)
+{
+   if (s->hooks.lock)
+      s->hooks.lock(s->hooks.user);
+}
+
+void openxr_session_unlock(openxr_session_t *s)
+{
+   if (s->hooks.unlock)
+      s->hooks.unlock(s->hooks.user);
+}
+
+static void openxr_session_state(openxr_session_t *s, XrSessionState state)
+{
+   XrResult res;
+   retro_atomic_store_release_int(&s->state, (int)state);
+   RARCH_LOG("[OpenXR] Session %s.\n", openxr_session_state_name(state));
+   if (s->hooks.state_changed)
+      s->hooks.state_changed(s->hooks.user, state);
+   switch (state)
+   {
+      case XR_SESSION_STATE_READY:
+         {
+            XrSessionBeginInfo bi;
+            bi.type                         = XR_TYPE_SESSION_BEGIN_INFO;
+            bi.next                         = NULL;
+            bi.primaryViewConfigurationType =
+               XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+            openxr_session_lock(s);
+            res = s->BeginSession(s->session, &bi);
+            openxr_session_unlock(s);
+            if (XR_SUCCEEDED(res))
+               retro_atomic_store_release_int(&s->running, 1);
+            else
+               RARCH_ERR("[OpenXR] xrBeginSession failed (%d).\n", (int)res);
+         }
+         break;
+      case XR_SESSION_STATE_STOPPING:
+         openxr_session_lock(s);
+         s->EndSession(s->session);
+         openxr_session_unlock(s);
+         retro_atomic_store_release_int(&s->running, 0);
+         break;
+      case XR_SESSION_STATE_EXITING:
+         openxr_session_end(s, false);
+         if (s->hooks.exiting)
+            s->hooks.exiting(s->hooks.user);
+         break;
+      case XR_SESSION_STATE_LOSS_PENDING:
+         openxr_session_end(s, false);
+         break;
+      default:
+         break;
+   }
+}
+
+bool openxr_session_next_event(openxr_session_t *s, openxr_event_t *e)
+{
+   XrResult res;
+   XrEventDataBuffer ev;
+   for (;;)
+   {
+      ev.type = XR_TYPE_EVENT_DATA_BUFFER;
+      ev.next = NULL;
+      res     = s->PollEvent(s->rt->instance, &ev);
+      memset(e, 0, sizeof(*e));
+      if (res == XR_ERROR_INSTANCE_LOST)
+      {
+         e->kind = OPENXR_EVENT_INSTANCE_LOST;
+         return true;
+      }
+      if (res != XR_SUCCESS)
+         return false;
+      switch (ev.type)
+      {
+         case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
+            {
+               const XrEventDataReferenceSpaceChangePending *sc =
+                  (const XrEventDataReferenceSpaceChangePending*)&ev;
+               e->kind    = OPENXR_EVENT_SPACE_CHANGE;
+               e->session = sc->session;
+               e->value   = (int)sc->referenceSpaceType;
+            }
+            return true;
+         case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED:
+            {
+               const XrEventDataSessionStateChanged *sc =
+                  (const XrEventDataSessionStateChanged*)&ev;
+               e->kind    = OPENXR_EVENT_STATE;
+               e->session = sc->session;
+               e->value   = (int)sc->state;
+            }
+            return true;
+         case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
+            e->kind = OPENXR_EVENT_LOSS_PENDING;
+            return true;
+         case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB:
+            {
+               const XrEventDataDisplayRefreshRateChangedFB *rc =
+                  (const XrEventDataDisplayRefreshRateChangedFB*)&ev;
+               e->kind    = OPENXR_EVENT_REFRESH_RATE;
+               e->from_hz = rc->fromDisplayRefreshRate;
+               e->to_hz   = rc->toDisplayRefreshRate;
+            }
+            return true;
+         default:
+            break;
+      }
+   }
+}
+
+void openxr_session_apply(openxr_session_t *s, const openxr_event_t *e)
+{
+   switch (e->kind)
+   {
+      case OPENXR_EVENT_INSTANCE_LOST:
+      case OPENXR_EVENT_LOSS_PENDING:
+         openxr_session_end(s, true);
+         break;
+      case OPENXR_EVENT_SPACE_CHANGE:
+         if (e->session != s->session)
+            break;
+         if (     e->value == (int)XR_REFERENCE_SPACE_TYPE_LOCAL
+               && s->hooks.local_changed)
+            s->hooks.local_changed(s->hooks.user);
+         else if (e->value == (int)XR_REFERENCE_SPACE_TYPE_STAGE
+               && s->hooks.stage_changed)
+            s->hooks.stage_changed(s->hooks.user);
+         break;
+      case OPENXR_EVENT_STATE:
+         /* A session destroyed for a new one may have some queued. */
+         if (e->session == s->session)
+            openxr_session_state(s, (XrSessionState)e->value);
+         break;
+      case OPENXR_EVENT_REFRESH_RATE:
+         RARCH_LOG("[OpenXR] The headset changed from %.2f to %.2f Hz.\n",
+               e->from_hz, e->to_hz);
+         break;
+   }
+}
+
+void openxr_session_poll(openxr_session_t *s)
+{
+   openxr_event_t e;
+   while (openxr_session_next_event(s, &e))
+   {
+      openxr_session_apply(s, &e);
+      if (e.kind == OPENXR_EVENT_INSTANCE_LOST)
+         break;
+   }
+}
+
+bool openxr_session_load(openxr_session_t *s, const openxr_runtime_t *rt)
+{
+   s->rt = rt;
+   return OPENXR_FN(rt, s, PollEvent)
+       && OPENXR_FN(rt, s, CreateSession)
+       && OPENXR_FN(rt, s, DestroySession)
+       && OPENXR_FN(rt, s, BeginSession)
+       && OPENXR_FN(rt, s, EndSession)
+       && OPENXR_FN(rt, s, CreateReferenceSpace)
+       && OPENXR_FN(rt, s, DestroySpace)
+       && OPENXR_FN(rt, s, LocateViews)
+       && OPENXR_FN(rt, s, LocateSpace);
+}
+
+bool openxr_session_create(openxr_session_t *s, const void *graphics_binding)
+{
+   XrResult res;
+   XrSessionCreateInfo sci;
+   XrReferenceSpaceCreateInfo rci;
+
+   sci.type        = XR_TYPE_SESSION_CREATE_INFO;
+   sci.next        = graphics_binding;
+   sci.createFlags = 0;
+   sci.systemId    = s->rt->system;
+   if (XR_FAILED(res = s->CreateSession(s->rt->instance, &sci, &s->session)))
+   {
+      RARCH_ERR("[OpenXR] xrCreateSession failed (%d).\n", (int)res);
+      s->session = XR_NULL_HANDLE;
+      return false;
+   }
+
+   rci.type                               = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
+   rci.next                               = NULL;
+   rci.poseInReferenceSpace.orientation.x = 0.0f;
+   rci.poseInReferenceSpace.orientation.y = 0.0f;
+   rci.poseInReferenceSpace.orientation.z = 0.0f;
+   rci.poseInReferenceSpace.position.x    = 0.0f;
+   rci.poseInReferenceSpace.position.y    = 0.0f;
+   rci.poseInReferenceSpace.position.z    = 0.0f;
+   rci.referenceSpaceType                 = XR_REFERENCE_SPACE_TYPE_LOCAL;
+   rci.poseInReferenceSpace.orientation.w = 1.0f;
+   if (XR_FAILED(res = s->CreateReferenceSpace(s->session, &rci,
+               &s->local_space)))
+   {
+      RARCH_ERR("[OpenXR] No LOCAL space (%d).\n", (int)res);
+      s->local_space = XR_NULL_HANDLE;
+      goto error;
+   }
+   rci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+   if (XR_FAILED(res = s->CreateReferenceSpace(s->session, &rci,
+               &s->view_space)))
+   {
+      RARCH_ERR("[OpenXR] No VIEW space (%d).\n", (int)res);
+      s->view_space = XR_NULL_HANDLE;
+      goto error;
+   }
+   return true;
+
+error:
+   if (s->local_space)
+      s->DestroySpace(s->local_space);
+   s->local_space = XR_NULL_HANDLE;
+   s->DestroySession(s->session);
+   s->session     = XR_NULL_HANDLE;
+   return false;
+}
+
+void openxr_session_destroy(openxr_session_t *s)
+{
+   openxr_track_t *t;
+   openxr_session_take_track(s);
+   if ((t = (openxr_track_t*)retro_atomic_exchange_ptr(&s->track, NULL)))
+   {
+      s->DestroySpace(t->space);
+      free(t);
+   }
+   s->carry_from = s->carry_to = 0;
+   if (s->view_space)
+      s->DestroySpace(s->view_space);
+   if (s->local_space)
+      s->DestroySpace(s->local_space);
+   if (s->session)
+      s->DestroySession(s->session);
+   s->track_space = XR_NULL_HANDLE;
+   s->view_space  = XR_NULL_HANDLE;
+   s->local_space = XR_NULL_HANDLE;
+   s->session     = XR_NULL_HANDLE;
+}
+
+bool openxr_session_swap_track_space(openxr_session_t *s,
+      enum retro_vr_reference_space *space, const XrPosef *origin,
+      void (*swapped)(void *user, int from, int to), void *user)
+{
+   XrResult res;
+   XrReferenceSpaceCreateInfo rci;
+   openxr_track_t *t, *old;
+   XrSpace fresh                     = XR_NULL_HANDLE;
+   enum retro_vr_reference_space got = RETRO_VR_REFERENCE_SPACE_LOCAL;
+   bool stage_failed                 = false;
+   int from                          = retro_atomic_load_acquire_int(
+         &s->track_seq);
+
+   if (!s->session)
+      return false;
+   rci.type                               = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
+   rci.next                               = NULL;
+   rci.poseInReferenceSpace.orientation.x = 0.0f;
+   rci.poseInReferenceSpace.orientation.y = 0.0f;
+   rci.poseInReferenceSpace.orientation.z = 0.0f;
+   rci.poseInReferenceSpace.position.x    = 0.0f;
+   rci.poseInReferenceSpace.position.y    = 0.0f;
+   rci.poseInReferenceSpace.position.z    = 0.0f;
+   if (*space == RETRO_VR_REFERENCE_SPACE_STAGE)
+   {
+      rci.referenceSpaceType                 = XR_REFERENCE_SPACE_TYPE_STAGE;
+      rci.poseInReferenceSpace.orientation.w = 1.0f;
+      if (XR_SUCCEEDED(s->CreateReferenceSpace(s->session, &rci, &fresh)))
+         got = RETRO_VR_REFERENCE_SPACE_STAGE;
+      else
+      {
+         fresh        = XR_NULL_HANDLE;
+         stage_failed = true;
+      }
+   }
+   if (!fresh)
+   {
+      rci.referenceSpaceType   = XR_REFERENCE_SPACE_TYPE_LOCAL;
+      rci.poseInReferenceSpace = *origin;
+      if (XR_FAILED(res = s->CreateReferenceSpace(s->session, &rci, &fresh)))
+      {
+         RARCH_ERR("[OpenXR] No space for tracked content (%d).\n", (int)res);
+         return false;
+      }
+      if (stage_failed)
+         RARCH_WARN("[OpenXR] No STAGE space: tracked content is seated.\n");
+   }
+   if (!(t = (openxr_track_t*)malloc(sizeof(*t))))
+   {
+      s->DestroySpace(fresh);
+      return false;
+   }
+   /* Consecutive carries make one range. */
+   if (swapped)
+   {
+      if (from != s->carry_to)
+         s->carry_from = from;
+      s->carry_to = from + 1;
+   }
+   t->space       = fresh;
+   t->origin      = *origin;
+   t->seq         = from + 1;
+   t->carry_from  = s->carry_from;
+   t->carry_to    = s->carry_to;
+   t->local       = (got == RETRO_VR_REFERENCE_SPACE_LOCAL);
+   s->track_space = fresh;
+   retro_atomic_store_release_int(&s->track_seq, from + 1);
+   /* The frame loop may be submitting in the old one: it goes at that
+    * thread's next frame, which takes this one. */
+   if ((old = (openxr_track_t*)retro_atomic_exchange_ptr(&s->track, t)))
+      mpsc_stack_push(&s->track_retired, &old->park);
+   if (swapped)
+      swapped(user, from, from + 1);
+   *space = got;
+   return true;
+}
+
+const openxr_track_t *openxr_session_take_track(openxr_session_t *s)
+{
+   mpsc_stack_node_t *n = mpsc_stack_drain(&s->track_retired);
+   while (n)
+   {
+      openxr_track_t *t = (openxr_track_t*)n;
+      n                 = n->next;
+      s->DestroySpace(t->space);
+      free(t);
+   }
+   return (const openxr_track_t*)retro_atomic_load_acquire_ptr(&s->track);
+}
+
+/* Keeps lost: a lost instance cannot make a new session. */
+void openxr_session_reset(openxr_session_t *s)
+{
+   openxr_session_destroy(s);
+   retro_atomic_store_release_int(&s->ended, 0);
+   retro_atomic_store_release_int(&s->state, XR_SESSION_STATE_UNKNOWN);
+}
+
+void openxr_session_set_alive(openxr_session_t *s, bool alive)
+{
+   retro_atomic_store_release_int(&s->alive, alive ? 1 : 0);
+}
+
+bool openxr_session_alive(openxr_session_t *s)
+{
+   return retro_atomic_load_acquire_int(&s->alive) != 0;
+}
+
+bool openxr_session_ended(openxr_session_t *s)
+{
+   return retro_atomic_load_acquire_int(&s->ended) != 0;
+}
+
+bool openxr_session_running(openxr_session_t *s)
+{
+   return retro_atomic_load_acquire_int(&s->running) != 0;
+}
+
+bool openxr_session_focused(openxr_session_t *s)
+{
+   return retro_atomic_load_acquire_int(&s->alive)
+      && retro_atomic_load_acquire_int(&s->state) == XR_SESSION_STATE_FOCUSED;
+}
+
+bool openxr_session_visible(openxr_session_t *s)
+{
+   int state = retro_atomic_load_acquire_int(&s->state);
+   return retro_atomic_load_acquire_int(&s->alive)
+      && (   state == XR_SESSION_STATE_VISIBLE
+          || state == XR_SESSION_STATE_FOCUSED);
+}
+
+/* ---- openxr_tracking ---- */
+
+void openxr_tracking_eye(const XrView *v, struct retro_vr_eye_state *out)
+{
+   out->position[0]    = v->pose.position.x;
+   out->position[1]    = v->pose.position.y;
+   out->position[2]    = v->pose.position.z;
+   out->orientation[0] = v->pose.orientation.x;
+   out->orientation[1] = v->pose.orientation.y;
+   out->orientation[2] = v->pose.orientation.z;
+   out->orientation[3] = v->pose.orientation.w;
+   /* Magnitudes, as libretro.h has them: OpenXR's left and down
+    * angles are negative. */
+   out->fov_tan[0]     = (float)fabs(tan(v->fov.angleLeft));
+   out->fov_tan[1]     = (float)fabs(tan(v->fov.angleRight));
+   out->fov_tan[2]     = (float)fabs(tan(v->fov.angleUp));
+   out->fov_tan[3]     = (float)fabs(tan(v->fov.angleDown));
+}
+
+bool openxr_tracking_sample(openxr_tracking_t *t, const openxr_session_t *s,
+      XrSpace base, XrTime time)
+{
+   uint32_t n = 0;
+   XrViewLocateInfo li;
+   XrViewState vs;
+   XrSpaceVelocity vel;
+   XrSpaceLocation loc;
+
+   t->valid = false;
+   if (!s->session || !s->view_space || !base || time <= 0)
+      return false;
+
+   li.type                  = XR_TYPE_VIEW_LOCATE_INFO;
+   li.next                  = NULL;
+   li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+   li.displayTime           = time;
+   li.space                 = base;
+   vs.type = XR_TYPE_VIEW_STATE;
+   vs.next = NULL;
+   t->views[0].type         = XR_TYPE_VIEW;
+   t->views[0].next         = NULL;
+   t->views[1].type         = XR_TYPE_VIEW;
+   t->views[1].next         = NULL;
+   if (     s->LocateViews(s->session, &li, &vs, 2, &n, t->views) != XR_SUCCESS
+         || n != 2
+         || !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))
+      return false;
+
+   vel.type = XR_TYPE_SPACE_VELOCITY;
+   vel.next = NULL;
+   loc.type = XR_TYPE_SPACE_LOCATION;
+   loc.next = &vel;
+   if (     s->LocateSpace(s->view_space, base, time, &loc) != XR_SUCCESS
+         || !(loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+      return false;
+
+   memset(&t->head, 0, sizeof(t->head));
+   t->head.orientation[0] = loc.pose.orientation.x;
+   t->head.orientation[1] = loc.pose.orientation.y;
+   t->head.orientation[2] = loc.pose.orientation.z;
+   t->head.orientation[3] = loc.pose.orientation.w;
+   t->head.flags         |= RETRO_VR_HEAD_POSE_ORIENTATION_VALID;
+   if (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+   {
+      t->head.position[0] = loc.pose.position.x;
+      t->head.position[1] = loc.pose.position.y;
+      t->head.position[2] = loc.pose.position.z;
+      t->head.flags      |= RETRO_VR_HEAD_POSE_POSITION_VALID;
+   }
+   if (vel.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT)
+   {
+      t->head.linear_velocity[0] = vel.linearVelocity.x;
+      t->head.linear_velocity[1] = vel.linearVelocity.y;
+      t->head.linear_velocity[2] = vel.linearVelocity.z;
+   }
+   if (vel.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT)
+   {
+      t->head.angular_velocity[0] = vel.angularVelocity.x;
+      t->head.angular_velocity[1] = vel.angularVelocity.y;
+      t->head.angular_velocity[2] = vel.angularVelocity.z;
+   }
+   if (vel.velocityFlags & (XR_SPACE_VELOCITY_LINEAR_VALID_BIT
+            | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT))
+      t->head.flags |= RETRO_VR_HEAD_POSE_VELOCITY_VALID;
+
+   t->valid = true;
+   return true;
+}
+
+/* ---- openxr_host ---- */
+
+void openxr_host_init(openxr_host_t *h, const openxr_runtime_t *rt,
+      openxr_session_t *session, openxr_frame_t *frame)
+{
+   memset(h, 0, sizeof(*h));
+   h->rt      = rt;
+   h->session = session;
+   h->frame   = frame;
+}
+
+void openxr_host_session_created(openxr_host_t *h)
+{
+   h->tracking.valid  = false;
+   h->given_valid     = false;
+   h->given_kept      = false;
+   h->kept_pending    = false;
+   h->stage_missing   = false;
+   h->origin_changed  = h->track_made;
+   h->session_serial  = ++openxr_host_sessions;
+}
+
+void openxr_host_stage_changed(openxr_host_t *h)
+{
+   retro_atomic_fetch_add_int(&h->stage_moves, 1);
+}
+
+/* A recenter's remake: what the core drew in the old seated space keeps
+ * its poses in the new, so its world moves with the screens. The views
+ * handed out move here; a projection already published carries with
+ * the space the swap publishes. */
+static void openxr_host_carry(void *user, int from, int to)
+{
+   openxr_host_t *h = (openxr_host_t*)user;
+   unsigned i;
+   if (h->given_seq == from)
+      h->given_seq = to;
+   for (i = 0; i < 4; i++)
+      if (h->handed[i].seq == from)
+         h->handed[i].seq = to;
+}
+
+static bool openxr_host_make_space(openxr_host_t *h,
+      enum retro_vr_reference_space *space, bool carry)
+{
+   XrPosef origin;
+   video_xr_pose_t anchor;
+   /* For a STAGE ask too: a LOCAL fallback is at the anchor from the
+    * first frame shown in it. */
+   openxr_frame_get_anchor(h->frame, &anchor);
+   origin.orientation.x = anchor.orientation.x;
+   origin.orientation.y = anchor.orientation.y;
+   origin.orientation.z = anchor.orientation.z;
+   origin.orientation.w = anchor.orientation.w;
+   origin.position.x    = anchor.position.x;
+   origin.position.y    = anchor.position.y;
+   origin.position.z    = anchor.position.z;
+   return openxr_session_swap_track_space(h->session, space, &origin,
+         carry ? openxr_host_carry : NULL, h);
+}
+
+/* The track space: a seated world at the anchor, so a recenter moves it
+ * and the screens' Fixed and Lazy anchors together; a standing one where
+ * the room puts it. */
+static bool openxr_host_track_space(openxr_host_t *h, bool carry)
+{
+   enum retro_vr_reference_space space = h->track_asked;
+   int recenters;
+   int stage_moves;
+   h->track_done = false;
+   if (h->stage_missing)
+      space = RETRO_VR_REFERENCE_SPACE_LOCAL;
+   /* Counts from before the anchor is read: a later move is not lost. */
+   recenters   = openxr_frame_recenters(h->frame);
+   stage_moves = retro_atomic_load_acquire_int(&h->stage_moves);
+   if (!openxr_host_make_space(h, &space, carry))
+      return false;
+   h->track_made = true;
+   h->track_type = space;
+   /* Seated for the session. */
+   if (     space == RETRO_VR_REFERENCE_SPACE_LOCAL
+         && h->track_asked == RETRO_VR_REFERENCE_SPACE_STAGE)
+      h->stage_missing = true;
+   h->track_recenters   = recenters;
+   h->track_stage_moves = stage_moves;
+   h->track_done        = true;
+   return true;
+}
+
+bool openxr_host_sample(openxr_host_t *h, unsigned ahead,
+      uint32_t *frame_flags)
+{
+   XrTime time;
+   XrDuration period;
+   int recenters;
+   int stage;
+
+   /* When the frame about to be built will be displayed. */
+   time = openxr_frame_predicted_time(h->frame);
+   if (time <= 0)
+      return false;
+   period = openxr_frame_period(h->frame);
+   if (period > 0)
+      time += period * (XrDuration)(1 + ahead);
+   recenters = openxr_frame_recenters(h->frame);
+   stage     = retro_atomic_load_acquire_int(&h->stage_moves);
+
+   if (h->session->track_space)
+   {
+      bool stage_moved = h->track_type == RETRO_VR_REFERENCE_SPACE_STAGE
+         && stage != h->track_stage_moves;
+      if (recenters != h->track_recenters || stage_moved)
+      {
+         if (     recenters != h->track_recenters
+               && h->track_type == RETRO_VR_REFERENCE_SPACE_LOCAL)
+         {
+            /* A failed remake is tried again at the next sample. */
+            if (openxr_host_track_space(h, true))
+               *frame_flags |= RETRO_VR_FRAME_RECENTERED;
+         }
+         else
+         {
+            *frame_flags        |= RETRO_VR_FRAME_RECENTERED;
+            h->track_recenters   = recenters;
+            h->track_stage_moves = stage;
+         }
+      }
+   }
+   if (!h->session->track_space && !openxr_host_track_space(h, false))
+      return false;
+   if (h->origin_changed)
+   {
+      *frame_flags     |= RETRO_VR_FRAME_RECENTERED;
+      h->origin_changed = false;
+   }
+   h->tracking_seq = retro_atomic_load_acquire_int(&h->session->track_seq);
+   h->tracking_time = time;
+   return openxr_tracking_sample(&h->tracking, h->session,
+         h->session->track_space, time);
+}
+
+/* The hands where the last sample put the head. */
+bool openxr_host_locate_hands(openxr_host_t *h)
+{
+   if (!h->tracking.valid)
+      return false;
+   return openxr_frame_locate_hands(h->frame, h->session->track_space,
+         h->tracking_time, &h->tracking.hands);
+}
+
+bool openxr_host_eye_state(openxr_host_t *h,
+      struct retro_vr_eye_state out[2], unsigned *token)
+{
+   unsigned i;
+   if (!h->tracking.valid)
+      return false;
+   openxr_tracking_eye(&h->tracking.views[0], &out[0]);
+   openxr_tracking_eye(&h->tracking.views[1], &out[1]);
+   i                      = h->handed_count & 3;
+   h->handed[i].views[0]  = h->tracking.views[0];
+   h->handed[i].views[1]  = h->tracking.views[1];
+   h->handed[i].seq       = h->tracking_seq;
+   *token                 = h->handed_count++;
+   return true;
+}
+
+void openxr_host_give(openxr_host_t *h, unsigned token)
+{
+   unsigned i = token & 3;
+   /* Overwritten since: four eyes handed out after it and none drawn */
+   if (h->handed_count - token > 4)
+      return;
+   h->given[0]     = h->handed[i].views[0];
+   h->given[1]     = h->handed[i].views[1];
+   h->given_seq    = h->handed[i].seq;
+   h->given_valid  = true;
+   h->given_kept   = false;
+   h->kept_pending = false;
+}
+
+bool openxr_host_head_pose(const openxr_host_t *h,
+      struct retro_vr_head_pose *out)
+{
+   if (!h->tracking.valid)
+      return false;
+   *out = h->tracking.head;
+   return true;
+}
+
+bool openxr_host_controller_poses(const openxr_host_t *h,
+      struct retro_vr_controller_poses *out)
+{
+   if (!h->tracking.valid)
+      return false;
+   *out = h->tracking.hands;
+   return true;
+}
+
+bool openxr_host_eye_size(const openxr_host_t *h, unsigned *width,
+      unsigned *height)
+{
+   *width  = h->rt->rec_width;
+   *height = h->rt->rec_height;
+   return *width && *height;
+}
+
+bool openxr_host_set_space(openxr_host_t *h,
+      enum retro_vr_reference_space *space, unsigned *width,
+      unsigned *height)
+{
+   bool same = h->session->track_space && h->track_done
+      && *space == h->track_asked
+      && h->track_type == (h->stage_missing
+         ? RETRO_VR_REFERENCE_SPACE_LOCAL : h->track_asked);
+   h->track_asked  = *space;
+   h->kept_pending = false;
+   /* A remade space orphans the views given in it. */
+   if (!same && !openxr_host_track_space(h, false))
+      return false;
+   *space = h->track_type;
+   return openxr_host_eye_size(h, width, height);
+}
+
+void openxr_host_projection(const openxr_host_t *h, unsigned width,
+      unsigned height, openxr_projection_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   if (!h->given_valid)
+      return;
+   out->pose[0]   = h->given[0].pose;
+   out->pose[1]   = h->given[1].pose;
+   out->fov[0]    = h->given[0].fov;
+   out->fov[1]    = h->given[1].fov;
+   out->width     = width;
+   out->height    = height;
+   out->track_seq = h->given_seq;
+   out->active    = true;
+}
+
+bool openxr_host_has_given(const openxr_host_t *h)
+{
+   return h->given_valid && h->session->track_space
+      && h->given_seq == retro_atomic_load_acquire_int(
+            &h->session->track_seq);
+}
+
+static XrQuaternionf openxr_host_quat_mul(const XrQuaternionf *a,
+      const XrQuaternionf *b)
+{
+   XrQuaternionf q;
+   q.x = a->w * b->x + a->x * b->w + a->y * b->z - a->z * b->y;
+   q.y = a->w * b->y - a->x * b->z + a->y * b->w + a->z * b->x;
+   q.z = a->w * b->z + a->x * b->y - a->y * b->x + a->z * b->w;
+   q.w = a->w * b->w - a->x * b->x - a->y * b->y - a->z * b->z;
+   return q;
+}
+
+/* out: pose, given in a space that is at origin, in origin's parent;
+ * with invert, the other way. */
+static void openxr_host_pose(const XrPosef *origin, const XrPosef *pose,
+      bool invert, XrPosef *out)
+{
+   video_xr_quat_t r;
+   video_xr_vec3_t v;
+   XrQuaternionf q = origin->orientation;
+   if (invert)
+   {
+      q.x = -q.x;
+      q.y = -q.y;
+      q.z = -q.z;
+      v.x = pose->position.x - origin->position.x;
+      v.y = pose->position.y - origin->position.y;
+      v.z = pose->position.z - origin->position.z;
+   }
+   else
+   {
+      v.x = pose->position.x;
+      v.y = pose->position.y;
+      v.z = pose->position.z;
+   }
+   r.x = q.x;
+   r.y = q.y;
+   r.z = q.z;
+   r.w = q.w;
+   video_xr_rotate(&r, &v, &v);
+   out->position.x = v.x;
+   out->position.y = v.y;
+   out->position.z = v.z;
+   if (!invert)
+   {
+      out->position.x += origin->position.x;
+      out->position.y += origin->position.y;
+      out->position.z += origin->position.z;
+   }
+   out->orientation = openxr_host_quat_mul(&q, &pose->orientation);
+}
+
+/* Where the track space is in STAGE at time: STAGE content's is STAGE
+ * itself; a seated one's is located. 1 when it is, 0 not yet (no time
+ * or space, or a location the runtime has not got), -1 without a
+ * STAGE. */
+static int openxr_host_track_in_stage(const openxr_host_t *h,
+      XrTime time, XrPosef *out)
+{
+   bool ok;
+   XrSpaceLocation loc;
+   XrReferenceSpaceCreateInfo rci;
+   XrSpace stage              = XR_NULL_HANDLE;
+   XrSpaceLocationFlags valid = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT
+      | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+   if (h->track_type == RETRO_VR_REFERENCE_SPACE_STAGE)
+   {
+      memset(out, 0, sizeof(*out));
+      out->orientation.w = 1.0f;
+      return 1;
+   }
+   if (h->stage_missing)
+      return -1;
+   if (time <= 0 || !h->session->track_space)
+      return 0;
+   rci.type                               = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
+   rci.next                               = NULL;
+   rci.poseInReferenceSpace.orientation.x = 0.0f;
+   rci.poseInReferenceSpace.orientation.y = 0.0f;
+   rci.poseInReferenceSpace.orientation.z = 0.0f;
+   rci.poseInReferenceSpace.position.x    = 0.0f;
+   rci.poseInReferenceSpace.position.y    = 0.0f;
+   rci.poseInReferenceSpace.position.z    = 0.0f;
+   rci.referenceSpaceType                 = XR_REFERENCE_SPACE_TYPE_STAGE;
+   rci.poseInReferenceSpace.orientation.w = 1.0f;
+   if (XR_FAILED(h->session->CreateReferenceSpace(h->session->session,
+               &rci, &stage)))
+      return -1;
+   loc.type = XR_TYPE_SPACE_LOCATION;
+   loc.next = NULL;
+   ok       = XR_SUCCEEDED(h->session->LocateSpace(h->session->track_space,
+            stage, time, &loc))
+      && (loc.locationFlags & valid) == valid;
+   h->session->DestroySpace(stage);
+   if (!ok)
+      return 0;
+   *out = loc.pose;
+   return 1;
+}
+
+void openxr_host_keep(const openxr_host_t *h)
+{
+   unsigned e;
+   XrPosef origin;
+   openxr_host_kept_t *out = &openxr_host_record;
+   memset(out, 0, sizeof(*out));
+   if (!h->session->track_space)
+      return;
+   out->session    = h->session_serial;
+   out->track_type = h->track_type;
+   /* Views given while the session showed no tracked content are not
+    * the ones the kept frame was drawn from. */
+   if (     !openxr_session_alive(h->session)
+         || !openxr_session_running(h->session)
+         || !openxr_host_has_given(h)
+         || openxr_host_track_in_stage(h,
+               openxr_frame_predicted_time(h->frame), &origin) <= 0)
+      return;
+   for (e = 0; e < 2; e++)
+   {
+      out->views[e] = h->given[e];
+      openxr_host_pose(&origin, &h->given[e].pose, false,
+            &out->views[e].pose);
+   }
+   out->valid = true;
+}
+
+void openxr_host_forget(void)
+{
+   memset(&openxr_host_record, 0, sizeof(openxr_host_record));
+}
+
+void openxr_host_resume(openxr_host_t *h)
+{
+   const openxr_host_kept_t kept = openxr_host_record;
+   memset(&openxr_host_record, 0, sizeof(openxr_host_record));
+   if (!kept.session)
+      return;
+   /* Another session's origin is not this one's, unless both are the
+    * room. */
+   if (     kept.session != h->session_serial
+         && (   kept.track_type != RETRO_VR_REFERENCE_SPACE_STAGE
+             || h->track_type   != RETRO_VR_REFERENCE_SPACE_STAGE))
+      h->origin_changed = true;
+   if (!kept.valid)
+      return;
+   h->kept[0]      = kept.views[0];
+   h->kept[1]      = kept.views[1];
+   h->kept_pending = true;
+   openxr_host_place_kept(h);
+}
+
+void openxr_host_place_kept(openxr_host_t *h)
+{
+   unsigned e;
+   int located;
+   XrPosef origin;
+   /* A paused core takes no sample, so its seated world follows a
+    * recenter here, and the core hears of it at its next sample. */
+   if (     h->session->track_space
+         && h->track_type == RETRO_VR_REFERENCE_SPACE_LOCAL
+         && openxr_frame_recenters(h->frame) != h->track_recenters
+         && openxr_host_track_space(h, true))
+      h->origin_changed = true;
+   if (!h->kept_pending)
+      return;
+   /* A new session's first frames may have no time or location yet:
+    * tried again at the next repeat, until a new frame drops them. */
+   located = openxr_host_track_in_stage(h,
+         openxr_frame_predicted_time(h->frame), &origin);
+   if (!located)
+      return;
+   h->kept_pending = false;
+   if (located < 0)
+      return;
+   for (e = 0; e < 2; e++)
+   {
+      h->given[e] = h->kept[e];
+      openxr_host_pose(&origin, &h->kept[e].pose, true,
+            &h->given[e].pose);
+   }
+   h->given_seq   = retro_atomic_load_acquire_int(&h->session->track_seq);
+   h->given_valid = true;
+   h->given_kept  = true;
+}
+
+void openxr_host_new_frame(openxr_host_t *h)
+{
+   memset(&openxr_host_record, 0, sizeof(openxr_host_record));
+   h->kept_pending = false;
+   if (h->given_kept)
+      h->given_valid = false;
+   h->given_kept   = false;
+}
+
+/* ---- openxr_swapchain ---- */
+
+bool openxr_swapchains_load(openxr_swapchains_t *sc,
+      const openxr_runtime_t *rt, openxr_session_t *session)
+{
+   sc->session = session;
+   return OPENXR_FN(rt, sc, EnumerateSwapchainFormats)
+       && OPENXR_FN(rt, sc, CreateSwapchain)
+       && OPENXR_FN(rt, sc, DestroySwapchain)
+       && OPENXR_FN(rt, sc, EnumerateSwapchainImages)
+       && OPENXR_FN(rt, sc, AcquireSwapchainImage)
+       && OPENXR_FN(rt, sc, WaitSwapchainImage)
+       && OPENXR_FN(rt, sc, ReleaseSwapchainImage);
+}
+
+void openxr_swapchains_list_formats(openxr_swapchains_t *sc)
+{
+   uint32_t count = 0;
+   int64_t *all   = NULL;
+   sc->num_formats = 0;
+   if (     XR_FAILED(sc->EnumerateSwapchainFormats(sc->session->session,
+               0, &count, NULL))
+         || !count
+         || !(all = (int64_t*)malloc(count * sizeof(*all))))
+      return;
+   /* The runtime's preferred come first. */
+   if (XR_SUCCEEDED(sc->EnumerateSwapchainFormats(sc->session->session,
+               count, &count, all)))
+   {
+      if (count > OPENXR_MAX_FORMATS)
+         count = OPENXR_MAX_FORMATS;
+      memcpy(sc->formats, all, count * sizeof(*all));
+      sc->num_formats = count;
+   }
+   free(all);
+}
+
+bool openxr_swapchains_supports(const openxr_swapchains_t *sc,
+      int64_t format)
+{
+   uint32_t i;
+   for (i = 0; i < sc->num_formats; i++)
+      if (sc->formats[i] == format)
+         return true;
+   return false;
+}
+
+XrSwapchain openxr_swapchains_create_filled(openxr_swapchains_t *sc,
+      const int64_t *formats, unsigned num_formats, unsigned dims,
+      openxr_images_cb images, void *images_user,
+      openxr_fill_cb fill, void *fill_user,
+      const char **step, int *code)
+{
+   unsigned i;
+   uint32_t n        = 0;
+   uint32_t index    = 0;
+   bool found        = false;
+   XrResult res      = XR_SUCCESS;
+   XrSwapchain chain = XR_NULL_HANDLE;
+   XrSwapchainCreateInfo ci;
+   XrSwapchainImageAcquireInfo ai;
+   XrSwapchainImageWaitInfo wi;
+   XrSwapchainImageReleaseInfo ri;
+
+   *step = NULL;
+   *code = 0;
+   for (i = 0; i < num_formats && !found; i++)
+      if ((found = openxr_swapchains_supports(sc, formats[i])))
+         ci.format = formats[i];
+   if (!found)
+   {
+      *step = "no 8-bit RGBA format";
+      return XR_NULL_HANDLE;
+   }
+   ci.type        = XR_TYPE_SWAPCHAIN_CREATE_INFO;
+   ci.next        = NULL;
+   ci.createFlags = 0;
+   ci.usageFlags  = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT
+      | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+   ci.sampleCount = 1;
+   ci.width       = VIDEO_SCALE_W(dims);
+   ci.height      = VIDEO_SCALE_H(dims);
+   ci.faceCount   = 1;
+   ci.arraySize   = 1;
+   ci.mipCount    = 1;
+   ai.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
+   ai.next = NULL;
+   wi.type    = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
+   wi.next    = NULL;
+   wi.timeout = 100000000; /* 100 ms: a fresh swapchain is free */
+
+   openxr_session_lock(sc->session);
+   res = sc->CreateSwapchain(sc->session->session, &ci, &chain);
+   if (XR_SUCCEEDED(res))
+      res = sc->EnumerateSwapchainImages(chain, 0, &n, NULL);
+   if (XR_SUCCEEDED(res) && (!n || n > OPENXR_MAX_IMAGES))
+      res = XR_ERROR_SIZE_INSUFFICIENT;
+   if (XR_SUCCEEDED(res))
+      res = images(images_user, chain, 0, &n);
+   if (XR_SUCCEEDED(res))
+      res = sc->AcquireSwapchainImage(chain, &ai, &index);
+   if (XR_SUCCEEDED(res) && index >= n)
+      res = XR_ERROR_SIZE_INSUFFICIENT;
+   if (XR_SUCCEEDED(res))
+      res = sc->WaitSwapchainImage(chain, &wi);
+   openxr_session_unlock(sc->session);
+   /* XR_TIMEOUT_EXPIRED succeeds too, but leaves no image. */
+   if (res != XR_SUCCESS)
+   {
+      *step = "swapchain";
+      *code = (int)res;
+      goto fail;
+   }
+   if (!fill(fill_user, index, step, code))
+      goto fail;
+   ri.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+   ri.next = NULL;
+   openxr_session_lock(sc->session);
+   res = sc->ReleaseSwapchainImage(chain, &ri);
+   openxr_session_unlock(sc->session);
+   if (XR_FAILED(res))
+   {
+      *step = "xrReleaseSwapchainImage";
+      *code = (int)res;
+      goto fail;
+   }
+   return chain;
+
+fail:
+   if (chain)
+   {
+      openxr_session_lock(sc->session);
+      sc->DestroySwapchain(chain);
+      openxr_session_unlock(sc->session);
+   }
+   return XR_NULL_HANDLE;
+}
+
+static void openxr_slot_destroy_chains(openxr_swapchains_t *sc,
+      XrSwapchain *chains)
+{
+   unsigned l;
+   for (l = 0; l < 2; l++)
+      if (chains[l])
+         sc->DestroySwapchain(chains[l]);
+   chains[0] = XR_NULL_HANDLE;
+   chains[1] = XR_NULL_HANDLE;
+}
+
+static void openxr_slot_drop_old(openxr_swapchains_t *sc, openxr_slot_t *s)
+{
+   openxr_slot_destroy_chains(sc, s->old);
+   s->old_dims = 0;
+   retro_atomic_store_release_int(&s->old_layers, 0);
+}
+
+/* Both sets; the caller holds the graphics lock. */
+static void openxr_slot_clear(openxr_swapchains_t *sc, openxr_slot_t *s)
+{
+   memset(s->acquired, 0, sizeof(s->acquired));
+   memset(s->waited, 0, sizeof(s->waited));
+   s->dims     = 0;
+   s->layers   = 0;
+   s->old_dims = 0;
+   retro_atomic_store_release_int(&s->content, 0);
+   retro_atomic_store_release_int(&s->old_layers, 0);
+   openxr_slot_destroy_chains(sc, s->swapchains);
+   openxr_slot_destroy_chains(sc, s->old);
+}
+
+void openxr_slot_destroy(openxr_swapchains_t *sc, unsigned slot)
+{
+   openxr_slot_t *s = &sc->slots[slot];
+   /* Old swapchains are only ever kept beside new ones. */
+   if (!s->swapchains[0])
+      return;
+   openxr_session_lock(sc->session);
+   openxr_slot_clear(sc, s);
+   openxr_session_unlock(sc->session);
+}
+
+bool openxr_slot_create(openxr_swapchains_t *sc, unsigned slot,
+      int64_t format, bool mutable_format, unsigned dims, unsigned layers,
+      openxr_images_cb images, void *images_user, unsigned *num_images)
+{
+   uint32_t l;
+   int content;
+   uint32_t n   = 0;
+   XrResult res = XR_SUCCESS;
+   XrSwapchainCreateInfo ci;
+   XrSwapchain chains[2];
+   openxr_slot_t *s = &sc->slots[slot];
+
+   ci.type        = XR_TYPE_SWAPCHAIN_CREATE_INFO;
+   ci.next        = NULL;
+   ci.createFlags = 0;
+   ci.usageFlags  = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT
+      | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+   /* The chains' final passes write through a view in the window's
+    * format. */
+   if (mutable_format)
+      ci.usageFlags |= XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT;
+   ci.format      = format;
+   ci.sampleCount = 1;
+   ci.width       = VIDEO_SCALE_W(dims);
+   ci.height      = VIDEO_SCALE_H(dims);
+   ci.faceCount   = 1;
+   ci.arraySize   = 1;
+   ci.mipCount    = 1;
+   chains[0] = XR_NULL_HANDLE;
+   chains[1] = XR_NULL_HANDLE;
+
+   openxr_session_lock(sc->session);
+   /* What the slot shows stays until the new ones have an image. */
+   content = retro_atomic_load_acquire_int(&s->content);
+   if (content)
+      openxr_slot_drop_old(sc, s);
+   else
+      openxr_slot_destroy_chains(sc, s->swapchains);
+   for (l = 0; l < layers && XR_SUCCEEDED(res); l++)
+   {
+      uint32_t count = 0;
+      res = sc->CreateSwapchain(sc->session->session, &ci, &chains[l]);
+      if (XR_SUCCEEDED(res))
+         res = sc->EnumerateSwapchainImages(chains[l], 0, &count, NULL);
+      /* The driver keeps one image count per slot. */
+      if (     XR_SUCCEEDED(res)
+            && (  !count || count > OPENXR_MAX_IMAGES
+               || (l && count != n)))
+         res = XR_ERROR_SIZE_INSUFFICIENT;
+      if (XR_SUCCEEDED(res))
+         res = images(images_user, chains[l], l, &count);
+      n = count;
+   }
+   if (XR_SUCCEEDED(res))
+   {
+      if (content)
+      {
+         memcpy(s->old, s->swapchains, sizeof(s->old));
+         s->old_dims = s->dims;
+         retro_atomic_store_release_int(&s->old_layers, (int)s->layers);
+      }
+      memcpy(s->swapchains, chains, sizeof(chains));
+      memset(s->acquired, 0, sizeof(s->acquired));
+      memset(s->waited, 0, sizeof(s->waited));
+      s->dims      = dims;
+      s->layers    = layers;
+      retro_atomic_store_release_int(&s->content, 0);
+   }
+   else
+   {
+      openxr_slot_destroy_chains(sc, chains);
+      openxr_slot_clear(sc, s);
+   }
+   openxr_session_unlock(sc->session);
+
+   if (XR_FAILED(res))
+   {
+      RARCH_ERR("[OpenXR] No %ux%u swapchain with %u layer(s) (%d).\n",
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), layers, (int)res);
+      return false;
+   }
+   *num_images = n;
+   RARCH_LOG("[OpenXR] Slot %u: %ux%u, %u layer(s), %u images.\n", slot,
+         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), layers, (unsigned)n);
+   return true;
+}
+
+bool openxr_slot_acquire(openxr_swapchains_t *sc, unsigned slot,
+      unsigned *index)
+{
+   unsigned l;
+   openxr_slot_t *s = &sc->slots[slot];
+   if (!s->swapchains[0])
+      return false;
+   for (l = 0; l < s->layers; l++)
+   {
+      if (!s->acquired[l])
+      {
+         XrSwapchainImageAcquireInfo ai;
+         ai.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO;
+         ai.next = NULL;
+         if (XR_FAILED(sc->AcquireSwapchainImage(s->swapchains[l], &ai,
+                     &s->index[l])))
+            return false;
+         s->acquired[l] = true;
+         s->waited[l]   = false;
+      }
+      if (!s->waited[l])
+      {
+         XrSwapchainImageWaitInfo wi;
+         wi.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO;
+         wi.next = NULL;
+         /* Never stall the core, nor the XR thread behind the queue lock:
+          * an image the compositor still reads is tried again next frame. */
+         wi.timeout = 0;
+         if (sc->WaitSwapchainImage(s->swapchains[l], &wi) != XR_SUCCESS)
+            return false;
+         s->waited[l] = true;
+      }
+      index[l] = s->index[l];
+   }
+   return true;
+}
+
+void openxr_slot_release(openxr_swapchains_t *sc, unsigned slot)
+{
+   unsigned l;
+   bool released = true;
+   XrSwapchainImageReleaseInfo ri;
+   openxr_slot_t *s = &sc->slots[slot];
+   if (!s->swapchains[0])
+      return;
+   for (l = 0; l < s->layers; l++)
+      if (!s->acquired[l] || !s->waited[l])
+         return;
+   ri.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO;
+   ri.next = NULL;
+   for (l = 0; l < s->layers; l++)
+   {
+      if (XR_FAILED(sc->ReleaseSwapchainImage(s->swapchains[l], &ri)))
+         released = false;
+      s->acquired[l] = false;
+      s->waited[l]   = false;
+   }
+   if (released)
+      retro_atomic_store_release_int(&s->content, 1);
+}
+
+void openxr_slot_forget(openxr_swapchains_t *sc, unsigned slot)
+{
+   retro_atomic_store_release_int(&sc->slots[slot].old_layers, 0);
+   retro_atomic_store_release_int(&sc->slots[slot].content, 0);
+}
+
+void openxr_swapchains_drop_old(openxr_swapchains_t *sc)
+{
+   unsigned i;
+   for (i = 0; i < OPENXR_MAX_SLOTS; i++)
+   {
+      openxr_slot_t *s = &sc->slots[i];
+      if (     s->old[0]
+            && (   retro_atomic_load_acquire_int(&s->content)
+                || !retro_atomic_load_acquire_int(&s->old_layers)))
+         openxr_slot_drop_old(sc, s);
+   }
+}
+
+/* ---- openxr_frame ---- */
 
 /* A latched seqlock: two copies of the words, one writer, any number
  * of readers. The writer stamps odd and stores copy 0, stamps even and
@@ -1007,12 +2607,6 @@ void openxr_frame_deinit(openxr_frame_t *f)
    f->idle_ready = false;
 }
 
-/* A new session's frame loop holds nothing, whatever the input does:
- * its own copy is cleared and what is published now is passed over,
- * the main thread staying the one writer of the grabs. */
-static const openxr_grabs_t openxr_frame_no_grabs;
-static const openxr_aims_t openxr_frame_no_aims;
-
 void openxr_frame_session_created(openxr_frame_t *f)
 {
    video_xr_pose_identity(&f->tracked.anchor);
@@ -1030,8 +2624,6 @@ void openxr_frame_session_created(openxr_frame_t *f)
    retro_atomic_store_release_int(&f->recenter, 0);
    openxr_frame_list_rates(f);
 }
-
-static openxr_input_hooks_t openxr_frame_input_hooks;
 
 void openxr_frame_set_input_hooks(const openxr_input_hooks_t *hooks)
 {

@@ -451,12 +451,7 @@ VIDEO CONTEXT
 #ifdef HAVE_OPENXR
 /* The headset's units that name no graphics API. */
 #include "../gfx/video_xr.c"
-#include "../gfx/common/openxr_runtime.c"
-#include "../gfx/common/openxr_session.c"
-#include "../gfx/common/openxr_tracking.c"
-#include "../gfx/common/openxr_host.c"
-#include "../gfx/common/openxr_swapchain.c"
-#include "../gfx/common/openxr_frame.c"
+#include "../gfx/common/openxr.c"
 #include "../input/common/input_openxr.c"
 #if defined(ANDROID) && defined(HAVE_OPENGLES3)
 #include "../gfx/common/openxr_binding_gles.c"

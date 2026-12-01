@@ -1,4 +1,4 @@
-/* The shared OpenXR units (gfx/common/openxr_*.c), as they ship,
+/* The shared OpenXR units (gfx/common/openxr*.c), as they ship,
  * against a runtime the test stands in for. Each unit's xr calls go
  * through the proc lookup it is given, so the stand-in answers them. */
 
@@ -715,13 +715,8 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i,
 }
 
 /* ---- the units, as they ship ---- */
-#include "../../../gfx/common/openxr_runtime.c"
-#include "../../../gfx/common/openxr_session.c"
-#include "../../../gfx/common/openxr_swapchain.c"
-#include "../../../gfx/common/openxr_frame.c"
-#include "../../../gfx/common/openxr_tracking.c"
+#include "../../../gfx/common/openxr.c"
 #include "../../../gfx/common/openxr_ring.c"
-#include "../../../gfx/common/openxr_host.c"
 #include "../../../gfx/common/openxr_binding_gles.c"
 #include "../../../gfx/common/openxr_binding_gl.c"
 #ifdef HAVE_OPENXR_GL
