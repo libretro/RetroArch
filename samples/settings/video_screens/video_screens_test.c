@@ -1728,6 +1728,96 @@ static void window_test_display(video_window_display_t *d,
    strlcpy(d->name, name, sizeof(d->name));
 }
 
+#ifdef HAVE_OVERLAY
+/* Desktop, Overlay on Touch Screen: the overlay goes across Game Screen
+ * 2's own window on the other touch monitor, waits for it to draw, and
+ * then its touches are the overlay's; not to a monitor without touch,
+ * nor with the setting off or no overlay up */
+static void test_window_overlay_desktop(void)
+{
+   static input_overlay_t ol;
+   static struct overlay page;
+   video_window_display_t monitors[2];
+   video_views_layout_t layout;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   input_driver_state_t *input_st = input_state_get_ptr();
+   input_overlay_t *saved_ol      = input_st->overlay_ptr;
+   bool saved_touch               = settings->bools.input_overlay_touch_screen;
+   unsigned overlay_bit           = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
+
+   window_test_begin();
+   window_test_flags = (1u << GFX_CTX_FLAGS_VIDEO_VIEWS)
+                     | (1u << GFX_CTX_FLAGS_VIDEO_WINDOWS);
+   settings->bools.video_windows_enable       = true;
+   settings->bools.input_overlay_touch_screen = true;
+   settings->arrays.video_screen_display[1][0] = '\0';
+   memset(&ol, 0, sizeof(ol));
+   ol.flags                = INPUT_OVERLAY_ALIVE | INPUT_OVERLAY_ENABLE;
+   ol.active               = &page;
+   input_st->overlay_ptr   = &ol;
+   /* Two touch panels, RetroArch on the upper */
+   window_test_display(&monitors[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "\\\\.\\DISPLAY1");
+   window_test_display(&monitors[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "\\\\.\\DISPLAY2");
+   monitors[0].monitor = monitors[1].monitor = true;
+   monitors[0].touch   = monitors[1].touch   = true;
+   monitors[0].dims    = monitors[1].dims    = VIDEO_SCALE_PACK(2880, 1800);
+   monitors[1].pos     = VIDEO_POS_PACK(0, 1800);
+   video_driver_publish_window_displays(monitors, 2);
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(window_test_seen.window_ui[1] == overlay_bit);
+   /* Not drawn yet: it waits, and its touches are not the overlay's;
+    * a snapshot carries the targets the frame was laid out with, so
+    * the next one has it */
+   CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window == 1);
+   CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].wait);
+   CHECK(!video_driver_overlay_on_touch_screen());
+   CHECK(window_test_seen.ui[VIDEO_WINDOW_UI_MENU].window == 0);
+   /* It drew: at its client size, and the touches are the overlay's */
+   video_driver_window_layout_screens(&window_test_seen, 2u,
+         VIDEO_SCALE_PACK(2880, 1800), &layout);
+   video_driver_publish_window_layout(1, 9, 0, &layout,
+         &window_test_seen.core, window_test_seen.core_dims,
+         VIDEO_SCALE_PACK(2880, 1800));
+   window_test_run();
+   CHECK(window_test_seen.ui[VIDEO_WINDOW_UI_OVERLAY].window == 1);
+   CHECK(!video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].wait);
+   CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].dims
+         == VIDEO_SCALE_PACK(2880, 1800));
+   CHECK(video_driver_overlay_on_touch_screen());
+   /* The other panel takes no touch: the main window keeps it */
+   monitors[1].touch = false;
+   video_driver_publish_window_displays(monitors, 2);
+   window_test_run();
+   CHECK(!window_test_seen.window_ui[1]);
+   CHECK(!video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window);
+   CHECK(!video_driver_overlay_on_touch_screen());
+   monitors[1].touch = true;
+   video_driver_publish_window_displays(monitors, 2);
+   /* The setting off, or no overlay up: the main window's */
+   window_test_run();
+   CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window == 1);
+   settings->bools.input_overlay_touch_screen = false;
+   window_test_run();
+   CHECK(!video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window);
+   settings->bools.input_overlay_touch_screen = true;
+   window_test_run();
+   CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window == 1);
+   ol.flags &= ~INPUT_OVERLAY_ENABLE;
+   window_test_run();
+   CHECK(!video_st->windows_ui[VIDEO_WINDOW_UI_OVERLAY].window);
+
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   video_driver_publish_window_displays(NULL, 0);
+   input_st->overlay_ptr                      = saved_ol;
+   settings->bools.input_overlay_touch_screen = saved_touch;
+   window_test_end();
+}
+#endif
+
 /* The frame's snapshot of the screens' windows, and the main window's
  * layout without the screens that have windows of their own */
 static void test_window_frame(void)
@@ -8548,6 +8638,9 @@ int main(int argc, char **argv)
    test_window_shown_moved();
    test_window_shown_reinit();
    test_window_ui_targets();
+#ifdef HAVE_OVERLAY
+   test_window_overlay_desktop();
+#endif
    test_window_ui_wait_moved();
    test_window_turned();
    test_window_turned_touch();
