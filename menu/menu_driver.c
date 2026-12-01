@@ -2426,6 +2426,10 @@ static bool menu_driver_displaylist_push_internal(
       return menu_displaylist_ctl(DISPLAYLIST_CONTENTLESS_CORES, info, settings);
    else if (string_is_equal(label, MENU_ENUM_LABEL_NETPLAY_TAB_STR))
       return menu_displaylist_ctl(DISPLAYLIST_NETPLAY_ROOM_LIST, info, settings);
+#ifdef HAVE_NETWORKING
+   else if (string_is_equal(label, MENU_ENUM_LABEL_AI_TAB_STR))
+      return menu_displaylist_ctl(DISPLAYLIST_AI_HARNESS_LIST, info, settings);
+#endif
    else if (string_is_equal(label, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR))
       return menu_displaylist_ctl(DISPLAYLIST_HORIZONTAL, info, settings);
    return false;

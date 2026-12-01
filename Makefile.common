@@ -256,6 +256,7 @@ OBJ += frontend/frontend_driver.o \
        record/drivers/record_metal.o \
        record/drivers/record_mediacodec.o \
        command.o \
+       command_library.o \
        msg_hash.o \
        intl/msg_hash_us.o \
        $(LIBRETRO_COMM_DIR)/queues/task_queue.o \
@@ -2914,7 +2915,8 @@ ifeq ($(HAVE_NETWORKING), 1)
    DEFINES += -DHAVE_NETWORK_CMD
    OBJ += \
 	  network/netplay/netplay_frontend.o \
-	  network/netplay/netplay_room_parse.o
+	  network/netplay/netplay_room_parse.o \
+	  network/ai_harness.o
 
    # RetroAchievements
    ifeq ($(HAVE_CHEEVOS), 1)

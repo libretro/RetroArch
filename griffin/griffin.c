@@ -1682,6 +1682,7 @@ RETROARCH
 #include "../runahead.c"
 #endif
 #include "../command.c"
+#include "../command_library.c"
 #if defined(HAVE_MCP) && defined(HAVE_NETWORK_CMD) && defined(HAVE_COMMAND)
 #include "../network/mcp_server.c"
 #endif
@@ -1858,6 +1859,7 @@ NETPLAY
 #include "../network/natt.c"
 #include "../network/netplay/netplay_frontend.c"
 #include "../network/netplay/netplay_room_parse.c"
+#include "../network/ai_harness.c"
 #include "../libretro-common/net/net_compat.c"
 #include "../libretro-common/net/net_socket.c"
 #include "../libretro-common/net/net_resolve.c"

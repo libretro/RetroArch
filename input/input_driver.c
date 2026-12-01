@@ -131,6 +131,9 @@
 #include <compat/strl.h>
 #ifdef HAVE_MCP
 #include "../network/mcp_server.h"
+#ifdef HAVE_NETWORKING
+#include "../network/ai_harness.h"
+#endif
 #endif
 #ifdef HAVE_CRYPTO
 #include <crypto/crypto.h>
@@ -13891,6 +13894,12 @@ void input_driver_init_command(input_driver_state_t *input_st,
    }
 #endif
 
+#if defined(HAVE_MCP) && defined(HAVE_NETWORKING)
+   /* The MCP server lent to a connected AI agent, when there is one */
+   if (!input_st->command[CMD_DRIVER_SLOT_AI])
+      input_st->command[CMD_DRIVER_SLOT_AI] = ai_harness_mcp_command_new();
+#endif
+
 #if defined(HAVE_LAKKA)
    if (!(input_st->command[2] = command_uds_new()))
    {
@@ -13916,6 +13925,24 @@ void input_driver_init_command(input_driver_state_t *input_st,
 unsigned input_driver_command_generation(void)
 {
    return input_driver_st.command_generation;
+}
+
+void input_driver_command_set(unsigned slot, command_t *cmd)
+{
+   input_driver_state_t *input_st = &input_driver_st;
+
+   if (slot >= MAX_CMD_DRIVERS)
+   {
+      if (cmd)
+         cmd->destroy(cmd);
+      return;
+   }
+   if (input_st->command[slot])
+   {
+      input_st->command[slot]->destroy(input_st->command[slot]);
+      input_st->command_generation++;
+   }
+   input_st->command[slot] = cmd;
 }
 
 void input_driver_deinit_command(input_driver_state_t *input_st)

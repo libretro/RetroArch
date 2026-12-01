@@ -183,6 +183,7 @@ enum
 #endif
 #ifdef HAVE_NETWORKING
    OZONE_SYSTEM_TAB_NETPLAY,
+   OZONE_SYSTEM_TAB_AI,
 #endif
    OZONE_SYSTEM_TAB_ADD,
    OZONE_SYSTEM_TAB_CONTENTLESS_CORES,
@@ -224,6 +225,7 @@ enum OZONE_TAB_TEXTURES
    OZONE_TAB_TEXTURE_MUSIC,
    OZONE_TAB_TEXTURE_VIDEO,
    OZONE_TAB_TEXTURE_NETWORK,
+   OZONE_TAB_TEXTURE_AI,
    OZONE_TAB_TEXTURE_SCAN_CONTENT,
    OZONE_TAB_TEXTURE_CONTENTLESS_CORES,
    OZONE_TAB_TEXTURE_EXPLORE,
@@ -2739,6 +2741,13 @@ static uintptr_t ozone_entries_icon_get_texture(
 #ifdef HAVE_NETWORKING
       case MENU_ENUM_LABEL_NETPLAY:
             return GFX_SURFACE_HANDLE(ozone->tab_textures[OZONE_TAB_TEXTURE_NETWORK]);
+      case MENU_ENUM_LABEL_AI_TAB:
+      case MENU_ENUM_LABEL_AI_HARNESS_ENTRY:
+            return GFX_SURFACE_HANDLE(ozone->tab_textures[OZONE_TAB_TEXTURE_AI]);
+      case MENU_ENUM_LABEL_AI_HARNESS_REFRESH:
+            return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RELOAD];
+      case MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT:
+            return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CLOSE];
       case MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RUN];
       case MENU_ENUM_LABEL_NETPLAY_DISCONNECT:
@@ -3427,6 +3436,7 @@ static const char *OZONE_TAB_TEXTURES_FILES[OZONE_TAB_TEXTURE_LAST] = {
    "music.png",     /* MUSIC_TAB */
    "video.png",     /* VIDEO_TAB */
    "netplay.png",   /* NETPLAY_TAB */
+   "ai.png",        /* AI_TAB */
    "add.png",       /* ADD_TAB */
    "core.png",      /* CONTENTLESS_CORES_TAB */
    "database.png"   /* EXPLORE_TAB */
@@ -3849,6 +3859,31 @@ static void ozone_draw_cursor(
             alpha);
 }
 
+/* The sidebar texture of each system tab; the two enums diverge
+ * when tabs are compiled out */
+static const unsigned ozone_system_tabs_icons[OZONE_SYSTEM_TAB_LAST] = {
+   OZONE_TAB_TEXTURE_MAIN_MENU,
+   OZONE_TAB_TEXTURE_SETTINGS,
+   OZONE_TAB_TEXTURE_HISTORY,
+   OZONE_TAB_TEXTURE_FAVORITES,
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
+   OZONE_TAB_TEXTURE_IMAGE,
+#endif
+   OZONE_TAB_TEXTURE_MUSIC,
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+   OZONE_TAB_TEXTURE_VIDEO,
+#endif
+#ifdef HAVE_NETWORKING
+   OZONE_TAB_TEXTURE_NETWORK,
+   OZONE_TAB_TEXTURE_AI,
+#endif
+   OZONE_TAB_TEXTURE_SCAN_CONTENT,
+   OZONE_TAB_TEXTURE_CONTENTLESS_CORES,
+#ifdef HAVE_LIBRETRODB
+   OZONE_TAB_TEXTURE_EXPLORE
+#endif
+};
+
 const enum msg_hash_enums ozone_system_tabs_label[OZONE_SYSTEM_TAB_LAST] = {
       MENU_ENUM_LABEL_MAIN_MENU,
       MENU_ENUM_LABEL_SETTINGS_TAB,
@@ -3863,6 +3898,7 @@ const enum msg_hash_enums ozone_system_tabs_label[OZONE_SYSTEM_TAB_LAST] = {
 #endif
 #ifdef HAVE_NETWORKING
       MENU_ENUM_LABEL_NETPLAY_TAB,
+      MENU_ENUM_LABEL_AI_TAB,
 #endif
       MENU_ENUM_LABEL_ADD_TAB,
       MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB,
@@ -3914,32 +3950,12 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
 #endif
 #ifdef HAVE_NETWORKING
       MENU_ENUM_LABEL_VALUE_NETPLAY_TAB,
+      MENU_ENUM_LABEL_VALUE_AI_TAB,
 #endif
       MENU_ENUM_LABEL_VALUE_ADD_TAB,
       MENU_ENUM_LABEL_VALUE_CONTENTLESS_CORES_TAB,
 #ifdef HAVE_LIBRETRODB
       MENU_ENUM_LABEL_VALUE_EXPLORE_TAB
-#endif
-   };
-   static const unsigned ozone_system_tabs_icons[OZONE_SYSTEM_TAB_LAST]            = {
-      OZONE_TAB_TEXTURE_MAIN_MENU,
-      OZONE_TAB_TEXTURE_SETTINGS,
-      OZONE_TAB_TEXTURE_HISTORY,
-      OZONE_TAB_TEXTURE_FAVORITES,
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-      OZONE_TAB_TEXTURE_IMAGE,
-#endif
-      OZONE_TAB_TEXTURE_MUSIC,
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
-      OZONE_TAB_TEXTURE_VIDEO,
-#endif
-#ifdef HAVE_NETWORKING
-      OZONE_TAB_TEXTURE_NETWORK,
-#endif
-      OZONE_TAB_TEXTURE_SCAN_CONTENT,
-      OZONE_TAB_TEXTURE_CONTENTLESS_CORES,
-#ifdef HAVE_LIBRETRODB
-      OZONE_TAB_TEXTURE_EXPLORE
 #endif
    };
    size_t y;
@@ -4677,6 +4693,7 @@ static bool ozone_is_playlist(ozone_handle_t *ozone, bool depth)
          case OZONE_SYSTEM_TAB_ADD:
 #ifdef HAVE_NETWORKING
          case OZONE_SYSTEM_TAB_NETPLAY:
+         case OZONE_SYSTEM_TAB_AI:
 #endif
 #ifdef HAVE_LIBRETRODB
          case OZONE_SYSTEM_TAB_EXPLORE:
@@ -5399,6 +5416,7 @@ static void ozone_sidebar_goto(ozone_handle_t *ozone, size_t new_selection)
 #endif
 #ifdef HAVE_NETWORKING
       MENU_ENUM_LABEL_NETPLAY_TAB,
+      MENU_ENUM_LABEL_AI_TAB,
 #endif
       MENU_ENUM_LABEL_ADD_TAB,
       MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB,
@@ -5420,6 +5438,7 @@ static void ozone_sidebar_goto(ozone_handle_t *ozone, size_t new_selection)
 #endif
 #ifdef HAVE_NETWORKING
       MENU_NETPLAY_TAB,
+      MENU_AI_TAB,
 #endif
       MENU_ADD_TAB,
       MENU_CONTENTLESS_CORES_TAB,
@@ -5934,6 +5953,7 @@ static void ozone_refresh_system_tabs_list(ozone_handle_t * ozone)
 #ifdef HAVE_NETWORKING
    if (settings->uints.menu_content_show_netplay == MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB)
       ozone->tabs[++ozone->system_tab_end] = OZONE_SYSTEM_TAB_NETPLAY;
+   ozone->tabs[++ozone->system_tab_end] = OZONE_SYSTEM_TAB_AI;
 #endif
 
    if (      settings->uints.menu_content_show_add_entry == MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB
@@ -14304,7 +14324,8 @@ static void ozone_set_header_icon(ozone_handle_t *ozone, uint8_t header_icon)
          /* Sidebar system tabs */
          if (ozone->categories_selection_ptr <= ozone->system_tab_end)
          {
-            size_t tab_texture = ozone->tabs[ozone->categories_selection_ptr];
+            size_t tab_texture = ozone_system_tabs_icons[
+                  ozone->tabs[ozone->categories_selection_ptr]];
             ozone->header_icon = GFX_SURFACE_HANDLE(ozone->tab_textures[tab_texture]);
 
             if (label && !strcmp(label,

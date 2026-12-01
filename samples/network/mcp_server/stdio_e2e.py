@@ -13,7 +13,7 @@ its RAM over through retro_get_memory_data alone, as snes9x does.
 Usage: stdio_e2e.py <retroarch> <video_views_libretro.so> <harness_core.so>
                     <harness_core_nomap.so>
 """
-import base64, json, os, shutil, subprocess, sys, tempfile, time, select
+import base64, hashlib, json, os, shutil, subprocess, sys, tempfile, time, select
 
 ra, core, mem_core, nomap_core = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 cfgdir = tempfile.mkdtemp()
@@ -35,6 +35,35 @@ with open(os.path.join(listdir, 'e2e.lpl'), 'w') as f:
         {'path': rom, 'label': 'Blank', 'core_path': core,
          'core_name': 'video_views', 'crc32': 'DETECT', 'db_name': 'e2e.lpl'}]},
         f)
+# The library tools: a core info file asking for two system files, one
+# there with the MD5 its notes give and one optional and missing; a
+# cheat file for the content; and a playlist that wants tidying.
+infodir = os.path.join(cfgdir, 'info')
+sysdir = os.path.join(cfgdir, 'system')
+cheatdir = os.path.join(cfgdir, 'cheats')
+for d in (infodir, sysdir, os.path.join(cheatdir, 'e2e')):
+    os.makedirs(d)
+with open(os.path.join(sysdir, 'e2e_bios.bin'), 'wb') as f:
+    f.write(b'e2e bios')
+with open(os.path.join(infodir, 'video_views_libretro.info'), 'w') as f:
+    f.write('display_name = "video_views test"\nfirmware_count = 2\n'
+            'firmware0_desc = "E2E BIOS"\nfirmware0_path = "e2e_bios.bin"\n'
+            'firmware0_opt = "false"\nfirmware1_desc = "E2E extra"\n'
+            'firmware1_path = "e2e/extra.bin"\nfirmware1_opt = "true"\n'
+            'notes = "(!) e2e_bios.bin (md5): %s"\n'
+            % hashlib.md5(b'e2e bios').hexdigest())
+with open(os.path.join(cheatdir, 'e2e', 'Blank.cht'), 'w') as f:
+    f.write('cheats = 0\n')
+with open(os.path.join(listdir, 'tidy.lpl'), 'w') as f:
+    json.dump({'version': '1.5', 'items': [
+        {'path': rom, 'label': 'Blank', 'core_path': core,
+         'core_name': 'video_views', 'crc32': 'DETECT', 'db_name': 'tidy.lpl'},
+        {'path': os.path.join(cfgdir, 'gone.bin'), 'label': 'Gone',
+         'core_path': 'DETECT', 'core_name': 'DETECT', 'crc32': 'DETECT',
+         'db_name': 'tidy.lpl'},
+        {'path': rom, 'label': 'Blank again', 'core_path': core,
+         'core_name': 'video_views', 'crc32': 'DETECT',
+         'db_name': 'tidy.lpl'}]}, f)
 with open(cfg, 'w') as f:
     f.write('video_driver = "null"\naudio_driver = "null"\ninput_driver = "null"\n'
             'menu_driver = "rgui"\nlog_verbosity = "true"\nfrontend_log_level = "1"\n'
@@ -43,8 +72,9 @@ with open(cfg, 'w') as f:
             # no first-run download prompt over the menu it drives
             'rgui_show_start_screen = "false"\n'
             'libretro_directory = "%s"\nplaylist_directory = "%s"\n'
-            'screenshot_directory = "%s"\n'
-            % (coredir, listdir, shotdir))
+            'screenshot_directory = "%s"\nlibretro_info_path = "%s"\n'
+            'system_directory = "%s"\ncheat_database_path = "%s"\n'
+            % (coredir, listdir, shotdir, infodir, sysdir, cheatdir))
 p = subprocess.Popen([ra, '--mcp-stdio', '-v', '-c', cfg, '-L', core],
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=open(os.path.join(cfgdir, 'stderr.log'), 'wb'))
@@ -182,10 +212,11 @@ check('the rows commands declare an outputSchema: %d' % len(schemas),
       and 'GET_PLAYLIST' in schemas)
 # What a model is handed of each tool is its name, description and
 # input schema: that is context a client pays for before it does
-# anything, 12462 bytes at 30 tools, held under 15000. Titles,
+# anything, 14726 bytes at 36 tools, held under 15000. Titles,
 # annotations and output schemas are for the client and cost the model
-# nothing, so the whole list has a looser ceiling, 25000 (22387 now),
-# and the 1800 on each tool catches prose an average would not.
+# nothing, so the whole list has a looser ceiling, 28500 (27568 now: the
+# library tools' rows each bring a schema), and the 1800 on each tool
+# catches prose an average would not.
 seen = sum(len(json.dumps({'name': t['name'],
                            'description': t.get('description', ''),
                            'input_schema': t['inputSchema']},
@@ -194,7 +225,7 @@ seen = sum(len(json.dumps({'name': t['name'],
 check('what a model sees of the tools stays within budget: %d bytes, '
       '%d tools' % (seen, len(names)), seen < 15000)
 size = len(json.dumps(msg, separators=(',', ':')))
-check('and the whole list: %d bytes' % size, size < 25000)
+check('and the whole list: %d bytes' % size, size < 28500)
 biggest = max(msg['result']['tools'],
               key=lambda t: len(json.dumps(t, separators=(',', ':'))))
 check('and no one tool is over 1800 bytes: %s is %d' % (biggest['name'],
@@ -587,6 +618,55 @@ msg, t, _ = call(272, 'GET_PLAYLIST', {'playlist': 'e2e.lpl'})
 sc = msg and msg['result'].get('structuredContent') or {}
 check('and GET_PLAYLIST its entry: %s' % sc.get('rows'),
       [r.get('label') for r in sc.get('rows', [])] == ['Blank'])
+
+# The library tools, on the content running.
+msg, t, _ = call(300, 'BIOS', {'action': 'all'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('BIOS checks the files a core asks for: %s'
+      % [(r.get('file'), r.get('state'), r.get('need')) for r in sc.get('rows', [])],
+      [(r.get('file'), r.get('state'), r.get('need')) for r in sc.get('rows', [])]
+      == [('e2e_bios.bin', 'ok', 'required'),
+          ('e2e/extra.bin', 'missing', 'optional')])
+msg, t, _ = call(301, 'BIOS', {'action': 'required', 'core': 'video_views'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('and none required is missing: ' + (t or '').strip().replace('\n', ' | '),
+      msg and not msg['result']['isError'] and sc.get('rows') == [])
+msg, t, _ = call(302, 'PLAYLIST', {'action': 'check', 'playlist': 'tidy.lpl'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('PLAYLIST check finds what is gone and twice: %s'
+      % [(r.get('index'), r.get('problem')) for r in sc.get('rows', [])],
+      [(r.get('index'), r.get('problem')) for r in sc.get('rows', [])]
+      == [('1', 'missing'), ('2', 'duplicate')])
+msg, t, _ = call(303, 'PLAYLIST', {'action': 'clean', 'playlist': 'tidy.lpl'})
+msg, t, _ = call(304, 'GET_PLAYLIST', {'playlist': 'tidy.lpl'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('and clean leaves one entry: %s'
+      % [r.get('label') for r in sc.get('rows', [])],
+      [r.get('label') for r in sc.get('rows', [])] == ['Blank'])
+msg, t, _ = call(305, 'FIND_CHEATS', {})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('FIND_CHEATS finds the running content\'s: %s' % sc.get('rows'),
+      [r.get('file') for r in sc.get('rows', [])] == ['e2e/Blank.cht'])
+msg, t, _ = call(306, 'CHEAT', {'action': 'add', 'value': '1000:7|e2e'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('CHEAT add adds a code, on: %s' % sc.get('rows'),
+      [(r.get('state'), r.get('description'), r.get('code'))
+       for r in sc.get('rows', [])] == [('on', 'e2e', '1000:7')])
+msg, t, _ = call(307, 'CHEAT', {'action': 'clear'})
+msg, t, _ = call(308, 'CHEAT', {'action': 'show'})
+check('and clear clears them: ' + (t or '').strip(),
+      msg and not msg['result']['isError'] and t.strip() == 'CHEAT none')
+# Fetching the buildbot's list is not a failure: it says so, no rows.
+msg, t, _ = call(309, 'UPDATE', {'what': 'core_list', 'name': 'video_views'})
+check('UPDATE core_list answers: ' + (t or '').strip().split('\n')[0],
+      msg and not msg['result']['isError'])
+send({'jsonrpc': '2.0', 'id': 310, 'method': 'tools/call',
+      'params': {'name': 'UPDATE', 'arguments': {'what': 'nothing'}}})
+msg, _ = recv(310)
+err = (msg or {}).get('error', {})
+check('and refuses what it cannot update: ' + err.get('message', ''),
+      err.get('code') == -32602)
+
 msg, t, _ = call(273, 'CORE_OPTION', {'action': 'show'})
 check('CORE_OPTION show lists the core\'s options',
       msg and not msg['result']['isError']

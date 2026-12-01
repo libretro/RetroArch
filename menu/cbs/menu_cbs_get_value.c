@@ -62,6 +62,7 @@
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
 #include "../../network/wifi_driver.h"
+#include "../../network/ai_harness.h"
 #endif
 
 #ifdef HAVE_CHEEVOS
@@ -1308,6 +1309,60 @@ static size_t menu_action_setting_disp_set_label_bluetooth_is_connected(
 }
 #endif
 
+#ifdef HAVE_NETWORKING
+/* Connected, or what the last probe found */
+static size_t menu_action_setting_disp_set_label_ai_harness_status(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   enum msg_hash_enums msg;
+   ai_harness_state_t *st = ai_harness_state_get_ptr();
+   size_t idx             = (list && i < list->size)
+      ? list->list[i].entry_idx : (size_t)-1;
+
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   if (idx >= st->count)
+      return 0;
+
+   if (st->active == (int)idx && st->connecting != (int)idx)
+      msg = MSG_AI_HARNESS_STATUS_CONNECTED;
+   else
+      switch (st->list[idx].status)
+      {
+         case AI_HARNESS_STATUS_ONLINE:
+            msg = MSG_AI_HARNESS_STATUS_ONLINE;
+            break;
+         case AI_HARNESS_STATUS_AVAILABLE:
+            msg = MSG_AI_HARNESS_STATUS_AVAILABLE;
+            break;
+         case AI_HARNESS_STATUS_NOT_INSTALLED:
+            msg = MSG_AI_HARNESS_STATUS_NOT_INSTALLED;
+            break;
+         case AI_HARNESS_STATUS_UNSUPPORTED:
+            msg = MSG_AI_HARNESS_STATUS_UNSUPPORTED;
+            break;
+         case AI_HARNESS_STATUS_AUTH:
+            msg = MSG_AI_HARNESS_STATUS_AUTH;
+            break;
+         case AI_HARNESS_STATUS_OFFLINE:
+            msg = MSG_AI_HARNESS_STATUS_OFFLINE;
+            break;
+         case AI_HARNESS_STATUS_CHECKING:
+            msg = MSG_AI_HARNESS_STATUS_CHECKING;
+            break;
+         default:
+            return 0;
+      }
+   return strlcpy(s, msg_hash_to_str(msg), len);
+}
+#endif
+
 #if defined(HAVE_NETWORKING) && defined(HAVE_WIFI)
 static size_t menu_action_setting_disp_set_label_wifi_is_online(
       file_list_t* list,
@@ -2298,6 +2353,12 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
 #ifdef HAVE_BLUETOOTH
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_set_label_bluetooth_is_connected);
+#endif
+            break;
+         case MENU_ENUM_LABEL_AI_HARNESS_ENTRY:
+#ifdef HAVE_NETWORKING
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_ai_harness_status);
 #endif
             break;
          case MENU_ENUM_LABEL_CONNECT_WIFI:

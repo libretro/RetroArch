@@ -209,6 +209,9 @@
 #ifdef HAVE_MCP
 #include "network/mcp_server.h"
 #endif
+#ifdef HAVE_NETWORKING
+#include "network/ai_harness.h"
+#endif
 
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
@@ -7224,6 +7227,9 @@ void main_exit(void *args)
    settings_t     *settings     = config_get_ptr();
 
    retroarch_drain_tasks_for_exit();
+#ifdef HAVE_NETWORKING
+   ai_harness_deinit();
+#endif
 #ifdef HAVE_CLOUDSYNC
    /* A blocking cloud sync driver's worker: one bounded wait on the
     * way out, so no driver call runs into the teardown below. */

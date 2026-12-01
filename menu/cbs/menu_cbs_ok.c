@@ -114,6 +114,7 @@
 
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
+#include "../../network/ai_harness.h"
 #ifdef HAVE_WIFI
 #include "../../network/wifi_driver.h"
 #endif
@@ -6644,6 +6645,14 @@ int action_ok_download_bundle(enum msg_hash_enums enum_idx)
    return action_ok_download_generic("", "", NULL, 0, 0, 0, enum_idx);
 }
 
+/* A Core System Files bundle by its name on the buildbot
+ * ("PPSSPP.zip"), unpacked into the system directory */
+int action_ok_download_system_files(const char *file)
+{
+   return action_ok_download_generic(file, "", NULL, 0, 0, 0,
+         MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD);
+}
+
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_core_system_files_download, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD)
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_download_url, MENU_ENUM_LABEL_CB_DOWNLOAD_URL)
 #ifdef HAVE_LAKKA
@@ -7795,6 +7804,58 @@ static void netplay_refresh_rooms_cb(retro_task_t *task, void *task_data,
 done:
    menu_st->flags                  |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                     | MENU_ST_FLAG_PREVENT_POPULATE;
+}
+
+static int action_ok_ai_harness_refresh(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   ai_harness_refresh();
+   return 0;
+}
+
+static int action_ok_ai_harness_disconnect(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   ai_harness_disconnect();
+   return 0;
+}
+
+static void action_ok_ai_harness_ask_cb(void *userdata, const char *line)
+{
+   menu_input_dialog_end();
+   if (line && *line)
+      ai_harness_prompt(line);
+}
+
+static int action_ok_ai_harness_ask(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_input_ctx_line_t line = {0};
+   line.label                 = msg_hash_to_str(
+         MENU_ENUM_LABEL_VALUE_AI_HARNESS_ASK);
+   line.label_setting         = NULL;
+   line.type                  = 0;
+   line.idx                   = 0;
+   line.text_type             = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+   line.cb                    = action_ok_ai_harness_ask_cb;
+   return menu_input_dialog_start(&line) ? 0 : -1;
+}
+
+/* The answer again, on screen */
+static int action_ok_ai_harness_reply(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   ai_harness_state_t *st = ai_harness_state_get_ptr();
+   if (*st->reply)
+      runloop_msg_queue_push(st->reply, strlen(st->reply), 1, 600, true,
+            NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return 0;
+}
+
+static int action_ok_ai_harness_connect(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return ai_harness_connect((unsigned)entry_idx) ? 0 : -1;
 }
 
 static int action_ok_push_netplay_refresh_rooms(const char *path,
@@ -10382,6 +10443,12 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS,        action_ok_pl_entry_content_thumbnails},
          {MENU_ENUM_LABEL_UPDATE_LAKKA,                        action_ok_lakka_list},
          {MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS,               action_ok_push_netplay_refresh_rooms},
+         {MENU_ENUM_LABEL_AI_TAB,                              action_ok_push_default},
+         {MENU_ENUM_LABEL_AI_HARNESS_REFRESH,                  action_ok_ai_harness_refresh},
+         {MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT,               action_ok_ai_harness_disconnect},
+         {MENU_ENUM_LABEL_AI_HARNESS_ENTRY,                    action_ok_ai_harness_connect},
+         {MENU_ENUM_LABEL_AI_HARNESS_ASK,                      action_ok_ai_harness_ask},
+         {MENU_ENUM_LABEL_AI_HARNESS_REPLY,                    action_ok_ai_harness_reply},
 #ifdef HAVE_NETPLAYDISCOVERY
          {MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN,                 action_ok_push_netplay_refresh_lan},
 #endif

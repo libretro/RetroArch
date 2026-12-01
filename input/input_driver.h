@@ -2564,6 +2564,10 @@ void input_driver_init_command(
 
 void input_driver_deinit_command(input_driver_state_t *input_st);
 
+/* Puts @cmd (or nothing) in command slot @slot, destroying what was
+ * there; for interfaces made outside input_driver_init_command. */
+void input_driver_command_set(unsigned slot, command_t *cmd);
+
 /* Remakes the command interfaces only if their settings changed, so
  * that they, and the replies they owe, outlive a content load. */
 void input_driver_refresh_command(input_driver_state_t *input_st,
