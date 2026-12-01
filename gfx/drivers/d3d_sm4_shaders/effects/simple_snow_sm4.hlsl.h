@@ -23,9 +23,9 @@ PSInput VSMain(float4 position : POSITION, float2 texcoord : TEXCOORD0)
    return result;
 }
 
-static const float baseScale = 1.25;  //  [1.0  .. 10.0]
-static const float density   = 0.5;  //  [0.01 ..  1.0]
-static const float speed     = 0.15; //  [0.1  ..  1.0]
+static const float baseScale = 1.25; /* [1.0  .. 10.0] */
+static const float density   = 0.5; /* [0.01 ..  1.0] */
+static const float speed     = 0.15; /* [0.1  ..  1.0] */
 
 float rand(float2 co)
 {
@@ -59,7 +59,7 @@ float random_dots(float2 co)
 
 float snow(float2 pos, float time, float scale)
 {
-   // add wobble
+   /* add wobble */
    pos.x += cos(pos.y * 1.2 + time * 3.14159 * 2.0 + 1.0 / scale) / (8.0 / scale) * 4.0;
    /* add gravity: the cells repeat every 256 (12.8 of
     * pos / scale), so the fall wraps there without a seam,
@@ -73,11 +73,11 @@ float4 PSMain(PSInput input) : SV_TARGET
 {
    float tim = global.time * 0.4 * speed;
    float2 pos = input.position.xy / global.OutputSize.xx;
-   pos.y = 1.0 - pos.y; // Flip Y
+   pos.y = 1.0 - pos.y; /* Flip Y */
    float a = 0.0;
-   // Each of these is a layer of snow
-   // Remove some for better performance
-   // Changing the scale (3rd value) will mess with the looping
+   /* Each of these is a layer of snow */
+   /* Remove some for better performance */
+   /* Changing the scale (3rd value) will mess with the looping */
    a += snow(pos, tim, 1.0);
    a += snow(pos, tim, 0.7);
    a += snow(pos, tim, 0.6);

@@ -73,7 +73,7 @@ static const float k_crt_v_cent           = 0.0f;
 static const float k_crt_pin_phase        = 0.0f;
 static const float k_crt_pin_amp          = 0.0f; 
 
-static const float k_crt_bloom_strength   = 0.0f; //0.5f; 
+static const float k_crt_bloom_strength   = 0.0f; /* 0.5f */
 
 static const float k_crt_red_vertical_convergence       = 0.0f;
 static const float k_crt_green_vertical_convergence     = 0.0f;
@@ -302,7 +302,7 @@ float4 HDR(const float4 sdr_linear)
 
 float3 LinearToSignal(const float3 linear_colour)
 {
-    // Always Encode to Gamma 2.4
+    /* Always Encode to Gamma 2.4 */
     return pow(max(linear_colour.rgb, float3(0.0f, 0.0f, 0.0f)), 1.0f / 2.4f);
 }
 
@@ -559,7 +559,7 @@ float4 PSMain(PSInput input) : SV_TARGET
    }
    else
    {
-      // Pure passthrough
+      /* Pure passthrough */
       return t0.Sample(s0, input.texcoord);
    }
 };
