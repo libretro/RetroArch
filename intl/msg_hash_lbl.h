@@ -57,6 +57,10 @@ MSG_HASH(
    "netplay_tab"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_AI_TAB,
+   "ai_tab"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_AUDIO_DRIVER,
    "audio_driver"
    )
@@ -2534,6 +2538,18 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN,
    "refresh_lan"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_AI_HARNESS_REFRESH,
+   "ai_harness_refresh"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT,
+   "ai_harness_disconnect"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_AI_HARNESS_ENTRY,
+   "ai_harness_entry"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES,

@@ -55,6 +55,14 @@ MSG_HASH(
    "Netplay"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_AI_TAB,
+   "AI"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_AI_TAB,
+   "Connect RetroArch to a local AI harness."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_EXPLORE_TAB,
    "Explore"
    )
@@ -24745,6 +24753,30 @@ MSG_HASH(
    "Scan for netplay hosts."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_AI_HARNESS_REFRESH,
+   "Refresh AI Harness List"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_AI_HARNESS_REFRESH,
+   "Scan for local AI harnesses."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_AI_HARNESS_DISCONNECT,
+   "Disconnect from AI Harness"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_AI_HARNESS_DISCONNECT,
+   "Close the connection to the current AI harness."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_AI_HARNESS_ENTRY,
+   "AI Harness"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_AI_HARNESS_ENTRY,
+   "Connect to this AI harness."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_LAN,
    "Refresh Netplay LAN List"
    )
@@ -36753,6 +36785,54 @@ MSG_HASH(
 MSG_HASH(
    MSG_INTERNET_NOT_CONNECTABLE,
    "Internet (Not Connectable)"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_CONNECTING,
+   "Connecting to AI harness"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_CONNECTED,
+   "Connected to AI harness"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_CONNECT_FAILED,
+   "Unable to connect to AI harness"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_DISCONNECTED,
+   "Disconnected from AI harness"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_CONNECTED,
+   "Connected"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_ONLINE,
+   "Online"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_AUTH,
+   "API Key Required"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_OFFLINE,
+   "Offline"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_CHECKING,
+   "Checking..."
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_AVAILABLE,
+   "Available"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_NOT_INSTALLED,
+   "Not Installed"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_STATUS_UNSUPPORTED,
+   "Not Supported"
    )
 MSG_HASH(
    MSG_LOCAL,

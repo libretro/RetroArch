@@ -149,6 +149,7 @@ enum
 #endif
 #ifdef HAVE_NETWORKING
    XMB_TEXTURE_NETPLAY,
+   XMB_TEXTURE_AI,
    XMB_TEXTURE_ROOM,
    XMB_TEXTURE_ROOM_LAN,
    XMB_TEXTURE_ROOM_RELAY,
@@ -281,6 +282,7 @@ enum
 #endif
 #ifdef HAVE_NETWORKING
    XMB_SYSTEM_TAB_NETPLAY,
+   XMB_SYSTEM_TAB_AI,
 #endif
    XMB_SYSTEM_TAB_ADD,
    XMB_SYSTEM_TAB_CONTENTLESS_CORES,
@@ -393,6 +395,7 @@ typedef struct xmb_handle
    xmb_node_t explore_tab_node;
 #endif
    xmb_node_t netplay_tab_node;
+   xmb_node_t ai_tab_node;
    menu_input_pointer_t pointer;
    menu_media_controls_t media;
 
@@ -3564,6 +3567,8 @@ static xmb_node_t* xmb_get_node(xmb_handle_t *xmb, unsigned i)
 #ifdef HAVE_NETWORKING
       case XMB_SYSTEM_TAB_NETPLAY:
          return &xmb->netplay_tab_node;
+      case XMB_SYSTEM_TAB_AI:
+         return &xmb->ai_tab_node;
 #endif
       case XMB_SYSTEM_TAB_ADD:
          return &xmb->add_tab_node;
@@ -4160,6 +4165,7 @@ static void xmb_refresh_system_tabs_list(xmb_handle_t *xmb)
 #ifdef HAVE_NETWORKING
    if (settings->uints.menu_content_show_netplay == MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB)
       xmb->tabs[++xmb->system_tab_end] = XMB_SYSTEM_TAB_NETPLAY;
+   xmb->tabs[++xmb->system_tab_end] = XMB_SYSTEM_TAB_AI;
 #endif
 
    if (      settings->uints.menu_content_show_add_entry == MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB
@@ -5030,6 +5036,13 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
 #ifdef HAVE_NETWORKING
       case MENU_ENUM_LABEL_NETPLAY:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_NETPLAY]);
+      case MENU_ENUM_LABEL_AI_TAB:
+      case MENU_ENUM_LABEL_AI_HARNESS_ENTRY:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_AI]);
+      case MENU_ENUM_LABEL_AI_HARNESS_REFRESH:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RELOAD]);
+      case MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CLOSE]);
       case MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RUN]);
       case MENU_ENUM_LABEL_NETPLAY_DISCONNECT:
@@ -7252,6 +7265,8 @@ static const char *xmb_texture_path(unsigned id)
 #ifdef HAVE_NETWORKING
       case XMB_TEXTURE_NETPLAY:
          return "netplay.png";
+      case XMB_TEXTURE_AI:
+         return "ai.png";
       case XMB_TEXTURE_ROOM:
          return "menu_room.png";
       case XMB_TEXTURE_ROOM_LAN:
@@ -7465,6 +7480,7 @@ static void xmb_context_reset_textures(
 #endif
 #ifdef HAVE_NETWORKING
    xmb->netplay_tab_node.icon            = xmb->textures.list[XMB_TEXTURE_NETPLAY];
+   xmb->ai_tab_node.icon                 = xmb->textures.list[XMB_TEXTURE_AI];
 #endif
 
    xmb->main_menu_node.alpha             = xmb->categories_active_alpha;
@@ -7496,6 +7512,8 @@ static void xmb_context_reset_textures(
 #ifdef HAVE_NETWORKING
    xmb->netplay_tab_node.alpha           = xmb->categories_active_alpha;
    xmb->netplay_tab_node.zoom            = xmb->categories_active_zoom;
+   xmb->ai_tab_node.alpha                = xmb->categories_active_alpha;
+   xmb->ai_tab_node.zoom                 = xmb->categories_active_zoom;
 #endif
 
    xmb->current_menu_icon                = 0;
@@ -10402,6 +10420,7 @@ static void xmb_free_textures(xmb_handle_t *xmb)
 #endif
 #ifdef HAVE_NETWORKING
    xmb->netplay_tab_node.icon            = NULL;
+   xmb->ai_tab_node.icon                 = NULL;
 #endif
 }
 
@@ -10701,6 +10720,10 @@ static void xmb_list_cache(void *data, enum menu_list_type type,
             case XMB_SYSTEM_TAB_NETPLAY:
                file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_NETPLAY_TAB_STR);
                menu_stack->list[stack_size - 1].type  = MENU_NETPLAY_TAB;
+               break;
+            case XMB_SYSTEM_TAB_AI:
+               file_list_set_label_at_offset(menu_stack, stack_size - 1, MENU_ENUM_LABEL_AI_TAB_STR);
+               menu_stack->list[stack_size - 1].type  = MENU_AI_TAB;
                break;
 #endif
             case XMB_SYSTEM_TAB_ADD:

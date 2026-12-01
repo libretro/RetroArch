@@ -53,6 +53,7 @@
 #ifdef HAVE_NETWORKING
 #include <net/net_http_parse.h>
 #include "../network/netplay/netplay.h"
+#include "../network/ai_harness.h"
 #include "../core_updater_list.h"
 #endif
 
@@ -5964,6 +5965,15 @@ static unsigned menu_displaylist_parse_playlists(
                   MENU_SETTING_ACTION, 0, 0, NULL))
             count++;
 
+#ifdef HAVE_NETWORKING
+      if (menu_entries_append(info_list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AI_TAB),
+               MENU_ENUM_LABEL_AI_TAB_STR,
+               MENU_ENUM_LABEL_AI_TAB,
+               MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+#endif
+
       if (show_add_content)
          if (menu_entries_append(info_list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_CONTENT_LIST),
@@ -9098,6 +9108,44 @@ static unsigned menu_displaylist_netplay_refresh_rooms(file_list_t *list)
 
    return count;
 }
+
+static unsigned menu_displaylist_ai_harness_list(file_list_t *list)
+{
+   unsigned i;
+   unsigned count         = 0;
+   ai_harness_state_t *st = ai_harness_state_get_ptr();
+
+   ai_harness_init();
+   /* Probed once on first entry; the refresh entry probes again */
+   if (!st->scanned)
+      ai_harness_refresh();
+
+   menu_entries_clear(list);
+
+   if (menu_entries_append(list,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AI_HARNESS_REFRESH),
+         MENU_ENUM_LABEL_AI_HARNESS_REFRESH_STR,
+         MENU_ENUM_LABEL_AI_HARNESS_REFRESH,
+         MENU_SETTING_ACTION, 0, 0, NULL))
+      count++;
+
+   if (ai_harness_get_active())
+      if (menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AI_HARNESS_DISCONNECT),
+            MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT_STR,
+            MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT,
+            MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+
+   for (i = 0; i < st->count; i++)
+      if (menu_entries_append(list, st->list[i].name,
+            MENU_ENUM_LABEL_AI_HARNESS_ENTRY_STR,
+            MENU_ENUM_LABEL_AI_HARNESS_ENTRY,
+            MENU_SETTING_ACTION, 0, i, NULL))
+         count++;
+
+   return count;
+}
 #endif
 
 #if defined(RETROARCH_VALIDATION_DUMPS) && !defined(_WIN32)
@@ -10295,6 +10343,11 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_NETPLAY_ROOM_LIST:
 #ifdef HAVE_NETWORKING
          count = menu_displaylist_netplay_refresh_rooms(list);
+#endif
+         break;
+      case DISPLAYLIST_AI_HARNESS_LIST:
+#ifdef HAVE_NETWORKING
+         count = menu_displaylist_ai_harness_list(list);
 #endif
          break;
       case DISPLAYLIST_CONTENT_SETTINGS:
@@ -18672,6 +18725,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_BROWSE_URL_START:
          case DISPLAYLIST_CONTENT_SETTINGS:
          case DISPLAYLIST_NETPLAY_ROOM_LIST:
+         case DISPLAYLIST_AI_HARNESS_LIST:
          case DISPLAYLIST_SHADER_PRESET_MANAGER:
          case DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST:
          case DISPLAYLIST_INPUT_CONTROLLERS_LIST:
@@ -18764,6 +18818,7 @@ static bool menu_displaylist_ctl_internal(
                            0, 0, 0, NULL);
                      break;
                   case DISPLAYLIST_NETPLAY_ROOM_LIST:
+                  case DISPLAYLIST_AI_HARNESS_LIST:
                      break;
                   default:
                      menu_entries_append(info->list,

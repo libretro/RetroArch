@@ -45,6 +45,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_CONTENTLESS_CORE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CONTENTLESS_CORE)
 #define MENU_ENUM_LABEL_ADD_TAB_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_ADD_TAB)
 #define MENU_ENUM_LABEL_NETPLAY_TAB_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_TAB)
+#define MENU_ENUM_LABEL_AI_TAB_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AI_TAB)
 #define MENU_ENUM_LABEL_AUDIO_DRIVER_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AUDIO_DRIVER)
 #define MENU_ENUM_LABEL_AUDIO_DRIVER_RSOUND_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AUDIO_DRIVER_RSOUND)
 #define MENU_ENUM_LABEL_AUDIO_DRIVER_AUDIOIO_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AUDIO_DRIVER_AUDIOIO)
@@ -628,6 +629,9 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_SCAN_OMIT_DB_REF_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SCAN_OMIT_DB_REF)
 #define MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS)
 #define MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN)
+#define MENU_ENUM_LABEL_AI_HARNESS_REFRESH_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AI_HARNESS_REFRESH)
+#define MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT)
+#define MENU_ENUM_LABEL_AI_HARNESS_ENTRY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_AI_HARNESS_ENTRY)
 #define MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES)
 #define MENU_ENUM_LABEL_NETWORK_REMOTE_USERS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETWORK_REMOTE_USERS)
 #define MENU_ENUM_LABEL_SCAN_THIS_DIRECTORY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SCAN_THIS_DIRECTORY)
@@ -1871,6 +1875,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_CONTENTLESS_CORE_STR "contentless_core"
 #define MENU_ENUM_LABEL_ADD_TAB_STR "add_tab"
 #define MENU_ENUM_LABEL_NETPLAY_TAB_STR "netplay_tab"
+#define MENU_ENUM_LABEL_AI_TAB_STR "ai_tab"
 #define MENU_ENUM_LABEL_AUDIO_DRIVER_STR "audio_driver"
 #define MENU_ENUM_LABEL_AUDIO_DRIVER_RSOUND_STR "rsound"
 #define MENU_ENUM_LABEL_AUDIO_DRIVER_AUDIOIO_STR "audioio"
@@ -2464,6 +2469,9 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_SCAN_OMIT_DB_REF_STR "scan_omit_db_ref"
 #define MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS_STR "refresh_rooms"
 #define MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN_STR "refresh_lan"
+#define MENU_ENUM_LABEL_AI_HARNESS_REFRESH_STR "ai_harness_refresh"
+#define MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT_STR "ai_harness_disconnect"
+#define MENU_ENUM_LABEL_AI_HARNESS_ENTRY_STR "ai_harness_entry"
 #define MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES_STR "netplay_request_devices"
 #define MENU_ENUM_LABEL_NETWORK_REMOTE_USERS_STR "network_remote_users"
 #define MENU_ENUM_LABEL_SCAN_THIS_DIRECTORY_STR "scan_this_directory"

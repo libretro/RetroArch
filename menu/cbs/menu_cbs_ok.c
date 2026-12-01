@@ -114,6 +114,7 @@
 
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
+#include "../../network/ai_harness.h"
 #ifdef HAVE_WIFI
 #include "../../network/wifi_driver.h"
 #endif
@@ -7797,6 +7798,26 @@ done:
                                     | MENU_ST_FLAG_PREVENT_POPULATE;
 }
 
+static int action_ok_ai_harness_refresh(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   ai_harness_refresh();
+   return 0;
+}
+
+static int action_ok_ai_harness_disconnect(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   ai_harness_disconnect();
+   return 0;
+}
+
+static int action_ok_ai_harness_connect(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return ai_harness_connect((unsigned)entry_idx) ? 0 : -1;
+}
+
 static int action_ok_push_netplay_refresh_rooms(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -10382,6 +10403,10 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS,        action_ok_pl_entry_content_thumbnails},
          {MENU_ENUM_LABEL_UPDATE_LAKKA,                        action_ok_lakka_list},
          {MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS,               action_ok_push_netplay_refresh_rooms},
+         {MENU_ENUM_LABEL_AI_TAB,                              action_ok_push_default},
+         {MENU_ENUM_LABEL_AI_HARNESS_REFRESH,                  action_ok_ai_harness_refresh},
+         {MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT,               action_ok_ai_harness_disconnect},
+         {MENU_ENUM_LABEL_AI_HARNESS_ENTRY,                    action_ok_ai_harness_connect},
 #ifdef HAVE_NETPLAYDISCOVERY
          {MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN,                 action_ok_push_netplay_refresh_lan},
 #endif

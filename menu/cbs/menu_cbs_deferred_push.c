@@ -100,6 +100,7 @@ GENERIC_DEFERRED_PUSH(deferred_push_shader_options,                 DISPLAYLIST_
 GENERIC_DEFERRED_PUSH(deferred_push_quick_menu_override_options,    DISPLAYLIST_OPTIONS_OVERRIDES)
 GENERIC_DEFERRED_PUSH(deferred_push_options,                        DISPLAYLIST_OPTIONS)
 GENERIC_DEFERRED_PUSH(deferred_push_netplay,                        DISPLAYLIST_NETPLAY_ROOM_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_ai_harness,                     DISPLAYLIST_AI_HARNESS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_netplay_sublist,                DISPLAYLIST_NETPLAY)
 GENERIC_DEFERRED_PUSH(deferred_push_content_settings,               DISPLAYLIST_CONTENT_SETTINGS)
 GENERIC_DEFERRED_PUSH(deferred_push_add_content_list,               DISPLAYLIST_ADD_CONTENT_LIST)
@@ -899,6 +900,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH, deferred_push_vulkan_driver},
 #endif
       {MENU_ENUM_LABEL_NETPLAY, deferred_push_netplay},
+      {MENU_ENUM_LABEL_AI_TAB, deferred_push_ai_harness},
       {MENU_ENUM_LABEL_CONTENT_SETTINGS, deferred_push_content_settings},
       {MENU_ENUM_LABEL_ADD_CONTENT_LIST, deferred_push_add_content_list},
       {MENU_ENUM_LABEL_DEFERRED_CORE_LIST, deferred_push_core_list_deferred},
@@ -991,6 +993,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_SHADER_OPTIONS, deferred_push_shader_options },
          { MENU_ENUM_LABEL_ONLINE_UPDATER, deferred_push_options },
          { MENU_ENUM_LABEL_NETPLAY, deferred_push_netplay },
+         { MENU_ENUM_LABEL_AI_TAB, deferred_push_ai_harness },
          { MENU_ENUM_LABEL_CONTENT_SETTINGS, deferred_push_content_settings },
          { MENU_ENUM_LABEL_ADD_CONTENT_LIST, deferred_push_add_content_list },
          { MENU_ENUM_LABEL_CONFIGURATIONS_LIST, deferred_push_configurations_list },

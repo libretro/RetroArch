@@ -49,6 +49,7 @@
 
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
+#include "../../network/ai_harness.h"
 #endif
 
 #include "../../retroarch.h"
@@ -1265,6 +1266,39 @@ static int action_bind_sublabel_cheat_desc(
 #endif
 
 #ifdef HAVE_NETWORKING
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_tab,              MENU_ENUM_SUBLABEL_AI_TAB)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_harness_refresh,  MENU_ENUM_SUBLABEL_AI_HARNESS_REFRESH)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_harness_disconnect, MENU_ENUM_SUBLABEL_AI_HARNESS_DISCONNECT)
+
+/* How the harness is reached, and what answered once connected */
+static int action_bind_sublabel_ai_harness_entry(file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   const ai_harness_t *h;
+   ai_harness_state_t *st = ai_harness_state_get_ptr();
+   size_t idx             = (list && i < list->size)
+      ? list->list[i].entry_idx : (size_t)-1;
+
+   if (idx >= st->count)
+      return 0;
+
+   h = &st->list[idx];
+   if (h->transport == AI_HARNESS_TRANSPORT_ACP)
+   {
+      if (*h->info)
+         snprintf(s, len, "ACP: %s\nAgent: %s", h->command, h->info);
+      else
+         snprintf(s, len, "ACP: %s", h->command);
+   }
+   else if (*h->info)
+      snprintf(s, len, "%s\nModel: %s", h->url, h->info);
+   else
+      strlcpy(s, h->url, len);
+   return 1;
+}
+
 static int action_bind_sublabel_netplay_room(file_list_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
@@ -4227,6 +4261,18 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
 #ifdef HAVE_NETWORKING
          case MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_netplay_room);
+            break;
+         case MENU_ENUM_LABEL_AI_TAB:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_tab);
+            break;
+         case MENU_ENUM_LABEL_AI_HARNESS_REFRESH:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_harness_refresh);
+            break;
+         case MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_harness_disconnect);
+            break;
+         case MENU_ENUM_LABEL_AI_HARNESS_ENTRY:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_harness_entry);
             break;
          case MENU_ENUM_LABEL_NETPLAY_KICK_CLIENT:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_netplay_kick_client);
