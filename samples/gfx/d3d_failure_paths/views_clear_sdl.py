@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Check the shipping SDL 1.2 driver clears a views target only when needed."""
+from pathlib import Path
+import os
+import shlex
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[3]
+driver = (root / "gfx/drivers/sdl_gfx.c").read_text(encoding="utf-8")
+
+def function(signature):
+    start = driver.index(signature)
+    while driver.index(";", start) < driver.index("{", start):
+        start = driver.index(signature, start + 1)
+    return driver[start:driver.index("\n}\n", start) + 3]
+
+def span(first, last):
+    start = driver.index(first)
+    return driver[start:driver.index(last, start) + len(last)]
+
+with tempfile.TemporaryDirectory(prefix="retroarch-sdl-views-clear-") as directory:
+    temp = Path(directory)
+    (temp / "views_clear_types.inc").write_text("\n".join((
+        span("#define SDL_VIEWS_CLEAN", "\n"),
+        span("struct sdl_views_draw\n{", "};"))), encoding="utf-8")
+    (temp / "views_clear.inc").write_text("\n".join((
+        function("static void sdl_views_clean_drop("),
+        function("static void sdl_views_render("))), encoding="utf-8")
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    exe = temp / ("views_clear_sdl.exe" if os.name == "nt" or "mingw" in cc[0] else "views_clear_sdl")
+    flags = ["-std=gnu89", "-O1", "-g1", "-Wall", "-Wextra", "-Wno-unused-parameter",
+        "-Werror=declaration-after-statement"]
+    flags += shlex.split(os.environ.get("CFLAGS", ""))
+    subprocess.run(cc + flags + ["-I" + str(temp), "-I" + str(root),
+        "-I" + str(root / "libretro-common/include"),
+        str(Path(__file__).with_name("views_clear_sdl_test.c")), "-o", str(exe)], check=True)
+    subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)

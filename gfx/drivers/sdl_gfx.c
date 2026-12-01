@@ -58,6 +58,9 @@ typedef struct sdl_menu_frame
    bool active;
 } sdl_menu_frame_t;
 
+/* The window surface's two buffers and the canvas */
+#define SDL_VIEWS_CLEAN 3
+
 typedef struct sdl_video
 {
    struct scaler_ctx scaler;
@@ -67,6 +70,16 @@ typedef struct sdl_video
 #endif
    struct
    {
+      /* Targets the views were last drawn into with nothing drawn past
+       * their placements since: black there, so a frame laid out alike
+       * draws over them without clearing them first. The window
+       * surface's buffers and the canvas, by their pixels. */
+      struct
+      {
+         const void *pixels;
+         video_views_layout_t layout;
+      } clean[SDL_VIEWS_CLEAN];
+      unsigned clean_next;
       video_views_cpu_t cpu;
       video_views_chains_t chains;
       video_views_target_t canvas_target;
@@ -447,10 +460,22 @@ static bool sdl_views_target_retire(sdl_video_t *vid, SDL_Surface **t);
 #define VV_TARGET_RETIRE(drv, t)        sdl_views_target_retire(drv, t)
 #include "../video_views_draw.h"
 
+/* The target at @pixels no longer black past the views' placements */
+static void sdl_views_clean_drop(sdl_video_t *vid, const void *pixels)
+{
+   unsigned i;
+   for (i = 0; i < SDL_VIEWS_CLEAN; i++)
+      if (vid->views.clean[i].pixels == pixels)
+         vid->views.clean[i].pixels = NULL;
+}
+
 static bool sdl_views_target_retire(sdl_video_t *vid, SDL_Surface **t)
 {
    if (*t)
+   {
+      sdl_views_clean_drop(vid, (*t)->pixels);
       SDL_FreeSurface(*t);
+   }
    *t = NULL;
    return true;
 }
@@ -463,6 +488,8 @@ static bool sdl_views_target_make(sdl_video_t *vid, SDL_Surface **t,
    *t = SDL_CreateRGBSurface(SDL_SWSURFACE,
          (int)VIDEO_SCALE_W(dims), (int)VIDEO_SCALE_H(dims), 32,
          fmt->Rmask, fmt->Gmask, fmt->Bmask, 0);
+   if (*t)
+      sdl_views_clean_drop(vid, (*t)->pixels);
    return *t != NULL;
 }
 
@@ -517,6 +544,7 @@ static void sdl_views_render(sdl_video_t *vid,
 {
    unsigned i;
    struct sdl_views_draw d;
+   unsigned slot                      = SDL_VIEWS_CLEAN;
    const video_views_layout_t *layout = &video_info->views_layout;
    SDL_Surface *target = layout->offscreen
       ? vid->views.canvas : vid->screen;
@@ -527,11 +555,25 @@ static void sdl_views_render(sdl_video_t *vid,
    d.fmt    = vid->scaler.in_fmt;
    d.pixels = (uint8_t*)target->pixels;
    d.stride = target->pitch;
-   for (i = 0; i < (unsigned)target->h; i++)
-      memset(d.pixels + (size_t)i * d.stride, 0,
-            (size_t)target->w * sizeof(uint32_t));
+   for (i = 0; i < SDL_VIEWS_CLEAN; i++)
+      if (vid->views.clean[i].pixels == target->pixels)
+         slot = i;
+   /* The placements cover what they did: past them it is black still */
+   if (     slot == SDL_VIEWS_CLEAN
+         || memcmp(&vid->views.clean[slot].layout, layout,
+            sizeof(*layout)))
+      for (i = 0; i < (unsigned)target->h; i++)
+         memset(d.pixels + (size_t)i * d.stride, 0,
+               (size_t)target->w * sizeof(uint32_t));
    sdl_vv_draw_placements(vid, &d, layout, chains, true,
          VIDEO_SCALE_PACK(target->w, target->h), true);
+   if (slot == SDL_VIEWS_CLEAN)
+   {
+      slot                  = vid->views.clean_next;
+      vid->views.clean_next = (slot + 1) % SDL_VIEWS_CLEAN;
+   }
+   vid->views.clean[slot].pixels = target->pixels;
+   vid->views.clean[slot].layout = *layout;
    if (layout->offscreen)
       video_views_blend_xrgb8888((const uint32_t*)target->pixels,
             target->pitch >> 2, (uint32_t*)vid->screen->pixels,
@@ -653,6 +695,8 @@ static bool sdl_gfx_frame(void *data, const void *frame,
    if (views)
       sdl_views_render(vid, video_info, chains, frame, pitch);
    else
+   {
+      sdl_views_clean_drop(vid, vid->screen->pixels);
       video_frame_scale(
             &vid->scaler,
             vid->screen->pixels,
@@ -664,12 +708,14 @@ static bool sdl_gfx_frame(void *data, const void *frame,
             width,
             height,
             pitch);
+   }
 
 #ifdef HAVE_MENU
    menu_driver_frame(menu_is_alive, video_info);
 
    if (vid->menu.active)
    {
+      sdl_views_clean_drop(vid, vid->screen->pixels);
       if (per_eye)
          sdl_views_menu(vid, &video_info->views_layout);
       else
@@ -677,6 +723,8 @@ static bool sdl_gfx_frame(void *data, const void *frame,
    }
 #endif
 
+   if (msg)
+      sdl_views_clean_drop(vid, vid->screen->pixels);
    if (msg && per_eye)
       sdl_views_msg(vid, &video_info->views_layout, msg, video_info);
    else if (msg)
