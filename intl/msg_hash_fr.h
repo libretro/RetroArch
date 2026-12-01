@@ -2603,6 +2603,7 @@ static const struct
    char s_552163d9[28];
    char s_ef3d53d8[19];
    char s_6dcc2f9f[16];
+   char s_a65bab3e[15];
    char s_7a23be94[14];
    char s_07483307[23];
    char s_166f5c6e[11];
@@ -7667,6 +7668,7 @@ static const struct
    "Contexte mat\303\251riel partag\303\251",
    "Filtre bilin\303\251aire",
    "Filtre logiciel",
+   "C\303\264te \303\240 c\303\264te",
    "Mode st\303\251r\303\251o",
    "Anaglyphe (rouge/cyan)",
    "Entrelac\303\251",
@@ -11145,7 +11147,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fr_blob_check[
-      (sizeof(msg_hash_fr_blob) == (258160u
+      (sizeof(msg_hash_fr_blob) == (258175u
 #ifdef ANDROID
        + 373u
 #endif
@@ -14298,6 +14300,7 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,

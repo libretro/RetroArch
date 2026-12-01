@@ -2236,6 +2236,7 @@ static const struct
    char s_f469be52[26];
    char s_adaa5dca[19];
    char s_4dd4b5ce[23];
+   char s_663b5d41[21];
    char s_97ede950[25];
    char s_14c81b21[19];
    char s_89e8800d[21];
@@ -2818,6 +2819,7 @@ static const struct
    char s_c5055b7f[29];
    char s_ef3d53d8[20];
    char s_6dcc2f9f[13];
+   char s_a65bab3e[15];
    char s_7a23be94[15];
    char s_07483307[21];
    char s_166f5c6e[12];
@@ -2974,6 +2976,7 @@ static const struct
    char s_550ef26d[20];
    char s_fd7a891b[21];
    char s_f9dd6e61[17];
+   char s_aa8576cb[19];
    char s_f4b6d13e[29];
    char s_25e89959[4];
    char s_a7468d68[22];
@@ -4127,6 +4130,7 @@ static const struct
    char s_b4265580[37];
    char s_96924038[31];
    char s_53a41f3c[34];
+   char s_6c1f8d6f[32];
    char s_611059be[36];
    char s_59e667cf[30];
    char s_8fb7e97b[32];
@@ -4585,6 +4589,7 @@ static const struct
    char s_9a2d3f1b[129];
    char s_1ba1d249[121];
    char s_57dccf4f[51];
+   char s_b3315239[65];
    char s_fa863aac[94];
 #ifdef _3DS
    char s_33e06527[27];
@@ -7894,6 +7899,7 @@ static const struct
    "Taispe\303\241in 'Seirbh\303\255s AI'",
    "Taispe\303\241in 'Fuaim'",
    "Taispe\303\241in 'Bluetooth'",
+   "Taispe\303\241in 'Ceamara'",
    "Taispe\303\241in 'Cumra\303\255ocht'",
    "Taispe\303\241in 'Cro\303\255'",
    "Taispe\303\241in 'Eolaire'",
@@ -8483,6 +8489,7 @@ static const struct
    "Scipe\303\241il Fr\303\241ma\303\255 D\303\272blacha",
    "Scagadh D\303\251l\303\255neach",
    "Scagaire Bog",
+   "Taobh le Taobh",
    "M\303\263d Steir\303\251\303\263",
    "Anaglif (Dearg/Cian)",
    "Fite fuaite",
@@ -8640,6 +8647,7 @@ static const struct
    "\303\211ifeachta\303\255 Sc\303\241th",
    "Deilbh\303\255n\303\255 Athraigh",
    "T\303\251ama Deilbh\303\255n",
+   "Deilbh\303\255n\303\255 Teidil",
    "Socr\303\272 Ingearach Mionsamhail",
    "T\303\241",
    "Eochair Sruth YouTube",
@@ -11055,6 +11063,7 @@ static const struct
    "Taispe\303\241in socruithe 'Seirbh\303\255s AI'.",
    "Taispe\303\241in socruithe 'Fuaime'.",
    "Taispe\303\241in socruithe 'Bluetooth'.",
+   "Taispe\303\241in socruithe 'Ceamara'.",
    "Taispe\303\241in socruithe 'Cumra\303\255ocht'.",
    "Taispe\303\241in socruithe 'Cro\303\255'.",
    "Taispe\303\241in socruithe 'Eolaire'.",
@@ -12155,6 +12164,7 @@ static const struct
    "Bain \303\272s\303\241id as deilbh\303\255n\303\255 in ionad t\303\251acs AR/AS chun iontr\303"
    "\241lacha socruithe roghchl\303\241ir 'lasc scor\303\241naigh' a l\303\251iri\303\272.",
    "Roghnaigh t\303\251ama deilbh\303\255n difri\303\272il do RetroArch.",
+   "Tarraing deilbh\303\255n\303\255 don teideal, don chlog agus don cheallra\303\255.",
    "Taispe\303\241in an mionsamhail chl\303\251 faoin gceann deas, ar thaobh na l\303\241imhe deise "
    "den sc\303\241ile\303\241n.",
 #ifdef _3DS
@@ -13086,7 +13096,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (292473u
+      (sizeof(msg_hash_ga_blob) == (292625u
 #ifdef ANDROID
        + 390u
 #endif
@@ -15889,6 +15899,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AI_SERVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AUDIO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_BLUETOOTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CAMERA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CONFIGURATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_DIRECTORY,
@@ -16471,6 +16482,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,
@@ -16627,6 +16639,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SWITCH_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_THEME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_TITLE_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_VERTICAL_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YOUTUBE_STREAM_KEY,
@@ -17765,6 +17778,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AI_SERVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AUDIO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_BLUETOOTH,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CAMERA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CONFIGURATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CORE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DIRECTORY,
@@ -18210,6 +18224,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SWITCH_ICONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_THEME,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_TITLE_ICONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_VERTICAL_THUMBNAILS,
 #ifdef _3DS
    (msg_hash_id_t)MSG_3DS_BOTTOM_MENU_ASSET_NOT_FOUND,

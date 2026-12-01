@@ -2693,6 +2693,7 @@ static const struct
    char s_c5055b7f[30];
    char s_ef3d53d8[20];
    char s_6dcc2f9f[23];
+   char s_a65bab3e[14];
    char s_7a23be94[12];
    char s_07483307[20];
    char s_33da1d6d[29];
@@ -8051,6 +8052,7 @@ static const struct
    "Doppelte Frames \303\274berspringen",
    "Bilineare Filterung",
    "Soft-Filter aktivieren",
+   "Nebeneinander",
    "Stereomodus",
    "Anaglyph (Rot/Cyan)",
    "Nebeneinander (Volle Breite)",
@@ -11784,7 +11786,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (270709u
+      (sizeof(msg_hash_de_blob) == (270723u
 #ifdef ANDROID
        + 358u
 #endif
@@ -15059,6 +15061,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_SBS_FULL,

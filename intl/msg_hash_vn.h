@@ -1093,6 +1093,7 @@ static const struct
    char s_800197ff[31];
    char s_93d13126[12];
    char s_7785c81e[65];
+   char s_2b64b4ba[54];
    char s_2c3e5e41[12];
    char s_4c280c7b[16];
    char s_48da9f69[23];
@@ -2239,6 +2240,7 @@ static const struct
    char s_f469be52[30];
    char s_adaa5dca[25];
    char s_4dd4b5ce[25];
+   char s_663b5d41[32];
    char s_97ede950[27];
    char s_14c81b21[34];
    char s_89e8800d[30];
@@ -2833,6 +2835,7 @@ static const struct
    char s_c5055b7f[34];
    char s_ef3d53d8[25];
    char s_6dcc2f9f[17];
+   char s_a65bab3e[19];
    char s_7a23be94[27];
    char s_07483307[41];
    char s_166f5c6e[9];
@@ -2996,6 +2999,7 @@ static const struct
    char s_550ef26d[19];
    char s_fd7a891b[32];
    char s_f9dd6e61[28];
+   char s_aa8576cb[28];
    char s_f4b6d13e[38];
    char s_25e89959[4];
    char s_a7468d68[34];
@@ -3537,6 +3541,7 @@ static const struct
    char s_ece34ee9[374];
    char s_8b8a59ad[174];
    char s_f426bf8c[81];
+   char s_cca3cf68[254];
    char s_8a9a6eda[64];
    char s_a1003f83[108];
    char s_91465929[200];
@@ -4159,6 +4164,7 @@ static const struct
    char s_b4265580[43];
    char s_96924038[38];
    char s_53a41f3c[38];
+   char s_6c1f8d6f[46];
    char s_611059be[44];
    char s_59e667cf[47];
    char s_8fb7e97b[43];
@@ -4627,6 +4633,7 @@ static const struct
    char s_9a2d3f1b[125];
    char s_1ba1d249[120];
    char s_57dccf4f[56];
+   char s_b3315239[75];
    char s_fa863aac[101];
 #ifdef _3DS
    char s_33e06527[32];
@@ -7244,6 +7251,8 @@ static const struct
    "C\341\272\243m \341\273\251ng",
    "Hi\341\273\203n th\341\273\213 con tr\341\273\217 chu\341\273\231t c\303\271ng giao di\341\273"
    "\207n \304\221i\341\273\201u khi\341\273\203n",
+   "Hi\341\273\203n th\341\273\213 l\341\273\233p ph\341\273\247 tr\303\252n m\303\240n h\303\254nh "
+   "c\341\272\243m \341\273\251ng",
    "\304\220\303\243 nh\341\272\245n",
    "Th\303\252m tay c\341\272\247m",
    "%s (Ng\306\260\341\273\235i ch\306\241i %u)",
@@ -8595,6 +8604,7 @@ static const struct
    "Hi\341\273\203n th\341\273\213 \"D\341\273\213ch v\341\273\245 AI\"",
    "Hi\341\273\203n th\341\273\213 \"\303\202m thanh\"",
    "Hi\341\273\203n th\341\273\213 'Bluetooth'",
+   "Hi\341\273\203n th\341\273\213 m\341\273\245c 'M\303\241y \341\272\243nh'",
    "Hi\341\273\203n th\341\273\213 \"C\341\272\245u h\303\254nh\"",
    "Hi\341\273\203n th\341\273\213 \"Tr\303\254nh gi\341\272\243 l\341\272\255p\"",
    "Hi\341\273\203n th\341\273\213 \342\200\234Th\306\260 m\341\273\245c\342\200\235",
@@ -9257,6 +9267,7 @@ static const struct
    "B\341\273\217 qua khung h\303\254nh tr\303\271ng l\341\272\267p",
    "L\341\273\215c song tuy\341\272\277n t\303\255nh",
    "B\341\273\231 l\341\273\215c m\341\273\201m",
+   "\304\220\341\272\267t c\341\272\241nh nhau",
    "Ch\341\272\277 \304\221\341\273\231 3D l\341\272\255p th\341\273\203",
    "Gh\303\251p \341\272\243nh l\341\272\255p th\341\273\203 (\304\221\341\273\217/xanh l\306\241)",
    "Xen k\341\272\275",
@@ -9453,6 +9464,7 @@ static const struct
    "Hi\341\273\207u \341\273\251ng b\303\263ng",
    "Chuy\341\273\203n \304\221\341\273\225i bi\341\273\203u t\306\260\341\273\243ng",
    "Ch\341\273\247 \304\221\341\273\201 bi\341\273\203u t\306\260\341\273\243ng",
+   "Bi\341\273\203u t\306\260\341\273\243ng ti\303\252u \304\221\341\273\201",
    "B\341\273\221 tr\303\255 d\341\273\215c c\341\273\247a h\303\254nh thu nh\341\273\217",
    "C\303\263",
    "Kh\303\263a ph\303\241t tr\341\273\261c ti\341\272\277p YouTube",
@@ -11325,6 +11337,12 @@ static const struct
    "\273\243c \304\221\341\272\267t th\303\240nh 'V\341\272\255t l\303\275 (Tay c\341\272\247m)'.",
    "Hi\341\273\203n th\341\273\213 con tr\341\273\217 chu\341\273\231t khi s\341\273\255 d\341\273"
    "\245ng giao di\341\273\207n \304\221i\341\273\201u khi\341\273\203n \341\272\243o.",
+   "Hi\341\273\203n th\341\273\213 l\341\273\233p ph\341\273\247 tr\303\252n m\303\240n h\303\254nh "
+   "c\341\272\243m \341\273\251ng ri\303\252ng c\341\273\247a thi\341\272\277t b\341\273\213, ch\341"
+   "\272\263ng h\341\272\241n nh\306\260 m\303\240n h\303\254nh d\306\260\341\273\233i c\341\273\247"
+   "a m\303\241y 3DS, n\306\241i l\341\273\233p ph\341\273\247 nh\341\272\255n thao t\303\241c ch"
+   "\341\272\241m c\341\273\247a ng\306\260\341\273\235i d\303\271ng, thay v\303\254 hi\341\273\203n"
+   " th\341\273\213 \304\221\303\250 l\303\252n h\303\254nh \341\272\243nh tr\303\262 ch\306\241i.",
    "Nh\341\272\245n m\341\273\231t n\303\272t tr\303\252n tay c\341\272\247m \304\221\341\273\203 x"
    "\303\241c \304\221\341\273\213nh n\303\272t \304\221\303\263.",
    "V\306\260\341\273\243t qu\303\241 s\341\273\221 ng\306\260\341\273\235i ch\306\241i t\341\273"
@@ -13368,6 +13386,8 @@ static const struct
    "AI\".",
    "Hi\341\273\203n th\341\273\213 c\303\240i \304\221\341\272\267t \"\303\202m thanh\".",
    "Hi\341\273\203n th\341\273\213 c\303\240i \304\221\341\272\267t 'Bluetooth'.",
+   "Hi\341\273\203n th\341\273\213 c\303\241c thi\341\272\277t l\341\272\255p 'M\303\241y \341\272"
+   "\243nh'.",
    "Hi\341\273\203n th\341\273\213 c\303\240i \304\221\341\272\267t \342\200\230C\341\272\245u h\303"
    "\254nh\342\200\231.",
    "Hi\341\273\203n th\341\273\213 c\303\240i \304\221\341\272\267t \"Tr\303\254nh gi\341\272\243 l"
@@ -15228,6 +15248,8 @@ static const struct
    "\215n ki\341\273\203u chuy\341\273\203n \304\221\341\273\225i trong menu.",
    "Ch\341\273\215n ch\341\273\247 \304\221\341\273\201 bi\341\273\203u t\306\260\341\273\243ng kh"
    "\303\241c cho RetroArch.",
+   "Hi\341\273\203n th\341\273\213 bi\341\273\203u t\306\260\341\273\243ng \304\221\341\273\223ng h"
+   "\341\273\223 v\303\240 pin tr\303\252n thanh ti\303\252u \304\221\341\273\201.",
    "Hi\341\273\203n th\341\273\213 h\303\254nh thu nh\341\273\217 b\303\252n tr\303\241i d\306\260"
    "\341\273\233i h\303\254nh b\303\252n ph\341\272\243i, \341\273\237 ph\303\255a b\303\252n ph\341"
    "\272\243i m\303\240n h\303\254nh.",
@@ -16577,7 +16599,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (335662u
+      (sizeof(msg_hash_vn_blob) == (336170u
 #ifdef ANDROID
        + 373u
 #endif
@@ -18244,6 +18266,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_PORT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_TOUCHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_TOUCH_SCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PAD_PRESSED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD_ITEM,
@@ -19389,6 +19412,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AI_SERVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AUDIO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_BLUETOOTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CAMERA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CONFIGURATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_DIRECTORY,
@@ -19983,6 +20007,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,
@@ -20146,6 +20171,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SWITCH_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_THEME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_TITLE_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_VERTICAL_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YOUTUBE_STREAM_KEY,
@@ -20669,6 +20695,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_TOUCH_SCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PAD_FIND,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ABOVE_MAX_USERS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ADD,
@@ -21284,6 +21311,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AI_SERVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AUDIO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_BLUETOOTH,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CAMERA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CONFIGURATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CORE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DIRECTORY,
@@ -21729,6 +21757,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SWITCH_ICONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_THEME,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_TITLE_ICONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_VERTICAL_THUMBNAILS,
 #ifdef _3DS
    (msg_hash_id_t)MSG_3DS_BOTTOM_MENU_ASSET_NOT_FOUND,

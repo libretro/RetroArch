@@ -2622,6 +2622,7 @@ static const struct
    char s_552163d9[32];
    char s_ef3d53d8[24];
    char s_6dcc2f9f[15];
+   char s_a65bab3e[12];
    char s_7a23be94[14];
    char s_07483307[30];
    char s_166f5c6e[12];
@@ -7837,6 +7838,7 @@ static const struct
    "Hardv\303\251rov\303\275 zdie\304\276an\303\275 kontext",
    "Biline\303\241rne filtrovanie",
    "M\303\244kk\303\275 filter",
+   "Ved\304\276a seba",
    "Stereo re\305\276im",
    "Anaglyf (\304\215erven\303\241/az\303\272rov\303\241)",
    "Prekladan\303\251",
@@ -11716,7 +11718,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (233072u
+      (sizeof(msg_hash_sk_blob) == (233084u
 #ifdef ANDROID
        + 389u
 #endif
@@ -14899,6 +14901,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,

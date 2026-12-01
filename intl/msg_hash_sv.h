@@ -2619,6 +2619,7 @@ static const struct
    char s_c5055b7f[32];
    char s_ef3d53d8[21];
    char s_6dcc2f9f[13];
+   char s_a65bab3e[14];
    char s_7a23be94[12];
    char s_07483307[20];
    char s_166f5c6e[14];
@@ -7853,6 +7854,7 @@ static const struct
    "Hoppa \303\266ver upprepade bildrutor",
    "Bilinj\303\244r-filtrering",
    "Mjukt filter",
+   "Sida vid sida",
    "Stereol\303\244ge",
    "Anaglyf (r\303\266d/cyan)",
    "Sammanfl\303\244tad",
@@ -11579,7 +11581,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sv_blob_check[
-      (sizeof(msg_hash_sv_blob) == (239861u
+      (sizeof(msg_hash_sv_blob) == (239875u
 #ifdef ANDROID
        + 361u
 #endif
@@ -14768,6 +14770,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,

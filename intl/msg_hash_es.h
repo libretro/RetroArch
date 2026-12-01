@@ -2796,6 +2796,7 @@ static const struct
    char s_c5055b7f[29];
    char s_ef3d53d8[18];
    char s_6dcc2f9f[20];
+   char s_a65bab3e[23];
    char s_7a23be94[21];
    char s_07483307[21];
    char s_166f5c6e[12];
@@ -8297,6 +8298,7 @@ static const struct
    "Omitir fotogramas duplicados",
    "Filtrado bilineal",
    "Filtro de suavizado",
+   "Colocaci\303\263n horizontal",
    "Modo estereosc\303\263pico",
    "Anaglifo (rojo/cian)",
    "Entrelazado",
@@ -12233,7 +12235,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (293408u
+      (sizeof(msg_hash_es_blob) == (293431u
 #ifdef ANDROID
        + 329u
 #endif
@@ -15606,6 +15608,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,
