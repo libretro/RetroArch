@@ -48,7 +48,6 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "input/common/wayland_common_webos.h"
 #endif
 
 #include <setjmp.h>
@@ -11478,9 +11477,6 @@ static void retroarch_main_quit_finish(bool first)
    game_ai_shutdown();
 #endif
 
-#if defined(WEBOS) && defined(HAVE_WAYLAND)
-   shutdown_webos_contexts();
-#endif
 }
 
 /* A state task the quit has to see through: a save still writing, or

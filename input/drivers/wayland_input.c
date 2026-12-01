@@ -85,6 +85,10 @@ static void input_wl_poll(void *data)
    /* the input queue's events, here on the frontend's thread */
    wayland_input_dispatch(wl);
 
+#ifdef WEBOS
+   webos_screensaver_publish();
+#endif
+
    wl->mouse.last_pos = wl->mouse.pos;
 
    if (!wl->mouse.focus)

@@ -48,9 +48,21 @@
 #include <webos-helpers/libhelpers.h>
 
 #include <compat/strl.h>
+#include <retro_atomic.h>
 #include "formats/rjson.h"
-HContext *g_register_ctx = NULL;
-HContext *g_screensaver_ctx = NULL;
+#endif
+
+#ifdef HAVE_USERLAND
+/* Subscriptions live for the process: the bus keeps these
+ * contexts and calls back through them from its own thread. */
+static HContext webos_register_ctx;
+static HContext webos_screensaver_ctx;
+static char webos_client_name[64];
+/* Whether the TV's screensaver is held off, published by the main
+ * thread for the Luna callback */
+static retro_atomic_int_t webos_screensaver_hold;
+static bool webos_app_registered;
+static bool webos_screensaver_registered;
 #endif
 
 uint8_t webos_wl_special_keymap[webos_wl_key_size] = {0};
@@ -100,20 +112,19 @@ static bool registerAppCallback(LSHandle* sh, LSMessage* msg, void* context)
    return true;
 }
 
-void RegisterApp()
+static void RegisterApp(void)
 {
-   g_register_ctx = (HContext*)malloc(sizeof(HContext));
-   if (!g_register_ctx)
+   if (webos_app_registered)
       return;
-   memset(g_register_ctx, 0, sizeof(HContext));
 
-   g_register_ctx->pub = true;
-   g_register_ctx->multiple = true;
-   g_register_ctx->callback = &registerAppCallback;
-   g_register_ctx->userdata = NULL;
+   webos_register_ctx.pub      = true;
+   webos_register_ctx.multiple = true;
+   webos_register_ctx.callback = &registerAppCallback;
+   webos_register_ctx.userdata = NULL;
 
-   LunaRequest("luna://com.webos.service.applicationmanager/registerApp",
-      "{}", g_register_ctx);
+   webos_app_registered = LunaRequest(
+         "luna://com.webos.service.applicationmanager/registerApp",
+         "{}", &webos_register_ctx);
 }
 #endif
 
@@ -719,19 +730,23 @@ bool gfx_ctx_wl_set_video_mode_common_fullscreen_webos(gfx_ctx_wayland_data_t *w
    return true;
 }
 
-#ifdef HAVE_USERLAND
-/* Hold off the TV's screensaver only while content plays, not in the menu or paused */
-static bool webos_screensaver_hold(void)
+/* Main thread, once per input poll: hold off the TV's screensaver
+ * only while content plays, not in the menu or paused. */
+void webos_screensaver_publish(void)
 {
-   if (!input_config_get_suspend_screensaver_enable())
-      return false;
+#ifdef HAVE_USERLAND
+   int hold = input_config_get_suspend_screensaver_enable()
+         && !(runloop_get_flags() & RUNLOOP_FLAG_PAUSED);
 #ifdef HAVE_MENU
    if (menu_driver_alive())
-      return false;
+      hold = 0;
 #endif
-   return !(runloop_get_flags() & RUNLOOP_FLAG_PAUSED);
+   if (retro_atomic_load_relaxed_int(&webos_screensaver_hold) != hold)
+      retro_atomic_store_relaxed_int(&webos_screensaver_hold, hold);
+#endif
 }
 
+#ifdef HAVE_USERLAND
 static bool screenSaverCallback(LSHandle* sh, LSMessage* reply, void* context)
 {
    char *resp;
@@ -775,7 +790,8 @@ static bool screenSaverCallback(LSHandle* sh, LSMessage* reply, void* context)
    if (strcmp(state, "Active") != 0)
       return true;
 
-   suspend_screensaver = webos_screensaver_hold();
+   suspend_screensaver = retro_atomic_load_relaxed_int(
+         &webos_screensaver_hold) != 0;
 
    w                   = rjsonwriter_open_memory();
    rjsonwriter_raw(w, "{", 1);
@@ -813,32 +829,30 @@ bool gfx_ctx_wl_suppress_screensaver_webos(void *data, bool state)
 {
 #ifdef HAVE_USERLAND
    char payload[256];
-   const char *appId = get_app_id();
-   if (!g_screensaver_ctx)
-      g_screensaver_ctx = (HContext*)malloc(sizeof(HContext));
-   if (!g_screensaver_ctx)
-      return false;
-   memset(g_screensaver_ctx, 0, sizeof(HContext));
-   g_screensaver_ctx->pub = 1;
-   g_screensaver_ctx->multiple = 1;
-   g_screensaver_ctx->callback = &screenSaverCallback;
 
-   if (!g_screensaver_ctx->userdata) {
-      char *client_name = (char*)malloc(64);
-      if (!client_name)
-         return false;
-      snprintf(client_name, 64, "%s", appId);
-      g_screensaver_ctx->userdata = client_name;
-   }
+   /* Stands until the first input poll publishes */
+   retro_atomic_store_relaxed_int(&webos_screensaver_hold, state ? 1 : 0);
+
+   /* One subscription answers every request; with the setting off
+    * there is nothing to ask the TV for until it is turned on. */
+   if (webos_screensaver_registered || !state)
+      return state;
+
+   strlcpy(webos_client_name, get_app_id(), sizeof(webos_client_name));
+   webos_screensaver_ctx.pub      = 1;
+   webos_screensaver_ctx.multiple = 1;
+   webos_screensaver_ctx.callback = &screenSaverCallback;
+   webos_screensaver_ctx.userdata = webos_client_name;
 
    snprintf(payload, sizeof(payload),
             "{\"clientName\":\"%s\",\"subscribe\":true}",
-            (const char *)g_screensaver_ctx->userdata);
+            webos_client_name);
 
-   return LunaRequest(
+   webos_screensaver_registered = LunaRequest(
       "luna://com.webos.service.tvpower/power/registerScreenSaverRequest",
       payload,
-      g_screensaver_ctx);
+      &webos_screensaver_ctx);
+   return webos_screensaver_registered;
 #else
    return false;
 #endif
@@ -936,18 +950,3 @@ void wl_keyboard_handle_key_webos(void *data,
          0, 0, RETRO_DEVICE_KEYBOARD);
 }
 
-void shutdown_webos_contexts(void)
-{
-#ifdef HAVE_USERLAND
-   if (g_register_ctx)
-   {
-      free(g_register_ctx);
-      g_register_ctx = NULL;
-   }
-   if (g_screensaver_ctx)
-   {
-      free(g_screensaver_ctx);
-      g_screensaver_ctx = NULL;
-   }
-#endif
-}
