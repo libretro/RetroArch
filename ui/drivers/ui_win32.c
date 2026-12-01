@@ -1789,6 +1789,7 @@ ui_companion_driver_t ui_companion_win32 = {
    NULL,
    NULL, /* notify_thumbnails */
    NULL, /* notify_core_updater_list */
+   NULL, /* notify_core_options */
    NULL,
    NULL,
    NULL,

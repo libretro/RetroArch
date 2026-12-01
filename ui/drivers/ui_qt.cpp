@@ -7732,6 +7732,7 @@ ui_companion_driver_t ui_companion_qt = {
    ui_companion_qt_notify_refresh,
    ui_companion_qt_notify_thumbnails,
    ui_companion_qt_notify_core_updater_list,
+   NULL, /* notify_core_options */
    ui_companion_qt_msg_queue_push,
    NULL,
    NULL,

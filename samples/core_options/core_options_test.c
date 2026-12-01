@@ -44,6 +44,9 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 
+static unsigned notified = 0;
+void ui_companion_driver_notify_core_options(void) { notified++; }
+
 /* --- the failing append ------------------------------------------- */
 
 bool __real_string_list_append(struct string_list *list, const char *elem,
@@ -339,9 +342,23 @@ static void t_lookup(size_t n)
       CHECK(!core_option_manager_get_idx(opt, misses[i], &idx),
             "a key no option has found");
    CHECK(!core_option_manager_get_idx(opt, "", &idx), "the empty key found");
+   notified = 0;
    for (i = 0; i < n; i += 7)
       core_option_manager_set_display(opt, keys[i], false);
+   CHECK(notified == (n + 6) / 7, "a visibility change not told to the companions");
+   {
+      unsigned serial = opt->serial;
+      CHECK(!core_option_manager_set_display(opt, keys[0], false),
+            "hiding a hidden option reported as a change");
+      CHECK(notified == (n + 6) / 7 && opt->serial == serial,
+            "an unchanged visibility told or moved the serial");
+      CHECK(core_option_manager_set_display(opt, keys[0], true)
+            && opt->serial != serial, "showing it again not a new layout");
+      core_option_manager_set_display(opt, keys[0], false);
+   }
+   notified = 0;
    core_option_manager_set_display(opt, "opt_9999", false);
+   CHECK(!notified, "an unknown key told the companions");
    ok = 0;
    for (i = 0; i < n; i++)
       if (opt->opts[i].visible == (i % 7 != 0))

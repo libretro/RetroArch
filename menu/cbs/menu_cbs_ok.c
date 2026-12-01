@@ -2745,19 +2745,9 @@ static int generic_action_ok(const char *path,
          break;
       case ACTION_OK_LOAD_OVERRIDE_FILE:
 #ifdef HAVE_CONFIGFILE
-         {
-            uint8_t before[MAX_USERS];
-            input_config_plays_as_players(before);
-            flush_char = msg_hash_to_str(flush_id);
-            config_unload_override();
-
-            if (!config_load_override_file(action_path))
-            {
-               input_autoconfigure_plays_as_reread(before);
-               return -1;
-            }
-            input_autoconfigure_plays_as_reread(before);
-         }
+         flush_char = msg_hash_to_str(flush_id);
+         if (!menu_override_file_load(action_path))
+            return -1;
 #endif
          break;
       case ACTION_OK_LOAD_CHEAT_FILE:
@@ -3910,40 +3900,24 @@ static void menu_input_st_string_cb_save_preset(void *userdata,
    if (str && *str)
    {
       rarch_setting_t *setting     = NULL;
-      bool                 ret     = false;
       const char *label            = input_driver_text_entry_label();
-      settings_t *settings         = config_get_ptr();
-      const char *dir_video_shader = settings->paths.directory_video_shader;
-      const char *dir_menu_config  = settings->paths.directory_menu_config;
 
       if (label && *label)
          setting = menu_setting_find(label);
 
-      if (setting)
-      {
-         if (setting->value.target.string)
-            strlcpy(setting->value.target.string, str, setting->size);
-         if (setting->actions->change)
-            setting->actions->change(setting);
-         menu_setting_generic(setting, 0, false);
-      }
-      else if (label && *label)
-         ret = menu_shader_manager_save_preset(
-               menu_shader_get(),
-               str,
-               dir_video_shader,
-               dir_menu_config,
-               true);
-
-      if (ret)
-      {
-         const char *_msg = msg_hash_to_str(MSG_SHADER_PRESET_SAVED_SUCCESSFULLY);
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_SUCCESS);
-      }
+      if (label && *label && !setting)
+         menu_shader_preset_save_as(str);
       else
       {
          const char *_msg = msg_hash_to_str(MSG_ERROR_SAVING_SHADER_PRESET);
+         if (setting)
+         {
+            if (setting->value.target.string)
+               strlcpy(setting->value.target.string, str, setting->size);
+            if (setting->actions->change)
+               setting->actions->change(setting);
+            menu_setting_generic(setting, 0, false);
+         }
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
       }
@@ -4625,6 +4599,72 @@ DEFAULT_ACTION_DIALOG_START(action_ok_save_as_config,
    (unsigned)idx,
    menu_input_st_string_cb_config_file_save_as)
 
+static void menu_override_file_report(int ret)
+{
+   const char *msg_str;
+   enum message_queue_category msg_cat;
+   switch (ret)
+   {
+      case 1:
+         msg_str = msg_hash_to_str(MSG_OVERRIDES_SAVED_SUCCESSFULLY);
+         msg_cat = MESSAGE_QUEUE_CATEGORY_SUCCESS;
+         break;
+      case -1:
+         msg_str = msg_hash_to_str(MSG_OVERRIDES_NOT_SAVED);
+         msg_cat = MESSAGE_QUEUE_CATEGORY_WARNING;
+         break;
+      default:
+         msg_str = msg_hash_to_str(MSG_OVERRIDES_ERROR_SAVING);
+         msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
+         break;
+   }
+   runloop_msg_queue_push(msg_str, strlen(msg_str), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, msg_cat);
+}
+
+int menu_override_file_save_as(const char *name)
+{
+   int ret = 0;
+#ifdef HAVE_CONFIGFILE
+   ret = config_save_overrides(OVERRIDE_AS,
+         &runloop_state_get_ptr()->system, false, name);
+   menu_override_file_report(ret);
+#endif
+   return ret;
+}
+
+bool menu_override_file_load(const char *path)
+{
+   bool ret = false;
+#ifdef HAVE_CONFIGFILE
+   uint8_t before[MAX_USERS];
+   input_config_plays_as_players(before);
+   config_unload_override();
+   ret = config_load_override_file(path);
+   input_autoconfigure_plays_as_reread(before);
+#endif
+   return ret;
+}
+
+bool menu_shader_preset_save_as(const char *name)
+{
+   bool ret                     = false;
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   settings_t *settings         = config_get_ptr();
+   const char *_msg;
+
+   ret  = menu_shader_manager_save_preset(menu_shader_get(), name,
+         settings->paths.directory_video_shader,
+         settings->paths.directory_menu_config, true);
+   _msg = msg_hash_to_str(ret ? MSG_SHADER_PRESET_SAVED_SUCCESSFULLY
+         : MSG_ERROR_SAVING_SHADER_PRESET);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, ret ? MESSAGE_QUEUE_CATEGORY_SUCCESS
+         : MESSAGE_QUEUE_CATEGORY_ERROR);
+#endif
+   return ret;
+}
+
 static void menu_input_st_string_cb_override_file_save_as(
       void *userdata, const char *str)
 {
@@ -4633,44 +4673,22 @@ static void menu_input_st_string_cb_override_file_save_as(
    {
       rarch_setting_t *setting        = NULL;
       const char *label               = input_driver_text_entry_label();
-      const char *msg_str             = NULL;
-      int ret                         = false;
-      enum message_queue_category msg_cat = MESSAGE_QUEUE_CATEGORY_INFO;
       if (label && *label)
          setting = menu_setting_find(label);
-      if (setting)
+      if (label && *label && !setting)
+         menu_override_file_save_as(str);
+      else
       {
-         if (setting->value.target.string)
-            strlcpy(setting->value.target.string, str, setting->size);
-         if (setting->actions->change)
-            setting->actions->change(setting);
-         menu_setting_generic(setting, 0, false);
+         if (setting)
+         {
+            if (setting->value.target.string)
+               strlcpy(setting->value.target.string, str, setting->size);
+            if (setting->actions->change)
+               setting->actions->change(setting);
+            menu_setting_generic(setting, 0, false);
+         }
+         menu_override_file_report(0);
       }
-      else if (label && *label)
-      {
-         runloop_state_t *runloop_st  = runloop_state_get_ptr();
-         ret = config_save_overrides(OVERRIDE_AS, &runloop_st->system, false, str);
-      }
-
-      switch (ret)
-      {
-         case 1:
-            msg_str = msg_hash_to_str(MSG_OVERRIDES_SAVED_SUCCESSFULLY);
-            msg_cat = MESSAGE_QUEUE_CATEGORY_SUCCESS;
-            break;
-         case -1:
-            msg_str = msg_hash_to_str(MSG_OVERRIDES_NOT_SAVED);
-            msg_cat = MESSAGE_QUEUE_CATEGORY_WARNING;
-            break;
-         default:
-         case 0:
-            msg_str = msg_hash_to_str(MSG_OVERRIDES_ERROR_SAVING);
-            msg_cat = MESSAGE_QUEUE_CATEGORY_ERROR;
-            break;
-      }
-
-      runloop_msg_queue_push(msg_str, strlen(msg_str), 1, 100, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, msg_cat);
    }
 
    menu_input_dialog_end();

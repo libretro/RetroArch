@@ -85,6 +85,10 @@ struct core_option_manager
    size_t cats_size;
    size_t size;
 
+   /* Taken anew at creation and at every visibility change: rows laid
+    * out from this manager are current while it is unchanged */
+   unsigned serial;
+
    bool updated;
    bool log;
 };
@@ -481,9 +485,12 @@ void core_option_manager_set_default(core_option_manager_t *opt,
  *            be shown in the menu
  *
  * Sets the in-menu visibility of the core option
- * identified by the specified @key.
+ * identified by the specified @key, telling the
+ * companions when it changes.
+ *
+ * Returns: true if the visibility changed.
  **/
-void core_option_manager_set_display(core_option_manager_t *opt,
+bool core_option_manager_set_display(core_option_manager_t *opt,
       const char *key, bool visible);
 
 /**********************/

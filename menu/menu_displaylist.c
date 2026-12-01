@@ -2028,7 +2028,7 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    return count;
 }
 
-static unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
       bool show_core_options_flush)
 {
    unsigned count               = 0;

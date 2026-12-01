@@ -147,6 +147,9 @@ typedef struct ui_companion_driver
    /* The cached core updater list was published (fetched, or found
     * empty on a failed fetch). Main thread. */
    void (*notify_core_updater_list)(void *data);
+   /* The core's options, their visibility or values changed. Any
+    * thread a core calls the environment from: mark and post only. */
+   void (*notify_core_options)(void *data);
    void (*msg_queue_push)(void *data, const char *msg, unsigned priority, unsigned duration, bool flush);
    void (*render_messagebox)(const char *msg);
    void *(*get_main_window)(void *data);
@@ -198,6 +201,8 @@ void ui_companion_driver_notify_refresh(void);
 void ui_companion_driver_notify_thumbnails(const char *playlist_path);
 
 void ui_companion_driver_notify_core_updater_list(void);
+
+void ui_companion_driver_notify_core_options(void);
 
 const ui_msg_window_t *ui_companion_driver_get_msg_window_ptr(void);
 
