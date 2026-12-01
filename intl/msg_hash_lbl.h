@@ -284,6 +284,10 @@ MSG_HASH(
    "buildbot_assets_url"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL,
+   "thumbnails_server_url"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_CAMERA_DRIVER,
    "camera_driver"
    )
