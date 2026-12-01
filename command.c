@@ -3077,6 +3077,15 @@ static bool command_option_set(const struct cmd_option_map *o,
             command_event(CMD_EVENT_GAME_FOCUS_TOGGLE, &type);
          }
          break;
+#ifdef HAVE_REWIND
+      case CMD_OPT_REWIND:
+         /* the event applies the setting rather than flipping it, as
+          * the menu sets it first */
+         configuration_set_bool(config_get_ptr(),
+               config_get_ptr()->bools.rewind_enable, on);
+         command_event(CMD_EVENT_REWIND_TOGGLE, NULL);
+         break;
+#endif
       case CMD_OPT_FAST_FORWARD:
          return runloop_set_fastmotion(on);
       case CMD_OPT_SLOW_MOTION:

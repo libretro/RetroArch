@@ -35,6 +35,21 @@ with open(os.path.join(listdir, 'e2e.lpl'), 'w') as f:
         {'path': rom, 'label': 'Blank', 'core_path': core,
          'core_name': 'video_views', 'crc32': 'DETECT', 'db_name': 'e2e.lpl'}]},
         f)
+# a playlist to search: an entry with no label goes by its file's name
+with open(os.path.join(listdir, 'search.lpl'), 'w') as f:
+    json.dump({'version': '1.5', 'items': [
+        {'path': rom, 'label': 'Blank', 'core_path': 'DETECT',
+         'core_name': 'DETECT', 'crc32': 'DETECT', 'db_name': 'search.lpl'},
+        {'path': rom, 'label': 'Super Metroid', 'core_path': 'DETECT',
+         'core_name': 'DETECT', 'crc32': 'DETECT', 'db_name': 'search.lpl'},
+        {'path': rom, 'label': 'metroid fusion', 'core_path': 'DETECT',
+         'core_name': 'DETECT', 'crc32': 'DETECT', 'db_name': 'search.lpl'},
+        {'path': os.path.join(cfgdir, 'Metroid Prime.bin'), 'label': '',
+         'core_path': 'DETECT', 'core_name': 'DETECT', 'crc32': 'DETECT',
+         'db_name': 'search.lpl'}]}, f)
+# the history beside the configuration, the favourites never written
+history = os.path.join(cfgdir, 'content_history.lpl')
+favorites = os.path.join(cfgdir, 'content_favorites.lpl')
 with open(cfg, 'w') as f:
     f.write('video_driver = "null"\naudio_driver = "null"\ninput_driver = "null"\n'
             'menu_driver = "rgui"\nlog_verbosity = "true"\nfrontend_log_level = "1"\n'
@@ -44,7 +59,9 @@ with open(cfg, 'w') as f:
             'rgui_show_start_screen = "false"\n'
             'libretro_directory = "%s"\nplaylist_directory = "%s"\n'
             'screenshot_directory = "%s"\n'
-            % (coredir, listdir, shotdir))
+            'history_list_enable = "true"\ncontent_history_path = "%s"\n'
+            'content_favorites_path = "%s"\n'
+            % (coredir, listdir, shotdir, history, favorites))
 p = subprocess.Popen([ra, '--mcp-stdio', '-v', '-c', cfg, '-L', core],
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=open(os.path.join(cfgdir, 'stderr.log'), 'wb'))
@@ -587,6 +604,52 @@ msg, t, _ = call(272, 'GET_PLAYLIST', {'playlist': 'e2e.lpl'})
 sc = msg and msg['result'].get('structuredContent') or {}
 check('and GET_PLAYLIST its entry: %s' % sc.get('rows'),
       [r.get('label') for r in sc.get('rows', [])] == ['Blank'])
+
+# A search gives the entries whose label - or, with none, file name -
+# holds the text in any case, numbered as in the playlist.
+def rows_of(msg):
+    sc = msg and msg['result'].get('structuredContent') or {}
+    return [(r.get('index'), r.get('label')) for r in sc.get('rows', [])]
+msg, t, _ = call(380, 'GET_PLAYLIST', {'playlist': 'search.lpl',
+                                       'search': 'METROID'})
+check('GET_PLAYLIST search finds what holds it: %s' % rows_of(msg),
+      rows_of(msg) == [('1', 'Super Metroid'), ('2', 'metroid fusion'),
+                       ('3', '')])
+msg, t, _ = call(381, 'GET_PLAYLIST', {'playlist': 'search.lpl',
+                                       'first': 2, 'search': 'metroid'})
+check('and reads from first on: %s' % rows_of(msg),
+      rows_of(msg) == [('2', 'metroid fusion'), ('3', '')])
+msg, t, _ = call(382, 'GET_PLAYLIST', {'playlist': 'search.lpl',
+                                       'search': 'zelda'})
+check('and with no match has no rows: ' + (t or '').strip(),
+      msg and not msg['result']['isError'] and not rows_of(msg))
+# The content loaded above is in the history, which is listed and read
+# beside the playlists; the favourites, never written, are not.
+msg, t, _ = call(383, 'LIST_PLAYLISTS', {})
+check('LIST_PLAYLISTS gives the history after the playlists: %s'
+      % (t or '').split(),
+      t and (t or '').split()[-1] == 'content_history.lpl'
+      and 'e2e.lpl' in t and 'search.lpl' in t
+      and 'content_favorites.lpl' not in t)
+msg, t, _ = call(384, 'GET_PLAYLIST', {'playlist': 'content_history.lpl'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('and GET_PLAYLIST reads it: %s' % [r.get('content') for r in
+                                         sc.get('rows', [])],
+      any(r.get('content') == rom for r in sc.get('rows', [])))
+
+# The volume set outright, a fraction included, and read back.
+msg, t, _ = call(385, 'OPTION', {'action': 'set', 'option': 'volume',
+                                 'value': -6.5})
+check('OPTION set volume takes decibels: ' + (t or '').strip(),
+      msg and not msg['result']['isError'] and '-6.5' in (t or ''))
+msg, t, _ = call(386, 'OPTION', {'action': 'show', 'option': 'volume'})
+check('and OPTION show reads them back: ' + (t or '').strip(),
+      t and '-6.5' in t)
+msg, t, _ = call(387, 'OPTION', {'action': 'set', 'option': 'volume',
+                                 'value': 13})
+check('a volume past 12 is refused: ' + (t or '').strip(),
+      msg and msg['result']['isError'])
+call(388, 'OPTION', {'action': 'set', 'option': 'volume', 'value': 0})
 msg, t, _ = call(273, 'CORE_OPTION', {'action': 'show'})
 check('CORE_OPTION show lists the core\'s options',
       msg and not msg['result']['isError']
@@ -628,6 +691,41 @@ msg, t, _ = call(292, 'STEPS', {'steps': 'run 2; stop becomes 1006 == 6'})
 sc = msg and msg['result'].get('structuredContent') or {}
 check('a stop already true does not end the list: %s' % sc,
       sc.get('done') == 2)
+
+# STATE rewind goes back through the rewind buffer in one request: the
+# core's frame counter, whose low byte is at 1007 after a frame runs,
+# comes back by the frames asked for.
+def byte_1007(i):
+    m, _, _ = call(i, 'READ_CORE_MEMORY', {'address': '1007', 'bytes': 1})
+    b = (m and m['result'].get('structuredContent') or {}).get('bytes')
+    return int(b, 16) if b else None
+msg, t, _ = call(390, 'STATE', {'action': 'rewind', 'seconds': 1})
+check('STATE rewind with rewind off says how to turn it on: '
+      + (t or '').strip(),
+      msg and msg['result']['isError'] and 'OPTION set rewind on' in t)
+msg, t, _ = call(391, 'OPTION', {'action': 'set', 'option': 'rewind',
+                                 'state': 'on'})
+check('OPTION set rewind on turns it on: ' + (t or '').strip(),
+      msg and not msg['result']['isError'] and 'rewind\ton' in (t or ''))
+call(392, 'RUN_FRAMES', {'count': 200})
+f1 = byte_1007(393)
+msg, t, _ = call(394, 'STATE', {'action': 'rewind', 'seconds': 1})
+check('STATE rewind goes back a second: ' + (t or '').strip(),
+      msg and not msg['result']['isError']
+      and (t or '').strip().endswith('1.0 seconds, 60 frames'))
+call(395, 'RUN_FRAMES', {'count': 1})
+f2 = byte_1007(396)
+check('and the core is where it was 60 states back: %s -> %s' % (f1, f2),
+      f1 is not None and f2 is not None and (f1 - f2) % 256 == 59)
+msg, t, _ = call(397, 'STATE', {'action': 'rewind', 'seconds': 3600})
+check('asked for more than it holds, as far as it holds: '
+      + (t or '').strip(),
+      msg and not msg['result']['isError']
+      and ' frames' in (t or '') and '3600.0 seconds' not in (t or ''))
+msg, t, _ = call(398, 'OPTION', {'action': 'set', 'option': 'rewind',
+                                 'state': 'off'})
+check('and off: ' + (t or '').strip(),
+      msg and not msg['result']['isError'] and 'rewind\toff' in (t or ''))
 
 # A core with no memory map: its RAM, as it hands it over - system RAM
 # from 0, save RAM straight after - is what every memory tool reads.
