@@ -34,6 +34,7 @@ extern "C" {
 #include "../../menu/menu_cbs.h"
 #include "../../gfx/video_shader_parse.h"
 #include "../../configuration.h"
+#include "../companion/companion_core.h"
 
 #ifndef CXX_BUILD
 }
@@ -47,12 +48,12 @@ class QKeyEvent;
 class QLabel;
 class QLayout;
 class QPaintEvent;
+class QAction;
 class QResizeEvent;
 class QMoveEvent;
 class QShowEvent;
 class QVBoxLayout;
 class QDoubleSpinBox;
-class QTimer;
 /* Forward decls kept unconditional so that callers holding bare
  * pointers to these (e.g. ui_qt.h's QPointer<ShaderParamsDialog>
  * member) parse cleanly when HAVE_MENU is not defined. The full
@@ -872,21 +873,23 @@ signals:
    void resized(QSize size);
 public slots:
    void reload();
+   void syncOptions();
 private slots:
    void clearLayout();
    void buildLayout();
-   void onSaveGameSpecificOptions();
-   void onSaveFolderSpecificOptions();
    void onCoreOptionComboBoxCurrentIndexChanged(int index);
    void onCoreOptionResetClicked();
-   void onCoreOptionResetAllClicked();
-   void checkForCoreOptionsChanges();
+   void onCategoryToggled(bool on);
+   void onActionsAboutToShow();
+   void onActionTriggered(QAction *action);
 private:
+   void addOptionRow(QFormLayout *form, const companion_option_row_t *row);
    QPointer<QVBoxLayout> m_layout;
    QPointer<QScrollArea> m_scrollArea;
-   QTimer *m_refreshTimer;
-   QString m_optionsSignature;
-   QString m_expandedCategories;
+   QPointer<QLabel> m_optionsFile;
+   QPointer<QLabel> m_overrideFile;
+   QStringList m_expanded;
+   unsigned m_serial;
 protected:
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);
@@ -946,37 +949,20 @@ private slots:
    void onShaderRemoveAllPassesClicked();
    void onShaderRemovePassClicked();
    void onShaderResetParameter(QString parameter);
-   void onShaderLoadPresetClicked();
-   void onShaderLoadPresetPrependClicked();
-   void onShaderLoadPresetAppendClicked();
+   void onShaderLoadPresetTriggered(QAction *action);
    void onShaderAddPassClicked();
-   void onShaderSavePresetAsClicked();
-   void onShaderSaveCurrentPresetClicked();
-   void onShaderSaveCorePresetClicked();
-   void onShaderSaveParentPresetClicked();
-   void onShaderSaveGamePresetClicked();
-   void onShaderSaveGlobalPresetClicked();
-   void onShaderRemoveCorePresetClicked();
-   void onShaderRemoveParentPresetClicked();
-   void onShaderRemoveGamePresetClicked();
-   void onShaderRemoveGlobalPresetClicked();
    void onShaderApplyClicked();
-   void updateRemovePresetButtonsState();
+   void onActionsAboutToShow();
+   void onActionTriggered(QAction *action);
    void clearLayout();
    void buildLayout();
 private:
    QString getFilterLabel(unsigned filter);
    void addShaderParam(struct video_shader_parameter *param, QFormLayout *form);
    void getShaders(struct video_shader **menu_shader, struct video_shader **video_shader);
-   void operateShaderPreset(bool save, const char *path, unsigned action_type);
-   void onShaderLoadPresetMergeClicked(bool prepend);
 
    QPointer<QVBoxLayout> m_layout;
    QPointer<QScrollArea> m_scrollArea;
-   QAction *removeGlobalPresetAction;
-   QAction *removeCorePresetAction;
-   QAction *removeParentPresetAction;
-   QAction *removeGamePresetAction;
 protected:
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);

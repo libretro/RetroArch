@@ -351,6 +351,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
    NSTextField *searchField;
    NSButton *clearButton, *infoButton, *runButton, *stopButton;
    NSWindow *optsWindow;  NSTableView *optsTable;   /* View > Core Options */
+   int actionList;        /* the menu action list a popup shows */
    NSWindow *shpWindow;   NSTableView *shpTable;    /* View > Shader Parameters */
    NSWindow *setWindow;   NSTableView *setTable;    /* View > Options */
    NSWindow *scWindow;    NSTableView *scTable;     /* View > Controller Shortcuts */
@@ -462,10 +463,19 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)applyTheme;
 - (void)optionCycle:(id)sender;
 - (void)optionReset:(id)sender;
-- (void)optionResetAll:(id)sender;
+- (void)optionManage:(id)sender;
+- (void)optionOverrides:(id)sender;
+- (size_t)optionAtRow:(NSInteger)row;
+- (NSString*)pickFile:(const char*)title dir:(const char*)dir save:(BOOL)save;
+- (void)actionsPopup:(enum companion_action_list)which sender:(id)sender
+      extra:(NSMenu*)extra;
+- (void)actionChosen:(id)sender;
+- (void)presetLoadChosen:(id)sender;
+- (void)coreOptionsChanged:(id)unused;
 - (void)showShaderParams:(id)sender;
 - (void)shaderApply:(id)sender;
 - (void)shaderReset:(id)sender;
+- (void)shaderPresets:(id)sender;
 - (void)renamePlaylist:(id)sender;
 - (void)rebuildHiddenMenu;
 - (void)hidePlaylist:(id)sender;
@@ -2779,7 +2789,11 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
             sc_help, sizeof(sc_help));
    }
    else if (tv == optsTable)
-      help = companion_core_option_info(wimp->core, (size_t)row);
+   {
+      companion_option_row_t orow;
+      if (companion_core_option_row(wimp->core, (size_t)row, &orow))
+         help = orow.info;
+   }
    return (help && *help) ? [NSString stringWithUTF8String:help] : nil;
 }
 
@@ -2788,7 +2802,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    if (!wimp)
       return 0;
    if (tv == optsTable)
-      return (NSInteger)companion_core_option_count(wimp->core);
+      return (NSInteger)companion_core_option_rows(wimp->core, NULL);
    if (tv == shpTable)
       return (NSInteger)companion_core_shader_param_count(wimp->core);
    if (tv == setTable)
@@ -2851,23 +2865,36 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    }
    else if (tv == optsTable)
    {
+      /* a category heads the options under it, which are indented */
+      companion_option_row_t orow;
+      if (!companion_core_option_row(wimp->core, (size_t)row, &orow))
+         return @"";
       if ([[col identifier] isEqualToString:@"val"])
-         s = companion_core_option_value_label(wimp->core, (size_t)row,
-               companion_core_option_current(wimp->core, (size_t)row));
+      {
+         if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
+            return @"";
+         s = companion_core_option_value_label(wimp->core, orow.option,
+               companion_core_option_current(wimp->core, orow.option));
+      }
+      else if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
+         return [NSString stringWithFormat:@"[%@]", BOXSTRING(orow.desc)];
+      else if (orow.heading != (size_t)-1)
+         return [NSString stringWithFormat:@"    %@", BOXSTRING(orow.desc)];
       else
-         s = companion_core_option_desc(wimp->core, (size_t)row);
+         s = orow.desc;
    }
    else if (tv == shpTable)
    {
       NSString *cid = [col identifier];
+      float mn = 0, mx = 0, st = 0, ini = 0;
+      companion_core_shader_param_range(wimp->core, (size_t)row, &mn, &mx, &st, &ini);
+      /* an empty range is a heading, with no value */
+      if (mn == mx && ([cid isEqualToString:@"pval"] || [cid isEqualToString:@"range"]))
+         return @"";
       if ([cid isEqualToString:@"pval"])
          return [NSString stringWithFormat:@"%g", (double)companion_core_shader_param_current(wimp->core, (size_t)row)];
       if ([cid isEqualToString:@"range"])
-      {
-         float mn = 0, mx = 0, st = 0, ini = 0;
-         companion_core_shader_param_range(wimp->core, (size_t)row, &mn, &mx, &st, &ini);
          return [NSString stringWithFormat:@"%g .. %g (step %g)", (double)mn, (double)mx, (double)st];
-      }
       s = companion_core_shader_param_desc(wimp->core, (size_t)row);
    }
    else if (tv == setTable)
@@ -4312,8 +4339,11 @@ static const char *cc_thumb_subdir(int t)
          ids:[NSArray arrayWithObjects:@"opt", @"val", nil]
          widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:330.0], [NSNumber numberWithDouble:220.0], nil]
          table:&tv
-         buttons:[NSArray arrayWithObjects:@"Reset", @"Reset All", nil]
-         actions:[NSArray arrayWithObjects:@"optionReset:", @"optionResetAll:", nil]];
+         buttons:[NSArray arrayWithObjects:@"Reset",
+            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST)),
+            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS)), nil]
+         actions:[NSArray arrayWithObjects:@"optionReset:", @"optionManage:",
+            @"optionOverrides:", nil]];
       optsTable = tv;
       [self windowRowRestore:optsWindow row:COMPANION_WINDOW_CORE_OPTIONS];
       [optsWindow setDelegate:(id)self];
@@ -4324,32 +4354,201 @@ static const char *cc_thumb_subdir(int t)
    [optsWindow makeKeyAndOrderFront:nil];
 }
 
+/* The option table row @row shows, or (size_t)-1 */
+- (size_t)optionAtRow:(NSInteger)row
+{
+   companion_option_row_t orow;
+   if (     !wimp || row < 0
+         || !companion_core_option_row(wimp->core, (size_t)row, &orow)
+         || orow.kind != COMPANION_OPTION_ROW_OPTION)
+      return (size_t)-1;
+   return orow.option;
+}
+
 - (void)optionCycle:(id)sender
 {
    NSInteger row = [optsTable clickedRow] >= 0 ? [optsTable clickedRow] : [optsTable selectedRow];
-   size_t nv;
-   if (!wimp || row < 0)
+   size_t nv, opt = [self optionAtRow:row];
+   if (opt == (size_t)-1)
       return;
-   nv = companion_core_option_value_count(wimp->core, (size_t)row);
+   nv = companion_core_option_value_count(wimp->core, opt);
    if (nv)
-      companion_core_option_set(wimp->core, (size_t)row,
-            (companion_core_option_current(wimp->core, (size_t)row) + 1) % nv);
+      companion_core_option_set(wimp->core, opt,
+            (companion_core_option_current(wimp->core, opt) + 1) % nv);
    [optsTable reloadData];
 }
 
 - (void)optionReset:(id)sender
 {
-   NSInteger row = [optsTable selectedRow];
-   if (wimp && row >= 0)
-      companion_core_option_reset(wimp->core, (size_t)row);
+   size_t opt = [self optionAtRow:[optsTable selectedRow]];
+   if (opt != (size_t)-1)
+      companion_core_option_reset(wimp->core, opt);
    [optsTable reloadData];
 }
 
-- (void)optionResetAll:(id)sender
+/* RetroArch says the options changed: one wake for any number */
+- (void)coreOptionsChanged:(id)unused
 {
-   if (wimp)
-      companion_core_option_reset_all(wimp->core);
+   if (!wimp)
+      return;
+   companion_core_option_take_changed(wimp->core);
+   if (optsWindow && [optsWindow isVisible])
+      [optsTable reloadData];
+}
+
+/* An open or save panel in @dir; the chosen path, or nil. The 10.6+
+ * URL API when present, else the 10.4 selectors through objc_msgSend
+ * so a modern SDK does not see the removed declarations. */
+- (NSString*)pickFile:(const char*)title dir:(const char*)dir save:(BOOL)save
+{
+   NSSavePanel *panel = save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
+   NSString *start    = (dir && *dir) ? BOXSTRING(dir) : nil;
+   NSInteger response = 0;
+   id path            = nil;
+   [panel setTitle:BOXSTRING(title)];
+   if (!save)
+   {
+      [(NSOpenPanel*)panel setCanChooseDirectories:NO];
+      [(NSOpenPanel*)panel setCanChooseFiles:YES];
+      [(NSOpenPanel*)panel setAllowsMultipleSelection:NO];
+   }
+   if ([panel respondsToSelector:@selector(URL)])
+   {
+      if (start && [panel respondsToSelector:@selector(setDirectoryURL:)])
+         [panel performSelector:@selector(setDirectoryURL:)
+               withObject:[NSURL fileURLWithPath:start]];
+      response = [panel runModal];
+      if (response == 1)
+         path = [[panel performSelector:@selector(URL)] path];
+   }
+#ifndef GNUSTEP
+   else
+   {
+      response = ((NSInteger (*)(id, SEL, id, id))objc_msgSend)(panel,
+            @selector(runModalForDirectory:file:), start, nil);
+      if (response == 1)
+         path = ((id (*)(id, SEL))objc_msgSend)(panel, @selector(filename));
+   }
+#endif
+   return response == 1 ? path : nil;
+}
+
+/* A menu action list (Manage Core Options, Overrides, presets) as the
+ * menu builds it, popped up at @sender; the in-use file heads it. */
+- (void)actionsPopup:(enum companion_action_list)which sender:(id)sender
+      extra:(NSMenu*)extra
+{
+   size_t i, n;
+   NSMenuItem *item;
+   NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   if (!wimp)
+      return;
+   [menu setAutoenablesItems:NO];
+   if (extra)
+   {
+      item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_QT_LOAD)) action:NULL keyEquivalent:@""];
+      [item setSubmenu:extra];
+      [menu addItem:[NSMenuItem separatorItem]];
+   }
+   actionList = (int)which;
+   n          = companion_core_actions_build(wimp->core, which);
+   for (i = 0; i < n; i++)
+   {
+      char value[NAME_MAX_LENGTH];
+      enum companion_action_kind kind;
+      const char *label = companion_core_action(wimp->core, i, &kind,
+            value, sizeof(value));
+      if (!label)
+         continue;
+      if (kind == COMPANION_ACTION_INFO)
+      {
+         item = [menu addItemWithTitle:[NSString stringWithFormat:@"%@: %@",
+               BOXSTRING(label), BOXSTRING(value)] action:NULL keyEquivalent:@""];
+         [item setEnabled:NO];
+         [menu addItem:[NSMenuItem separatorItem]];
+         continue;
+      }
+      item = [menu addItemWithTitle:kind == COMPANION_ACTION_RUN
+            ? BOXSTRING(label)
+            : [NSString stringWithFormat:@"%@...", BOXSTRING(label)]
+         action:@selector(actionChosen:) keyEquivalent:@""];
+      [item setTarget:self];
+      [item setTag:(NSInteger)i];
+   }
+   [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
+}
+
+- (void)actionChosen:(id)sender
+{
+   NSString *arg = nil;
+   enum companion_action_kind kind;
+   size_t i = (size_t)[sender tag];
+   const char *label;
+   if (!wimp)
+      return;
+   companion_core_actions_build(wimp->core,
+         (enum companion_action_list)actionList);
+   if (!(label = companion_core_action(wimp->core, i, &kind, NULL, 0)))
+      return;
+   if (kind != COMPANION_ACTION_RUN)
+   {
+      char dir[PATH_MAX_LENGTH];
+      companion_core_action_browse(wimp->core, i, dir, sizeof(dir));
+      if (!(arg = [self pickFile:label dir:dir
+                  save:kind == COMPANION_ACTION_NAME]))
+         return;
+      /* a name is saved under the entry's own folder */
+      if (kind == COMPANION_ACTION_NAME)
+         arg = [[arg lastPathComponent] stringByDeletingPathExtension];
+   }
+   companion_core_action_run(wimp->core, i, arg ? [arg UTF8String] : NULL);
    [optsTable reloadData];
+   [shpTable reloadData];
+}
+
+- (void)optionManage:(id)sender
+{
+   [self actionsPopup:COMPANION_ACTIONS_CORE_OPTIONS sender:sender extra:nil];
+}
+
+- (void)optionOverrides:(id)sender
+{
+   [self actionsPopup:COMPANION_ACTIONS_OVERRIDES sender:sender extra:nil];
+}
+
+- (void)presetLoadChosen:(id)sender
+{
+   char dir[PATH_MAX_LENGTH];
+   NSString *path;
+   if (!wimp)
+      return;
+   companion_core_shader_preset_browse(wimp->core, dir, sizeof(dir), NULL, 0);
+   if ((path = [self pickFile:msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET) dir:dir save:NO]))
+      companion_core_shader_preset_load(wimp->core, [path UTF8String],
+            (enum companion_shader_load)[sender tag]);
+   [shpTable reloadData];
+}
+
+- (void)shaderPresets:(id)sender
+{
+   NSMenu *load = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   static const enum msg_hash_enums labels[] = {
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND
+   };
+   NSInteger i;
+   for (i = 0; i < 3; i++)
+   {
+      NSMenuItem *item = [load addItemWithTitle:BOXSTRING(msg_hash_to_str(labels[i]))
+         action:@selector(presetLoadChosen:) keyEquivalent:@""];
+      [item setTarget:self];
+      /* the order of enum companion_shader_load */
+      [item setTag:i];
+   }
+   [self actionsPopup:COMPANION_ACTIONS_SHADER_PRESETS sender:sender extra:load];
 }
 
 - (void)showShaderParams:(id)sender
@@ -4362,8 +4561,9 @@ static const char *cc_thumb_subdir(int t)
          ids:[NSArray arrayWithObjects:@"param", @"pval", @"range", nil]
          widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:280.0], [NSNumber numberWithDouble:90.0], [NSNumber numberWithDouble:200.0], nil]
          table:&tv
-         buttons:[NSArray arrayWithObjects:@"Apply", @"Reset", nil]
-         actions:[NSArray arrayWithObjects:@"shaderApply:", @"shaderReset:", nil]];
+         buttons:[NSArray arrayWithObjects:@"Apply", @"Reset", @"Presets", nil]
+         actions:[NSArray arrayWithObjects:@"shaderApply:", @"shaderReset:",
+            @"shaderPresets:", nil]];
       shpTable = tv;
       [self windowRowRestore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
       [shpWindow setDelegate:(id)self];
@@ -4384,10 +4584,7 @@ static const char *cc_thumb_subdir(int t)
 {
    NSInteger row = [shpTable selectedRow];
    if (wimp && row >= 0)
-   {
       companion_core_shader_param_reset(wimp->core, (size_t)row);
-      companion_core_shader_apply(wimp->core);
-   }
    [shpTable reloadData];
 }
 
@@ -4395,7 +4592,13 @@ static const char *cc_thumb_subdir(int t)
 - (void)tableView:(NSTableView*)tv setObjectValue:(id)obj forTableColumn:(NSTableColumn*)col row:(NSInteger)row
 {
    if (tv == shpTable && wimp && [[col identifier] isEqualToString:@"pval"])
-      companion_core_shader_param_set(wimp->core, (size_t)row, [[obj description] floatValue]);
+   {
+      float mn = 0, mx = 0;
+      if (     companion_core_shader_param_range(wimp->core, (size_t)row,
+                  &mn, &mx, NULL, NULL) && mn != mx)
+         companion_core_shader_param_set(wimp->core, (size_t)row,
+               [[obj description] floatValue]);
+   }
    else if (tv == scTable && wimp && [[col identifier] isEqualToString:@"sctext"])
    {
       /* the rows follow what there is: the empty row moves on */
@@ -4953,6 +5156,15 @@ static void ui_companion_cocoa_wimp_notify_thumbnails(void *data,
       companion_core_notify_thumbnails(w->core, playlist_path);
 }
 
+static void ui_companion_cocoa_wimp_notify_core_options(void *data)
+{
+   ui_companion_cocoa_wimp_t *w = (ui_companion_cocoa_wimp_t*)data;
+   /* any thread: one wake on the main thread for any number of changes */
+   if (w && w->controller && companion_core_option_mark_changed(w->core))
+      [CC_CTRL(w) performSelectorOnMainThread:@selector(coreOptionsChanged:)
+         withObject:nil waitUntilDone:NO];
+}
+
 static void ui_companion_cocoa_wimp_msg_queue_push(void *data,
       const char *msg, unsigned priority, unsigned duration, bool flush)
 {
@@ -4991,7 +5203,7 @@ ui_companion_driver_t ui_companion_wimp_cocoa = {
    ui_companion_cocoa_wimp_notify_refresh,
    ui_companion_cocoa_wimp_notify_thumbnails,
    NULL, /* notify_core_updater_list */
-   NULL, /* notify_core_options */
+   ui_companion_cocoa_wimp_notify_core_options,
    ui_companion_cocoa_wimp_msg_queue_push,
    NULL, /* render_messagebox */
    ui_companion_cocoa_wimp_get_main_window,

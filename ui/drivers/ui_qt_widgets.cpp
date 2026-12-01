@@ -53,12 +53,8 @@
  * hard error, so these must live outside the extern "C" block. */
 #include "../../config.def.h"
 #include "../../command.h"
-#include "../../configuration.h"
 #include "../../driver.h"
 #include "../../core_info.h"
-#include "../../core_option_manager.h"
-#include "../../retroarch.h"
-#include "../../runloop.h"
 #include "../../file_path_special.h"
 #include "../../msg_hash.h"
 #include "../../paths.h"
@@ -544,6 +540,8 @@ void CheckBox::paintEvent(QPaintEvent *event)
 
 CheckableSettingsGroup::CheckableSettingsGroup(rarch_setting_t *setting, QWidget *parent) :
    SettingsGroup(parent)
+   ,m_setting(NULL)
+   ,m_value(NULL)
 {
    if (setting && setting->short_description)
    {
@@ -566,6 +564,8 @@ CheckableSettingsGroup::CheckableSettingsGroup(msg_hash_enums enum_idx, QWidget 
 
 void CheckableSettingsGroup::onClicked(bool checked)
 {
+   if (!m_value)
+      return;
    *m_value = checked;
 
    setting_generic_handle_change(m_setting);
@@ -573,7 +573,7 @@ void CheckableSettingsGroup::onClicked(bool checked)
 
 void CheckableSettingsGroup::paintEvent(QPaintEvent *event)
 {
-   if (*m_value != isChecked())
+   if (m_value && *m_value != isChecked())
    {
       blockSignals(true);
 
@@ -780,6 +780,9 @@ UIntSpinBox::UIntSpinBox(rarch_setting_t *setting, QWidget *parent) :
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->max, INT_MAX));
 
    setSingleStep(setting->step);
+   /* a setting that runs its command on change takes the typed number
+    * once it is finished, not each digit on the way */
+   setKeyboardTracking(!(setting->flags & SD_FLAG_CMD_APPLY_AUTO));
 
    connect(this, SIGNAL(valueChanged(int)), this, SLOT(onValueChanged(int)));
 
@@ -990,6 +993,7 @@ IntSpinBox::IntSpinBox(rarch_setting_t *setting, QWidget *parent) :
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->max, INT_MAX));
 
    setSingleStep(setting->step);
+   setKeyboardTracking(!(setting->flags & SD_FLAG_CMD_APPLY_AUTO));
 
    connect(this, SIGNAL(valueChanged(int)), this, SLOT(onValueChanged(int)));
 
@@ -4616,13 +4620,174 @@ void ControlsDialog::refreshRows()
 #endif
 }
 
+static QString qt_companion_tip(const char *text)
+{
+#ifdef HAVE_MENU
+   return wrapped_tooltip(text);
+#else
+   return QString::fromUtf8(text);
+#endif
+}
+
+/* A menu action list behind a button: filled from the companion each
+ * time it opens, so it shows what the menu would at that moment. */
+static QPushButton *qt_companion_actions_button(QWidget *owner,
+      enum companion_action_list which, const char *text)
+{
+   QPushButton *button = new QPushButton(QString::fromUtf8(text), owner);
+   QMenu *menu         = new QMenu(button);
+   menu->setProperty("actionList", (int)which);
+   button->setMenu(menu);
+   QObject::connect(menu, SIGNAL(aboutToShow()),
+         owner, SLOT(onActionsAboutToShow()));
+   QObject::connect(menu, SIGNAL(triggered(QAction*)),
+         owner, SLOT(onActionTriggered(QAction*)));
+   return button;
+}
+
+static void qt_companion_actions_fill(QMenu *menu)
+{
+   size_t i, n;
+   companion_core_t *core = ui_companion_qt_core();
+   if (!menu)
+      return;
+   menu->clear();
+   n = companion_core_actions_build(core,
+         (enum companion_action_list)menu->property("actionList").toInt());
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      QAction *action;
+      const char *label = companion_core_action(core, i, &kind, NULL, 0);
+      if (!label || kind == COMPANION_ACTION_INFO)
+         continue;
+      action = menu->addAction(kind == COMPANION_ACTION_RUN
+            ? QString::fromUtf8(label)
+            : QString::fromUtf8(label) + QLatin1String("..."));
+      action->setData((uint)i);
+      action->setProperty("label", QByteArray(label));
+   }
+   if (menu->isEmpty())
+      menu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS))
+         ->setEnabled(false);
+}
+
+/* The entry is still the one picked: the list can be built again
+ * while the menu or a file dialog is up */
+static bool qt_companion_action_current(QAction *action,
+      enum companion_action_list which, size_t i,
+      enum companion_action_kind *kind)
+{
+   companion_core_t *core = ui_companion_qt_core();
+   const char *label;
+   companion_core_actions_build(core, which);
+   label = companion_core_action(core, i, kind, NULL, 0);
+   return label && action->property("label").toByteArray() == label;
+}
+
+/* Runs @action, asking for the file or name its entry needs. */
+static bool qt_companion_action_run(QWidget *parent, QAction *action)
+{
+   QString arg;
+   QByteArray argData;
+   enum companion_action_kind kind;
+   companion_core_t *core = ui_companion_qt_core();
+   QMenu *menu            = action ? qobject_cast<QMenu*>(action->parent()) : NULL;
+   enum companion_action_list which;
+   size_t i;
+
+   if (!menu || !action->property("label").isValid())
+      return false;
+   which = (enum companion_action_list)menu->property("actionList").toInt();
+   i     = action->data().toUInt();
+   if (!qt_companion_action_current(action, which, i, &kind))
+      return false;
+
+   if (kind == COMPANION_ACTION_OPEN_FILE)
+   {
+      char dir[PATH_MAX_LENGTH];
+      const char *ext = companion_core_action_browse(core, i, dir, sizeof(dir));
+      arg = QFileDialog::getOpenFileName(parent, action->text(),
+            QString::fromUtf8(dir),
+            QLatin1String("*.") + QLatin1String(ext ? ext : "*"));
+   }
+   else if (kind == COMPANION_ACTION_NAME)
+      arg = QInputDialog::getText(parent, action->text(), action->text());
+
+   if (kind != COMPANION_ACTION_RUN)
+   {
+      if (arg.isEmpty() || !qt_companion_action_current(action, which, i, &kind))
+         return false;
+      argData = arg.toUtf8();
+   }
+   return companion_core_action_run(core, i,
+         argData.isEmpty() ? NULL : argData.constData());
+}
+
+/* "<the list's in-use entry>: <file>" and the list's button */
+static QHBoxLayout *qt_companion_actions_row(QWidget *owner,
+      enum companion_action_list which, const char *text, QLabel **file)
+{
+   size_t i, n;
+   char value[NAME_MAX_LENGTH];
+   companion_core_t *core = ui_companion_qt_core();
+   QHBoxLayout *row       = new QHBoxLayout();
+   *file                  = NULL;
+   n                      = companion_core_actions_build(core, which);
+   if (!n)
+   {
+      delete row;
+      return NULL;
+   }
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      const char *label = companion_core_action(core, i, &kind,
+            value, sizeof(value));
+      if (label && kind == COMPANION_ACTION_INFO)
+      {
+         *file = new QLabel(QString::fromUtf8(value), owner);
+         (*file)->setProperty("actionList", (int)which);
+         row->addWidget(new QLabel(QString::fromUtf8(label)
+                  + QLatin1String(":"), owner));
+         row->addWidget(*file);
+         break;
+      }
+   }
+   row->addStretch(1);
+   row->addWidget(qt_companion_actions_button(owner, which, text));
+   return row;
+}
+
+static void qt_companion_actions_refresh(QLabel *file)
+{
+   size_t i, n;
+   char value[NAME_MAX_LENGTH];
+   companion_core_t *core = ui_companion_qt_core();
+   if (!file)
+      return;
+   n = companion_core_actions_build(core,
+         (enum companion_action_list)file->property("actionList").toInt());
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      if (     companion_core_action(core, i, &kind, value, sizeof(value))
+            && kind == COMPANION_ACTION_INFO)
+      {
+         file->setText(QString::fromUtf8(value));
+         return;
+      }
+   }
+}
+
 CoreOptionsDialog::CoreOptionsDialog(QWidget *parent) :
    QDialog(parent)
    ,m_layout()
    ,m_scrollArea()
-   ,m_refreshTimer(new QTimer(this))
-   ,m_optionsSignature()
-   ,m_expandedCategories()
+   ,m_optionsFile()
+   ,m_overrideFile()
+   ,m_expanded()
+   ,m_serial(0)
 {
    setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS));
    setObjectName("coreOptionsDialog");
@@ -4630,10 +4795,6 @@ CoreOptionsDialog::CoreOptionsDialog(QWidget *parent) :
    resize(720, 480);
 
    QTimer::singleShot(0, this, SLOT(clearLayout()));
-   m_refreshTimer->setInterval(500);
-   connect(m_refreshTimer, SIGNAL(timeout()),
-         this, SLOT(checkForCoreOptionsChanges()));
-   m_refreshTimer->start();
 }
 
 CoreOptionsDialog::~CoreOptionsDialog() { }
@@ -4690,12 +4851,10 @@ void CoreOptionsDialog::clearLayout()
 
    if (m_scrollArea)
    {
-      {
-         QList<QObject*> _children = children();
-         for (int _i = 0; _i < _children.size(); _i++)
-            if (_children[_i] != m_refreshTimer)
-               _children[_i]->deleteLater();
-      }
+      int i;
+      QList<QObject*> children = this->children();
+      for (i = 0; i < children.size(); i++)
+         children[i]->deleteLater();
    }
 
    m_layout = new QVBoxLayout();
@@ -4718,715 +4877,179 @@ void CoreOptionsDialog::reload()
    buildLayout();
 }
 
-void CoreOptionsDialog::onSaveGameSpecificOptions()
+/* RetroArch says the options changed: values move in place, anything
+ * else lays the dialog out again */
+void CoreOptionsDialog::syncOptions()
 {
-#ifdef HAVE_MENU
-   struct menu_state *menu_st = menu_state_get_ptr();
-#endif
-   if (!core_options_create_override(true))
-      QMessageBox::critical(this, msg_hash_to_str(MSG_ERROR), msg_hash_to_str(MSG_ERROR_SAVING_CORE_OPTIONS_FILE));
-#ifdef HAVE_MENU
-   menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                                   |  MENU_ST_FLAG_PREVENT_POPULATE;
-#endif
-}
+   int i;
+   unsigned serial;
+   QList<QComboBox*> combos;
+   companion_core_t *core = ui_companion_qt_core();
 
-void CoreOptionsDialog::onSaveFolderSpecificOptions()
-{
-#ifdef HAVE_MENU
-   struct menu_state *menu_st = menu_state_get_ptr();
-#endif
-   if (!core_options_create_override(false))
-      QMessageBox::critical(this, msg_hash_to_str(MSG_ERROR), msg_hash_to_str(MSG_ERROR_SAVING_CORE_OPTIONS_FILE));
-#ifdef HAVE_MENU
-   menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                                   |  MENU_ST_FLAG_PREVENT_POPULATE;
-#endif
+   if (!isVisible())
+      return;
+   companion_core_option_rows(core, &serial);
+   if (serial != m_serial)
+   {
+      buildLayout();
+      return;
+   }
+   combos = findChildren<QComboBox*>(QLatin1String("coreOptionComboBox"));
+   for (i = 0; i < combos.size(); i++)
+   {
+      int current = (int)companion_core_option_current(core,
+            combos[i]->property("option").toUInt());
+      if (combos[i]->currentIndex() != current)
+      {
+         combos[i]->blockSignals(true);
+         combos[i]->setCurrentIndex(current);
+         combos[i]->blockSignals(false);
+      }
+   }
+   qt_companion_actions_refresh(m_optionsFile);
+   qt_companion_actions_refresh(m_overrideFile);
 }
 
 void CoreOptionsDialog::onCoreOptionComboBoxCurrentIndexChanged(int index)
 {
-   unsigned i, k;
-   QString key, val;
-   runloop_state_t *runloop_st  = runloop_state_get_ptr();
-   QComboBox *combo_box         = qobject_cast<QComboBox*>(sender());
-
-   if (!combo_box)
-      return;
-
-   key = combo_box->itemData(index, Qt::UserRole).toString();
-   val = combo_box->itemText(index);
-
-   if (runloop_st->core_options)
-   {
-      core_option_manager_t *coreopts = NULL;
-
-      retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts);
-
-      if (coreopts)
-      {
-         size_t opts = runloop_st->core_options->size;
-
-         for (i = 0; i < opts; i++)
-         {
-            QString optKey;
-            struct core_option *option = static_cast<struct core_option*>(&coreopts->opts[i]);
-
-            if (!option)
-               continue;
-
-            optKey = option->key;
-
-            if (key == optKey)
-            {
-               for (k = 0; k < option->vals->size; k++)
-               {
-                  QString str = option->vals->elems[k].data;
-
-                  if (!str.isEmpty() && str == val)
-                     core_option_manager_set_val(coreopts, i, k, true);
-               }
-            }
-         }
-      }
-   }
+   QComboBox *combo_box = qobject_cast<QComboBox*>(sender());
+   if (combo_box && index >= 0)
+      companion_core_option_set(ui_companion_qt_core(),
+            combo_box->property("option").toUInt(), (size_t)index);
 }
 
-/* Add a core option using the same row layout for legacy options and
- * options nested inside a v2+ category. */
-static void qt_core_options_add_row(CoreOptionsDialog *dialog,
-      QFormLayout *form, core_option_manager_t *coreopts, size_t index)
+void CoreOptionsDialog::onCoreOptionResetClicked()
 {
-   QString desc               = core_option_manager_get_desc(coreopts, index, false);
-   QString val                = core_option_manager_get_val(coreopts, index);
-   QComboBox *combo_box       = NULL;
-   QLabel *descLabel          = NULL;
-   QHBoxLayout *comboLayout   = NULL;
-   QToolButton *resetButton   = NULL;
-   struct core_option *option = NULL;
-   unsigned k;
-
-   if (desc.isEmpty() || !coreopts->opts)
+   QToolButton *button  = qobject_cast<QToolButton*>(sender());
+   QComboBox *combo_box = button
+      ? button->property("comboBox").value<QComboBox*>() : NULL;
+   if (!combo_box)
       return;
+   companion_core_option_reset(ui_companion_qt_core(),
+         combo_box->property("option").toUInt());
+   syncOptions();
+}
 
-   option = &coreopts->opts[index];
-   if (!option->vals || option->vals->size == 0)
-      return;
+void CoreOptionsDialog::onCategoryToggled(bool on)
+{
+   QString key = sender()->property("categoryKey").toString();
+   m_expanded.removeAll(key);
+   if (on)
+      m_expanded.append(key);
+}
 
-   comboLayout = new QHBoxLayout();
-   descLabel   = new QLabel(desc, dialog);
-   combo_box   = new QComboBox(dialog);
+void CoreOptionsDialog::onActionsAboutToShow()
+{
+   qt_companion_actions_fill(qobject_cast<QMenu*>(sender()));
+}
+
+void CoreOptionsDialog::onActionTriggered(QAction *action)
+{
+   if (qt_companion_action_run(this, action))
+      QTimer::singleShot(0, this, SLOT(reload()));
+}
+
+void CoreOptionsDialog::addOptionRow(QFormLayout *form,
+      const companion_option_row_t *row)
+{
+   size_t v, n;
+   companion_core_t *core   = ui_companion_qt_core();
+   QHBoxLayout *comboLayout = new QHBoxLayout();
+   QLabel *descLabel        = new QLabel(QString::fromUtf8(row->desc), this);
+   QComboBox *combo_box     = new QComboBox(this);
+   QToolButton *resetButton = new QToolButton(this);
+
    combo_box->setObjectName("coreOptionComboBox");
-   resetButton = new QToolButton(dialog);
+   combo_box->setProperty("option", (uint)row->option);
+   n = companion_core_option_value_count(core, row->option);
+   for (v = 0; v < n; v++)
+      combo_box->addItem(QString::fromUtf8(
+               companion_core_option_value_label(core, row->option, v)));
+   combo_box->setCurrentIndex(
+         (int)companion_core_option_current(core, row->option));
+   if (*row->info)
+   {
+      descLabel->setToolTip(qt_companion_tip(row->info));
+      combo_box->setToolTip(descLabel->toolTip());
+   }
+   connect(combo_box, SIGNAL(currentIndexChanged(int)),
+         this, SLOT(onCoreOptionComboBoxCurrentIndexChanged(int)));
+
    resetButton->setObjectName("resetButton");
    resetButton->setDefaultAction(new QAction(
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET), dialog));
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET), this));
    resetButton->setProperty("comboBox", QVariant::fromValue(combo_box));
-
-   QObject::connect(resetButton, SIGNAL(clicked()),
-         dialog, SLOT(onCoreOptionResetClicked()));
-
-   if (option->info && *option->info)
-   {
-      char *new_info;
-      size_t info_len = strlen(option->info);
-
-      if (!(new_info = (char *)malloc(info_len + 1)))
-         return;
-      new_info[0] = '\0';
-      word_wrap(new_info, info_len + 1, option->info, info_len, 50, 100, 0);
-      descLabel->setToolTip(QStringLiteral("<qt><pre>")
-            + QString::fromUtf8(new_info).toHtmlEscaped()
-            + QStringLiteral("</pre></qt>"));
-      combo_box->setToolTip(descLabel->toolTip());
-      free(new_info);
-   }
-
-   for (k = 0; k < option->vals->size; k++)
-      combo_box->addItem(option->vals->elems[k].data,
-            QVariant::fromValue(QString(option->key)));
-
-   combo_box->setCurrentText(val);
-   combo_box->setProperty("default_index",
-         static_cast<unsigned>(option->default_index));
-
-   QObject::connect(combo_box, SIGNAL(currentIndexChanged(int)),
-         dialog, SLOT(onCoreOptionComboBoxCurrentIndexChanged(int)));
+   connect(resetButton, SIGNAL(clicked()),
+         this, SLOT(onCoreOptionResetClicked()));
 
    comboLayout->addWidget(combo_box);
    comboLayout->addWidget(resetButton);
    form->addRow(descLabel, comboLayout);
 }
 
-/* Build a lightweight signature of the live option manager. This lets the
- * Qt companion notice both option-manager replacement and visibility changes
- * without adding hooks to RetroArch's core/runloop code. */
-static QString qt_core_options_signature(void)
-{
-   core_option_manager_t *coreopts = NULL;
-   QString signature;
-   size_t i;
-
-   if (!retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts) || !coreopts)
-      return QStringLiteral("<no-core-options>");
-
-   signature += QString::number((quintptr)coreopts, 16);
-   signature += QLatin1Char('|');
-   signature += QString::number(coreopts->size);
-   signature += QLatin1Char('|');
-   signature += QString::number(coreopts->cats_size);
-
-   for (i = 0; coreopts->opts && i < coreopts->size; i++)
-   {
-      const struct core_option *option = &coreopts->opts[i];
-      unsigned k;
-
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(option->key ? option->key : "");
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(option->desc ? option->desc : "");
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(option->desc_categorized ? option->desc_categorized : "");
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(option->info ? option->info : "");
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(option->category_key ? option->category_key : "");
-      signature += QLatin1Char('|');
-      signature += option->visible ? QLatin1Char('1') : QLatin1Char('0');
-
-      if (option->vals)
-         for (k = 0; k < option->vals->size; k++)
-         {
-            signature += QLatin1Char('|');
-            signature += QString::fromUtf8(option->vals->elems[k].data
-                  ? option->vals->elems[k].data : "");
-            if (option->val_labels && k < option->val_labels->size)
-            {
-               signature += QLatin1Char('|');
-               signature += QString::fromUtf8(option->val_labels->elems[k].data
-                     ? option->val_labels->elems[k].data : "");
-            }
-         }
-   }
-
-   for (i = 0; coreopts->cats && i < coreopts->cats_size; i++)
-   {
-      const struct core_category *category = &coreopts->cats[i];
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(category->key ? category->key : "");
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(category->desc ? category->desc : "");
-      signature += QLatin1Char('|');
-      signature += QString::fromUtf8(category->info ? category->info : "");
-   }
-
-   return signature;
-}
-
-void CoreOptionsDialog::checkForCoreOptionsChanges()
-{
-   QString signature;
-
-   if (!isVisible())
-      return;
-
-   signature = qt_core_options_signature();
-   if (m_optionsSignature.isEmpty())
-   {
-      m_optionsSignature = signature;
-      return;
-   }
-
-   if (signature != m_optionsSignature)
-   {
-      int i;
-      QList<QPushButton*> categoryButtons =
-         findChildren<QPushButton*>(QStringLiteral("coreOptionCategoryButton"));
-
-      m_expandedCategories = QStringLiteral("\n");
-      for (i = 0; i < categoryButtons.size(); i++)
-         if (categoryButtons[i]->isChecked())
-         {
-            m_expandedCategories.append(
-                  categoryButtons[i]->property("categoryKey").toString());
-            m_expandedCategories.append(QStringLiteral("\n"));
-         }
-
-      m_optionsSignature = signature;
-      QTimer::singleShot(0, this, SLOT(reload()));
-   }
-}
-
 void CoreOptionsDialog::buildLayout()
 {
-   unsigned j;
-   QFormLayout *form            = NULL;
-   settings_t *settings         = config_get_ptr();
-   runloop_state_t *runloop_st  = runloop_state_get_ptr();
-   bool has_core_options        = (runloop_st->core_options != NULL);
-   size_t opts                  = (runloop_st->core_options) ? runloop_st->core_options->size : 0;
+   size_t r, n;
+   companion_option_row_t row;
+   QFormLayout *form      = NULL;
+   QFormLayout *catForm   = NULL;
+   QHBoxLayout *header    = NULL;
+   QLabel *file           = NULL;
+   companion_core_t *core = ui_companion_qt_core();
 
    clearLayout();
+   companion_core_option_take_changed(core);
 
-   if (has_core_options)
+   if ((header = qt_companion_actions_row(this, COMPANION_ACTIONS_CORE_OPTIONS,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST),
+               &file)))
+      m_layout->addLayout(header);
+   m_optionsFile = file;
+
+   n = companion_core_option_rows(core, &m_serial);
+   for (r = 0; r < n; r++)
    {
-      core_option_manager_t *coreopts = NULL;
-      uint32_t flags                  = runloop_get_flags();
-      bool game_options_active        = (flags & RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE) != 0;
-      bool folder_options_active      = (flags & RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE) != 0;
-      const char *content_path        = path_get(RARCH_PATH_CONTENT);
-      const char *override_path       = path_get(RARCH_PATH_CORE_OPTIONS);
-
-      retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts);
-
-      /* Active options file and the same management actions as the
-       * internal Quick Menu > Options > Manage Core Options list. */
+      if (!companion_core_option_row(core, r, &row))
+         break;
+      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
       {
-         QHBoxLayout *managementLayout = new QHBoxLayout();
-         QLabel *activeLabel = new QLabel(
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_INFO), this);
-         const char *active_path = (override_path && *override_path)
-            ? override_path : (coreopts ? coreopts->conf_path : NULL);
-         QLabel *activeFile = new QLabel(
-               (active_path && *active_path)
-               ? QString::fromUtf8(path_basename_nocompression(active_path))
-               : QString::fromUtf8(msg_hash_to_str(
-                    MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE)), this);
-         QPushButton *manageButton = new QPushButton(
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST), this);
-         QMenu *manageMenu = new QMenu(manageButton);
-         QAction *action;
+         QPushButton *button = new QPushButton(
+               QString::fromUtf8(row.desc), this);
+         QWidget *members    = new QWidget(this);
+         QVBoxLayout *inner  = new QVBoxLayout(members);
+         QString key         = QString::fromUtf8(row.key);
+         bool open           = m_expanded.contains(key);
 
-         activeFile->setObjectName("activeCoreOptionsFile");
-         manageButton->setMenu(manageMenu);
-
-         if (content_path && *content_path)
-         {
-            if (game_options_active)
-               action = manageMenu->addAction(msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_CORE_OPTIONS_REMOVE));
-            else
-               action = manageMenu->addAction(msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_CORE_OPTIONS_CREATE));
-            action->setToolTip(wrapped_tooltip(msg_hash_to_str(
-                     game_options_active
-                     ? MENU_ENUM_SUBLABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE
-                     : MENU_ENUM_SUBLABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE)));
-            connect(action, &QAction::triggered, this, [this, game_options_active]() {
-               if (game_options_active)
-                  core_options_remove_override(true);
-               else
-                  onSaveGameSpecificOptions();
-               buildLayout();
-            });
-
-            if (folder_options_active || !game_options_active)
-            {
-               bool remove_folder = folder_options_active;
-               action = manageMenu->addAction(msg_hash_to_str(
-                        remove_folder
-                        ? MENU_ENUM_LABEL_VALUE_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE
-                        : MENU_ENUM_LABEL_VALUE_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE));
-               action->setToolTip(wrapped_tooltip(msg_hash_to_str(
-                        remove_folder
-                        ? MENU_ENUM_SUBLABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE
-                        : MENU_ENUM_SUBLABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE)));
-               connect(action, &QAction::triggered, this, [this, remove_folder]() {
-                  if (remove_folder)
-                     core_options_remove_override(false);
-                  else
-                     onSaveFolderSpecificOptions();
-                  buildLayout();
-               });
-            }
-         }
-
-         manageMenu->addSeparator();
-         action = manageMenu->addAction(msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET));
-         action->setToolTip(wrapped_tooltip(msg_hash_to_str(
-                  MENU_ENUM_SUBLABEL_CORE_OPTIONS_RESET)));
-         connect(action, &QAction::triggered, this, [this]() {
-            core_options_reset(NULL);
-            buildLayout();
-         });
-
-         if (settings->bools.quick_menu_show_core_options_flush)
-         {
-            action = manageMenu->addAction(msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH));
-            action->setToolTip(wrapped_tooltip(msg_hash_to_str(
-                     MENU_ENUM_SUBLABEL_CORE_OPTIONS_FLUSH)));
-            connect(action, &QAction::triggered, this, []() {
-               core_options_flush();
-            });
-         }
-
-         managementLayout->addWidget(activeLabel);
-         managementLayout->addWidget(activeFile);
-         managementLayout->addStretch(1);
-         managementLayout->addWidget(manageButton);
-         m_layout->addLayout(managementLayout);
+         button->setCheckable(true);
+         button->setChecked(open);
+         button->setProperty("categoryKey", key);
+         if (*row.info)
+            button->setToolTip(qt_companion_tip(row.info));
+         inner->setContentsMargins(12, 4, 0, 4);
+         catForm = new QFormLayout();
+         inner->addLayout(catForm);
+         members->setVisible(open);
+         connect(button, SIGNAL(toggled(bool)), members, SLOT(setVisible(bool)));
+         connect(button, SIGNAL(toggled(bool)), this, SLOT(onCategoryToggled(bool)));
+         m_layout->addWidget(button);
+         m_layout->addWidget(members);
+         form = NULL;
       }
-
-      form = new QFormLayout();
-
-      if (coreopts)
+      else if (row.heading != (size_t)-1 && catForm)
+         addOptionRow(catForm, &row);
+      else
       {
-         if (coreopts->cats_size > 0 && coreopts->option_map)
+         /* top-level options after a category start a form of their own */
+         if (!form)
          {
-            size_t mapIndex;
-            /* Put uncategorized options first, followed by the category
-             * sections in the manager's menu order. */
-            m_layout->addLayout(form);
-
-            /* Follow the core option manager's nested-list ordering.
-             * Regular top-level options remain in the main form; each
-             * category gets a collapsible section with its own option rows. */
-            for (mapIndex = 0;
-                  mapIndex < nested_list_get_size(coreopts->option_map);
-                  mapIndex++)
-            {
-               nested_list_item_t *item = nested_list_get_item_idx(
-                     coreopts->option_map, mapIndex);
-               const struct core_option *option =
-                  (const struct core_option *)nested_list_item_get_value(item);
-
-               if (option)
-               {
-                  if (core_option_manager_get_visible(coreopts, option->opt_idx))
-                     qt_core_options_add_row(this, form, coreopts, option->opt_idx);
-               }
-               else if (item)
-               {
-                  const char *category_id = nested_list_item_get_id(item);
-                  nested_list_t *category_options =
-                     nested_list_item_get_children(item);
-                  const char *category_desc =
-                     core_option_manager_get_category_desc(coreopts, category_id);
-                  const char *category_info =
-                     core_option_manager_get_category_info(coreopts, category_id);
-                  QPushButton *categoryButton;
-                  QWidget *categoryWidget;
-                  QVBoxLayout *categoryLayout;
-                  QFormLayout *categoryForm;
-                  size_t categoryIndex;
-
-                  if (!category_options
-                        || !core_option_manager_get_category_visible(
-                           coreopts, category_id))
-                     continue;
-
-                  categoryButton = new QPushButton(
-                        QString::fromUtf8(category_desc ? category_desc : category_id),
-                        this);
-                  categoryButton->setCheckable(true);
-                  categoryButton->setObjectName(QStringLiteral("coreOptionCategoryButton"));
-                  categoryButton->setProperty("categoryKey", QString::fromUtf8(category_id));
-                  if (category_info && *category_info)
-                     categoryButton->setToolTip(wrapped_tooltip(category_info));
-
-                  categoryWidget = new QWidget(this);
-                  categoryLayout = new QVBoxLayout(categoryWidget);
-                  categoryLayout->setContentsMargins(12, 4, 0, 4);
-                  categoryForm = new QFormLayout();
-                  categoryLayout->addLayout(categoryForm);
-                  categoryWidget->setVisible(false);
-
-                  for (categoryIndex = 0;
-                        categoryIndex < nested_list_get_size(category_options);
-                        categoryIndex++)
-                  {
-                     nested_list_item_t *optionItem =
-                        nested_list_get_item_idx(category_options, categoryIndex);
-                     const struct core_option *categoryOption =
-                        (const struct core_option *)nested_list_item_get_value(optionItem);
-                     if (categoryOption
-                           && core_option_manager_get_visible(
-                              coreopts, categoryOption->opt_idx))
-                        qt_core_options_add_row(this, categoryForm,
-                              coreopts, categoryOption->opt_idx);
-                  }
-
-                  connect(categoryButton, &QPushButton::toggled,
-                        categoryWidget, &QWidget::setVisible);
-                  if (m_expandedCategories.contains(
-                           QStringLiteral("\n")
-                           + QString::fromUtf8(category_id)
-                           + QStringLiteral("\n")))
-                  {
-                     categoryButton->setChecked(true);
-                     categoryWidget->setVisible(true);
-                  }
-                  m_layout->addWidget(categoryButton);
-                  m_layout->addWidget(categoryWidget);
-               }
-            }
-
-         }
-         else
-         {
-            /* Keep the existing flat layout for v1 options. */
-            for (j = 0; j < opts; j++)
-               qt_core_options_add_row(this, form, coreopts, j);
-
+            form = new QFormLayout();
             m_layout->addLayout(form);
          }
+         addOptionRow(form, &row);
       }
-
-#ifdef HAVE_CONFIGFILE
-      /* Visually separate Core Options from the Overrides section. */
-      {
-         QWidget *separator = new QWidget(this);
-         separator->setFixedHeight(2);
-         separator->setStyleSheet(QStringLiteral("background-color: palette(mid);"));
-         m_layout->addWidget(separator);
-      }
-
-      /* Match the internal Quick Menu > Overrides actions and show the
-       * actual files which participate in the active override stack. */
-      {
-         const char *core_name = runloop_st->system.info.library_name;
-         const char *content_name = path_get(RARCH_PATH_BASENAME);
-         const char *active_override = path_get(RARCH_PATH_CONFIG_OVERRIDE);
-         bool has_content = content_name && *content_name;
-         char config_directory[DIR_MAX_LENGTH];
-         char core_override[PATH_MAX_LENGTH];
-         char content_override[PATH_MAX_LENGTH];
-         char game_override[PATH_MAX_LENGTH];
-         bool has_core_override = false;
-         bool has_content_override = false;
-         bool has_game_override = false;
-
-         config_directory[0] = '\0';
-         core_override[0] = '\0';
-         content_override[0] = '\0';
-         game_override[0] = '\0';
-
-         if (core_name && *core_name)
-         {
-            fill_pathname_application_special(config_directory,
-                  sizeof(config_directory),
-                  APPLICATION_SPECIAL_DIRECTORY_CONFIG);
-            fill_pathname_join_special_ext(core_override,
-                  config_directory, core_name, core_name,
-                  FILE_PATH_CONFIG_EXTENSION, sizeof(core_override));
-            has_core_override = path_is_valid(core_override);
-
-            if (has_content)
-            {
-               char content_dir_name[DIR_MAX_LENGTH];
-               const char *game_name = path_basename_nocompression(content_name);
-               content_dir_name[0] = '\0';
-               fill_pathname_parent_dir_name(content_dir_name,
-                     content_name, sizeof(content_dir_name));
-               fill_pathname_join_special_ext(content_override,
-                     config_directory, core_name, content_dir_name,
-                     FILE_PATH_CONFIG_EXTENSION, sizeof(content_override));
-               fill_pathname_join_special_ext(game_override,
-                     config_directory, core_name, game_name,
-                     FILE_PATH_CONFIG_EXTENSION, sizeof(game_override));
-               has_content_override = path_is_valid(content_override);
-               has_game_override = path_is_valid(game_override);
-            }
-         }
-
-         /* Active override file and management actions. */
-         {
-            QHBoxLayout *overrideHeader = new QHBoxLayout();
-            QLabel *activeLabel = new QLabel(
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_INFO), this);
-            QString activeName = QString::fromUtf8(
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
-            QPushButton *manageButton = new QPushButton(
-                  QStringLiteral("Manage Overrides"), this);
-            QMenu *manageMenu = new QMenu(manageButton);
-            QAction *action;
-
-            if (active_override && *active_override)
-            {
-               QStringList paths = QString::fromUtf8(active_override).split(QLatin1Char('|'));
-               QString lastPath = paths.isEmpty() ? QString() : paths.last();
-               if (!lastPath.isEmpty())
-                  activeName = QFileInfo(lastPath).fileName();
-            }
-
-            manageButton->setMenu(manageMenu);
-            QLabel *activeFile = new QLabel(activeName, this);
-            activeFile->setObjectName("activeOverrideFile");
-
-            action = manageMenu->addAction(msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_LOAD));
-            connect(action, &QAction::triggered, this, [this]() {
-               QString fileName = QFileDialog::getOpenFileName(this,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_LOAD),
-                     QString(), QStringLiteral("Config files (*.cfg);;All files (*)"));
-               if (!fileName.isEmpty())
-               {
-                  config_unload_override();
-                  if (!config_load_override_file(fileName.toUtf8().constData()))
-                     QMessageBox::warning(this, msg_hash_to_str(MSG_ERROR),
-                           QStringLiteral("Unable to load override file."));
-                  buildLayout();
-               }
-            });
-
-            action = manageMenu->addAction(msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_SAVE_AS));
-            connect(action, &QAction::triggered, this, [this]() {
-               bool ok = false;
-               QString name = QInputDialog::getText(this,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_SAVE_AS),
-                     msg_hash_to_str(MSG_INPUT_OVERRIDE_FILENAME),
-                     QLineEdit::Normal, QString(), &ok);
-               if (ok && !name.isEmpty())
-               {
-                  runloop_state_t *state = runloop_state_get_ptr();
-                  int8_t result = config_save_overrides(OVERRIDE_AS,
-                        &state->system, false, name.toUtf8().constData());
-                  if (result != 1)
-                     QMessageBox::warning(this, msg_hash_to_str(MSG_ERROR),
-                           msg_hash_to_str(MSG_OVERRIDES_NOT_SAVED));
-                  buildLayout();
-               }
-            });
-
-            manageMenu->addSeparator();
-            if (settings->bools.quick_menu_show_save_game_overrides && has_content)
-            {
-               action = manageMenu->addAction(msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_GAME));
-               connect(action, &QAction::triggered, this, [this]() {
-                  runloop_state_t *state = runloop_state_get_ptr();
-                  config_save_overrides(OVERRIDE_GAME, &state->system, false, NULL);
-                  buildLayout();
-               });
-               if (has_game_override)
-               {
-                  action = manageMenu->addAction(msg_hash_to_str(
-                           MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME));
-                  connect(action, &QAction::triggered, this, [this]() {
-                     runloop_state_t *state = runloop_state_get_ptr();
-                     config_save_overrides(OVERRIDE_GAME, &state->system, true, NULL);
-                     buildLayout();
-                  });
-               }
-            }
-            if (settings->bools.quick_menu_show_save_content_dir_overrides && has_content)
-            {
-               action = manageMenu->addAction(msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR));
-               connect(action, &QAction::triggered, this, [this]() {
-                  runloop_state_t *state = runloop_state_get_ptr();
-                  config_save_overrides(OVERRIDE_CONTENT_DIR, &state->system, false, NULL);
-                  buildLayout();
-               });
-               if (has_content_override)
-               {
-                  action = manageMenu->addAction(msg_hash_to_str(
-                           MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR));
-                  connect(action, &QAction::triggered, this, [this]() {
-                     runloop_state_t *state = runloop_state_get_ptr();
-                     config_save_overrides(OVERRIDE_CONTENT_DIR, &state->system, true, NULL);
-                     buildLayout();
-                  });
-               }
-            }
-            if (settings->bools.quick_menu_show_save_core_overrides && core_name && *core_name)
-            {
-               action = manageMenu->addAction(msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_SAVE_CURRENT_CONFIG_OVERRIDE_CORE));
-               connect(action, &QAction::triggered, this, [this]() {
-                  runloop_state_t *state = runloop_state_get_ptr();
-                  config_save_overrides(OVERRIDE_CORE, &state->system, false, NULL);
-                  buildLayout();
-               });
-               if (has_core_override)
-               {
-                  action = manageMenu->addAction(msg_hash_to_str(
-                           MENU_ENUM_LABEL_VALUE_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE));
-                  connect(action, &QAction::triggered, this, [this]() {
-                     runloop_state_t *state = runloop_state_get_ptr();
-                     config_save_overrides(OVERRIDE_CORE, &state->system, true, NULL);
-                     buildLayout();
-                  });
-               }
-            }
-
-            manageMenu->addSeparator();
-            action = manageMenu->addAction(msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OVERRIDE_UNLOAD));
-            action->setEnabled(active_override && *active_override);
-            connect(action, &QAction::triggered, this, [this]() {
-               config_unload_override();
-               buildLayout();
-            });
-
-            overrideHeader->addWidget(activeLabel);
-            overrideHeader->addWidget(activeFile);
-            overrideHeader->addStretch(1);
-            overrideHeader->addWidget(manageButton);
-            m_layout->addLayout(overrideHeader);
-         }
-
-         /* Display each existing layer separately, in application order. */
-         struct OverrideDisplayEntry
-         {
-            const char *title;
-            const char *path;
-            bool exists;
-         } entries[] = {
-            { "Core Override", core_override, has_core_override },
-            { "Content Directory Override", content_override, has_content_override },
-            { "Game Override", game_override, has_game_override }
-         };
-         unsigned entryIndex;
-         bool any_override = false;
-         for (entryIndex = 0; entryIndex < sizeof(entries) / sizeof(entries[0]);
-               entryIndex++)
-         {
-            if (entries[entryIndex].exists)
-            {
-               void *file_data = NULL;
-               int64_t file_size = 0;
-               bool file_read = filestream_read_file(entries[entryIndex].path,
-                     &file_data, &file_size) >= 0 && file_data;
-               QLabel *title = new QLabel(QString::fromUtf8(entries[entryIndex].title), this);
-               QScrollArea *contentsArea = new QScrollArea(this);
-               QLabel *contents = new QLabel(contentsArea);
-
-               contents->setTextFormat(Qt::PlainText);
-               contents->setWordWrap(false);
-               contents->setTextInteractionFlags(Qt::TextSelectableByMouse);
-               contents->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-               if (file_read)
-               {
-                  contents->setText(QString::fromUtf8(
-                           static_cast<const char*>(file_data),
-                           file_size > INT_MAX ? INT_MAX : (int)file_size));
-                  free(file_data);
-               }
-               else
-                  contents->setText(QStringLiteral("Unable to read override file."));
-               contentsArea->setWidget(contents);
-               contentsArea->setWidgetResizable(false);
-               contentsArea->setMaximumHeight(150);
-               m_layout->addWidget(title);
-               m_layout->addWidget(contentsArea);
-               any_override = true;
-            }
-         }
-         if (!any_override)
-         {
-            QLabel *noOverrides = new QLabel(
-                  QStringLiteral("No active override files."), this);
-            m_layout->addWidget(noOverrides);
-         }
-      }
-#endif
    }
 
-   if (!opts)
+   if (!n)
    {
       QLabel *noParamsLabel = new QLabel(msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE), this);
@@ -5434,74 +5057,53 @@ void CoreOptionsDialog::buildLayout()
       m_layout->addWidget(noParamsLabel);
    }
 
+   if ((header = qt_companion_actions_row(this, COMPANION_ACTIONS_OVERRIDES,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
+               &file)))
+   {
+      size_t i, len;
+      const char *layer;
+      QFrame *line = new QFrame(this);
+      line->setFrameShape(QFrame::HLine);
+      line->setFrameShadow(QFrame::Sunken);
+      m_layout->addWidget(line);
+      m_layout->addLayout(header);
+      /* each file in effect, in the order applied; a link opens it */
+      for (i = 0; (len = companion_core_override_layer(core, i, &layer)); i++)
+      {
+         QString path = QString::fromUtf8(layer, (int)len);
+         QLabel *file = new QLabel(QLatin1String("<a href=\"")
+               + QUrl::fromLocalFile(path).toString()
+               + QLatin1String("\">") + path + QLatin1String("</a>"), this);
+         file->setTextFormat(Qt::RichText);
+         file->setOpenExternalLinks(true);
+         m_layout->addWidget(file);
+      }
+   }
+
+   m_overrideFile = file;
+
    m_layout->addItem(new QSpacerItem(20, 20,
             QSizePolicy::Minimum, QSizePolicy::Expanding));
 
-   m_optionsSignature = qt_core_options_signature();
    resize(width() + 1, height());
    show();
    resize(width() - 1, height());
 }
 
-void CoreOptionsDialog::onCoreOptionResetClicked()
-{
-   bool ok              = false;
-   QToolButton *button  = qobject_cast<QToolButton*>(sender());
-   QComboBox *combo_box = NULL;
-   int default_index    = 0;
-
-   if (!button)
-      return;
-
-   combo_box = qobject_cast<QComboBox*>(button->property("comboBox").value<QComboBox*>());
-
-   if (!combo_box)
-      return;
-
-   default_index = combo_box->property("default_index").toInt(&ok);
-
-   if (!ok)
-      return;
-
-   if (default_index >= 0 && default_index < combo_box->count())
-      combo_box->setCurrentIndex(default_index);
-}
-
-void CoreOptionsDialog::onCoreOptionResetAllClicked()
-{
-   int i;
-   QList<QComboBox*> combo_boxes = findChildren<QComboBox*>("coreOptionComboBox");
-
-   for (i = 0; i < combo_boxes.count(); i++)
-   {
-      int   default_index  = 0;
-      bool             ok  = false;
-      QComboBox *combo_box = combo_boxes.at(i);
-
-      if (!combo_box)
-         continue;
-
-      default_index        = combo_box->property("default_index").toInt(&ok);
-
-      if (!ok)
-         continue;
-
-      if (default_index >= 0 && default_index < combo_box->count())
-         combo_box->setCurrentIndex(default_index);
-   }
-}
-
 #if defined(HAVE_MENU)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-enum
+/* Parameter @id's index in the menu shader, where the companion edits
+ * it; the live shader is reached from there */
+static int qt_shader_param_index(const QByteArray &id)
 {
-   QT_SHADER_PRESET_CURRENT = 0,
-   QT_SHADER_PRESET_GLOBAL,
-   QT_SHADER_PRESET_CORE,
-   QT_SHADER_PRESET_PARENT,
-   QT_SHADER_PRESET_GAME,
-   QT_SHADER_PRESET_NORMAL
-};
+   unsigned i;
+   struct video_shader *shader = menu_shader_get();
+   for (i = 0; shader && i < shader->num_parameters; i++)
+      if (string_is_equal(shader->parameters[i].id, id.constData()))
+         return (int)i;
+   return -1;
+}
 
 ShaderPass::ShaderPass(struct video_shader_pass *passToCopy) :
    pass(NULL)
@@ -5686,11 +5288,6 @@ void ShaderParamsDialog::getShaders(struct video_shader **menu_shader, struct vi
          *video_shader = NULL;
    }
 
-   if (menu_shader && *menu_shader
-         && ((*menu_shader)->num_parameters > GFX_MAX_PARAMETERS
-            || (*menu_shader)->passes > GFX_MAX_SHADERS))
-      *menu_shader = NULL;
-
    if (video_shader)
    {
       if (!video_shader_driver_get_current_shader(&shader_info))
@@ -5699,8 +5296,7 @@ void ShaderParamsDialog::getShaders(struct video_shader **menu_shader, struct vi
          return;
       }
 
-      if (!shader_info.data || shader_info.data->num_parameters > GFX_MAX_PARAMETERS
-            || shader_info.data->passes > GFX_MAX_SHADERS)
+      if (!shader_info.data || shader_info.data->num_parameters > GFX_MAX_PARAMETERS)
       {
          *video_shader = NULL;
          return;
@@ -5926,226 +5522,25 @@ void ShaderParamsDialog::onShaderPassMoveUpClicked()
    reload();
 }
 
-void ShaderParamsDialog::onShaderLoadPresetClicked()
-{
-   QString path, filter;
-   QByteArray pathArray;
-   gfx_ctx_flags_t flags;
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
-   const char *pathData              = NULL;
-   enum rarch_shader_type type       = RARCH_SHADER_NONE;
-#if !defined(HAVE_MENU)
-   settings_t *settings              = config_get_ptr();
-   const char *shader_preset_dir     = settings->paths.directory_video_shader;
-#else
-   const char *shader_preset_dir     = NULL;
-   menu_driver_get_last_shader_preset_path(&shader_preset_dir, NULL);
-#endif
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (!menu_shader)
-      return;
-
-   filter.append("Shader Preset (");
-
-   flags.flags     = 0;
-   video_context_driver_get_flags(&flags);
-
-   /* NOTE: Maybe we should have a way to get a list
-    * of all shader types instead of hard-coding this? */
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-   {
-      filter.append(QLatin1String(" *"));
-      filter.append(".cgp");
-   }
-
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-   {
-      filter.append(QLatin1String(" *"));
-      filter.append(".glslp");
-   }
-
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-   {
-      filter.append(QLatin1String(" *"));
-      filter.append(".slangp");
-   }
-
-   filter.append(")");
-   path       = QFileDialog::getOpenFileName(
-         this,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
-         shader_preset_dir, filter);
-
-   if (path.isEmpty())
-      return;
-
-   pathArray  = path.toUtf8();
-   pathData   = pathArray.constData();
-   type       = video_shader_parse_type(pathData);
-
-#if defined(HAVE_MENU)
-   /* Cache selected shader parent directory */
-   menu_driver_set_last_shader_preset_path(pathData);
-#endif
-
-   menu_shader_manager_set_preset(menu_shader, type, pathData, true);
-}
-
-void ShaderParamsDialog::onShaderLoadPresetPrependClicked()
-{
-   onShaderLoadPresetMergeClicked(true);
-}
-
-void ShaderParamsDialog::onShaderLoadPresetAppendClicked()
-{
-   onShaderLoadPresetMergeClicked(false);
-}
-
-void ShaderParamsDialog::onShaderLoadPresetMergeClicked(bool prepend)
-{
-   QString path, filter;
-   QByteArray pathArray;
-   gfx_ctx_flags_t flags;
-   struct video_shader *menu_shader = NULL;
-   const char *pathData = NULL;
-#if !defined(HAVE_MENU)
-   settings_t *settings = config_get_ptr();
-   const char *shader_preset_dir = settings->paths.directory_video_shader;
-#else
-   const char *shader_preset_dir = NULL;
-   menu_driver_get_last_shader_preset_path(&shader_preset_dir, NULL);
-#endif
-
-   getShaders(&menu_shader, NULL);
-   if (!menu_shader)
-      return;
-
-   filter.append("Shader Preset (");
-   flags.flags = 0;
-   video_context_driver_get_flags(&flags);
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-      filter.append(QLatin1String(" *.cgp"));
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-      filter.append(QLatin1String(" *.glslp"));
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-      filter.append(QLatin1String(" *.slangp"));
-   filter.append(")");
-
-   path = QFileDialog::getOpenFileName(this,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
-         shader_preset_dir, filter);
-   if (path.isEmpty())
-      return;
-
-   path = QDir::toNativeSeparators(path);
-   pathArray = path.toUtf8();
-   pathData = pathArray.constData();
-#if defined(HAVE_MENU)
-   menu_driver_set_last_shader_preset_path(pathData);
-#endif
-
-   menu_shader_manager_append_preset(menu_shader, pathData, prepend);
-}
-
-void ShaderParamsDialog::onShaderSaveCurrentPresetClicked()
-{
-   operateShaderPreset(true, NULL, QT_SHADER_PRESET_CURRENT);
-}
-
 void ShaderParamsDialog::onShaderResetPass(int pass)
 {
    unsigned i;
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
+   companion_core_t *core      = ui_companion_qt_core();
+   struct video_shader *shader = menu_shader_get();
 
-   getShaders(&menu_shader, &video_shader);
-
-   if (menu_shader)
-   {
-      for (i = 0; i < menu_shader->num_parameters; i++)
-      {
-         struct video_shader_parameter *param = &menu_shader->parameters[i];
-
-         /* if pass < 0, reset all params,
-          * otherwise only reset the selected pass */
-         if (pass >= 0 && param->pass != pass)
-            continue;
-
-         video_shader_param_set(param, param->initial);
-      }
-   }
-
-   if (menu_shader)
-      menu_shader->flags |= SHDR_FLAG_MODIFIED;
-
-   if (video_shader)
-   {
-      for (i = 0; i < video_shader->num_parameters; i++)
-      {
-         struct video_shader_parameter *param = &video_shader->parameters[i];
-
-         /* if pass < 0, reset all params,
-          * otherwise only reset the selected pass */
-         if (pass >= 0 && param->pass != pass)
-            continue;
-
-         video_shader_param_set(param, param->initial);
-      }
-
-      video_shader->flags |= SHDR_FLAG_MODIFIED;
-   }
+   /* pass < 0: every pass */
+   for (i = 0; shader && i < shader->num_parameters; i++)
+      if (pass < 0 || shader->parameters[i].pass == pass)
+         companion_core_shader_param_reset(core, i);
 
    reload();
 }
 
 void ShaderParamsDialog::onShaderResetParameter(QString parameter)
 {
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (menu_shader)
-   {
-      int i;
-      struct video_shader_parameter *param = NULL;
-
-      for (i = 0; i < static_cast<int>(menu_shader->num_parameters); i++)
-      {
-         QString id = menu_shader->parameters[i].id;
-
-         if (id == parameter)
-            param = &menu_shader->parameters[i];
-      }
-
-      if (param)
-         video_shader_param_set(param, param->initial);
-
-      menu_shader->flags |= SHDR_FLAG_MODIFIED;
-   }
-
-   if (video_shader)
-   {
-      int i;
-      struct video_shader_parameter *param = NULL;
-
-      for (i = 0; i < static_cast<int>(video_shader->num_parameters); i++)
-      {
-         QString id = video_shader->parameters[i].id;
-
-         if (id == parameter)
-            param = &video_shader->parameters[i];
-      }
-
-      if (param)
-         video_shader_param_set(param, param->initial);
-
-      video_shader->flags |= SHDR_FLAG_MODIFIED;
-   }
-
+   int idx = qt_shader_param_index(parameter.toUtf8());
+   if (idx >= 0)
+      companion_core_shader_param_reset(ui_companion_qt_core(), (size_t)idx);
    reload();
 }
 
@@ -6235,149 +5630,7 @@ void ShaderParamsDialog::onShaderAddPassClicked()
    command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
 }
 
-void ShaderParamsDialog::onShaderSavePresetAsClicked()
-{
-   QByteArray pathArray;
-   const char *pathData              = NULL;
-   settings_t *settings              = config_get_ptr();
-   const char *path_dir_video_shader = settings->paths.directory_video_shader;
-   QString path                      = QFileDialog::getSaveFileName(this, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_AS), path_dir_video_shader);
-
-   if (path.isEmpty())
-      return;
-
-   pathArray                         = path.toUtf8();
-   pathData                          = pathArray.constData();
-
-   operateShaderPreset(true, pathData, QT_SHADER_PRESET_NORMAL);
-}
-
 /** save or remove shader preset */
-void ShaderParamsDialog::operateShaderPreset(bool save, const char *path, unsigned action_type)
-{
-   bool ret;
-   enum auto_shader_type preset_type;
-   settings_t              *settings = config_get_ptr();
-   const char *path_dir_video_shader = settings->paths.directory_video_shader;
-   const char *path_dir_menu_config  = settings->paths.directory_menu_config;
-
-   switch (action_type)
-   {
-      case QT_SHADER_PRESET_CURRENT:
-         preset_type = SHADER_PRESET_CURRENT;
-         break;
-      case QT_SHADER_PRESET_GLOBAL:
-         preset_type = SHADER_PRESET_GLOBAL;
-         break;
-      case QT_SHADER_PRESET_CORE:
-         preset_type = SHADER_PRESET_CORE;
-         break;
-      case QT_SHADER_PRESET_PARENT:
-         preset_type = SHADER_PRESET_PARENT;
-         break;
-      case QT_SHADER_PRESET_GAME:
-         preset_type = SHADER_PRESET_GAME;
-         break;
-      case QT_SHADER_PRESET_NORMAL:
-         break;
-      default:
-         return;
-   }
-
-   if (save)
-   {
-      if (action_type == QT_SHADER_PRESET_NORMAL)
-         ret = menu_shader_manager_save_preset(
-               menu_shader_get(),
-               path,
-               path_dir_video_shader,
-               path_dir_menu_config,
-               true);
-      else
-         ret = menu_shader_manager_save_auto_preset(
-               menu_shader_get(),
-               preset_type,
-               path_dir_video_shader,
-               path_dir_menu_config,
-               true);
-
-      if (ret)
-      {
-         const char *_msg = msg_hash_to_str(MSG_SHADER_PRESET_SAVED_SUCCESSFULLY);
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-      }
-      else
-      {
-         const char *_msg = msg_hash_to_str(MSG_ERROR_SAVING_SHADER_PRESET);
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-      }
-   }
-   else
-   {
-      if (action_type != QT_SHADER_PRESET_NORMAL &&
-            menu_shader_manager_remove_auto_preset(preset_type,
-               path_dir_video_shader,
-               path_dir_menu_config))
-      {
-         const char *_msg = msg_hash_to_str(MSG_SHADER_PRESET_REMOVED_SUCCESSFULLY);
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-
-#ifdef HAVE_MENU
-         menu_state_get_ptr()->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-#endif
-      }
-      else
-      {
-         const char *_msg = msg_hash_to_str(MSG_ERROR_REMOVING_SHADER_PRESET);
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-      }
-   }
-}
-
-void ShaderParamsDialog::onShaderSaveGlobalPresetClicked()
-{
-   operateShaderPreset(true, NULL, QT_SHADER_PRESET_GLOBAL);
-}
-
-void ShaderParamsDialog::onShaderSaveCorePresetClicked()
-{
-   operateShaderPreset(true, NULL, QT_SHADER_PRESET_CORE);
-}
-
-void ShaderParamsDialog::onShaderSaveParentPresetClicked()
-{
-   operateShaderPreset(true, NULL, QT_SHADER_PRESET_PARENT);
-}
-
-void ShaderParamsDialog::onShaderSaveGamePresetClicked()
-{
-   operateShaderPreset(true, NULL, QT_SHADER_PRESET_GAME);
-}
-
-void ShaderParamsDialog::onShaderRemoveGlobalPresetClicked()
-{
-   operateShaderPreset(false, NULL, QT_SHADER_PRESET_GLOBAL);
-}
-
-void ShaderParamsDialog::onShaderRemoveCorePresetClicked()
-{
-   operateShaderPreset(false, NULL, QT_SHADER_PRESET_CORE);
-}
-
-void ShaderParamsDialog::onShaderRemoveParentPresetClicked()
-{
-   operateShaderPreset(false, NULL, QT_SHADER_PRESET_PARENT);
-}
-
-void ShaderParamsDialog::onShaderRemoveGamePresetClicked()
-{
-   operateShaderPreset(false, NULL, QT_SHADER_PRESET_GAME);
-}
-
 void ShaderParamsDialog::onShaderRemoveAllPassesClicked()
 {
    struct video_shader *menu_shader  = NULL;
@@ -6446,40 +5699,36 @@ void ShaderParamsDialog::onShaderApplyClicked()
    command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
 }
 
-void ShaderParamsDialog::updateRemovePresetButtonsState()
+void ShaderParamsDialog::onShaderLoadPresetTriggered(QAction *action)
 {
-   settings_t      *settings         = config_get_ptr();
-   const char *path_dir_video_shader = settings->paths.directory_video_shader;
-   const char *path_dir_menu_config  = settings->paths.directory_menu_config;
+   QString path;
+   char dir[PATH_MAX_LENGTH];
+   char exts[32];
+   companion_core_t *core = ui_companion_qt_core();
 
-   if (removeGlobalPresetAction)
-      removeGlobalPresetAction->setEnabled(
-            menu_shader_manager_auto_preset_exists(
-               SHADER_PRESET_GLOBAL,
-               path_dir_video_shader,
-               path_dir_menu_config
-               ));
-   if (removeCorePresetAction)
-      removeCorePresetAction->setEnabled(
-            menu_shader_manager_auto_preset_exists(
-               SHADER_PRESET_CORE,
-               path_dir_video_shader,
-               path_dir_menu_config
-               ));
-   if (removeParentPresetAction)
-      removeParentPresetAction->setEnabled(
-            menu_shader_manager_auto_preset_exists(
-               SHADER_PRESET_PARENT,
-               path_dir_video_shader,
-               path_dir_menu_config
-               ));
-   if (removeGamePresetAction)
-      removeGamePresetAction->setEnabled(
-            menu_shader_manager_auto_preset_exists(
-               SHADER_PRESET_GAME,
-               path_dir_video_shader,
-               path_dir_menu_config
-               ));
+   if (!action || !action->data().isValid())
+      return;
+   companion_core_shader_preset_browse(core, dir, sizeof(dir),
+         exts, sizeof(exts));
+   path = QFileDialog::getOpenFileName(this, action->text(),
+         QString::fromUtf8(dir),
+         QString(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET))
+         + QLatin1String(" (*.") + QString::fromUtf8(exts).replace(
+            QLatin1Char(' '), QLatin1String(" *.")) + QLatin1String(")"));
+   if (!path.isEmpty())
+      companion_core_shader_preset_load(core,
+            QDir::toNativeSeparators(path).toUtf8().constData(),
+            (enum companion_shader_load)action->data().toInt());
+}
+
+void ShaderParamsDialog::onActionsAboutToShow()
+{
+   qt_companion_actions_fill(qobject_cast<QMenu*>(sender()));
+}
+
+void ShaderParamsDialog::onActionTriggered(QAction *action)
+{
+   qt_companion_action_run(this, action);
 }
 
 void ShaderParamsDialog::reload()
@@ -6493,18 +5742,17 @@ void ShaderParamsDialog::buildLayout()
    bool hasPasses                           = false;
 #if defined(HAVE_MENU)
    CheckableSettingsGroup *topSettingsGroup = NULL;
+#if defined(HAVE_SLANG)
    CheckableSettingsGroup *simulatedResolutionGroup = NULL;
-   QHBoxLayout *shaderSettingsLayout       = NULL;
+#endif
+   QHBoxLayout *shaderSettingsLayout        = NULL;
 #endif
    QPushButton *loadButton                  = NULL;
    QPushButton *saveButton                  = NULL;
-   QPushButton *removeButton                = NULL;
    QPushButton *removePassButton            = NULL;
    QPushButton *applyButton                 = NULL;
    QHBoxLayout *topButtonLayout             = NULL;
    QMenu *loadMenu                          = NULL;
-   QMenu *saveMenu                          = NULL;
-   QMenu *removeMenu                        = NULL;
    QMenu *removePassMenu                    = NULL;
    struct video_shader *menu_shader         = NULL;
    struct video_shader *video_shader        = NULL;
@@ -6555,58 +5803,47 @@ void ShaderParamsDialog::buildLayout()
 
    clearLayout();
 
-   /* Use the preset manager's source path rather than video_shader.path:
-    * for simple presets the latter can refer to the #reference shader.
-    * Copy the returned path immediately; the getter owns the storage. */
    {
-      const char *preset_path = video_shader_get_current_shader_preset();
-      if (preset_path && *preset_path)
-      {
-         QString presetFile = QFileInfo(QString::fromUtf8(preset_path)).fileName();
+      const char *preset = companion_core_shader_path(ui_companion_qt_core());
+      if (*preset)
          setWindowTitle(QString(msg_hash_to_str(
                   MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_FILE_INFO))
-               + ": " + presetFile);
-      }
+               + QLatin1String(": ")
+               + QString::fromUtf8(path_basename_nocompression(preset)));
       else
          setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS));
    }
 
    loadButton       = new QPushButton(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD), this);
-   saveButton       = new QPushButton(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SAVE), this);
-   removeButton     = new QPushButton(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_REMOVE), this);
+   saveButton       = qt_companion_actions_button(this,
+         COMPANION_ACTIONS_SHADER_PRESETS,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SAVE));
    removePassButton = new QPushButton(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_REMOVE_PASSES), this);
    applyButton      = new QPushButton(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_APPLY), this);
 
    loadMenu         = new QMenu(loadButton);
-
-   loadMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET), this, SLOT(onShaderLoadPresetClicked()));
-   loadMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND), this, SLOT(onShaderLoadPresetPrependClicked()));
-   loadMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND), this, SLOT(onShaderLoadPresetAppendClicked()));
+   {
+      static const enum msg_hash_enums loads[] = {
+         MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET,
+         MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND,
+         MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND
+      };
+      static const enum companion_shader_load modes[] = {
+         COMPANION_SHADER_LOAD,
+         COMPANION_SHADER_PREPEND,
+         COMPANION_SHADER_APPEND
+      };
+      for (i = 0; i < ARRAY_SIZE(loads); i++)
+         loadMenu->addAction(QString(msg_hash_to_str(loads[i]))
+               + QLatin1String("..."))->setData((int)modes[i]);
+   }
+   connect(loadMenu, SIGNAL(triggered(QAction*)),
+         this, SLOT(onShaderLoadPresetTriggered(QAction*)));
    loadMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS), this, SLOT(onShaderAddPassClicked()));
 
    loadButton->setMenu(loadMenu);
 
-   saveMenu         = new QMenu(saveButton);
-   saveMenu->addAction(QString(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_AS)) + "...", this, SLOT(onShaderSavePresetAsClicked()));
-   saveMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CURRENT), this, SLOT(onShaderSaveCurrentPresetClicked()));
-   saveMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GLOBAL), this, SLOT(onShaderSaveGlobalPresetClicked()));
-   saveMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_CORE), this, SLOT(onShaderSaveCorePresetClicked()));
-   saveMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_PARENT), this, SLOT(onShaderSaveParentPresetClicked()));
-   saveMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_SAVE_GAME), this, SLOT(onShaderSaveGamePresetClicked()));
-
-   saveButton->setMenu(saveMenu);
-
-   removeMenu = new QMenu(removeButton);
-   removeGlobalPresetAction = removeMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GLOBAL), this, SLOT(onShaderRemoveGlobalPresetClicked()));
-   removeCorePresetAction   = removeMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_CORE),   this, SLOT(onShaderRemoveCorePresetClicked()));
-   removeParentPresetAction = removeMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_PARENT), this, SLOT(onShaderRemoveParentPresetClicked()));
-   removeGamePresetAction   = removeMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_REMOVE_GAME),   this, SLOT(onShaderRemoveGamePresetClicked()));
-
-   removeButton->setMenu(removeMenu);
-
-   connect(removeMenu, SIGNAL(aboutToShow()), this, SLOT(updateRemovePresetButtonsState()));
-
-   removePassMenu = new QMenu(removeButton);
+   removePassMenu = new QMenu(removePassButton);
 
    /* When there are no passes, at least on first startup, it seems video_shader erroneously shows 1 pass, with an empty source file.
     * So we use menu_shader instead for that.
@@ -6635,68 +5872,22 @@ void ShaderParamsDialog::buildLayout()
    topSettingsGroup->add(MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES);
    topSettingsGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR);
 
+#if defined(HAVE_SLANG)
    simulatedResolutionGroup = new CheckableSettingsGroup(
          MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES);
-   {
-      rarch_setting_t *widthSetting = menu_setting_find_enum(
-            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
-      rarch_setting_t *heightSetting = menu_setting_find_enum(
-            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
-
-      if (widthSetting && heightSetting)
-      {
-         QSpinBox *widthSpinBox = new QSpinBox(simulatedResolutionGroup);
-         QSpinBox *heightSpinBox = new QSpinBox(simulatedResolutionGroup);
-         QPushButton *setButton = new QPushButton(QStringLiteral("Set"),
-               simulatedResolutionGroup);
-         QHBoxLayout *row;
-         row = new QHBoxLayout;
-         QLabel *textLabel;
-         textLabel = new QLabel(form_label(heightSetting));
-
-         widthSpinBox->setRange(
-               qt_setting_bound(widthSetting, SD_FLAG_ENFORCE_MINRANGE,
-                  widthSetting->min, 0),
-               qt_setting_bound(widthSetting, SD_FLAG_ENFORCE_MAXRANGE,
-                  widthSetting->max, INT_MAX));
-         heightSpinBox->setRange(
-               qt_setting_bound(heightSetting, SD_FLAG_ENFORCE_MINRANGE,
-                  heightSetting->min, 0),
-               qt_setting_bound(heightSetting, SD_FLAG_ENFORCE_MAXRANGE,
-                  heightSetting->max, INT_MAX));
-         widthSpinBox->setValue((int)setting_uint_get(widthSetting));
-         heightSpinBox->setValue((int)setting_uint_get(heightSetting));
-         widthSpinBox->setSingleStep(widthSetting->step);
-         heightSpinBox->setSingleStep(heightSetting->step);
-         add_sublabel_and_whats_this(widthSpinBox, widthSetting);
-         add_sublabel_and_whats_this(heightSpinBox, heightSetting);
-
-         simulatedResolutionGroup->addRow(form_label(widthSetting), widthSpinBox);
-         row->addWidget(textLabel);
-         heightSpinBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-         row->addWidget(heightSpinBox);
-         setButton->setMaximumWidth(40);
-         row->addWidget(setButton);
-         simulatedResolutionGroup->addRow(row);
-
-         connect(setButton, &QPushButton::clicked, this,
-               [widthSetting, heightSetting, widthSpinBox, heightSpinBox]()
-         {
-            setting_uint_set(widthSetting, (unsigned)widthSpinBox->value());
-            setting_uint_set(heightSetting, (unsigned)heightSpinBox->value());
-            command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
-         });
-      }
-   }
+   simulatedResolutionGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
+   simulatedResolutionGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+#endif
    shaderSettingsLayout = new QHBoxLayout();
    shaderSettingsLayout->addWidget(topSettingsGroup, 1);
+#if defined(HAVE_SLANG)
    shaderSettingsLayout->addWidget(simulatedResolutionGroup, 1);
+#endif
 #endif
 
    topButtonLayout = new QHBoxLayout();
    topButtonLayout->addWidget(loadButton);
    topButtonLayout->addWidget(saveButton);
-   topButtonLayout->addWidget(removeButton);
    topButtonLayout->addWidget(removePassButton);
    topButtonLayout->addWidget(applyButton);
 
@@ -6913,25 +6104,26 @@ void ShaderParamsDialog::onGroupBoxContextMenuRequested(const QPoint&)
 void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QFormLayout *form)
 {
    QString      desc = param->desc;
-   QString parameter = param->id;
+   QByteArray parameter(param->id);
    QLabel     *label = new QLabel(desc);
 
-   label->setProperty("parameter", parameter);
+   label->setProperty("parameter", QString::fromUtf8(param->id));
 
+   /* an empty range is a section heading (see companion_core.h) */
    if (param->minimum == param->maximum)
    {
-      QWidget *titleWidget = new QWidget(this);
+      QWidget *titleWidget     = new QWidget(this);
       QHBoxLayout *titleLayout = new QHBoxLayout(titleWidget);
-      QWidget *separator = new QWidget(titleWidget);
+      QFrame *line             = new QFrame(titleWidget);
+      QFont bold               = label->font();
 
+      bold.setBold(true);
+      label->setFont(bold);
+      line->setFrameShape(QFrame::HLine);
+      line->setFrameShadow(QFrame::Sunken);
       titleLayout->setContentsMargins(0, 0, 0, 0);
-      titleLayout->setSpacing(6);
-      label->setStyleSheet("font-weight: bold;");
-      label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
       titleLayout->addWidget(label);
-      separator->setStyleSheet("background-color: palette(mid);");
-      separator->setFixedHeight(2);
-      titleLayout->addWidget(separator, 1);
+      titleLayout->addWidget(line, 1);
       form->addRow(titleWidget);
       return;
    }
@@ -7007,329 +6199,80 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
 
 void ShaderParamsDialog::onShaderParamCheckBoxClicked()
 {
-   QVariant paramVariant;
-   QCheckBox *checkBox               = qobject_cast<QCheckBox*>(sender());
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
+   float min, max;
+   companion_core_t *core = ui_companion_qt_core();
+   QCheckBox *checkBox    = qobject_cast<QCheckBox*>(sender());
+   int idx                = checkBox ? qt_shader_param_index(
+         checkBox->property("param").toByteArray()) : -1;
 
-   getShaders(&menu_shader, &video_shader);
-
-   if (!checkBox)
-      return;
-
-   if (menu_shader && menu_shader->passes == 0)
-      return;
-
-   paramVariant = checkBox->property("param");
-
-   if (paramVariant.isValid())
-   {
-      QString parameter = paramVariant.toString();
-
-      if (menu_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(menu_shader->num_parameters); i++)
-         {
-            QString id = menu_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &menu_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            video_shader_param_set(param, (checkBox->isChecked() ? param->maximum : param->minimum));
-            menu_shader->flags |= SHDR_FLAG_MODIFIED;
-         }
-      }
-
-      if (video_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(video_shader->num_parameters); i++)
-         {
-            QString id = video_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &video_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            video_shader_param_set(param, (checkBox->isChecked() ? param->maximum : param->minimum));
-            video_shader->flags |= SHDR_FLAG_MODIFIED;
-         }
-
-      }
-   }
+   if (idx >= 0 && companion_core_shader_param_range(core, (size_t)idx,
+            &min, &max, NULL, NULL))
+      companion_core_shader_param_set(core, (size_t)idx,
+            checkBox->isChecked() ? max : min);
 }
 
 void ShaderParamsDialog::onShaderParamSliderValueChanged(int)
 {
-   QVariant spinBoxVariant;
-   QVariant paramVariant;
-   QSlider *slider = qobject_cast<QSlider*>(sender());
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
-   double                   newValue = 0.0;
+   float min, max, step;
+   double value;
+   companion_core_t *core = ui_companion_qt_core();
+   QSlider *slider        = qobject_cast<QSlider*>(sender());
+   int idx                = slider ? qt_shader_param_index(
+         slider->property("param").toByteArray()) : -1;
+   QSpinBox *spinBox;
+   QDoubleSpinBox *doubleSpinBox;
 
-   getShaders(&menu_shader, &video_shader);
-
-   if (!slider)
+   if (idx < 0 || !companion_core_shader_param_range(core, (size_t)idx,
+            &min, &max, &step, NULL))
       return;
+   value = lerp(0, 100, min, max, slider->value());
+   if (step > 0.0f)
+      value = round(value / step) * step;
+   companion_core_shader_param_set(core, (size_t)idx, (float)value);
+   value = companion_core_shader_param_current(core, (size_t)idx);
 
-   spinBoxVariant = slider->property("spinBox");
-   paramVariant   = slider->property("param");
-
-   if (paramVariant.isValid())
+   if ((spinBox = slider->property("spinBox").value<QSpinBox*>()))
    {
-      QString parameter = paramVariant.toString();
-
-      if (menu_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(menu_shader->num_parameters); i++)
-         {
-            QString id = menu_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &menu_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            newValue = lerp(0, 100, param->minimum, param->maximum, slider->value());
-            if (param->step > 0.0f)
-               newValue = round(newValue / param->step) * param->step;
-            video_shader_param_set(param, newValue);
-            menu_shader->flags |= SHDR_FLAG_MODIFIED;
-         }
-      }
-
-      if (video_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(video_shader->num_parameters); i++)
-         {
-            QString id = video_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &video_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            newValue = lerp(0, 100, param->minimum, param->maximum, slider->value());
-            if (param->step > 0.0f)
-               newValue = round(newValue / param->step) * param->step;
-            video_shader_param_set(param, newValue);
-         }
-
-         video_shader->flags |= SHDR_FLAG_MODIFIED;
-      }
-
-   }
-
-   if (spinBoxVariant.isValid())
-   {
-      QSpinBox *spinBox = spinBoxVariant.value<QSpinBox*>();
-
-      if (!spinBox)
-         return;
-
       spinBox->blockSignals(true);
-      spinBox->setValue(newValue);
+      spinBox->setValue((int)value);
       spinBox->blockSignals(false);
    }
-   else
+   else if ((doubleSpinBox = slider->property("doubleSpinBox").value<QDoubleSpinBox*>()))
    {
-      QVariant doubleSpinBoxVariant = slider->property("doubleSpinBox");
-      QDoubleSpinBox *doubleSpinBox = doubleSpinBoxVariant.value<QDoubleSpinBox*>();
-
-      if (!doubleSpinBox)
-         return;
-
       doubleSpinBox->blockSignals(true);
-      doubleSpinBox->setValue(newValue);
+      doubleSpinBox->setValue(value);
       doubleSpinBox->blockSignals(false);
    }
 }
 
+/* A spin box's value to its parameter, and the slider beside it */
+static void qt_shader_param_from_spin(QWidget *spin, double value)
+{
+   float min, max;
+   companion_core_t *core = ui_companion_qt_core();
+   QSlider *slider        = spin
+      ? spin->property("slider").value<QSlider*>() : NULL;
+   int idx                = slider ? qt_shader_param_index(
+         slider->property("param").toByteArray()) : -1;
+
+   if (idx < 0 || !companion_core_shader_param_range(core, (size_t)idx,
+            &min, &max, NULL, NULL))
+      return;
+   companion_core_shader_param_set(core, (size_t)idx, (float)value);
+   slider->blockSignals(true);
+   slider->setValue((int)lerp(min, max, 0, 100,
+            companion_core_shader_param_current(core, (size_t)idx)));
+   slider->blockSignals(false);
+}
+
 void ShaderParamsDialog::onShaderParamSpinBoxValueChanged(int value)
 {
-   QVariant sliderVariant;
-   QVariant paramVariant;
-   QSpinBox                 *spinBox = qobject_cast<QSpinBox*>(sender());
-   QSlider                   *slider = NULL;
-   struct video_shader  *menu_shader = NULL;
-   struct video_shader *video_shader = NULL;
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (!spinBox)
-      return;
-
-   sliderVariant = spinBox->property("slider");
-
-   if (!sliderVariant.isValid())
-      return;
-
-   slider = sliderVariant.value<QSlider*>();
-
-   if (!slider)
-      return;
-
-   paramVariant = slider->property("param");
-
-   if (paramVariant.isValid())
-   {
-      QString parameter = paramVariant.toString();
-      double   newValue = 0.0;
-
-      if (menu_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(menu_shader->num_parameters); i++)
-         {
-            QString id = menu_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &menu_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            video_shader_param_set(param, value);
-            menu_shader->flags |= SHDR_FLAG_MODIFIED;
-            newValue       = lerp(
-                  param->minimum, param->maximum, 0, 100, video_shader_param_get(param));
-            slider->blockSignals(true);
-            slider->setValue(newValue);
-            slider->blockSignals(false);
-         }
-      }
-
-      if (video_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(video_shader->num_parameters); i++)
-         {
-            QString id = video_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &video_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            video_shader_param_set(param, value);
-            newValue       = lerp(
-                  param->minimum, param->maximum, 0, 100, video_shader_param_get(param));
-            slider->blockSignals(true);
-            slider->setValue(newValue);
-            slider->blockSignals(false);
-         }
-
-         video_shader->flags |= SHDR_FLAG_MODIFIED;
-      }
-   }
+   qt_shader_param_from_spin(qobject_cast<QWidget*>(sender()), value);
 }
 
 void ShaderParamsDialog::onShaderParamDoubleSpinBoxValueChanged(double value)
 {
-   QVariant sliderVariant;
-   QVariant paramVariant;
-   QSlider                   *slider = NULL;
-   QDoubleSpinBox     *doubleSpinBox = qobject_cast<QDoubleSpinBox*>(sender());
-   struct video_shader  *menu_shader = NULL;
-   struct video_shader *video_shader = NULL;
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (!doubleSpinBox)
-      return;
-
-   sliderVariant = doubleSpinBox->property("slider");
-
-   if (!sliderVariant.isValid())
-      return;
-
-   slider = sliderVariant.value<QSlider*>();
-
-   if (!slider)
-      return;
-
-   paramVariant = slider->property("param");
-
-   if (paramVariant.isValid())
-   {
-      QString parameter = paramVariant.toString();
-      double newValue   = 0.0;
-
-      if (menu_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(menu_shader->num_parameters); i++)
-         {
-            QString id = menu_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &menu_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            video_shader_param_set(param, value);
-            menu_shader->flags |= SHDR_FLAG_MODIFIED;
-            newValue       = lerp(
-                  param->minimum, param->maximum, 0, 100, video_shader_param_get(param));
-            slider->blockSignals(true);
-            slider->setValue(newValue);
-            slider->blockSignals(false);
-         }
-      }
-
-      if (video_shader)
-      {
-         int i;
-         struct video_shader_parameter *param = NULL;
-
-         for (i = 0; i < static_cast<int>(video_shader->num_parameters); i++)
-         {
-            QString id = video_shader->parameters[i].id;
-
-            if (id == parameter)
-               param = &video_shader->parameters[i];
-         }
-
-         if (param)
-         {
-            video_shader_param_set(param, value);
-            newValue       = lerp(
-                  param->minimum, param->maximum, 0, 100, video_shader_param_get(param));
-            slider->blockSignals(true);
-            slider->setValue(newValue);
-            slider->blockSignals(false);
-         }
-
-         video_shader->flags |= SHDR_FLAG_MODIFIED;
-      }
-   }
+   qt_shader_param_from_spin(qobject_cast<QWidget*>(sender()), value);
 }
 #endif
 #endif

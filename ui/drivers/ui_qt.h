@@ -619,6 +619,7 @@ public slots:
    void onGotReloadPlaylists();
    void onGotReloadShaderParams();
    void onGotReloadCoreOptions();
+   void onCoreOptionsChanged();
    void showWelcomeScreen();
    /* Write the window's persistent state (geometry, last tab, view and
     * thumbnail type, zoom) into settings_t. Called from closeEvent and

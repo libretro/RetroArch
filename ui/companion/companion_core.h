@@ -573,14 +573,34 @@ bool        companion_core_shortcut_set(companion_core_t *core, size_t i,
 const char *companion_core_shortcut_help(companion_core_t *core, bool macro,
       char *s, size_t len);
 
-/* --- Core Options (Qt's Core Options dialog) ---------------------------
- * The running core's options as a flat table: one row per visible
- * option with a description, its possible values (labels) and the
- * current one. Indices are into that table for this snapshot; refresh
- * after a core change. Nothing is toolkit-specific. */
-size_t      companion_core_option_count(companion_core_t *core);
-const char *companion_core_option_desc(companion_core_t *core, size_t i);
-const char *companion_core_option_info(companion_core_t *core, size_t i);
+/* --- Core Options (the Core Options windows) ---------------------------
+ * The running core's visible options in the menu's order: a category
+ * is a heading row followed by its options. Row strings are borrowed
+ * from the option manager, valid while the serial
+ * companion_core_option_rows() gives stays the same; a row asked for
+ * after the layout moved on is refused. Value indices are per option,
+ * as companion_core_option_set() takes them. */
+enum companion_option_row_kind
+{
+   COMPANION_OPTION_ROW_OPTION = 0,
+   COMPANION_OPTION_ROW_CATEGORY
+};
+
+typedef struct companion_option_row
+{
+   const char *desc;
+   const char *info;    /* "" when none */
+   const char *key;     /* the option's or the category's */
+   size_t option;       /* option index, OPTION rows */
+   size_t heading;      /* row of its category, (size_t)-1 at the top */
+   enum companion_option_row_kind kind;
+} companion_option_row_t;
+
+/* Lays the rows out again when the options changed; *@serial (may be
+ * NULL) names this layout. */
+size_t      companion_core_option_rows(companion_core_t *core, unsigned *serial);
+bool        companion_core_option_row(companion_core_t *core, size_t r,
+      companion_option_row_t *row);
 size_t      companion_core_option_value_count(companion_core_t *core, size_t i);
 const char *companion_core_option_value_label(companion_core_t *core, size_t i, size_t v);
 size_t      companion_core_option_current(companion_core_t *core, size_t i);   /* value index */
@@ -588,11 +608,62 @@ size_t      companion_core_option_current(companion_core_t *core, size_t i);   /
  * the menu does); reset to its default. */
 void        companion_core_option_set(companion_core_t *core, size_t i, size_t v);
 void        companion_core_option_reset(companion_core_t *core, size_t i);
-void        companion_core_option_reset_all(companion_core_t *core);
+/* ui_companion_driver_notify_core_options() glue, from any thread:
+ * true when this is the first mark since the last take, so the
+ * frontend posts itself one wake for any number of changes. */
+bool        companion_core_option_mark_changed(companion_core_t *core);
+/* On the UI thread, in that wake, before reading the rows again. */
+void        companion_core_option_take_changed(companion_core_t *core);
 
-/* --- Shader parameters (Qt's Shader Parameters dialog) -----------------
- * The menu shader's parameters: description, range, step, current.
- * Edits apply through CMD_EVENT_SHADERS_APPLY_CHANGES. */
+/* --- Menu action lists ---------------------------------------------------
+ * Manage Core Options, the Overrides list and the shader preset
+ * manager, built as the menu builds them: the same entries show under
+ * the same conditions and run the menu's own actions. Settings rows
+ * the lists carry are left out. Labels are borrowed from the built
+ * list until the next build. */
+enum companion_action_list
+{
+   COMPANION_ACTIONS_CORE_OPTIONS = 0,
+   COMPANION_ACTIONS_OVERRIDES,
+   COMPANION_ACTIONS_SHADER_PRESETS
+};
+
+enum companion_action_kind
+{
+   COMPANION_ACTION_RUN = 0,
+   COMPANION_ACTION_INFO,       /* no action: the file in use */
+   COMPANION_ACTION_OPEN_FILE,  /* runs with a file the user picks */
+   COMPANION_ACTION_NAME        /* runs with a name the user types */
+};
+
+size_t      companion_core_actions_build(companion_core_t *core,
+      enum companion_action_list which);
+/* Entry @i's label and kind. An INFO entry's value goes to @s (when
+ * given); otherwise @s gets the entry's help text. */
+const char *companion_core_action(companion_core_t *core, size_t i,
+      enum companion_action_kind *kind, char *s, size_t len);
+/* For OPEN_FILE: the folder to start in; returns the file extension
+ * to pick, without the dot. */
+const char *companion_core_action_browse(companion_core_t *core, size_t i,
+      char *dir, size_t len);
+/* Runs entry @i, with the picked file or typed name as @arg. The list
+ * may no longer apply afterwards: build it again. */
+bool        companion_core_action_run(companion_core_t *core, size_t i,
+      const char *arg);
+
+/* Override file @i of those in effect, in the order they were applied:
+ * *@s points into RetroArch's own record of them (valid until the
+ * next override load or unload) and the length is returned; 0 past the
+ * last. */
+size_t      companion_core_override_layer(companion_core_t *core, size_t i,
+      const char **s);
+
+/* --- Shader parameters (the Shader Parameters windows) -----------------
+ * The menu shader's parameters: description, range, step, current. A
+ * parameter with an empty range (min == max) is a section heading:
+ * presets name a group of parameters with one; it has no value to
+ * show. A value set or reset takes effect at once, as the menu's do;
+ * apply (CMD_EVENT_SHADERS_APPLY_CHANGES) is for changes to passes. */
 size_t      companion_core_shader_param_count(companion_core_t *core);
 const char *companion_core_shader_param_desc(companion_core_t *core, size_t i);
 bool        companion_core_shader_param_range(companion_core_t *core, size_t i,
@@ -600,9 +671,24 @@ bool        companion_core_shader_param_range(companion_core_t *core, size_t i,
 float       companion_core_shader_param_current(companion_core_t *core, size_t i);
 void        companion_core_shader_param_set(companion_core_t *core, size_t i, float v);
 void        companion_core_shader_param_reset(companion_core_t *core, size_t i);
-/* The shader preset's own path ("" when none), for the dialog's title. */
+/* The preset in effect ("" when none), as the menu names it. */
 const char *companion_core_shader_path(companion_core_t *core);
 void        companion_core_shader_apply(companion_core_t *core);
+
+enum companion_shader_load
+{
+   COMPANION_SHADER_LOAD = 0,
+   COMPANION_SHADER_PREPEND,  /* the preset's passes before the ones in use */
+   COMPANION_SHADER_APPEND    /* and after */
+};
+
+/* The folder to pick a preset in (the last one used, as the menu
+ * keeps it) and the extensions the video driver takes, space
+ * separated without dots. */
+void        companion_core_shader_preset_browse(companion_core_t *core,
+      char *dir, size_t dir_len, char *exts, size_t exts_len);
+bool        companion_core_shader_preset_load(companion_core_t *core,
+      const char *path, enum companion_shader_load mode);
 
 /* Replace entry @index of playlist file @path with @entry and write. */
 bool companion_core_playlist_update_entry(companion_core_t *core,

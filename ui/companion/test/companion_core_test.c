@@ -62,6 +62,8 @@
 #include "../../../runloop.h"
 #include "../../../core_option_manager.h"
 #include "../../../gfx/gfx_thumbnail_results.h"
+#include "../../../gfx/video_shader_parse.h"
+#include "../../../paths.h"
 #include "../companion_core.h"
 
 extern char stub_match_push_path[];
@@ -1427,9 +1429,13 @@ static void test_options_and_shader_params(void)
    test_runloop.core_options = core_option_manager_new(cfg, NULL, &v2, false);
    CHECK(test_runloop.core_options != NULL, "option manager built");
 
-   CHECK(companion_core_option_count(c) == 2, "2 options (got %u)", (unsigned)companion_core_option_count(c));
-   CHECK(string_is_equal(companion_core_option_desc(c, 0), "Speed"), "desc (got %s)", companion_core_option_desc(c, 0));
-   CHECK(string_is_equal(companion_core_option_info(c, 0), "How fast"), "info");
+   {
+      companion_option_row_t row;
+      CHECK(companion_core_option_rows(c, NULL) == 2, "2 option rows");
+      CHECK(companion_core_option_row(c, 0, &row) && row.option == 0
+            && string_is_equal(row.desc, "Speed"), "desc (got %s)", row.desc);
+      CHECK(string_is_equal(row.info, "How fast"), "info");
+   }
    CHECK(companion_core_option_value_count(c, 0) == 2, "2 values");
    CHECK(string_is_equal(companion_core_option_value_label(c, 0, 1), "Fast"), "value label (got %s)", companion_core_option_value_label(c, 0, 1));
    CHECK(string_is_equal(companion_core_option_value_label(c, 1, 1), "mono"), "no label: the value (got %s)", companion_core_option_value_label(c, 1, 1));
@@ -1441,8 +1447,8 @@ static void test_options_and_shader_params(void)
    companion_core_option_set(c, 0, 5);
    CHECK(companion_core_option_current(c, 0) == 1, "out-of-range value ignored");
    companion_core_option_set(c, 1, 1);
-   companion_core_option_reset_all(c);
-   CHECK(companion_core_option_current(c, 1) == 0, "reset all");
+   companion_core_option_reset(c, 1);
+   CHECK(companion_core_option_current(c, 1) == 0, "reset the other");
 
    CHECK(companion_core_shader_param_count(c) == 2, "2 shader params");
    CHECK(string_is_equal(companion_core_shader_param_desc(c, 0), "Scanline strength"), "param desc");
@@ -1454,7 +1460,9 @@ static void test_options_and_shader_params(void)
    CHECK(companion_core_shader_param_current(c, 0) == 1.0f, "clamped to max");
    companion_core_shader_param_reset(c, 0);
    CHECK(companion_core_shader_param_current(c, 0) == 0.5f, "reset to initial");
-   CHECK(string_is_equal(companion_core_shader_path(c), "/shaders/crt.slangp"), "shader path");
+   CHECK(string_is_equal(companion_core_shader_path(c), "/shaders/crt.slangp"),
+         "shader path: the preset, not the simple preset's pass (got %s)",
+         companion_core_shader_path(c));
    {
       extern int stub_calls_shader_apply;
       int before = stub_calls_shader_apply;
@@ -1463,6 +1471,215 @@ static void test_options_and_shader_params(void)
    }
    core_option_manager_free(test_runloop.core_options);
    test_runloop.core_options = NULL;
+   companion_core_free(c);
+}
+
+/* Option rows as the menu lists them: categories as headings over
+ * their options, hidden options and emptied categories left out, a
+ * layout named by the manager's serial that moves on with visibility
+ * and refuses rows read across a manager change. */
+static void test_option_rows(void)
+{
+   companion_core_t *c = make_core();
+   static struct retro_core_option_v2_category cats[3];
+   static struct retro_core_option_v2_definition defs[5];
+   struct retro_core_options_v2 v2;
+   companion_option_row_t row;
+   unsigned serial, serial2;
+   char cfg[512];
+   size_t n;
+   memset(cats, 0, sizeof(cats));
+   memset(defs, 0, sizeof(defs));
+   cats[0].key = "video"; cats[0].desc = "Video"; cats[0].info = "Picture";
+   cats[1].key = "audio"; cats[1].desc = "Audio";
+   defs[0].key = "t_speed"; defs[0].desc = "Speed";
+   defs[1].key = "t_vid_a"; defs[1].desc = "Video A"; defs[1].desc_categorized = "A";
+   defs[1].category_key = "video";
+   defs[2].key = "t_vid_b"; defs[2].desc = "Video B"; defs[2].category_key = "video";
+   defs[3].key = "t_aud";   defs[3].desc = "Audio X"; defs[3].category_key = "audio";
+   for (n = 0; n < 4; n++)
+   {
+      defs[n].values[0].value = "off";
+      defs[n].values[1].value = "on";
+      defs[n].default_value   = "off";
+   }
+   v2.categories  = cats;
+   v2.definitions = defs;
+   fixture(cfg, sizeof(cfg), "core_rows.opt");
+   test_runloop.core_options = core_option_manager_new(cfg, NULL, &v2, true);
+   CHECK(test_runloop.core_options != NULL, "categorised manager built");
+
+   n = companion_core_option_rows(c, &serial);
+   CHECK(n == 6, "speed, video + 2, audio + 1 (got %u)", (unsigned)n);
+   CHECK(companion_core_option_row(c, 0, &row)
+         && row.kind == COMPANION_OPTION_ROW_OPTION
+         && row.heading == (size_t)-1 && string_is_equal(row.key, "t_speed"),
+         "top-level option first");
+   CHECK(companion_core_option_row(c, 1, &row)
+         && row.kind == COMPANION_OPTION_ROW_CATEGORY
+         && string_is_equal(row.desc, "Video")
+         && string_is_equal(row.info, "Picture"),
+         "video heading (got %s)", row.desc);
+   CHECK(companion_core_option_row(c, 2, &row) && row.heading == 1
+         && string_is_equal(row.desc, "A"),
+         "under its heading, with its categorised name (got %s)", row.desc);
+   CHECK(companion_core_option_row(c, 5, &row) && row.heading == 4
+         && string_is_equal(row.key, "t_aud"), "audio option under row 4");
+
+   CHECK(core_option_manager_set_display(test_runloop.core_options,
+            "t_vid_b", false), "hiding is a change");
+   CHECK(!core_option_manager_set_display(test_runloop.core_options,
+            "t_vid_b", false), "hiding again is not");
+   CHECK(!companion_core_option_row(c, 0, &row),
+         "a row of the old layout is refused once visibility moved");
+   n = companion_core_option_rows(c, &serial2);
+   CHECK(n == 5 && serial2 != serial, "hidden option gone, new layout (%u rows)", (unsigned)n);
+   core_option_manager_set_display(test_runloop.core_options, "t_aud", false);
+   n = companion_core_option_rows(c, NULL);
+   CHECK(n == 3, "emptied category not listed (got %u)", (unsigned)n);
+
+   companion_core_option_rows(c, &serial);
+   core_option_manager_free(test_runloop.core_options);
+   test_runloop.core_options = core_option_manager_new(cfg, NULL, &v2, true);
+   CHECK(!companion_core_option_row(c, 0, &row),
+         "no row read across a manager change");
+   companion_core_option_rows(c, &serial2);
+   CHECK(serial2 != serial, "a new manager is a new layout");
+   core_option_manager_free(test_runloop.core_options);
+   test_runloop.core_options = NULL;
+   CHECK(companion_core_option_rows(c, NULL) == 0, "no core, no rows");
+
+   CHECK(companion_core_option_mark_changed(c), "first mark posts a wake");
+   CHECK(!companion_core_option_mark_changed(c), "later marks ride on it");
+   companion_core_option_take_changed(c);
+   CHECK(companion_core_option_mark_changed(c), "after the take, a new wake");
+   companion_core_option_take_changed(c);
+   companion_core_free(c);
+}
+
+/* The menu's action lists through the companion: settings rows left
+ * out, the in-use file as a value, files and names asked for and
+ * handed to the menu's own load / save, the rest run by the menu. */
+static void test_action_lists(void)
+{
+   extern int    stub_action_ok_calls;
+   extern size_t stub_action_ok_idx;
+   extern char   stub_override_loaded[];
+   extern char   stub_override_saved_as[];
+   extern char   stub_preset_saved_as[];
+   companion_core_t *c = make_core();
+   enum companion_action_kind kind;
+   const char *label, *ext;
+   char buf[PATH_MAX_LENGTH];
+   size_t n;
+
+   test_settings.bools.quick_menu_show_core_options_flush = false;
+   n = companion_core_actions_build(c, COMPANION_ACTIONS_CORE_OPTIONS);
+   CHECK(n == 3, "flush hidden as the menu hides it (got %u)", (unsigned)n);
+   label = companion_core_action(c, 0, &kind, buf, sizeof(buf));
+   CHECK(label && kind == COMPANION_ACTION_INFO
+         && string_is_equal(buf, "in_use.cfg"),
+         "file in use as a value (got %s)", buf);
+   label = companion_core_action(c, 1, &kind, buf, sizeof(buf));
+   CHECK(kind == COMPANION_ACTION_RUN && string_is_equal(buf, "help 1"),
+         "help text for an action (got %s)", buf);
+   CHECK(!companion_core_action_run(c, 0, NULL), "a value does not run");
+   stub_action_ok_calls = 0;
+   CHECK(companion_core_action_run(c, 2, NULL) && stub_action_ok_calls == 1
+         && stub_action_ok_idx == 2, "reset runs the menu's action");
+
+   n = companion_core_actions_build(c, COMPANION_ACTIONS_OVERRIDES);
+   CHECK(n == 4, "override list (got %u)", (unsigned)n);
+   companion_core_action(c, 1, &kind, NULL, 0);
+   CHECK(kind == COMPANION_ACTION_OPEN_FILE, "load asks for a file");
+   strlcpy(test_settings.paths.directory_menu_config, "/cfg",
+         sizeof(test_settings.paths.directory_menu_config));
+   ext = companion_core_action_browse(c, 1, buf, sizeof(buf));
+   CHECK(ext && string_is_equal(ext, "cfg") && string_is_equal(buf, "/cfg"),
+         "starts in the config folder (got %s)", buf);
+   CHECK(!companion_core_action_browse(c, 2, buf, sizeof(buf)),
+         "only a file pick browses");
+   stub_override_loaded[0] = '\0';
+   CHECK(!companion_core_action_run(c, 1, NULL) && !*stub_override_loaded,
+         "no file, no load");
+   CHECK(companion_core_action_run(c, 1, "/cfg/x.cfg")
+         && string_is_equal(stub_override_loaded, "/cfg/x.cfg"),
+         "the file goes to the menu's load");
+   companion_core_action(c, 2, &kind, NULL, 0);
+   CHECK(kind == COMPANION_ACTION_NAME
+         && companion_core_action_run(c, 2, "mine")
+         && string_is_equal(stub_override_saved_as, "mine"),
+         "save as takes a name");
+   stub_action_ok_calls = 0;
+   CHECK(companion_core_action_run(c, 3, NULL) && stub_action_ok_calls == 1,
+         "save game runs the menu's action");
+
+   n = companion_core_actions_build(c, COMPANION_ACTIONS_SHADER_PRESETS);
+   CHECK(n == 3, "settings row left out (got %u)", (unsigned)n);
+   companion_core_action(c, 0, &kind, buf, sizeof(buf));
+   CHECK(kind == COMPANION_ACTION_INFO, "preset in use first");
+   CHECK(companion_core_action_run(c, 1, "look")
+         && string_is_equal(stub_preset_saved_as, "look"),
+         "preset save as takes a name");
+   CHECK(!companion_core_action(c, 3, &kind, NULL, 0), "past the end");
+
+   {
+      const char *layer;
+      path_set(RARCH_PATH_CONFIG_OVERRIDE, "/cfg/core/core.cfg|/cfg/core/game.cfg");
+      CHECK(companion_core_override_layer(c, 0, &layer) == 18
+            && !strncmp(layer, "/cfg/core/core.cfg", 18), "first file in effect");
+      CHECK(companion_core_override_layer(c, 1, &layer) == 18
+            && string_is_equal(layer, "/cfg/core/game.cfg"), "then the next");
+      CHECK(companion_core_override_layer(c, 2, &layer) == 0 && !layer,
+            "and no more");
+      path_clear(RARCH_PATH_CONFIG_OVERRIDE);
+      CHECK(companion_core_override_layer(c, 0, &layer) == 0, "none loaded");
+   }
+   companion_core_free(c);
+}
+
+/* Parameters reach the driver's live shader by id, at once, and the
+ * preset helpers pick folder, extensions and the load the menu does. */
+static void test_shader_presets(void)
+{
+   extern float stub_live_param(const char *id);
+   extern uint32_t stub_ctx_flags;
+   extern char stub_preset_loaded[];
+   extern int  stub_preset_merge;
+   extern int  stub_calls_shader_apply;
+   extern struct video_shader *menu_shader_get(void);
+   companion_core_t *c = make_core();
+   char dir[PATH_MAX_LENGTH], exts[64];
+   int applies = stub_calls_shader_apply;
+
+   companion_core_shader_param_set(c, 0, 0.25f);
+   CHECK(stub_live_param("SCANLINE") == 0.25f,
+         "live shader takes the value by id (got %f)",
+         (double)stub_live_param("SCANLINE"));
+   CHECK(stub_live_param("CURV") != 0.25f, "and only that parameter");
+   CHECK(menu_shader_get()->flags & SHDR_FLAG_MODIFIED, "menu copy modified");
+   companion_core_shader_param_reset(c, 0);
+   CHECK(stub_live_param("SCANLINE") == 0.5f, "reset reaches it too");
+   CHECK(stub_calls_shader_apply == applies, "no reload for a value");
+
+   stub_ctx_flags = (1 << GFX_CTX_FLAGS_SHADERS_CG)
+                  | (1 << GFX_CTX_FLAGS_SHADERS_SLANG);
+   strlcpy(test_settings.paths.directory_video_shader, "/shaders",
+         sizeof(test_settings.paths.directory_video_shader));
+   companion_core_shader_preset_browse(c, dir, sizeof(dir), exts, sizeof(exts));
+   CHECK(string_is_equal(exts, "cgp slangp"), "driver's kinds (got '%s')", exts);
+   CHECK(string_is_equal(dir, "/shaders"), "shader folder first (got %s)", dir);
+   CHECK(companion_core_shader_preset_load(c, "/mine/a.slangp",
+            COMPANION_SHADER_PREPEND) && stub_preset_merge == 1
+         && string_is_equal(stub_preset_loaded, "/mine/a.slangp"), "prepend");
+   companion_core_shader_preset_browse(c, dir, sizeof(dir), NULL, 0);
+   CHECK(string_is_equal(dir, "/mine/"), "then the last folder (got %s)", dir);
+   CHECK(companion_core_shader_preset_load(c, "/mine/b.slangp",
+            COMPANION_SHADER_APPEND) && stub_preset_merge == 0, "append");
+   CHECK(companion_core_shader_preset_load(c, "/mine/c.slangp",
+            COMPANION_SHADER_LOAD) && stub_preset_merge == -1, "load");
+   CHECK(!companion_core_shader_preset_load(c, "", COMPANION_SHADER_LOAD),
+         "no path, no load");
    companion_core_free(c);
 }
 
@@ -2530,6 +2747,9 @@ int main(void)
    test_install_names();
    test_thumbnail_path_bounds();
    test_options_and_shader_params();
+   test_option_rows();
+   test_action_lists();
+   test_shader_presets();
    test_settings_table();
    test_shortcuts();
    test_hidden_new_delete();

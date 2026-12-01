@@ -99,7 +99,12 @@ static const char *const features[][2] = {
    { "new playlist",       "companion_core_playlist_new" },
    { "delete playlist",    "companion_core_playlist_delete" },
    /* Qt's View > Core Options, View > Shader Parameters, View > Options */
-   { "core options",       "companion_core_option_count" },
+   { "core options",       "companion_core_option_rows" },
+   /* the options' changes reach an open window as they happen */
+   { "core option changes", "companion_core_option_mark_changed" },
+   /* the menu's Manage Core Options, Overrides and preset manager lists */
+   { "menu action lists",  "companion_core_actions_build" },
+   { "shader presets",     "companion_core_shader_preset_load" },
    { "shader parameters",  "companion_core_shader_param_count" },
    { "options dialog",     "companion_core_setting_count" },
    { "file browser",       "companion_core_browse_open" },
@@ -135,12 +140,10 @@ static const char *const waivers[][3] = {
     * they show every playlist, which is the pre-existing behaviour. */
    { "win32", "hidden playlists", "no hide UI yet; core call is Qt-side only" },
    { "cocoa", "hidden playlists", "no hide UI yet; core call is Qt-side only" },
-   /* Qt's three dialogs predate the core and read RetroArch directly
-    * (CoreOptionsDialog, ShaderParamsDialog, ViewOptionsWidget). */
-   { "qt", "core options",
-      "Qt: CoreOptionsDialog reads runloop core_options directly" },
+   /* Qt's dialogs predate the core: ShaderParamsDialog builds its pass
+    * groups from the shader, ViewOptionsWidget edits settings directly. */
    { "qt", "shader parameters",
-      "Qt: ShaderParamsDialog reads menu_shader_get directly" },
+      "Qt: ShaderParamsDialog lays out from menu_shader_get per pass" },
    { "qt", "options dialog", "Qt: ViewOptionsWidget edits settings directly" }
 };
 
