@@ -1043,6 +1043,8 @@ struct command_reply
     * reported for it. */
    bool               (*start)(struct command_reply *r);
    const char          *name;
+   /* REWIND_SECONDS: the seconds asked for */
+   unsigned             count;
    char                 ok[64];
    char                 path[PATH_MAX_LENGTH];
    /* a load that ends on the dummy core failed */
@@ -1052,8 +1054,6 @@ struct command_reply
    /* what succeeded loaded a state */
    bool                 state_loaded;
    bool                 reset;
-   /* REWIND_SECONDS: the seconds asked for */
-   unsigned             count;
 };
 
 static struct command_reply *command_reply_new(const char *name)
@@ -2303,6 +2303,32 @@ bool command_checkpoint_save(command_t *cmd, const char *arg)
 }
 
 #ifdef HAVE_REWIND
+/* What stands in the way of a rewind now, or NULL. Asked when the
+ * command arrives and again when its task runs: a command queued
+ * before it in the same batch, a replay played or content closed, has
+ * run in between. */
+static const char *command_rewind_refusal(void)
+{
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+      return "no content is running";
+#ifdef HAVE_CHEEVOS
+   if (rcheevos_hardcore_active())
+      return "achievements hardcore mode forbids rewind";
+#endif
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      return "netplay is on, which a rewind would put out of step";
+#endif
+   /* as a rollback is refused: the replay would go on from a state it
+    * never saw */
+   if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
+      return "a replay is open, which a rewind would break";
+   if (!runloop_state_get_ptr()->rewind_st.state)
+      return "rewind is off: OPTION set rewind on turns it on, and the "
+             "buffer fills as the content runs";
+   return NULL;
+}
+
 /* Restoring a state re-enters the core, so this runs from the reply's
  * main thread task, as a rollback does. */
 static bool command_rewind_start(struct command_reply *r)
@@ -2310,10 +2336,17 @@ static bool command_rewind_start(struct command_reply *r)
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    unsigned granularity        = config_get_ptr()->uints.rewind_granularity;
    double   fps                = video_state_get_ptr()->av_info.timing.fps;
-   const char *error           = NULL;
-   unsigned states, stepped;
+   const char *error           = command_rewind_refusal();
+   unsigned states;
+   int      stepped;
    bool     ramped;
 
+   if (error)
+   {
+      r->state_loaded = false;
+      command_reply_done(NULL, NULL, r, error);
+      return true;
+   }
    if (!granularity)
       granularity = 1;
    if (fps <= 0.0)
@@ -2327,16 +2360,18 @@ static bool command_rewind_start(struct command_reply *r)
    stepped = state_manager_rewind_steps(&runloop_st->rewind_st, states);
    audio_driver_jump_fade_end(ramped);
 
-   if (!stepped)
+   if (stepped <= 0)
    {
       /* nothing was restored, so nothing a load is followed by */
       r->state_loaded = false;
-      error = "the rewind buffer holds nothing to go back to yet";
+      error = stepped
+         ? "the core could not restore the state the rewind reached"
+         : "the rewind buffer holds nothing to go back to yet";
    }
    else
       snprintf(r->ok, sizeof(r->ok), "%s %.1f seconds, %u frames",
-            r->name, (stepped * granularity) / fps,
-            stepped * granularity);
+            r->name, ((unsigned)stepped * granularity) / fps,
+            (unsigned)stepped * granularity);
    command_reply_done(NULL, NULL, r, error);
    return true;
 }
@@ -2353,6 +2388,7 @@ bool command_rewind_seconds(command_t *cmd, const char *arg)
 {
 #ifdef HAVE_REWIND
    struct command_reply *r;
+   const char *error;
    unsigned seconds = 0;
    if (     !command_arg_uint(arg, &seconds)
          || !seconds || seconds > COMMAND_REWIND_SECONDS_MAX)
@@ -2362,40 +2398,9 @@ bool command_rewind_seconds(command_t *cmd, const char *arg)
             (arg && *arg) ? arg : "nothing");
       return false;
    }
-   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+   if ((error = command_rewind_refusal()))
    {
-      command_reply_error(cmd, "REWIND_SECONDS", "no content is running");
-      return false;
-   }
-#ifdef HAVE_CHEEVOS
-   if (rcheevos_hardcore_active())
-   {
-      command_reply_error(cmd, "REWIND_SECONDS",
-            "achievements hardcore mode forbids rewind");
-      return false;
-   }
-#endif
-#ifdef HAVE_NETWORKING
-   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-   {
-      command_reply_error(cmd, "REWIND_SECONDS",
-            "netplay is on, which a rewind would put out of step");
-      return false;
-   }
-#endif
-   /* as a rollback is refused: the replay would go on from a state it
-    * never saw */
-   if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
-   {
-      command_reply_error(cmd, "REWIND_SECONDS",
-            "a replay is open, which a rewind would break");
-      return false;
-   }
-   if (!runloop_state_get_ptr()->rewind_st.state)
-   {
-      command_reply_error(cmd, "REWIND_SECONDS",
-            "rewind is off: OPTION set rewind on turns it on, and the "
-            "buffer fills as the content runs");
+      command_reply_error(cmd, "REWIND_SECONDS", "%s", error);
       return false;
    }
    if (!(r = command_reply_new("REWIND_SECONDS")))

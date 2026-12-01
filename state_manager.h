@@ -124,10 +124,11 @@ bool state_manager_check_rewind(
  *
  * Restoring re-enters the core, so only with the core off the stack.
  *
- * Returns: the states stepped back, 0 when rewind is off, the buffer is
- * empty or the core refused the state.
+ * Returns: the states stepped back; 0 when rewind is off or the buffer
+ * is empty; -1 when the core refused the state reached, the states
+ * stepped over being gone from the buffer all the same.
  **/
-unsigned state_manager_rewind_steps(
+int state_manager_rewind_steps(
       struct state_manager_rewind_state *rewind_st,
       unsigned count);
 

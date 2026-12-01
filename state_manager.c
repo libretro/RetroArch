@@ -1158,7 +1158,7 @@ bool state_manager_push_deferred(
    return true;
 }
 
-unsigned state_manager_rewind_steps(
+int state_manager_rewind_steps(
       struct state_manager_rewind_state *rewind_st,
       unsigned count)
 {
@@ -1173,9 +1173,12 @@ unsigned state_manager_rewind_steps(
    while (n < count && state_manager_pop(rewind_st->state, &buf))
       n++;
 
-   if (!n || !content_deserialize_state(buf, rewind_st->size))
+   if (!n)
       return 0;
-   return n;
+   /* the states stepped over are gone from the buffer either way */
+   if (!content_deserialize_state(buf, rewind_st->size))
+      return -1;
+   return (int)n;
 }
 
 bool state_manager_check_rewind(
