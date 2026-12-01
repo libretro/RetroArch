@@ -154,6 +154,9 @@ void runloop_core_options_save(void);
 void runloop_is_inited_clear(void);
 bool runloop_is_inited(void);
 
+size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot);
+
 /* Contains the current retro_fastforwarding_override
  * parameters along with any pending updates triggered
  * by RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE */
