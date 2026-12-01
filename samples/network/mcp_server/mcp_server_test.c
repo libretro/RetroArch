@@ -435,6 +435,10 @@ static struct cmd_action_map test_actions[] = {
    { "MOJIAT", act_mojiat, "<at>", "Answer ASCII with one character at a place.", 0, test_params_mojiat },
    { "QUIET", act_quiet_fail, "No argument", "Fail without saying ERROR.", 0, NULL },
    { "JOIN",  act_join,  "<a>|<b> [n]", "Echo the line it was given.", 0, test_params_join },
+   /* the tools' own parameters, echoed as the line their handlers read */
+   { "PLIST", act_join,  "<playlist> [first][|<search>]", "Echo GET_PLAYLIST's line.", 0, cmd_params_playlist },
+   { "STATEL", act_join, "<action> [slot|seconds]", "Echo STATE's line.", 0, cmd_params_state },
+   { "OPTL",  act_join,  "<action> [option] [state|value]", "Echo OPTION's line.", 0, cmd_params_option_family },
    { "ROWS",  act_rows,  "No argument", "Answer rows of named columns.", CMD_INFO_READ_ONLY, NULL, &test_rows },
    { "LROWS", act_later, "No argument", "Answer rows on a later frame.", CMD_INFO_READ_ONLY, NULL, &test_rows },
    { "SHORT", act_short, "No argument", "Answer rows that may end short.", CMD_INFO_READ_ONLY, NULL, &test_rows_short },
@@ -991,6 +995,11 @@ int main(void)
                   "\"properties\":{}"));
    }
    {
+      const char *o = strstr(out, "\"name\":\"OPTL\"");
+      check("a number that may be a fraction is a number, not an integer",
+            o && strstr(o, "\"value\":{\"type\":\"number\""));
+   }
+   {
       const char *rw = strstr(out, "\"name\":\"ROWS\"");
       const char *s  = strstr(out, "\"outputSchema\"");
       const char *q  = s;
@@ -1230,6 +1239,67 @@ int main(void)
          call("JOIN", "{\"argument\":\"one|two 7\"}"), out, sizeof(out), NULL);
    check("the single argument older clients send still works",
          st == 200 && strstr(out, "JOIN[one|two 7]"));
+
+   st = post(cmd, PORT_OPEN, NULL,
+         call("PLIST", "{\"playlist\":\"Nintendo - SNES.lpl\"}"),
+         out, sizeof(out), NULL);
+   check("GET_PLAYLIST with no search is the name and the first entry",
+         st == 200 && strstr(out, "JOIN[Nintendo - SNES.lpl 0]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("PLIST", "{\"playlist\":\"Nintendo - SNES.lpl\","
+            "\"search\":\"super metroid\"}"),
+         out, sizeof(out), NULL);
+   check("its search follows a bar, spaces and all",
+         st == 200
+         && strstr(out, "JOIN[Nintendo - SNES.lpl 0|super metroid]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("PLIST", "{\"playlist\":\"Nintendo - SNES.lpl\","
+            "\"first\":200,\"search\":\"\"}"),
+         out, sizeof(out), NULL);
+   check("and an empty one leaves no bar behind",
+         st == 200 && strstr(out, "JOIN[Nintendo - SNES.lpl 200]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("STATEL", "{\"action\":\"save\",\"slot\":3}"),
+         out, sizeof(out), NULL);
+   check("STATE save takes its slot",
+         st == 200 && strstr(out, "JOIN[save 3]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("STATEL", "{\"action\":\"rewind\",\"seconds\":5}"),
+         out, sizeof(out), NULL);
+   check("STATE rewind takes its seconds in the same place",
+         st == 200 && strstr(out, "JOIN[rewind 5]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"mute\","
+            "\"state\":\"on\"}"),
+         out, sizeof(out), NULL);
+   check("OPTION set takes a state",
+         st == 200 && strstr(out, "JOIN[set mute on]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"volume\","
+            "\"value\":-6}"),
+         out, sizeof(out), NULL);
+   check("and the volume a number where the state would be",
+         st == 200 && strstr(out, "JOIN[set volume -6]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"volume\","
+            "\"value\":-6.5}"),
+         out, sizeof(out), NULL);
+   check("the volume takes the half decibels the hotkeys step by",
+         st == 200 && strstr(out, "JOIN[set volume -6.5]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"volume\","
+            "\"value\":\"-6\"}"),
+         out, sizeof(out), NULL);
+   check("and a number sent as text is refused as one",
+         strstr(out, "-32602") && strstr(out, "Invalid number")
+         && !strstr(out, "JOIN["));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"mute\","
+            "\"state\":\"-6\"}"),
+         out, sizeof(out), NULL);
+   check("a state is still held to on and off",
+         strstr(out, "-32602") && strstr(out, "on|off")
+         && !strstr(out, "JOIN["));
 
    st = post(cmd, PORT_OPEN, NULL, call("SHORT", NULL), out, sizeof(out), NULL);
    check("a row ending short of its columns carries what it has",

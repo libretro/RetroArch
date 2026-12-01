@@ -114,6 +114,25 @@ bool state_manager_check_rewind(
       char *s, size_t len, unsigned *time);
 
 /**
+ * state_manager_rewind_steps:
+ * @rewind_st : the rewind state
+ * @count     : how many saved states to step back
+ *
+ * Steps back @count of the states the rewind buffer holds at once, as
+ * holding the rewind hotkey for that many frames does, and restores the
+ * one it reaches. A buffer holding fewer goes back to its oldest.
+ *
+ * Restoring re-enters the core, so only with the core off the stack.
+ *
+ * Returns: the states stepped back; 0 when rewind is off or the buffer
+ * is empty; -1 when the core refused the state reached, the states
+ * stepped over being gone from the buffer all the same.
+ **/
+int state_manager_rewind_steps(
+      struct state_manager_rewind_state *rewind_st,
+      unsigned count);
+
+/**
  * state_manager_push_deferred:
  * @core      : where the pushed state's core block is copied, or NULL.
  * @core_size : the size @core takes.

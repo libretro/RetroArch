@@ -1158,6 +1158,29 @@ bool state_manager_push_deferred(
    return true;
 }
 
+int state_manager_rewind_steps(
+      struct state_manager_rewind_state *rewind_st,
+      unsigned count)
+{
+   const void *buf = NULL;
+   unsigned    n   = 0;
+
+   if (!rewind_st || !rewind_st->state)
+      return 0;
+
+   /* each pop leaves the state it reached uncompressed in the block
+    * @buf points at, so only the last is handed to the core */
+   while (n < count && state_manager_pop(rewind_st->state, &buf))
+      n++;
+
+   if (!n)
+      return 0;
+   /* the states stepped over are gone from the buffer either way */
+   if (!content_deserialize_state(buf, rewind_st->size))
+      return -1;
+   return (int)n;
+}
+
 bool state_manager_check_rewind(
       struct state_manager_rewind_state *rewind_st,
       struct retro_core_t *current_core,

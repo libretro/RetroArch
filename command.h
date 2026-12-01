@@ -528,7 +528,10 @@ enum cmd_param_type
    /* text, as the command takes it */
    CMD_PARAM_STRING = 0,
    /* a whole number; a structured client sends a JSON number */
-   CMD_PARAM_INT
+   CMD_PARAM_INT,
+   /* any number, a fraction included; a structured client sends a JSON
+    * number, which reaches the line as it was written */
+   CMD_PARAM_NUMBER
 };
 
 /* One of a command's parameters, for interfaces that take a request
@@ -791,7 +794,7 @@ bool command_drivers_reinit(command_t *cmd, const char* arg);
 #define COMMAND_MENU_PAGE      50
 #define COMMAND_DISK_ACTIONS   "eject|next|prev"
 #define COMMAND_REINIT_DRIVERS "video|audio|all"
-#define COMMAND_STATE_ACTIONS  "save|load|checkpoint|rollback"
+#define COMMAND_STATE_ACTIONS  "save|load|checkpoint|rollback|rewind"
 #define COMMAND_REPLAY_ACTIONS "play|seek|record|halt|checkpoint"
 #define COMMAND_CORE_ACTIONS   "load|start|unload"
 #define COMMAND_INPUT_ACTIONS  "set|release|show"
@@ -806,6 +809,10 @@ bool command_checkpoint_save(command_t *cmd, const char *arg);
 /* RESET [on|off]: the hotkey's reset, paused after it with on. */
 bool command_reset(command_t *cmd, const char *arg);
 bool command_checkpoint_rollback(command_t *cmd, const char *arg);
+/* REWIND_SECONDS <seconds>: back through the rewind buffer in one
+ * request, as far as it holds. */
+#define COMMAND_REWIND_SECONDS_MAX 3600
+bool command_rewind_seconds(command_t *cmd, const char *arg);
 void command_checkpoint_clear(void);
 bool command_core(command_t *cmd, const char *arg);
 bool command_replay(command_t *cmd, const char *arg);
@@ -838,7 +845,9 @@ static const struct cmd_param cmd_params_option_set[] = {
    { "option", "An option name, as GET_OPTION with no argument lists.",
       CMD_PARAM_STRING, true, NULL, NULL, NULL },
    { "state", "The state to put it in.",
-      CMD_PARAM_STRING, true, NULL, "on|off", NULL },
+      CMD_PARAM_STRING, false, NULL, "on|off", NULL },
+   { "value", "For volume, in place of a state: decibels, -80 to 12.",
+      CMD_PARAM_NUMBER, false, NULL, NULL, NULL },
    { NULL }
 };
 #ifdef HAVE_MCP
@@ -887,6 +896,9 @@ static const struct cmd_param cmd_params_option_family[] = {
    { "option", "An option name, as show lists it.", CMD_PARAM_STRING,
       false, NULL, NULL, NULL },
    { "state", "For set.", CMD_PARAM_STRING, false, NULL, "on|off", NULL },
+   /* a parameter of its own, so the states keep their enum */
+   { "value", "For set volume, in place of a state: decibels, -80 to 12.",
+      CMD_PARAM_NUMBER, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_core_option_family[] = {
@@ -980,6 +992,9 @@ static const struct cmd_param cmd_params_playlist[] = {
       "and all.", CMD_PARAM_STRING, true, NULL, NULL, NULL },
    { "first", "The entry to start at; the first when left out.",
       CMD_PARAM_INT, false, NULL, NULL, "0" },
+   { "search", "Only the entries whose label holds this text, in any "
+      "case: \"mario\" finds a game without reading the pages before it.",
+      CMD_PARAM_STRING, false, "|", NULL, NULL },
    { NULL }
 };
 #if defined(HAVE_SCREENSHOTS) && defined(HAVE_RPNG)
@@ -1022,6 +1037,11 @@ static const struct cmd_param cmd_params_slot[] = {
    { "slot", "The slot number.", CMD_PARAM_INT, true, NULL, NULL, NULL },
    { NULL }
 };
+static const struct cmd_param cmd_params_seconds[] = {
+   { "seconds", "How far back to go.", CMD_PARAM_INT, true, NULL, NULL,
+      NULL },
+   { NULL }
+};
 static const struct cmd_param cmd_params_menu[] = {
    { "action", "select moves to index; left and right change a value, a "
       "confirms, b goes back, type answers a keyboard.",
@@ -1046,10 +1066,14 @@ static const struct cmd_param cmd_params_reinit[] = {
 };
 static const struct cmd_param cmd_params_state[] = {
    { "action", "checkpoint keeps a state in memory until the content "
-      "closes; rollback returns to it, the quick retry after a mistake.",
+      "closes; rollback returns to it, the quick retry after a mistake. "
+      "rewind goes back some seconds through the rewind buffer, which "
+      "OPTION rewind turns on.",
       CMD_PARAM_STRING, true, NULL,
       COMMAND_STATE_ACTIONS, NULL },
    { "slot", "For save and load.", CMD_PARAM_INT, false,
+      NULL, NULL, NULL },
+   { "seconds", "For rewind: how far back to go.", CMD_PARAM_INT, false,
       NULL, NULL, NULL },
    { NULL }
 };
@@ -1106,8 +1130,8 @@ static const struct cmd_param cmd_params_content[] = {
  * gives the fields. */
 static const struct cmd_column cmd_cols_option[] = {
    { "option", "The option's name, as OPTION set takes it." },
-   { "value", "Its state - on or off - or, for one that only reports, "
-      "what it reports." },
+   { "value", "Its state - on or off - or, for one that only reports "
+      "or takes a number, that." },
    { NULL }
 };
 static const struct cmd_column cmd_cols_core[] = {
@@ -1287,7 +1311,7 @@ static const struct cmd_action_map action_map[] = {
    { "GET_FRAME",        command_get_frame,        "[size]", "The content's frame on screen now, as an image scaled down to fit size; nothing is written. For what memory cannot say - a game whose RAM is not charted, or checking it.", CMD_INFO_READ_ONLY, cmd_params_get_frame },
 #endif
    { "GET_OPTION",       command_get_option,       "[option]", "Report an option's value, or list every option with its value.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_option, &cmd_rows_option },
-   { "SET_OPTION",       command_set_option,       "<option> on|off", "Turn an option on or off. Asking for the state it is already in changes nothing.", CMD_INFO_NO_TOOL, cmd_params_option_set, &cmd_rows_option },
+   { "SET_OPTION",       command_set_option,       "<option> on|off|<decibels>", "Turn an option on or off, or set the volume. Asking for the state it is already in changes nothing.", CMD_INFO_NO_TOOL, cmd_params_option_set, &cmd_rows_option },
    /* GET_OPTION reports these and more; this stays for the clients that
     * have always asked it. */
    { "GET_CONFIG_PARAM", command_get_config_param, "<param name>", "Report the value of a configuration setting.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_config },
@@ -1305,8 +1329,8 @@ static const struct cmd_action_map action_map[] = {
    { "GET_CORE_OPTION",  command_get_core_option,  "[key]", "List the running core's options: key, value and description; with a key, that option with the values it takes.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_core_option, &cmd_rows_core_option },
    { "SET_CORE_OPTION",  command_set_core_option,  "<key> <value>", "Set a core option to one of its values. Asking for the value it already has changes nothing.", CMD_INFO_NO_TOOL, cmd_params_core_option_set },
    { "LIST_CORES",       command_list_cores,       "[content path]", "The installed cores: name, and the path LOAD_CONTENT takes.", CMD_INFO_READ_ONLY, cmd_params_cores, &cmd_rows_cores },
-   { "LIST_PLAYLISTS",   command_list_playlists,   "No argument", "List the playlists, as GET_PLAYLIST takes them.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_playlists },
-   { "GET_PLAYLIST",     command_get_playlist,     "<playlist> [first entry]", "A playlist's entries, 200 at a time: index, label, content and core paths, and next where there are more.", CMD_INFO_READ_ONLY, cmd_params_playlist, &cmd_rows_entries },
+   { "LIST_PLAYLISTS",   command_list_playlists,   "No argument", "List the playlists, as GET_PLAYLIST takes them; the history of what was played and the favourites are the last two.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_playlists },
+   { "GET_PLAYLIST",     command_get_playlist,     "<playlist> [first entry][|<search>]", "A playlist's entries, 200 at a time: index, label, content and core paths, and next where there are more. search gives only those whose label holds it.", CMD_INFO_READ_ONLY, cmd_params_playlist, &cmd_rows_entries },
    { "SHOW_MSG",         command_show_osd_msg,     "<message>", "Show a message on screen.", 0, cmd_params_message },
 #if defined(HAVE_CHEEVOS)
    /* These functions use achievement addresses and only work if a game with achievements is
@@ -1322,7 +1346,8 @@ static const struct cmd_action_map action_map[] = {
    { "SAVE_STATE_SLOT",command_save_state_slot, "<slot number>", "Save a state to the given slot, overwriting what it held.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "CHECKPOINT_STATE", command_checkpoint_save, "No argument", "Keep a state in memory, for ROLLBACK_STATE, until the content closes.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
    { "ROLLBACK_STATE", command_checkpoint_rollback, "No argument", "Restore the state CHECKPOINT_STATE kept.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
-   { "STATE",         command_state,         "<save|load|checkpoint|rollback> [slot]", "Save a state to a slot, or load the one in it; or checkpoint one in memory and roll back to it.", CMD_INFO_DESTRUCTIVE, cmd_params_state },
+   { "REWIND_SECONDS", command_rewind_seconds, "<seconds>", "Go back some seconds through the rewind buffer, or as far as it holds.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_seconds },
+   { "STATE",         command_state,         "<save|load|checkpoint|rollback|rewind> [slot|seconds]", "Save a state to a slot, or load the one in it; checkpoint one in memory and roll back to it; or rewind some seconds.", CMD_INFO_DESTRUCTIVE, cmd_params_state },
    { "PLAY_REPLAY_SLOT",command_play_replay_slot, "<slot number>", "Play back the replay in the given slot.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "SEEK_REPLAY",command_seek_replay, "<frame number>", "Seek the playing replay to the given frame.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_frame },
    { "REPLAY",        command_replay,        "<play|seek|record|halt|checkpoint> [slot|frame]", "Play, seek, record, halt or checkpoint a replay.", CMD_INFO_DESTRUCTIVE, cmd_params_replay },
@@ -1333,7 +1358,7 @@ static const struct cmd_action_map action_map[] = {
    { "LOAD_CORE", command_load_core, "<core path>", "Load the core library at the given path.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_core },
    { "START_CORE", command_start_core, "No argument", "Start the loaded core without content.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
    { "INPUT", command_input, "<set|release|show> [player] [control] [value]", "Hold RetroPad buttons or stick axes over a player's own input until set again or released, or show what is held. The core gets exactly what is held: opposites are not cleaned nor the D-Pad turned; under netplay the player is this machine's. Answers player, buttons and axes, tab separated, none where nothing is held.", 0, cmd_params_input_family, &cmd_rows_input },
-   { "OPTION", command_option, "<show|set> [option] [on|off]", "Show RetroArch's options - pause, fast-forward, the frame count, the slots and more - or turn one on or off.", 0, cmd_params_option_family, &cmd_rows_option },
+   { "OPTION", command_option, "<show|set> [option] [on|off|<decibels>]", "Show RetroArch's options - pause, fast-forward, the volume, the frame count, the slots and more - or turn one on or off, or set the volume.", 0, cmd_params_option_family, &cmd_rows_option },
    { "CORE_OPTION", command_core_option, "<show|set> [key] [value]", "Show the running core's options - key, value and description - or set one to one of its values.", 0, cmd_params_core_option_family, &cmd_rows_core_option },
    { "CORE", command_core, "<load|start|unload> [core path]", "Load a core library, start it without content, or unload it.", CMD_INFO_DESTRUCTIVE, cmd_params_core_family },
    { "LOAD_CONTENT", command_load_content, "<core path>|<content path>[|on]", "Load content with a core, or with one that supports it where core is DETECT or empty.", CMD_INFO_DESTRUCTIVE, cmd_params_content },

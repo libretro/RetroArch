@@ -655,7 +655,9 @@ static void mcp_tool(rjsonwriter_t *w, const char *name, const char *desc,
       first = false;
       rjsonwriter_add_string(w, p->name);
       rjsonwriter_rawf(w, ":{\"type\":\"%s\",\"description\":",
-            p->type == CMD_PARAM_INT ? "integer" : "string");
+              p->type == CMD_PARAM_INT    ? "integer"
+            : p->type == CMD_PARAM_NUMBER ? "number"
+            : "string");
       rjsonwriter_add_string(w, p->desc ? p->desc : "");
       if (p->values)
          mcp_schema_enum(w, p->values);
@@ -848,8 +850,12 @@ static char *mcp_integer(const char *value)
    return out;
 }
 
-static const char *mcp_integer_args(const struct cmd_action_map *act,
-      struct mcp_request *r)
+/* A number parameter sent as something else, or NULL. An integer's
+ * digits are written out in full; any other number reaches the line as
+ * the client wrote it, JSON's number grammar being one the handlers'
+ * parsers read. */
+static const struct cmd_param *mcp_number_args(
+      const struct cmd_action_map *act, struct mcp_request *r)
 {
    const struct cmd_param *p;
    unsigned i;
@@ -858,14 +864,17 @@ static const char *mcp_integer_args(const struct cmd_action_map *act,
    if (mcp_arg(r, "argument") && !mcp_arg(r, act->params[0].name))
       return NULL;
    for (p = act->params; p->name; p++)
-      if (p->type == CMD_PARAM_INT)
+      if (p->type == CMD_PARAM_INT || p->type == CMD_PARAM_NUMBER)
          for (i = 0; i < r->num_args; i++)
             if (string_is_equal(r->args[i].name, p->name))
             {
                char *value;
-               if (!r->args[i].is_number
-                     || !(value = mcp_integer(r->args[i].value)))
-                  return p->name;
+               if (!r->args[i].is_number)
+                  return p;
+               if (p->type == CMD_PARAM_NUMBER)
+                  continue;
+               if (!(value = mcp_integer(r->args[i].value)))
+                  return p;
                free(r->args[i].value);
                r->args[i].value = value;
             }
@@ -2088,6 +2097,7 @@ static void mcp_handle(mcp_server_t *mcp, command_t *cmd, int ci,
       char       *line    = NULL;
       const char *missing = NULL;
       const char *invalid;
+      const struct cmd_param *bad_number;
       const struct cmd_action_map *act;
       if (!mcp_tool_known(r.name))
       {
@@ -2136,11 +2146,12 @@ static void mcp_handle(mcp_server_t *mcp, command_t *cmd, int ci,
             goto end;
          }
       }
-      if ((invalid = mcp_integer_args(act, &r)))
+      if ((bad_number = mcp_number_args(act, &r)))
       {
          char msg[128];
-         snprintf(msg, sizeof(msg), "Invalid integer parameter \"%.96s\".",
-               invalid);
+         snprintf(msg, sizeof(msg), "Invalid %s parameter \"%.96s\".",
+               bad_number->type == CMD_PARAM_INT ? "integer" : "number",
+               bad_number->name);
          mcp_error(c, r.id, MCP_ERR_PARAMS, msg, false);
          goto end;
       }

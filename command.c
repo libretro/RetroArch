@@ -92,6 +92,8 @@
 #include "tasks/tasks_internal.h"
 #endif
 #include <compat/strl.h>
+#include <compat/strcasestr.h>
+#include <string/rstrtod.h>
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
@@ -1042,6 +1044,8 @@ struct command_reply
     * reported for it. */
    bool               (*start)(struct command_reply *r);
    const char          *name;
+   /* REWIND_SECONDS: the seconds asked for */
+   unsigned             count;
    char                 ok[64];
    char                 path[PATH_MAX_LENGTH];
    /* a load that ends on the dummy core failed */
@@ -1838,7 +1842,8 @@ bool command_state(command_t *cmd, const char *arg)
       { "save",       "SAVE_STATE_SLOT",  true  },
       { "load",       "LOAD_STATE_SLOT",  true  },
       { "checkpoint", "CHECKPOINT_STATE", false },
-      { "rollback",   "ROLLBACK_STATE",   false }
+      { "rollback",   "ROLLBACK_STATE",   false },
+      { "rewind",     "REWIND_SECONDS",   true  }
    };
    return command_run_choice(cmd, "STATE", choices, ARRAY_SIZE(choices),
          COMMAND_STATE_ACTIONS, arg);
@@ -2298,6 +2303,122 @@ bool command_checkpoint_save(command_t *cmd, const char *arg)
    return command_checkpoint_state(cmd, arg, false);
 }
 
+#ifdef HAVE_REWIND
+/* What stands in the way of a rewind now, or NULL. Asked when the
+ * command arrives and again when its task runs: a command queued
+ * before it in the same batch, a replay played or content closed, has
+ * run in between. */
+static const char *command_rewind_refusal(void)
+{
+   if (!(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING))
+      return "no content is running";
+#ifdef HAVE_CHEEVOS
+   if (rcheevos_hardcore_active())
+      return "achievements hardcore mode forbids rewind";
+#endif
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      return "netplay is on, which a rewind would put out of step";
+#endif
+   /* as a rollback is refused: the replay would go on from a state it
+    * never saw */
+   if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
+      return "a replay is open, which a rewind would break";
+   if (!runloop_state_get_ptr()->rewind_st.state)
+      return "rewind is off: OPTION set rewind on turns it on, and the "
+             "buffer fills as the content runs";
+   return NULL;
+}
+
+/* Restoring a state re-enters the core, so this runs from the reply's
+ * main thread task, as a rollback does. */
+static bool command_rewind_start(struct command_reply *r)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned granularity        = config_get_ptr()->uints.rewind_granularity;
+   double   fps                = video_state_get_ptr()->av_info.timing.fps;
+   const char *error           = command_rewind_refusal();
+   unsigned states;
+   int      stepped;
+   bool     ramped;
+
+   if (error)
+   {
+      r->state_loaded = false;
+      command_reply_done(NULL, NULL, r, error);
+      return true;
+   }
+   if (!granularity)
+      granularity = 1;
+   if (fps <= 0.0)
+      fps = 60.0;
+   /* the buffer keeps a state every @granularity frames */
+   states = (unsigned)((r->count * fps) / granularity + 0.5);
+   if (!states)
+      states = 1;
+
+   ramped  = audio_driver_jump_fade_begin();
+   stepped = state_manager_rewind_steps(&runloop_st->rewind_st, states);
+   audio_driver_jump_fade_end(ramped);
+
+   if (stepped <= 0)
+   {
+      /* nothing was restored, so nothing a load is followed by */
+      r->state_loaded = false;
+      error = stepped
+         ? "the core could not restore the state the rewind reached"
+         : "the rewind buffer holds nothing to go back to yet";
+   }
+   else
+      snprintf(r->ok, sizeof(r->ok), "%s %.1f seconds, %u frames",
+            r->name, ((unsigned)stepped * granularity) / fps,
+            (unsigned)stepped * granularity);
+   command_reply_done(NULL, NULL, r, error);
+   return true;
+}
+#endif
+
+/* REWIND_SECONDS <seconds>
+ *
+ * Steps the content back through the rewind buffer in one request,
+ * where the REWIND hotkey goes back one state for each frame it is
+ * held. The buffer fills as the content runs with rewind on, and holds
+ * what its size setting has room for: asked for more than that, this
+ * goes back to the oldest state and answers with how far that was. */
+bool command_rewind_seconds(command_t *cmd, const char *arg)
+{
+#ifdef HAVE_REWIND
+   struct command_reply *r;
+   const char *error;
+   unsigned seconds = 0;
+   if (     !command_arg_uint(arg, &seconds)
+         || !seconds || seconds > COMMAND_REWIND_SECONDS_MAX)
+   {
+      command_reply_error(cmd, "REWIND_SECONDS",
+            "seconds from 1 to %u, not %s", COMMAND_REWIND_SECONDS_MAX,
+            (arg && *arg) ? arg : "nothing");
+      return false;
+   }
+   if ((error = command_rewind_refusal()))
+   {
+      command_reply_error(cmd, "REWIND_SECONDS", "%s", error);
+      return false;
+   }
+   if (!(r = command_reply_new("REWIND_SECONDS")))
+   {
+      command_reply_error(cmd, "REWIND_SECONDS", "out of memory");
+      return false;
+   }
+   r->count        = seconds;
+   r->state_loaded = true;
+   r->start        = command_rewind_start;
+   return command_reply_push(cmd, r);
+#else
+   command_reply_error(cmd, "REWIND_SECONDS", "this build has no rewind");
+   return false;
+#endif
+}
+
 bool command_checkpoint_rollback(command_t *cmd, const char *arg)
 {
    return command_checkpoint_state(cmd, arg, true);
@@ -2721,7 +2842,9 @@ enum cmd_option_id
    CMD_OPT_DIR_LOG,
    CMD_OPT_DIR_CACHE,
    CMD_OPT_DIR_SYSTEM,
-   CMD_OPT_NICKNAME
+   CMD_OPT_NICKNAME,
+   /* a number they take */
+   CMD_OPT_VOLUME
 };
 
 /* An option GET_OPTION reports and SET_OPTION writes.
@@ -2912,6 +3035,10 @@ static bool command_option_read(const struct cmd_option_map *o,
       case CMD_OPT_NICKNAME:
          text = settings->paths.username;
          break;
+      case CMD_OPT_VOLUME:
+         snprintf(num, sizeof(num), "%.1f", settings->floats.audio_volume);
+         text = num;
+         break;
    }
 
    if (s)
@@ -2950,6 +3077,15 @@ static bool command_option_set(const struct cmd_option_map *o,
             command_event(CMD_EVENT_GAME_FOCUS_TOGGLE, &type);
          }
          break;
+#ifdef HAVE_REWIND
+      case CMD_OPT_REWIND:
+         /* the event applies the setting rather than flipping it, as
+          * the menu sets it first */
+         configuration_set_bool(config_get_ptr(),
+               config_get_ptr()->bools.rewind_enable, on);
+         command_event(CMD_EVENT_REWIND_TOGGLE, NULL);
+         break;
+#endif
       case CMD_OPT_FAST_FORWARD:
          return runloop_set_fastmotion(on);
       case CMD_OPT_SLOW_MOTION:
@@ -2973,6 +3109,9 @@ static const struct cmd_option_map option_map[] = {
       "Slow motion is running." },
    { "mute", NULL, CMD_OPT_MUTE, true, CMD_EVENT_AUDIO_MUTE_TOGGLE,
       "Audio is muted." },
+   { "volume", NULL, CMD_OPT_VOLUME, true, CMD_EVENT_NONE,
+      "The volume, as a gain in decibels from -80 to 12: 0 leaves the "
+      "content as loud as it is." },
    { "fps", NULL, CMD_OPT_FPS, true, CMD_EVENT_FPS_TOGGLE,
       "The framerate is shown on screen." },
    { "statistics", NULL, CMD_OPT_STATISTICS, true,
@@ -3137,6 +3276,57 @@ bool command_get_option(command_t *cmd, const char *arg)
    return true;
 }
 
+/* SET_OPTION volume <decibels>: the one option that takes a number
+ * rather than a state, set outright where the VOLUME_UP and VOLUME_DOWN
+ * hotkeys step it half a decibel at a time. */
+static bool command_option_set_volume(command_t *cmd, const char *arg)
+{
+   char       *reply;
+   bool        lent;
+   size_t      _len;
+   size_t      used     = 0;
+   settings_t *settings = config_get_ptr();
+   /* the decimal point is '.' whatever the locale, as in the config */
+   size_t      len      = strlen(arg);
+   float       db       = rstrtof_len(arg, len, &used);
+
+   /* written so that what is not a number at all fails it too */
+   if (!used || used != len || !(db >= -80.0f && db <= 12.0f))
+   {
+      command_reply_error(cmd, "SET_OPTION",
+            "volume takes decibels from -80 to 12, not %s", arg);
+      return false;
+   }
+   /* stored as asked, then the hotkeys' own setter with no change on
+    * top: it keeps the driver and what the screen shows in step, and
+    * the value is the one sent rather than a sum that rounds */
+   if (db != settings->floats.audio_volume)
+   {
+      configuration_set_float(settings, settings->floats.audio_volume, db);
+      command_event_set_volume(settings, 0.0f,
+#if defined(HAVE_GFX_WIDGETS)
+            dispwidget_get_ptr()->active,
+#else
+            false,
+#endif
+            audio_state_get_ptr()->mute_enable);
+   }
+
+   /* "volume\t" and up to "-80.0\n": written where the interface lends
+    * room, so the reply goes out where it lies */
+   if (!(reply = command_reply_alloc(cmd, 32, &lent)))
+   {
+      command_reply_error(cmd, "SET_OPTION", "out of memory");
+      return false;
+   }
+   _len = (size_t)snprintf(reply, 32, "volume\t%.1f\n",
+         settings->floats.audio_volume);
+   cmd->replier(cmd, reply, _len);
+   if (!lent)
+      free(reply);
+   return true;
+}
+
 /* SET_OPTION <option> on|off
  *
  * Asking for the state the option is already in changes nothing and
@@ -3167,6 +3357,9 @@ bool command_set_option(command_t *cmd, const char *arg)
    name[sp - arg] = '\0';
    while (*sp == ' ')
       sp++;
+
+   if ((o = command_option_find(name, false)) && o->id == CMD_OPT_VOLUME)
+      return command_option_set_volume(cmd, sp);
 
    if (string_is_equal(sp, "on"))
       on = true;
@@ -5406,6 +5599,12 @@ struct command_query
 {
    command_deferred_t deferred;
    size_t     first;           /* GET_PLAYLIST: first entry */
+   /* GET_PLAYLIST: only the entries whose label holds this, if any */
+   char       search[NAME_MAX_LENGTH];
+   /* the history and the favourites, which are playlists kept beside
+    * the configuration rather than in the playlist directory */
+   char       history[PATH_MAX_LENGTH];
+   char       favorites[PATH_MAX_LENGTH];
    char      *reply;           /* made by the handler */
    size_t     reply_len;
    char       dir[PATH_MAX_LENGTH];
@@ -5431,6 +5630,27 @@ static void command_query_append(struct command_query *q, size_t *cap,
    q->reply_len += n;
 }
 
+/* One LIST_PLAYLISTS row, written into the reply where it lies, or the
+ * MORE that says the reply is full; false when it was that. */
+static bool command_query_list_row(struct command_query *q, size_t *cap,
+      const char *base)
+{
+   size_t n = strlen(base);
+   if (!q->reply)
+      return false;
+   /* room kept for the MORE */
+   if (q->reply_len + n + 1 + 6 > *cap)
+   {
+      command_query_append(q, cap, "MORE\n");
+      return false;
+   }
+   memcpy(q->reply + q->reply_len, base, n);
+   q->reply_len             += n;
+   q->reply[q->reply_len++]  = '\n';
+   q->reply[q->reply_len]    = '\0';
+   return true;
+}
+
 static void command_query_handler(retro_task_t *task)
 {
    struct command_query *q = (struct command_query*)task->state;
@@ -5441,23 +5661,41 @@ static void command_query_handler(retro_task_t *task)
 
    if (q->list_playlists)
    {
-      struct string_list *files = dir_list_new(q->dir, "lpl",
-            false, false, false, false);
-      size_t i;
-      for (i = 0; files && i < files->size; i++)
+      /* the names go from the directory straight into the reply, as
+       * dir_list would list them: files, not hidden, ending in .lpl */
+      struct RDIR *dir   = retro_opendir_include_hidden(q->dir, false);
+      const char  *own[2];
+      bool         seen[2];
+      size_t       i;
+      bool         cut   = false;
+      own[0]  = *q->history   ? path_basename(q->history)   : NULL;
+      own[1]  = *q->favorites ? path_basename(q->favorites) : NULL;
+      seen[0] = seen[1] = false;
+      if (dir && !retro_dirent_error(dir))
       {
-         char line[NAME_MAX_LENGTH + 2];
-         const char *base = path_basename(files->elems[i].data);
-         snprintf(line, sizeof(line), "%s\n", base);
-         if (q->reply_len + strlen(line) + 6 > cap)
+         while (!cut && retro_readdir(dir))
          {
-            command_query_append(q, &cap, "MORE\n");
-            break;
+            const char *name = retro_dirent_get_name(dir);
+            if (     !name || name[0] == '.' || name[0] == '$'
+                  || retro_dirent_is_dir(dir, NULL)
+                  || !string_is_equal_noncase(path_get_extension(name),
+                     "lpl"))
+               continue;
+            for (i = 0; i < 2; i++)
+               if (own[i] && string_is_equal(name, own[i]))
+                  seen[i] = true;
+            cut = !command_query_list_row(q, &cap, name);
          }
-         command_query_append(q, &cap, line);
       }
-      if (files)
-         string_list_free(files);
+      if (dir)
+         retro_closedir(dir);
+      /* then the history and the favourites, by their file names: a
+       * playlist directory holding a file of the same name has listed
+       * it already, and GET_PLAYLIST would read that one */
+      for (i = 0; i < 2 && !cut; i++)
+         if (own[i] && !seen[i] && path_is_valid(i ? q->favorites
+                  : q->history))
+            cut = !command_query_list_row(q, &cap, own[i]);
       if (!q->reply_len)
          command_query_append(q, &cap, "LIST_PLAYLISTS none\n");
    }
@@ -5476,6 +5714,18 @@ static void command_query_handler(retro_task_t *task)
          if (!string_ends_with_size(config->path, ".lpl",
                   strlen(config->path), 4))
             strlcat(config->path, ".lpl", sizeof(config->path));
+         /* not among the playlists: the history or the favourites, by
+          * the name LIST_PLAYLISTS gave */
+         if (!path_is_valid(config->path))
+         {
+            const char *base = path_basename(config->path);
+            if (     *q->history
+                  && string_is_equal(base, path_basename(q->history)))
+               strlcpy(config->path, q->history, sizeof(config->path));
+            else if (*q->favorites
+                  && string_is_equal(base, path_basename(q->favorites)))
+               strlcpy(config->path, q->favorites, sizeof(config->path));
+         }
          config->capacity            = COLLECTION_SIZE;
          config->old_format          = q->old_format;
          config->compress            = q->compress;
@@ -5493,13 +5743,16 @@ static void command_query_handler(retro_task_t *task)
       else
       {
          size_t i, n = playlist_size(pl);
+         size_t rows = 0;
          for (i = q->first; q->reply && i < n; i++)
          {
             const struct playlist_entry *e = NULL;
             char   more[32];
             size_t room = cap - q->reply_len;
             int    len;
-            if (i - q->first >= COMMAND_PLAYLIST_PAGE)
+            /* a page is the rows given, not the entries passed: a
+             * search reads on past what it does not match */
+            if (rows >= COMMAND_PLAYLIST_PAGE)
             {
                snprintf(more, sizeof(more), "MORE %u\n", (unsigned)i);
                command_query_append(q, &cap, more);
@@ -5508,6 +5761,15 @@ static void command_query_handler(retro_task_t *task)
             playlist_get_index(pl, i, &e);
             if (!e)
                continue;
+            if (*q->search)
+            {
+               /* an entry with no label goes by its file's name, as
+                * the menu shows it */
+               const char *label = (e->label && *e->label) ? e->label
+                  : e->path ? path_basename(e->path) : "";
+               if (!compat_strcasestr(label, q->search))
+                  continue;
+            }
             /* the row goes straight into the reply, room kept for the
              * MORE that says where to go on from */
             len = room > 16 ? snprintf(q->reply + q->reply_len, room - 16,
@@ -5523,6 +5785,7 @@ static void command_query_handler(retro_task_t *task)
                break;
             }
             q->reply_len += (size_t)len;
+            rows++;
          }
          if (!q->reply_len)
             command_query_append(q, &cap, "GET_PLAYLIST empty\n");
@@ -5570,6 +5833,10 @@ static bool command_query_push(command_t *cmd, bool list_playlists,
    q->portable_paths      = settings->bools.playlist_portable_paths;
    strlcpy(q->content_dir, settings->paths.directory_menu_content,
          sizeof(q->content_dir));
+   strlcpy(q->history, settings->paths.path_content_history,
+         sizeof(q->history));
+   strlcpy(q->favorites, settings->paths.path_content_favorites,
+         sizeof(q->favorites));
    if (!list_playlists)
    {
       /* "<name> [first]": the name may hold spaces, so a last word that
@@ -5578,9 +5845,22 @@ static bool command_query_push(command_t *cmd, bool list_playlists,
        * "Atari - 2600" and "Sony - PlayStation 2" do, was read as a
        * name without it and an entry to start at. */
       const char *sp;
+      char       *bar;
       while (*arg == ' ')
          arg++;
       strlcpy(q->name, arg, sizeof(q->name));
+      /* "|<search>" ends the line, as LOAD_CONTENT's "|" parts its own:
+       * no playlist is named with one, and the text may hold spaces */
+      if ((bar = strchr(q->name, '|')))
+      {
+         const char *text = bar + 1;
+         while (*text == ' ')
+            text++;
+         strlcpy(q->search, text, sizeof(q->search));
+         string_trim_whitespace_right(q->search);
+         *bar = '\0';
+         string_trim_whitespace_right(q->name);
+      }
       if ((sp = strrchr(q->name, ' ')) && sp[1] >= '0' && sp[1] <= '9')
       {
          char         *end   = NULL;
@@ -5616,15 +5896,17 @@ static bool command_query_push(command_t *cmd, bool list_playlists,
 }
 
 /* LIST_PLAYLISTS: the playlist files, one per line, as GET_PLAYLIST
- * takes them. */
+ * takes them, the history and the favourites after them. */
 bool command_list_playlists(command_t *cmd, const char *arg)
 {
    return command_query_push(cmd, true, arg);
 }
 
-/* GET_PLAYLIST <playlist> [first]: a playlist's entries, one per line:
- * index, label, content path, core path, tab separated;
- * COMMAND_PLAYLIST_PAGE at a time, "MORE <next>" when there are more. */
+/* GET_PLAYLIST <playlist> [first][|<search>]: a playlist's entries, one
+ * per line: index, label, content path, core path, tab separated;
+ * COMMAND_PLAYLIST_PAGE at a time, "MORE <next>" when there are more.
+ * With a search, only the entries whose label holds it, in any case;
+ * first is still the entry the reading starts at. */
 bool command_get_playlist(command_t *cmd, const char *arg)
 {
    return command_query_push(cmd, false, arg);

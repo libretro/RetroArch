@@ -12,6 +12,7 @@ HARDCORE_SOURCES := command_hardcore_test.c $(ROOT)/input/input_driver.c \
 SOURCES := command_options_test.c $(ROOT)/command.c $(ROOT)/runloop.c \
    $(ROOT)/core_instance.c \
    $(ROOT)/libretro-common/string/stdstring.c \
+   $(ROOT)/libretro-common/string/rstrtod.c \
    $(ROOT)/libretro-common/compat/compat_strl.c \
    $(ROOT)/libretro-common/features/features_cpu.c \
    $(ROOT)/libretro-common/memory/memdesc.c

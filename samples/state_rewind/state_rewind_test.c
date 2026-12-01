@@ -65,10 +65,11 @@ const void *content_rewind_state_core(const void *state, size_t len,
    *core_size = core_state_size;
    return state;
 }
+static bool     core_refuses_state;
 bool content_deserialize_state(const void *data, size_t size)
 {
    core_unserialize_calls++;
-   if (size < core_state_size) return false;
+   if (core_refuses_state || size < core_state_size) return false;
    memcpy(core_state, data, core_state_size);
    return true;
 }
@@ -602,6 +603,84 @@ static void t_deferred_push(void)
    state_manager_event_deinit(&rs, NULL);
 }
 
+/* Pushes the state marked @mark, as the check does each frame with
+ * rewind on and the hotkey up. */
+static void rewind_push_mark(struct state_manager_rewind_state *rs,
+      uint8_t mark)
+{
+   char s[64];
+   unsigned t = 0;
+   core_state[0] = mark;
+   state_manager_check_rewind(rs, NULL, false, 1, false, s, sizeof(s), &t);
+}
+
+/* state_manager_rewind_steps: many states back in one call, as the
+ * hotkey held that many frames; as far as the buffer holds; nothing
+ * where it holds nothing; and a state the core refuses told apart from
+ * an empty buffer. */
+static void t_rewind_steps(void)
+{
+   struct state_manager_rewind_state rs;
+   char s[64];
+   unsigned t = 0, calls, entries;
+   int n;
+   uint8_t m;
+   printf("   rewind_steps: N states back at once, clamped at the oldest\n");
+   memset(&rs, 0, sizeof(rs));
+   core_state_size    = sizeof(core_state);
+   core_refuses_state = false;
+   memset(core_state, 0x33, sizeof(core_state));
+   core_state[0]      = 0; /* the state rewind starts from */
+
+   CHECK(state_manager_rewind_steps(&rs, 4) == 0, "rewind off stepped back");
+   CHECK(state_manager_rewind_steps(NULL, 4) == 0, "no rewind state stepped back");
+
+   state_manager_event_init(&rs, 1 << 20);
+   CHECK(rs.state != NULL, "no rewind buffer");
+   if (!rs.state)
+      return;
+   /* The first check only notes the hotkey */
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   for (m = 1; m <= 10; m++)
+      rewind_push_mark(&rs, m);
+   core_state[0] = 11; /* the frame after the last push ran */
+
+   /* the newest push first, then one older per step */
+   calls = core_unserialize_calls;
+   n     = state_manager_rewind_steps(&rs, 3);
+   CHECK(n == 3, "%d states stepped for three", n);
+   CHECK(core_state[0] == 8, "three steps reached state %u, not 8", core_state[0]);
+   CHECK(core_unserialize_calls == calls + 1,
+         "%u restores for one rewind", core_unserialize_calls - calls);
+
+   /* the content runs on from there and the buffer stays readable to
+    * its oldest state */
+   rewind_push_mark(&rs, 20);
+   entries = rs.state->entries;
+   n       = state_manager_rewind_steps(&rs, 1000);
+   CHECK(n > 0 && (unsigned)n == entries,
+         "asked past the oldest, %d steps of %u held", n, entries);
+   CHECK(core_state[0] == 0, "the oldest state is %u, not the first, 0",
+         core_state[0]);
+
+   /* emptied: nothing stepped, nothing restored */
+   calls = core_unserialize_calls;
+   CHECK(state_manager_rewind_steps(&rs, 5) == 0, "an empty buffer stepped back");
+   CHECK(core_unserialize_calls == calls, "an empty buffer restored a state");
+
+   /* refused by the core: told apart, the states stepped over gone */
+   for (m = 30; m < 34; m++)
+      rewind_push_mark(&rs, m);
+   entries            = rs.state->entries;
+   core_refuses_state = true;
+   n                  = state_manager_rewind_steps(&rs, 2);
+   core_refuses_state = false;
+   CHECK(n == -1, "a refused state answered %d, not -1", n);
+   CHECK(rs.state->entries == entries - 2,
+         "%u entries after stepping two of %u", rs.state->entries, entries);
+   state_manager_event_deinit(&rs, NULL);
+}
+
 int main(void)
 {
    printf("state_rewind:\n");
@@ -617,6 +696,7 @@ int main(void)
    t_drop_oldest();
    t_init_oom_guard();
    t_deferred_push();
+   t_rewind_steps();
    t_pathological_state_size();
    t_decompress_oob();
    t_decompress_atomic();
