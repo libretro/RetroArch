@@ -67,6 +67,7 @@ typedef struct pl_thumb_handle
 {
    char *system;
    char *dir_thumbnails;
+   char *thumbnails_url;
    playlist_t *playlist;
    /* The playlist read in flight, a share of the window a step */
    playlist_parse_t *pl_thumb_parse;
@@ -366,6 +367,14 @@ static void pl_thumb_result(pl_thumb_handle_t *handle, int status,
       RARCH_LOG("[Thumbnail] Automatic downloads paused for 5 minutes after repeated HTTP errors across systems.\n");
 }
 
+static const char *pl_thumb_server_url(void)
+{
+   settings_t *settings = config_get_ptr();
+   if (settings && *settings->paths.network_thumbnails_url)
+      return settings->paths.network_thumbnails_url;
+   return FILE_PATH_CORE_THUMBNAILS_URL;
+}
+
 /* Fetches local and remote paths for current thumbnail
  * of current type */
 static bool task_pl_thumbnail_get_thumbnail_paths(
@@ -408,8 +417,9 @@ static bool task_pl_thumbnail_get_thumbnail_paths(
    /* Generate remote path, in tmp_buf, which the local one is done
     * with; one longer than that is not encoded, as the encoding of it
     * would not fit in @s either */
-   if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf), "%s/%s/%s/%s",
-            FILE_PATH_CORE_THUMBNAILS_URL,
+   if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf), "%s%s%s/%s/%s",
+            pl_thumb->thumbnails_url,
+            string_ends_with(pl_thumb->thumbnails_url, "/") ? "" : "/",
             system_name, sub_dir, img_name) >= sizeof(tmp_buf))
       return false;
 
@@ -542,19 +552,24 @@ static bool pl_thumb_http_pending(retro_task_t *task,
    return false;
 }
 
-/* Both names must survive asynchronous playlist and HTTP work. */
+/* The names and the server must survive asynchronous playlist and
+ * HTTP work. */
 static retro_task_t *pl_thumb_task_new(const char *dir, const char *system)
 {
    size_t dir_size = strlen(dir) + 1;
    size_t sys_size = system ? strlen(system) + 1 : 0;
+   const char *url = pl_thumb_server_url();
+   size_t url_size = strlen(url) + 1;
    retro_task_t *task;
    pl_thumb_handle_t *handle;
    char *names;
 
    if (dir_size > (size_t)-1 - sizeof(*handle)
-         || sys_size > (size_t)-1 - sizeof(*handle) - dir_size)
+         || sys_size > (size_t)-1 - sizeof(*handle) - dir_size
+         || url_size > (size_t)-1 - sizeof(*handle) - dir_size - sys_size)
       return NULL;
-   if (!(task = task_init_with_state(sizeof(*handle) + dir_size + sys_size)))
+   if (!(task = task_init_with_state(sizeof(*handle) + dir_size + sys_size
+               + url_size)))
       return NULL;
    handle = (pl_thumb_handle_t*)task->state;
    memset(handle, 0, sizeof(*handle));
@@ -566,6 +581,8 @@ static retro_task_t *pl_thumb_task_new(const char *dir, const char *system)
       handle->system = names + dir_size;
       memcpy(names + dir_size, system, sys_size);
    }
+   handle->thumbnails_url = names + dir_size + sys_size;
+   memcpy(handle->thumbnails_url, url, url_size);
    return task;
 }
 
