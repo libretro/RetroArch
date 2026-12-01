@@ -62,7 +62,7 @@ static struct
    bool     vp_ok;
 } input_pointers;
 
-#if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_MENU) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
 /* The includer's: the window the menu is up in, 0 for the main one;
  * -1 while it is not up */
 static int input_pointer_menu_window(void);
@@ -138,7 +138,7 @@ static void input_pointer_frames_set(const input_pointer_frame_t *frames,
       unsigned i;
       uint32_t muted = input_pointer_windows_gone(input_pointers.window,
             count, input_pointers.in_window);
-#if defined(HAVE_MENU) && !defined(ANDROID)
+#if defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
       muted |= input_pointer_windows_muted(input_pointers.window,
             count, input_pointers.in_window);
 #endif
@@ -176,7 +176,7 @@ static void input_pointer_touches_set(const uint32_t *pos,
          input_pointers.touch_window, windows, count);
    down &= ~input_pointer_windows_gone(input_pointers.touch_window, count,
          input_pointers.touch_in_window);
-#if defined(HAVE_MENU) && !defined(ANDROID)
+#if defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
    down &= ~input_pointer_windows_muted(input_pointers.touch_window, count,
          input_pointers.touch_in_window);
 #endif

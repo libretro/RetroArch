@@ -9296,7 +9296,7 @@ static enum runloop_state_enum runloop_check_state(
 
    /* Check fullscreen hotkey: a screen's own window with the keyboard
     * focus toggles its own Fullscreen, else the main window toggles */
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
    HOTKEY_CHECK(RARCH_FULLSCREEN_TOGGLE_KEY, CMD_EVENT_FULLSCREEN_TOGGLE,
          !video_driver_window_fullscreen_toggle(), NULL);
 #else

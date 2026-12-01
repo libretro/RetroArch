@@ -2285,7 +2285,7 @@ INPUT_NOINLINE static void input_combos_frame(
    }
 }
 
-#if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_MENU) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_MENU) && !defined(VIDEO_WINDOWS_PLACED)
 static int input_pointer_menu_window(void)
 {
    if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
