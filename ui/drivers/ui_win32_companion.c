@@ -432,23 +432,27 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
  * each NUL-terminated and the list ended by an empty one. @filter is
  * ASCII, its pairs NUL-separated and the list ending in two NULs. */
 static bool cw_open_file(HWND owner, const char *filter, const char *title,
-      DWORD flags, char *out, size_t cap)
+      const char *dir, bool save, DWORD flags, char *out, size_t cap)
 {
 #ifdef LEGACY_WIN32
    OPENFILENAMEA ofn;
    bool          ok;
    char         *t = utf8_to_local_string_alloc(title ? title : "");
+   char         *d = (dir && *dir) ? utf8_to_local_string_alloc(dir) : NULL;
    memset(&ofn, 0, sizeof(ofn));
-   ofn.lStructSize = sizeof(ofn);
-   ofn.hwndOwner   = owner;
-   ofn.lpstrFilter = filter;
-   ofn.lpstrFile   = out;
-   ofn.nMaxFile    = (DWORD)cap;
-   ofn.lpstrTitle  = t;
-   ofn.Flags       = flags;
-   out[0]          = '\0';
-   ok              = GetOpenFileNameA(&ofn) && out[0];
+   ofn.lStructSize     = sizeof(ofn);
+   ofn.hwndOwner       = owner;
+   ofn.lpstrFilter     = filter;
+   ofn.lpstrFile       = out;
+   ofn.nMaxFile        = (DWORD)cap;
+   ofn.lpstrTitle      = t;
+   ofn.lpstrInitialDir = d;
+   ofn.Flags           = flags;
+   out[0]              = '\0';
+   ok                  = (save ? GetSaveFileNameA(&ofn)
+         : GetOpenFileNameA(&ofn)) && out[0];
    free(t);
+   free(d);
    if (ok)
    {
       /* The names are in the local code page; the core wants UTF-8 */
@@ -484,10 +488,12 @@ static bool cw_open_file(HWND owner, const char *filter, const char *title,
    size_t        flen = 0;
    wchar_t      *wf   = NULL;
    wchar_t      *wt   = utf8_to_utf16_string_alloc(title ? title : "");
+   wchar_t      *wd   = (dir && *dir) ? utf8_to_utf16_string_alloc(dir) : NULL;
    wchar_t      *buf  = (wchar_t*)calloc(cap, sizeof(wchar_t));
    if (!buf)
    {
       free(wt);
+      free(wd);
       return false;
    }
    /* The filter's length, both NULs at its end included */
@@ -502,10 +508,12 @@ static bool cw_open_file(HWND owner, const char *filter, const char *title,
    ofn.lpstrFilter = wf;
    ofn.lpstrFile   = buf;
    ofn.nMaxFile    = (DWORD)cap;
-   ofn.lpstrTitle  = wt;
-   ofn.Flags       = flags;
-   out[0]          = '\0';
-   ok              = GetOpenFileNameW(&ofn) && buf[0];
+   ofn.lpstrTitle      = wt;
+   ofn.lpstrInitialDir = wd;
+   ofn.Flags           = flags;
+   out[0]              = '\0';
+   ok                  = (save ? GetSaveFileNameW(&ofn)
+         : GetOpenFileNameW(&ofn)) && buf[0];
    if (ok)
    {
       size_t o = 0;
@@ -524,6 +532,7 @@ static bool cw_open_file(HWND owner, const char *filter, const char *title,
    free(buf);
    free(wf);
    free(wt);
+   free(wd);
    return ok && out[0];
 #endif
 }
@@ -3007,6 +3016,9 @@ static void cw_info_toggle(ui_companion_win32_wimp_t *w)
  * never block toward the window (a SendMessage here can deadlock
  * against video_thread_wait_reply). */
 #define CW_WM_STATUS_TEXT (WM_APP + 0x0511)
+/* The core's options changed (ui_companion_driver_notify_core_options,
+ * any thread): one posted wake for any number of changes. */
+#define CW_WM_CORE_OPTIONS (WM_APP + 0x0512)
 
 /* Run loop thread only: put one line into the edit. */
 static void cw_log_commit(ui_companion_win32_wimp_t *w, const char *line)
@@ -3305,7 +3317,7 @@ static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
       return;
    }
    if (cw_open_file(w->hwnd, "All files\0*.*\0",
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_ADD_FILES),
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_ADD_FILES), NULL, false,
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
             | OFN_ALLOWMULTISELECT | OFN_EXPLORER, buf, 65536))
    {
@@ -3382,51 +3394,196 @@ static LRESULT CALLBACK cw_search_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
    return CwCallWindowProc(w ? w->search_proc : CwDefWindowProc, hwnd, msg, wparam, lparam);
 }
 
+/* --- Menu action lists (Manage Core Options, Overrides, presets) -------
+ * A popup of the list as the menu builds it; the in-use file heads it,
+ * greyed. Files are picked with the common dialog, names typed as the
+ * file name of a save dialog in the folder the entry saves to. */
+/* A common-dialog filter of one pattern: as its name, as its pattern,
+ * then the empty pair that ends the list */
+static void cw_filter(char *out, size_t len, const char *pattern)
+{
+   size_t n = strlcpy(out, pattern, (len - 1) / 2);
+   if (n >= (len - 1) / 2)
+      n = (len - 1) / 2 - 1;
+   strlcpy(out + n + 1, pattern, n + 1);
+   out[2 * n + 2] = '\0';
+}
+
+static void cw_actions_run(ui_companion_win32_wimp_t *w, HWND owner,
+      size_t i)
+{
+   char arg[PATH_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   char pattern[32];
+   char filter[64];
+   enum companion_action_kind kind;
+   const char *label = companion_core_action(w->core, i, &kind, NULL, 0);
+   const char *ext;
+
+   if (!label)
+      return;
+   if (kind == COMPANION_ACTION_RUN)
+   {
+      companion_core_action_run(w->core, i, NULL);
+      return;
+   }
+   ext = companion_core_action_browse(w->core, i, dir, sizeof(dir));
+   snprintf(pattern, sizeof(pattern), "*.%s", (ext && *ext) ? ext : "*");
+   cw_filter(filter, sizeof(filter), pattern);
+   if (!cw_open_file(owner, filter, label, dir,
+            kind == COMPANION_ACTION_NAME,
+            OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
+            | (kind == COMPANION_ACTION_NAME ? OFN_OVERWRITEPROMPT
+               : OFN_FILEMUSTEXIST), arg, sizeof(arg)))
+      return;
+   if (kind == COMPANION_ACTION_NAME)
+   {
+      /* the entry saves under its own folder: only the name is kept */
+      char name[NAME_MAX_LENGTH];
+      fill_pathname_base(name, arg, sizeof(name));
+      path_remove_extension(name);
+      strlcpy(arg, name, sizeof(arg));
+   }
+   companion_core_action_run(w->core, i, arg);
+}
+
+static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
+      HWND anchor, enum companion_action_list which, HMENU extra)
+{
+   size_t i, n;
+   RECT rc;
+   int cmd;
+   HMENU menu = CreatePopupMenu();
+   if (!menu)
+      return;
+   if (extra)
+   {
+      cw_append_menu(menu, MF_POPUP, (UINT_PTR_COMPAT)extra,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD));
+      cw_append_menu(menu, MF_SEPARATOR, 0, NULL);
+   }
+   n = companion_core_actions_build(w->core, which);
+   for (i = 0; i < n && IDM_CW_ACTION_FIRST + i <= IDM_CW_ACTION_LAST; i++)
+   {
+      char text[NAME_MAX_LENGTH * 2];
+      char value[NAME_MAX_LENGTH];
+      enum companion_action_kind kind;
+      const char *label = companion_core_action(w->core, i, &kind,
+            value, sizeof(value));
+      if (!label)
+         continue;
+      if (kind == COMPANION_ACTION_INFO)
+      {
+         snprintf(text, sizeof(text), "%s: %s", label, value);
+         cw_append_menu(menu, MF_STRING | MF_GRAYED, 0, text);
+         cw_append_menu(menu, MF_SEPARATOR, 0, NULL);
+         continue;
+      }
+      snprintf(text, sizeof(text), "%s%s", label,
+            kind == COMPANION_ACTION_RUN ? "" : "...");
+      cw_append_menu(menu, MF_STRING, (UINT)(IDM_CW_ACTION_FIRST + i), text);
+   }
+   GetWindowRect(anchor, &rc);
+   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN
+         | TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.top, 0, owner, NULL);
+   DestroyMenu(menu); /* and the extra submenu with it */
+   if (cmd >= IDM_CW_PRESET_LOAD_FIRST && cmd <= IDM_CW_PRESET_LOAD_LAST)
+   {
+      char dir[PATH_MAX_LENGTH], exts[32], pattern[64], filter[132];
+      char path[PATH_MAX_LENGTH];
+      char *p;
+      size_t _len;
+      companion_core_shader_preset_browse(w->core, dir, sizeof(dir),
+            exts, sizeof(exts));
+      /* "cgp slangp" -> "*.cgp;*.slangp" */
+      _len = strlcpy(pattern, "*.", sizeof(pattern));
+      for (p = exts; *p && _len + 4 < sizeof(pattern); p++)
+      {
+         if (*p == ' ')
+            _len += strlcpy(pattern + _len, ";*.", sizeof(pattern) - _len);
+         else
+            pattern[_len++] = *p;
+      }
+      pattern[_len] = '\0';
+      cw_filter(filter, sizeof(filter), pattern);
+      if (cw_open_file(owner, filter,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
+               dir, false, OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+               | OFN_HIDEREADONLY, path, sizeof(path)))
+         companion_core_shader_preset_load(w->core, path,
+               (enum companion_shader_load)(cmd - IDM_CW_PRESET_LOAD_FIRST));
+   }
+   else if (cmd >= IDM_CW_ACTION_FIRST && cmd <= IDM_CW_ACTION_LAST)
+      cw_actions_run(w, owner, (size_t)(cmd - IDM_CW_ACTION_FIRST));
+}
+
 /* --- Core Options window (Qt's Core Options dialog) -------------------
- * A two-column report list: option | current value. Double-click (or
- * Enter) cycles the value; Reset puts the selected option back to its
- * default, Reset All every one. Values are written when the core
- * flushes, as the menu's are. */
+ * A two-column report list in the menu's order: a category heads the
+ * options under it. Double-click (or Enter) cycles the value; Reset
+ * puts the selected option back to its default; Manage and Overrides
+ * open the menu's lists. Values are written when the core flushes, as
+ * the menu's are. */
 
 static void cw_opts_fill(ui_companion_win32_wimp_t *w)
 {
-   size_t i, n;
+   size_t r, n;
+   companion_option_row_t row;
    if (!w->opts_list)
       return;
    SendMessageA(w->opts_list, LVM_DELETEALLITEMS, 0, 0);
-   n = companion_core_option_count(w->core);
-   for (i = 0; i < n; i++)
+   n = companion_core_option_rows(w->core, NULL);
+   for (r = 0; r < n && companion_core_option_row(w->core, r, &row); r++)
    {
+      char text[NAME_MAX_LENGTH];
       LVITEMA it;
       memset(&it, 0, sizeof(it));
       it.mask    = LVIF_TEXT;
-      it.iItem   = (int)i;
-      it.pszText = (LPSTR)companion_core_option_desc(w->core, i);
+      it.iItem   = (int)r;
+      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
+         snprintf(text, sizeof(text), "[%s]", row.desc);
+      else
+         snprintf(text, sizeof(text), "%s%s",
+               row.heading != (size_t)-1 ? "    " : "", row.desc);
+      it.pszText = text;
       cw_lv_item(w->opts_list, LVM_INSERTITEMA, 0, &it);
+      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
+         continue;
       it.iSubItem = 1;
-      it.pszText  = (LPSTR)companion_core_option_value_label(w->core, i,
-            companion_core_option_current(w->core, i));
-      cw_lv_item(w->opts_list, LVM_SETITEMTEXTA, (WPARAM)i, &it);
+      it.pszText  = (LPSTR)companion_core_option_value_label(w->core,
+            row.option, companion_core_option_current(w->core, row.option));
+      cw_lv_item(w->opts_list, LVM_SETITEMTEXTA, (WPARAM)r, &it);
    }
    if (!n)
    {
       LVITEMA it;
       memset(&it, 0, sizeof(it));
       it.mask    = LVIF_TEXT;
-      it.pszText = (LPSTR)"No core options available";
+      it.pszText = (LPSTR)msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE);
       cw_lv_item(w->opts_list, LVM_INSERTITEMA, 0, &it);
    }
 }
 
+/* The option list row @item shows, or (size_t)-1 */
+static size_t cw_opts_option(ui_companion_win32_wimp_t *w, int item)
+{
+   companion_option_row_t row;
+   if (     item < 0
+         || !companion_core_option_row(w->core, (size_t)item, &row)
+         || row.kind != COMPANION_OPTION_ROW_OPTION)
+      return (size_t)-1;
+   return row.option;
+}
+
 static void cw_opts_cycle(ui_companion_win32_wimp_t *w, int item)
 {
-   size_t nv;
-   if (item < 0 || (size_t)item >= companion_core_option_count(w->core))
+   size_t nv, opt = cw_opts_option(w, item);
+   if (opt == (size_t)-1)
       return;
-   nv = companion_core_option_value_count(w->core, (size_t)item);
+   nv = companion_core_option_value_count(w->core, opt);
    if (nv)
-      companion_core_option_set(w->core, (size_t)item,
-            (companion_core_option_current(w->core, (size_t)item) + 1) % nv);
+      companion_core_option_set(w->core, opt,
+            (companion_core_option_current(w->core, opt) + 1) % nv);
    cw_opts_fill(w);
    ListView_SetItemState(w->opts_list, item, LVIS_SELECTED | LVIS_FOCUSED,
          LVIS_SELECTED | LVIS_FOCUSED);
@@ -3450,7 +3607,8 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             GetClientRect(hwnd, &rc);
             MoveWindow(w->opts_list, 0, 0, rc.right, rc.bottom - 34, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_RESET),     5,             rc.bottom - 29, 90, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_RESET_ALL), 100,           rc.bottom - 29, 90, 24, TRUE);
+            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_MANAGE),    100,           rc.bottom - 29, 150, 24, TRUE);
+            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_OVERRIDES), 255,           rc.bottom - 29, 110, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_CLOSE),     rc.right - 85, rc.bottom - 29, 80, 24, TRUE);
          }
          return 0;
@@ -3464,14 +3622,19 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
          {
             case IDC_CW_OPTS_RESET:
                {
-                  int sel = (int)SendMessageA(w->opts_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
-                  if (sel >= 0)
-                     companion_core_option_reset(w->core, (size_t)sel);
+                  int sel    = (int)SendMessageA(w->opts_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
+                  size_t opt = cw_opts_option(w, sel);
+                  if (opt != (size_t)-1)
+                     companion_core_option_reset(w->core, opt);
                   cw_opts_fill(w);
                }
                return 0;
-            case IDC_CW_OPTS_RESET_ALL:
-               companion_core_option_reset_all(w->core);
+            case IDC_CW_OPTS_MANAGE:
+            case IDC_CW_OPTS_OVERRIDES:
+               cw_actions_popup(w, hwnd, (HWND)lparam,
+                     LOWORD(wparam) == IDC_CW_OPTS_MANAGE
+                     ? COMPANION_ACTIONS_CORE_OPTIONS
+                     : COMPANION_ACTIONS_OVERRIDES, NULL);
                cw_opts_fill(w);
                return 0;
             case IDC_CW_OPTS_CLOSE:
@@ -3487,10 +3650,11 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             if (hdr->code == CW_LVN_GETINFOTIP)
             {
                cw_nmlvgetinfotip_t *tip = (cw_nmlvgetinfotip_t*)lparam;
-               const char *info = companion_core_option_info(w->core,
-                     (size_t)tip->iItem);
-               if (tip->pszText && tip->cchTextMax > 0 && info && *info)
-                  cw_t_into(tip->pszText, tip->cchTextMax, info);
+               companion_option_row_t row;
+               if (     tip->pszText && tip->cchTextMax > 0
+                     && companion_core_option_row(w->core,
+                        (size_t)tip->iItem, &row) && *row.info)
+                  cw_t_into(tip->pszText, tip->cchTextMax, row.info);
                return 0;
             }
             if (hdr->code == NM_DBLCLK || hdr->code == NM_RETURN)
@@ -3635,7 +3799,12 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
             LVS_EX_INFOTIP, LVS_EX_INFOTIP);
       cw_infotip_wrap(w, w->opts_list);
       cw_table_button(w->opts_hwnd, "Reset", IDC_CW_OPTS_RESET, false);
-      cw_table_button(w->opts_hwnd, "Reset All", IDC_CW_OPTS_RESET_ALL, false);
+      cw_table_button(w->opts_hwnd,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST),
+            IDC_CW_OPTS_MANAGE, false);
+      cw_table_button(w->opts_hwnd,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
+            IDC_CW_OPTS_OVERRIDES, false);
       cw_table_button(w->opts_hwnd, "Close", IDC_CW_OPTS_CLOSE, true);
       cw_table_font(w->opts_hwnd);
       cw_window_restore(w, w->opts_hwnd, COMPANION_WINDOW_CORE_OPTIONS);
@@ -3647,8 +3816,10 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
 
 /* --- Shader Parameters window (Qt's Shader Parameters dialog) ---------
  * parameter | value | range; the selected parameter's value is edited
- * in the field below and applied with Apply (CMD_EVENT_SHADERS_APPLY_
- * CHANGES), Reset returns it to its initial value. */
+ * in the field below and set with Apply, Reset returns it to its
+ * initial value; both take effect at once. A parameter with an empty
+ * range is a heading and has no value. Presets loads, merges, saves
+ * and removes presets as the menu does. */
 
 static void cw_shp_fill(ui_companion_win32_wimp_t *w)
 {
@@ -3667,10 +3838,12 @@ static void cw_shp_fill(ui_companion_win32_wimp_t *w)
       it.iItem   = (int)i;
       it.pszText = (LPSTR)companion_core_shader_param_desc(w->core, i);
       cw_lv_item(w->shp_list, LVM_INSERTITEMA, 0, &it);
+      companion_core_shader_param_range(w->core, i, &mn, &mx, &st, &ini);
+      if (mn == mx)
+         continue;
       snprintf(buf, sizeof(buf), "%g", (double)companion_core_shader_param_current(w->core, i));
       it.iSubItem = 1; it.pszText = buf;
       cw_lv_item(w->shp_list, LVM_SETITEMTEXTA, (WPARAM)i, &it);
-      companion_core_shader_param_range(w->core, i, &mn, &mx, &st, &ini);
       snprintf(buf, sizeof(buf), "%g .. %g (step %g)", (double)mn, (double)mx, (double)st);
       it.iSubItem = 2; it.pszText = buf;
       cw_lv_item(w->shp_list, LVM_SETITEMTEXTA, (WPARAM)i, &it);
@@ -3702,6 +3875,7 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             MoveWindow(w->shp_edit, 5, rc.bottom - 29, 120, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_APPLY), 130, rc.bottom - 29, 80, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_RESET), 215, rc.bottom - 29, 80, 24, TRUE);
+            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_PRESETS), 300, rc.bottom - 29, 80, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_CLOSE), rc.right - 85, rc.bottom - 29, 80, 24, TRUE);
          }
          return 0;
@@ -3721,7 +3895,6 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
                   cw_get_text(w->shp_edit, txt, sizeof(txt));
                   if (sel >= 0 && txt[0])
                      companion_core_shader_param_set(w->core, (size_t)sel, (float)atof(txt));
-                  companion_core_shader_apply(w->core);
                   cw_shp_fill(w);
                }
                return 0;
@@ -3730,7 +3903,23 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
                   int sel = (int)SendMessageA(w->shp_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
                   if (sel >= 0)
                      companion_core_shader_param_reset(w->core, (size_t)sel);
-                  companion_core_shader_apply(w->core);
+                  cw_shp_fill(w);
+               }
+               return 0;
+            case IDC_CW_SHP_PRESETS:
+               {
+                  HMENU load = CreatePopupMenu();
+                  if (load)
+                  {
+                     cw_append_menu(load, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + COMPANION_SHADER_LOAD,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET));
+                     cw_append_menu(load, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + COMPANION_SHADER_PREPEND,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND));
+                     cw_append_menu(load, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + COMPANION_SHADER_APPEND,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND));
+                  }
+                  cw_actions_popup(w, hwnd, (HWND)lparam,
+                        COMPANION_ACTIONS_SHADER_PRESETS, load);
                   cw_shp_fill(w);
                }
                return 0;
@@ -3775,6 +3964,7 @@ static void cw_shp_show(ui_companion_win32_wimp_t *w)
             0, 0, 0, 0, w->shp_hwnd, (HMENU)IDC_CW_SHP_EDIT, inst, NULL);
       cw_table_button(w->shp_hwnd, "Apply", IDC_CW_SHP_APPLY, true);
       cw_table_button(w->shp_hwnd, "Reset", IDC_CW_SHP_RESET, false);
+      cw_table_button(w->shp_hwnd, "Presets", IDC_CW_SHP_PRESETS, false);
       cw_table_button(w->shp_hwnd, "Close", IDC_CW_SHP_CLOSE, false);
       cw_table_font(w->shp_hwnd);
    }
@@ -4112,7 +4302,7 @@ static void cw_load_custom_core(ui_companion_win32_wimp_t *w, HWND owner)
 {
    char path[PATH_MAX_LENGTH];
    if (cw_open_file(owner, "Core libraries (*.dll)\0*.dll\0All files\0*.*\0",
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD_CUSTOM_CORE),
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD_CUSTOM_CORE), NULL, false,
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
             path, sizeof(path))
          && companion_core_load_core(w->core, path)
@@ -4943,6 +5133,14 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
       case CW_WM_STATUS_TEXT:
          cw_status_set(w, (const char*)lparam);
          free((char*)lparam);
+         return 0;
+      case CW_WM_CORE_OPTIONS:
+         if (w)
+         {
+            companion_core_option_take_changed(w->core);
+            if (w->opts_hwnd && IsWindowVisible(w->opts_hwnd))
+               cw_opts_fill(w);
+         }
          return 0;
       case WM_SIZE:
          cw_layout(w);
@@ -6374,6 +6572,15 @@ static void ui_companion_win32_wimp_notify_refresh(void *data)
       companion_core_notify_refresh(w->core);
 }
 
+static void ui_companion_win32_wimp_notify_core_options(void *data)
+{
+   ui_companion_win32_wimp_t *w = (ui_companion_win32_wimp_t*)data;
+   if (     w && w->hwnd
+         && companion_core_option_mark_changed(w->core)
+         && !PostMessageA(w->hwnd, CW_WM_CORE_OPTIONS, 0, 0))
+      companion_core_option_take_changed(w->core);
+}
+
 static void ui_companion_win32_wimp_notify_thumbnails(void *data,
       const char *playlist_path)
 {
@@ -6416,6 +6623,7 @@ ui_companion_driver_t ui_companion_wimp_win32 = {
    ui_companion_win32_wimp_notify_refresh,
    ui_companion_win32_wimp_notify_thumbnails,
    NULL, /* notify_core_updater_list */
+   ui_companion_win32_wimp_notify_core_options,
    ui_companion_win32_wimp_msg_queue_push,
    NULL, /* render_messagebox */
    ui_companion_win32_wimp_get_main_window,

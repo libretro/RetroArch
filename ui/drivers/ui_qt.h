@@ -48,6 +48,8 @@
 #include <QSortFilterProxyModel>
 #include <QBitArray>
 #include <QDir>
+/* moc for Qt 6 needs the whole type behind a QList<QDockWidget*> slot */
+#include <QDockWidget>
 #include <QThread>
 #include <QMutex>
 #include <QWaitCondition>
@@ -95,7 +97,6 @@ class QTableWidgetItem;
 class QTreeWidgetItem;
 struct file_list;
 class QResizeEvent;
-class QDockWidget;
 class QComboBox;
 class QPushButton;
 class QToolButton;
@@ -619,6 +620,7 @@ public slots:
    void onGotReloadPlaylists();
    void onGotReloadShaderParams();
    void onGotReloadCoreOptions();
+   void onCoreOptionsChanged();
    void showWelcomeScreen();
    /* Write the window's persistent state (geometry, last tab, view and
     * thumbnail type, zoom) into settings_t. Called from closeEvent and

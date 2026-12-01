@@ -1756,11 +1756,11 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_statusMessageElapsedTimer()
 #if defined(HAVE_MENU)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-   ,m_shaderParamsDialog(new ShaderParamsDialog(this))
+   ,m_shaderParamsDialog(new ShaderParamsDialog())
 #endif
 #endif
-   ,m_coreOptionsDialog(new CoreOptionsDialog(this))
-   ,m_controlsDialog(new ControlsDialog(this))
+   ,m_coreOptionsDialog(new CoreOptionsDialog())
+   ,m_controlsDialog(new ControlsDialog())
    ,m_downloadingPlaylistThumbnails(false)
    ,m_thumbnailDownloadProgressDialog(new QProgressDialog(this))
    ,m_pendingThumbnailDownloadTypes()
@@ -2448,6 +2448,7 @@ void MainWindow::setupSignalConnections()
          this, SLOT(onCoreUpdaterTableContextMenuRequested(const QPoint&)));
    connect(m_coreUpdaterTable, SIGNAL(doubleClicked(const QModelIndex&)),
          this, SLOT(onUpdaterTableDoubleClicked(const QModelIndex&)));
+
 }
 
 MainWindow::~MainWindow()
@@ -2460,6 +2461,14 @@ MainWindow::~MainWindow()
       m_playlistSearchCancel->storeRelease(1);
 #ifdef QT_ONLINE_UPDATER
    file_list_free(m_updaterList);
+#endif
+   /* the Quick Menu windows are top-level windows of their own */
+   delete m_coreOptionsDialog;
+   delete m_controlsDialog;
+#if defined(HAVE_MENU)
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   delete m_shaderParamsDialog;
+#endif
 #endif
 }
 
@@ -3093,6 +3102,13 @@ void MainWindow::onGotReloadCoreOptions()
 {
    if (m_coreOptionsDialog && m_coreOptionsDialog->isVisible())
       m_coreOptionsDialog->reload();
+}
+
+void MainWindow::onCoreOptionsChanged()
+{
+   companion_core_option_take_changed(ui_companion_qt_core());
+   if (m_coreOptionsDialog)
+      m_coreOptionsDialog->syncOptions();
 }
 
 void MainWindow::appendLogMessage(const QString &msg)
@@ -7667,6 +7683,18 @@ static void ui_companion_qt_notify_refresh(void *data)
    win_handle->qtWindow->deferReloadPlaylists();
 }
 
+static void ui_companion_qt_notify_core_options(void *data)
+{
+   ui_companion_qt_t *handle  = (ui_companion_qt_t*)data;
+   ui_window_qt_t *win_handle = handle
+      ? (ui_window_qt_t*)handle->window : NULL;
+   /* any thread: one queued wake carries every change before it runs */
+   if (     win_handle && win_handle->qtWindow
+         && companion_core_option_mark_changed(handle->core))
+      QMetaObject::invokeMethod(win_handle->qtWindow,
+            "onCoreOptionsChanged", Qt::QueuedConnection);
+}
+
 static void ui_companion_qt_notify_core_updater_list(void *data)
 {
    ui_companion_qt_t *handle  = (ui_companion_qt_t*)data;
@@ -7720,6 +7748,7 @@ ui_companion_driver_t ui_companion_qt = {
    ui_companion_qt_notify_refresh,
    ui_companion_qt_notify_thumbnails,
    ui_companion_qt_notify_core_updater_list,
+   ui_companion_qt_notify_core_options,
    ui_companion_qt_msg_queue_push,
    NULL,
    NULL,

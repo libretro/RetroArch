@@ -430,6 +430,10 @@ bool menu_displaylist_online_updater_shown(settings_t *settings);
  * load, the saves and removals that apply, reset and update. */
 unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
       bool remap_save_on_exit);
+/* The Manage Core Options list: the options file in use, creating or
+ * removing the game and folder files, flush and reset. */
+unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+      bool show_core_options_flush);
 unsigned menu_displaylist_contentless_cores(file_list_t *list,
       enum menu_contentless_cores_display_type core_display_type);
 

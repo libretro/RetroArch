@@ -10982,6 +10982,8 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
          }
          break;
       case RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY:
+         /* Asked after option value changes */
+         ui_companion_driver_notify_core_options();
          if (   runloop_st->core_options
              && runloop_st->core_options_callback.update_display)
          {

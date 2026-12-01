@@ -1765,6 +1765,7 @@ static void runloop_deinit_core_options(
 
    if (core_options)
       core_option_manager_free(core_options);
+   ui_companion_driver_notify_core_options();
 }
 
 static bool validate_per_core_options(char *s,
@@ -1935,6 +1936,7 @@ static core_option_manager_t *runloop_init_core_options(
 {
    char options_path[PATH_MAX_LENGTH];
    char src_options_path[PATH_MAX_LENGTH];
+   core_option_manager_t *opt = NULL;
    /* Ensure these are NULL-terminated */
    options_path[0]     = '\0';
    src_options_path[0] = '\0';
@@ -1945,11 +1947,11 @@ static core_option_manager_t *runloop_init_core_options(
          path_core_options,
          options_path, sizeof(options_path),
          src_options_path, sizeof(src_options_path));
-   if (*options_path)
-      return core_option_manager_new(options_path,
-            src_options_path, options_v2,
-            categories_enabled);
-   return NULL;
+   if (*options_path && (opt = core_option_manager_new(options_path,
+               src_options_path, options_v2,
+               categories_enabled)))
+      ui_companion_driver_notify_core_options();
+   return opt;
 }
 
 static core_option_manager_t *runloop_init_core_variables(
@@ -1960,6 +1962,7 @@ static core_option_manager_t *runloop_init_core_variables(
 {
    char options_path[PATH_MAX_LENGTH];
    char src_options_path[PATH_MAX_LENGTH];
+   core_option_manager_t *opt = NULL;
 
    /* Ensure these are NULL-terminated */
    options_path[0]     = '\0';
@@ -1973,9 +1976,10 @@ static core_option_manager_t *runloop_init_core_variables(
          options_path, sizeof(options_path),
          src_options_path, sizeof(src_options_path));
 
-   if (*options_path)
-      return core_option_manager_new_vars(options_path, src_options_path, vars);
-   return NULL;
+   if (*options_path && (opt = core_option_manager_new_vars(options_path,
+               src_options_path, vars)))
+      ui_companion_driver_notify_core_options();
+   return opt;
 }
 
 static void runloop_core_msg_queue_push(
@@ -7422,6 +7426,7 @@ bool core_options_create_override(bool game_specific)
    }
 
    config_file_free(conf);
+   ui_companion_driver_notify_core_options();
    return true;
 
 error:
@@ -7588,6 +7593,7 @@ bool core_options_remove_override(bool game_specific)
    if (conf)
       config_file_free(conf);
 
+   ui_companion_driver_notify_core_options();
    return true;
 
 error:
