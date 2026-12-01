@@ -23,6 +23,9 @@ end = source.index("\n}\n", source.index("static void thread_set_texture_frame("
 functions = source[start:end]
 rgui = (root / "menu/drivers/rgui.c").read_text(encoding="utf-8")
 start = rgui.index("static void rgui_set_texture_frame(")
+# The definition, not the prototype ahead of it
+while rgui.index(";", start) < rgui.index("{", start):
+    start = rgui.index("static void rgui_set_texture_frame(", start + 1)
 end = rgui.index("\n}\n", rgui.index("static void rgui_set_texture(", start)) + 3
 macro_start = rgui.index("#if defined(__OPTIMIZE_SIZE__)")
 macro_end = rgui.index("\n#endif", macro_start) + len("\n#endif")
@@ -80,12 +83,15 @@ FUNCTIONS
 #define RGUI_UPSCALE_NONE 0
 #define RGUI_UPSCALE_AUTO 1
 #define GFX_DISP_FLAG_FB_DIRTY 1
-typedef struct { uint16_t *data; unsigned width, height; } frame_buf_t;
+#define RGUI_FLAG_FORCE_REDRAW 2
+#define RGUI_FLAG_FB_LENT 4
+typedef struct { uint16_t *data; unsigned width, height, stride; } frame_buf_t;
 typedef struct {
    frame_buf_t frame_buf, upscale_buf;
    uint16_t *upscale_line;
    unsigned upscale_line_width;
    unsigned upscale_map_src_width, upscale_map_width;
+   unsigned flags;
 } rgui_t;
 typedef struct { unsigned flags, framebuf_dims; } gfx_display_t;
 typedef struct { struct { unsigned menu_rgui_internal_upscale_level; } uints; } settings_t;

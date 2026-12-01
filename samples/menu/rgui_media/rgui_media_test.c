@@ -1,6 +1,21 @@
 /* Links the shipping frontend with this real RGUI translation unit.
  * Only main() and the RGUI object are replaced; no playback/UI stubs. */
+#include "../../../gfx/video_driver.h"
+#include <boolean.h>
+/* RGUI composes in the driver's loan when one is lent; a check that
+ * reads RGUI's own frame has it drawn there (media_own_frame()) */
+static bool media_refuse_loan;
+static void *media_test_menu_framebuffer(unsigned dims, bool rgb32,
+      size_t *pitch);
+#define video_driver_get_menu_framebuffer media_test_menu_framebuffer
 #include "../../../menu/drivers/rgui.c"
+#undef video_driver_get_menu_framebuffer
+static void *media_test_menu_framebuffer(unsigned dims, bool rgb32,
+      size_t *pitch)
+{
+   return media_refuse_loan ? NULL
+      : video_driver_get_menu_framebuffer(dims, rgb32, pitch);
+}
 #include "../../../retroarch.h"
 #include "../../../tasks/task_content.h"
 #include "../../../paths.h"
@@ -127,15 +142,32 @@ static void media_render(struct menu_state *menu_st)
    }
 }
 
+/* The last frame drawn again in RGUI's own buffer, when it went out
+ * from a loan */
+static void media_own_frame(struct menu_state *menu_st)
+{
+   rgui_t *rgui = (rgui_t*)menu_st->userdata;
+   if (!(rgui->flags & RGUI_FLAG_FB_LENT))
+      return;
+   media_refuse_loan = true;
+   rgui->flags      |= RGUI_FLAG_FORCE_REDRAW;
+   media_render(menu_st);
+   media_refuse_loan = false;
+}
+
 #include "../texture_media/native_media_capture.h"
 #include "../texture_media/win32_modal_test.h"
 static bool media_test_subtitle_glyph(void)
 {
-   rgui_t *rgui = (rgui_t*)menu_state_get_ptr()->userdata;
+   rgui_t *rgui;
    unsigned x, y, i, j;
-   unsigned width = rgui->frame_buf.width;
-   unsigned height = rgui->frame_buf.height;
-   int top = rgui->media.view.visible ? rgui->media.view.layout.panel.y - 2
+   unsigned width, height;
+   int top;
+   media_own_frame(menu_state_get_ptr());
+   rgui   = (rgui_t*)menu_state_get_ptr()->userdata;
+   width  = rgui->frame_buf.width;
+   height = rgui->frame_buf.height;
+   top    = rgui->media.view.visible ? rgui->media.view.layout.panel.y - 2
       : (int)height - (int)rgui->font_height_stride;
    if (!rgui->frame_buf.data || !rgui->font_width_stride
          || !rgui->font_height_stride || top < (int)rgui->font_height_stride)
@@ -586,6 +618,7 @@ int main(int argc, char **argv)
       printf("rendered media hashes: %08x %08x %08x\n",first,middle,again);
    }
    media_render(menu_st);
+   media_own_frame(menu_st);
    MEDIA_CHECK("software controls reach the framebuffer", rgui->media.view.visible
          && display->framebuf_dims && rgui->frame_buf.data
          && rgui->frame_buf.data[(rgui->media.view.layout.panel.y
