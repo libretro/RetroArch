@@ -35,7 +35,9 @@
 
 #include "configuration.h"
 
-#define MAX_CMD_DRIVERS              4
+#define MAX_CMD_DRIVERS              5
+/* The MCP server lent to a connected AI agent (network/ai_harness.c) */
+#define CMD_DRIVER_SLOT_AI           4
 #define DEFAULT_NETWORK_CMD_PORT 55355
 
 RETRO_BEGIN_DECLS

@@ -9129,6 +9129,23 @@ static unsigned menu_displaylist_ai_harness_list(file_list_t *list)
          MENU_SETTING_ACTION, 0, 0, NULL))
       count++;
 
+   if (ai_harness_can_prompt())
+   {
+      if (menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AI_HARNESS_ASK),
+            MENU_ENUM_LABEL_AI_HARNESS_ASK_STR,
+            MENU_ENUM_LABEL_AI_HARNESS_ASK,
+            MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+      if (     (st->busy || *st->reply)
+            && menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AI_HARNESS_REPLY),
+            MENU_ENUM_LABEL_AI_HARNESS_REPLY_STR,
+            MENU_ENUM_LABEL_AI_HARNESS_REPLY,
+            MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+   }
+
    if (ai_harness_get_active())
       if (menu_entries_append(list,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AI_HARNESS_DISCONNECT),

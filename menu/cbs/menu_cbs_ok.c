@@ -7812,6 +7812,38 @@ static int action_ok_ai_harness_disconnect(const char *path,
    return 0;
 }
 
+static void action_ok_ai_harness_ask_cb(void *userdata, const char *line)
+{
+   menu_input_dialog_end();
+   if (line && *line)
+      ai_harness_prompt(line);
+}
+
+static int action_ok_ai_harness_ask(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   menu_input_ctx_line_t line = {0};
+   line.label                 = msg_hash_to_str(
+         MENU_ENUM_LABEL_VALUE_AI_HARNESS_ASK);
+   line.label_setting         = NULL;
+   line.type                  = 0;
+   line.idx                   = 0;
+   line.text_type             = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+   line.cb                    = action_ok_ai_harness_ask_cb;
+   return menu_input_dialog_start(&line) ? 0 : -1;
+}
+
+/* The answer again, on screen */
+static int action_ok_ai_harness_reply(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   ai_harness_state_t *st = ai_harness_state_get_ptr();
+   if (*st->reply)
+      runloop_msg_queue_push(st->reply, strlen(st->reply), 1, 600, true,
+            NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return 0;
+}
+
 static int action_ok_ai_harness_connect(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -10407,6 +10439,8 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_AI_HARNESS_REFRESH,                  action_ok_ai_harness_refresh},
          {MENU_ENUM_LABEL_AI_HARNESS_DISCONNECT,               action_ok_ai_harness_disconnect},
          {MENU_ENUM_LABEL_AI_HARNESS_ENTRY,                    action_ok_ai_harness_connect},
+         {MENU_ENUM_LABEL_AI_HARNESS_ASK,                      action_ok_ai_harness_ask},
+         {MENU_ENUM_LABEL_AI_HARNESS_REPLY,                    action_ok_ai_harness_reply},
 #ifdef HAVE_NETPLAYDISCOVERY
          {MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN,                 action_ok_push_netplay_refresh_lan},
 #endif

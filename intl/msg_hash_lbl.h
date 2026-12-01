@@ -2552,6 +2552,14 @@ MSG_HASH(
    "ai_harness_entry"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_AI_HARNESS_ASK,
+   "ai_harness_ask"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_AI_HARNESS_REPLY,
+   "ai_harness_reply"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES,
    "netplay_request_devices"
    )

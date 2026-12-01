@@ -23,6 +23,7 @@ RETRO_BEGIN_DECLS
 
 #define AI_HARNESS_MAX      32
 #define AI_HARNESS_FILE     "ai_harnesses.cfg"
+#define AI_HARNESS_REPLY_MAX 4096
 
 /* Local AI harnesses, reached one of two ways, neither needing a key:
  *
@@ -31,6 +32,10 @@ RETRO_BEGIN_DECLS
  *   editors do. The agent runs with the login it already has.
  *   Connecting performs initialize and session/new; the process stays
  *   up while connected.
+ *   While an agent is connected, RetroArch offers itself to it as an
+ *   MCP server (a private instance on loopback, see mcp_server.h), so
+ *   the agent can read and control RetroArch; requests typed in the
+ *   menu are sent with session/prompt and the answer is shown.
  * - HTTP: a local OpenAI-compatible server (GET <url>/v1/models).
  *
  * The list lives in ai_harnesses.cfg next to retroarch.cfg; without
@@ -68,9 +73,15 @@ typedef struct ai_harness
 typedef struct ai_harness_state
 {
    ai_harness_t list[AI_HARNESS_MAX];
+   char reply[AI_HARNESS_REPLY_MAX]; /* last answer */
    char session[128];  /* ACP session id while connected */
+   char mcp_token[64]; /* the agent's MCP server token */
+   void *prompt_task;  /* retro_task_t of the running prompt */
    unsigned count;
    unsigned generation;
+   unsigned conn;      /* counts connections, to tell stale work */
+   unsigned mcp_port;  /* the agent's MCP server, 0 when none */
+   int prompt_id;
    int active;         /* connected harness, -1 when none */
    int connecting;     /* harness being connected, -1 when none */
    int pid;            /* ACP agent process while connected, -1 */
@@ -78,6 +89,8 @@ typedef struct ai_harness_state
    int fd_out;         /* its stdout, our read end */
    bool loaded;
    bool scanned;
+   bool busy;          /* a prompt is running */
+   bool prompted;      /* the session was given its context */
 } ai_harness_state_t;
 
 ai_harness_state_t *ai_harness_state_get_ptr(void);
@@ -95,6 +108,17 @@ bool ai_harness_connect(unsigned idx);
 void ai_harness_disconnect(void);
 
 const ai_harness_t *ai_harness_get_active(void);
+
+/* Whether the connected harness takes requests (an ACP agent) */
+bool ai_harness_can_prompt(void);
+
+/* Sends @text to the connected agent; the answer arrives as a
+ * notification and in ai_harness_state_t.reply. */
+bool ai_harness_prompt(const char *text);
+
+/* The private MCP server again, for the command slot when the command
+ * interfaces are rebuilt; NULL when no agent wants one. */
+struct command_handler *ai_harness_mcp_command_new(void);
 
 /* Stops a connected agent; for shutdown. */
 void ai_harness_deinit(void);

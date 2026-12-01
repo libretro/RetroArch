@@ -24777,6 +24777,22 @@ MSG_HASH(
    "Connect to this AI harness."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_AI_HARNESS_ASK,
+   "Ask the AI"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_AI_HARNESS_ASK,
+   "Type a request. The AI can read and control RetroArch: playlists, cores, BIOS, cheats, downloads and the log."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_AI_HARNESS_REPLY,
+   "Last Answer"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_AI_HARNESS_REPLY,
+   "The last answer of the AI."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_NETPLAY_REFRESH_LAN,
    "Refresh Netplay LAN List"
    )
@@ -36833,6 +36849,18 @@ MSG_HASH(
 MSG_HASH(
    MSG_AI_HARNESS_STATUS_UNSUPPORTED,
    "Not Supported"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_THINKING,
+   "Thinking..."
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_BUSY,
+   "The AI is still answering"
+   )
+MSG_HASH(
+   MSG_AI_HARNESS_NO_ANSWER,
+   "The AI did not answer"
    )
 MSG_HASH(
    MSG_LOCAL,

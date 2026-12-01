@@ -1270,6 +1270,22 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_tab,              MENU_ENUM_SUBLA
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_harness_refresh,  MENU_ENUM_SUBLABEL_AI_HARNESS_REFRESH)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_harness_disconnect, MENU_ENUM_SUBLABEL_AI_HARNESS_DISCONNECT)
 
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_ai_harness_ask,     MENU_ENUM_SUBLABEL_AI_HARNESS_ASK)
+
+/* The answer itself */
+static int action_bind_sublabel_ai_harness_reply(file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   ai_harness_state_t *st = ai_harness_state_get_ptr();
+   if (st->busy)
+      strlcpy(s, msg_hash_to_str(MSG_AI_HARNESS_THINKING), len);
+   else
+      strlcpy(s, st->reply, len);
+   return 1;
+}
+
 /* How the harness is reached, and what answered once connected */
 static int action_bind_sublabel_ai_harness_entry(file_list_t *list,
       unsigned type, unsigned i,
@@ -4273,6 +4289,12 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             break;
          case MENU_ENUM_LABEL_AI_HARNESS_ENTRY:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_harness_entry);
+            break;
+         case MENU_ENUM_LABEL_AI_HARNESS_ASK:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_harness_ask);
+            break;
+         case MENU_ENUM_LABEL_AI_HARNESS_REPLY:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_ai_harness_reply);
             break;
          case MENU_ENUM_LABEL_NETPLAY_KICK_CLIENT:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_netplay_kick_client);
