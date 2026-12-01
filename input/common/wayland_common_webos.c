@@ -310,6 +310,7 @@ static void wl_registry_handle_global_remove_webos(void *data,
       uint32_t id)
 {
    display_output_t *od, *tmp;
+   seat_info_t *si, *tmp_seat;
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
    wl_list_for_each_safe(od, tmp, &wl->all_outputs, link)
@@ -327,7 +328,6 @@ static void wl_registry_handle_global_remove_webos(void *data,
       }
    }
 
-   seat_info_t *si, *tmp_seat;
    wl_list_for_each_safe(si, tmp_seat, &wl->all_seats, link)
    {
       if (si->global_id == id)
@@ -511,6 +511,7 @@ bool gfx_ctx_wl_init_webos(
       driver_configure_handler_t driver_configure_handler, gfx_ctx_wayland_data_t **wwl)
 {
    int i;
+   const char *displayId;
    gfx_ctx_wayland_data_t *wl;
 
 #ifdef HAVE_USERLAND
@@ -625,14 +626,12 @@ bool gfx_ctx_wl_init_webos(
    wl_webos_shell_surface_add_listener(wl->webos_shell_surface,
       &webos_shell_surface_listener, wl);
 
-   const char *appId = get_app_id();
-
-   const char *displayId = getenv("DISPLAY_ID");
+   displayId = getenv("DISPLAY_ID");
    if (!displayId || !*displayId)
       displayId = "0";
 
    wl_webos_shell_surface_set_property(wl->webos_shell_surface,
-      "appId", appId);
+      "appId", get_app_id());
    wl_webos_shell_surface_set_property(wl->webos_shell_surface,
       "title", "RetroArch");
    wl_webos_shell_surface_set_property(wl->webos_shell_surface,
@@ -641,7 +640,7 @@ bool gfx_ctx_wl_init_webos(
    wl_webos_shell_surface_set_property(wl->webos_shell_surface,
       "_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
 
-   // Allow long press of the remote back button
+   /* Allow long press of the remote back button */
    wl_webos_shell_surface_set_property(wl->webos_shell_surface,
       "_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
 
