@@ -109,6 +109,7 @@ struct fake_vtbl
    void (*OMSetRenderTargets)(fake_obj*, UINT,
          const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const void*);
    UINT64 (*GetCompletedValue)(fake_obj*);
+   HRESULT (*Signal)(fake_obj*, fake_obj*, UINT64);
 };
 struct fake_obj
 {
@@ -282,8 +283,14 @@ static UINT64 fake_completed(fake_obj *o)
 {
    return d3d12.queue.fenceValue - gpu_behind;
 }
+static HRESULT fake_signal(fake_obj *o, fake_obj *fence, UINT64 value)
+{
+   mark('g');
+   return S_OK;
+}
 static const struct fake_vtbl vtbl = {
-   fake_get_buffer, fake_rtv, fake_clear, fake_om, fake_completed
+   fake_get_buffer, fake_rtv, fake_clear, fake_om, fake_completed,
+   fake_signal
 };
 
 static fake_obj *frame_texture;
@@ -671,7 +678,7 @@ int main(void)
    CHECK(win->rtv_heap.desc.NumDescriptors == D3D12_WINDOW_BUFFERS + 1);
    /* A target and back around its draw, cleared first; shown only once
     * the list has executed, at interval 0 without waiting */
-   CHECK(!strcmp(dx.order, "ctkvp|s"));
+   CHECK(!strcmp(dx.order, "ctkvp|sg"));
    CHECK(dx.present_interval == 0);
    CHECK(dx.present_flags
          == (DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_ALLOW_TEARING));
@@ -685,13 +692,15 @@ int main(void)
    order_reset();
    run_frame(true, main_chains, true, false);
    CHECK(fe.rendered_rtv.ptr == win->rtv_heap.cpu.ptr + win->rtv_heap.stride);
-   CHECK(!strcmp(dx.order, "tkvp|s"));
+   CHECK(!strcmp(dx.order, "tkvp|sg"));
 
    /* The core's texture, a copy source between frames, readable for the
     * windows and put back */
    order_reset();
    run_frame(true, main_chains, true, true);
-   CHECK(!strcmp(dx.order, "rtkvpb|s"));
+   CHECK(!strcmp(dx.order, "rtkvpb|sg"));
+   /* The fence a resize tests is signalled behind the Present */
+   CHECK(win->fence == d3d12.queue.fenceValue);
 
    /* A resize while the frame that last drew into it is still on the
     * GPU: nothing waits, nothing is drawn, its last image stays */
@@ -800,7 +809,7 @@ int main(void)
    d3d12.flags   |= D3D12_ST_FLAG_OVERLAYS_ENABLE;
    overlays_drawn = 0;
    run_frame(true, main_chains, true, false);
-   CHECK(!strcmp(dx.order, "ctkvop|s"));
+   CHECK(!strcmp(dx.order, "ctkvop|sg"));
    CHECK(overlays_drawn == 1 && overlay_vp.Width == 320.0f
          && overlay_vp.Height == 240.0f && overlay_scissor.right == 320
          && overlay_scissor.bottom == 240);

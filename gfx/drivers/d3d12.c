@@ -559,7 +559,8 @@ struct d3d12_window
    d3d12_descriptor_heap_t rtv_heap;
    DXGISwapChain           swap_chain;
    D3D12Resource           buffers[D3D12_WINDOW_BUFFERS];
-   /* The fence of the last frame whose list drew into its buffers */
+   /* Signalled behind the last Present of its buffers: once it is
+    * done, neither a list nor a Present holds them */
    UINT64                  fence;
    DXGI_FORMAT             format;
    unsigned                dims;
@@ -10982,9 +10983,9 @@ static bool d3d12_window_chain(d3d12_video_t *d3d12,
 }
 
 /* @win's buffers at its window's size and in the views' format, made or
- * resized as either changes. A resize waits for nothing: while a frame
- * that drew into the buffers is still in flight, the window keeps its
- * last image and is resized once that frame is done. */
+ * resized as either changes. A resize waits for nothing: while the
+ * last Present of the buffers is still in flight, the window keeps its
+ * last image and is resized once the signal behind it is done. */
 static enum d3d12_window_fit d3d12_window_fit(d3d12_video_t *d3d12,
       struct d3d12_window *win)
 {
@@ -11178,8 +11179,6 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
 #endif
    D3D12_RESOURCE_TRANSITION(cmd, win->buffers[win->index],
          D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-   /* This frame's list signals the next fence once it is done */
-   win->fence = d3d12->queue.fenceValue + 1;
    win->drawn = true;
    return true;
 }
@@ -11301,6 +11300,7 @@ static VIDEO_NOINLINE void d3d12_windows_present(d3d12_video_t *d3d12,
       const video_frame_info_t *video_info)
 {
    unsigned w;
+   unsigned presented             = 0;
    const video_windows_frame_t *f = video_info->windows;
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
@@ -11318,10 +11318,22 @@ static VIDEO_NOINLINE void d3d12_windows_present(d3d12_video_t *d3d12,
          d3d12_window_attach(d3d12, f, w, false);
          continue;
       }
+      presented |= 1u << w;
       video_driver_publish_window_layout(w, win->native.generation,
             d3d12->windows.held.display[w],
             video_driver_lend_window_layout(w), &f->core, f->core_dims,
             win->native.dims);
+   }
+   /* Behind the Presents, not the list: the frame's own signal is
+    * ahead of them, and a buffer a Present still holds can't be
+    * resized (d3d12_window_fit) */
+   if (presented)
+   {
+      d3d12->queue.handle->lpVtbl->Signal(d3d12->queue.handle,
+            d3d12->queue.fence, ++d3d12->queue.fenceValue);
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         if (presented & (1u << w))
+            d3d12->windows.win[w].fence = d3d12->queue.fenceValue;
    }
 }
 #endif

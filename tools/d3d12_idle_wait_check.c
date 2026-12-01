@@ -21,10 +21,12 @@
  * check; so does a stale entry, so the list shrinks with the code.
  *
  * One drain is required rather than allowed: a ResizeBuffers must
- * follow a d3d12_queue_drain in its function. The frame's own signal
- * is behind its command list, not its Present, and resizing a back
- * buffer a Present still holds is a device error (it crashed the
- * driver on a software core's first frame).
+ * follow a d3d12_queue_drain in its function, or a GetCompletedValue
+ * test of a fence signalled behind the buffers' last Present (a
+ * screen window's, which waits for nothing and resizes later). The
+ * frame's own signal is behind its command list, not its Present, and
+ * resizing a back buffer a Present still holds is a device error (it
+ * crashed the driver on a software core's first frame).
  *
  * Usage:
  *   tools/check.sh d3d12_idle_wait_check [--root DIR] [--allow FILE]
@@ -44,6 +46,11 @@ static const char *const wait_names[] = {
 
 static const char *const resize_names[] = {
    "DXGIResizeBuffers", "ResizeBuffers"
+};
+
+/* A fence tested before a resize stands for the drain */
+static const char *const fence_names[] = {
+   "GetCompletedValue"
 };
 
 /* \b(name)\s*\(  each on the line, by name; NULL when none is left
@@ -136,6 +143,11 @@ static void scan_file(const char *path, const char *rel, struct ck_set *found,
          drained  = 0;
          /* the definition of the drain itself is not a call */
          p = e;
+      }
+      {
+         const char *fb, *fe;
+         if (next_call(p, e, &fb, &fe, line, fence_names, 1))
+            drained = 1;
       }
       for (;;)
       {
@@ -335,6 +347,14 @@ static const char selftest_resize_src[] =
    "{\n"
    "   d3d12_fence_wait(d3d12, d3d12->queue.frameSignal);\n"
    "   DXGIResize" "Buffers(c, 2, w, h, f, 0);\n"
+   "}\n"
+   "\n"
+   "static int resize_fenced(void *p)\n"
+   "{\n"
+   "   if (f->lpVtbl->GetCompleted" "Value(f) < win->fence)\n"
+   "      return 0;\n"
+   "   DXGIResize" "Buffers(c, 2, w, h, f, 0);\n"
+   "   return 1;\n"
    "}\n";
 
 static int selftest(void)
