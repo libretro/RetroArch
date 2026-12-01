@@ -2768,7 +2768,7 @@ static bool ctr_frame(void* data, const void* frame,
       }
       else
       {
-         unsigned int i;
+         unsigned int i, rows;
          uint8_t       *dst = (uint8_t*)ctr->texture_linear;
          const uint8_t *src = frame;
 
@@ -2778,11 +2778,16 @@ static bool ctr_frame(void* data, const void* frame,
             dst += ctr->texture_width * (ctr->rgb32? 4: 2);
             src += pitch;
          }
+         /* Only the rows the frame holds, whole tiles of them */
+         rows = (height + 7) & ~7U;
+         if (rows > ctr->texture_height)
+            rows = ctr->texture_height;
          GSPGPU_FlushDataCache(ctr->texture_linear,
-                               ctr->texture_width * ctr->texture_height * (ctr->rgb32? 4: 2));
-
-         ctrGuCopyImage(false, ctr->texture_linear, ctr->texture_width, ctr->texture_height, ctr->rgb32 ? CTRGU_RGBA8: CTRGU_RGB565, false,
-                        ctr->texture_swizzled, ctr->texture_width, ctr->rgb32 ? CTRGU_RGBA8: CTRGU_RGB565,  true);
+               ctr->texture_width * rows * (ctr->rgb32 ? 4 : 2));
+         ctrGuCopyImage(false, ctr->texture_linear, ctr->texture_width,
+               rows, ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, false,
+               ctr->texture_swizzled, ctr->texture_width,
+               ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, true);
 
       }
 
@@ -3148,10 +3153,26 @@ static void ctr_free(void* data)
    gfxExit();
 #endif
 }
+/* RGUI draws its upscaled frame straight into the menu texture's
+ * linear memory, at the texture's pitch; set_texture_frame then only
+ * flushes and swizzles it */
+static void *ctr_get_menu_framebuffer(void *data, bool rgb32,
+      unsigned dims, size_t *pitch)
+{
+   ctr_video_t *ctr = (ctr_video_t*)data;
+   if (     !ctr || !pitch || rgb32
+         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || VIDEO_SCALE_W(dims) > (unsigned)ctr->menu.texture_width
+         || VIDEO_SCALE_H(dims) > (unsigned)ctr->menu.texture_height)
+      return NULL;
+   *pitch = (size_t)ctr->menu.texture_width * sizeof(uint16_t);
+   return ctr->menu.texture_linear;
+}
+
 static void ctr_set_texture_frame(void* data, const void* frame, bool rgb32,
                                   unsigned dims, float alpha)
 {
-   unsigned int i;
+   unsigned int i, rows;
    uint16_t *dst;
    const uint16_t *src;
    ctr_video_t *ctr = (ctr_video_t*)data;
@@ -3166,22 +3187,32 @@ static void ctr_set_texture_frame(void* data, const void* frame, bool rgb32,
    if (VIDEO_SCALE_H(dims) > (unsigned)ctr->menu.texture_height)
       VIDEO_SCALE_PUT_H(dims, (unsigned)ctr->menu.texture_height);
 
-   src = frame;
-   dst = (uint16_t*)ctr->menu.texture_linear;
-   for (i = 0; i < VIDEO_SCALE_H(dims); i++)
+   /* Drawn in place (ctr_get_menu_framebuffer): nothing to copy */
+   if (frame != ctr->menu.texture_linear)
    {
-      memcpy(dst, src, line_width * sizeof(uint16_t));
-      dst += ctr->menu.texture_width;
-      src += VIDEO_SCALE_W(dims);
+      src = (const uint16_t*)frame;
+      dst = (uint16_t*)ctr->menu.texture_linear;
+      for (i = 0; i < VIDEO_SCALE_H(dims); i++)
+      {
+         memcpy(dst, src, line_width * sizeof(uint16_t));
+         dst += ctr->menu.texture_width;
+         src += VIDEO_SCALE_W(dims);
+      }
    }
 
    ctr_menu_coords(ctr, dims);
    ctr->menu_texture_frame_enable = true;
-   GSPGPU_FlushDataCache(ctr->menu.texture_linear,
-                         ctr->menu.texture_width * ctr->menu.texture_height * sizeof(uint16_t));
 
-   ctrGuCopyImage(false, ctr->menu.texture_linear, ctr->menu.texture_width, ctr->menu.texture_height, CTRGU_RGBA4444,false,
-                  ctr->menu.texture_swizzled, ctr->menu.texture_width, CTRGU_RGBA4444,  true);
+   /* Only the rows the frame holds, whole tiles of them */
+   rows = (VIDEO_SCALE_H(dims) + 7) & ~7U;
+   if (rows > (unsigned)ctr->menu.texture_height)
+      rows = ctr->menu.texture_height;
+   GSPGPU_FlushDataCache(ctr->menu.texture_linear,
+         ctr->menu.texture_width * rows * sizeof(uint16_t));
+   ctrGuCopyImage(false, ctr->menu.texture_linear, ctr->menu.texture_width,
+         rows, CTRGU_RGBA4444, false,
+         ctr->menu.texture_swizzled, ctr->menu.texture_width,
+         CTRGU_RGBA4444, true);
 }
 
 static void ctr_set_texture_enable(void* data, bool state, bool full_screen)
@@ -3724,7 +3755,24 @@ static const video_poke_interface_t ctr_poke_interface = {
    NULL, /* hw_ring_context_new */
    NULL, /* hw_ring_context_free */
    NULL, /* hw_ring_framebuffer */
-   ctr_update_texture
+   ctr_update_texture,
+   NULL, /* get_swap_interval_cap */
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait */
+   NULL, /* set_view_count */
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   ctr_get_menu_framebuffer
 };
 
 static void ctr_get_poke_interface(void* data,
