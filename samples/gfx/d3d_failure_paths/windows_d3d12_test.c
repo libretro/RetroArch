@@ -108,6 +108,7 @@ struct fake_vtbl
          const float*, UINT, const void*);
    void (*OMSetRenderTargets)(fake_obj*, UINT,
          const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const void*);
+   UINT64 (*GetCompletedValue)(fake_obj*);
 };
 struct fake_obj
 {
@@ -190,6 +191,7 @@ typedef struct
    {
       D3D12CommandQueue handle;
       D3D12GraphicsCommandList cmd;
+      fake_obj *fence;
       UINT64 fenceValue;
    } queue;
    struct
@@ -229,7 +231,6 @@ static struct
    DXGI_FORMAT resize_format;
    unsigned resizes;
    unsigned presents;
-   unsigned drains;
    unsigned associations;
    unsigned retired;
    unsigned textures_made;
@@ -237,7 +238,7 @@ static struct
    UINT64 retired_fence;
    /* Calls in the order made, one letter each: barrier into a target
     * (t) and out (p), the frame's texture readable (r) and back (b),
-    * clear (k), render (v), drain (q), buffers gone (x), resize (z),
+    * clear (k), render (v), buffers gone (x), resize (z),
     * present (s), swapchain (c) */
    char order[128];
    unsigned order_len;
@@ -274,11 +275,17 @@ static void fake_om(fake_obj *o, UINT n,
 {
    overlay_target = n ? rtvs[0].ptr : 0;
 }
+/* The GPU's progress: by default done with every list executed */
+static UINT64 gpu_behind;
+static d3d12_video_t d3d12;
+static UINT64 fake_completed(fake_obj *o)
+{
+   return d3d12.queue.fenceValue - gpu_behind;
+}
 static const struct fake_vtbl vtbl = {
-   fake_get_buffer, fake_rtv, fake_clear, fake_om
+   fake_get_buffer, fake_rtv, fake_clear, fake_om, fake_completed
 };
 
-static d3d12_video_t d3d12;
 static fake_obj *frame_texture;
 
 static void transition(fake_obj *res, unsigned before, unsigned after)
@@ -380,11 +387,6 @@ static void d3d12_release_texture(d3d12_video_t *d, d3d12_texture_t *t)
    Release(t->handle);
    t->handle = NULL;
 }
-static void d3d12_queue_drain(d3d12_video_t *d)
-{
-   dx.drains++;
-   mark('q');
-}
 static void d3d12_retire(d3d12_video_t *d, d3d12_texture_t *t,
       IUnknown *object, UINT64 fence)
 {
@@ -400,11 +402,9 @@ static ULONG release_buffer(void *object)
    return Release(object);
 }
 
-/* A drain, then each buffer let go of, then the resize */
-static bool drained_resize(const char *order)
+/* Each buffer let go of, then the resize: no drain before it */
+static bool undrained_resize(const char *order)
 {
-   if (*order++ != 'q')
-      return false;
    if (*order != 'x')
       return false;
    while (*order == 'x')
@@ -599,10 +599,12 @@ static void reset(void)
    Release(d3d12.device);
    Release(d3d12.queue.handle);
    Release(d3d12.queue.cmd);
+   Release(d3d12.queue.fence);
    Release(frame_texture);
    Release(d3d12.desc.rtv_heap.handle);
    free(d3d12.desc.rtv_heap.map);
    memset(&d3d12, 0, sizeof(d3d12));
+   gpu_behind                   = 0;
    memset(&dx, 0, sizeof(dx));
    memset(&fe, 0, sizeof(fe));
    memset(&frame, 0, sizeof(frame));
@@ -612,6 +614,7 @@ static void reset(void)
    d3d12.device                 = fake_new();
    d3d12.queue.handle           = fake_new();
    d3d12.queue.cmd              = fake_new();
+   d3d12.queue.fence            = fake_new();
    d3d12.queue.fenceValue       = 41;
    d3d12.desc.rtv_heap.desc.NumDescriptors = 1;
    d3d12_init_descriptor_heap(d3d12.device, &d3d12.desc.rtv_heap);
@@ -682,7 +685,7 @@ int main(void)
    order_reset();
    run_frame(true, main_chains, true, false);
    CHECK(fe.rendered_rtv.ptr == win->rtv_heap.cpu.ptr + win->rtv_heap.stride);
-   CHECK(!strcmp(dx.order, "tkvp|s") && !dx.drains);
+   CHECK(!strcmp(dx.order, "tkvp|s"));
 
    /* The core's texture, a copy source between frames, readable for the
     * windows and put back */
@@ -690,12 +693,21 @@ int main(void)
    run_frame(true, main_chains, true, true);
    CHECK(!strcmp(dx.order, "rtkvpb|s"));
 
-   /* A resize: the queue drained, the buffers gone, then resized with
-    * the flags they were made with */
+   /* A resize while the frame that last drew into it is still on the
+    * GPU: nothing waits, nothing is drawn, its last image stays */
    win->native.dims = VIDEO_SCALE_PACK(640, 480);
+   gpu_behind       = 1;
    order_reset();
    run_frame(true, main_chains, true, false);
-   CHECK(drained_resize(dx.order) && dx.resizes == 1);
+   CHECK(!strcmp(dx.order, "|") && !dx.resizes);
+   CHECK(!fe.attached && !warnings && d3d12.windows.held.live);
+   /* That frame done: the buffers gone, then resized with the flags
+    * they were made with; the queue is never drained here, there being
+    * no stand-in for it */
+   gpu_behind       = 0;
+   order_reset();
+   run_frame(true, main_chains, true, false);
+   CHECK(undrained_resize(dx.order) && dx.resizes == 1);
    CHECK(dx.resize_flags == DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
    CHECK(win->swap_chain->desc.BufferDesc.Width == 640);
    CHECK(win->buffers[0] && win->buffers[1] && dx.presents == 4);
@@ -705,7 +717,7 @@ int main(void)
    dx.format = DXGI_FORMAT_R10G10B10A2_UNORM;
    order_reset();
    run_frame(true, main_chains, true, false);
-   CHECK(drained_resize(dx.order) && dx.resizes == 2);
+   CHECK(undrained_resize(dx.order) && dx.resizes == 2);
    CHECK(dx.resize_format == DXGI_FORMAT_R10G10B10A2_UNORM);
    CHECK(win->format == DXGI_FORMAT_R10G10B10A2_UNORM);
 
@@ -808,6 +820,7 @@ int main(void)
    Release(d3d12.device);
    Release(d3d12.queue.handle);
    Release(d3d12.queue.cmd);
+   Release(d3d12.queue.fence);
    Release(frame_texture);
    Release(d3d12.desc.rtv_heap.handle);
    free(d3d12.desc.rtv_heap.map);

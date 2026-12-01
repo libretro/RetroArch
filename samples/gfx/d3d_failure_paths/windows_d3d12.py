@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d12-windows-") as directory
     temp = Path(directory)
     (temp / "windows_types.inc").write_text("\n".join((
         span("#define D3D12_WINDOW_BUFFERS", "\n"),
+        span("enum d3d12_window_fit\n{", "};"),
         span("struct d3d12_window\n{", "};"),
         span("struct d3d12_views_src\n{", "};"),
         span("#define D3D12_WINDOW_EVENTS", "\n"))), encoding="utf-8")
@@ -33,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d12-windows-") as directory
         "static void d3d12_windows_free(",
         "static bool d3d12_window_targets(",
         "static bool d3d12_window_chain(",
-        "static bool d3d12_window_fit(",
+        "static enum d3d12_window_fit d3d12_window_fit(",
         "static void d3d12_windows_take(",
         "static void d3d12_window_attach(",
         "static void d3d12_window_request(",

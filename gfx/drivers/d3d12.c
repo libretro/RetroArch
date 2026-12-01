@@ -537,6 +537,15 @@ typedef struct d3d12_filter_chain
 #define D3D12_WINDOWS
 #define D3D12_WINDOW_BUFFERS 2
 
+/* d3d12_window_fit(): whether a window's buffers are ready to draw */
+enum d3d12_window_fit
+{
+   D3D12_WINDOW_FIT_FAILED = 0,
+   D3D12_WINDOW_FIT_READY,
+   /* Its buffers are still in flight: not drawn this frame */
+   D3D12_WINDOW_FIT_LATER
+};
+
 /* A screen's own window: its swapchain, on the frame queue, made at
  * @dims in @format, the views' own; its buffers and their targets in
  * a heap of its own, whose last is the canvas's, as the main window's,
@@ -550,6 +559,8 @@ struct d3d12_window
    d3d12_descriptor_heap_t rtv_heap;
    DXGISwapChain           swap_chain;
    D3D12Resource           buffers[D3D12_WINDOW_BUFFERS];
+   /* The fence of the last frame whose list drew into its buffers */
+   UINT64                  fence;
    DXGI_FORMAT             format;
    unsigned                dims;
    unsigned                index;
@@ -10971,25 +10982,33 @@ static bool d3d12_window_chain(d3d12_video_t *d3d12,
 }
 
 /* @win's buffers at its window's size and in the views' format, made or
- * resized as either changes. A resize, like the main window's, waits
- * for the queue: the buffers can't be in flight. */
-static bool d3d12_window_fit(d3d12_video_t *d3d12, struct d3d12_window *win)
+ * resized as either changes. A resize waits for nothing: while a frame
+ * that drew into the buffers is still in flight, the window keeps its
+ * last image and is resized once that frame is done. */
+static enum d3d12_window_fit d3d12_window_fit(d3d12_video_t *d3d12,
+      struct d3d12_window *win)
 {
    DXGI_FORMAT format = d3d12_views_format(d3d12);
    if (!win->swap_chain)
-      return d3d12_window_chain(d3d12, win);
+      return d3d12_window_chain(d3d12, win)
+         ? D3D12_WINDOW_FIT_READY : D3D12_WINDOW_FIT_FAILED;
    if (win->dims == win->native.dims && win->format == format)
-      return win->buffers[0] != NULL;
-   d3d12_queue_drain(d3d12);
+      return win->buffers[0]
+         ? D3D12_WINDOW_FIT_READY : D3D12_WINDOW_FIT_FAILED;
+   if (     win->fence
+         && d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence)
+            < win->fence)
+      return D3D12_WINDOW_FIT_LATER;
    d3d12_window_buffers_drop(d3d12, win, false);
    if (FAILED(DXGIResizeBuffers(win->swap_chain, D3D12_WINDOW_BUFFERS,
                VIDEO_SCALE_W(win->native.dims),
                VIDEO_SCALE_H(win->native.dims), format,
                DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)))
-      return false;
+      return D3D12_WINDOW_FIT_FAILED;
    win->dims   = win->native.dims;
    win->format = format;
-   return d3d12_window_targets(d3d12, win);
+   return d3d12_window_targets(d3d12, win)
+      ? D3D12_WINDOW_FIT_READY : D3D12_WINDOW_FIT_FAILED;
 }
 
 /* The windows the last driver left up, taken where the screens still
@@ -11084,6 +11103,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
 {
    static const float black[4]    = { 0.0f, 0.0f, 0.0f, 1.0f };
    unsigned i;
+   enum d3d12_window_fit fit;
    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
    d3d12_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
@@ -11099,7 +11119,10 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
          || !win->native.configured || !win->native.presentable
          || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return false;
-   if (!d3d12_window_fit(d3d12, win))
+   fit = d3d12_window_fit(d3d12, win);
+   if (fit == D3D12_WINDOW_FIT_LATER)
+      return false;
+   if (fit == D3D12_WINDOW_FIT_FAILED)
    {
       RARCH_WARN("[D3D12] A screen window can't be drawn. "
             "What it shows stays in the main window.\n");
@@ -11155,6 +11178,8 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
 #endif
    D3D12_RESOURCE_TRANSITION(cmd, win->buffers[win->index],
          D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+   /* This frame's list signals the next fence once it is done */
+   win->fence = d3d12->queue.fenceValue + 1;
    win->drawn = true;
    return true;
 }
