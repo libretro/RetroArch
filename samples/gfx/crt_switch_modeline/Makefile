@@ -13,11 +13,7 @@ LRC       := $(REPO_ROOT)/libretro-common
 
 SOURCES := crt_switch_modeline_test.c \
            $(REPO_ROOT)/gfx/video_crt_switch.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_core.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_edid.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_ini.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_list.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_monitor.c \
+           $(REPO_ROOT)/gfx/modeline/modeline.c \
            $(LRC)/compat/compat_strl.c \
            $(LRC)/compat/fopen_utf8.c \
            $(LRC)/encodings/encoding_utf.c \

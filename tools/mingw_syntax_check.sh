@@ -106,7 +106,7 @@ command -v "$C89CC_WIN32" >/dev/null 2>&1 || C89CC_WIN32=""
 # them without including <compat/strl.h> compiles clean on this box
 # and on both passes below, then fails on MXE, clang and the webOS
 # toolchain, where the only declaration is libretro-common's. That is
-# how it reached master in modeline_edid.c. A grep is the only check
+# how it reached master in the modeline EDID reader. A grep is the only check
 # that does not depend on what the host's headers happen to provide:
 # a file that uses one of these must include the compat header
 # itself, not lean on whatever a project header dragged in.

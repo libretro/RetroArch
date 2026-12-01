@@ -17,8 +17,7 @@ SOURCES := display_servers_win32_vendor_test.c \
            $(REPO_ROOT)/gfx/display_servers/win32_modeline_ati.c \
            $(REPO_ROOT)/gfx/display_servers/win32_modeline_pstrip.c \
            $(REPO_ROOT)/gfx/display_servers/win32_modeline_resync.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_core.c \
-           $(REPO_ROOT)/gfx/modeline/modeline_monitor.c \
+           $(REPO_ROOT)/gfx/modeline/modeline.c \
            $(REPO_ROOT)/libretro-common/compat/compat_strl.c \
            $(REPO_ROOT)/libretro-common/rthreads/rthreads.c \
            $(REPO_ROOT)/libretro-common/rthreads/retro_eventcount.c \
@@ -40,6 +39,8 @@ NO_MACROS := $(filter-out -include live_log.h -DMODELINE_STANDALONE,$(CFLAGS))
 obj/win32_modeline_adl.o obj/win32_modeline_ati.o obj/win32_modeline_pstrip.o obj/win32_modeline_resync.o: CFLAGS := $(NO_MACROS)
 obj/compat_strl.o obj/rthreads.o obj/retro_eventcount.o obj/features_cpu.o obj/rtime.o: CFLAGS := $(NO_MACROS)
 obj/display_servers_win32_vendor_test.o: CFLAGS := $(NO_MACROS)
+# the modeline engine's core and monitor only
+obj/modeline.o: CFLAGS += -DMODELINE_ONLY -DMODELINE_WITH_CORE -DMODELINE_WITH_MONITOR
 
 all: $(TARGET) $(MOCKDLL)
 

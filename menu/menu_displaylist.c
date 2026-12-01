@@ -2683,7 +2683,7 @@ static size_t menu_displaylist_edid_cat(char *s, size_t _len, size_t len,
 
 /* System Information > Display Information > EDID: the block the
  * display server read off the display in use, decoded field by field
- * by the reader in gfx/modeline/modeline_edid.c, then the raw bytes. */
+ * by the reader in gfx/modeline/modeline.c, then the raw bytes. */
 static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
 {
    unsigned count = 0;

@@ -171,11 +171,7 @@ static void gold_log_drop(const char *fmt, ...) { (void)fmt; }
 #define RARCH_ERR  gold_log_drop
 #define RARCH_WARN gold_log_drop
 
-#include "../gfx/modeline/modeline_core.c"
-#include "../gfx/modeline/modeline_monitor.c"
-#include "../gfx/modeline/modeline_list.c"
-#include "../gfx/modeline/modeline_ini.c"
-#include "../gfx/modeline/modeline_edid.c"
+#include "../gfx/modeline/modeline.c"
 
 typedef struct
 {

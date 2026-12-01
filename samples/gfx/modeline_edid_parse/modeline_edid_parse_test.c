@@ -13,7 +13,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Tests for the EDID reader in gfx/modeline/modeline_edid.c.
+/* Tests for the EDID reader in gfx/modeline/modeline.c.
  *
  * 1. Round trip: the block the writer produces for a CRT preset parses
  *    back to the same timing, range and name.
@@ -45,11 +45,7 @@ static void edid_log_drop(const char *fmt, ...) { (void)fmt; }
 #define RARCH_ERR  edid_log_drop
 #define RARCH_WARN edid_log_drop
 
-#include "../../../gfx/modeline/modeline_core.c"
-#include "../../../gfx/modeline/modeline_monitor.c"
-#include "../../../gfx/modeline/modeline_list.c"
-#include "../../../gfx/modeline/modeline_ini.c"
-#include "../../../gfx/modeline/modeline_edid.c"
+#include "../../../gfx/modeline/modeline.c"
 
 static int failures = 0;
 

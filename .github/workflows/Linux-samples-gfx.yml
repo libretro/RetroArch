@@ -1164,10 +1164,7 @@ jobs:
           DEF="-DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_MENU -DHAVE_MODELINE"
           DEF="$DEF -DHAVE_X11 -DHAVE_XRANDR -DHAVE_CONFIGFILE -DHAVE_DYNAMIC"
           DEF="$DEF -DHAVE_XCB"
-          for f in gfx/modeline/modeline_core.c \
-                   gfx/modeline/modeline_monitor.c \
-                   gfx/modeline/modeline_list.c \
-                   gfx/modeline/modeline_ini.c \
+          for f in gfx/modeline/modeline.c \
                    gfx/video_crt_switch.c \
                    gfx/display_servers/dispserv_x11.c; do
              gcc $C89 $INC $DEF -c "$f" -o /dev/null
@@ -3339,7 +3336,7 @@ jobs:
         working-directory: samples/gfx/modeline_edid_parse
         run: |
           set -eu
-          # The EDID reader in gfx/modeline/modeline_edid.c, fed the
+          # The EDID reader in gfx/modeline/modeline.c, fed the
           # block the writer produces (round trip), a hand-built EDID
           # 1.4 with CTA-861 and DisplayID 2.0 extensions checked
           # field by field, the defect cases (short, wrong header, bad
