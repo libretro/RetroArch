@@ -58,7 +58,6 @@ menu/cbs/menu_cbs_ok.c|memcpy|cheat_manager_state.cheats|cheat_manager_state.che
 network/netplay/netplay_frontend.c|memcpy|chat->messages|chat->messages
 network/netplay/netplay_frontend.c|memcpy|netplay->buffer|netplay->buffer
 tasks/task_patch.c|memcpy|bps.target_data|bps.target_data
-ui/drivers/ui_qt_widgets.cpp|memcpy|menu_shader->pass|menu_shader->pass
 # rinf_build doubles the fast table in place: fast[cur..2cur) from
 # fast[0..cur), disjoint halves of one array
 libretro-common/encodings/encoding_deflate.c|memcpy|h->fast|h->fast

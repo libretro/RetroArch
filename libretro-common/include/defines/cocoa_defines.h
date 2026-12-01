@@ -114,6 +114,8 @@
 /* Names the 10.14 SDK gave to older AppKit constants: the same values. */
 #if !defined(MAC_OS_X_VERSION_MAX_ALLOWED) || MAC_OS_X_VERSION_MAX_ALLOWED < 101400
 #define NSBezelStyleRounded NSRoundedBezelStyle
+#define NSControlStateValueOn NSOnState
+#define NSControlStateValueOff NSOffState
 #endif
 
 /* Window-related names the AppKit glue needs whatever SDK it is built

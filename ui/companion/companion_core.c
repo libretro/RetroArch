@@ -1304,7 +1304,7 @@ void companion_core_shader_apply(companion_core_t *core)
 }
 
 void companion_core_shader_preset_browse(companion_core_t *core,
-      char *dir, size_t dir_len, char *exts, size_t exts_len)
+      bool pass, char *dir, size_t dir_len, char *exts, size_t exts_len)
 {
    size_t _len = 0;
    (void)core;
@@ -1312,7 +1312,10 @@ void companion_core_shader_preset_browse(companion_core_t *core,
    {
       const char *last = NULL;
 #ifdef COMPANION_HAVE_SHADERS
-      menu_driver_get_last_shader_preset_path(&last, NULL);
+      if (pass)
+         menu_driver_get_last_shader_pass_path(&last, NULL);
+      else
+         menu_driver_get_last_shader_preset_path(&last, NULL);
 #endif
       strlcpy(dir, (last && *last) ? last
             : config_get_ptr()->paths.directory_video_shader, dir_len);
@@ -1324,14 +1327,155 @@ void companion_core_shader_preset_browse(companion_core_t *core,
       flags.flags = 0;
       video_context_driver_get_flags(&flags);
       if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-         _len += strlcpy(exts + _len, "cgp ", exts_len - _len);
+         _len += strlcpy(exts + _len, pass ? "cg " : "cgp ", exts_len - _len);
       if (_len < exts_len && BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-         _len += strlcpy(exts + _len, "glslp ", exts_len - _len);
+         _len += strlcpy(exts + _len, pass ? "glsl " : "glslp ", exts_len - _len);
       if (_len < exts_len && BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-         _len += strlcpy(exts + _len, "slangp ", exts_len - _len);
+         _len += strlcpy(exts + _len, pass ? "slang " : "slangp ", exts_len - _len);
       if (_len && _len < exts_len)
          exts[_len - 1] = '\0';
    }
+}
+
+size_t companion_core_shader_pass_count(companion_core_t *core)
+{
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   return s ? s->passes : 0;
+}
+
+bool companion_core_shader_pass(companion_core_t *core, size_t i,
+      companion_shader_pass_t *pass)
+{
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   if (!s || !pass || i >= s->passes)
+      return false;
+   pass->path   = s->pass[i].source.path;
+   pass->filter = s->pass[i].filter;
+   pass->scale  = (s->pass[i].fbo.flags & FBO_SCALE_FLAG_VALID)
+      ? s->pass[i].fbo.scale_x : 0;
+   return true;
+}
+
+const char *companion_core_shader_filter_label(unsigned filter)
+{
+   switch (filter)
+   {
+      case RARCH_FILTER_UNSPEC:
+         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE);
+      case RARCH_FILTER_LINEAR:
+         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LINEAR);
+      case RARCH_FILTER_NEAREST:
+         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NEAREST);
+      default:
+         break;
+   }
+   return NULL;
+}
+
+/* Marks the menu copy changed and applies it, as Apply Changes does */
+static bool companion_core_shader_changed(struct video_shader *s)
+{
+   s->flags |= SHDR_FLAG_MODIFIED;
+   command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
+   return true;
+}
+
+/* Parameters come from the passes' sources: found again after the
+ * passes change, they keep the values they had, matched by id. The
+ * ids are copied, the resolve rewrites them in place. */
+static void companion_core_shader_reresolve(struct video_shader *s)
+{
+   struct companion_param_kept { char id[64]; float value; } *kept = NULL;
+   unsigned i, j, n = s->num_parameters;
+   if (n && (kept = (struct companion_param_kept*)malloc(n * sizeof(*kept))))
+      for (i = 0; i < n; i++)
+      {
+         strlcpy(kept[i].id, s->parameters[i].id, sizeof(kept[i].id));
+         kept[i].value = video_shader_param_get(&s->parameters[i]);
+      }
+   video_shader_resolve_parameters(s);
+   for (i = 0; kept && i < s->num_parameters; i++)
+      for (j = 0; j < n; j++)
+         if (string_is_equal(kept[j].id, s->parameters[i].id))
+         {
+            video_shader_param_set(&s->parameters[i], kept[j].value);
+            break;
+         }
+   free(kept);
+}
+
+bool companion_core_shader_pass_set(companion_core_t *core, size_t i,
+      unsigned filter, unsigned scale)
+{
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   if (     !s || i >= s->passes || !companion_core_shader_filter_label(filter)
+         || scale > COMPANION_SHADER_SCALE_MAX)
+      return false;
+   s->pass[i].filter      = filter;
+   s->pass[i].fbo.scale_x = scale;
+   s->pass[i].fbo.scale_y = scale;
+   if (scale)
+      s->pass[i].fbo.flags |=  FBO_SCALE_FLAG_VALID;
+   else
+      s->pass[i].fbo.flags &= ~FBO_SCALE_FLAG_VALID;
+   return companion_core_shader_changed(s);
+}
+
+bool companion_core_shader_pass_move(companion_core_t *core, size_t i,
+      bool up)
+{
+   struct video_shader_pass tmp;
+   struct video_shader *s = companion_core_shader();
+   size_t j               = up ? i - 1 : i + 1;
+   (void)core;
+   if (!s || i >= s->passes || (up && !i) || (!up && j >= s->passes))
+      return false;
+   tmp          = s->pass[i];
+   s->pass[i]   = s->pass[j];
+   s->pass[j]   = tmp;
+   companion_core_shader_reresolve(s);
+   return companion_core_shader_changed(s);
+}
+
+bool companion_core_shader_pass_remove(companion_core_t *core, size_t i)
+{
+   struct video_shader_pass gone;
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   if (!s || !s->passes)
+      return false;
+   if (i == (size_t)-1)
+      s->passes = 0;
+   else
+   {
+      if (i >= s->passes)
+         return false;
+      /* the removed pass goes past the end, its sources still owned */
+      gone = s->pass[i];
+      memmove(&s->pass[i], &s->pass[i + 1],
+            (s->passes - i - 1) * sizeof(s->pass[0]));
+      s->pass[--s->passes] = gone;
+   }
+   return companion_core_shader_changed(s);
+}
+
+bool companion_core_shader_pass_add(companion_core_t *core, const char *path)
+{
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   if (!s || !path || !*path || s->passes >= GFX_MAX_SHADERS)
+      return false;
+   strlcpy(s->pass[s->passes].source.path, path,
+         sizeof(s->pass[s->passes].source.path));
+   s->passes++;
+#ifdef COMPANION_HAVE_SHADERS
+   menu_driver_set_last_shader_pass_path(path);
+#endif
+   companion_core_shader_reresolve(s);
+   return companion_core_shader_changed(s);
 }
 
 bool companion_core_shader_preset_load(companion_core_t *core,

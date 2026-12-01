@@ -477,6 +477,8 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)shaderApply:(id)sender;
 - (void)shaderReset:(id)sender;
 - (void)shaderPresets:(id)sender;
+- (void)shaderPasses:(id)sender;
+- (void)passChosen:(id)sender;
 - (void)renamePlaylist:(id)sender;
 - (void)rebuildHiddenMenu;
 - (void)hidePlaylist:(id)sender;
@@ -4530,11 +4532,117 @@ static const char *cc_thumb_subdir(int t)
    NSString *path;
    if (!wimp)
       return;
-   companion_core_shader_preset_browse(wimp->core, dir, sizeof(dir), NULL, 0);
+   companion_core_shader_preset_browse(wimp->core, false, dir, sizeof(dir), NULL, 0);
    if ((path = [self pickFile:msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET) dir:dir save:NO]))
       companion_core_shader_preset_load(wimp->core, [path UTF8String],
             (enum companion_shader_load)[sender tag]);
+   [shpTable reloadData];
+}
+
+/* A pass's edit k as tag n * 16 + k: k < 3 a filter, then 3 + a
+ * scale, then up, down and remove; -1 adds a pass, -2 removes all */
+#define CC_PASS_UP     (3 + COMPANION_SHADER_SCALE_MAX + 1)
+#define CC_PASS_DOWN   (CC_PASS_UP + 1)
+#define CC_PASS_REMOVE (CC_PASS_UP + 2)
+
+- (NSMenuItem*)addPassItem:(NSMenu*)menu title:(NSString*)title tag:(NSInteger)tag
+{
+   NSMenuItem *item = [menu addItemWithTitle:title action:@selector(passChosen:)
+      keyEquivalent:@""];
+   [item setTarget:self];
+   [item setTag:tag];
+   return item;
+}
+
+/* Every pass as a submenu of its filter, scale, place and removal,
+ * then a pass to add and all to remove; the pick is applied. */
+- (void)shaderPasses:(id)sender
+{
+   size_t i, n;
+   unsigned k;
+   NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   if (!wimp)
+      return;
+   [menu setAutoenablesItems:NO];
+   n = companion_core_shader_pass_count(wimp->core);
+   for (i = 0; i < n; i++)
+   {
+      companion_shader_pass_t pass;
+      NSInteger base = (NSInteger)i * 16;
+      NSMenu *sub;
+      NSMenuItem *item;
+      if (!companion_core_shader_pass(wimp->core, i, &pass))
+         continue;
+      sub = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+      [sub setAutoenablesItems:NO];
+      for (k = 0; companion_core_shader_filter_label(k); k++)
+         [[self addPassItem:sub title:BOXSTRING(companion_core_shader_filter_label(k))
+            tag:base + k] setState:k == pass.filter ? NSControlStateValueOn : NSControlStateValueOff];
+      [sub addItem:[NSMenuItem separatorItem]];
+      for (k = 0; k <= COMPANION_SHADER_SCALE_MAX; k++)
+         [[self addPassItem:sub title:k
+            ? [NSString stringWithFormat:@"%ux", k]
+            : BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE))
+            tag:base + 3 + k] setState:k == pass.scale ? NSControlStateValueOn : NSControlStateValueOff];
+      [sub addItem:[NSMenuItem separatorItem]];
+      [[self addPassItem:sub title:@"Move Up" tag:base + CC_PASS_UP]
+         setEnabled:i > 0];
+      [[self addPassItem:sub title:@"Move Down" tag:base + CC_PASS_DOWN]
+         setEnabled:i + 1 < n];
+      [self addPassItem:sub title:BOXSTRING(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_QT_REMOVE)) tag:base + CC_PASS_REMOVE];
+      item = [menu addItemWithTitle:[NSString stringWithFormat:@"%u: %@",
+            (unsigned)(i + 1), BOXSTRING(path_basename(pass.path))]
+         action:NULL keyEquivalent:@""];
+      [item setSubmenu:sub];
+   }
+   if (n)
+      [menu addItem:[NSMenuItem separatorItem]];
+   [self addPassItem:menu title:BOXSTRING(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS)) tag:-1];
+   [[self addPassItem:menu title:BOXSTRING(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES)) tag:-2]
+      setEnabled:n > 0];
+   [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
+}
+
+- (void)passChosen:(id)sender
+{
+   companion_shader_pass_t pass;
+   NSInteger tag = [sender tag];
+   size_t i;
+   unsigned k;
+   if (!wimp)
+      return;
+   if (tag == -2)
+      companion_core_shader_pass_remove(wimp->core, (size_t)-1);
+   else if (tag == -1)
+   {
+      char dir[PATH_MAX_LENGTH];
+      NSString *path;
+      companion_core_shader_preset_browse(wimp->core, true, dir, sizeof(dir),
+            NULL, 0);
+      if ((path = [self pickFile:msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS) dir:dir save:NO]))
+         companion_core_shader_pass_add(wimp->core, [path UTF8String]);
+   }
+   else if (tag >= 0)
+   {
+      i = (size_t)(tag / 16);
+      k = (unsigned)(tag % 16);
+      if (companion_core_shader_pass(wimp->core, i, &pass))
+      {
+         if (k < 3)
+            companion_core_shader_pass_set(wimp->core, i, k, pass.scale);
+         else if (k < CC_PASS_UP)
+            companion_core_shader_pass_set(wimp->core, i, pass.filter, k - 3);
+         else if (k == CC_PASS_UP || k == CC_PASS_DOWN)
+            companion_core_shader_pass_move(wimp->core, i, k == CC_PASS_UP);
+         else if (k == CC_PASS_REMOVE)
+            companion_core_shader_pass_remove(wimp->core, i);
+      }
+   }
    [shpTable reloadData];
 }
 
@@ -4568,9 +4676,10 @@ static const char *cc_thumb_subdir(int t)
          ids:[NSArray arrayWithObjects:@"param", @"pval", @"range", nil]
          widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:280.0], [NSNumber numberWithDouble:90.0], [NSNumber numberWithDouble:200.0], nil]
          table:&tv
-         buttons:[NSArray arrayWithObjects:@"Apply", @"Reset", @"Presets", nil]
+         buttons:[NSArray arrayWithObjects:@"Apply", @"Reset", @"Presets",
+            @"Passes", nil]
          actions:[NSArray arrayWithObjects:@"shaderApply:", @"shaderReset:",
-            @"shaderPresets:", nil]];
+            @"shaderPresets:", @"shaderPasses:", nil]];
       shpTable = tv;
       [self windowRowRestore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
       [shpWindow setDelegate:(id)self];

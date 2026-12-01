@@ -1694,13 +1694,13 @@ static void test_shader_presets(void)
                   | (1 << GFX_CTX_FLAGS_SHADERS_SLANG);
    strlcpy(test_settings.paths.directory_video_shader, "/shaders",
          sizeof(test_settings.paths.directory_video_shader));
-   companion_core_shader_preset_browse(c, dir, sizeof(dir), exts, sizeof(exts));
+   companion_core_shader_preset_browse(c, false, dir, sizeof(dir), exts, sizeof(exts));
    CHECK(string_is_equal(exts, "cgp slangp"), "driver's kinds (got '%s')", exts);
    CHECK(string_is_equal(dir, "/shaders"), "shader folder first (got %s)", dir);
    CHECK(companion_core_shader_preset_load(c, "/mine/a.slangp",
             COMPANION_SHADER_PREPEND) && stub_preset_merge == 1
          && string_is_equal(stub_preset_loaded, "/mine/a.slangp"), "prepend");
-   companion_core_shader_preset_browse(c, dir, sizeof(dir), NULL, 0);
+   companion_core_shader_preset_browse(c, false, dir, sizeof(dir), NULL, 0);
    CHECK(string_is_equal(dir, "/mine/"), "then the last folder (got %s)", dir);
    CHECK(companion_core_shader_preset_load(c, "/mine/b.slangp",
             COMPANION_SHADER_APPEND) && stub_preset_merge == 0, "append");
@@ -1708,6 +1708,90 @@ static void test_shader_presets(void)
             COMPANION_SHADER_LOAD) && stub_preset_merge == -1, "load");
    CHECK(!companion_core_shader_preset_load(c, "", COMPANION_SHADER_LOAD),
          "no path, no load");
+   companion_core_free(c);
+}
+
+/* Pass edits on the menu shader: each applies, a parameter keeps its
+ * value across the resolve that renumbers them, a removed pass goes
+ * past the end with its sources, and the bounds hold. */
+static void test_shader_passes(void)
+{
+   extern void stub_shader_reset(void);
+   extern int  stub_calls_shader_apply;
+   extern int  stub_resolves;
+   extern char stub_last_pass_dir[];
+   extern uint32_t stub_ctx_flags;
+   extern struct video_shader *menu_shader_get(void);
+   companion_core_t *c = make_core();
+   struct video_shader *s;
+   companion_shader_pass_t pass;
+   char dir[PATH_MAX_LENGTH], exts[32];
+   int applies;
+
+   stub_shader_reset();
+   s       = menu_shader_get();
+   applies = stub_calls_shader_apply;
+   CHECK(companion_core_shader_pass_count(c) == 3, "3 passes");
+   CHECK(companion_core_shader_pass(c, 1, &pass)
+         && string_is_equal(pass.path, "b.slang") && !pass.scale,
+         "pass 1 as it is");
+   CHECK(!companion_core_shader_pass(c, 3, &pass), "no pass 3");
+   CHECK(companion_core_shader_filter_label(RARCH_FILTER_LINEAR) != NULL,
+         "a label for linear");
+   CHECK(!companion_core_shader_filter_label(RARCH_FILTER_NEAREST + 1),
+         "no label past nearest");
+
+   CHECK(companion_core_shader_pass_set(c, 1, RARCH_FILTER_NEAREST, 2)
+         && s->pass[1].filter == RARCH_FILTER_NEAREST
+         && s->pass[1].fbo.scale_x == 2 && s->pass[1].fbo.scale_y == 2
+         && (s->pass[1].fbo.flags & FBO_SCALE_FLAG_VALID)
+         && (s->flags & SHDR_FLAG_MODIFIED)
+         && stub_calls_shader_apply == applies + 1, "filter and scale, applied");
+   CHECK(!companion_core_shader_pass_set(c, 1, RARCH_FILTER_NEAREST + 1, 0)
+         && !companion_core_shader_pass_set(c, 1, RARCH_FILTER_LINEAR,
+            COMPANION_SHADER_SCALE_MAX + 1), "out of range refused");
+   CHECK(companion_core_shader_pass_set(c, 1, RARCH_FILTER_NEAREST, 0)
+         && !(s->pass[1].fbo.flags & FBO_SCALE_FLAG_VALID)
+         && companion_core_shader_pass(c, 1, &pass) && !pass.scale,
+         "scale back to don't care");
+
+   video_shader_param_set(&s->parameters[0], 0.8f);   /* SCANLINE */
+   CHECK(companion_core_shader_pass_move(c, 0, false)
+         && string_is_equal(s->pass[0].source.path, "b.slang")
+         && string_is_equal(s->pass[1].source.path, "a.slang")
+         && stub_resolves, "pass 0 moved down");
+   CHECK(string_is_equal(s->parameters[1].id, "SCANLINE")
+         && video_shader_param_get(&s->parameters[1]) == 0.8f,
+         "its parameter kept its value though renumbered");
+   CHECK(!companion_core_shader_pass_move(c, 0, true)
+         && !companion_core_shader_pass_move(c, 2, false), "ends hold");
+
+   applies = stub_calls_shader_apply;
+   CHECK(companion_core_shader_pass_remove(c, 1)
+         && s->passes == 2
+         && string_is_equal(s->pass[1].source.path, "c.slang")
+         && string_is_equal(s->pass[2].source.path, "a.slang")
+         && stub_calls_shader_apply == applies + 1,
+         "middle pass removed, kept past the end");
+
+   CHECK(companion_core_shader_pass_add(c, "/mine/d.slang")
+         && s->passes == 3
+         && string_is_equal(s->pass[2].source.path, "/mine/d.slang")
+         && string_is_equal(stub_last_pass_dir, "/mine/"), "pass added");
+   CHECK(!companion_core_shader_pass_add(c, ""), "no path, no pass");
+
+   stub_ctx_flags = (1 << GFX_CTX_FLAGS_SHADERS_GLSL)
+                  | (1 << GFX_CTX_FLAGS_SHADERS_SLANG);
+   companion_core_shader_preset_browse(c, true, dir, sizeof(dir),
+         exts, sizeof(exts));
+   CHECK(string_is_equal(exts, "glsl slang") && string_is_equal(dir, "/mine/"),
+         "a pass is picked from the shader kinds, in the last pass folder (got '%s' '%s')",
+         exts, dir);
+
+   CHECK(companion_core_shader_pass_remove(c, (size_t)-1) && !s->passes,
+         "every pass removed");
+   CHECK(!companion_core_shader_pass_remove(c, (size_t)-1), "none left to remove");
+   stub_shader_reset();
    companion_core_free(c);
 }
 
@@ -2778,6 +2862,7 @@ int main(void)
    test_option_rows();
    test_action_lists();
    test_shader_presets();
+   test_shader_passes();
    test_settings_table();
    test_shortcuts();
    test_hidden_new_delete();

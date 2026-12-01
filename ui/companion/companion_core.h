@@ -683,11 +683,40 @@ enum companion_shader_load
    COMPANION_SHADER_APPEND    /* and after */
 };
 
+/* --- Shader passes -----------------------------------------------------
+ * The menu shader's passes. Every edit changes the menu copy, keeps
+ * each parameter's value, and is applied as the menu's Apply Changes. */
+typedef struct companion_shader_pass
+{
+   const char *path;   /* its source, borrowed from the shader */
+   unsigned filter;    /* see companion_core_shader_filter_label() */
+   unsigned scale;     /* 0: don't care, else times its input */
+} companion_shader_pass_t;
+
+#define COMPANION_SHADER_SCALE_MAX 6
+
+size_t      companion_core_shader_pass_count(companion_core_t *core);
+bool        companion_core_shader_pass(companion_core_t *core, size_t i,
+      companion_shader_pass_t *pass);
+/* The name of filter value @filter; NULL past the last */
+const char *companion_core_shader_filter_label(unsigned filter);
+bool        companion_core_shader_pass_set(companion_core_t *core, size_t i,
+      unsigned filter, unsigned scale);
+/* Pass @i one place earlier (@up) or later */
+bool        companion_core_shader_pass_move(companion_core_t *core,
+      size_t i, bool up);
+/* Removes pass @i, or every pass for (size_t)-1 */
+bool        companion_core_shader_pass_remove(companion_core_t *core,
+      size_t i);
+/* Adds shader file @path as the last pass, remembering its folder */
+bool        companion_core_shader_pass_add(companion_core_t *core,
+      const char *path);
+
 /* The folder to pick a preset in (the last one used, as the menu
  * keeps it) and the extensions the video driver takes, space
- * separated without dots. */
+ * separated without dots; with @pass, the same for a pass's shader. */
 void        companion_core_shader_preset_browse(companion_core_t *core,
-      char *dir, size_t dir_len, char *exts, size_t exts_len);
+      bool pass, char *dir, size_t dir_len, char *exts, size_t exts_len);
 bool        companion_core_shader_preset_load(companion_core_t *core,
       const char *path, enum companion_shader_load mode);
 

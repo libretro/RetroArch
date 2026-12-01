@@ -69,6 +69,7 @@ enum
    IDC_CW_SHP_APPLY,
    IDC_CW_SHP_RESET,
    IDC_CW_SHP_PRESETS,    /* load, merge, save and remove presets */
+   IDC_CW_SHP_PASSES,     /* filter, scale, order, add and remove passes */
    IDC_CW_SHP_CLOSE,
    IDC_CW_SET_LIST,       /* Options window */
    IDC_CW_SET_EDIT,
@@ -132,7 +133,13 @@ enum
    /* IDM_CW_ASSOC_BASE + i selects installed core i as the playlist's
     * default core; keep a wide gap after it. */
    IDM_CW_ASSOC_BASE = 51000,
-   IDM_CW_ASSOC_MAX  = 59999
+   IDM_CW_ASSOC_MAX  = 59999,
+   /* pass n's edit k as IDM_CW_PASS_FIRST + n * 16 + k: k < 3 a filter,
+    * then 3 + a scale, then up, down and remove (CW_PASS_*) */
+   IDM_CW_PASS_FIRST = 60000,
+   IDM_CW_PASS_LAST  = IDM_CW_PASS_FIRST + 64 * 16 - 1,
+   IDM_CW_PASS_ADD,
+   IDM_CW_PASS_CLEAR
 };
 
 #endif

@@ -197,8 +197,50 @@ struct video_shader *menu_shader_get(void)
       test_shader.parameters[1].minimum = 0.0f; test_shader.parameters[1].maximum = 10.0f;
       test_shader.parameters[1].step = 1.0f; test_shader.parameters[1].initial = 2.0f;
       video_shader_param_set(&test_shader.parameters[1], 2.0f);
+      test_shader.passes = 3;
+      strlcpy(test_shader.pass[0].source.path, "a.slang", sizeof(test_shader.pass[0].source.path));
+      strlcpy(test_shader.pass[1].source.path, "b.slang", sizeof(test_shader.pass[1].source.path));
+      strlcpy(test_shader.pass[2].source.path, "c.slang", sizeof(test_shader.pass[2].source.path));
    }
    return &test_shader;
+}
+
+/* Back to the shader above on the next menu_shader_get() */
+void stub_shader_reset(void)
+{
+   memset(&test_shader, 0, sizeof(test_shader));
+}
+
+/* As the real resolve looks to the caller: the parameters found again,
+ * at their initial values, here in the other order */
+int stub_resolves;
+void video_shader_resolve_parameters(struct video_shader *shader)
+{
+   unsigned i, n = shader->num_parameters;
+   stub_resolves++;
+   for (i = 0; i < n / 2; i++)
+   {
+      struct video_shader_parameter t = shader->parameters[i];
+      shader->parameters[i]           = shader->parameters[n - 1 - i];
+      shader->parameters[n - 1 - i]   = t;
+   }
+   for (i = 0; i < n; i++)
+      video_shader_param_set(&shader->parameters[i],
+            shader->parameters[i].initial);
+}
+
+char stub_last_pass_dir[PATH_MAX_LENGTH];
+void menu_driver_set_last_shader_pass_path(const char *path)
+{
+   fill_pathname_basedir(stub_last_pass_dir, path, sizeof(stub_last_pass_dir));
+}
+void menu_driver_get_last_shader_pass_path(const char **directory,
+      const char **file_name)
+{
+   if (directory)
+      *directory = stub_last_pass_dir;
+   if (file_name)
+      *file_name = NULL;
 }
 
 int stub_calls_shader_apply;

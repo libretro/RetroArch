@@ -5024,55 +5024,6 @@ static int qt_shader_param_index(const QByteArray &id)
    return -1;
 }
 
-ShaderPass::ShaderPass(struct video_shader_pass *passToCopy) :
-   pass(NULL)
-{
-   if (passToCopy)
-   {
-      pass = (struct video_shader_pass*)calloc(1, sizeof(*pass));
-      memcpy(pass, passToCopy, sizeof(*pass));
-   }
-}
-
-ShaderPass::ShaderPass(const ShaderPass &other) :
-   pass(NULL)
-{
-   if (other.pass)
-   {
-      pass = (struct video_shader_pass*)calloc(1, sizeof(*pass));
-      memcpy(pass, other.pass, sizeof(*pass));
-   }
-}
-
-ShaderPass::~ShaderPass()
-{
-   if (pass)
-      free(pass);
-}
-
-ShaderPass& ShaderPass::operator=(const ShaderPass &other)
-{
-   if (this != &other)
-   {
-      /* Free any buffer we already own before taking a copy of
-       * other's, otherwise assigning into a non-empty ShaderPass
-       * leaks the previous allocation. */
-      if (pass)
-      {
-         free(pass);
-         pass = NULL;
-      }
-
-      if (other.pass)
-      {
-         pass = (struct video_shader_pass*)calloc(1, sizeof(*pass));
-         memcpy(pass, other.pass, sizeof(*pass));
-      }
-   }
-
-   return *this;
-}
-
 ShaderParamsDialog::ShaderParamsDialog(QWidget *parent) :
    QDialog(parent)
    ,m_layout()
@@ -5134,28 +5085,6 @@ void ShaderParamsDialog::paintEvent(QPaintEvent *event)
    p.end();
 
    QDialog::paintEvent(event);
-}
-
-QString ShaderParamsDialog::getFilterLabel(unsigned filter)
-{
-   QString filterString;
-
-   switch (filter)
-   {
-      case 0:
-         filterString = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE);
-         break;
-      case 1:
-         filterString = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LINEAR);
-         break;
-      case 2:
-         filterString = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NEAREST);
-         break;
-      default:
-         break;
-   }
-
-   return filterString;
 }
 
 void ShaderParamsDialog::clearLayout()
@@ -5230,98 +5159,24 @@ void ShaderParamsDialog::getShaders(struct video_shader **menu_shader, struct vi
 
 void ShaderParamsDialog::onFilterComboBoxIndexChanged(int)
 {
-   QVariant passVariant;
-   QComboBox               *comboBox = qobject_cast<QComboBox*>(sender());
-   int pass                          = 0;
-   bool ok                           = false;
-   struct video_shader *menu_shader  = NULL;
-
-   getShaders(&menu_shader, NULL);
-
-   if (!comboBox)
-      return;
-
-   passVariant = comboBox->property("pass");
-
-   if (!passVariant.isValid())
-      return;
-
-   pass = passVariant.toInt(&ok);
-
-   if (!ok)
-      return;
-
-   if (     menu_shader
-         && (pass >= 0)
-         && (pass < static_cast<int>(menu_shader->passes)))
-   {
-      QVariant data = comboBox->currentData();
-
-      if (data.isValid())
-      {
-         unsigned filter = data.toUInt(&ok);
-
-         if (ok)
-         {
-            if (menu_shader)
-            {
-               menu_shader->pass[pass].filter = filter;
-               menu_shader->flags |= SHDR_FLAG_MODIFIED;
-            }
-            command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
-         }
-      }
-   }
+   companion_shader_pass_t pass;
+   companion_core_t *core = ui_companion_qt_core();
+   QComboBox *comboBox    = qobject_cast<QComboBox*>(sender());
+   size_t i               = comboBox ? comboBox->property("pass").toUInt() : 0;
+   if (comboBox && companion_core_shader_pass(core, i, &pass))
+      companion_core_shader_pass_set(core, i,
+            comboBox->currentData().toUInt(), pass.scale);
 }
 
 void ShaderParamsDialog::onScaleComboBoxIndexChanged(int)
 {
-   QVariant passVariant;
-   QComboBox *comboBox               = qobject_cast<QComboBox*>(sender());
-   int pass                          = 0;
-   bool ok                           = false;
-   struct video_shader *menu_shader  = NULL;
-
-   getShaders(&menu_shader, NULL);
-
-   if (!comboBox)
-      return;
-
-   passVariant = comboBox->property("pass");
-
-   if (!passVariant.isValid())
-      return;
-
-   pass = passVariant.toInt(&ok);
-
-   if (!ok)
-      return;
-
-   if (menu_shader && pass >= 0 && pass < static_cast<int>(menu_shader->passes))
-   {
-      QVariant data = comboBox->currentData();
-
-      if (data.isValid())
-      {
-         unsigned scale = data.toUInt(&ok);
-
-         if (ok)
-         {
-            if (menu_shader)
-            {
-               menu_shader->pass[pass].fbo.scale_x   = scale;
-               menu_shader->pass[pass].fbo.scale_y   = scale;
-               if (scale)
-                  menu_shader->pass[pass].fbo.flags |=  FBO_SCALE_FLAG_VALID;
-               else
-                  menu_shader->pass[pass].fbo.flags &= ~FBO_SCALE_FLAG_VALID;
-               menu_shader->flags |= SHDR_FLAG_MODIFIED;
-            }
-
-            command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
-         }
-      }
-   }
+   companion_shader_pass_t pass;
+   companion_core_t *core = ui_companion_qt_core();
+   QComboBox *comboBox    = qobject_cast<QComboBox*>(sender());
+   size_t i               = comboBox ? comboBox->property("pass").toUInt() : 0;
+   if (comboBox && companion_core_shader_pass(core, i, &pass))
+      companion_core_shader_pass_set(core, i, pass.filter,
+            comboBox->currentData().toUInt());
 }
 
 /* The pass a parameter belongs to follows from the order the sources
@@ -5330,115 +5185,20 @@ void ShaderParamsDialog::onScaleComboBoxIndexChanged(int)
  * declare belongs to whichever ends up first, which an index shift
  * cannot work out.  A resolve returns every parameter to its initial
  * value, so the values in hand are carried across by id. */
-static void shader_reresolve_keeping_values(struct video_shader *shader)
-{
-   QHash<QString, float> values;
-   unsigned i;
-
-   if (!shader)
-      return;
-
-   for (i = 0; i < shader->num_parameters; i++)
-      values.insert(QString(shader->parameters[i].id),
-            video_shader_param_get(&shader->parameters[i]));
-
-   video_shader_resolve_parameters(shader);
-
-   for (i = 0; i < shader->num_parameters; i++)
-   {
-      QHash<QString, float>::const_iterator it =
-            values.constFind(QString(shader->parameters[i].id));
-      if (it != values.constEnd())
-         video_shader_param_set(&shader->parameters[i], it.value());
-   }
-}
-
 void ShaderParamsDialog::onShaderPassMoveDownClicked()
 {
-   QVariant passVariant;
-   bool ok                           = false;
-   struct video_shader *menu_shader  = NULL;
-   QToolButton *button               = qobject_cast<QToolButton*>(sender());
-   int pass                          = 0;
-
-   getShaders(&menu_shader, NULL);
-
-   if (!button || !menu_shader)
-      return;
-
-   passVariant                       = button->property("pass");
-
-   if (!passVariant.isValid())
-      return;
-
-   pass = passVariant.toInt(&ok);
-
-   if (!ok || pass < 0)
-      return;
-
-   if (menu_shader)
-   {
-      ShaderPass tempPass;
-
-      if (pass >= static_cast<int>(menu_shader->passes) - 1)
-         return;
-
-      tempPass = ShaderPass(&menu_shader->pass[pass]);
-      memcpy(&menu_shader->pass[pass], &menu_shader->pass[pass + 1], sizeof(struct video_shader_pass));
-      memcpy(&menu_shader->pass[pass + 1], tempPass.pass, sizeof(struct video_shader_pass));
-   }
-
-   shader_reresolve_keeping_values(menu_shader);
-
-   if (menu_shader)
-      menu_shader->flags |= SHDR_FLAG_MODIFIED;
-
-   command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
-   reload();
+   QToolButton *button = qobject_cast<QToolButton*>(sender());
+   if (button && companion_core_shader_pass_move(ui_companion_qt_core(),
+            button->property("pass").toUInt(), false))
+      reload();
 }
 
 void ShaderParamsDialog::onShaderPassMoveUpClicked()
 {
-   QVariant passVariant;
-   int pass                          = 0;
-   bool ok                           = false;
-   struct video_shader *menu_shader  = NULL;
-   QToolButton *button               = qobject_cast<QToolButton*>(sender());
-
-   getShaders(&menu_shader, NULL);
-
-   if (!button || !menu_shader)
-      return;
-
-   passVariant = button->property("pass");
-
-   if (!passVariant.isValid())
-      return;
-
-   pass = passVariant.toInt(&ok);
-
-   if (!ok || pass <= 0)
-      return;
-
-   if (menu_shader)
-   {
-      ShaderPass tempPass;
-
-      if (pass > static_cast<int>(menu_shader->passes) - 1)
-         return;
-
-      tempPass = ShaderPass(&menu_shader->pass[pass - 1]);
-      memcpy(&menu_shader->pass[pass - 1], &menu_shader->pass[pass], sizeof(struct video_shader_pass));
-      memcpy(&menu_shader->pass[pass], tempPass.pass, sizeof(struct video_shader_pass));
-   }
-
-   shader_reresolve_keeping_values(menu_shader);
-
-   if (menu_shader)
-      menu_shader->flags |= SHDR_FLAG_MODIFIED;
-
-   command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
-   reload();
+   QToolButton *button = qobject_cast<QToolButton*>(sender());
+   if (button && companion_core_shader_pass_move(ui_companion_qt_core(),
+            button->property("pass").toUInt(), true))
+      reload();
 }
 
 void ShaderParamsDialog::onShaderResetPass(int pass)
@@ -5470,100 +5230,29 @@ void ShaderParamsDialog::onShaderResetAllPasses()
 
 void ShaderParamsDialog::onShaderAddPassClicked()
 {
-   gfx_ctx_flags_t flags;
-   QString path, filter;
-   QByteArray pathArray;
-   struct video_shader *menu_shader      = NULL;
-   struct video_shader *video_shader     = NULL;
-   struct video_shader_pass *shader_pass = NULL;
-   const char *pathData                  = NULL;
-#if !defined(HAVE_MENU)
-   settings_t *settings                  = config_get_ptr();
-   const char *shader_pass_dir           = settings->paths.directory_video_shader;
-#else
-   const char *shader_pass_dir           = NULL;
+   QString path;
+   char dir[PATH_MAX_LENGTH];
+   char exts[32];
+   companion_core_t *core = ui_companion_qt_core();
 
-   menu_driver_get_last_shader_pass_path(&shader_pass_dir, NULL);
-#endif
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (!menu_shader)
-      return;
-
-   filter.append("Shader (");
-
-   flags.flags     = 0;
-   video_context_driver_get_flags(&flags);
-
-   /* NOTE: Maybe we should have a way to get a list
-    * of all shader types instead of hard-coding this? */
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-      filter.append(QLatin1String(" *.cg"));
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-      filter.append(QLatin1String(" *.glsl"));
-   if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-      filter.append(QLatin1String(" *.slang"));
-
-   filter.append(")");
-
-   path = QFileDialog::getOpenFileName(
-         this,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
-         shader_pass_dir, filter);
-
-   if (path.isEmpty())
-      return;
-
-   /* Qt uses '/' as a directory separator regardless
-    * of host platform. Have to convert to native separators,
-    * or video_shader_resolve_parameters() will fail on
-    * non-Linux platforms */
-   path      = QDir::toNativeSeparators(path);
-
-   pathArray = path.toUtf8();
-   pathData  = pathArray.constData();
-
-   if (menu_shader->passes < GFX_MAX_SHADERS)
-      menu_shader->passes++;
-   else
-      return;
-
-   menu_shader->flags   |= SHDR_FLAG_MODIFIED;
-   shader_pass           = &menu_shader->pass[menu_shader->passes - 1];
-
-   if (!shader_pass)
-      return;
-
-   strlcpy(shader_pass->source.path,
-         pathData,
-         sizeof(shader_pass->source.path));
-
-#if defined(HAVE_MENU)
-   /* Cache selected shader parent directory */
-   menu_driver_set_last_shader_pass_path(pathData);
-#endif
-
-   video_shader_resolve_parameters(menu_shader);
-
-   command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
+   companion_core_shader_preset_browse(core, true, dir, sizeof(dir),
+         exts, sizeof(exts));
+   path = QFileDialog::getOpenFileName(this,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS),
+         QString::fromUtf8(dir),
+         QLatin1String("Shader (*.") + QString::fromUtf8(exts).replace(
+            QLatin1Char(' '), QLatin1String(" *.")) + QLatin1String(")"));
+   /* the core takes native separators, as video_shader_resolve_parameters
+    * reads the path */
+   if (!path.isEmpty())
+      companion_core_shader_pass_add(core,
+            QDir::toNativeSeparators(path).toUtf8().constData());
 }
 
 /** save or remove shader preset */
 void ShaderParamsDialog::onShaderRemoveAllPassesClicked()
 {
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (!menu_shader)
-      return;
-
-   menu_shader->passes   = 0;
-   menu_shader->flags   |= SHDR_FLAG_MODIFIED;
-
-   onShaderApplyClicked();
+   companion_core_shader_pass_remove(ui_companion_qt_core(), (size_t)-1);
 }
 
 void ShaderParamsDialog::onShaderRemovePassClicked()
@@ -5590,27 +5279,8 @@ void ShaderParamsDialog::onShaderRemovePassClicked()
 
 void ShaderParamsDialog::onShaderRemovePass(int pass)
 {
-   int i;
-   struct video_shader *menu_shader  = NULL;
-   struct video_shader *video_shader = NULL;
-
-   getShaders(&menu_shader, &video_shader);
-
-   if (!menu_shader || menu_shader->passes == 0)
-      return;
-
-   if (pass < 0 || pass >= static_cast<int>(menu_shader->passes))
-      return;
-
-   /* move selected pass to the bottom */
-   for (i = pass; i < static_cast<int>(menu_shader->passes) - 1; i++)
-      std::swap(menu_shader->pass[i], menu_shader->pass[i + 1]);
-
-   menu_shader->passes--;
-
-   menu_shader->flags   |= SHDR_FLAG_MODIFIED;
-
-   onShaderApplyClicked();
+   if (pass >= 0)
+      companion_core_shader_pass_remove(ui_companion_qt_core(), (size_t)pass);
 }
 
 void ShaderParamsDialog::onShaderApplyClicked()
@@ -5627,7 +5297,7 @@ void ShaderParamsDialog::onShaderLoadPresetTriggered(QAction *action)
 
    if (!action || !action->data().isValid())
       return;
-   companion_core_shader_preset_browse(core, dir, sizeof(dir),
+   companion_core_shader_preset_browse(core, false, dir, sizeof(dir),
          exts, sizeof(exts));
    path = QFileDialog::getOpenFileName(this, action->text(),
          QString::fromUtf8(dir),
@@ -5860,22 +5530,11 @@ void ShaderParamsDialog::buildLayout()
       else
          moveUpButton->setDisabled(true);
 
-      for (;;)
-      {
-         QString filterLabel = getFilterLabel(j);
+      for (j = 0; companion_core_shader_filter_label(j); j++)
+         filterComboBox->addItem(QString::fromUtf8(
+                  companion_core_shader_filter_label(j)), j);
 
-         if (filterLabel.isEmpty())
-            break;
-
-         if (j == 0)
-            filterLabel = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE);
-
-         filterComboBox->addItem(filterLabel, j);
-
-         j++;
-      }
-
-      for (j = 0; j < 7; j++)
+      for (j = 0; j <= COMPANION_SHADER_SCALE_MAX; j++)
       {
          QString label;
 

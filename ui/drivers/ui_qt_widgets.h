@@ -59,7 +59,6 @@ class QDoubleSpinBox;
  * member) parse cleanly when HAVE_MENU is not defined. The full
  * declarations below are gated; all use sites in ui_qt.cpp are
  * already gated as well. */
-class ShaderPass;
 class ShaderParamsDialog;
 
 /* A monochrome XMB asset tinted to the theme's text colour, as the
@@ -912,16 +911,6 @@ protected:
  * packages - the CI Qt companion job - failed to link this way). */
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
 
-class ShaderPass
-{
-public:
-   ShaderPass(struct video_shader_pass *passToCopy = NULL);
-   ShaderPass(const ShaderPass &other);
-   ~ShaderPass();
-   ShaderPass& operator=(const ShaderPass &other);
-   struct video_shader_pass *pass;
-};
-
 class ShaderParamsDialog : public QDialog
 {
    Q_OBJECT
@@ -958,7 +947,6 @@ private slots:
    void clearLayout();
    void buildLayout();
 private:
-   QString getFilterLabel(unsigned filter);
    void addShaderParam(struct video_shader_parameter *param, QFormLayout *form);
    void getShaders(struct video_shader **menu_shader, struct video_shader **video_shader);
 

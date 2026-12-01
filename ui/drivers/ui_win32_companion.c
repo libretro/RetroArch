@@ -3493,7 +3493,7 @@ static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
       char path[PATH_MAX_LENGTH];
       char *p;
       size_t _len;
-      companion_core_shader_preset_browse(w->core, dir, sizeof(dir),
+      companion_core_shader_preset_browse(w->core, false, dir, sizeof(dir),
             exts, sizeof(exts));
       /* "cgp slangp" -> "*.cgp;*.slangp" */
       _len = strlcpy(pattern, "*.", sizeof(pattern));
@@ -3865,6 +3865,117 @@ static void cw_shp_fill(ui_companion_win32_wimp_t *w)
    }
 }
 
+/* The edits of a pass in its IDM_CW_PASS_FIRST block, after the
+ * filters (0 .. 2) and the scales (3 .. 3 + COMPANION_SHADER_SCALE_MAX) */
+#define CW_PASS_UP     (3 + COMPANION_SHADER_SCALE_MAX + 1)
+#define CW_PASS_DOWN   (CW_PASS_UP + 1)
+#define CW_PASS_REMOVE (CW_PASS_UP + 2)
+
+/* Every pass as a submenu of its filter, scale, place and removal,
+ * then a pass to add and all to remove; the pick is applied. */
+static void cw_shp_passes(ui_companion_win32_wimp_t *w, HWND owner,
+      HWND anchor)
+{
+   size_t i, n;
+   unsigned k;
+   RECT rc;
+   int cmd;
+   HMENU menu = CreatePopupMenu();
+   if (!menu)
+      return;
+   n = companion_core_shader_pass_count(w->core);
+   for (i = 0; i < n && i < 64; i++)
+   {
+      companion_shader_pass_t pass;
+      UINT base  = (UINT)(IDM_CW_PASS_FIRST + i * 16);
+      HMENU sub  = CreatePopupMenu();
+      char text[NAME_MAX_LENGTH];
+      if (!sub || !companion_core_shader_pass(w->core, i, &pass))
+      {
+         if (sub)
+            DestroyMenu(sub);
+         continue;
+      }
+      for (k = 0; companion_core_shader_filter_label(k); k++)
+         cw_append_menu(sub, MF_STRING | (k == pass.filter ? MF_CHECKED : 0),
+               base + k, companion_core_shader_filter_label(k));
+      cw_append_menu(sub, MF_SEPARATOR, 0, NULL);
+      for (k = 0; k <= COMPANION_SHADER_SCALE_MAX; k++)
+      {
+         if (k)
+            snprintf(text, sizeof(text), "%ux", k);
+         else
+            strlcpy(text, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE),
+                  sizeof(text));
+         cw_append_menu(sub, MF_STRING | (k == pass.scale ? MF_CHECKED : 0),
+               base + 3 + k, text);
+      }
+      cw_append_menu(sub, MF_SEPARATOR, 0, NULL);
+      cw_append_menu(sub, MF_STRING | (i ? 0 : MF_GRAYED),
+            base + CW_PASS_UP, "Move Up");
+      cw_append_menu(sub, MF_STRING | (i + 1 < n ? 0 : MF_GRAYED),
+            base + CW_PASS_DOWN, "Move Down");
+      cw_append_menu(sub, MF_STRING, base + CW_PASS_REMOVE,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_REMOVE));
+      snprintf(text, sizeof(text), "%u: %s", (unsigned)(i + 1),
+            path_basename(pass.path));
+      cw_append_menu(menu, MF_POPUP, (UINT_PTR_COMPAT)sub, text);
+   }
+   if (n)
+      cw_append_menu(menu, MF_SEPARATOR, 0, NULL);
+   cw_append_menu(menu, MF_STRING, IDM_CW_PASS_ADD,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS));
+   cw_append_menu(menu, MF_STRING | (n ? 0 : MF_GRAYED), IDM_CW_PASS_CLEAR,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES));
+   GetWindowRect(anchor, &rc);
+   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN
+         | TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.top, 0, owner, NULL);
+   DestroyMenu(menu); /* and the submenus with it */
+
+   if (cmd == IDM_CW_PASS_CLEAR)
+      companion_core_shader_pass_remove(w->core, (size_t)-1);
+   else if (cmd == IDM_CW_PASS_ADD)
+   {
+      char dir[PATH_MAX_LENGTH], exts[32], pattern[64], filter[132];
+      char path[PATH_MAX_LENGTH];
+      char *p;
+      size_t _len;
+      companion_core_shader_preset_browse(w->core, true, dir, sizeof(dir),
+            exts, sizeof(exts));
+      _len = strlcpy(pattern, "*.", sizeof(pattern));
+      for (p = exts; *p && _len + 4 < sizeof(pattern); p++)
+      {
+         if (*p == ' ')
+            _len += strlcpy(pattern + _len, ";*.", sizeof(pattern) - _len);
+         else
+            pattern[_len++] = *p;
+      }
+      pattern[_len] = '\0';
+      cw_filter(filter, sizeof(filter), pattern);
+      if (cw_open_file(owner, filter,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS),
+               dir, false, OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+               | OFN_HIDEREADONLY, path, sizeof(path)))
+         companion_core_shader_pass_add(w->core, path);
+   }
+   else if (cmd >= IDM_CW_PASS_FIRST && cmd <= IDM_CW_PASS_LAST)
+   {
+      companion_shader_pass_t pass;
+      size_t i2 = (size_t)(cmd - IDM_CW_PASS_FIRST) / 16;
+      unsigned k2 = (unsigned)(cmd - IDM_CW_PASS_FIRST) % 16;
+      if (!companion_core_shader_pass(w->core, i2, &pass))
+         return;
+      if (k2 < 3)
+         companion_core_shader_pass_set(w->core, i2, k2, pass.scale);
+      else if (k2 < CW_PASS_UP)
+         companion_core_shader_pass_set(w->core, i2, pass.filter, k2 - 3);
+      else if (k2 == CW_PASS_UP || k2 == CW_PASS_DOWN)
+         companion_core_shader_pass_move(w->core, i2, k2 == CW_PASS_UP);
+      else if (k2 == CW_PASS_REMOVE)
+         companion_core_shader_pass_remove(w->core, i2);
+   }
+}
+
 static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
    ui_companion_win32_wimp_t *w = g_win32_wimp;
@@ -3883,6 +3994,7 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_APPLY), 130, rc.bottom - 29, 80, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_RESET), 215, rc.bottom - 29, 80, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_PRESETS), 300, rc.bottom - 29, 80, 24, TRUE);
+            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_PASSES),  385, rc.bottom - 29, 80, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_CLOSE), rc.right - 85, rc.bottom - 29, 80, 24, TRUE);
          }
          return 0;
@@ -3930,6 +4042,10 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
                   cw_shp_fill(w);
                }
                return 0;
+            case IDC_CW_SHP_PASSES:
+               cw_shp_passes(w, hwnd, (HWND)lparam);
+               cw_shp_fill(w);
+               return 0;
             case IDC_CW_SHP_CLOSE:
             case IDCANCEL:
                ShowWindow(hwnd, SW_HIDE);
@@ -3972,6 +4088,7 @@ static void cw_shp_show(ui_companion_win32_wimp_t *w)
       cw_table_button(w->shp_hwnd, "Apply", IDC_CW_SHP_APPLY, true);
       cw_table_button(w->shp_hwnd, "Reset", IDC_CW_SHP_RESET, false);
       cw_table_button(w->shp_hwnd, "Presets", IDC_CW_SHP_PRESETS, false);
+      cw_table_button(w->shp_hwnd, "Passes", IDC_CW_SHP_PASSES, false);
       cw_table_button(w->shp_hwnd, "Close", IDC_CW_SHP_CLOSE, false);
       cw_table_font(w->shp_hwnd);
    }
