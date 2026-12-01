@@ -1,4 +1,5 @@
 /* Real option handlers and runloop setters, with driver events counted. */
+#include <locale.h>
 #include <stdio.h>
 #include <string.h>
 #include <string/stdstring.h>
@@ -34,6 +35,32 @@ static char reply[1024];
 #define CHECK(test) do { if (!(test)) { \
    fprintf(stderr, "FAIL line %u: %s\n", (unsigned)__LINE__, #test); \
    failures++; } } while (0)
+
+/* the volume setter's on-screen message and its log, and the driver */
+static unsigned volume_sets;
+static float    volume_set;
+const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "msg"; }
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+void audio_set_float(enum audio_action action, float val)
+{
+   if (action == AUDIO_ACTION_VOLUME_GAIN)
+   {
+      volume_sets++;
+      volume_set = val;
+   }
+}
+void msg_queue_push(msg_queue_t *queue, const char *msg, unsigned prio,
+      unsigned duration, char *title, enum message_queue_icon icon,
+      enum message_queue_category category)
+{
+   (void)queue; (void)msg; (void)prio; (void)duration; (void)title;
+   (void)icon; (void)category;
+}
+size_t msg_queue_size(msg_queue_t *queue) { (void)queue; return 0; }
+void msg_queue_clear(msg_queue_t *queue) { (void)queue; }
+void ui_companion_driver_msg_queue_push(const char *msg, unsigned priority,
+      unsigned duration, bool flush)
+{ (void)msg; (void)priority; (void)duration; (void)flush; }
 
 settings_t *config_get_ptr(void) { return &settings; }
 input_driver_state_t *input_state_get_ptr(void) { return &input_st; }
@@ -411,6 +438,38 @@ int main(void)
    CHECK(!command_set_input(&cmd, "1 start 1"));
    CHECK(cmd.error && !input_st.cmd_input);
    hardcore = false;
+
+   /* the volume: set outright, held to its range, read with '.' in
+    * any locale, and stored as the value sent rather than a sum */
+   settings.floats.audio_volume = 0.0f;
+   volume_sets                  = 0;
+   CHECK(set(&cmd, "volume -6.5"));
+   CHECK(!strcmp(reply, "volume\t-6.5\n"));
+   CHECK(settings.floats.audio_volume == -6.5f);
+   CHECK(volume_sets == 1 && volume_set == -6.5f);
+   CHECK(set(&cmd, "volume -6.5"));
+   CHECK(volume_sets == 1);
+   CHECK(set(&cmd, "volume 0.1"));
+   CHECK(settings.floats.audio_volume == 0.1f && volume_set == 0.1f);
+   CHECK(set(&cmd, "volume -80") && settings.floats.audio_volume == -80.0f);
+   CHECK(set(&cmd, "volume 12") && settings.floats.audio_volume == 12.0f);
+   volume_sets = 0;
+   CHECK(!set(&cmd, "volume 12.5") && cmd.error);
+   CHECK(!set(&cmd, "volume -80.5") && cmd.error);
+   CHECK(!set(&cmd, "volume nan") && cmd.error);
+   CHECK(!set(&cmd, "volume loud") && cmd.error);
+   CHECK(!set(&cmd, "volume 3dB") && cmd.error);
+   CHECK(!set(&cmd, "volume -6,5") && cmd.error);
+   CHECK(!set(&cmd, "volume on") && cmd.error);
+   CHECK(volume_sets == 0 && settings.floats.audio_volume == 12.0f);
+   if (setlocale(LC_NUMERIC, "de_DE.UTF-8") || setlocale(LC_NUMERIC, "de_DE"))
+   {
+      CHECK(set(&cmd, "volume -3.5"));
+      CHECK(settings.floats.audio_volume == -3.5f);
+      setlocale(LC_NUMERIC, "C");
+   }
+   CHECK(command_get_option(&cmd, "volume"));
+   CHECK(!strncmp(reply, "volume\t", 7));
 
    printf("command_options: %s\n", failures ? "FAIL" : "PASS");
    return failures ? 1 : 0;

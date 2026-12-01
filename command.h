@@ -528,7 +528,10 @@ enum cmd_param_type
    /* text, as the command takes it */
    CMD_PARAM_STRING = 0,
    /* a whole number; a structured client sends a JSON number */
-   CMD_PARAM_INT
+   CMD_PARAM_INT,
+   /* any number, a fraction included; a structured client sends a JSON
+    * number, which reaches the line as it was written */
+   CMD_PARAM_NUMBER
 };
 
 /* One of a command's parameters, for interfaces that take a request
@@ -844,7 +847,7 @@ static const struct cmd_param cmd_params_option_set[] = {
    { "state", "The state to put it in.",
       CMD_PARAM_STRING, false, NULL, "on|off", NULL },
    { "value", "For volume, in place of a state: decibels, -80 to 12.",
-      CMD_PARAM_INT, false, NULL, NULL, NULL },
+      CMD_PARAM_NUMBER, false, NULL, NULL, NULL },
    { NULL }
 };
 #ifdef HAVE_MCP
@@ -895,7 +898,7 @@ static const struct cmd_param cmd_params_option_family[] = {
    { "state", "For set.", CMD_PARAM_STRING, false, NULL, "on|off", NULL },
    /* a parameter of its own, so the states keep their enum */
    { "value", "For set volume, in place of a state: decibels, -80 to 12.",
-      CMD_PARAM_INT, false, NULL, NULL, NULL },
+      CMD_PARAM_NUMBER, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_core_option_family[] = {

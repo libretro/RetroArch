@@ -995,6 +995,11 @@ int main(void)
                   "\"properties\":{}"));
    }
    {
+      const char *o = strstr(out, "\"name\":\"OPTL\"");
+      check("a number that may be a fraction is a number, not an integer",
+            o && strstr(o, "\"value\":{\"type\":\"number\""));
+   }
+   {
       const char *rw = strstr(out, "\"name\":\"ROWS\"");
       const char *s  = strstr(out, "\"outputSchema\"");
       const char *q  = s;
@@ -1275,6 +1280,19 @@ int main(void)
          out, sizeof(out), NULL);
    check("and the volume a number where the state would be",
          st == 200 && strstr(out, "JOIN[set volume -6]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"volume\","
+            "\"value\":-6.5}"),
+         out, sizeof(out), NULL);
+   check("the volume takes the half decibels the hotkeys step by",
+         st == 200 && strstr(out, "JOIN[set volume -6.5]"));
+   st = post(cmd, PORT_OPEN, NULL,
+         call("OPTL", "{\"action\":\"set\",\"option\":\"volume\","
+            "\"value\":\"-6\"}"),
+         out, sizeof(out), NULL);
+   check("and a number sent as text is refused as one",
+         strstr(out, "-32602") && strstr(out, "Invalid number")
+         && !strstr(out, "JOIN["));
    st = post(cmd, PORT_OPEN, NULL,
          call("OPTL", "{\"action\":\"set\",\"option\":\"mute\","
             "\"state\":\"-6\"}"),

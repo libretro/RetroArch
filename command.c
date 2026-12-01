@@ -93,6 +93,7 @@
 #endif
 #include <compat/strl.h>
 #include <compat/strcasestr.h>
+#include <string/rstrtod.h>
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
@@ -3271,34 +3272,49 @@ bool command_get_option(command_t *cmd, const char *arg)
  * hotkeys step it half a decibel at a time. */
 static bool command_option_set_volume(command_t *cmd, const char *arg)
 {
-   char        reply[64];
+   char       *reply;
+   bool        lent;
    size_t      _len;
+   size_t      used     = 0;
    settings_t *settings = config_get_ptr();
-   char       *end      = NULL;
-   double      db       = strtod(arg, &end);
+   /* the decimal point is '.' whatever the locale, as in the config */
+   size_t      len      = strlen(arg);
+   float       db       = rstrtof_len(arg, len, &used);
 
    /* written so that what is not a number at all fails it too */
-   if (end == arg || *end || !(db >= -80.0 && db <= 12.0))
+   if (!used || used != len || !(db >= -80.0f && db <= 12.0f))
    {
       command_reply_error(cmd, "SET_OPTION",
             "volume takes decibels from -80 to 12, not %s", arg);
       return false;
    }
-   /* the hotkeys' own setter, which takes a change: it keeps the
-    * setting, the driver and what the screen shows in step */
-   if ((float)db != settings->floats.audio_volume)
-      command_event_set_volume(settings,
-            (float)db - settings->floats.audio_volume,
+   /* stored as asked, then the hotkeys' own setter with no change on
+    * top: it keeps the driver and what the screen shows in step, and
+    * the value is the one sent rather than a sum that rounds */
+   if (db != settings->floats.audio_volume)
+   {
+      configuration_set_float(settings, settings->floats.audio_volume, db);
+      command_event_set_volume(settings, 0.0f,
 #if defined(HAVE_GFX_WIDGETS)
             dispwidget_get_ptr()->active,
 #else
             false,
 #endif
             audio_state_get_ptr()->mute_enable);
+   }
 
-   _len = (size_t)snprintf(reply, sizeof(reply), "volume\t%.1f\n",
+   /* "volume\t" and up to "-80.0\n": written where the interface lends
+    * room, so the reply goes out where it lies */
+   if (!(reply = command_reply_alloc(cmd, 32, &lent)))
+   {
+      command_reply_error(cmd, "SET_OPTION", "out of memory");
+      return false;
+   }
+   _len = (size_t)snprintf(reply, 32, "volume\t%.1f\n",
          settings->floats.audio_volume);
    cmd->replier(cmd, reply, _len);
+   if (!lent)
+      free(reply);
    return true;
 }
 
