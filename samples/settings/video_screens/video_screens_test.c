@@ -1,5 +1,9 @@
 /* Exercises indexed XR settings and the screens' own windows through
  * shipping configuration and video objects. */
+/* HAVE_XCB and the like are config.h's, not the command line's */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8001,14 +8005,17 @@ static void native_w32_kept_thread(const char *ident,
  * driver's default one, as gl does */
 /* A window manager started beside the run frames the main window when
  * it comes up, moving it under the checks: wait for one to announce
- * itself first. Bare X goes on after the time limit. */
-static void native_wait_wm(void)
+ * itself first. Bare X goes on after the time limit. The connection
+ * is returned to be closed after the run (native_wm_done): closed
+ * here, it could be the server's last, and Xvfb resets with its last
+ * client gone, refusing the frontend's own connect while it does. */
+static void *native_wait_wm(void)
 {
 #ifdef HAVE_X11
    Display *dpy = XOpenDisplay(NULL);
    retro_time_t deadline;
    if (!dpy)
-      return;
+      return NULL;
    deadline = cpu_features_get_time_usec() + 5000000;
    for (;;)
    {
@@ -8031,7 +8038,17 @@ static void native_wait_wm(void)
       }
       retro_sleep(20);
    }
-   XCloseDisplay(dpy);
+   return dpy;
+#else
+   return NULL;
+#endif
+}
+
+static void native_wm_done(void *dpy)
+{
+#ifdef HAVE_X11
+   if (dpy)
+      XCloseDisplay((Display*)dpy);
 #endif
 }
 
@@ -8072,6 +8089,12 @@ static void test_window_native_lifecycle(const char *ident, bool core)
       CHECK(request.generation > previous);
       strlcpy(config_get_ptr()->arrays.video_context_driver, ident,
             sizeof(config_get_ptr()->arrays.video_context_driver));
+#if defined(NATIVE_SDL) && !defined(HAVE_SDL3)
+      /* The first core window asks for a debug context; ahead of the
+       * chain below, whose last else is the list's */
+      if (!restart && native_sdl_ident(ident))
+         video_driver_get_hw_context()->debug_context = core;
+#endif
 #if defined(HAVE_VULKAN) && defined(HAVE_X11) && defined(HAVE_XCB)
       /* Vulkan contexts are not on the GL list */
       if (strcmp(ident, "vk_x") == 0)
@@ -8102,11 +8125,6 @@ static void test_window_native_lifecycle(const char *ident, bool core)
       if (strcmp(ident, "d3d") == 0)
          ctx = native_w32_d3d_init(&ctx_data);
       else
-#endif
-#if defined(NATIVE_SDL) && !defined(HAVE_SDL3)
-      /* The first core window asks for a debug context */
-      if (!restart && native_sdl_ident(ident))
-         video_driver_get_hw_context()->debug_context = core;
 #endif
       ctx = video_context_driver_init_first(NULL, ident, api,
             api == GFX_CTX_VULKAN_API ? 1 : (core ? 3 : 0),
@@ -8586,6 +8604,7 @@ int main(int argc, char **argv)
    if (     (argc == 3 || argc == 4)
          && strcmp(argv[1], "--native-windows") == 0)
    {
+      void *wm_dpy;
       rtime_init();
       retroarch_config_init();
       retroarch_ctl(RARCH_CTL_STATE_FREE, NULL);
@@ -8593,9 +8612,10 @@ int main(int argc, char **argv)
       config_set_defaults(config_get_ptr());
       retro_main_log_file_init(NULL, false);
       verbosity_enable();
-      native_wait_wm();
+      wm_dpy = native_wait_wm();
       test_window_native_lifecycle(argv[2],
             argc == 3 || strcmp(argv[3], "gl") != 0);
+      native_wm_done(wm_dpy);
       if (failures)
          return 1;
       puts("PASS native window lifecycle");
