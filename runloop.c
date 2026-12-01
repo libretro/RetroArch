@@ -94,6 +94,7 @@
 #include <retro_assert.h>
 #include <queues/message_queue.h>
 #include <lists/dir_list.h>
+#include <time/rtime.h>
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
@@ -177,6 +178,7 @@ bool android_get_vfs_authorized_locations(
 #include "menu/menu_driver.h"
 #include "menu/menu_input.h"
 #include "menu/menu_setting.h"
+#include "menu/menu_timedate.h"
 #endif
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -8199,6 +8201,68 @@ static VIDEO_NOINLINE void runloop_rewind_init_pending(
 }
 #endif
 
+/* Appends " (<date>)" holding the slot's save state modification time,
+ * in the menu's date/time style; appends nothing for an empty slot.
+ * A time-only style still gets the date, which is what tells slots
+ * apart. */
+static VIDEO_NOINLINE size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot,
+      const settings_t *settings)
+{
+   char path[PATH_MAX_LENGTH];
+   char date[64];
+   struct tm tm_;
+   int64_t mtime;
+   time_t t;
+   size_t _len;
+
+   if (     !runloop_savestate_name_slot_path(path, sizeof(path),
+               name_savestate, state_slot)
+         || !path_get_mtime(path, &mtime))
+      return 0;
+
+   t = (time_t)mtime;
+   if (!rtime_localtime(&t, &tm_))
+      return 0;
+
+#ifdef HAVE_MENU
+   {
+      unsigned style = settings->uints.menu_timedate_style;
+      switch (style)
+      {
+         case MENU_TIMEDATE_STYLE_HMS:
+            style = MENU_TIMEDATE_STYLE_YMD_HMS;
+            break;
+         case MENU_TIMEDATE_STYLE_HM:
+            style = MENU_TIMEDATE_STYLE_YMD_HM;
+            break;
+         case MENU_TIMEDATE_STYLE_HMS_AMPM:
+            style = MENU_TIMEDATE_STYLE_YMD_HMS_AMPM;
+            break;
+         case MENU_TIMEDATE_STYLE_HM_AMPM:
+            style = MENU_TIMEDATE_STYLE_YMD_HM_AMPM;
+            break;
+         default:
+            break;
+      }
+      _len = menu_timedate_format(date, sizeof(date), style,
+            settings->uints.menu_timedate_date_separator, &tm_);
+   }
+#else
+   (void)settings;
+   _len = strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm_);
+#endif
+
+   if (!_len || len < _len + 4)
+      return 0;
+   s[0]  = ' ';
+   s[1]  = '(';
+   memcpy(s + 2, date, _len);
+   s[_len + 2] = ')';
+   s[_len + 3] = '\0';
+   return _len + 3;
+}
+
 static enum runloop_state_enum runloop_check_state(
       input_driver_state_t *input_st,
       audio_driver_state_t *audio_st,
@@ -9816,26 +9880,38 @@ static enum runloop_state_enum runloop_check_state(
 
       if (check)
       {
-         size_t _len;
+         size_t _len, date_len;
          char msg[128];
 
          configuration_set_int(settings, settings->ints.state_slot, state_slot);
          _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
          _len += snprintf(msg + _len, sizeof(msg) - _len, ": %d", state_slot);
+         if (_len >= sizeof(msg))
+            _len = sizeof(msg) - 1;
+         date_len = runloop_state_slot_append_date(msg + _len,
+               sizeof(msg) - _len, runloop_st->name.savestate,
+               state_slot, settings);
+         _len    += date_len;
 
 #ifdef HAVE_GFX_WIDGETS
 #ifdef HAVE_SCREENSHOTS
          if (dispwidget_get_ptr()->active && settings->bools.savestate_thumbnail_enable)
          {
             char path[PATH_MAX_LENGTH];
+            char slot[16];
+            size_t slot_len;
 
             gfx_savestate_thumbnail_get_path(path, sizeof(path),
                   runloop_st->name.savestate, state_slot);
 
             if (state_slot < 0)
-               snprintf(msg, sizeof(msg), "%s", "Auto");
+               slot_len = strlcpy(slot, "Auto", sizeof(slot));
             else
-               snprintf(msg, sizeof(msg), "%d", state_slot);
+               slot_len = snprintf(slot, sizeof(slot), "%d", state_slot);
+
+            /* The caption is the slot followed by the date already in msg */
+            memmove(msg + slot_len, msg + _len - date_len, date_len + 1);
+            memcpy(msg, slot, slot_len);
 
             gfx_widget_state_slot_show(dispwidget_get_ptr(), msg, path);
          }
