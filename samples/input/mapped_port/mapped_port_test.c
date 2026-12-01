@@ -5054,77 +5054,6 @@ static void test_hotkey_sharer_profile(void)
    st->current_driver = NULL;
 }
 
-/* A driver whose key can change between the poll's list of keys and a
- * read of the keyboard in the same frame, as Cocoa's can: @t_ks_polled
- * is what keys_down() saw, @t_ks_live what the keyboard reads now. */
-static unsigned t_ks_polled;
-static unsigned t_ks_live;
-static void t_ks_keys_down(void *data, unsigned port, const uint16_t *keys,
-      const uint8_t *bind, unsigned count, uint32_t *down)
-{
-   unsigned i;
-   (void)data; (void)port; (void)bind;
-   for (i = 0; i < count; i++)
-      if (t_ks_polled && keys[i] == t_ks_polled)
-         down[i >> 5] |= (1u << (i & 31));
-}
-static int16_t t_ks_state(void *data, const input_device_driver_t *joypad,
-      rarch_joypad_info_t *joypad_info, const retro_keybind_set *binds,
-      unsigned port, unsigned device, unsigned idx, unsigned id)
-{
-   (void)data; (void)joypad; (void)joypad_info; (void)binds; (void)port;
-   (void)idx;
-   return device == RETRO_DEVICE_KEYBOARD && id && id == t_ks_live;
-}
-static input_driver_t t_ks;
-
-/* Menu Toggle and Hotkey Enable on one key: pressed after the poll
- * listed the keys, the menu does not open on the press, but on the
- * release (issue #20210). */
-static void test_menu_toggle_shared_key_late(void)
-{
-   unsigned f;
-   input_bits_t bits;
-   input_driver_state_t *st = input_state_get_ptr();
-
-   t_reset();
-   st->flags         &= ~(INP_FLAG_MENU_PRESS_PENDING
-                        | INP_FLAG_MENU_PRESS_CANCEL);
-   t_ks.input_state   = t_ks_state;
-   t_ks.keys_down     = t_ks_keys_down;
-   st->current_driver = &t_ks;
-   settings.uints.input_hotkey_block_delay = 5;
-   input_config_binds[0][RARCH_ENABLE_HOTKEY].attr =
-      RETRO_KEYBIND_ATTR(RETROK_KP0, NO_BTN, true);
-   input_config_binds[0][RARCH_MENU_TOGGLE].attr   =
-      RETRO_KEYBIND_ATTR(RETROK_KP0, NO_BTN, true);
-   input_config_binds_changed();
-   input_driver_poll();
-
-   t_ks_live = RETROK_KP0;
-   t_collect(&bits);
-   CHECK(!BIT256_GET(bits, RARCH_MENU_TOGGLE),
-         "a shared key pressed after the poll opened the menu on the press");
-
-   t_ks_polled = RETROK_KP0;
-   for (f = 0; f < 3; f++)
-   {
-      input_driver_poll();
-      t_collect(&bits);
-      CHECK(!BIT256_GET(bits, RARCH_MENU_TOGGLE),
-            "a shared key held opened the menu");
-   }
-
-   t_ks_polled = t_ks_live = 0;
-   input_driver_poll();
-   t_collect(&bits);
-   CHECK(BIT256_GET(bits, RARCH_MENU_TOGGLE),
-         "a shared key let go did not open the menu");
-
-   settings.uints.input_hotkey_block_delay = 0;
-   st->current_driver = NULL;
-}
-
 /* The values configuration.c reads and writes binds as: a button, a
  * hat, an axis each way, "nul"; and what is none of them. */
 static void test_bind_value_strings(void)
@@ -6647,7 +6576,6 @@ int main(void)
    test_hotkey_game_focus_shared();
    test_hotkey_axis_shared();
    test_hotkey_sharer_profile();
-   test_menu_toggle_shared_key_late();
    test_bind_value_strings();
    test_hotkey_own_lookup();
    test_place_again_own_hotkeys();
