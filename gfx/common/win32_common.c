@@ -2474,14 +2474,24 @@ bool win32_video_window_open(HWND hwnd)
           && GetPropA(hwnd, WIN32_VIDEO_WINDOW_OPEN);
 }
 
-/* Windows moves windows as the displays change: not the user's */
+/* Windows moves windows as the displays change: not the user's. Each
+ * is placed again at the next poll, as its settings have it on the
+ * displays as they are now: a fullscreen one covers its rotated or
+ * resized monitor, a windowed one comes back onto a work area. A
+ * maximised one Windows keeps filling its monitor itself. */
 static void win32_video_windows_unsettled(void)
 {
    unsigned i;
    retro_time_t now = cpu_features_get_time_usec();
    for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (win32_video_windows[i] && !win32_video_windows[i]->common.closed)
-         video_window_unsettled(&win32_video_windows[i]->common, now);
+   {
+      win32_video_window_t *state = win32_video_windows[i];
+      if (!state || state->common.closed)
+         continue;
+      video_window_unsettled(&state->common, now);
+      if (!state->destroyed && !IsZoomed(state->hwnd))
+         state->apply = true;
+   }
 }
 
 /* The main window's rule for the IME, on the same thread */
