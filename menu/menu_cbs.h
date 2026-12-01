@@ -421,6 +421,7 @@ void cb_generic_download(retro_task_t *task,
 
 #ifdef HAVE_NETWORKING
 int action_ok_download_bundle(enum msg_hash_enums enum_idx);
+int action_ok_download_system_files(const char *file);
 #endif
 
 RETRO_END_DECLS

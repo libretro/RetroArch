@@ -747,6 +747,14 @@ bool command_list_cores(command_t *cmd, const char* arg);
 bool command_list_playlists(command_t *cmd, const char* arg);
 bool command_get_playlist(command_t *cmd, const char* arg);
 
+/* The library: command_library.c */
+bool command_bios(command_t *cmd, const char *arg);
+bool command_playlist(command_t *cmd, const char *arg);
+bool command_scan(command_t *cmd, const char *arg);
+bool command_update(command_t *cmd, const char *arg);
+bool command_cheat(command_t *cmd, const char *arg);
+bool command_find_cheats(command_t *cmd, const char *arg);
+
 /* Runs one command by name; see command.c. */
 bool command_run(command_t *handle, const char *name, const char *arg);
 
@@ -984,6 +992,49 @@ static const struct cmd_param cmd_params_playlist[] = {
       CMD_PARAM_INT, false, NULL, NULL, "0" },
    { NULL }
 };
+static const struct cmd_param cmd_params_bios[] = {
+   { "action", "required: missing or bad and needed.",
+      CMD_PARAM_STRING, true, NULL, "missing|required|all", NULL },
+   { "core", "A part of a core's name or system.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_playlist_edit[] = {
+   { "action", "check: entries gone, repeated or with no core; clean "
+      "fixes those.", CMD_PARAM_STRING, true, NULL,
+      "check|clean|sort|remove|rename|core|reset_cores|thumbnails", NULL },
+   { "playlist", NULL, CMD_PARAM_STRING, true, NULL, NULL, NULL },
+   { "value", "remove: index; rename: index and name; core: a core path "
+      "or DETECT; sort: off.", CMD_PARAM_STRING, false, "|", NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_scan[] = {
+   { "path", "A folder or file, or refresh.",
+      CMD_PARAM_STRING, true, NULL, NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_update[] = {
+   { "what", NULL, CMD_PARAM_STRING, true, NULL,
+      "core_info|databases|cheats|assets|joypads|overlays|shaders|"
+      "system_files|cores|core_list|core", NULL },
+   { "name", "core: a file core_list gives; core_list: a filter; "
+      "system_files: a bundle, PPSSPP.zip.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_cheat[] = {
+   { "action", NULL, CMD_PARAM_STRING, true, NULL,
+      "show|load|append|set|add|remove|apply|save|clear", NULL },
+   { "value", "load: a file FIND_CHEATS gives; set: index or all, on or "
+      "off; add: code|description; remove: index.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_find_cheats[] = {
+   { "text", "Default: the running game's name.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { NULL }
+};
 #if defined(HAVE_SCREENSHOTS) && defined(HAVE_RPNG)
 static const struct cmd_param cmd_params_get_frame[] = {
    { "size", "The longest side at most, 64 to 640; 320 when left out.",
@@ -1130,6 +1181,45 @@ static const struct cmd_column cmd_cols_entry[] = {
    { NULL }
 };
 
+static const struct cmd_column cmd_cols_bios[] = {
+   { "core", "The core's name." },
+   { "file", "The file, under the system directory." },
+   { "state", "ok: its MD5 is one the core's notes give; bad_md5: it is "
+      "none of them; present: the notes give none; missing." },
+   { "need", "required or optional." },
+   { "description", "What the core calls it." },
+   { NULL }
+};
+static const struct cmd_trailer cmd_trailers_bios[] = {
+   { "SYSTEM", NULL, "system", "The system directory, where the files "
+      "go.", false, true },
+   { "MORE", "more", NULL, NULL },
+   { NULL }
+};
+static const struct cmd_column cmd_cols_playlist_edit[] = {
+   { "index", "The entry's number in the playlist, before any change." },
+   { "problem", "missing, duplicate or no_core; or what was done to it." },
+   { "label", "The entry's name." },
+   { "content", "The content's path." },
+   { NULL }
+};
+static const struct cmd_column cmd_cols_core_list[] = {
+   { "name", "The core's display name." },
+   { "file", "The file name UPDATE core takes." },
+   { "state", "installed or available." },
+   { NULL }
+};
+static const struct cmd_column cmd_cols_cheat[] = {
+   { "index", "The cheat's number." },
+   { "state", "on or off." },
+   { "description", "The cheat's description." },
+   { "code", "The code the core is given." },
+   { NULL }
+};
+static const struct cmd_column cmd_cols_cheat_file[] = {
+   { "file", "The cheat file, as CHEAT load takes it." },
+   { NULL }
+};
 static const struct cmd_column cmd_cols_core_option[] = {
    { "key", "The option's key, as CORE_OPTION set takes it." },
    { "value", "The value it has now." },
@@ -1226,6 +1316,11 @@ static const struct cmd_rows cmd_rows_core_option =
 static const struct cmd_rows cmd_rows_memory    = { cmd_cols_memory, NULL, 7, 0 };
 static const struct cmd_rows cmd_rows_entries   = { cmd_cols_entry, cmd_trailers_page, 1, 0 };
 static const struct cmd_rows cmd_rows_input     = { cmd_cols_input, NULL, 0, 0 };
+static const struct cmd_rows cmd_rows_bios      = { cmd_cols_bios, cmd_trailers_bios, 4, 0 };
+static const struct cmd_rows cmd_rows_playlist_edit = { cmd_cols_playlist_edit, cmd_trailers_cut, 2, 0 };
+static const struct cmd_rows cmd_rows_core_list = { cmd_cols_core_list, cmd_trailers_cut, 0, 0 };
+static const struct cmd_rows cmd_rows_cheat     = { cmd_cols_cheat, cmd_trailers_cut, 2, 0 };
+static const struct cmd_rows cmd_rows_cheat_files = { cmd_cols_cheat_file, cmd_trailers_cut, 0, 0 };
 static const struct cmd_rows cmd_rows_watch     = { cmd_cols_watch, NULL, 0, 0 };
 static const struct cmd_rows cmd_rows_frames    = { cmd_cols_watch, cmd_trailers_frames, 0, 0, NULL, NULL, true };
 static const struct cmd_rows cmd_rows_press     = { cmd_cols_watch, cmd_trailers_press, 0, 0, NULL, NULL, true };
@@ -1309,6 +1404,12 @@ static const struct cmd_action_map action_map[] = {
    { "LIST_CORES",       command_list_cores,       "[content path]", "The installed cores: name, and the path LOAD_CONTENT takes.", CMD_INFO_READ_ONLY, cmd_params_cores, &cmd_rows_cores },
    { "LIST_PLAYLISTS",   command_list_playlists,   "No argument", "List the playlists, as GET_PLAYLIST takes them.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_playlists },
    { "GET_PLAYLIST",     command_get_playlist,     "<playlist> [first entry]", "A playlist's entries, 200 at a time: index, label, content and core paths, and next where there are more.", CMD_INFO_READ_ONLY, cmd_params_playlist, &cmd_rows_entries },
+   { "BIOS",             command_bios,             "<missing|required|all> [core]", "The system files the installed cores ask for, in the system directory: ok, bad_md5, present (no MD5 known) or missing.", CMD_INFO_READ_ONLY, cmd_params_bios, &cmd_rows_bios },
+   { "PLAYLIST",         command_playlist,         "<action> <playlist>[|<value>]", "Put a playlist in order; changes are written to it.", CMD_INFO_DESTRUCTIVE, cmd_params_playlist_edit, &cmd_rows_playlist_edit },
+   { "SCAN",             command_scan,             "<folder or file|refresh>", "Import Content into the playlists, or scan them all again. The scan runs on.", 0, cmd_params_scan },
+   { "UPDATE",           command_update,           "<what> [name]", "The Online Updater, and installing a core. The download runs on; GET_LOG says when it is done.", 0, cmd_params_update, &cmd_rows_core_list },
+   { "CHEAT",            command_cheat,            "<action> [value]", "The running game's cheats.", CMD_INFO_DESTRUCTIVE, cmd_params_cheat, &cmd_rows_cheat },
+   { "FIND_CHEATS",      command_find_cheats,      "[text]", "Cheat files in the cheat database.", CMD_INFO_READ_ONLY, cmd_params_find_cheats, &cmd_rows_cheat_files },
    { "SHOW_MSG",         command_show_osd_msg,     "<message>", "Show a message on screen.", 0, cmd_params_message },
 #if defined(HAVE_CHEEVOS)
    /* These functions use achievement addresses and only work if a game with achievements is

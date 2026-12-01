@@ -6645,6 +6645,14 @@ int action_ok_download_bundle(enum msg_hash_enums enum_idx)
    return action_ok_download_generic("", "", NULL, 0, 0, 0, enum_idx);
 }
 
+/* A Core System Files bundle by its name on the buildbot
+ * ("PPSSPP.zip"), unpacked into the system directory */
+int action_ok_download_system_files(const char *file)
+{
+   return action_ok_download_generic(file, "", NULL, 0, 0, 0,
+         MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD);
+}
+
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_core_system_files_download, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD)
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_download_url, MENU_ENUM_LABEL_CB_DOWNLOAD_URL)
 #ifdef HAVE_LAKKA

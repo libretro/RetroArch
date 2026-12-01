@@ -256,6 +256,7 @@ OBJ += frontend/frontend_driver.o \
        record/drivers/record_metal.o \
        record/drivers/record_mediacodec.o \
        command.o \
+       command_library.o \
        msg_hash.o \
        intl/msg_hash_us.o \
        $(LIBRETRO_COMM_DIR)/queues/task_queue.o \
