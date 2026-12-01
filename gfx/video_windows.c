@@ -39,7 +39,13 @@ void video_windows_plan(const video_views_map_t *map,
       else if (mode == VIDEO_WINDOW_HIDDEN)
          out->hidden_mask |= bit;
       else if (separate && supported && !(forced_attached & bit))
+      {
          out->separate_mask |= bit;
+         /* Both: in the main window too */
+         if (route ? (route->main_screens & bit) != 0
+               : (settings && settings[s].both))
+            out->main_mask |= bit;
+      }
       else
          out->main_mask |= bit;
    }
@@ -223,6 +229,32 @@ static unsigned video_windows_place_auto(const video_windows_place_in_t *in,
    return def ? def : own;
 }
 
+/* Screen @s's display when Both: Auto's unless that is RetroArch's own
+ * (@own), else the first other one it may go on, a built-in panel before
+ * a monitor; @own where there is none */
+static unsigned video_windows_place_both(const video_windows_place_in_t *in,
+      unsigned own, unsigned first, unsigned s)
+{
+   unsigned i;
+   unsigned panel = 0;
+   unsigned other = 0;
+   unsigned d     = video_windows_place_auto(in, own, first, s);
+   if (d != own)
+      return d;
+   for (i = 0; i < in->count && i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
+   {
+      const video_window_display_t *e = &in->displays[i];
+      if (!video_windows_place_eligible(e) || e->ordinal == own)
+         continue;
+      if (     !panel && e->physical
+            && e->type == VIDEO_WINDOW_TYPE_INTERNAL)
+         panel = e->ordinal;
+      if (!other)
+         other = e->ordinal;
+   }
+   return panel ? panel : other ? other : own;
+}
+
 /* Screen @s's display by its setting, 0 when Off */
 static unsigned video_windows_place_screen(
       const video_windows_place_in_t *in, unsigned own, unsigned first,
@@ -232,6 +264,8 @@ static unsigned video_windows_place_screen(
    unsigned d      = 0;
    if (!strcmp(key, VIDEO_WINDOW_DISPLAY_OFF))
       return 0;
+   if (!strcmp(key, VIDEO_WINDOW_DISPLAY_BOTH))
+      return video_windows_place_both(in, own, first, s);
    if (*key)
       d = video_windows_named(in->displays, in->count, key);
    return d ? d : video_windows_place_auto(in, own, first, s);
@@ -289,6 +323,18 @@ void video_windows_resolve(const video_window_display_t *displays,
          out->main_screens |= bit;
          continue;
       }
+      /* Both: a window of its own on Auto's monitor, and the main
+       * window */
+      if (!strcmp(key, VIDEO_WINDOW_DISPLAY_BOTH))
+      {
+         bool saved     = settings && settings[s].dims
+            && settings[s].pos_set;
+         out->screens      |= bit;
+         out->main_screens |= bit;
+         out->both         |= bit;
+         out->target[s]     = saved ? 0 : automatic;
+         continue;
+      }
       if (*key && count)
          named = video_windows_named(displays, count, key);
       if (named)
@@ -339,7 +385,7 @@ bool video_windows_display_own(const video_window_display_t *displays,
    if (     !strcmp(key, VIDEO_WINDOW_DISPLAY_OFF)
          || !strcmp(key, VIDEO_WINDOW_DISPLAY_MAIN))
       return false;
-   if (screen)
+   if (screen || !strcmp(key, VIDEO_WINDOW_DISPLAY_BOTH))
       return true;
    /* Game Screen 1 on a monitor not listed stays in the main window */
    return key[0] && displays
@@ -362,7 +408,12 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
    if (!r->own)
       return false;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+   {
       want[s] = video_windows_place_screen(in, r->own, s ? want[0] : 0, s);
+      if (     in->screen_display
+            && !strcmp(in->screen_display[s], VIDEO_WINDOW_DISPLAY_BOTH))
+         r->both |= 1u << s;
+   }
    for (s = 0; s < screens; s++)
       r->target[s] = want[s];
    /* A game without a map is shown even when its screen is Off */
@@ -371,8 +422,9 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
    if (in->menu_follows < VIDEO_MENU_FOLLOWS_SEPARATE)
    {
       s       = in->menu_follows;
-      r->menu = want[s] ? want[s]
-         : video_windows_place_auto(in, r->own, want[0], s);
+      /* A Both screen's menu stays with the main window's display */
+      r->menu = (want[s] && !(r->both & (1u << s))) ? want[s]
+         : video_windows_place_auto(in, r->own, s ? want[0] : 0, s);
    }
    else
    {
@@ -455,7 +507,12 @@ static void video_windows_place_route(const video_windows_place_in_t *in,
       if (lowest == RETRO_VIDEO_VIEWS_MAX)
          lowest = s;
       if (!in->mapless && r->display && r->target[s] == r->display)
+      {
          r->screens      |= 1u << s;
+         /* Both: in the main window too */
+         if (r->both & (1u << s))
+            r->main_screens |= 1u << s;
+      }
       else
          r->main_screens |= 1u << s;
    }
@@ -464,7 +521,8 @@ static void video_windows_place_route(const video_windows_place_in_t *in,
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
    menu_main = !(r->ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU));
    /* Notifications go with the menu while it is open or RetroArch has
-    * a window on its display, else with the game's lowest screen */
+    * a window on its display, else with the game's lowest screen, kept
+    * in the main window while that shows it too (Both) */
    if (     no_game
          || (   in->notifications == VIDEO_NOTIFICATIONS_WITH_MENU
              && (   in->menu_open
@@ -474,7 +532,8 @@ static void video_windows_place_route(const video_windows_place_in_t *in,
       if (!menu_main)
          r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
    }
-   else if (lowest < RETRO_VIDEO_VIEWS_MAX && (r->screens & (1u << lowest)))
+   else if (lowest < RETRO_VIDEO_VIEWS_MAX
+         && (r->screens & ~r->main_screens & (1u << lowest)))
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
    /* The overlay goes with the Presentation on a touch panel */
    if (     in->overlay && r->display
@@ -525,14 +584,18 @@ static unsigned video_windows_place_decide(
 {
    unsigned s;
    if (in->num_screens && in->mapless)
-      return r->target[0];
+      return (r->both & 1u)
+         ? video_windows_place_auto(in, r->own, 0, 0) : r->target[0];
+   /* A Both screen's target is the Presentation's; the main window
+    * shows it wherever it is */
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
-      if (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->target[s]))
+      if (     !(r->both & (1u << s))
+            && (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->target[s])))
          return r->target[s];
    if (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->menu))
       return r->menu;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
-      if (r->target[s])
+      if (r->target[s] && !(r->both & (1u << s)))
          return r->target[s];
    return r->menu;
 }

@@ -34,6 +34,11 @@ enum video_window_mode
  * on the desktop */
 #define VIDEO_WINDOW_DISPLAY_MAIN "main"
 
+/* video_screen%u_display's value for a screen shown on a display of its
+ * own and in the main window too: placement's Auto display unless that
+ * is RetroArch's own, else another; Auto's monitor on the desktop */
+#define VIDEO_WINDOW_DISPLAY_BOTH "both"
+
 /* video_menu_follows below this: the screen the menu goes with, 0 for
  * Game Screen 1; this value: a display of the menu's own */
 #define VIDEO_MENU_FOLLOWS_SEPARATE RETRO_VIDEO_VIEWS_MAX
@@ -62,6 +67,8 @@ typedef struct video_window_settings
    bool fullscreen;
    /* @pos was set, by the user or a window's move; (0,0) is a place */
    bool pos_set;
+   /* A separate screen shown in the main window too (Both) */
+   bool both;
 } video_window_settings_t;
 
 /* A platform whose game screens go to its displays by placement - a
@@ -438,8 +445,11 @@ typedef struct video_windows_route
    unsigned display;
    /* A bit a screen: those on the Presentation */
    unsigned screens;
-   /* A bit a screen: those shown in the main window */
+   /* A bit a screen: those shown in the main window; with @screens,
+    * those shown in both (Both) */
    unsigned main_screens;
+   /* A bit a screen: those set to Both */
+   unsigned both;
    /* VIDEO_WINDOW_UI_BIT()s: the layers drawn in the Presentation's
     * window; the menu's counted as if open */
    unsigned ui;

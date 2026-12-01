@@ -2245,6 +2245,30 @@ static void test_window_displays(void)
    CHECK(window_test_seen.window_screens[1] == 2u);
    CHECK(window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX)
          == 0);
+
+   /* Both: Game Screen 2 on Screen-2 and in the main window too, laid
+    * out there with Game Screen 1 */
+   displays[1].on = true;
+   video_driver_publish_window_displays(displays, 2);
+   window_test_run();
+   {
+      settings_t *settings = config_get_ptr();
+      strlcpy(settings->arrays.video_screen_display[1],
+            VIDEO_WINDOW_DISPLAY_BOTH,
+            sizeof(settings->arrays.video_screen_display[1]));
+      video_driver_edit_window(1);
+      window_test_run();
+      CHECK(window_test_seen.display == 2);
+      CHECK(window_test_seen.plan.separate_mask == 2u);
+      CHECK(window_test_seen.plan.main_mask == 3u);
+      CHECK(window_test_seen.window_screens[1] == 2u);
+      CHECK(window_test_placements() == 2);
+      settings->arrays.video_screen_display[1][0] = '\0';
+      video_driver_edit_window(1);
+      window_test_run();
+      CHECK(window_test_seen.plan.main_mask == 1u);
+      CHECK(window_test_placements() == 1);
+   }
    window_test_end();
 }
 
@@ -4530,16 +4554,21 @@ static void test_window_menu_display(void)
    CHECK(row->type == ST_STRING_OPTIONS);
    CHECK(row->value.target.string == picked);
 
-   /* Nothing published on the desktop: Auto, Main Window and Off */
+   /* Nothing published on the desktop: Auto, Main Window, Both and
+    * Off */
    video_driver_publish_window_displays(displays, 0);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|both|off"));
    row->actions->repr(row, s, sizeof(s));
    CHECK(string_is_equal(s, "Auto"));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_MAIN));
    row->actions->repr(row, s, sizeof(s));
    CHECK(string_is_equal(s, "Main Window"));
+   CHECK(row->actions->right(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
+   row->actions->repr(row, s, sizeof(s));
+   CHECK(string_is_equal(s, "Both"));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
    row->actions->repr(row, s, sizeof(s));
@@ -4556,7 +4585,7 @@ static void test_window_menu_display(void)
    video_driver_publish_window_displays(displays, 3);
    menu_setting_video_screen_display_values();
    CHECK(string_is_equal(row->aux.values,
-            "|Built-in Screen|Screen-2|DP Screen|off"));
+            "|Built-in Screen|Screen-2|DP Screen|both|off"));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, "Built-in Screen"));
    row->actions->repr(row, s, sizeof(s));
@@ -4574,11 +4603,15 @@ static void test_window_menu_display(void)
    row->actions->repr(row, s, sizeof(s));
    CHECK(string_is_equal(s, "Display: DP Screen (DELL U2720Q)"));
    CHECK(row->actions->right(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
+   CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(!picked[0]);
    CHECK(row->actions->left(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(row->actions->left(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
    CHECK(row->actions->left(row, 0, false) == 0);
    CHECK(string_is_equal(picked, "DP Screen"));
 
@@ -4597,7 +4630,7 @@ static void test_window_menu_display(void)
    video_driver_publish_window_displays(displays, 3);
    menu_setting_video_screen_display_values();
    CHECK(string_is_equal(row->aux.values,
-            "|Built-in Screen|Screen-2|Screen-2 2|off"));
+            "|Built-in Screen|Screen-2|Screen-2 2|both|off"));
    strlcpy(picked, "Screen-2", 64);
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, "Screen-2 2"));
@@ -4639,7 +4672,8 @@ static void test_window_menu_monitors(void)
    displays[0].monitor = displays[1].monitor = true;
    video_driver_publish_window_displays(displays, 2);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|DP-1|Monitor 2|off"));
+   CHECK(string_is_equal(row->aux.values,
+            "|main|DP-1|Monitor 2|both|off"));
    CHECK(string_is_equal(menu->aux.values, "|DP-1|Monitor 2"));
    picked[0] = '\0';
    menu_st->flags &= ~(MENU_ST_FLAG_PREVENT_POPULATE
@@ -4658,6 +4692,8 @@ static void test_window_menu_monitors(void)
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, "Monitor 2"));
    CHECK(row->actions->right(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
+   CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(!picked[0]);
@@ -4672,17 +4708,17 @@ static void test_window_menu_monitors(void)
    CHECK(menu->actions->right(menu, 0, false) == 0);
    CHECK(string_is_equal(menu->value.target.string, "DP-1"));
    menu->value.target.string[0] = '\0';
-   /* None listed on the desktop: Auto, Main Window, Off */
+   /* None listed on the desktop: Auto, Main Window, Both, Off */
    video_driver_publish_window_displays(displays, 0);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|both|off"));
    CHECK(string_is_equal(menu->aux.values, "|"));
    /* A monitor literally named "main" is not offered */
    strlcpy(displays[1].name, VIDEO_WINDOW_DISPLAY_MAIN,
          sizeof(displays[1].name));
    video_driver_publish_window_displays(displays, 2);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|DP-1|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|DP-1|both|off"));
    CHECK(string_is_equal(menu->aux.values, "|DP-1"));
    /* Every slot listed and the one chosen gone: left is Off, right is
     * Auto, not the last monitor */
@@ -4783,15 +4819,17 @@ static void test_window_menu_display_dropdown(void)
    if (!menu_st->driver_ctx)
       return;
 
-   /* Nothing published on the desktop: Auto, Main Window and Off */
+   /* Nothing published on the desktop: Auto, Main Window, Both and
+    * Off */
    video_driver_publish_window_displays(displays, 0);
    CHECK(window_display_ok(row) == 1);
-   CHECK(window_display_dropdown(&list, row) == 3);
-   if (list.size == 3)
+   CHECK(window_display_dropdown(&list, row) == 4);
+   if (list.size == 4)
    {
       CHECK(string_is_equal(list.list[0].path, "Auto"));
       CHECK(string_is_equal(list.list[1].path, "Main Window"));
-      CHECK(string_is_equal(list.list[2].path, "OFF"));
+      CHECK(string_is_equal(list.list[2].path, "Both"));
+      CHECK(string_is_equal(list.list[3].path, "OFF"));
       window_display_pick(&list, 1);
       CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_MAIN));
       picked[0] = '\0';
@@ -4810,21 +4848,24 @@ static void test_window_menu_display_dropdown(void)
    video_driver_publish_window_displays(displays, 2);
    strlcpy(picked, "Screen-2", 64);
    CHECK(window_display_ok(row) == 1);
-   CHECK(window_display_dropdown(&list, row) == 4);
-   if (list.size == 4)
+   CHECK(window_display_dropdown(&list, row) == 5);
+   if (list.size == 5)
    {
       CHECK(string_is_equal(list.list[0].path, "Auto"));
       CHECK(string_is_equal(list.list[1].path,
                "Display: Built-in Screen (1920x1080)"));
       CHECK(string_is_equal(list.list[2].path,
                "Display: Screen-2 (AYN 1240x1080)"));
-      CHECK(string_is_equal(list.list[3].path, "OFF"));
+      CHECK(string_is_equal(list.list[3].path, "Both"));
+      CHECK(string_is_equal(list.list[4].path, "OFF"));
       cbs = (menu_file_list_cbs_t*)list.list[2].actiondata;
       CHECK(cbs && cbs->checked);
       CHECK(string_is_equal(picked, "Screen-2"));
       window_display_pick(&list, 1);
       CHECK(string_is_equal(picked, "Built-in Screen"));
       window_display_pick(&list, 3);
+      CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
+      window_display_pick(&list, 4);
       CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
       window_display_pick(&list, 0);
       CHECK(!picked[0]);

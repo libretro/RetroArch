@@ -4936,11 +4936,11 @@ static bool video_driver_windows_place(video_driver_state_t *video_st,
 #else
    in->overlay        = false;
 #endif
-#ifdef ANDROID
-   in->fixed          = false;
-#else
-   /* Only Android moves its activity between displays */
+#ifdef _3DS
+   /* RetroArch's own is the top screen, for good */
    in->fixed          = true;
+#else
+   in->fixed          = false;
 #endif
    in->switching      = runloop_st->content_switching;
    in->failed_move    = 0;
@@ -5250,6 +5250,7 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
          ? VIDEO_WINDOW_ATTACHED : VIDEO_WINDOW_SEPARATE;
       w->fullscreen = settings->bools.video_screen_window_fullscreen[i];
       w->pos_set    = settings->bools.video_screen_window_pos_set[i];
+      w->both       = string_is_equal(display, VIDEO_WINDOW_DISPLAY_BOTH);
       w->edit       = redraw ? 0 : video_st->windows_edit[i];
    }
    out->core          = video_st->views_core;
@@ -5517,13 +5518,15 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
             && (video_driver_xr_headset() & VIDEO_XR_HEADSET_TRACKING))
          video_views_eye_pair(&video_info->views, video_info->headset_eye);
 #endif
-      /* Without the screens that have windows of their own */
+      /* Without the screens that have windows of their own, but for
+       * those shown in both (Both) */
       video_driver_views_layout(settings, &video_st->views_core,
             video_info->dims,
             BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES)
             ? VIDEO_STEREO_MODE_2D : settings->uints.video_stereo_mode,
             true, video_info->windows
-            ? (video_info->windows->plan.separate_mask
+            ? ((video_info->windows->plan.separate_mask
+                  & ~video_info->windows->plan.main_mask)
                | video_info->windows->plan.hidden_mask) : 0,
             &video_info->views_layout);
       if (!redraw)

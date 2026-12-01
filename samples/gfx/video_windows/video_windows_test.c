@@ -3019,6 +3019,86 @@ static void test_window_ui_drawn(void)
    }
 }
 
+/* Both: a screen on another display and in the main window too, on the
+ * 3DS (RetroArch fixed on its top screen), the Thor and the desktop */
+static void test_place_both(void)
+{
+   video_views_map_t map;
+   video_windows_plan_t plan;
+   video_window_settings_t ws[RETRO_VIDEO_VIEWS_MAX];
+   static char keys[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   video_window_display_t d[3];
+   video_windows_route_t r;
+   memset(ws, 0, sizeof(ws));
+
+   /* The 3DS: Game Screen 1 on the bottom screen and the top one */
+   place_reset(1, 2);
+   place_in.fixed = true;
+   strcpy(place_screen[0], VIDEO_WINDOW_DISPLAY_BOTH);
+   place_game(1, false);
+   place_at(0);
+   CHECK(place_r.both == 1u && place_r.target[0] == 2);
+   CHECK(placed(2, 1u, 1u, 0u, 0) && !place_r.logo);
+   /* the menu with it stays on the top screen */
+   CHECK(place_r.menu == 1);
+   mono_map(&map, 1);
+   video_windows_plan(&map, ws, true, true, 0, &place_r, &plan);
+   CHECK(plan.separate_mask == 1u && plan.main_mask == 1u);
+   /* forced back: the main window only */
+   video_windows_plan(&map, ws, true, true, 1u, &place_r, &plan);
+   CHECK(plan.separate_mask == 0u && plan.main_mask == 1u);
+   /* Game Screen 2 Both, the bottom screen off: the main window only */
+   place_reset(1, 2);
+   place_in.fixed = true;
+   strcpy(place_screen[1], VIDEO_WINDOW_DISPLAY_BOTH);
+   place_d[1].on = false;
+   place_game(2, false);
+   place_at(0);
+   CHECK(place_r.target[1] == 1 && placed(0, 0u, 3u, 0u, 0));
+   /* and on: there and in the main window */
+   place_d[1].on = true;
+   place_at(100000);
+   CHECK(placed(2, 2u, 3u, 0u, 0));
+   mono_map(&map, 2);
+   video_windows_plan(&map, ws, true, true, 0, &place_r, &plan);
+   CHECK(plan.separate_mask == 2u && plan.main_mask == 3u);
+
+   /* The Thor, RetroArch free to move: Both never takes it there */
+   place_reset(1, 3);
+   strcpy(place_screen[0], VIDEO_WINDOW_DISPLAY_BOTH);
+   place_game(1, false);
+   place_at(0);
+   place_in.shown = 2;
+   place_at(100000);
+   CHECK(!place_r.move && !place_host.moving && place_r.own == 1);
+   CHECK(place_r.display == 2 && place_r.screens == 1u
+      && place_r.main_screens == 1u);
+   /* refused there: the main window shows it, RetroArch stays */
+   place_d[1].refused = true;
+   place_at(200000);
+   CHECK(!place_r.move && (place_r.main_screens & 1u));
+
+   /* The desktop: a window on Auto's monitor and the main window */
+#define BOTH_KEYS ((const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])keys)
+   memset(keys, 0, sizeof(keys));
+   monitor_display(&d[0], 1, "DP-1", true);
+   monitor_display(&d[1], 2, "HDMI-A-1", false);
+   strcpy(keys[0], VIDEO_WINDOW_DISPLAY_BOTH);
+   strcpy(keys[1], VIDEO_WINDOW_DISPLAY_MAIN);
+   video_windows_resolve(d, 2, BOTH_KEYS, ws, &r);
+   CHECK(r.both == 1u && (r.screens & 1u) && r.main_screens == 3u
+      && r.target[0] == 2);
+   video_windows_plan(&map, ws, true, true, 0, &r, &plan);
+   CHECK(plan.separate_mask == 1u && plan.main_mask == 3u);
+   CHECK(video_windows_display_own(d, 2, VIDEO_WINDOW_DISPLAY_BOTH, 0));
+   /* No list: the settings say Both */
+   ws[1].mode = VIDEO_WINDOW_SEPARATE;
+   ws[1].both = true;
+   video_windows_plan(&map, ws, true, true, 0, NULL, &plan);
+   CHECK(plan.separate_mask == 2u && plan.main_mask == 3u);
+#undef BOTH_KEYS
+}
+
 int main(void)
 {
    test_windows_policy();
@@ -3032,6 +3112,7 @@ int main(void)
    test_display_record();
    test_display_default();
    test_place_where();
+   test_place_both();
    test_place_external();
    test_place_moves();
    test_place_overlay();
