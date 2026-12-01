@@ -6680,6 +6680,11 @@ void runloop_set_frame_limit(
       const struct retro_system_av_info *av_info,
       float fastforward_ratio)
 {
+#ifdef HAVE_CHEEVOS
+   if (fastforward_ratio < 1.0f && rcheevos_hardcore_active())
+      fastforward_ratio = 0.0f; /* force into "< 0.1f" check on next line */
+#endif
+
    if (fastforward_ratio < 0.1f)
    {
       runloop_state.frame_limit_minimum_time    = 0;
