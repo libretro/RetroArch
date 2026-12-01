@@ -1,5 +1,6 @@
 /* Host stand-in for libctru's 3ds/services/hid.h: the key bits, the
- * position records and the reads ctr_joypad.c and ctr_input.c use, as
+ * position and motion records, the reads and the sensor switches
+ * ctr_joypad.c and ctr_input.c use, as
  * libctru declares them. */
 #ifndef PLATFORM_STUB_3DS_HID_H
 #define PLATFORM_STUB_3DS_HID_H
@@ -36,9 +37,31 @@ typedef struct
    s16 dy;
 } circlePosition;
 
+typedef struct
+{
+   s16 x;
+   s16 y;
+   s16 z;
+} accelVector;
+
+typedef struct
+{
+   s16 x;
+   s16 z;
+   s16 y;
+} angularRate;
+
 void hidScanInput(void);
 u32  hidKeysHeld(void);
 void hidTouchRead(touchPosition *pos);
 void hidCircleRead(circlePosition *pos);
+void hidAccelRead(accelVector *vector);
+void hidGyroRead(angularRate *rate);
+
+Result HIDUSER_EnableAccelerometer(void);
+Result HIDUSER_DisableAccelerometer(void);
+Result HIDUSER_EnableGyroscope(void);
+Result HIDUSER_DisableGyroscope(void);
+Result HIDUSER_GetGyroscopeRawToDpsCoefficient(float *coeff);
 
 #endif

@@ -21,6 +21,15 @@ u32  hidKeysHeld(void)                   { return t_keys; }
 void hidTouchRead(touchPosition *pos)    { memset(pos, 0, sizeof(*pos)); }
 void hidCircleRead(circlePosition *pos)  { *pos = t_cpad; }
 void irrstCstickRead(circlePosition *pos){ *pos = t_cstick; }
+/* the sensors' own checks are samples/gfx/d3d_failure_paths' */
+void hidAccelRead(accelVector *v)        { memset(v, 0, sizeof(*v)); }
+void hidGyroRead(angularRate *r)         { memset(r, 0, sizeof(*r)); }
+Result HIDUSER_EnableAccelerometer(void)  { return 0; }
+Result HIDUSER_DisableAccelerometer(void) { return 0; }
+Result HIDUSER_EnableGyroscope(void)      { return 0; }
+Result HIDUSER_DisableGyroscope(void)     { return 0; }
+Result HIDUSER_GetGyroscopeRawToDpsCoefficient(float *c)
+{ *c = 14.375f; return 0; }
 
 #include "input/input_driver.h"
 #include "input/drivers_joypad/ctr_joypad.c"
