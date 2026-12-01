@@ -5296,6 +5296,13 @@ static void menutex_set_texture_frame(void *data, const void *frame,
    retro_atomic_fetch_add_int(&menutex_seen, 1);
 }
 
+/* The menu, as this lane runs it: it composes and publishes nothing.
+ * RGUI renders every frame here and publishes from render(), ahead of
+ * the frame, so its texture would be the newest when the worker draws
+ * and the lane's pushes would never reach the driver. */
+static menu_ctx_driver_t        menutex_menu;
+static const menu_ctx_driver_t *menutex_menu_inner;
+
 static void menutex_get_poke(void *data, const video_poke_interface_t **iface)
 {
    menutex_inner->poke_interface(data, &menutex_inner_poke);
@@ -5311,6 +5318,23 @@ static void lane_menu_texture(void)
    thread_video_t *thr;
    static uint16_t buf[MENUTEX_W * MENUTEX_H];
    unsigned gen, i, not_drained = 0;
+   struct menu_state *menu_st     = menu_state_get_ptr();
+
+   /* Swapped only while no video thread exists, as the past-top lane
+    * does: the thread's creation and join order it against the frames
+    * that read it. */
+   set_threaded_via_setting(false);
+   menutex_menu_inner      = menu_st->driver_ctx;
+   if (menutex_menu_inner)
+   {
+      menutex_menu             = *menutex_menu_inner;
+      menutex_menu.render      = NULL;
+      menutex_menu.set_texture = NULL;
+      menu_st->driver_ctx      = &menutex_menu;
+      /* The runloop renders through the handle's own copy */
+      if (menu_st->driver_data)
+         menu_st->driver_data->driver_ctx = &menutex_menu;
+   }
 
    set_threaded_via_setting(true);
    run_frames(3);
@@ -5473,6 +5497,14 @@ static void lane_menu_texture(void)
    set_driver(thr, menutex_inner);
    set_poke(thr, menutex_inner_poke);
    set_threaded_via_setting(false);
+   if (menutex_menu_inner)
+   {
+      CHECK(menu_st->driver_ctx == &menutex_menu,
+            "menu texture lane: a reinit replaced the menu driver");
+      menu_st->driver_ctx = menutex_menu_inner;
+      if (menu_st->driver_data)
+         menu_st->driver_data->driver_ctx = menutex_menu_inner;
+   }
 
    CHECK(!video_thread_get_menu_framebuffer(
             VIDEO_SCALE_PACK(MENUTEX_W, MENUTEX_H), false, NULL),
