@@ -29,11 +29,27 @@
 #include "string.h"
 #include "3ds.h"
 
+/* The accelerometer's raw count for 1 g, and the gyroscope's raw count
+ * for 1 degree per second where HID cannot say */
+#define CTR_ACCEL_PER_G      512.0f
+#define CTR_GYRO_PER_DPS     14.375f
+#define CTR_DEG_TO_RAD       0.017453292519943295f
+
 /* TODO/FIXME - static globals */
 /* the pad as its poll left it, lent to the readers (input_pad_view.h):
  * the buttons as RetroPad ids, axes 0-3 the circle pad's and the
  * C-stick's x and y */
 static input_pad_view_t ctr_pad;
+/* The motion sensors as the poll left them, in libretro's units and
+ * axes (RETRO_SENSOR_ACCELEROMETER_X on); read only while enabled */
+static struct
+{
+   float value[6];
+   /* raw gyroscope count to radians per second */
+   float gyro_scale;
+   bool accel;
+   bool gyro;
+} ctr_sensors;
 
 static const char *ctr_joypad_name(unsigned pad)
 {
@@ -103,6 +119,35 @@ static int16_t ctr_joypad_fix_range(int16_t val)
    return val * 256;
 }
 
+/* The enabled sensors into libretro's frame: x right, y up, z towards
+ * the player, gravity away from the earth. HID's accelerometer has y
+ * the other way round, its gyroscope x and z. */
+static void ctr_joypad_poll_sensors(void)
+{
+   if (ctr_sensors.accel)
+   {
+      accelVector a;
+      hidAccelRead(&a);
+      ctr_sensors.value[RETRO_SENSOR_ACCELEROMETER_X] =
+            (float)a.x  * (1.0f / CTR_ACCEL_PER_G);
+      ctr_sensors.value[RETRO_SENSOR_ACCELEROMETER_Y] =
+            (float)-a.y * (1.0f / CTR_ACCEL_PER_G);
+      ctr_sensors.value[RETRO_SENSOR_ACCELEROMETER_Z] =
+            (float)a.z  * (1.0f / CTR_ACCEL_PER_G);
+   }
+   if (ctr_sensors.gyro)
+   {
+      angularRate r;
+      hidGyroRead(&r);
+      ctr_sensors.value[RETRO_SENSOR_GYROSCOPE_X] =
+            (float)-r.x * ctr_sensors.gyro_scale;
+      ctr_sensors.value[RETRO_SENSOR_GYROSCOPE_Y] =
+            (float)r.y  * ctr_sensors.gyro_scale;
+      ctr_sensors.value[RETRO_SENSOR_GYROSCOPE_Z] =
+            (float)-r.z * ctr_sensors.gyro_scale;
+   }
+}
+
 static void ctr_joypad_poll(void)
 {
    uint32_t state_tmp;
@@ -135,11 +180,86 @@ static void ctr_joypad_poll(void)
    ctr_pad.axes[1]         = -ctr_joypad_fix_range(state_tmp_left_analog.dy);
    ctr_pad.axes[2]         =  ctr_joypad_fix_range(state_tmp_right_analog.dx);
    ctr_pad.axes[3]         = -ctr_joypad_fix_range(state_tmp_right_analog.dy);
+   if (ctr_sensors.accel || ctr_sensors.gyro)
+      ctr_joypad_poll_sensors();
+}
+
+/* The console's own accelerometer and gyroscope, on the pad it is;
+ * read from the next poll on */
+static bool ctr_joypad_set_sensor_state(unsigned port,
+      enum retro_sensor_action action, unsigned rate)
+{
+   unsigned i;
+   if (port)
+      return false;
+   switch (action)
+   {
+      case RETRO_SENSOR_ACCELEROMETER_ENABLE:
+         if (!ctr_sensors.accel)
+         {
+            if (R_FAILED(HIDUSER_EnableAccelerometer()))
+               return false;
+            ctr_sensors.accel = true;
+         }
+         return true;
+      case RETRO_SENSOR_ACCELEROMETER_DISABLE:
+         if (ctr_sensors.accel)
+         {
+            HIDUSER_DisableAccelerometer();
+            ctr_sensors.accel = false;
+            for (i = RETRO_SENSOR_ACCELEROMETER_X;
+                  i <= RETRO_SENSOR_ACCELEROMETER_Z; i++)
+               ctr_sensors.value[i] = 0.0f;
+         }
+         return true;
+      case RETRO_SENSOR_GYROSCOPE_ENABLE:
+         if (!ctr_sensors.gyro)
+         {
+            float per_dps = 0.0f;
+            if (R_FAILED(HIDUSER_EnableGyroscope()))
+               return false;
+            if (     R_FAILED(HIDUSER_GetGyroscopeRawToDpsCoefficient(&per_dps))
+                  || !(per_dps > 0.0f))
+               per_dps = CTR_GYRO_PER_DPS;
+            ctr_sensors.gyro_scale = CTR_DEG_TO_RAD / per_dps;
+            ctr_sensors.gyro       = true;
+         }
+         return true;
+      case RETRO_SENSOR_GYROSCOPE_DISABLE:
+         if (ctr_sensors.gyro)
+         {
+            HIDUSER_DisableGyroscope();
+            ctr_sensors.gyro = false;
+            for (i = RETRO_SENSOR_GYROSCOPE_X;
+                  i <= RETRO_SENSOR_GYROSCOPE_Z; i++)
+               ctr_sensors.value[i] = 0.0f;
+         }
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+static bool ctr_joypad_get_sensor_input(unsigned port, unsigned id,
+      float *value)
+{
+   if (port || id > RETRO_SENSOR_GYROSCOPE_Z)
+      return false;
+   if (!(id <= RETRO_SENSOR_ACCELEROMETER_Z
+            ? ctr_sensors.accel : ctr_sensors.gyro))
+      return false;
+   *value = ctr_sensors.value[id];
+   return true;
 }
 
 static bool ctr_joypad_query_pad(unsigned pad) { return pad == 0; }
 
-static void ctr_joypad_destroy(void) { }
+static void ctr_joypad_destroy(void)
+{
+   ctr_joypad_set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+   ctr_joypad_set_sensor_state(0, RETRO_SENSOR_GYROSCOPE_DISABLE, 0);
+}
 
 input_device_driver_t ctr_joypad = {
    ctr_joypad_init,
@@ -152,8 +272,8 @@ input_device_driver_t ctr_joypad = {
    ctr_joypad_poll,
    NULL, /* set_rumble */
    NULL, /* set_rumble_gain */
-   NULL, /* set_sensor_state */
-   NULL, /* get_sensor_input */
+   ctr_joypad_set_sensor_state,
+   ctr_joypad_get_sensor_input,
    ctr_joypad_name,
    "ctr",
    NULL, /* get_bt_host */
