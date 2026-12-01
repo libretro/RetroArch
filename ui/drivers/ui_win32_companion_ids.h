@@ -62,6 +62,7 @@ enum
    IDC_CW_OPTS_RESET,
    IDC_CW_OPTS_MANAGE,    /* the menu's Manage Core Options list */
    IDC_CW_OPTS_OVERRIDES, /* and its Overrides list */
+   IDC_CW_OPTS_REMAPS,    /* and Manage Remap Files */
    IDC_CW_OPTS_CLOSE,
    IDC_CW_SHP_LIST,       /* Shader Parameters window */
    IDC_CW_SHP_EDIT,

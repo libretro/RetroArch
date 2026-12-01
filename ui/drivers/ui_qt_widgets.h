@@ -827,7 +827,8 @@ public slots:
    void onDefaultClicked();
    void onKeyClearClicked();
    void onSettingsClicked();
-   void onManageClicked();
+   void onActionsAboutToShow();
+   void onActionTriggered(QAction *action);
 protected:
    void hideEvent(QHideEvent *event);
    void changeEvent(QEvent *event);

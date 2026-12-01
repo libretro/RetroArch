@@ -984,6 +984,10 @@ size_t companion_core_actions_build(companion_core_t *core,
          menu_displaylist_build_list(core->actions, settings,
                DISPLAYLIST_SHADER_PRESET_MANAGER, true);
          break;
+      case COMPANION_ACTIONS_REMAPS:
+         menu_displaylist_parse_remap_file_manager_list(core->actions,
+               settings->bools.remap_save_on_exit);
+         break;
    }
 
    for (i = 0; i < core->actions->size
@@ -1023,11 +1027,14 @@ static enum companion_action_kind companion_core_action_kind(
       case MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO:
       case MENU_ENUM_LABEL_OVERRIDE_FILE_INFO:
       case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_FILE_INFO:
+      case MENU_ENUM_LABEL_REMAP_FILE_INFO:
          return COMPANION_ACTION_INFO;
       case MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD:
+      case MENU_ENUM_LABEL_REMAP_FILE_LOAD:
          return COMPANION_ACTION_OPEN_FILE;
       case MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS:
       case MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS:
+      case MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS:
          return COMPANION_ACTION_NAME;
       default:
          break;
@@ -1086,23 +1093,28 @@ const char *companion_core_action_browse(companion_core_t *core, size_t i,
    const menu_file_list_cbs_t *cbs = companion_core_action_cbs(core, i, &idx);
    if (dir && len)
       *dir = '\0';
-   if (!cbs || cbs->enum_idx != MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD || !dir)
+   if (     !dir || !cbs
+         || (     cbs->enum_idx != MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD
+               && cbs->enum_idx != MENU_ENUM_LABEL_REMAP_FILE_LOAD))
       return NULL;
    {
-      /* where the menu's own browser for it starts */
+      /* where the menu's own browser for it starts: the core's folder
+       * under the configs or remaps, else that folder itself */
       settings_t *settings  = config_get_ptr();
       const char *core_name = runloop_state_get_ptr()->system.info.library_name;
-      if (core_name && *core_name)
+      const char *base      = cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_LOAD
+         ? settings->paths.directory_input_remapping
+         : settings->paths.directory_menu_config;
+      if (core_name && *core_name && *base)
       {
-         fill_pathname_join_special(dir,
-               settings->paths.directory_menu_config, core_name, len);
+         fill_pathname_join_special(dir, base, core_name, len);
          if (!path_is_directory(dir))
             *dir = '\0';
       }
       if (!*dir)
-         strlcpy(dir, settings->paths.directory_menu_config, len);
+         strlcpy(dir, base, len);
    }
-   return "cfg";
+   return cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_LOAD ? "rmp" : "cfg";
 #else
    (void)core; (void)i;
    if (dir && len)
@@ -1125,12 +1137,18 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
       case COMPANION_ACTION_INFO:
          return false;
       case COMPANION_ACTION_OPEN_FILE:
-         return arg && *arg && menu_override_file_load(arg);
+         if (!arg || !*arg)
+            return false;
+         if (cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_LOAD)
+            return menu_remap_file_load(arg);
+         return menu_override_file_load(arg);
       case COMPANION_ACTION_NAME:
          if (!arg || !*arg)
             return false;
          if (cbs->enum_idx == MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS)
             return menu_override_file_save_as(arg) == 1;
+         if (cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS)
+            return menu_remap_file_save_as(arg) == 0;
          return menu_shader_preset_save_as(arg);
       case COMPANION_ACTION_RUN:
          break;

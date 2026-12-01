@@ -3609,6 +3609,7 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_RESET),     5,             rc.bottom - 29, 90, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_MANAGE),    100,           rc.bottom - 29, 150, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_OVERRIDES), 255,           rc.bottom - 29, 110, 24, TRUE);
+            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_REMAPS),    370,           rc.bottom - 29, 150, 24, TRUE);
             MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_CLOSE),     rc.right - 85, rc.bottom - 29, 80, 24, TRUE);
          }
          return 0;
@@ -3631,10 +3632,13 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                return 0;
             case IDC_CW_OPTS_MANAGE:
             case IDC_CW_OPTS_OVERRIDES:
+            case IDC_CW_OPTS_REMAPS:
                cw_actions_popup(w, hwnd, (HWND)lparam,
                      LOWORD(wparam) == IDC_CW_OPTS_MANAGE
                      ? COMPANION_ACTIONS_CORE_OPTIONS
-                     : COMPANION_ACTIONS_OVERRIDES, NULL);
+                     : LOWORD(wparam) == IDC_CW_OPTS_OVERRIDES
+                     ? COMPANION_ACTIONS_OVERRIDES
+                     : COMPANION_ACTIONS_REMAPS, NULL);
                cw_opts_fill(w);
                return 0;
             case IDC_CW_OPTS_CLOSE:
@@ -3788,7 +3792,7 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
    if (!w->opts_hwnd)
    {
       w->opts_hwnd = cw_table_window(w, COMPANION_WIN32_OPTS_CLASS, cw_opts_wndproc,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS), 560,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS), 620,
             &w->opts_list, IDC_CW_OPTS_LIST);
       if (!w->opts_hwnd)
          return;
@@ -3805,6 +3809,9 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
       cw_table_button(w->opts_hwnd,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
             IDC_CW_OPTS_OVERRIDES, false);
+      cw_table_button(w->opts_hwnd,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
+            IDC_CW_OPTS_REMAPS, false);
       cw_table_button(w->opts_hwnd, "Close", IDC_CW_OPTS_CLOSE, true);
       cw_table_font(w->opts_hwnd);
       cw_window_restore(w, w->opts_hwnd, COMPANION_WINDOW_CORE_OPTIONS);

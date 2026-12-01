@@ -616,8 +616,8 @@ bool        companion_core_option_mark_changed(companion_core_t *core);
 void        companion_core_option_take_changed(companion_core_t *core);
 
 /* --- Menu action lists ---------------------------------------------------
- * Manage Core Options, the Overrides list and the shader preset
- * manager, built as the menu builds them: the same entries show under
+ * Manage Core Options, the Overrides list, the shader preset manager
+ * and Manage Remap Files, built as the menu builds them: the same entries show under
  * the same conditions and run the menu's own actions. Settings rows
  * the lists carry are left out. Labels are borrowed from the built
  * list until the next build. */
@@ -625,7 +625,8 @@ enum companion_action_list
 {
    COMPANION_ACTIONS_CORE_OPTIONS = 0,
    COMPANION_ACTIONS_OVERRIDES,
-   COMPANION_ACTIONS_SHADER_PRESETS
+   COMPANION_ACTIONS_SHADER_PRESETS,
+   COMPANION_ACTIONS_REMAPS
 };
 
 enum companion_action_kind

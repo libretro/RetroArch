@@ -105,6 +105,8 @@ static const char *const features[][2] = {
    /* the menu's Manage Core Options, Overrides and preset manager lists */
    { "menu action lists",  "companion_core_actions_build" },
    { "shader presets",     "companion_core_shader_preset_load" },
+   /* Manage Remap Files, as the menu lists it */
+   { "remap files",        "COMPANION_ACTIONS_REMAPS" },
    { "shader parameters",  "companion_core_shader_param_count" },
    { "options dialog",     "companion_core_setting_count" },
    { "file browser",       "companion_core_browse_open" },

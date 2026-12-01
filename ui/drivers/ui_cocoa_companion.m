@@ -465,6 +465,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)optionReset:(id)sender;
 - (void)optionManage:(id)sender;
 - (void)optionOverrides:(id)sender;
+- (void)optionRemaps:(id)sender;
 - (size_t)optionAtRow:(NSInteger)row;
 - (NSString*)pickFile:(const char*)title dir:(const char*)dir save:(BOOL)save;
 - (void)actionsPopup:(enum companion_action_list)which sender:(id)sender
@@ -4341,9 +4342,10 @@ static const char *cc_thumb_subdir(int t)
          table:&tv
          buttons:[NSArray arrayWithObjects:@"Reset",
             BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST)),
-            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS)), nil]
+            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS)),
+            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST)), nil]
          actions:[NSArray arrayWithObjects:@"optionReset:", @"optionManage:",
-            @"optionOverrides:", nil]];
+            @"optionOverrides:", @"optionRemaps:", nil]];
       optsTable = tv;
       [self windowRowRestore:optsWindow row:COMPANION_WINDOW_CORE_OPTIONS];
       [optsWindow setDelegate:(id)self];
@@ -4515,6 +4517,11 @@ static const char *cc_thumb_subdir(int t)
 - (void)optionOverrides:(id)sender
 {
    [self actionsPopup:COMPANION_ACTIONS_OVERRIDES sender:sender extra:nil];
+}
+
+- (void)optionRemaps:(id)sender
+{
+   [self actionsPopup:COMPANION_ACTIONS_REMAPS sender:sender extra:nil];
 }
 
 - (void)presetLoadChosen:(id)sender

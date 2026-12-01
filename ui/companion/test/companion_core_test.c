@@ -1624,6 +1624,34 @@ static void test_action_lists(void)
    CHECK(!companion_core_action(c, 3, &kind, NULL, 0), "past the end");
 
    {
+      extern char stub_remap_loaded[];
+      extern char stub_remap_saved_as[];
+      strlcpy(test_settings.paths.directory_input_remapping, "/remaps",
+            sizeof(test_settings.paths.directory_input_remapping));
+      n = companion_core_actions_build(c, COMPANION_ACTIONS_REMAPS);
+      CHECK(n == 4, "remap list (got %u)", (unsigned)n);
+      companion_core_action(c, 0, &kind, buf, sizeof(buf));
+      CHECK(kind == COMPANION_ACTION_INFO, "remap file in use first");
+      companion_core_action(c, 1, &kind, NULL, 0);
+      ext = companion_core_action_browse(c, 1, buf, sizeof(buf));
+      CHECK(kind == COMPANION_ACTION_OPEN_FILE && ext
+            && string_is_equal(ext, "rmp") && string_is_equal(buf, "/remaps"),
+            "remap load starts in the remap folder (got %s)", buf);
+      CHECK(companion_core_action_run(c, 1, "/remaps/a.rmp")
+            && string_is_equal(stub_remap_loaded, "/remaps/a.rmp")
+            && !string_is_equal(stub_override_loaded, "/remaps/a.rmp"),
+            "a remap goes to the menu's remap load, not the override one");
+      companion_core_action(c, 2, &kind, NULL, 0);
+      CHECK(kind == COMPANION_ACTION_NAME
+            && companion_core_action_run(c, 2, "pads")
+            && string_is_equal(stub_remap_saved_as, "pads"),
+            "remap save as takes a name");
+      stub_action_ok_calls = 0;
+      CHECK(companion_core_action_run(c, 3, NULL) && stub_action_ok_calls == 1,
+            "save game remap runs the menu's action");
+   }
+
+   {
       const char *layer;
       path_set(RARCH_PATH_CONFIG_OVERRIDE, "/cfg/core/core.cfg|/cfg/core/game.cfg");
       CHECK(companion_core_override_layer(c, 0, &layer) == 18

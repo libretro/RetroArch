@@ -338,6 +338,16 @@ unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
    stub_list_add(list, "Reset", MENU_ENUM_LABEL_CORE_OPTIONS_RESET);
    return (unsigned)list->size;
 }
+unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+      bool remap_save_on_exit)
+{
+   (void)remap_save_on_exit;
+   stub_list_add(list, "Remap File", MENU_ENUM_LABEL_REMAP_FILE_INFO);
+   stub_list_add(list, "Load", MENU_ENUM_LABEL_REMAP_FILE_LOAD);
+   stub_list_add(list, "Save As", MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS);
+   stub_list_add(list, "Save Game", MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME);
+   return (unsigned)list->size;
+}
 unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
       enum menu_displaylist_ctl_state type, bool include_everything)
 {
@@ -363,6 +373,18 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
    return enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES
       ? &stub_watch_setting : NULL;
+}
+char stub_remap_loaded[PATH_MAX_LENGTH];
+char stub_remap_saved_as[NAME_MAX_LENGTH];
+bool menu_remap_file_load(const char *path)
+{
+   strlcpy(stub_remap_loaded, path, sizeof(stub_remap_loaded));
+   return true;
+}
+int menu_remap_file_save_as(const char *name)
+{
+   strlcpy(stub_remap_saved_as, name, sizeof(stub_remap_saved_as));
+   return 0;
 }
 bool menu_override_file_load(const char *path)
 {

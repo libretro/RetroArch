@@ -3802,6 +3802,166 @@ static void qt_settings_group_add_displaylist(SettingsGroup *group,
       const enum msg_hash_enums *only_entries, size_t only_count);
 #endif
 
+static QString qt_companion_tip(const char *text)
+{
+#ifdef HAVE_MENU
+   return wrapped_tooltip(text);
+#else
+   return QString::fromUtf8(text);
+#endif
+}
+
+/* A menu action list behind a button: filled from the companion each
+ * time it opens, so it shows what the menu would at that moment. */
+static QPushButton *qt_companion_actions_button(QWidget *owner,
+      enum companion_action_list which, const char *text)
+{
+   QPushButton *button = new QPushButton(QString::fromUtf8(text), owner);
+   QMenu *menu         = new QMenu(button);
+   menu->setProperty("actionList", (int)which);
+   button->setMenu(menu);
+   QObject::connect(menu, SIGNAL(aboutToShow()),
+         owner, SLOT(onActionsAboutToShow()));
+   QObject::connect(menu, SIGNAL(triggered(QAction*)),
+         owner, SLOT(onActionTriggered(QAction*)));
+   return button;
+}
+
+static void qt_companion_actions_fill(QMenu *menu)
+{
+   size_t i, n;
+   companion_core_t *core = ui_companion_qt_core();
+   if (!menu)
+      return;
+   menu->clear();
+   n = companion_core_actions_build(core,
+         (enum companion_action_list)menu->property("actionList").toInt());
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      QAction *action;
+      const char *label = companion_core_action(core, i, &kind, NULL, 0);
+      if (!label || kind == COMPANION_ACTION_INFO)
+         continue;
+      action = menu->addAction(kind == COMPANION_ACTION_RUN
+            ? QString::fromUtf8(label)
+            : QString::fromUtf8(label) + QLatin1String("..."));
+      action->setData((uint)i);
+      action->setProperty("label", QByteArray(label));
+   }
+   if (menu->isEmpty())
+      menu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS))
+         ->setEnabled(false);
+}
+
+/* The entry is still the one picked: the list can be built again
+ * while the menu or a file dialog is up */
+static bool qt_companion_action_current(QAction *action,
+      enum companion_action_list which, size_t i,
+      enum companion_action_kind *kind)
+{
+   companion_core_t *core = ui_companion_qt_core();
+   const char *label;
+   companion_core_actions_build(core, which);
+   label = companion_core_action(core, i, kind, NULL, 0);
+   return label && action->property("label").toByteArray() == label;
+}
+
+/* Runs @action, asking for the file or name its entry needs. */
+static bool qt_companion_action_run(QWidget *parent, QAction *action)
+{
+   QString arg;
+   QByteArray argData;
+   enum companion_action_kind kind;
+   companion_core_t *core = ui_companion_qt_core();
+   QMenu *menu            = action ? qobject_cast<QMenu*>(action->parent()) : NULL;
+   enum companion_action_list which;
+   size_t i;
+
+   if (!menu || !action->property("label").isValid())
+      return false;
+   which = (enum companion_action_list)menu->property("actionList").toInt();
+   i     = action->data().toUInt();
+   if (!qt_companion_action_current(action, which, i, &kind))
+      return false;
+
+   if (kind == COMPANION_ACTION_OPEN_FILE)
+   {
+      char dir[PATH_MAX_LENGTH];
+      const char *ext = companion_core_action_browse(core, i, dir, sizeof(dir));
+      arg = QFileDialog::getOpenFileName(parent, action->text(),
+            QString::fromUtf8(dir),
+            QLatin1String("*.") + QLatin1String(ext ? ext : "*"));
+   }
+   else if (kind == COMPANION_ACTION_NAME)
+      arg = QInputDialog::getText(parent, action->text(), action->text());
+
+   if (kind != COMPANION_ACTION_RUN)
+   {
+      if (arg.isEmpty() || !qt_companion_action_current(action, which, i, &kind))
+         return false;
+      argData = arg.toUtf8();
+   }
+   return companion_core_action_run(core, i,
+         argData.isEmpty() ? NULL : argData.constData());
+}
+
+/* "<the list's in-use entry>: <file>" and the list's button */
+static QHBoxLayout *qt_companion_actions_row(QWidget *owner,
+      enum companion_action_list which, const char *text, QLabel **file)
+{
+   size_t i, n;
+   char value[NAME_MAX_LENGTH];
+   companion_core_t *core = ui_companion_qt_core();
+   QHBoxLayout *row       = new QHBoxLayout();
+   *file                  = NULL;
+   n                      = companion_core_actions_build(core, which);
+   if (!n)
+   {
+      delete row;
+      return NULL;
+   }
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      const char *label = companion_core_action(core, i, &kind,
+            value, sizeof(value));
+      if (label && kind == COMPANION_ACTION_INFO)
+      {
+         *file = new QLabel(QString::fromUtf8(value), owner);
+         (*file)->setProperty("actionList", (int)which);
+         row->addWidget(new QLabel(QString::fromUtf8(label)
+                  + QLatin1String(":"), owner));
+         row->addWidget(*file);
+         break;
+      }
+   }
+   row->addStretch(1);
+   row->addWidget(qt_companion_actions_button(owner, which, text));
+   return row;
+}
+
+static void qt_companion_actions_refresh(QLabel *file)
+{
+   size_t i, n;
+   char value[NAME_MAX_LENGTH];
+   companion_core_t *core = ui_companion_qt_core();
+   if (!file)
+      return;
+   n = companion_core_actions_build(core,
+         (enum companion_action_list)file->property("actionList").toInt());
+   for (i = 0; i < n; i++)
+   {
+      enum companion_action_kind kind;
+      if (     companion_core_action(core, i, &kind, value, sizeof(value))
+            && kind == COMPANION_ACTION_INFO)
+      {
+         file->setText(QString::fromUtf8(value));
+         return;
+      }
+   }
+}
+
 /* the window whose capture of a controller button is under way */
 ControlsDialog *ControlsDialog::s_detect = NULL;
 
@@ -4065,80 +4225,15 @@ void ControlsDialog::onSettingsClicked()
    buildLayout();
 }
 
-/* The menu's Manage Remap Files list, each entry running the menu's
- * own action; loading and naming a file are asked for here. */
-void ControlsDialog::onManageClicked()
+void ControlsDialog::onActionsAboutToShow()
 {
-#ifdef HAVE_MENU
-   size_t i;
-   QAction *chosen;
-   QMenu menu(this);
-   QPushButton *anchor  = qobject_cast<QPushButton*>(sender());
-   settings_t *settings = config_get_ptr();
-   file_list_t *list    = (file_list_t*)calloc(1, sizeof(*list));
+   qt_companion_actions_fill(qobject_cast<QMenu*>(sender()));
+}
 
-   if (!anchor || !list)
-   {
-      free(list);
-      return;
-   }
-   menu_displaylist_parse_remap_file_manager_list(list,
-         settings->bools.remap_save_on_exit);
-   for (i = 0; i < list->size; i++)
-   {
-      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
-         list->list[i].actiondata;
-      QString text;
-      if (!cbs || cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_INFO)
-         continue;
-      text = QString::fromUtf8(list->list[i].path);
-      if (     cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_LOAD
-            || cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS)
-         text += QStringLiteral("...");
-      menu.addAction(text)->setData((qulonglong)i);
-   }
-
-   if ((chosen = menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height())))))
-   {
-      const menu_file_list_cbs_t *cbs;
-      i   = (size_t)chosen->data().toULongLong();
-      cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
-      if (cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_LOAD)
-      {
-         char dir[PATH_MAX_LENGTH];
-         const char *core_name = runloop_state_get_ptr()->system.info.library_name;
-         QString path;
-         /* the core's own remap folder, where the menu's saves go */
-         fill_pathname_join_special(dir,
-               settings->paths.directory_input_remapping,
-               core_name ? core_name : "", sizeof(dir));
-         if (!path_is_directory(dir))
-            strlcpy(dir, settings->paths.directory_input_remapping,
-                  sizeof(dir));
-         path = QFileDialog::getOpenFileName(this,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_LOAD),
-               QString::fromUtf8(dir),
-               QStringLiteral("*") + QLatin1String(FILE_PATH_REMAP_EXTENSION));
-         if (!path.isEmpty())
-            menu_remap_file_load(path.toUtf8().constData());
-      }
-      else if (cbs->enum_idx == MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS)
-      {
-         bool ok      = false;
-         QString name = QInputDialog::getText(this,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_AS),
-               msg_hash_to_str(MSG_INPUT_REMAP_FILENAME),
-               QLineEdit::Normal, QString(), &ok);
-         if (ok && !name.isEmpty())
-            menu_remap_file_save_as(name.toUtf8().constData());
-      }
-      else if (cbs->action_ok)
-         cbs->action_ok(list->list[i].path, list->list[i].label,
-               list->list[i].type, i, i);
-   }
-   file_list_free(list);
-   buildLayout();
-#endif
+void ControlsDialog::onActionTriggered(QAction *action)
+{
+   if (qt_companion_action_run(this, action))
+      QTimer::singleShot(0, this, SLOT(reload()));
 }
 
 void ControlsDialog::buildSettingsPage(QVBoxLayout *outer)
@@ -4504,29 +4599,23 @@ void ControlsDialog::buildLayout()
    else
    {
 #ifdef HAVE_MENU
-      char s[PATH_MAX_LENGTH];
       unsigned device;
       unsigned user               = m_selectedUser;
       unsigned mapped_port        = input_remapping_user_port(user);
       settings_t *settings        = config_get_ptr();
       runloop_state_t *runloop_st = runloop_state_get_ptr();
-      const char *remapfile       = runloop_st->name.remapfile;
-      QPushButton *manage         = new QPushButton(msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST), contents);
       QFormLayout *form           = new QFormLayout();
+      QLabel *file                = NULL;
+      QHBoxLayout *manage         = qt_companion_actions_row(this,
+            COMPANION_ACTIONS_REMAPS,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
+            &file);
 
-      snprintf(s, sizeof(s), "%s: %s",
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_INFO),
-            (remapfile && *remapfile)
-            ? path_basename_nocompression(remapfile)
-            : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE));
-      m_remapLabel = new QLabel(QString::fromUtf8(s), contents);
-      top->addWidget(m_remapLabel, 1);
-      manage->setAutoDefault(false);
-      top->addWidget(manage);
+      m_remapLabel = file;
+      if (manage)
+         top->addLayout(manage, 1);
       top->addWidget(settingsButton);
       outer->addLayout(top);
-      connect(manage, SIGNAL(clicked()), this, SLOT(onManageClicked()));
 
       controls_port_row(this, outer, contents, user, mapped_port);
 
@@ -4574,11 +4663,9 @@ void ControlsDialog::refreshRows()
 {
 #ifdef HAVE_MENU
    int i;
-   char s[PATH_MAX_LENGTH];
    QList<QPushButton*> buttons;
    settings_t *settings        = config_get_ptr();
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   const char *remapfile       = runloop_st->name.remapfile;
    unsigned mapped_port        = input_remapping_user_port(m_selectedUser);
    unsigned device             = (mapped_port < MAX_USERS)
       ? settings->uints.input_libretro_device[mapped_port]
@@ -4593,15 +4680,7 @@ void ControlsDialog::refreshRows()
       buildLayout();
       return;
    }
-   if (m_remapLabel)
-   {
-      snprintf(s, sizeof(s), "%s: %s",
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_INFO),
-            (remapfile && *remapfile)
-            ? path_basename_nocompression(remapfile)
-            : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE));
-      m_remapLabel->setText(QString::fromUtf8(s));
-   }
+   qt_companion_actions_refresh(m_remapLabel);
    buttons = m_scrollArea->widget()->findChildren<QPushButton*>();
    for (i = 0; i < buttons.size(); i++)
    {
@@ -4618,166 +4697,6 @@ void ControlsDialog::refreshRows()
 #else
    buildLayout();
 #endif
-}
-
-static QString qt_companion_tip(const char *text)
-{
-#ifdef HAVE_MENU
-   return wrapped_tooltip(text);
-#else
-   return QString::fromUtf8(text);
-#endif
-}
-
-/* A menu action list behind a button: filled from the companion each
- * time it opens, so it shows what the menu would at that moment. */
-static QPushButton *qt_companion_actions_button(QWidget *owner,
-      enum companion_action_list which, const char *text)
-{
-   QPushButton *button = new QPushButton(QString::fromUtf8(text), owner);
-   QMenu *menu         = new QMenu(button);
-   menu->setProperty("actionList", (int)which);
-   button->setMenu(menu);
-   QObject::connect(menu, SIGNAL(aboutToShow()),
-         owner, SLOT(onActionsAboutToShow()));
-   QObject::connect(menu, SIGNAL(triggered(QAction*)),
-         owner, SLOT(onActionTriggered(QAction*)));
-   return button;
-}
-
-static void qt_companion_actions_fill(QMenu *menu)
-{
-   size_t i, n;
-   companion_core_t *core = ui_companion_qt_core();
-   if (!menu)
-      return;
-   menu->clear();
-   n = companion_core_actions_build(core,
-         (enum companion_action_list)menu->property("actionList").toInt());
-   for (i = 0; i < n; i++)
-   {
-      enum companion_action_kind kind;
-      QAction *action;
-      const char *label = companion_core_action(core, i, &kind, NULL, 0);
-      if (!label || kind == COMPANION_ACTION_INFO)
-         continue;
-      action = menu->addAction(kind == COMPANION_ACTION_RUN
-            ? QString::fromUtf8(label)
-            : QString::fromUtf8(label) + QLatin1String("..."));
-      action->setData((uint)i);
-      action->setProperty("label", QByteArray(label));
-   }
-   if (menu->isEmpty())
-      menu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS))
-         ->setEnabled(false);
-}
-
-/* The entry is still the one picked: the list can be built again
- * while the menu or a file dialog is up */
-static bool qt_companion_action_current(QAction *action,
-      enum companion_action_list which, size_t i,
-      enum companion_action_kind *kind)
-{
-   companion_core_t *core = ui_companion_qt_core();
-   const char *label;
-   companion_core_actions_build(core, which);
-   label = companion_core_action(core, i, kind, NULL, 0);
-   return label && action->property("label").toByteArray() == label;
-}
-
-/* Runs @action, asking for the file or name its entry needs. */
-static bool qt_companion_action_run(QWidget *parent, QAction *action)
-{
-   QString arg;
-   QByteArray argData;
-   enum companion_action_kind kind;
-   companion_core_t *core = ui_companion_qt_core();
-   QMenu *menu            = action ? qobject_cast<QMenu*>(action->parent()) : NULL;
-   enum companion_action_list which;
-   size_t i;
-
-   if (!menu || !action->property("label").isValid())
-      return false;
-   which = (enum companion_action_list)menu->property("actionList").toInt();
-   i     = action->data().toUInt();
-   if (!qt_companion_action_current(action, which, i, &kind))
-      return false;
-
-   if (kind == COMPANION_ACTION_OPEN_FILE)
-   {
-      char dir[PATH_MAX_LENGTH];
-      const char *ext = companion_core_action_browse(core, i, dir, sizeof(dir));
-      arg = QFileDialog::getOpenFileName(parent, action->text(),
-            QString::fromUtf8(dir),
-            QLatin1String("*.") + QLatin1String(ext ? ext : "*"));
-   }
-   else if (kind == COMPANION_ACTION_NAME)
-      arg = QInputDialog::getText(parent, action->text(), action->text());
-
-   if (kind != COMPANION_ACTION_RUN)
-   {
-      if (arg.isEmpty() || !qt_companion_action_current(action, which, i, &kind))
-         return false;
-      argData = arg.toUtf8();
-   }
-   return companion_core_action_run(core, i,
-         argData.isEmpty() ? NULL : argData.constData());
-}
-
-/* "<the list's in-use entry>: <file>" and the list's button */
-static QHBoxLayout *qt_companion_actions_row(QWidget *owner,
-      enum companion_action_list which, const char *text, QLabel **file)
-{
-   size_t i, n;
-   char value[NAME_MAX_LENGTH];
-   companion_core_t *core = ui_companion_qt_core();
-   QHBoxLayout *row       = new QHBoxLayout();
-   *file                  = NULL;
-   n                      = companion_core_actions_build(core, which);
-   if (!n)
-   {
-      delete row;
-      return NULL;
-   }
-   for (i = 0; i < n; i++)
-   {
-      enum companion_action_kind kind;
-      const char *label = companion_core_action(core, i, &kind,
-            value, sizeof(value));
-      if (label && kind == COMPANION_ACTION_INFO)
-      {
-         *file = new QLabel(QString::fromUtf8(value), owner);
-         (*file)->setProperty("actionList", (int)which);
-         row->addWidget(new QLabel(QString::fromUtf8(label)
-                  + QLatin1String(":"), owner));
-         row->addWidget(*file);
-         break;
-      }
-   }
-   row->addStretch(1);
-   row->addWidget(qt_companion_actions_button(owner, which, text));
-   return row;
-}
-
-static void qt_companion_actions_refresh(QLabel *file)
-{
-   size_t i, n;
-   char value[NAME_MAX_LENGTH];
-   companion_core_t *core = ui_companion_qt_core();
-   if (!file)
-      return;
-   n = companion_core_actions_build(core,
-         (enum companion_action_list)file->property("actionList").toInt());
-   for (i = 0; i < n; i++)
-   {
-      enum companion_action_kind kind;
-      if (     companion_core_action(core, i, &kind, value, sizeof(value))
-            && kind == COMPANION_ACTION_INFO)
-      {
-         file->setText(QString::fromUtf8(value));
-         return;
-      }
-   }
 }
 
 CoreOptionsDialog::CoreOptionsDialog(QWidget *parent) :
