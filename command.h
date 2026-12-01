@@ -841,11 +841,10 @@ static const struct cmd_param cmd_params_option[] = {
 static const struct cmd_param cmd_params_option_set[] = {
    { "option", "An option name, as GET_OPTION with no argument lists.",
       CMD_PARAM_STRING, true, NULL, NULL, NULL },
-   /* No enum: volume takes a number, and a client that held the schema
-    * to on and off would refuse to send it. */
-   { "state", "The state to put it in, on or off; volume takes "
-      "decibels, -80 to 12.",
-      CMD_PARAM_STRING, true, NULL, NULL, NULL },
+   { "state", "The state to put it in.",
+      CMD_PARAM_STRING, false, NULL, "on|off", NULL },
+   { "value", "For volume, in place of a state: decibels, -80 to 12.",
+      CMD_PARAM_INT, false, NULL, NULL, NULL },
    { NULL }
 };
 #ifdef HAVE_MCP
@@ -893,10 +892,10 @@ static const struct cmd_param cmd_params_option_family[] = {
       true, NULL, COMMAND_OPTION_ACTIONS, NULL },
    { "option", "An option name, as show lists it.", CMD_PARAM_STRING,
       false, NULL, NULL, NULL },
-   /* No enum: volume takes a number, and a client that held the schema
-    * to on and off would refuse to send it. */
-   { "state", "For set: on or off; volume takes decibels, -80 to 12.",
-      CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { "state", "For set.", CMD_PARAM_STRING, false, NULL, "on|off", NULL },
+   /* a parameter of its own, so the states keep their enum */
+   { "value", "For set volume, in place of a state: decibels, -80 to 12.",
+      CMD_PARAM_INT, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_core_option_family[] = {
@@ -1069,8 +1068,10 @@ static const struct cmd_param cmd_params_state[] = {
       "OPTION rewind turns on.",
       CMD_PARAM_STRING, true, NULL,
       COMMAND_STATE_ACTIONS, NULL },
-   { "slot", "For save and load; for rewind, the seconds to go back.",
-      CMD_PARAM_INT, false, NULL, NULL, NULL },
+   { "slot", "For save and load.", CMD_PARAM_INT, false,
+      NULL, NULL, NULL },
+   { "seconds", "For rewind: how far back to go.", CMD_PARAM_INT, false,
+      NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_reset[] = {

@@ -111,11 +111,12 @@ having to write the command's own line by hand:
   "arguments": { "core": "/path/to/core.so", "content": "/games/a.rom" } }
 ```
 
-`STATE` takes an `action`, and a `slot` number for `save` and `load` -
-for `rewind` it is the seconds to go back - `GET_PLAYLIST` takes
+`STATE` takes an `action`, a `slot` number for `save` and `load` and
+the `seconds` for `rewind`, `GET_PLAYLIST` takes
 `playlist` and an optional `first` and `search`, `OPTION` takes an
-`action`, an `option` and a `state` of `on` or `off`, or the decibels
-`volume` takes. `tools/list` describes every one of them.
+`action`, an `option` and a `state` of `on` or `off` - which the schema
+gives as the only two values it accepts - or, for `volume`, a `value`
+in decibels. `tools/list` describes every one of them.
 
 A parameter that is needed and left out, one that should be an integer
 and is not, one the tool does not take, a value outside the set a
@@ -376,7 +377,8 @@ can be asked and told:
 - `OPTION set volume <decibels>` sets the volume outright, where the
   hotkeys step it half a decibel at a time. It is a gain from -80 to
   12, as the audio settings show it: 0 leaves the content as loud as it
-  is, and `OPTION show volume` reports where it stands.
+  is, and `OPTION show volume` reports where it stands. As a tool it is
+  the `value` parameter, so `state` keeps to `on` and `off`.
 
 Each option is read where its state lives rather than from the setting
 behind it, so `OPTION show` reports what is true now and not what was
@@ -716,6 +718,7 @@ the reason:
   runs: asked for more than it holds, it goes back to the oldest state
   and answers with how far that was, in seconds and frames. It is
   refused under netplay, in hardcore mode and while a replay is open.
+  As a tool the seconds are the `seconds` parameter.
 - `RESET`: once the content is reset; with `paused` on, paused after
   it before any frame runs, so the game has not set up its RAM yet. A
   queued `STEPS` ends.

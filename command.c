@@ -72,7 +72,6 @@
 #include <retro_atomic.h>
 #include "cheat_manager.h"
 #include "content.h"
-#include "defaults.h"
 #include "dynamic.h"
 #include "file_path_special.h"
 #include "paths.h"
@@ -5834,11 +5833,6 @@ static bool command_query_push(command_t *cmd, bool list_playlists,
          free(q);
          return false;
       }
-      /* the history's file is written when RetroArch closes: what this
-       * session has played is written now, for the task to read. A
-       * list nothing was added to is left as it is. */
-      if (g_defaults.content_history)
-         playlist_write_file(g_defaults.content_history);
    }
    if (!(task = task_init()))
    {
