@@ -13218,7 +13218,7 @@ static void materialui_list_insert(void *userdata,
                   }
                }
             }
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
             else if (string_starts_with_size(label, "video_screen",
                      STRLEN_CONST("video_screen"))
                   && menu_setting_video_screen_page(label)

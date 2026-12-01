@@ -9105,7 +9105,7 @@ static enum runloop_state_enum runloop_check_state(
          /* a MENU request's action, run as the menu's own input is */
          action = (enum menu_action)command_menu_action(action);
 #endif
-#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
          /* Here, before the menu iterates: a redraw asked for from the
           * frame is cleared when the menu's texture goes up */
          menu_setting_video_screen_windows_moved();
