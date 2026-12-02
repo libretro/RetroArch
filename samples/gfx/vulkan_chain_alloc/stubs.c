@@ -31,16 +31,12 @@ const float *input_driver_sensor_snapshot_borrow(uint64_t frame)
 int  video_shader_load_preset_into_shader(const char *p, void *s)
 { (void)p; (void)s; return 0; }
 uint32_t video_driver_get_disp_flags(void) { return 0; }
-int  image_texture_load(void *t, const char *p) { (void)t; (void)p; return 0; }
-void image_texture_free(void *t) { (void)t; }
 
 int  glslang_compile_shader(void) { return 0; }
 int  glslang_compile_shader_cached(void) { return 0; }
 const char *glslang_format_to_string(int f) { (void)f; return ""; }
 void *glslang_include_cache_new(void) { return NULL; }
 void glslang_include_cache_free(void *c) { (void)c; }
-void glslang_last_pass_init(const void *s, void *c, void *state)
-{ (void)s; (void)c; (void)state; }
 int slang_last_pass_feedback(void *s, const void *o)
 { (void)s; (void)o; return 0; }
 int  slang_compile_remapped(void) { return 0; }

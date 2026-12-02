@@ -67,6 +67,8 @@ static int      live_objects;
          const VkAllocationCallbacks *a) \
    { (void)d; (void)a; if (h != VK_NULL_HANDLE) live_objects--; }
 
+static unsigned fence_waits, submits, lut_copies, lut_reads;
+
 MOCK_CREATE(mock_create_buffer,  VkBufferCreateInfo,  VkBuffer)
 MOCK_DESTROY(mock_destroy_buffer, VkBuffer)
 MOCK_CREATE(mock_create_sampler, VkSamplerCreateInfo, VkSampler)
@@ -838,6 +840,153 @@ static void test_share_targets(void)
    free(r);
 }
 
+/* ---- A screen's lent preset ---- */
+
+/* Any path: one pixel */
+bool image_texture_load(struct texture_image *img, const char *path)
+{
+   (void)path;
+   lut_reads++;
+   img->pixels = (uint32_t*)calloc(1, sizeof(uint32_t));
+   img->width  = 1;
+   img->height = 1;
+   return img->pixels != NULL;
+}
+
+/* As the real one, the size zeroed too */
+void image_texture_free(struct texture_image *img)
+{
+   free(img->pixels);
+   img->pixels = NULL;
+   img->width  = 0;
+   img->height = 0;
+}
+
+void glslang_last_pass_init(const struct video_shader *shader,
+      void *cache, struct glslang_last_pass *state)
+{
+   (void)shader; (void)cache;
+   memset(state, 0, sizeof(*state));
+}
+
+MOCK_CREATE(mock_create_fence, VkFenceCreateInfo, VkFence)
+MOCK_DESTROY(mock_destroy_fence, VkFence)
+
+static VkResult VKAPI_CALL mock_allocate_cmds(VkDevice d,
+      const VkCommandBufferAllocateInfo *i, VkCommandBuffer *out)
+{
+   (void)d; (void)i;
+   *out = (VkCommandBuffer)(uintptr_t)next_handle++;
+   return VK_SUCCESS;
+}
+
+static void VKAPI_CALL mock_free_cmds(VkDevice d, VkCommandPool p,
+      uint32_t n, const VkCommandBuffer *c)
+{ (void)d; (void)p; (void)n; (void)c; }
+
+static VkResult VKAPI_CALL mock_begin_cmds(VkCommandBuffer c,
+      const VkCommandBufferBeginInfo *i)
+{ (void)c; (void)i; return VK_SUCCESS; }
+
+static VkResult VKAPI_CALL mock_end_cmds(VkCommandBuffer c)
+{ (void)c; return VK_SUCCESS; }
+
+static VkResult VKAPI_CALL mock_submit(VkQueue q, uint32_t n,
+      const VkSubmitInfo *s, VkFence f)
+{ (void)q; (void)n; (void)s; (void)f; submits++; return VK_SUCCESS; }
+
+static VkResult VKAPI_CALL mock_wait_fences(VkDevice d, uint32_t n,
+      const VkFence *f, VkBool32 all, uint64_t timeout)
+{
+   (void)d; (void)n; (void)f; (void)all; (void)timeout;
+   fence_waits++;
+   return VK_SUCCESS;
+}
+
+static void VKAPI_CALL mock_copy_to_image(VkCommandBuffer c, VkBuffer b,
+      VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r)
+{ (void)c; (void)b; (void)i; (void)l; (void)n; (void)r; lut_copies++; }
+
+/* A lent preset's LUT that a pass reads: no file read, submit or fence
+ * wait for it in the finalize */
+static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
+{
+   static struct video_shader lent;
+   slang_texture_semantic_meta read;
+   slang_texture_semantic_array *luts;
+   struct vulkan_filter_chain *chain;
+   int objects = live_objects;
+
+   vkCreateImage                = mock_create_image;
+   vkDestroyImage               = mock_destroy_image;
+   vkCreateImageView            = mock_create_image_view;
+   vkDestroyImageView           = mock_destroy_image_view;
+   vkGetImageMemoryRequirements = mock_image_requirements;
+   vkBindImageMemory            = mock_bind_image_memory;
+   vkAllocateCommandBuffers     = mock_allocate_cmds;
+   vkFreeCommandBuffers         = mock_free_cmds;
+   vkBeginCommandBuffer         = mock_begin_cmds;
+   vkEndCommandBuffer           = mock_end_cmds;
+   vkCreateFence                = mock_create_fence;
+   vkDestroyFence               = mock_destroy_fence;
+   vkQueueSubmit                = mock_submit;
+   vkWaitForFences              = mock_wait_fences;
+   vkCmdCopyBufferToImage       = mock_copy_to_image;
+   vkCmdPipelineBarrier         = mock_barrier;
+
+   memset(&lent, 0, sizeof(lent));
+   lent.passes = 1;
+   lent.luts   = 1;
+   strlcpy(lent.lut[0].id, "ScreenLut", sizeof(lent.lut[0].id));
+   strlcpy(lent.lut[0].path, "screen_lut.png", sizeof(lent.lut[0].path));
+   if (!(chain = slang_chain_new(info)))
+   {
+      CHECK(false, "a chain for a lent preset");
+      return;
+   }
+   chain->common.preset_lent   = true;
+   chain->common.shader_preset = &lent;
+   memset(&read, 0, sizeof(read));
+   read.texture = true;
+   luts         = &chain->passes[0]->reflection.semantic_textures[
+      SLANG_TEXTURE_SEMANTIC_USER];
+   luts->data   = &read;
+   luts->size   = 1;
+   fence_waits  = submits = lut_copies = lut_reads = 0;
+
+   CHECK(vulkan_filter_chain_load_luts(info, chain, &lent)
+         && vulkan_filter_chain_read_luts(chain) && lut_reads == 1,
+         "a lent preset's LUT read before its finalize");
+   CHECK(slang_chain_load_luts(chain), "a lent preset's LUT loaded");
+   CHECK(lut_reads == 1, "its finalize read %u LUT files", lut_reads - 1);
+   CHECK(chain->common.luts[0].texture.texture.dims
+         == VIDEO_SCALE_PACK(1, 1), "its size kept");
+   CHECK(!submits && !fence_waits, "a lent preset's LUT upload made %u "
+         "submits and %u fence waits", submits, fence_waits);
+   CHECK(chain->luts_unrecorded && !lut_copies,
+         "a lent preset's LUT recorded before a frame draws it");
+   {
+      unsigned index = chain->current_sync_index;
+      slang_chain_record_luts(chain, (VkCommandBuffer)(uintptr_t)0x7000);
+      CHECK(lut_copies == 1 && !chain->luts_unrecorded,
+            "recorded once, into the first frame that draws it");
+      CHECK(   chain->common.luts[0].buffer.buffer == VK_NULL_HANDLE
+            && chain->deferred_calls[index].size == 1,
+            "its staging buffer handed to that frame's slot");
+      slang_chain_notify_sync_index(chain, (index + 1) % INDICES);
+      CHECK(chain->deferred_calls[index].size == 1,
+            "kept while another slot comes round");
+      slang_chain_notify_sync_index(chain, index);
+      CHECK(!chain->deferred_calls[index].size,
+            "freed when its own slot comes round");
+   }
+   luts->data = NULL;
+   luts->size = 0;
+   slang_chain_free(chain);
+   CHECK(live_objects == objects, "a lent chain left %d Vulkan objects",
+         live_objects - objects);
+}
+
 /* A lent create that fails has submitted nothing: what it made is
  * freed without a wait on the driver's submissions */
 static void test_lent_create_failed(
@@ -939,6 +1088,7 @@ int main(void)
       test_final_targets(chain);
       slang_chain_free(chain);
    }
+   test_lent_luts(&info);
    test_lent_create_failed(&info);
    /* No pass here reads sensors: none counted, none borrowed */
    CHECK(!test_sensor_readers && !test_sensor_borrows,

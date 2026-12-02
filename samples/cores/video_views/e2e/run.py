@@ -1775,6 +1775,11 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'toggle': 1,
       'blended': [SCREEN_TOP_EDGE]}),
+    # Top's own screen_lut: its LUT's blue at the file's LUT_MIX, 1,
+    # where the default 0 leaves Top green
+    ('screens-shader-own-lut', 'shown', [(400, 480, BLUE), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'}}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
     # goes while it is hidden and is built again for its return
     ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
@@ -4277,12 +4282,14 @@ def screen_own_paths(driver):
     """The paths SCREEN_OWN cases name: {main}, the driver's
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
-    there, and {screen_alias}, whose passes share an alias."""
+    there, {screen_lut}, and {screen_alias}, whose passes share an
+    alias."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
+            'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'missing': os.path.join(HERE, 'missing' + ext)}
 
