@@ -1110,18 +1110,6 @@ static unsigned holding(const char *dir, const void *data, size_t len)
 static const char departing_blob[] = "departing B!";
 static const char successor_buffer[] = "successor C!";
 
-/* Copy @name's is of the save at @path */
-static bool save_backups_copy_of(const char *name, const char *path)
-{
-   struct save_backup_name parsed;
-   const char *base = path_basename(path);
-   const char *ext  = strrchr(base, '.');
-   return ext && save_backups_parse(name, &parsed)
-      && parsed.game_len == (size_t)(ext - base)
-      && !memcmp(name, base, parsed.game_len)
-      && string_is_equal(name + parsed.ext_off, ext);
-}
-
 #ifdef HAVE_THREADS
 static const char periodic_sync_image[] = "sync image D";
 static const char *periodic_takeover_image;
@@ -9636,6 +9624,10 @@ static void test_ownership(void)
    CHECK(     save_item_files.num_orphans == 1
          && content_savefile_is_live(srm_upper),
          "ownership: a departed item's file not owned");
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_DISCOVERY;
+   CHECK(content_savefile_is_live(srm_upper),
+         "ownership: held, a departed item's file not owned");
+   runloop_st.save_load_hold = 0;
    CHECK(save_files() && holds(srm_path, image(), 12)
          && !content_savefile_is_live(srm_path),
          "ownership: owned after its last image was written");
@@ -29518,6 +29510,51 @@ static void test_load_sweeps_item_temps(void)
    event_save_items_deinit();
 }
 
+/* Discovery offers no .srm or .rtc that a core-written item keeps:
+ * adopting a found copy there, or using a save there, would write the
+ * core's file. */
+static void test_find_skips_core_written(void)
+{
+   static char stem[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   struct save_find_name name;
+   struct save_find_input in;
+   size_t k;
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   /* The core no longer reports the save RAM its item replaces */
+   no_ram = true;
+   memset(items, 0, sizeof(items));
+   items[0].id            = "core_srm";
+   items[0].path          = srm_path;
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   register_items(items, 1);
+   CHECK(     !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+         && save_items_core_written_live(srm_path),
+         "find_skips_core_written: the core's item left out");
+   strlcpy(stem, path_basename(srm_path), sizeof(stem));
+   path_remove_extension(stem);
+   memset(&name, 0, sizeof(name));
+   name.stem = stem;
+   memset(&in, 0, sizeof(in));
+   in.names     = &name;
+   in.num_names = 1;
+   event_save_find_files(&in);
+   for (k = 0; k < in.num_files; k++)
+   {
+      CHECK(!string_is_equal(in.files[k].path, srm_path),
+            "find_skips_core_written: the core's .srm offered");
+      free(in.files[k].path);
+      free(in.files[k].record);
+      free(in.files[k].suffix);
+   }
+   free(in.files);
+   event_save_items_deinit();
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -31732,6 +31769,7 @@ int main(void)
    test_restart_main_wrote();
    test_interval_restart();
    test_load_sweeps_item_temps();
+   test_find_skips_core_written();
    test_core_encodes_new_worker();
    test_state_load_after_retired_waiting();
    test_state_load_saving_retired();

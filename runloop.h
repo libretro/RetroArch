@@ -103,6 +103,7 @@ enum poll_type_override_t
 enum save_load_hold_flags
 {
    SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
    /* Set with the first hold; cleared when the saves load or the content
     * unloads, so a close while held loads and writes none of them. */
    SAVE_LOAD_HOLD_PENDING    = (1 << 7)
@@ -572,6 +573,14 @@ struct runloop
    /* Bumped at each event_init_content(): the load a task's result is
     * for. Main-thread only. */
    unsigned save_load_gen;
+   /* The content's lent bytes and its CRC, for discovery until it
+    * starts (runloop_save_find_start()). Main thread only. */
+   struct content_lend *save_find_lend;
+   uint32_t save_find_crc;
+   bool save_find_has_crc;
+   /* Discovery waits for the cloud sync's hold (core_run()). Main
+    * thread only. */
+   bool save_find_due;
    /* The remembered state slot, read while the saves were held and
     * checked against the state folder once they load; -1 for none.
     * Main thread only. */

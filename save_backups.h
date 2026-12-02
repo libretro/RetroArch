@@ -111,6 +111,10 @@ size_t save_backups_dir(char *s, size_t len, const char *path);
 /* Reads a file name (no folder). False when it is not a copy's name. */
 bool save_backups_parse(const char *name, struct save_backup_name *out);
 
+/* @name (no folder) is a copy of the file at @path under its whole
+ * name; a cut one, which two names can share, never is */
+bool save_backups_copy_of(const char *name, const char *path);
+
 /* @reason's word, as in a copy's name. */
 const char *save_backups_reason_name(enum save_backup_reason reason);
 
@@ -373,6 +377,10 @@ void save_backups_record_free(struct save_record *r);
  * from it. Rewritten only when something changed. */
 bool save_backups_note_folders(const char *configured, const char *used,
       bool sync);
+/* Main thread: the saves (or @states) folder of each entry but the
+ * current one, as this load's save_backups_note_folders() read them;
+ * NULL when none */
+struct string_list *save_backups_old_roots(bool states);
 
 RETRO_END_DECLS
 

@@ -68,8 +68,13 @@
 static struct string_list *task_save_files = NULL;
 /* Stands in for runloop_state_get_ptr()->name.savestate. */
 static char name_savestate[64] = "/home/u/states/foo.state";
-/* Stands in for runloop_state_get_ptr()->save_load_hold. */
-static bool save_load_hold = false;
+/* Stands in for runloop_state_get_ptr()->save_load_hold and its bits. */
+enum
+{
+   SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1)
+};
+static unsigned save_load_hold = 0;
 /* Stand in for a registered item's file, one the core writes itself,
  * a departed item's file (save.c's orphan list) and one its retired
  * writer still writes (save_file_open()). */
@@ -106,7 +111,17 @@ static bool content_savefile_is_live(const char *path)
    if (string_is_empty(path))
       return false;
    if (save_load_hold)
+   {
+      if (save_load_hold & SAVE_LOAD_HOLD_DISCOVERY)
+      {
+         if (save_items_path_or_pending_is_live(path))
+            return true;
+         for (i = 0; task_save_files && i < task_save_files->size; i++)
+            if (string_is_equal_noncase(task_save_files->elems[i].data, path))
+               return true;
+      }
       return save_items_core_path_is_live(path);
+   }
    if (save_items_path_or_pending_is_live(path))
       return true;
    if (!task_save_files)
@@ -214,7 +229,7 @@ static void test_items_and_hold(void)
 
    task_save_files = string_list_new();
    string_list_append(task_save_files, "/home/u/saves/foo.srm", attr);
-   save_load_hold = true;
+   save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
          "held: save RAM is not owned, nothing loaded it");
    check(!content_savefile_is_live(item_file),
@@ -223,7 +238,16 @@ static void test_items_and_hold(void)
          "held: the auto state is not owned");
    check(content_savefile_is_live(core_file),
          "held: a file the core writes itself is owned");
-   save_load_hold = false;
+   save_load_hold = SAVE_LOAD_HOLD_DISCOVERY;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "discovery: save RAM is owned, discovery may copy into it");
+   check(content_savefile_is_live(item_file),
+         "discovery: a save item's file is owned");
+   check(content_savefile_is_live(orphan_file),
+         "discovery: a departed item's file is owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "discovery: the auto state is not owned");
+   save_load_hold = 0;
    check(content_savefile_is_live("/home/u/saves/foo.srm"),
          "save RAM is owned once the hold ends");
 

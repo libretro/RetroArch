@@ -29,6 +29,8 @@ static uint8_t *freed;
 static uint8_t iram[IRAM_SIZE];
 static uint8_t eep[EEP_SIZE];
 static uint8_t card[CARD_SIZE];
+/* rtc: an RTC memory */
+static uint8_t rtc[8];
 static uint8_t state[16];
 /* A replay checkpoint holds at least one 128-byte statestream block,
  * written to a buffer 1.5 times the state's size: a replay needs a
@@ -36,6 +38,9 @@ static uint8_t state[16];
 #define STATE_PAD 256
 static int state_pad;
 static uint32_t frame[16 * 16];
+/* quad: retro_run() sends four channels through it. */
+static retro_audio_sample_batch_multi_int16_t multi_cb;
+static int16_t quad[16 * 4];
 static char log_buf[32768];
 static char card_path[512];
 /* initname: the file retro_init() names, from SAVE_CORE_INIT_ITEM. */
@@ -89,6 +94,8 @@ static const char *library_version = "1";
 /* typeboot: item 0's type at the next load. */
 static int boot_type;
 static unsigned runs;
+/* Loaded through the "pair" subsystem */
+static int special;
 static const char *const legacy_names[] = { "old", "older", NULL };
 
 static void register_items(unsigned n);
@@ -314,6 +321,14 @@ static void register_items(unsigned n)
       items[0].num_segments = grown ? 2 : 1;
       items[1].path         = moved ? "eep2" : "eep";
    }
+   /* dotitem: the eep's name has a dot; fixeditem: the core names it */
+   if (!strcmp(mode, "dotitem"))
+      items[1].path         = "pak1.mpk";
+   if (!strcmp(mode, "fixeditem"))
+   {
+      items[1].root         = RETRO_SAVE_ROOT_SAVE_DIR;
+      items[1].path         = "memcards/shared.mcd";
+   }
    items[2]               = items[1];
    if (departed)
       items[0]            = items[1];
@@ -355,11 +370,21 @@ static void register_items(unsigned n)
 }
 
 
+#define PAIR_SAV 0x101
+static const struct retro_subsystem_memory_info pair_memory[] = {
+   { "sav", PAIR_SAV } };
+static const struct retro_subsystem_rom_info pair_roms[] = {
+   { "B", "bin", true, false, true, pair_memory, 1 } };
+static const struct retro_subsystem_info pair[] = {
+   { "Pair", "pair", pair_roms, 1, 1 },
+   { NULL, NULL, NULL, 0, 0 } };
+
 void retro_set_environment(retro_environment_t cb)
 {
    bool no_game = false;
    environ_cb   = cb;
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
+   cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)pair);
 }
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
 void retro_set_audio_sample(retro_audio_sample_t cb) { (void)cb; }
@@ -391,15 +416,21 @@ void retro_deinit(void)
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
-/* SAVE_CORE_IN_MEMORY set: the content comes in memory */
+/* SAVE_CORE_IN_MEMORY set: the content comes in memory.
+ * SAVE_CORE_ARCHIVE set: the core takes zip archives itself. */
 void retro_get_system_info(struct retro_system_info *info)
 {
    bool in_memory = getenv("SAVE_CORE_IN_MEMORY") != NULL;
+   bool archive   = getenv("SAVE_CORE_ARCHIVE") != NULL;
    memset(info, 0, sizeof(*info));
    info->library_name     = "save_core";
    info->library_version  = library_version;
-   info->valid_extensions = in_memory ? "bin|ips" : "bin";
+   if (in_memory)
+      info->valid_extensions = archive ? "bin|ips|zip" : "bin|ips";
+   else
+      info->valid_extensions = archive ? "bin|zip" : "bin";
    info->need_fullpath    = !in_memory;
+   info->block_extract    = archive;
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
@@ -494,6 +525,8 @@ void retro_run(void)
       log_line("run after");
    }
    state[0]++;
+   if (multi_cb)
+      multi_cb(quad, 16, 4, RETRO_AUDIO_LAYOUT_QUAD);
    video_cb(frame, 16, 16, 16 * sizeof(uint32_t));
 }
 
@@ -579,6 +612,7 @@ bool retro_load_game(const struct retro_game_info *game)
    char line[600];
 
    ran         = 0;
+   special     = 0;
    unloading   = 0;
    runs        = 0;
    busy        = 0;
@@ -588,19 +622,35 @@ bool retro_load_game(const struct retro_game_info *game)
    departed    = 0;
    late_frames = -1;
    late_run    = 0;
+   multi_cb    = NULL;
    mode[0]     = '\0';
    memset(wram, 0, sizeof(wram));
    memset(iram, 0, sizeof(iram));
    memset(eep, 0, sizeof(eep));
    memset(card, 0, sizeof(card));
+   memset(rtc, 0, sizeof(rtc));
    base = game && game->path ? strrchr(game->path, '/') : NULL;
    snprintf(line, sizeof(line), "load %s", base ? base + 1 : "?");
    log_line(line);
    if (game && game->path)
       check_file(game->path);
+   /* fresh: save RAM holds this before the load */
+   if (!strcmp(mode, "fresh"))
+   {
+      memset(wram, 0x5a, sizeof(wram));
+      memset(iram, 0x5a, sizeof(iram));
+   }
    if (     !strcmp(mode, "free")
          && !(freed = (uint8_t*)calloc(1, WRAM_SIZE)))
       return false;
+
+   if (!strcmp(mode, "quad"))
+   {
+      struct retro_audio_sample_multi_callback cb;
+      memset(&cb, 0, sizeof(cb));
+      if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_MULTI, &cb))
+         multi_cb = cb.batch_int16;
+   }
 
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
@@ -610,7 +660,8 @@ bool retro_load_game(const struct retro_game_info *game)
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
    fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD;
    memset(&front, 0, sizeof(front));
-   if (!strcmp(mode, "oldcore"))
+   /* nosram: no save RAM reported either */
+   if (!strcmp(mode, "oldcore") || !strcmp(mode, "nosram"))
       log_line("old core");
    /* noget: a SET with no GET before it. */
    else if (!strcmp(mode, "noget"))
@@ -637,8 +688,14 @@ bool retro_load_game(const struct retro_game_info *game)
    return environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
 }
 
+/* "pair": its one rom as a game, its memory save RAM's */
 bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t n)
-{ (void)t; (void)g; (void)n; return false; }
+{
+   if (t != pair[0].id || n != 1 || !retro_load_game(g))
+      return false;
+   special = 1;
+   return true;
+}
 
 /* An emulated power-off that writes the save, and a change to the eep
  * item, whose image is taken before. */
@@ -672,9 +729,18 @@ unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 /* Save RAM keeps answering for the frontend's other users. */
 void *retro_get_memory_data(unsigned id)
 {
-   return id == RETRO_MEMORY_SAVE_RAM ? wram : NULL;
+   if (id == PAIR_SAV)
+      return special ? wram : NULL;
+   if (id == RETRO_MEMORY_RTC)
+      return strcmp(mode, "rtc") ? NULL : rtc;
+   return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram") ? wram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
-   return id == RETRO_MEMORY_SAVE_RAM ? WRAM_SIZE : 0;
+   if (id == PAIR_SAV)
+      return special ? WRAM_SIZE : 0;
+   if (id == RETRO_MEMORY_RTC)
+      return strcmp(mode, "rtc") ? 0 : sizeof(rtc);
+   return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram")
+      ? WRAM_SIZE : 0;
 }

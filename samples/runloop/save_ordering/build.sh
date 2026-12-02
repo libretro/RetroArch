@@ -5,7 +5,8 @@
 # RetroArch with only main() replaced, and task_cloud_sync_in_progress
 # wrapped. The core it loads (save_core.so) is built here too. With
 # SANITIZER set (as for make), save.c, runloop.c and save_items.c, which
-# hold the close, the save writers and the core's SETs, task_queue.c,
+# hold the close, the save writers and the core's SETs, save_find.c,
+# whose task looks for missing saves, task_queue.c,
 # whose atomics hand tasks to their thread, and task_content.c and
 # encoding_crc32.c, which lend and hash the content, are built here
 # with it.
@@ -39,7 +40,7 @@ trap 'rm -f "$cc_line" "$ld_line" "$dry"' EXIT
 # stays. Only this directory's own outputs are written.
 changed="-W retroarch.c"
 if [ -n "${SANITIZER:-}" ]; then
-   changed="$changed -W save.c -W runloop.c -W save_items.c"
+   changed="$changed -W save.c -W runloop.c -W save_items.c -W save_find.c"
    changed="$changed -W libretro-common/queues/task_queue.c"
    changed="$changed -W tasks/task_content.c"
    changed="$changed -W libretro-common/encodings/encoding_crc32.c"
@@ -62,17 +63,19 @@ sed -e "s#-o obj-unix/release/retroarch\.o#-o $out/harness_main.o#" \
 save_o=obj-unix/release/save.o
 runloop_o=obj-unix/release/runloop.o
 save_items_o=obj-unix/release/save_items.o
+save_find_o=obj-unix/release/save_find.o
 task_queue_o=obj-unix/release/./libretro-common/queues/task_queue.o
 task_content_o=obj-unix/release/tasks/task_content.o
 crc32_o=obj-unix/release/./libretro-common/encodings/encoding_crc32.o
 if [ -n "${SANITIZER:-}" ]; then
-   for src in save runloop save_items; do
+   for src in save runloop save_items save_find; do
       grep -E "\-o obj-unix/release/$src\.o" "$dry" | head -1 \
          | sed "s#-o obj-unix/release/$src\.o#-o $out/$src.o#" | sh
    done
    save_o=$out/save.o
    runloop_o=$out/runloop.o
    save_items_o=$out/save_items.o
+   save_find_o=$out/save_find.o
    grep -E -- "-o $task_queue_o" "$dry" | head -1 \
       | sed "s#-o $task_queue_o#-o $out/task_queue.o#" | sh
    task_queue_o=$out/task_queue.o
@@ -94,6 +97,7 @@ sed -e "s#obj-unix/release/retroarch\.o#$out/retroarch_nomain.o $out/harness_mai
     -e "s# obj-unix/release/save\.o # $save_o #" \
     -e "s# obj-unix/release/runloop\.o # $runloop_o #" \
     -e "s# obj-unix/release/save_items\.o # $save_items_o #" \
+    -e "s# obj-unix/release/save_find\.o # $save_find_o #" \
     -e "s# obj-unix/release/\./libretro-common/queues/task_queue\.o # $task_queue_o #" \
     -e "s# obj-unix/release/tasks/task_content\.o # $task_content_o #" \
     -e "s# obj-unix/release/\./libretro-common/encodings/encoding_crc32\.o # $crc32_o #" \

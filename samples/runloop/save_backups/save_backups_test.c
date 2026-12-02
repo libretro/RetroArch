@@ -2464,11 +2464,37 @@ static void folders_list(void)
    roots();
 }
 
+/* The older roots: each entry's but the current one's, once, none
+ * empty; the current root listed earlier too is not one */
+static void folders_old_roots(void)
+{
+   struct string_list *l;
+   const char *list = ROOT "/config/" SAVE_BACKUPS_FOLDERS_FILE;
+   roots();
+   set_time(10, 0, 0);
+   put(list, "[\n"
+         "  {\"saves\": \"" ROOT "/saves\", \"states\": \"" ROOT "/states\"},\n"
+         "  {\"saves\": \"/b\", \"states\": \"/bs\"},\n"
+         "  {\"saves\": \"\", \"states\": \"\"},\n"
+         "  {\"saves\": \"/b\", \"states\": \"/bs\"},\n"
+         "  {\"saves\": \"" ROOT "/saves\", \"states\": \"" ROOT "/states\"}"
+         "\n]\n");
+   CHECK(save_backups_note_folders(NULL, NULL, false));
+   l = save_backups_old_roots(false);
+   CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data, "/b"));
+   string_list_free(l);
+   l = save_backups_old_roots(true);
+   CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data, "/bs"));
+   string_list_free(l);
+   filestream_delete(list);
+}
+
 /* Roots alternating between two sets keep an entry each, the one in
  * use last */
 static void folders_alternate(void)
 {
    unsigned k;
+   struct string_list *l;
    const char *list = ROOT "/config/" SAVE_BACKUPS_FOLDERS_FILE;
    filestream_delete(list);
    set_time(10, 0, 0);
@@ -2480,6 +2506,11 @@ static void folders_alternate(void)
       CHECK(save_backups_note_folders(NULL, NULL, false));
    }
    CHECK(count_of(list, "\"saves\": ") == 2);
+   l = save_backups_old_roots(false);
+   CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data,
+         ROOT "/other"));
+   if (l)
+      string_list_free(l);
    filestream_delete(list);
    roots();
 }
@@ -3016,6 +3047,7 @@ int main(void)
    owed_copy_name_held();
    backup_no_time();
    folders_list();
+   folders_old_roots();
    folders_alternate();
    save_folders_corrupt_kept();
    device_tag();

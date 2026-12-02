@@ -277,6 +277,7 @@ endif
 OBJ += \
        save.o \
        save_backups.o \
+       save_find.o \
        save_items.o \
        tasks/task_save.o \
        tasks/task_movie.o \

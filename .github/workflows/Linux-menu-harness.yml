@@ -46,6 +46,8 @@ on:
       - 'samples/tasks/content_load/**'
       - 'save_backups.c'
       - 'save_backups.h'
+      - 'save_find.c'
+      - 'save_find.h'
       - 'samples/runloop/save_backups/**'
       - 'samples/runloop/save_paths/**'
       - 'save.c'
@@ -122,6 +124,8 @@ on:
       - 'samples/tasks/content_load/**'
       - 'save_backups.c'
       - 'save_backups.h'
+      - 'save_find.c'
+      - 'save_find.h'
       - 'samples/runloop/save_backups/**'
       - 'samples/runloop/save_paths/**'
       - 'save.c'
@@ -888,7 +892,12 @@ jobs:
              --lane auto_load_ignored --lane auto_state_same \
              --lane auto_state_policy \
              --lane content_switch_auto_save --lane symlink_save_kept \
-             --lane owed_copy_fails_then_kill
+             --lane owed_copy_fails_then_kill \
+             --lane find_hold_main_loop --lane find_hold_max_frames \
+             --lane session_max_frames \
+             --lane find_sibling_core \
+             --lane find_archive_member_cap \
+             --lane find_archive_member_loose
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test

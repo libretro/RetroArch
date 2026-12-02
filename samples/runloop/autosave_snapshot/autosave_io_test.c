@@ -8173,8 +8173,8 @@ static void lane_session_console_files(void)
          for (j = 0; list && j < list->size; j++)
             found = found || (
                      strstr(list->entries[j].name, "before-state-load")
-                  && !strncmp(path_basename(list->entries[j].name),
-                     i ? "game (P2) - " : "game - ", i ? 12 : 7)
+                  && save_backups_copy_of(path_basename(list->entries[j].name),
+                     i ? SAVE_P2 : SAVE)
                   && holds(list->entries[j].name, before[i], BIG));
          dir_listing_free(list);
          CHECK(found, i ? "session_files: no copy of console 1's save"
@@ -8183,6 +8183,35 @@ static void lane_session_console_files(void)
       remove(tmp);
       session_end();
    }
+}
+
+/* The search for a missing save goes by console 0's name: console 1's
+ * file of that name, its game's in another folder, is not one of them. */
+static void lane_session_find_files(void)
+{
+   struct save_find_name name;
+   struct save_find_input in;
+   size_t i;
+
+   session_begin();
+   path_mkdir("blk");
+   path_init_savefile_rtc_console(1, "blk/" SAVE);
+   memset(&name, 0, sizeof(name));
+   memset(&in, 0, sizeof(in));
+   name.stem    = (char*)"game";
+   in.names     = &name;
+   in.num_names = 1;
+   CHECK(event_save_find_files(&in) && in.num_files == 1
+         && !strcmp(in.files[0].path, SAVE),
+         "session_find: not console 0's save alone");
+   for (i = 0; i < in.num_files; i++)
+   {
+      free(in.files[i].path);
+      free(in.files[i].record);
+      free(in.files[i].suffix);
+   }
+   free(in.files);
+   session_end();
 }
 
 #ifdef HAVE_THREADS
@@ -8368,6 +8397,7 @@ int main(int argc, char **argv)
    LANE(lane_session_console_held);
    LANE(lane_session_console_gone);
    LANE(lane_session_console_files);
+   LANE(lane_session_find_files);
 #ifdef HAVE_THREADS
    retro_atomic_int_init(&wait_entries, 0);
    retro_atomic_int_init(&wait_leaves, 0);

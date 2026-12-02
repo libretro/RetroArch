@@ -204,6 +204,8 @@ struct save_folders_list
    size_t cap;
 };
 
+/* What save_backups_note_folders() read and wrote at this load */
+static struct save_folders_list save_folders_kept;
 /* @t starts with a device's tag */
 static bool save_backups_is_tag(const char *t)
 {
@@ -1008,6 +1010,15 @@ static bool save_backups_of(const char *name, struct save_backup_name *out,
       && !memcmp(name, base, game_len)
       && (!mark || name[game_len] == SAVE_BACKUPS_CUT_MARK)
       && string_is_equal(name + out->ext_off, ext);
+}
+
+bool save_backups_copy_of(const char *name, const char *path)
+{
+   struct save_backup_name parsed;
+   const char *base = path_basename_nocompression(path);
+   const char *ext  = save_backups_ext(base);
+   return save_backups_of(name, &parsed, base, (size_t)(ext - base), false,
+         ext);
 }
 
 /* Lists the copies of @path in @dir, named with @core (NULL: the
@@ -2608,6 +2619,8 @@ bool save_backups_note_folders(const char *configured, const char *used,
    const char *states = save_backups_roots[SAVE_BACKUPS_ROOT_SAVESTATE];
    char *path         = NULL;
 
+   save_folders_free(&save_folders_kept);
+   memset(&save_folders_kept, 0, sizeof(save_folders_kept));
    if (     !(path = (char*)malloc(PATH_MAX_LENGTH))
          || !save_folders_path(path, PATH_MAX_LENGTH))
    {
@@ -2715,7 +2728,39 @@ bool save_backups_note_folders(const char *configured, const char *used,
    }
    if (device || (tagged && ok))
       save_backups_device_kept = true;
-   save_folders_free(&l);
+   save_folders_kept = l;
    free(path);
    return ok;
+}
+
+struct string_list *save_backups_old_roots(bool states)
+{
+   size_t i, j;
+   union string_list_elem_attr attr;
+   const struct save_folders_list *l = &save_folders_kept;
+   struct string_list *out           = NULL;
+   const char *current               = NULL;
+   int key = states ? SAVE_FOLDERS_STATES : SAVE_FOLDERS_SAVES;
+   attr.i  = 0;
+   for (i = l->n; i-- > 0; )
+      if (l->e[i].v[SAVE_FOLDERS_SAVES] || l->e[i].v[SAVE_FOLDERS_STATES])
+      {
+         current = l->e[i].v[key];
+         break;
+      }
+   for (i = 0; i < l->n; i++)
+   {
+      const char *v = l->e[i].v[key];
+      if (string_is_empty(v) || save_folders_same(v, current))
+         continue;
+      for (j = 0; out && j < out->size; j++)
+         if (string_is_equal(out->elems[j].data, v))
+            break;
+      if (out && j < out->size)
+         continue;
+      if (!out && !(out = string_list_new()))
+         return NULL;
+      string_list_append(out, v, attr);
+   }
+   return out;
 }

@@ -6664,13 +6664,24 @@ static bool load_in_flight(void)
       || state_task_in_flight();
 }
 
+/* Discovery holds the content's saves, or they load at the next pass */
+static bool saves_pending(void)
+{
+   uint8_t hold = runloop_state_get_ptr()->save_load_hold;
+   return (hold & SAVE_LOAD_HOLD_DISCOVERY) || hold == SAVE_LOAD_HOLD_PENDING;
+}
+
+/* On while saves_pending() too, 10 s at most: a state task and
+ * discovery's run when their thread is scheduled, not within a count
+ * of passes. */
 static bool settle(void)
 {
-   unsigned i;
-   for (i = 0; i < 5000 && load_in_flight(); i++)
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
+   while (   (saves_pending() || load_in_flight())
+          && cpu_features_get_time_usec() < end)
       pump(1);
    pump(2);
-   return !load_in_flight();
+   return !load_in_flight() && !saves_pending();
 }
 
 /* Saves the running core to @slot, its state marked @mark: retried

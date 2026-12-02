@@ -10,6 +10,7 @@ cores only: make CC=x86_64-w64-mingw32-gcc save_e2e_core.dll save_core.dll.
   run.py --retroarch ./retroarch --run-dir <dir> [--lane L] [--runs N]
 """
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -2329,6 +2330,233 @@ def lane_symlink_save_kept(args, n):
     return r, failures
 
 
+def lane_find_hold_main_loop(args, n):
+    """A save missing at its expected path is looked for before it
+    loads: with each stat of the candidate held 2 s, the frame loop
+    still answers commands, the core runs only after the search, and
+    the candidate is offered once, not loaded.  Threads only: without
+    them the stats hold the frame loop."""
+    r = Run(args.run_dir, 'find_hold_main_loop-%d' % n)
+    port = free_port()
+    bait = r.dir / 'game.srm'
+    bait.write_bytes(pattern(111))
+    mark, first = r.dir / 'stat-held', r.dir / 'first-run'
+    stall_ms = 2000
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port))
+    env = r.env(SAVE_E2E_FRAME_MS=10, SAVE_E2E_FIRST_RUN=first,
+                LD_PRELOAD=args.shim, SAVE_E2E_STAT_STALL=bait,
+                SAVE_E2E_STAT_STALL_MS=stall_ms,
+                SAVE_E2E_STAT_STALL_MARK=mark)
+    r.start(args, cfg, 1000000000, env)
+    cmds = Commands(r, port)
+    failures = []
+    check(failures, r.wait_for(mark), 'no stat of the candidate held')
+    # The command port opens after the search starts.
+    check(failures, cmds.ready(), 'commands never read')
+    answered, slowest = [], 0.0
+    deadline = time.time() + 30
+    while not first.exists() and r.proc.poll() is None \
+            and time.time() < deadline:
+        start = time.time()
+        reply = cmds.ask(b'GET_STATUS')
+        took = time.time() - start
+        if first.exists():
+            break
+        slowest = max(slowest, took)
+        if reply:
+            answered.append(start)
+        time.sleep(0.02)
+    ran = first.exists()
+    check(failures, ran, 'the core did not run within 30 s')
+    rc = cmds.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    if ran and mark.exists():
+        gap = (first.stat().st_mtime_ns - mark.stat().st_mtime_ns) // 1000000
+        lead = (first.stat().st_mtime - answered[0]) * 1000 if answered else 0
+        check(failures, gap >= stall_ms - 100,
+              'the core ran %d ms after the search began' % gap)
+        check(failures, lead >= 1000 and slowest < 0.1,
+              'GET_STATUS in the search: %d answered, the first %d ms '
+              'before the core ran, the slowest in %d ms'
+              % (len(answered), lead, slowest * 1000))
+        check(failures, first.read_bytes() == bytes(SIZE),
+              'the candidate was loaded')
+    log = log_text(r)
+    check(failures, log.count('were found elsewhere') == 1,
+          '%d "found elsewhere" notices' % log.count('were found elsewhere'))
+    check(failures, bait.read_bytes() == pattern(111),
+          'the candidate changed')
+    return r, failures
+
+
+def lane_find_hold_max_frames(args, n):
+    """--max-frames counts the frames the content runs: a search that
+    holds the save load for longer than those frames take still lets
+    the core run them all, and the close writes the save it touched.
+    Threads only, as find_hold_main_loop."""
+    r = Run(args.run_dir, 'find_hold_max_frames-%d' % n)
+    failures = []
+    bait = r.dir / 'game.srm'
+    bait.write_bytes(pattern(111))
+    mark, first = r.dir / 'stat-held', r.dir / 'first-run'
+    r.start(args, r.config(), 60,
+            r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=112,
+                  SAVE_E2E_FIRST_RUN=first, LD_PRELOAD=args.shim,
+                  SAVE_E2E_STAT_STALL=bait, SAVE_E2E_STAT_STALL_MS=2000,
+                  SAVE_E2E_STAT_STALL_MARK=mark))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, mark.exists(), 'no stat of the candidate held')
+    check(failures, first.exists(), 'the core did not run')
+    check(failures, r.srm.is_file() and r.srm.read_bytes() == pattern(112),
+          'save not written to %s' % r.srm)
+    return r, failures
+
+
+def lane_session_max_frames(args, n):
+    """--max-frames counts the frames the content runs: a --session whose
+    second console takes longer to come up than those frames take still
+    lets both consoles run them all, and the close writes both saves.
+    noload-save, so no search for the saves holds their load meanwhile.
+    Threads only: the second console's core loads on the task worker."""
+    r = Run(args.run_dir, 'session_max_frames-%d' % n)
+    failures = []
+    second = r.dir / 'second.bin'
+    second.write_bytes(b'')
+    mark = r.dir / 'dlmopen-held'
+    r.start(args, r.config(), 60,
+            r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=151,
+                  LD_PRELOAD=args.shim, SAVE_E2E_DLMOPEN_STALL_MS=2000,
+                  SAVE_E2E_DLMOPEN_STALL_MARK=mark),
+            extra=('--sram-mode', 'noload-save', '--session', str(second)))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, mark.exists(), 'no load of the second console held')
+    for srm in (r.srm, r.saves / 'second.srm'):
+        check(failures, srm.is_file() and srm.read_bytes() == pattern(151),
+              'save not written to %s' % srm)
+    return r, failures
+
+
+def lane_find_sibling_core(args, n):
+    """The only save, in another core's folder of this system with a
+    record of this content: copied to the expected path before the
+    first frame, the source untouched."""
+    r = Run(args.run_dir, 'find_sibling_core-%d' % n)
+    content = pattern(121, 4096)
+    r.content.write_bytes(content)
+    cores, info = r.dir / 'cores', r.dir / 'info'
+    cores.mkdir()
+    info.mkdir()
+    # An info file is named by core file id: save_e2e_core is save_e2e.
+    shutil.copy(args.core, cores / args.core.name)
+    (cores / ('other_core_libretro' + args.core.suffix)).write_bytes(b'')
+    for name, core in (('save_e2e', 'save_e2e'),
+                       ('other_core_libretro', 'Other Core')):
+        (info / (name + '.info')).write_text(
+            'corename = "%s"\nsystemname = "Save Test"\n' % core)
+    src = r.saves / 'Other Core' / 'game.srm'
+    src.parent.mkdir()
+    src.write_bytes(pattern(122))
+    rec = r.saves / 'backups' / 'records' / 'Other Core' / 'game.srm.json'
+    rec.parent.mkdir(parents=True)
+    rec.write_text(json.dumps({
+        'version': 1, 'save': str(src),
+        'content': {'crc32': '%08x' % zlib.crc32(content),
+                    'path': str(r.content), 'size': len(content)},
+        'core': {'name': 'other_core', 'version': '1',
+                 'system': 'Save Test'}}))
+    mtime = src.stat().st_mtime_ns
+    expected, first = r.saves / 'save_e2e' / 'game.srm', r.dir / 'first-run'
+    port = free_port()
+    cfg = r.config(libretro_directory=cores, libretro_info_path=info,
+                   sort_savefiles_enable='true', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Held frames count toward --max-frames, however long the copy takes:
+    # the run ends at the first frame instead
+    r.start(args, cfg, 1000000000, r.env(SAVE_E2E_IN_MEMORY=1,
+                                         SAVE_E2E_FIRST_RUN=first))
+    cmds = Commands(r, port)
+    failures = []
+    check(failures, r.wait_for(first, 60), 'the core did not run within 60 s')
+    check(failures, cmds.ready(), 'commands never read')
+    rc = cmds.quit()
+    log = log_text(r)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, expected.exists()
+          and expected.read_bytes() == pattern(122),
+          'expected %s' % ('differs' if expected.exists() else 'missing'))
+    check(failures, src.read_bytes() == pattern(122)
+          and src.stat().st_mtime_ns == mtime, 'the source changed')
+    check(failures, first.exists() and first.read_bytes() == pattern(122),
+          'the first frame ran without the copy')
+    check(failures, log.count('(copied)') == 1,
+          '%d "(copied)" lines' % log.count('(copied)'))
+    return r, failures
+
+
+def archive_member_name_kept(args, n, name, others, add):
+    """Sorted by content, a member saved under its archive's folder's
+    name, until @add puts a file beside the archive that makes its name
+    keep the folder inside: the save is copied to that folder's before
+    the first frame, the old one untouched. @others: archives there."""
+    r = Run(args.run_dir, '%s-%d' % (name, n))
+    failures = []
+    roms = r.dir / 'roms'
+    roms.mkdir()
+    r.content.unlink()
+
+    def archive(path, member):
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as z:
+            z.writestr(member, bytes(16))
+
+    archive(roms / 'pack.zip', 'Disks/game.bin')
+    for i in range(others):
+        archive(roms / ('other%02d.zip' % i), 'thing%02d.bin' % i)
+    r.content = '%s#Disks/game.bin' % (roms / 'pack.zip')
+    old, new = r.saves / 'roms' / 'game.srm', r.saves / 'Disks' / 'game.srm'
+    cfg = r.config(sort_savefiles_by_content_enable='true')
+    r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=131))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, old.is_file() and old.read_bytes() == pattern(131)
+          and not new.exists(), 'save not written to %s' % old)
+    add(roms, archive)
+    port, first = free_port(), r.dir / 'first-run'
+    cfg = r.config(sort_savefiles_by_content_enable='true',
+                   network_cmd_enable='true', network_cmd_port=str(port))
+    r.start(args, cfg, 1000000000, r.env(SAVE_E2E_FIRST_RUN=first))
+    cmds = Commands(r, port)
+    check(failures, r.wait_for(first, 60), 'the core did not run within 60 s')
+    check(failures, cmds.ready(), 'commands never read')
+    rc = cmds.quit()
+    log = log_text(r)
+    check(failures, rc == 0, 'then retroarch exit %s' % rc)
+    check(failures, first.exists() and first.read_bytes() == pattern(131),
+          'the first frame ran without the save')
+    check(failures, new.is_file() and new.read_bytes() == pattern(131),
+          '%s %s' % (new, 'differs' if new.exists() else 'missing'))
+    check(failures, old.is_file() and old.read_bytes() == pattern(131),
+          '%s changed' % old)
+    check(failures, log.count('(copied)') == 1,
+          '%d "(copied)" lines' % log.count('(copied)'))
+    return r, failures
+
+
+def lane_find_archive_member_cap(args, n):
+    """The 33rd archive: more than are listed."""
+    return archive_member_name_kept(
+        args, n, 'find_archive_member_cap', 31,
+        lambda roms, archive: archive(roms / 'more.zip', 'more.bin'))
+
+
+def lane_find_archive_member_loose(args, n):
+    """A loose game of the member's name."""
+    return archive_member_name_kept(
+        args, n, 'find_archive_member_loose', 0,
+        lambda roms, archive: (roms / 'game.bin').write_bytes(b'x'))
+
+
 LANES = {
     'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'auto_load_ignored': lane_auto_load_ignored,
@@ -2379,12 +2607,32 @@ LANES = {
     'unload_override_kept': lane_unload_override_kept,
     'unload_override_after_held': lane_unload_override_after_held,
     'unload_bypass_after_held': lane_unload_bypass_after_held,
+    'find_hold_main_loop': lane_find_hold_main_loop,
+    'find_hold_max_frames': lane_find_hold_max_frames,
+    'session_max_frames': lane_session_max_frames,
+    'find_sibling_core': lane_find_sibling_core,
+    'find_archive_member_cap': lane_find_archive_member_cap,
+    'find_archive_member_loose': lane_find_archive_member_loose,
 }
 HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'unload_after_held_state', 'load_after_held_state',
               'quit_during_unload', 'quit_during_unload_override',
               'unload_override_after_held', 'unload_bypass_after_held',
-              'recovery_announced_after_write')
+              'recovery_announced_after_write', 'find_hold_main_loop',
+              'find_hold_max_frames', 'session_max_frames')
+# Lanes a build without threads cannot pass: most wait for the interval
+# autosave, which only a build with threads has.
+THREAD_LANES = {'find_hold_main_loop', 'find_hold_max_frames',
+                'session_max_frames',
+                'archive_member_old_folder_item', 'archive_member_same_name',
+                'archive_member_same_name_7z', 'archive_member_climbs',
+                'auto_load_ignored', 'late_core_autosaved',
+                'load_after_held_state', 'owed_copy_fails_then_kill',
+                'quit_after_held_state', 'quit_during_unload',
+                'quit_during_unload_override', 'relative_default_config',
+                'relative_paths', 'symlink_save_kept',
+                'unload_after_held_state', 'unload_bypass_after_held',
+                'unload_override_after_held'}
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
@@ -2395,6 +2643,17 @@ POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
                'folder_off_unchanged', 'folder_off_session',
                'relative_default_config',
                'archive_member_same_name_7z'} | set(HELD_LANES)
+
+
+def has_threads(args):
+    """The binary's --features lists threads only when built with them."""
+    r = Run(args.run_dir, 'features')
+    out = subprocess.run([str(args.retroarch), '--features'], cwd=r.dir,
+                         env=r.env(), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         timeout=60).stdout.decode(errors='replace')
+    shutil.rmtree(r.dir)
+    return 'Threading support: yes' in out
 
 
 def main():
@@ -2428,6 +2687,10 @@ def main():
     for f in need:
         if not f.exists():
             p.error('%s not found' % f)
+    if THREAD_LANES & set(lanes) and not has_threads(args):
+        for lane in sorted(THREAD_LANES & set(lanes)):
+            print('SKIP %s: %s has no threads' % (lane, args.retroarch))
+        lanes = [l for l in lanes if l not in THREAD_LANES]
     bad = 0
     for lane in lanes:
         for n in range(args.runs):
