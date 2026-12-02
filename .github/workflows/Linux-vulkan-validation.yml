@@ -389,12 +389,14 @@ jobs:
           # display's mode (HDR10 beside scRGB, scRGB beside HDR10, SDR
           # where its display is Off, HDR10 there with Video > HDR Off),
           # and encoded, straight in or a preset's through its own HDR
-          # pass, at the paper white of the monitor it is on.
+          # pass, at the paper white of the monitor it is on. A change of
+          # HDR mode the main window's swapchain serves as made restarts
+          # and remakes nothing.
           # Any validation error, or an HDR pass a case should not take,
           # fails it.
           make -C samples/cores/video_views
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-          RA_E2E_XVFB=1 RA_E2E_HDR=1 RA_E2E_ONLY='^(3ds-top-bottom|3ds-anaglyph|hdr-preset-3ds|hdr-emit-preset|crop-threaded-menu|hdr-preset-menu-sbs|hdr-menu-brightness|hdr-menu-brightness-threaded|hdr-window-ds|hdr-preset-window-ds|hdr-emit-preset-window|hdr-window-drop|hdr-window-hdr|hdr-window-scrgb-fallback|hdr-window-own-brightness|hdr-window-own-brightness-threaded|hdr-preset-window-own-brightness|hdr-window-scrgb-main-hdr10|hdr-preset-window-scrgb-main-hdr10|hdr-window-hdr10-on-scrgb|hdr-window-display-off|hdr-window-display-hdr10|hdr-window-sdr-main|hdr-preset-window-sdr-main)$' \
+          RA_E2E_XVFB=1 RA_E2E_HDR=1 RA_E2E_ONLY='^(3ds-top-bottom|3ds-anaglyph|hdr-preset-3ds|hdr-emit-preset|crop-threaded-menu|hdr-preset-menu-sbs|hdr-menu-brightness|hdr-menu-brightness-threaded|hdr-window-ds|hdr-preset-window-ds|hdr-emit-preset-window|hdr-window-drop|hdr-window-hdr|hdr-window-scrgb-fallback|hdr-window-own-brightness|hdr-window-own-brightness-threaded|hdr-preset-window-own-brightness|hdr-window-scrgb-main-hdr10|hdr-preset-window-scrgb-main-hdr10|hdr-window-hdr10-on-scrgb|hdr-window-display-off|hdr-window-display-hdr10|hdr-window-sdr-main|hdr-preset-window-sdr-main|hdr-mode-kept|hdr-mode-kept-threaded)$' \
             python3 samples/cores/video_views/e2e/run.py ./retroarch \
             "$RUNNER_TEMP/views-e2e-hdr" vulkan
 

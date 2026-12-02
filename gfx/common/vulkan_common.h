@@ -598,6 +598,8 @@ typedef struct gfx_ctx_vulkan_data
    PFN_vkSetHdrMetadataEXT set_hdr_metadata;
    /* The HDR fallback last warned of, (asked << 2) | made; 0 for none. */
    uint8_t hdr_fallback_warned;
+   /* vulkan_hdr_surface_serves() of the swapchain; 0 for none known. */
+   uint8_t hdr_serves;
 #endif
 } gfx_ctx_vulkan_data_t;
 
@@ -928,6 +930,11 @@ void vulkan_debug_mark_memory(VkDevice device, VkDeviceMemory memory);
 
 #ifdef VULKAN_HDR_SWAPCHAIN
 bool vulkan_is_hdr10_format(VkFormat format);
+
+/* Warns once per driver init or change of outcome that the main
+ * surface makes HDR mode @asked as @made */
+void vulkan_hdr_fallback_warn(gfx_ctx_vulkan_data_t *vk,
+      unsigned asked, unsigned made);
 
 /* @vk's device's vkSetHdrMetadataEXT where it may be called, else NULL:
  * for any of its swapchains, each sending it only in HDR10 */

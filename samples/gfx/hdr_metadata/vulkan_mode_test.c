@@ -155,6 +155,25 @@ static bool set_resize(void *data, unsigned dims)
    return true;
 }
 
+/* What the context keeps beside the swapchain: the modes asked that it
+ * serves as made; and each fallback the driver warns of */
+typedef struct
+{
+   unsigned hdr_serves;
+} gfx_ctx_vulkan_data_t;
+static gfx_ctx_vulkan_data_t test_ctx_data;
+#define VULKAN_CTX_DATA_FROM_CONTEXT(context) (&test_ctx_data)
+static unsigned warns, warned_asked, warned_made;
+
+static void vulkan_hdr_fallback_warn(gfx_ctx_vulkan_data_t *data,
+      unsigned asked, unsigned made)
+{
+   (void)data;
+   warns++;
+   warned_asked = asked;
+   warned_made  = made;
+}
+
 #include "vulkan_mode.inc"
 
 static const test_ctx_driver_t ctx_driver = { set_resize };
@@ -174,6 +193,8 @@ static void begin(const char *name)
    memset(&ctx, 0, sizeof(ctx));
    memset(&vk, 0, sizeof(vk));
    memset(&info, 0, sizeof(info));
+   memset(&test_ctx_data, 0, sizeof(test_ctx_data));
+   warns = warned_asked = warned_made  = 0;
    ctx.swapchain_format                = VK_FORMAT_B8G8R8A8_UNORM;
    vk.context                          = &ctx;
    vk.ctx_driver                       = &ctx_driver;
@@ -245,6 +266,28 @@ static void test_mode_change_rebuilds(void)
    ok();
 }
 
+/* A mode the swapchain serves as made, as HDR10 is on a surface that
+ * lists scRGB only, makes nothing again; its fallback is warned of
+ * then. Off, which it does not serve, makes the swapchain again. */
+static void test_served_mode_kept(void)
+{
+   begin("test_served_mode_kept");
+   ctx.flags           = VK_CTX_FLAG_HDR_SUPPORT | VK_CTX_FLAG_HDR_ENABLE
+      | VK_CTX_FLAG_HDR_SCRGB;
+   test_ctx_data.hdr_serves = 0x6;
+   info.hdr_mode       = 1;
+   vk.hdr_mode_asked   = 2;
+   apply(2);
+   CHECK(!invalid_seen && resizes == 0);
+   CHECK(vk.hdr_mode_asked == 1);
+   CHECK(warns == 1 && warned_asked == 1 && warned_made == 2);
+   info.hdr_mode       = 0;
+   apply(2);
+   CHECK(invalid_seen && resizes == 1);
+   CHECK(warns == 1);
+   ok();
+}
+
 /* A context whose set_resize makes no swapchain is asked once. */
 static void test_rebuild_asked_once(void)
 {
@@ -312,6 +355,7 @@ int main(void)
    test_resize_never_enables_hdr();
    test_mode_change_rebuilds();
    test_rebuild_asked_once();
+   test_served_mode_kept();
    test_stock_chain_takes_scrgb();
    test_stock_chain_takes_hdr10();
    test_stock_chain_sdr();

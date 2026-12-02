@@ -1123,6 +1123,85 @@ static void lane_hdr_no_hdr_path(void)
    hdr_lane_end();
 }
 
+/* A mode the main window's swapchain would be made in again, as HDR10
+ * and scRGB are on a surface that lists scRGB only, is taken without a
+ * restart, from Video > HDR or a display's page; another restarts once,
+ * and so does any change once an init has forgotten what was made */
+static void lane_hdr_mode_kept(void)
+{
+   settings_t *settings = config_get_ptr();
+#ifdef HAVE_VIDEO_WINDOWS
+   video_window_display_t displays[2];
+   rarch_setting_t *s = menu_setting_find_enum(
+         MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE);
+   unsigned before;
+#endif
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 1;
+   hdr_restart();
+   /* An scRGB swapchain on a surface that lists scRGB only */
+   video_driver_set_hdr_main_serves(0x6);
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 2) == 0,
+         "scRGB, which the swapchain is in, must not restart video");
+   CHECK(video_driver_hdr_main()->mode == 2,
+         "the driver must be given scRGB, got %u",
+         video_driver_hdr_main()->mode);
+   CHECK(!video_driver_hdr_main_update(),
+         "a mode taken must not ask again");
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 1) == 0,
+         "HDR10, made in the same scRGB, must not restart video");
+   CHECK(video_driver_hdr_main()->mode == 1,
+         "the driver must be given HDR10, got %u",
+         video_driver_hdr_main()->mode);
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 0) == 1,
+         "Off, made in SDR, must restart video once");
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 1) == 1,
+         "after an init that said nothing a mode must restart video once");
+
+#ifdef HAVE_VIDEO_WINDOWS
+   CHECK(s != NULL, "fixture: a display page's HDR Mode is not a setting");
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 0);
+   video_driver_set_hdr_main_serves(0x6);
+   menu_setting_video_hdr_display_open("Built-in Screen");
+   CHECK(hdr_row(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, 2) == 0,
+         "scRGB, which a display's Default follows, must not restart"
+         " video");
+   if (s)
+   {
+      before = inits;
+      /* From Default: HDR10, scRGB, HDR10, Default again */
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      CHECK(inits == before && video_driver_hdr_main()->mode == 1,
+            "a display's HDR10, made in the same scRGB, must not"
+            " restart video: %u inits, mode %u", inits - before,
+            video_driver_hdr_main()->mode);
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      CHECK(inits == before && video_driver_hdr_main()->mode == 2,
+            "a display's scRGB, which the swapchain is in, must not"
+            " restart video: %u inits, mode %u", inits - before,
+            video_driver_hdr_main()->mode);
+      menu_action_handle_setting(s, 0, MENU_ACTION_LEFT, false);
+      menu_action_handle_setting(s, 0, MENU_ACTION_LEFT, false);
+      CHECK(inits == before && video_driver_hdr_main()->mode == 2,
+            "a display's Default, Video > HDR's scRGB, must not restart"
+            " video: %u inits, mode %u", inits - before,
+            video_driver_hdr_main()->mode);
+      /* HDR10, scRGB, Off */
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+      CHECK(inits - before == 1 && video_driver_hdr_main()->mode == 0,
+            "a display's Off must restart video once: %u inits, mode %u",
+            inits - before, video_driver_hdr_main()->mode);
+   }
+   menu_setting_video_hdr_display_open(NULL);
+#endif
+   hdr_lane_end();
+}
+
 static void lane_input_restart_scope(void)
 {
    rarch_setting_t *s = menu_setting_find_enum(
@@ -1897,6 +1976,7 @@ int main(int argc, char *argv[])
 #endif
    lane_hdr_latch_capability();
    lane_hdr_no_hdr_path();
+   lane_hdr_mode_kept();
    lane_input_restart_scope();
    lane_font_fallback();
    lane_minimum_audio_latency();
