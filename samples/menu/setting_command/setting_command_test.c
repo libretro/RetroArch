@@ -1399,10 +1399,12 @@ static void lane_hdr_outcome_rows(void)
 
    video_driver_set_hdr_window_outcome(1,
          video_hdr_outcome_on(T(1, 1, 1, 2, NONE), 0));
-   hdr_list_shows(&list, row2, "a window on no listed display", "");
+   hdr_list_shows(&list, row2, "a window on no listed display",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE));
 
    video_driver_set_hdr_main_outcome(0);
-   hdr_list_shows(&list, row1, "a main window reporting nothing", "");
+   hdr_list_shows(&list, row1, "a main window reporting nothing",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE));
 
    /* The ask is the display's own page's */
    slot = video_driver_hdr_display_slot(settings, "DP-2", displays, 2,
