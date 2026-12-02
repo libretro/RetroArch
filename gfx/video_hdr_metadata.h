@@ -78,4 +78,74 @@ static INLINE bool video_hdr_metadata_query(unsigned cmd, void *data,
    return true;
 }
 
+/* Why an output's HDR differs from what was asked */
+enum video_hdr_reason
+{
+   VIDEO_HDR_REASON_NONE = 0,
+   /* The asked mode is not offered; the other HDR mode is */
+   VIDEO_HDR_REASON_NOT_AVAILABLE,
+   /* The display or OS has HDR off */
+   VIDEO_HDR_REASON_DISPLAY_SDR,
+   /* This path cannot do HDR */
+   VIDEO_HDR_REASON_NOT_SUPPORTED
+};
+
+/* An output's HDR outcome, 0 for none reported: the set bit, the mode
+ * made, the mode asked, the display ordinal (screen windows; 0 none),
+ * then for each ask (0 Off, 1 HDR10, 2 scRGB) the mode it makes and a
+ * video_hdr_reason. Bits 0-20, so a positive int. */
+#define VIDEO_HDR_OUTCOME_SET            1u
+#define VIDEO_HDR_OUTCOME_MADE(w)        (((w) >> 1) & 3u)
+#define VIDEO_HDR_OUTCOME_ASKED(w)       (((w) >> 3) & 3u)
+#define VIDEO_HDR_OUTCOME_ORDINAL(w)     (((w) >> 5) & 15u)
+#define VIDEO_HDR_OUTCOME_MODE(w, ask)   (((w) >> (9 + 4 * (ask))) & 3u)
+#define VIDEO_HDR_OUTCOME_REASON(w, ask) (((w) >> (11 + 4 * (ask))) & 3u)
+
+/* SET, @made, @asked; ask 0 makes SDR with no reason; ask a (1, 2)
+ * makes 0 with @why when @why is not NONE, else @hdr10_makes /
+ * @scrgb_makes with NONE when that is a, NOT_AVAILABLE when it is the
+ * other HDR mode, NOT_SUPPORTED when 0 */
+static INLINE unsigned video_hdr_outcome_table(unsigned made,
+      unsigned asked, unsigned hdr10_makes, unsigned scrgb_makes,
+      unsigned why)
+{
+   unsigned a;
+   unsigned word = VIDEO_HDR_OUTCOME_SET | ((made & 3u) << 1)
+      | ((asked & 3u) << 3);
+   for (a = 1; a <= 2; a++)
+   {
+      unsigned makes  = (a == 1 ? hdr10_makes : scrgb_makes) & 3u;
+      unsigned reason = why & 3u;
+      if (reason != VIDEO_HDR_REASON_NONE)
+         makes = 0;
+      else if (makes != a)
+         reason = makes ? VIDEO_HDR_REASON_NOT_AVAILABLE
+            : VIDEO_HDR_REASON_NOT_SUPPORTED;
+      word |= (makes << (9 + 4 * a)) | (reason << (11 + 4 * a));
+   }
+   return word;
+}
+
+/* The reason no ask got HDR: NONE where @hdr_ok, DISPLAY_SDR where
+ * @display_state (a video_hdr_display_state) is SDR, else
+ * NOT_SUPPORTED */
+static INLINE unsigned video_hdr_outcome_why(bool hdr_ok,
+      unsigned display_state)
+{
+   if (hdr_ok)
+      return VIDEO_HDR_REASON_NONE;
+   if (display_state == VIDEO_HDR_DISPLAY_SDR)
+      return VIDEO_HDR_REASON_DISPLAY_SDR;
+   return VIDEO_HDR_REASON_NOT_SUPPORTED;
+}
+
+/* @word with @ordinal (0..15, else 0) in bits 5-8; 0 stays 0 */
+static INLINE unsigned video_hdr_outcome_on(unsigned word,
+      unsigned ordinal)
+{
+   if (!word)
+      return 0;
+   return (word & ~(15u << 5)) | ((ordinal <= 15 ? ordinal : 0) << 5);
+}
+
 #endif

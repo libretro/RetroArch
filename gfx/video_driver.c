@@ -83,6 +83,13 @@ static retro_atomic_int_t video_window_hdr_seen;
  * video_driver_hdr_main_update() */
 static retro_atomic_int_t video_hdr_main_serves;
 
+/* Written by the driver (the video thread when threaded), and cleared
+ * at driver init and deinit; read by the menu */
+static retro_atomic_int_t video_hdr_main_outcome;
+static retro_atomic_int_t video_hdr_window_outcome[RETRO_VIDEO_VIEWS_MAX];
+/* Written by video_driver_hdr_main_adopt(), read by the menu */
+static retro_atomic_int_t video_hdr_main_held;
+
 /* App thread: what the HDR values were last resolved from, so a frame
  * where none of it moved builds no display keys and compares no slot
  * names */
@@ -2648,6 +2655,44 @@ static unsigned video_driver_hdr_main_follow(void)
    return state;
 }
 
+static void video_driver_hdr_outcomes_clear(void)
+{
+   unsigned i;
+   retro_atomic_store_release_int(&video_hdr_main_outcome, 0);
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      retro_atomic_store_release_int(&video_hdr_window_outcome[i], 0);
+}
+
+void video_driver_set_hdr_main_outcome(unsigned word)
+{
+   retro_atomic_store_release_int(&video_hdr_main_outcome, (int)word);
+}
+
+unsigned video_driver_hdr_main_outcome(void)
+{
+   return (unsigned)retro_atomic_load_acquire_int(&video_hdr_main_outcome);
+}
+
+void video_driver_set_hdr_window_outcome(unsigned window, unsigned word)
+{
+   if (window && window < RETRO_VIDEO_VIEWS_MAX)
+      retro_atomic_store_release_int(&video_hdr_window_outcome[window],
+            (int)word);
+}
+
+unsigned video_driver_hdr_window_outcome(unsigned window)
+{
+   if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
+      return 0;
+   return (unsigned)retro_atomic_load_acquire_int(
+         &video_hdr_window_outcome[window]);
+}
+
+bool video_driver_hdr_main_held(void)
+{
+   return retro_atomic_load_acquire_int(&video_hdr_main_held) != 0;
+}
+
 void video_driver_hdr_main_adopt(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -2659,6 +2704,8 @@ void video_driver_hdr_main_adopt(void)
    video_st->hdr_main_held =
          video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010
       || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
+   retro_atomic_store_release_int(&video_hdr_main_held,
+         video_st->hdr_main_held ? 1 : 0);
    video_st->hdr_main_set  = true;
    video_hdr_poll.valid    = false;
    video_hdr_poll.pending  = false;
@@ -4732,6 +4779,7 @@ void video_driver_free_internal(void)
    }
    video_driver_set_hdr_output_mode(0);
    video_driver_set_hdr_main_serves(0);
+   video_driver_hdr_outcomes_clear();
    retro_atomic_store_release_int(&video_hdr_source_10bpc, 0);
 
    /* The handle dies with the instance that owns it, but
@@ -10295,6 +10343,7 @@ static bool video_driver_android_gl_fallback(
     * over. */
    input_driver_video_init_begin();
    video_driver_set_hdr_main_serves(0);
+   video_driver_hdr_outcomes_clear();
    retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    return true;
 }
@@ -10328,6 +10377,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
    video_driver_set_window_hdr_seen(false);
    video_driver_set_hdr_main_serves(0);
+   video_driver_hdr_outcomes_clear();
    retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    video_driver_hdr_main_adopt();
    video_st->movie_refused = false;
