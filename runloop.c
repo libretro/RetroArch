@@ -140,6 +140,7 @@ bool android_get_vfs_authorized_locations(
 #include "runtime_file.h"
 #include "runloop.h"
 #include "core_instance.h"
+#include "core_session.h"
 #include "calendar_time.h"
 #include "camera/camera_driver.h"
 #include "location_driver.h"
@@ -3462,6 +3463,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
       case RETRO_ENVIRONMENT_SET_HW_RENDER | RETRO_ENVIRONMENT_EXPERIMENTAL:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* closed from the session's poll, not inside the core's call */
+         if (core_session_pending())
+         {
+            core_session_refuse_hw_render();
+            return false;
+         }
+#endif
       {
          settings_t *settings                 = config_get_ptr();
          struct retro_hw_render_callback *cb  =
@@ -3562,6 +3571,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         if (core_session_pending())
+            return false;
+#endif
 #ifdef HAVE_THREADS
       {
          recording_state_t *rec_st   = recording_state_get_ptr();
@@ -4252,6 +4265,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         if (core_session_pending())
+            return false;
+#endif
       {
          video_driver_state_t *video_st = video_state_get_ptr();
          struct retro_framebuffer *fb   = (struct retro_framebuffer*)data;
@@ -4594,6 +4611,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          break;
 
       case RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         if (core_session_pending())
+            return false;
+#endif
       {
          struct retro_fastforwarding_override *fastforwarding_override =
                (struct retro_fastforwarding_override *)data;
@@ -10931,6 +10952,9 @@ int runloop_iterate(void)
 #ifdef HAVE_NETWORKING
       want_runahead                     = want_runahead && !netplay_is_enabled;
 #endif
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      want_runahead                     = want_runahead && !core_session_pending();
+#endif
 
       /* GET_VARIABLE consumes the update. Until then, history is dropped
        * each frame and Preemptive Frames cannot build a replay window. */
@@ -11615,6 +11639,7 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
       if (want_runahead)
          want_runahead               = !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
 #endif
+      want_runahead                  = want_runahead && !core_session_pending();
    }
 #endif
 
@@ -11656,6 +11681,7 @@ bool core_reset_cheat(void)
       if (want_runahead)
          want_runahead               = !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
 #endif
+      want_runahead                  = want_runahead && !core_session_pending();
    }
 #endif
 

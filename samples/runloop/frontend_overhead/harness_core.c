@@ -32,7 +32,10 @@ static retro_input_state_t         state_cb;
 static retro_environment_t         environ_cb;
 static uint16_t frame[W * H];
 static int16_t  audio[AUDIO_FRAMES * 2];
-static unsigned runs;
+/* retro_run's count, read through dlsym in each console's image */
+unsigned harness_runs;
+/* HARNESS_CORE_SESSION: the path retro_load_game was given */
+char harness_game_path[256];
 
 /* Logged first by each entry point in instance mode. */
 #define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
@@ -247,7 +250,7 @@ void harness_core_input_measure(unsigned queries, unsigned ports)
 
 /* The runs so far, and the runs in which pad 1's B changed since the
  * last harness_core_input_measure(). */
-long harness_core_runs(void) { return (long)runs; }
+long harness_core_runs(void) { return (long)harness_runs; }
 void harness_core_input_edges(long *press_run, long *release_run)
 {
    *press_run   = in_press_run;
@@ -296,9 +299,21 @@ void retro_set_environment(retro_environment_t cb)
    static const struct retro_controller_info ports[] = {
       { pads, 1 }, { pads, 1 }, { NULL, 0 }
    };
+   /* a session console's port count is its controller info's */
+   static const struct retro_controller_info session_ports[] = {
+      { pads, 1 }, { NULL, 0 }
+   };
    bool no_content = true;
+   bool session    = getenv("HARNESS_CORE_SESSION") != NULL;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
    environ_cb = cb;
+   if (getenv("HARNESS_CORE_INSTANCE") || session)
+   {
+      struct retro_log_callback log;
+      if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+         entry_log = log.log;
+      log_entry(HARNESS_ENTRY_set_environment);
+   }
    if (getenv("HARNESS_CORE_INSTANCE"))
    {
       /* update-display is called only for a core with options */
@@ -307,18 +322,25 @@ void retro_set_environment(retro_environment_t cb)
          { NULL, NULL }
       };
       struct retro_core_options_update_display_callback update_display;
-      struct retro_log_callback log;
-      if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
-         entry_log = log.log;
-      log_entry(HARNESS_ENTRY_set_environment);
       update_display.callback = entry_options_update_display;
       cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars);
       cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
             &update_display);
    }
+   if (session)
+   {
+      /* "bin" in memory though the core wants paths: each console's
+       * ROM takes it as console 0's does */
+      static const struct retro_system_content_info_override bin[] = {
+         { "bin", false, false },
+         { NULL, false, false }
+      };
+      cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, (void*)bin);
+   }
    cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_content);
-   cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
+   cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,
+         (void*)(session ? session_ports : ports));
 }
 void retro_set_video_refresh(retro_video_refresh_t cb)
 {
@@ -406,6 +428,7 @@ void retro_get_system_info(struct retro_system_info *info)
    info->library_name     = "frontend_overhead_harness";
    info->library_version  = "1";
    info->valid_extensions = "";
+   info->need_fullpath    = getenv("HARNESS_CORE_SESSION") != NULL;
 }
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
@@ -449,8 +472,8 @@ void retro_run(void)
    log_entry(HARNESS_ENTRY_run);
    /* One pixel changes per frame so nothing upstream can treat the
     * frame as a duplicate. */
-   frame[runs % (W * H)] ^= 0xffff;
-   runs++;
+   frame[harness_runs % (W * H)] ^= 0xffff;
+   harness_runs++;
    frame_number++;
    in_run = 1;
    if (trace_mode)
@@ -514,9 +537,9 @@ void retro_run(void)
       }
       /* pad 1's B (the first query): the run its edges arrive in */
       if (acc && !in_b_last && in_press_run < 0)
-         in_press_run = (long)runs;
+         in_press_run = (long)harness_runs;
       if (!acc && in_b_last && in_release_run < 0)
-         in_release_run = (long)runs;
+         in_release_run = (long)harness_runs;
       in_b_last = acc != 0;
       /* the way a core reads a pad: button by button, port by port */
       for (q = 1; q < in_queries; q++)
@@ -581,7 +604,18 @@ void   harness_core_describe(void);
 bool   retro_load_game(const struct retro_game_info *game)
 {
    log_entry(HARNESS_ENTRY_load_game);
-   (void)game;
+   if (getenv("HARNESS_CORE_SESSION"))
+   {
+      const char *base;
+      if (!game || !game->path)
+         return false;
+      strncpy(harness_game_path, game->path, sizeof(harness_game_path) - 1);
+      base = game->path + strlen(game->path);
+      while (base > game->path && base[-1] != '/' && base[-1] != '\\')
+         base--;
+      if (!strcmp(base, "fail.bin"))
+         return false;
+   }
    harness_core_describe();
    if (entry_log)
    {
@@ -641,7 +675,7 @@ size_t retro_serialize_size(void)
 bool   retro_serialize(void *d, size_t n)
 {
    log_entry(HARNESS_ENTRY_serialize);
-   if (no_states || n < state_size() || (must_initialize && !runs))
+   if (no_states || n < state_size() || (must_initialize && !harness_runs))
       return false;
    memcpy(d, frame, sizeof(frame));
    memcpy((uint8_t*)d + sizeof(frame), &frame_number, sizeof(frame_number));
@@ -650,7 +684,7 @@ bool   retro_serialize(void *d, size_t n)
 bool   retro_unserialize(const void *d, size_t n)
 {
    log_entry(HARNESS_ENTRY_unserialize);
-   if (no_states || n < state_size() || (must_initialize && !runs) || refuse_states)
+   if (no_states || n < state_size() || (must_initialize && !harness_runs) || refuse_states)
       return false;
    memcpy(frame, d, sizeof(frame));
    memcpy(&frame_number, (const uint8_t*)d + sizeof(frame), sizeof(frame_number));

@@ -47,6 +47,7 @@
 #include "content.h"
 #include "core.h"
 #include "core_instance.h"
+#include "core_session.h"
 #include "dynamic.h"
 #include "driver.h"
 #include "audio/audio_driver.h"
@@ -2559,6 +2560,10 @@ bool preempt_init(void *data)
          || !run_ahead_frames
          || !(runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED))
       return false;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (core_session_pending())
+      return false;
+#endif
 
    /* Check if supported - same requirements as runahead */
    if (!core_info_current_supports_runahead())

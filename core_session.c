@@ -16,8 +16,78 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <compat/strl.h>
+
 #include "core_session.h"
 #include "gfx/video_driver.h"
+#ifdef HAVE_NETWORKING
+#include "network/netplay/netplay.h"
+#endif
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+#define CORE_SESSION_STARTS
+static char core_session_roms[CORE_SESSION_MAX][PATH_MAX_LENGTH];
+static unsigned core_session_count;
+static bool core_session_hw_render;
+#endif
+
+bool core_session_request(const char *const *roms, unsigned count,
+      bool subsystem, enum msg_hash_enums *refusal)
+{
+#ifdef CORE_SESSION_STARTS
+   unsigned i;
+   if (subsystem)
+      *refusal = MSG_SESSION_SUBSYSTEM;
+   else if (count < 2 || count > CORE_SESSION_MAX)
+      *refusal = MSG_SESSION_ROM_COUNT;
+#ifdef HAVE_NETWORKING
+   else if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      *refusal = MSG_SESSION_NETPLAY;
+#endif
+   else
+   {
+      for (i = 0; i < count; i++)
+         strlcpy(core_session_roms[i], roms[i],
+               sizeof(core_session_roms[i]));
+      core_session_count     = count;
+      core_session_hw_render = false;
+      return true;
+   }
+#else
+   (void)roms;
+   (void)count;
+   (void)subsystem;
+   *refusal = MSG_SESSION_UNSUPPORTED;
+#endif
+   return false;
+}
+
+unsigned core_session_pending(void)
+{
+#ifdef CORE_SESSION_STARTS
+   return core_session_count;
+#else
+   return 0;
+#endif
+}
+
+const char *core_session_rom(unsigned console)
+{
+#ifdef CORE_SESSION_STARTS
+   if (console < core_session_count)
+      return core_session_roms[console];
+#else
+   (void)console;
+#endif
+   return NULL;
+}
+
+void core_session_refuse_hw_render(void)
+{
+#ifdef CORE_SESSION_STARTS
+   core_session_hw_render = true;
+#endif
+}
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 #define CORE_SESSION_ENV_BASE(cmd) ((cmd) & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
