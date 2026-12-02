@@ -28,7 +28,8 @@ def function(source, name):
 
 
 parts = [function(driver, name) for name in
-         ('vulkan_views_retire', 'vulkan_views_make',
+         ('vulkan_views_retire', 'vulkan_window_image_target',
+          'vulkan_views_make',
           'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
           'vulkan_views_fp16_update', 'vulkan_views_chain_target',
           'vulkan_views_hdr_semantics', 'vulkan_hdr_pipelines_make',
@@ -37,6 +38,8 @@ parts = [function(driver, name) for name in
           'vulkan_views_target_stock', 'vulkan_views_target_hdr',
           'vulkan_views_target_stock_hdr',
           'vulkan_views_targets_free', 'vulkan_window_encodes',
+          'vulkan_window_needs_image', 'vulkan_window_ui_direct_ok',
+          'vulkan_window_stock',
           'vulkan_window_output_stale', 'vulkan_window_buffers')]
 for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
              'VV_TARGET_RETIRE'):
@@ -45,6 +48,8 @@ for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
         raise RuntimeError('binding missing: ' + name)
     parts.append(match[0])
 parts.append(function(shared, 'VV_FN(target_ensure)'))
+parts.append(function(shared, 'VV_FN(target_drop)'))
+parts.append(function(driver, 'vulkan_window_image_ensure'))
 parts.append(function(driver, 'vulkan_xr_draw_screen'))
 parts.append(function(driver, 'vulkan_xr_slot_ensure'))
 parts.append(function(driver, 'vulkan_xr_copy_ui'))

@@ -4257,11 +4257,11 @@ static uint8_t vulkan_output_hdr_pair(const VkSurfaceFormatKHR *format)
 }
 #endif
 
-/* The pair a second output is made in: the owner's format in sRGB, so
- * its render pass and the chains' pipelines draw there too; with HDR
- * output, the HDR mode wanted, else the other one, where the surface
- * lists it (HDR10 in the owner's format where both 10-bit ones are),
- * else SDR by the main window's own rule. */
+/* The pair a second output is made in: the HDR mode wanted, else the
+ * other one, where the surface lists it (HDR10 in the owner's format
+ * where both 10-bit ones are); else with SDR output the owner's format
+ * in sRGB, so its render pass and the chains' pipelines draw there too,
+ * and with HDR output SDR by the main window's own rule. */
 static bool vulkan_output_pick(const vulkan_output_t *output,
       const VkSurfaceFormatKHR *formats, uint32_t count,
       VkSurfaceFormatKHR *picked)
@@ -4278,18 +4278,6 @@ static bool vulkan_output_pick(const vulkan_output_t *output,
                                  && formats[0].format == VK_FORMAT_UNDEFINED;
 
    picked->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-   if (!(ctx->flags & VK_CTX_FLAG_HDR_ENABLE))
-   {
-      picked->format = ctx->swapchain_format;
-      if (any)
-         return true;
-      for (i = 0; i < count; i++)
-         if (     formats[i].format     == ctx->swapchain_format
-               && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
-            return true;
-      return false;
-   }
-
 #ifdef VULKAN_HDR_SWAPCHAIN
    mode = vulkan_hdr_surface_mode(output->hdr_mode_wanted,
          (output->hdr_listed & VULKAN_OUTPUT_LISTS_HDR10) != 0,
@@ -4305,6 +4293,18 @@ static bool vulkan_output_pick(const vulkan_output_t *output,
       return true;
    }
 #endif
+
+   if (!(ctx->flags & VK_CTX_FLAG_HDR_ENABLE))
+   {
+      picked->format = ctx->swapchain_format;
+      if (any)
+         return true;
+      for (i = 0; i < count; i++)
+         if (     formats[i].format     == ctx->swapchain_format
+               && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            return true;
+      return false;
+   }
 
    if (output->sdr_10bit)
       for (i = 0; i < count; i++)

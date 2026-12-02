@@ -406,7 +406,8 @@ static void test_main_window_decision(void)
 }
 
 /* A window takes them straight in, in an HDR pair of any format whose
- * stock_rect_hdr is made; an SDR window keeps its FP16 image and copy */
+ * stock_rect_hdr is made, beside an SDR main window too; an SDR window
+ * does not */
 static void test_window_decision(void)
 {
    static const char t[] = "test_window_decision";
@@ -425,21 +426,33 @@ static void test_window_decision(void)
    out.format      = VK_FORMAT_R16G16B16A16_SFLOAT;
    out.color_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
    expect(t, vulkan_window_stock_encodes(&vk, &out, true), "scRGB", 3);
-   vk.context->flags = 0;
-   expect(t, !vulkan_window_stock_encodes(&vk, &out, true),
-         "not without HDR output", 4);
-   /* HDR10 beside a main window in scRGB, with its format's pipeline */
-   vk.context->flags                  = VK_CTX_FLAG_HDR_ENABLE;
+   /* HDR10 beside an SDR main window, with its format's pipeline */
+   vk.context->flags                  = 0;
+   vk.context->swapchain_format       = VK_FORMAT_B8G8R8A8_UNORM;
    vk.views.targets[1].pass           = 41;
    vk.views.targets[1].format         = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
    vk.views.targets[1].stock_rect_hdr = 44;
    out.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
    out.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
    expect(t, vulkan_window_stock_encodes(&vk, &out, true),
-         "HDR10 in its own format", 5);
+         "HDR10 beside an SDR main window", 4);
+   out.format      = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   expect(t, !vulkan_window_stock_encodes(&vk, &out, true),
+         "not SDR beside an SDR main window", 5);
+   /* HDR10 beside a main window in scRGB, with its format's pipeline */
+   vk.context->flags                  = VK_CTX_FLAG_HDR_ENABLE;
+   vk.context->swapchain_format       = VK_FORMAT_R16G16B16A16_SFLOAT;
+   vk.views.targets[1].pass           = 41;
+   vk.views.targets[1].format         = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.views.targets[1].stock_rect_hdr = 44;
+   out.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   expect(t, vulkan_window_stock_encodes(&vk, &out, true),
+         "HDR10 in its own format", 6);
    vk.views.targets[1].stock_rect_hdr = VK_NULL_HANDLE;
    expect(t, !vulkan_window_stock_encodes(&vk, &out, true),
-         "not without its format's stock_rect_hdr", 6);
+         "not without its format's stock_rect_hdr", 7);
    if (failures == before)
       printf("[pass] %s\n", t);
 }

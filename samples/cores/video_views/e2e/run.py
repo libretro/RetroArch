@@ -651,6 +651,61 @@ HDR_CASES = [
      {'monitors': TWO_MONITORS,
       'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_SDR],
       'absent': [WINDOW_NOT_DRAWN, SECOND_OUTPUT_HDR10], 'game': False}),
+    # Video > HDR Off and RA-B's slot HDR10, as on a desk with one HDR
+    # monitor: the main window is SDR, its chains made without HDR, and
+    # screen 2's window on RA-B encodes HDR10. No main points: the main
+    # window is 10-bit SDR.
+    ('hdr-window-display-hdr10', 'ds',
+     dict(RA_B_WINDOW, video_hdr_mode='0', video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='1'), [],
+     {'monitors': TWO_MONITORS, 'game': None, 'composite': None,
+      'log': ['fake-hdr: HDR10 swapchain', SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # HDR10 asked where the main window's surface offers SDR only and the
+    # window's HDR10: the main window falls back to SDR, the window draws
+    # its screen into an image of its own and encodes it in HDR10. No
+    # main points: the main window is then 10-bit SDR.
+    ('hdr-window-sdr-main', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'}, 'game': None,
+      'composite': None,
+      'log': ['fake-hdr: surface 1 lists sdr',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              '[Vulkan] HDR10 not available on this surface, using SDR.',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # The same through the threaded video wrapper.
+    ('hdr-window-sdr-main-threaded', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_threaded': 'true'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'}, 'game': None,
+      'composite': None,
+      'log': ['fake-hdr: surface 1 lists sdr',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              '[Vulkan] HDR10 not available on this surface, using SDR.',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # The same with a preset: its chain draws the window's screen into
+    # an image in the main window's format, which the window's own HDR
+    # pass encodes in HDR10.
+    ('hdr-preset-window-sdr-main', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_shader_enable': 'true'}, [],
+     # run.log, then retroarch.log
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'}, 'game': None,
+      'composite': None,
+      'log': ['fake-hdr: surface 1 lists sdr',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              '[Vulkan] HDR10 not available on this surface, using SDR.',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,

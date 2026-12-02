@@ -997,21 +997,47 @@ static void test_wanted_changes(void)
    all_gone();
 }
 
-/* With SDR output the main window's format in sRGB, whatever is
- * wanted; what the surface lists is still recorded */
-static void test_sdr_owner_keeps_its_format(void)
+/* Beside an SDR main window, the HDR mode wanted where the surface
+ * lists it, with its metadata; SDR wanted, the main window's format in
+ * sRGB; neither that format nor the mode listed, lost */
+static void test_sdr_owner_hdr_window(void)
 {
    vulkan_output_t out;
    reset();
    wanted = 1;
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
    list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
          VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(make(&out));
+   CHECK(out.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(out.color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(made_space == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   CHECK(pass_asked == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(meta_sends == 1);
+   CHECK(meta_swapchain == out.swapchain);
+   CHECK(out.hdr_listed == VULKAN_OUTPUT_LISTS_HDR10);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   reset();
    list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
    CHECK(make(&out));
    CHECK(out.format == VK_FORMAT_B8G8R8A8_UNORM);
    CHECK(out.color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
    CHECK(meta_sends == 0);
    CHECK(out.hdr_listed == VULKAN_OUTPUT_LISTS_HDR10);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   reset();
+   wanted = 1;
+   list_pair(VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(!make(&out));
+   CHECK(out.flags & VK_OUTPUT_FLAG_LOST);
+   CHECK(creates == 0);
+   CHECK(meta_sends == 0);
    CHECK(vulkan_output_retire(&out));
    all_gone();
 }
@@ -1096,6 +1122,7 @@ static void test_owner_hdr_off_again(void)
 
    ctx.flags            &= ~VK_CTX_FLAG_HDR_ENABLE;
    ctx.swapchain_format  = VK_FORMAT_B8G8R8A8_UNORM;
+   out.hdr_mode_wanted   = 0;
    CHECK(vulkan_output_resize(&out, VIDEO_SCALE_PACK(1240, 1080)));
    CHECK(creates == 2);
    CHECK(out.format == VK_FORMAT_B8G8R8A8_UNORM);
@@ -1310,7 +1337,7 @@ int main(void)
    test_wanted_off();
    test_wanted_neither_listed();
    test_wanted_changes();
-   test_sdr_owner_keeps_its_format();
+   test_sdr_owner_hdr_window();
    test_hdr_metadata_device_entry();
    test_surface_loses_hdr();
    test_owner_hdr_off_again();
