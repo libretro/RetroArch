@@ -86,7 +86,7 @@ typedef struct video_screen_shaders
     * kept while its Shader is not File, for the row's Left and Right.
     * "" none. */
    char path[RETRO_VIDEO_SCREENS_MAX][PATH_MAX_LENGTH];
-   video_screen_shaders_slot_t slots[VIDEO_SCREEN_SHADERS_SLOTS];
+   video_screen_shaders_slot_t slot[VIDEO_SCREEN_SHADERS_SLOTS];
    video_screen_shaders_report_t report;
    video_screen_shaders_retired_t *retired;
    char scratch[PATH_MAX_LENGTH];     /* the frame's: a file resolved */
