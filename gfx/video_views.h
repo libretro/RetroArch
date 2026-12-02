@@ -611,25 +611,45 @@ void video_views_blend_xrgb8888(const uint32_t *canvas,
 
 /* Per-view shader chains, the driver's, as video_views_draw.h's
  * pick_chains takes them: one set for the preset, one for the stock
- * shader. count is the views the driver last made room for. A chain
- * that could not be made is remembered, with or without a map, until
- * the preset changes or the chains are made again. */
+ * shader, one for a screen's own file, and a chain per image screen.
+ * count is the views the driver last made room for. A chain that could
+ * not be made is remembered, with or without a map, until the preset
+ * changes or the chains are made again. */
 typedef struct video_views_chains
 {
    void *preset[RETRO_VIDEO_VIEWS_MAX];
    void *stock[RETRO_VIDEO_VIEWS_MAX];
+   void *own[RETRO_VIDEO_VIEWS_MAX];          /* from its screen's file */
+   int own_gen[RETRO_VIDEO_VIEWS_MAX];        /* what own[i] was built from */
+   uint8_t own_slot[RETRO_VIDEO_VIEWS_MAX];
+   void *image[RETRO_VIDEO_SCREENS_MAX];      /* an image screen's chain */
+   /* 0: from the main preset. Not the map's image_gen, a picture's. */
+   int image_gen[RETRO_VIDEO_SCREENS_MAX];
+   uint8_t image_slot[RETRO_VIDEO_SCREENS_MAX];
    unsigned count;
    unsigned stock_nearest;  /* stock[i] samples nearest */
+   /* own[i]'s passes that set no filter sample nearest */
+   unsigned own_nearest;
+   unsigned image_nearest;  /* image[s]'s, built from a file, likewise */
+   /* own[i]'s build for the map's slot and generation failed */
+   unsigned own_failed;
+   unsigned drew_own;       /* views that drew own[i] last frame */
    unsigned drew_preset;    /* views last picked to draw preset[i] */
    bool stock_failed;
    bool preset_failed;
 } video_views_chains_t;
 
-/* Which views pick_chains gave stock chains, bit i view i */
+/* What pick_chains gave: bit i view i, bit s screen s */
 typedef struct video_views_picks
 {
    unsigned stocked;   /* views given stock[i] */
-   unsigned nearest;   /* views drawn stock whose screen samples nearest */
+   unsigned nearest;   /* stock or own views whose screen samples nearest */
+   /* Views whose own chain is not built for the map's slot, generation
+    * and filter, failed ones included */
+   unsigned wanted;
+   unsigned images_wanted;   /* placed image screens likewise */
+   /* Each image screen's chain; NULL: the stock quad */
+   void *image[RETRO_VIDEO_SCREENS_MAX];
 } video_views_picks_t;
 
 /* Whether @map has views past @set's count, which pick_chains can't
