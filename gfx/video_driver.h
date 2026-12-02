@@ -1599,6 +1599,9 @@ typedef struct shader_load_deferred
    void                  *stepper;      /* the passes stepping on the task thread */
    retro_atomic_int_t     busy;         /* a step runs on another thread */
    retro_atomic_int_t     cancel;       /* the next step ends the load   */
+   /* Threaded video, the main load's begin or cancel step sent next:
+    * a screen preset's load has the offers, and the step leaves them. */
+   bool                   offers_away;
    /* The driver's own tasks building the load's passes: a cancel waits
     * for none to be left before its step frees what they build into,
     * and the driver's steps end the load only once none are. */
@@ -1611,6 +1614,10 @@ typedef struct shader_load_deferred
    unsigned               screen_slot;  /* with lent: the slot the result belongs to */
    int                    screen_gen;   /* with lent: the generation it builds */
 } shader_load_deferred_t;
+
+/* shader_load_deferred_t.cancel as the driver's teardown stores it: a
+ * screen preset's cancel step too is sent with a wait. */
+#define SHADER_LOAD_CANCEL_WAIT 2
 
 typedef struct video_driver
 {
@@ -2860,9 +2867,11 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d);
  * load is over and what was listed for it is let go. */
 void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end);
 
-/* Without threaded video, before the main load's begin and after its
- * cancel: take() with @end, or on the main load's next tick while a
- * screen preset's load has work on another thread. */
+/* Before the main load's begin and at its cancel's step: take() with @end,
+ * or on the main load's next tick while a screen preset's load has
+ * work on another thread. Under threaded video the take is the video
+ * thread's, in the step sent next, which leaves the offers to that
+ * load (shader_load_deferred_t.offers_away). */
 void video_driver_shader_deferred_release(shader_load_deferred_t *d);
 
 bool video_driver_set_rotation(unsigned rotation);

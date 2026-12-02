@@ -1566,10 +1566,18 @@ static bool video_thread_handle_packet(
       case CMD_SHADER_LOAD_BEGIN:
          {
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
-            video_driver_shader_deferred_take(d, true);
+            if (!d->lent && !d->offers_away)
+               video_driver_shader_deferred_take(d, true);
             pkt->data.b = thr->driver_data && thr->driver
                && thr->driver->shader_load_begin
                && thr->driver->shader_load_begin(thr->driver_data, d);
+            if (d->lent)
+            {
+               /* posted: the answer is the state this publishes */
+               d->state = pkt->data.b
+                  ? SHADER_LOAD_COMPILING : SHADER_LOAD_FAILED;
+               retro_atomic_store_release_int(&d->busy, 0);
+            }
          }
          video_thread_reply(thr, pkt);
          break;
@@ -1579,12 +1587,24 @@ static bool video_thread_handle_packet(
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
             /* The main thread asked for the load to end: the writes the
              * driver's step reads as that are made here, on its thread. */
-            if (retro_atomic_load_acquire_int(&d->cancel))
+            bool cancel = retro_atomic_load_acquire_int(&d->cancel) != 0;
+            /* a main load's cancel beside a screen preset's load */
+            bool leave  = cancel && d->offers_away;
+            if (cancel && d->lent && d->state != SHADER_LOAD_COMPILING)
+            {
+               /* ended before its cancel: nothing left to end */
+               pkt->data.b = false;
+               retro_atomic_store_release_int(&d->busy, 0);
+               video_thread_reply(thr, pkt);
+               break;
+            }
+            if (cancel)
             {
                d->current_pass = d->total_passes;
                d->state        = SHADER_LOAD_FAILED;
             }
-            video_driver_shader_deferred_take(d, false);
+            if (!leave)
+               video_driver_shader_deferred_take(d, false);
             if (thr->driver_data && thr->driver && thr->driver->shader_load_step)
                pkt->data.b = thr->driver->shader_load_step(thr->driver_data, d);
             else
@@ -1592,7 +1612,7 @@ static bool video_thread_handle_packet(
                d->state   = SHADER_LOAD_FAILED;
                pkt->data.b = false;
             }
-            if (!pkt->data.b)
+            if (!pkt->data.b && !leave)
                video_driver_shader_deferred_take(d, true);
             if (d->state == SHADER_LOAD_DONE)
                video_thread_mapping_prepare(thr);
@@ -5162,7 +5182,30 @@ static bool video_thread_init(thread_video_t *thr,
  * answer.  A step is posted and runs between frames with the load
  * marked busy, so the main thread's tick returns at once and asks
  * again next frame; one it means as a cancel waits, since the caller
- * frees the driver, or starts another load, when it returns. */
+ * frees the driver, or starts another load, when it returns.
+ * A screen preset's load (lent) never waits but at the teardown: its
+ * begin and its steps, the cancel too, are posted. */
+
+/* Posted with the load marked busy; false, busy clear again, when
+ * there was no room: the tick asks on a later frame. */
+static bool video_thread_shader_load_post(thread_video_t *thr,
+      enum thread_cmd type, shader_load_deferred_t *deferred)
+{
+   thread_packet_t *pkt;
+   int head, tail;
+
+   retro_atomic_store_release_int(&deferred->busy, 1);
+   if (!(pkt = video_thread_defer_begin(thr, &head, &tail)))
+   {
+      retro_atomic_store_release_int(&deferred->busy, 0);
+      return false;
+   }
+   pkt->type   = type;
+   pkt->data.v = deferred;
+   video_thread_defer_commit(thr, head, tail);
+   return true;
+}
+
 static bool video_thread_shader_load_begin(void *data,
       shader_load_deferred_t *deferred)
 {
@@ -5172,6 +5215,10 @@ static bool video_thread_shader_load_begin(void *data,
    if (!thr || !thr->driver || !thr->driver->shader_load_begin
          || !thr->driver->shader_load_step)
       return false;
+
+   if (deferred->lent)
+      return video_thread_shader_load_post(thr, CMD_SHADER_LOAD_BEGIN,
+            deferred);
 
    pkt.type   = CMD_SHADER_LOAD_BEGIN;
    pkt.data.v = deferred;
@@ -5184,7 +5231,7 @@ static bool video_thread_shader_load_step(void *data,
 {
    thread_packet_t fallback;
    thread_packet_t *pkt;
-   int head, tail;
+   int head, tail, cancel;
    thread_video_t *thr = (thread_video_t*)data;
 
    if (!thr || !thr->driver || !thr->driver->shader_load_step)
@@ -5193,7 +5240,18 @@ static bool video_thread_shader_load_step(void *data,
       return false;
    }
 
-   if (retro_atomic_load_acquire_int(&deferred->cancel))
+   cancel = retro_atomic_load_acquire_int(&deferred->cancel);
+   if (deferred->lent && cancel != SHADER_LOAD_CANCEL_WAIT)
+   {
+      if (retro_atomic_load_acquire_int(&deferred->busy))
+         return true;
+      if (deferred->state != SHADER_LOAD_COMPILING)
+         return false;
+      video_thread_shader_load_post(thr, CMD_SHADER_LOAD_STEP, deferred);
+      return true;
+   }
+
+   if (cancel)
    {
       /* after any step still queued, which ends the load itself */
       fallback.type   = CMD_SHADER_LOAD_STEP;
