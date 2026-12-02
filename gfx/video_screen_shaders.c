@@ -102,11 +102,15 @@ static void video_screen_shaders_retire(video_screen_shaders_t *store,
       {
          retired->next   = store->retired;
          retired->preset = slot->preset;
+         retired->load   = slot->load;
          retired->slot   = i;
          retired->gen    = slot->gen;
          retired->named  = slot->named;
          store->retired  = retired;
       }
+      /* A load in flight keeps its slot until it can be listed */
+      else if (slot->load)
+         return;
       /* A lent preset is leaked rather than freed under a chain */
       else if (!slot->named)
          free(slot->preset);
@@ -115,16 +119,17 @@ static void video_screen_shaders_retire(video_screen_shaders_t *store,
 }
 
 /* Frees each retired preset whose generation was never named or is
- * released */
+ * released, and that no load reads */
 static void video_screen_shaders_reap(video_screen_shaders_t *store)
 {
    video_screen_shaders_retired_t **link = &store->retired;
    while (*link)
    {
       video_screen_shaders_retired_t *retired = *link;
-      if (     retired->named
-            && retro_atomic_load_acquire_int(
-                  &store->report.released[retired->slot]) < retired->gen)
+      if (     retired->load
+            || (   retired->named
+                && retro_atomic_load_acquire_int(
+                     &store->report.released[retired->slot]) < retired->gen))
       {
          link = &retired->next;
          continue;

@@ -28,6 +28,7 @@ RETRO_BEGIN_DECLS
 #define VIDEO_SCREEN_SHADERS_SLOTS RETRO_VIDEO_SCREENS_MAX
 
 struct video_shader;
+struct shader_load_deferred;
 
 /* The driver's answers about each slot, by release stores; the main
  * thread reads them with acquire in its frame step. Generations are
@@ -54,6 +55,7 @@ typedef struct video_screen_shaders_slot
    bool refused;                      /* the driver cannot run it now */
    bool named;                        /* a map has lent its preset */
    bool built;                        /* its built line logged */
+   struct shader_load_deferred *load; /* in flight, on the heap */
 } video_screen_shaders_slot_t;
 
 /* A preset no slot holds, kept until no chain from it is left */
@@ -61,6 +63,7 @@ typedef struct video_screen_shaders_retired
 {
    struct video_screen_shaders_retired *next;
    struct video_shader *preset;
+   struct shader_load_deferred *load; /* dropped, reading preset until let go */
    unsigned slot;
    int gen;
    bool named;
@@ -94,7 +97,7 @@ typedef struct video_screen_shaders
  * @num_screens screens' @resolved Shader (File: @store->path[s], a
  * relative one against @shader_dir), parsing a new file here; takes
  * the driver's report; frees each retired preset whose generation was
- * never named or is released; sets @map's unshaded (whole: the None
+ * never named or is released and that no load reads; sets @map's unshaded (whole: the None
  * screens too), own, own_slot, own_preset, own_gen and own_report,
  * own_gen of a slot with no own_preset its newest retired generation.
  * @types: the 1u << RARCH_SHADER_ bits the driver runs for a screen.
