@@ -3959,6 +3959,9 @@ static size_t setting_get_string_representation_video_screen_layout(
          case VIDEO_SCREEN_LAYOUT_HORIZONTAL:
             return strlcpy(s, msg_hash_to_str(
                      MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL), len);
+         case VIDEO_SCREEN_LAYOUT_AUTO:
+            return strlcpy(s, msg_hash_to_str(
+                     MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO), len);
       }
    }
    return 0;

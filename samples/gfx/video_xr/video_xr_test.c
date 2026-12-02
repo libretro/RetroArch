@@ -462,6 +462,11 @@ static void test_layout(void)
    video_xr_layout(&p, &lay);
    CHECK(vec_is(&lay.pos[1], 1.472, 0.0, -1.8));
 
+   /* A headset stacks Auto. */
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_xr_layout(&p, &lay);
+   CHECK(vec_is(&lay.pos[1], 0.0, -0.992, -1.8));
+
    /* A whole frame is screen 0's spot. */
    params_init(&p, NULL);
    p.frame_dims = VIDEO_SCALE_PACK(800, 480);

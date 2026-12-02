@@ -122,6 +122,9 @@ CASES = [
     ('ds-horizontal', 'ds',
      {'video_stereo_mode': '0', 'video_screen_layout': '1'},
      [(400, 480, GREEN), (1200, 480, YELLOW), (400, 100, BLACK)]),
+    ('ds-auto', 'ds',
+     {'video_stereo_mode': '0', 'video_screen_layout': '2'},
+     [(400, 480, GREEN), (1200, 480, YELLOW), (400, 100, BLACK)]),
     ('vb-sbs-full', 'vb', {'video_stereo_mode': '2'},
      [(400, 480, RED), (1200, 480, BLUE)]),
     # A custom viewport larger than the window is cropped, not squeezed:

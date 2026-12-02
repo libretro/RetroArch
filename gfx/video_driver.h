@@ -2250,11 +2250,35 @@ typedef struct
    video_views_map_t views_core;
    video_views_map_t views_frame;
    video_views_layout_t views_layout;
+   /* What views_layout was laid out from, main thread: the parameters
+    * (map pointing at views_core, custom_vp at views_layout_custom) and
+    * views_core's generation */
+   video_views_layout_params_t views_layout_key;
+   video_views_rect_t views_layout_custom;
+   /* What the map in use (views or views_split) last snapshotted from */
+   const video_views_map_t *views_snap_map;
+   float views_split_aspect;
    unsigned views_frame_dims;
+   /* Bumped whenever views or views_split changes, and views_core_gen
+    * whenever views_core does; main thread */
+   unsigned views_gen;
+   unsigned views_core_gen;
+   unsigned views_layout_gen;
+   unsigned views_snap_gen;
+   unsigned views_snap_core;
+   unsigned views_snap_dims;
+   unsigned views_split_mode;
+   unsigned views_split_gap;
+   unsigned views_split_core;
    /* The view count the driver instance was last told. */
    unsigned views_driver_count;
    /* The status video_driver_views_status_changed() last saw. */
    unsigned views_status_seen;
+   /* The keys above hold: the snapshot's, the split's, the layout's */
+   bool views_snap_valid;
+   bool views_snap_ok;
+   bool views_split_valid;
+   bool views_layout_valid;
    bool views_presented;
    /* The driver drew frames with the map whole
     * (GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK), so touch, overlays and the
