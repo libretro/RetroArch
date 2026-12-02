@@ -2103,6 +2103,73 @@ static core_option_manager_t *runloop_init_core_variables(
    return opt;
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+core_option_manager_t *runloop_core_options_new(const void *defs,
+      unsigned kind)
+{
+   char *path0;
+   settings_t *settings                    = config_get_ptr();
+   runloop_state_t *runloop_st             = &runloop_state;
+   struct retro_core_options_v2 *converted = NULL;
+   const struct retro_core_options_v2 *v2  = NULL;
+   core_option_manager_t *opt              = NULL;
+   const char *path                        = path_get(RARCH_PATH_CORE_OPTIONS);
+   uint32_t flags0                         = runloop_st->flags
+      & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE);
+
+   /* on the heap: PATH_MAX_LENGTH would pass the frame limit */
+   if (!(path0 = strdup(path ? path : "")))
+      return NULL;
+
+   switch (kind)
+   {
+      case RETRO_ENVIRONMENT_SET_VARIABLES:
+         opt = runloop_init_core_variables(
+               settings->bools.game_specific_options,
+               !settings->bools.global_core_options,
+               settings->paths.path_core_options,
+               (const struct retro_variable*)defs);
+         break;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+         v2 = converted = core_option_manager_convert_v1(
+               (const struct retro_core_option_definition*)defs);
+         break;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+         v2 = converted = core_option_manager_convert_v1_intl(
+               (const struct retro_core_options_intl*)defs);
+         break;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+         v2 = (const struct retro_core_options_v2*)defs;
+         break;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+         v2 = converted = core_option_manager_convert_v2_intl(
+               (const struct retro_core_options_v2_intl*)defs);
+         break;
+      default:
+         break;
+   }
+
+   if (v2)
+      opt = runloop_init_core_options(
+            settings->bools.core_option_category_enable,
+            settings->bools.game_specific_options,
+            !settings->bools.global_core_options,
+            settings->paths.path_core_options,
+            v2);
+   if (converted)
+      core_option_manager_free_converted(converted);
+
+   /* the path search publishes what it finds as instance 0's */
+   path_set(RARCH_PATH_CORE_OPTIONS, path0);
+   free(path0);
+   runloop_st->flags = (runloop_st->flags
+         & ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+            | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE))
+      | flags0;
+   return opt;
+}
+#endif
+
 static void runloop_core_msg_queue_push(
       struct retro_system_av_info *av_info,
       const struct retro_message_ext *msg)

@@ -103,6 +103,7 @@
 #include "../../../network/netplay/netplay.h"
 #endif
 #include "../../../retroarch.h"
+#include "../../../paths.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
 #include "../../../content.h"
@@ -12341,6 +12342,184 @@ static void lane_session_env(void)
 #endif
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* -1: no file */
+static long lane_session_read(const char *path, char *s, size_t len)
+{
+   long n;
+   FILE *f = fopen(path, "rb");
+   if (!f)
+      return -1;
+   n = (long)fread(s, 1, len, f);
+   fclose(f);
+   return n;
+}
+#endif
+
+/* Console 1's options beside console 0's harness_option: a manager of
+ * its own, read from console 0's option file and never written, that a
+ * menu change reaches. Runs in the instance run, where the core set its
+ * variables. */
+static void lane_session_options(void)
+{
+#ifndef CORE_INSTANCE_HAVE_CONSOLES
+   printf("[skip] session options: no consoles in this build\n");
+#else
+   static struct retro_core_option_v2_definition lane_defs[2] = {
+      { "harness_option", "Harness option", NULL, NULL, NULL, NULL,
+         { { "on", NULL }, { "off", NULL }, { NULL, NULL } }, "on" }
+   };
+   static struct retro_core_options_v2 lane_options = { NULL, lane_defs };
+   runloop_state_t *runloop_st  = runloop_state_get_ptr();
+   runloop_console_t *rec       = &runloop_st->consoles[1];
+   retro_environment_t env1     = core_session_environment[1];
+   core_option_manager_t *opts0 = runloop_st->core_options;
+   unsigned had                 = failures;
+   bool updated                 = false;
+   bool updated_again           = true;
+   unsigned version0            = 0;
+   unsigned version1            = 1;
+   bool updated0_before;
+   bool log0_before;
+   size_t idx0, on0, off0, idx1, on1;
+   size_t index0_before;
+   long before_len;
+   long after_len;
+   const char *val0;
+   char val0_copy[8];
+   char path[PATH_MAX_LENGTH];
+   char path0_before[PATH_MAX_LENGTH];
+   uint32_t flags0_before;
+   char before[1024];
+   char after[1024];
+   struct retro_variable var;
+   struct retro_variable set;
+
+   memset(rec, 0, sizeof(*rec));
+   if (     !opts0
+         || !core_option_manager_get_idx(opts0, "harness_option", &idx0)
+         || !core_option_manager_get_val_idx(opts0, idx0, "on", &on0)
+         || !core_option_manager_get_val_idx(opts0, idx0, "off", &off0))
+   {
+      CHECK(false, "session options: console 0 has no harness_option");
+      return;
+   }
+   index0_before   = opts0->opts[idx0].index;
+   updated0_before = opts0->updated;
+   log0_before     = opts0->log;
+   strlcpy(path, opts0->conf_path, sizeof(path));
+
+   /* console 0 at "off", written as its deinit writes it: not the
+    * default, so console 1 has it only from the file */
+   core_option_manager_set_val(opts0, idx0, off0, false);
+   core_option_manager_flush(opts0, opts0->conf);
+   config_file_write(opts0->conf, path, true);
+   var.key    = "harness_option";
+   var.value  = NULL;
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   val0       = var.value;
+   strlcpy(val0_copy, val0 ? val0 : "", sizeof(val0_copy));
+   before_len = lane_session_read(path, before, sizeof(before));
+   CHECK(before_len > 0,
+         "session options: console 0's option file was not written");
+
+   /* console 0's options path and game/folder flags at a sentinel:
+    * console 1's path search must leave them */
+   strlcpy(path0_before, path_get(RARCH_PATH_CORE_OPTIONS)
+         ? path_get(RARCH_PATH_CORE_OPTIONS) : "", sizeof(path0_before));
+   flags0_before      = runloop_st->flags;
+   path_set(RARCH_PATH_CORE_OPTIONS, "session-options-sentinel.opt");
+   runloop_st->flags |=  RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE;
+   runloop_st->flags &= ~RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE;
+
+   CHECK(env1(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &lane_options)
+         && rec->core_options
+         && runloop_st->core_options == opts0,
+         "session options: console 1 replaced console 0's manager");
+   CHECK(string_is_equal(path_get(RARCH_PATH_CORE_OPTIONS),
+            "session-options-sentinel.opt")
+         && (runloop_st->flags & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+               | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE))
+            == RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE,
+         "session options: console 1 changed console 0's options path"
+         " or flags");
+   path_set(RARCH_PATH_CORE_OPTIONS, path0_before);
+   runloop_st->flags  = (runloop_st->flags
+         & ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+            | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE))
+      | (flags0_before & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+            | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE));
+   var.value = NULL;
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   CHECK(val0 && var.value == val0 && !strcmp(var.value, val0_copy),
+         "session options: console 0's string was freed");
+   if (runloop_st->core_options != opts0)
+   {
+      memset(rec, 0, sizeof(*rec));
+      return;
+   }
+
+   var.value = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
+         && var.value && !strcmp(var.value, "off"),
+         "session options: console 1 did not start from console 0's value");
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION,
+         &version0);
+   CHECK(env1(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION, &version1)
+         && version1 == version0,
+         "session options: console 1's options version is not console 0's");
+
+   /* a second set frees the first, which must not write its "on" */
+   if (     rec->core_options
+         && core_option_manager_get_idx(rec->core_options,
+            "harness_option", &idx1)
+         && core_option_manager_get_val_idx(rec->core_options, idx1,
+            "on", &on1))
+      rec->core_options->opts[idx1].index = on1;
+   env1(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &lane_options);
+   after_len = lane_session_read(path, after, sizeof(after));
+   CHECK(after_len == before_len
+         && (before_len <= 0 || !memcmp(before, after, (size_t)before_len)),
+         "session options: console 1 wrote the option file");
+
+   /* a menu change: console 0's manager, then the sync */
+   core_option_manager_set_val(opts0, idx0, on0, false);
+   core_session_options_sync();
+   var.value = NULL;
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated);
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated_again);
+   CHECK(updated && var.value && !strcmp(var.value, "on") && !updated_again,
+         "session options: a menu change did not reach console 1");
+   CHECK(opts0->updated,
+         "session options: the sync took console 0's update");
+
+   /* the core's own set: console 1's value, never console 0's */
+   set.key   = "harness_option";
+   set.value = "off";
+   updated   = false;
+   var.value = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_VARIABLE, &set)
+         && env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated
+         && env1(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
+         && var.value && !strcmp(var.value, "off"),
+         "session options: console 1's SET_VARIABLE did not set its value");
+   CHECK(!strcmp(core_option_manager_get_val(opts0, idx0), "on"),
+         "session options: console 1's SET_VARIABLE reached console 0");
+
+   opts0->opts[idx0].index = index0_before;
+   opts0->updated          = updated0_before;
+   opts0->log              = log0_before;
+   if (rec->core_options)
+      core_option_manager_free(rec->core_options);
+   memset(rec, 0, sizeof(*rec));
+   if (failures == had)
+      printf("[pass] session options: console 1 reads console 0's option"
+            " file into a manager of its own, never writes it, and takes"
+            " a menu change\n");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -12521,6 +12700,7 @@ int main(int argc, char *argv[])
    if (instance_mode)
    {
       lane_session_env();
+      lane_session_options();
       lane_core_instances();
    }
    else if (load_poll_env)
