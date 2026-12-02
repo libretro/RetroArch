@@ -767,6 +767,10 @@ static const QString qt_theme_dark_stylesheet = QString(R"(
       padding:1px 3px 1px 3px;
       outline:none;
    }
+   QPushButton[compact="true"] {
+      min-width:0px;
+      padding:1px 8px 1px 8px;
+   }
    QPushButton::disabled, QToolButton::disabled {
       color:grey;
       background-color:rgb(25,25,25);

@@ -5500,6 +5500,8 @@ void ShaderParamsDialog::buildLayout()
       m_simResHeight->setValue(VIDEO_SCALE_H(dims));
       resetButton->setAutoDefault(false);
       setButton->setAutoDefault(false);
+      resetButton->setProperty("compact", true);
+      setButton->setProperty("compact", true);
       connect(resetButton, SIGNAL(clicked()), this, SLOT(onSimResResetClicked()));
       connect(setButton, SIGNAL(clicked()), this, SLOT(onSimResSetClicked()));
 
@@ -5726,6 +5728,8 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
    resetButton = new QPushButton(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET), this);
    resetButton->setAutoDefault(false);
+   /* only as wide as its label (see the themes) */
+   resetButton->setProperty("compact", true);
    resetButton->setProperty("param", parameter);
    connect(resetButton, SIGNAL(clicked()),
          this, SLOT(onShaderParamResetClicked()));
