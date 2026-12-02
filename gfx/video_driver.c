@@ -2214,7 +2214,7 @@ void video_driver_shader_deferred_release(shader_load_deferred_t *d)
 {
 #ifdef HAVE_SLANG
    bool away = video_driver_shader_loads_away(&video_driver_st, d, true);
-   if (video_driver_st.threaded)
+   if (video_driver_thread_wrapper_active())
    {
       d->offers_away = away;
       return;
@@ -2244,7 +2244,8 @@ void video_driver_shader_deferred_cancel(const char *why)
       task_queue_wait(shader_builds_running, d);
    if (vid && vid->shader_load_step && video_st->data)
    {
-      if (video_st->threaded)
+      bool wrapped = video_driver_thread_wrapper_active();
+      if (wrapped)
       {
          video_driver_shader_deferred_release(d);
          retro_atomic_store_release_int(&d->cancel, 1);
@@ -2256,7 +2257,7 @@ void video_driver_shader_deferred_cancel(const char *why)
       }
       vid->shader_load_step(video_st->data, d);
       retro_atomic_store_relaxed_int(&d->cancel, 0);
-      if (!video_st->threaded)
+      if (!wrapped)
          video_driver_shader_deferred_release(d);
    }
 #ifdef HAVE_SLANG
@@ -2273,9 +2274,9 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 #ifdef HAVE_SLANG
    /* the compile tasks first: the stepper reads what they publish */
    d->precompile = shader_precompile_start(d->preset_path);
-   /* the release before a begin is the video thread's under threaded
-    * video: one held for an earlier load that never began is dropped */
-   if (video_driver_st.threaded)
+   /* the release before a begin is the video thread's behind the
+    * wrapper: one held for an earlier load that never began is dropped */
+   if (video_driver_thread_wrapper_active())
       video_driver_shader_release_held = false;
    /* while a screen preset's load has work on another thread, the
     * tick starts the stepper once that is through */
@@ -2352,7 +2353,7 @@ void video_driver_shader_deferred_tick(void)
    /* nor while a screen preset's load has work on another thread */
    if (video_driver_shader_loads_away(video_st, d, true))
       return;
-   if (!video_st->threaded)
+   if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, false);
 
    if (d->state == SHADER_LOAD_COMPILING
@@ -2374,7 +2375,7 @@ void video_driver_shader_deferred_tick(void)
 
    {
       /* no more work: the step left d->state DONE or FAILED */
-      if (!video_st->threaded)
+      if (!video_driver_thread_wrapper_active())
          video_driver_shader_deferred_take(d, true);
 #ifdef HAVE_SLANG
       shader_precompile_stop(d);
@@ -2497,12 +2498,12 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
    if (d->state == SHADER_LOAD_COMPILING && shader_precompile_pending(d))
       return false;
 #endif
-   if (!video_st->threaded)
+   if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, false);
    if (     d->state == SHADER_LOAD_COMPILING
          && video_st->current_video->shader_load_step(video_st->data, d))
       return false;
-   if (!video_st->threaded)
+   if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, true);
 #ifdef HAVE_SLANG
    shader_precompile_stop(d);
@@ -2528,7 +2529,7 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
       return false;
    if (d->state == SHADER_LOAD_COMPILING)
    {
-      if (!video_st->threaded)
+      if (!video_driver_thread_wrapper_active())
       {
          d->current_pass = d->total_passes;
          d->state        = SHADER_LOAD_FAILED;
@@ -2536,7 +2537,7 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
       if (video_st->current_video->shader_load_step(video_st->data, d))
          return false;
    }
-   if (!video_st->threaded)
+   if (!video_driver_thread_wrapper_active())
       video_driver_shader_deferred_take(d, true);
 #ifdef HAVE_SLANG
    shader_precompile_stop(d);
@@ -2566,7 +2567,7 @@ static void video_driver_screen_load_end(video_driver_state_t *video_st,
    }
    if (vid && vid->shader_load_step && video_st->data)
    {
-      if (video_st->threaded)
+      if (video_driver_thread_wrapper_active())
       {
          /* after any begin or step still queued */
          retro_atomic_store_release_int(&d->cancel,
@@ -2607,9 +2608,10 @@ static void video_driver_screen_loads_end(video_driver_state_t *video_st)
 }
 
 /* Slot @i's load from its lent preset; NULL when the driver did not
- * begin it. Under threaded video the begin is posted and the video
+ * begin it. Behind the wrapper the begin is posted and the video
  * thread's answer is the load's state on a later tick; one there was
- * no room to post is asked again next tick. */
+ * no room to post is asked again next tick, and one there is nowhere
+ * to post to is failed. */
 static shader_load_deferred_t *video_driver_screen_load_begin(
       video_driver_state_t *video_st, unsigned i)
 {
@@ -2628,13 +2630,14 @@ static shader_load_deferred_t *video_driver_screen_load_begin(
    retro_atomic_int_init(&d->builds, 0);
    if (!video_st->current_video->shader_load_begin(video_st->data, d))
    {
-      free(d);
-      if (!video_st->threaded)
+      if (     !video_driver_thread_wrapper_active()
+            || d->state == SHADER_LOAD_FAILED)
          retro_atomic_store_release_int(
                &video_st->screen_shaders.report.failed[i], slot->gen);
+      free(d);
       return NULL;
    }
-   if (!video_st->threaded)
+   if (!video_driver_thread_wrapper_active())
       d->state = SHADER_LOAD_COMPILING;
 #ifdef HAVE_SLANG
    d->precompile = shader_precompile_start_from(d->lent);

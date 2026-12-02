@@ -1599,7 +1599,7 @@ typedef struct shader_load_deferred
    void                  *stepper;      /* the passes stepping on the task thread */
    retro_atomic_int_t     busy;         /* a step runs on another thread */
    retro_atomic_int_t     cancel;       /* the next step ends the load   */
-   /* Threaded video, the main load's begin or cancel step sent next:
+   /* Behind the wrapper, the main load's begin or cancel step sent next:
     * a screen preset's load has the offers, and the step leaves them. */
    bool                   offers_away;
    /* The driver's own tasks building the load's passes: a cancel waits
@@ -2869,7 +2869,7 @@ void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end);
 
 /* Before the main load's begin and at its cancel's step: take() with @end,
  * or on the main load's next tick while a screen preset's load has
- * work on another thread. Under threaded video the take is the video
+ * work on another thread. Behind the wrapper the take is the video
  * thread's, in the step sent next, which leaves the offers to that
  * load (shader_load_deferred_t.offers_away). */
 void video_driver_shader_deferred_release(shader_load_deferred_t *d);
