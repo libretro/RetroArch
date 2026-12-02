@@ -594,6 +594,84 @@ static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
 }
 #endif
 
+/* Above a Shader row's browser, for the screen the menu keeps while it
+ * goes through directories: Same as Game, then None, each carrying the
+ * row's enum and its value, the one the row shows checked */
+static void filebrowser_prepend_video_screen_shader(file_list_t *list)
+{
+   video_screen_shown_t shown;
+   char row[16];
+   unsigned v;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_handle_t *menu        = menu_st->driver_data;
+   unsigned screen            = menu ? menu->scratchpad.unsigned_var
+      : RETRO_VIDEO_VIEWS_MAX;
+   if (screen >= RETRO_VIDEO_VIEWS_MAX)
+      return;
+   video_driver_screen_shown_read(screen, &shown);
+   snprintf(row, sizeof(row), "%d",
+         (int)(MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER + screen));
+   for (v = VIDEO_SCREEN_SHADER_NONE + 1; v-- > VIDEO_SCREEN_SHADER_GAME; )
+   {
+      menu_file_list_cbs_t *cbs;
+      menu_entries_prepend(list, msg_hash_to_str(
+               v == VIDEO_SCREEN_SHADER_NONE
+               ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
+               : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME),
+            row, MENU_ENUM_LABEL_NO_ITEMS,
+            MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER, 0, v);
+      if (v != shown.values.shader || !list->size)
+         continue;
+      if ((cbs = (menu_file_list_cbs_t*)list->list[0].actiondata))
+         cbs->checked = true;
+      /* Its index once both are in */
+      menu_st->selection_ptr = v;
+   }
+}
+
+/* A Shader row's browser: the preset files of the types the driver runs
+ * for a screen, as Load Shader Preset lists the context's. False for
+ * none. */
+static bool filebrowser_video_screen_shader_exts(
+      menu_displaylist_info_t *info)
+{
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   static const struct
+   {
+      unsigned type;
+      const char *ext;
+   } exts[] = {
+      { RARCH_SHADER_CG,    "cgp" },
+      { RARCH_SHADER_GLSL,  "glslp" },
+      { RARCH_SHADER_SLANG, "slangp" }
+   };
+   char new_exts[32];
+   unsigned i;
+   size_t _len    = 0;
+   unsigned types = video_state_get_ptr()->screen_presets;
+   new_exts[0]    = '\0';
+   for (i = 0; i < ARRAY_SIZE(exts); i++)
+   {
+      if (!(types & (1u << exts[i].type)))
+         continue;
+      if (_len > 0)
+         _len += strlcpy_lit(new_exts + _len, "|", sizeof(new_exts) - _len);
+      _len    += strlcpy(new_exts + _len, exts[i].ext,
+            sizeof(new_exts) - _len);
+   }
+   if (!_len)
+      return false;
+   filebrowser_clear_type();
+   info->type_default = FILE_TYPE_SHADER_PRESET;
+   if (info->exts && *info->exts)
+      free(info->exts);
+   info->exts         = strdup(new_exts);
+   return true;
+#else
+   return false;
+#endif
+}
+
 static int filebrowser_parse(
       file_list_t *info_list,
       const char *path,
@@ -996,6 +1074,8 @@ end:
    if (type == DISPLAYLIST_VULKAN_DRIVERS)
       filebrowser_prepend_vulkan_driver_system(info_list);
 #endif
+   if (type == DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
+      filebrowser_prepend_video_screen_shader(info_list);
    return count;
 }
 
@@ -9428,41 +9508,6 @@ static unsigned menu_displaylist_video_screen_draw_rows(
                (enum msg_hash_enums)(rows[i] + screen),
                PARSE_ONLY_UINT, false) == 0)
          count++;
-   }
-   return count;
-}
-
-/* The list a Shader row opens, @path its enum: Same as Game, then None,
- * each entry carrying its value, the one the row shows checked */
-static unsigned menu_displaylist_video_screen_shader_list(
-      file_list_t *list, const char *path)
-{
-   video_screen_shown_t shown;
-   unsigned v;
-   unsigned count  = 0;
-   unsigned screen = (unsigned)string_to_unsigned(path)
-      - MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
-   if (screen >= RETRO_VIDEO_VIEWS_MAX)
-      return 0;
-   video_driver_screen_shown_read(screen, &shown);
-   for (v = VIDEO_SCREEN_SHADER_GAME; v <= VIDEO_SCREEN_SHADER_NONE; v++)
-   {
-      if (!menu_entries_append(list, msg_hash_to_str(
-                  v == VIDEO_SCREEN_SHADER_NONE
-                  ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
-                  : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME),
-               path, MENU_ENUM_LABEL_NO_ITEMS,
-               MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER, 0, v, NULL))
-         continue;
-      if (v == shown.values.shader)
-      {
-         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            list->list[list->size - 1].actiondata;
-         if (cbs)
-            cbs->checked = true;
-         menu_state_get_ptr()->selection_ptr = list->size - 1;
-      }
-      count++;
    }
    return count;
 }
@@ -19351,16 +19396,20 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST:
             menu_entries_clear(info->list);
-            count = menu_displaylist_video_screen_shader_list(info->list,
-                  info->path);
-            if (!count)
-               menu_entries_append(info->list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
-                     MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
-                     MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
-                     0, 0, 0, NULL);
-            info->flags |= MD_FLAG_NEED_REFRESH
-                         | MD_FLAG_NEED_PUSH;
+            if (filebrowser_video_screen_shader_exts(info))
+               use_filebrowser = true;
+            else
+            {
+               filebrowser_prepend_video_screen_shader(info->list);
+               if (!info->list->size)
+                  menu_entries_append(info->list,
+                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                        0, 0, 0, NULL);
+               info->flags |= MD_FLAG_NEED_REFRESH
+                            | MD_FLAG_NEED_PUSH;
+            }
             break;
          case DISPLAYLIST_USER_BINDS_LIST:
             {
@@ -20667,6 +20716,8 @@ static bool menu_displaylist_ctl_internal(
             if (type == DISPLAYLIST_VULKAN_DRIVERS)
                filebrowser_prepend_vulkan_driver_system(info->list);
 #endif
+            if (type == DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
+               filebrowser_prepend_video_screen_shader(info->list);
          }
          else
          {
