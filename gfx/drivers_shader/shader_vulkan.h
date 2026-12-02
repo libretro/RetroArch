@@ -342,6 +342,10 @@ bool vulkan_filter_chain_build_pipeline(
       vulkan_filter_chain_t *chain,
       unsigned pass_index);
 
+/* A lent chain's LUT files its passes read, decoded once every pass is
+ * prepared, on the load's thread, so its finalize reads none. */
+bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain);
+
 bool vulkan_filter_chain_finalize(vulkan_filter_chain_t *chain);
 
 RETRO_END_DECLS

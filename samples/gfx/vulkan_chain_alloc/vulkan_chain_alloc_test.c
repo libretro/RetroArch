@@ -673,22 +673,26 @@ static void test_final_targets(struct vulkan_filter_chain *chain)
 }
 
 /* ---- A screen's lent preset ---- */
-static unsigned fence_waits, submits, lut_copies;
+static unsigned fence_waits, submits, lut_copies, lut_reads;
 
 /* Any path: one pixel */
 bool image_texture_load(struct texture_image *img, const char *path)
 {
    (void)path;
+   lut_reads++;
    img->pixels = (uint32_t*)calloc(1, sizeof(uint32_t));
    img->width  = 1;
    img->height = 1;
    return img->pixels != NULL;
 }
 
+/* As the real one, the size zeroed too */
 void image_texture_free(struct texture_image *img)
 {
    free(img->pixels);
    img->pixels = NULL;
+   img->width  = 0;
+   img->height = 0;
 }
 
 void glslang_last_pass_init(const struct video_shader *shader,
@@ -736,8 +740,8 @@ static void VKAPI_CALL mock_copy_to_image(VkCommandBuffer c, VkBuffer b,
       VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r)
 { (void)c; (void)b; (void)i; (void)l; (void)n; (void)r; lut_copies++; }
 
-/* A lent preset's LUT that a pass reads: no submit and no fence wait
- * for it in the finalize */
+/* A lent preset's LUT that a pass reads: no file read, submit or fence
+ * wait for it in the finalize */
 static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
 {
    static struct video_shader lent;
@@ -781,10 +785,15 @@ static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
       SLANG_TEXTURE_SEMANTIC_USER];
    luts->data   = &read;
    luts->size   = 1;
-   fence_waits  = submits = lut_copies = 0;
+   fence_waits  = submits = lut_copies = lut_reads = 0;
 
    CHECK(vulkan_filter_chain_load_luts(info, chain, &lent)
-         && slang_chain_load_luts(chain), "a lent preset's LUT loaded");
+         && vulkan_filter_chain_read_luts(chain) && lut_reads == 1,
+         "a lent preset's LUT read before its finalize");
+   CHECK(slang_chain_load_luts(chain), "a lent preset's LUT loaded");
+   CHECK(lut_reads == 1, "its finalize read %u LUT files", lut_reads - 1);
+   CHECK(chain->common.luts[0].texture.texture.dims
+         == VIDEO_SCALE_PACK(1, 1), "its size kept");
    CHECK(!submits && !fence_waits, "a lent preset's LUT upload made %u "
          "submits and %u fence waits", submits, fence_waits);
    CHECK(chain->luts_unrecorded && !lut_copies,

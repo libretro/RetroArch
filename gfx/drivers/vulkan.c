@@ -10436,6 +10436,12 @@ static bool vulkan_shader_load_step(void *data,
          return true;
       }
       vulkan_deferred_build(deferred, ds, pass);
+      /* A screen preset's LUT files are read here, not in its finalize
+       * on the video thread */
+      if (     deferred->lent
+            && pass + 1 == deferred->total_passes
+            && !vulkan_filter_chain_read_luts(ds->new_chain))
+         retro_atomic_store_release_int(&ds->failed, 1);
 
       deferred->current_pass++;
       return true; /* more work */

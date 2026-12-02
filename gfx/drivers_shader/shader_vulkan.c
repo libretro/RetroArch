@@ -448,6 +448,7 @@ struct slang_static_texture
    char *id;
    Texture texture;
    unsigned staged_dims;  /* a staged upload's size */
+   struct texture_image read;  /* a lent chain's, read on its load's thread */
 };
 
 /* Takes ownership of *staging, which is zeroed. */
@@ -497,6 +498,7 @@ static void slang_static_texture_free(struct slang_static_texture *tex)
    if (tex->memory != VK_NULL_HANDLE)
       vkFreeMemory(tex->device, tex->memory, NULL);
    free(tex->id);
+   image_texture_free(&tex->read);
    tex->view   = VK_NULL_HANDLE;
    tex->image  = VK_NULL_HANDLE;
    tex->memory = VK_NULL_HANDLE;
@@ -1418,13 +1420,16 @@ static void slang_lut_record(VkCommandBuffer cmd, VkImage tex,
          VK_QUEUE_FAMILY_IGNORED);
 }
 
-/* @cmd VK_NULL_HANDLE: the upload is left staged, to be recorded */
+/* @cmd VK_NULL_HANDLE: the upload is left staged, to be recorded.
+ * @read: the image read already, which stays the caller's; NULL: the
+ * file is read here */
 static bool vulkan_filter_chain_load_lut(
       struct slang_static_texture *out,
       VkCommandBuffer cmd,
       const struct vulkan_filter_chain_create_info *info,
       vulkan_filter_chain *chain,
-      const struct video_shader_lut *shader)
+      const struct video_shader_lut *shader,
+      const struct texture_image *read)
 {
    struct texture_image image;
    VkImageCreateInfo image_info;
@@ -1438,11 +1443,16 @@ static bool vulkan_filter_chain_load_lut(
    VkImageView view                = VK_NULL_HANDLE;
    void *ptr                       = NULL;
 
-   memset(&image, 0, sizeof(image));
-   image.supports_rgba             = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA);
+   if (read)
+      image = *read;
+   else
+   {
+      memset(&image, 0, sizeof(image));
+      image.supports_rgba          = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA);
 
-   if (!image_texture_load(&image, shader->path))
-      return false;
+      if (!image_texture_load(&image, shader->path))
+         return false;
+   }
 
    image_info.sType                 = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
    image_info.pNext                 = NULL;
@@ -1467,7 +1477,8 @@ static bool vulkan_filter_chain_load_lut(
 
    if (vkCreateImage(info->device, &image_info, NULL, &tex) != VK_SUCCESS)
    {
-      image_texture_free(&image);
+      if (!read)
+         image_texture_free(&image);
       return false;
    }
    vulkan_debug_mark_image(info->device, tex);
@@ -1504,7 +1515,8 @@ static bool vulkan_filter_chain_load_lut(
    view_info.subresourceRange.layerCount     = 1;
    if (vkCreateImageView(info->device, &view_info, NULL, &view) != VK_SUCCESS)
    {
-      image_texture_free(&image);
+      if (!read)
+         image_texture_free(&image);
       goto error;
    }
 
@@ -1521,7 +1533,8 @@ static bool vulkan_filter_chain_load_lut(
    else
       staged_dims = VIDEO_SCALE_PACK(image.width, image.height);
 
-   image_texture_free(&image);
+   if (!read)
+      image_texture_free(&image);
    image.pixels = NULL;
 
    if (!slang_static_texture_init(out, shader->id, info->device,
@@ -1534,7 +1547,7 @@ static bool vulkan_filter_chain_load_lut(
    return true;
 
 error:
-   if (image.pixels)
+   if (image.pixels && !read)
       image_texture_free(&image);
    if (tex != VK_NULL_HANDLE)
       vkDestroyImage(info->device, tex, NULL);
@@ -1571,9 +1584,10 @@ static bool vulkan_filter_chain_load_luts(
    return true;
 }
 
-/* The LUTs @read marks that a lent chain has not loaded: made and
- * staged, for the first frame that draws the chain to record, so its
- * finalize submits and waits for nothing */
+/* The LUTs @read marks that a lent chain has not loaded: made from the
+ * images vulkan_filter_chain_read_luts() read and staged, for the first
+ * frame that draws the chain to record, so its finalize reads no file,
+ * submits and waits for nothing */
 static bool slang_chain_stage_luts(vulkan_filter_chain *chain,
       const uint8_t *read)
 {
@@ -1582,18 +1596,20 @@ static bool slang_chain_stage_luts(vulkan_filter_chain *chain,
    for (i = 0; i < chain->common.num_luts; i++)
    {
       struct slang_static_texture image;
-      if (!read[i] || chain->common.luts[i].image != VK_NULL_HANDLE)
+      struct slang_static_texture *lut = &chain->common.luts[i];
+      if (!read[i] || lut->image != VK_NULL_HANDLE)
          continue;
       memset(&image, 0, sizeof(image));
-      if (!vulkan_filter_chain_load_lut(&image, VK_NULL_HANDLE,
-               &chain->lut_info, chain, &shader->lut[i]))
+      if (     !lut->read.pixels
+            || !vulkan_filter_chain_load_lut(&image, VK_NULL_HANDLE,
+               &chain->lut_info, chain, &shader->lut[i], &lut->read))
       {
          RARCH_ERR("[Vulkan] Failed to load LUT \"%s\".\n",
                shader->lut[i].path);
          return false;
       }
-      slang_static_texture_free(&chain->common.luts[i]);
-      chain->common.luts[i]  = image;
+      slang_static_texture_free(lut);
+      *lut                   = image;
       chain->luts_unrecorded = true;
    }
    return true;
@@ -1660,7 +1676,7 @@ static bool slang_chain_load_luts(vulkan_filter_chain *chain)
          continue;
       memset(&image, 0, sizeof(image));
       if (!vulkan_filter_chain_load_lut(&image, cmd, info, chain,
-               &shader->lut[i]))
+               &shader->lut[i], NULL))
       {
          RARCH_ERR("[Vulkan] Failed to load LUT \"%s\".\n", shader->lut[i].path);
          vkEndCommandBuffer(cmd);
@@ -5939,6 +5955,35 @@ bool vulkan_filter_chain_build_pipeline(
     * nothing.  @pass_index is one the deferred chain scheduled. */
    struct slang_pass *pass = chain->passes[pass_index];
    return !pass || slang_pass_init_pipeline(pass);
+}
+
+bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain)
+{
+   size_t i;
+   uint8_t read[GFX_MAX_TEXTURES];
+   struct video_shader *shader = chain->common.shader_preset;
+   if (!shader || !chain->common.num_luts)
+      return true;
+   memset(read, 0, sizeof(read));
+   for (i = 0; i < chain->pass_count; i++)
+      slang_reflection_luts_read(&chain->passes[i]->reflection, read,
+            (unsigned)chain->common.num_luts);
+   for (i = 0; i < chain->common.num_luts; i++)
+   {
+      struct slang_static_texture *lut = &chain->common.luts[i];
+      if (     !read[i] || lut->image != VK_NULL_HANDLE
+            || lut->read.pixels)
+         continue;
+      lut->read.supports_rgba = (video_driver_get_disp_flags()
+            & VIDEO_FLAG_USE_RGBA) != 0;
+      if (!image_texture_load(&lut->read, shader->lut[i].path))
+      {
+         RARCH_ERR("[Vulkan] Failed to load LUT \"%s\".\n",
+               shader->lut[i].path);
+         return false;
+      }
+   }
+   return true;
 }
 
 bool vulkan_filter_chain_finalize(vulkan_filter_chain_t *chain)
