@@ -9356,6 +9356,20 @@ static unsigned menu_displaylist_no_entries_fallback(
    return count;
 }
 
+/* Opening a list and refreshing it reach the same build. A refresh
+ * (a core download or backup finishing) finds the list's own entries,
+ * of entry_type, still in the buffer; opening it finds them absent.
+ * A refresh should keep the cursor where the user left it, so callers
+ * set MD_FLAG_NEED_CLEAR (cursor to the first entry) only when this is
+ * false or the cursor is past the new end. Only the first row is
+ * probed: a list whose last build was the "no entries" row counts as
+ * opened, which costs nothing, as there was no cursor to keep. */
+static bool menu_displaylist_is_refresh(const file_list_t *list,
+      unsigned entry_type)
+{
+   return list->size && list->list[0].type == entry_type;
+}
+
 typedef struct menu_displaylist_settings_row
 {
    enum msg_hash_enums label;
@@ -17355,89 +17369,116 @@ static bool menu_displaylist_ctl_internal(
             info->flags |= MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_CORE_CONTENT:
-            menu_entries_clear(info->list);
-#ifdef HAVE_NETWORKING
-            count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
-                  menu->core_len, FILE_TYPE_DOWNLOAD_CORE_CONTENT,
-                  true);
-
-            /* Mark entries with "[#]" if the file already exists in the
-             * download directory (core assets folder + category sub-folder). */
             {
-               /* '<core assets>/<category>/' is written once and each
-                * entry's file name after it, in place */
-               char chk_path[PATH_MAX_LENGTH];
-               const char *core_assets = settings->paths.directory_core_assets;
-               const char *category    = NULL;
+               bool refresh = menu_displaylist_is_refresh(info->list,
+                     FILE_TYPE_DOWNLOAD_CORE_CONTENT);
 
-               if (core_assets && *core_assets && info->path && *info->path)
-                  category = path_basename(info->path);
+               menu_entries_clear(info->list);
+#ifdef HAVE_NETWORKING
+               count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
+                     menu->core_len, FILE_TYPE_DOWNLOAD_CORE_CONTENT,
+                     true);
 
-               if (category && *category)
+               /* Mark entries with "[#]" if the file already exists in the
+                * download directory (core assets folder + category sub-folder). */
                {
-                  size_t i;
-                  size_t _len;
-                  fill_pathname_join_special(chk_path, core_assets,
-                        category, sizeof(chk_path));
-                  _len = fill_pathname_slash(chk_path, sizeof(chk_path));
-                  for (i = 0; i < count; i++)
+                  /* '<core assets>/<category>/' is written once and each
+                   * entry's file name after it, in place */
+                  char chk_path[PATH_MAX_LENGTH];
+                  const char *core_assets = settings->paths.directory_core_assets;
+                  const char *category    = NULL;
+
+                  if (core_assets && *core_assets && info->path && *info->path)
+                     category = path_basename(info->path);
+
+                  if (category && *category)
                   {
-                     const char *fname = info->list->list[i].path;
-                     if (!fname || !*fname)
-                        continue;
-                     strlcpy(chk_path + _len, fname, sizeof(chk_path) - _len);
-                     if (path_is_valid(chk_path))
-                        file_list_set_label_at_offset(info->list, i, "[#]");
+                     size_t i;
+                     size_t _len;
+                     fill_pathname_join_special(chk_path, core_assets,
+                           category, sizeof(chk_path));
+                     _len = fill_pathname_slash(chk_path, sizeof(chk_path));
+                     for (i = 0; i < count; i++)
+                     {
+                        const char *fname = info->list->list[i].path;
+                        if (!fname || !*fname)
+                           continue;
+                        strlcpy(chk_path + _len, fname, sizeof(chk_path) - _len);
+                        if (path_is_valid(chk_path))
+                           file_list_set_label_at_offset(info->list, i, "[#]");
+                     }
                   }
                }
-            }
 
-            menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
+               menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
 
-            info->flags       |= MD_FLAG_NEED_REFRESH
-                               | MD_FLAG_NEED_PUSH
-                               | MD_FLAG_NEED_CLEAR;
+               if (!refresh || menu_st->selection_ptr >= count)
+                  info->flags |= MD_FLAG_NEED_CLEAR;
+
+               info->flags    |= MD_FLAG_NEED_REFRESH
+                               | MD_FLAG_NEED_PUSH;
+#else
+               (void)refresh;
 #endif
+            }
             break;
          case DISPLAYLIST_CORE_CONTENT_DIRS:
-            menu_entries_clear(info->list);
             {
+               bool refresh = menu_displaylist_is_refresh(info->list,
+                     FILE_TYPE_DOWNLOAD_URL);
+
+               menu_entries_clear(info->list);
 #ifdef HAVE_NETWORKING
-               char new_label[NAME_MAX_LENGTH];
-               const char *
-                  network_buildbot_assets_url = settings->paths.network_buildbot_assets_url;
+               {
+                  char new_label[NAME_MAX_LENGTH];
+                  const char *
+                     network_buildbot_assets_url = settings->paths.network_buildbot_assets_url;
 
-               fill_pathname_join_special(new_label,
-                     network_buildbot_assets_url,
-                     "cores", sizeof(new_label));
+                  fill_pathname_join_special(new_label,
+                        network_buildbot_assets_url,
+                        "cores", sizeof(new_label));
 
-               if ((count = (unsigned)print_buf_lines(info->list, new_label, menu->core_buf,
-                           menu->core_len, FILE_TYPE_DOWNLOAD_URL, true)) == 0)
-                  menu_entries_append(info->list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
-                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
-                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
-                        FILE_TYPE_NONE, 0, 0, NULL);
+                  if ((count = (unsigned)print_buf_lines(info->list, new_label, menu->core_buf,
+                              menu->core_len, FILE_TYPE_DOWNLOAD_URL, true)) == 0)
+                     menu_entries_append(info->list,
+                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+                           MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                           MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                           FILE_TYPE_NONE, 0, 0, NULL);
+               }
 
-               info->flags       |= MD_FLAG_NEED_REFRESH
-                                  | MD_FLAG_NEED_PUSH
-                                  | MD_FLAG_NEED_CLEAR;
+               if (!refresh || menu_st->selection_ptr >= count)
+                  info->flags |= MD_FLAG_NEED_CLEAR;
+
+               info->flags    |= MD_FLAG_NEED_REFRESH
+                               | MD_FLAG_NEED_PUSH;
+#else
+               (void)refresh;
 #endif
             }
             break;
          case DISPLAYLIST_CORE_SYSTEM_FILES:
-            menu_entries_clear(info->list);
+            {
+               bool refresh = menu_displaylist_is_refresh(info->list,
+                     FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES);
+
+               menu_entries_clear(info->list);
 #ifdef HAVE_NETWORKING
-            count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
-                  menu->core_len, FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES,
-                  true);
+               count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
+                     menu->core_len, FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES,
+                     true);
 
-            menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
+               menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
 
-            info->flags       |= MD_FLAG_NEED_REFRESH
-                               | MD_FLAG_NEED_PUSH
-                               | MD_FLAG_NEED_CLEAR;
+               if (!refresh || menu_st->selection_ptr >= count)
+                  info->flags |= MD_FLAG_NEED_CLEAR;
+
+               info->flags    |= MD_FLAG_NEED_REFRESH
+                               | MD_FLAG_NEED_PUSH;
+#else
+               (void)refresh;
 #endif
+            }
             break;
          case DISPLAYLIST_CORES_UPDATER:
             menu_entries_clear(info->list);
@@ -18002,6 +18043,8 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_CONTENTLESS_CORES:
             {
                size_t contentless_core_ptr = menu_st->contentless_core_ptr;
+               bool refresh                = menu_displaylist_is_refresh(
+                     info->list, MENU_SETTING_ACTION_CONTENTLESS_CORE_RUN);
 
                menu_entries_clear(info->list);
                count = menu_displaylist_contentless_cores(info->list,
@@ -18017,7 +18060,13 @@ static bool menu_displaylist_ctl_internal(
                 * menu via a 'cancel' operation, the last selected
                 * menu index is lost. We therefore have to apply
                 * a cached index value after rebuilding the list... */
-               if (contentless_core_ptr < count)
+
+               /* Apply it only when the list is opened (the return
+                * from the quick menu finds the quick menu's entries in
+                * the buffer) or the cursor is now past the end. A
+                * background refresh keeps the cursor. */
+               if (     (!refresh || menu_st->selection_ptr >= count)
+                     && contentless_core_ptr < count)
                   menu_st->selection_ptr = contentless_core_ptr;
 
                info->flags    &= ~MD_FLAG_NEED_SORT;
