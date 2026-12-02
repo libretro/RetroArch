@@ -210,6 +210,9 @@ struct rpng_process
 {
    uint32_t *data;
    uint32_t *palette;
+   /* tRNS colour key of a greyscale or truecolour image */
+   uint16_t trns_key[3];
+   bool has_trns_key;
 #if defined(RPNG_SSSE3)
    /* the row conversions may use SSSE3; settled in rpng_process_init */
    bool ssse3;
@@ -332,6 +335,8 @@ struct rpng
    struct idat_spans idat_buf; /* ptr alignment */
    struct png_ihdr ihdr; /* uint32 alignment */
    uint32_t palette[256];
+   uint16_t trns_key[3];
+   bool has_trns_key;
    /* Populated from cICP / cLLI / mDCV when present (RPNG_FLAG_HAS_HDR). */
    struct rpng_hdr_metadata hdr;
    uint8_t flags;
@@ -2630,6 +2635,61 @@ error:
 /* Pixel-format conversion of one unfiltered scanline into the 32-bit
  * output row, factored out of the per-line path so the wavefront pair
  * path below can convert two rows from two buffers. */
+/* Clear the alpha of every pixel matching the tRNS colour key,
+ * comparing the samples at the image's own depth. */
+static void rpng_apply_trns_key(uint32_t *data,
+      const struct png_ihdr *ihdr,
+      const struct rpng_process *pngp, const uint8_t *decoded)
+{
+   unsigned i;
+   unsigned depth  = ihdr->depth;
+   /* XRGB2101010 keeps its alpha in the top two bits */
+   uint32_t clear  = (pngp->want_10bit && depth == 16
+         && ihdr->color_type == PNG_IHDR_COLOR_RGB)
+      ? 0x3fffffffu : 0x00ffffffu;
+
+   if (ihdr->color_type == PNG_IHDR_COLOR_GRAY)
+   {
+      unsigned key = pngp->trns_key[0];
+      for (i = 0; i < ihdr->width; i++)
+      {
+         unsigned val;
+         if (depth == 16)
+            val = (decoded[i * 2] << 8) | decoded[i * 2 + 1];
+         else if (depth == 8)
+            val = decoded[i];
+         else
+         {
+            unsigned bit = i * depth;
+            val = (decoded[bit >> 3] >> (8 - depth - (bit & 7)))
+               & ((1u << depth) - 1);
+         }
+         if (val == key)
+            data[i] &= clear;
+      }
+   }
+   else
+   {
+      unsigned n = depth / 8;
+      for (i = 0; i < ihdr->width; i++, decoded += 3 * n)
+      {
+         unsigned r = decoded[0];
+         unsigned g = decoded[n];
+         unsigned b = decoded[2 * n];
+         if (n == 2)
+         {
+            r = (r << 8) | decoded[1];
+            g = (g << 8) | decoded[3];
+            b = (b << 8) | decoded[5];
+         }
+         if (     r == pngp->trns_key[0]
+               && g == pngp->trns_key[1]
+               && b == pngp->trns_key[2])
+            data[i] &= clear;
+      }
+   }
+}
+
 static void rpng_reverse_filter_convert(uint32_t *data,
       const struct png_ihdr *ihdr,
       struct rpng_process *pngp, const uint8_t *decoded)
@@ -2673,6 +2733,9 @@ static void rpng_reverse_filter_convert(uint32_t *data,
                pngp->supports_rgba);
          break;
    }
+
+   if (pngp->has_trns_key)
+      rpng_apply_trns_key(data, ihdr, pngp, decoded);
 }
 
 /* Whether rows unfilter straight into the output: 8-bit RGBA wanted as
@@ -3255,6 +3318,8 @@ static int rpng_load_image_argb_process_output_init(
    process->adam7_restore_buf_size = 0;
    process->restore_buf_size       = 0;
    process->palette                = rpng->palette;
+   process->has_trns_key           = rpng->has_trns_key;
+   memcpy(process->trns_key, rpng->trns_key, sizeof(process->trns_key));
 
    if (rpng->ihdr.interlace != 1)
       if (rpng_reverse_filter_init(&rpng->ihdr, process) == -1)
@@ -3706,7 +3771,20 @@ bool rpng_iterate_image(rpng_t *rpng)
             for (i = 0; i < (int)chunk_size; i++, buf++, palette++)
                *palette = (*palette & 0x00ffffff) | (unsigned)*buf << 24;
          }
-         /* TODO: support colorkey in grayscale and truecolor images */
+         else if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY
+               && chunk_size == 2)
+         {
+            rpng->trns_key[0]   = (uint16_t)((buf[8] << 8) | buf[9]);
+            rpng->has_trns_key  = true;
+         }
+         else if (rpng->ihdr.color_type == PNG_IHDR_COLOR_RGB
+               && chunk_size == 6)
+         {
+            rpng->trns_key[0]   = (uint16_t)((buf[8]  << 8) | buf[9]);
+            rpng->trns_key[1]   = (uint16_t)((buf[10] << 8) | buf[11]);
+            rpng->trns_key[2]   = (uint16_t)((buf[12] << 8) | buf[13]);
+            rpng->has_trns_key  = true;
+         }
 
          rpng->flags         |= RPNG_FLAG_HAS_TRNS;
          break;

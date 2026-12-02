@@ -329,6 +329,40 @@ static unsigned pixel_stride(const struct fmt *f)
    return bpp ? bpp : 1;
 }
 
+/* With trns_key set, grey and RGB images carry a tRNS colour key equal
+ * to pixel (0,0), and every pixel matching it decodes transparent. */
+static int trns_key;
+
+static int has_key(const struct fmt *f)
+{
+   return trns_key && (f->color_type == 0 || f->color_type == 2);
+}
+
+static int matches_key(const struct fmt *f, unsigned x, unsigned y)
+{
+   unsigned maxv = (f->depth >= 8) ? 255u : ((1u << f->depth) - 1u);
+   unsigned c;
+   for (c = 0; c < f->channels; c++)
+      if (sample_at(x, y, c, maxv) != sample_at(0, 0, c, maxv))
+         return 0;
+   return 1;
+}
+
+static int add_trns(struct buf *b, const struct fmt *f)
+{
+   uint8_t key[6];
+   unsigned maxv = (f->depth >= 8) ? 255u : ((1u << f->depth) - 1u);
+   unsigned c;
+   for (c = 0; c < f->channels; c++)
+   {
+      unsigned v = sample_at(0, 0, c, maxv);
+      /* 16-bit samples are packed as v, v ^ 0x5a (see pack_row) */
+      key[c * 2 + 0] = (uint8_t)(f->depth == 16 ? v : 0);
+      key[c * 2 + 1] = (uint8_t)(f->depth == 16 ? (v ^ 0x5a) : v);
+   }
+   return chunk(b, "tRNS", key, (size_t)f->channels * 2);
+}
+
 /* Build a complete non-interlaced PNG with `ftype` forced on every row. */
 static uint8_t *build_png(const struct fmt *f, unsigned width, unsigned height,
       int ftype, size_t *out_len)
@@ -386,6 +420,8 @@ static uint8_t *build_png(const struct fmt *f, unsigned width, unsigned height,
       if (!chunk(&b, "PLTE", plte, (size_t)n * 3))
          goto done;
    }
+   if (has_key(f) && !add_trns(&b, f))
+      goto done;
    if (!(comp = deflate_all(stream, slen, &clen)))
       goto done;
    if (!chunk(&b, "IDAT", comp, clen))
@@ -531,6 +567,8 @@ static uint8_t *build_png_adam7(const struct fmt *f, unsigned width,
       if (!chunk(&b, "PLTE", plte, (size_t)n * 3))
          goto done;
    }
+   if (has_key(f) && !add_trns(&b, f))
+      goto done;
    if (!(comp = deflate_all(stream, slen, &clen)))
       goto done;
    if (!chunk(&b, "IDAT", comp, clen))
@@ -620,6 +658,8 @@ static void check_image_mode(const struct fmt *f, unsigned width,
       for (x = 0; x < width; x++)
       {
          uint32_t want = expect_pixel(f, x, y);
+         if (has_key(f) && matches_key(f, x, y))
+            want &= 0x00ffffffu;
          uint32_t have = got[(size_t)y * width + x];
          if (want != have)
          {
@@ -697,6 +737,23 @@ int main(void)
             }
          }
       printf("%u interlaced combinations checked\n", n);
+   }
+
+   /* tRNS colour keys on grey and RGB images, plain and interlaced */
+   {
+      static const unsigned kw[] = { 1, 3, 7, 16, 17, 33 };
+      unsigned n = 0;
+      trns_key = 1;
+      for (fi = 0; fi < 7; fi++) /* gray1 .. rgb16 */
+         for (wi = 0; wi < sizeof(kw) / sizeof(kw[0]); wi++)
+            for (ft = 0; ft < 5; ft++)
+            {
+               check_image_mode(&formats[fi], kw[wi], 9, ft, 0);
+               check_image_mode(&formats[fi], kw[wi], 9, ft, 1);
+               n += 2;
+            }
+      trns_key = 0;
+      printf("%u colour-key combinations checked\n", n);
    }
 
    if (failures)
