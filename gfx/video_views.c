@@ -986,6 +986,114 @@ bool video_views_map_point(const video_views_layout_t *layout,
    return true;
 }
 
+void video_views_session_cells(unsigned units, unsigned cell_dims,
+      unsigned *frame_dims, unsigned *origins)
+{
+   unsigned k, cols;
+   double scale;
+   unsigned w    = VIDEO_SCALE_W(cell_dims);
+   unsigned h    = VIDEO_SCALE_H(cell_dims);
+   unsigned rows = video_views_grid_rows(units, w, h,
+         VIDEO_VIEWS_SESSION_AREA, false, &scale);
+
+   if (!rows)
+   {
+      *frame_dims = 0;
+      return;
+   }
+   cols = (units + rows - 1) / rows;
+   for (k = 0; k < units; k++)
+      origins[k] = VIDEO_POS_PACK(
+            (k % cols) * (w + VIDEO_VIEWS_SESSION_GAP),
+            (k / cols) * (h + VIDEO_VIEWS_SESSION_GAP));
+   *frame_dims = VIDEO_SCALE_PACK(
+         cols * w + (cols - 1) * VIDEO_VIEWS_SESSION_GAP,
+         rows * h + (rows - 1) * VIDEO_VIEWS_SESSION_GAP);
+}
+
+bool video_views_merge(video_views_map_t *out,
+      const video_views_map_t *maps, const unsigned *frame_dims,
+      const unsigned *origins, unsigned units)
+{
+   unsigned k, i;
+
+   memset(out, 0, sizeof(*out));
+   for (k = 0; k < units; k++)
+   {
+      const video_views_map_t *m = &maps[k];
+      unsigned num_views         = m->num_views ? m->num_views   : 1;
+      unsigned num_screens       = m->num_views ? m->num_screens : 1;
+
+      if (     out->num_views   + num_views   > RETRO_VIDEO_VIEWS_MAX
+            || out->num_screens + num_screens > RETRO_VIDEO_VIEWS_MAX)
+      {
+         memset(out, 0, sizeof(*out));
+         return false;
+      }
+      for (i = 0; i < num_views; i++)
+      {
+         struct retro_video_view *v = &out->views[out->num_views + i];
+         if (m->num_views)
+            *v = m->views[i];
+         else
+         {
+            v->x            = 0;
+            v->y            = 0;
+            v->width        = VIDEO_SCALE_W(frame_dims[k]);
+            v->height       = VIDEO_SCALE_H(frame_dims[k]);
+            v->screen       = 0;
+            v->eye          = RETRO_VIDEO_VIEW_EYE_NONE;
+            v->aspect_ratio = 0.0f;
+         }
+         v->x      += (unsigned)VIDEO_POS_X(origins[k]);
+         v->y      += (unsigned)VIDEO_POS_Y(origins[k]);
+         v->screen += out->num_screens;
+         out->unit[out->num_views + i] = (uint8_t)k;
+      }
+      out->num_views   += num_views;
+      out->num_screens += num_screens;
+   }
+   out->num_units = units;
+   return true;
+}
+
+/* @p of @size pixels as a pointer reads it. */
+static int16_t video_views_pointer_norm(double p, unsigned size)
+{
+   int v = video_views_round(p * 0xfffe / size) - 0x7fff;
+   if (v < -0x7fff)
+      return -0x7fff;
+   if (v > 0x7fff)
+      return 0x7fff;
+   return (int16_t)v;
+}
+
+bool video_views_unit_point(const video_views_map_t *map, unsigned unit,
+      unsigned origin, unsigned unit_dims, unsigned frame_dims,
+      int16_t *x, int16_t *y)
+{
+   unsigned i;
+   double fx = (*x + 0x7fff) * (double)VIDEO_SCALE_W(frame_dims) / 0xfffe;
+   double fy = (*y + 0x7fff) * (double)VIDEO_SCALE_H(frame_dims) / 0xfffe;
+
+   if (!VIDEO_SCALE_W(unit_dims) || !VIDEO_SCALE_H(unit_dims))
+      return false;
+   for (i = 0; i < map->num_views; i++)
+   {
+      const struct retro_video_view *v = &map->views[i];
+      if (     map->unit[i] != unit
+            || fx < v->x || fx > (double)v->x + v->width
+            || fy < v->y || fy > (double)v->y + v->height)
+         continue;
+      *x = video_views_pointer_norm(fx - VIDEO_POS_X(origin),
+            VIDEO_SCALE_W(unit_dims));
+      *y = video_views_pointer_norm(fy - VIDEO_POS_Y(origin),
+            VIDEO_SCALE_H(unit_dims));
+      return true;
+   }
+   return false;
+}
+
 void video_views_ui_point(const video_views_layout_t *layout,
       int x, int y, int *res_x, int *res_y)
 {
