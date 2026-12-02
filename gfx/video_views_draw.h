@@ -25,20 +25,23 @@
  *   VV_CHAIN                        the driver's shader chain type
  *   VV_PER_SCREEN                   defined where each view takes its
  *                                   screen's choice: a None screen's
- *                                   views drawn stock in its Filter.
+ *                                   views drawn stock in its Filter, a
+ *                                   file's through their own chains.
  *                                   Undefined: every view takes the
  *                                   game's
  *   VV_CREATE_STOCK(drv, nearest)   a view's stock chain, sampling
  *                                   nearest when @nearest, or NULL
  *   VV_STOCK_FILTER_AT_DRAW         defined where the stock draws pick
- *                                   their sampler: stock chains are not
- *                                   made again for a filter
+ *                                   their sampler: stock, own and image
+ *                                   chains are not made again for a
+ *                                   filter
  *   VV_RETIRE_CHAIN(drv, chain)     a stock chain let go, to be made
  *                                   again with another filter; false if
  *                                   not yet. Wanted with VV_PER_SCREEN
  *                                   but not VV_STOCK_FILTER_AT_DRAW
  *   VV_SYNC_PARAMS(drv, chain)      the live preset's parameters into
- *                                   @chain's: edits land in the main chain
+ *                                   @chain's, a preset chain: edits land
+ *                                   in the main chain
  *   VV_DRAW                         what the draws below read for one
  *                                   frame, passed through as @ctx
  *   VV_DIRECT(drv, ctx, view, dst, cut, nearest)
@@ -58,10 +61,11 @@
  *                                   one
  *   VV_IMAGE_MAP(drv, ctx)          the frame's map (a const
  *                                   video_views_map_t *) the draws read
- *   VV_IMAGE(drv, ctx, screen, dst, cut, nearest)
+ *   VV_IMAGE(drv, ctx, screen, dst, cut, nearest, chain)
  *                                   @screen's picture drawn whole into
  *                                   @dst, clipped to @cut, sampled
- *                                   nearest when @nearest. Undefined:
+ *                                   nearest when @nearest, through
+ *                                   @chain unless it is NULL. Undefined:
  *                                   image placements are skipped.
  *   VV_TARGET                       the driver's target type
  *   VV_TARGET_MAKE(drv, t, dims)    @t made at @dims; false if it can't be
@@ -81,21 +85,68 @@
  * the left eye's area only), its chain in @chains and the rectangle its
  * first draw uses in @rects, which its offscreen passes are sized for;
  * NULL for a view not drawn. @game_stock: the game is drawn without its
- * preset. Stock chains are made on first use; preset chains only by the
- * driver. @picks: the views given stock chains. False when the views
- * can't be drawn. */
+ * preset. Stock chains are made on first use; preset, own and image
+ * chains only by the driver, which builds the ones @picks wants. @picks:
+ * the views given stock chains and each image screen's chain. False
+ * when the views can't be drawn, never for an own or image chain. */
 static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
       const video_views_map_t *map, const video_views_layout_t *layout,
       bool game_stock, bool all_areas, unsigned dims, VV_CHAIN **chains,
       video_views_rect_t *rects, video_views_picks_t *picks)
 {
    unsigned i;
+#ifdef VV_PER_SCREEN
+   unsigned placed = 0;
+#endif
 
-   picks->stocked    = 0;
-   picks->nearest    = 0;
-   set->drew_preset &= (1u << map->num_views) - 1;
+   picks->stocked       = 0;
+   picks->nearest       = 0;
+   picks->wanted        = 0;
+   picks->images_wanted = 0;
+   set->drew_preset    &= (1u << map->num_views) - 1;
+   set->drew_own       &= (1u << map->num_views) - 1;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       chains[i] = NULL;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      picks->image[i] = NULL;
+#ifdef VV_PER_SCREEN
+      {
+         unsigned s    = 1u << i;
+         unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, i);
+         bool built    = set->image[i] != NULL;
+         if (!(map->image & s) || (map->unshaded & s))
+            continue;
+         if (!(map->own & s))
+         {
+            if (game_stock)
+               continue;
+            built = built && !set->image_gen[i];
+         }
+         else
+            built =  built
+                  && set->image_slot[i] == slot
+                  && set->image_gen[i]  == map->own_gen[slot]
+#ifndef VV_STOCK_FILTER_AT_DRAW
+                  && !((set->image_nearest ^ map->nearest) & s)
+#endif
+                  ;
+         if (built)
+            picks->image[i]       = set->image[i];
+         else
+            picks->images_wanted |= s;
+      }
+#endif
+   }
+#ifdef VV_PER_SCREEN
+   /* A blank placement draws no picture */
+   for (i = 0; i < layout->num_placements; i++)
+      if ((layout->placements[i].flags & (VIDEO_VIEWS_PLACEMENT_IMAGE
+                  | VIDEO_VIEWS_PLACEMENT_BLANK))
+            == VIDEO_VIEWS_PLACEMENT_IMAGE)
+         placed |= 1u << layout->placements[i].view;
+   picks->images_wanted &= placed;
+#endif
    for (i = 0; i < map->num_views; i++)
    {
       unsigned bit = 1u << i;
@@ -109,11 +160,42 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
          return false;
 #ifdef VV_PER_SCREEN
       {
-         unsigned s = 1u << map->views[i].screen;
-         stock      = game_stock || (map->unshaded & s);
-         nearest    = (map->nearest & s) != 0;
+         unsigned screen = map->views[i].screen;
+         unsigned s      = 1u << screen;
+         nearest         = (map->nearest & s) != 0;
+         if (map->unshaded & s)
+            stock = true;
+         else if (map->own & s)
+         {
+            unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, screen);
+            bool built    =  set->own[i]
+                  && set->own_slot[i] == slot
+                  && set->own_gen[i]  == map->own_gen[slot]
+#ifndef VV_STOCK_FILTER_AT_DRAW
+                  && ((set->own_nearest & bit) != 0) == nearest
+#endif
+                  ;
+            if (!built)
+               picks->wanted |= bit;
+            /* Until it is built, what the view drew the frame before:
+             * its old chain, the preset, or stock. A failed one draws
+             * stock. */
+            if (built || (   set->own[i] && (set->drew_own & bit)
+                          && !(set->own_failed & bit)))
+            {
+               chains[i]         = (VV_CHAIN*)set->own[i];
+               set->drew_own    |= bit;
+               set->drew_preset &= ~bit;
+               if (nearest)
+                  picks->nearest |= bit;
+               continue;
+            }
+            stock =   game_stock || (set->own_failed & bit)
+                  || !(set->drew_preset & bit) || !set->preset[i];
+         }
       }
 #endif
+      set->drew_own &= ~bit;
       if (!stock)
       {
          set->drew_preset |= bit;
@@ -238,7 +320,8 @@ static void VV_FN(draw_placements)(VV_DRV *drv, const VV_DRAW *ctx,
       if (image)
       {
          VV_IMAGE(drv, ctx, p->view, &dst, &cut,
-               (image_map->nearest & (1u << p->view)) != 0);
+               (image_map->nearest & (1u << p->view)) != 0,
+               (VV_CHAIN*)picks->image[p->view]);
          continue;
       }
 #endif

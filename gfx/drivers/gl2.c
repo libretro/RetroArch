@@ -6047,7 +6047,7 @@ static void gl2_views_alpha(unsigned alpha)
 #define VV_FILL(p, d, c, a)             gl2_views_fill(p, d, c, a)
 #define VV_FILL_AT(p, d, i)             (((d)->fills >> (i)) & 1u)
 #define VV_IMAGE_MAP(p, d)              (&(d)->video_info->views)
-#define VV_IMAGE(p, d, s, r, c, n)      gl2_views_draw_image(p, d, s, r, c, n)
+#define VV_IMAGE(p, d, s, r, c, n, ch)  gl2_views_draw_image(p, d, s, r, c, n)
 #define VV_TARGET                       struct gl2_views_fbo
 #define VV_TARGET_MAKE(drv, t, dims)    gl2_views_target_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        gl2_views_target_retire(drv, t)
