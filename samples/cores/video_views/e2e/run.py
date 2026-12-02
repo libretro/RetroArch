@@ -485,10 +485,10 @@ SDR_WINDOWS = {'FAKE_HDR_FIRST_SURFACE_ONLY': '1'}
 # True and menu by default), log (lines the log holds, in order), absent
 # (lines it does not hold), after (a line the screenshot waits for),
 # window (points on screen 2's window, read on Xvfb only: see
-# window_errors()) and window_title (that window's title, when it is
-# not SCREEN2_WINDOW). The fake layer's own lines, and the log and after
-# of a case whose env sets one of its FAKE_HDR_ knobs, are checked on
-# Xvfb only, where the layer is.
+# window_errors()), window_title (that window's title, when it is
+# not SCREEN2_WINDOW) and files (as run_case() has them). The fake
+# layer's own lines, and the log and after of a case whose env sets one
+# of its FAKE_HDR_ knobs, are checked on Xvfb only, where the layer is.
 HDR_CASES = [
     ('hdr-preset-menu-sbs', '3ds',
      {'video_stereo_mode': '2', 'video_shader_enable': 'true',
@@ -1410,6 +1410,13 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
       'logged': 1}),
+    # A file that writes HDR10: drawn as None, without HDR10 output and,
+    # since a screen's own passes draw SDR, with it
+    ('screens-shader-own-hdr10', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{hdr10_pass}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
 ]
 # On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_DRIVERS:
 # Bottom's file drawn as None beside Top's main preset, never through
@@ -1704,6 +1711,15 @@ HDR_CASES += [
      [(400, 480, GREEN), (1200, 480, HDR_YELLOW_PQ)],
      {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
       'opts': {'video_views_test_screens': 'noshader'}, 'game': False}),
+    # Bottom's own screen_a likewise, not through its chain, which draws
+    # SDR
+    ('hdr-emit-preset-shader-own', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     [(400, 480, GREEN), (1200, 480, HDR_YELLOW_PQ)],
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'shown'},
+      'files': {CORE_FILE: 'video_screen2_shader = "%s"\n'
+                % os.path.join(HERE, 'screen_a.slangp')}, 'game': False}),
     ('hdr-emit-preset-shader-inset', 'ds',
      dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
      SCREENS_INSET_AROUND + [(x, y, HDR_YELLOW_PQ)
@@ -3119,7 +3135,8 @@ def run_hdr_case(retroarch, root, driver, case):
                       after=extra.get('after') if XVFB or not knobs
                       else None,
                       window=extra.get('window', ()),
-                      window_title=extra.get('window_title', SCREEN2_WINDOW))
+                      window_title=extra.get('window_title', SCREEN2_WINDOW),
+                      files=extra.get('files'))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
@@ -3521,8 +3538,8 @@ def screen_own_paths(driver):
     """The paths SCREEN_OWN cases name: {main}, the driver's
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
-    there, {screen_lut}, and {screen_alias}, whose passes share an
-    alias."""
+    there, {screen_lut}, {screen_alias}, whose passes share an alias, and
+    {hdr10_pass}, a slang file that writes HDR10."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
@@ -3530,6 +3547,7 @@ def screen_own_paths(driver):
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
+            'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
             'missing': os.path.join(HERE, 'missing' + ext)}
 
 
