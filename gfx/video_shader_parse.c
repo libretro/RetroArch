@@ -4188,7 +4188,7 @@ bool video_shader_apply_shader(
       strlcpy(d->preset_path, preset_path, sizeof(d->preset_path));
 
       if (!video_st->threaded)
-         video_driver_shader_deferred_take(d, true);
+         video_driver_shader_deferred_release(d);
       if (video_st->current_video->shader_load_begin(
                video_st->data, d))
       {

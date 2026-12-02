@@ -2733,6 +2733,11 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d);
  * load is over and what was listed for it is let go. */
 void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end);
 
+/* Without threaded video, before the main load's begin and after its
+ * cancel: take() with @end, or on the main load's next tick while a
+ * screen preset's load has work on another thread. */
+void video_driver_shader_deferred_release(shader_load_deferred_t *d);
+
 bool video_driver_set_rotation(unsigned rotation);
 
 /* The size, packed with VIDEO_SCALE_PACK, the video driver would ask

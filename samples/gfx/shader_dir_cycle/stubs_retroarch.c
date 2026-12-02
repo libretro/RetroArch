@@ -80,6 +80,13 @@ void video_driver_shader_deferred_take(shader_load_deferred_t *d, bool end)
    abort();
 }
 
+void video_driver_shader_deferred_release(shader_load_deferred_t *d)
+{
+   (void)d;
+   fputs("Unexpected deferred shader release\n", stderr);
+   abort();
+}
+
 /* No screen has a file of its own here, so nothing to renew */
 void video_screen_shaders_main_changed(video_screen_shaders_t *store)
 {
