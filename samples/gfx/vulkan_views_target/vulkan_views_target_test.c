@@ -2625,6 +2625,80 @@ static void test_views_prepare_pq(void)
    CHECK(stock && picks.stocked == 0x3);
 }
 
+/* With HDR output an own chain draws where a stock chain may: into FP16
+ * that the HDR game pass encodes. Elsewhere its view draws stock, its
+ * chain kept */
+static void test_views_prepare_own_hdr(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
+   bool stock;
+   unsigned i;
+   unsigned dims              = VIDEO_SCALE_PACK(64, 32);
+   vulkan_filter_chain_t *own = (vulkan_filter_chain_t*)(uintptr_t)0x0d;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   context.flags             = VK_CTX_FLAG_HDR_ENABLE;
+   vk.views.fp16             = true;
+   vk.offscreen_buffer.image = (VkImage)(uintptr_t)1;
+   vk.filter_chain           = XR_FRAME_CHAIN;
+   info.shader_active        = true;
+   /* Two screens side by side, screen 1's own file built */
+   info.views.num_views      = 2;
+   info.views.own            = 1u << 1;
+   info.views.own_gen[0]     = 1;
+   for (i = 0; i < 2; i++)
+   {
+      video_views_placement_t *p = &info.views_layout.placements[i];
+      info.views.views[i].x      = i * 16;
+      info.views.views[i].width  = 16;
+      info.views.views[i].height = 16;
+      info.views.views[i].screen = i;
+      p->view                    = i;
+      p->dst.pos                 = VIDEO_POS_PACK(i * 32, 0);
+      p->dst.dims                = VIDEO_SCALE_PACK(32, 32);
+      vk.views.chains.preset[i]  = XR_FRAME_CHAIN;
+   }
+   info.views_layout.num_placements = 2;
+   info.views_layout.num_areas      = 1;
+   info.views_layout.areas[0].dims  = dims;
+   vk.views.chains.count            = 2;
+   vk.views.chains.own[1]           = own;
+   vk.views.chains.own_gen[1]       = 1;
+
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   CHECK(chains[1] == own && !picks.stocked && !picks.wanted);
+   /* scRGB under a preset writing HDR10: FP16 decoded as PQ */
+   context.flags |= VK_CTX_FLAG_HDR_SCRGB;
+   emits_hdr10    = true;
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, true, chains, rects,
+         &picks, &stock));
+   CHECK(chains[1] != own && picks.stocked == 0x2 && !picks.wanted);
+   CHECK(!vulkan_views_prepare(&vk, &info, true, dims, false, chains,
+         rects, &picks, &stock));
+   /* A preset writing HDR straight into the swapchain */
+   context.flags = VK_CTX_FLAG_HDR_ENABLE;
+   vk.views.fp16 = false;
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, true, chains, rects,
+         &picks, &stock));
+   CHECK(chains[1] != own && picks.stocked == 0x2);
+   CHECK(!vulkan_views_prepare(&vk, &info, true, dims, false, chains,
+         rects, &picks, &stock));
+   /* Drawn again once it can be; nothing left for the windows' picks */
+   emits_hdr10   = false;
+   vk.views.fp16 = true;
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   CHECK(chains[1] == own && !picks.stocked
+         && !vk.views.chains.own_stock);
+}
+
 /* The headset's format: the window's without HDR output, its sRGB twin
  * first; with it 8-bit SDR of its own, sRGB first, in a pass of its own
  * format. A new pass retargets the chains, a new format makes the
@@ -3176,6 +3250,7 @@ int main(void)
    test_views_preset_hdr();
    test_views_whole_hdr();
    test_views_prepare_pq();
+   test_views_prepare_own_hdr();
    test_retire_chain();
    test_xr_pick_format();
    test_xr_draw_inset();
@@ -3189,6 +3264,6 @@ int main(void)
    test_xr_draw_image_inset();
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
-   printf("%u failed (45 Vulkan target cases)\n", failures);
+   printf("%u failed (46 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

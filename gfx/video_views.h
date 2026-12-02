@@ -633,6 +633,8 @@ typedef struct video_views_chains
    unsigned image_nearest;  /* image[s]'s, built from a file, likewise */
    /* own[i]'s build for the map's slot and generation failed */
    unsigned own_failed;
+   /* Views drawn stock while their output can't draw own[i], kept */
+   unsigned own_stock;
    unsigned drew_own;       /* views that drew own[i] last frame */
    unsigned drew_preset;    /* views last picked to draw preset[i] */
    bool stock_failed;

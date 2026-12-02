@@ -10510,6 +10510,18 @@ static bool vulkan_views_own_moved(vk_t *vk,
        || vk->context->num_swapchain_images != made->num_indices;
 }
 
+/* Whether own chain @fc writes HDR, which, drawn as stock chains are,
+ * it can't under HDR output */
+static bool vulkan_views_own_writes_hdr(vk_t *vk, vulkan_filter_chain_t *fc)
+{
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+      return vulkan_filter_chain_emits_hdr10(fc)
+         || vulkan_filter_chain_emits_hdr16(fc);
+#endif
+   return false;
+}
+
 /* Screen load @deferred's last step: its chain waits for the views
  * that want it, or the generation failed */
 static void vulkan_views_own_finalize(vk_t *vk,
@@ -10528,7 +10540,8 @@ static void vulkan_views_own_finalize(vk_t *vk,
    }
    if (     retro_atomic_load_acquire_int(&ds->failed)
          || vk->views.own_pending_count >= VK_OWN_PENDING
-         || !vulkan_filter_chain_finalize(ds->new_chain))
+         || !vulkan_filter_chain_finalize(ds->new_chain)
+         || vulkan_views_own_writes_hdr(vk, ds->new_chain))
    {
       /* never drawn: nothing to wait for */
       vulkan_filter_chain_free_retired(ds->new_chain);
@@ -12249,6 +12262,20 @@ static bool vulkan_views_hdr_drawable(const vk_t *vk, bool chained)
    return true;
 }
 
+/* With HDR output own chains write SDR into FP16, as stock chains do:
+ * not where views draw straight into the swapchain, nor where the HDR
+ * game pass decodes FP16 as PQ */
+static bool vulkan_views_own_drawable(vk_t *vk, bool stock)
+{
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+      return vk->views.fp16
+         && (   stock || !(vk->context->flags & VK_CTX_FLAG_HDR_SCRGB)
+             || !vulkan_chain_emits_hdr10(vk, vk->filter_chain));
+#endif
+   return true;
+}
+
 /* Without a map, whether one would be drawn whole: views not allowed or
  * not drawable, or the chains its views would take could not be made */
 static bool vulkan_views_whole(const vk_t *vk,
@@ -12273,8 +12300,11 @@ static bool vulkan_views_prepare(vk_t *vk,
       video_views_rect_t *rects, video_views_picks_t *picks, bool *stock)
 {
    unsigned i;
+   bool drawn;
    *stock = vulkan_views_stock(vk, video_info);
-   if (     vulkan_views_allowed(vk)
+   vk->views.chains.own_stock = vulkan_views_own_drawable(vk, *stock)
+      ? 0 : ~0u;
+   drawn  = vulkan_views_allowed(vk)
          && vulkan_views_hdr_drawable(vk, false)
          && vulkan_vv_pick_chains(vk, &vk->views.chains, &video_info->views,
             &video_info->views_layout, *stock, all_areas, dims, chains,
@@ -12284,7 +12314,10 @@ static bool vulkan_views_prepare(vk_t *vk,
           * as PQ, for a preset writing HDR10 under scRGB */
          && (   direct || !picks->stocked || *stock || !vk->views.fp16
              || !(vk->context->flags & VK_CTX_FLAG_HDR_SCRGB)
-             || !vulkan_chain_emits_hdr10(vk, vk->filter_chain)))
+             || !vulkan_chain_emits_hdr10(vk, vk->filter_chain));
+   /* screen windows draw own chains on outputs of their own */
+   vk->views.chains.own_stock = 0;
+   if (drawn)
       return true;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       chains[i] = NULL;
