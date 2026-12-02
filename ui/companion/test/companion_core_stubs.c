@@ -410,11 +410,19 @@ unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
    }
    return (unsigned)list->size;
 }
+/* As in the menu's table: Watch is a value, the Save Game override an
+ * action setting */
 static rarch_setting_t stub_watch_setting;
+static rarch_setting_t stub_save_game_setting;
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
-   return enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES
-      ? &stub_watch_setting : NULL;
+   stub_watch_setting.type     = ST_BOOL;
+   stub_save_game_setting.type = ST_ACTION;
+   if (enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES)
+      return &stub_watch_setting;
+   if (enum_idx == MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME)
+      return &stub_save_game_setting;
+   return NULL;
 }
 char stub_remap_loaded[PATH_MAX_LENGTH];
 char stub_remap_saved_as[NAME_MAX_LENGTH];

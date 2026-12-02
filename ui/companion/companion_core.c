@@ -993,10 +993,15 @@ size_t companion_core_actions_build(companion_core_t *core,
    for (i = 0; i < core->actions->size
          && core->action_count < ARRAY_SIZE(core->action_idx); i++)
    {
+      const rarch_setting_t *setting;
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
          core->actions->list[i].actiondata;
-      /* the settings rows have their own widgets in every companion */
-      if (cbs && !menu_setting_find_enum(cbs->enum_idx))
+      if (!cbs)
+         continue;
+      /* A setting with a value has its own widget in every companion;
+       * an action setting (Save Core Overrides) runs from the list */
+      setting = menu_setting_find_enum(cbs->enum_idx);
+      if (!setting || setting->type == ST_ACTION)
          core->action_idx[core->action_count++] = (uint8_t)i;
    }
    return core->action_count;
