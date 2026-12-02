@@ -8077,6 +8077,13 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
       if (     !(placed & bit)
             || !vulkan_views_own_of(map, set, i, &slot, &gen, &nearest))
          continue;
+      /* a chain built before its generation failed draws no more */
+      if (retro_atomic_load_acquire_int(
+               &map->own_report->failed[slot]) == gen)
+      {
+         set->own_failed |= bit;
+         continue;
+      }
       if (vulkan_views_own_built(set, i, slot, gen, nearest))
          continue;
       p = vulkan_views_own_pending_find(vk, slot, gen, nearest, 0);
@@ -8091,9 +8098,6 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
          vk->views.own_pending[p] =
             vk->views.own_pending[--vk->views.own_pending_count];
       }
-      else if (retro_atomic_load_acquire_int(
-               &map->own_report->failed[slot]) == gen)
-         set->own_failed |= bit;
    }
 }
 
@@ -8208,6 +8212,63 @@ static void vulkan_views_own_free(vk_t *vk)
    for (i = 0; i < vk->views.own_pending_count; i++)
       vulkan_filter_chain_free_retired(vk->views.own_pending[i].chain);
    vk->views.own_pending_count = 0;
+}
+
+/* Whether own chain @fc writes HDR, which, drawn as stock chains are,
+ * it can't under HDR output */
+static bool vulkan_views_own_writes_hdr(vk_t *vk, vulkan_filter_chain_t *fc)
+{
+#ifdef VULKAN_HDR_SWAPCHAIN
+   if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+      return vulkan_filter_chain_emits_hdr10(fc)
+         || vulkan_filter_chain_emits_hdr16(fc);
+#endif
+   return false;
+}
+
+/* Slot @slot's generation @gen failed, unless a later one has */
+static void vulkan_views_own_fail(vk_t *vk, unsigned slot, int gen)
+{
+   struct video_screen_shaders_report *report = vk->views.own_report;
+   if (report && retro_atomic_load_acquire_int(&report->failed[slot]) < gen)
+      retro_atomic_store_release_int(&report->failed[slot], gen);
+}
+
+/* Own and pending chains target @info as stock ones do. One that writes
+ * HDR under HDR output fails its generation, as at its finalize, and is
+ * drawn no more: pending, it is freed; own, it goes once it can. */
+static void vulkan_views_own_retarget(vk_t *vk,
+      const struct vulkan_filter_chain_swapchain_info *info)
+{
+   unsigned i;
+   video_views_chains_t *set = &vk->views.chains;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      vulkan_filter_chain_t *fc = (vulkan_filter_chain_t*)set->own[i];
+      if (!fc)
+         continue;
+      if (vulkan_views_own_writes_hdr(vk, fc))
+      {
+         vulkan_views_own_fail(vk, set->own_slot[i], set->own_gen[i]);
+         set->drew_own &= ~(1u << i);
+      }
+      vulkan_filter_chain_update_swapchain_info(fc, info);
+      vulkan_views_hdr_semantics(vk, fc);
+   }
+   for (i = vk->views.own_pending_count; i-- > 0; )
+   {
+      struct vk_own_pending *p = &vk->views.own_pending[i];
+      if (vulkan_views_own_writes_hdr(vk, p->chain))
+      {
+         vulkan_views_own_fail(vk, p->slot, p->gen);
+         /* never drawn: nothing to wait for */
+         vulkan_filter_chain_free_retired(p->chain);
+         *p = vk->views.own_pending[--vk->views.own_pending_count];
+         continue;
+      }
+      vulkan_filter_chain_update_swapchain_info(p->chain, info);
+      vulkan_views_hdr_semantics(vk, p->chain);
+   }
 }
 
 #ifdef HAVE_OPENXR
@@ -10285,22 +10346,8 @@ built:
          vulkan_views_hdr_semantics(vk,
                (vulkan_filter_chain_t*)vk->views.chains.stock[v]);
       }
-      /* own chains target as stock ones do */
-      if (vk->views.chains.own[v])
-      {
-         vulkan_filter_chain_update_swapchain_info(
-               (vulkan_filter_chain_t*)vk->views.chains.own[v],
-               &stock_info);
-         vulkan_views_hdr_semantics(vk,
-               (vulkan_filter_chain_t*)vk->views.chains.own[v]);
-      }
    }
-   for (v = 0; v < vk->views.own_pending_count; v++)
-   {
-      vulkan_filter_chain_update_swapchain_info(
-            vk->views.own_pending[v].chain, &stock_info);
-      vulkan_views_hdr_semantics(vk, vk->views.own_pending[v].chain);
-   }
+   vulkan_views_own_retarget(vk, &stock_info);
 #ifdef HAVE_OPENXR
    vulkan_xr_retarget(vk);
 #endif
@@ -10508,18 +10555,6 @@ static bool vulkan_views_own_moved(vk_t *vk,
    return now.render_pass != made->render_pass
        || now.format      != made->format
        || vk->context->num_swapchain_images != made->num_indices;
-}
-
-/* Whether own chain @fc writes HDR, which, drawn as stock chains are,
- * it can't under HDR output */
-static bool vulkan_views_own_writes_hdr(vk_t *vk, vulkan_filter_chain_t *fc)
-{
-#ifdef VULKAN_HDR_SWAPCHAIN
-   if (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
-      return vulkan_filter_chain_emits_hdr10(fc)
-         || vulkan_filter_chain_emits_hdr16(fc);
-#endif
-   return false;
 }
 
 /* Screen load @deferred's last step: its chain waits for the views

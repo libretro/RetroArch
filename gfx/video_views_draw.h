@@ -180,9 +180,8 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
             /* Until it is built, what the view drew the frame before:
              * its old chain, the preset, or stock. A failed one, or one
              * its output can't draw, draws stock. */
-            if (     !(set->own_stock & bit)
-                  && (built || (   set->own[i] && (set->drew_own & bit)
-                                && !(set->own_failed & bit))))
+            if (     !((set->own_stock | set->own_failed) & bit)
+                  && (built || (set->own[i] && (set->drew_own & bit))))
             {
                chains[i]         = (VV_CHAIN*)set->own[i];
                set->drew_own    |= bit;
