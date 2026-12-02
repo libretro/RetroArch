@@ -1271,6 +1271,8 @@ typedef struct
    struct audio_pipeline_stretch *pipe_transport_suspended;
 #endif
    struct audio_inline_transport *inline_transport;
+   /* From audio_driver_session_begin(); 0 outside a session */
+   unsigned session_consoles;
    /* Frozen at audio reinitialization; SRC owns speed in filter-only mode. */
    bool transport_lpf_only;
 } audio_driver_state_t;
@@ -1463,6 +1465,10 @@ void audio_driver_publish_runloop(void);
  * flushes it there.
  **/
 void audio_driver_frame_end(void);
+
+/* While a session of @consoles runs, consoles 1+ go to its sound. */
+void audio_driver_session_begin(unsigned consoles);
+void audio_driver_session_end(void);
 
 /**
  * audio_driver_callback:

@@ -1942,6 +1942,18 @@ typedef struct video_windows_routes
 #define VIDEO_VP_PARAM_SLOTS 8
 #endif
 
+/* A session's consoles: each hands its frame to the iteration's one
+ * present */
+#define VIDEO_SESSION_CONSOLES 8
+
+typedef struct video_session_frame
+{
+   const void *data;
+   size_t pitch;
+   unsigned width;
+   unsigned height;
+} video_session_frame_t;
+
 typedef struct
 {
 #ifdef HAVE_MODELINE
@@ -1964,6 +1976,11 @@ typedef struct
     * reported present times (true) or the frame loop (false). Stats. */
    bool frame_time_from_display;
    uint8_t *record_gpu_buffer;
+   /* By console, the frame it last handed over: a borrow of its memory
+    * until the present; main thread */
+   video_session_frame_t session_frames[VIDEO_SESSION_CONSOLES];
+   /* From video_driver_session_begin(); 0 outside a session */
+   unsigned session_consoles;
 #ifdef HAVE_VIDEO_FILTER
    rarch_softfilter_t *state_filter;
    void               *state_buffer;
@@ -3416,6 +3433,15 @@ void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch);
 /* By instance slot (core_instance.h); slot 0's is the function itself. */
 extern const retro_video_refresh_t video_driver_frame_slot[];
+
+/* While a session of @consoles runs, each console's frame is staged and
+ * video_driver_session_present() shows the iteration's frames once. */
+void video_driver_session_begin(unsigned consoles);
+void video_driver_session_end(void);
+void video_driver_session_present(void);
+/* A pointer reading normalised to the session frame into @console's
+ * own; false off its screens. */
+bool video_driver_session_point(unsigned console, int16_t *x, int16_t *y);
 
 /**
  * video_driver_ff_frameskip_decide:

@@ -10994,7 +10994,8 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 }
 
-static void video_driver_frame_inst(unsigned slot, const void *data, unsigned width, unsigned height, size_t pitch)
+static void video_driver_frame_present(const void *data, unsigned width,
+      unsigned height, size_t pitch)
 {
    char status_text[256];
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
@@ -11043,8 +11044,6 @@ static void video_driver_frame_inst(unsigned slot, const void *data, unsigned wi
    bool widgets_active            = p_dispwidget->active;
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
-
-   CORE_INSTANCE_PROBE("video", NULL, slot);
 
    /* Per-frame catch-all publish of the viewport-parameter snapshot
     * (main thread; plain settings toggles land within a frame, the
@@ -11973,6 +11972,59 @@ static void video_driver_frame_inst(unsigned slot, const void *data, unsigned wi
    if (video_info.scanline_sync && !video_info.input_driver_nonblock_state)
       video_driver_scanline_after_frame(video_st,
             video_info.frame_time_target, runloop_st->core_run_time);
+}
+
+static void video_driver_frame_inst(unsigned slot, const void *data,
+      unsigned width, unsigned height, size_t pitch)
+{
+   CORE_INSTANCE_PROBE("video", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (video_driver_st.session_consoles >= 2)
+   {
+      video_session_frame_t *frame = &video_driver_st.session_frames[
+            CORE_INSTANCE_SLOT_CONSOLE(slot)];
+      /* a duplicate keeps the previous borrow */
+      if (data)
+      {
+         frame->data   = data;
+         frame->pitch  = pitch;
+         frame->width  = width;
+         frame->height = height;
+      }
+      return;
+   }
+#endif
+   video_driver_frame_present(data, width, height, pitch);
+}
+
+void video_driver_session_begin(unsigned consoles)
+{
+   memset(video_driver_st.session_frames, 0,
+         sizeof(video_driver_st.session_frames));
+   video_driver_st.session_consoles = consoles;
+}
+
+void video_driver_session_end(void)
+{
+   video_driver_st.session_consoles = 0;
+   memset(video_driver_st.session_frames, 0,
+         sizeof(video_driver_st.session_frames));
+}
+
+/* Console 0's frame alone */
+void video_driver_session_present(void)
+{
+   const video_session_frame_t *frame = &video_driver_st.session_frames[0];
+   video_driver_frame_present(frame->data, frame->width, frame->height,
+         frame->pitch);
+}
+
+/* Console 0's screens are the whole output */
+bool video_driver_session_point(unsigned console, int16_t *x, int16_t *y)
+{
+   (void)x;
+   (void)y;
+   return console == 0;
 }
 
 void video_driver_frame(const void *data, unsigned width,

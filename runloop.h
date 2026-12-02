@@ -287,6 +287,9 @@ struct runloop
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    struct retro_core_t secondary_core;          /* uint64_t alignment */
    runloop_console_t consoles[RUNLOOP_CONSOLES]; /* uint64_t alignment */
+   /* What console 0's frame-time callback got this iteration, which the
+    * other consoles get too */
+   retro_usec_t consoles_frame_time;             /* int64_t alignment */
 #endif
    retro_ctx_load_content_info_t *load_content_info;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
@@ -418,6 +421,10 @@ struct runloop
    bool auto_state_load_asked;
 #ifdef HAVE_RUNAHEAD
    bool runahead_state_owned;
+#if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
+   /* consoles_frame_time is this iteration's */
+   bool consoles_frame_timed;
+#endif
 #endif
 
    bool perfcnt_enable;

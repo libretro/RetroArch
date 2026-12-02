@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include <compat/strl.h>
+#include <retro_atomic.h>
 #include <streams/file_stream.h>
 
 #include "core_session.h"
@@ -31,6 +32,9 @@
 #ifdef HAVE_NETWORKING
 #include "network/netplay/netplay.h"
 #endif
+
+typedef char core_session_video_consoles_checked[
+      VIDEO_SESSION_CONSOLES == RUNLOOP_CONSOLES ? 1 : -1];
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 #define CORE_SESSION_STARTS
@@ -302,6 +306,8 @@ bool core_session_poll(void)
    }
 
    core_session_is_up = true;
+   video_driver_session_begin(core_session_count);
+   audio_driver_session_begin(core_session_count);
    return true;
 #else
    return false;
@@ -336,6 +342,8 @@ void core_session_unload(void)
 
    if (!core_session_count)
       return;
+   video_driver_session_end();
+   audio_driver_session_end();
    /* a failure no close showed: console 0's game refused to load once
     * its SET_HW_RENDER was */
    if (core_session_hw_render)
@@ -550,7 +558,8 @@ const retro_environment_t core_session_environment[RUNLOOP_CONSOLES] = {
    CORE_INSTANCE_CONSOLE_FNS(core_session_environment)
 };
 
-/* Console 0's updated flag stays for console 0 to take. */
+/* Console 0's updated flag stays for console 0 to take, so a console is
+ * flagged only for a value that changed. */
 void core_session_options_sync(void)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
@@ -569,9 +578,43 @@ void core_session_options_sync(void)
          continue;
       for (i = 0; i < src->size; i++)
          if (     core_option_manager_get_idx(dst, src->opts[i].key, &j)
-               && src->opts[i].index < dst->opts[j].vals->size)
+               && src->opts[i].index < dst->opts[j].vals->size
+               && src->opts[i].index != dst->opts[j].index)
+         {
             dst->opts[j].index = src->opts[i].index;
-      dst->updated = true;
+            dst->updated       = true;
+         }
    }
+}
+
+#ifdef CORE_SESSION_STARTS
+/* By console, the main thread's calls into it under way, for the link */
+static retro_atomic_int_t core_session_inside_count[RUNLOOP_CONSOLES];
+#endif
+
+/* Console 0 first: it is the session's clock, its input read nearest
+ * the iteration's start. */
+void core_session_run(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool timed                  = runloop_st->consoles_frame_timed;
+   unsigned k;
+
+   core_session_options_sync();
+   runloop_st->consoles_frame_timed = false;
+   for (k = 0; k < core_session_count; k++)
+   {
+      runloop_console_t *rec = &runloop_st->consoles[k];
+      (void)retro_atomic_fetch_add_int(&core_session_inside_count[k], 1);
+      if (k && timed && rec->frame_time.callback)
+         rec->frame_time.callback(runloop_st->consoles_frame_time);
+      if (k)
+         rec->core.retro_run();
+      else
+         runloop_st->current_core.retro_run();
+      (void)retro_atomic_fetch_sub_int(&core_session_inside_count[k], 1);
+   }
+#endif
 }
 #endif

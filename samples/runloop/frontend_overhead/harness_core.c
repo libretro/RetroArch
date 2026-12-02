@@ -34,6 +34,15 @@ static uint16_t frame[W * H];
 static int16_t  audio[AUDIO_FRAMES * 2];
 /* retro_run's count, read through dlsym in each console's image */
 unsigned harness_runs;
+/* HARNESS_CORE_SESSION: retro_run's frame, from this buffer, and its
+ * audio; the frame-time callback's calls and last delta */
+#define SESSION_W 64
+#define SESSION_H 64
+#define SESSION_AUDIO_FRAMES 2
+static int session_mode;
+uint16_t harness_frame[SESSION_W * SESSION_H];
+unsigned harness_frame_time_calls;
+retro_usec_t harness_frame_time_last;
 /* HARNESS_CORE_SESSION: the path retro_load_game was given, and what
  * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
 char harness_game_path[256];
@@ -60,7 +69,8 @@ static void log_entry(enum harness_core_entry entry)
 /* Callbacks the frontend calls outside the core's own entry points. */
 static void RETRO_CALLCONV entry_frame_time(retro_usec_t usec)
 {
-   (void)usec;
+   harness_frame_time_calls++;
+   harness_frame_time_last = usec;
    log_entry(HARNESS_ENTRY_frame_time);
 }
 
@@ -312,8 +322,9 @@ void retro_set_environment(retro_environment_t cb)
    bool no_content = true;
    bool session    = getenv("HARNESS_CORE_SESSION") != NULL;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
-   environ_cb = cb;
-   sram_mode  = getenv("HARNESS_CORE_SRAM") != NULL;
+   environ_cb   = cb;
+   sram_mode    = getenv("HARNESS_CORE_SRAM") != NULL;
+   session_mode = session;
    if (getenv("HARNESS_CORE_INSTANCE") || session)
    {
       struct retro_log_callback log;
@@ -480,6 +491,7 @@ void retro_run(void)
    /* One pixel changes per frame so nothing upstream can treat the
     * frame as a duplicate. */
    frame[harness_runs % (W * H)] ^= 0xffff;
+   harness_frame[harness_runs % (SESSION_W * SESSION_H)] ^= 0xffff;
    if (sram_mode)
       sram[harness_runs % sizeof(sram)]++;
    harness_runs++;
@@ -597,10 +609,13 @@ void retro_run(void)
       if (led.set_led_state)
          led.set_led_state(0, 0);
    }
-   video_cb(frame, W, H, W * 2);
+   if (session_mode)
+      video_cb(harness_frame, SESSION_W, SESSION_H, SESSION_W * 2);
+   else
+      video_cb(frame, W, H, W * 2);
    if (!audio_cb_enabled)
    {
-      audio_cb(audio, AUDIO_FRAMES);
+      audio_cb(audio, session_mode ? SESSION_AUDIO_FRAMES : AUDIO_FRAMES);
       /* for the instance lane's single-sample rows */
       if (entry_log)
          sample_cb(0, 0);
