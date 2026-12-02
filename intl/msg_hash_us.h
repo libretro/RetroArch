@@ -34700,6 +34700,46 @@ MSG_HASH(
    "Failed to load state. Preemptive Frames has been disabled."
    )
 MSG_HASH(
+   MSG_SESSION_ROM_COUNT,
+   "A session takes 2 to 4 ROMs."
+   )
+MSG_HASH(
+   MSG_SESSION_SUBSYSTEM,
+   "A session cannot load a subsystem."
+   )
+MSG_HASH(
+   MSG_SESSION_UNSUPPORTED,
+   "Sessions are not available in this build."
+   )
+MSG_HASH(
+   MSG_SESSION_NETPLAY,
+   "Netplay and a session cannot run together."
+   )
+MSG_HASH(
+   MSG_SESSION_CONSOLE_FAILED,
+   "Session closed: console %u did not start."
+   )
+MSG_HASH(
+   MSG_SESSION_HW_RENDER,
+   "Session closed: %s draws with the GPU."
+   )
+MSG_HASH(
+   MSG_SESSION_GNU_UNIQUE,
+   "Session refused: update %s (it has GNU unique symbols)."
+   )
+MSG_HASH(
+   MSG_SESSION_NOT_LINKED,
+   "Console %u is not linked."
+   )
+MSG_HASH(
+   MSG_SESSION_LINK_THREAD,
+   "Session closed: %s sent a link packet outside its own frame."
+   )
+MSG_HASH(
+   MSG_SESSION_PORTS,
+   "A session needs %u ports; Max Users is %u."
+   )
+MSG_HASH(
    MSG_SCANNING_OF_FILE_FINISHED,
    "Scanning of file finished."
    )

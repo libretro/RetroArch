@@ -21,8 +21,24 @@
 #include <libretro.h>
 
 #include "core_instance.h"
+#include "msg_hash.h"
 
 RETRO_BEGIN_DECLS
+
+#define CORE_SESSION_MAX 4
+
+/* Keeps one ROM per console for the content load; false with the
+ * reason in *refusal. Builds without sessions refuse every request. */
+bool core_session_request(const char *const *roms, unsigned count,
+      bool subsystem, enum msg_hash_enums *refusal);
+
+/* The ROM count from the request until the session is unloaded. */
+unsigned core_session_pending(void);
+
+const char *core_session_rom(unsigned console);
+
+/* Console 0 asked for SET_HW_RENDER: the session closes. */
+void core_session_refuse_hw_render(void);
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */

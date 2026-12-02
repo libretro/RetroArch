@@ -24,7 +24,8 @@ all:
 # The default run loads the core with late polling and runs every lane.
 # The two after it load it with normal and with early polling and run
 # the poll-site lane alone: which state callback the core is given used
-# to be decided at load. The last runs the core-instance lane alone.
+# to be decided at load. Then the core-instance lane alone, and the
+# session lanes alone on --session a.bin b.bin a.bin.
 check: all
 	@for load in "" normal early; do \
 	   HARNESS_LOAD_POLL=$$load; \
@@ -37,6 +38,13 @@ check: all
 	   [ $$rc -eq 0 ] || exit $$rc; \
 	done
 	@HARNESS_INSTANCE=1 \
+	   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+	   TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
+	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
+	   [ $$rc -eq 0 ] || exit $$rc
+	@HARNESS_SESSION=run \
 	   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 	   TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \

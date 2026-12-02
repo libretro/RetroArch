@@ -11720,7 +11720,7 @@ static bool instance_wait_entry(int entry)
 #endif
 
 /* Before any other thread starts: the probe is a plain static. */
-static void instance_mode_start(void)
+static void instance_probe_start(void)
 {
 #ifdef HARNESS_INSTANCE_LANE
 #ifdef HAVE_THREADS
@@ -11729,6 +11729,11 @@ static void instance_mode_start(void)
 #endif
    core_instance_set_probe(instance_probe);
 #endif
+}
+
+static void instance_mode_start(void)
+{
+   instance_probe_start();
 #ifndef _WIN32
    setenv("HARNESS_CORE_INSTANCE", "1", 1);
 #ifdef HAVE_THREADS
@@ -12520,14 +12525,216 @@ static void lane_session_options(void)
 #endif
 }
 
+/* A launch without --session runs no session code. */
+static void lane_session_none(void)
+{
+   bool no_content = true;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   unsigned k;
+   for (k = 0; k < RUNLOOP_CONSOLES; k++)
+      if (runloop_state_get_ptr()->consoles[k].content)
+         no_content = false;
+#endif
+   CHECK(core_session_pending() == 0 && !core_session_rom(0),
+         "session none: a launch without --session has a session");
+   CHECK(no_content,
+         "session none: a console has content without --session");
+   if (core_session_pending() == 0 && no_content)
+      printf("[pass] session none: no ROMs kept, no console content\n");
+}
+
+#ifdef HAVE_NETWORKING
+/* Drains the queue: how many of its messages were the netplay refusal. */
+static unsigned lane_session_netplay_toasts(msg_queue_t *queue)
+{
+   unsigned seen = 0;
+   msg_queue_entry_t entry;
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, msg_hash_to_str(MSG_SESSION_NETPLAY)))
+         seen++;
+   return seen;
+}
+#endif
+
+/* The session run, --session a.bin b.bin a.bin: the ROMs are kept,
+ * consoles 1 and 2 have their content lists, and a session refuses
+ * another request, netplay, run-ahead and preemptive frames. */
+static void lane_session_start(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session start: no sessions in this build\n");
+#else
+   static const char *const two[2]  = { "a.bin", "b.bin" };
+   static const char *const five[5] = {
+      "a.bin", "b.bin", "c.bin", "a.bin", "b.bin" };
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   bool     saved_on           = settings->bools.run_ahead_enabled;
+   bool     saved_second       = settings->bools.run_ahead_secondary_instance;
+   bool     saved_hide         = settings->bools.run_ahead_hide_warnings;
+   bool     saved_preempt      = settings->bools.preemptive_frames_enable;
+   unsigned saved_frames       = settings->uints.run_ahead_frames;
+   unsigned had                = failures;
+   unsigned i;
+   enum msg_hash_enums why;
+
+   CHECK(core_session_pending() == 3,
+         "session start: the three ROMs were not kept");
+   if (core_session_pending() != 3)
+      return;
+   CHECK(!strcmp(path_basename(core_session_rom(1)), "b.bin")
+         && !strcmp(path_basename(core_session_rom(2)), "a.bin"),
+         "session start: ROM order");
+   CHECK(!strcmp(path_basename(path_get(RARCH_PATH_CONTENT)), "a.bin"),
+         "session start: console 0's content is not ROM 0");
+   CHECK(runloop_st->consoles[1].content && runloop_st->consoles[2].content,
+         "session start: no content list for consoles 1 and 2");
+   CHECK(   runloop_st->consoles[1].content
+         && !strcmp(path_basename(
+               runloop_st->consoles[1].content->game_info[0].path), "b.bin"),
+         "session start: console 1's list is not its ROM");
+   CHECK(   runloop_st->consoles[1].content
+         && runloop_st->consoles[1].content->game_info[0].data
+         && runloop_st->consoles[1].content->game_info[0].size == 16
+         && ((const unsigned char*)
+               runloop_st->consoles[1].content->game_info[0].data)[15] == 'b',
+         "session start: console 1's ROM did not take the core's content"
+         " override");
+
+   CHECK(!core_session_request(two, 1, false, &why)
+         && why == MSG_SESSION_ROM_COUNT, "session start: one ROM accepted");
+   CHECK(!core_session_request(five, 5, false, &why)
+         && why == MSG_SESSION_ROM_COUNT, "session start: five ROMs accepted");
+   CHECK(!core_session_request(two, 2, true, &why)
+         && why == MSG_SESSION_SUBSYSTEM,
+         "session start: a subsystem accepted");
+#ifdef HAVE_NETWORKING
+   /* as --host leaves it before the request */
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+   CHECK(!core_session_request(two, 2, false, &why)
+         && why == MSG_SESSION_NETPLAY,
+         "session start: --session beside --host accepted");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+   CHECK(core_session_pending() == 3
+         && !strcmp(path_basename(core_session_rom(1)), "b.bin"),
+         "session start: a refused request changed the session");
+
+   {
+      struct retro_audio_callback audio_cb;
+      struct retro_fastforwarding_override ff;
+      struct retro_framebuffer fb;
+      memset(&audio_cb, 0, sizeof(audio_cb));
+      memset(&ff, 0, sizeof(ff));
+      memset(&fb, 0, sizeof(fb));
+      CHECK(   !runloop_environment_cb(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK,
+                  &audio_cb)
+            && !runloop_environment_cb(
+                  RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &ff)
+            && !runloop_environment_cb(
+                  RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb),
+            "session start: console 0 was given the audio callback, the"
+            " fast-forward override or the frame lend");
+   }
+
+#ifdef HAVE_NETWORKING
+   /* each way netplay starts: refused, with the message only when it
+    * was asked for, and no request left behind */
+   {
+      msg_queue_t *queue = &runloop_st->msg_queue;
+      bool started       = !queue->size && msg_queue_initialize(queue, 8);
+      bool refused;
+
+      /* what every content load sends */
+      msg_queue_clear(queue);
+      refused = !command_event(CMD_EVENT_NETPLAY_INIT, NULL);
+      CHECK(refused && !lane_session_netplay_toasts(queue),
+            "session start: a load that asked for no netplay showed the"
+            " netplay refusal");
+      /* as --host or Start When Loaded leaves it */
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+      refused = !command_event(CMD_EVENT_NETPLAY_INIT, NULL);
+      CHECK(refused && lane_session_netplay_toasts(queue) == 1,
+            "session start: netplay started beside a session");
+      CHECK(!netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "session start: a refused netplay start left netplay enabled");
+      /* as a lobby join leaves it */
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+      refused = !command_event(CMD_EVENT_NETPLAY_INIT_DIRECT,
+            (void*)"127.0.0.1|55435");
+      CHECK(refused && lane_session_netplay_toasts(queue) == 1
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "session start: a refused lobby join left netplay enabled");
+      CHECK(!command_event(CMD_EVENT_NETPLAY_ENABLE_HOST, NULL)
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "session start: hosting began beside a session");
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      msg_queue_clear(queue);
+      if (started)
+      {
+         msg_queue_deinitialize(queue);
+         runloop_st->msg_queue_size = 0;
+      }
+   }
+#else
+   CHECK(!command_event(CMD_EVENT_NETPLAY_INIT, NULL),
+         "session start: netplay started beside a session");
+#endif
+
+   /* available, as the second-instance lane makes it: only the session
+    * keeps it off */
+   runahead_clear_variables(runloop_st);
+   settings->bools.run_ahead_enabled            = true;
+   settings->bools.run_ahead_secondary_instance = true;
+   settings->bools.run_ahead_hide_warnings      = true;
+   settings->uints.run_ahead_frames             = 1;
+   for (i = 0; i < 30; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   /* as the menu's run-ahead toggle asks for one, and again once a copy
+    * it pushed has landed */
+   command_event(CMD_EVENT_LOAD_SECOND_CORE, NULL);
+   runahead_wait_tasks();
+   command_event(CMD_EVENT_LOAD_SECOND_CORE, NULL);
+   run_loop_frames(5);
+   settings->bools.preemptive_frames_enable     = true;
+   command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+   run_loop_frames(5);
+   CHECK(!runloop_st->secondary_lib_handle && !runloop_st->preempt_data,
+         "session start: run-ahead or preemptive frames ran");
+
+   settings->bools.run_ahead_enabled            = saved_on;
+   settings->bools.run_ahead_secondary_instance = saved_second;
+   settings->bools.run_ahead_hide_warnings      = saved_hide;
+   settings->bools.preemptive_frames_enable     = saved_preempt;
+   settings->uints.run_ahead_frames             = saved_frames;
+   preempt_deinit(runloop_st);
+   runahead_secondary_core_destroy(runloop_st);
+   run_loop_frames(5);
+   if (failures == had)
+      printf("[pass] session start: three ROMs kept in order, consoles 1"
+            " and 2 have their lists, requests, netplay, run-ahead and"
+            " preemptive frames refused\n");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
    char dir[400];
    char core_path[512];
-   char *rarch_argv[8] = {0};
+   char rom_path[4][512];
+   char *rarch_argv[16] = {0};
    int rarch_argc = 0;
    FILE *cfg;
+   /* HARNESS_SESSION=run: --session a.bin b.bin a.bin, the session
+    * lanes alone */
+   static const char *const rom_name[4] = {
+      "a.bin", "b.bin", "c.bin", "fail.bin" };
+   const char *session_env   = getenv("HARNESS_SESSION");
+   bool        session_mode  = session_env != NULL;
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -12541,6 +12748,22 @@ int main(int argc, char *argv[])
       instance_mode_start();
 
    setvbuf(stdout, NULL, _IOLBF, 0);
+
+   if (session_mode)
+   {
+      if (strcmp(session_env, "run"))
+      {
+         fprintf(stderr, "HARNESS_SESSION: run\n");
+         return 1;
+      }
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+      printf("[skip] session: no sessions in this build\n");
+      return 0;
+#else
+      instance_probe_start();
+      setenv("HARNESS_CORE_SESSION", "1", 1);
+#endif
+   }
 
    if (load_poll_env)
    {
@@ -12565,6 +12788,24 @@ int main(int argc, char *argv[])
    }
    if (!path_mkdir(dir))
       return 1;
+
+   if (session_mode)
+   {
+      unsigned r;
+      for (r = 0; r < 4; r++)
+      {
+         unsigned char bytes[16];
+         FILE *f;
+         snprintf(rom_path[r], sizeof(rom_path[r]), "%s/%s", dir,
+               rom_name[r]);
+         memset(bytes, 'a' + r, sizeof(bytes));
+         if ((f = fopen(rom_path[r], "wb")))
+         {
+            fwrite(bytes, 1, sizeof(bytes), f);
+            fclose(f);
+         }
+      }
+   }
 
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", dir);
    if ((cfg = fopen(cfg_path, "wb")))
@@ -12592,8 +12833,10 @@ int main(int argc, char *argv[])
       fprintf(cfg, "menu_pause_libretro = \"true\"\n");
       fprintf(cfg, "config_save_on_exit = \"false\"\n");
       fprintf(cfg, "threaded_data_runloop_enable = \"%s\"\n",
-            (getenv("HARNESS_THREADED_TASKS") || instance_mode)
-            ? "true" : "false");
+            (getenv("HARNESS_THREADED_TASKS") || instance_mode
+             || session_mode) ? "true" : "false");
+      if (session_mode)
+         fprintf(cfg, "rewind_enable = \"true\"\n");
       fprintf(cfg, "input_poll_type_behavior = \"%u\"\n", load_poll);
       fclose(cfg);
    }
@@ -12675,6 +12918,13 @@ int main(int argc, char *argv[])
    snprintf(harness_dir_g, sizeof(harness_dir_g), "%s", dir);
    if (getenv("HARNESS_VERBOSE"))
       rarch_argv[rarch_argc++] = (char*)"-v";
+   if (session_mode)
+   {
+      rarch_argv[rarch_argc++] = (char*)"--session";
+      rarch_argv[rarch_argc++] = rom_path[0];
+      rarch_argv[rarch_argc++] = rom_path[1];
+      rarch_argv[rarch_argc++] = rom_path[0];
+   }
 
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {
@@ -12703,10 +12953,13 @@ int main(int argc, char *argv[])
       lane_session_options();
       lane_core_instances();
    }
+   else if (session_mode)
+      lane_session_start();
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);
    else
    {
+      lane_session_none();
       lane_frame_path_heap();
       lane_frame_cost();
       lane_play_time();
@@ -12786,7 +13039,7 @@ int main(int argc, char *argv[])
    }
 
    /* the instance lane has unloaded the core */
-   if (!instance_mode)
+   if (!instance_mode && !session_mode)
    {
       lane_sensor_snapshot_idle();
       lane_hw_context_restart();
