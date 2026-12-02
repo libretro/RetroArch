@@ -59,6 +59,7 @@
 #endif
 
 #include "../common/vulkan_common.h"
+#include "../common/vulkan_surface_format.h"
 #include "../common/spirv_shaders.h"
 #ifdef HAVE_VAAPI
 #include "../common/vaapi_hevc_vulkan_cache.h"
@@ -445,8 +446,9 @@ struct vk_window
    void *surface;      /* native.surface the output was made from */
    unsigned dims;      /* native.dims the output was made at */
    unsigned passes_freed; /* views.passes_freed the output was made at */
-   unsigned hdr_wanted; /* the HDR mode the output was made for */
+   unsigned hdr_wanted; /* the HDR mode the output is kept for */
    uint8_t flags;      /* VK_WINDOW_FLAG_* */
+   uint8_t hdr_listed; /* output.hdr_listed, which a retire clears */
    bool hdr_fp16;      /* hdr was made in FP16 */
 };
 #endif
@@ -13482,9 +13484,27 @@ static VkRenderPass vulkan_window_pass_for(void *data, VkFormat format)
    return vulkan_views_target_pass((vk_t*)data, format, true);
 }
 
-/* @win's output was made for another surface or HDR mode, or its
- * framebuffers for a pass a swapchain rebuild destroyed, which a new
- * pass's equal handle does not show */
+#ifdef VULKAN_HDR_SWAPCHAIN
+/* The HDR mode @win's output is kept for, and its buffers go by, when
+ * its display asks @asked: the one it is kept for while the list its
+ * surface last gave makes the same pair for both, so neither the output
+ * nor an Android surface is made again */
+static unsigned vulkan_window_kept_wanted(const struct vk_window *win,
+      unsigned asked)
+{
+   int hdr10 = (win->hdr_listed & VULKAN_OUTPUT_LISTS_HDR10) != 0;
+   int scrgb = (win->hdr_listed & VULKAN_OUTPUT_LISTS_SCRGB) != 0;
+   if (     (win->flags & VK_WINDOW_FLAG_OUTPUT)
+         && vulkan_hdr_surface_mode(asked, hdr10, scrgb)
+            == vulkan_hdr_surface_mode(win->hdr_wanted, hdr10, scrgb))
+      return win->hdr_wanted;
+   return asked;
+}
+#endif
+
+/* @win's output was made for another surface, or is kept for another
+ * HDR mode, or its framebuffers for a pass a swapchain rebuild
+ * destroyed, which a new pass's equal handle does not show */
 static bool vulkan_window_output_stale(const vk_t *vk,
       const struct vk_window *win, unsigned wanted)
 {
@@ -13493,14 +13513,21 @@ static bool vulkan_window_output_stale(const vk_t *vk,
       || win->passes_freed != vk->views.passes_freed;
 }
 
-/* @win's output for the surface it has now, in HDR mode @wanted where
- * the surface lists it: made the first time, remade for a new surface,
- * format or mode, resized for new dims. 1 when it may draw, 0 not this
- * frame, -1 when it can't be made or kept. */
+/* @win's output for the surface it has now, in the HDR mode its display
+ * asks, @asked, where the surface lists it: made the first time, remade
+ * for a new surface, format or a mode vulkan_window_kept_wanted() does
+ * not keep, resized for new dims. 1 when it may draw, 0 not this frame,
+ * -1 when it can't be made or kept. */
 static int vulkan_window_output(vk_t *vk, struct vk_window *win,
-      const video_frame_info_t *video_info, unsigned wanted)
+      const video_frame_info_t *video_info, unsigned asked)
 {
+   int state;
    vulkan_output_t *out = &win->output;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   unsigned wanted      = vulkan_window_kept_wanted(win, asked);
+#else
+   unsigned wanted      = asked;
+#endif
 
    if (win->flags & VK_WINDOW_FLAG_DROP)
    {
@@ -13524,6 +13551,9 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
    out->peak_nits        = (video_info->hdr_use_display_peak
             && win->native.peak_nits > 0.0f)
       ? win->native.peak_nits : video_info->hdr_display_peak;
+   /* The mode kept only says whether to make it again; each build picks
+    * by the one asked */
+   out->hdr_mode_wanted  = asked;
 #endif
    if (!(win->flags & VK_WINDOW_FLAG_OUTPUT))
    {
@@ -13532,23 +13562,27 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
       out->pass_for     = vulkan_window_pass_for;
       out->pass_data    = vk;
       out->sdr_10bit    = vk->context->swapchain_settings.bit_depth == 2;
-#ifdef VULKAN_HDR_SWAPCHAIN
-      out->hdr_mode_wanted = wanted;
-#endif
       win->flags       |= VK_WINDOW_FLAG_OUTPUT;
       win->surface      = win->native.surface;
       win->dims         = win->native.dims;
       win->passes_freed = vk->views.passes_freed;
       win->hdr_wanted   = wanted;
-      return vulkan_output_create(out, vk->context,
+      state             = vulkan_output_create(out, vk->context,
             VULKAN_CTX_DATA_FROM_CONTEXT(vk->context)->wsi_type,
             win->native.display, win->native.surface, win->native.dims)
          ? 1 : -1;
    }
-   if (     win->dims != win->native.dims
-         && vulkan_output_resize(out, win->native.dims))
-      win->dims = win->native.dims;
-   return (out->flags & VK_OUTPUT_FLAG_LOST) ? -1 : 1;
+   else
+   {
+      if (     win->dims != win->native.dims
+            && vulkan_output_resize(out, win->native.dims))
+         win->dims = win->native.dims;
+      state = (out->flags & VK_OUTPUT_FLAG_LOST) ? -1 : 1;
+   }
+#ifdef VULKAN_HDR_SWAPCHAIN
+   win->hdr_listed = out->hdr_listed;
+#endif
+   return state;
 }
 
 /* A window's buffers (video_window_native_t): what vulkan_output_pick()
@@ -13570,14 +13604,30 @@ static unsigned vulkan_window_buffers(const vk_t *vk, unsigned wanted)
          + (space && ctx->swapchain_settings.bit_depth == 2)) * 2;
 }
 
-/* The HDR mode window @w's display asks for, by @f; without @f what
- * its output was made for */
+/* The HDR mode window @w's display asks for, by @f */
+static unsigned vulkan_window_asked(const vk_t *vk,
+      const video_windows_frame_t *f, unsigned w)
+{
+#ifdef VULKAN_HDR_SWAPCHAIN
+   return video_windows_held_hdr_values(f, &vk->windows.held, w)->mode;
+#else
+   (void)vk;
+   (void)f;
+   (void)w;
+   return 0;
+#endif
+}
+
+/* The HDR mode window @w goes by: by @f, its display's, as
+ * vulkan_window_kept_wanted() keeps it; without @f the one its output
+ * is kept for */
 static unsigned vulkan_window_wanted(const vk_t *vk,
       const video_windows_frame_t *f, unsigned w)
 {
 #ifdef VULKAN_HDR_SWAPCHAIN
    if (f)
-      return video_windows_held_hdr_values(f, &vk->windows.held, w)->mode;
+      return vulkan_window_kept_wanted(&vk->windows.win[w],
+            vulkan_window_asked(vk, f, w));
    return vk->windows.win[w].hdr_wanted;
 #else
    (void)vk;
@@ -13759,7 +13809,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       screens = views && f->window_screens[w]
          && (new_frame || f->window_ui[w]);
       state   = vulkan_window_output(vk, win, video_info,
-            vulkan_window_wanted(vk, f, w));
+            vulkan_window_asked(vk, f, w));
       if (state > 0 && !screens && !f->window_ui[w])
          state = 0;
       /* Once a frame, not again from the BFI, sub-frame and swap

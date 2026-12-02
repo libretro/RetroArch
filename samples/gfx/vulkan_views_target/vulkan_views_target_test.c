@@ -13,6 +13,7 @@
 #include "gfx/video_views.h"
 #include "gfx/video_defines.h"
 #include "gfx/video_xr.h"
+#include "gfx/common/vulkan_surface_format.h"
 
 #define VULKAN_OPENXR_MAX_IMAGES 4
 #define OPENXR_PROJECTION_SLOT VIDEO_XR_MAX_SLOTS
@@ -23,6 +24,11 @@
 #define VK_CTX_FLAG_HDR_ENABLE 0x1
 #define VK_CTX_FLAG_HDR_SCRGB 0x2
 #define VK_CTX_FLAG_HDR_SUPPORT 0x4
+#define VK_WINDOW_FLAG_OUTPUT 0x1
+#define VK_WINDOW_FLAG_DROP 0x2
+#define VK_OUTPUT_FLAG_LOST 0x20
+#define VULKAN_OUTPUT_LISTS_HDR10 1
+#define VULKAN_OUTPUT_LISTS_SCRGB 2
 #define VULKAN_IMAGE_LAYOUT_TRANSITION(cmd, img, a, b, c, d, e, f) \
    do { (void)(cmd); (void)(img); } while (0)
 
@@ -219,23 +225,42 @@ typedef struct
 
 typedef struct vulkan_openxr vulkan_openxr_t;
 
+typedef VkRenderPass (*vulkan_output_pass_t)(void *data, VkFormat format);
+
 typedef struct
 {
+   vulkan_output_pass_t pass_for;
+   void *pass_data;
+   PFN_vkSetHdrMetadataEXT set_hdr_metadata;
    VkRenderPass render_pass;
    VkFormat format;
    VkColorSpaceKHR color_space;
    unsigned dims;
+   unsigned flags;
+   float peak_nits;
+   unsigned hdr_mode_wanted;
+   uint8_t hdr_listed;
+   bool sdr_10bit;
 } vulkan_output_t;
 
 struct vk_window
 {
-   struct { void *surface; } native;
+   struct
+   {
+      void *display;
+      void *surface;
+      unsigned dims;
+      float peak_nits;
+   } native;
    vulkan_output_t output;
    struct vk_image hdr;
    video_views_target_t hdr_target;
    void *surface;
+   unsigned dims;
    unsigned passes_freed;
    unsigned hdr_wanted;
+   uint8_t flags;
+   uint8_t hdr_listed;
    bool hdr_fp16;
 };
 
@@ -244,6 +269,8 @@ typedef struct
    video_views_map_t views;
    int headset_eye[2];
    bool shader_active;
+   bool hdr_use_display_peak;
+   float hdr_display_peak;
 } video_frame_info_t;
 
 static unsigned allocations, destructions, warnings, failures;
@@ -753,6 +780,71 @@ static void test_destroy_pipeline(VkDevice device, VkPipeline pipe,
 #define vkDestroyShaderModule test_destroy_shader_module
 #define vkCreateGraphicsPipelines test_create_graphics_pipelines
 #define vkDestroyPipeline test_destroy_pipeline
+
+/* A screen window's output: each build counted with the mode it was
+ * asked for, on a surface listing surface_lists */
+typedef struct { int wsi_type; } test_ctx_data_t;
+static test_ctx_data_t test_ctx_data;
+#define VULKAN_CTX_DATA_FROM_CONTEXT(ctx) (&test_ctx_data)
+static unsigned outputs_made, outputs_resized, output_built;
+static uint8_t surface_lists;
+
+static VKAPI_ATTR void VKAPI_CALL test_set_hdr_metadata(VkDevice device,
+      uint32_t count, const VkSwapchainKHR *swapchains,
+      const VkHdrMetadataEXT *metadata)
+{
+   (void)device;
+   (void)count;
+   (void)swapchains;
+   (void)metadata;
+}
+
+/* The device's entry, and the main swapchain's, which has none, as
+ * under scRGB */
+static PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_device_entry(
+      test_ctx_data_t *data)
+{
+   (void)data;
+   return test_set_hdr_metadata;
+}
+
+static PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_entry(
+      test_ctx_data_t *data)
+{
+   (void)data;
+   return NULL;
+}
+
+static bool vulkan_output_create(vulkan_output_t *output,
+      test_context_t *owner, int type, void *display, void *surface,
+      unsigned dims)
+{
+   (void)owner;
+   (void)type;
+   (void)display;
+   (void)surface;
+   outputs_made++;
+   output_built       = output->hdr_mode_wanted;
+   output->hdr_listed = surface_lists;
+   output->dims       = dims;
+   return true;
+}
+
+static bool vulkan_output_resize(vulkan_output_t *output, unsigned dims)
+{
+   outputs_resized++;
+   output_built       = output->hdr_mode_wanted;
+   output->hdr_listed = surface_lists;
+   output->dims       = dims;
+   return true;
+}
+
+/* Done at once, as when the queue is idle: the output is cleared */
+static bool vulkan_output_retire(vulkan_output_t *output)
+{
+   memset(output, 0, sizeof(*output));
+   return true;
+}
 
 #include "driver_code.inc"
 
@@ -1320,6 +1412,130 @@ static void test_window_buffers(void)
       CHECK(hdr[i] != sdr[i]);
       CHECK(vulkan_window_buffers(&vk, i) == sdr[i]);
    }
+}
+
+/* The mode a window's output and buffers go by: the one it was made for
+ * while its surface makes the same pair for the mode asked, so neither
+ * changes; else the one asked */
+static void test_window_kept_wanted(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.surface           = &win;
+   win.native.surface    = &win;
+   win.passes_freed      = vk.views.passes_freed;
+   win.hdr_wanted        = 1;
+   win.hdr_listed        = win.output.hdr_listed = VULKAN_OUTPUT_LISTS_SCRGB;
+   /* No output: the one asked, for the one to be made */
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 2);
+
+   /* Made for HDR10 on a surface with scRGB only: scRGB either way */
+   win.flags = VK_WINDOW_FLAG_OUTPUT;
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
+   CHECK(vulkan_window_kept_wanted(&win, 1) == 1);
+   CHECK(vulkan_window_kept_wanted(&win, 0) == 0);
+   CHECK(!vulkan_window_output_stale(&vk, &win,
+         vulkan_window_kept_wanted(&win, 2)));
+
+   /* Both listed: each mode its own pair */
+   win.hdr_listed        = win.output.hdr_listed = VULKAN_OUTPUT_LISTS_HDR10
+                         | VULKAN_OUTPUT_LISTS_SCRGB;
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 2);
+   CHECK(vulkan_window_kept_wanted(&win, 1) == 1);
+
+   /* Neither listed: SDR whatever is asked */
+   win.hdr_listed        = win.output.hdr_listed = 0;
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
+   CHECK(vulkan_window_kept_wanted(&win, 0) == 1);
+
+   /* Dropped, its output cleared by a retire done at once: the list
+    * the window keeps still decides */
+   win.flags      = VK_WINDOW_FLAG_OUTPUT | VK_WINDOW_FLAG_DROP;
+   win.hdr_listed = VULKAN_OUTPUT_LISTS_SCRGB;
+   memset(&win.output, 0, sizeof(win.output));
+   CHECK(vulkan_window_kept_wanted(&win, 0) == 0);
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
+}
+
+/* One frame of window @win, whose display asks HDR mode @asked */
+static int window_frame(vk_t *vk, struct vk_window *win, unsigned asked)
+{
+   video_frame_info_t info;
+   memset(&info, 0, sizeof(info));
+   return vulkan_window_output(vk, win, &info, asked);
+}
+
+/* A window's output, kept while the mode asked makes the same pair on
+ * its surface, is built in the mode asked each time it is built, and
+ * made again once when the pair changes, though the retire that drops
+ * it clears the output at once */
+static void test_window_output_kept(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.native.surface = &win;
+   win.native.dims    = VIDEO_SCALE_PACK(800, 480);
+   surface_lists      = VULKAN_OUTPUT_LISTS_SCRGB;
+   outputs_made       = outputs_resized = 0;
+
+   /* Made for HDR10 on a surface with scRGB only */
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_made == 1 && output_built == 1);
+   /* scRGB: kept, and built in scRGB from now on */
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 1 && win.output.hdr_mode_wanted == 2);
+   win.native.dims = VIDEO_SCALE_PACK(640, 480);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_resized == 1 && output_built == 2);
+
+   /* Off: dropped, and made again once, in SDR */
+   CHECK(window_frame(&vk, &win, 0) == 0);
+   CHECK(window_frame(&vk, &win, 0) == 1);
+   CHECK(outputs_made == 2 && output_built == 0);
+   CHECK(window_frame(&vk, &win, 0) == 1);
+   CHECK(outputs_made == 2);
+
+   /* HDR10: made again once; then scRGB, kept */
+   CHECK(window_frame(&vk, &win, 1) == 0);
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 3 && win.hdr_wanted == 1);
+
+   /* Dropped for the views' passes: made again in scRGB, the mode
+    * asked, while its buffers keep going by HDR10 */
+   vk.views.passes_freed++;
+   CHECK(window_frame(&vk, &win, 2) == 0);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 4 && output_built == 2 && win.hdr_wanted == 1);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 4);
+}
+
+/* A window's output sends its HDR10 metadata through the device's
+ * entry, also where the main swapchain's has none */
+static void test_window_output_metadata(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.native.surface = &win;
+   win.native.dims    = VIDEO_SCALE_PACK(800, 480);
+   surface_lists      = VULKAN_OUTPUT_LISTS_HDR10;
+   CHECK(!vulkan_hdr_metadata_entry(
+         VULKAN_CTX_DATA_FROM_CONTEXT(vk.context)));
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(win.output.set_hdr_metadata == test_set_hdr_metadata);
 }
 
 /* @screens screens drawn whole, then the menu. */
@@ -1914,11 +2130,14 @@ int main(void)
    test_target_stock_hdr();
    test_window_output_stale();
    test_window_buffers();
+   test_window_kept_wanted();
+   test_window_output_kept();
+   test_window_output_metadata();
    test_xr_slots_sdr_under_hdr();
    test_xr_draw_in_xr_pass();
    test_xr_hdr_preset_falls_back();
    test_views_preset_hdr();
    test_xr_pick_format();
-   printf("%u failed (27 Vulkan target cases)\n", failures);
+   printf("%u failed (30 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
