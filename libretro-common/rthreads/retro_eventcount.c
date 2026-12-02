@@ -1288,7 +1288,6 @@ static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
    struct ec_waiter w;
    LARGE_INTEGER    timeout;
    HANDLE           timer = NULL;
-   bool             woken = true;
    unsigned         i;
 
    /* Short handoffs need no waiter publication or per-thread handles.
@@ -1357,25 +1356,50 @@ static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
    if (bounded)
       timeout.QuadPart = -(LONGLONG)timeout_us * 10;
 
-   if (timer ? !ec_sleep_hires(&w, timer, timeout_us)
-             : !ec_sleep(&w, bounded ? &timeout : NULL))
+   for (;;)
    {
-      /* timed out, unless a waker already took the block, in which case
-       * its wake is in flight and has to be consumed - on the event,
-       * where the block slept on one */
-      ec_list_lock(ec);
-      woken = !ec_list_unlink(ec, &w);
-      ec_list_unlock(ec);
-      if (woken)
-      {
-         if (timer)
-            WaitForSingleObject(w.event, INFINITE);
-         else
-            ec_sleep(&w, NULL);
-      }
-   }
+      bool slept = timer ? ec_sleep_hires(&w, timer, timeout_us)
+                         : ec_sleep(&w, bounded ? &timeout : NULL);
+      bool unlinked;
 
-   return woken;
+      /* Woken by a waker: it took the block off the list first */
+      if (slept && (retro_atomic_load_acquire_int(&w.flags) & EC_W_WOKEN))
+         return true;
+
+      /* Back without WOKEN: an alert this thread did not get from a
+       * waker of ours.  Alert-by-thread-id is the thread's one alert,
+       * shared with everything else that parks on it - ntdll's own SRW
+       * locks, condition variables and WaitOnAddress among them, whose
+       * wakers may alert a thread that has already left their wait.
+       * The block is still listed, and leaving now would leave it there
+       * on a stack frame that is about to be reused: the next notify
+       * would walk it, lose the waiters linked after it, and write its
+       * WOKEN into whatever the frame has become.  Unbounded, sleep on. */
+      if (slept && !bounded)
+         continue;
+
+      /* Timed out, or a stray alert on a bounded wait: off the list.
+       * Unlinked: returned as the timeout, or for a stray alert as a
+       * spurious wake-up, which the caller re-checks.  Not found: a
+       * waker already took the block, its wake is in flight and has to
+       * be consumed - on the event, where the block slept on one - and
+       * the block may only go once it is WOKEN. */
+      ec_list_lock(ec);
+      unlinked = ec_list_unlink(ec, &w);
+      ec_list_unlock(ec);
+      if (unlinked)
+         return slept;
+      if (timer)
+         WaitForSingleObject(w.event, INFINITE);
+      else
+      {
+         do
+         {
+            ec_sleep(&w, NULL);
+         } while (!(retro_atomic_load_acquire_int(&w.flags) & EC_W_WOKEN));
+      }
+      return true;
+   }
 }
 #endif
 
