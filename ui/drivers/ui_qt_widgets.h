@@ -929,7 +929,7 @@ private slots:
    void onShaderParamDoubleSpinBoxValueChanged(double value);
    void onFilterComboBoxIndexChanged(int index);
    void onGroupBoxContextMenuRequested(const QPoint &pos);
-   void onParameterLabelContextMenuRequested(const QPoint &pos);
+   void onShaderParamResetClicked();
    void onScaleComboBoxIndexChanged(int index);
    void onShaderPassMoveDownClicked();
    void onShaderPassMoveUpClicked();
@@ -938,7 +938,8 @@ private slots:
    void onShaderRemovePass(int pass);
    void onShaderRemoveAllPassesClicked();
    void onShaderRemovePassClicked();
-   void onShaderResetParameter(QString parameter);
+   void onSimResResetClicked();
+   void onSimResSetClicked();
    void onShaderLoadPresetTriggered(QAction *action);
    void onShaderAddPassClicked();
    void onShaderApplyClicked();
@@ -946,12 +947,17 @@ private slots:
    void onActionTriggered(QAction *action);
    void clearLayout();
    void buildLayout();
+   void onReloadDue();
 private:
    void addShaderParam(struct video_shader_parameter *param, QFormLayout *form);
    void getShaders(struct video_shader **menu_shader, struct video_shader **video_shader);
 
    QPointer<QVBoxLayout> m_layout;
    QPointer<QScrollArea> m_scrollArea;
+   /* Simulated Input Resolution: nothing applies until Set */
+   QPointer<QSpinBox> m_simResWidth;
+   QPointer<QSpinBox> m_simResHeight;
+   bool m_reloadDue;
 protected:
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);

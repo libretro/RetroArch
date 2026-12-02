@@ -1409,7 +1409,6 @@ static const struct
    char s_0e57428f[18];
    char s_167928a7[25];
    char s_acce6b35[22];
-   char s_b580a42f[17];
    char s_e5a649a5[13];
    char s_5633a523[64];
    char s_6d0ae29b[9];
@@ -4959,7 +4958,6 @@ static const struct
    "Palauta asetukset",
    "Palauta kaikki asetukset",
    "Nollaa kaikki vaiheet",
-   "Nollaa parametri",
    "Nollaa vaihe",
    "K\303\244ynnist\303\244 ohjelma uudelleen, jotta muutokset tulevat voimaan.",
    "Tallenna",
@@ -7577,7 +7575,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fi_blob_check[
-      (sizeof(msg_hash_fi_blob) == (123180u
+      (sizeof(msg_hash_fi_blob) == (123163u
 #ifdef HAVE_LAKKA
        + 257u
 #endif
@@ -9312,7 +9310,6 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

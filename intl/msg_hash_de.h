@@ -1834,7 +1834,6 @@ static const struct
    char s_0e57428f[14];
    char s_167928a7[19];
    char s_acce6b35[31];
-   char s_b580a42f[24];
    char s_e5a649a5[24];
    char s_5633a523[63];
    char s_6d0ae29b[10];
@@ -7184,7 +7183,6 @@ static const struct
    "Zur\303\274cksetzen",
    "Alle zur\303\274cksetzen",
    "Alle Durchl\303\244ufe zur\303\274cksetzen",
-   "Parameter zur\303\274cksetzen",
    "Durchlauf zur\303\274cksetzen",
    "Bitte das Programm neu starten, um die \303\204nderungen anzuwenden.",
    "Speichern",
@@ -11786,7 +11784,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (270723u
+      (sizeof(msg_hash_de_blob) == (270699u
 #ifdef ANDROID
        + 358u
 #endif
@@ -14203,7 +14201,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

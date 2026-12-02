@@ -1628,7 +1628,6 @@ static const struct
    char s_0e57428f[12];
    char s_167928a7[19];
    char s_acce6b35[28];
-   char s_b580a42f[23];
    char s_e5a649a5[20];
    char s_5633a523[62];
    char s_6d0ae29b[9];
@@ -6021,7 +6020,6 @@ static const struct
    "Rekomencigi",
    "Rekomencigi \304\211iujn",
    "Rekomencigi \304\211iujn aplikojn",
-   "Rekomencigi parametron",
    "Rekomencigi aplikon",
    "Bonvolu rekomencigi la programon por ke la \305\235an\304\235oj efiki\304\235u.",
    "Konservi",
@@ -9135,7 +9133,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (169478u
+      (sizeof(msg_hash_eo_blob) == (169455u
 #ifdef ANDROID
        + 312u
 #endif
@@ -11189,7 +11187,6 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

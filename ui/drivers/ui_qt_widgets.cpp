@@ -5028,6 +5028,9 @@ ShaderParamsDialog::ShaderParamsDialog(QWidget *parent) :
    QDialog(parent)
    ,m_layout()
    ,m_scrollArea()
+   ,m_simResWidth()
+   ,m_simResHeight()
+   ,m_reloadDue(false)
 {
    setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS));
    setObjectName("shaderParamsDialog");
@@ -5215,14 +5218,6 @@ void ShaderParamsDialog::onShaderResetPass(int pass)
    reload();
 }
 
-void ShaderParamsDialog::onShaderResetParameter(QString parameter)
-{
-   int idx = qt_shader_param_index(parameter.toUtf8());
-   if (idx >= 0)
-      companion_core_shader_param_reset(ui_companion_qt_core(), (size_t)idx);
-   reload();
-}
-
 void ShaderParamsDialog::onShaderResetAllPasses()
 {
    onShaderResetPass(-1);
@@ -5320,8 +5315,20 @@ void ShaderParamsDialog::onActionTriggered(QAction *action)
    qt_companion_action_run(this, action);
 }
 
+/* The rebuild deletes every child, so it never runs inside one's own
+ * signal (a spin box's valueChanged, a button's clicked): it is due on
+ * the next pass of the event loop, once however often it is asked for. */
 void ShaderParamsDialog::reload()
 {
+   if (m_reloadDue)
+      return;
+   m_reloadDue = true;
+   QTimer::singleShot(0, this, SLOT(onReloadDue()));
+}
+
+void ShaderParamsDialog::onReloadDue()
+{
+   m_reloadDue = false;
    buildLayout();
 }
 
@@ -5464,8 +5471,48 @@ void ShaderParamsDialog::buildLayout()
 #if defined(HAVE_SLANG)
    simulatedResolutionGroup = new CheckableSettingsGroup(
          MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES);
-   simulatedResolutionGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
-   simulatedResolutionGroup->add(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+   {
+      /* Both apply together on Set, once: each value applied as it is
+       * typed would apply the shader on every keystroke */
+      companion_core_t *core   = ui_companion_qt_core();
+      unsigned dims            = companion_core_shader_sim_res(core,
+            COMPANION_SIM_RES_CURRENT);
+      unsigned lo              = companion_core_shader_sim_res(core,
+            COMPANION_SIM_RES_MIN);
+      unsigned hi              = companion_core_shader_sim_res(core,
+            COMPANION_SIM_RES_MAX);
+      rarch_setting_t *wset    = menu_setting_find_enum(
+            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
+      rarch_setting_t *hset    = menu_setting_find_enum(
+            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+      QHBoxLayout *widthRow    = new QHBoxLayout();
+      QHBoxLayout *heightRow   = new QHBoxLayout();
+      QPushButton *resetButton = new QPushButton(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET));
+      QPushButton *setButton   = new QPushButton(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SET));
+
+      m_simResWidth  = new QSpinBox();
+      m_simResHeight = new QSpinBox();
+      m_simResWidth->setRange(VIDEO_SCALE_W(lo), VIDEO_SCALE_W(hi));
+      m_simResHeight->setRange(VIDEO_SCALE_H(lo), VIDEO_SCALE_H(hi));
+      m_simResWidth->setValue(VIDEO_SCALE_W(dims));
+      m_simResHeight->setValue(VIDEO_SCALE_H(dims));
+      resetButton->setAutoDefault(false);
+      setButton->setAutoDefault(false);
+      connect(resetButton, SIGNAL(clicked()), this, SLOT(onSimResResetClicked()));
+      connect(setButton, SIGNAL(clicked()), this, SLOT(onSimResSetClicked()));
+
+      widthRow->addWidget(m_simResWidth, 1);
+      widthRow->addWidget(resetButton);
+      heightRow->addWidget(m_simResHeight, 1);
+      heightRow->addWidget(setButton);
+      if (wset && hset)
+      {
+         simulatedResolutionGroup->addRow(form_label(wset), widthRow);
+         simulatedResolutionGroup->addRow(form_label(hset), heightRow);
+      }
+   }
 #endif
    shaderSettingsLayout = new QHBoxLayout();
    shaderSettingsLayout->addWidget(topSettingsGroup, 1);
@@ -5606,38 +5653,6 @@ void ShaderParamsDialog::buildLayout()
    resize(width() - 1, height());
 }
 
-void ShaderParamsDialog::onParameterLabelContextMenuRequested(const QPoint&)
-{
-   QVariant paramVariant;
-   QString parameter;
-   QPointer<QAction> action;
-   QList<QAction*> actions;
-   QScopedPointer<QAction> resetParamAction;
-   QLabel *label = qobject_cast<QLabel*>(sender());
-
-   if (!label)
-      return;
-
-   paramVariant  = label->property("parameter");
-
-   if (!paramVariant.isValid())
-      return;
-
-   parameter     = paramVariant.toString();
-
-   resetParamAction.reset(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER), 0));
-
-   actions.append(resetParamAction.data());
-
-   action        = QMenu::exec(actions, QCursor::pos(), NULL, label);
-
-   if (!action)
-      return;
-
-   if (action == resetParamAction.data())
-      onShaderResetParameter(parameter);
-}
-
 void ShaderParamsDialog::onGroupBoxContextMenuRequested(const QPoint&)
 {
    QPointer<QAction> action;
@@ -5684,6 +5699,7 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
    QString      desc = param->desc;
    QByteArray parameter(param->id);
    QLabel     *label = new QLabel(desc);
+   QPushButton *resetButton;
 
    label->setProperty("parameter", QString::fromUtf8(param->id));
 
@@ -5706,8 +5722,13 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
       return;
    }
 
-   label->setContextMenuPolicy(Qt::CustomContextMenu);
-   connect(label, SIGNAL(customContextMenuRequested(const QPoint&)), this, SLOT(onParameterLabelContextMenuRequested(const QPoint&)));
+   /* Every row ends in its own Reset */
+   resetButton = new QPushButton(
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET), this);
+   resetButton->setAutoDefault(false);
+   resetButton->setProperty("param", parameter);
+   connect(resetButton, SIGNAL(clicked()),
+         this, SLOT(onShaderParamResetClicked()));
 
    if ((param->minimum == 0.0)
          && (param->maximum
@@ -5715,13 +5736,18 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
                + param->step)))
    {
       /* option is basically a bool, so use a checkbox */
+      QHBoxLayout *box    = new QHBoxLayout();
       QCheckBox *checkBox = new QCheckBox(this);
       checkBox->setChecked(video_shader_param_get(param) == param->maximum ? true : false);
       checkBox->setProperty("param", parameter);
+      resetButton->setProperty("checkBox", QVariant::fromValue(checkBox));
 
       connect(checkBox, SIGNAL(clicked()), this, SLOT(onShaderParamCheckBoxClicked()));
 
-      form->addRow(label, checkBox);
+      box->addWidget(checkBox);
+      box->addStretch(1);
+      box->addWidget(resetButton);
+      form->addRow(label, box);
    }
    else
    {
@@ -5738,6 +5764,7 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
       slider->setSingleStep(1);
       slider->setValue(value);
       slider->setProperty("param", parameter);
+      resetButton->setProperty("slider", QVariant::fromValue(slider));
 
       connect(slider, SIGNAL(valueChanged(int)),
             this, SLOT(onShaderParamSliderValueChanged(int)));
@@ -5771,7 +5798,74 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
          box->addWidget(spinBox);
       }
 
+      box->addWidget(resetButton);
       form->addRow(label, box);
+   }
+}
+
+/* The boxes to their defaults; like a typed value, applied on Set */
+void ShaderParamsDialog::onSimResResetClicked()
+{
+#if defined(HAVE_SLANG)
+   unsigned dims = companion_core_shader_sim_res(ui_companion_qt_core(),
+         COMPANION_SIM_RES_DEFAULT);
+   if (m_simResWidth && m_simResHeight)
+   {
+      m_simResWidth->setValue(VIDEO_SCALE_W(dims));
+      m_simResHeight->setValue(VIDEO_SCALE_H(dims));
+   }
+#endif
+}
+
+void ShaderParamsDialog::onSimResSetClicked()
+{
+#if defined(HAVE_SLANG)
+   if (m_simResWidth && m_simResHeight)
+      companion_core_shader_sim_res_set(ui_companion_qt_core(),
+            VIDEO_SCALE_PACK(m_simResWidth->value(),
+               m_simResHeight->value()));
+#endif
+}
+
+/* A row's Reset: the parameter back to its default, shown in that row */
+void ShaderParamsDialog::onShaderParamResetClicked()
+{
+   float min, max;
+   double value;
+   QCheckBox *checkBox;
+   QSlider *slider;
+   QSpinBox *spinBox;
+   QDoubleSpinBox *doubleSpinBox;
+   companion_core_t *core = ui_companion_qt_core();
+   QPushButton *button    = qobject_cast<QPushButton*>(sender());
+   int idx                = button ? qt_shader_param_index(
+         button->property("param").toByteArray()) : -1;
+
+   if (idx < 0 || !companion_core_shader_param_range(core, (size_t)idx,
+            &min, &max, NULL, NULL))
+      return;
+   companion_core_shader_param_reset(core, (size_t)idx);
+   value = companion_core_shader_param_current(core, (size_t)idx);
+
+   if ((checkBox = button->property("checkBox").value<QCheckBox*>()))
+      checkBox->setChecked(value == max);
+   else if ((slider = button->property("slider").value<QSlider*>()))
+   {
+      slider->blockSignals(true);
+      slider->setValue((int)lerp(min, max, 0, 100, value));
+      slider->blockSignals(false);
+      if ((spinBox = slider->property("spinBox").value<QSpinBox*>()))
+      {
+         spinBox->blockSignals(true);
+         spinBox->setValue((int)value);
+         spinBox->blockSignals(false);
+      }
+      else if ((doubleSpinBox = slider->property("doubleSpinBox").value<QDoubleSpinBox*>()))
+      {
+         doubleSpinBox->blockSignals(true);
+         doubleSpinBox->setValue(value);
+         doubleSpinBox->blockSignals(false);
+      }
    }
 }
 

@@ -1060,7 +1060,6 @@ static const struct
    char s_0e57428f[22];
    char s_167928a7[31];
    char s_acce6b35[50];
-   char s_b580a42f[37];
    char s_e5a649a5[11];
    char s_5633a523[95];
    char s_6d0ae29b[7];
@@ -4244,8 +4243,6 @@ static const struct
    "\204\331\203\331\204",
    "\330\245\330\271\330\247\330\257\330\251 \330\252\330\271\331\212\331\212\331\206 \330\254\331"
    "\205\331\212\330\271 \330\247\331\204\330\252\330\265\330\261\331\212\330\255\330\247\330\252",
-   "\330\245\330\271\330\247\330\257\330\251 \330\252\330\271\331\212\331\212\331\206 \330\247\331"
-   "\204\331\205\330\271\331\204\331\205\330\251",
    "\330\245\330\271\330\247\330\257\330\251",
    "\331\212\330\261\330\254\331\211 \330\245\330\271\330\247\330\257\330\251 \330\252\330\264\330"
    "\272\331\212\331\204 \330\247\331\204\330\250\330\261\331\206\330\247\331\205\330\254 \331\204"
@@ -7907,7 +7904,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ar_blob_check[
-      (sizeof(msg_hash_ar_blob) == (106276u
+      (sizeof(msg_hash_ar_blob) == (106239u
 #ifdef HAVE_LAKKA
        + 287u
 #endif
@@ -9167,7 +9164,6 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

@@ -1660,7 +1660,6 @@ static const struct
    char s_0e57428f[25];
    char s_167928a7[24];
    char s_acce6b35[39];
-   char s_b580a42f[34];
    char s_e5a649a5[30];
    char s_5633a523[116];
    char s_6d0ae29b[19];
@@ -8733,8 +8732,6 @@ static const struct
    "\320\241\320\261\321\200\320\276\321\201\320\270\321\202\321\214 \320\262\321\201\320\265",
    "\320\241\320\261\321\200\320\276\321\201\320\270\321\202\321\214 \320\262\321\201\320\265 \320"
    "\277\321\200\320\276\321\205\320\276\320\264\321\213",
-   "\320\241\320\261\321\200\320\276\321\201\320\270\321\202\321\214 \320\277\320\260\321\200\320"
-   "\260\320\274\320\265\321\202\321\200",
    "\320\241\320\261\321\200\320\276\321\201\320\270\321\202\321\214 \320\277\321\200\320\276\321"
    "\205\320\276\320\264",
    "\320\237\320\276\320\266\320\260\320\273\321\203\320\271\321\201\321\202\320\260, \320\277\320"
@@ -19121,7 +19118,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ru_blob_check[
-      (sizeof(msg_hash_ru_blob) == (305195u
+      (sizeof(msg_hash_ru_blob) == (305161u
 #ifdef ANDROID
        + 547u
 #endif
@@ -21207,7 +21204,6 @@ static const msg_hash_id_t msg_hash_ru_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

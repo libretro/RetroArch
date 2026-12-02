@@ -1737,7 +1737,6 @@ static const struct
    char s_0e57428f[19];
    char s_167928a7[40];
    char s_acce6b35[64];
-   char s_b580a42f[52];
    char s_e5a649a5[37];
    char s_5633a523[140];
    char s_6d0ae29b[28];
@@ -10666,9 +10665,6 @@ static const struct
    "\340\270\243\340\270\265\340\271\200\340\270\213\340\271\207\340\270\225\340\270\232\340\270\261"
    "\340\270\225\340\270\243\340\270\234\340\271\210\340\270\262\340\270\231\340\270\227\340\270\261"
    "\340\271\211\340\270\207\340\270\253\340\270\241\340\270\224",
-   "\340\270\243\340\270\265\340\271\200\340\270\213\340\271\207\340\270\225\340\270\236\340\270\262"
-   "\340\270\243\340\270\262\340\270\241\340\270\264\340\271\200\340\270\225\340\270\255\340\270\243"
-   "\340\271\214",
    "\340\270\245\340\271\211\340\270\262\340\270\207\340\270\232\340\270\261\340\270\225\340\270\243"
    "\340\270\234\340\271\210\340\270\262\340\270\231",
    "\340\270\201\340\270\243\340\270\270\340\270\223\340\270\262\340\270\243\340\270\265\340\270\252"
@@ -26519,7 +26515,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_th_blob_check[
-      (sizeof(msg_hash_th_blob) == (453977u
+      (sizeof(msg_hash_th_blob) == (453925u
 #ifdef ANDROID
        + 757u
 #endif
@@ -28750,7 +28746,6 @@ static const msg_hash_id_t msg_hash_th_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

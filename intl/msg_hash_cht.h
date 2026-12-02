@@ -1496,7 +1496,6 @@ static const struct
    char s_0e57428f[7];
    char s_167928a7[13];
    char s_acce6b35[19];
-   char s_b580a42f[13];
    char s_e5a649a5[13];
    char s_5633a523[46];
    char s_6d0ae29b[7];
@@ -5923,7 +5922,6 @@ static const struct
    "\351\207\215\347\275\256",
    "\345\205\250\351\203\250\351\207\215\347\275\256",
    "\351\207\215\347\275\256\345\205\250\351\203\250\351\200\232\351\201\223",
-   "\351\207\215\347\275\256\345\217\203\346\225\270",
    "\351\207\215\347\275\256\351\200\232\351\201\223",
    "\350\253\213\351\207\215\346\226\260\345\225\237\345\213\225\346\207\211\347\224\250\347\250\213"
    "\345\274\217\344\275\277\350\256\212\346\233\264\347\224\237\346\225\210\343\200\202",
@@ -10446,7 +10444,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cht_blob_check[
-      (sizeof(msg_hash_cht_blob) == (119937u
+      (sizeof(msg_hash_cht_blob) == (119924u
 #ifdef ANDROID
        + 157u
 #endif
@@ -12243,7 +12241,6 @@ static const msg_hash_id_t msg_hash_cht_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

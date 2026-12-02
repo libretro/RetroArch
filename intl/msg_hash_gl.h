@@ -1813,7 +1813,6 @@ static const struct
    char s_0e57428f[12];
    char s_167928a7[17];
    char s_acce6b35[27];
-   char s_b580a42f[23];
    char s_e5a649a5[17];
    char s_5633a523[55];
    char s_6d0ae29b[7];
@@ -6956,7 +6955,6 @@ static const struct
    "Restablecer",
    "Restablecer todo",
    "Restablecer todos os pases",
-   "Restablecer par\303\241metro",
    "Restablecer pase",
    "Reinicie o programa para que os cambios te\303\261an efecto.",
    "Gardar",
@@ -11190,7 +11188,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (249213u
+      (sizeof(msg_hash_gl_blob) == (249190u
 #ifdef ANDROID
        + 365u
 #endif
@@ -13506,7 +13504,6 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

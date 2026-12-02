@@ -1911,7 +1911,6 @@ static const struct
    char s_0e57428f[13];
    char s_167928a7[22];
    char s_acce6b35[22];
-   char s_b580a42f[26];
    char s_e5a649a5[17];
    char s_5633a523[61];
    char s_6d0ae29b[10];
@@ -7562,7 +7561,6 @@ static const struct
    "Athshocraigh",
    "Athshocraigh Gach Rud",
    "Athshocraigh Gach Pas",
-   "Athshocraigh Paraim\303\251adar",
    "Athshocraigh Pas",
    "Atosaigh an cl\303\241r le go dtiocfaidh na hathruithe i bhfeidhm.",
    "S\303\241bh\303\241il",
@@ -13096,7 +13094,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (292625u
+      (sizeof(msg_hash_ga_blob) == (292599u
 #ifdef ANDROID
        + 390u
 #endif
@@ -15575,7 +15573,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

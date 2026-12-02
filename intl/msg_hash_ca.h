@@ -1808,7 +1808,6 @@ static const struct
    char s_0e57428f[10];
    char s_167928a7[18];
    char s_acce6b35[30];
-   char s_b580a42f[25];
    char s_e5a649a5[22];
    char s_5633a523[64];
    char s_6d0ae29b[5];
@@ -6850,7 +6849,6 @@ static const struct
    "Reiniciar",
    "Restableix-ho tot",
    "Restableix totes les passades",
-   "Restableix el par\303\240metre",
    "Restableix la passada",
    "Cal reiniciar el programa per a qu\303\250 els canvis tinguin efecte.",
    "Desa",
@@ -10972,7 +10970,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ca_blob_check[
-      (sizeof(msg_hash_ca_blob) == (241696u
+      (sizeof(msg_hash_ca_blob) == (241671u
 #ifdef ANDROID
        + 281u
 #endif
@@ -13324,7 +13322,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

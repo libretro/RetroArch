@@ -1662,7 +1662,6 @@ static const struct
    char s_0e57428f[10];
    char s_167928a7[15];
    char s_acce6b35[29];
-   char s_b580a42f[21];
    char s_e5a649a5[19];
    char s_5633a523[73];
    char s_6d0ae29b[7];
@@ -6151,7 +6150,6 @@ static const struct
    "Reiniciar",
    "Reiniciar tudo",
    "Restaurar todos os est\303\241gios",
-   "Restaurar par\303\242metro",
    "Restaurar est\303\241gio",
    "Por favor, reinicie o programa para que as altera\303\247\303\265es entrem em vigor.",
    "Salvar",
@@ -9501,7 +9499,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_pt_br_blob_check[
-      (sizeof(msg_hash_pt_br_blob) == (191952u
+      (sizeof(msg_hash_pt_br_blob) == (191931u
 #ifdef ANDROID
        + 352u
 #endif
@@ -11618,7 +11616,6 @@ static const msg_hash_id_t msg_hash_pt_br_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,

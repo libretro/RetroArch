@@ -1526,7 +1526,6 @@ static const struct
    char s_3461c875[21];
    char s_167928a7[12];
    char s_acce6b35[18];
-   char s_b580a42f[16];
    char s_e5a649a5[11];
    char s_5633a523[69];
    char s_6d0ae29b[8];
@@ -5684,7 +5683,6 @@ static const struct
    "Hernoem afspeellijst",
    "Reset alles",
    "Reset alle passes",
-   "Reset parameter",
    "Reset pass",
    "Herstart het programma om de wijzigingen van kracht te laten worden.",
    "Opslaan",
@@ -8620,7 +8618,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_nl_blob_check[
-      (sizeof(msg_hash_nl_blob) == (171518u
+      (sizeof(msg_hash_nl_blob) == (171502u
 #ifdef ANDROID
        + 375u
 #endif
@@ -10575,7 +10573,6 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RENAME_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
-   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PARAMETER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,
