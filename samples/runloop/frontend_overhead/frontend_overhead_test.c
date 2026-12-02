@@ -143,6 +143,9 @@
 #define POLL_EDGE_SPAN   100
 /* the eighth pad is pulled at this frame and plugged back in 60 later */
 #define REGISTRY_FRAME   56000
+/* The session run's pad 2 B is pressed here, after its other lanes,
+ * and released 30 frames later */
+#define SESSION_PAD_FRAME 1000
 #define INPUT_FRAMES     4000
 /* Tripwires, not targets: CI runners vary. They catch a blocking call,
  * a sleep or a device open landing in poll or state. */
@@ -12973,6 +12976,195 @@ static void lane_session_start(void)
 #endif
 }
 
+#if     defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) \
+     && !defined(_WIN32) && defined(HAVE_TEST_DRIVERS)
+/* RETROK_a held, at every port */
+static int16_t lane_session_key_state(void *data,
+      const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info,
+      const retro_keybind_set *binds,
+      unsigned port, unsigned device, unsigned idx, unsigned id)
+{
+   (void)data; (void)joypad; (void)joypad_info;
+   (void)binds; (void)port; (void)idx;
+   return (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_KEYBOARD
+      && id == RETROK_a;
+}
+
+/* The pads a strong rumble reached */
+static unsigned lane_session_rumbled;
+static bool lane_session_rumble(unsigned pad,
+      enum retro_rumble_effect effect, uint16_t strength)
+{
+   if (effect == RETRO_RUMBLE_STRONG && strength && pad < 32)
+      lane_session_rumbled |= 1u << pad;
+   return true;
+}
+#endif
+
+/* One port each: pad 2 plays console 1 at global port 1, the user's
+ * remap on that port reaches it, the devices are polled once an
+ * iteration, and the keyboard and pointer stay console 0's. */
+static void lane_session_ports(void)
+{
+#if    !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) \
+     || defined(_WIN32) || !defined(HAVE_TEST_DRIVERS)
+   printf("[skip] session ports: no sessions or no test joypad in this"
+         " build\n");
+#else
+   static input_driver_t key_input;
+   static input_device_driver_t rumble_joypad;
+   runloop_state_t *runloop_st              = runloop_state_get_ptr();
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   settings_t *settings                     = config_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   input_driver_t *saved_input              = input_st->current_driver;
+   void (*port_device)(unsigned, unsigned*, long*, long*);
+   const int16_t *b[3];
+   const int16_t *a[3];
+   const int16_t *key[3];
+   const int16_t *offscreen[3];
+   const unsigned *key_calls[3];
+   int *rumble_past[3];
+   const bool *rumble_answer[3];
+   const unsigned *max_users0;
+   unsigned device1   = RETRO_DEVICE_NONE;
+   long device_calls  = 0;
+   long device_in_run = 0;
+   unsigned had       = failures;
+   unsigned saved_remap;
+   unsigned calls0;
+   unsigned calls1;
+   unsigned long polls;
+   unsigned i;
+   unsigned k;
+
+   if (!core_session_up() || !joypad_real || !saved_input)
+   {
+      CHECK(0, "session ports: the consoles are not up, or no input or"
+            " joypad driver");
+      return;
+   }
+   for (k = 0; k < 3; k++)
+   {
+      b[k]         = (const int16_t*)lane_session_sym(k, "harness_last_b");
+      a[k]         = (const int16_t*)lane_session_sym(k, "harness_last_a");
+      key[k]       = (const int16_t*)lane_session_sym(k, "harness_last_key");
+      offscreen[k] = (const int16_t*)lane_session_sym(k,
+            "harness_last_offscreen");
+      key_calls[k] = (const unsigned*)lane_session_sym(k,
+            "harness_key_calls");
+      rumble_past[k]   = (int*)lane_session_sym(k, "harness_rumble_past");
+      rumble_answer[k] = (const bool*)lane_session_sym(k,
+            "harness_rumble_past_answer");
+      if (     !b[k] || !a[k] || !key[k] || !offscreen[k] || !key_calls[k]
+            || !rumble_past[k] || !rumble_answer[k])
+      {
+         CHECK(0, "session ports: a console's harness globals not found");
+         return;
+      }
+   }
+   max_users0  = (const unsigned*)lane_session_sym(0, "harness_max_users");
+   port_device = (void (*)(unsigned, unsigned*, long*, long*))
+      lane_session_sym(1, "harness_core_port_device");
+   if (!max_users0 || !port_device)
+   {
+      CHECK(0, "session ports: a console's harness globals not found");
+      return;
+   }
+
+   CHECK(   runloop_st->consoles[1].port_base == 1
+         && runloop_st->consoles[2].port_base == 2,
+         "session ports: bases");
+   CHECK(*max_users0 == 1,
+         "session ports: console 0's max users is not its port count");
+   port_device(0, &device1, &device_calls, &device_in_run);
+   CHECK(device1 == RETRO_DEVICE_JOYPAD && device_calls > 0,
+         "session ports: console 1's port 0 was given no device");
+
+   CHECK(video_state_get_ptr()->frame_count < SESSION_PAD_FRAME,
+         "session ports: pad 2's B came before the lane");
+   for (i = 0; i < 2 * SESSION_PAD_FRAME
+         && video_state_get_ptr()->frame_count <= SESSION_PAD_FRAME + 2; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(*b[1] == 1 && *b[0] == 0 && *b[2] == 0,
+         "session ports: console 1's port 0 does not read pad 2");
+
+   /* counted as lane_input_poll_sites counts them */
+   counting_joypad          = *joypad_real;
+   joypad_poll_real         = counting_joypad.poll;
+   counting_joypad.poll     = counting_joypad_poll;
+   input_st->primary_joypad = &counting_joypad;
+   polls                    = poll_calls;
+   for (i = 0; i < 5; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   polls                    = poll_calls - polls;
+   input_st->primary_joypad = joypad_real;
+   CHECK(polls == i,
+         "session ports: devices polled more than once an iteration");
+
+   /* as the menu sets a remap; B still held */
+   saved_remap = settings->uints.input_remap_ids[1][RETRO_DEVICE_ID_JOYPAD_B];
+   input_config_set_remap_id(1, RETRO_DEVICE_ID_JOYPAD_B,
+         RETRO_DEVICE_ID_JOYPAD_A);
+   runloop_iterate();
+   task_queue_check();
+   CHECK(*a[1] == 1 && *b[1] == 0,
+         "session ports: a remap on port 1 did not reach console 1");
+   input_config_set_remap_id(1, RETRO_DEVICE_ID_JOYPAD_B, saved_remap);
+
+   /* RETROK_a held over one iteration */
+   key_input                = *saved_input;
+   key_input.input_state    = lane_session_key_state;
+   input_st->current_driver = &key_input;
+   calls0                   = *key_calls[0];
+   calls1                   = *key_calls[1];
+   input_keyboard_event_core(true, RETROK_a, 'a', 0, false);
+   runloop_iterate();
+   task_queue_check();
+   CHECK(*key[0] == 1, "session ports: console 0 did not read the key");
+   CHECK(   *key_calls[0] - calls0 == 1 && *key_calls[1] == calls1
+         && *key[1] == 0,
+         "session ports: the keyboard reached console 1");
+   input_keyboard_event_core(false, RETROK_a, 'a', 0, false);
+   input_st->current_driver = saved_input;
+   /* the pointer is off console 1's screens */
+   CHECK(*offscreen[1] == 1, "session ports: console 1 read the pointer");
+
+   /* each console asks for rumble on port 1, past its one port */
+   rumble_joypad            = *joypad_real;
+   rumble_joypad.set_rumble = lane_session_rumble;
+   input_st->primary_joypad = &rumble_joypad;
+   lane_session_rumbled     = 0;
+   for (k = 0; k < 3; k++)
+      *rumble_past[k] = 1;
+   for (i = 0; i < 2; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   for (k = 0; k < 3; k++)
+      *rumble_past[k] = 0;
+   input_st->primary_joypad = joypad_real;
+   CHECK(   !lane_session_rumbled && !*rumble_answer[0]
+         && !*rumble_answer[1] && !*rumble_answer[2],
+         "session ports: a rumble past a console's ports reached another"
+         " player's pad");
+
+   if (failures == had)
+      printf("[pass] session ports: bases 0, 1 and 2, pad 2 and its remap"
+            " on console 1's port 0, one device poll an iteration, the"
+            " keyboard and pointer console 0's, rumble past a console's"
+            " ports refused\n");
+#endif
+}
+
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 static bool lane_session_record_zero(const runloop_console_t *rec)
 {
@@ -13452,22 +13644,37 @@ int main(int argc, char *argv[])
       if ((f = fopen(path, "wb")))
       {
          fprintf(f, "[\n");
-         for (port = 0; port < 8; port++)
-            fprintf(f, "%s{ \"action\": 1, \"param_num\": %u, "
+         if (session_mode)
+         {
+            /* a pad for each console's port; pad index 1's B (mask 1)
+             * pressed as action 17, released as 33 */
+            for (port = 0; port < 3; port++)
+               fprintf(f, "%s{ \"action\": 1, \"param_num\": %u, "
+                     "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": 0 }\n",
+                     port ? "," : "", port);
+            fprintf(f, ",{ \"action\": 17, \"param_num\": 1, \"frame\": %u }\n"
+                  ",{ \"action\": 33, \"param_num\": 1, \"frame\": %u }\n",
+                  SESSION_PAD_FRAME, SESSION_PAD_FRAME + 30);
+         }
+         else
+         {
+            for (port = 0; port < 8; port++)
+               fprintf(f, "%s{ \"action\": 1, \"param_num\": %u, "
+                     "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": %u }\n",
+                     port ? "," : "", port, port ? PADS8_FRAME : PAD1_FRAME);
+            /* pad 1's B (button 0, mask 1) pressed and released once per
+             * poll mode: action 16 + pad presses, 32 + pad releases */
+            for (b = 0; b < 3; b++)
+               fprintf(f, ",{ \"action\": 16, \"param_num\": 1, \"frame\": %u }\n"
+                     ",{ \"action\": 32, \"param_num\": 1, \"frame\": %u }\n",
+                     POLL_MODE_FRAME + 1000 * b,
+                     POLL_MODE_FRAME + 1000 * b + POLL_EDGE_SPAN);
+            /* pad 8 leaves and comes back: action 2 removes */
+            fprintf(f, ",{ \"action\": 2, \"param_num\": 7, \"frame\": %u }\n"
+                  ",{ \"action\": 1, \"param_num\": 7, "
                   "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": %u }\n",
-                  port ? "," : "", port, port ? PADS8_FRAME : PAD1_FRAME);
-         /* pad 1's B (button 0, mask 1) pressed and released once per
-          * poll mode: action 16 + pad presses, 32 + pad releases */
-         for (b = 0; b < 3; b++)
-            fprintf(f, ",{ \"action\": 16, \"param_num\": 1, \"frame\": %u }\n"
-                  ",{ \"action\": 32, \"param_num\": 1, \"frame\": %u }\n",
-                  POLL_MODE_FRAME + 1000 * b,
-                  POLL_MODE_FRAME + 1000 * b + POLL_EDGE_SPAN);
-         /* pad 8 leaves and comes back: action 2 removes */
-         fprintf(f, ",{ \"action\": 2, \"param_num\": 7, \"frame\": %u }\n"
-               ",{ \"action\": 1, \"param_num\": 7, "
-               "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": %u }\n",
-               REGISTRY_FRAME, REGISTRY_FRAME + 60);
+                  REGISTRY_FRAME, REGISTRY_FRAME + 60);
+         }
          fprintf(f, "]\n");
          fclose(f);
       }
@@ -13585,6 +13792,7 @@ int main(int argc, char *argv[])
          lane_session_lifecycle();
          lane_session_iteration();
          lane_session_start();
+         lane_session_ports();
          /* last: it closes the session */
          lane_session_close();
       }
