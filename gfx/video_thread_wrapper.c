@@ -1589,7 +1589,7 @@ static bool video_thread_handle_packet(
              * driver's step reads as that are made here, on its thread. */
             bool cancel = retro_atomic_load_acquire_int(&d->cancel) != 0;
             /* a main load's cancel beside a screen preset's load */
-            bool leave  = cancel && d->offers_away;
+            bool skip_offers = cancel && d->offers_away;
             if (cancel && d->lent && d->state != SHADER_LOAD_COMPILING)
             {
                /* ended before its cancel: nothing left to end */
@@ -1603,7 +1603,7 @@ static bool video_thread_handle_packet(
                d->current_pass = d->total_passes;
                d->state        = SHADER_LOAD_FAILED;
             }
-            if (!leave)
+            if (!skip_offers)
                video_driver_shader_deferred_take(d, false);
             if (thr->driver_data && thr->driver && thr->driver->shader_load_step)
                pkt->data.b = thr->driver->shader_load_step(thr->driver_data, d);
@@ -1612,7 +1612,7 @@ static bool video_thread_handle_packet(
                d->state   = SHADER_LOAD_FAILED;
                pkt->data.b = false;
             }
-            if (!pkt->data.b && !leave)
+            if (!pkt->data.b && !skip_offers)
                video_driver_shader_deferred_take(d, true);
             if (d->state == SHADER_LOAD_DONE)
                video_thread_mapping_prepare(thr);
@@ -5187,7 +5187,8 @@ static bool video_thread_init(thread_video_t *thr,
  * begin and its steps, the cancel too, are posted. */
 
 /* Posted with the load marked busy; false, busy clear again, when
- * there was no room: the tick asks on a later frame. */
+ * there was no room: the tick asks on a later frame. With no worker
+ * or no ring there never will be, and the load is left failed. */
 static bool video_thread_shader_load_post(thread_video_t *thr,
       enum thread_cmd type, shader_load_deferred_t *deferred)
 {
@@ -5197,6 +5198,10 @@ static bool video_thread_shader_load_post(thread_video_t *thr,
    retro_atomic_store_release_int(&deferred->busy, 1);
    if (!(pkt = video_thread_defer_begin(thr, &head, &tail)))
    {
+      if (     !thr->thread
+            || !thr->deferred
+            || !retro_atomic_load_acquire_int(&thr->worker_running))
+         deferred->state = SHADER_LOAD_FAILED;
       retro_atomic_store_release_int(&deferred->busy, 0);
       return false;
    }
@@ -5247,8 +5252,9 @@ static bool video_thread_shader_load_step(void *data,
          return true;
       if (deferred->state != SHADER_LOAD_COMPILING)
          return false;
-      video_thread_shader_load_post(thr, CMD_SHADER_LOAD_STEP, deferred);
-      return true;
+      if (video_thread_shader_load_post(thr, CMD_SHADER_LOAD_STEP, deferred))
+         return true;
+      return deferred->state == SHADER_LOAD_COMPILING;
    }
 
    if (cancel)
