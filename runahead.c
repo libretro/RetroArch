@@ -548,6 +548,7 @@ void runahead_secondary_core_destroy(void *data)
    /* deinit */
    if (runloop_st->secondary_core.retro_deinit)
       runloop_st->secondary_core.retro_deinit();
+   runloop_instance_release(CORE_INSTANCE_SHADOW_SLOT);
    memset(&runloop_st->secondary_core, 0, sizeof(struct retro_core_t));
 
    dylib_close(*lib_handle_p);

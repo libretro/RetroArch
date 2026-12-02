@@ -187,6 +187,18 @@ static unsigned long rumble_true;
 /* asked for in instance mode */
 static struct retro_sensor_interface sensor;
 static struct retro_led_interface    led;
+/* read by the instance lane, by name, in each image */
+struct retro_perf_counter harness_perf_counter = { "harness_perf" };
+struct retro_perf_counter harness_perf_counter_late = { "harness_perf_late" };
+
+/* A counter registered after init, as a core does on first use. */
+void harness_core_perf_register_late(void)
+{
+   struct retro_perf_callback perf;
+   if (     environ_cb
+         && environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf))
+      perf.perf_register(&harness_perf_counter_late);
+}
 
 void harness_core_rumble(unsigned calls)
 {
@@ -333,8 +345,11 @@ void retro_init(void)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
    if (environ_cb && entry_log)
    {
+      struct retro_perf_callback perf;
       environ_cb(RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE, &sensor);
       environ_cb(RETRO_ENVIRONMENT_GET_LED_INTERFACE, &led);
+      if (environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf))
+         perf.perf_register(&harness_perf_counter);
    }
 }
 void retro_deinit(void) { log_entry(HARNESS_ENTRY_deinit); }

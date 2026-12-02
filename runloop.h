@@ -362,6 +362,7 @@ struct runloop
    char current_valid_extensions[256];
    char subsystem_path[256];
    char current_library_version[64];
+   uint8_t perf_slot_libretro[MAX_COUNTERS];
 
    struct
    {
@@ -1098,6 +1099,11 @@ bool runloop_core_probe_live(void);
 
 void runloop_performance_counter_register(
       struct retro_perf_counter *perf);
+
+/* Drops what the instance in @slot registered: its perf counters and,
+ * on iOS, its EXEC_MEM blocks. Call it after that instance's deinit
+ * and before its library is closed. */
+void runloop_instance_release(unsigned slot);
 
 void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,
       settings_t *settings);

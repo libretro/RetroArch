@@ -11208,6 +11208,7 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_MAIN_BODY("sensor_set"),
    INSTANCE_MAIN_BODY("sensor_get"),
    INSTANCE_MAIN_BODY("led"),
+   INSTANCE_MAIN_BODY("perf_register"),
 #ifdef HAVE_THREADS
    /* called only on the audio thread */
    { "audio_callback", HARNESS_ENTRY_audio_callback, NULL,
@@ -11251,7 +11252,8 @@ static const struct instance_row instance_rows[] = {
    INSTANCE_COPY_BODY("rumble"),
    INSTANCE_COPY_BODY("sensor_set"),
    INSTANCE_COPY_BODY("sensor_get"),
-   INSTANCE_COPY_BODY("led")
+   INSTANCE_COPY_BODY("led"),
+   INSTANCE_COPY_BODY("perf_register")
 #endif
 };
 
@@ -11596,6 +11598,12 @@ static void lane_core_instances(void)
    audio_driver_t saved_audio = audio_null;
    void (*audio_callback)(void);
 #endif
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   struct retro_perf_counter *main_ctr;
+   struct retro_perf_counter *copy_ctr;
+   struct retro_perf_counter *late_ctr;
+   void (*perf_register_late)(void);
+#endif
 
    /* read now: the image goes with the unload */
    core = dlopen(core_path_g, RTLD_NOW | RTLD_NOLOAD);
@@ -11758,6 +11766,12 @@ static void lane_core_instances(void)
          "core instances: the background save did not finish");
 
 #ifdef CORE_INSTANCE_HAVE_SHADOW
+   main_ctr = (struct retro_perf_counter*)dlsym(runloop_st->lib_handle,
+         "harness_perf_counter");
+   CHECK(retro_get_perf_count_libretro() == 1
+         && retro_get_perf_counter_libretro()[0] == main_ctr,
+         "core instances: the main image's perf counter is not listed");
+
    /* run-ahead's second instance, from its attach to its destroy */
    runahead_clear_variables(runloop_st);
    runloop_st->flags &= ~RUNLOOP_FLAG_INPUT_IS_DIRTY;
@@ -11770,6 +11784,27 @@ static void lane_core_instances(void)
          && instance_read_image(INSTANCE_COPY,
             runloop_st->secondary_lib_handle),
          "core instances: run-ahead's second instance did not attach");
+   copy_ctr = runloop_st->secondary_lib_handle
+      ? (struct retro_perf_counter*)dlsym(runloop_st->secondary_lib_handle,
+            "harness_perf_counter")
+      : NULL;
+   CHECK(retro_get_perf_count_libretro() == 2
+         && retro_get_perf_counter_libretro()[0] == main_ctr
+         && retro_get_perf_counter_libretro()[1] == copy_ctr,
+         "core instances: the copy's perf counter is not listed");
+   /* registered after the copy's: the release has one to keep past it */
+   late_ctr           = (struct retro_perf_counter*)dlsym(
+         runloop_st->lib_handle, "harness_perf_counter_late");
+   perf_register_late = (void (*)(void))dlsym(runloop_st->lib_handle,
+         "harness_core_perf_register_late");
+   if (perf_register_late)
+      perf_register_late();
+   CHECK(late_ctr && perf_register_late
+         && retro_get_perf_count_libretro() == 3
+         && retro_get_perf_counter_libretro()[0] == main_ctr
+         && retro_get_perf_counter_libretro()[1] == copy_ctr
+         && retro_get_perf_counter_libretro()[2] == late_ctr,
+         "core instances: the main image's later perf counter is not listed");
    run_loop_frames(10);
    input_keyboard_event(true, RETROK_a, 'a', 0, RETRO_DEVICE_KEYBOARD);
    input_keyboard_event(false, RETROK_a, 0, 0, RETRO_DEVICE_KEYBOARD);
@@ -11778,6 +11813,15 @@ static void lane_core_instances(void)
    settings->bools.run_ahead_hide_warnings      = saved_hide;
    settings->uints.run_ahead_frames             = saved_frames;
    runahead_secondary_core_destroy(runloop_st);
+   CHECK(   retro_get_perf_counter_libretro()[0] == main_ctr
+         && retro_get_perf_counter_libretro()[1] != copy_ctr,
+         "core instances: the closed copy's perf counter is still listed");
+   CHECK(   retro_get_perf_count_libretro() == 2
+         && retro_get_perf_counter_libretro()[1] == late_ctr,
+         "core instances: the counter registered after the copy's was not"
+         " kept");
+   CHECK(!retro_get_perf_counter_libretro()[2],
+         "core instances: the entry the release left is not NULL");
 #endif
 
    /* the core closes a frame or more later, as a staged load does */
