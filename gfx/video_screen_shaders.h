@@ -31,8 +31,9 @@ struct video_shader;
 struct shader_load_deferred;
 
 /* The driver's answers about each slot, by release stores; the main
- * thread reads them with acquire in its frame step. Generations are
- * never 0 and never reused. */
+ * thread reads them with acquire in its frame step, and stores failed
+ * itself for a generation whose load did not begin or ended without
+ * one. Generations are never 0 and never reused. */
 typedef struct video_screen_shaders_report
 {
    retro_atomic_int_t built[VIDEO_SCREEN_SHADERS_SLOTS];    /* last generation built (a chain or a template) */
@@ -97,9 +98,10 @@ typedef struct video_screen_shaders
  * @num_screens screens' @resolved Shader (File: @store->path[s], a
  * relative one against @shader_dir), parsing a new file here; takes
  * the driver's report; frees each retired preset whose generation was
- * never named or is released and that no load reads; sets @map's unshaded (whole: the None
- * screens too), own, own_slot, own_preset, own_gen and own_report,
- * own_gen of a slot with no own_preset its newest retired generation.
+ * never named or is released and that no load reads; sets @map's
+ * unshaded (whole: the None screens too), own, own_slot, own_preset,
+ * own_gen and own_report, own_gen of a slot with no own_preset its
+ * newest retired generation.
  * @types: the 1u << RARCH_SHADER_ bits the driver runs for a screen.
  * @shaders_on: video_shader_enable and shader_active. Returns the
  * screens whose file failed, was refused or does not run here since
