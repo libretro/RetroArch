@@ -473,11 +473,16 @@ RA_B_WINDOW = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
                'video_screen2_display': 'RA-B'}
 # What the driver logs once per init, with the swapchain it made.
 DRIVER_INIT = '[Vulkan] Source is '
-# Video > HDR's mode: the titles of the menu's lists down to the entry,
-# and the entry's label.
+# Video > HDR's mode, and RA-B's own mode and Brightness on its display
+# page: the titles of the menu's lists down to the entry, and the
+# entry's label.
 VIDEO_HDR_MODE = (('Settings', 'Video', 'HDR'), 'HDR')
-# A change that leaves the main window's scRGB swapchain as it is.
+RA_B_HDR_MODE = (('Settings', 'Video', 'HDR', 'RA-B'), 'HDR Mode')
+RA_B_BRIGHTNESS = (('Settings', 'Video', 'HDR', 'RA-B'), 'Brightness')
+# A change that leaves the main window's scRGB swapchain as it is, and
+# one that leaves a screen window's output as it is.
 MAIN_KEPT = {DRIVER_INIT: 0, 'fake-hdr: scRGB swapchain': 0}
+WINDOW_KEPT = {DRIVER_INIT: 0, 'Second output:': 0, 'fake-hdr: surface': 0}
 # Run only with RA_E2E_HDR=1.
 # [(name, map option, settings, points, extra)]. extra may hold preset
 # (a preset's path), menu (opened, as in MENU_CASES), env (added to
@@ -742,6 +747,31 @@ HDR_CASES = [
                 (VIDEO_HDR_MODE, 'left', 'Off',
                  {DRIVER_INIT: 1, 'swapchain SDR.': 1,
                   'fake-hdr: scRGB swapchain': 0})]}),
+    # Screen 2's window on RA-B, whose surface offers scRGB only: its
+    # output stays as RA-B's Brightness changes, and as its page asks
+    # scRGB, HDR10, Default (Video > HDR's HDR10) by turns, and is made
+    # again once, in SDR, for Off. The main window, on RA-A, is not
+    # restarted.
+    ('hdr-window-mode-kept', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='1', menu_driver='rgui'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'game': False, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists scrgb',
+              '[Vulkan] Second output: scRGB'],
+      'absent': [WINDOW_NOT_DRAWN, 'fake-hdr: surface 4'],
+      'after': '[Vulkan] Second output: scRGB',
+      'flips': [(RA_B_BRIGHTNESS, 'right', '200', WINDOW_KEPT),
+                (RA_B_BRIGHTNESS, 'right', '210', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'left', 'HDR10', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'left', 'Default', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'HDR10', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'Off',
+                 {DRIVER_INIT: 0, 'Second output:': 1,
+                  SECOND_OUTPUT_SDR: 1, 'fake-hdr: surface 3 lists': 1})]}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
