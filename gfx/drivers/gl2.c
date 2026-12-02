@@ -2025,7 +2025,7 @@ static void gl2_set_viewport(gl2_t *gl,
    }
 }
 
-static void gl2_renderchain_render(
+static VIDEO_NOINLINE void gl2_renderchain_render(
       gl2_t *gl,
       gl2_renderchain_data_t *chain,
       uint64_t frame_count,
