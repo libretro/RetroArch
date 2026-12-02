@@ -1338,6 +1338,10 @@ SCREEN_BOTTOM_MARKER = (812, 192)
 SCREEN_TOP_CHECKER_B = (380, 420, 480, BLACK, GREEN)
 SCREEN_BOTTOM_CHECKER_B = (1180, 1220, 480, BLACK, GREEN)
 SCREEN_A_FILE = 'video_screen%d_shader = "{screen_a}"\n'
+# screen_a loaded again after hide_back's Bottom came back, and settled
+SCREEN_OWN_RELOADED_RE = re.compile(
+    r'screen 1 shown again\n[\s\S]*Deferred: prepared [^\n]*screen_a'
+    r'[\s\S]*screen 1 settled')
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have.
@@ -1364,6 +1368,12 @@ SCREEN_OWN_CASES = [
     ('screens-shader-own-lut', 'shown', [(400, 480, BLUE), (1200, 480, YELLOW)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'}}),
+    # Bottom's own screen_a, hidden a while and shown again: its chain
+    # goes while it is hidden and is built again for its return
+    ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'until': SCREEN_OWN_RELOADED_RE}),
     # A file the driver's create refuses: Bottom drawn as None
     ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,

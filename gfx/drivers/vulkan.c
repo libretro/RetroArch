@@ -7854,11 +7854,12 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map)
    }
 }
 
-/* After the frame's picks, @wanted their views without an own chain:
- * own chains no view can draw again are retired, pending ones no view
- * waits for freed, and the report told what is wanted and what held */
+/* After the frame's picks, @wanted their views without an own chain and
+ * @drew those that drew theirs, in a window or the main one: own chains
+ * not drawn are retired, pending ones no view waits for freed, and the
+ * report told what is wanted and what held */
 static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
-      unsigned wanted)
+      unsigned wanted, unsigned drew)
 {
    unsigned i, s;
    unsigned claimed = 0;
@@ -7908,11 +7909,9 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
       }
       if (!set->own[i])
          continue;
-      /* An old one draws on until its successor is built */
-      if (     !own
-            || (   (set->own_slot[i] != slot || set->own_gen[i] != gen
-                   || ((set->own_nearest & bit) != 0) != nearest)
-                && (!(set->drew_own & bit) || (set->own_failed & bit))))
+      /* An old one draws on until its successor is built; a hidden
+       * screen's goes */
+      if (!(drew & bit))
          vulkan_views_own_retire(vk, i);
       if (set->own[i])
       {
@@ -16549,13 +16548,19 @@ static bool vulkan_frame(void *data, const void *frame,
             views_stock, views && views_direct_ok, view_chains, view_rects,
             &views_direct);
 #endif
-   vulkan_views_own_settle(vk, &video_info->views,
-         views ? view_picks.wanted : 0);
    {
       unsigned i;
+      unsigned drew_own = 0;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      {
          if (view_chains[i] && !(views_direct & (1u << i)))
             views_chained |= 1u << i;
+         if (     view_chains[i]
+               && view_chains[i] == vk->views.chains.own[i])
+            drew_own |= 1u << i;
+      }
+      vulkan_views_own_settle(vk, &video_info->views,
+            views ? view_picks.wanted : 0, drew_own);
    }
    /* A preset's views are read where they lie when every chain drawing
     * one can, from a frame of one level, or the top level of a
