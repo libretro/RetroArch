@@ -1344,8 +1344,9 @@ SCREEN_OWN_RELOADED_RE = re.compile(
     r'screen 1 shown again\n[\s\S]*Deferred: prepared [^\n]*screen_a'
     r'[\s\S]*screen 1 settled')
 SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
-# A load of screen_a begun by the driver
+# A load of screen_a begun by the driver, and its first chain built
 SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
+SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have and
@@ -1390,7 +1391,7 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_display = "off"\n'
                            + SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
-      'loads': 1}),
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
     # Bottom's own screen_a in its own window, kept through the sub-frame
     # calls that leave the window's image as it was
     ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
@@ -1398,7 +1399,7 @@ SCREEN_OWN_CASES = [
       'settings': dict(SCREEN_WINDOWS, video_shader_subframes='2'),
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
-      'loads': 1}),
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
     # A file the driver's create refuses: Bottom drawn as None
     ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,
