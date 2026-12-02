@@ -330,8 +330,29 @@ static double video_views_grid_scale(unsigned rows, unsigned cols,
    return scale;
 }
 
-unsigned video_views_grid_rows(unsigned count, double cell_w,
-      double cell_h, unsigned dims, bool integer)
+/* The screens' extents in one pass: the sums and the largest of their
+ * widths and heights. */
+typedef struct video_views_extent
+{
+   double sum_w;
+   double sum_h;
+   double max_w;
+   double max_h;
+   unsigned count;
+} video_views_extent_t;
+
+/* The grid Auto picked: rows x cols cells of max_w x max_h at scale. */
+typedef struct video_views_grid
+{
+   double scale;
+   unsigned rows;
+   unsigned cols;
+} video_views_grid_t;
+
+/* Rows of the grid that shows count cells biggest in an area of dims;
+ * a tie goes to fewer empty cells, then fewer rows. */
+static unsigned video_views_grid_rows(unsigned count, double cell_w,
+      double cell_h, unsigned dims, bool integer, double *best_scale)
 {
    unsigned r;
    unsigned rows  = 0;
@@ -344,7 +365,6 @@ unsigned video_views_grid_rows(unsigned count, double cell_w,
       unsigned e    = r * cols - count;
       double scale  = video_views_grid_scale(r, cols, cell_w, cell_h,
             dims, integer);
-      /* A tie goes to fewer empty cells, then fewer rows. */
       if (     rows
             && (   scale < best * (1.0 - 1e-6)
                || (scale <= best * (1.0 + 1e-6) && e >= empty)))
@@ -353,42 +373,26 @@ unsigned video_views_grid_rows(unsigned count, double cell_w,
       empty = e;
       best  = scale;
    }
+   *best_scale = best;
    return rows;
 }
 
-/* Items 0..num-1 not in skip as a grid within an area of size cdims:
- * equal cells, each item centred in its own, a short last row centred. */
+/* Items 0..num-1 not in skip as grid g within an area of size cdims:
+ * equal cells of the largest item's size, each item centred in its own,
+ * a short last row centred. */
 static void video_views_fit_grid(unsigned num, unsigned skip,
       const double *disp_w, const double *disp_h, unsigned cdims,
-      bool integer, video_views_rect_t *fit)
+      const video_views_extent_t *e, const video_views_grid_t *g,
+      video_views_rect_t *fit)
 {
-   unsigned i, rows, cols, last;
-   double scale, ox, oy;
-   unsigned count = 0;
-   unsigned k     = 0;
-   double cell_w  = 0.0;
-   double cell_h  = 0.0;
-
-   for (i = 0; i < num; i++)
-   {
-      if (skip & (1u << i))
-         continue;
-      if (disp_w[i] > cell_w)
-         cell_w = disp_w[i];
-      if (disp_h[i] > cell_h)
-         cell_h = disp_h[i];
-      count++;
-   }
-   if (!count)
-      return;
-
-   rows  = video_views_grid_rows(count, cell_w, cell_h, cdims, integer);
-   cols  = (count + rows - 1) / rows;
-   last  = (count - 1) / cols;
-   scale = video_views_grid_scale(rows, cols, cell_w, cell_h, cdims,
-         integer);
-   ox    = ((double)VIDEO_SCALE_W(cdims) - cols * cell_w * scale) / 2.0;
-   oy    = ((double)VIDEO_SCALE_H(cdims) - rows * cell_h * scale) / 2.0;
+   unsigned i;
+   unsigned k      = 0;
+   unsigned last   = (e->count - 1) / g->cols;
+   unsigned in_end = e->count - last * g->cols;
+   double cell_w   = e->max_w * g->scale;
+   double cell_h   = e->max_h * g->scale;
+   double ox       = ((double)VIDEO_SCALE_W(cdims) - g->cols * cell_w) / 2.0;
+   double oy       = ((double)VIDEO_SCALE_H(cdims) - g->rows * cell_h) / 2.0;
 
    for (i = 0; i < num; i++)
    {
@@ -397,14 +401,14 @@ static void video_views_fit_grid(unsigned num, unsigned skip,
       unsigned row, in_row;
       if (skip & (1u << i))
          continue;
-      row         = k / cols;
-      in_row      = (row == last) ? count - last * cols : cols;
-      w           = disp_w[i] * scale;
-      h           = disp_h[i] * scale;
-      x           = ox + ((k % cols) * cell_w
-            + (cols - in_row) * cell_w / 2.0
-            + (cell_w - disp_w[i]) / 2.0) * scale;
-      y           = oy + (row * cell_h + (cell_h - disp_h[i]) / 2.0) * scale;
+      row         = k / g->cols;
+      in_row      = (row == last) ? in_end : g->cols;
+      w           = disp_w[i] * g->scale;
+      h           = disp_h[i] * g->scale;
+      x           = ox + (k % g->cols) * cell_w
+                       + (g->cols - in_row) * cell_w / 2.0
+                       + (cell_w - w) / 2.0;
+      y           = oy + row * cell_h + (cell_h - h) / 2.0;
       x0          = video_views_round(x);
       y0          = video_views_round(y);
       fit[i].pos  = VIDEO_POS_PACK(x0, y0);
@@ -414,66 +418,34 @@ static void video_views_fit_grid(unsigned num, unsigned skip,
    }
 }
 
-/* How Auto shows items 0..num-1 not in skip in an area of size cdims: as
- * a row or a column, its extent in tw and th, or as a grid of equal
- * cells (VIDEO_SCREEN_LAYOUT_AUTO). The biggest wins; a tie goes to
- * fewer empty cells, then fewer rows. */
-static unsigned video_views_auto_layout(unsigned num, unsigned skip,
-      const double *disp_w, const double *disp_h, unsigned cdims,
-      bool integer, double *tw, double *th)
+/* How Auto shows screens of extent e in an area of size cdims: as a row,
+ * a column, or a grid of equal cells (VIDEO_SCREEN_LAYOUT_AUTO, filling
+ * g). The biggest wins; a tie goes to fewer empty cells, then fewer
+ * rows. */
+static unsigned video_views_auto_layout(const video_views_extent_t *e,
+      unsigned cdims, bool integer, video_views_grid_t *g)
 {
-   unsigned i, rows;
-   double best, scale;
-   unsigned count = 0;
+   double scale;
    unsigned empty = 0;
    unsigned pick  = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
-   double sum_w   = 0.0;
-   double sum_h   = 0.0;
-   double cell_w  = 0.0;
-   double cell_h  = 0.0;
+   double best    = video_views_grid_scale(1, 1, e->sum_w, e->max_h,
+         cdims, integer);
+   unsigned rows  = video_views_grid_rows(e->count, e->max_w, e->max_h,
+         cdims, integer, &scale);
 
-   for (i = 0; i < num; i++)
+   if (rows > 1 && rows < e->count && scale > best * (1.0 + 1e-6))
    {
-      if (skip & (1u << i))
-         continue;
-      sum_w += disp_w[i];
-      sum_h += disp_h[i];
-      if (disp_w[i] > cell_w)
-         cell_w = disp_w[i];
-      if (disp_h[i] > cell_h)
-         cell_h = disp_h[i];
-      count++;
+      g->rows  = rows;
+      g->cols  = (e->count + rows - 1) / rows;
+      g->scale = scale;
+      empty    = g->rows * g->cols - e->count;
+      best     = scale;
+      pick     = VIDEO_SCREEN_LAYOUT_AUTO;
    }
-
-   best = video_views_grid_scale(1, 1, sum_w, cell_h, cdims, integer);
-   rows = video_views_grid_rows(count, cell_w, cell_h, cdims, integer);
-   if (rows > 1 && rows < count)
-   {
-      unsigned cols = (count + rows - 1) / rows;
-      scale         = video_views_grid_scale(rows, cols, cell_w, cell_h,
-            cdims, integer);
-      if (scale > best * (1.0 + 1e-6))
-      {
-         best  = scale;
-         empty = rows * cols - count;
-         pick  = VIDEO_SCREEN_LAYOUT_AUTO;
-      }
-   }
-   scale = video_views_grid_scale(1, 1, cell_w, sum_h, cdims, integer);
+   scale = video_views_grid_scale(1, 1, e->max_w, e->sum_h, cdims, integer);
    if (     scale > best * (1.0 + 1e-6)
          || (scale >= best * (1.0 - 1e-6) && empty))
       pick = VIDEO_SCREEN_LAYOUT_VERTICAL;
-
-   if (pick == VIDEO_SCREEN_LAYOUT_HORIZONTAL)
-   {
-      *tw = sum_w;
-      *th = cell_h;
-   }
-   else if (pick == VIDEO_SCREEN_LAYOUT_VERTICAL)
-   {
-      *tw = cell_w;
-      *th = sum_h;
-   }
    return pick;
 }
 
@@ -485,7 +457,8 @@ static void video_views_fit(const video_views_layout_params_t *p,
    unsigned s;
    double disp_w[RETRO_VIDEO_VIEWS_MAX];
    double disp_h[RETRO_VIDEO_VIEWS_MAX];
-   double tw = 0.0, th = 0.0, scale, ox, oy, pos = 0.0;
+   double tw, th, scale, ox, oy, pos = 0.0;
+   video_views_extent_t e;
    const video_views_map_t *map = p->map;
    unsigned cw   = VIDEO_SCALE_W(cdims);
    unsigned ch   = VIDEO_SCALE_H(cdims);
@@ -504,6 +477,11 @@ static void video_views_fit(const video_views_layout_params_t *p,
       return;
    }
 
+   e.sum_w = 0.0;
+   e.sum_h = 0.0;
+   e.max_w = 0.0;
+   e.max_h = 0.0;
+   e.count = count;
    for (s = 0; s < map->num_screens; s++)
    {
       const struct retro_video_view *v;
@@ -523,33 +501,30 @@ static void video_views_fit(const video_views_layout_params_t *p,
       }
       disp_h[s] = h;
       disp_w[s] = h * aspect;
-      if (vertical)
-      {
-         if (disp_w[s] > tw)
-            tw = disp_w[s];
-         th += disp_h[s];
-      }
-      else
-      {
-         tw += disp_w[s];
-         if (disp_h[s] > th)
-            th = disp_h[s];
-      }
+      e.sum_w  += disp_w[s];
+      e.sum_h  += disp_h[s];
+      if (disp_w[s] > e.max_w)
+         e.max_w = disp_w[s];
+      if (disp_h[s] > e.max_h)
+         e.max_h = disp_h[s];
    }
 
    if (p->screen_layout == VIDEO_SCREEN_LAYOUT_AUTO)
    {
-      unsigned pick = video_views_auto_layout(map->num_screens,
-            p->exclude_screens, disp_w, disp_h, cdims, p->scale_integer,
-            &tw, &th);
+      video_views_grid_t g;
+      unsigned pick = video_views_auto_layout(&e, cdims, p->scale_integer,
+            &g);
       if (pick == VIDEO_SCREEN_LAYOUT_AUTO)
       {
          video_views_fit_grid(map->num_screens, p->exclude_screens,
-               disp_w, disp_h, cdims, p->scale_integer, fit);
+               disp_w, disp_h, cdims, &e, &g, fit);
          return;
       }
       vertical = (pick != VIDEO_SCREEN_LAYOUT_HORIZONTAL);
    }
+
+   tw = vertical ? e.max_w : e.sum_w;
+   th = vertical ? e.sum_h : e.max_h;
 
    scale = (double)cw / tw;
    if ((double)ch / th < scale)

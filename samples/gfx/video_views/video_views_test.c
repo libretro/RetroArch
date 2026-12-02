@@ -525,7 +525,8 @@ static void test_layout_auto(void)
    CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 180, 960, 720));
    CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960, 180, 960, 720));
 
-   /* Two rows and three fit the same size: the grid with no empty cell. */
+   /* Two rows and a column fit the same size, and two rows leave a cell
+    * empty: the column. */
    map_row(&map, 3, 240, 160);
    params_init(&p, &map, 960, 960);
    p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
@@ -625,15 +626,6 @@ static void test_layout_auto(void)
    CHECK(l.num_placements == 2);
    CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 192, 512, 384));
    CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 512, 192, 512, 384));
-
-   CHECK(video_views_grid_rows(0, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 0);
-   CHECK(video_views_grid_rows(1, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 1);
-   CHECK(video_views_grid_rows(2, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 1);
-   CHECK(video_views_grid_rows(3, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 2);
-   CHECK(video_views_grid_rows(4, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 2);
-   CHECK(video_views_grid_rows(3, 240, 160, VIDEO_SCALE_PACK(960, 960), false) == 3);
-   CHECK(video_views_grid_rows(2, 400, 240, VIDEO_SCALE_PACK(1600, 960), false) == 1);
-   CHECK(video_views_grid_rows(3, 240, 160, VIDEO_SCALE_PACK(1920, 1080), true) == 2);
 }
 
 static void test_layout_stereo(void)

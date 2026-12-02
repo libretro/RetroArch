@@ -305,10 +305,6 @@ typedef struct video_views_layout_params
 void video_views_layout(const video_views_layout_params_t *params,
       video_views_layout_t *out);
 
-/* Rows of the grid that shows @count cells biggest in an area of @dims. */
-unsigned video_views_grid_rows(unsigned count, double cell_w,
-      double cell_h, unsigned dims, bool integer);
-
 /* The size the menu and widgets lay out at: one eye's UI size when
  * @layout draws the UI per eye, else @dims. NULL is a frame drawn
  * whole. */
