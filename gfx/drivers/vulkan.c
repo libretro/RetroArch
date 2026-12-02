@@ -450,7 +450,8 @@ struct vk_window
 
 #if defined(HAVE_VIDEO_WINDOWS) || defined(HAVE_OPENXR)
 /* views.render_pass in a second output's or the headset's own format,
- * and alpha_premult made against it */
+ * and alpha_premult made against it; for an output that encodes HDR,
+ * made the first time it does, a LOAD twin and the HDR pass's pipelines */
 struct vk_target_pass
 {
    VkRenderPass pass;
@@ -458,6 +459,18 @@ struct vk_target_pass
    /* stock_rect against it; VK_NULL_HANDLE when it could not be made */
    VkPipeline stock_rect;
    VkFormat format;
+   VkRenderPass keep;
+   VkPipeline hdr_opaque, hdr;
+   /* VK_NULL_HANDLE when it could not be made */
+   VkPipeline stock_rect_hdr;
+};
+
+/* The HDR pass for one output format: the pass its framebuffers are
+ * made for, a LOAD twin of it, and its pipelines against them */
+struct vk_hdr_handles
+{
+   VkRenderPass clear, keep;
+   VkPipeline hdr_opaque, hdr, stock_rect_hdr;
 };
 
 #define VK_VIEWS_TARGETS 4
@@ -5764,6 +5777,99 @@ static void vulkan_effect_capture(struct vk_effect_template *t,
    t->valid            = true;
 }
 
+#ifdef VULKAN_HDR_SWAPCHAIN
+/* The HDR pass's pipelines against @pass, in the menu effects' state:
+ * hdr.frag opaque for the game pass and blended for the composite, and
+ * stock_rect_hdr, opaque. False, with none made, when hdr.frag's can't
+ * be; *@stock_rect_hdr is VK_NULL_HANDLE when only it can't be. */
+static bool vulkan_hdr_pipelines_make(vk_t *vk, VkRenderPass pass,
+      VkPipeline *hdr_opaque, VkPipeline *hdr, VkPipeline *stock_rect_hdr)
+{
+   static const uint32_t stock_rect_hdr_frag[] =
+#include "vulkan_shaders/stock_rect_hdr.frag.inc"
+      ;
+   VkShaderModuleCreateInfo module_info;
+   VkPipelineShaderStageCreateInfo stages[2];
+   struct vk_effect_template tpl;
+   VkDevice device = vk->context->device;
+   VkResult res    = VK_ERROR_INITIALIZATION_FAILED;
+
+   *hdr_opaque     = VK_NULL_HANDLE;
+   *hdr            = VK_NULL_HANDLE;
+   *stock_rect_hdr = VK_NULL_HANDLE;
+   if (!vk->display.effect_tpl[0].valid)
+      return false;
+   tpl = vk->display.effect_tpl[0];
+   tpl.vertex_input.pVertexBindingDescriptions   = &tpl.binding;
+   tpl.vertex_input.pVertexAttributeDescriptions = tpl.attributes;
+   tpl.blend.pAttachments                        = &tpl.blend_attachment;
+   tpl.pipe.pVertexInputState                    = &tpl.vertex_input;
+   tpl.pipe.pInputAssemblyState                  = &tpl.input_assembly;
+   tpl.pipe.pRasterizationState                  = &tpl.raster;
+   tpl.pipe.pColorBlendState                     = &tpl.blend;
+   tpl.pipe.pMultisampleState                    = &tpl.multisample;
+   tpl.pipe.pViewportState                       = &tpl.vp;
+   tpl.pipe.pDepthStencilState                   = &tpl.depth_stencil;
+   tpl.pipe.pDynamicState                        = &tpl.dynamic;
+   tpl.pipe.stageCount                           = 2;
+   tpl.pipe.pStages                              = stages;
+   tpl.pipe.renderPass                           = pass;
+
+   memset(&module_info, 0, sizeof(module_info));
+   module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+   memset(stages, 0, sizeof(stages));
+   stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+   stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+   stages[0].pName = "main";
+   stages[1]       = stages[0];
+   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+   module_info.codeSize = spirv_alpha_blend_vert_size;
+   module_info.pCode    = spirv_alpha_blend_vert;
+   if (vkCreateShaderModule(device, &module_info, NULL,
+            &stages[0].module) != VK_SUCCESS)
+      return false;
+   module_info.codeSize = spirv_hdr_frag_size;
+   module_info.pCode    = spirv_hdr_frag;
+   if (vkCreateShaderModule(device, &module_info, NULL,
+            &stages[1].module) == VK_SUCCESS)
+   {
+      /* A shader may preserve the unused XRGB alpha byte. The game's
+       * transfer pass replaces RGB; only the later UI pass blends. */
+      tpl.blend_attachment.blendEnable = VK_FALSE;
+      res = vkCreateGraphicsPipelines(device, vk->pipelines.cache, 1,
+            &tpl.pipe, NULL, hdr_opaque);
+      if (res == VK_SUCCESS)
+      {
+         tpl.blend_attachment.blendEnable = VK_TRUE;
+         res = vkCreateGraphicsPipelines(device, vk->pipelines.cache, 1,
+               &tpl.pipe, NULL, hdr);
+      }
+      vkDestroyShaderModule(device, stages[1].module, NULL);
+   }
+   module_info.codeSize = sizeof(stock_rect_hdr_frag);
+   module_info.pCode    = stock_rect_hdr_frag;
+   if (     res == VK_SUCCESS
+         && vkCreateShaderModule(device, &module_info, NULL,
+            &stages[1].module) == VK_SUCCESS)
+   {
+      tpl.blend_attachment.blendEnable = VK_FALSE;
+      if (vkCreateGraphicsPipelines(device, vk->pipelines.cache, 1,
+               &tpl.pipe, NULL, stock_rect_hdr) != VK_SUCCESS)
+         *stock_rect_hdr = VK_NULL_HANDLE;
+      vkDestroyShaderModule(device, stages[1].module, NULL);
+   }
+   vkDestroyShaderModule(device, stages[0].module, NULL);
+   if (res != VK_SUCCESS)
+   {
+      vkDestroyPipeline(device, *hdr_opaque, NULL);
+      *hdr_opaque = VK_NULL_HANDLE;
+      *hdr        = VK_NULL_HANDLE;
+      return false;
+   }
+   return true;
+}
+#endif
+
 #ifdef HAVE_SHADERPIPELINE
 /* Menu effect @i (0..5: ribbon, simple ribbon, simple snow, snow,
  * bokeh, snowflake), made from the captured state the first time it is
@@ -6002,9 +6108,6 @@ static void vulkan_init_pipelines(vk_t *vk)
 #ifdef VULKAN_HDR_SWAPCHAIN
    static const uint32_t hdr_tonemap_frag[] =
 #include "vulkan_shaders/hdr_tonemap.frag.inc"
-      ;
-   static const uint32_t stock_rect_hdr_frag[] =
-#include "vulkan_shaders/stock_rect_hdr.frag.inc"
       ;
 #endif /* VULKAN_HDR_SWAPCHAIN */
 
@@ -6307,54 +6410,11 @@ static void vulkan_init_pipelines(vk_t *vk)
 #ifdef VULKAN_HDR_SWAPCHAIN
    if (vk->context->flags & VK_CTX_FLAG_HDR_SUPPORT)
    {
-      /* HDR pipeline. */
+      /* HDR->SDR tonemapping readback pipeline. */
       blend_attachment.blendEnable = VK_FALSE;
 
       blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
       blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-
-      /* HDR pipeline. */
-      module_info.codeSize         = spirv_hdr_frag_size;
-      module_info.pCode            = spirv_hdr_frag;
-      shader_stages[1].stage       = VK_SHADER_STAGE_FRAGMENT_BIT;
-      shader_stages[1].pName       = "main";
-      vkCreateShaderModule(vk->context->device,
-            &module_info, NULL, &shader_stages[1].module);
-
-      pipe.renderPass             = vk->render_pass;
-      /* A shader may preserve the unused XRGB alpha byte. The game's
-       * transfer pass replaces RGB; only the later UI pass blends. */
-      vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
-            1, &pipe, NULL, &vk->pipelines.hdr_opaque);
-      blend_attachment.blendEnable = VK_TRUE;
-      vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
-            1, &pipe, NULL, &vk->pipelines.hdr);
-
-      vkDestroyShaderModule(vk->context->device, shader_stages[1].module, NULL);
-      blend_attachment.blendEnable = VK_FALSE;
-      module_info.codeSize         = sizeof(stock_rect_hdr_frag);
-      module_info.pCode            = stock_rect_hdr_frag;
-      shader_stages[1].module      = VK_NULL_HANDLE;
-      if (vkCreateShaderModule(vk->context->device,
-               &module_info, NULL, &shader_stages[1].module) == VK_SUCCESS)
-         vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache,
-               1, &pipe, NULL, &vk->pipelines.stock_rect_hdr);
-
-      /* The previous code built two additional display pipelines
-       * here (in old slots 4 and 5) using the spirv_hdr_frag shader.  Both
-       * iterations of that loop produced identical pipeline objects
-       * (no varying state between them), and no consumer ever
-       * indexed slots 4 or 5 -- they were copy-paste residue from
-       * the SDR-side loop above and went unused even with HDR
-       * enabled.  The dedicated `vk->pipelines.hdr` field built
-       * just above is the actual HDR composition pipeline; it is
-       * still used by vulkan_run_hdr_pipeline at the swapchain
-       * presentation path. */
-
-      vkDestroyShaderModule(vk->context->device, shader_stages[1].module, NULL);
-
-      /* HDR->SDR tonemapping readback pipeline. */
-      blend_attachment.blendEnable = VK_FALSE;
 
       module_info.codeSize         = sizeof(hdr_tonemap_frag);
       module_info.pCode            = hdr_tonemap_frag;
@@ -6395,6 +6455,15 @@ static void vulkan_init_pipelines(vk_t *vk)
 
    vk->display.effect_tpl[1] = vk->display.effect_tpl[0];
    vk->display.effect_tpl[1].pipe.renderPass = vk->sdr_render_pass;
+
+#ifdef VULKAN_HDR_SWAPCHAIN
+   /* From the template, as each other format's are, so every output's
+    * HDR pipelines share one captured state */
+   if (vk->context->flags & VK_CTX_FLAG_HDR_SUPPORT)
+      vulkan_hdr_pipelines_make(vk, vk->render_pass,
+            &vk->pipelines.hdr_opaque, &vk->pipelines.hdr,
+            &vk->pipelines.stock_rect_hdr);
+#endif
 
 #ifdef VULKAN_HDR_SWAPCHAIN
    /* When HDR is supported, the menu is rendered into an SDR
@@ -7181,7 +7250,15 @@ static void vulkan_views_targets_free(vk_t *vk)
             NULL);
       vkDestroyPipeline(vk->context->device,
             vk->views.targets[i].stock_rect, NULL);
+      vkDestroyPipeline(vk->context->device,
+            vk->views.targets[i].hdr_opaque, NULL);
+      vkDestroyPipeline(vk->context->device, vk->views.targets[i].hdr,
+            NULL);
+      vkDestroyPipeline(vk->context->device,
+            vk->views.targets[i].stock_rect_hdr, NULL);
       vkDestroyRenderPass(vk->context->device, vk->views.targets[i].pass,
+            NULL);
+      vkDestroyRenderPass(vk->context->device, vk->views.targets[i].keep,
             NULL);
    }
    memset(vk->views.targets, 0, sizeof(vk->views.targets));
@@ -12935,27 +13012,20 @@ static void vulkan_window_ui_end(vk_t *vk, video_frame_info_t *video_info,
 #endif
 
 #if defined(HAVE_VIDEO_WINDOWS) || defined(HAVE_OPENXR)
-/* @t: a render pass as views.render_pass in @format, and alpha_premult
- * made against it; false, with neither made, when either can't be */
-static bool vulkan_views_target_make(vk_t *vk, struct vk_target_pass *t,
-      VkFormat format)
+/* *@pass: a render pass as views.render_pass in @format, its colour
+ * loaded by @load_op; false, with none made, when it can't be */
+static bool vulkan_target_render_pass(vk_t *vk, VkFormat format,
+      VkAttachmentLoadOp load_op, VkRenderPass *pass)
 {
    VkRenderPassCreateInfo rp_info;
    VkAttachmentDescription attachment;
    VkAttachmentReference color_ref;
    VkSubpassDescription subpass;
-   VkPipelineShaderStageCreateInfo stages[2];
-   struct vk_effect_template tpl;
-   VkShaderModuleCreateInfo module_info;
-   VkDevice device = vk->context->device;
-   VkResult res    = VK_ERROR_INITIALIZATION_FAILED;
 
-   if (!vk->display.effect_tpl[0].valid)
-      return false;
    memset(&attachment, 0, sizeof(attachment));
    attachment.format          = format;
    attachment.samples         = VK_SAMPLE_COUNT_1_BIT;
-   attachment.loadOp          = VK_ATTACHMENT_LOAD_OP_CLEAR;
+   attachment.loadOp          = load_op;
    attachment.storeOp         = VK_ATTACHMENT_STORE_OP_STORE;
    attachment.stencilLoadOp   = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
    attachment.stencilStoreOp  = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -12973,11 +13043,30 @@ static bool vulkan_views_target_make(vk_t *vk, struct vk_target_pass *t,
    rp_info.pAttachments         = &attachment;
    rp_info.subpassCount         = 1;
    rp_info.pSubpasses           = &subpass;
-   if (vkCreateRenderPass(device, &rp_info, NULL, &t->pass) != VK_SUCCESS)
+   if (vkCreateRenderPass(vk->context->device, &rp_info, NULL, pass)
+         != VK_SUCCESS)
    {
-      t->pass = VK_NULL_HANDLE;
+      *pass = VK_NULL_HANDLE;
       return false;
    }
+   return true;
+}
+
+/* @t: a render pass as views.render_pass in @format, and alpha_premult
+ * made against it; false, with neither made, when either can't be */
+static bool vulkan_views_target_make(vk_t *vk, struct vk_target_pass *t,
+      VkFormat format)
+{
+   VkPipelineShaderStageCreateInfo stages[2];
+   struct vk_effect_template tpl;
+   VkShaderModuleCreateInfo module_info;
+   VkDevice device = vk->context->device;
+   VkResult res    = VK_ERROR_INITIALIZATION_FAILED;
+
+   if (     !vk->display.effect_tpl[0].valid
+         || !vulkan_target_render_pass(vk, format,
+            VK_ATTACHMENT_LOAD_OP_CLEAR, &t->pass))
+      return false;
 
    /* alpha_premult's state, as the menu effects captured it */
    tpl = vk->display.effect_tpl[0];
@@ -13113,6 +13202,74 @@ static VkPipeline vulkan_views_target_stock(vk_t *vk, VkFormat format)
          return vk->views.targets[i].stock_rect;
    return VK_NULL_HANDLE;
 }
+
+#if defined(HAVE_VIDEO_WINDOWS) && defined(VULKAN_HDR_SWAPCHAIN)
+/* *@h: the HDR pass for an output in @format. The main window's in its
+ * format; in another, made beside that format's views.targets pass the
+ * first time it is asked for, and kept until the targets are freed.
+ * False without HDR support, or when hdr.frag's pipelines can't be made;
+ * h->stock_rect_hdr is VK_NULL_HANDLE when only it can't be. */
+static bool vulkan_views_target_hdr(vk_t *vk, VkFormat format,
+      struct vk_hdr_handles *h)
+{
+   unsigned i;
+   VkRenderPass pass;
+   struct vk_target_pass *t = NULL;
+
+   memset(h, 0, sizeof(*h));
+   if (!(vk->context->flags & VK_CTX_FLAG_HDR_SUPPORT))
+      return false;
+   if (format == vk->context->swapchain_format)
+   {
+      h->clear          = vk->render_pass;
+      h->keep           = vk->keep_render_pass;
+      h->hdr_opaque     = vk->pipelines.hdr_opaque;
+      h->hdr            = vk->pipelines.hdr;
+      h->stock_rect_hdr = vk->pipelines.stock_rect_hdr;
+      return h->hdr_opaque != VK_NULL_HANDLE && h->hdr != VK_NULL_HANDLE;
+   }
+   if ((pass = vulkan_views_target_pass(vk, format, true)) == VK_NULL_HANDLE)
+      return false;
+   for (i = 0; i < VK_VIEWS_TARGETS && !t; i++)
+      if (vk->views.targets[i].pass == pass)
+         t = &vk->views.targets[i];
+   if (!t)
+      return false;
+   if (t->keep == VK_NULL_HANDLE)
+   {
+      if (!vulkan_target_render_pass(vk, format,
+               VK_ATTACHMENT_LOAD_OP_LOAD, &t->keep))
+         return false;
+      if (!vulkan_hdr_pipelines_make(vk, t->pass, &t->hdr_opaque,
+               &t->hdr, &t->stock_rect_hdr))
+      {
+         vkDestroyRenderPass(vk->context->device, t->keep, NULL);
+         t->keep = VK_NULL_HANDLE;
+         return false;
+      }
+   }
+   h->clear          = t->pass;
+   h->keep           = t->keep;
+   h->hdr_opaque     = t->hdr_opaque;
+   h->hdr            = t->hdr;
+   h->stock_rect_hdr = t->stock_rect_hdr;
+   return true;
+}
+
+/* stock_rect_hdr for that output, once its HDR pass is made;
+ * VK_NULL_HANDLE when there is none. Makes nothing. */
+static VkPipeline vulkan_views_target_stock_hdr(vk_t *vk, VkFormat format)
+{
+   unsigned i;
+   if (format == vk->context->swapchain_format)
+      return vk->pipelines.stock_rect_hdr;
+   for (i = 0; i < VK_VIEWS_TARGETS; i++)
+      if (     vk->views.targets[i].pass != VK_NULL_HANDLE
+            && vk->views.targets[i].format == format)
+         return vk->views.targets[i].stock_rect_hdr;
+   return VK_NULL_HANDLE;
+}
+#endif
 #endif
 
 #ifdef HAVE_VIDEO_WINDOWS

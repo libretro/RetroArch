@@ -31,9 +31,11 @@ parts = [function(driver, name) for name in
          ('vulkan_views_retire', 'vulkan_views_make',
           'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
           'vulkan_views_fp16_update', 'vulkan_views_chain_target',
-          'vulkan_views_hdr_semantics', 'vulkan_views_target_make',
+          'vulkan_views_hdr_semantics', 'vulkan_hdr_pipelines_make',
+          'vulkan_target_render_pass', 'vulkan_views_target_make',
           'vulkan_views_target_pass', 'vulkan_views_target_premult',
-          'vulkan_views_target_stock',
+          'vulkan_views_target_stock', 'vulkan_views_target_hdr',
+          'vulkan_views_target_stock_hdr',
           'vulkan_views_targets_free', 'vulkan_window_encodes',
           'vulkan_window_output_stale')]
 for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
@@ -50,4 +52,11 @@ parts.append(function(driver, 'vulkan_xr_draw_projection'))
 parts.append(function(driver, 'vulkan_xr_draw'))
 parts.append(function(driver, 'vulkan_xr_stock'))
 parts.append(function(driver, 'vulkan_xr_pick_format'))
+# The test's stock_rect_hdr_frag stands in for the shader the maker holds
+blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
+        '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'
+        '      ;\n')
+if sum(part.count(blob) for part in parts) != 1:
+    raise RuntimeError('stock_rect_hdr_frag missing')
+parts = [part.replace(blob, '') for part in parts]
 Path(sys.argv[1]).write_text('\n\n'.join(parts) + '\n')
