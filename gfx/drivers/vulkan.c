@@ -7947,7 +7947,7 @@ static unsigned vulkan_views_windows_wanted(const vk_t *vk,
 }
 
 /* The image screens the screen windows' last picks wanted chains for,
- * of the screens each still holds */
+ * of the screens each still holds that still want one */
 static unsigned vulkan_views_windows_images_wanted(const vk_t *vk,
       const video_frame_info_t *video_info)
 {
@@ -7959,6 +7959,7 @@ static unsigned vulkan_views_windows_images_wanted(const vk_t *vk,
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       wanted |= vk->windows.win[w].picks.images_wanted
          & video_info->windows->window_screens[w];
+   wanted &= video_info->views.image & ~video_info->views.unshaded;
 #endif
    return wanted;
 }

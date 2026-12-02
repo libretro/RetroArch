@@ -154,6 +154,7 @@ struct vk_window
    void *surface;
    unsigned passes_freed;
    video_views_layout_t *layout;
+   video_views_picks_t picks;
 };
 
 typedef struct
@@ -2674,6 +2675,30 @@ static void test_views_imaged(void)
          && rects[3].pos == VIDEO_POS_PACK(48, 16));
 }
 
+/* A window that kept its image wants again what its last pick wanted:
+ * only for screens it holds that still want an image chain */
+static void test_windows_images_wanted(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_windows_frame_t windows;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(&windows, 0, sizeof(windows));
+   info.windows                         = &windows;
+   windows.window_screens[2]            = 1u << 3;
+   vk.windows.win[2].picks.images_wanted = (1u << 3) | (1u << 5);
+   info.views.image                     = (1u << 3) | (1u << 5);
+   CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 1u << 3);
+   info.views.unshaded = 1u << 3;
+   CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 0);
+   info.views.unshaded = 0;
+   info.views.image    = 1u << 5;
+   CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 0);
+}
+
 int main(void)
 {
    test_desktop_failure(false);
@@ -2716,6 +2741,7 @@ int main(void)
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
    test_views_imaged();
-   printf("%u failed (37 Vulkan target cases)\n", failures);
+   test_windows_images_wanted();
+   printf("%u failed (38 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
