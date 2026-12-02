@@ -1258,7 +1258,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # passes that set no filter the screen's Filter.
 SCREEN_OWN_DRIVERS = ('vulkan',)
 SCREEN_IMAGE_SHADER_DRIVERS = ()
-SCREEN_OWN_FILTER_DRIVERS = ()
+SCREEN_OWN_FILTER_DRIVERS = ('vulkan',)
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1291,7 +1291,8 @@ SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
 # 'linear' through it sampling linear; 'opts' added to the core's
 # options; 'hard' and 'blended' runs as above; 'window' those runs on
 # the one screen window's shot, read on Xvfb in SDR only, with 'points'
-# in place of SCREEN_WINDOW_POINTS where given; 'direct' a
+# in place of SCREEN_WINDOW_POINTS where given and with 'wait' shot
+# again until they pass, for at most 20 s; 'direct' a
 # regex for the driver's line saying a view was drawn straight from the
 # frame; 'until' as run_case() has it, which the logs must have; and
 # 'toggle' how many times to toggle the shader before the screenshot.
@@ -1753,6 +1754,10 @@ SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
 # A load of screen_a begun by the driver, and its first chain built
 SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
+# Two loads of screen_b begun by the driver
+SCREEN_B_LOADS_RE = re.compile(
+    r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
+    r'Deferred: prepared [^\n]*screen_b\.')
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have and
@@ -1883,6 +1888,17 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+    # Bottom Sharp in its own window beside Top's Smooth: the window asks
+    # for the second chain, and is shot once it draws it
+    ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl'),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "sharp"\n'},
+      'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)],
+                 'wait': True},
+      'until': SCREEN_B_LOADS_RE}),
 ]
 SCREEN_PRESET_FAILED_RE = re.compile(
     r'\[Video\] Screen \d+ shader preset could not be loaded: ')
@@ -3311,7 +3327,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              window=(), surface=None, window_white=203.0, monitors=None,
              flips=(), shown=(), moves=(), until=None, aim=(), aimed=None,
              files=None, screens=None, screenshot=True, window_shots=False,
-             window_title=SCREEN2_WINDOW, cmds=()):
+             window_title=SCREEN2_WINDOW, cmds=(), window_wait=None):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -3339,7 +3355,9 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     is the SCREENS bit every status must have. screenshot False takes
     none: the statuses alone are checked. window_shots True takes the
     screens' own windows on Xvfb as screen_window_shots() does, before
-    the screenshot. cmds, commands, are sent once it has settled, a
+    the screenshot, and with window_wait(d) given takes them again until
+    it is true, for at most 20 s. cmds, commands, are sent once it has
+    settled, a
     SET_SHADER, and a SHADER_TOGGLE where the driver logs it, waited on
     until SHADER_APPLIED_RE logs, any other given 3 s."""
     name, mapopt, settings, points = case
@@ -3476,6 +3494,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                                 % (c, SHADER_APPLIED_RE.pattern))
         if window_shots and XVFB:
             screen_window_shots(d, env)
+            deadline = time.monotonic() + 20
+            while (window_wait and not window_wait(d) and p.poll() is None
+                   and time.monotonic() < deadline):
+                screen_window_shots(d, env)
         if pointer:
             send('MENU_TOGGLE', port)
             time.sleep(3)
@@ -4249,6 +4271,8 @@ def run_screen_shader_case(retroarch, root, driver, case):
     extra['settings'] = settings
     extra['cmds'] = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
     extra['window_shots'] = window is not None
+    if window is not None and window.get('wait'):
+        extra['window_wait'] = lambda d: not window_run_errors(d, window)
     errors = run_screens_show_case(retroarch, root, driver,
                                    (name, mode, points, extra))
     if direct and not direct_drawn(d, direct):
