@@ -466,6 +466,11 @@ SCREEN2_WINDOW = b'RetroArch - Screen 2'
 # The HDR10 pairs on the main window's surface only, so a screen
 # window's output is SDR.
 SDR_WINDOWS = {'FAKE_HDR_FIRST_SURFACE_ONLY': '1'}
+# Two monitors side by side: RA-A, the main window's, and RA-B, which
+# screen 2's window is put on.
+TWO_MONITORS = (('RA-A', 0), ('RA-B', W))
+RA_B_WINDOW = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+               'video_screen2_display': 'RA-B'}
 # Run only with RA_E2E_HDR=1.
 # [(name, map option, settings, points, extra)]. extra may hold preset
 # (a preset's path), menu (opened, as in MENU_CASES), env (added to
@@ -474,8 +479,11 @@ SDR_WINDOWS = {'FAKE_HDR_FIRST_SURFACE_ONLY': '1'}
 # True and menu by default), log (lines the log holds, in order), absent
 # (lines it does not hold), after (a line the screenshot waits for),
 # window (points on screen 2's window, read on Xvfb only: see
-# window_errors()) and surface ('scrgb' when the main window's surface
-# offers scRGB only, so its swapchain is the fake layer's scRGB one).
+# window_errors()), window_white (the paper white those are encoded at,
+# 203 by default), surface ('scrgb' when the main window's surface
+# offers scRGB only, so its swapchain is the fake layer's scRGB one)
+# and monitors (the Xvfb screen split into (name, x) monitors; the case
+# runs on Xvfb only).
 # The fake layer's own lines, and the log, after and absent (but
 # WINDOW_NOT_DRAWN) of a case whose env sets one of its FAKE_HDR_ knobs,
 # are checked on Xvfb only, where the layer is.
@@ -563,6 +571,29 @@ HDR_CASES = [
                  'HDR game pass: mode 1'],
       'game': False,
       'after': '[Vulkan] Second output: scRGB'}),
+    # Screen 2's window on RA-B, whose slot has paper white 400: its PQ
+    # codes are 400 nits' while the main window, on RA-A with no slot,
+    # keeps Video > HDR's 203. Its stock screen goes straight in.
+    ('hdr-window-own-brightness', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_paper_white_nits='400'),
+     [(800, 480, GREEN)],
+     {'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: HDR10 swapchain', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
+      'window_white': 400.0, 'game': False}),
+    # The same through the threaded wrapper's redraw.
+    ('hdr-window-own-brightness-threaded', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_paper_white_nits='400',
+          video_threaded='true'),
+     [(800, 480, GREEN)],
+     {'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: HDR10 swapchain', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
+      'window_white': 400.0, 'game': False}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
@@ -715,10 +746,11 @@ def pq16_to_srgb8(code16, bt2020):
                  for v in lin)
 
 
-def srgb8_to_pq10(rgb):
-    """The 10-bit codes HDR10 encodes an SDR colour (r, g, b) as:
-    pq16_to_srgb8() backwards."""
-    white = float(HDR10_SETTINGS['video_hdr_paper_white_nits'])
+def srgb8_to_pq10(rgb, white=None):
+    """The 10-bit codes HDR10 encodes an SDR colour (r, g, b) as, at paper
+    white nits (Video > HDR's by default): pq16_to_srgb8() backwards."""
+    if white is None:
+        white = float(HDR10_SETTINGS['video_hdr_paper_white_nits'])
     lin = [(c / 255) ** 2.4 for c in rgb]
     lin = [sum(m * v for m, v in zip(row, lin)) for row in BT709_TO_2020]
     codes = []
@@ -1216,12 +1248,13 @@ def release_display(display):
         TAKEN_DISPLAYS.discard(int(display.lstrip(':')))
 
 
-def xvfb_start(env, depth=24):
-    """An Xvfb of the window's size: its process and DISPLAY."""
+def xvfb_start(env, depth=24, width=W):
+    """An Xvfb of the window's height, width wide: its process and
+    DISPLAY."""
     n = free_display()
     # A client disconnect must not reset the server during startup.
     p = subprocess.Popen(['Xvfb', ':%d' % n, '-screen', '0',
-                          '%dx%dx%d' % (W, H, depth), '-nolisten', 'tcp',
+                          '%dx%dx%d' % (width, H, depth), '-nolisten', 'tcp',
                           '-noreset'],
                          stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, env=env,
@@ -1293,11 +1326,9 @@ class XImage(ctypes.Structure):
                 ('blue_mask', ctypes.c_ulong)]
 
 
-def window_errors(display, points):
-    """Points (x, y, colour) on screen 2's window on the depth-30 Xvfb
-    display, read as the 10-bit codes its swapchain wrote there: each
-    colour is wanted PQ-encoded, as the main window's HDR10 has it, or
-    as sRGB codes for a point (x, y, colour, 'sdr')."""
+def x11_lib():
+    """libX11, its calls the window checks make typed, with errors
+    ignored."""
     x11 = ctypes.CDLL('libX11.so.6')
     x11.XOpenDisplay.restype = ctypes.c_void_p
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -1319,27 +1350,50 @@ def window_errors(display, points):
     x11.XGetPixel.argtypes = [ctypes.POINTER(XImage), ctypes.c_int,
                               ctypes.c_int]
     x11.XDestroyImage.argtypes = [ctypes.POINTER(XImage)]
+    x11.XTranslateCoordinates.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int,
+        ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong)]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                ctypes.c_int]
     x11.XFree.argtypes = [ctypes.c_void_p]
+    x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XSetErrorHandler(ctypes.cast(X_IGNORE_ERRORS, ctypes.c_void_p))
+    return x11
+
+
+def screen2_window(x11, dpy):
+    """Screen 2's window on dpy, None when it has none."""
+    unused, kids = ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)()
+    count, win = ctypes.c_uint(), None
+    if x11.XQueryTree(dpy, x11.XDefaultRootWindow(dpy),
+                      ctypes.byref(unused), ctypes.byref(unused),
+                      ctypes.byref(kids), ctypes.byref(count)):
+        for i in range(count.value):
+            name = ctypes.c_char_p()
+            if x11.XFetchName(dpy, kids[i], ctypes.byref(name)):
+                if name.value == SCREEN2_WINDOW:
+                    win = kids[i]
+                x11.XFree(name)
+        if kids:
+            x11.XFree(kids)
+    return win
+
+
+def window_errors(display, points, paper_white=203.0):
+    """Points (x, y, colour) on screen 2's window on the depth-30 Xvfb
+    display, read as the 10-bit codes its swapchain wrote there: each
+    colour is wanted PQ-encoded at paper_white nits, or as sRGB codes
+    for a point (x, y, colour, 'sdr')."""
+    x11 = x11_lib()
     dpy = x11.XOpenDisplay(display.encode())
     if not dpy:
         return ["can't open %s for screen 2's window" % display]
     errors = []
     try:
-        unused, kids = ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)()
-        count, win = ctypes.c_uint(), None
-        if x11.XQueryTree(dpy, x11.XDefaultRootWindow(dpy),
-                          ctypes.byref(unused), ctypes.byref(unused),
-                          ctypes.byref(kids), ctypes.byref(count)):
-            for i in range(count.value):
-                name = ctypes.c_char_p()
-                if x11.XFetchName(dpy, kids[i], ctypes.byref(name)):
-                    if name.value == SCREEN2_WINDOW:
-                        win = kids[i]
-                    x11.XFree(name)
-            if kids:
-                x11.XFree(kids)
+        win = screen2_window(x11, dpy)
         if win is None:
             return ['no window named "%s"' % SCREEN2_WINDOW.decode()]
         for point in points:
@@ -1361,13 +1415,113 @@ def window_errors(display, points):
             if point[3:] == ('sdr',):
                 want = tuple(int(c * 1023 / 255.0 + 0.5) for c in colour)
             else:
-                want = srgb8_to_pq10(colour)
+                want = srgb8_to_pq10(colour, paper_white)
             if any(abs(g - e) > WINDOW_TOLERANCE for g, e in zip(got, want)):
                 errors.append("screen 2's window (%d,%d) got codes %s want %s"
                               % (x, y, got, want))
     finally:
         x11.XCloseDisplay(dpy)
     return errors
+
+
+def window_on_errors(display, span):
+    """Screen 2's window must have its left edge in span (x0, x1) of the
+    root window: on the monitor there."""
+    x11 = x11_lib()
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        return ["can't open %s for screen 2's window" % display]
+    try:
+        win = screen2_window(x11, dpy)
+        if win is None:
+            return ['no window named "%s"' % SCREEN2_WINDOW.decode()]
+        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        x11.XTranslateCoordinates(dpy, win, x11.XDefaultRootWindow(dpy), 0,
+                                  0, ctypes.byref(x), ctypes.byref(y),
+                                  ctypes.byref(child))
+        if not span[0] <= x.value < span[1]:
+            return ["screen 2's window is at x %d, not on its monitor "
+                    "(%d to %d)" % (x.value, span[0], span[1])]
+        return []
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+class XRRMonitorInfo(ctypes.Structure):
+    """Xrandr's XRRMonitorInfo."""
+    _fields_ = [('name', ctypes.c_ulong), ('primary', ctypes.c_int),
+                ('automatic', ctypes.c_int), ('noutput', ctypes.c_int),
+                ('x', ctypes.c_int), ('y', ctypes.c_int),
+                ('width', ctypes.c_int), ('height', ctypes.c_int),
+                ('mwidth', ctypes.c_int), ('mheight', ctypes.c_int),
+                ('outputs', ctypes.POINTER(ctypes.c_ulong))]
+
+
+class XRRScreenResources(ctypes.Structure):
+    """Xrandr's XRRScreenResources, up to its outputs."""
+    _fields_ = [('timestamp', ctypes.c_ulong),
+                ('configTimestamp', ctypes.c_ulong),
+                ('ncrtc', ctypes.c_int),
+                ('crtcs', ctypes.POINTER(ctypes.c_ulong)),
+                ('noutput', ctypes.c_int),
+                ('outputs', ctypes.POINTER(ctypes.c_ulong))]
+
+
+def xvfb_monitors(display, monitors):
+    """Splits the Xvfb display into RandR monitors (name, x), W x H each,
+    the first holding the screen's output, as
+    samples/settings/video_screens/native_x11.c does; RetroArch lists
+    them through Xinerama, by those names."""
+    x11 = x11_lib()
+    xrr = ctypes.CDLL('libXrandr.so.2')
+    xrr.XRRAllocateMonitor.restype = ctypes.POINTER(XRRMonitorInfo)
+    xrr.XRRAllocateMonitor.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    xrr.XRRSetMonitor.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                  ctypes.POINTER(XRRMonitorInfo)]
+    xrr.XRRFreeMonitors.argtypes = [ctypes.POINTER(XRRMonitorInfo)]
+    xrr.XRRGetMonitors.restype = ctypes.POINTER(XRRMonitorInfo)
+    xrr.XRRGetMonitors.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                   ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    xrr.XRRGetScreenResourcesCurrent.restype = \
+        ctypes.POINTER(XRRScreenResources)
+    xrr.XRRGetScreenResourcesCurrent.argtypes = [ctypes.c_void_p,
+                                                 ctypes.c_ulong]
+    xrr.XRRFreeScreenResources.argtypes = [
+        ctypes.POINTER(XRRScreenResources)]
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        raise RuntimeError("can't open %s to set its monitors" % display)
+    try:
+        root = x11.XDefaultRootWindow(dpy)
+        output = 0
+        res = xrr.XRRGetScreenResourcesCurrent(dpy, root)
+        if res:
+            if res.contents.noutput > 0:
+                output = res.contents.outputs[0]
+            xrr.XRRFreeScreenResources(res)
+        for i, (name, x) in enumerate(monitors):
+            held = 1 if i == 0 and output else 0
+            mon = xrr.XRRAllocateMonitor(dpy, held)
+            mon.contents.name = x11.XInternAtom(dpy, name.encode(), 0)
+            mon.contents.x, mon.contents.y = x, 0
+            mon.contents.width, mon.contents.height = W, H
+            mon.contents.mwidth = W * 254 // 960
+            mon.contents.mheight = H * 286 // 1080
+            if held:
+                mon.contents.outputs[0] = output
+            xrr.XRRSetMonitor(dpy, root, mon)
+            xrr.XRRFreeMonitors(mon)
+        x11.XSync(dpy, 0)
+        count = ctypes.c_int()
+        mons = xrr.XRRGetMonitors(dpy, root, 1, ctypes.byref(count))
+        got = sorted((mons[i].x, mons[i].width) for i in range(count.value))
+        if mons:
+            xrr.XRRFreeMonitors(mons)
+        if got != sorted((x, W) for _, x in monitors):
+            raise RuntimeError('%s has monitors %s, not %s'
+                               % (display, got, monitors))
+    finally:
+        x11.XCloseDisplay(dpy)
 
 
 # Rounds of screenshots a pointer case takes before it gives up on the
@@ -1492,7 +1646,7 @@ def case_dir(root, driver, name, hw='off'):
 def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
-             window=(), surface=None):
+             window=(), surface=None, window_white=203.0, monitors=None):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -1504,7 +1658,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     hdr_errors() checks; hdr_passes() gives them by default, and surface
     is the main window's for it. The screenshot waits for the log line
     after, when given. window, points on screen 2's window, are checked
-    by window_errors() on Xvfb, with RetroArch still up."""
+    by window_errors() at paper white window_white on Xvfb, with
+    RetroArch still up. On Xvfb, monitors, (name, x) each, split the
+    screen into those RandR monitors before RetroArch starts, and screen
+    2's window must be on the one its video_screen2_display names."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -1551,7 +1708,18 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         env['LD_PRELOAD'] = XV_STANDIN
     xvfb = wm = None
     if XVFB:
-        xvfb, env['DISPLAY'] = xvfb_start(env, 30 if hdr else 24)
+        xvfb, env['DISPLAY'] = xvfb_start(
+            env, 30 if hdr else 24,
+            max(x for _, x in monitors) + W if monitors else W)
+        try:
+            if monitors:
+                xvfb_monitors(env['DISPLAY'], monitors)
+        except Exception:
+            xvfb.terminate()
+            xvfb.wait(5)
+            release_display(env['DISPLAY'])
+            shutil.rmtree(env['XDG_RUNTIME_DIR'], ignore_errors=True)
+            raise
         if driver in WM_DRIVERS:
             # sdl12-compat otherwise creates a GL renderer on Xvfb.
             env['SDL_RENDER_DRIVER'] = 'software'
@@ -1623,9 +1791,13 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             if pngs and png_done(os.path.join(d, 'shots', pngs[0])):
                 shot = os.path.join(d, 'shots', pngs[0])
         if window and XVFB:
-            window_got = window_errors(env['DISPLAY'], window)
+            window_got = window_errors(env['DISPLAY'], window, window_white)
         elif window:
             print('[e2e] %s: window points not checked' % name, flush=True)
+        on = [x for n, x in monitors or ()
+              if n == settings.get('video_screen2_display')]
+        if on and XVFB:
+            window_got += window_on_errors(env['DISPLAY'], (on[0], on[0] + W))
         send('QUIT', port)
         try:
             p.wait(10)
@@ -1914,6 +2086,9 @@ def run_menu_case(retroarch, root, driver, case, brightness=False):
 def run_hdr_case(retroarch, root, driver, case):
     """An HDR_CASES case."""
     name, mapopt, settings, points, extra = case
+    if 'monitors' in extra and not XVFB:
+        print('[e2e] %s: its monitors need Xvfb; not run' % name, flush=True)
+        return []
     menu = extra.get('menu', False)
     args = ('--set-shader=' + extra['preset'],) if 'preset' in extra else ()
     knobs = any(k.startswith('FAKE_HDR_') for k in extra.get('env', {}))
@@ -1934,7 +2109,9 @@ def run_hdr_case(retroarch, root, driver, case):
                       after=extra.get('after') if XVFB or not knobs
                       else None,
                       window=extra.get('window', ()),
-                      surface=extra.get('surface'))
+                      surface=extra.get('surface'),
+                      window_white=extra.get('window_white', 203.0),
+                      monitors=extra.get('monitors'))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
