@@ -7813,6 +7813,16 @@ static unsigned vulkan_views_own_pending_find(const vk_t *vk,
    return p;
 }
 
+/* Whether view @i's own chain is the one for @slot, @gen and @nearest */
+static bool vulkan_views_own_built(const video_views_chains_t *set,
+      unsigned i, unsigned slot, int gen, bool nearest)
+{
+   return set->own[i]
+      && set->own_slot[i] == slot
+      && set->own_gen[i]  == gen
+      && ((set->own_nearest & (1u << i)) != 0) == nearest;
+}
+
 /* The views of @video_info's map whose screens have a place this frame:
  * in the main window's layout, blank too, or in a screen window */
 static unsigned vulkan_views_placed(const video_frame_info_t *video_info)
@@ -7839,6 +7849,26 @@ static unsigned vulkan_views_placed(const video_frame_info_t *video_info)
    return placed;
 }
 
+/* The views the screen windows' last picks wanted own chains for, of the
+ * screens each still holds: a window that kept its image picked none */
+static unsigned vulkan_views_windows_wanted(const vk_t *vk,
+      const video_frame_info_t *video_info)
+{
+   unsigned wanted = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned w, i;
+   if (!video_info->windows)
+      return 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      for (i = 0; i < video_info->views.num_views; i++)
+         if (     (vk->windows.win[w].picks.wanted & (1u << i))
+               && (video_info->windows->window_screens[w]
+                  & (1u << video_info->views.views[i].screen)))
+            wanted |= 1u << i;
+#endif
+   return wanted;
+}
+
 /* Before the frame's picks: each @placed view wanting an own chain takes
  * one built for it, and own_failed follows the report */
 static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
@@ -7859,10 +7889,7 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
       if (     !(placed & bit)
             || !vulkan_views_own_of(map, set, i, &slot, &gen, &nearest))
          continue;
-      if (     set->own[i]
-            && set->own_slot[i] == slot
-            && set->own_gen[i]  == gen
-            && ((set->own_nearest & bit) != 0) == nearest)
+      if (vulkan_views_own_built(set, i, slot, gen, nearest))
          continue;
       p = vulkan_views_own_pending_find(vk, slot, gen, nearest, 0);
       if (     p < vk->views.own_pending_count
@@ -7882,8 +7909,9 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
    }
 }
 
-/* After the frame's picks, @wanted their views without an own chain:
- * own chains of views not @placed, or that can't be drawn again, are
+/* After the frame's picks, @wanted their views without an own chain,
+ * screen windows' last picks too: those @placed still without one want
+ * it. Own chains of views not @placed, or that can't be drawn again, are
  * retired, pending ones no view waits for freed, and the report told
  * what is wanted and what held */
 static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
@@ -7910,7 +7938,8 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
       unsigned bit  = 1u << i;
       bool own      = vulkan_views_own_of(map, set, i, &slot, &gen,
             &nearest);
-      if (!own || !(wanted & bit))
+      if (     !own || !(wanted & placed & bit)
+            || vulkan_views_own_built(set, i, slot, gen, nearest))
          vk->views.own_want_since[i] = 0;
       else
       {
@@ -16588,7 +16617,8 @@ static bool vulkan_frame(void *data, const void *frame,
             &views_direct);
 #endif
    vulkan_views_own_settle(vk, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed);
+         (views ? view_picks.wanted : 0)
+         | vulkan_views_windows_wanted(vk, video_info), views_placed);
    {
       unsigned i;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)

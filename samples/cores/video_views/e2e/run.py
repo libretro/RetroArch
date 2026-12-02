@@ -852,7 +852,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # passes that set no filter the screen's Filter.
 SCREEN_OWN_DRIVERS = ('vulkan',)
 SCREEN_IMAGE_SHADER_DRIVERS = ()
-SCREEN_OWN_FILTER_DRIVERS = ()
+SCREEN_OWN_FILTER_DRIVERS = ('vulkan',)
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1347,6 +1347,10 @@ SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
 # A load of screen_a begun by the driver, and its first chain built
 SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
+# Two loads of screen_b begun by the driver
+SCREEN_B_LOADS_RE = re.compile(
+    r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
+    r'Deferred: prepared [^\n]*screen_b\.')
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have and
@@ -1477,6 +1481,16 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+    # Bottom Sharp in its own window beside Top's Smooth: the window asks
+    # for the second chain
+    ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl'),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "sharp"\n'},
+      'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)]},
+      'until': SCREEN_B_LOADS_RE}),
 ]
 SCREEN_PRESET_FAILED_RE = re.compile(
     r'\[Video\] Screen \d+ shader preset could not be loaded: ')
