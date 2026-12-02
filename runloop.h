@@ -178,6 +178,34 @@ typedef struct core_options_callbacks
    retro_core_options_update_display_callback_t update_display;
 } core_options_callbacks_t;
 
+/* Records for a session's consoles. Record 0 holds only what every
+ * console has; console 0's other state is runloop_state's own. A zeroed
+ * record is an unloaded console. */
+#define RUNLOOP_CONSOLES 8
+
+typedef struct runloop_console
+{
+   struct retro_core_t core;                     /* uint64_t alignment */
+   uint64_t serialization_quirks;
+   struct retro_system_av_info av_info;          /* double alignment */
+   struct retro_frame_time_callback frame_time;  /* int64_t alignment */
+   struct retro_callbacks callbacks;             /* ptr alignment */
+   rarch_system_info_t system;                   /* ptr alignment */
+   struct retro_audio_buffer_status_callback audio_buffer_status;
+   struct retro_netpacket_callback netpacket;
+   core_option_manager_t *core_options;
+   core_options_callbacks_t core_options_callback;
+   content_file_list_t *content;
+   char *library_path;
+   char *savefile_dir;
+   dylib_t lib_handle;
+   retro_keyboard_event_t key_event;
+   unsigned port_base;
+   unsigned port_count;
+   bool has_netpacket;
+   bool failed;
+} runloop_console_t;
+
 struct runloop
 {
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -258,6 +286,7 @@ struct runloop
    uint64_t runahead_last_frame_count;          /* uint64_t alignment */
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    struct retro_core_t secondary_core;          /* uint64_t alignment */
+   runloop_console_t consoles[RUNLOOP_CONSOLES]; /* uint64_t alignment */
 #endif
    retro_ctx_load_content_info_t *load_content_info;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
@@ -1104,6 +1133,12 @@ void runloop_performance_counter_register(
  * on iOS, its EXEC_MEM blocks. Call it after that instance's deinit
  * and before its library is closed. */
 void runloop_instance_release(unsigned slot);
+
+#if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
+/* Each console's input callbacks, by console. */
+extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
+extern const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES];
+#endif
 
 void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,
       settings_t *settings);
