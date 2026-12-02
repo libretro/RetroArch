@@ -782,12 +782,18 @@ static void test_destroy_pipeline(VkDevice device, VkPipeline pipe,
 #define vkDestroyPipeline test_destroy_pipeline
 
 /* A screen window's output: each build counted with the mode it was
- * asked for, on a surface listing surface_lists */
+ * asked for, on a surface listing surface_lists; each resize tried
+ * counted, which fails while resize_fails as with an image the
+ * presentation engine still holds */
 typedef struct { int wsi_type; } test_ctx_data_t;
 static test_ctx_data_t test_ctx_data;
 #define VULKAN_CTX_DATA_FROM_CONTEXT(ctx) (&test_ctx_data)
 static unsigned outputs_made, outputs_resized, output_built;
 static uint8_t surface_lists;
+static bool resize_fails;
+/* The next acquire or present makes the swapchain again, as on
+ * VK_ERROR_OUT_OF_DATE_KHR */
+static bool output_rebuilds;
 
 static VKAPI_ATTR void VKAPI_CALL test_set_hdr_metadata(VkDevice device,
       uint32_t count, const VkSwapchainKHR *swapchains,
@@ -833,10 +839,25 @@ static bool vulkan_output_create(vulkan_output_t *output,
 static bool vulkan_output_resize(vulkan_output_t *output, unsigned dims)
 {
    outputs_resized++;
+   if (resize_fails)
+      return false;
    output_built       = output->hdr_mode_wanted;
    output->hdr_listed = surface_lists;
    output->dims       = dims;
    return true;
+}
+
+static bool vulkan_output_acquire(vulkan_output_t *output)
+{
+   if (output_rebuilds)
+      vulkan_output_resize(output, output->dims);
+   output_rebuilds = false;
+   return true;
+}
+
+static bool vulkan_output_present(vulkan_output_t *output)
+{
+   return vulkan_output_acquire(output);
 }
 
 /* Done at once, as when the queue is idle: the output is cleared */
@@ -1356,20 +1377,18 @@ static void test_window_output_stale(void)
    win.native.surface             = &win;
    win.output.format              = context.swapchain_format;
    win.output.render_pass         = vk.views.render_pass;
-   CHECK(!vulkan_window_output_stale(&vk, &win, 0));
+   CHECK(!vulkan_window_output_stale(&vk, &win));
    win.native.surface = &chain;
-   CHECK(vulkan_window_output_stale(&vk, &win, 0));
+   CHECK(vulkan_window_output_stale(&vk, &win));
    win.native.surface = &win;
 
-   /* Made for HDR10: another mode wanted remakes it */
+   /* Another mode makes the swapchain again, not the output */
    win.hdr_wanted = 1;
-   CHECK(!vulkan_window_output_stale(&vk, &win, 1));
-   CHECK(vulkan_window_output_stale(&vk, &win, 2));
-   CHECK(vulkan_window_output_stale(&vk, &win, 0));
+   CHECK(!vulkan_window_output_stale(&vk, &win));
    win.hdr_wanted = 0;
 
    vulkan_views_targets_free(&vk);
-   CHECK(vulkan_window_output_stale(&vk, &win, 0));
+   CHECK(vulkan_window_output_stale(&vk, &win));
 
    /* One in a format of its own */
    memset(&win, 0, sizeof(win));
@@ -1380,9 +1399,9 @@ static void test_window_output_stale(void)
    win.output.render_pass = vulkan_views_target_pass(&vk,
          win.output.format, true);
    CHECK(win.output.render_pass != VK_NULL_HANDLE);
-   CHECK(!vulkan_window_output_stale(&vk, &win, 0));
+   CHECK(!vulkan_window_output_stale(&vk, &win));
    vulkan_views_targets_free(&vk);
-   CHECK(vulkan_window_output_stale(&vk, &win, 0));
+   CHECK(vulkan_window_output_stale(&vk, &win));
 }
 
 /* What a window's surface is asked for: one value for each mode wanted
@@ -1438,8 +1457,6 @@ static void test_window_kept_wanted(void)
    CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
    CHECK(vulkan_window_kept_wanted(&win, 1) == 1);
    CHECK(vulkan_window_kept_wanted(&win, 0) == 0);
-   CHECK(!vulkan_window_output_stale(&vk, &win,
-         vulkan_window_kept_wanted(&win, 2)));
 
    /* Both listed: each mode its own pair */
    win.hdr_listed        = win.output.hdr_listed = VULKAN_OUTPUT_LISTS_HDR10
@@ -1470,9 +1487,11 @@ static int window_frame(vk_t *vk, struct vk_window *win, unsigned asked)
 }
 
 /* A window's output, kept while the mode asked makes the same pair on
- * its surface, is built in the mode asked each time it is built, and
- * made again once when the pair changes, though the retire that drops
- * it clears the output at once */
+ * its surface, is built in the mode asked each time it is built. When
+ * the pair changes its swapchain is made again on the same surface, on
+ * the first frame that can; only a new surface or freed passes make the
+ * output again, though the retire that drops it clears the output at
+ * once */
 static void test_window_output_kept(void)
 {
    vk_t vk;
@@ -1485,6 +1504,7 @@ static void test_window_output_kept(void)
    win.native.dims    = VIDEO_SCALE_PACK(800, 480);
    surface_lists      = VULKAN_OUTPUT_LISTS_SCRGB;
    outputs_made       = outputs_resized = 0;
+   resize_fails       = false;
 
    /* Made for HDR10 on a surface with scRGB only */
    CHECK(window_frame(&vk, &win, 1) == 1);
@@ -1496,27 +1516,76 @@ static void test_window_output_kept(void)
    CHECK(window_frame(&vk, &win, 2) == 1);
    CHECK(outputs_resized == 1 && output_built == 2);
 
-   /* Off: dropped, and made again once, in SDR */
-   CHECK(window_frame(&vk, &win, 0) == 0);
+   /* Off: its swapchain made again in SDR, on this frame */
    CHECK(window_frame(&vk, &win, 0) == 1);
-   CHECK(outputs_made == 2 && output_built == 0);
+   CHECK(outputs_made == 1 && outputs_resized == 2 && output_built == 0
+         && win.hdr_wanted == 0);
    CHECK(window_frame(&vk, &win, 0) == 1);
-   CHECK(outputs_made == 2);
+   CHECK(outputs_resized == 2);
 
-   /* HDR10: made again once; then scRGB, kept */
-   CHECK(window_frame(&vk, &win, 1) == 0);
+   /* HDR10 while the old swapchain can't be let go of: drawn as it is,
+    * then made again on the next frame; then scRGB, kept */
+   resize_fails = true;
    CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_resized == 3 && win.hdr_wanted == 0);
+   resize_fails = false;
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_resized == 4 && output_built == 1 && win.hdr_wanted == 1);
    CHECK(window_frame(&vk, &win, 2) == 1);
-   CHECK(outputs_made == 3 && win.hdr_wanted == 1);
+   CHECK(outputs_made == 1 && outputs_resized == 4 && win.hdr_wanted == 1);
 
    /* Dropped for the views' passes: made again in scRGB, the mode
     * asked, while its buffers keep going by HDR10 */
    vk.views.passes_freed++;
    CHECK(window_frame(&vk, &win, 2) == 0);
    CHECK(window_frame(&vk, &win, 2) == 1);
-   CHECK(outputs_made == 4 && output_built == 2 && win.hdr_wanted == 1);
+   CHECK(outputs_made == 2 && output_built == 2 && win.hdr_wanted == 1);
    CHECK(window_frame(&vk, &win, 2) == 1);
-   CHECK(outputs_made == 4);
+   CHECK(outputs_made == 2);
+
+   /* A new surface: made again on it */
+   win.native.surface = &chain;
+   CHECK(window_frame(&vk, &win, 2) == 0);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 3 && win.surface == (void*)&chain);
+}
+
+/* A swapchain an acquire or a present makes again reads its surface's
+ * list anew, and the window's copy follows at once, so the next frame
+ * goes by it */
+static void test_window_list_rebuilt(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.native.surface = &win;
+   win.native.dims    = VIDEO_SCALE_PACK(800, 480);
+   surface_lists      = VULKAN_OUTPUT_LISTS_SCRGB;
+   outputs_made       = outputs_resized = 0;
+   resize_fails       = false;
+
+   /* Made for HDR10 on a surface with scRGB only */
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   /* The surface lists HDR10 too when an acquire makes it again */
+   surface_lists   = VULKAN_OUTPUT_LISTS_HDR10 | VULKAN_OUTPUT_LISTS_SCRGB;
+   output_rebuilds = true;
+   CHECK(vulkan_window_acquire(&win));
+   CHECK(win.hdr_listed == surface_lists);
+   /* scRGB is then a pair of its own: made again on the next frame */
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_resized == 2 && output_built == 2 && win.hdr_wanted == 2);
+
+   /* scRGB only again when a present makes it again: HDR10 asked then
+    * keeps it */
+   surface_lists   = VULKAN_OUTPUT_LISTS_SCRGB;
+   output_rebuilds = true;
+   CHECK(vulkan_window_present(&win));
+   CHECK(win.hdr_listed == surface_lists);
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_resized == 3 && win.hdr_wanted == 2);
 }
 
 /* A window's output sends its HDR10 metadata through the device's
@@ -2133,11 +2202,12 @@ int main(void)
    test_window_kept_wanted();
    test_window_output_kept();
    test_window_output_metadata();
+   test_window_list_rebuilt();
    test_xr_slots_sdr_under_hdr();
    test_xr_draw_in_xr_pass();
    test_xr_hdr_preset_falls_back();
    test_views_preset_hdr();
    test_xr_pick_format();
-   printf("%u failed (30 Vulkan target cases)\n", failures);
+   printf("%u failed (31 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

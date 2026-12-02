@@ -13502,22 +13502,21 @@ static unsigned vulkan_window_kept_wanted(const struct vk_window *win,
 }
 #endif
 
-/* @win's output was made for another surface, or is kept for another
- * HDR mode, or its framebuffers for a pass a swapchain rebuild
- * destroyed, which a new pass's equal handle does not show */
+/* @win's output was made for another surface, or its framebuffers
+ * for a pass a swapchain rebuild destroyed, which a new pass's equal
+ * handle does not show */
 static bool vulkan_window_output_stale(const vk_t *vk,
-      const struct vk_window *win, unsigned wanted)
+      const struct vk_window *win)
 {
    return win->surface != win->native.surface
-      || win->hdr_wanted != wanted
       || win->passes_freed != vk->views.passes_freed;
 }
 
 /* @win's output for the surface it has now, in the HDR mode its display
  * asks, @asked, where the surface lists it: made the first time, remade
- * for a new surface, format or a mode vulkan_window_kept_wanted() does
- * not keep, resized for new dims. 1 when it may draw, 0 not this frame,
- * -1 when it can't be made or kept. */
+ * for a new surface or freed passes, its swapchain made again for new
+ * dims or a mode vulkan_window_kept_wanted() does not keep. 1 when it
+ * may draw, 0 not this frame, -1 when it can't be made or kept. */
 static int vulkan_window_output(vk_t *vk, struct vk_window *win,
       const video_frame_info_t *video_info, unsigned asked)
 {
@@ -13536,7 +13535,7 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
       win->flags &= ~(VK_WINDOW_FLAG_DROP | VK_WINDOW_FLAG_OUTPUT);
    }
    if (     (win->flags & VK_WINDOW_FLAG_OUTPUT)
-         && vulkan_window_output_stale(vk, win, wanted))
+         && vulkan_window_output_stale(vk, win))
    {
       win->flags |= VK_WINDOW_FLAG_DROP;
       vulkan_output_retire(out);
@@ -13574,15 +13573,42 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
    }
    else
    {
-      if (     win->dims != win->native.dims
+      /* Another mode makes the swapchain again on the same surface,
+       * handing the old one over, so the display keeps showing it
+       * until the new one presents */
+      if (     (win->dims != win->native.dims || win->hdr_wanted != wanted)
             && vulkan_output_resize(out, win->native.dims))
-         win->dims = win->native.dims;
+      {
+         win->dims       = win->native.dims;
+         win->hdr_wanted = wanted;
+      }
       state = (out->flags & VK_OUTPUT_FLAG_LOST) ? -1 : 1;
    }
 #ifdef VULKAN_HDR_SWAPCHAIN
    win->hdr_listed = out->hdr_listed;
 #endif
    return state;
+}
+
+/* vulkan_output_acquire() and _present() for @win: either can make
+ * its swapchain again and read its surface's list anew, which the
+ * window's copy then follows */
+static bool vulkan_window_acquire(struct vk_window *win)
+{
+   bool ok = vulkan_output_acquire(&win->output);
+#ifdef VULKAN_HDR_SWAPCHAIN
+   win->hdr_listed = win->output.hdr_listed;
+#endif
+   return ok;
+}
+
+static bool vulkan_window_present(struct vk_window *win)
+{
+   bool ok = vulkan_output_present(&win->output);
+#ifdef VULKAN_HDR_SWAPCHAIN
+   win->hdr_listed = win->output.hdr_listed;
+#endif
+   return ok;
 }
 
 /* A window's buffers (video_window_native_t): what vulkan_output_pick()
@@ -13822,7 +13848,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             && !vulkan_views_target_hdr(vk, out->format, &h))
          state = -1;
 #endif
-      if (state > 0 && !vulkan_output_acquire(out))
+      if (state > 0 && !vulkan_window_acquire(win))
          state = (out->flags & VK_OUTPUT_FLAG_LOST) ? -1 : 0;
       if (state < 0)
       {
@@ -14223,7 +14249,7 @@ static void vulkan_windows_present(vk_t *vk,
       if (!(win->flags & VK_WINDOW_FLAG_DRAWN))
          continue;
       win->flags &= ~VK_WINDOW_FLAG_DRAWN;
-      if (!vulkan_output_present(&win->output))
+      if (!vulkan_window_present(win))
       {
          if (win->output.flags & VK_OUTPUT_FLAG_LOST)
          {

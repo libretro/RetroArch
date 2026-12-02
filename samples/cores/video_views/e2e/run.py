@@ -480,9 +480,19 @@ VIDEO_HDR_MODE = (('Settings', 'Video', 'HDR'), 'HDR')
 RA_B_HDR_MODE = (('Settings', 'Video', 'HDR', 'RA-B'), 'HDR Mode')
 RA_B_BRIGHTNESS = (('Settings', 'Video', 'HDR', 'RA-B'), 'Brightness')
 # A change that leaves the main window's scRGB swapchain as it is, and
-# one that leaves a screen window's output as it is.
+# one that leaves a screen window's output as it is, its swapchain
+# included.
 MAIN_KEPT = {DRIVER_INIT: 0, 'fake-hdr: scRGB swapchain': 0}
-WINDOW_KEPT = {DRIVER_INIT: 0, 'Second output:': 0, 'fake-hdr: surface': 0}
+WINDOW_KEPT = {DRIVER_INIT: 0, 'Second output:': 0, 'fake-hdr: surface': 0,
+               'fake-hdr: swapchain': 0}
+# A screen window's output rebuilt in another format on the surface it
+# has: its swapchain made again once, no surface, no driver init.
+WINDOW_REBUILT = {DRIVER_INIT: 0, 'Second output:': 1, 'fake-hdr: surface': 0,
+                  'fake-hdr: swapchain': 1}
+# Each swapchain the fake layer makes: its handle, its surface's number,
+# its format and the oldSwapchain it was given.
+SWAPCHAIN_MADE = re.compile(
+    r'fake-hdr: swapchain (\w+) on surface (\d+), format (\d+), old (\w+)')
 # Run only with RA_E2E_HDR=1.
 # [(name, map option, settings, points, extra)]. extra may hold preset
 # (a preset's path), menu (opened, as in MENU_CASES), env (added to
@@ -496,7 +506,10 @@ WINDOW_KEPT = {DRIVER_INIT: 0, 'Second output:': 0, 'fake-hdr: surface': 0}
 # offers scRGB only, so its swapchain is the fake layer's scRGB one)
 # and monitors (the Xvfb screen split into (name, x) monitors; the case
 # runs on Xvfb only), flips (menu presses and the log lines each must
-# add, as flip_errors() takes them; Xvfb only).
+# add, as flip_errors() takes them; Xvfb only), chained (the fake
+# layer's number of a surface whose swapchains must each hand over the
+# one before it, across a change of format: see chain_errors(); Xvfb
+# only).
 # The fake layer's own lines, and the log, after and absent (but
 # WINDOW_NOT_DRAWN) of a case whose env sets one of its FAKE_HDR_ knobs,
 # are checked on Xvfb only, where the layer is.
@@ -749,9 +762,9 @@ HDR_CASES = [
                   'fake-hdr: scRGB swapchain': 0})]}),
     # Screen 2's window on RA-B, whose surface offers scRGB only: its
     # output stays as RA-B's Brightness changes, and as its page asks
-    # scRGB, HDR10, Default (Video > HDR's HDR10) by turns, and is made
-    # again once, in SDR, for Off. The main window, on RA-A, is not
-    # restarted.
+    # scRGB, HDR10, Default (Video > HDR's HDR10) by turns. Off and then
+    # scRGB each make its swapchain again on the same surface, handing
+    # over the old one. The main window, on RA-A, is not restarted.
     ('hdr-window-mode-kept', 'ds',
      dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
           video_hdr_display1_mode='1', menu_driver='rgui'), [],
@@ -760,8 +773,9 @@ HDR_CASES = [
       'game': False, 'composite': None,
       'log': ['fake-hdr: surface 2 lists scrgb',
               '[Vulkan] Second output: scRGB'],
-      'absent': [WINDOW_NOT_DRAWN, 'fake-hdr: surface 4'],
+      'absent': [WINDOW_NOT_DRAWN, 'fake-hdr: surface 3'],
       'after': '[Vulkan] Second output: scRGB',
+      'chained': 2,
       'flips': [(RA_B_BRIGHTNESS, 'right', '200', WINDOW_KEPT),
                 (RA_B_BRIGHTNESS, 'right', '210', WINDOW_KEPT),
                 (RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT),
@@ -770,8 +784,10 @@ HDR_CASES = [
                 (RA_B_HDR_MODE, 'right', 'HDR10', WINDOW_KEPT),
                 (RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT),
                 (RA_B_HDR_MODE, 'right', 'Off',
-                 {DRIVER_INIT: 0, 'Second output:': 1,
-                  SECOND_OUTPUT_SDR: 1, 'fake-hdr: surface 3 lists': 1})]}),
+                 dict(WINDOW_REBUILT, **{SECOND_OUTPUT_SDR: 1})),
+                (RA_B_HDR_MODE, 'left', 'scRGB',
+                 dict(WINDOW_REBUILT,
+                      **{'[Vulkan] Second output: scRGB': 1}))]}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
@@ -2415,6 +2431,24 @@ def run_hdr_case(retroarch, root, driver, case):
             break
         at += len(line)
     errors += ['"%s" in the log' % line for line in absent if line in text]
+    if 'chained' in extra and XVFB:
+        errors += chain_errors(text, extra['chained'])
+    return errors
+
+
+def chain_errors(text, surface):
+    """The swapchains made on the fake layer's surface number surface:
+    each after the first was given the one before it as oldSwapchain,
+    and their formats differ, so a change of format kept the surface."""
+    made = [(handle, fmt, old) for handle, n, fmt, old
+            in SWAPCHAIN_MADE.findall(text) if int(n) == surface]
+    if len(made) < 2:
+        return ['%d swapchains made on surface %d' % (len(made), surface)]
+    errors = ['swapchain %s on surface %d was given old %s, not %s'
+              % (cur[0], surface, cur[2], prev[0])
+              for prev, cur in zip(made, made[1:]) if cur[2] != prev[0]]
+    if len(set(fmt for _, fmt, _ in made)) < 2:
+        errors.append('no change of format on surface %d' % surface)
     return errors
 
 

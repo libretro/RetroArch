@@ -618,6 +618,23 @@ static VkResult fh_standin_create(VkDevice device,
    return VK_SUCCESS;
 }
 
+/* Each swapchain made, with its surface's number and the swapchain it
+ * was given as oldSwapchain: a rebuild in place names the one before it
+ * on the same surface. */
+static void fh_swapchain_made(const VkSwapchainCreateInfoKHR *info,
+      VkSwapchainKHR swapchain)
+{
+   unsigned i, n = 0;
+   for (i = 0; i < s_num_surfaces; i++)
+      if (s_surfaces[i] == info->surface)
+         n = i + 1;
+   printf("[info] fake-hdr: swapchain %llx on surface %u, format %d, "
+         "old %llx\n", (unsigned long long)(uint64_t)swapchain, n,
+         (int)info->imageFormat,
+         (unsigned long long)(uint64_t)info->oldSwapchain);
+   fflush(stdout);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateSwapchainKHR(VkDevice device,
       const VkSwapchainCreateInfoKHR *info, const VkAllocationCallbacks *cb,
       VkSwapchainKHR *swapchain)
@@ -632,7 +649,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateSwapchainKHR(VkDevice device,
    if (     fh_surface_kind(info->surface) == FH_SCRGB
          && real.imageFormat     == VK_FORMAT_R16G16B16A16_SFLOAT
          && real.imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
-      return fh_standin_create(device, info, cb, swapchain);
+   {
+      if ((res = fh_standin_create(device, info, cb, swapchain))
+            == VK_SUCCESS)
+         fh_swapchain_made(info, *swapchain);
+      return res;
+   }
    if (real.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
    {
       real.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
@@ -644,6 +666,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateSwapchainKHR(VkDevice device,
       fflush(stdout);
    }
    res = next(device, &real, cb, swapchain);
+   if (res == VK_SUCCESS)
+      fh_swapchain_made(info, *swapchain);
    if (res == VK_SUCCESS && hdr10)
       for (i = 0; i < FH_SWAPCHAINS; i++)
          if (s_live[i] == VK_NULL_HANDLE)
