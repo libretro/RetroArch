@@ -76,5 +76,7 @@ $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_INIT \
    -o $out/harness_core_noinit.so $out/harness_core.c
 $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_HW \
    -o $out/harness_core_nohw.so $out/harness_core.c
+$core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -DHARNESS_CORE_NO_HW \
+   -DHARNESS_CORE_BLOCK_EXTRACT -o $out/harness_core_bx.so $out/harness_core.c
 
 echo "built $out/content_load_test and $out/harness_core.$core_ext"

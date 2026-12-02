@@ -43,6 +43,8 @@
  *    confirmed plays on through the staged close and past it - the
  *    device carried through the driver stage, never stopped, the
  *    sound not reloaded under itself - and the tone handed over whole;
+ *  - block extract archive: a bare archive reaches a core that blocks
+ *    extraction whole, and a core that does not gets its first entry;
  *  - screenshot history: a screenshot is added to the image history,
  *    with or without the imageviewer core;
  *  - quit waits for a save: a quit from the frame loop while a state
@@ -108,6 +110,7 @@
 #endif
 #include <features/features_cpu.h>
 #include <string/stdstring.h>
+#include <encodings/crc32.h>
 
 static unsigned failures = 0;
 
@@ -1099,6 +1102,120 @@ static void lane_prefetch_follows_new_core(void)
       fprintf(stderr, "[pass] prefetch-follows-new-core lane\n");
 }
 #endif
+#endif
+
+#if defined(HAVE_DYNAMIC) && defined(HAVE_MENU) && defined(HAVE_COMPRESSION)
+static void zip_put16(unsigned char *p, unsigned v)
+{
+   p[0] = (unsigned char)(v & 0xff);
+   p[1] = (unsigned char)((v >> 8) & 0xff);
+}
+
+static void zip_put32(unsigned char *p, uint32_t v)
+{
+   zip_put16(p,     (unsigned)(v & 0xffff));
+   zip_put16(p + 2, (unsigned)(v >> 16));
+}
+
+/* A zip archive holding one stored (uncompressed) entry */
+static long zip_write_stored(const char *path, const char *name,
+      const char *data)
+{
+   unsigned char lh[30];
+   unsigned char cd[46];
+   unsigned char eocd[22];
+   size_t   name_len = strlen(name);
+   size_t   data_len = strlen(data);
+   uint32_t crc      = encoding_crc32(0, (const uint8_t*)data, data_len);
+   long     cd_off   = (long)(sizeof(lh) + name_len + data_len);
+   long     total;
+   FILE    *f;
+
+   memset(lh, 0, sizeof(lh));
+   zip_put32(lh,      0x04034b50);
+   zip_put16(lh + 4,  10);
+   zip_put32(lh + 14, crc);
+   zip_put32(lh + 18, (uint32_t)data_len);
+   zip_put32(lh + 22, (uint32_t)data_len);
+   zip_put16(lh + 26, (unsigned)name_len);
+
+   memset(cd, 0, sizeof(cd));
+   zip_put32(cd,      0x02014b50);
+   zip_put16(cd + 4,  10);
+   zip_put16(cd + 6,  10);
+   zip_put32(cd + 16, crc);
+   zip_put32(cd + 20, (uint32_t)data_len);
+   zip_put32(cd + 24, (uint32_t)data_len);
+   zip_put16(cd + 28, (unsigned)name_len);
+
+   memset(eocd, 0, sizeof(eocd));
+   zip_put32(eocd,      0x06054b50);
+   zip_put16(eocd + 8,  1);
+   zip_put16(eocd + 10, 1);
+   zip_put32(eocd + 12, (uint32_t)(sizeof(cd) + name_len));
+   zip_put32(eocd + 16, (uint32_t)cd_off);
+
+   total = cd_off + (long)(sizeof(cd) + name_len + sizeof(eocd));
+   if (!(f = fopen(path, "wb")))
+      return 0;
+   fwrite(lh,   1, sizeof(lh), f);
+   fwrite(name, 1, name_len,   f);
+   fwrite(data, 1, data_len,   f);
+   fwrite(cd,   1, sizeof(cd), f);
+   fwrite(name, 1, name_len,   f);
+   fwrite(eocd, 1, sizeof(eocd), f);
+   fclose(f);
+   return total;
+}
+
+/* A bare archive is handed whole to a core that blocks extraction,
+ * and its first entry is extracted for one that does not. */
+static void lane_block_extract_archive(void)
+{
+   content_ctx_info_t info;
+   char bx[600];
+   char nohw[600];
+   char game[600];
+   static const char member[] = "harness member data\n";
+   unsigned had = failures;
+   long zip_size;
+
+   harness_sibling(bx,   sizeof(bx),   "harness_core_bx.so");
+   harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
+   snprintf(game, sizeof(game), "%s/game.zip", harness_dir);
+   zip_size = zip_write_stored(game, "game.bin", member);
+   CHECK(zip_size > 0, "the archive could not be written");
+   open_menu();
+
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_content_with_new_core_from_menu(bx, game,
+            &info, CORE_TYPE_PLAIN, NULL, NULL),
+         "the block_extract core's load was not started");
+   pump(LOAD_FRAMES * 4);
+   CHECK(core_is_up(), "the block_extract core's load did not go through");
+   CHECK(core_export("harness_core_game_size") == (unsigned)zip_size,
+         "the block_extract core was handed %u bytes, not the %ld byte archive",
+         core_export("harness_core_game_size"), zip_size);
+   CHECK(core_export("harness_core_game_first") == 'P',
+         "the block_extract core was not handed the archive itself");
+
+   open_menu();
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_content_with_new_core_from_menu(nohw, game,
+            &info, CORE_TYPE_PLAIN, NULL, NULL),
+         "the extracting core's load was not started");
+   pump(LOAD_FRAMES * 4);
+   CHECK(core_is_up(), "the extracting core's load did not go through");
+   CHECK(core_export("harness_core_game_size") == (unsigned)(sizeof(member) - 1),
+         "the extracting core was handed %u bytes, not the %u byte entry",
+         core_export("harness_core_game_size"), (unsigned)(sizeof(member) - 1));
+   CHECK(core_export("harness_core_game_first") == 'h',
+         "the extracting core was not handed the archive's entry");
+
+   remove(game);
+   if (failures == had)
+      fprintf(stderr, "[pass] block-extract-archive lane\n");
+}
 #endif
 
 #if defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
@@ -4701,6 +4818,9 @@ int main(int argc, char *argv[])
    /* Last: a content load leaves its save state name behind for the
     * contentless loads after it */
    lane_prefetch_follows_new_core();
+#ifdef HAVE_COMPRESSION
+   lane_block_extract_archive();
+#endif
    lane_contentless_names();
 #endif
    /* Last of all: the session ends with it. */

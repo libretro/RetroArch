@@ -1339,8 +1339,11 @@ static void content_file_get_path(
       const char **path,
       bool *path_is_compressed)
 {
+#ifdef HAVE_COMPRESSION
+   bool block_extract;
    bool path_is_archive;
    bool path_is_inside_archive;
+#endif
    const char *content_path = content->elems[idx].data;
 
    if (!content_path || !*content_path)
@@ -1372,9 +1375,13 @@ static void content_file_get_path(
 #ifdef HAVE_COMPRESSION
    /* Check whether we are dealing with a
     * compressed file */
+   block_extract          = (content->elems[idx].attr.i & BLCK_BLOCK_EXTRACT) != 0;
    path_is_archive        = path_is_compressed_file(content_path);
    path_is_inside_archive = path_contains_compressed_file(content_path);
-   *path_is_compressed    = path_is_archive || path_is_inside_archive;
+   /* A core that blocks extraction is handed a 'parent'
+    * archive file as it is: read whole, or staged as a file */
+   *path_is_compressed    = path_is_inside_archive
+                         || (path_is_archive && !block_extract);
 
    /* If extraction is permitted and content is a
     * 'parent' archive file, must determine which
@@ -1382,9 +1389,9 @@ static void content_file_get_path(
     * > file_archive_compressed_read() requires
     *   a 'complete' file path:
     *   <parent_archive>#<internal_file> */
-   if (!((content->elems[idx].attr.i & BLCK_BLOCK_EXTRACT) != 0)
-       && path_is_archive
-       && !path_is_inside_archive)
+   if (      !block_extract
+          && path_is_archive
+          && !path_is_inside_archive)
    {
       /* Get internal archive file list */
       struct string_list *archive_list =

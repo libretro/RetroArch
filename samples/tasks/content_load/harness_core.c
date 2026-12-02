@@ -57,6 +57,14 @@ static void harness_key_event(bool down, unsigned keycode,
 static unsigned hw_resets;
 static unsigned hw_destroys;
 
+/* What the last retro_load_game was handed: the size of the buffer
+ * and its first byte, so the harness can tell an archive read whole
+ * from an entry extracted out of it. */
+static unsigned game_size;
+static unsigned game_first;
+RETRO_API unsigned harness_core_game_size(void)  { return game_size; }
+RETRO_API unsigned harness_core_game_first(void) { return game_first; }
+
 /* The MIDI interface the frontend handed over at load (HARNESS_CORE_MIDI
  * set), played the way a core plays music: every retro_run sends a
  * note-on through it while output_enabled() says yes, and retro_deinit
@@ -169,6 +177,9 @@ void retro_get_system_info(struct retro_system_info *info)
    info->library_name     = "content_load_harness";
    info->library_version  = "1";
    info->valid_extensions = "";
+#ifdef HARNESS_CORE_BLOCK_EXTRACT
+   info->block_extract    = true;
+#endif
 }
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
@@ -278,7 +289,8 @@ bool retro_load_game(const struct retro_game_info *game)
       midi_asked = midi && *midi
          && environ_cb(RETRO_ENVIRONMENT_GET_MIDI_INTERFACE, &midi_if);
    }
-   (void)game;
+   game_size  = (game && game->data) ? (unsigned)game->size : 0;
+   game_first = game_size ? ((const unsigned char*)game->data)[0] : 0;
    return true;
 }
 bool retro_load_game_special(unsigned type, const struct retro_game_info *info, size_t num) { (void)type; (void)info; (void)num; return false; }
