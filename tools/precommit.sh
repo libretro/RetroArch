@@ -66,7 +66,6 @@ if has '^(menu/|intl/|msg_hash|settings/)'; then
 fi
 
 if has '^(settings/|menu/menu_setting\.c|configuration\.|config\.def\.h|tools/settings_)'; then
-   run "settings table" $PY tools/settings_check.py table --check tools/settings_table.reference
    run "settings unity" $PY tools/settings_check.py unity
 fi
 

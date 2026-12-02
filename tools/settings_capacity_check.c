@@ -12,13 +12,12 @@
  * corruption at startup.
  *
  * The lists now refuse what they have no room for, and say so. This
- * finds it before anything is run. configuration.c is preprocessed, as
- * tools/settings_check.py does it and for the same build profiles, so
- * that every table and macro is expanded; then, for each list, the
- * settings its function adds are counted - one for each place a
- * setting's name is stored, times the loop's count where that is inside
- * a loop over the users - and compared with the size the list is
- * allocated with.
+ * finds it before anything is run. configuration.c is preprocessed for
+ * desktop, Android and console build profiles, so that every table and
+ * macro is expanded; then, for each list, the settings its function
+ * adds are counted - one for each place a setting's name is stored,
+ * times the loop's count where that is inside a loop over the users -
+ * and compared with the size the list is allocated with.
  *
  * Usage: tools/check.sh settings_capacity_check
  * Exits 1 when a list is given more than it holds. Needs gcc (or
@@ -30,8 +29,7 @@ static const char *const kinds[] = {
    "array", "path", "bool", "float", "uint", "size", "int"
 };
 
-/* Keep in step with COMMON, PROFILES and INCLUDES in
- * tools/settings_check.py. */
+/* Keep in step with COMMON and INCLUDES in tools/settings_check.py. */
 static const char *const common[] = {
    "RARCH_INTERNAL", "HAVE_MENU", "HAVE_XMB", "HAVE_OZONE", "HAVE_RGUI",
    "HAVE_MATERIALUI", "HAVE_NETWORKING", "HAVE_NETPLAY", "HAVE_NETWORK_CMD",
