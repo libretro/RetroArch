@@ -434,6 +434,7 @@ int main(int argc, char **argv)
          dbg_eff   += (double)retro_atomic_load_acquire_int(&audio_driver_st.pipe_ctrl_avail) / 4.0;
          dbg_n++;
       }
+      retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       if (dev_float)
          audio_driver_submit(&audio_driver_st, 3.0f, frame_audio_f,
                sizeof(frame_audio_f) / sizeof(float), true, false, false, true);

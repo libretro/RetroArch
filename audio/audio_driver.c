@@ -3485,6 +3485,7 @@ static void audio_driver_ff_frame_end(audio_driver_state_t *audio_st)
       /* Taken by what was there, not stored to zero: the submitter
        * may add beside this, from a thread of its own. */
       size_t frames = retro_atomic_load_acquire_size(&audio_st->pipe_ff_frames);
+      retro_atomic_store_release_int(&audio_st->pipe_first_publish, 1);
       if (audio_st->pipe_transport_follow)
          audio_st->pipe_transport_follow |= AUDIO_TRANSPORT_UPDATE;
       if (frames)
@@ -6227,6 +6228,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       audio_driver_st.pipe_conv    = audio_driver_st.pipe_scratch
             + (AUDIO_PIPE_SLICE_INT16S / 2) * 2 * sizeof(float);
       retro_atomic_store_release_int(&audio_driver_st.pipe_ctrl_avail, -1);
+      retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_st.pipe_underruns_seen = 0;
       audio_driver_st.pipe_priming        = true;
       audio_driver_st.pipe_menu_active    = false;
@@ -8131,7 +8133,9 @@ static void audio_driver_submit_width(audio_driver_state_t *audio_st,
       if (     (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
             && audio_st->current_audio->write_avail
             && audio_st->context_audio_data
-            && audio_st->buffer_size)
+            && audio_st->buffer_size
+            && retro_atomic_load_relaxed_int(&audio_st->pipe_first_publish)
+            && retro_atomic_exchange_int(&audio_st->pipe_first_publish, 0))
       {
          /* the device's frame: the pipe's frames and the target are
           * put into the device's bytes, which write_avail() and

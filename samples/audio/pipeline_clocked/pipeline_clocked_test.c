@@ -446,6 +446,7 @@ static void run_one(unsigned latency_ms, double seconds)
       next.tv_sec  += next.tv_nsec / 1000000000L;
       next.tv_nsec %= 1000000000L;
       clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+      retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_submit(&audio_driver_st, 1.0f, frame_audio,
             per_frame * 2, false, false, false, true);
       audio_driver_pipeline_signal(&audio_driver_st);
@@ -603,6 +604,7 @@ static void audio_paced_once(unsigned latency_ms, double seconds, bool cap,
          clock_gettime(CLOCK_MONOTONIC, &t0);
          /* As the runloop does before each core run */
          audio_driver_publish_runloop();
+         retro_atomic_store_release_int(&st->pipe_first_publish, 1);
          audio_driver_submit(st, 1.0f, frame_audio, per_frame * 2,
                false, false, false, true);
          clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -1028,6 +1030,7 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
          clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
          clock_gettime(CLOCK_MONOTONIC, &t0);
          audio_driver_publish_runloop();
+         retro_atomic_store_release_int(&st->pipe_first_publish, 1);
          if (!(paused && phase == 1))
             audio_driver_submit(st, 1.0f, frame_audio, per_frame * 2,
                   false, false, phase == 1, true);
