@@ -14,13 +14,18 @@
  */
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <compat/strl.h>
+#include <streams/file_stream.h>
 
 #include "core_session.h"
+#include "command.h"
+#include "content.h"
 #include "core.h"
 #include "paths.h"
+#include "verbosity.h"
 #include "audio/audio_driver.h"
 #include "gfx/video_driver.h"
 #ifdef HAVE_NETWORKING
@@ -34,7 +39,20 @@ static unsigned core_session_count;
 static bool core_session_hw_render;
 static bool core_session_landed[CORE_SESSION_MAX];
 static bool core_session_failed;
+static bool core_session_closing;
 static bool core_session_is_up;
+/* the console the message names, and why */
+static unsigned core_session_failed_console;
+static enum msg_hash_enums core_session_failed_msg;
+static char core_session_core_name[256];
+
+/* For the message: the core's system info is freed before it unloads */
+static void core_session_keep_name(void)
+{
+   const char *name = runloop_state_get_ptr()->system.info.library_name;
+   strlcpy(core_session_core_name, name ? name : "",
+         sizeof(core_session_core_name));
+}
 #endif
 
 bool core_session_request(const char *const *roms, unsigned count,
@@ -92,22 +110,35 @@ void core_session_refuse_hw_render(void)
 {
 #ifdef CORE_SESSION_STARTS
    core_session_hw_render = true;
+   core_session_keep_name();
 #endif
 }
 
 #ifdef CORE_SESSION_STARTS
-/* Asks for console k's library: false once it cannot come. */
+/* The first failure is the one the message names. */
+static void core_session_fail(unsigned k, enum msg_hash_enums msg)
+{
+   if (core_session_failed)
+      return;
+   core_session_failed         = true;
+   core_session_failed_console = k;
+   core_session_failed_msg     = msg;
+}
+
+/* Asks for console k's library: false, the failure kept, once it
+ * cannot come. */
 static bool core_session_load(runloop_state_t *runloop_st, unsigned k)
 {
    runloop_console_t *rec = &runloop_st->consoles[k];
    char *path             = NULL;
    dylib_t lib            = NULL;
+   bool gnu_unique        = false;
 
    switch (runahead_console_load(CORE_INSTANCE_CONSOLE_SLOT(k),
             path_get(RARCH_PATH_CORE),
             config_get_ptr()->paths.directory_libretro,
             (function_t)runloop_st->current_core.retro_run,
-            &path, &lib, NULL))
+            &path, &lib, &gnu_unique))
    {
       case RUNAHEAD_COPY_PENDING:
          return true;
@@ -120,6 +151,10 @@ static bool core_session_load(runloop_state_t *runloop_st, unsigned k)
       default:
          break;
    }
+   if (gnu_unique)
+      core_session_keep_name();
+   core_session_fail(k, gnu_unique
+         ? MSG_SESSION_GNU_UNIQUE : MSG_SESSION_CONSOLE_FAILED);
    return false;
 }
 
@@ -174,6 +209,51 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    core->poll_type                = runloop_st->current_core.poll_type;
    return true;
 }
+
+/* The one message: the console that failed, or the core */
+static void core_session_show(void)
+{
+   char msg[256];
+
+   if (core_session_failed_msg == MSG_SESSION_CONSOLE_FAILED)
+      snprintf(msg, sizeof(msg), msg_hash_to_str(core_session_failed_msg),
+            core_session_failed_console + 1);
+   else
+      snprintf(msg, sizeof(msg), msg_hash_to_str(core_session_failed_msg),
+            core_session_core_name);
+   RARCH_ERR("[Session] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
+/* As runahead_secondary_core_destroy, for console k */
+static void core_session_console_unload(runloop_state_t *runloop_st,
+      unsigned k)
+{
+   runloop_console_t *rec    = &runloop_st->consoles[k];
+   struct retro_core_t *core = &rec->core;
+   dylib_t lib               = rec->lib_handle;
+   char *library_path        = rec->library_path;
+
+   if (core->flags & RETRO_CORE_FLAG_GAME_LOADED)
+      core->retro_unload_game();
+   if (core->flags & RETRO_CORE_FLAG_INITED)
+      core->retro_deinit();
+   runloop_instance_release(CORE_INSTANCE_CONSOLE_SLOT(k));
+   /* console 0's files are written by console 0 alone */
+   if (rec->core_options)
+      core_option_manager_free(rec->core_options);
+   content_console_list_free(rec->content);
+   /* nothing reaches the image once it is closed */
+   memset(rec, 0, sizeof(*rec));
+   if (lib)
+      dylib_close(lib);
+   if (library_path)
+   {
+      filestream_delete(library_path);
+      free(library_path);
+   }
+}
 #endif
 
 void core_session_game_loaded(void)
@@ -183,11 +263,13 @@ void core_session_game_loaded(void)
    unsigned k;
 
    memset(core_session_landed, 0, sizeof(core_session_landed));
-   core_session_is_up  = false;
-   core_session_failed = core_session_hw_render;
+   core_session_is_up   = false;
+   core_session_failed  = false;
+   core_session_closing = false;
+   if (core_session_hw_render)
+      core_session_fail(0, MSG_SESSION_HW_RENDER);
    for (k = 1; k < core_session_count && !core_session_failed; k++)
-      if (!core_session_load(runloop_st, k))
-         core_session_failed = true;
+      core_session_load(runloop_st, k);
 #endif
 }
 
@@ -195,41 +277,29 @@ bool core_session_poll(void)
 {
 #ifdef CORE_SESSION_STARTS
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   bool loading                = false;
    unsigned k;
 
    if (core_session_hw_render)
-      core_session_failed = true;
+      core_session_fail(0, MSG_SESSION_HW_RENDER);
    if (core_session_failed)
       return false;
    if (core_session_is_up)
       return true;
 
+   /* up in console order, so a failure finds every console below it up */
    for (k = 1; k < core_session_count; k++)
    {
       if (runloop_st->consoles[k].core.flags & RETRO_CORE_FLAG_GAME_LOADED)
          continue;
-      if (!core_session_landed[k])
-      {
-         if (!core_session_load(runloop_st, k))
-         {
-            core_session_failed = true;
-            return false;
-         }
-         if (!core_session_landed[k])
-         {
-            loading = true;
-            continue;
-         }
-      }
+      if (     !core_session_landed[k]
+            && (!core_session_load(runloop_st, k) || !core_session_landed[k]))
+         return false;
       if (!core_session_bring_up(runloop_st, k))
       {
-         core_session_failed = true;
+         core_session_fail(k, MSG_SESSION_CONSOLE_FAILED);
          return false;
       }
    }
-   if (loading)
-      return false;
 
    core_session_is_up = true;
    return true;
@@ -244,6 +314,47 @@ bool core_session_up(void)
    return core_session_is_up;
 #else
    return false;
+#endif
+}
+
+void core_session_close_failed(void)
+{
+#ifdef CORE_SESSION_STARTS
+   if (!core_session_failed || core_session_closing)
+      return;
+   core_session_closing = true;
+   core_session_show();
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+#endif
+}
+
+void core_session_unload(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned k;
+
+   if (!core_session_count)
+      return;
+   /* a failure no close showed: console 0's game refused to load once
+    * its SET_HW_RENDER was */
+   if (core_session_hw_render)
+      core_session_fail(0, MSG_SESSION_HW_RENDER);
+   if (core_session_failed && !core_session_closing)
+      core_session_show();
+   /* a load still in flight lands nowhere; its copy is deleted */
+   for (k = 1; k < core_session_count; k++)
+      runahead_console_load_cancel(CORE_INSTANCE_CONSOLE_SLOT(k));
+   for (k = core_session_count - 1; k >= 1; k--)
+      core_session_console_unload(runloop_st, k);
+
+   memset(core_session_landed, 0, sizeof(core_session_landed));
+   core_session_count     = 0;
+   core_session_hw_render = false;
+   core_session_failed    = false;
+   core_session_closing   = false;
+   core_session_is_up     = false;
+   *core_session_core_name = '\0';
 #endif
 }
 

@@ -84,6 +84,7 @@
 #include <unistd.h>
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <dirent.h>
 #endif
 #include <queues/task_queue.h>
 #include "../../../core.h"
@@ -12843,6 +12844,323 @@ static void lane_session_start(void)
 #endif
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+static bool lane_session_record_zero(const runloop_console_t *rec)
+{
+   const unsigned char *p = (const unsigned char*)rec;
+   size_t i;
+   for (i = 0; i < sizeof(*rec); i++)
+      if (p[i])
+         return false;
+   return true;
+}
+
+/* Files in the copy folder, which session runs keep in the run's dir */
+static unsigned lane_session_copies_left(void)
+{
+   char path[512];
+   unsigned left = 0;
+   struct dirent *ent;
+   DIR *d;
+   snprintf(path, sizeof(path), "%s/retroarch_temp", harness_dir_g);
+   if (!(d = opendir(path)))
+      return 0;
+   while ((ent = readdir(d)))
+      if (strcmp(ent->d_name, ".") && strcmp(ent->d_name, ".."))
+         left++;
+   closedir(d);
+   return left;
+}
+
+/* A copy's image still open under its slot's name would be handed back
+ * to the next session's copy of that name. */
+static bool lane_session_copy_loaded(void)
+{
+   unsigned slot;
+   for (slot = CORE_INSTANCE_CONSOLE_SLOT(1); slot < CORE_INSTANCE_SLOTS;
+         slot++)
+   {
+      char path[600];
+      void *lib;
+      snprintf(path, sizeof(path), "%s/retroarch_temp/harness_core_p%u.so",
+            harness_dir_g, slot);
+      if ((lib = dlopen(path, RTLD_NOW | RTLD_NOLOAD)))
+      {
+         dlclose(lib);
+         return true;
+      }
+   }
+   return false;
+}
+
+/* Iterates until the session is unloaded, then until every load task
+ * has called back. */
+static void lane_session_close_out(void)
+{
+   unsigned i;
+   for (i = 0; i < 600 && core_session_pending(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   runahead_wait_tasks();
+   task_queue_check();
+}
+
+#ifdef HARNESS_INSTANCE_LANE
+/* An image's unload_game and deinit strings, read while it is open */
+static void lane_session_entry_fmts(void *lib, const void **unload,
+      const void **deinit)
+{
+   const char *const *fmt = lib ? (const char *const*)dlsym(lib,
+         "harness_core_entry_fmt") : NULL;
+   *unload = fmt ? fmt[HARNESS_ENTRY_unload_game] : NULL;
+   if (deinit)
+      *deinit = fmt ? fmt[HARNESS_ENTRY_deinit] : NULL;
+}
+
+/* The index of the record of fmt's log, -1 if none */
+static int lane_session_entry_at(const void *fmt)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; fmt && i < n; i++)
+      if (     retro_atomic_load_acquire_int(&instance_records[i].written)
+            && !strcmp(instance_records[i].body, "log")
+            && instance_records[i].detail == fmt)
+         return i;
+   return -1;
+}
+#endif
+
+#ifdef HAVE_THREADS
+/* The next game, c.bin without a session: its save RAM is autosaved on
+ * its interval. */
+static bool lane_session_autosave_after(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   content_ctx_info_t info     = {0};
+   char rom[600];
+   char srm[600];
+   retro_time_t until;
+   bool written                = false;
+
+   snprintf(rom, sizeof(rom), "%s/c.bin", harness_dir_g);
+   snprintf(srm, sizeof(srm), "%s/saves/c.srm", harness_dir_g);
+   task_push_load_content_with_new_core_from_companion_ui(core_path_g, rom,
+         NULL, NULL, NULL, &info, NULL, NULL);
+   /* a watchdog on the frames: the first save follows the interval */
+   until = cpu_features_get_time_usec() + 15000000;
+   while (   !(written = path_is_valid(srm))
+          && cpu_features_get_time_usec() < until)
+   {
+      run_loop_frames(1);
+      retro_sleep(1);
+   }
+   CHECK(runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE,
+         "session fail: the next game did not load with autosave");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_loop_frames(5);
+   return written;
+}
+#endif
+#endif
+
+/* The end of the session run: consoles 2 and 1 unload and deinit, in
+ * that order, before console 0; the session and their records are
+ * cleared and their copies deleted. */
+static void lane_session_close(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session unload: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+#ifdef HARNESS_INSTANCE_LANE
+   /* slot order 3, 2, 0: unload_game then deinit of each */
+   const void *fmt[6];
+   int at[6];
+   unsigned e;
+   bool ordered                = true;
+   lane_session_entry_fmts(runloop_st->consoles[2].lib_handle,
+         &fmt[0], &fmt[1]);
+   lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
+         &fmt[2], &fmt[3]);
+   lane_session_entry_fmts(runloop_st->lib_handle, &fmt[4], &fmt[5]);
+#endif
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+
+#ifdef HARNESS_INSTANCE_LANE
+   for (e = 0; e < 6; e++)
+   {
+      at[e] = lane_session_entry_at(fmt[e]);
+      if (at[e] < 0 || (e && at[e] < at[e - 1]))
+         ordered = false;
+   }
+   CHECK(ordered, "session unload: not highest first");
+#else
+   printf("[skip] session unload: the order part needs DEBUG\n");
+#endif
+   CHECK(   core_session_pending() == 0
+         && lane_session_record_zero(&runloop_st->consoles[1])
+         && lane_session_record_zero(&runloop_st->consoles[2]),
+         "session unload: the session or a console's record was left");
+   CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session unload: a console's copy was left behind");
+   if (failures == had)
+      printf("[pass] session unload: consoles 2 and 1 unloaded before"
+            " console 0, records cleared, no copy left\n");
+#endif
+}
+
+/* The fail run, --session a.bin b.bin fail.bin: the core refuses
+ * console 2's ROM. One message names it, console 1 unloads before
+ * console 0 and nothing of the session is left. */
+static void lane_session_fail(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session fail: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   bool started                = !queue->size
+         && msg_queue_initialize(queue, 8);
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   unsigned i;
+   char want[128];
+   msg_queue_entry_t entry;
+#ifdef HAVE_THREADS
+   bool autosave_on            = (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
+         != 0;
+#endif
+#ifdef HARNESS_INSTANCE_LANE
+   const void *unload0;
+   const void *unload1         = NULL;
+   int at0;
+   int at1;
+   lane_session_entry_fmts(runloop_st->lib_handle, &unload0, NULL);
+#endif
+
+   msg_queue_clear(queue);
+   for (i = 0; i < 600 && core_session_pending(); i++)
+   {
+#ifdef HARNESS_INSTANCE_LANE
+      if (!unload1 && runloop_st->consoles[1].lib_handle)
+         lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
+               &unload1, NULL);
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+   runahead_wait_tasks();
+   task_queue_check();
+
+   CHECK(core_session_pending() == 0,
+         "session fail: a console that did not start left the session up");
+   CHECK(!(runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED),
+         "session fail: console 0's game stayed loaded");
+   snprintf(want, sizeof(want),
+         msg_hash_to_str(MSG_SESSION_CONSOLE_FAILED), 3);
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1, "session fail: console 3's failure was not shown once");
+   CHECK(   lane_session_record_zero(&runloop_st->consoles[1])
+         && lane_session_record_zero(&runloop_st->consoles[2])
+         && !lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session fail: a console's record or copy was left behind");
+#ifdef HARNESS_INSTANCE_LANE
+   at0 = lane_session_entry_at(unload0);
+   at1 = lane_session_entry_at(unload1);
+   CHECK(at1 >= 0 && at0 > at1,
+         "session fail: console 1 was not unloaded before console 0");
+#else
+   printf("[skip] session fail: the order part needs DEBUG\n");
+#endif
+   msg_queue_clear(queue);
+   if (started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+#ifdef HAVE_THREADS
+   /* a close inside core_run's autosave lock left it held */
+   CHECK(autosave_on, "session fail: console 0 had no autosave");
+   CHECK(lane_session_autosave_after(), "session fail: autosave stopped"
+         " for the next game after the close");
+#endif
+   if (failures == had)
+      printf("[pass] session fail: one message named console 3, the"
+            " session closed after %u iterations, console 1 before"
+            " console 0, autosave still runs\n", i);
+#endif
+}
+
+/* The early run, --session a.bin b.bin: a close on the first iteration
+ * after the push, with console 1's load in flight. The late result is
+ * discarded and its copy deleted (copies are made under TSan). */
+static void lane_session_early(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session close: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+
+   runloop_iterate();
+   CHECK(!core_session_up(),
+         "session close: console 1 was up before the close");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+
+   CHECK(   core_session_pending() == 0
+         && lane_session_record_zero(&runloop_st->consoles[1]),
+         "session close: the session or console 1's record was left");
+   CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session close: a console's copy was left behind");
+   if (failures == had)
+      printf("[pass] session close: closed while console 1 loaded, its"
+            " late result discarded, no copy left\n");
+#endif
+}
+
+/* The gpu run, --session a.bin b.bin from a core that draws with the
+ * GPU only: its game does not load once SET_HW_RENDER is refused, and
+ * the one message still names the core. */
+static void lane_session_gpu(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session gpu: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   char want[256];
+   msg_queue_entry_t entry;
+
+   snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_HW_RENDER),
+         "frontend_overhead_harness");
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1,
+         "session gpu: the refusal naming the core was not shown once");
+   CHECK(   core_session_pending() == 0
+         && lane_session_record_zero(&runloop_st->consoles[1])
+         && !lane_session_copies_left(),
+         "session gpu: the session or console 1 was left");
+   if (failures == had)
+      printf("[pass] session gpu: the game a refused SET_HW_RENDER failed"
+            " closed the session with one message naming the core\n");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -12853,11 +13171,21 @@ int main(int argc, char *argv[])
    int rarch_argc = 0;
    FILE *cfg;
    /* HARNESS_SESSION=run: --session a.bin b.bin a.bin, the session
-    * lanes alone */
+    * lanes alone; fail: a.bin b.bin fail.bin, which the core refuses;
+    * early: a.bin b.bin, closed while console 1 loads; gpu: a.bin b.bin
+    * from a core that draws with the GPU only */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
    bool        session_mode  = session_env != NULL;
+   bool        session_fail  = session_mode
+         && !strcmp(session_env, "fail");
+   bool        session_early = session_mode
+         && !strcmp(session_env, "early");
+   bool        session_gpu   = session_mode
+         && !strcmp(session_env, "gpu");
+   bool        session_run   = session_mode
+         && !strcmp(session_env, "run");
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -12874,9 +13202,9 @@ int main(int argc, char *argv[])
 
    if (session_mode)
    {
-      if (strcmp(session_env, "run"))
+      if (!session_run && !session_fail && !session_early && !session_gpu)
       {
-         fprintf(stderr, "HARNESS_SESSION: run\n");
+         fprintf(stderr, "HARNESS_SESSION: run, fail, early or gpu\n");
          return 1;
       }
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -12885,6 +13213,10 @@ int main(int argc, char *argv[])
 #else
       instance_probe_start();
       setenv("HARNESS_CORE_SESSION", "1", 1);
+      if (session_fail)
+         setenv("HARNESS_CORE_SRAM", "1", 1);
+      if (session_gpu)
+         setenv("HARNESS_CORE_HW_RENDER", "1", 1);
 #endif
    }
 
@@ -12928,6 +13260,16 @@ int main(int argc, char *argv[])
             fclose(f);
          }
       }
+#ifndef _WIN32
+      /* the consoles' copies go in the run's own folder */
+      setenv("TMPDIR", dir, 1);
+#endif
+      if (session_fail)
+      {
+         char saves[512];
+         snprintf(saves, sizeof(saves), "%s/saves", dir);
+         path_mkdir(saves);
+      }
    }
 
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", dir);
@@ -12960,6 +13302,14 @@ int main(int argc, char *argv[])
              || session_mode) ? "true" : "false");
       if (session_mode)
          fprintf(cfg, "rewind_enable = \"true\"\n");
+      if (session_fail)
+      {
+         /* autosave on, its files where the fail lane looks */
+         fprintf(cfg, "autosave_interval = \"1\"\n");
+         fprintf(cfg, "savefile_directory = \"%s/saves\"\n", dir);
+         fprintf(cfg, "sort_savefiles_enable = \"false\"\n");
+         fprintf(cfg, "sort_savefiles_by_content_enable = \"false\"\n");
+      }
       fprintf(cfg, "input_poll_type_behavior = \"%u\"\n", load_poll);
       fclose(cfg);
    }
@@ -13046,8 +13396,18 @@ int main(int argc, char *argv[])
       rarch_argv[rarch_argc++] = (char*)"--session";
       rarch_argv[rarch_argc++] = rom_path[0];
       rarch_argv[rarch_argc++] = rom_path[1];
-      rarch_argv[rarch_argc++] = rom_path[0];
+      if (session_fail)
+         rarch_argv[rarch_argc++] = rom_path[3];
+      else if (session_run)
+         rarch_argv[rarch_argc++] = rom_path[0];
+      /* the gpu run's load fails: to the dummy core, not out */
+      if (session_gpu)
+         rarch_argv[rarch_argc++] = (char*)"--load-menu-on-error";
    }
+
+   /* as rarch_main does: the gpu run's message is queued inside the init */
+   if (session_gpu)
+      runloop_msg_queue_init();
 
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {
@@ -13055,12 +13415,23 @@ int main(int argc, char *argv[])
       return 1;
    }
 
-   run_frames(5);
-   CHECK(runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
-         "harness core did not start (dummy core running)");
-   CHECK(!menu_is_up(), "menu up after starting a core");
-   if (failures)
-      return 1;
+   /* each watches the first iterations after console 0's game loaded,
+    * or after its load failed */
+   if (session_early)
+      lane_session_early();
+   else if (session_fail)
+      lane_session_fail();
+   else if (session_gpu)
+      lane_session_gpu();
+   else
+   {
+      run_frames(5);
+      CHECK(runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+            "harness core did not start (dummy core running)");
+      CHECK(!menu_is_up(), "menu up after starting a core");
+      if (failures)
+         return 1;
+   }
 
    /* HARNESS_SNAPSHOT=1 runs every lane through the snapshot bridge,
     * to see what it costs; the core-view lane does both regardless. */
@@ -13078,9 +13449,15 @@ int main(int argc, char *argv[])
    }
    else if (session_mode)
    {
-      /* first: it watches the iterations before the consoles are up */
-      lane_session_lifecycle();
-      lane_session_start();
+      /* the other session runs' lanes have run */
+      if (session_run)
+      {
+         /* first: it watches the iterations before the consoles are up */
+         lane_session_lifecycle();
+         lane_session_start();
+         /* last: it closes the session */
+         lane_session_close();
+      }
    }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);

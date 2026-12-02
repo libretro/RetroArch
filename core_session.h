@@ -43,12 +43,21 @@ void core_session_refuse_hw_render(void);
 /* Console 0's game loaded: consoles 1+ start loading side by side. */
 void core_session_game_loaded(void);
 
-/* Each iteration while a session is pending, before anything runs:
- * brings up the consoles that have landed. True once every console is
- * up; false while one is loading or once the session is closing. */
+/* From core_run while a session is pending: brings up the consoles that
+ * have landed. True once every console is up; false while one is loading
+ * or once the session has failed. */
 bool core_session_poll(void);
 
 bool core_session_up(void);
+
+/* Each iteration, outside every core call and core_run's autosave lock,
+ * with the menu up or not: a failed session shows its one message and
+ * closes. */
+void core_session_close_failed(void);
+
+/* Before console 0's game unloads: consoles N-1..1 unload, their loads
+ * in flight are discarded and their copies deleted. */
+void core_session_unload(void);
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */
