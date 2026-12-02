@@ -101,6 +101,7 @@ float video_driver_hdr_metadata_peak(float driver_value) { return driver_value; 
 /* The main window's HDR values: zero, Off, as s_settings has them */
 const void *video_driver_hdr_main(void) { static unsigned v[16]; return v; }
 void video_driver_set_hdr_output_mode(unsigned mode) { (void)mode; }
+void video_driver_set_hdr_main_serves(unsigned serves) { (void)serves; }
 /* No devices published here: the index stands and nothing is listed */
 int video_driver_gpu_index_resolve(int api, int index, void *list)
 { (void)api; (void)list; return index; }

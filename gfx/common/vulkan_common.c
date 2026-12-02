@@ -5202,6 +5202,20 @@ void vulkan_hdr_metadata_send(PFN_vkSetHdrMetadataEXT set_hdr_metadata,
    meta.maxFrameAverageLightLevel = meta.maxLuminance;
    set_hdr_metadata(device, 1, &swapchain, &meta);
 }
+
+void vulkan_hdr_fallback_warn(gfx_ctx_vulkan_data_t *vk,
+      unsigned asked, unsigned made)
+{
+   static const char *const mode_names[] = { "SDR", "HDR10", "scRGB" };
+   if (     (asked == 1 || asked == 2)
+         && made != asked
+         && vk->hdr_fallback_warned != ((asked << 2) | made))
+   {
+      vk->hdr_fallback_warned = (asked << 2) | made;
+      RARCH_WARN("[Vulkan] %s not available on this surface, using %s.\n",
+            mode_names[asked], mode_names[made]);
+   }
+}
 #endif /* VULKAN_HDR_SWAPCHAIN */
 
 bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
@@ -5446,6 +5460,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
                vk->context.swapchain_colour_space == VK_COLOR_SPACE_HDR10_ST2084_EXT
                ? 1 : (vk->context.swapchain_colour_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
                ? 2 : 0));
+         video_driver_set_hdr_main_serves(vk->hdr_serves);
 #else
          video_driver_set_hdr_output_mode(0);
 #endif
@@ -5587,6 +5602,9 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
 #endif
 
    format.format = VK_FORMAT_UNDEFINED;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   vk->hdr_serves = 0;
+#endif
    if (     format_count == 1
          && (formats[0].format == VK_FORMAT_UNDEFINED))
    {
@@ -5605,6 +5623,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
       if (vk->context.flags & VK_CTX_FLAG_HDR_SUPPORT)
       {
          unsigned video_hdr_mode = ss->hdr_mode;
+         uint32_t hdr_flags      = 0;
 
          /* Advertise HDR capabilities to the menu based on which
           * surface formats the driver actually enumerates.
@@ -5612,7 +5631,6 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
           * drivers expose the extension without any HDR surface
           * formats. */
          {
-            uint32_t hdr_flags = 0;
             for (i = 0; i < format_count; i++)
             {
                if (  vulkan_is_hdr10_format(formats[i].format)
@@ -5629,20 +5647,12 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
          }
 
          {
-            static const char *const mode_names[] = { "SDR", "HDR10", "scRGB" };
             uint32_t disp_flags = video_driver_get_disp_flags();
             unsigned asked      = video_hdr_mode;
             video_hdr_mode      = vulkan_hdr_surface_mode(asked,
                   (disp_flags & VIDEO_FLAG_HDR10_SUPPORT) != 0,
                   (disp_flags & VIDEO_FLAG_SCRGB_SUPPORT) != 0);
-            if (     (asked == 1 || asked == 2)
-                  && video_hdr_mode != asked
-                  && vk->hdr_fallback_warned != ((asked << 2) | video_hdr_mode))
-            {
-               vk->hdr_fallback_warned = (asked << 2) | video_hdr_mode;
-               RARCH_WARN("[Vulkan] %s not available on this surface, using %s.\n",
-                     mode_names[asked], mode_names[video_hdr_mode]);
-            }
+            vulkan_hdr_fallback_warn(vk, asked, video_hdr_mode);
          }
 
          if (video_hdr_mode > 0)
@@ -5696,10 +5706,17 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
          if (  !vulkan_is_hdr10_format(format.format)
             && format.format != VK_FORMAT_R16G16B16A16_SFLOAT)
             vk->context.flags &= ~VK_CTX_FLAG_HDR_ENABLE;
+
+         vk->hdr_serves = vulkan_hdr_surface_serves(
+               !(vk->context.flags & VK_CTX_FLAG_HDR_ENABLE) ? 0
+               : (vk->context.flags & VK_CTX_FLAG_HDR_SCRGB) ? 2 : 1,
+               (hdr_flags & VIDEO_FLAG_HDR10_SUPPORT) != 0,
+               (hdr_flags & VIDEO_FLAG_SCRGB_SUPPORT) != 0);
       }
       else
       {
          vk->context.flags &= ~(VK_CTX_FLAG_HDR_ENABLE | VK_CTX_FLAG_HDR_SCRGB);
+         vk->hdr_serves     = vulkan_hdr_surface_serves(0, 0, 0);
       }
 
       if (!(vk->context.flags & VK_CTX_FLAG_HDR_ENABLE))
@@ -5851,6 +5868,9 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
          {
             vk->context.swap_interval = swap_interval;
             vk->flags &= ~VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN;
+#ifdef VULKAN_HDR_SWAPCHAIN
+            video_driver_set_hdr_main_serves(vk->hdr_serves);
+#endif
             return true;
          }
          /* The resize drained submissions; keep their synchronization objects. */
@@ -5929,6 +5949,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
                vk->context.swapchain_colour_space == VK_COLOR_SPACE_HDR10_ST2084_EXT
                ? 1 : (vk->context.swapchain_colour_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
                ? 2 : 0));
+         video_driver_set_hdr_main_serves(vk->hdr_serves);
 #else
          video_driver_set_hdr_output_mode(0);
 #endif
@@ -6194,6 +6215,7 @@ dxgi_unavailable:
          vk->context.swapchain_colour_space == VK_COLOR_SPACE_HDR10_ST2084_EXT
          ? 1 : (vk->context.swapchain_colour_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
          ? 2 : 0));
+   video_driver_set_hdr_main_serves(vk->hdr_serves);
 #else
    video_driver_set_hdr_output_mode(0);
 #endif

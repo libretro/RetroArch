@@ -694,12 +694,12 @@ typedef struct vk
    unsigned out_vp_dims;
    unsigned rotation;
    unsigned rotation_raw;
-   /* The main window's HDR mode, latched at init: a change to it
-    * restarts the driver, so it cannot move under a live one, and the
-    * chain builds on the video thread read this. */
+   /* The main window's HDR mode, latched at init for the chain builds
+    * on the video thread; a mode the swapchain serves as made is taken
+    * live and leaves this at the init's. */
    unsigned hdr_mode_latched;
-   /* The HDR mode the swapchain was last made, or asked to be made
-    * again, for. */
+   /* The HDR mode last asked of the swapchain: made, or made again, for
+    * it, or serving it as made. */
    unsigned hdr_mode_asked;
    /* The scanlines/subpixel pokes only pushed into the live chains;
     * a chain rebuilt on swapchain recreate re-read live settings for
@@ -11530,12 +11530,22 @@ static void vulkan_apply_pending_resize(vk_t *vk,
 {
 #ifdef VULKAN_HDR_SWAPCHAIN
    /* HDR is the format pick's to turn on or off: a change of the mode
-    * asked has the swapchain made again, once. */
+    * asked has the swapchain made again, once, unless it would be made
+    * as it is; then its fallback is warned of here. */
    if (video_info->hdr_mode != vk->hdr_mode_asked)
    {
+      gfx_ctx_vulkan_data_t *ctx_data =
+         VULKAN_CTX_DATA_FROM_CONTEXT(vk->context);
       vk->hdr_mode_asked  = video_info->hdr_mode;
-      vk->context->flags |= VK_CTX_FLAG_INVALID_SWAPCHAIN;
-      vk->flags          |= VK_FLAG_SHOULD_RESIZE;
+      if (!(ctx_data->hdr_serves & (1u << video_info->hdr_mode)))
+      {
+         vk->context->flags |= VK_CTX_FLAG_INVALID_SWAPCHAIN;
+         vk->flags          |= VK_FLAG_SHOULD_RESIZE;
+      }
+      else
+         vulkan_hdr_fallback_warn(ctx_data, video_info->hdr_mode,
+               !(vk->context->flags & VK_CTX_FLAG_HDR_ENABLE) ? 0
+               : (vk->context->flags & VK_CTX_FLAG_HDR_SCRGB) ? 2 : 1);
    }
 #endif /* VULKAN_HDR_SWAPCHAIN */
    if (vk->flags & VK_FLAG_SHOULD_RESIZE)

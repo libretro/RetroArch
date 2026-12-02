@@ -70,4 +70,18 @@ static INLINE unsigned vulkan_hdr_surface_mode(unsigned asked,
    return 0;
 }
 
+/* The HDR modes asked (bit n for mode n) that make the swapchain made in
+ * mode @made again on a surface that lists HDR10 (@hdr10) and scRGB
+ * (@scrgb) as it does */
+static INLINE unsigned vulkan_hdr_surface_serves(unsigned made,
+      int hdr10, int scrgb)
+{
+   unsigned asked;
+   unsigned serves = 0;
+   for (asked = 0; asked < 3; asked++)
+      if (vulkan_hdr_surface_mode(asked, hdr10, scrgb) == made)
+         serves |= 1u << asked;
+   return serves;
+}
+
 #endif

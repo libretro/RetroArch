@@ -79,6 +79,10 @@ static retro_atomic_int_t video_hdr_display_found;
  * menu */
 static retro_atomic_int_t video_window_hdr_seen;
 
+/* Written by the driver (the video thread when threaded), read by
+ * video_driver_hdr_main_update() */
+static retro_atomic_int_t video_hdr_main_serves;
+
 /* Float <-> bits, for the overlay viewport's atomic fields. */
 static INLINE int video_float_bits(float f)
 {
@@ -2625,6 +2629,11 @@ void video_driver_hdr_main_adopt(void)
    video_st->hdr_main_set  = true;
 }
 
+void video_driver_set_hdr_main_serves(unsigned serves)
+{
+   retro_atomic_store_release_int(&video_hdr_main_serves, (int)serves);
+}
+
 bool video_driver_hdr_main_update(void)
 {
    video_driver_state_t *video_st     = &video_driver_st;
@@ -2655,7 +2664,14 @@ bool video_driver_hdr_main_update(void)
          || !retro_atomic_load_acquire_int(&video_st->hdr_main_read))
       return false;
    if (wanted.mode != video_st->hdr_main.mode)
-      return true;
+   {
+      /* One the swapchain would be made in again is taken live, by the
+       * frames from here on */
+      if (!(retro_atomic_load_acquire_int(&video_hdr_main_serves)
+               & (1 << wanted.mode)))
+         return true;
+      video_st->hdr_main.mode = wanted.mode;
+   }
    return wanted.mode
       && cap != VIDEO_HDR_DISPLAY_UNKNOWN
       && cap != video_st->hdr_main_cap;
@@ -4587,6 +4603,7 @@ void video_driver_free_internal(void)
       video_driver_release_kept_windows();
    }
    video_driver_set_hdr_output_mode(0);
+   video_driver_set_hdr_main_serves(0);
    retro_atomic_store_release_int(&video_hdr_source_10bpc, 0);
 
    /* The handle dies with the instance that owns it, but
@@ -10137,8 +10154,11 @@ static bool video_driver_android_gl_fallback(
    configuration_set_string(settings, settings->arrays.video_driver, "gl");
    video_st->current_video = &video_gl2;
    /* As before the first attempt: whatever the Vulkan context said
-    * about the window does not carry over. */
+    * about the window, or its swapchain about HDR, does not carry
+    * over. */
    input_driver_video_init_begin();
+   video_driver_set_hdr_main_serves(0);
+   retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    return true;
 }
 #endif
@@ -10170,6 +10190,7 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 
    video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
    video_driver_set_window_hdr_seen(false);
+   video_driver_set_hdr_main_serves(0);
    retro_atomic_store_release_int(&video_st->hdr_main_read, 0);
    video_driver_hdr_main_adopt();
    video_st->movie_refused = false;
