@@ -185,6 +185,22 @@ static void fast_forward(bool on)
    command_event(CMD_EVENT_SET_FRAME_LIMIT, NULL);
 }
 
+#ifdef HAVE_CHEEVOS
+/* Hardcore as the frontend sees it: the real answer while this is
+ * negative, else this. Linked over the real function with --wrap
+ * (see build.sh), so a lane can begin and end hardcore with no
+ * achievements server. */
+static int hardcore_forced = -1;
+bool __real_rcheevos_hardcore_active(void);
+bool __wrap_rcheevos_hardcore_active(void);
+bool __wrap_rcheevos_hardcore_active(void)
+{
+   if (hardcore_forced < 0)
+      return __real_rcheevos_hardcore_active();
+   return hardcore_forced != 0;
+}
+#endif
+
 /* Heap counting by glibc interposition, as the threaded-video harness
  * does it; only where that works and no allocator sanitizer is in the
  * way. */
@@ -9383,6 +9399,59 @@ static void lane_av_info_frame_limit(void)
             " from it\n");
 }
 
+/* A fast-forward ratio below 1x is slow motion, which hardcore does
+ * not allow. Hardcore begins in the background (the game's
+ * achievements load after the core), so a fast-forward can already be
+ * running at 0.5x when it does: the limit is lifted then, without the
+ * fast-forward being engaged again, and put back when hardcore ends. */
+static void lane_hardcore_slow_fast_forward(void)
+{
+#ifdef HAVE_CHEEVOS
+   settings_t *settings           = config_get_ptr();
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   float ratio                    = settings->floats.fastforward_ratio;
+   float fps                      = (float)video_st->av_info.timing.fps;
+   retro_time_t slow              = (retro_time_t)roundf(
+         1000000.0f / (fps * 0.5f));
+   unsigned had                   = failures;
+
+   settings->floats.fastforward_ratio = 0.5f;
+   hardcore_forced                    = 0;
+   fast_forward(true);
+   run_frames(2);
+   CHECK(runloop_st->frame_limit_minimum_time == slow,
+         "hardcore fast-forward: outside hardcore, 0.5x is not limited"
+         " to half speed");
+
+   hardcore_forced = 1;
+   run_frames(2);
+   CHECK(runloop_st->frame_limit_minimum_time == 0,
+         "hardcore fast-forward: a 0.5x fast-forward running when"
+         " hardcore began kept running at half speed");
+
+   fast_forward(false);
+   fast_forward(true);
+   CHECK(runloop_st->frame_limit_minimum_time == 0,
+         "hardcore fast-forward: 0.5x engaged under hardcore is limited");
+
+   hardcore_forced = 0;
+   run_frames(2);
+   CHECK(runloop_st->frame_limit_minimum_time == slow,
+         "hardcore fast-forward: 0.5x was not put back when hardcore"
+         " ended");
+
+   fast_forward(false);
+   hardcore_forced                    = -1;
+   settings->floats.fastforward_ratio = ratio;
+   command_event(CMD_EVENT_SET_FRAME_LIMIT, NULL);
+   run_frames(2);
+   if (failures == had)
+      printf("[pass] hardcore fast-forward: a ratio below 1x is lifted"
+            " while hardcore holds, from whenever it begins\n");
+#endif
+}
+
 static void lane_sensor_snapshot_idle(void)
 {
    input_driver_state_t *input_st = input_state_get_ptr();
@@ -12051,6 +12120,7 @@ int main(int argc, char *argv[])
       lane_joypad_reinit();
       lane_av_info_keeps_audio();
       lane_av_info_frame_limit();
+      lane_hardcore_slow_fast_forward();
    }
 
    /* the instance lane has unloaded the core */
