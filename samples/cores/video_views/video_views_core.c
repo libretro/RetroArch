@@ -101,8 +101,9 @@
  * through a lent buffer or, with video_views_test_image copy, from
  * padded rows of the core's own;
  * SHARP unless video_views_test_image_sharp is off: image, SHOWN;
- * image_over, OVER as over does, at opacity 1; image_over_half, the
- * same at half opacity; image_over_blank, the same BLANK.
+ * image_noshader, the same with NO_SHADER; image_over, OVER as over
+ * does, at opacity 1; image_over_half, the same at half opacity;
+ * image_over_blank, the same BLANK.
  * image_over_bottom_half sends the bottom one SHOWN and the picture
  * OVER its bottom right corner at a quarter of its height, at half
  * opacity; image_over_bottom_blank_half, the same BLANK. image_null
@@ -1207,11 +1208,11 @@ void retro_set_environment(retro_environment_t cb)
       { "video_views_test_vr_scene_size",
         "Grid eye size, at most; 512|384|768|1024" },
       { "video_views_test_screens",
-        "Screens the ds map describes; off|rules|no_input|no_input_off"
+        "ds map screens; off|rules|no_input|no_input_off"
         "|shown|hidden|over|over_half|over_blank|over_blank_half|blank"
         "|blank_late|absent|absent_back|none_shown|hide_null"
         "|no_input_null|blank_null|over_no_input|shown_sized|image"
-        "|image_over|image_over_half|image_over_blank"
+        "|image_noshader|image_over|image_over_half|image_over_blank"
         "|image_over_bottom_half|image_over_bottom_blank_half|image_null"
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
@@ -2720,6 +2721,10 @@ static const struct
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f },
    { "image",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true },
+   { "image_noshader", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f, false, 0, 0, 0.0f, true },
    { "image_over",   0, RETRO_VIDEO_SCREEN_SHOW_OVER,
