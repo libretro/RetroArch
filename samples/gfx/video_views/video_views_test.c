@@ -144,6 +144,17 @@ static void map_vb(video_views_map_t *map)
    video_views_validate(v, 2, map);
 }
 
+/* n screens of w x h side by side. Frame (n * w) x h. */
+static void map_row(video_views_map_t *map, unsigned n, unsigned w,
+      unsigned h)
+{
+   unsigned i;
+   struct retro_video_view v[RETRO_VIDEO_VIEWS_MAX];
+   for (i = 0; i < n; i++)
+      v[i] = mkview(i * w, 0, w, h, i, RETRO_VIDEO_VIEW_EYE_NONE);
+   video_views_validate(v, n, map);
+}
+
 static void test_validate(void)
 {
    video_views_map_t map;
@@ -392,6 +403,237 @@ static void test_layout_screens(void)
    map.num_views = 0;
    video_views_layout(&p, &l);
    CHECK(l.num_placements == 0);
+}
+
+/* n screens of w[i] x h[i] side by side. */
+static void map_sizes(video_views_map_t *map, unsigned n,
+      const unsigned *w, const unsigned *h)
+{
+   unsigned i;
+   unsigned x = 0;
+   struct retro_video_view v[RETRO_VIDEO_VIEWS_MAX];
+   for (i = 0; i < n; i++)
+   {
+      v[i] = mkview(x, 0, w[i], h[i], i, RETRO_VIDEO_VIEW_EYE_NONE);
+      x   += w[i];
+   }
+   video_views_validate(v, n, map);
+}
+
+/* Lays p out as Auto into l: whether that is what layout gives. */
+static int auto_is(video_views_layout_params_t *p, video_views_layout_t *l,
+      unsigned layout)
+{
+   unsigned i;
+   video_views_layout_t ref;
+   p->screen_layout = layout;
+   video_views_layout(p, &ref);
+   p->screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(p, l);
+   if (l->num_placements != ref.num_placements)
+      return 0;
+   for (i = 0; i < ref.num_placements; i++)
+      if (     l->placements[i].view     != ref.placements[i].view
+            || l->placements[i].dst.pos  != ref.placements[i].dst.pos
+            || l->placements[i].dst.dims != ref.placements[i].dst.dims)
+         return 0;
+   return 1;
+}
+
+static void test_layout_auto(void)
+{
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   uint32_t pos;
+   unsigned f = VIDEO_SCALE_PACK(720, 160);
+   static const unsigned tall_w[2]  = { 400, 320 };
+   static const unsigned tall_h[2]  = { 240, 480 };
+   static const unsigned mixed_w[3] = { 400, 320, 320 };
+   static const unsigned mixed_h[3] = { 240, 240, 240 };
+   static const unsigned short_w[3] = { 400, 400, 400 };
+   static const unsigned short_h[3] = { 240, 120, 120 };
+   static const unsigned wide_w[4]  = { 400, 200, 200, 200 };
+   static const unsigned wide_h[4]  = { 240, 240, 240, 240 };
+
+   /* Two GBAs: a row. */
+   map_row(&map, 2, 240, 160);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 220, 960, 640));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960, 220, 960, 640));
+
+   /* Three: two rows, the third centred under the first two. */
+   map_row(&map, 3, 240, 160);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 150,   0, 810, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,   0, 810, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 555, 540, 810, 540));
+
+   /* The empty cell beside the third is off every screen. */
+   CHECK(video_views_map_point(&l, &map, f, 300, 810, true, &pos));
+   CHECK(VIDEO_POS_X(pos) == -0x8000 && VIDEO_POS_Y(pos) == -0x8000);
+   /* The third screen's middle: the last third of the packed frame. */
+   CHECK(video_views_map_point(&l, &map, f, 960, 810, true, &pos));
+   CHECK(VIDEO_POS_X(pos) > 0x7fff / 3 && VIDEO_POS_X(pos) < 0x7fff);
+
+   /* Four: two by two. */
+   map_row(&map, 4, 240, 160);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 150,   0, 810, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,   0, 810, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 150, 540, 810, 540));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 960, 540, 810, 540));
+
+   /* Five: three, then two centred under them. */
+   map_row(&map, 5, 240, 160);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 5);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,    0, 113, 640, 427));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst,  640, 113, 640, 427));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 1280, 113, 640, 427));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst,  320, 540, 640, 427));
+   CHECK(l.placements[4].view == 4 && rect_is(&l.placements[4].dst,  960, 540, 640, 427));
+
+   /* Four DS screens. */
+   map_row(&map, 4, 256, 192);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240,   0, 720, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,   0, 720, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 240, 540, 720, 540));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 960, 540, 720, 540));
+
+   /* A lone DS: its two screens in a row. */
+   map_ds(&map);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 180, 960, 720));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960, 180, 960, 720));
+
+   /* Two rows and three fit the same size: the grid with no empty cell. */
+   map_row(&map, 3, 240, 160);
+   params_init(&p, &map, 960, 960);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240,   0, 480, 320));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 240, 320, 480, 320));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 240, 640, 480, 320));
+
+   /* 3DS: screens of different sizes in one row sit as Horizontal has
+    * them. */
+   map_3ds(&map);
+   params_init(&p, &map, 1600, 960);
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 213, 889, 534));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 889, 213, 711, 534));
+
+   params_init(&p, &map, 1920, 1080);
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,    0, 220, 1067, 640));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 1067, 220,  853, 640));
+
+   params_init(&p, &map, 1280, 800);
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 187, 711, 426));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 711, 187, 569, 426));
+
+   /* Different sizes in one column sit as Vertical has them. */
+   map_sizes(&map, 2, tall_w, tall_h);
+   params_init(&p, &map, 800, 1440);
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_VERTICAL));
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,  0,   0, 800, 480));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 80, 480, 640, 960));
+
+   /* Different sizes in two rows: each cell is the largest screen's, a
+    * smaller screen centred in its own. */
+   map_sizes(&map, 3, mixed_w, mixed_h);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   60,   0, 900, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 1050,   0, 720, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst,  600, 540, 720, 540));
+
+   /* A column fits the same size as a grid with an empty cell: the
+    * column. */
+   map_sizes(&map, 3, short_w, short_h);
+   params_init(&p, &map, 1600, 960);
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_VERTICAL));
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 400,   0, 800, 480));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 400, 480, 800, 240));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 400, 720, 800, 240));
+
+   /* A row fits the same size as a full grid: the row. */
+   map_sizes(&map, 4, wide_w, wide_h);
+   params_init(&p, &map, 2000, 960);
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,    0, 240, 800, 480));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst,  800, 240, 400, 480));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 1200, 240, 400, 480));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 1600, 240, 400, 480));
+
+   /* Integer scaling: the floored factor picks the grid and places it. */
+   map_row(&map, 3, 240, 160);
+   params_init(&p, &map, 1920, 1080);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   p.scale_integer = true;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240,  60, 720, 480));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,  60, 720, 480));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 600, 540, 720, 480));
+
+   /* A screen in its own window: the rest regrid. */
+   p.scale_integer   = false;
+   p.exclude_screens = 1u << 1;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 220, 960, 640));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 960, 220, 960, 640));
+
+   /* A float aspect ratio still ties: a row and a column fit the same
+    * size, so the row. */
+   map_ds(&map);
+   map.views[0].aspect_ratio = 4.0f / 3.0f;
+   map.views[1].aspect_ratio = 4.0f / 3.0f;
+   params_init(&p, &map, 1024, 768);
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 192, 512, 384));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 512, 192, 512, 384));
+
+   CHECK(video_views_grid_rows(0, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 0);
+   CHECK(video_views_grid_rows(1, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 1);
+   CHECK(video_views_grid_rows(2, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 1);
+   CHECK(video_views_grid_rows(3, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 2);
+   CHECK(video_views_grid_rows(4, 240, 160, VIDEO_SCALE_PACK(1920, 1080), false) == 2);
+   CHECK(video_views_grid_rows(3, 240, 160, VIDEO_SCALE_PACK(960, 960), false) == 3);
+   CHECK(video_views_grid_rows(2, 400, 240, VIDEO_SCALE_PACK(1600, 960), false) == 1);
+   CHECK(video_views_grid_rows(3, 240, 160, VIDEO_SCALE_PACK(1920, 1080), true) == 2);
 }
 
 static void test_layout_stereo(void)
@@ -1457,6 +1699,7 @@ int main(void)
    test_cut_source();
    test_touch();
    test_layout_screens();
+   test_layout_auto();
    test_layout_stereo();
    test_layout_one_screen();
    test_clip();
