@@ -224,15 +224,19 @@ typedef struct
    VkRenderPass render_pass;
    VkFormat format;
    VkColorSpaceKHR color_space;
+   unsigned dims;
 } vulkan_output_t;
 
 struct vk_window
 {
    struct { void *surface; } native;
    vulkan_output_t output;
+   struct vk_image hdr;
+   video_views_target_t hdr_target;
    void *surface;
    unsigned passes_freed;
    unsigned hdr_wanted;
+   bool hdr_fp16;
 };
 
 typedef struct
@@ -964,6 +968,106 @@ static void test_window_encodes(void)
    CHECK(vulkan_window_encodes(&out, &mode) && mode == 1);
 }
 
+/* A screen window's screens draw into its own image first with HDR
+ * output, or where its output encodes; beside an SDR main window into an
+ * SDR output, straight in */
+static void test_window_needs_image(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_needs_image(&vk, &out));
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(vulkan_window_needs_image(&vk, &out));
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(vulkan_window_needs_image(&vk, &out));
+   out.format               = VK_FORMAT_R16G16B16A16_SFLOAT;
+   out.color_space          = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(vulkan_window_needs_image(&vk, &out));
+}
+
+/* Window UI goes straight into the window's pass only where its
+ * screens do, and laid out at the window's size */
+static void test_window_ui_direct_ok(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   out.dims                 = VIDEO_SCALE_PACK(800, 480);
+   CHECK(vulkan_window_ui_direct_ok(&vk, &out, out.dims));
+   CHECK(!vulkan_window_ui_direct_ok(&vk, &out, VIDEO_SCALE_PACK(640, 480)));
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(!vulkan_window_ui_direct_ok(&vk, &out, out.dims));
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_ui_direct_ok(&vk, &out, out.dims));
+}
+
+/* A window that encodes draws its screens with the stock chains where
+ * the views' preset writes HDR, also beside an SDR main window, which
+ * does not swap that preset for stock; an SDR one as it is asked to */
+static void test_window_stock(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   strcpy(vk.views.preset, "pass.slangp");
+   emits_hdr10              = true;
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(vulkan_window_stock(&vk, &out, false));
+   CHECK(vulkan_window_stock(&vk, &out, true));
+   emits_hdr10              = false;
+   emits_hdr16              = true;
+   CHECK(vulkan_window_stock(&vk, &out, false));
+   emits_hdr16              = false;
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+   emits_hdr10              = true;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+   CHECK(vulkan_window_stock(&vk, &out, true));
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   vk.views.preset[0]       = '\0';
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+
+   /* Beside an HDR main window: scRGB encodes too */
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   strcpy(vk.views.preset, "pass.slangp");
+   out.format               = VK_FORMAT_R16G16B16A16_SFLOAT;
+   out.color_space          = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(vulkan_window_stock(&vk, &out, false));
+   emits_hdr10              = false;
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+}
+
 /* The slot of @format, NULL for none */
 static const struct vk_target_pass *target_slot(const vk_t *vk,
       VkFormat format)
@@ -1496,6 +1600,68 @@ static void test_view_chain_target(void)
             VK_FORMAT_R16G16B16A16_SFLOAT));
 }
 
+#define TEST_VIEWS_PASS ((VkRenderPass)(uintptr_t)0x40)
+
+/* A screen window's image: FP16 under sdr_render_pass with HDR output,
+ * as the windows' chains are built for, also where the views' preset
+ * writes HDR; else the main window's format under views.render_pass.
+ * Made again when that changes, unless the old one can't be let go of
+ * yet. */
+static void test_window_image_format(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   VkFormat format;
+   VkRenderPass pass;
+   unsigned dims = VIDEO_SCALE_PACK(800, 480);
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   vk.render_pass           = TEST_RENDER_PASS;
+   vk.sdr_render_pass       = TEST_SDR_RENDER_PASS;
+   vk.views.render_pass     = TEST_VIEWS_PASS;
+   vk.filter_chain          = XR_FRAME_CHAIN;
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
+   format = VK_FORMAT_UNDEFINED;
+   pass   = VK_NULL_HANDLE;
+   CHECK(vulkan_window_image_target(&vk, &format, &pass));
+   CHECK(format == TEST_FP16 && pass == TEST_SDR_RENDER_PASS);
+   strcpy(vk.views.preset, "pass.slangp");
+   emits_hdr10 = true;
+   vulkan_views_fp16_update(&vk);
+   CHECK(!vk.views.fp16);
+   format = VK_FORMAT_UNDEFINED;
+   pass   = VK_NULL_HANDLE;
+   CHECK(vulkan_window_image_target(&vk, &format, &pass));
+   CHECK(format == TEST_FP16 && pass == TEST_SDR_RENDER_PASS);
+   emits_hdr10        = false;
+   vk.views.preset[0] = '\0';
+
+   context.flags            = 0;
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   CHECK(!vulkan_window_image_target(&vk, &format, &pass));
+   CHECK(format == VK_FORMAT_B8G8R8A8_UNORM && pass == TEST_VIEWS_PASS);
+
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(!win.hdr_fp16 && allocations == 1);
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(allocations == 1);
+   context.flags = VK_CTX_FLAG_HDR_ENABLE;
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(win.hdr_fp16 && allocations == 2);
+   CHECK(chain.view_retired[0].image != VK_NULL_HANDLE);
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(allocations == 2);
+
+   chain.view_retired[1] = chain.view_retired[0];
+   context.flags         = 0;
+   CHECK(!vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(win.hdr_fp16 && win.hdr_target.made && allocations == 2);
+}
+
 /* A view chain takes the main chain's HDR values but no scanlines, which
  * views do not draw, and the log says so once. */
 static void test_view_chain_hdr_semantics(void)
@@ -1652,10 +1818,19 @@ static void test_views_preset_hdr(void)
    vulkan_views_fp16_update(&vk);
    CHECK(vk.views.fp16 && !vk.views.preset_hdr_logged);
 
+   /* Under an SDR main window too, where each resize runs the update */
+   context.flags              = 0;
+   emits_hdr10                = true;
+   vk.views.preset_hdr_logged = true;
+   vulkan_views_fp16_update(&vk);
+   CHECK(!vk.views.fp16 && vk.views.preset_hdr_logged);
+
    /* No preset: the stock chains anyway */
-   emits_hdr10        = true;
+   context.flags      = VK_CTX_FLAG_HDR_ENABLE;
    vk.views.preset[0] = '\0';
    CHECK(!vulkan_views_preset_hdr(&vk));
+   vulkan_views_fp16_update(&vk);
+   CHECK(!vk.views.preset_hdr_logged);
 }
 
 /* The headset's format: the window's without HDR output, its sRGB twin
@@ -1728,9 +1903,13 @@ int main(void)
    test_xr_draw_slot_refused();
    test_xr_draw_slot_unmade();
    test_view_chain_target();
+   test_window_image_format();
    test_view_chain_hdr_semantics();
    test_target_passes();
    test_window_encodes();
+   test_window_needs_image();
+   test_window_ui_direct_ok();
+   test_window_stock();
    test_target_hdr();
    test_target_stock_hdr();
    test_window_output_stale();
@@ -1740,6 +1919,6 @@ int main(void)
    test_xr_hdr_preset_falls_back();
    test_views_preset_hdr();
    test_xr_pick_format();
-   printf("%u failed (23 Vulkan target cases)\n", failures);
+   printf("%u failed (27 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

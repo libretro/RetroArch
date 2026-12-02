@@ -886,9 +886,9 @@ typedef struct vulkan_output
 
 /* @output's surface, from @display and @surface as
  * vulkan_surface_create() takes them, and a swapchain of @dims (or of
- * the surface's own extent): in @owner's swapchain format; when
- * @owner's output is HDR, in the HDR mode hdr_mode_wanted asks, else
- * the other one, where the surface lists it, else in SDR. MAILBOX
+ * the surface's own extent): in the HDR mode hdr_mode_wanted asks,
+ * else the other one, where the surface lists it; else in SDR, in
+ * @owner's swapchain format when @owner's output is SDR. MAILBOX
  * where the surface offers it, else FIFO. @output is zeroed by the
  * caller, with pass_for, pass_data, set_hdr_metadata, peak_nits,
  * hdr_mode_wanted and sdr_10bit set. False when it can't be made;
