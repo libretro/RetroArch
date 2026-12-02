@@ -1364,6 +1364,12 @@ SCREEN_OWN_CASES = [
     ('screens-shader-own-lut', 'shown', [(400, 480, BLUE), (1200, 480, YELLOW)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'}}),
+    # A file the driver's create refuses: Bottom drawn as None
+    ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
 ]
 # On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_DRIVERS:
 # Bottom's file drawn as None beside Top's main preset, never through
@@ -3465,13 +3471,15 @@ def screen_own_paths(driver):
     """The paths SCREEN_OWN cases name: {main}, the driver's
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
-    there, and {screen_lut}."""
+    there, {screen_lut}, and {screen_alias}, whose passes share an
+    alias."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
+            'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'missing': os.path.join(HERE, 'missing' + ext)}
 
 

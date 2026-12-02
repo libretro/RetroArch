@@ -5819,9 +5819,14 @@ static vulkan_filter_chain_t *slang_chain_create_deferred(
 
    if (shader->luts && !vulkan_filter_chain_load_luts(info, chain, shader))
    {
-      slang_chain_free(chain);
-      if (!lent)
+      /* a lent one has submitted nothing to wait for */
+      if (lent)
+         vulkan_filter_chain_free_retired(chain);
+      else
+      {
+         slang_chain_free(chain);
          free(shader);
+      }
       return NULL;
    }
 
@@ -5873,7 +5878,10 @@ static vulkan_filter_chain_t *slang_chain_create_deferred(
    if (!slang_chain_init_alias_early(chain))
    {
       RARCH_ERR("[Vulkan] Deferred: failed to initialize alias map.\n");
-      slang_chain_free(chain);
+      if (lent)
+         vulkan_filter_chain_free_retired(chain);
+      else
+         slang_chain_free(chain);
       return NULL;
    }
 
