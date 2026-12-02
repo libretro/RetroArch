@@ -853,7 +853,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
 SCREEN_OWN_DRIVERS = ('vulkan',)
-SCREEN_IMAGE_SHADER_DRIVERS = ()
+SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan',)
 SCREEN_OWN_FILTER_DRIVERS = ('vulkan',)
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
@@ -1676,10 +1676,10 @@ def pq_row(line, bt2020, raw, memo):
     return out
 
 
-# The picture alone, read raw: the top bytes of its HDR10 codes.
-HDR_IMAGE_PQ = [(x, y, tuple(c >> 2 for c in srgb8_to_pq10(colour)))
-                for x, y, colour in image_points(
-                    SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS, (None,) * 4)]
+# The picture alone, read raw: Same as Game, through a preset that
+# writes HDR10 itself, it keeps its colours there, as Top does.
+HDR_IMAGE_RAW = image_points(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS,
+                             (None,) * 4)
 HDR_YELLOW_PQ = tuple(c >> 2 for c in srgb8_to_pq10(YELLOW))
 # The screens modes in the main window under HDR10 output, entries as
 # HDR_CASES'. A translucent inset or picture blends on SDR values in
@@ -1708,18 +1708,18 @@ HDR_CASES += [
     ('hdr-screens-image-over-half', 'ds', dict(SCREENS_AIM_SETTINGS),
      screens_image_inset(IMAGE_HALF),
      {'opts': {'video_views_test_screens': 'image_over_half'}}),
-    # Under a preset that writes HDR10 the picture is encoded, in one
-    # picture and through the interlaced canvas, and a translucent inset
-    # is drawn solid.
+    # Under a preset that writes HDR10 the picture goes through it, in
+    # one picture and through the interlaced canvas, and a translucent
+    # inset is drawn solid.
     ('hdr-emit-preset-image', 'ds',
      dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
-     HDR_IMAGE_PQ,
+     HDR_IMAGE_RAW,
      {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
       'opts': {'video_views_test_screens': 'image'}, 'game': False}),
     ('hdr-emit-preset-image-interlaced', 'ds',
      dict(SCREENS_AIM_SETTINGS, video_shader_enable='true',
           video_stereo_mode='5'),
-     HDR_IMAGE_PQ,
+     HDR_IMAGE_RAW,
      {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
       'opts': {'video_views_test_screens': 'image'}, 'game': False}),
     ('hdr-emit-preset-over-blank-half', 'ds',
@@ -3620,6 +3620,13 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     if loads is not None and found != loads:
         errors.append('%d lines /%s/, want %d'
                       % (found, SCREEN_A_LOAD_RE.pattern, loads))
+    if image:
+        vuids = {}
+        for line in log_text(case_dir(root, driver, name)).splitlines():
+            m = VALIDATION_ID_RE.search(line)
+            if m and not VALIDATION_INFO_RE.search(line):
+                vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
+        errors += ['validation: %s x%d' % (v, vuids[v]) for v in sorted(vuids)]
     return errors
 
 

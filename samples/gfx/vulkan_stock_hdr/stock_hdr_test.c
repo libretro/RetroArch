@@ -126,6 +126,7 @@ typedef struct vk
    struct { VkSampler linear, nearest; } samplers;
    struct { unsigned hdr_stock, encoded; VkPipeline stock_pipeline,
       blend_pipeline, fill_pipeline; bool target; unsigned alpha; bool fp16;
+      unsigned image_drawn;
       struct vk_target_pass targets[VK_VIEWS_TARGETS]; } views;
    struct { struct vk_texture blank_texture; } display;
    struct { vulkan_hdr_uniform_t ubo_values; } hdr;
@@ -211,6 +212,35 @@ typedef struct video_views_picks
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;
 struct vk_image { VkImageView view; };
+
+/* A picture's chain's final passes: how many, how many again, the mvp */
+static struct
+{
+   unsigned passes, again;
+   const float *mvp;
+} chain_pass;
+
+static void vulkan_filter_chain_set_scissor(vulkan_filter_chain_t *chain,
+      const VkRect2D *sci)
+{
+}
+
+static void vulkan_filter_chain_build_viewport_pass(
+      vulkan_filter_chain_t *chain, VkCommandBuffer cmd,
+      const VkViewport *vp, const float *mvp)
+{
+   chain_pass.passes++;
+   chain_pass.mvp = mvp;
+}
+
+static void vulkan_filter_chain_build_viewport_pass_again(
+      vulkan_filter_chain_t *chain, VkCommandBuffer cmd,
+      const VkViewport *vp, const float *mvp)
+{
+   chain_pass.passes++;
+   chain_pass.again++;
+   chain_pass.mvp = mvp;
+}
 struct vk_window
 {
    vulkan_output_t output;
@@ -485,7 +515,8 @@ static void image(void)
    picture.dims = VIDEO_SCALE_PACK(48, 32);
    dst.pos      = (8u << 16) | 4u;
    dst.dims     = VIDEO_SCALE_PACK(48, 32);
-   vulkan_views_draw_image(&vk, (uintptr_t)&picture, &dst, &dst, true);
+   vulkan_views_draw_image(&vk, 0, (uintptr_t)&picture, &dst, &dst, true,
+         NULL);
 }
 
 /* The uniform shapes stock_rect_hdr.frag reads: SourceSize, where the
@@ -852,6 +883,35 @@ static void test_direct_screen(void)
    memcpy(&u, last.uniform, sizeof(u));
    expect(t, u.hdr_mode == 2 && vk.views.hdr_stock == 3,
          "the stock direct encode wins", u.hdr_mode);
+   if (failures == before)
+      printf("[pass] %s\n", t);
+}
+
+/* Through its screen's chain a picture is that chain's final pass,
+ * never turned, a second placement's again, with no stock draw */
+static void test_image_chain(void)
+{
+   static const char t[] = "test_image_chain";
+   static struct vk_texture picture;
+   static char fake;
+   unsigned before              = failures;
+   vulkan_filter_chain_t *chain = (vulkan_filter_chain_t*)&fake;
+   video_views_rect_t dst;
+   setup();
+   memset(&chain_pass, 0, sizeof(chain_pass));
+   picture.dims = VIDEO_SCALE_PACK(48, 32);
+   dst.pos      = (8u << 16) | 4u;
+   dst.dims     = VIDEO_SCALE_PACK(48, 32);
+   vulkan_views_draw_image(&vk, 2, (uintptr_t)&picture, &dst, &dst, true,
+         chain);
+   vulkan_views_draw_image(&vk, 2, (uintptr_t)&picture, &dst, &dst, true,
+         chain);
+   expect(t, chain_pass.passes == 2 && chain_pass.again == 1,
+         "its final pass, then again", chain_pass.again);
+   expect(t, chain_pass.mvp == vk.mvp_no_rot.data, "never turned", 0);
+   expect(t, last.draws == 0, "no stock draw", last.draws);
+   expect(t, vk.views.image_drawn == 0x4, "screen 2 drawn",
+         vk.views.image_drawn);
    if (failures == before)
       printf("[pass] %s\n", t);
 }
@@ -1279,6 +1339,7 @@ int main(void)
    test_window_screens_target();
    test_encoded_mode();
    test_image_encoded();
+   test_image_chain();
    test_encoded_solid();
    test_direct_screen();
    return failures ? 1 : 0;

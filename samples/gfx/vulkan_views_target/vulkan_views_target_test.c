@@ -126,6 +126,7 @@ struct vk_own_pending
    int gen;
    unsigned slot;
    bool nearest;
+   bool image;
 };
 
 #define VK_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
@@ -220,6 +221,7 @@ typedef struct
       struct vk_own_pending own_pending[VK_OWN_PENDING];
       unsigned own_pending_count;
       struct video_screen_shaders_report *own_report;
+      unsigned image_stock;
    } views;
    struct { struct vk_effect_template effect_tpl[2]; } display;
    struct
@@ -2076,7 +2078,7 @@ static void test_views_own_retarget_hdr(void)
    CHECK(vk.views.own_pending_count == 1
          && vk.views.own_pending[0].chain == sdr);
    CHECK(vk.views.chains.own[0] == own && !vk.views.chains.drew_own);
-   vulkan_views_own_take(&vk, &info.views, 0x3);
+   vulkan_views_own_take(&vk, &info.views, 0x3, 0);
    CHECK(vk.views.chains.own_failed == 0x3
          && vk.views.chains.own[0] == own && !vk.views.chains.own[1]);
    CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
@@ -2092,7 +2094,7 @@ static void test_views_own_retarget_hdr(void)
    vulkan_views_own_retarget(&vk, &target);
    CHECK(retro_atomic_load_acquire_int(&report.failed[0]) == 3
          && !vk.views.chains.drew_own);
-   vulkan_views_own_take(&vk, &info.views, 0x3);
+   vulkan_views_own_take(&vk, &info.views, 0x3, 0);
    CHECK(!vk.views.chains.own_failed);
    CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
          &picks, &stock));
