@@ -13777,8 +13777,8 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
             | VK_WINDOW_FLAG_CHAINS);
       /* Stock views straight into a swapchain in an HDR pair, encoded in
        * its own format; else into its FP16 image, which its swapchain
-       * takes as a copy, or encoded as the main window's in HDR: the view
-       * chains are shared with the main window and built for FP16 there */
+       * takes as a copy, or encoded by its own HDR pass: the view chains
+       * are shared with the main window and built for FP16 there */
       stock_hdr = screens && hdr
          && vulkan_window_stock_encodes(vk, out, d.direct != NULL);
       stock_sdr = (screens && hdr && !stock_hdr)
@@ -13815,27 +13815,25 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 #ifdef VULKAN_HDR_SWAPCHAIN
-      /* Stock views by its format's HDR pass at its display's paper
-       * white; the main window's game pass and composite, at the
-       * window's size: an output takes HDR in the main window's format */
+      /* Its format's HDR pass, at the window's size, with its display's
+       * brightness */
       if (     hdr && vulkan_window_encodes(out, &mode)
             && vulkan_views_target_hdr(vk, out->format, &h))
       {
-         VkFramebuffer fb = out->framebuffers[out->index];
+         VkFramebuffer fb              = out->framebuffers[out->index];
+         const video_hdr_values_t *own = f
+            ? video_windows_held_hdr_values(f, &vk->windows.held, w)
+            : NULL;
+         float paper_white             = own ? own->paper_white_nits
+            : vk->hdr.ubo_values.paper_white_nits;
+         float menu_nits               = own ? own->menu_nits
+            : vk->hdr.menu_nits;
          if (stock_hdr)
-         {
-            const video_hdr_values_t *own = f
-               ? video_windows_held_hdr_values(f, &vk->windows.held, w)
-               : NULL;
-            vulkan_window_stock_hdr(vk, &d, win, fb, mode, &h, own
-                  ? own->paper_white_nits
-                  : vk->hdr.ubo_values.paper_white_nits);
-         }
+            vulkan_window_stock_hdr(vk, &d, win, fb, mode, &h,
+                  paper_white);
          else if (screens)
-            vulkan_run_hdr_pipeline(vk->pipelines.hdr_opaque,
-                  vk->render_pass, &win->hdr, fb, out->dims, vk, mode,
-                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
-                  false);
+            vulkan_run_hdr_pipeline(h.hdr_opaque, h.clear, &win->hdr, fb,
+                  out->dims, vk, mode, paper_white, menu_nits, false);
          if (vk->windows.ui_window == w)
          {
             if (screens)
@@ -13848,11 +13846,9 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
                      | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-            vulkan_run_hdr_pipeline(vk->pipelines.hdr,
-                  screens ? vk->keep_render_pass : vk->render_pass,
-                  &vk->windows.ui, fb, out->dims, vk, mode,
-                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
-                  true);
+            vulkan_run_hdr_pipeline(h.hdr, screens ? h.keep : h.clear,
+                  &vk->windows.ui, fb, out->dims, vk, mode, paper_white,
+                  menu_nits, true);
          }
       }
       else
