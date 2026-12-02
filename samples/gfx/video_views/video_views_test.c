@@ -1163,6 +1163,15 @@ static void test_touch(void)
    CHECK(video_views_touch_point(&t, -0x7fff, 0, &x, &y));
    CHECK(x == -0x8000 && y == -0x8000);
 
+   /* A publish under way: no answer, the outputs as they were. */
+   retro_atomic_fetch_add_seq_cst_int(&t.seq, 1);
+   x = 7;
+   y = 8;
+   CHECK(!video_views_touch_point(&t, 0, 0, &x, &y) && x == 7 && y == 8);
+   retro_atomic_fetch_add_seq_cst_int(&t.seq, 1);
+   CHECK(video_views_touch_point(&t, -0x7fff, 0, &x, &y));
+   CHECK(x == -0x8000 && y == -0x8000);
+
    /* Taken back: none. */
    video_views_touch_publish(&t, NULL, NULL, NULL, 0, 0);
    x = 7;

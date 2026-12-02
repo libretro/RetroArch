@@ -690,45 +690,46 @@ bool video_views_touch_point(video_views_touch_t *t, int x, int y,
    for (tries = 0; tries < 4; tries++)
    {
       long px, py;
-      video_views_rect_t dst[RETRO_VIDEO_VIEWS_MAX];
-      struct retro_video_view src[RETRO_VIDEO_VIEWS_MAX];
+      int16_t rx     = -0x8000;
+      int16_t ry     = -0x8000;
       int seq        = retro_atomic_load_acquire_int(&t->seq);
       unsigned count = t->count;
       unsigned dims  = t->dims;
       unsigned fdims = t->frame_dims;
+      bool valid;
       if (seq & 1)
          continue;
-      memcpy(dst, t->dst, sizeof(dst));
-      memcpy(src, t->src, sizeof(src));
-      /* A full barrier: the copy is read before the count is again */
-      if (retro_atomic_fetch_add_seq_cst_int(&t->seq, 0) != seq)
-         continue;
-      if (     !count || count > RETRO_VIDEO_VIEWS_MAX
-            || !VIDEO_SCALE_W(fdims) || !VIDEO_SCALE_H(fdims))
-         return false;
+      valid  = count && count <= RETRO_VIDEO_VIEWS_MAX
+            && VIDEO_SCALE_W(fdims) && VIDEO_SCALE_H(fdims);
       /* The touch in the display's pixels */
       px     = ((long)x + 0x7fff) * (long)VIDEO_SCALE_W(dims) / 0xfffe;
       py     = ((long)y + 0x7fff) * (long)VIDEO_SCALE_H(dims) / 0xfffe;
-      *res_x = -0x8000;
-      *res_y = -0x8000;
-      for (i = 0; i < count; i++)
+      /* Read where they are published; only the view hit is read */
+      for (i = 0; valid && i < count; i++)
       {
          long fx, fy;
-         long dx = VIDEO_POS_X(dst[i].pos);
-         long dy = VIDEO_POS_Y(dst[i].pos);
-         long dw = (long)VIDEO_SCALE_W(dst[i].dims);
-         long dh = (long)VIDEO_SCALE_H(dst[i].dims);
+         const struct retro_video_view *src;
+         long dx = VIDEO_POS_X(t->dst[i].pos);
+         long dy = VIDEO_POS_Y(t->dst[i].pos);
+         long dw = (long)VIDEO_SCALE_W(t->dst[i].dims);
+         long dh = (long)VIDEO_SCALE_H(t->dst[i].dims);
          if (px < dx || py < dy || px >= dx + dw || py >= dy + dh)
             continue;
          /* That point of the view, in the packed frame */
-         fx     = (long)src[i].x + (px - dx) * (long)src[i].width / dw;
-         fy     = (long)src[i].y + (py - dy) * (long)src[i].height / dh;
-         *res_x = (int16_t)(fx * 0xfffe / (long)VIDEO_SCALE_W(fdims)
-               - 0x7fff);
-         *res_y = (int16_t)(fy * 0xfffe / (long)VIDEO_SCALE_H(fdims)
-               - 0x7fff);
+         src = &t->src[i];
+         fx  = (long)src->x + (px - dx) * (long)src->width / dw;
+         fy  = (long)src->y + (py - dy) * (long)src->height / dh;
+         rx  = (int16_t)(fx * 0xfffe / (long)VIDEO_SCALE_W(fdims) - 0x7fff);
+         ry  = (int16_t)(fy * 0xfffe / (long)VIDEO_SCALE_H(fdims) - 0x7fff);
          break;
       }
+      /* A full barrier: what was read is read before the count is again */
+      if (retro_atomic_fetch_add_seq_cst_int(&t->seq, 0) != seq)
+         continue;
+      if (!valid)
+         return false;
+      *res_x = rx;
+      *res_y = ry;
       return true;
    }
    return false;
