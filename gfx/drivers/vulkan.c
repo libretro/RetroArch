@@ -7978,6 +7978,43 @@ static unsigned vulkan_views_windows_images_wanted(const vk_t *vk,
    return wanted;
 }
 
+/* View @i's own chain in @set becomes pending chain @p, if found, once
+ * the one it replaces is retired */
+static void vulkan_views_own_adopt(vk_t *vk, video_views_chains_t *set,
+      unsigned i, unsigned p)
+{
+   struct vk_own_pending *pend;
+   unsigned bit = 1u << i;
+   if (     p >= vk->views.own_pending_count
+         || (set->own[i] && !vulkan_views_own_retire(vk, set, i)))
+      return;
+   pend             = &vk->views.own_pending[p];
+   set->own[i]      = pend->chain;
+   set->own_slot[i] = (uint8_t)pend->slot;
+   set->own_gen[i]  = pend->gen;
+   set->own_nearest = pend->nearest
+      ? set->own_nearest | bit : set->own_nearest & ~bit;
+   *pend            = vk->views.own_pending[--vk->views.own_pending_count];
+}
+
+/* Image screen @s's chain in @set likewise */
+static void vulkan_views_image_adopt(vk_t *vk, video_views_chains_t *set,
+      unsigned s, unsigned p)
+{
+   struct vk_own_pending *pend;
+   unsigned bit = 1u << s;
+   if (     p >= vk->views.own_pending_count
+         || (set->image[s] && !vulkan_views_image_retire(vk, set, s)))
+      return;
+   pend               = &vk->views.own_pending[p];
+   set->image[s]      = pend->chain;
+   set->image_slot[s] = (uint8_t)pend->slot;
+   set->image_gen[s]  = pend->gen;
+   set->image_nearest = pend->nearest
+      ? set->image_nearest | bit : set->image_nearest & ~bit;
+   *pend              = vk->views.own_pending[--vk->views.own_pending_count];
+}
+
 /* Before the frame's picks: each @placed view, and each image screen
  * @images_placed, wanting an own chain takes one built for it, and
  * own_failed and image_stock follow the report */
@@ -8011,17 +8048,7 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
          continue;
       p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false,
             false, 0);
-      if (     p < vk->views.own_pending_count
-            && (!set->own[i] || vulkan_views_own_retire(vk, set, i)))
-      {
-         set->own[i]      = vk->views.own_pending[p].chain;
-         set->own_slot[i] = (uint8_t)slot;
-         set->own_gen[i]  = gen;
-         set->own_nearest = nearest
-            ? set->own_nearest | bit : set->own_nearest & ~bit;
-         vk->views.own_pending[p] =
-            vk->views.own_pending[--vk->views.own_pending_count];
-      }
+      vulkan_views_own_adopt(vk, set, i, p);
    }
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
@@ -8043,17 +8070,7 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
          continue;
       p = vulkan_views_own_pending_find(vk, slot, gen, nearest, true,
             false, 0);
-      if (     p < vk->views.own_pending_count
-            && (!set->image[i] || vulkan_views_image_retire(vk, set, i)))
-      {
-         set->image[i]      = vk->views.own_pending[p].chain;
-         set->image_slot[i] = (uint8_t)slot;
-         set->image_gen[i]  = gen;
-         set->image_nearest = nearest
-            ? set->image_nearest | bit : set->image_nearest & ~bit;
-         vk->views.own_pending[p] =
-            vk->views.own_pending[--vk->views.own_pending_count];
-      }
+      vulkan_views_image_adopt(vk, set, i, p);
    }
 }
 
@@ -8135,17 +8152,7 @@ static void vulkan_xr_own_take(vk_t *vk, const video_views_map_t *map)
          continue;
       p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false,
             true, 0);
-      if (     p < vk->views.own_pending_count
-            && (!set->own[i] || vulkan_views_own_retire(vk, set, i)))
-      {
-         set->own[i]      = vk->views.own_pending[p].chain;
-         set->own_slot[i] = (uint8_t)slot;
-         set->own_gen[i]  = gen;
-         set->own_nearest = nearest
-            ? set->own_nearest | bit : set->own_nearest & ~bit;
-         vk->views.own_pending[p] =
-            vk->views.own_pending[--vk->views.own_pending_count];
-      }
+      vulkan_views_own_adopt(vk, set, i, p);
    }
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
@@ -8158,17 +8165,7 @@ static void vulkan_xr_own_take(vk_t *vk, const video_views_map_t *map)
          continue;
       p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false,
             true, 0);
-      if (     p < vk->views.own_pending_count
-            && (!set->image[i] || vulkan_views_image_retire(vk, set, i)))
-      {
-         set->image[i]      = vk->views.own_pending[p].chain;
-         set->image_slot[i] = (uint8_t)slot;
-         set->image_gen[i]  = gen;
-         set->image_nearest = nearest
-            ? set->image_nearest | bit : set->image_nearest & ~bit;
-         vk->views.own_pending[p] =
-            vk->views.own_pending[--vk->views.own_pending_count];
-      }
+      vulkan_views_image_adopt(vk, set, i, p);
    }
 }
 
@@ -12985,6 +12982,24 @@ static unsigned vulkan_views_imaged(const video_views_layout_t *layout,
    return imaged;
 }
 
+/* @fc reads image screen picture @image_tex whole, its offscreen passes
+ * sized for @vp */
+static void vulkan_views_image_passes(vk_t *vk, vulkan_filter_chain_t *fc,
+      uintptr_t image_tex, const VkViewport *vp)
+{
+   struct vulkan_filter_chain_texture input;
+   const struct vk_texture *tex = (const struct vk_texture*)image_tex;
+   input.image       = tex->image;
+   input.view        = tex->view;
+   input.layout      = tex->layout;
+   input.dims        = tex->dims;
+   input.padded_dims = 0;
+   input.origin      = 0;
+   input.format      = tex->format;
+   vulkan_filter_chain_set_input_texture(fc, &input);
+   vulkan_filter_chain_build_offscreen_passes(fc, vk->cmd, vp);
+}
+
 /* The chains of the image screens in @imaged read their pictures whole,
  * their offscreen passes sized for @rects */
 static void vulkan_views_image_offscreen(vk_t *vk,
@@ -12995,21 +13010,10 @@ static void vulkan_views_image_offscreen(vk_t *vk,
    for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
    {
       VkViewport vp;
-      struct vulkan_filter_chain_texture input;
-      const struct vk_texture *tex;
       if (!(imaged & (1u << s)))
          continue;
-      tex               = (const struct vk_texture*)map->image_tex[s];
-      input.image       = tex->image;
-      input.view        = tex->view;
-      input.layout      = tex->layout;
-      input.dims        = tex->dims;
-      input.padded_dims = 0;
-      input.origin      = 0;
-      input.format      = tex->format;
-      vulkan_filter_chain_set_input_texture(chains[s], &input);
       vulkan_views_vp(&rects[s], &vp);
-      vulkan_filter_chain_build_offscreen_passes(chains[s], vk->cmd, &vp);
+      vulkan_views_image_passes(vk, chains[s], map->image_tex[s], &vp);
    }
    vk->views.image_drawn = 0;
 }
@@ -15964,24 +15968,6 @@ static bool vulkan_xr_inset(const vk_t *vk, unsigned s, unsigned l,
    return true;
 }
 
-/* @fc reads image screen picture @image_tex whole, its offscreen passes
- * sized for @vp */
-static void vulkan_xr_image_passes(vk_t *vk, vulkan_filter_chain_t *fc,
-      uintptr_t image_tex, const VkViewport *vp)
-{
-   struct vulkan_filter_chain_texture input;
-   const struct vk_texture *tex = (const struct vk_texture*)image_tex;
-   input.image       = tex->image;
-   input.view        = tex->view;
-   input.layout      = tex->layout;
-   input.dims        = tex->dims;
-   input.padded_dims = 0;
-   input.origin      = 0;
-   input.format      = tex->format;
-   vulkan_filter_chain_set_input_texture(fc, &input);
-   vulkan_filter_chain_build_offscreen_passes(fc, vk->cmd, vp);
-}
-
 /* Slot s's layers, each through its view's headset chain or the whole
  * frame's, straight into the runtime's acquired images; a blank
  * screen's are only cleared, an image screen's drawn from its picture.
@@ -16045,7 +16031,7 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
          vulkan_filter_chain_build_offscreen_passes(chain, vk->cmd, &vp);
       /* A picture's chain runs each time it is drawn */
       if (image_chain && !l)
-         vulkan_xr_image_passes(vk, image_chain, plan->image_tex, &vp);
+         vulkan_views_image_passes(vk, image_chain, plan->image_tex, &vp);
       /* A view in both layers runs its passes once. */
       for (i = 0; i < set->num_insets; i++)
       {
@@ -16058,7 +16044,7 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
             continue;
          vulkan_views_vp(&cut, &ivp);
          if (in->image)
-            vulkan_xr_image_passes(vk, ic, in->image_tex, &ivp);
+            vulkan_views_image_passes(vk, ic, in->image_tex, &ivp);
          else
             vulkan_filter_chain_build_offscreen_passes(ic, vk->cmd, &ivp);
       }
