@@ -1275,6 +1275,52 @@ static void lane_hdr_outcome_cleared(void)
    hdr_lane_end();
 }
 
+static void hdr_outcome_text_is(unsigned word, unsigned ask, bool held,
+      const char *want)
+{
+   char s[128];
+   size_t _len;
+   strlcpy(s, "unset", sizeof(s));
+   _len = menu_setting_video_hdr_outcome(word, ask, held, s, sizeof(s));
+   CHECK(string_is_equal(s, want) && _len == strlen(want),
+         "word %#x, ask %u%s: got \"%s\" (%u), want \"%s\"",
+         word, ask, held ? ", held" : "", s, (unsigned)_len, want);
+}
+
+#define T(made, asked, h10, sc, why) video_hdr_outcome_table(made, \
+      asked, h10, sc, VIDEO_HDR_REASON_ ## why)
+
+/* A display row's value: the mode made, and why when it is not the
+ * one asked */
+static void lane_hdr_outcome_text(void)
+{
+   hdr_outcome_text_is(T(2, 1, 2, 2, NONE), 1, false,
+         "scRGB (HDR10 not available)");
+   hdr_outcome_text_is(T(0, 1, 1, 2, DISPLAY_SDR), 1, false,
+         "SDR (display not in HDR)");
+   hdr_outcome_text_is(T(0, 2, 1, 2, NOT_SUPPORTED), 2, false,
+         "SDR (not supported)");
+   hdr_outcome_text_is(T(1, 2, 1, 1, NONE), 2, false,
+         "HDR10 (scRGB not available)");
+   hdr_outcome_text_is(T(1, 1, 1, 2, NONE), 1, false, "HDR10");
+   hdr_outcome_text_is(T(0, 0, 1, 2, NONE), 0, false, "SDR");
+   /* Served without a rebuild */
+   hdr_outcome_text_is(T(2, 1, 2, 2, NONE), 2, false, "scRGB");
+   /* Content holds the mode */
+   hdr_outcome_text_is(T(1, 1, 1, 2, NONE), 0, true,
+         "HDR10 (kept for the game's HDR)");
+   hdr_outcome_text_is(T(1, 1, 1, 2, NONE), 1, true, "HDR10");
+   hdr_outcome_text_is(T(2, 1, 2, 2, NONE), 2, true, "scRGB");
+   hdr_outcome_text_is(T(1, 2, 1, 1, NONE), 1, true, "HDR10");
+   /* A restart pending: what runs, with the reason it was built with */
+   hdr_outcome_text_is(T(1, 1, 1, 2, NONE), 0, false, "HDR10");
+   hdr_outcome_text_is(T(2, 1, 2, 2, NONE), 0, false,
+         "scRGB (HDR10 not available)");
+   hdr_outcome_text_is(0, 1, false, "");
+}
+
+#undef T
+
 static void lane_input_restart_scope(void)
 {
    rarch_setting_t *s = menu_setting_find_enum(
@@ -2051,6 +2097,7 @@ int main(int argc, char *argv[])
    lane_hdr_no_hdr_path();
    lane_hdr_mode_kept();
    lane_hdr_outcome_cleared();
+   lane_hdr_outcome_text();
    lane_input_restart_scope();
    lane_font_fallback();
    lane_minimum_audio_latency();

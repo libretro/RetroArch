@@ -133,6 +133,12 @@ void menu_setting_free(rarch_setting_t *setting);
  * name of the keyboard listed there. */
 size_t menu_setting_keyboard_index_name(unsigned idx, char *s, size_t len);
 
+/* What an output with outcome @word shows for the resolved @ask (0 Off,
+ * 1 HDR10, 2 scRGB), @held when content holds the main window's mode;
+ * "" for 0. Any thread. */
+size_t menu_setting_video_hdr_outcome(unsigned word, unsigned ask,
+      bool held, char *s, size_t len);
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* Rebuilds the display rows' values: Auto, then each listed display's
  * key. App thread; the list is built from it. */
