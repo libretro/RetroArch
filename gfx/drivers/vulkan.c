@@ -13418,7 +13418,7 @@ static int vulkan_window_output(vk_t *vk, struct vk_window *win,
       memset(out, 0, sizeof(*out));
 #ifdef VULKAN_HDR_SWAPCHAIN
    /* For the swapchains it makes in HDR10 from now on */
-   out->set_hdr_metadata = vulkan_hdr_metadata_entry(
+   out->set_hdr_metadata = vulkan_hdr_metadata_device_entry(
          VULKAN_CTX_DATA_FROM_CONTEXT(vk->context));
    out->peak_nits        = (video_info->hdr_use_display_peak
             && win->native.peak_nits > 0.0f)
