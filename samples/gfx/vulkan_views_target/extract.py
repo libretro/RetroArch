@@ -36,7 +36,8 @@ parts = [function(driver, name) for name in
           'vulkan_views_hdr_semantics', 'vulkan_views_target_make',
           'vulkan_views_target_pass', 'vulkan_views_target_premult',
           'vulkan_views_target_stock',
-          'vulkan_views_targets_free', 'vulkan_window_encodes',
+          'vulkan_views_targets_free', 'vulkan_views_own_moved',
+          'vulkan_window_encodes',
           'vulkan_window_output_stale')]
 for name in ('VV_FN', 'VV_DRV', 'VV_CHAIN', 'VV_PER_SCREEN',
              'VV_CREATE_STOCK', 'VV_RETIRE_CHAIN', 'VV_SYNC_PARAMS',

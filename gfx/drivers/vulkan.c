@@ -10153,6 +10153,8 @@ typedef struct vulkan_deferred_state
    vulkan_filter_chain_t *old_chain;
    enum glslang_filter_chain_filter filter;
    retro_atomic_int_t     failed;   /* a pass failed: the load ends */
+   /* a screen load's, as begun */
+   struct vulkan_filter_chain_swapchain_info target;
 } vulkan_deferred_state_t;
 
 struct vulkan_build_task
@@ -10220,7 +10222,8 @@ static void vulkan_deferred_build(shader_load_deferred_t *deferred,
  * oldest view waiting for one does */
 static vulkan_filter_chain_t *vulkan_views_own_create(vk_t *vk,
       shader_load_deferred_t *deferred,
-      enum glslang_filter_chain_filter *filter)
+      enum glslang_filter_chain_filter *filter,
+      struct vulkan_filter_chain_swapchain_info *target)
 {
    struct vulkan_filter_chain_create_info info;
    unsigned bit = 1u << deferred->screen_slot;
@@ -10233,8 +10236,21 @@ static vulkan_filter_chain_t *vulkan_views_own_create(vk_t *vk,
    vulkan_views_chain_info(vk, &info);
    info.frame_rect = true;
    vulkan_views_chain_target(vk, &info.swapchain, false);
+   *target         = info.swapchain;
    return vulkan_filter_chain_create_deferred_lent(&info, deferred->lent,
          *filter, &deferred->total_passes);
+}
+
+/* Whether @made, the target a screen load's chain was begun for, is not
+ * the stock target now: a new swapchain came during the load */
+static bool vulkan_views_own_moved(vk_t *vk,
+      const struct vulkan_filter_chain_swapchain_info *made)
+{
+   struct vulkan_filter_chain_swapchain_info now;
+   vulkan_views_chain_target(vk, &now, false);
+   return now.render_pass != made->render_pass
+       || now.format      != made->format
+       || vk->context->num_swapchain_images != made->num_indices;
 }
 
 /* Screen load @deferred's last step: its chain waits for the views
@@ -10245,6 +10261,14 @@ static void vulkan_views_own_finalize(vk_t *vk,
    struct video_screen_shaders_report *report = vk->views.own_report;
    unsigned slot = deferred->screen_slot;
    int gen       = deferred->screen_gen;
+   /* Unanswered, the views want it again */
+   if (     !retro_atomic_load_acquire_int(&ds->failed)
+         && vulkan_views_own_moved(vk, &ds->target))
+   {
+      vulkan_filter_chain_free_retired(ds->new_chain);
+      deferred->state = SHADER_LOAD_DONE;
+      return;
+   }
    if (     retro_atomic_load_acquire_int(&ds->failed)
          || vk->views.own_pending_count >= VK_OWN_PENDING
          || !vulkan_filter_chain_finalize(ds->new_chain))
@@ -10298,7 +10322,8 @@ static bool vulkan_shader_load_begin(void *data,
    retro_atomic_int_init(&ds->failed, 0);
 
    if (deferred->lent)
-      ds->new_chain = vulkan_views_own_create(vk, deferred, &ds->filter);
+      ds->new_chain = vulkan_views_own_create(vk, deferred, &ds->filter,
+            &ds->target);
    else
    {
       ds->old_chain = vk->filter_chain;
