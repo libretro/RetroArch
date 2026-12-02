@@ -4500,6 +4500,7 @@ bool video_driver_set_views(struct retro_video_views *views)
    if (memcmp(&map, &video_st->views, sizeof(map)))
    {
       video_st->views = map;
+      video_st->views_gen++;
       RARCH_LOG("[Video] View map: %u views, %u screens.\n",
             map.num_views, map.num_screens);
    }
@@ -4539,9 +4540,13 @@ void video_driver_clear_views(void)
    memset(&video_st->views_core,   0, sizeof(video_st->views_core));
    memset(&video_st->views_frame,  0, sizeof(video_st->views_frame));
    memset(&video_st->views_layout, 0, sizeof(video_st->views_layout));
-   video_st->views_frame_dims = 0;
-   video_st->views_presented  = false;
-   video_st->views_fallback   = false;
+   video_st->views_frame_dims   = 0;
+   video_st->views_gen++;
+   video_st->views_snap_valid   = false;
+   video_st->views_split_valid  = false;
+   video_st->views_layout_valid = false;
+   video_st->views_presented    = false;
+   video_st->views_fallback     = false;
    video_st->headset_view     = VIDEO_HEADSET_VIEW_IMMERSIVE;
 #ifdef HAVE_VIDEO_WINDOWS
    /* The next content starts with no closes */
@@ -4850,28 +4855,90 @@ static void video_driver_views_params(settings_t *settings,
 }
 
 /* @custom_vp: the custom viewport, in the window's pixels, applies to
- * a one-screen map laid out in the window. */
+ * a one-screen map laid out in the window; @params->custom_vp then
+ * points at @custom. */
+static void video_driver_views_layout_params(settings_t *settings,
+      const video_views_map_t *map, unsigned dims, unsigned stereo_mode,
+      bool custom_vp, unsigned exclude, video_views_rect_t *custom,
+      video_views_layout_params_t *params)
+{
+   video_driver_views_params(settings, params);
+   params->map             = map;
+   params->dims            = dims;
+   params->stereo_mode     = stereo_mode;
+   params->exclude_screens = exclude;
+   if (settings->uints.video_aspect_ratio_idx == ASPECT_RATIO_CUSTOM)
+   {
+      custom->pos  = settings->video_vp_custom.pos;
+      custom->dims = settings->video_vp_custom.dims;
+      if (custom_vp && VIDEO_SCALE_W(custom->dims) && VIDEO_SCALE_H(custom->dims))
+         params->custom_vp = custom;
+   }
+}
+
 static void video_driver_views_layout(settings_t *settings,
       const video_views_map_t *map, unsigned dims, unsigned stereo_mode,
       bool custom_vp, unsigned exclude, video_views_layout_t *out)
 {
    video_views_layout_params_t params;
    video_views_rect_t custom;
-
-   video_driver_views_params(settings, &params);
-   params.map             = map;
-   params.dims            = dims;
-   params.stereo_mode     = stereo_mode;
-   params.exclude_screens = exclude;
-   if (settings->uints.video_aspect_ratio_idx == ASPECT_RATIO_CUSTOM)
-   {
-      custom.pos  = settings->video_vp_custom.pos;
-      custom.dims = settings->video_vp_custom.dims;
-      if (custom_vp && VIDEO_SCALE_W(custom.dims) && VIDEO_SCALE_H(custom.dims))
-         params.custom_vp = &custom;
-   }
-
+   video_driver_views_layout_params(settings, map, dims, stereo_mode,
+         custom_vp, exclude, &custom, &params);
    video_views_layout(&params, out);
+}
+
+/* Whether @a and @b lay out the same: the custom viewport by value. */
+static bool video_driver_views_params_same(
+      const video_views_layout_params_t *a,
+      const video_views_layout_params_t *b)
+{
+   if (     a->map             != b->map
+         || a->single_aspect   != b->single_aspect
+         || a->stretch         != b->stretch
+         || a->dims            != b->dims
+         || a->stereo_mode     != b->stereo_mode
+         || a->screen_layout   != b->screen_layout
+         || a->exclude_screens != b->exclude_screens
+         || a->rotation        != b->rotation
+         || a->swap_eyes       != b->swap_eyes
+         || a->scale_integer   != b->scale_integer)
+      return false;
+   if (!a->custom_vp || !b->custom_vp)
+      return a->custom_vp == b->custom_vp;
+   return     a->custom_vp->pos  == b->custom_vp->pos
+           && a->custom_vp->dims == b->custom_vp->dims;
+}
+
+/* App thread: the frame's layout of views_core into @out. Laid out
+ * again only when its parameters or views_core changed since
+ * views_layout was, which then takes the new one. */
+static VIDEO_NOINLINE void video_driver_views_layout_frame(
+      video_driver_state_t *video_st, settings_t *settings,
+      unsigned dims, unsigned stereo_mode, unsigned exclude,
+      video_views_layout_t *out)
+{
+   video_views_layout_params_t params;
+   video_views_rect_t custom;
+   video_driver_views_layout_params(settings, &video_st->views_core, dims,
+         stereo_mode, true, exclude, &custom, &params);
+   if (     video_st->views_layout_valid
+         && video_st->views_layout_gen == video_st->views_core_gen
+         && video_driver_views_params_same(&params,
+            &video_st->views_layout_key))
+   {
+      *out = video_st->views_layout;
+      return;
+   }
+   video_views_layout(&params, out);
+   video_st->views_layout     = *out;
+   video_st->views_layout_key = params;
+   if (params.custom_vp)
+   {
+      video_st->views_layout_custom        = custom;
+      video_st->views_layout_key.custom_vp = &video_st->views_layout_custom;
+   }
+   video_st->views_layout_gen   = video_st->views_core_gen;
+   video_st->views_layout_valid = true;
 }
 
 void video_driver_views_layout_flat(const video_views_map_t *map,
@@ -5465,7 +5532,8 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
 
 /* For a core without a map: the one Split Frame Into Screens cuts its
  * frames into, empty when the setting is Off or the frame too small.
- * Worked out again for a @fresh frame of @core_dims, else kept. */
+ * Worked out again for a @fresh frame whose @core_dims, settings or
+ * pixel aspect differ from the last, else kept. */
 static VIDEO_NOINLINE const video_views_map_t *video_driver_views_split(
       video_driver_state_t *video_st, const settings_t *settings,
       unsigned core_dims, bool fresh)
@@ -5477,10 +5545,22 @@ static VIDEO_NOINLINE const video_views_map_t *video_driver_views_split(
    if (g->aspect_ratio > 0.0f && g->base_width && g->base_height)
       pixel_aspect = g->aspect_ratio * (float)g->base_height
          / (float)g->base_width;
+   if (     video_st->views_split_valid
+         && video_st->views_split_mode   == settings->uints.video_split_screens
+         && video_st->views_split_gap    == settings->uints.video_split_gap
+         && video_st->views_split_core   == core_dims
+         && video_st->views_split_aspect == pixel_aspect)
+      return &video_st->views_split;
    /* Empties it when Off, or the frame leaves no screen */
    video_views_split(settings->uints.video_split_screens,
          settings->uints.video_split_gap, core_dims, pixel_aspect,
          &video_st->views_split);
+   video_st->views_split_mode   = settings->uints.video_split_screens;
+   video_st->views_split_gap    = settings->uints.video_split_gap;
+   video_st->views_split_core   = core_dims;
+   video_st->views_split_aspect = pixel_aspect;
+   video_st->views_split_valid  = true;
+   video_st->views_gen++;
    return &video_st->views_split;
 }
 
@@ -5518,19 +5598,32 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
       video_context_driver_get_flags(&flags);
    allowed     = map->num_views
       && BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
-   memset(&video_info->views,        0, sizeof(video_info->views));
-   memset(&video_info->views_layout, 0, sizeof(video_info->views_layout));
    video_info->windows = NULL;
    presented   = allowed && video_st->views_presented;
+   /* Snapshotted again only when the map or a size changed */
    if (allowed && data && render_frame && !redraw)
    {
-      presented = video_views_snapshot(map,
-            core_dims, dims, &video_st->views_frame);
-      if (presented)
+      if (     !video_st->views_snap_valid
+            || video_st->views_snap_map  != map
+            || video_st->views_snap_gen  != video_st->views_gen
+            || video_st->views_snap_core != core_dims
+            || video_st->views_snap_dims != dims)
       {
-         video_st->views_core       = *map;
-         video_st->views_frame_dims = core_dims;
+         video_st->views_snap_ok    = video_views_snapshot(map,
+               core_dims, dims, &video_st->views_frame);
+         if (video_st->views_snap_ok)
+         {
+            video_st->views_core       = *map;
+            video_st->views_frame_dims = core_dims;
+            video_st->views_core_gen++;
+         }
+         video_st->views_snap_map   = map;
+         video_st->views_snap_gen   = video_st->views_gen;
+         video_st->views_snap_core  = core_dims;
+         video_st->views_snap_dims  = dims;
+         video_st->views_snap_valid = true;
       }
+      presented = video_st->views_snap_ok;
    }
 #ifdef HAVE_VIDEO_WINDOWS
    /* With or without views: it also places the menu and decides the
@@ -5545,6 +5638,15 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
 #endif
    if (presented)
    {
+      /* Without the screens that have windows of their own, but for
+       * those shown in both (Both) */
+      unsigned stereo  = BIT32_GET(flags.flags,
+            GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES)
+         ? VIDEO_STEREO_MODE_2D : settings->uints.video_stereo_mode;
+      unsigned exclude = video_info->windows
+         ? ((video_info->windows->plan.separate_mask
+               & ~video_info->windows->plan.main_mask)
+            | video_info->windows->plan.hidden_mask) : 0;
       /* Laid out from the core's own map: a CPU filter's scaling must
        * not change a view's shape. The indices match the scaled map. */
       video_info->views = video_st->views_frame;
@@ -5554,22 +5656,23 @@ static void video_driver_views_frame(video_driver_state_t *video_st,
             && (video_driver_xr_headset() & VIDEO_XR_HEADSET_TRACKING))
          video_views_eye_pair(&video_info->views, video_info->headset_eye);
 #endif
-      /* Without the screens that have windows of their own, but for
-       * those shown in both (Both) */
-      video_driver_views_layout(settings, &video_st->views_core,
-            video_info->dims,
-            BIT32_GET(flags.flags, GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES)
-            ? VIDEO_STEREO_MODE_2D : settings->uints.video_stereo_mode,
-            true, video_info->windows
-            ? ((video_info->windows->plan.separate_mask
-                  & ~video_info->windows->plan.main_mask)
-               | video_info->windows->plan.hidden_mask) : 0,
-            &video_info->views_layout);
-      if (!redraw)
-         video_st->views_layout = video_info->views_layout;
+      /* A redraw leaves views_layout as the app thread last wrote it */
+      if (redraw)
+         video_driver_views_layout(settings, &video_st->views_core,
+               video_info->dims, stereo, true, exclude,
+               &video_info->views_layout);
+      else
+         video_driver_views_layout_frame(video_st, settings,
+               video_info->dims, stereo, exclude,
+               &video_info->views_layout);
       /* The menu was laid out whole for this frame. */
       if (video_st->views_fallback)
          video_info->views_layout.ui_per_eye = false;
+   }
+   else
+   {
+      memset(&video_info->views,        0, sizeof(video_info->views));
+      memset(&video_info->views_layout, 0, sizeof(video_info->views_layout));
    }
    if (redraw)
       return;
