@@ -19119,7 +19119,7 @@ static bool menu_displaylist_ctl_internal(
                      count++;
 #endif
 
-#if defined(HAVE_LIBNX) && !defined(__SWITCH2__)
+#if defined(HAVE_LIBNX)
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(
                      info->list,
                      MENU_ENUM_LABEL_SWITCH_CPU_PROFILE,

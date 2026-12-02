@@ -478,6 +478,7 @@ struct rarch_state
 /* Forward declarations */
 #ifdef HAVE_LIBNX
 void libnx_apply_overclock(void);
+void libnx_log_boot_clocks(void);
 #endif
 
 static struct rarch_state rarch_st;
@@ -10274,6 +10275,9 @@ bool retroarch_main_init_core(int argc, char *argv[],
             "===========================================================\n");
          RARCH_LOG_OUTPUT("%s", str_output);
       }
+#ifdef HAVE_LIBNX
+      libnx_log_boot_clocks();
+#endif
    }
 
 #if defined(DEBUG) && defined(HAVE_DRMINGW)

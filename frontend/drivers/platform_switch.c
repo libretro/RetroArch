@@ -82,6 +82,8 @@ char *SWITCH_CPU_PROFILES[] = {
     "Powersaving Mode 3",
     NULL
 };
+
+// Used by Switch 1, but they are determined at runtime for Switch 2
 char *SWITCH_CPU_SPEEDS[] = {
     "1785 MHz",
     "1581 MHz",
@@ -106,6 +108,159 @@ unsigned SWITCH_CPU_SPEEDS_VALUES[] = {
 static bool psmInitialized  = false;
 
 static AppletHookCookie applet_hook_cookie;
+
+#ifdef __SWITCH2__
+#define SWITCH2_MIN_CPU_HZ   599950000
+#define SWITCH2_MAX_RATES    128
+#define SWITCH2_PROFILES     7
+#define SWITCH2_STOCK_PROFILE 3
+
+static char switch2_speed_names[SWITCH2_PROFILES][16];
+static u32 switch2_boot_cpu_hz    = 0;
+static u32 switch2_boot_gpu_hz    = 0;
+static u32 switch2_boot_emc_hz    = 0;
+static u32 switch2_applied_cpu_hz = 0;
+static u32 switch2_cpu_min_hz     = 0;
+static u32 switch2_cpu_max_hz     = 0;
+static s32 switch2_cpu_rate_count = 0;
+static bool switch2_cpu_is_range  = false;
+
+static bool switch2_get_rate(PcvModuleId module, u32 *hz)
+{
+   bool ok;
+   ClkrstSession session = {0};
+
+   if (R_FAILED(clkrstOpenSession(&session, module, 3)))
+      return false;
+   ok = R_SUCCEEDED(clkrstGetClockRate(&session, hz));
+   clkrstCloseSession(&session);
+   return ok;
+}
+
+static u32 switch2_snap_rate(const u32 *rates, s32 count, u32 hz)
+{
+   s32 i;
+   u32 best = rates[0];
+
+   for (i = 1; i < count; i++)
+   {
+      u32 d_new = rates[i] > hz ? rates[i] - hz : hz - rates[i];
+      u32 d_old = best     > hz ? best     - hz : hz - best;
+      if (d_new < d_old)
+         best = rates[i];
+   }
+   return best;
+}
+
+/* Profile 3 (stock) is the boot rate; 0-2 climb to the maximum
+ * and 4-6 fall to the minimum the clkrst service reports. */
+static void switch2_build_cpu_profiles(void)
+{
+   u32 rates[SWITCH2_MAX_RATES];
+   s32 count                    = 0;
+   s32 i;
+   u32 min_hz, max_hz, boot_hz;
+   PcvClockRatesListType type   = PcvClockRatesListType_Invalid;
+   ClkrstSession session        = {0};
+   bool is_range;
+   Result rc;
+
+   for (i = 0; i < SWITCH2_PROFILES; i++)
+   {
+      SWITCH_CPU_SPEEDS_VALUES[i] = 0;
+      strlcpy(switch2_speed_names[i], "N/A", sizeof(switch2_speed_names[i]));
+      SWITCH_CPU_SPEEDS[i]        = switch2_speed_names[i];
+   }
+
+   if (R_FAILED(clkrstOpenSession(&session, PcvModuleId_CpuBus, 3)))
+   {
+      RARCH_WARN("[Switch 2] Could not open CPU clock session\n");
+      return;
+   }
+   rc = clkrstGetPossibleClockRates(&session, rates,
+         SWITCH2_MAX_RATES, &type, &count);
+   clkrstCloseSession(&session);
+
+   if (R_FAILED(rc) || count <= 0 || !switch2_boot_cpu_hz)
+   {
+      RARCH_WARN("[Switch 2] Could not query CPU clock rates: 0x%08X\n", rc);
+      return;
+   }
+
+   if (count > SWITCH2_MAX_RATES)
+      count = SWITCH2_MAX_RATES;
+
+   is_range = (type == PcvClockRatesListType_Range && count == 2
+         && rates[1] > rates[0]);
+   min_hz   = rates[0];
+   max_hz   = rates[0];
+   for (i = 1; i < count; i++)
+   {
+      if (rates[i] < min_hz)
+         min_hz = rates[i];
+      if (rates[i] > max_hz)
+         max_hz = rates[i];
+   }
+
+   switch2_cpu_min_hz     = min_hz;
+   switch2_cpu_max_hz     = max_hz;
+   switch2_cpu_rate_count = count;
+   switch2_cpu_is_range   = is_range;
+
+   if (min_hz < SWITCH2_MIN_CPU_HZ && max_hz > SWITCH2_MIN_CPU_HZ)
+      min_hz = SWITCH2_MIN_CPU_HZ;
+
+   boot_hz = switch2_boot_cpu_hz;
+   if (boot_hz < min_hz)
+      boot_hz = min_hz;
+   if (boot_hz > max_hz)
+      boot_hz = max_hz;
+
+   for (i = 0; i < SWITCH2_PROFILES; i++)
+   {
+      u32 hz;
+      int step = i - SWITCH2_STOCK_PROFILE;
+
+      if (step < 0)
+         hz = boot_hz + (u32)(((u64)(max_hz - boot_hz) * (u64)(-step)) / 3);
+      else
+         hz = boot_hz - (u32)(((u64)(boot_hz - min_hz) * (u64)step) / 3);
+
+      if (!is_range && step != 0)
+         hz = switch2_snap_rate(rates, count, hz);
+
+      SWITCH_CPU_SPEEDS_VALUES[i] = hz;
+      snprintf(switch2_speed_names[i], sizeof(switch2_speed_names[i]),
+            "%u MHz", hz / 1000000);
+   }
+}
+
+static void switch2_set_cpu_clock(u32 hz, bool force)
+{
+   ClkrstSession session = {0};
+
+   if (!hz || (!force && hz == switch2_applied_cpu_hz))
+      return;
+
+   if (R_FAILED(clkrstOpenSession(&session, PcvModuleId_CpuBus, 3)))
+   {
+      RARCH_WARN("[Switch 2] Could not open CPU clock session\n");
+      return;
+   }
+   if (R_SUCCEEDED(clkrstSetClockRate(&session, hz)))
+   {
+      u32 now = 0;
+      if (hz != switch2_applied_cpu_hz)
+         RARCH_LOG("[Switch 2] CPU clock set to %u Hz\n", hz);
+      switch2_applied_cpu_hz = hz;
+      if (R_SUCCEEDED(clkrstGetClockRate(&session, &now)) && now != hz)
+         RARCH_WARN("[Switch 2] CPU clock reads back %u Hz\n", now);
+   }
+   else
+      RARCH_WARN("[Switch 2] Failed to set CPU clock to %u Hz\n", hz);
+   clkrstCloseSession(&session);
+}
+#endif
 
 #ifdef NXLINK
 extern bool nxlink_connected;
@@ -171,10 +326,31 @@ bool switch_ctx_get_metrics(void *data,
    return false;
 }
 
+/* Called from the build info block: init runs before logging is up */
+void libnx_log_boot_clocks(void)
+{
+#ifdef __SWITCH2__
+   RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+         " Clocks at boot: CPU %u Hz, GPU %u Hz, memory %u Hz\n",
+         switch2_boot_cpu_hz, switch2_boot_gpu_hz, switch2_boot_emc_hz);
+   RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+         " CPU clock %s: %u - %u Hz (%d entries)\n",
+         switch2_cpu_is_range ? "range" : "discrete",
+         switch2_cpu_min_hz, switch2_cpu_max_hz, (int)switch2_cpu_rate_count);
+   if (switch2_applied_cpu_hz)
+      RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+            " CPU clock set to %u Hz\n", switch2_applied_cpu_hz);
+#endif
+}
+
 void libnx_apply_overclock(void)
 {
 #ifdef __SWITCH2__
-   return;
+   settings_t *settings     = config_get_ptr();
+   unsigned libnx_overclock = settings->uints.libnx_overclock;
+
+   if (libnx_overclock < SWITCH2_PROFILES)
+      switch2_set_cpu_clock(SWITCH_CPU_SPEEDS_VALUES[libnx_overclock], false);
 #else
    const size_t profiles_count = sizeof(SWITCH_CPU_PROFILES)
       / sizeof(SWITCH_CPU_PROFILES[1]) - 1;
@@ -237,6 +413,9 @@ static void on_applet_hook(AppletHookType hook, void *param)
 
          /* Performance mode */
       case AppletHookType_OnPerformanceMode:
+#ifdef __SWITCH2__
+         switch2_applied_cpu_hz = 0;
+#endif
          libnx_apply_overclock();
          break;
 
@@ -412,6 +591,8 @@ static void frontend_switch_deinit(void *data)
       clkrstOpenSession(&session, PcvModuleId_CpuBus, 3);
       clkrstSetClockRate(&session, 1020000000);
       clkrstCloseSession(&session);
+#else
+      switch2_set_cpu_clock(switch2_boot_cpu_hz, true);
 #endif
       clkrstExit();
    }
@@ -692,6 +873,13 @@ static void frontend_switch_init(void *data)
       pcvInitialize();
    else
       clkrstInitialize();
+
+#ifdef __SWITCH2__
+   switch2_get_rate(PcvModuleId_CpuBus, &switch2_boot_cpu_hz);
+   switch2_get_rate(PcvModuleId_GPU,    &switch2_boot_gpu_hz);
+   switch2_get_rate(PcvModuleId_EMC,    &switch2_boot_emc_hz);
+   switch2_build_cpu_profiles();
+#endif
 
    appletLockExit();
    appletHook(&applet_hook_cookie, on_applet_hook, NULL);
