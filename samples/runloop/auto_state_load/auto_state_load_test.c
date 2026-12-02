@@ -423,6 +423,11 @@ void event_save_records_session(const struct save_records_session *s)
 { (void)s; }
 bool core_info_get_current_core(core_info_t **core)
 { *core = NULL; return false; }
+bool core_info_get_list(core_info_list_t **core)
+{ *core = NULL; return false; }
+bool core_info_core_file_id_is_equal(const char *core_path_a,
+      const char *core_path_b)
+{ (void)core_path_a; (void)core_path_b; return false; }
 bool task_content_load_crc32(uint32_t *crc) { (void)crc; return false; }
 uint32_t file_archive_get_file_crc32_and_size(const char *path,
       uint64_t *size)
@@ -436,7 +441,87 @@ size_t content_lend_size(const struct content_lend *lend)
 void content_lend_return(struct content_lend *lend) { (void)lend; }
 bool task_push_save_crc(struct content_lend *lend, unsigned gen)
 { (void)lend; (void)gen; return false; }
+bool event_save_find_files(struct save_find_input *in)
+{ (void)in; return false; }
+void save_find_input_free(struct save_find_input *in)
+{
+   size_t i;
+   if (!in)
+      return;
+   for (i = 0; i < in->num_dirs; i++)
+   {
+      free(in->dirs[i].dir);
+      free(in->dirs[i].root);
+   }
+   for (i = 0; i < in->num_names; i++)
+      free(in->names[i].stem);
+   free(in->files);
+   free(in->dirs);
+   free(in->names);
+   for (i = 0; i < in->num_info; i++)
+      free(in->info[i]);
+   free(in->info);
+   free(in->save_root);
+   free(in->state_root);
+   free(in->subsystem_dir);
+   for (i = 0; i < in->num_listings; i++)
+      free(in->listings[i]);
+   free(in->listings);
+   free(in->listing_rows);
+   free(in->history);
+   free(in->content);
+   free(in->core);
+   free(in->info_dir);
+   free(in->player_tag);
+   free(in->system);
+   string_list_free(in->skip);
+   content_lend_return(in->lend);
+   free(in);
+}
+bool task_push_save_find(struct save_find_input *in)
+{ save_find_input_free(in); return false; }
+void save_find_clear(void) { }
+unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
+{ strlcpy(rest, stem, len); return 0; }
+bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
+      unsigned *disc, unsigned *of)
+{ (void)stem; (void)at; (void)end; (void)disc; (void)of; return false; }
+bool save_find_name_add(struct save_find_input *in, const char *stem,
+      bool base, bool offer_only)
+{ (void)in; (void)stem; (void)base; (void)offer_only; return false; }
+const struct save_find_platform *save_find_get_platform(void)
+{ return NULL; }
+void save_find_common_roots(const struct save_find_platform *p, bool states,
+      const struct string_list *skip, struct string_list *out)
+{ (void)p; (void)states; (void)skip; (void)out; }
 struct defaults g_defaults;
+struct string_list *save_backups_old_roots(bool states)
+{ (void)states; return NULL; }
+size_t playlist_size(playlist_t *playlist) { (void)playlist; return 0; }
+void playlist_get_index(playlist_t *playlist, size_t idx,
+      const struct playlist_entry **entry)
+{ (void)playlist; (void)idx; *entry = NULL; }
+bool core_info_find(const char *core_path, core_info_t **core_info)
+{ (void)core_path; (void)core_info; return false; }
+uint32_t retroarch_get_flags(void) { return 0; }
+bool save_find_dir_init(const struct save_find_input *in,
+      struct save_find_dir *d, const char *dir, const char *root,
+      unsigned row, bool states)
+{
+   (void)in; (void)d; (void)dir; (void)root; (void)row; (void)states;
+   return false;
+}
+bool save_find_history_entry(const struct playlist_entry *e,
+      const char *content, const char *core)
+{ (void)e; (void)content; (void)core; return false; }
+void save_find_info_add(struct save_find_input *in, const char *info_dir,
+      const char *core_path)
+{ (void)in; (void)info_dir; (void)core_path; }
+void save_find_listing_add(struct save_find_input *in, const char *dir,
+      unsigned row)
+{ (void)in; (void)dir; (void)row; }
+size_t save_backups_dir(char *s, size_t len, const char *path)
+{ (void)path; if (len) *s = '\0'; return 0; }
 
 /* A session of three, and a save dir configured elsewhere */
 #define T "console_save_paths_tmp"
@@ -1519,6 +1604,9 @@ static void load_held_by(uint8_t hold)
    hold_load = false;
    runloop_save_load_hold(hold);
    runloop_save_load_release(HOLD_STAND_IN);
+   /* Discovery starts with the load, not after the hold */
+   if (hold == SAVE_LOAD_HOLD_DISCOVERY)
+      runloop_state.save_find_due = false;
    runloop_content_slots_init(&runloop_state, &test_settings);
    CHECK_ROLLING(runloop_state.save_load_hold != 0);
 }
@@ -1609,11 +1697,12 @@ static void test_slots_after_hold(void)
    CHECK_ROLLING(has_file("test.state3") && state_files() == 7);
    test_settings.bools.replay_auto_index = false;
 
-   /* Only a sync adds states or replays: held by another bit, the state
-    * and replay scans list their folder once each; after a sync, again */
+   /* Discovery adds no state or replay: held by it, the state and
+    * replay scans list their folder once each; after a sync, again */
    for (i = 0; i < 2; i++)
    {
-      uint8_t hold = i == 0 ? (1 << 5) : SAVE_LOAD_HOLD_CLOUD_SYNC;
+      uint8_t hold = i == 0 ? SAVE_LOAD_HOLD_DISCOVERY
+                            : SAVE_LOAD_HOLD_CLOUD_SYNC;
       rolling_reset();
       runtime_present = false;
       test_settings.bools.replay_auto_index = true;

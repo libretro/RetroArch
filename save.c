@@ -47,6 +47,7 @@
 #include "msg_hash.h"
 #include "runloop.h"
 #include "save_backups.h"
+#include "save_find.h"
 #include "save_items.h"
 #include "verbosity.h"
 #include "gfx/video_driver.h"
@@ -786,6 +787,18 @@ static bool save_path_equal(const char *a, const char *b)
 #define SAVE_PATH_EQUAL(a, b) string_is_equal(a, b)
 #endif
 
+/* Case aside on every platform */
+#ifdef _WIN32
+#define SAVE_PATH_EQUAL_NONCASE(a, b) save_path_equal(a, b)
+#else
+#define SAVE_PATH_EQUAL_NONCASE(a, b) string_is_equal_noncase(a, b)
+#endif
+
+bool save_files_path_equal(const char *a, const char *b)
+{
+   return SAVE_PATH_EQUAL(a, b);
+}
+
 /* @f and @g, when their recovery files can go by one name */
 static void save_file_share_name(struct save_file *f, struct save_file *g)
 {
@@ -1112,8 +1125,7 @@ static void save_file_seq_made(struct save_file *f, unsigned r,
       (void)retro_atomic_cas_int(&f->first_bsl, 0, (int)seq);
 }
 
-/* All 0x00 or all 0xFF */
-static bool save_image_blank(const void *data, size_t len)
+bool save_image_blank(const void *data, size_t len)
 {
    size_t i;
    const unsigned char *p = (const unsigned char*)data;
@@ -10037,6 +10049,129 @@ static bool save_file_of_item(const struct save_file *f)
    return false;
 }
 
+/* @f for @path, when its name is @n and a suffix; its record file in
+ * @rec (PATH_MAX_LENGTH). False for another name: one the core gives,
+ * or another content's. */
+static bool save_files_find_set(struct save_find_file *f, const char *path,
+      const char *n, char *rec)
+{
+   const char *name = path_basename(path);
+   size_t _len      = strlen(n);
+   if (strncmp(name, n, _len) || name[_len] != '.')
+      return false;
+   f->mem_size = -1;
+   if (!(f->path = strdup(path)) || !(f->suffix = strdup(name + _len)))
+   {
+      free(f->path);
+      f->path = NULL;
+      return false;
+   }
+   if (save_backups_record_path(rec, PATH_MAX_LENGTH, path))
+      f->record = strdup(rec);
+   return true;
+}
+
+bool event_save_find_files(struct save_find_input *in)
+{
+   unsigned i;
+   char *name;
+   char *stem;
+   size_t k, n                 = 0;
+   char *rec                   = NULL;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   size_t room                 = (task_save_files ? task_save_files->size : 0)
+      + (set ? set->num_items : 0);
+
+   if (     !room || !in->num_names
+         || !(rec = (char*)malloc(3 * PATH_MAX_LENGTH))
+         || !(in->files = (struct save_find_file*)calloc(room,
+               sizeof(*in->files))))
+   {
+      free(rec);
+      return false;
+   }
+   /* N with its player's tag */
+   name = rec + PATH_MAX_LENGTH;
+   stem = rec + 2 * PATH_MAX_LENGTH;
+   strlcpy(name, in->names[0].stem, PATH_MAX_LENGTH);
+   strlcat(name, in->player_tag ? in->player_tag : "", PATH_MAX_LENGTH);
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
+   {
+      retro_ctx_memory_info_t mem;
+      struct save_find_file *f = &in->files[n];
+      unsigned type            = task_save_files->elems[i].attr.i;
+      /* The names are console 0's, and a core item's file is never the
+       * frontend's to write */
+      if (     RUNLOOP_MEMORY_CONSOLE(type)
+            || save_items_legacy_retired(type)
+            || save_items_core_written_live(task_save_files->elems[i].data))
+         continue;
+      mem.id   = type;
+      mem.data = NULL;
+      mem.size = 0;
+      core_get_memory(&mem);
+      /* A memory the core reports none of is not read at load; save
+       * RAM is looked for anyway, as a core may size it later */
+      if (!mem.size && type != RETRO_MEMORY_SAVE_RAM)
+         continue;
+      if (save_files_find_set(f, task_save_files->elems[i].data, name,
+               rec))
+         f->subsystem = in->subsystem_dir != NULL;
+      /* A subsystem session's other roms' are named after them */
+      else if (in->subsystem_dir)
+      {
+         strlcpy(stem, path_basename(task_save_files->elems[i].data),
+               PATH_MAX_LENGTH);
+         path_remove_extension(stem);
+         if (!save_files_find_set(f, task_save_files->elems[i].data, stem,
+                  rec))
+            continue;
+         f->subsystem = true;
+         f->other_rom = true;
+      }
+      else
+         continue;
+      f->rtc       = type == RETRO_MEMORY_RTC;
+      f->no_memory = !mem.size;
+      if (mem.size)
+         f->mem_size = (int64_t)mem.size;
+      if (mem.size && mem.data)
+      {
+         f->fresh_crc = encoding_crc32(0, (const uint8_t*)mem.data,
+               mem.size);
+         f->fresh     = true;
+      }
+      n++;
+   }
+   for (i = 0; set && i < set->num_items; i++)
+   {
+      size_t len;
+      uint32_t crc;
+      const save_item_t *it    = &set->items[i];
+      struct save_find_file *f = &in->files[n];
+      if (     !it->path || !save_items_frontend_owned(it)
+            || !save_files_find_set(f, it->path, name, rec))
+         continue;
+      n++;
+      if (save_item_crc(set, i, &len, &crc))
+      {
+         f->mem_size  = (int64_t)len;
+         f->fresh_crc = crc;
+         f->fresh     = true;
+      }
+      k = 0;
+      while (it->legacy && it->legacy[k])
+         k++;
+      if (k && (f->legacy = (char**)calloc(k, sizeof(char*))))
+         for (k = 0; it->legacy[k]; k++)
+            if ((f->legacy[f->num_legacy] = strdup(it->legacy[k])))
+               f->num_legacy++;
+   }
+   free(rec);
+   in->num_files = n;
+   return n > 0;
+}
+
 /* Slot @i's file at a load: true when it was read into its memory */
 static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
 {
@@ -10148,7 +10283,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
  * A registered save item's file, or a file inside a core folder it
  * names that its patterns select, is owned while the item is
  * registered, and after it leaves until its last image is written.
- * While loading is held, only the files a core writes itself are.
+ * While loading is held, only the files a core writes itself are;
+ * while discovery holds it, the session's save files are too, as it
+ * may copy into them.
  *
  * The comparison ignores case on every platform. A false positive
  * costs nothing beyond leaving a file alone for one more round, while
@@ -10167,16 +10304,26 @@ bool content_savefile_is_live(const char *path)
    if (string_is_empty(path))
       return false;
    /* Held (save_load_hold): nothing was loaded, nothing writes them
-    * but the core its own files. */
+    * but the core its own files, and discovery the session's. */
    if (runloop_state_get_ptr()->save_load_hold)
+   {
+      if (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_DISCOVERY)
+      {
+         if (save_items_path_or_pending_is_live(path))
+            return true;
+         for (i = 0; task_save_files && i < task_save_files->size; i++)
+            if (SAVE_PATH_EQUAL_NONCASE(task_save_files->elems[i].data, path))
+               return true;
+      }
       return save_items_core_path_is_live(path);
+   }
    if (save_items_path_or_pending_is_live(path))
       return true;
    if (!task_save_files)
       return false;
 
    for (i = 0; i < task_save_files->size; i++)
-      if (string_is_equal_noncase(task_save_files->elems[i].data, path))
+      if (SAVE_PATH_EQUAL_NONCASE(task_save_files->elems[i].data, path))
          return true;
 
    state = runloop_state_get_ptr()->name.savestate;

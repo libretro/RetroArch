@@ -229,11 +229,13 @@ bool android_get_vfs_authorized_locations(
 #include "core_info.h"
 #include "dynamic.h"
 #include "defaults.h"
+#include "playlist.h"
 #include "msg_hash.h"
 #include "paths.h"
 #include "save_items.h"
 #include "file_path_special.h"
 #include "save_backups.h"
+#include "save_find.h"
 #include "ui/ui_companion_driver.h"
 #include "verbosity.h"
 
@@ -6954,6 +6956,10 @@ void runloop_event_deinit_core(void)
    runloop_st->save_load_hold   = 0;
    runloop_st->core_run_held    = false;
    runloop_st->save_load_rescan = false;
+   runloop_st->save_find_due    = false;
+   content_lend_return(runloop_st->save_find_lend);
+   runloop_st->save_find_lend = NULL;
+   save_find_clear();
 }
 
 static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
@@ -7320,7 +7326,7 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
 void runloop_save_load_hold(uint8_t bit)
 {
    runloop_state.save_load_hold |= bit | SAVE_LOAD_HOLD_PENDING;
-   /* A sync may download states or replays */
+   /* A sync may download states or replays; discovery copies neither */
    if (bit & SAVE_LOAD_HOLD_CLOUD_SYNC)
       runloop_state.save_load_rescan = true;
 }
@@ -7364,6 +7370,562 @@ static bool runloop_save_dir_relative(const char *s)
           && !string_is_equal(s, "default");
 }
 
+/* The running content's */
+static void runloop_save_name_get(struct runloop_save_name *of)
+{
+   of->content          = path_get(RARCH_PATH_CONTENT);
+   of->basename         = runloop_state.runtime_content_path_basename;
+   of->archive_dir      = runloop_archive_dir;
+   of->archive_outside  = runloop_archive_outside;
+   of->archive_kept     = runloop_archive_kept;
+   of->archive_unlisted = runloop_archive_unlisted;
+}
+
+/* The folder under @root an archive member's saves had while @folders,
+ * its archive_dir or archive_outside, were part of its name; 0 when
+ * there is none */
+static size_t runloop_save_name_old(char *s, size_t len,
+      const struct runloop_save_name *of, const char *folders,
+      const char *root, bool in_content_dir, bool by_content,
+      const char *core)
+{
+   size_t _len;
+   const char *name = path_basename_nocompression(folders);
+   if (     !*of->basename
+         || !*name
+         || (of->archive_kept && folders == of->archive_dir)
+         || (!in_content_dir && !by_content))
+      return 0;
+   /* A kept name's @root is its own folder, not the archive's */
+   if (of->archive_kept && in_content_dir)
+   {
+      strlcpy(s, of->content, len);
+      path_basedir_wrapper(s);
+      root = s;
+   }
+   _len = fill_pathname_join_special_ext(s, root,
+         in_content_dir ? folders : "",
+         by_content ? name : "", "", len);
+   if (!string_is_empty(core))
+      _len = fill_pathname_join(s, s, core, len);
+   return _len;
+}
+
+/* Past this, " of M" counts no more discs */
+#define RUNLOOP_SAVE_FIND_DISCS 16
+
+/* @n, the content's other archive form, the other discs' names and @n
+ * without its disc tag; an .m3u's first disc is the task's */
+static void runloop_save_find_names(struct save_find_input *in,
+      const char *n, const char *content)
+{
+   size_t at, end;
+   unsigned disc, of, i;
+   char s[NAME_MAX_LENGTH];
+   const char *delim = NULL;
+   if (!save_find_name_add(in, n, false, false))
+      return;
+   /* The archive's name for a member's, the member's for an archive's */
+   if (!string_is_empty(content) && (delim = path_get_archive_delim(content)))
+   {
+      const char *a = delim;
+      while (a > content && !PATH_CHAR_IS_SLASH(a[-1]))
+         a--;
+      strlcpy(s, a, (size_t)(delim - a) + 1 < sizeof(s)
+            ? (size_t)(delim - a) + 1 : sizeof(s));
+      path_remove_extension(s);
+      save_find_name_add(in, s, true, false);
+      strlcpy(s, path_basename_nocompression(delim + 1), sizeof(s));
+      path_remove_extension(s);
+      save_find_name_add(in, s, true, false);
+   }
+   if (save_find_disc_tag(n, &at, &end, &disc, &of) && at + 6 < sizeof(s))
+   {
+      unsigned discs = !of ? 4
+         : of < RUNLOOP_SAVE_FIND_DISCS ? of : RUNLOOP_SAVE_FIND_DISCS;
+      for (i = 1; i <= discs; i++)
+      {
+         int _len;
+         if (i == disc)
+            continue;
+         /* " (Disc" or " (Disk" as written */
+         memcpy(s, n, at + 6);
+         if (of)
+            _len = snprintf(s + at + 6, sizeof(s) - at - 6, " %u of %u)%s",
+                  i, of, n + end);
+         else
+            _len = snprintf(s + at + 6, sizeof(s) - at - 6, " %u)%s",
+                  i, n + end);
+         if (_len > 0 && (size_t)_len < sizeof(s) - at - 6)
+            save_find_name_add(in, s, false, true);
+      }
+      /* The tag cut out: the .m3u's name */
+      strlcpy(s, n, at + 1);
+      strlcat(s, n + end, sizeof(s));
+      save_find_name_add(in, s, false, true);
+   }
+   if (     !string_is_empty(content)
+         && string_is_equal_noncase(path_get_extension(content), "m3u"))
+      in->m3u = strdup(content);
+}
+
+/* A folder discovery looks in, once; none past @room, nor this
+ * session's own states folder */
+static void runloop_save_find_dir(struct save_find_input *in, size_t room,
+      const char *dir, const char *root, unsigned row, bool states)
+{
+   const char *core = runloop_state.system.info.library_name;
+   if (     in->num_dirs < room
+         && !(states && string_is_equal(dir,
+               dir_get_ptr(RARCH_DIR_CURRENT_SAVESTATE)))
+         && save_find_dir_init(in, &in->dirs[in->num_dirs], dir, root,
+            row, states))
+   {
+      in->dirs[in->num_dirs].of_core = row == 2 && !string_is_empty(core)
+         && string_is_equal(path_basename(dir), core);
+      in->num_dirs++;
+   }
+}
+
+/* Row @row: the layouts under @root; @s is scratch */
+static void runloop_save_find_layouts(struct save_find_input *in,
+      size_t room, char *s, const char *root, const char *content_dir_name,
+      const char *core, bool plain, unsigned row, bool states)
+{
+   unsigned i;
+   for (i = plain ? 0 : 1; i < 4; i++)
+   {
+      runloop_save_layout_dir(s, PATH_MAX_LENGTH, root, content_dir_name,
+            core, (i & 2) != 0, (i & 1) != 0);
+      runloop_save_find_dir(in, room, s, root, row, states);
+   }
+}
+
+/* Rows 1-3 under @root, the content's folder when @beside, as saves or
+ * @states: this system's other cores' folders and history's, @root's
+ * layouts and those of its configured folder @conf when that is
+ * relative, the content's folder; @p and @rel are scratch */
+static void runloop_save_find_rows(struct save_find_input *in, size_t room,
+      char *p, char *rel, const char *root, bool beside, const char *conf,
+      const char *name, bool states)
+{
+   size_t i;
+   core_info_list_t *cores = NULL;
+   playlist_t *history     = g_defaults.content_history;
+   size_t num_history      = history ? playlist_size(history) : 0;
+   const char *content     = path_get(RARCH_PATH_CONTENT);
+   const char *core        = runloop_state.system.info.library_name;
+   const char *info_dir    = config_get_ptr()->paths.path_libretro_info;
+   struct runloop_save_name of;
+   core_info_get_list(&cores);
+   runloop_save_name_get(&of);
+   /* Row 1: this system's other cores' folders */
+   for (i = 0; in->system && *root && cores && i < cores->count; i++)
+   {
+      const core_info_t *c = &cores->list[i];
+      if (     string_is_equal(c->systemname, in->system)
+            && !string_is_empty(c->core_name)
+            && !core_info_core_file_id_is_equal(c->path,
+               path_get(RARCH_PATH_CORE)))
+      {
+         fill_pathname_join(p, root, c->core_name, PATH_MAX_LENGTH);
+         runloop_save_find_dir(in, room, p, root, 1, states);
+      }
+   }
+   /* Row 1: the cores history ran this content with; an uninstalled
+    * one's folder is its info file's corename, which the task reads */
+   for (i = 0; *root && !string_is_empty(content) && i < num_history; i++)
+   {
+      core_info_t *c                     = NULL;
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(history, i, &entry);
+      if (!save_find_history_entry(entry, content,
+               path_get(RARCH_PATH_CORE)))
+         continue;
+      if (!core_info_find(entry->core_path, &c))
+         save_find_info_add(in, info_dir, entry->core_path);
+      else if (!string_is_empty(c->core_name))
+      {
+         fill_pathname_join(p, root, c->core_name, PATH_MAX_LENGTH);
+         runloop_save_find_dir(in, room, p, root, 1, states);
+      }
+   }
+   /* Row 2, without the plain one beside the content: that is row 3 */
+   if (*root)
+   {
+      runloop_save_find_layouts(in, room, p, root, name, core, !beside, 2,
+            states);
+      /* The folders an archive member's folders once named */
+      for (i = 2; i < 8; i++)
+         if (runloop_save_name_old(p, PATH_MAX_LENGTH, &of,
+                  (i & 1) ? of.archive_outside : of.archive_dir, root,
+                  beside, (i & 4) != 0, (i & 2) ? core : NULL))
+            runloop_save_find_dir(in, room, p, root, 2, states);
+      /* A name that keeps them had none while nothing beside the archive
+       * shared it: the folder named after the archive's own */
+      if (of.archive_kept && !beside)
+      {
+         char *delim;
+         char dir_name[NAME_MAX_LENGTH];
+         strlcpy(rel, content, PATH_MAX_LENGTH);
+         if ((delim = (char*)path_get_archive_delim(rel)))
+            *delim = '\0';
+         fill_pathname_parent_dir_name(dir_name, rel, sizeof(dir_name));
+         runloop_save_find_layouts(in, room, p, root, dir_name, core,
+               false, 2, states);
+      }
+   }
+   /* A relative configured folder, as the working directory placed it; a
+    * root still relative is that folder already */
+   if (     runloop_save_dir_relative(conf)
+         && path_is_absolute(root)
+         && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
+         && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
+         && !string_is_equal(rel, root))
+      runloop_save_find_layouts(in, room, p, rel, name, core, true, 2,
+            states);
+   /* Row 3: the content's folder; an archive member's is the
+    * archive's */
+   if (!string_is_empty(content))
+   {
+      strlcpy(p, content, PATH_MAX_LENGTH);
+      path_basedir_wrapper(p);
+      runloop_save_find_dir(in, room, p, p, 3, states);
+      for (i = 0; i < 2; i++)
+         if (runloop_save_name_old(rel, PATH_MAX_LENGTH, &of,
+                  i ? of.archive_outside : of.archive_dir, p, true, false,
+                  NULL))
+            runloop_save_find_dir(in, room, rel, p, 3, states);
+   }
+}
+
+#ifdef ANDROID
+/* Defined in frontend/drivers/platform_unix.c; declared here rather
+ * than via platform_unix.h, whose JNI includes host-side tooling
+ * cannot preprocess. */
+size_t android_default_dir(unsigned i, const char *leaf, char *s,
+      size_t len);
+#endif
+
+/* The running platform; @s holds its strings (4 * DIR_MAX_LENGTH) */
+static void runloop_save_find_platform(struct save_find_platform *p,
+      char *s)
+{
+   memset(p, 0, sizeof(*p));
+   p->os                 = SAVE_FIND_OS_OTHER;
+#if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+#if defined(ANDROID)
+   p->os                 = SAVE_FIND_OS_ANDROID;
+#elif defined(_WIN32)
+   p->os                 = SAVE_FIND_OS_WINDOWS;
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+   p->os                 = SAVE_FIND_OS_MACOS;
+#elif defined(__linux__)
+   p->os                 = SAVE_FIND_OS_LINUX;
+#endif
+   fill_pathname_home_dir(s, DIR_MAX_LENGTH);
+   p->home               = s;
+#if defined(_WIN32) && !defined(__WINRT__)
+   if (fill_pathname_application_data(s + DIR_MAX_LENGTH, DIR_MAX_LENGTH))
+      p->appdata         = s + DIR_MAX_LENGTH;
+#endif
+#ifdef ANDROID
+   {
+      unsigned i;
+      p->android_storage = "/storage/emulated/0";
+      p->android_data    = "/data/user/0";
+      p->packages[0]     = "com.retroarch";
+      p->packages[1]     = "com.retroarch.aarch64";
+      p->packages[2]     = "com.retroarch.ra32";
+      for (i = 0; i < 3; i++)
+         if (android_default_dir(i, NULL, s + (i + 1) * DIR_MAX_LENGTH,
+                  DIR_MAX_LENGTH))
+            p->android[i] = s + (i + 1) * DIR_MAX_LENGTH;
+      /* This build's package first: its data folder bears its name */
+      for (i = 1; p->android[2] && i < 3; i++)
+         if (string_is_equal(path_basename(p->android[2]), p->packages[i]))
+         {
+            const char *pkg = p->packages[i];
+            p->packages[i]  = p->packages[0];
+            p->packages[0]  = pkg;
+         }
+   }
+#endif
+#endif
+}
+
+/* This install's default save folder @i in @s (empty when it has
+ * none): g_defaults', then @p's Android roots'; false past the last */
+static bool runloop_save_find_default(const struct save_find_platform *p,
+      unsigned i, char *s)
+{
+   if (i > 3)
+      return false;
+   *s = '\0';
+   if (!i)
+      strlcpy(s, g_defaults.dirs[DEFAULT_DIR_SRAM], PATH_MAX_LENGTH);
+   else if (!string_is_empty(p->android[i - 1]))
+      fill_pathname_join(s, p->android[i - 1], "saves", PATH_MAX_LENGTH);
+   return true;
+}
+
+/* Row 4: the default save folders' layouts; @s and @root are scratch */
+static void runloop_save_find_defaults(struct save_find_input *in,
+      size_t room, char *s, char *root, const struct save_find_platform *p,
+      const char *content_dir_name, const char *core)
+{
+   unsigned i;
+   for (i = 0; runloop_save_find_default(p, i, root); i++)
+      if (*root)
+         runloop_save_find_layouts(in, room, s, root, content_dir_name,
+               core, true, 4, false);
+}
+
+/* Row 7: an old cloud sync's backups of @path in @assets, when it is
+ * under @root, the save root its key was taken from ("saves/" and the
+ * path below it); @s is scratch */
+static void runloop_save_find_cloud(struct save_find_input *in, char *s,
+      const char *root, const char *path, const char *assets)
+{
+   char *slash;
+   size_t _len = root ? strlen(root) : 0;
+   while (_len && PATH_CHAR_IS_SLASH(root[_len - 1]))
+      _len--;
+   if (     !_len || string_is_empty(assets)
+         || strncmp(path, root, _len) || !PATH_CHAR_IS_SLASH(path[_len]))
+      return;
+   fill_pathname_join_special(s, assets, "cloud_backups", PATH_MAX_LENGTH);
+   fill_pathname_join(s, s, "saves", PATH_MAX_LENGTH);
+   fill_pathname_join(s, s, path + _len + 1, PATH_MAX_LENGTH);
+   if ((slash = find_last_slash(s)))
+      *slash = '\0';
+   save_find_listing_add(in, s, 7);
+}
+
+/* Row 7: the folders copies of @in's files are in, and an old cloud
+ * sync's backups of them, keyed under the main config's save root
+ * (@base) or the session's (@root) */
+static void runloop_save_find_listings(struct save_find_input *in,
+      const char *root, const char *base, const char *assets)
+{
+   size_t i;
+   char *s = (char*)malloc(PATH_MAX_LENGTH);
+   if (!s)
+      return;
+   for (i = 0; i < in->num_files; i++)
+   {
+      if (save_backups_dir(s, PATH_MAX_LENGTH, in->files[i].path))
+         save_find_listing_add(in, s, 7);
+      runloop_save_find_cloud(in, s, base, in->files[i].path, assets);
+      runloop_save_find_cloud(in, s, root, in->files[i].path, assets);
+   }
+   free(s);
+}
+
+/* Discovery for this content's save files: off under netplay, a BSV
+ * movie starting, a disabled save load or no save root. It takes the
+ * content's lend; else the CRC task does.
+ * True: it holds their load. */
+static bool runloop_save_find_start(runloop_state_t *runloop_st)
+{
+   struct save_find_input *in = NULL;
+   char *stem;
+   char *p;
+   struct save_find_platform running;
+   const struct save_find_platform *plat = save_find_get_platform();
+   struct string_list *common   = NULL;
+   struct string_list *old      = NULL;
+   playlist_t *history          = g_defaults.content_history;
+   size_t num_history           = history ? playlist_size(history) : 0;
+   char *strings                = NULL;
+   core_info_t *core_info       = NULL;
+   core_info_list_t *cores      = NULL;
+   size_t room                  = 0;
+   size_t rows                  = 0;
+   const char *content          = path_get(RARCH_PATH_CONTENT);
+   const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   struct content_lend *lend    = runloop_st->save_find_lend;
+   /* As the save redirect has it: the content's folder when saves are
+    * kept beside it */
+   bool beside                  =
+         config_get_ptr()->bools.savefiles_in_content_dir
+      || string_is_empty(root);
+   bool off                     =
+         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
+      || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE;
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      off = true;
+#endif
+#ifdef HAVE_BSV_MOVIE
+   if (input_state_get_ptr()->bsv_movie_state.flags
+         & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK))
+      off = true;
+#endif
+   runloop_st->save_find_lend = NULL;
+   if (off || !(in = (struct save_find_input*)calloc(1, sizeof(*in))))
+   {
+      task_push_save_crc(lend, runloop_st->save_load_gen);
+      return false;
+   }
+   in->gen        = runloop_st->save_load_gen;
+   in->lend       = lend;
+   in->crc        = runloop_st->save_find_crc;
+   in->has_crc    = runloop_st->save_find_has_crc;
+   in->offer_only = (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED) != 0;
+   if (     core_info_get_current_core(&core_info) && core_info
+         && core_info->systemname)
+      in->system  = strdup(core_info->systemname);
+   /* N without its player's tag, which the task puts back on each name */
+   if ((stem = strdup(path_basename(runloop_st->name.savefile))))
+   {
+      char *rest;
+      path_remove_extension(stem);
+      if ((rest = (char*)malloc(strlen(stem) + 1)))
+      {
+         save_find_player_tag(stem, rest, strlen(stem) + 1);
+         in->player_tag = strdup(stem + strlen(rest));
+         runloop_save_find_names(in, rest, content);
+         free(rest);
+      }
+      free(stem);
+   }
+   core_info_get_list(&cores);
+   if (!plat && (strings = (char*)malloc(4 * DIR_MAX_LENGTH)))
+   {
+      runloop_save_find_platform(&running, strings);
+      plat = &running;
+   }
+   /* Row 5: the older save roots */
+   old = save_backups_old_roots(false);
+   /* Row 6: the common locations, but this install's save folders and
+    * the older ones */
+   if (     (p = (char*)malloc(4 * PATH_MAX_LENGTH))
+         && plat
+         && (in->skip = string_list_new())
+         && (common = string_list_new()))
+   {
+      unsigned k;
+      union string_list_elem_attr attr;
+      attr.i = 0;
+      if (!string_is_empty(root))
+         string_list_append(in->skip, root, attr);
+      for (k = 0; runloop_save_find_default(plat, k, p); k++)
+         if (*p)
+            string_list_append(in->skip, p, attr);
+      for (k = 0; old && k < old->size; k++)
+         string_list_append(in->skip, old->elems[k].data, attr);
+      save_find_common_roots(plat, false, in->skip, common);
+   }
+   /* The sum of folders per row: rows 1 to 3 for saves and states, and
+    * 8 for each of those; 4's, 5's and 6's in four layouts */
+   rows = (cores ? cores->count : 0) + num_history + 4 + 6 + 2 + 4 + 1 + 2;
+   room = 3 * rows + 4 * 4 + (old ? 4 * old->size : 0)
+        + (common ? 4 * common->size : 0);
+   if (     p
+         && (in->dirs = (struct save_find_dir*)calloc(room,
+               sizeof(*in->dirs))))
+   {
+      size_t i, n;
+      char name[NAME_MAX_LENGTH];
+      char *save_root   = p + PATH_MAX_LENGTH;
+      char *rel         = p + 2 * PATH_MAX_LENGTH;
+      char *state_root  = p + 3 * PATH_MAX_LENGTH;
+      const char *core  = runloop_st->system.info.library_name;
+      const char *states = dir_get_ptr(RARCH_DIR_SAVESTATE);
+      settings_t *settings = config_get_ptr();
+      const char *info_dir = settings->paths.path_libretro_info;
+      bool states_beside   = settings->bools.savestates_in_content_dir
+         || string_is_empty(states);
+      name[0]           = '\0';
+      if (beside)
+         fill_pathname_basedir(save_root,
+               runloop_st->runtime_content_path_basename, PATH_MAX_LENGTH);
+      else
+         strlcpy(save_root, root, PATH_MAX_LENGTH);
+      if (states_beside)
+         fill_pathname_basedir(state_root,
+               runloop_st->runtime_content_path_basename, PATH_MAX_LENGTH);
+      else
+         strlcpy(state_root, states, PATH_MAX_LENGTH);
+      if (runloop_save_roots[1] == RUNLOOP_SAVE_ROOT_NONE)
+         *state_root    = '\0';
+      /* Even a name the root keeps: saves were once put there */
+      if (*runloop_st->runtime_content_path_basename)
+         fill_pathname_parent_dir_name(name,
+               runloop_st->runtime_content_path_basename, sizeof(name));
+      runloop_save_find_rows(in, room, p, rel, save_root, beside,
+            dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), name, false);
+      /* None loaded (a launch with content, a build without a menu):
+       * the task reads its file as CMD_EVENT_HISTORY_INIT would */
+      if (     !history && *save_root && !string_is_empty(content)
+            && !string_is_empty(info_dir)
+            && settings->bools.history_list_enable
+            && settings->uints.content_history_size
+            && !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
+            && !string_is_empty(settings->paths.path_content_history))
+      {
+         in->history      = strdup(settings->paths.path_content_history);
+         in->history_size = settings->uints.content_history_size;
+         in->content      = strdup(content);
+         in->core         = strdup(path_get(RARCH_PATH_CORE));
+         in->info_dir     = strdup(info_dir);
+      }
+      if (plat)
+         runloop_save_find_defaults(in, room, p, rel, plat, name, core);
+      for (i = 0; old && i < old->size; i++)
+         runloop_save_find_layouts(in, room, p, old->elems[i].data, name,
+               core, true, 5, false);
+      for (i = 0; common && i < common->size; i++)
+         runloop_save_find_layouts(in, room, p, common->elems[i].data, name,
+               core, true, 6, false);
+      /* Row 8: what netplay left in each row 1-3 folder (a row 2 layout
+       * may be listed as row 1, the content's folder is row 3), and a
+       * subsystem's memories under the running core's folder */
+      for (i = 0, n = in->num_dirs; i < n; i++)
+         if (in->dirs[i].row <= 3)
+         {
+            fill_pathname_join(p, in->dirs[i].dir, ".netplay",
+                  PATH_MAX_LENGTH);
+            runloop_save_find_dir(in, room, p, in->dirs[i].root, 8, false);
+         }
+      if (     *save_root && !string_is_empty(core)
+            && !path_is_empty(RARCH_PATH_SUBSYSTEM))
+      {
+         fill_pathname_join(p, save_root, core, PATH_MAX_LENGTH);
+         in->subsystem_dir = strdup(p);
+      }
+      if (*state_root)
+         runloop_save_find_rows(in, room, p, rel, state_root,
+               states_beside,
+               dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED), name, true);
+      if (in->num_info || in->history)
+      {
+         in->save_root  = strdup(save_root);
+         if (*state_root)
+            in->state_root = strdup(state_root);
+      }
+   }
+   free(p);
+   free(strings);
+   string_list_free(common);
+   string_list_free(old);
+   if (     !in->player_tag || !in->num_names
+         || string_is_empty(in->names[0].stem)
+         || !event_save_find_files(in))
+   {
+      lend     = in->lend;
+      in->lend = NULL;
+      save_find_input_free(in);
+      task_push_save_crc(lend, runloop_st->save_load_gen);
+      return false;
+   }
+   runloop_save_find_listings(in, beside ? NULL : root,
+         beside ? NULL : dir_get_ptr(RARCH_DIR_SAVEFILE_BASE),
+         config_get_ptr()->paths.directory_core_assets);
+   return task_push_save_find(in);
+}
+
 static bool event_init_content(
       runloop_state_t *runloop_st,
       settings_t *settings,
@@ -7377,7 +7939,12 @@ static bool event_init_content(
    runloop_st->core_run_held                    = false;
    runloop_st->save_load_rescan                 = false;
    runloop_st->save_load_gen++;
+   runloop_st->save_find_due                    = false;
+   content_lend_return(runloop_st->save_find_lend);
+   runloop_st->save_find_lend                   = NULL;
+   runloop_st->save_find_has_crc                = false;
    runloop_st->runtime_log_slot                 = -1;
+   save_find_clear();
 
    if (current_core_type == CORE_TYPE_PLAIN)
       runloop_st->flags |=  RUNLOOP_FLAG_USE_SRAM;
@@ -7425,8 +7992,8 @@ static bool event_init_content(
    runloop_path_init_savefile(runloop_st);
    runloop_set_save_backup_roots(runloop_st, settings);
 #ifdef HAVE_BSV_MOVIE
-   /* console 0's input alone cannot replay a session. Before the record,
-    * which a replay keeps off */
+   /* console 0's input alone cannot replay a session. Before the record
+    * and the save search, which a replay keeps off */
    if (     core_session_pending()
          && (input_st->bsv_movie_state.flags
             & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK)))
@@ -7480,10 +8047,13 @@ static bool event_init_content(
             borrow         = lend != NULL;
       }
       event_save_records_session(&s);
+      /* For discovery, which hashes it or hands it to the CRC task */
       if (borrow)
-         task_push_save_crc(lend, runloop_st->save_load_gen);
+         runloop_st->save_find_lend = lend;
       else
          content_lend_return(lend);
+      runloop_st->save_find_crc     = s.crc;
+      runloop_st->save_find_has_crc = s.has_crc;
    }
    {
       /* A not-loaded .auto an earlier session left held */
@@ -7552,6 +8122,12 @@ static bool event_init_content(
       runloop_save_load_hold(SAVE_LOAD_HOLD_CLOUD_SYNC);
    }
 #endif
+
+   /* After the sync, which may bring the missing saves */
+   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC)
+      runloop_st->save_find_due = true;
+   else
+      runloop_save_find_start(runloop_st);
 
    if (!runloop_st->save_load_hold)
       runloop_content_saves_ready(runloop_st);
@@ -13919,7 +14495,16 @@ bool core_run(void)
       uint64_t shown                 = video_st->frame_count;
       runloop_st->core_run_held      = true;
       if (runloop_st->save_load_hold == SAVE_LOAD_HOLD_PENDING)
-         runloop_content_saves_ready(runloop_st);
+      {
+         bool held = false;
+         if (runloop_st->save_find_due)
+         {
+            runloop_st->save_find_due = false;
+            held = runloop_save_find_start(runloop_st);
+         }
+         if (!held)
+            runloop_content_saves_ready(runloop_st);
+      }
       input_driver_poll_between_frames(input_driver_poll);
       video_driver_cached_frame();
       /* --max-frames counts the frames the content runs: how many pass
@@ -14752,47 +15337,6 @@ static bool runloop_path_climbs_out(const char *path)
       path += path[n] ? n + 1 : n;
    }
    return false;
-}
-
-/* The running content's */
-static void runloop_save_name_get(struct runloop_save_name *of)
-{
-   of->content          = path_get(RARCH_PATH_CONTENT);
-   of->basename         = runloop_state.runtime_content_path_basename;
-   of->archive_dir      = runloop_archive_dir;
-   of->archive_outside  = runloop_archive_outside;
-   of->archive_kept     = runloop_archive_kept;
-   of->archive_unlisted = runloop_archive_unlisted;
-}
-
-/* The folder under @root an archive member's saves had while @folders,
- * its archive_dir or archive_outside, were part of its name; 0 when
- * there is none */
-static size_t runloop_save_name_old(char *s, size_t len,
-      const struct runloop_save_name *of, const char *folders,
-      const char *root, bool in_content_dir, bool by_content,
-      const char *core)
-{
-   size_t _len;
-   const char *name = path_basename_nocompression(folders);
-   if (     !*of->basename
-         || !*name
-         || (of->archive_kept && folders == of->archive_dir)
-         || (!in_content_dir && !by_content))
-      return 0;
-   /* A kept name's @root is its own folder, not the archive's */
-   if (of->archive_kept && in_content_dir)
-   {
-      strlcpy(s, of->content, len);
-      path_basedir_wrapper(s);
-      root = s;
-   }
-   _len = fill_pathname_join_special_ext(s, root,
-         in_content_dir ? folders : "",
-         by_content ? name : "", "", len);
-   if (!string_is_empty(core))
-      _len = fill_pathname_join(s, s, core, len);
-   return _len;
 }
 
 /* An archive member's folders inside the archive were part of its

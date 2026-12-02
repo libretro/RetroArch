@@ -2983,27 +2983,36 @@ static bool unix_find_packaged_dir(char *s, size_t len, const char *name,
 #endif
 
 #ifdef ANDROID
-/* Whether @dir is @leaf in one of the parents frontend_unix_get_env()
- * picks from by storage permission. */
-bool android_is_default_dir(const char *dir, const char *leaf)
+/* Parent @i (0-2) of those frontend_unix_get_env() picks from by
+ * storage permission, joined with @leaf when given; 0 when unset */
+size_t android_default_dir(unsigned i, const char *leaf, char *s,
+      size_t len)
 {
-   size_t i;
-   char path[DIR_MAX_LENGTH];
+   size_t _len;
    const char *parents[3];
    parents[0] = internal_storage_path;
    parents[1] = internal_storage_app_path;
    parents[2] = app_dir;
+   if (i >= 3 || !*parents[i])
+      return 0;
+   if (i == 0)
+      _len = fill_pathname_join(s, parents[i], "RetroArch", len);
+   else
+      _len = strlcpy(s, parents[i], len);
+   if (!string_is_empty(leaf))
+      _len = fill_pathname_join(s, s, leaf, len);
+   return _len;
+}
+
+/* Whether @dir is @leaf in one of those parents */
+bool android_is_default_dir(const char *dir, const char *leaf)
+{
+   unsigned i;
+   char path[DIR_MAX_LENGTH];
    for (i = 0; i < 3; i++)
    {
-      if (!*parents[i])
+      if (!android_default_dir(i, leaf, path, sizeof(path)))
          continue;
-      if (i == 0)
-      {
-         fill_pathname_join(path, parents[i], "RetroArch", sizeof(path));
-         fill_pathname_join(path, path, leaf, sizeof(path));
-      }
-      else
-         fill_pathname_join(path, parents[i], leaf, sizeof(path));
       if (string_is_equal(dir, path))
          return true;
       fill_pathname_slash(path, sizeof(path));

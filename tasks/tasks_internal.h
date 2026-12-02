@@ -647,6 +647,15 @@ bool task_push_save_crc(struct content_lend *lend, unsigned gen);
 /* Main thread: the session's content CRC, for load @gen only */
 void event_save_records_crc(uint32_t crc, unsigned gen);
 
+struct save_find_input;
+/* Main thread: @in's files, one per save file this session uses; false
+ * when there is none */
+bool event_save_find_files(struct save_find_input *in);
+/* All 0x00 or all 0xFF */
+bool save_image_blank(const void *data, size_t len);
+/* Two names of one save file, as the platform compares them */
+bool save_files_path_equal(const char *a, const char *b);
+
 /* Once a content load, it first sweeps leftover temps of each save
  * and item file, and of their copies. */
 bool event_load_save_files(bool is_sram_load_disabled);

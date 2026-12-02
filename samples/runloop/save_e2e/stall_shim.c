@@ -2,7 +2,11 @@
  * into a file opened for writing whose path starts with SAVE_E2E_STALL
  * puts half its bytes on disk, creates SAVE_E2E_STALL_MARK and stalls,
  * so run.py can kill the process in the middle of that write.  With
- * SAVE_E2E_STALL_RELEASE set, the write goes on once that file exists. */
+ * SAVE_E2E_STALL_RELEASE set, the write goes on once that file exists.
+ * A stat of a path starting with SAVE_E2E_STAT_STALL sleeps
+ * SAVE_E2E_STAT_STALL_MS; the first creates SAVE_E2E_STAT_STALL_MARK.
+ * A dlmopen sleeps SAVE_E2E_DLMOPEN_STALL_MS; the first creates
+ * SAVE_E2E_DLMOPEN_STALL_MARK. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -10,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -126,4 +131,52 @@ ssize_t write(int fd, const void *p, size_t len)
          ? ret : (ssize_t)(len / 2) + ret;
    }
    return real(fd, p, len);
+}
+
+static void held_sleep(const char *mark, const char *ms)
+{
+   struct timespec ts;
+   long n;
+   int fd;
+   if (mark && *mark
+         && (fd = open(mark, O_WRONLY | O_CREAT | O_EXCL, 0644)) >= 0)
+      close(fd);
+   n          = ms && *ms ? atol(ms) : 0;
+   ts.tv_sec  = n / 1000;
+   ts.tv_nsec = (n % 1000) * 1000000L;
+   nanosleep(&ts, NULL);
+}
+
+static void stat_stall(const char *path)
+{
+   const char *prefix = getenv("SAVE_E2E_STAT_STALL");
+   if (!path || !prefix || !*prefix || strncmp(path, prefix, strlen(prefix)))
+      return;
+   held_sleep(getenv("SAVE_E2E_STAT_STALL_MARK"),
+         getenv("SAVE_E2E_STAT_STALL_MS"));
+}
+
+int stat(const char *path, struct stat *st)
+{
+   int (*real)(const char*, struct stat*) =
+      (int (*)(const char*, struct stat*))dlsym(RTLD_NEXT, "stat");
+   stat_stall(path);
+   return real(path, st);
+}
+
+int stat64(const char *path, struct stat64 *st)
+{
+   int (*real)(const char*, struct stat64*) =
+      (int (*)(const char*, struct stat64*))dlsym(RTLD_NEXT, "stat64");
+   stat_stall(path);
+   return real(path, st);
+}
+
+void *dlmopen(Lmid_t lmid, const char *path, int flags)
+{
+   void *(*real)(Lmid_t, const char*, int) =
+      (void *(*)(Lmid_t, const char*, int))dlsym(RTLD_NEXT, "dlmopen");
+   held_sleep(getenv("SAVE_E2E_DLMOPEN_STALL_MARK"),
+         getenv("SAVE_E2E_DLMOPEN_STALL_MS"));
+   return real(lmid, path, flags);
 }

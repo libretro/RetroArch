@@ -9,6 +9,7 @@ all:
 clean:
 	rm -f $(TARGET) retroarch_nomain.o retroarch_nomain.d \
 	      harness_main.o harness_main.d save.o save.d runloop.o runloop.d \
-	      save_items.o save_items.d task_queue.o task_queue.d save_core.so
+	      save_items.o save_items.d save_find.o save_find.d \
+	      task_queue.o task_queue.d save_core.so
 
 .PHONY: all clean
