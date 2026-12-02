@@ -2314,6 +2314,10 @@ typedef struct fake_drv
    int synced_other;   /* synced chains that are no preset's */
    int made, retired, retire_refuses, make_fails;
    int chains_retired, chain_refuses, last_nearest;
+   /* Own and image chains retired and pending ones freed; the last
+    * one, and its generation when retired */
+   int own_refuses, own_retired, own_freed, own_last_gen;
+   fake_chain_t *own_last;
 } fake_drv_t;
 
 typedef struct fake_ctx
@@ -2490,6 +2494,24 @@ static bool fake_retire_chain(fake_drv_t *d, fake_chain_t *c)
    return true;
 }
 
+static bool fake_own_retire(fake_drv_t *d, fake_chain_t *c, unsigned slot,
+      int gen)
+{
+   (void)slot;
+   if (d->own_refuses)
+      return false;
+   d->own_retired++;
+   d->own_last     = c;
+   d->own_last_gen = gen;
+   return true;
+}
+
+static void fake_own_free(fake_drv_t *d, fake_chain_t *c)
+{
+   d->own_freed++;
+   d->own_last = c;
+}
+
 static const video_views_picks_t t_no_picks = { 0, 0 };
 
 #define VV_FN(name)                     fake_vv_##name
@@ -2510,6 +2532,8 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET                       fake_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
+#define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
+#define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_ROWS_UP
 #include "gfx/video_views_draw.h"
 
@@ -2526,6 +2550,8 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET                       fake_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
+#define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
+#define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_ROWS_UP
 #include "gfx/video_views_draw.h"
 
@@ -2543,6 +2569,8 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET                       fake_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
+#define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
+#define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #include "gfx/video_views_draw.h"
 
 static void layout_3ds(video_views_map_t *map, video_views_layout_t *l,
@@ -6533,6 +6561,334 @@ static void test_touch_point_inset_rotated(void)
    CHECK(x == top_x && y == top_y);
 }
 
+/* The own-chain bookkeeping of each instantiation above */
+typedef struct t_own_fns
+{
+   const char *name;
+   unsigned (*placed)(const video_views_layout_t *layout, bool image);
+   unsigned (*take)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned placed, unsigned images_placed);
+   bool (*settle)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned wanted, unsigned placed, unsigned images_wanted,
+         unsigned images_placed, video_views_own_tally_t *tally);
+   void (*release)(fake_drv_t *d, video_views_own_t *own,
+         const video_views_map_t *map, video_views_own_tally_t *tally);
+   void (*load_built)(video_views_own_t *own, fake_chain_t *chain,
+         unsigned slot, int gen, bool nearest, bool image, bool xr);
+   void (*load_failed)(fake_drv_t *d, video_views_own_t *own,
+         fake_chain_t *chain, unsigned slot, int gen);
+} t_own_fns_t;
+
+static const t_own_fns_t t_own_fns[3] = {
+   { "fake", fake_vv_own_placed, fake_vv_own_take, fake_vv_own_settle,
+     fake_vv_own_release, fake_vv_own_load_built, fake_vv_own_load_failed },
+   { "plain", plain_vv_own_placed, plain_vv_own_take, plain_vv_own_settle,
+     plain_vv_own_release, plain_vv_own_load_built,
+     plain_vv_own_load_failed },
+   { "atdraw", atdraw_vv_own_placed, atdraw_vv_own_take,
+     atdraw_vv_own_settle, atdraw_vv_own_release, atdraw_vv_own_load_built,
+     atdraw_vv_own_load_failed }
+};
+
+static fake_chain_t t_own_objs[8];
+
+/* Views 0 and 1 on screens 0 and 1, both files: slot 0 at generation 3
+ * and slot 1 at 2 */
+static void t_own_setup(video_views_map_t *map, video_views_chains_t *set,
+      video_views_own_t *own, video_screen_shaders_report_t *report,
+      fake_drv_t *d)
+{
+   memset(map, 0, sizeof(*map));
+   memset(set, 0, sizeof(*set));
+   memset(own, 0, sizeof(*own));
+   memset(report, 0, sizeof(*report));
+   memset(d, 0, sizeof(*d));
+   map->num_views       = 2;
+   map->num_screens     = 3;
+   map->views[1].screen = 1;
+   map->own_report      = report;
+   set->count           = 2;
+   t_own(map, 0, 0, 3);
+   t_own(map, 1, 1, 2);
+}
+
+static void t_pend(video_views_own_t *own, fake_chain_t *c, unsigned slot,
+      int gen, bool nearest, bool image, bool xr)
+{
+   video_views_own_pending_t *p = &own->pending[own->pending_count++];
+   p->chain   = c;
+   p->slot    = slot;
+   p->gen     = gen;
+   p->nearest = nearest;
+   p->image   = image;
+   p->xr      = xr;
+}
+
+static int t_atomic(retro_atomic_int_t *a)
+{
+   return retro_atomic_load_acquire_int(a);
+}
+
+/* A placed view on a file takes the chain built for its slot,
+ * generation and filter, not the headset's, its old one retired first;
+ * a view not placed takes none. A failed generation is read first. An
+ * image screen likewise, a failed one's chain retired or, refused, its
+ * screen drawn stock. */
+static void t_own_take(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   fake_chain_t *o = t_own_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   map.nearest = 1u << 1;
+   t_pend(&own, &o[0], 0, 3, false, false, true);
+   t_pend(&own, &o[1], 0, 3, false, false, false);
+   t_pend(&own, &o[2], 1, 2, true, false, false);
+   CHECK(f->take(&d, &own, &set, &map, 0x1, 0) == 0);
+   CHECK(own.report == &report);
+   CHECK(set.own[0] == &o[1] && set.own_gen[0] == 3 && set.own_slot[0] == 0);
+   CHECK(!set.own[1] && !(set.own_nearest & 0x1));
+   CHECK(own.pending_count == 2 && d.own_retired == 0);
+   CHECK(f->take(&d, &own, &set, &map, 0x3, 0) == 0);
+   CHECK(set.own[1] == &o[2] && set.own_slot[1] == 1
+         && (set.own_nearest & 0x2));
+   CHECK(own.pending_count == 1 && own.pending[0].chain == &o[0]);
+
+   /* generation 4 replaces 3 once 3 can be retired */
+   map.own_gen[0] = 4;
+   t_pend(&own, &o[3], 0, 4, false, false, false);
+   d.own_refuses  = 1;
+   f->take(&d, &own, &set, &map, 0x3, 0);
+   CHECK(set.own[0] == &o[1] && own.pending_count == 2);
+   d.own_refuses  = 0;
+   f->take(&d, &own, &set, &map, 0x3, 0);
+   CHECK(set.own[0] == &o[3] && set.own_gen[0] == 4);
+   CHECK(d.own_retired == 1 && d.own_last == &o[1] && d.own_last_gen == 3);
+   CHECK(own.pending_count == 1 && !set.own_failed);
+
+   /* failed: drawn no more, not replaced */
+   retro_atomic_store_release_int(&report.failed[1], 2);
+   t_pend(&own, &o[4], 1, 2, true, false, false);
+   f->take(&d, &own, &set, &map, 0x3, 0);
+   CHECK(set.own_failed == 0x2 && set.own[1] == &o[2]);
+   CHECK(own.pending_count == 2);
+   set.own[1] = NULL;
+   f->take(&d, &own, &set, &map, 0x3, 0);
+   CHECK(set.own_failed == 0x2 && !set.own[1] && own.pending_count == 2);
+   set.own[1] = &o[2];
+
+   /* image screen 2 on slot 2 */
+   t_own(&map, 2, 2, 5);
+   map.image = 1u << 2;
+   t_pend(&own, &o[5], 2, 5, false, true, false);
+   CHECK(f->take(&d, &own, &set, &map, 0x3, 0) == 0 && !set.image[2]);
+   CHECK(f->take(&d, &own, &set, &map, 0x3, 1u << 2) == 0);
+   CHECK(set.image[2] == &o[5] && set.image_gen[2] == 5
+         && set.image_slot[2] == 2 && own.pending_count == 2);
+   retro_atomic_store_release_int(&report.failed[2], 5);
+   d.own_refuses = 1;
+   CHECK(f->take(&d, &own, &set, &map, 0x3, 1u << 2) == 1u << 2);
+   CHECK(set.image[2] == &o[5]);
+   d.own_refuses = 0;
+   CHECK(f->take(&d, &own, &set, &map, 0x3, 1u << 2) == 0);
+   CHECK(!set.image[2] && d.own_last == &o[5] && d.own_last_gen == 5);
+
+   /* a map without a report changes nothing */
+   map.own_report = NULL;
+   CHECK(f->take(&d, &own, &set, &map, 0x3, 1u << 2) == 0);
+   CHECK(set.own_failed == 0x2);
+}
+
+static void t_own_settle_run(const t_own_fns_t *f, fake_drv_t *d,
+      video_views_own_t *own, video_views_chains_t *set,
+      const video_views_map_t *map, unsigned wanted, unsigned placed,
+      unsigned images_wanted, unsigned images_placed,
+      video_views_own_tally_t *tally)
+{
+   CHECK(f->settle(d, own, set, map, wanted, placed, images_wanted,
+            images_placed, tally));
+   f->release(d, own, map, tally);
+}
+
+/* A placed view on a file without its chain wants one, the oldest
+ * want's filter the one a load builds; one built and pending is claimed
+ * instead and nothing claimed is freed. A chain is held at its
+ * generation; it is retired once placed nowhere, off its file, or not
+ * the one to draw and not drawn; an old one drawn draws on. The report
+ * says what is wanted and what is released. */
+static void t_own_settle(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   video_views_own_tally_t tally;
+   fake_drv_t d;
+   fake_chain_t *o = t_own_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   /* both screens on slot 0, screen 1 Sharp */
+   t_own(&map, 1, 0, 3);
+   map.own_gen[1] = 0;
+   map.nearest    = 1u << 1;
+
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x1, 0, 0, &tally);
+   CHECK(tally.count[0] == 1 && own.want_since[0] && !own.want_since[1]);
+   CHECK((own.want_known & 0x1) && !(own.want_nearest & 0x1));
+   CHECK(t_atomic(&report.wanted[0]) == 1);
+   CHECK(t_atomic(&report.released[0]) == 3);
+   CHECK(!t_atomic(&report.released[1]) && !t_atomic(&report.wanted[1]));
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(tally.count[0] == 2 && own.want_since[1] > own.want_since[0]);
+   CHECK(!(own.want_nearest & 0x1) && !(own.want_image & 0x1));
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x2, 0, 0, &tally);
+   CHECK(tally.count[0] == 1 && !own.want_since[0]);
+   CHECK(own.want_nearest & 0x1);
+
+   /* built for view 0 and claimed; one for nothing freed */
+   t_pend(&own, &o[0], 0, 3, false, false, false);
+   t_pend(&own, &o[1], 1, 9, false, false, false);
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(tally.claimed == 0x1 && tally.count[0] == 1);
+   CHECK(d.own_freed == 1 && d.own_last == &o[1]);
+   CHECK(own.pending_count == 1 && own.pending[0].chain == &o[0]);
+   CHECK(tally.held[0] == 3 && t_atomic(&report.released[0]) == 2);
+
+   /* taken: held, and wanted no more */
+   f->take(&d, &own, &set, &map, 0x3, 0);
+   CHECK(set.own[0] == &o[0] && !own.pending_count);
+   set.drew_own = 0x1;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x2, 0x3, 0, 0, &tally);
+   CHECK(!own.want_since[0] && tally.held[0] == 3);
+   CHECK(t_atomic(&report.wanted[0]) == 1);
+
+   /* generation 4: the old one drawn draws on, held */
+   map.own_gen[0] = 4;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(set.own[0] == &o[0] && tally.held[0] == 3 && !d.own_retired);
+   CHECK(tally.count[0] == 2 && t_atomic(&report.released[0]) == 2);
+   /* not drawn, it goes, refused it stays */
+   set.drew_own  = 0;
+   d.own_refuses = 1;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(set.own[0] == &o[0] && tally.held[0] == 3);
+   d.own_refuses = 0;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(!set.own[0] && d.own_retired == 1 && d.own_last_gen == 3);
+   CHECK(!tally.held[0] && t_atomic(&report.released[0]) == 4);
+   /* placed nowhere, or off its file, drawn or not */
+   t_own_built(&set, 0, &o[2], 0, 4);
+   set.drew_own = 0x1;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(set.own[0] == &o[2] && tally.held[0] == 4);
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x2, 0, 0, &tally);
+   CHECK(!set.own[0] && d.own_retired == 2);
+   t_own_built(&set, 0, &o[2], 0, 4);
+   map.own &= ~0x1u;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(!set.own[0] && d.own_retired == 3);
+   /* failed: an old one goes even drawn */
+   map.own |= 0x1;
+   t_own_built(&set, 0, &o[2], 0, 3);
+   set.own_failed = 0x1;
+   t_own_settle_run(f, &d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally);
+   CHECK(!set.own[0] && d.own_retired == 4 && tally.count[0] == 1);
+   set.own_failed = 0;
+
+   /* image screen 2 on slot 2: wanted while placed, its pending claimed;
+    * built, held; then not placed, retired */
+   t_own(&map, 2, 2, 5);
+   map.image = 1u << 2;
+   t_own_settle_run(f, &d, &own, &set, &map, 0, 0, 1u << 2, 1u << 2,
+         &tally);
+   CHECK(tally.count[2] == 1 && own.image_want_since[2]);
+   CHECK(own.want_image & (1u << 2));
+   t_pend(&own, &o[3], 2, 5, false, true, false);
+   t_own_settle_run(f, &d, &own, &set, &map, 0, 0, 1u << 2, 1u << 2,
+         &tally);
+   CHECK(tally.claimed == 0x1 && !tally.count[2] && tally.held[2] == 5);
+   f->take(&d, &own, &set, &map, 0, 1u << 2);
+   CHECK(set.image[2] == &o[3]);
+   t_own_settle_run(f, &d, &own, &set, &map, 0, 0, 0, 1u << 2, &tally);
+   CHECK(set.image[2] == &o[3] && tally.held[2] == 5
+         && !own.image_want_since[2]);
+   t_own_settle_run(f, &d, &own, &set, &map, 0, 0, 0, 0, &tally);
+   CHECK(!set.image[2] && d.own_last == &o[3] && d.own_last_gen == 5);
+
+   map.own_report = NULL;
+   CHECK(!f->settle(&d, &own, &set, &map, 0x3, 0x3, 0, 0, &tally));
+}
+
+/* A built load waits pending with its kind, its generation held from
+ * then on, wanted once less, and built; a failed one is freed and its
+ * generation failed */
+static void t_own_load(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   fake_chain_t *o = t_own_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   own.report = &report;
+   retro_atomic_store_release_int(&report.released[0], 5);
+   retro_atomic_store_release_int(&report.wanted[0], 2);
+   f->load_built(&own, &o[0], 0, 4, true, true, false);
+   CHECK(own.pending_count == 1 && own.pending[0].chain == &o[0]);
+   CHECK(own.pending[0].gen == 4 && own.pending[0].nearest
+         && own.pending[0].image && !own.pending[0].xr);
+   CHECK(t_atomic(&report.released[0]) == 3);
+   CHECK(t_atomic(&report.wanted[0]) == 1);
+   CHECK(t_atomic(&report.built[0]) == 4);
+   retro_atomic_store_release_int(&report.released[1], 1);
+   f->load_built(&own, &o[1], 1, 3, false, false, true);
+   CHECK(own.pending_count == 2 && own.pending[1].slot == 1
+         && own.pending[1].xr);
+   CHECK(t_atomic(&report.released[1]) == 1);
+   CHECK(!t_atomic(&report.wanted[1]) && t_atomic(&report.built[1]) == 3);
+   f->load_failed(&d, &own, &o[2], 2, 7);
+   CHECK(d.own_freed == 1 && d.own_last == &o[2]);
+   CHECK(t_atomic(&report.failed[2]) == 7 && own.pending_count == 2);
+   own.report = NULL;
+   f->load_failed(&d, &own, &o[3], 2, 8);
+   CHECK(d.own_freed == 2 && t_atomic(&report.failed[2]) == 7);
+}
+
+/* The views, or the image screens, placed in a layout, blank too */
+static void t_own_placed(const t_own_fns_t *f)
+{
+   video_views_layout_t l;
+   memset(&l, 0, sizeof(l));
+   l.num_placements          = 3;
+   l.placements[0].view      = 0;
+   l.placements[1].view      = 1;
+   l.placements[1].flags     = VIDEO_VIEWS_PLACEMENT_IMAGE;
+   l.placements[2].view      = 2;
+   l.placements[2].flags     = VIDEO_VIEWS_PLACEMENT_BLANK;
+   CHECK(f->placed(&l, false) == 0x5);
+   CHECK(f->placed(&l, true) == 0x2);
+}
+
+static void test_own_bookkeeping(void)
+{
+   unsigned i;
+   for (i = 0; i < 3; i++)
+   {
+      int before = failures;
+      t_own_placed(&t_own_fns[i]);
+      t_own_take(&t_own_fns[i]);
+      t_own_settle(&t_own_fns[i]);
+      t_own_load(&t_own_fns[i]);
+      if (failures != before)
+         printf("  (own bookkeeping, %s instantiation)\n", t_own_fns[i].name);
+   }
+}
+
 int main(void)
 {
    test_screen_defaults();
@@ -6669,6 +7025,7 @@ int main(void)
    test_layout_integer_inset();
    test_layout_integer_window();
    test_layout_integer_no_screens();
+   test_own_bookkeeping();
 
    if (failures)
    {
