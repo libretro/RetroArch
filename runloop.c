@@ -1731,10 +1731,25 @@ static bool dynamic_request_hw_context(enum retro_hw_context_type type,
    return true;
 }
 
+/* "[libretro INFO] (P2)" for console 1: consoles 1+ carry their player */
+static const char *libretro_log_tag(char *s, size_t len, unsigned slot,
+      const char *tag)
+{
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (slot > CORE_INSTANCE_SHADOW_SLOT)
+   {
+      snprintf(s, len, "%s (P%u)", tag, CORE_INSTANCE_SLOT_CONSOLE(slot) + 1);
+      return s;
+   }
+#endif
+   return tag;
+}
+
 static void libretro_log_inst(unsigned slot,
       enum retro_log_level level, const char *fmt, va_list ap)
 {
    unsigned libretro_log_level = config_get_ptr()->uints.libretro_log_level;
+   char tag[32];
 
    CORE_INSTANCE_PROBE("log", fmt, slot);
 
@@ -1747,19 +1762,23 @@ static void libretro_log_inst(unsigned slot,
    switch (level)
    {
       case RETRO_LOG_DEBUG:
-         RARCH_LOG_V("[libretro DEBUG]", fmt, ap);
+         RARCH_LOG_V(libretro_log_tag(tag, sizeof(tag), slot,
+                  "[libretro DEBUG]"), fmt, ap);
          break;
 
       case RETRO_LOG_INFO:
-         RARCH_LOG_OUTPUT_V("[libretro INFO]", fmt, ap);
+         RARCH_LOG_OUTPUT_V(libretro_log_tag(tag, sizeof(tag), slot,
+                  "[libretro INFO]"), fmt, ap);
          break;
 
       case RETRO_LOG_WARN:
-         RARCH_WARN_V("[libretro WARN]", fmt, ap);
+         RARCH_WARN_V(libretro_log_tag(tag, sizeof(tag), slot,
+                  "[libretro WARN]"), fmt, ap);
          break;
 
       case RETRO_LOG_ERROR:
-         RARCH_ERR_V("[libretro ERROR]", fmt, ap);
+         RARCH_ERR_V(libretro_log_tag(tag, sizeof(tag), slot,
+                  "[libretro ERROR]"), fmt, ap);
          break;
 
       default:
@@ -2724,9 +2743,25 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_SET_MESSAGE:
       {
          const struct retro_message *msg = (const struct retro_message*)data;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         struct retro_message tagged;
+         char tagged_msg[256];
+#endif
 #if defined(HAVE_GFX_WIDGETS)
          dispgfx_widget_t *p_dispwidget  = dispwidget_get_ptr();
+#endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         if (slot > CORE_INSTANCE_SHADOW_SLOT && msg->msg)
+         {
+            snprintf(tagged_msg, sizeof(tagged_msg), "(P%u) %s",
+                  CORE_INSTANCE_SLOT_CONSOLE(slot) + 1, msg->msg);
+            tagged     = *msg;
+            tagged.msg = tagged_msg;
+            msg        = &tagged;
+         }
+#endif
+#if defined(HAVE_GFX_WIDGETS)
          if (p_dispwidget->active)
          {
             /* msg->frames counts the core's frames, not 60 Hz ones */
@@ -2750,6 +2785,20 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       {
          const struct retro_message_ext *msg =
             (const struct retro_message_ext*)data;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         struct retro_message_ext tagged;
+         char tagged_msg[256];
+
+         /* an empty status message clears it, untagged */
+         if (slot > CORE_INSTANCE_SHADOW_SLOT && msg->msg && *msg->msg)
+         {
+            snprintf(tagged_msg, sizeof(tagged_msg), "(P%u) %s",
+                  CORE_INSTANCE_SLOT_CONSOLE(slot) + 1, msg->msg);
+            tagged     = *msg;
+            tagged.msg = tagged_msg;
+            msg        = &tagged;
+         }
+#endif
 
          /* Log message, if required */
          if (msg->target != RETRO_MESSAGE_TARGET_OSD)

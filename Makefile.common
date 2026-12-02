@@ -246,6 +246,7 @@ OBJ += frontend/frontend_driver.o \
        retroarch.o \
        runloop.o \
        core_instance.o \
+       core_session.o \
        calendar_time.o \
        ui/ui_companion_driver.o \
        camera/camera_driver.o \
