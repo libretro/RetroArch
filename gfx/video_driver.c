@@ -1982,24 +1982,73 @@ static void shader_stepper_stop(shader_load_deferred_t *d)
    d->stepper = NULL;
 }
 
-/* Starts the task for @preset_path's passes; NULL when the work stays
- * with the chain's thread (no task thread, or nothing to read). */
-static struct shader_precompile *shader_precompile_start(
-      const char *preset_path)
+/* The stepper let go once its task is through, never waited for: true
+ * when @d has none left */
+static bool shader_stepper_through(shader_load_deferred_t *d)
 {
-   struct video_shader *shader;
+   struct shader_stepper *st = (struct shader_stepper*)d->stepper;
+   if (st && shader_stepper_running(st))
+      return false;
+   shader_stepper_unref(st);
+   d->stepper = NULL;
+   return true;
+}
+
+/* Whether @d's stepper has the blob table, or @d waits to start one.
+ * A step posted to the video thread does not use the table. */
+static bool shader_stepper_turn(shader_load_deferred_t *d)
+{
+   if (d->stepper)
+      return shader_stepper_running(d->stepper);
+   if (!d->step_any_thread || retro_atomic_load_acquire_int(&d->busy))
+      return false;
+   return d->state == SHADER_LOAD_COMPILING
+      && d->current_pass < d->total_passes;
+}
+
+/* Whether @d's stepper still runs; with @yield, it ends after the pass
+ * it is on */
+static bool shader_stepper_yield(shader_load_deferred_t *d, bool yield)
+{
+   struct shader_stepper *st = d ? (struct shader_stepper*)d->stepper : NULL;
+   if (!st || !shader_stepper_running(st))
+      return false;
+   if (yield)
+      retro_atomic_store_release_int(&st->stop, 1);
+   return true;
+}
+
+/* Whether a screen preset's stepper has the blob table; with @yield,
+ * each is asked to end after its pass */
+static bool video_driver_screen_steppers(video_screen_shaders_t *store,
+      bool yield)
+{
+   video_screen_shaders_retired_t *retired;
+   unsigned i;
+   bool running = false;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (shader_stepper_yield(store->slots[i].load, yield))
+         running = true;
+   for (retired = store->retired; retired; retired = retired->next)
+      if (shader_stepper_yield(retired->load, yield))
+         running = true;
+   return running;
+}
+
+/* Starts the tasks for @shader's passes, reading only their paths;
+ * NULL when the work stays with the chain's thread (no task thread, or
+ * nothing to read). */
+static struct shader_precompile *shader_precompile_start_from(
+      const struct video_shader *shader)
+{
    struct shader_precompile *p = NULL;
    retro_task_t *task;
    unsigned i, tasks, pushed;
 
-   if (!task_queue_is_threaded())
-      return NULL;
-   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
-      return NULL;
-   if (     !video_shader_load_preset_into_shader(preset_path, shader)
+   if (     !task_queue_is_threaded()
          || !shader->passes
          || !(p = (struct shader_precompile*)calloc(1, sizeof(*p))))
-      goto end;
+      return NULL;
    /* the load's compiles reuse arenas until the last reference goes */
    slang_arena_pool_hold();
    p->pass = (struct shader_precompile_pass*)calloc(shader->passes,
@@ -2051,16 +2100,27 @@ static struct shader_precompile *shader_precompile_start(
       shader_precompile_unref(p);
       p = NULL;
    }
-   goto end;
+   return p;
 
 fail:
-   if (p)
-   {
-      retro_atomic_int_init(&p->refs, 1);
-      shader_precompile_unref(p);
-      p = NULL;
-   }
-end:
+   retro_atomic_int_init(&p->refs, 1);
+   shader_precompile_unref(p);
+   return NULL;
+}
+
+/* Starts the tasks for @preset_path's passes, parsed here */
+static struct shader_precompile *shader_precompile_start(
+      const char *preset_path)
+{
+   struct video_shader *shader;
+   struct shader_precompile *p = NULL;
+
+   if (!task_queue_is_threaded())
+      return NULL;
+   if (!(shader = (struct video_shader*)calloc(1, sizeof(*shader))))
+      return NULL;
+   if (video_shader_load_preset_into_shader(preset_path, shader))
+      p = shader_precompile_start_from(shader);
    free(shader);
    return p;
 }
@@ -2177,7 +2237,11 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 #ifdef HAVE_SLANG
    /* the compile tasks first: the stepper reads what they publish */
    d->precompile = shader_precompile_start(d->preset_path);
-   if (d->step_any_thread)
+   /* a screen preset's stepper has the blob table: it ends after its
+    * pass, and the tick starts this one then */
+   if (     d->step_any_thread
+         && !video_driver_screen_steppers(&video_driver_st.screen_shaders,
+            true))
       d->stepper = shader_stepper_start(d);
 #else
    (void)d;
@@ -2218,6 +2282,14 @@ void video_driver_shader_deferred_tick(void)
       if (shader_stepper_running(d->stepper))
          return;
       shader_stepper_stop(d);
+   }
+   /* begun while a screen preset's stepper had the blob table */
+   else if (shader_stepper_turn(d) && task_queue_is_threaded())
+   {
+      if (video_driver_screen_steppers(&video_st->screen_shaders, true))
+         return;
+      if ((d->stepper = shader_stepper_start(d)))
+         return;
    }
    /* the worker has the next pass: the step would only compile it
     * itself, so it waits a frame */
@@ -2336,6 +2408,182 @@ void video_driver_shader_deferred_tick(void)
       /* Reset to idle regardless */
       d->state = SHADER_LOAD_IDLE;
       d->driver_data = NULL;
+   }
+}
+
+/* One frame of screen load @d, as the tick above runs the main one:
+ * true once it has ended */
+static bool video_driver_screen_load_step(video_driver_state_t *video_st,
+      shader_load_deferred_t *d)
+{
+   if (retro_atomic_load_acquire_int(&d->busy))
+      return false;
+#ifdef HAVE_SLANG
+   if (!shader_stepper_through(d))
+      return false;
+   /* The blob table has one owner, the main load's stepper first; a
+    * load left out is asked again next frame */
+   if (shader_stepper_turn(d) && task_queue_is_threaded())
+   {
+      if (     shader_stepper_turn(&video_st->shader_deferred)
+            || video_driver_screen_steppers(&video_st->screen_shaders,
+               false))
+         return false;
+      if ((d->stepper = shader_stepper_start(d)))
+         return false;
+   }
+   if (d->state == SHADER_LOAD_COMPILING && shader_precompile_pending(d))
+      return false;
+#endif
+   if (!video_st->threaded)
+      video_driver_shader_deferred_take(d, false);
+   if (     d->state == SHADER_LOAD_COMPILING
+         && video_st->current_video->shader_load_step(video_st->data, d))
+      return false;
+   if (!video_st->threaded)
+      video_driver_shader_deferred_take(d, true);
+#ifdef HAVE_SLANG
+   shader_precompile_stop(d);
+#endif
+   return true;
+}
+
+/* Screen load @d dropped: told to end, and freed once nothing of it
+ * runs (its stepper, a posted step, the driver's tasks) and a step has
+ * let go of what it built. True once freed. */
+static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
+      shader_load_deferred_t *d)
+{
+   retro_atomic_store_release_int(&d->cancel, 1);
+#ifdef HAVE_SLANG
+   shader_stepper_yield(d, true);
+   if (!shader_stepper_through(d))
+      return false;
+#endif
+   if (     retro_atomic_load_acquire_int(&d->busy)
+         || retro_atomic_load_acquire_int(&d->builds))
+      return false;
+   if (d->state == SHADER_LOAD_COMPILING)
+   {
+      if (!video_st->threaded)
+      {
+         d->current_pass = d->total_passes;
+         d->state        = SHADER_LOAD_FAILED;
+      }
+      if (video_st->current_video->shader_load_step(video_st->data, d))
+         return false;
+   }
+   if (!video_st->threaded)
+      video_driver_shader_deferred_take(d, true);
+#ifdef HAVE_SLANG
+   shader_precompile_stop(d);
+#endif
+   free(d);
+   return true;
+}
+
+/* Slot @i's load from its lent preset; NULL when the driver did not
+ * begin it */
+static shader_load_deferred_t *video_driver_screen_load_begin(
+      video_driver_state_t *video_st, unsigned i)
+{
+   video_screen_shaders_slot_t *slot = &video_st->screen_shaders.slots[i];
+   shader_load_deferred_t *d         = (shader_load_deferred_t*)
+      calloc(1, sizeof(*d));
+   if (!d)
+      return NULL;
+   strlcpy(d->preset_path, slot->path, sizeof(d->preset_path));
+   d->type        = slot->type;
+   d->lent        = slot->preset;
+   d->screen_slot = i;
+   d->screen_gen  = slot->gen;
+   retro_atomic_int_init(&d->busy, 0);
+   retro_atomic_int_init(&d->cancel, 0);
+   retro_atomic_int_init(&d->builds, 0);
+   if (!video_st->current_video->shader_load_begin(video_st->data, d))
+   {
+      free(d);
+      return NULL;
+   }
+   d->state = SHADER_LOAD_COMPILING;
+#ifdef HAVE_SLANG
+   d->precompile = shader_precompile_start_from(d->lent);
+#endif
+   return d;
+}
+
+/* Whether the driver answered slot @i's generation @gen */
+static bool video_driver_screen_answered(video_screen_shaders_t *store,
+      unsigned i, int gen)
+{
+   return retro_atomic_load_acquire_int(&store->report.built[i])   >= gen
+       || retro_atomic_load_acquire_int(&store->report.failed[i])  >= gen
+       || retro_atomic_load_acquire_int(&store->report.refused[i]) >= gen;
+}
+
+/* Whether slot @i's own screens want a load of its generation: not
+ * answered yet, or the driver wants another chain from it */
+static bool video_driver_screen_load_wanted(video_driver_state_t *video_st,
+      unsigned i)
+{
+   video_screen_shaders_t *store     = &video_st->screen_shaders;
+   video_screen_shaders_slot_t *slot = &store->slots[i];
+   if (     !slot->preset
+         || slot->failed
+         || slot->refused
+         || !video_st->views_core.own_preset[i]
+         || video_st->views_core.own_gen[i] != slot->gen)
+      return false;
+   return retro_atomic_load_acquire_int(&store->report.wanted[i]) > 0
+      || !video_driver_screen_answered(store, i, slot->gen);
+}
+
+void video_driver_screen_shaders_tick(void)
+{
+   video_driver_state_t *video_st  = &video_driver_st;
+   video_screen_shaders_t *store   = &video_st->screen_shaders;
+   video_screen_shaders_retired_t *retired;
+   unsigned i;
+
+   if (     !video_st->current_video
+         || !video_st->current_video->shader_load_begin
+         || !video_st->current_video->shader_load_step
+         || !video_st->data)
+      return;
+
+   for (retired = store->retired; retired; retired = retired->next)
+      if (retired->load && video_driver_screen_load_drop(video_st,
+               retired->load))
+         retired->load = NULL;
+
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+   {
+      video_screen_shaders_slot_t *slot = &store->slots[i];
+      shader_load_deferred_t *d         = slot->load;
+      if (d)
+      {
+         /* a new generation of the slot's file: this one is dropped */
+         if (d->screen_gen != slot->gen)
+         {
+            if (video_driver_screen_load_drop(video_st, d))
+               slot->load = NULL;
+            continue;
+         }
+         if (!video_driver_screen_load_step(video_st, d))
+            continue;
+         /* one that failed without the driver's answer is not begun
+          * again for its generation */
+         if (     d->state != SHADER_LOAD_DONE
+               && !video_driver_screen_answered(store, i, d->screen_gen))
+            retro_atomic_store_release_int(&store->report.failed[i],
+                  d->screen_gen);
+         free(d);
+         slot->load = NULL;
+      }
+      else if (video_driver_screen_load_wanted(video_st, i)
+            && !(slot->load = video_driver_screen_load_begin(video_st, i)))
+         retro_atomic_store_release_int(&store->report.failed[i],
+               slot->gen);
    }
 }
 

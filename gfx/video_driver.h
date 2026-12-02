@@ -1607,6 +1607,9 @@ typedef struct shader_load_deferred
     * finalizing one, since the chain is not on screen before that and
     * a pass's objects are made at device level. */
    bool                   step_any_thread;
+   const struct video_shader *lent; /* a screen's preset: begin builds from it and parses nothing */
+   unsigned               screen_slot;  /* with lent: the slot the result belongs to */
+   int                    screen_gen;   /* with lent: the generation it builds */
 } shader_load_deferred_t;
 
 typedef struct video_driver
@@ -2832,6 +2835,10 @@ video_driver_state_t *video_state_get_ptr(void);
  * is in progress, compiles one pass and checks for completion.
  **/
 void video_driver_shader_deferred_tick(void);
+
+/* Main thread, each frame after video_driver_shader_deferred_tick():
+ * starts, steps and lets go the screen presets' loads, never waiting. */
+void video_driver_screen_shaders_tick(void);
 
 /* @cb is told once the deferred shader load in progress ends: task_data
  * is the preset's path, and error is set if it did not load. False

@@ -76,6 +76,8 @@
 #include <queues/task_queue.h>
 
 static unsigned failures = 0;
+/* The harness's scratch directory */
+static char harness_dir[400];
 static retro_time_t dplane_grid_base;
 static retro_atomic_int_t dplane_grid_period;
 
@@ -144,6 +146,10 @@ static video_thread_async_job_t  imglane_sync_job;
 static video_thread_async_load_t imglane_sync_node[IMGLANE_SYNCS];
 static bool                      imglane_sync_out[IMGLANE_SYNCS];
 static retro_atomic_int_t        imglane_synced;
+
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+static int scrsh_begun_from;
+#endif
 
 /* ------------------------------------------------------------------ */
 
@@ -16907,6 +16913,563 @@ static void lane_movie_ring(void)
    if (failures == had) fprintf(stderr, "[pass] threaded movie ring: metadata, backpressure, refusal recovery, clear and teardown\n");
 }
 
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* ------------------------------------------------------------------ */
+/* Lanes: screen presets' loads, without the wrapper                   */
+/*   A screen's own preset loads on the driver's deferred path, begun  */
+/*   from the lent preset, and the main thread never waits for one: a  */
+/*   dropped load is let go on a later tick, a retired preset outlives */
+/*   the load reading it, and one stepper at a time has the blob       */
+/*   table, the main load's first.                                     */
+/* ------------------------------------------------------------------ */
+
+enum { SCRSH_A = 0, SCRSH_B, SCRSH_MAIN, SCRSH_PASS, SCRSH_FILES };
+
+static video_driver_t      scrsh_driver;
+static video_driver_t     *scrsh_saved_video;
+static unsigned            scrsh_saved_presets;
+static bool                scrsh_saved_enable;
+static bool                scrsh_saved_menu;
+static bool                scrsh_tasks;
+static uintptr_t           scrsh_main;
+static char                scrsh_files[SCRSH_FILES][PATH_MAX_LENGTH];
+/* Read by the stub's begin */
+static bool                scrsh_any_thread;
+static unsigned            scrsh_passes;
+static unsigned            scrsh_sink;
+/* A step on the task thread waits while scrsh_hold is set */
+static retro_atomic_int_t  scrsh_hold;
+static retro_atomic_int_t  scrsh_holding;
+/* Steps on the task thread now, and those that met another */
+static retro_atomic_int_t  scrsh_stepping;
+static retro_atomic_int_t  scrsh_overlaps;
+/* Loads begun, those let go, the cancel steps among them, and the
+ * main loads finished */
+static retro_atomic_int_t  scrsh_begun;
+static retro_atomic_int_t  scrsh_ended;
+static retro_atomic_int_t  scrsh_cancels;
+static retro_atomic_int_t  scrsh_main_done;
+/* Set: the held step stores built for its generation as it ends */
+static retro_atomic_int_t  scrsh_late;
+
+/* Frames as the frontend's main loop runs them: the steppers' tasks are
+ * retired between them */
+static void scrsh_run(unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      run_frames(1);
+      task_queue_check();
+   }
+}
+
+static bool scrsh_begin(void *data, shader_load_deferred_t *d)
+{
+   (void)data;
+   if (d->lent)
+      scrsh_sink += d->lent->passes;
+   d->total_passes    = scrsh_passes;
+   d->current_pass    = 0;
+   d->step_any_thread = scrsh_any_thread;
+   d->driver_data     = &scrsh_begun;
+   retro_atomic_fetch_add_int(&scrsh_begun, 1);
+   return true;
+}
+
+/* A pass a step; the finalizing step stores built for a screen's load.
+ * A step with the load FAILED is the cancel step: the work goes. */
+static bool scrsh_step(void *data, shader_load_deferred_t *d)
+{
+   unsigned i;
+   (void)data;
+   if (d->lent)
+      scrsh_sink += d->lent->passes;
+   if (d->state == SHADER_LOAD_FAILED)
+   {
+      if (d->driver_data)
+      {
+         d->driver_data = NULL;
+         retro_atomic_fetch_add_int(&scrsh_cancels, 1);
+         retro_atomic_fetch_add_int(&scrsh_ended, 1);
+      }
+      return false;
+   }
+   if (d->current_pass < d->total_passes)
+   {
+      if (sthread_get_current_thread_id() != scrsh_main)
+      {
+         if (retro_atomic_fetch_add_int(&scrsh_stepping, 1) > 0)
+            retro_atomic_fetch_add_int(&scrsh_overlaps, 1);
+         if (retro_atomic_load_acquire_int(&scrsh_hold))
+         {
+            retro_atomic_store_release_int(&scrsh_holding, 1);
+            for (i = 0; i < 10000
+                  && retro_atomic_load_acquire_int(&scrsh_hold); i++)
+               retro_sleep(1);
+            retro_atomic_store_release_int(&scrsh_holding, 0);
+            if (d->lent && retro_atomic_load_acquire_int(&scrsh_late))
+            {
+               retro_atomic_store_release_int(&video_state_get_ptr()
+                     ->screen_shaders.report.built[d->screen_slot],
+                     d->screen_gen);
+               retro_atomic_store_release_int(&scrsh_late, 0);
+            }
+         }
+         retro_atomic_fetch_add_int(&scrsh_stepping, -1);
+      }
+      d->current_pass++;
+      return true;
+   }
+   d->state = SHADER_LOAD_DONE;
+   if (d->lent)
+      retro_atomic_store_release_int(&video_state_get_ptr()
+            ->screen_shaders.report.built[d->screen_slot], d->screen_gen);
+   else
+      retro_atomic_fetch_add_int(&scrsh_main_done, 1);
+   d->driver_data = NULL;
+   retro_atomic_fetch_add_int(&scrsh_ended, 1);
+   return false;
+}
+
+static void scrsh_write(unsigned which, const char *name, const char *text)
+{
+   FILE *f;
+   fill_pathname_join(scrsh_files[which], harness_dir, name,
+         sizeof(scrsh_files[which]));
+   if ((f = fopen(scrsh_files[which], "wb")))
+   {
+      fputs(text, f);
+      fclose(f);
+   }
+}
+
+static bool scrsh_views(void)
+{
+   static struct retro_video_view   views[2];
+   static struct retro_video_screen screens[2];
+   struct retro_video_views map;
+   memset(views, 0, sizeof(views));
+   views[0].width  = views[1].width  = 320;
+   views[0].height = views[1].height = 120;
+   views[1].y      = 120;
+   views[1].screen = 1;
+   memset(screens, 0, sizeof(screens));
+   memset(&map, 0, sizeof(map));
+   map.views       = views;
+   map.num_views   = 2;
+   map.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens     = screens;
+   map.num_screens = 2;
+   return runloop_environment_cb(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map);
+}
+
+/* The stub in the driver's place, the two screens mapped, and with
+ * @tasks a task thread for the steppers */
+static void scrsh_lane_begin(bool any_thread, bool tasks)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   set_threaded_via_setting(false);
+   scrsh_run(2);
+   scrsh_saved_menu = menu_is_up();
+   if (scrsh_saved_menu)
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   scrsh_tasks = tasks;
+   if (tasks)
+   {
+      settings->bools.threaded_data_runloop_enable = true;
+      retroarch_init_task_queue();
+   }
+   scrsh_write(SCRSH_PASS, "screen_pass.slang", "#version 450\n");
+   scrsh_write(SCRSH_A, "screen_a.slangp",
+         "shaders = 1\nshader0 = screen_pass.slang\n");
+   scrsh_write(SCRSH_B, "screen_b.slangp",
+         "shaders = 1\nshader0 = screen_pass.slang\n");
+   scrsh_write(SCRSH_MAIN, "screen_main.slangp",
+         "shaders = 1\nshader0 = screen_pass.slang\n");
+   scrsh_saved_video                   = video_st->current_video;
+   scrsh_driver                        = *video_st->current_video;
+   scrsh_driver.shader_load_begin      = scrsh_begin;
+   scrsh_driver.shader_load_step       = scrsh_step;
+   video_st->current_video             = &scrsh_driver;
+   scrsh_saved_presets                 = video_st->screen_presets;
+   video_st->screen_presets            = 1u << RARCH_SHADER_SLANG;
+   scrsh_saved_enable                  = settings->bools.video_shader_enable;
+   settings->bools.video_shader_enable = true;
+   scrsh_any_thread                    = any_thread;
+   scrsh_passes                        = 2;
+   scrsh_main                          = sthread_get_current_thread_id();
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   retro_atomic_store_release_int(&scrsh_holding, 0);
+   retro_atomic_store_release_int(&scrsh_stepping, 0);
+   retro_atomic_store_release_int(&scrsh_overlaps, 0);
+   retro_atomic_store_release_int(&scrsh_begun, 0);
+   retro_atomic_store_release_int(&scrsh_ended, 0);
+   retro_atomic_store_release_int(&scrsh_cancels, 0);
+   retro_atomic_store_release_int(&scrsh_main_done, 0);
+   retro_atomic_store_release_int(&scrsh_late, 0);
+   CHECK(scrsh_views(), "screen shader lanes: the map was refused");
+}
+
+/* The slot screen @s draws from, or VIDEO_SCREEN_SHADERS_SLOTS */
+static unsigned scrsh_slot(unsigned s)
+{
+   const video_screen_shaders_t *store =
+      &video_state_get_ptr()->screen_shaders;
+   unsigned i;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (store->slots[i].screens & (1u << s))
+         break;
+   return i;
+}
+
+static bool scrsh_built(unsigned s)
+{
+   video_screen_shaders_t *store = &video_state_get_ptr()->screen_shaders;
+   unsigned i                    = scrsh_slot(s);
+   return i < VIDEO_SCREEN_SHADERS_SLOTS
+      && retro_atomic_load_acquire_int(&store->report.built[i])
+         == store->slots[i].gen;
+}
+
+/* Whether generation @gen's preset is on the retired list */
+static bool scrsh_retired(int gen)
+{
+   const video_screen_shaders_retired_t *retired;
+   for (retired = video_state_get_ptr()->screen_shaders.retired; retired;
+         retired = retired->next)
+      if (retired->gen == gen)
+         return true;
+   return false;
+}
+
+static void scrsh_frames_until(bool (*done)(void), unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n && !done(); i++)
+   {
+      scrsh_run(1);
+      if (scrsh_tasks)
+         retro_sleep(1);
+   }
+}
+
+static bool scrsh_frame_built0(void)
+{
+   return scrsh_built(0);
+}
+
+static bool scrsh_frame_begun(void)
+{
+   return retro_atomic_load_acquire_int(&scrsh_begun) > scrsh_begun_from;
+}
+
+static bool scrsh_frame_retired0(void)
+{
+   return scrsh_slot(0) == VIDEO_SCREEN_SHADERS_SLOTS;
+}
+
+static bool scrsh_holding_now(void)
+{
+   return retro_atomic_load_acquire_int(&scrsh_holding) != 0;
+}
+
+static bool scrsh_let_go(void)
+{
+   return !video_state_get_ptr()->screen_shaders.retired
+      && retro_atomic_load_acquire_int(&scrsh_begun)
+         == retro_atomic_load_acquire_int(&scrsh_ended);
+}
+
+/* Every screen's file and load let go, the driver back */
+static void scrsh_lane_end(const char *lane)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_screen_shaders_t *store  = &video_st->screen_shaders;
+   unsigned i, s;
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   for (s = 0; s < 2; s++)
+      video_driver_screen_set(s,
+            VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER), NULL);
+   video_screen_shaders_unload(store);
+   for (i = 0; i < 2000 && !scrsh_let_go(); i++)
+   {
+      /* the driver has no chain left from any generation */
+      for (s = 0; s < VIDEO_SCREEN_SHADERS_SLOTS; s++)
+         retro_atomic_store_release_int(&store->report.released[s],
+               store->next_gen);
+      scrsh_run(1);
+      if (scrsh_tasks)
+         retro_sleep(1);
+   }
+   CHECK(!store->retired, "%s: a screen preset was left", lane);
+   CHECK(retro_atomic_load_acquire_int(&scrsh_begun)
+         == retro_atomic_load_acquire_int(&scrsh_ended),
+         "%s: %d loads begun, %d let go", lane,
+         retro_atomic_load_acquire_int(&scrsh_begun),
+         retro_atomic_load_acquire_int(&scrsh_ended));
+   video_driver_clear_views();
+   scrsh_run(1);
+   video_st->screen_prefs.dirty        = false;
+   video_st->current_video             = scrsh_saved_video;
+   video_st->screen_presets            = scrsh_saved_presets;
+   settings->bools.video_shader_enable = scrsh_saved_enable;
+   runloop_state_get_ptr()->runtime_shader_preset_path[0] = '\0';
+   if (scrsh_tasks)
+   {
+      task_queue_wait_timeout(NULL, NULL, 5000000);
+      settings->bools.threaded_data_runloop_enable = false;
+      retroarch_init_task_queue();
+      scrsh_tasks = false;
+   }
+   for (i = 0; i < SCRSH_FILES; i++)
+      remove(scrsh_files[i]);
+   scrsh_run(2);
+   if (scrsh_saved_menu && !menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+}
+
+/* A slot's preset stays while a chain the stub built from it is held,
+ * and while a load reads it after its release; then it goes */
+static void lane_screen_shader_preset_alive(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_shaders_t *store  = &video_st->screen_shaders;
+   const unsigned shader          =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   video_screen_values_t none;
+   unsigned had = failures;
+   unsigned slot;
+   int gen, begun;
+
+   memset(&none, 0, sizeof(none));
+   none.shader = VIDEO_SCREEN_SHADER_NONE;
+   scrsh_lane_begin(false, false);
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   scrsh_frames_until(scrsh_frame_built0, 20);
+   CHECK(scrsh_built(0), "preset alive lane: screen 1's preset never "
+         "built (%d loads begun)", retro_atomic_load_acquire_int(
+         &scrsh_begun));
+   if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      gen = store->slots[slot].gen;
+      /* None: the slot retires while the stub holds its chain */
+      video_driver_screen_set(0, shader, &none);
+      scrsh_run(3);
+      CHECK(scrsh_retired(gen), "preset alive lane: the preset went "
+            "while a chain built from it was held");
+      retro_atomic_store_release_int(&store->report.released[slot], gen);
+      scrsh_run(2);
+      CHECK(!scrsh_retired(gen), "preset alive lane: the preset outlived "
+            "its release");
+   }
+
+   /* Released while its load still reads it */
+   scrsh_passes = 8;
+   begun        = retro_atomic_load_acquire_int(&scrsh_begun);
+   scrsh_begun_from = begun;
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
+   scrsh_frames_until(scrsh_frame_begun, 20);
+   CHECK(retro_atomic_load_acquire_int(&scrsh_begun) > begun,
+         "preset alive lane: the second load never began");
+   if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      gen = store->slots[slot].gen;
+      retro_atomic_store_release_int(&store->report.released[slot], gen);
+      video_driver_screen_set(0, shader, &none);
+      scrsh_frames_until(scrsh_frame_retired0, 20);
+      CHECK(scrsh_retired(gen), "preset alive lane: a preset was freed "
+            "under the load reading it");
+      CHECK(retro_atomic_load_acquire_int(&scrsh_ended)
+            < retro_atomic_load_acquire_int(&scrsh_begun),
+            "preset alive lane: the load ended before it was dropped");
+      scrsh_run(2);
+      CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1,
+            "preset alive lane: %d cancel steps for the dropped load",
+            retro_atomic_load_acquire_int(&scrsh_cancels));
+      CHECK(!scrsh_retired(gen), "preset alive lane: the preset outlived "
+            "its load");
+   }
+   scrsh_lane_end("preset alive lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset alive lane (held by a chain, "
+            "then by its load after the release)\n");
+}
+
+/* A load dropped while its step is held on the task thread: every tick
+ * returns at once, and the load is let go on a later one */
+static void lane_screen_shader_drop_no_wait(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_shaders_t *store  = &video_st->screen_shaders;
+   unsigned had = failures;
+   unsigned slot;
+   int gen;
+
+   scrsh_lane_begin(true, true);
+   if (!task_queue_is_threaded())
+   {
+      scrsh_lane_end("drop lane");
+      fprintf(stderr, "[skip] screen preset drop lane (no task thread)\n");
+      return;
+   }
+   retro_atomic_store_release_int(&scrsh_hold, 1);
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   scrsh_frames_until(scrsh_holding_now, 2000);
+   CHECK(scrsh_holding_now(), "drop lane: the stepper never stepped");
+   if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      gen = store->slots[slot].gen;
+      /* Another file in its place */
+      video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
+      scrsh_run(5);
+      CHECK(scrsh_holding_now(), "drop lane: a tick waited for the held "
+            "step");
+      CHECK(scrsh_retired(gen) && !retro_atomic_load_acquire_int(
+            &scrsh_cancels), "drop lane: the load was let go under its "
+            "held step");
+      retro_atomic_store_release_int(&scrsh_hold, 0);
+      scrsh_frames_until(scrsh_frame_built0, 2000);
+      CHECK(retro_atomic_load_acquire_int(&scrsh_cancels) == 1,
+            "drop lane: %d cancel steps for the dropped load",
+            retro_atomic_load_acquire_int(&scrsh_cancels));
+      CHECK(scrsh_built(0), "drop lane: the file in its place never "
+            "built");
+      CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
+            "drop lane: two steppers at once");
+   }
+   scrsh_lane_end("drop lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset drop lane (no tick waited "
+            "for a held step; let go after it)\n");
+}
+
+/* Content closed while a stepper runs: let go without a wait, and the
+ * old generation's late built store is not the next content's */
+static void lane_screen_shader_unload_mid_load(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_shaders_t *store  = &video_st->screen_shaders;
+   unsigned had = failures;
+   unsigned slot, i;
+   int gen;
+
+   scrsh_lane_begin(true, true);
+   if (!task_queue_is_threaded())
+   {
+      scrsh_lane_end("unload lane");
+      fprintf(stderr, "[skip] screen preset unload lane (no task thread)\n");
+      return;
+   }
+   retro_atomic_store_release_int(&scrsh_hold, 1);
+   retro_atomic_store_release_int(&scrsh_late, 1);
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   scrsh_frames_until(scrsh_holding_now, 2000);
+   CHECK(scrsh_holding_now(), "unload lane: the stepper never stepped");
+   if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      gen = store->slots[slot].gen;
+      video_screen_shaders_unload(store);
+      /* no chain of it is left: only its load holds it */
+      retro_atomic_store_release_int(&store->report.released[slot], gen);
+      scrsh_run(3);
+      CHECK(scrsh_holding_now(), "unload lane: a tick waited for the held "
+            "step");
+      /* The next content's file */
+      video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+      scrsh_run(2);
+      CHECK(scrsh_slot(0) == slot && store->slots[slot].gen > gen,
+            "unload lane: the next file is not a new generation of slot "
+            "%u", slot);
+      /* The held step ends and stores built for the old generation; the
+       * new load's steps are held */
+      retro_atomic_store_release_int(&scrsh_hold, 0);
+      for (i = 0; i < 2000 && retro_atomic_load_acquire_int(&scrsh_late);
+            i++)
+         retro_sleep(1);
+      retro_atomic_store_release_int(&scrsh_hold, 1);
+      CHECK(!retro_atomic_load_acquire_int(&scrsh_late),
+            "unload lane: the held step never ended");
+      for (i = 0; i < 20; i++)
+      {
+         scrsh_run(1);
+         retro_sleep(1);
+      }
+      CHECK(video_screen_shaders_state(store, 0)
+            == VIDEO_SCREEN_SHADER_STATE_LOADING,
+            "unload lane: the old generation's built store was taken for "
+            "the next content (state %d)",
+            (int)video_screen_shaders_state(store, 0));
+      CHECK(!scrsh_retired(gen), "unload lane: the old preset outlived "
+            "its load");
+      retro_atomic_store_release_int(&scrsh_hold, 0);
+      scrsh_frames_until(scrsh_frame_built0, 2000);
+      CHECK(video_screen_shaders_state(store, 0)
+            == VIDEO_SCREEN_SHADER_STATE_RUNNING,
+            "unload lane: the next content's file never built");
+   }
+   scrsh_lane_end("unload lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset unload lane (let go without a "
+            "wait; a late store not taken)\n");
+}
+
+static bool scrsh_turns_done(void)
+{
+   return scrsh_built(0) && scrsh_built(1)
+      && retro_atomic_load_acquire_int(&scrsh_main_done)
+      && video_state_get_ptr()->shader_deferred.state == SHADER_LOAD_IDLE;
+}
+
+/* A main load and two screen loads in flight, the main one begun while
+ * a screen's stepper holds a step: one stepper at a time */
+static void lane_screen_shader_blob_turns(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned had = failures;
+
+   scrsh_lane_begin(true, true);
+   if (!task_queue_is_threaded())
+   {
+      scrsh_lane_end("blob turns lane");
+      fprintf(stderr, "[skip] screen preset blob turns lane (no task "
+            "thread)\n");
+      return;
+   }
+   retro_atomic_store_release_int(&scrsh_hold, 1);
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   video_driver_screen_set_shader(1, scrsh_files[SCRSH_B]);
+   scrsh_frames_until(scrsh_holding_now, 2000);
+   CHECK(scrsh_holding_now(), "blob turns lane: no stepper stepped");
+   scrsh_run(3);
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
+         "blob turns lane: both screens' steppers at once");
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+         scrsh_files[SCRSH_MAIN], false),
+         "blob turns lane: the main load was refused");
+   CHECK(video_st->shader_deferred.state == SHADER_LOAD_COMPILING,
+         "blob turns lane: the main load did not begin deferred");
+   scrsh_run(3);
+   retro_sleep(20);
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
+         "blob turns lane: the main load's stepper ran beside a screen's");
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   scrsh_frames_until(scrsh_turns_done, 3000);
+   CHECK(scrsh_turns_done(), "blob turns lane: not every load finished "
+         "(screens built %d %d, main %d)", scrsh_built(0), scrsh_built(1),
+         retro_atomic_load_acquire_int(&scrsh_main_done));
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
+         "blob turns lane: %d steps met another stepper's",
+         retro_atomic_load_acquire_int(&scrsh_overlaps));
+   scrsh_lane_end("blob turns lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset blob turns lane (one stepper "
+            "at a time, the main load begun mid-step)\n");
+}
+#endif
+
 #include "hdr_surface.h"
 #include "still_surface.h"
 #include "surface_pitch.h"
@@ -16938,6 +17501,7 @@ int main(int argc, char *argv[])
    }
    if (!path_mkdir(dir))
       return 1;
+   strlcpy(harness_dir, dir, sizeof(harness_dir));
 
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", dir);
    if ((cfg = fopen(cfg_path, "wb")))
@@ -17136,6 +17700,16 @@ int main(int argc, char *argv[])
    if (getenv("HARNESS_READ_LEND_ONLY"))
    {
       lane_cached_framebuffer();
+      goto shutdown;
+   }
+   if (getenv("HARNESS_SCREEN_SHADERS_ONLY"))
+   {
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+      lane_screen_shader_preset_alive();
+      lane_screen_shader_drop_no_wait();
+      lane_screen_shader_unload_mid_load();
+      lane_screen_shader_blob_turns();
+#endif
       goto shutdown;
    }
    if (getenv("HARNESS_MENU_ONLY"))
@@ -17359,6 +17933,12 @@ int main(int argc, char *argv[])
       lane_screen_images();
       lane_screen_images_every_frame();
       lane_screen_images_heap();
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+      lane_screen_shader_preset_alive();
+      lane_screen_shader_drop_no_wait();
+      lane_screen_shader_unload_mid_load();
+      lane_screen_shader_blob_turns();
+#endif
    }
    else
       fprintf(stderr, "[skip] null-driver instrumented lanes (real driver: %s)\n",
