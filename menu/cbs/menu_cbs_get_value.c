@@ -2169,7 +2169,8 @@ static size_t menu_action_setting_disp_set_label_video_screen_settings(
 #ifdef HAVE_VIDEO_WINDOWS
 /* A Video > HDR display row: the HDR output its display got, the main
  * window's on its own display, else the lowest screen window's made
- * there; from the row's record, never the display list */
+ * there, or "..." with none; from the row's record, never the display
+ * list */
 static size_t menu_action_setting_disp_set_label_video_hdr_display(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -2204,6 +2205,9 @@ static size_t menu_action_setting_disp_set_label_video_hdr_display(
          }
       }
    }
+   if (!word)
+      return menu_action_setting_disp_set_label_menu_more(list, w, type,
+            i, label, s, len, path, s2, len2);
    video_driver_hdr_resolve(config_get_ptr(), list->list[i].alt, &values);
    return menu_setting_video_hdr_outcome(word, values.mode, held, s, len);
 }
