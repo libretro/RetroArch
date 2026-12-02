@@ -16156,6 +16156,7 @@ static void lane_movie_ring(void)
    if (failures == had) fprintf(stderr, "[pass] threaded movie ring: metadata, backpressure, refusal recovery, clear and teardown\n");
 }
 
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 /* ------------------------------------------------------------------ */
 /* Lanes: screen presets' loads, without the wrapper                   */
 /*   A screen's own preset loads on the driver's deferred path, begun  */
@@ -17840,6 +17841,7 @@ static void lane_screen_shader_teardown(void)
             "video thread; by a restart and by a Threaded Video "
             "switch)\n", ran);
 }
+#endif
 
 #include "hdr_surface.h"
 #include "still_surface.h"
@@ -18075,6 +18077,7 @@ int main(int argc, char *argv[])
    }
    if (getenv("HARNESS_SCREEN_SHADERS_ONLY"))
    {
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
       lane_screen_shader_preset_alive();
       lane_screen_shader_drop_no_wait();
       lane_screen_shader_unload_mid_load();
@@ -18092,6 +18095,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();
       lane_screen_shader_teardown();
+#endif
       goto shutdown;
    }
    if (getenv("HARNESS_MENU_ONLY"))
@@ -18301,6 +18305,7 @@ int main(int argc, char *argv[])
       lane_screen_images();
       lane_screen_images_every_frame();
       lane_screen_images_heap();
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
       lane_screen_shader_preset_alive();
       lane_screen_shader_drop_no_wait();
       lane_screen_shader_unload_mid_load();
@@ -18318,6 +18323,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_cancel_beside(false);
       lane_screen_shader_setting_unwrapped();
       lane_screen_shader_teardown();
+#endif
    }
    else
       fprintf(stderr, "[skip] null-driver instrumented lanes (real driver: %s)\n",
