@@ -155,6 +155,17 @@ struct gl3_views_fbo
 #include "../common/media_history.h"
 #include "../common/gl_media_pool.h"
 
+/* A chain built from a screen's preset, not yet taken by a view */
+struct gl3_own_pending
+{
+   gl3_filter_chain_t *chain;
+   int gen;
+   unsigned slot;
+   bool nearest;
+};
+
+#define GL3_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
+
 typedef struct gl3
 {
    gl_media_pool_t *media_pool;
@@ -233,6 +244,17 @@ typedef struct gl3
       bool copy_image;
       /* gl3_views_alpha's blend is on, and stock rects keep it. */
       bool alpha_blend;
+      /* Screens' own chains: those built and not yet taken; when each
+       * view began to want one, 0 not, from own_want_clock; per slot
+       * the nearest of the oldest want, which a load builds for, once
+       * own_want_known. own_report: the last map's. */
+      struct gl3_own_pending own_pending[GL3_OWN_PENDING];
+      unsigned own_pending_count;
+      unsigned own_want_since[RETRO_VIDEO_VIEWS_MAX];
+      unsigned own_want_clock;
+      unsigned own_want_nearest;
+      unsigned own_want_known;
+      struct video_screen_shaders_report *own_report;
    } views;
 #ifdef HAVE_GL3_XR
    /* Headset output: the host, and the headset's own chains, one per
@@ -567,6 +589,7 @@ struct gl3_views_draw
 
 static void *gl3_views_create_stock(gl3_t *gl, bool nearest);
 static bool gl3_views_retire_chain(gl3_t *gl, gl3_filter_chain_t *fc);
+static void gl3_views_own_free(gl3_t *gl);
 static void gl3_views_sync_params(gl3_t *gl, gl3_filter_chain_t *fc);
 static void gl3_views_draw_direct(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned view,
@@ -2615,6 +2638,7 @@ static void gl3_destroy_resources(gl3_t *gl)
 
 #ifdef HAVE_SLANG
    gl3_views_free_chains(gl, 0, true);
+   gl3_views_own_free(gl);
    gl3_views_free_copies(gl, 0);
    if (gl->views.read_fbo)
       glDeleteFramebuffers(1, &gl->views.read_fbo);
@@ -4870,6 +4894,60 @@ typedef struct gl3_deferred_state
    enum glslang_filter_chain_filter filter;
 } gl3_deferred_state_t;
 
+/* Screen load @deferred's chain from its lent preset, made as the views'
+ * preset chains are; its passes that set no filter sample as the oldest
+ * want does */
+static gl3_filter_chain_t *gl3_views_own_create(gl3_t *gl,
+      shader_load_deferred_t *deferred,
+      enum glslang_filter_chain_filter *filter)
+{
+   unsigned bit = 1u << deferred->screen_slot;
+   bool nearest = (gl->views.own_want_known & bit)
+      ? (gl->views.own_want_nearest & bit) != 0
+      : !gl->video_info.smooth;
+   *filter = nearest
+      ? GLSLANG_FILTER_CHAIN_NEAREST
+      : GLSLANG_FILTER_CHAIN_LINEAR;
+   return gl3_filter_chain_create_deferred_lent(deferred->lent, *filter,
+         true, &deferred->total_passes, false);
+}
+
+/* Screen load @deferred's last step: its chain waits for the views
+ * that want it, or the generation failed */
+static void gl3_views_own_finalize(gl3_t *gl,
+      shader_load_deferred_t *deferred, gl3_deferred_state_t *ds)
+{
+   struct gl3_own_pending *p;
+   struct video_screen_shaders_report *report = gl->views.own_report;
+   unsigned slot = deferred->screen_slot;
+   int gen       = deferred->screen_gen;
+   if (     gl->views.own_pending_count >= GL3_OWN_PENDING
+         || !gl3_filter_chain_finalize(ds->new_chain))
+   {
+      gl3_filter_chain_free_retired(ds->new_chain);
+      deferred->state = SHADER_LOAD_FAILED;
+      if (report)
+         retro_atomic_store_release_int(&report->failed[slot], gen);
+      return;
+   }
+   p          = &gl->views.own_pending[gl->views.own_pending_count++];
+   p->chain   = ds->new_chain;
+   p->slot    = slot;
+   p->gen     = gen;
+   p->nearest = ds->filter == GLSLANG_FILTER_CHAIN_NEAREST;
+   if (report)
+   {
+      int wanted = retro_atomic_load_acquire_int(&report->wanted[slot]);
+      /* held from now, before the main thread hears it was built */
+      if (retro_atomic_load_acquire_int(&report->released[slot]) >= gen)
+         retro_atomic_store_release_int(&report->released[slot], gen - 1);
+      if (wanted > 0)
+         retro_atomic_store_release_int(&report->wanted[slot], wanted - 1);
+      retro_atomic_store_release_int(&report->built[slot], gen);
+   }
+   deferred->state = SHADER_LOAD_DONE;
+}
+
 static bool gl3_shader_load_begin(void *data,
       shader_load_deferred_t *deferred)
 {
@@ -4877,9 +4955,13 @@ static bool gl3_shader_load_begin(void *data,
    gl3_deferred_state_t *ds;
 
    /* Legacy GLSL loads synchronously; its program/target ownership must
-    * also be retired by set_shader when switching back to Slang. */
-   if (!gl || gl->chain.active
-         || video_shader_parse_type(deferred->preset_path) != RARCH_SHADER_SLANG)
+    * also be retired by set_shader when switching back to Slang. A
+    * screen's preset was parsed by the frontend. */
+   if (!gl || (deferred->lent
+            ? deferred->type != RARCH_SHADER_SLANG
+            : (gl->chain.active
+               || video_shader_parse_type(deferred->preset_path)
+               != RARCH_SHADER_SLANG)))
       return false;
 
    ds = (gl3_deferred_state_t*)calloc(1, sizeof(*ds));
@@ -4889,18 +4971,23 @@ static bool gl3_shader_load_begin(void *data,
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
-   /* Keep old chain alive — it continues rendering
-    * while the new one is being compiled. */
-   ds->old_chain = gl->filter_chain;
-   ds->filter    = gl->video_info.smooth
-      ? GLSLANG_FILTER_CHAIN_LINEAR
-      : GLSLANG_FILTER_CHAIN_NEAREST;
+   if (deferred->lent)
+      ds->new_chain = gl3_views_own_create(gl, deferred, &ds->filter);
+   else
+   {
+      /* Keep old chain alive — it continues rendering
+       * while the new one is being compiled. */
+      ds->old_chain = gl->filter_chain;
+      ds->filter    = gl->video_info.smooth
+         ? GLSLANG_FILTER_CHAIN_LINEAR
+         : GLSLANG_FILTER_CHAIN_NEAREST;
 
-   ds->new_chain = gl3_filter_chain_create_deferred(
-         deferred->preset_path,
-         ds->filter,
-         (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0,
-         &deferred->total_passes, false);
+      ds->new_chain = gl3_filter_chain_create_deferred(
+            deferred->preset_path,
+            ds->filter,
+            (gl->flags & GL3_FLAG_HW_RENDER_ENABLE) != 0,
+            &deferred->total_passes, false);
+   }
 
    if (!ds->new_chain)
    {
@@ -4917,17 +5004,22 @@ static bool gl3_shader_load_begin(void *data,
             gl->scrgb.active ? (gl->scrgb.pq_out ? 1 : 2) : 0))
    {
       RARCH_ERR("[GLCore] Shader HDR encoding requires a matching output.\n");
-      gl3_filter_chain_free(ds->new_chain);
+      if (deferred->lent)
+         gl3_filter_chain_free_retired(ds->new_chain);
+      else
+         gl3_filter_chain_free(ds->new_chain);
       if ((gl->flags & GL3_FLAG_USE_SHARED_CONTEXT) && !gl3_core_context_is_mains(gl))
          gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
       free(ds);
       return false;
    }
 
+   /* A screen's chain has no media viewer chain beside it */
    ds->core_passes = deferred->total_passes;
-   ds->media_chain = gl3_filter_chain_create_deferred(deferred->preset_path,
+   ds->media_chain = deferred->lent ? NULL
+      : gl3_filter_chain_create_deferred(deferred->preset_path,
          ds->filter, false, &ds->media_passes, true);
-   if (!ds->media_chain)
+   if (!ds->media_chain && !deferred->lent)
    {
       gl3_filter_chain_free(ds->new_chain);
       if ((gl->flags & GL3_FLAG_USE_SHARED_CONTEXT) && !gl3_core_context_is_mains(gl))
@@ -4976,9 +5068,14 @@ static bool gl3_shader_load_step(void *data,
                pass < ds->core_passes ? pass : pass - ds->core_passes, ds->filter))
       {
          RARCH_ERR("[GLCore] Deferred: failed to compile pass %u.\n", pass);
-         gl3_filter_chain_free(ds->new_chain);
-         /* Restore old chain */
-         gl->filter_chain = ds->old_chain;
+         if (deferred->lent)
+            gl3_filter_chain_free_retired(ds->new_chain);
+         else
+         {
+            gl3_filter_chain_free(ds->new_chain);
+            /* Restore old chain */
+            gl->filter_chain = ds->old_chain;
+         }
          deferred->state  = SHADER_LOAD_FAILED;
          goto cleanup;
       }
@@ -4997,14 +5094,25 @@ static bool gl3_shader_load_step(void *data,
    if (deferred->state != SHADER_LOAD_COMPILING)
    {
       RARCH_LOG("[GLCore] Deferred: cancelled, cleaning up.\n");
-      gl3_filter_chain_free(ds->new_chain);
-      gl->filter_chain = ds->old_chain;
+      if (deferred->lent)
+         gl3_filter_chain_free_retired(ds->new_chain);
+      else
+      {
+         gl3_filter_chain_free(ds->new_chain);
+         gl->filter_chain = ds->old_chain;
+      }
       deferred->state  = SHADER_LOAD_FAILED;
       goto cleanup;
    }
 
    /* All passes compiled — finalize the chain */
    RARCH_LOG("[GLCore] Deferred: finalizing chain...\n");
+
+   if (deferred->lent)
+   {
+      gl3_views_own_finalize(gl, deferred, ds);
+      goto cleanup;
+   }
 
    if (gl3_filter_chain_finalize(ds->new_chain)
          && gl3_filter_chain_finalize(ds->media_chain))
@@ -5032,7 +5140,9 @@ static bool gl3_shader_load_step(void *data,
    }
 
 cleanup:
-   gl3_filter_chain_free(ds->media_chain);
+   /* a screen's load leaves the main chain's sensors flag alone */
+   if (!deferred->lent)
+      gl3_filter_chain_free(ds->media_chain);
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
@@ -6136,6 +6246,223 @@ static bool gl3_views_prepare(gl3_t *gl,
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       chains[i] = NULL;
    return false;
+}
+
+/* Whether view @i of @map is drawn through its screen's own file, and
+ * then that file's slot, generation and filter */
+static bool gl3_views_own_of(const video_views_map_t *map,
+      const video_views_chains_t *set, unsigned i, unsigned *slot,
+      int *gen, bool *nearest)
+{
+   unsigned screen, s;
+   if (i >= map->num_views || i >= set->count)
+      return false;
+   screen   = map->views[i].screen;
+   s        = 1u << screen;
+   *slot    = VIDEO_VIEWS_NIBBLE(map->own_slot, screen);
+   *gen     = map->own_gen[*slot];
+   *nearest = (map->nearest & s) != 0;
+   return (map->own & s) && !(map->unshaded & s);
+}
+
+/* Whether view @i's own chain is the one for @slot, @gen and @nearest */
+static bool gl3_views_own_built(const video_views_chains_t *set,
+      unsigned i, unsigned slot, int gen, bool nearest)
+{
+   return set->own[i]
+      && set->own_slot[i] == slot
+      && set->own_gen[i]  == gen
+      && ((set->own_nearest & (1u << i)) != 0) == nearest;
+}
+
+static unsigned gl3_views_own_pending_find(const gl3_t *gl,
+      unsigned slot, int gen, bool nearest, unsigned skip)
+{
+   unsigned p;
+   for (p = 0; p < gl->views.own_pending_count; p++)
+      if (     !(skip & (1u << p))
+            && gl->views.own_pending[p].slot    == slot
+            && gl->views.own_pending[p].gen     == gen
+            && gl->views.own_pending[p].nearest == nearest)
+         break;
+   return p;
+}
+
+/* The views of @video_info's map whose screens have a place in its
+ * layout this frame, blank too */
+static unsigned gl3_views_placed(const video_frame_info_t *video_info)
+{
+   unsigned i;
+   unsigned placed                    = 0;
+   const video_views_layout_t *layout = &video_info->views_layout;
+   for (i = 0; i < layout->num_placements; i++)
+      if (     !(layout->placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            && layout->placements[i].view < RETRO_VIDEO_VIEWS_MAX)
+         placed |= 1u << layout->placements[i].view;
+   return placed;
+}
+
+/* View @i's own chain in @set becomes pending chain @p, if found */
+static void gl3_views_own_adopt(gl3_t *gl, video_views_chains_t *set,
+      unsigned i, unsigned p)
+{
+   struct gl3_own_pending *pend;
+   unsigned bit = 1u << i;
+   if (p >= gl->views.own_pending_count)
+      return;
+   if (set->own[i])
+      gl3_views_retire_chain(gl, (gl3_filter_chain_t*)set->own[i]);
+   pend             = &gl->views.own_pending[p];
+   set->own[i]      = pend->chain;
+   set->own_slot[i] = (uint8_t)pend->slot;
+   set->own_gen[i]  = pend->gen;
+   set->own_nearest = pend->nearest
+      ? set->own_nearest | bit : set->own_nearest & ~bit;
+   *pend            = gl->views.own_pending[--gl->views.own_pending_count];
+}
+
+/* Before the frame's picks: each @placed view wanting an own chain
+ * takes one built for it, and own_failed follows the report */
+static void gl3_views_own_take(gl3_t *gl, const video_views_map_t *map,
+      unsigned placed)
+{
+   unsigned i;
+   video_views_chains_t *set = &gl->views.chains;
+   if (!map->own_report)
+      return;
+   gl->views.own_report = map->own_report;
+   set->own_failed      = 0;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      unsigned slot;
+      int gen;
+      bool nearest;
+      unsigned bit = 1u << i;
+      if (     !(placed & bit)
+            || !gl3_views_own_of(map, set, i, &slot, &gen, &nearest))
+         continue;
+      /* a chain built before its generation failed draws no more */
+      if (retro_atomic_load_acquire_int(
+               &map->own_report->failed[slot]) == gen)
+      {
+         set->own_failed |= bit;
+         continue;
+      }
+      if (!gl3_views_own_built(set, i, slot, gen, nearest))
+         gl3_views_own_adopt(gl, set, i,
+               gl3_views_own_pending_find(gl, slot, gen, nearest, 0));
+   }
+}
+
+/* A want of slot @slot's file since @since, sampling nearest with
+ * @nearest: one load more, and the oldest want's filter the one the
+ * next load builds with */
+static void gl3_views_own_want(gl3_t *gl, unsigned slot, unsigned since,
+      bool nearest, unsigned *count, unsigned *oldest)
+{
+   unsigned bit = 1u << slot;
+   count[slot]++;
+   if (oldest[slot] && oldest[slot] <= since)
+      return;
+   oldest[slot]               = since;
+   gl->views.own_want_known  |= bit;
+   gl->views.own_want_nearest = nearest
+      ? gl->views.own_want_nearest | bit : gl->views.own_want_nearest & ~bit;
+}
+
+/* After the frame's picks, @wanted their views without an own chain:
+ * those @placed still without one want it. Own chains of views not
+ * placed, or that can't be drawn again, are freed, pending ones nothing
+ * waits for too, and the report told what is wanted and what held */
+static void gl3_views_own_settle(gl3_t *gl, const video_views_map_t *map,
+      unsigned wanted, unsigned placed)
+{
+   unsigned i, s;
+   unsigned claimed = 0;
+   unsigned count[VIDEO_SCREEN_SHADERS_SLOTS];
+   unsigned oldest[VIDEO_SCREEN_SHADERS_SLOTS];
+   int held[VIDEO_SCREEN_SHADERS_SLOTS];
+   video_views_chains_t *set = &gl->views.chains;
+   struct video_screen_shaders_report *report = map->own_report;
+   if (!report)
+      return;
+   memset(count, 0, sizeof(count));
+   memset(oldest, 0, sizeof(oldest));
+   memset(held, 0, sizeof(held));
+   wanted &= ~set->own_failed;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      unsigned slot = 0;
+      int gen       = 0;
+      bool nearest  = false;
+      unsigned bit  = 1u << i;
+      bool own      = gl3_views_own_of(map, set, i, &slot, &gen, &nearest);
+      if (     !own || !(wanted & placed & bit)
+            || gl3_views_own_built(set, i, slot, gen, nearest))
+         gl->views.own_want_since[i] = 0;
+      else
+      {
+         unsigned p = gl3_views_own_pending_find(gl, slot, gen, nearest,
+               claimed);
+         if (!gl->views.own_want_since[i])
+            gl->views.own_want_since[i] = ++gl->views.own_want_clock;
+         if (p < gl->views.own_pending_count)
+            claimed |= 1u << p;
+         else
+            gl3_views_own_want(gl, slot, gl->views.own_want_since[i],
+                  nearest, count, oldest);
+      }
+      if (!set->own[i])
+         continue;
+      /* An old one draws on until its successor is built */
+      if (     !own || !(placed & bit)
+            || (   (set->own_slot[i] != slot || set->own_gen[i] != gen
+                   || ((set->own_nearest & bit) != 0) != nearest)
+                && (!(set->drew_own & bit) || (set->own_failed & bit))))
+      {
+         gl3_views_retire_chain(gl, (gl3_filter_chain_t*)set->own[i]);
+         set->own[i] = NULL;
+      }
+      else
+      {
+         int *low = &held[set->own_slot[i]];
+         if (!*low || set->own_gen[i] < *low)
+            *low = set->own_gen[i];
+      }
+   }
+   for (i = gl->views.own_pending_count; i-- > 0; )
+   {
+      struct gl3_own_pending *p = &gl->views.own_pending[i];
+      if (!(claimed & (1u << i)))
+      {
+         gl3_filter_chain_free_retired(p->chain);
+         *p = gl->views.own_pending[--gl->views.own_pending_count];
+      }
+      else if (!held[p->slot] || p->gen < held[p->slot])
+         held[p->slot] = p->gen;
+   }
+   for (s = 0; s < VIDEO_SCREEN_SHADERS_SLOTS; s++)
+   {
+      int released = held[s] ? held[s] - 1 : map->own_gen[s];
+      if (released > 0)
+         retro_atomic_store_release_int(&report->released[s], released);
+      retro_atomic_store_release_int(&report->wanted[s], (int)count[s]);
+   }
+}
+
+/* Own and pending chains */
+static void gl3_views_own_free(gl3_t *gl)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      gl3_filter_chain_free_retired(
+            (gl3_filter_chain_t*)gl->views.chains.own[i]);
+      gl->views.chains.own[i] = NULL;
+   }
+   for (i = 0; i < gl->views.own_pending_count; i++)
+      gl3_filter_chain_free_retired(gl->views.own_pending[i].chain);
+   gl->views.own_pending_count = 0;
 }
 
 /* Gives view i a texture of its rectangle's size in format. */
@@ -7629,6 +7956,7 @@ static bool gl3_frame(void *data, const void *frame,
    unsigned views_direct                   = 0;
    bool views_in_place                     = false;
    bool views_held                         = false;
+   unsigned views_placed                   = 0;
    bool views_ui                           = false;
    bool views_ui_menu                      = false;
    unsigned ui_layer_dims                  = 0;
@@ -7982,6 +8310,8 @@ static bool gl3_frame(void *data, const void *frame,
       xr_views |= gl3_xr_eye_views(video_info);
 #endif
 #ifdef HAVE_SLANG
+   views_placed = gl3_views_placed(video_info);
+   gl3_views_own_take(gl, &video_info->views, views_placed);
    views = gl3_views_setup(gl, video_info, frame, &texture,
          video_info->dims, &views_blend, &views_direct, &views_in_place,
          view_chains, view_rects, &view_picks,
@@ -7991,6 +8321,8 @@ static bool gl3_frame(void *data, const void *frame,
          0,
 #endif
          &views_sw, pitch, &views_held);
+   gl3_views_own_settle(gl, &video_info->views,
+         views ? view_picks.wanted : 0, views_placed);
    /* Views that would have been copied have theirs written straight
     * in; drawn any other way the frame is written now. */
    if (views_sw && !(views && !views_direct && !views_in_place))
@@ -10139,7 +10471,12 @@ video_driver_t video_gl3 = {
 #endif
    gl3_read_viewport_bgrx,
    true, /* max_geometry_in_place */
-   true  /* views_images */
+   true, /* views_images */
+#ifdef HAVE_SLANG
+   1u << RARCH_SHADER_SLANG /* screen_presets */
+#else
+   0    /* screen_presets */
+#endif
 };
 
 #ifdef HAVE_GL_MENU_BLOOM

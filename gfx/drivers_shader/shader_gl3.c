@@ -961,6 +961,8 @@ struct gl3_common_resources
    slang_texture_semantic_name_map texture_semantic_map;
    slang_texture_semantic_name_map texture_semantic_uniform_map;
    struct video_shader *shader_preset;
+   /* shader_preset is lent: read only, never freed here */
+   bool preset_lent;
 
    GLuint quad_program;
    GLuint quad_vbo;
@@ -1042,7 +1044,8 @@ static void gl3_common_resources_free(gl3_common_resources *common)
    common->num_original_history   = 0;
    common->num_framebuffer_feedback = 0;
    common->num_pass_outputs       = 0;
-   free(common->shader_preset);
+   if (!common->preset_lent)
+      free(common->shader_preset);
    common->shader_preset          = NULL;
    slang_texture_semantic_name_map_free(&common->texture_semantic_map);
    slang_texture_semantic_name_map_free(&common->texture_semantic_uniform_map);
@@ -3382,7 +3385,7 @@ static void gl3_chain_free(struct gl3_filter_chain *chain)
 static void gl3_chain_set_shader_preset(struct gl3_filter_chain *chain,
       struct video_shader *shader)
 {
-   if (chain->common.shader_preset != shader)
+   if (chain->common.shader_preset != shader && !chain->common.preset_lent)
       free(chain->common.shader_preset);
    chain->common.shader_preset = shader;
 }
@@ -4120,7 +4123,8 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
    {
       const glslang_parameter *meta_param = &output.meta.parameters[j];
 
-      if (shader->num_parameters >= GFX_MAX_PARAMETERS)
+      if (     shader->num_parameters >= GFX_MAX_PARAMETERS
+            && !chain->common.preset_lent)
       {
          RARCH_ERR("[GLCore] Exceeded maximum number of parameters (%u).\n",
                GFX_MAX_PARAMETERS);
@@ -4148,11 +4152,13 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
 
       if (itr)
       {
-         if (   strcmp(meta_param->desc, itr->desc)
-             || meta_param->initial != itr->initial
-             || meta_param->minimum != itr->minimum
-             || meta_param->maximum != itr->maximum
-             || meta_param->step    != itr->step)
+         /* a lent list was parsed from the sources: it stands */
+         if (   !chain->common.preset_lent
+             && (   strcmp(meta_param->desc, itr->desc)
+                 || meta_param->initial != itr->initial
+                 || meta_param->minimum != itr->minimum
+                 || meta_param->maximum != itr->maximum
+                 || meta_param->step    != itr->step))
          {
             RARCH_ERR("[GLCore] Duplicate parameters found for \"%s\","
                   " but arguments do not match.\n", itr->id);
@@ -4161,6 +4167,13 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
          }
          gl3_chain_add_parameter(chain, pass_idx,
                (unsigned)(itr - shader->parameters), meta_param->id);
+      }
+      else if (chain->common.preset_lent)
+      {
+         RARCH_ERR("[GLCore] Parameter \"%s\" is not in the preset.\n",
+               meta_param->id);
+         glslang_output_free(&output);
+         return false;
       }
       else
       {
@@ -5105,8 +5118,9 @@ gl3_filter_chain_t *gl3_filter_chain_create_from_preset(
 
 /* ---- Deferred (per-frame) filter chain construction ---- */
 
-gl3_filter_chain_t *gl3_filter_chain_create_deferred(
-      const char *path,
+/* A chain from @shader, which with @lent it only reads and never frees */
+static gl3_filter_chain_t *gl3_chain_create_deferred(
+      struct video_shader *shader, bool lent,
       glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour)
@@ -5116,15 +5130,6 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
    bool last_pass_is_fbo;
    struct glslang_last_pass last_pass;
    struct gl3_filter_chain *chain;
-   struct video_shader *shader = (struct video_shader*)calloc(1, sizeof(*shader));
-   if (!shader)
-      return NULL;
-
-   if (!video_shader_load_preset_into_shader(path, shader))
-   {
-      free(shader);
-      return NULL;
-   }
 
    glslang_last_pass_init(shader, NULL, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;
@@ -5133,10 +5138,12 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
    chain = gl3_chain_new(total_passes);
    if (!chain)
       {
-         free(shader);
+         if (!lent)
+            free(shader);
          gl3_chain_free(chain);
          return NULL;
       }
+   chain->common.preset_lent = lent;
    gl3_common_set_sim_source_dims(&chain->common, shader);
    chain->common.frame_rect = frame_rect;
    chain->common.viewer_colour = viewer_colour;
@@ -5148,12 +5155,14 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
    if (      shader->luts
          && !gl3_filter_chain_load_luts(chain, shader))
       {
-         free(shader);
+         if (!lent)
+            free(shader);
          gl3_chain_free(chain);
          return NULL;
       }
 
-   shader->num_parameters = 0;
+   if (!lent)
+      shader->num_parameters = 0;
 
    /* Set pass names from preset aliases only (no SPIRV needed).
     * Names from #pragma in shader source will be set during
@@ -5218,6 +5227,36 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
       *out_num_passes = total_passes;
 
    return chain;
+}
+
+gl3_filter_chain_t *gl3_filter_chain_create_deferred(
+      const char *path,
+      glslang_filter_chain_filter filter,
+      bool frame_rect,
+      unsigned *out_num_passes, bool viewer_colour)
+{
+   struct video_shader *shader = (struct video_shader*)calloc(1, sizeof(*shader));
+   if (!shader)
+      return NULL;
+
+   if (!video_shader_load_preset_into_shader(path, shader))
+   {
+      free(shader);
+      return NULL;
+   }
+
+   return gl3_chain_create_deferred(shader, false, filter, frame_rect,
+         out_num_passes, viewer_colour);
+}
+
+gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
+      const struct video_shader *lent,
+      glslang_filter_chain_filter filter,
+      bool frame_rect,
+      unsigned *out_num_passes, bool viewer_colour)
+{
+   return gl3_chain_create_deferred((struct video_shader*)lent, true,
+         filter, frame_rect, out_num_passes, viewer_colour);
 }
 
 bool gl3_filter_chain_compile_pass(

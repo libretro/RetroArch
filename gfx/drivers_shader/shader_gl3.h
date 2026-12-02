@@ -263,6 +263,15 @@ gl3_filter_chain_t *gl3_filter_chain_create_deferred(
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);
 
+/* As gl3_filter_chain_create_deferred, from @lent, which the chain only
+ * reads and never frees: a pass's parameter not in its list fails the
+ * build. */
+gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
+      const struct video_shader *lent,
+      enum glslang_filter_chain_filter filter,
+      bool frame_rect,
+      unsigned *out_num_passes, bool viewer_colour);
+
 /**
  * gl3_filter_chain_compile_pass:
  *
