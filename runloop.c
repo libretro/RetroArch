@@ -8254,12 +8254,11 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
 
    if (!_len || len < _len + 4)
       return 0;
-   s[0]  = ' ';
-   s[1]  = '(';
+   s[0]  = ':';
+   s[1]  = ' ';
    memcpy(s + 2, date, _len);
-   s[_len + 2] = ')';
-   s[_len + 3] = '\0';
-   return _len + 3;
+   s[_len + 2] = '\0';
+   return _len + 2;
 }
 
 static enum runloop_state_enum runloop_check_state(
