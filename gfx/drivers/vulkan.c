@@ -7813,9 +7813,36 @@ static unsigned vulkan_views_own_pending_find(const vk_t *vk,
    return p;
 }
 
-/* Before the frame's picks: each view wanting an own chain takes one
- * built for it, and own_failed follows the report */
-static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map)
+/* The views of @video_info's map whose screens have a place this frame:
+ * in the main window's layout, blank too, or in a screen window */
+static unsigned vulkan_views_placed(const video_frame_info_t *video_info)
+{
+   unsigned i;
+   unsigned placed                    = 0;
+   const video_views_layout_t *layout = &video_info->views_layout;
+   for (i = 0; i < layout->num_placements; i++)
+      if (     !(layout->placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            && layout->placements[i].view < RETRO_VIDEO_VIEWS_MAX)
+         placed |= 1u << layout->placements[i].view;
+#ifdef HAVE_VIDEO_WINDOWS
+   if (video_info->windows)
+   {
+      unsigned w;
+      unsigned screens = 0;
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         screens |= video_info->windows->window_screens[w];
+      for (i = 0; i < video_info->views.num_views; i++)
+         if (screens & (1u << video_info->views.views[i].screen))
+            placed |= 1u << i;
+   }
+#endif
+   return placed;
+}
+
+/* Before the frame's picks: each @placed view wanting an own chain takes
+ * one built for it, and own_failed follows the report */
+static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
+      unsigned placed)
 {
    unsigned i;
    video_views_chains_t *set = &vk->views.chains;
@@ -7829,7 +7856,8 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map)
       int gen;
       bool nearest;
       unsigned bit = 1u << i;
-      if (!vulkan_views_own_of(map, set, i, &slot, &gen, &nearest))
+      if (     !(placed & bit)
+            || !vulkan_views_own_of(map, set, i, &slot, &gen, &nearest))
          continue;
       if (     set->own[i]
             && set->own_slot[i] == slot
@@ -7854,12 +7882,12 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map)
    }
 }
 
-/* After the frame's picks, @wanted their views without an own chain and
- * @drew those that drew theirs, in a window or the main one: own chains
- * not drawn are retired, pending ones no view waits for freed, and the
- * report told what is wanted and what held */
+/* After the frame's picks, @wanted their views without an own chain:
+ * own chains of views not @placed, or that can't be drawn again, are
+ * retired, pending ones no view waits for freed, and the report told
+ * what is wanted and what held */
 static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
-      unsigned wanted, unsigned drew)
+      unsigned wanted, unsigned placed)
 {
    unsigned i, s;
    unsigned claimed = 0;
@@ -7909,9 +7937,11 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
       }
       if (!set->own[i])
          continue;
-      /* An old one draws on until its successor is built; a hidden
-       * screen's goes */
-      if (!(drew & bit))
+      /* An old one draws on until its successor is built */
+      if (     !own || !(placed & bit)
+            || (   (set->own_slot[i] != slot || set->own_gen[i] != gen
+                   || ((set->own_nearest & bit) != 0) != nearest)
+                && (!(set->drew_own & bit) || (set->own_failed & bit))))
          vulkan_views_own_retire(vk, i);
       if (set->own[i])
       {
@@ -16005,6 +16035,8 @@ static bool vulkan_frame(void *data, const void *frame,
    unsigned views_direct                         = 0;
    unsigned views_shown                          = 0;
    unsigned views_chained                        = 0;
+   /* Views whose screens have a place, which keep their own chains */
+   unsigned views_placed                         = 0;
    bool views_direct_ok                          = false;
    bool views_stock                              = false;
    bool views_in_place                           = false;
@@ -16525,7 +16557,8 @@ static bool vulkan_frame(void *data, const void *frame,
       && vk->views.canvas_fp16 == vk->views.fp16;
    views_direct_ok = vulkan_views_direct_ok(vk, video_info);
    memset(view_chains, 0, sizeof(view_chains));
-   vulkan_views_own_take(vk, &video_info->views);
+   views_placed = vulkan_views_placed(video_info);
+   vulkan_views_own_take(vk, &video_info->views, views_placed);
    views = video_info->views.num_views
       && vulkan_views_prepare(vk, video_info,
             views_blend || !video_info->views_layout.offscreen,
@@ -16548,19 +16581,13 @@ static bool vulkan_frame(void *data, const void *frame,
             views_stock, views && views_direct_ok, view_chains, view_rects,
             &views_direct);
 #endif
+   vulkan_views_own_settle(vk, &video_info->views,
+         views ? view_picks.wanted : 0, views_placed);
    {
       unsigned i;
-      unsigned drew_own = 0;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      {
          if (view_chains[i] && !(views_direct & (1u << i)))
             views_chained |= 1u << i;
-         if (     view_chains[i]
-               && view_chains[i] == vk->views.chains.own[i])
-            drew_own |= 1u << i;
-      }
-      vulkan_views_own_settle(vk, &video_info->views,
-            views ? view_picks.wanted : 0, drew_own);
    }
    /* A preset's views are read where they lie when every chain drawing
     * one can, from a frame of one level, or the top level of a
