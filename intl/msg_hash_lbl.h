@@ -1884,6 +1884,10 @@ MSG_HASH(
    "no_cores_available"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_CORE_LIST_NO_SYSTEM_MATCH,
+   "core_list_no_system_match"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_NO_CORE_INFORMATION_AVAILABLE,
    "no_core_information_available"
    )

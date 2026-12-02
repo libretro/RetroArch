@@ -20514,6 +20514,7 @@ enum msg_hash_enums
    MENU_LABEL(NO_CORE_INFORMATION_AVAILABLE),
    MENU_LABEL(NO_CORE_BACKUPS_AVAILABLE),
    MENU_LABEL(NO_CORES_AVAILABLE),
+   MENU_LABEL(CORE_LIST_NO_SYSTEM_MATCH),
 
    /* Audio */
    /* GENERATED REGION: audio enable setting enum rows (see settings/settings_def_audio_enable.h). */
