@@ -17411,7 +17411,7 @@ static unsigned scrsh_slot(unsigned s)
       &video_state_get_ptr()->screen_shaders;
    unsigned i;
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      if (store->slots[i].screens & (1u << s))
+      if (store->slot[i].screens & (1u << s))
          break;
    return i;
 }
@@ -17422,7 +17422,7 @@ static bool scrsh_built(unsigned s)
    unsigned i                    = scrsh_slot(s);
    return i < VIDEO_SCREEN_SHADERS_SLOTS
       && retro_atomic_load_acquire_int(&store->report.built[i])
-         == store->slots[i].gen;
+         == store->slot[i].gen;
 }
 
 /* Whether generation @gen's preset is on the retired list */
@@ -17565,7 +17565,7 @@ static void lane_screen_shader_preset_alive(void)
          &scrsh_begun));
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
-      gen = store->slots[slot].gen;
+      gen = store->slot[slot].gen;
       /* None: the slot retires while the stub holds its chain */
       video_driver_screen_set(0, shader, &none);
       scrsh_run(3);
@@ -17587,7 +17587,7 @@ static void lane_screen_shader_preset_alive(void)
          "preset alive lane: the second load never began");
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
-      gen = store->slots[slot].gen;
+      gen = store->slot[slot].gen;
       retro_atomic_store_release_int(&store->report.released[slot], gen);
       video_driver_screen_set(0, shader, &none);
       scrsh_frames_until(scrsh_frame_retired0, 20);
@@ -17632,7 +17632,7 @@ static void lane_screen_shader_drop_no_wait(void)
    CHECK(scrsh_holding_now(), "drop lane: the stepper never stepped");
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
-      gen = store->slots[slot].gen;
+      gen = store->slot[slot].gen;
       /* Another file in its place, gone once parsed: its load begins
        * from the lent preset and its passes still compile ahead */
       video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
@@ -17689,7 +17689,7 @@ static void lane_screen_shader_unload_mid_load(void)
    CHECK(scrsh_holding_now(), "unload lane: the stepper never stepped");
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
-      gen = store->slots[slot].gen;
+      gen = store->slot[slot].gen;
       video_screen_shaders_unload(store);
       /* no chain of it is left: only its load holds it */
       retro_atomic_store_release_int(&store->report.released[slot], gen);
@@ -17699,7 +17699,7 @@ static void lane_screen_shader_unload_mid_load(void)
       /* The next content's file */
       video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
       scrsh_run(2);
-      CHECK(scrsh_slot(0) == slot && store->slots[slot].gen > gen,
+      CHECK(scrsh_slot(0) == slot && store->slot[slot].gen > gen,
             "unload lane: the next file is not a new generation of slot "
             "%u", slot);
       /* The held step ends and stores built for the old generation; the
@@ -17945,10 +17945,10 @@ static void lane_screen_shader_posted(void)
          retro_atomic_load_acquire_int(&harness_load_callocs) - begun);
 #endif
    slot = scrsh_slot(0);
-   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !store->slots[slot].load
-         && !store->slots[slot].failed
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !store->slot[slot].load
+         && !store->slot[slot].failed
          && retro_atomic_load_acquire_int(&store->report.failed[slot])
-            < store->slots[slot].gen,
+            < store->slot[slot].gen,
          "posted lane: a file failed, or a load began, on a driver with "
          "no begin behind the wrapper");
    video_thread_wait_idle();
@@ -17964,8 +17964,8 @@ static void lane_screen_shader_posted(void)
    CHECK(scrsh_holding_now()
          && !retro_atomic_load_acquire_int(&scrsh_begun),
          "posted lane: the main thread waited for a screen preset's begin");
-   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slots[slot].load
-         && scrsh_load_busy(store->slots[slot].load),
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[slot].load
+         && scrsh_load_busy(store->slot[slot].load),
          "posted lane: no load marked busy while its begin is held");
    retro_atomic_store_release_int(&scrsh_hold, 0);
    scrsh_frames_until(scrsh_frame_built0, 2000);
@@ -17986,10 +17986,10 @@ static void lane_screen_shader_posted(void)
    CHECK(scrsh_frame_held_now() && filled,
          "posted lane: a begin with no room to post it was waited for "
          "(%u commands filled the ring)", filled);
-   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !store->slots[slot].load
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !store->slot[slot].load
          && begun == retro_atomic_load_acquire_int(&scrsh_begun)
          && retro_atomic_load_acquire_int(&store->report.failed[slot])
-            < store->slots[slot].gen,
+            < store->slot[slot].gen,
          "posted lane: a begin with no room to post it was sent, or its "
          "file failed");
    retro_atomic_store_release_int(&scrsh_hold, 0);
@@ -18005,7 +18005,7 @@ static void lane_screen_shader_posted(void)
    scrsh_gate(true);
    video_thread_wait_idle();
    slot = scrsh_slot(1);
-   d    = slot < VIDEO_SCREEN_SHADERS_SLOTS ? store->slots[slot].load : NULL;
+   d    = slot < VIDEO_SCREEN_SHADERS_SLOTS ? store->slot[slot].load : NULL;
    CHECK(d && !scrsh_load_busy(d) && d->state == SHADER_LOAD_COMPILING,
          "posted lane: no load part way to leave without room");
    if (d && !scrsh_load_busy(d) && d->state == SHADER_LOAD_COMPILING)
@@ -18018,7 +18018,7 @@ static void lane_screen_shader_posted(void)
       video_driver_screen_shaders_tick();
       CHECK(scrsh_frame_held_now() && filled,
             "posted lane: a step with no room to post it was waited for");
-      CHECK(store->slots[slot].load == d && !scrsh_load_busy(d)
+      CHECK(store->slot[slot].load == d && !scrsh_load_busy(d)
             && d->state == SHADER_LOAD_COMPILING && d->current_pass == pass,
             "posted lane: a step with no room to post it was sent");
       retro_atomic_store_release_int(&scrsh_hold, 0);
@@ -18036,8 +18036,8 @@ static void lane_screen_shader_posted(void)
    video_thread_wait_idle();
    slot = scrsh_slot(0);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_screen_refuse)
-         && slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slots[slot].failed
-         && !store->slots[slot].load
+         && slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[slot].failed
+         && !store->slot[slot].load
          && begun == retro_atomic_load_acquire_int(&scrsh_begun),
          "posted lane: a begin refused on the video thread was not "
          "failed, or was begun again");
@@ -18048,8 +18048,8 @@ static void lane_screen_shader_posted(void)
    video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
    scrsh_run(4);
    slot = scrsh_slot(0);
-   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slots[slot].failed
-         && !store->slots[slot].load
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[slot].failed
+         && !store->slot[slot].load
          && begun == retro_atomic_load_acquire_int(&scrsh_begun),
          "posted lane: a begin with nowhere to post to was not failed");
    video_thread_run_blocking(scrsh_ring_set, ring);
@@ -18094,7 +18094,7 @@ static void lane_screen_shader_alive_wrapped(void)
          "built");
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
-      scrsh_alive_gen = store->slots[slot].gen;
+      scrsh_alive_gen = store->slot[slot].gen;
       /* a frame naming the preset is held on the video thread, more
        * queue behind it, and the slot retires */
       video_thread_wait_idle();
@@ -18148,7 +18148,7 @@ static void lane_screen_shader_drop_wrapped(void)
          "video thread");
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
-      gen = store->slots[slot].gen;
+      gen = store->slot[slot].gen;
       video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
       scrsh_run(5);
       CHECK(scrsh_holding_now(), "wrapped drop lane: a tick waited for "
@@ -18415,8 +18415,8 @@ static void lane_screen_shader_setting_unwrapped(void)
    scrsh_run(6);
    slot = scrsh_slot(1);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_screen_refuse)
-         && slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slots[slot].failed
-         && !store->slots[slot].load
+         && slot < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[slot].failed
+         && !store->slot[slot].load
          && begun == retro_atomic_load_acquire_int(&scrsh_begun),
          "unwrapped setting lane: a refused begin was not failed, or was "
          "begun again");
@@ -18483,7 +18483,7 @@ static bool scrsh_teardown_case(bool wrap, unsigned kind, bool toggle)
    else
       scrsh_frames_until(scrsh_frame_begun, 200);
    i = scrsh_slot(0);
-   d = i < VIDEO_SCREEN_SHADERS_SLOTS ? store->slots[i].load : NULL;
+   d = i < VIDEO_SCREEN_SHADERS_SLOTS ? store->slot[i].load : NULL;
    CHECK(d, "teardown lane (%d, %u, %d): no load in flight", wrap, kind,
          toggle);
    if (kind == 1)
@@ -18505,7 +18505,7 @@ static bool scrsh_teardown_case(bool wrap, unsigned kind, bool toggle)
    else if (kind == 4)
    {
       i = scrsh_slot(1);
-      CHECK(i < VIDEO_SCREEN_SHADERS_SLOTS && store->slots[i].load,
+      CHECK(i < VIDEO_SCREEN_SHADERS_SLOTS && store->slot[i].load,
             "teardown lane (%d, %u, %d): no second load in flight", wrap,
             kind, toggle);
       cancels = 2;
@@ -18540,7 +18540,7 @@ static bool scrsh_teardown_case(bool wrap, unsigned kind, bool toggle)
    else
       command_event(CMD_EVENT_REINIT, &flags);
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      if (store->slots[i].load)
+      if (store->slot[i].load)
          left++;
    for (retired = store->retired; retired; retired = retired->next)
       if (retired->load)

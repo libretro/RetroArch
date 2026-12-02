@@ -8729,7 +8729,7 @@ static unsigned screens_shaders_slot(unsigned s)
 {
    unsigned i;
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      if (screens_shaders()->slots[i].screens & (1u << s))
+      if (screens_shaders()->slot[i].screens & (1u << s))
          break;
    return i;
 }
@@ -8742,8 +8742,8 @@ static void screens_shaders_done(void)
    unsigned i;
    screens_shaders_frame(NULL, 0, 0, true, &map);
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      CHECK(!*screens_shaders()->slots[i].path
-            && !screens_shaders()->slots[i].preset);
+      CHECK(!*screens_shaders()->slot[i].path
+            && !screens_shaders()->slot[i].preset);
    video_screen_shaders_driver_gone(screens_shaders());
    CHECK(!screens_shaders()->retired);
    screens_test_core_done();
@@ -8756,7 +8756,7 @@ static unsigned screens_shaders_alive(void)
    const video_screen_shaders_retired_t *retired;
    unsigned i, n = 0;
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      if (store->slots[i].preset)
+      if (store->slot[i].preset)
          n++;
    for (retired = store->retired; retired; retired = retired->next)
       n++;
@@ -8883,7 +8883,7 @@ static void test_screen_shader_types(void)
    slot = screens_shaders_slot(0);
    CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS);
    if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
-      preset = store->slots[slot].preset;
+      preset = store->slot[slot].preset;
    CHECK(preset != NULL);
    CHECK(!screens_shaders_frame(values, 1, glsl | slang, true, &map));
    CHECK(map.own == 0x1 && !map.unshaded);
@@ -9188,7 +9188,7 @@ static void test_screen_shader_refused(void)
    video_screen_shaders_main_changed(store);
    CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
    CHECK(map.unshaded == 0x1 && !map.own);
-   CHECK(store->slots[slot].gen == gen);
+   CHECK(store->slot[slot].gen == gen);
    CHECK(video_screen_shaders_state(store, 0)
          == VIDEO_SCREEN_SHADER_STATE_FAILED);
    screens_shaders_done();
@@ -9279,7 +9279,7 @@ static void test_screen_shader_unload(void)
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
       CHECK(!*store->path[i]);
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      CHECK(!*store->slots[i].path && !store->slots[i].preset);
+      CHECK(!*store->slot[i].path && !store->slot[i].preset);
    CHECK(screens_shaders_alive() == 2);
    screens_shaders_frame(values, 2, slang, true, &map);
    CHECK(!map.own && screens_shaders_alive() == 2);
@@ -9318,13 +9318,13 @@ static void test_screen_shader_unload(void)
       CHECK(!retro_atomic_load_acquire_int(&store->report.released[i]));
       CHECK(!retro_atomic_load_acquire_int(&store->report.wanted[i]));
    }
-   CHECK(store->slots[slot].preset == preset
-         && store->slots[slot].gen > gen);
+   CHECK(store->slot[slot].preset == preset
+         && store->slot[slot].gen > gen);
    CHECK(video_screen_shaders_state(store, 0)
          == VIDEO_SCREEN_SHADER_STATE_LOADING);
    screens_shaders_frame(values, 2, slang, true, &map);
    CHECK(map.own == 0x1 && map.own_preset[slot] == preset);
-   CHECK(map.own_gen[slot] == store->slots[slot].gen);
+   CHECK(map.own_gen[slot] == store->slot[slot].gen);
    screens_shaders_done();
 }
 

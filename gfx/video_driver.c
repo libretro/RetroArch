@@ -2198,9 +2198,9 @@ static bool video_driver_shader_loads_away(video_driver_state_t *video_st,
          && shader_load_away(&video_st->shader_deferred, false))
       away = true;
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      if (     store->slots[i].load
-            && store->slots[i].load != self
-            && shader_load_away(store->slots[i].load, yield))
+      if (     store->slot[i].load
+            && store->slot[i].load != self
+            && shader_load_away(store->slot[i].load, yield))
          away = true;
    for (retired = store->retired; retired; retired = retired->next)
       if (     retired->load
@@ -2599,7 +2599,7 @@ static void video_driver_screen_loads_end(video_driver_state_t *video_st)
    for (step = 0; step < 2; step++)
    {
       for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-         video_driver_screen_load_end(video_st, &store->slots[i].load,
+         video_driver_screen_load_end(video_st, &store->slot[i].load,
                step != 0);
       for (retired = store->retired; retired; retired = retired->next)
          video_driver_screen_load_end(video_st, &retired->load, step != 0);
@@ -2614,7 +2614,7 @@ static void video_driver_screen_loads_end(video_driver_state_t *video_st)
 static shader_load_deferred_t *video_driver_screen_load_begin(
       video_driver_state_t *video_st, unsigned i)
 {
-   video_screen_shaders_slot_t *slot = &video_st->screen_shaders.slots[i];
+   video_screen_shaders_slot_t *slot = &video_st->screen_shaders.slot[i];
    shader_load_deferred_t *d         = (shader_load_deferred_t*)
       calloc(1, sizeof(*d));
    if (!d)
@@ -2659,7 +2659,7 @@ static bool video_driver_screen_load_wanted(video_driver_state_t *video_st,
       unsigned i)
 {
    video_screen_shaders_t *store     = &video_st->screen_shaders;
-   video_screen_shaders_slot_t *slot = &store->slots[i];
+   video_screen_shaders_slot_t *slot = &store->slot[i];
    if (     !slot->preset
          || slot->failed
          || slot->refused
@@ -2695,7 +2695,7 @@ void video_driver_screen_shaders_tick(void)
 
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
    {
-      video_screen_shaders_slot_t *slot = &store->slots[i];
+      video_screen_shaders_slot_t *slot = &store->slot[i];
       shader_load_deferred_t *d         = slot->load;
       if (d)
       {
