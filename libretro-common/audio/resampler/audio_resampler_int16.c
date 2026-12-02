@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include <string/stdstring.h>
+#include <features/features_cpu.h>
 
 #include <audio/audio_resampler.h>
 #include <audio/sinc_resampler_int16.h>
@@ -70,8 +71,9 @@ bool retro_resampler_int16_new(retro_resampler_int16_t *out,
 
    if (string_is_equal(short_ident, "sinc"))
    {
-      out->data    = sinc_resampler_int16_init_hq(bw_ratio,
-            resampler_sinc_int16_quality(quality), hq_oversampling);
+      out->data    = sinc_resampler_int16_init_simd(bw_ratio,
+            resampler_sinc_int16_quality(quality), hq_oversampling,
+            (unsigned)cpu_features_get());
       out->process = sinc_resampler_int16_process;
       out->reset   = sinc_resampler_int16_reset;
       out->free    = sinc_resampler_int16_free;

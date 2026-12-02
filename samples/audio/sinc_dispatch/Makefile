@@ -22,8 +22,10 @@ SOURCES += $(COMMON)/audio/resampler/drivers/sinc_resampler_neon.S
 endif
 all: $(TARGET)
 $(TARGET): $(SOURCES) $(COMMON)/audio/resampler/drivers/sinc_resampler.c \
+ $(COMMON)/audio/resampler/drivers/sinc_resampler_int16.c \
  $(COMMON)/audio/resampler/drivers/sinc_resampler_internal.h \
- $(COMMON)/include/audio/sinc_resampler.h
+ $(COMMON)/include/audio/sinc_resampler.h \
+ $(COMMON)/include/audio/sinc_resampler_int16.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 check: $(TARGET)
 	./$(TARGET)

@@ -68,6 +68,13 @@ void *sinc_resampler_int16_init(double bandwidth_mod,
 void *sinc_resampler_int16_init_hq(double bandwidth_mod,
       enum sinc_int16_quality quality, int hq_oversampling);
 
+/* As init_hq, with the vector kernels simd_mask (a resampler_simd_mask_t)
+ * allows: SSE2, AVX2, NEON. Their output is bit-identical to the scalar
+ * kernel's, which init and init_hq use (a mask of 0). */
+void *sinc_resampler_int16_init_simd(double bandwidth_mod,
+      enum sinc_int16_quality quality, int hq_oversampling,
+      unsigned simd_mask);
+
 /* Deterministic, integer-only.  Bit-identical across compilers/architectures. */
 void  sinc_resampler_int16_process(void *re,
       struct resampler_data_int16 *data);

@@ -55,8 +55,88 @@
 
 #include "sinc_resampler_internal.h"
 
+#include <audio/audio_resampler.h>
 #include <audio/sinc_resampler_int16.h>
 #include <audio/sinc_resampler.h>
+
+/* The vector kernels. Each is chosen at init from the resampler_simd_mask_t
+ * the caller passes, and its output is bit-identical to the scalar
+ * kernel's: the arithmetic is the same integer arithmetic, in lanes.
+ *
+ * SSE2 and AVX2 are built whenever the compiler can emit them for a single
+ * function, whatever the build's baseline, as the float driver's AVX
+ * tiers are; MSVC needs no attribute. NEON is built where the target has
+ * it. */
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+#if defined(_MSC_VER) && !defined(__clang__)
+/* emmintrin.h from VS2005, the AVX2 intrinsics from VS2012 */
+#if _MSC_VER >= 1400
+#define SINC_I16_HAVE_SSE2 1
+#define SINC_I16_TARGET_SSE2
+#endif
+#if _MSC_VER >= 1700
+#define SINC_I16_HAVE_AVX2 1
+#define SINC_I16_TARGET_AVX2
+#endif
+#elif defined(__clang__) && (defined(__SCE__) || defined(_MSC_VER))
+/* These immintrin.h only declare what the whole build enables. */
+#ifdef __SSE2__
+#define SINC_I16_HAVE_SSE2 1
+#define SINC_I16_TARGET_SSE2
+#endif
+#ifdef __AVX2__
+#define SINC_I16_HAVE_AVX2 1
+#define SINC_I16_TARGET_AVX2
+#endif
+#elif (defined(__clang__) && __clang_major__ >= 4) \
+   || (defined(__GNUC__) && !defined(__clang__) \
+      && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9)))
+#define SINC_I16_HAVE_SSE2 1
+#define SINC_I16_HAVE_AVX2 1
+#define SINC_I16_TARGET_SSE2 __attribute__((target("sse2")))
+#define SINC_I16_TARGET_AVX2 __attribute__((target("avx2")))
+#elif defined(__SSE2__)
+#define SINC_I16_HAVE_SSE2 1
+#define SINC_I16_TARGET_SSE2
+#endif
+#endif
+
+#if defined(SINC_I16_HAVE_AVX2)
+#include <immintrin.h>
+#elif defined(SINC_I16_HAVE_SSE2)
+#include <emmintrin.h>
+#endif
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(HAVE_NEON)
+#define SINC_I16_HAVE_NEON 1
+#include <arm_neon.h>
+#endif
+
+/* The x86 kernels multiply with pmaddwd, which takes int16 pairs, so a
+ * Q1.30 coefficient c goes in as three limbs:
+ *
+ *    c = a * 2^20 + b * 2^10 + d,   a = c >> 20, b and d in [0, 1023]
+ *
+ * With |c| < 2^30, a is in [-1024, 1023]. A sample times a limb is under
+ * 2^25 in magnitude and a pmaddwd pair under 2^26, so an int32 lane
+ * holds the sum of SINC_I16_X86_BLOCK of them and a horizontal sum of
+ * four lanes (two pairs of lanes for AVX2's eight, see
+ * SINC_I16_AVX2_BLOCK) stays below 2^31: every partial sum is exact, and
+ * the int64 total is the scalar kernel's. init() checks the bound on the
+ * table and keeps the scalar kernel for a table outside it. */
+#define SINC_I16_LIMB_BOUND  ((int64_t)1 << 30)
+#define SINC_I16_X86_BLOCK   7 /* pmaddwd per lane: 4 * 7 * 2^26 < 2^31 */
+#define SINC_I16_AVX2_BLOCK  3 /* 8 * 3 * 2^26 < 2^31 */
+
+/* Where the vector kernels beat the scalar one. Without the Kaiser
+ * interpolation to take over, the scalar int64 multiply wins below 24
+ * taps (16-tap Lanczos: scalar 13.3 ns an output frame, SSE2 16.6); with
+ * it, from 16 (Normal: 20.1 against 17.0). AVX2 gains on SSE2 only for a
+ * Kaiser table past 16 taps; on the 40-tap decimation stages its 16-wide
+ * steps and 8-tap tail lose to SSE2's five 8-wide ones. */
+#define SINC_I16_SSE2_MIN_TAPS_LANCZOS 24
+#define SINC_I16_SSE2_MIN_TAPS_KAISER  16
+#define SINC_I16_AVX2_MIN_TAPS_KAISER  24
 
 /* On targets whose compiler can auto-vectorize an int16*int32->int64 MAC
  * (e.g. AArch64/NEON via smlal), splitting the Kaiser inner loop into a
@@ -122,12 +202,18 @@ typedef struct sinc_i16_tables
 #define SINC_I16_TABLES_OFFSET 128
 #define SINC_I16_ALIGN64(n) (((n) + 63) & ~(size_t)63)
 
+struct rarch_sinc_resampler_int16;
+struct resampler_data_int16;
+typedef void (*sinc_i16_kernel_t)(struct rarch_sinc_resampler_int16 *re,
+      struct resampler_data_int16 *data);
+
 typedef struct rarch_sinc_resampler_int16
 {
    /* buffer_l owns the stream state - the rings, on NEON the coefficient
     * scratch, the stages' rings, the shadow's and the blocks - each on a
     * 64-byte boundary; tables owns the shared coefficients. */
    sinc_i16_tables_t *tables;
+   sinc_i16_kernel_t  kernel;   /* scalar or vector, chosen at init */
    int32_t  *phase_table; /* Q1.30 coefficients (+ interleaved deltas for Kaiser) */
    int16_t  *buffer_l;    /* 2 * taps int16 ring (doubled to stay contiguous)     */
    int16_t  *buffer_r;
@@ -487,13 +573,456 @@ static void sinc_i16_process_lanczos(rarch_sinc_resampler_int16_t *re,
    data->output_frames = out_frames;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Vector kernels. One function per ISA serves both windows: a Lanczos     */
+/* table is a Kaiser one with no delta rows and no subphase.               */
+/* ------------------------------------------------------------------------- */
+
+#if defined(SINC_I16_HAVE_SSE2) || defined(SINC_I16_HAVE_AVX2)
+/* Four Kaiser coefficients between two rows, as the scalar kernel takes
+ * them: pt + trunc(dsub * dt / 2^sb). dsub is below 2^sb, so |dt| times
+ * dsub fits a pmuludq lane and, shifted down, 31 bits; the sign goes
+ * back on after the shift, which is the truncation toward zero. */
+#define SINC_I16_SSE2_INTERP(c, dt4, vds, vsb) do { \
+   __m128i s_ = _mm_srai_epi32((dt4), 31); \
+   __m128i m_ = _mm_sub_epi32(_mm_xor_si128((dt4), s_), s_); \
+   __m128i e_ = _mm_srl_epi64(_mm_mul_epu32(m_, (vds)), (vsb)); \
+   __m128i o_ = _mm_srl_epi64(_mm_mul_epu32(_mm_srli_epi64(m_, 32), \
+         (vds)), (vsb)); \
+   __m128i q_ = _mm_or_si128(e_, _mm_slli_epi64(o_, 32)); \
+   (c) = _mm_add_epi32((c), _mm_sub_epi32(_mm_xor_si128(q_, s_), s_)); \
+} while (0)
+
+/* Eight coefficients into their three limbs, as int16 lanes in tap order */
+#define SINC_I16_SSE2_LIMBS(c0, c1, a, b, d, m10) do { \
+   (a) = _mm_packs_epi32(_mm_srai_epi32((c0), 20), _mm_srai_epi32((c1), 20)); \
+   (b) = _mm_packs_epi32( \
+         _mm_and_si128(_mm_srli_epi32((c0), 10), (m10)), \
+         _mm_and_si128(_mm_srli_epi32((c1), 10), (m10))); \
+   (d) = _mm_packs_epi32(_mm_and_si128((c0), (m10)), \
+         _mm_and_si128((c1), (m10))); \
+} while (0)
+
+/* The six accumulators' lane sums at once: al..dr transposed and added,
+ * left in sums[0..5] as A, B, D of the left channel, then of the right. */
+#define SINC_I16_SSE2_REDUCE(sums, al, bl, dl, ar, br, dr) do { \
+   __m128i u0_ = _mm_add_epi32(_mm_unpacklo_epi32((al), (bl)), \
+         _mm_unpackhi_epi32((al), (bl))); \
+   __m128i u1_ = _mm_add_epi32(_mm_unpacklo_epi32((dl), (ar)), \
+         _mm_unpackhi_epi32((dl), (ar))); \
+   __m128i u2_ = _mm_add_epi32(_mm_unpacklo_epi32((br), (dr)), \
+         _mm_unpackhi_epi32((br), (dr))); \
+   _mm_storeu_si128((__m128i*)(sums), _mm_add_epi32( \
+         _mm_unpacklo_epi64(u0_, u1_), _mm_unpackhi_epi64(u0_, u1_))); \
+   _mm_storel_epi64((__m128i*)((sums) + 4), _mm_add_epi32(u2_, \
+         _mm_unpackhi_epi64(u2_, u2_))); \
+} while (0)
+
+/* The limbs' three sums put back together, in the int64 the scalar
+ * kernel accumulates in */
+#define SINC_I16_JOIN(sum, a, b, d) \
+   ((sum) += (int64_t)(a) * 1048576 + (int64_t)(b) * 1024 + (int64_t)(d))
+#endif
+
+#ifdef SINC_I16_HAVE_SSE2
+static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
+   uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
+   const int16_t *in = data->data_in;
+   int16_t *output   = data->data_out;
+   size_t frames     = data->input_frames;
+   size_t out_frames = 0;
+   unsigned taps     = re->taps;
+   int kaiser        = (re->window == SINC_I16_WINDOW_KAISER);
+   unsigned stride   = kaiser ? taps * 2 : taps;
+   unsigned sb       = re->subphase_bits;
+   uint32_t sub_mask = kaiser ? re->subphase_mask : 0;
+   uint32_t row_mask = (1u << re->phase_bits) - 1u;
+   __m128i m10       = _mm_set1_epi32(1023);
+   __m128i vsb       = _mm_cvtsi32_si128((int)sb);
+
+   while (frames)
+   {
+      SINC_I16_PUSH(re, in, taps, phases, frames);
+
+      {
+         const int16_t *buffer_l = re->buffer_l + re->ptr;
+         const int16_t *buffer_r = re->buffer_r + re->ptr;
+         while (re->time < phases)
+         {
+            unsigned i        = 0;
+            int64_t  sum_l    = 0;
+            int64_t  sum_r    = 0;
+            const int32_t *pt = re->phase_table + (re->time >> sb) * stride;
+            const int32_t *dt = pt + taps;
+            uint32_t dsub     = re->time & sub_mask;
+            const int32_t *np = re->phase_table
+                              + (((re->time + ratio) >> sb) & row_mask) * stride;
+            __m128i vds       = _mm_set_epi32(0, (int)dsub, 0, (int)dsub);
+
+            SINC_I16_PREFETCH(np);
+            if (dsub)
+               SINC_I16_PREFETCH(np + taps);
+
+            while (i < taps)
+            {
+               int32_t  sums[6];
+               unsigned end = i + 8 * SINC_I16_X86_BLOCK;
+               __m128i  al  = _mm_setzero_si128();
+               __m128i  bl  = _mm_setzero_si128();
+               __m128i  dl  = _mm_setzero_si128();
+               __m128i  ar  = _mm_setzero_si128();
+               __m128i  br  = _mm_setzero_si128();
+               __m128i  dr  = _mm_setzero_si128();
+               if (end > taps)
+                  end = taps;
+               for (; i < end; i += 8)
+               {
+                  __m128i a, b, d, xl, xr;
+                  __m128i c0 = _mm_loadu_si128((const __m128i*)(pt + i));
+                  __m128i c1 = _mm_loadu_si128((const __m128i*)(pt + i + 4));
+                  if (dsub)
+                  {
+                     __m128i d0 = _mm_loadu_si128((const __m128i*)(dt + i));
+                     __m128i d1 = _mm_loadu_si128((const __m128i*)(dt + i + 4));
+                     SINC_I16_SSE2_INTERP(c0, d0, vds, vsb);
+                     SINC_I16_SSE2_INTERP(c1, d1, vds, vsb);
+                  }
+                  SINC_I16_SSE2_LIMBS(c0, c1, a, b, d, m10);
+                  xl = _mm_loadu_si128((const __m128i*)(buffer_l + i));
+                  xr = _mm_loadu_si128((const __m128i*)(buffer_r + i));
+                  al = _mm_add_epi32(al, _mm_madd_epi16(xl, a));
+                  bl = _mm_add_epi32(bl, _mm_madd_epi16(xl, b));
+                  dl = _mm_add_epi32(dl, _mm_madd_epi16(xl, d));
+                  ar = _mm_add_epi32(ar, _mm_madd_epi16(xr, a));
+                  br = _mm_add_epi32(br, _mm_madd_epi16(xr, b));
+                  dr = _mm_add_epi32(dr, _mm_madd_epi16(xr, d));
+               }
+               SINC_I16_SSE2_REDUCE(sums, al, bl, dl, ar, br, dr);
+               SINC_I16_JOIN(sum_l, sums[0], sums[1], sums[2]);
+               SINC_I16_JOIN(sum_r, sums[3], sums[4], sums[5]);
+            }
+
+            output[0] = sinc_i16_sat(sinc_i16_round_shift(sum_l));
+            output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
+            output   += 2;
+            out_frames++;
+            re->time += ratio;
+         }
+      }
+   }
+
+   data->output_frames = out_frames;
+}
+#endif
+
+#ifdef SINC_I16_HAVE_AVX2
+/* The 256-bit forms of the SSE2 macros above */
+#define SINC_I16_AVX2_INTERP(c, dt8, vds, vsb) do { \
+   __m256i s_ = _mm256_srai_epi32((dt8), 31); \
+   __m256i m_ = _mm256_sub_epi32(_mm256_xor_si256((dt8), s_), s_); \
+   __m256i e_ = _mm256_srl_epi64(_mm256_mul_epu32(m_, (vds)), (vsb)); \
+   __m256i o_ = _mm256_srl_epi64(_mm256_mul_epu32( \
+         _mm256_srli_epi64(m_, 32), (vds)), (vsb)); \
+   __m256i q_ = _mm256_or_si256(e_, _mm256_slli_epi64(o_, 32)); \
+   (c) = _mm256_add_epi32((c), \
+         _mm256_sub_epi32(_mm256_xor_si256(q_, s_), s_)); \
+} while (0)
+
+/* vpackssdw packs within each 128-bit half, so the limbs of taps 0-15
+ * come out in the order 0-3, 8-11, 4-7, 12-15; the samples are put in
+ * that order to meet them (vpermq 0xD8), as the sum does not care. */
+#define SINC_I16_AVX2_LIMBS(c0, c1, a, b, d, m10) do { \
+   (a) = _mm256_packs_epi32(_mm256_srai_epi32((c0), 20), \
+         _mm256_srai_epi32((c1), 20)); \
+   (b) = _mm256_packs_epi32( \
+         _mm256_and_si256(_mm256_srli_epi32((c0), 10), (m10)), \
+         _mm256_and_si256(_mm256_srli_epi32((c1), 10), (m10))); \
+   (d) = _mm256_packs_epi32(_mm256_and_si256((c0), (m10)), \
+         _mm256_and_si256((c1), (m10))); \
+} while (0)
+
+#define SINC_I16_AVX2_FOLD(v) \
+   _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256((v), 1))
+
+static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
+   uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
+   const int16_t *in = data->data_in;
+   int16_t *output   = data->data_out;
+   size_t frames     = data->input_frames;
+   size_t out_frames = 0;
+   unsigned taps     = re->taps;
+   int kaiser        = (re->window == SINC_I16_WINDOW_KAISER);
+   unsigned stride   = kaiser ? taps * 2 : taps;
+   unsigned sb       = re->subphase_bits;
+   uint32_t sub_mask = kaiser ? re->subphase_mask : 0;
+   uint32_t row_mask = (1u << re->phase_bits) - 1u;
+   __m256i m10       = _mm256_set1_epi32(1023);
+   __m128i m10x      = _mm_set1_epi32(1023);
+   __m128i vsb       = _mm_cvtsi32_si128((int)sb);
+
+   while (frames)
+   {
+      SINC_I16_PUSH(re, in, taps, phases, frames);
+
+      {
+         const int16_t *buffer_l = re->buffer_l + re->ptr;
+         const int16_t *buffer_r = re->buffer_r + re->ptr;
+         while (re->time < phases)
+         {
+            unsigned i        = 0;
+            int64_t  sum_l    = 0;
+            int64_t  sum_r    = 0;
+            const int32_t *pt = re->phase_table + (re->time >> sb) * stride;
+            const int32_t *dt = pt + taps;
+            uint32_t dsub     = re->time & sub_mask;
+            const int32_t *np = re->phase_table
+                              + (((re->time + ratio) >> sb) & row_mask) * stride;
+            __m256i vds       = _mm256_set_epi32(0, (int)dsub, 0, (int)dsub,
+                  0, (int)dsub, 0, (int)dsub);
+            __m128i vdsx      = _mm_set_epi32(0, (int)dsub, 0, (int)dsub);
+
+            SINC_I16_PREFETCH(np);
+            if (dsub)
+               SINC_I16_PREFETCH(np + taps);
+
+            while (i < taps)
+            {
+               int32_t  sums[6];
+               unsigned end = i + 16 * SINC_I16_AVX2_BLOCK;
+               __m256i  al  = _mm256_setzero_si256();
+               __m256i  bl  = _mm256_setzero_si256();
+               __m256i  dl  = _mm256_setzero_si256();
+               __m256i  ar  = _mm256_setzero_si256();
+               __m256i  br  = _mm256_setzero_si256();
+               __m256i  dr  = _mm256_setzero_si256();
+               __m128i  fal, fbl, fdl, far_, fbr, fdr;
+               if (end > taps)
+                  end = taps;
+               for (; i + 16 <= end; i += 16)
+               {
+                  __m256i a, b, d, xl, xr;
+                  __m256i c0 = _mm256_loadu_si256((const __m256i*)(pt + i));
+                  __m256i c1 = _mm256_loadu_si256((const __m256i*)(pt + i + 8));
+                  if (dsub)
+                  {
+                     __m256i d0 = _mm256_loadu_si256((const __m256i*)(dt + i));
+                     __m256i d1 = _mm256_loadu_si256((const __m256i*)(dt + i + 8));
+                     SINC_I16_AVX2_INTERP(c0, d0, vds, vsb);
+                     SINC_I16_AVX2_INTERP(c1, d1, vds, vsb);
+                  }
+                  SINC_I16_AVX2_LIMBS(c0, c1, a, b, d, m10);
+                  xl = _mm256_permute4x64_epi64(_mm256_loadu_si256(
+                           (const __m256i*)(buffer_l + i)), 0xD8);
+                  xr = _mm256_permute4x64_epi64(_mm256_loadu_si256(
+                           (const __m256i*)(buffer_r + i)), 0xD8);
+                  al = _mm256_add_epi32(al, _mm256_madd_epi16(xl, a));
+                  bl = _mm256_add_epi32(bl, _mm256_madd_epi16(xl, b));
+                  dl = _mm256_add_epi32(dl, _mm256_madd_epi16(xl, d));
+                  ar = _mm256_add_epi32(ar, _mm256_madd_epi16(xr, a));
+                  br = _mm256_add_epi32(br, _mm256_madd_epi16(xr, b));
+                  dr = _mm256_add_epi32(dr, _mm256_madd_epi16(xr, d));
+               }
+               fal  = SINC_I16_AVX2_FOLD(al);
+               fbl  = SINC_I16_AVX2_FOLD(bl);
+               fdl  = SINC_I16_AVX2_FOLD(dl);
+               far_ = SINC_I16_AVX2_FOLD(ar);
+               fbr  = SINC_I16_AVX2_FOLD(br);
+               fdr  = SINC_I16_AVX2_FOLD(dr);
+               /* taps are a multiple of 8: at most one half step left */
+               if (i < end)
+               {
+                  __m128i a, b, d, xl, xr;
+                  __m128i c0 = _mm_loadu_si128((const __m128i*)(pt + i));
+                  __m128i c1 = _mm_loadu_si128((const __m128i*)(pt + i + 4));
+                  if (dsub)
+                  {
+                     __m128i d0 = _mm_loadu_si128((const __m128i*)(dt + i));
+                     __m128i d1 = _mm_loadu_si128((const __m128i*)(dt + i + 4));
+                     SINC_I16_SSE2_INTERP(c0, d0, vdsx, vsb);
+                     SINC_I16_SSE2_INTERP(c1, d1, vdsx, vsb);
+                  }
+                  SINC_I16_SSE2_LIMBS(c0, c1, a, b, d, m10x);
+                  xl   = _mm_loadu_si128((const __m128i*)(buffer_l + i));
+                  xr   = _mm_loadu_si128((const __m128i*)(buffer_r + i));
+                  fal  = _mm_add_epi32(fal,  _mm_madd_epi16(xl, a));
+                  fbl  = _mm_add_epi32(fbl,  _mm_madd_epi16(xl, b));
+                  fdl  = _mm_add_epi32(fdl,  _mm_madd_epi16(xl, d));
+                  far_ = _mm_add_epi32(far_, _mm_madd_epi16(xr, a));
+                  fbr  = _mm_add_epi32(fbr,  _mm_madd_epi16(xr, b));
+                  fdr  = _mm_add_epi32(fdr,  _mm_madd_epi16(xr, d));
+                  i   += 8;
+               }
+               SINC_I16_SSE2_REDUCE(sums, fal, fbl, fdl, far_, fbr, fdr);
+               SINC_I16_JOIN(sum_l, sums[0], sums[1], sums[2]);
+               SINC_I16_JOIN(sum_r, sums[3], sums[4], sums[5]);
+            }
+
+            output[0] = sinc_i16_sat(sinc_i16_round_shift(sum_l));
+            output[1] = sinc_i16_sat(sinc_i16_round_shift(sum_r));
+            output   += 2;
+            out_frames++;
+            re->time += ratio;
+         }
+      }
+   }
+
+   data->output_frames = out_frames;
+}
+#endif
+
+#ifdef SINC_I16_HAVE_NEON
+/* NEON multiplies int32 by int32 into int64 lanes (vmlal_s32), so the
+ * coefficients go in whole and no bound applies. */
+static void sinc_i16_process_neon(rarch_sinc_resampler_int16_t *re,
+      struct resampler_data_int16 *data)
+{
+   unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
+   uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
+   const int16_t *in = data->data_in;
+   int16_t *output   = data->data_out;
+   size_t frames     = data->input_frames;
+   size_t out_frames = 0;
+   unsigned taps     = re->taps;
+   int kaiser        = (re->window == SINC_I16_WINDOW_KAISER);
+   unsigned stride   = kaiser ? taps * 2 : taps;
+   unsigned sb       = re->subphase_bits;
+   uint32_t sub_mask = kaiser ? re->subphase_mask : 0;
+   uint32_t row_mask = (1u << re->phase_bits) - 1u;
+   int64x2_t vnsb    = vdupq_n_s64(-(int64_t)sb);
+
+   while (frames)
+   {
+      SINC_I16_PUSH(re, in, taps, phases, frames);
+
+      {
+         const int16_t *buffer_l = re->buffer_l + re->ptr;
+         const int16_t *buffer_r = re->buffer_r + re->ptr;
+         while (re->time < phases)
+         {
+            unsigned i;
+            int64x2_t l0      = vdupq_n_s64(0);
+            int64x2_t l1      = vdupq_n_s64(0);
+            int64x2_t r0      = vdupq_n_s64(0);
+            int64x2_t r1      = vdupq_n_s64(0);
+            const int32_t *pt = re->phase_table + (re->time >> sb) * stride;
+            const int32_t *dt = pt + taps;
+            uint32_t dsub     = re->time & sub_mask;
+            const int32_t *np = re->phase_table
+                              + (((re->time + ratio) >> sb) & row_mask) * stride;
+            uint32x2_t vds    = vdup_n_u32(dsub);
+
+            SINC_I16_PREFETCH(np);
+            if (dsub)
+               SINC_I16_PREFETCH(np + taps);
+
+            for (i = 0; i < taps; i += 4)
+            {
+               int32x4_t c  = vld1q_s32(pt + i);
+               int32x4_t xl = vmovl_s16(vld1_s16(buffer_l + i));
+               int32x4_t xr = vmovl_s16(vld1_s16(buffer_r + i));
+               if (dsub)
+               {
+                  int32x4_t  d  = vld1q_s32(dt + i);
+                  int32x4_t  s  = vshrq_n_s32(d, 31);
+                  uint32x4_t m  = vreinterpretq_u32_s32(
+                        vsubq_s32(veorq_s32(d, s), s));
+                  uint64x2_t pl = vshlq_u64(
+                        vmull_u32(vget_low_u32(m), vds), vnsb);
+                  uint64x2_t ph = vshlq_u64(
+                        vmull_u32(vget_high_u32(m), vds), vnsb);
+                  int32x4_t  q  = vreinterpretq_s32_u32(
+                        vcombine_u32(vmovn_u64(pl), vmovn_u64(ph)));
+                  c = vaddq_s32(c, vsubq_s32(veorq_s32(q, s), s));
+               }
+               l0 = vmlal_s32(l0, vget_low_s32(xl),  vget_low_s32(c));
+               l1 = vmlal_s32(l1, vget_high_s32(xl), vget_high_s32(c));
+               r0 = vmlal_s32(r0, vget_low_s32(xr),  vget_low_s32(c));
+               r1 = vmlal_s32(r1, vget_high_s32(xr), vget_high_s32(c));
+            }
+            l0 = vaddq_s64(l0, l1);
+            r0 = vaddq_s64(r0, r1);
+
+            output[0] = sinc_i16_sat(sinc_i16_round_shift(
+                     vgetq_lane_s64(l0, 0) + vgetq_lane_s64(l0, 1)));
+            output[1] = sinc_i16_sat(sinc_i16_round_shift(
+                     vgetq_lane_s64(r0, 0) + vgetq_lane_s64(r0, 1)));
+            output   += 2;
+            out_frames++;
+            re->time += ratio;
+         }
+      }
+   }
+
+   data->output_frames = out_frames;
+}
+#endif
+
+/* Whether every coefficient the kernel can form from a table - each row,
+ * and for Kaiser each row plus its delta, which bound the interpolated
+ * ones - is inside the x86 limbs' range. */
+static int sinc_i16_limbs_fit(const rarch_sinc_resampler_int16_t *re,
+      unsigned rows)
+{
+   unsigned r, j;
+   int kaiser      = (re->window == SINC_I16_WINDOW_KAISER);
+   unsigned stride = kaiser ? 2 * re->taps : re->taps;
+   for (r = 0; r < rows; r++)
+   {
+      const int32_t *row = re->phase_table + (size_t)r * stride;
+      for (j = 0; j < re->taps; j++)
+      {
+         int64_t c = row[j];
+         if (c < -SINC_I16_LIMB_BOUND || c >= SINC_I16_LIMB_BOUND)
+            return 0;
+         if (kaiser)
+         {
+            c += row[re->taps + j];
+            if (c < -SINC_I16_LIMB_BOUND || c >= SINC_I16_LIMB_BOUND)
+               return 0;
+         }
+      }
+   }
+   return 1;
+}
+
+/* The widest kernel both compiled in and allowed by the mask */
+static sinc_i16_kernel_t sinc_i16_select(
+      const rarch_sinc_resampler_int16_t *re, unsigned rows, unsigned mask)
+{
+   int kaiser = (re->window == SINC_I16_WINDOW_KAISER);
+   sinc_i16_kernel_t kernel = kaiser
+      ? sinc_i16_process_kaiser : sinc_i16_process_lanczos;
+   int fit = (mask & (RESAMPLER_SIMD_SSE2 | RESAMPLER_SIMD_AVX2))
+      && re->taps >= (kaiser ? SINC_I16_SSE2_MIN_TAPS_KAISER
+                             : SINC_I16_SSE2_MIN_TAPS_LANCZOS)
+      && sinc_i16_limbs_fit(re, rows);
+   (void)fit;
+#ifdef SINC_I16_HAVE_SSE2
+   if (fit && (mask & RESAMPLER_SIMD_SSE2))
+      kernel = sinc_i16_process_sse2;
+#endif
+#ifdef SINC_I16_HAVE_AVX2
+   if (     fit && kaiser && (mask & RESAMPLER_SIMD_AVX2)
+         && re->taps >= SINC_I16_AVX2_MIN_TAPS_KAISER)
+      kernel = sinc_i16_process_avx2;
+#endif
+#ifdef SINC_I16_HAVE_NEON
+   if (mask & RESAMPLER_SIMD_NEON)
+      kernel = sinc_i16_process_neon;
+#endif
+   return kernel;
+}
+
 static void sinc_i16_kernel(rarch_sinc_resampler_int16_t *re,
       struct resampler_data_int16 *data)
 {
-   if (re->window == SINC_I16_WINDOW_KAISER)
-      sinc_i16_process_kaiser(re, data);
-   else
-      sinc_i16_process_lanczos(re, data);
+   re->kernel(re, data);
 }
 
 static size_t sinc_i16_dec_run(rarch_sinc_resampler_int16_t *kernel,
@@ -792,8 +1321,9 @@ void *sinc_resampler_int16_sibling(void *re_)
    return re;
 }
 
-void *sinc_resampler_int16_init_hq(double bandwidth_mod,
-      enum sinc_int16_quality quality, int hq_oversampling)
+void *sinc_resampler_int16_init_simd(double bandwidth_mod,
+      enum sinc_int16_quality quality, int hq_oversampling,
+      unsigned simd_mask)
 {
    double   cutoff  = 0.0;
    unsigned sidelobes = 0;
@@ -940,6 +1470,9 @@ void *sinc_resampler_int16_init_hq(double bandwidth_mod,
    sinc_i16_init_table_kaiser(&re->dec[0],
          0.5 * SINC_I16_DEC_ENGAGE * dec_cutoff,
          re->dec[0].phase_table, 1, (int)dec_taps);
+   re->kernel = sinc_i16_select(re, (unsigned)phases, simd_mask);
+   for (s = 0; s < SINC_I16_DEC_STAGES; s++)
+      re->dec[s].kernel = sinc_i16_select(&re->dec[s], 1, simd_mask);
    sinc_i16_state(re, dec_taps, 1);
 
    return re;
@@ -952,8 +1485,15 @@ error:
    return NULL;
 }
 
+void *sinc_resampler_int16_init_hq(double bandwidth_mod,
+      enum sinc_int16_quality quality, int hq_oversampling)
+{
+   return sinc_resampler_int16_init_simd(bandwidth_mod, quality,
+         hq_oversampling, 0);
+}
+
 void *sinc_resampler_int16_init(double bandwidth_mod,
       enum sinc_int16_quality quality)
 {
-   return sinc_resampler_int16_init_hq(bandwidth_mod, quality, 0);
+   return sinc_resampler_int16_init_simd(bandwidth_mod, quality, 0, 0);
 }
