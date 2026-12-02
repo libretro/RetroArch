@@ -676,6 +676,22 @@ void        companion_core_shader_param_reset(companion_core_t *core, size_t i);
 const char *companion_core_shader_path(companion_core_t *core);
 void        companion_core_shader_apply(companion_core_t *core);
 
+/* The simulated input resolution's width and height, packed
+ * (VIDEO_SCALE_PACK): the current one, its default, or the least and
+ * most it takes. Set applies both at once, held to that range; it
+ * applies nothing when they are as they were. */
+enum companion_sim_res
+{
+   COMPANION_SIM_RES_CURRENT = 0,
+   COMPANION_SIM_RES_DEFAULT,
+   COMPANION_SIM_RES_MIN,
+   COMPANION_SIM_RES_MAX
+};
+unsigned    companion_core_shader_sim_res(companion_core_t *core,
+      enum companion_sim_res which);
+void        companion_core_shader_sim_res_set(companion_core_t *core,
+      unsigned dims);
+
 enum companion_shader_load
 {
    COMPANION_SHADER_LOAD = 0,

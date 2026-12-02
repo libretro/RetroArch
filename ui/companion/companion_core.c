@@ -1308,6 +1308,67 @@ void companion_core_shader_apply(companion_core_t *core)
    command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
 }
 
+unsigned companion_core_shader_sim_res(companion_core_t *core,
+      enum companion_sim_res which)
+{
+   settings_t *settings = config_get_ptr();
+#ifdef HAVE_MENU
+   if (which != COMPANION_SIM_RES_CURRENT)
+   {
+      const rarch_setting_t *w = menu_setting_find_enum(
+            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
+      const rarch_setting_t *h = menu_setting_find_enum(
+            MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+      if (w && h)
+      {
+         if (which == COMPANION_SIM_RES_MIN)
+            return VIDEO_SCALE_PACK((unsigned)w->min, (unsigned)h->min);
+         if (which == COMPANION_SIM_RES_MAX)
+            return VIDEO_SCALE_PACK((unsigned)w->max, (unsigned)h->max);
+         return VIDEO_SCALE_PACK(w->default_value.unsigned_integer,
+               h->default_value.unsigned_integer);
+      }
+   }
+#endif
+   (void)core;
+   if (which == COMPANION_SIM_RES_MIN)
+      return VIDEO_SCALE_PACK(1, 1);
+   if (which == COMPANION_SIM_RES_MAX)
+      return VIDEO_SCALE_PACK(VIDEO_SCALE_DIM_MAX, VIDEO_SCALE_DIM_MAX);
+   return VIDEO_SCALE_PACK(
+         settings->uints.video_shader_simulated_input_resolution_width,
+         settings->uints.video_shader_simulated_input_resolution_height);
+}
+
+void companion_core_shader_sim_res_set(companion_core_t *core,
+      unsigned dims)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned min         = companion_core_shader_sim_res(core,
+         COMPANION_SIM_RES_MIN);
+   unsigned max         = companion_core_shader_sim_res(core,
+         COMPANION_SIM_RES_MAX);
+   unsigned w           = VIDEO_SCALE_W(dims);
+   unsigned h           = VIDEO_SCALE_H(dims);
+   if (w < VIDEO_SCALE_W(min))
+      w = VIDEO_SCALE_W(min);
+   if (w > VIDEO_SCALE_W(max))
+      w = VIDEO_SCALE_W(max);
+   if (h < VIDEO_SCALE_H(min))
+      h = VIDEO_SCALE_H(min);
+   if (h > VIDEO_SCALE_H(max))
+      h = VIDEO_SCALE_H(max);
+   if (     w == settings->uints.video_shader_simulated_input_resolution_width
+         && h == settings->uints.video_shader_simulated_input_resolution_height)
+      return;
+   configuration_set_uint(settings,
+         settings->uints.video_shader_simulated_input_resolution_width, w);
+   configuration_set_uint(settings,
+         settings->uints.video_shader_simulated_input_resolution_height, h);
+   /* One apply for both */
+   command_event(CMD_EVENT_SHADERS_APPLY_CHANGES, NULL);
+}
+
 void companion_core_shader_preset_browse(companion_core_t *core,
       bool pass, char *dir, size_t dir_len, char *exts, size_t exts_len)
 {

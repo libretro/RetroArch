@@ -414,14 +414,30 @@ unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
  * action setting */
 static rarch_setting_t stub_watch_setting;
 static rarch_setting_t stub_save_game_setting;
+/* The simulated input resolution's width and height: 16..1920 and
+ * 16..1080, 320x240 by default */
+static rarch_setting_t stub_sim_w_setting;
+static rarch_setting_t stub_sim_h_setting;
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
    stub_watch_setting.type     = ST_BOOL;
    stub_save_game_setting.type = ST_ACTION;
+   stub_sim_w_setting.type     = ST_UINT;
+   stub_sim_w_setting.min      = 16;
+   stub_sim_w_setting.max      = 1920;
+   stub_sim_w_setting.default_value.unsigned_integer = 320;
+   stub_sim_h_setting.type     = ST_UINT;
+   stub_sim_h_setting.min      = 16;
+   stub_sim_h_setting.max      = 1080;
+   stub_sim_h_setting.default_value.unsigned_integer = 240;
    if (enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES)
       return &stub_watch_setting;
    if (enum_idx == MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME)
       return &stub_save_game_setting;
+   if (enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH)
+      return &stub_sim_w_setting;
+   if (enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT)
+      return &stub_sim_h_setting;
    return NULL;
 }
 char stub_remap_loaded[PATH_MAX_LENGTH];

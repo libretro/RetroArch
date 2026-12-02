@@ -2830,6 +2830,48 @@ static void test_browser_delete(void)
    companion_core_free(c);
 }
 
+/* The simulated input resolution: read packed, its default and range
+ * from the settings table, and set both with one apply, held to the
+ * range; setting what it already is applies nothing. */
+static void test_shader_sim_res(void)
+{
+   extern int stub_calls_shader_apply;
+   companion_core_t *c = make_core();
+   int before;
+
+   test_settings.uints.video_shader_simulated_input_resolution_width  = 640;
+   test_settings.uints.video_shader_simulated_input_resolution_height = 480;
+   CHECK(companion_core_shader_sim_res(c, COMPANION_SIM_RES_CURRENT)
+         == VIDEO_SCALE_PACK(640, 480), "sim res: the settings, packed");
+   CHECK(companion_core_shader_sim_res(c, COMPANION_SIM_RES_DEFAULT)
+         == VIDEO_SCALE_PACK(320, 240), "sim res: the defaults");
+   CHECK(companion_core_shader_sim_res(c, COMPANION_SIM_RES_MIN)
+         == VIDEO_SCALE_PACK(16, 16)
+         && companion_core_shader_sim_res(c, COMPANION_SIM_RES_MAX)
+         == VIDEO_SCALE_PACK(1920, 1080), "sim res: the range");
+
+   before = stub_calls_shader_apply;
+   companion_core_shader_sim_res_set(c, VIDEO_SCALE_PACK(256, 224));
+   CHECK(test_settings.uints.video_shader_simulated_input_resolution_width
+         == 256
+         && test_settings.uints.video_shader_simulated_input_resolution_height
+         == 224, "sim res: both set");
+   CHECK(stub_calls_shader_apply == before + 1,
+         "sim res: one apply for both (got %d)",
+         stub_calls_shader_apply - before);
+
+   before = stub_calls_shader_apply;
+   companion_core_shader_sim_res_set(c, VIDEO_SCALE_PACK(256, 224));
+   CHECK(stub_calls_shader_apply == before, "sim res: unchanged applies nothing");
+
+   companion_core_shader_sim_res_set(c, VIDEO_SCALE_PACK(4, 4000));
+   CHECK(test_settings.uints.video_shader_simulated_input_resolution_width
+         == 16
+         && test_settings.uints.video_shader_simulated_input_resolution_height
+         == 1080, "sim res: held to the range");
+   companion_core_free(c);
+}
+
 int main(void)
 {
    setup();
@@ -2861,6 +2903,7 @@ int main(void)
    test_options_and_shader_params();
    test_option_rows();
    test_action_lists();
+   test_shader_sim_res();
    test_shader_presets();
    test_shader_passes();
    test_settings_table();
