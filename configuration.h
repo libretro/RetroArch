@@ -266,6 +266,7 @@ typedef struct settings
       unsigned replay_checkpoint_interval;
       unsigned replay_max_keep;
       unsigned savestate_max_keep;
+      unsigned savestate_slot_size;
       unsigned save_compression_codec;
       unsigned network_cmd_port;
       unsigned mcp_server_port;
