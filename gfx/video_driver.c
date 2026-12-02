@@ -12800,9 +12800,35 @@ void video_driver_session_begin(unsigned consoles)
 
 void video_driver_session_end(void)
 {
-   video_driver_st.session_consoles = 0;
+   video_driver_st.session_consoles   = 0;
+   video_driver_st.session_cell_dims  = 0;
+   video_driver_st.session_frame_dims = 0;
    memset(video_driver_st.session_frames, 0,
          sizeof(video_driver_st.session_frames));
+   memset(video_driver_st.session_origins, 0,
+         sizeof(video_driver_st.session_origins));
+}
+
+void video_driver_session_size(unsigned consoles, unsigned cell_dims)
+{
+   video_driver_st.session_cell_dims = cell_dims;
+   video_views_session_cells(consoles, cell_dims,
+         &video_driver_st.session_frame_dims,
+         video_driver_st.session_origins);
+}
+
+bool video_driver_session_geometry(struct retro_game_geometry *geom)
+{
+   unsigned dims = video_driver_st.session_frame_dims;
+
+   if (!dims)
+      return false;
+   geom->base_width   = VIDEO_SCALE_W(dims);
+   geom->base_height  = VIDEO_SCALE_H(dims);
+   geom->max_width    = geom->base_width;
+   geom->max_height   = geom->base_height;
+   geom->aspect_ratio = 0.0f;
+   return true;
 }
 
 /* Console 0's frame alone */

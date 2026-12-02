@@ -48,6 +48,9 @@ retro_usec_t harness_frame_time_last;
 char harness_game_path[256];
 bool harness_save_dir_ok;
 unsigned harness_max_users;
+/* HARNESS_CORE_BIG: given b.bin, the max is 400x300, as for a core whose
+ * max depends on its content */
+static int session_big;
 /* HARNESS_CORE_SESSION: what retro_run read of port 0, and the keyboard
  * callback's calls */
 int16_t harness_last_b;
@@ -94,6 +97,13 @@ static uint32_t harness_seq_to[HARNESS_LINK_IDS];
 static uint32_t harness_seq_all;
 static uint32_t harness_seq_expect[2][HARNESS_LINK_IDS];
 static uint8_t  harness_big[80 * 1024];
+/* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
+ * base and max at grow, or SET_GEOMETRY with base at geom, and clears
+ * them */
+unsigned harness_grow_w;
+unsigned harness_grow_h;
+unsigned harness_geom_w;
+unsigned harness_geom_h;
 /* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
 static int     sram_mode;
 static uint8_t sram[64];
@@ -607,8 +617,8 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
    info->timing.sample_rate    = 44100.0;
    info->geometry.base_width   = W;
    info->geometry.base_height  = H;
-   info->geometry.max_width    = W;
-   info->geometry.max_height   = H;
+   info->geometry.max_width    = session_big ? 400 : W;
+   info->geometry.max_height   = session_big ? 300 : H;
    info->geometry.aspect_ratio = 4.0f / 3.0f;
 }
 /* The device the frontend last gave each port, how often it has given
@@ -796,6 +806,32 @@ void retro_run(void)
       if (led.set_led_state)
          led.set_led_state(0, 0);
    }
+   if (session_mode && harness_grow_w)
+   {
+      struct retro_system_av_info grow;
+      memset(&grow, 0, sizeof(grow));
+      grow.timing.fps            = 60.0;
+      grow.timing.sample_rate    = 44100.0;
+      grow.geometry.base_width   = harness_grow_w;
+      grow.geometry.base_height  = harness_grow_h;
+      grow.geometry.max_width    = harness_grow_w;
+      grow.geometry.max_height   = harness_grow_h;
+      grow.geometry.aspect_ratio = 4.0f / 3.0f;
+      harness_grow_w             = 0;
+      harness_grow_h             = 0;
+      environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &grow);
+   }
+   if (session_mode && harness_geom_w)
+   {
+      struct retro_game_geometry geom;
+      memset(&geom, 0, sizeof(geom));
+      geom.base_width   = harness_geom_w;
+      geom.base_height  = harness_geom_h;
+      geom.aspect_ratio = 4.0f / 3.0f;
+      harness_geom_w    = 0;
+      harness_geom_h    = 0;
+      environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geom);
+   }
    if (session_mode && harness_send_fn)
    {
 #ifndef _WIN32
@@ -857,6 +893,7 @@ bool   retro_load_game(const struct retro_game_info *game)
          base--;
       if (!strcmp(base, "fail.bin"))
          return false;
+      session_big = getenv("HARNESS_CORE_BIG") && !strcmp(base, "b.bin");
       /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
       if (getenv("HARNESS_CORE_HW_RENDER"))
       {

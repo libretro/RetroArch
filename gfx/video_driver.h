@@ -1985,6 +1985,11 @@ typedef struct
    video_session_frame_t session_frames[VIDEO_SESSION_CONSOLES];
    /* From video_driver_session_begin(); 0 outside a session */
    unsigned session_consoles;
+   /* From video_driver_session_size(): a console's cell, the frame the
+    * cells pack into and each cell's origin; 0 outside a session */
+   unsigned session_cell_dims;
+   unsigned session_frame_dims;
+   unsigned session_origins[VIDEO_SESSION_CONSOLES];
 #ifdef HAVE_VIDEO_FILTER
    rarch_softfilter_t *state_filter;
    void               *state_buffer;
@@ -3540,6 +3545,11 @@ void video_driver_session_present(void);
 /* A pointer reading normalised to the session frame into @console's
  * own; false off its screens. */
 bool video_driver_session_point(unsigned console, int16_t *x, int16_t *y);
+/* Packs @consoles cells of @cell_dims into the session frame; the driver
+ * takes it through av_info. */
+void video_driver_session_size(unsigned consoles, unsigned cell_dims);
+/* The session frame as a core's geometry; false while unsized. */
+bool video_driver_session_geometry(struct retro_game_geometry *geom);
 
 /**
  * video_driver_ff_frameskip_decide:

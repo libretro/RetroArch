@@ -2417,6 +2417,164 @@ static bool runloop_aspect_hint_changes_viewport(const settings_t *settings,
    return provided != (float)geom->base_width / geom->base_height;
 }
 
+/**
+ * Update the system Audio/Video information.
+ * Will reinitialize audio/video drivers if needed.
+ * Used by RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO.
+ **/
+bool runloop_set_system_av_info(const struct retro_system_av_info *info)
+{
+   video_driver_state_t *video_st           = video_state_get_ptr();
+   struct retro_system_av_info *av_info     = &video_st->av_info;
+
+   if (info)
+   {
+      int reinit_flags                      = DRIVERS_CMD_ALL
+            & ~(DRIVER_CAMERA_MASK | DRIVER_MICROPHONE_MASK);
+      settings_t *settings                  = config_get_ptr();
+      recording_state_t *rec_st             = recording_state_get_ptr();
+      float refresh_rate                    = info->timing.fps;
+      unsigned crt_switch_resolution        = settings->uints.crt_switch_resolution;
+      bool video_fullscreen                 = settings->bools.video_fullscreen;
+      bool video_frame_delay_auto           = settings->bools.video_frame_delay_auto;
+      bool video_switch_refresh_rate        = false;
+      bool no_video_reinit;
+      bool fps_changed                      = info->timing.fps != av_info->timing.fps;
+      bool sample_rate_changed              = info->timing.sample_rate != av_info->timing.sample_rate;
+      bool timing_changed                   = fps_changed || sample_rate_changed;
+      bool base_size_changed                =
+               info->geometry.base_width  != av_info->geometry.base_width
+            || info->geometry.base_height != av_info->geometry.base_height;
+      bool max_size_changed                 =
+               info->geometry.max_width  != av_info->geometry.max_width
+            || info->geometry.max_height != av_info->geometry.max_height;
+      bool aspect_changed                   = info->geometry.aspect_ratio != av_info->geometry.aspect_ratio;
+      bool viewport_changed                 = base_size_changed
+            || (aspect_changed && runloop_aspect_hint_changes_viewport(
+                     settings, &av_info->geometry, &info->geometry));
+      bool geometry_changed                 = base_size_changed || aspect_changed || max_size_changed;
+      bool max_size_fits                     = !max_size_changed;
+
+      if (     verbosity_get_log_level() == RETRO_LOG_DEBUG
+            && verbosity_is_enabled())
+         RARCH_DBG("[Environ] SET_SYSTEM_AV_INFO: %ux%u, Aspect: %.4f, FPS: %.4f, Sample rate: %.0f Hz.\n",
+               info->geometry.base_width, info->geometry.base_height,
+               info->geometry.aspect_ratio, info->timing.fps,
+               info->timing.sample_rate);
+
+      if (!geometry_changed && !timing_changed)
+         return true;
+
+      if (     max_size_changed
+            && info->geometry.max_width && info->geometry.max_height
+            && info->geometry.max_width  <= video_st->max_geometry_capacity
+            && info->geometry.max_height <= video_st->max_geometry_capacity
+            && !video_driver_is_hw_context()
+#ifdef HAVE_VIDEO_FILTER
+            && !video_st->state_filter
+#endif
+            && video_st->pix_fmt == video_st->max_geometry_format)
+         max_size_fits = true;
+
+      /* Refresh rate switch for regular displays */
+      if (fps_changed && video_display_server_has_resolution_list())
+         video_switch_refresh_rate_maybe(&refresh_rate, &video_switch_refresh_rate);
+
+      /* CRT switchres depends on the base size and field rate. */
+      no_video_reinit                       = (
+               !video_switch_refresh_rate
+            && max_size_fits
+            && (!crt_switch_resolution || (!fps_changed && !base_size_changed)));
+
+      /* Recalibrate only when the video workload changes. */
+      if (video_frame_delay_auto && (!no_video_reinit || viewport_changed || fps_changed))
+      {
+         if (no_video_reinit)
+            video_st->frame_delay_pause  = true;
+         else
+            video_st->frame_delay_target = 0;
+      }
+
+      /* First set new refresh rate and display rate, then after REINIT do
+       * another display rate change to make sure the change stays */
+      if (     video_switch_refresh_rate
+            && video_display_server_set_refresh_rate(refresh_rate))
+         video_monitor_set_refresh_rate(refresh_rate);
+
+      if (base_size_changed)
+      {
+         av_info->geometry.base_width  = info->geometry.base_width;
+         av_info->geometry.base_height = info->geometry.base_height;
+      }
+      if (max_size_changed)
+      {
+         av_info->geometry.max_width  = info->geometry.max_width;
+         av_info->geometry.max_height = info->geometry.max_height;
+      }
+      if (aspect_changed)
+         av_info->geometry.aspect_ratio = info->geometry.aspect_ratio;
+      if (fps_changed)
+         av_info->timing.fps = info->timing.fps;
+      if (sample_rate_changed)
+         av_info->timing.sample_rate = info->timing.sample_rate;
+
+      /* The running audio driver takes timing changes in place. */
+      if (!no_video_reinit)
+         command_event(CMD_EVENT_REINIT, &reinit_flags);
+      else if (     timing_changed
+               && !driver_set_audio_input_rate(fps_changed)
+               && video_st->data
+               && !runloop_is_content_switching())
+         command_event(CMD_EVENT_AUDIO_REINIT, NULL);
+
+      /* The frame limit is the frame rate times the fast-forward
+       * ratio; nothing else recomputes it while the core runs. */
+      if (fps_changed)
+         command_event(CMD_EVENT_SET_FRAME_LIMIT, NULL);
+
+      if (no_video_reinit && viewport_changed)
+         command_event(CMD_EVENT_VIDEO_SET_ASPECT_RATIO, NULL);
+
+      if (video_switch_refresh_rate)
+         video_display_server_set_refresh_rate(refresh_rate);
+
+      /* Restart when recording parameters or the video driver change. */
+      if (     rec_st->data
+#ifdef HAVE_PYROWAVE
+            && !record_pyrowave_frontend_active()
+#endif
+            && (!no_video_reinit || viewport_changed
+               || max_size_changed || timing_changed))
+      {
+         const char *_msg = msg_hash_to_str(MSG_RESTARTING_RECORDING_DUE_TO_DRIVER_REINIT);
+         runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         if (rec_st->streaming_enable)
+         {
+            command_event(CMD_EVENT_STREAMING_TOGGLE, NULL);
+            command_event(CMD_EVENT_STREAMING_TOGGLE, NULL);
+         }
+         else
+         {
+            command_event(CMD_EVENT_RECORD_DEINIT, NULL);
+            command_event(CMD_EVENT_RECORD_INIT, NULL);
+         }
+      }
+
+      /* Hide mouse cursor in fullscreen after
+       * a RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO call. */
+      if (video_fullscreen && !no_video_reinit)
+      {
+         if (     video_st->poke
+               && video_st->poke->show_mouse)
+            video_st->poke->show_mouse(video_st->data, false);
+      }
+
+      return true;
+   }
+   return false;
+}
+
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
@@ -3864,163 +4022,21 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
-      /**
-       * Update the system Audio/Video information.
-       * Will reinitialize audio/video drivers if needed.
-       * Used by RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO.
-       **/
-      {
-         const struct retro_system_av_info *info  = (const struct retro_system_av_info*)data;
-         video_driver_state_t *video_st           = video_state_get_ptr();
-         struct retro_system_av_info *av_info     = &video_st->av_info;
-
-         if (data)
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* console 0's own; the driver keeps the session frame */
+         if (core_session_pending() && data)
          {
-            int reinit_flags                      = DRIVERS_CMD_ALL
-                  & ~(DRIVER_CAMERA_MASK | DRIVER_MICROPHONE_MASK);
-            settings_t *settings                  = config_get_ptr();
-            recording_state_t *rec_st             = recording_state_get_ptr();
-            float refresh_rate                    = info->timing.fps;
-            unsigned crt_switch_resolution        = settings->uints.crt_switch_resolution;
-            bool video_fullscreen                 = settings->bools.video_fullscreen;
-            bool video_frame_delay_auto           = settings->bools.video_frame_delay_auto;
-            bool video_switch_refresh_rate        = false;
-            bool no_video_reinit;
-            bool fps_changed                      = info->timing.fps != av_info->timing.fps;
-            bool sample_rate_changed              = info->timing.sample_rate != av_info->timing.sample_rate;
-            bool timing_changed                   = fps_changed || sample_rate_changed;
-            bool base_size_changed                =
-                     info->geometry.base_width  != av_info->geometry.base_width
-                  || info->geometry.base_height != av_info->geometry.base_height;
-            bool max_size_changed                 =
-                     info->geometry.max_width  != av_info->geometry.max_width
-                  || info->geometry.max_height != av_info->geometry.max_height;
-            bool aspect_changed                   = info->geometry.aspect_ratio != av_info->geometry.aspect_ratio;
-            bool viewport_changed                 = base_size_changed
-                  || (aspect_changed && runloop_aspect_hint_changes_viewport(
-                           settings, &av_info->geometry, &info->geometry));
-            bool geometry_changed                 = base_size_changed || aspect_changed || max_size_changed;
-            bool max_size_fits                     = !max_size_changed;
-
-            if (     verbosity_get_log_level() == RETRO_LOG_DEBUG
-                  && verbosity_is_enabled())
-               RARCH_DBG("[Environ] SET_SYSTEM_AV_INFO: %ux%u, Aspect: %.4f, FPS: %.4f, Sample rate: %.0f Hz.\n",
-                     info->geometry.base_width, info->geometry.base_height,
-                     info->geometry.aspect_ratio, info->timing.fps,
-                     info->timing.sample_rate);
-
-            if (!geometry_changed && !timing_changed)
-               return true;
-
-            if (     max_size_changed
-                  && info->geometry.max_width && info->geometry.max_height
-                  && info->geometry.max_width  <= video_st->max_geometry_capacity
-                  && info->geometry.max_height <= video_st->max_geometry_capacity
-                  && !video_driver_is_hw_context()
-#ifdef HAVE_VIDEO_FILTER
-                  && !video_st->state_filter
-#endif
-                  && video_st->pix_fmt == video_st->max_geometry_format)
-               max_size_fits = true;
-
-            /* Refresh rate switch for regular displays */
-            if (fps_changed && video_display_server_has_resolution_list())
-               video_switch_refresh_rate_maybe(&refresh_rate, &video_switch_refresh_rate);
-
-            /* CRT switchres depends on the base size and field rate. */
-            no_video_reinit                       = (
-                     !video_switch_refresh_rate
-                  && max_size_fits
-                  && (!crt_switch_resolution || (!fps_changed && !base_size_changed)));
-
-            /* Recalibrate only when the video workload changes. */
-            if (video_frame_delay_auto && (!no_video_reinit || viewport_changed || fps_changed))
-            {
-               if (no_video_reinit)
-                  video_st->frame_delay_pause  = true;
-               else
-                  video_st->frame_delay_target = 0;
-            }
-
-            /* First set new refresh rate and display rate, then after REINIT do
-             * another display rate change to make sure the change stays */
-            if (     video_switch_refresh_rate
-                  && video_display_server_set_refresh_rate(refresh_rate))
-               video_monitor_set_refresh_rate(refresh_rate);
-
-            if (base_size_changed)
-            {
-               av_info->geometry.base_width  = info->geometry.base_width;
-               av_info->geometry.base_height = info->geometry.base_height;
-            }
-            if (max_size_changed)
-            {
-               av_info->geometry.max_width  = info->geometry.max_width;
-               av_info->geometry.max_height = info->geometry.max_height;
-            }
-            if (aspect_changed)
-               av_info->geometry.aspect_ratio = info->geometry.aspect_ratio;
-            if (fps_changed)
-               av_info->timing.fps = info->timing.fps;
-            if (sample_rate_changed)
-               av_info->timing.sample_rate = info->timing.sample_rate;
-
-            /* The running audio driver takes timing changes in place. */
-            if (!no_video_reinit)
-               command_event(CMD_EVENT_REINIT, &reinit_flags);
-            else if (     timing_changed
-                     && !driver_set_audio_input_rate(fps_changed)
-                     && video_st->data
-                     && !runloop_is_content_switching())
-               command_event(CMD_EVENT_AUDIO_REINIT, NULL);
-
-            /* The frame limit is the frame rate times the fast-forward
-             * ratio; nothing else recomputes it while the core runs. */
-            if (fps_changed)
-               command_event(CMD_EVENT_SET_FRAME_LIMIT, NULL);
-
-            if (no_video_reinit && viewport_changed)
-               command_event(CMD_EVENT_VIDEO_SET_ASPECT_RATIO, NULL);
-
-            if (video_switch_refresh_rate)
-               video_display_server_set_refresh_rate(refresh_rate);
-
-            /* Restart when recording parameters or the video driver change. */
-            if (     rec_st->data
-#ifdef HAVE_PYROWAVE
-                  && !record_pyrowave_frontend_active()
-#endif
-                  && (!no_video_reinit || viewport_changed
-                     || max_size_changed || timing_changed))
-            {
-               const char *_msg = msg_hash_to_str(MSG_RESTARTING_RECORDING_DUE_TO_DRIVER_REINIT);
-               runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, false, NULL,
-                     MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-               if (rec_st->streaming_enable)
-               {
-                  command_event(CMD_EVENT_STREAMING_TOGGLE, NULL);
-                  command_event(CMD_EVENT_STREAMING_TOGGLE, NULL);
-               }
-               else
-               {
-                  command_event(CMD_EVENT_RECORD_DEINIT, NULL);
-                  command_event(CMD_EVENT_RECORD_INIT, NULL);
-               }
-            }
-
-            /* Hide mouse cursor in fullscreen after
-             * a RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO call. */
-            if (video_fullscreen && !no_video_reinit)
-            {
-               if (     video_st->poke
-                     && video_st->poke->show_mouse)
-                  video_st->poke->show_mouse(video_st->data, false);
-            }
-
-            return true;
+            struct retro_system_av_info session_info;
+            runloop_st->consoles[0].av_info =
+               *(const struct retro_system_av_info*)data;
+            session_info        = video_state_get_ptr()->av_info;
+            session_info.timing = runloop_st->consoles[0].av_info.timing;
+            core_session_av_changed(0);
+            return runloop_set_system_av_info(&session_info);
          }
-         return false;
-      }
+#endif
+         return runloop_set_system_av_info(
+               (const struct retro_system_av_info*)data);
 
       case RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO:
       {
@@ -4220,6 +4236,20 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 
          if (!in_geom)
             return false;
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* console 0's own: its cell shows it from the next present */
+         if (core_session_pending())
+         {
+            struct retro_game_geometry *own =
+               &runloop_st->consoles[0].av_info.geometry;
+            own->base_width   = in_geom->base_width;
+            own->base_height  = in_geom->base_height;
+            own->aspect_ratio = in_geom->aspect_ratio;
+            core_session_av_changed(0);
+            break;
+         }
+#endif
 
          base_size_changed = geom->base_width != in_geom->base_width
                           || geom->base_height != in_geom->base_height;
@@ -7330,6 +7360,17 @@ static bool runloop_event_load_core(runloop_state_t *runloop_st,
    core_init_libretro_cbs(runloop_st, &runloop_st->retro_ctx);
 
    runloop_st->current_core.retro_get_system_av_info(&video_st->av_info);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* the driver is sized for the session frame; timing stays console 0's */
+   if (core_session_pending() >= 2)
+   {
+      runloop_st->consoles[0].av_info = video_st->av_info;
+      video_driver_session_size(core_session_pending(),
+            VIDEO_SCALE_PACK(video_st->av_info.geometry.max_width,
+               video_st->av_info.geometry.max_height));
+      video_driver_session_geometry(&video_st->av_info.geometry);
+   }
+#endif
 
    RARCH_LOG("[Core] Geometry: %ux%u, Aspect: %.4f, FPS: %.4f, Sample rate: %.0f Hz.\n",
          video_st->av_info.geometry.base_width, video_st->av_info.geometry.base_height,

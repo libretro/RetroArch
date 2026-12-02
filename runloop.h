@@ -1100,6 +1100,9 @@ bool runloop_environment_cb(unsigned cmd, void *data);
 /* For the instance in @slot (core_instance.h); runloop_environment_cb
  * is slot 0's. */
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data);
+/* SET_SYSTEM_AV_INFO's body: takes @info into the driver's av_info,
+ * reinitialising what it has to. */
+bool runloop_set_system_av_info(const struct retro_system_av_info *info);
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration,

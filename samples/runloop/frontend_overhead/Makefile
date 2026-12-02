@@ -28,7 +28,8 @@ all:
 # session lanes alone: run on --session a.bin b.bin a.bin, fail on
 # a.bin b.bin fail.bin, early on a.bin b.bin closed while loading, gpu
 # on a.bin b.bin from a core that draws with the GPU only, guard on
-# a.bin b.bin a.bin with a link packet sent from another thread.
+# a.bin b.bin a.bin, b.bin's max past a.bin's, with a link packet sent
+# from another thread.
 check: all
 	@for load in "" normal early; do \
 	   HARNESS_LOAD_POLL=$$load; \

@@ -48,6 +48,10 @@ void core_session_game_loaded(void);
  * or once the session has failed. */
 bool core_session_poll(void);
 
+/* After a console's SET_GEOMETRY or SET_SYSTEM_AV_INFO: a max past the
+ * cell re-packs the session frame at the next poll. */
+void core_session_av_changed(unsigned console);
+
 bool core_session_up(void);
 
 /* From the first packet any console sends until the session unloads */
