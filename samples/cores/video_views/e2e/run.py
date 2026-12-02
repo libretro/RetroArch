@@ -1253,6 +1253,12 @@ SCREEN_NONE_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
                        'd3d11', 'd3d12')
 SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
                          'd3d11', 'd3d12')
+# A screen's own preset file: drivers that run one for a screen, that
+# draw an image screen through a preset, and that give an own preset's
+# passes that set no filter the screen's Filter.
+SCREEN_OWN_DRIVERS = ()
+SCREEN_IMAGE_SHADER_DRIVERS = ()
+SCREEN_OWN_FILTER_DRIVERS = ()
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1726,6 +1732,113 @@ SCREENS_IMAGE_CASES = [
                    'run_ahead_secondary_instance': 'true'},
       'until': SCREENS_SWITCHED_TWICE_RE}),
 ]
+# Through screen_a each channel is inverted; through screen_b only green
+# is left. The picture's quadrants through each, and in
+# SCREENS_AIM_SETTINGS' layout each screen's marker, white, and the
+# checker runs through screen_b.
+CYAN = (0, 255, 255)
+IMAGE_SCREEN_A = (CYAN, YELLOW, BLACK, GREEN)
+IMAGE_SCREEN_B = (BLACK, BLACK, GREEN, BLACK)
+SCREEN_TOP_MARKER = (12, 192)
+SCREEN_BOTTOM_MARKER = (812, 192)
+SCREEN_TOP_CHECKER_B = (380, 420, 480, BLACK, GREEN)
+SCREEN_BOTTOM_CHECKER_B = (1180, 1220, 480, BLACK, GREEN)
+SCREEN_A_FILE = 'video_screen%d_shader = "{screen_a}"\n'
+# A screen's own file, named in the core's file as screen_own_paths()
+# has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
+# 'logged' how many "could not be loaded" lines the log must have.
+# On SCREEN_OWN_DRIVERS:
+SCREEN_OWN_CASES = [
+    # Top's own screen_a beside Bottom's main preset
+    ('screens-shader-own', 'shown', [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}}),
+    # Video Shaders off from the start, or toggled off: Top drawn without
+    # its file, in its Filter. The toggle is never skipped on
+    # SCREEN_NO_TOGGLE_DRIVERS.
+    ('screens-shader-off-cold', 'shown', SCREENS_BOTH,
+     {'preset': True,
+      'settings': dict(SCREEN_SMOOTH, video_shader_enable='false'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'blended': [SCREEN_TOP_EDGE]}),
+    ('screens-shader-toggle', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'toggle': 1,
+      'blended': [SCREEN_TOP_EDGE]}),
+]
+# On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_DRIVERS:
+# Bottom's file drawn as None beside Top's main preset, never through
+# the main preset: screen_a.slangp on a driver that runs no slang for a
+# screen, and a file that is not there.
+SCREEN_OWN_NONE_CASES = [
+    ('screens-shader-unsupported', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_a_slang}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+    ('screens-shader-missing', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{missing}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+]
+SCREEN_UNRUN_CASES = ('screens-shader-unsupported',)
+# On SCREEN_IMAGE_SHADER_DRIVERS, entries as SCREENS_IMAGE_CASES', with
+# 'preset' a path, and 'cmds' as run_case() has them:
+SCREEN_IMAGE_SHADER_CASES = [
+    # VMU, Same as Game, through the main preset, which is screen_a here;
+    # with NO_SHADER, at its own colours.
+    ('screens-shader-image', 'image',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': '{screen_a}'}),
+    ('screens-shader-image-noshader', 'image_noshader',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS),
+     {'preset': '{screen_a}'}),
+    # VMU's own screen_a beside Top's main preset
+    ('screens-shader-image-own', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3}}),
+    # The main preset changed to screen_b: VMU follows it, Top keeps its
+    # own screen_a. No view is drawn through the main preset, which
+    # 'preset' would check.
+    ('screens-shader-image-main-change', 'image',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_B),
+     {'args': ('--set-shader={main}',),
+      'settings': {'video_shader_enable': 'true'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'cmds': ('SET_SHADER {screen_b}',)}),
+]
+# On SCREEN_OWN_FILTER_DRIVERS: screen_b sets no filter, so SHARP's
+# Bottom samples it nearest beside Top's main preset, Bilinear Filtering
+# on, and with the user's Smooth bilinear; then screen_b on both
+# screens, Top Sharp and Bottom Smooth.
+SCREEN_OWN_FILTER_CASES = [
+    ('screens-shader-own-filter', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'},
+      'hard': [SCREEN_BOTTOM_CHECKER_B]}),
+    ('screens-shader-own-filter-smooth', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+    ('screens-shader-own-filters', 'shown',
+     [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen1_filter = "sharp"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+]
+SCREEN_PRESET_FAILED_RE = re.compile(
+    r'\[Video\] Screen \d+ shader preset could not be loaded: ')
 # A screen's own window, as video_window_title() names it.
 SCREEN_WINDOW_RE = re.compile(r'^\s*(0x[0-9a-f]+) "RetroArch - [^"]*":',
                               re.M)
@@ -4116,6 +4229,46 @@ def run_screen_shader_case(retroarch, root, driver, case):
     return errors
 
 
+def screen_own_paths(driver):
+    """The paths SCREEN_OWN cases name: {main}, the driver's
+    SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
+    {screen_a_slang} and {missing}, a file of that language that is not
+    there."""
+    ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
+    return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
+            'screen_a': os.path.join(HERE, 'screen_a' + ext),
+            'screen_b': os.path.join(HERE, 'screen_b' + ext),
+            'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
+            'missing': os.path.join(HERE, 'missing' + ext)}
+
+
+def run_screen_own_case(retroarch, root, driver, case, image=False):
+    """A SCREEN_OWN case, its paths screen_own_paths()' for the driver,
+    as run_screen_shader_case() has it, or with image as
+    run_screens_image_case() does, and the lines 'logged' asks for."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    logged = extra.pop('logged', None)
+    paths = screen_own_paths(driver)
+    named = {k: winpath(v) for k, v in paths.items()}
+    if extra.get('preset') not in (True, 'linear', None):
+        extra['preset'] = extra['preset'].format(**paths)
+    extra['files'] = {path: text.format(**named)
+                      for path, text in extra.get('files', {}).items()}
+    if 'cmds' in extra:
+        extra['cmds'] = tuple(c.format(**named) for c in extra['cmds'])
+    if 'args' in extra:
+        extra['args'] = tuple(a.format(**paths) for a in extra['args'])
+    run = run_screens_image_case if image else run_screen_shader_case
+    errors = run(retroarch, root, driver, (name, mode, points, extra))
+    found = len(SCREEN_PRESET_FAILED_RE.findall(
+        log_text(case_dir(root, driver, name))))
+    if logged is not None and found != logged:
+        errors.append('%d lines /%s/, want %d'
+                      % (found, SCREEN_PRESET_FAILED_RE.pattern, logged))
+    return errors
+
+
 def window_run_errors(d, runs):
     """The errors of the one screen window's shot in d: Bottom alone in
     it, and runs, a SCREEN_NONE_CASES 'window' entry."""
@@ -4184,8 +4337,9 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
             settings['video_context_driver'] = WINDOW_CONTEXTS[driver]
     if preset:
         settings['video_shader_enable'] = 'true'
-        extra['args'] = ('--set-shader='
-                         + os.path.join(HERE, SCREENS_PRESETS[driver]),)
+        extra['args'] = ('--set-shader=' + (
+            os.path.join(HERE, SCREENS_PRESETS[driver]) if preset is True
+            else preset),)
     errors = run_case(retroarch, root, driver,
                       (name, 'ds', settings, points), hw=hw, opts=opts,
                       screens=1, **extra)
@@ -4586,6 +4740,10 @@ def driver_jobs(retroarch, root, driver):
         errors = run_screen_shader_case(retroarch, root, driver, case)
         return report('%s/%s' % (driver, case[0]), errors), bool(errors)
 
+    def screen_own(case, image=False):
+        errors = run_screen_own_case(retroarch, root, driver, case, image)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
     def screens_image(case, hw):
         errors = run_screens_image_case(retroarch, root, driver, case, hw)
         name = case[0] if hw == 'off' else '%s (hw %s)' % (case[0], hw)
@@ -4676,6 +4834,19 @@ def driver_jobs(retroarch, root, driver):
              and (XVFB and not WINE or 'window' not in c[3])
              and not (driver in SCREEN_NO_TOGGLE_DRIVERS
                       and c[3].get('toggle', 0) % 2)]
+    jobs += [lambda c=c: screen_own(c)
+             for c in (SCREEN_OWN_CASES
+                       if driver in SCREEN_OWN_DRIVERS else [])
+             + (SCREEN_OWN_NONE_CASES
+                if driver in SCREEN_NONE_DRIVERS else [])
+             + (SCREEN_OWN_FILTER_CASES
+                if driver in SCREEN_OWN_FILTER_DRIVERS else [])
+             if wanted(c[0]) and not (driver in SCREEN_OWN_DRIVERS
+                                      and c[0] in SCREEN_UNRUN_CASES)]
+    jobs += [lambda c=c: screen_own(c, True)
+             for c in (SCREEN_IMAGE_SHADER_CASES
+                       if driver in SCREEN_IMAGE_SHADER_DRIVERS else [])
+             if wanted(c[0])]
     jobs += [lambda c=c, hw=hw: screens_image(c, hw)
              for c in SCREENS_IMAGE_CASES
              if driver in c[3].get('drivers', IMAGES_DRIVERS)
