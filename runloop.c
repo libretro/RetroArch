@@ -11112,6 +11112,7 @@ int runloop_iterate(void)
 
    /* Tick deferred shader compilation (one pass per frame) */
    video_driver_shader_deferred_tick();
+   video_driver_screen_shaders_tick();
 
 #ifdef HAVE_OPENXR
    video_driver_headset_poll();
