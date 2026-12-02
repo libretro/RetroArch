@@ -13133,6 +13133,118 @@ static void lane_session_ports(void)
 #endif
 }
 
+/* Console 1's own thread, started and joined inside its run, calls the
+ * frame, a batch, input state, the environment, the log, rumble and a
+ * sensor: each lands in console 1, its input is global port 1's, its log
+ * line is tagged (P2) and its rumble reaches pad index 1. */
+static void lane_session_threads(void)
+{
+#if    !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) \
+     || defined(_WIN32) || !defined(HAVE_TEST_DRIVERS)
+   printf("[skip] session threads: no sessions or no test joypad in this"
+         " build\n");
+#else
+   static input_device_driver_t rumble_joypad;
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   int *thread_calls1         = (int*)lane_session_sym(1,
+         "harness_thread_calls");
+   const void *thread_frame1  = lane_session_sym(1, "harness_thread_frame");
+   const int16_t *thread_b1   = (const int16_t*)lane_session_sym(1,
+         "harness_thread_b");
+   unsigned had               = failures;
+#if defined(HARNESS_INSTANCE_LANE) && defined(HAVE_THREADS)
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#endif
+#ifdef HAVE_MCP
+   settings_t *settings       = config_get_ptr();
+   unsigned level_before      = settings->uints.libretro_log_level;
+   unsigned rarch_before      = verbosity_get_log_level();
+   bool verbose_before        = verbosity_is_enabled();
+   bool tagged                = false;
+   size_t first;
+   size_t since;
+   size_t next;
+   char lines[1024];
+#endif
+
+   if (     !core_session_up() || !joypad_real
+         || !thread_calls1 || !thread_frame1 || !thread_b1)
+   {
+      CHECK(0, "session threads: the consoles are not up, no joypad driver"
+            " or console 1's harness globals not found");
+      return;
+   }
+   CHECK(video_state_get_ptr()->frame_count < SESSION_PAD_FRAME + 30,
+         "session threads: pad 2's B was let go before the lane");
+
+   rumble_joypad            = *joypad_real;
+   rumble_joypad.set_rumble = lane_session_rumble;
+   input_st->primary_joypad = &rumble_joypad;
+   lane_session_rumbled     = 0;
+#ifdef HAVE_MCP
+   verbosity_ring_arm();
+   verbosity_ring_read((size_t)-1, NULL, 0, &first, &since);
+   verbosity_enable();
+   verbosity_set_log_level(0);
+   settings->uints.libretro_log_level = 0;
+#endif
+   *thread_calls1 = 1;
+   runloop_iterate();
+   task_queue_check();
+   *thread_calls1 = 0;
+#ifdef HAVE_MCP
+   settings->uints.libretro_log_level = level_before;
+   verbosity_set_log_level(rarch_before);
+   if (!verbose_before)
+      verbosity_disable();
+#endif
+   input_st->primary_joypad = joypad_real;
+
+#if defined(HARNESS_INSTANCE_LANE) && defined(HAVE_THREADS)
+   /* the main thread's records repeat earlier ones: the thread's are the
+    * newest */
+   CHECK(   instance_last_given("video") == &runloop_st->consoles[1].core
+         && instance_last_given("audio_batch")
+               == &runloop_st->consoles[1].core
+         && instance_last_given("input_state")
+               == &runloop_st->consoles[1].core
+         && instance_last_given("env") == &runloop_st->consoles[1].core
+         && instance_last_given("log") == &runloop_st->consoles[1].core
+         && instance_last_given("rumble") == &runloop_st->consoles[1].core
+         && instance_last_given("sensor_get")
+               == &runloop_st->consoles[1].core,
+         "session threads: a call from console 1's thread landed elsewhere");
+#else
+   printf("[skip] session threads: the probe part needs DEBUG and"
+         " threads\n");
+#endif
+   CHECK(video_state_get_ptr()->session_frames[1].data == thread_frame1,
+         "session threads: the frame is not console 1's");
+   CHECK(*thread_b1 == 1,
+         "session threads: input not read from global port 1");
+#ifdef HAVE_MCP
+   /* other threads may log meanwhile: read on to the head */
+   while (verbosity_ring_read(since, lines, sizeof(lines), &first, &next)
+         && next > since)
+   {
+      if (strstr(lines, "(P2) harness thread log line"))
+         tagged = true;
+      since = next;
+   }
+   CHECK(tagged, "session threads: console 1's log line has no (P2) tag");
+#else
+   printf("[skip] session threads: the (P2) tag needs HAVE_MCP\n");
+#endif
+   CHECK(lane_session_rumbled == 1u << 1,
+         "session threads: the rumble did not reach pad index 1 alone");
+   if (failures == had)
+      printf("[pass] session threads: calls from console 1's own thread"
+            " landed in console 1: its frame, global port 1's input, a"
+            " (P2) log line and pad index 1's rumble\n");
+#endif
+}
+
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 static void run_session_iterations(unsigned n)
 {
@@ -14097,6 +14209,8 @@ int main(int argc, char *argv[])
          lane_session_iteration();
          lane_session_start();
          lane_session_ports();
+         /* while pad 2's B is held */
+         lane_session_threads();
          lane_session_link();
          /* last: it closes the session */
          lane_session_close();

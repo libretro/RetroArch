@@ -59,6 +59,12 @@ unsigned harness_key_calls;
  * session's one port, and keeps the answer */
 int harness_rumble_past;
 bool harness_rumble_past_answer;
+/* set by the harness: retro_run starts a thread that makes its frame,
+ * a batch, a read of port 0's B, a log line, a rumble and a sensor read,
+ * and joins it */
+int harness_thread_calls;
+uint16_t harness_thread_frame[SESSION_W * SESSION_H];
+int16_t harness_thread_b;
 /* HARNESS_CORE_SESSION: the netpacket link. start's client id and send
  * function; set by the harness: where retro_run sends (-1: nowhere), a
  * poll after it, where a thread it starts and joins sends (-1: none), a
@@ -630,6 +636,27 @@ void harness_core_port_device(unsigned port, unsigned *device,
 }
 void retro_reset(void) { log_entry(HARNESS_ENTRY_reset); }
 
+#ifndef _WIN32
+/* A thread of the core's own, calling back as its retro_run would */
+static void *harness_thread_call(void *arg)
+{
+   struct retro_log_callback log;
+   (void)arg;
+   video_cb(harness_thread_frame, SESSION_W, SESSION_H, SESSION_W * 2);
+   audio_cb(audio, 4);
+   harness_thread_b = state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+         RETRO_DEVICE_ID_JOYPAD_B);
+   log.log = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) && log.log)
+      log.log(RETRO_LOG_INFO, "harness thread log line\n");
+   if (rumble.set_rumble_state)
+      rumble.set_rumble_state(0, RETRO_RUMBLE_STRONG, 0x4000);
+   if (sensor.get_sensor_input)
+      sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
+   return NULL;
+}
+#endif
+
 void retro_run(void)
 {
    log_entry(HARNESS_ENTRY_run);
@@ -785,6 +812,17 @@ void retro_run(void)
       if (harness_poll_in_run && harness_poll_fn)
          harness_poll_fn();
    }
+#ifndef _WIN32
+   /* the thread's frame and batch are this run's */
+   if (session_mode && harness_thread_calls)
+   {
+      pthread_t thread;
+      if (!pthread_create(&thread, NULL, harness_thread_call, NULL))
+         pthread_join(thread, NULL);
+      in_run = 0;
+      return;
+   }
+#endif
    if (session_mode)
       video_cb(harness_frame, SESSION_W, SESSION_H, SESSION_W * 2);
    else
