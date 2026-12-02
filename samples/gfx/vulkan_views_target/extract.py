@@ -72,6 +72,7 @@ parts.append(function(driver, 'vulkan_views_whole'))
 parts.append(function(shared, 'VV_FN(pick_chains)'))
 parts.append(function(driver, 'vulkan_views_own_drawable'))
 parts.append(function(driver, 'vulkan_views_prepare'))
+parts.append(function(driver, 'vulkan_views_imaged'))
 for name in ('vulkan_views_own_retire', 'vulkan_views_own_of',
              'vulkan_views_own_pending_find', 'vulkan_views_image_own_of',
              'vulkan_views_image_built', 'vulkan_views_image_retire',

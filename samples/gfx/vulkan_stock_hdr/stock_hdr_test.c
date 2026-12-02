@@ -247,6 +247,7 @@ struct vk_window
    video_views_layout_t *layout;
    vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t picks;
+   unsigned imaged;
    struct vk_image hdr;
    video_views_target_t hdr_target;
 };
@@ -306,10 +307,10 @@ static void vulkan_vv_draw_placements(vk_t *vk,
    drew.direct_mask = direct;
    drew.chains_pass = drew.chains_target;
 }
-static void vulkan_window_chains_target(vulkan_filter_chain_t **chains,
+static void vulkan_window_chains_target(const struct vk_window *win,
       unsigned direct, VkRenderPass render_pass)
 {
-   (void)chains;
+   (void)win;
    drew.chains_target = render_pass;
    drew.chains_skip   = direct;
 }
@@ -1213,6 +1214,19 @@ static void test_window_fp16(void)
    expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x3, 0x1)
          && fp16.ensures == 1 && fp16.drops == 1 && win.hdr_target.made,
          "kept by an SDR window's view through its chain", fp16.ensures);
+   /* An image screen through its chain never draws straight from the
+    * frame */
+   memset(&fp16, 0, sizeof(fp16));
+   fp16.made  = true;
+   win.imaged = 0x4;
+   expect(t, vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1)
+         && fp16.ensures == 1 && !fp16.drops && win.hdr_target.made,
+         "kept by an SDR window's image screen's chain", fp16.drops);
+   fp16.made              = false;
+   win.output.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   win.output.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   expect(t, !vulkan_window_fp16_ensure(&vk, &win, 0x1, 0x1),
+         "an image screen's chain not encoded straight without it", 7);
    if (failures == before)
       printf("[pass] %s\n", t);
 }

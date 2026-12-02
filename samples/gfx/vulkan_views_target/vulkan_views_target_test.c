@@ -2618,6 +2618,62 @@ static void test_xr_draw_inset_alpha(void)
    }
 }
 
+/* An image screen's chain runs for the placements the draw draws: its
+ * offscreen passes sized for the first of them, not one in an area
+ * left out or outside its own; a screen drawn nowhere runs none */
+static void test_views_imaged(void)
+{
+   video_views_layout_t layout;
+   video_views_map_t map;
+   video_views_picks_t picks;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_SCREENS_MAX];
+   unsigned imaged;
+   unsigned i;
+   static const unsigned at[4][4] = {
+      /* screen, area, x, y */
+      { 2, 1, 32,  0 },
+      { 2, 0, 96,  0 },
+      { 2, 0,  8,  8 },
+      { 3, 1, 48, 16 }
+   };
+   memset(&layout, 0, sizeof(layout));
+   memset(&map, 0, sizeof(map));
+   memset(&picks, 0, sizeof(picks));
+   for (i = 0; i < 4; i++)
+   {
+      video_views_placement_t *p = &layout.placements[i];
+      p->view     = at[i][0];
+      p->area     = at[i][1];
+      p->flags    = VIDEO_VIEWS_PLACEMENT_IMAGE;
+      p->dst.pos  = VIDEO_POS_PACK(at[i][2], at[i][3]);
+      p->dst.dims = VIDEO_SCALE_PACK(16, 16);
+   }
+   layout.num_placements = 4;
+   layout.num_areas      = 2;
+   layout.areas[0].dims  = VIDEO_SCALE_PACK(32, 32);
+   layout.areas[1].pos   = VIDEO_POS_PACK(32, 0);
+   layout.areas[1].dims  = VIDEO_SCALE_PACK(32, 32);
+   for (i = 2; i < 4; i++)
+   {
+      picks.image[i]   = XR_FRAME_CHAIN;
+      map.image_tex[i] = 1;
+   }
+
+   memset(rects, 0, sizeof(rects));
+   imaged = vulkan_views_imaged(&layout, &map, false,
+         VIDEO_SCALE_PACK(64, 32), &picks, chains, rects);
+   CHECK(imaged == 1u << 2 && chains[2] == XR_FRAME_CHAIN);
+   CHECK(rects[2].pos == VIDEO_POS_PACK(8, 8));
+
+   memset(rects, 0, sizeof(rects));
+   imaged = vulkan_views_imaged(&layout, &map, true,
+         VIDEO_SCALE_PACK(64, 32), &picks, chains, rects);
+   CHECK(imaged == ((1u << 2) | (1u << 3)));
+   CHECK(rects[2].pos == VIDEO_POS_PACK(32, 0)
+         && rects[3].pos == VIDEO_POS_PACK(48, 16));
+}
+
 int main(void)
 {
    test_desktop_failure(false);
@@ -2659,6 +2715,7 @@ int main(void)
    test_xr_draw_image_inset();
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
-   printf("%u failed (36 Vulkan target cases)\n", failures);
+   test_views_imaged();
+   printf("%u failed (37 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

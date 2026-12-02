@@ -454,6 +454,7 @@ struct vk_window
    /* The views it draws this frame, each with its own chain */
    vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t picks;
+   unsigned imaged;    /* image screens it draws through their chains */
    /* With HDR output its screens draw here first, in FP16 under
     * sdr_render_pass as the view chains are built for */
    struct vk_image hdr;
@@ -7945,6 +7946,23 @@ static unsigned vulkan_views_windows_wanted(const vk_t *vk,
    return wanted;
 }
 
+/* The image screens the screen windows' last picks wanted chains for,
+ * of the screens each still holds */
+static unsigned vulkan_views_windows_images_wanted(const vk_t *vk,
+      const video_frame_info_t *video_info)
+{
+   unsigned wanted = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned w;
+   if (!video_info->windows)
+      return 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted |= vk->windows.win[w].picks.images_wanted
+         & video_info->windows->window_screens[w];
+#endif
+   return wanted;
+}
+
 /* Before the frame's picks: each @placed view, and each image screen
  * @images_placed, wanting an own chain takes one built for it, and
  * own_failed and image_stock follow the report */
@@ -8576,7 +8594,8 @@ static void vulkan_views_image_build(vk_t *vk, const video_views_map_t *map,
    wanted &= ~(map->own | vk->views.image_failed);
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
-      if (!(wanted & (1u << i)))
+      /* A window that kept its image wants what it wanted before */
+      if (!(wanted & (1u << i)) || (set->image[i] && !set->image_gen[i]))
          continue;
       if (set->image[i] && !vulkan_views_image_retire(vk, i))
          return;
@@ -12667,47 +12686,52 @@ static void vulkan_views_offscreen(vk_t *vk,
    }
 }
 
-/* The image screens whose chain @picks gives that the main window draws
- * this frame: placed, not blank, with a picture */
-static unsigned vulkan_views_imaged(const video_frame_info_t *video_info,
-      const video_views_picks_t *picks)
+/* The image screens @layout draws into a target of size @dims through
+ * the chains @picks gives, as draw_placements() picks placements
+ * (@all_areas false: the first area only): each one's chain in @chains
+ * and its first drawn placement in @rects, which its offscreen passes
+ * are sized for */
+static unsigned vulkan_views_imaged(const video_views_layout_t *layout,
+      const video_views_map_t *map, bool all_areas, unsigned dims,
+      const video_views_picks_t *picks, vulkan_filter_chain_t **chains,
+      video_views_rect_t *rects)
 {
    unsigned i;
-   unsigned imaged                    = 0;
-   const video_views_layout_t *layout = &video_info->views_layout;
+   unsigned imaged = 0;
    for (i = 0; i < layout->num_placements; i++)
    {
+      video_views_rect_t cut;
       const video_views_placement_t *p = &layout->placements[i];
-      if (     (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
-            && !(p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
-            && p->view < RETRO_VIDEO_SCREENS_MAX && picks->image[p->view]
-            && video_info->views.image_tex[p->view])
-         imaged |= 1u << p->view;
+      if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || (!all_areas && p->area != 0)
+            || p->view >= RETRO_VIDEO_SCREENS_MAX
+            || (imaged & (1u << p->view))
+            || !picks->image[p->view] || !map->image_tex[p->view]
+            || !video_views_visible(layout, p, dims, &cut))
+         continue;
+      imaged         |= 1u << p->view;
+      chains[p->view] = (vulkan_filter_chain_t*)picks->image[p->view];
+      rects[p->view]  = p->dst;
    }
    return imaged;
 }
 
-/* The chains of the screens in @imaged read their pictures whole, their
- * offscreen passes sized for each one's first placement */
+/* The chains of the image screens in @imaged read their pictures whole,
+ * their offscreen passes sized for @rects */
 static void vulkan_views_image_offscreen(vk_t *vk,
-      const video_frame_info_t *video_info, const video_views_picks_t *picks,
-      unsigned imaged)
+      const video_views_map_t *map, vulkan_filter_chain_t **chains,
+      const video_views_rect_t *rects, unsigned imaged)
 {
-   unsigned i;
-   const video_views_layout_t *layout = &video_info->views_layout;
-   for (i = 0; i < layout->num_placements; i++)
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
    {
       VkViewport vp;
       struct vulkan_filter_chain_texture input;
-      const video_views_placement_t *p = &layout->placements[i];
       const struct vk_texture *tex;
-      if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
-            || p->view >= RETRO_VIDEO_SCREENS_MAX
-            || !(imaged & (1u << p->view)))
+      if (!(imaged & (1u << s)))
          continue;
-      imaged           &= ~(1u << p->view);
-      tex               = (const struct vk_texture*)
-         video_info->views.image_tex[p->view];
+      tex               = (const struct vk_texture*)map->image_tex[s];
       input.image       = tex->image;
       input.view        = tex->view;
       input.layout      = tex->layout;
@@ -12715,11 +12739,9 @@ static void vulkan_views_image_offscreen(vk_t *vk,
       input.padded_dims = 0;
       input.origin      = 0;
       input.format      = tex->format;
-      vulkan_filter_chain_set_input_texture(
-            (vulkan_filter_chain_t*)picks->image[p->view], &input);
-      vulkan_views_vp(&p->dst, &vp);
-      vulkan_filter_chain_build_offscreen_passes(
-            (vulkan_filter_chain_t*)picks->image[p->view], vk->cmd, &vp);
+      vulkan_filter_chain_set_input_texture(chains[s], &input);
+      vulkan_views_vp(&rects[s], &vp);
+      vulkan_filter_chain_build_offscreen_passes(chains[s], vk->cmd, &vp);
    }
    vk->views.image_drawn = 0;
 }
@@ -14401,7 +14423,7 @@ static bool vulkan_window_fp16_ensure(vk_t *vk, struct vk_window *win,
       unsigned shown, unsigned direct)
 {
    vulkan_output_t *out = &win->output;
-   if (vulkan_window_stock_sdr(vk, out, shown, direct))
+   if (!win->imaged && vulkan_window_stock_sdr(vk, out, shown, direct))
    {
       vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
       return true;
@@ -14409,37 +14431,71 @@ static bool vulkan_window_fp16_ensure(vk_t *vk, struct vk_window *win,
    return (vulkan_views_target_premult(vk, out->format)
          && vulkan_vv_target_ensure(vk, &win->hdr_target, &win->hdr,
             out->dims))
-      || vulkan_window_stock_encodes(vk, out, shown, direct,
-            vulkan_views_translucent(win->layout));
+      || (!win->imaged && vulkan_window_stock_encodes(vk, out, shown,
+            direct, vulkan_views_translucent(win->layout)));
 }
 
-/* Whether each of @chains not in @direct can draw its final pass
- * straight into @out's render pass, the pipelines for it made here the
- * first time; the chains are left drawing into their own targets */
-static bool vulkan_window_chains_direct(vulkan_filter_chain_t **chains,
+/* Whether each chain of @win, its views' not in @direct and its image
+ * screens', can draw its final pass straight into @out's render pass,
+ * the pipelines for it made here the first time; the chains are left
+ * drawing into their own targets */
+static bool vulkan_window_chains_direct(const struct vk_window *win,
       unsigned direct, const vulkan_output_t *out)
 {
    unsigned i;
    bool ok = out->render_pass != VK_NULL_HANDLE;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX && ok; i++)
-      if (chains[i] && !(direct & (1u << i)))
+      if (win->chains[i] && !(direct & (1u << i)))
       {
-         ok = vulkan_filter_chain_set_final_target(chains[i],
+         ok = vulkan_filter_chain_set_final_target(win->chains[i],
                out->render_pass);
-         vulkan_filter_chain_set_final_target(chains[i], VK_NULL_HANDLE);
+         vulkan_filter_chain_set_final_target(win->chains[i],
+               VK_NULL_HANDLE);
+      }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX && ok; i++)
+      if (win->imaged & (1u << i))
+      {
+         vulkan_filter_chain_t *fc =
+            (vulkan_filter_chain_t*)win->picks.image[i];
+         ok = vulkan_filter_chain_set_final_target(fc, out->render_pass);
+         vulkan_filter_chain_set_final_target(fc, VK_NULL_HANDLE);
       }
    return ok;
 }
 
-/* The final passes of @chains not in @direct into @render_pass, or
- * their own targets for VK_NULL_HANDLE */
-static void vulkan_window_chains_target(vulkan_filter_chain_t **chains,
+/* The final passes of @win's chains, its views' not in @direct and its
+ * image screens', into @render_pass, or their own targets for
+ * VK_NULL_HANDLE */
+static void vulkan_window_chains_target(const struct vk_window *win,
       unsigned direct, VkRenderPass render_pass)
 {
    unsigned i;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (chains[i] && !(direct & (1u << i)))
-         vulkan_filter_chain_set_final_target(chains[i], render_pass);
+      if (win->chains[i] && !(direct & (1u << i)))
+         vulkan_filter_chain_set_final_target(win->chains[i], render_pass);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (win->imaged & (1u << i))
+         vulkan_filter_chain_set_final_target(
+               (vulkan_filter_chain_t*)win->picks.image[i], render_pass);
+}
+
+/* @win's image screens drawn through their chains, given with their
+ * first drawn placements in @chains and @rects as vulkan_views_imaged()
+ * gives them; a file's chain failed or held after a refused retire, or
+ * one drawn elsewhere this frame (@taken), draws the stock quad */
+static unsigned vulkan_window_imaged(const vk_t *vk,
+      const video_views_map_t *map, struct vk_window *win, unsigned taken,
+      vulkan_filter_chain_t **chains, video_views_rect_t *rects)
+{
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if (     win->picks.image[s]
+            && (   (taken & (1u << s))
+                || (   vk->views.chains.image_gen[s]
+                    && (vk->views.image_stock & (1u << s)))))
+         win->picks.image[s] = NULL;
+   return vulkan_views_imaged(win->layout, map, !win->layout->offscreen,
+         win->output.dims, &win->picks, chains, rects);
 }
 
 /* The views @win draws this frame */
@@ -14579,10 +14635,14 @@ static bool vulkan_window_repeat(vk_t *vk,
 static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       const video_frame_info_t *video_info, bool new_frame, bool views,
       bool stock, bool direct_ok, vulkan_filter_chain_t **view_chains,
-      video_views_rect_t *view_rects, unsigned *direct)
+      video_views_rect_t *view_rects, unsigned *direct,
+      vulkan_filter_chain_t **image_chains, video_views_rect_t *image_rects,
+      unsigned *imaged)
 {
    unsigned w, i, retire, create;
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   vulkan_filter_chain_t *images[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t image_at[RETRO_VIDEO_SCREENS_MAX];
    unsigned closed                    = 0;
    unsigned user_closed               = 0;
    const video_windows_frame_t *f     = video_info->windows;
@@ -14687,6 +14747,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       /* A frame that ended before its draw left them set */
       win->flags &= ~(VK_WINDOW_FLAG_PREPARED | VK_WINDOW_FLAG_SCREENS
             | VK_WINDOW_FLAG_UP | VK_WINDOW_FLAG_CHAINS);
+      win->imaged = 0;
       /* Its surface was taken back: the output goes, on later frames
        * while the presentation engine still has an image */
       if (     (vk->windows.held.live & (1u << w))
@@ -14757,9 +14818,9 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
                &video_info->views, win->layout, window_stock,
                !win->layout->offscreen, out->dims, win->chains, rects,
                &win->picks);
-         /* image screens' chains run in the main window only */
-         memset(win->picks.image, 0, sizeof(win->picks.image));
-         win->picks.images_wanted = 0;
+         if (screens)
+            win->imaged = vulkan_window_imaged(vk, &video_info->views, win,
+                  *imaged, images, image_at);
          shown      = vulkan_window_shown(win);
          win_direct = direct_ok ? win->picks.stocked : 0;
          if (screens && window_stock && !stock
@@ -14775,8 +14836,9 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
        * views straight into one in the main window's encoding */
       if (!hdr)
          vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
-      else if (screens && (shown & ~win_direct) && vulkan_window_sdr(vk, out)
-            && vulkan_window_chains_direct(win->chains, win_direct, out))
+      else if (screens && ((shown & ~win_direct) || win->imaged)
+            && vulkan_window_sdr(vk, out)
+            && vulkan_window_chains_direct(win, win_direct, out))
       {
          /* Their final passes straight into its swapchain */
          vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
@@ -14800,6 +14862,13 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             view_rects[i]  = rects[i];
             *direct       |= win_direct & (1u << i);
          }
+         for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+            if (win->imaged & (1u << i))
+            {
+               image_chains[i] = images[i];
+               image_rects[i]  = image_at[i];
+            }
+         *imaged    |= win->imaged;
          win->flags |= VK_WINDOW_FLAG_SCREENS;
       }
       else
@@ -14841,6 +14910,17 @@ static float vulkan_windows_view_peak(const vk_t *vk, unsigned view)
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (     (vk->windows.win[w].flags & VK_WINDOW_FLAG_SCREENS)
             && vk->windows.win[w].chains[view])
+         return vk->windows.win[w].output.peak_nits;
+   return 0.0f;
+}
+
+/* Likewise for image screen @s's chain */
+static float vulkan_windows_image_peak(const vk_t *vk, unsigned s)
+{
+   unsigned w;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (     (vk->windows.win[w].flags & VK_WINDOW_FLAG_SCREENS)
+            && (vk->windows.win[w].imaged & (1u << s)))
          return vk->windows.win[w].output.peak_nits;
    return 0.0f;
 }
@@ -14910,11 +14990,11 @@ static void vulkan_window_draw_screens(vk_t *vk,
       return;
    vulkan_views_target_use(vk, out->format);
    if (chains_sdr)
-      vulkan_window_chains_target(win->chains, direct, out->render_pass);
+      vulkan_window_chains_target(win, direct, out->render_pass);
    vulkan_vv_draw_placements(vk, d, win->layout, win->chains,
          !win->layout->offscreen, out->dims, &win->picks, direct);
    if (chains_sdr)
-      vulkan_window_chains_target(win->chains, direct, VK_NULL_HANDLE);
+      vulkan_window_chains_target(win, direct, VK_NULL_HANDLE);
    vulkan_views_target_use(vk, VK_FORMAT_UNDEFINED);
 }
 
@@ -14962,10 +15042,10 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
        * encoding; else into its FP16 image, which its swapchain takes as
        * a copy, or encoded as the main window's in HDR: the view chains
        * are shared with the main window and built for FP16 there */
-      stock_hdr = screens && hdr
+      stock_hdr = screens && hdr && !win->imaged
          && vulkan_window_stock_encodes(vk, out, shown, direct,
                vulkan_views_translucent(win->layout));
-      stock_sdr = (screens && hdr && !stock_hdr)
+      stock_sdr = (screens && hdr && !stock_hdr && !win->imaged)
          ? vulkan_window_stock_sdr(vk, out, shown, direct)
          : VK_NULL_HANDLE;
       if (     screens && hdr && !stock_hdr && !stock_sdr && !chains_sdr
@@ -16470,6 +16550,9 @@ static bool vulkan_frame(void *data, const void *frame,
    struct vk_buffer_chain *buff_chain_ubo;
    vulkan_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   /* Image screens' chains, and their first drawn placements */
+   vulkan_filter_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
    video_views_picks_t view_picks;
    /* The window's chains, then the headset's; the view each draws, -1
     * for the whole frame, or -2 - s for image screen s's picture. */
@@ -16497,8 +16580,14 @@ static bool vulkan_frame(void *data, const void *frame,
    /* Views whose screens have a place, which keep their own chains */
    unsigned views_placed                         = 0;
    unsigned views_images_placed                  = 0;
-   /* Image screens drawn through a chain in the main window */
+   /* Image screens drawn through a chain in the main window, and there
+    * or in a screen window; placed ones wanting a chain */
    unsigned views_imaged                         = 0;
+   unsigned views_images_chained                 = 0;
+   unsigned views_images_wanted                  = 0;
+   /* What the main window's views are picked and drawn into */
+   unsigned views_dims                           = 0;
+   bool views_all_areas                          = false;
    bool views_direct_ok                          = false;
    bool views_stock                              = false;
    bool views_in_place                           = false;
@@ -17023,12 +17112,18 @@ static bool vulkan_frame(void *data, const void *frame,
    views_images_placed = vulkan_views_images_placed(video_info);
    vulkan_views_own_take(vk, &video_info->views, views_placed,
          views_images_placed);
+   views_all_areas = views_blend || !video_info->views_layout.offscreen;
+   views_dims      = views_blend ? video_info->views_layout.canvas_dims
+                                 : vk->context->swapchain_dims;
    views = video_info->views.num_views
-      && vulkan_views_prepare(vk, video_info,
-            views_blend || !video_info->views_layout.offscreen,
-            views_blend ? video_info->views_layout.canvas_dims
-                        : vk->context->swapchain_dims, views_direct_ok,
-            view_chains, view_rects, &view_picks, &views_stock);
+      && vulkan_views_prepare(vk, video_info, views_all_areas, views_dims,
+            views_direct_ok, view_chains, view_rects, &view_picks,
+            &views_stock);
+   if (views)
+      views_imaged = vulkan_views_imaged(&video_info->views_layout,
+            &video_info->views, views_all_areas, views_dims, &view_picks,
+            image_chains, image_rects);
+   views_images_chained = views_imaged;
    {
       unsigned i;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -17043,18 +17138,17 @@ static bool vulkan_frame(void *data, const void *frame,
    if (vk->ctx_driver && vk->ctx_driver->windows)
       vulkan_windows_prepare(vk, video_info, frame || movie_frame, views,
             views_stock, views && views_direct_ok, view_chains, view_rects,
-            &views_direct);
+            &views_direct, image_chains, image_rects, &views_images_chained);
 #endif
+   views_images_wanted = (views ? view_picks.images_wanted : 0)
+      | vulkan_views_windows_images_wanted(vk, video_info);
    vulkan_views_own_settle(vk, &video_info->views,
          (views ? view_picks.wanted : 0)
          | vulkan_views_windows_wanted(vk, video_info), views_placed,
-         views ? view_picks.images_wanted : 0, views_images_placed);
+         views_images_wanted, views_images_placed);
    if (views)
-   {
       vulkan_views_image_build(vk, &video_info->views,
-            view_picks.images_wanted);
-      views_imaged = vulkan_views_imaged(video_info, &view_picks);
-   }
+            views_images_wanted);
    {
       unsigned i;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -17259,10 +17353,9 @@ static bool vulkan_frame(void *data, const void *frame,
          setup_views[num_setup_chains++] = (int)c;
       }
       for (c = 0; c < RETRO_VIDEO_SCREENS_MAX; c++)
-         if (views_imaged & (1u << c))
+         if (views_images_chained & (1u << c))
          {
-            setup_chains[num_setup_chains]  =
-               (vulkan_filter_chain_t*)view_picks.image[c];
+            setup_chains[num_setup_chains]  = image_chains[c];
             setup_views[num_setup_chains++] = -2 - (int)c;
          }
    }
@@ -17417,6 +17510,9 @@ static bool vulkan_frame(void *data, const void *frame,
 #ifdef HAVE_VIDEO_WINDOWS
          if (mode && setup_views[c] >= 0)
             peak = vulkan_windows_view_peak(vk, (unsigned)setup_views[c]);
+         else if (mode && setup_views[c] <= -2)
+            peak = vulkan_windows_image_peak(vk,
+                  (unsigned)(-2 - setup_views[c]));
 #endif
          if (mode && peak <= 0.0f)
             peak = video_info->hdr_max_nits;
@@ -17620,8 +17716,8 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       vulkan_views_offscreen(vk, video_info, view_chains, view_rects,
             views_direct);
-      vulkan_views_image_offscreen(vk, video_info, &view_picks,
-            views_imaged);
+      vulkan_views_image_offscreen(vk, &video_info->views, image_chains,
+            image_rects, views_images_chained);
    }
 
 #if defined(HAVE_MENU)
@@ -18095,9 +18191,8 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       vulkan_views_end_frame(vk, video_info, view_chains, views_direct);
       for (c = 0; c < RETRO_VIDEO_SCREENS_MAX; c++)
-         if (views_imaged & (1u << c))
-            vulkan_filter_chain_end_frame(
-                  (vulkan_filter_chain_t*)view_picks.image[c], vk->cmd);
+         if (views_images_chained & (1u << c))
+            vulkan_filter_chain_end_frame(image_chains[c], vk->cmd);
    }
 
 #if defined(ANDROID) && defined(HAVE_RECORD_MEDIACODEC)
