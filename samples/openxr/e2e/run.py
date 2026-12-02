@@ -4387,9 +4387,9 @@ def check_screens_image(colours):
     return check
 
 
-def check_screens_image_over(colours=IMAGE_QUADRANTS):
+def check_screens_image_over(colours=IMAGE_QUADRANTS, around=GREEN):
     """image_over: screen 2 has no quad; Top's image shows the picture in
-    the inset's rect, its quadrants in colours, GREEN around it."""
+    the inset's rect, its quadrants in colours, around around it."""
     def check(res):
         errors = image_status(res, '1')
         fr = last_snap(res)
@@ -4403,9 +4403,9 @@ def check_screens_image_over(colours=IMAGE_QUADRANTS):
         errors += picture_errors(path, DS_IMAGE_INSET, colours, 'the inset')
         for fx, fy in DS_IMAGE_OUT:
             c, _ = colour(path, fx, fy)
-            if not near(c, GREEN):
+            if not near(c, around):
                 errors.append('Top\'s image at %g,%g shows %s, want %s'
-                              % (fx, fy, c, GREEN))
+                              % (fx, fy, c, around))
         return errors
     return check
 
@@ -4667,6 +4667,22 @@ SCREEN_SHADER_CASES = [
      'options': {'video_views_test_screens': 'noshader_inset'},
      'settings': SIZED, 'args': ['--set-shader=' + PRESET],
      'steps': SETTLE, 'check': check_screens_shader_inset(True)},
+]
+# A Same as Game image screen through the preset, which inverts it, as a
+# quad of its own and as an inset over Top: on vulkan.
+SCREEN_A = os.path.join(ROOT, 'samples', 'cores', 'video_views', 'e2e',
+                        'screen_a.slangp')
+IMAGE_INVERTED = tuple(tuple(255 - v for v in c) for c in IMAGE_QUADRANTS)
+SCREEN_IMAGE_SHADER_CASES = [
+    {'name': 'screens-image-preset', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image'},
+     'args': ['--set-shader=' + SCREEN_A], 'steps': SETTLE,
+     'check': check_screens_image(IMAGE_INVERTED)},
+    {'name': 'screens-image-over-preset', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image_over'},
+     'args': ['--set-shader=' + SCREEN_A], 'steps': SETTLE,
+     'check': check_screens_image_over(
+         IMAGE_INVERTED, tuple(255 - v for v in GREEN))},
 ]
 
 
@@ -9295,6 +9311,7 @@ GL_EXTRA = [
 CASES += CUSTOM_CASES
 CASES += SCREENS_CASES
 CASES += SCREEN_SHADER_CASES
+CASES += SCREEN_IMAGE_SHADER_CASES
 CASES += EDIT_CASES
 
 # The cases each GL driver's lanes run, by name in CASES or GL_EXTRA.

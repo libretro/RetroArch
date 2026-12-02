@@ -119,7 +119,7 @@ class GlLanes(unittest.TestCase):
     def test_extra_cases_gl_only(self):
         names = {c['name'] for c in run.CASES}
         self.assertTrue(all(c['name'] not in names for c in run.GL_EXTRA))
-        self.assertEqual(len(run.CASES), 231)
+        self.assertEqual(len(run.CASES), 233)
 
     def test_screens_lanes(self):
         # A hidden, a blank, a left-out tracked and a turned core's
@@ -152,6 +152,14 @@ class GlLanes(unittest.TestCase):
             for lane, driver, context in run.GL_LANES:
                 self.assertEqual(lane + '-' + c['name'] in names,
                                  driver == 'glcore')
+
+    def test_screens_image_shader_lanes(self):
+        # An image screen through the preset in the headset: vulkan.
+        names = [c['name'] for c in self.gl_cases]
+        for c in run.SCREEN_IMAGE_SHADER_CASES:
+            self.assertIn(c, run.CASES)
+            for lane, driver, context in run.GL_LANES:
+                self.assertNotIn(lane + '-' + c['name'], names)
 
     def test_edit_lanes(self):
         names = [c['name'] for c in self.gl_cases]
