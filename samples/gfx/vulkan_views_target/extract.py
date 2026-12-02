@@ -93,8 +93,10 @@ for name in ('vulkan_views_own_retire', 'vulkan_views_own_of',
              'vulkan_views_image_adopt',
              'vulkan_views_own_take', 'vulkan_views_own_writes_hdr',
              'vulkan_views_own_fail', 'vulkan_views_own_retarget',
+             'vulkan_views_own_want',
              'vulkan_xr_own_ready', 'vulkan_xr_image_ready',
-             'vulkan_xr_own_take', 'vulkan_xr_placed', 'vulkan_xr_chained'):
+             'vulkan_xr_own_take', 'vulkan_xr_own_settle',
+             'vulkan_xr_placed', 'vulkan_xr_chained'):
     parts.append(function(driver, name))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'

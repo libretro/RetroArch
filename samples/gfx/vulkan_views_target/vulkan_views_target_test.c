@@ -269,6 +269,11 @@ typedef struct
       struct vk_own_pending own_pending[VK_OWN_PENDING];
       unsigned own_pending_count;
       struct video_screen_shaders_report *own_report;
+      unsigned own_want_clock;
+      unsigned own_want_known;
+      unsigned own_want_image;
+      unsigned own_want_xr;
+      unsigned own_want_nearest;
       unsigned image_stock;
       unsigned image_drawn;
    } views;
@@ -318,6 +323,8 @@ typedef struct
       unsigned stock_insets;
       unsigned nearest;
       video_views_chains_t own;
+      unsigned own_want_since[RETRO_VIDEO_VIEWS_MAX];
+      unsigned image_want_since[RETRO_VIDEO_SCREENS_MAX];
       unsigned placed;
       unsigned images_placed;
       unsigned chained;
@@ -388,6 +395,12 @@ static VkImage input_image;
  * constants are dynamic, by its number */
 static bool pipe_blends[64];
 static bool pipe_constants[64];
+
+/* The last picture's screen and chain; chains' final passes, and those
+ * drawn again as the real one's image_drawn picks */
+static unsigned picture_screen;
+static vulkan_filter_chain_t *picture_chain;
+static unsigned picture_passes, picture_agains;
 
 /* Fills, the last one's alpha and mvp and those with views.target set;
  * fills counts the solid ones */
@@ -598,10 +611,12 @@ static void vulkan_openxr_slot_forget(vulkan_openxr_t *xr, unsigned slot)
 }
 
 
-/* What reached the runtime's images: offscreen runs, final passes,
- * replays of the last frame's, the size of the last, the render passes
- * into a swapchain framebuffer, and frames the chains ended. */
+/* What reached the runtime's images: offscreen runs and the last one's
+ * viewport, final passes, replays of the last frame's, the size of the
+ * last, the render passes into a swapchain framebuffer, and frames the
+ * chains ended. */
 static unsigned offscreen_passes, viewport_passes, replays, agains;
+static VkViewport last_offscreen;
 static unsigned last_pass_w, last_pass_h, last_pass_x, last_pass_y;
 static unsigned fills;
 static video_views_rect_t last_fill;
@@ -616,8 +631,8 @@ static void vulkan_filter_chain_build_offscreen_passes(
 {
    (void)chain;
    (void)cmd;
-   (void)vp;
    offscreen_passes++;
+   last_offscreen = *vp;
 }
 
 static bool vulkan_filter_chain_replay_ready(
@@ -1084,16 +1099,20 @@ static unsigned pictures_targeted;
 static VkPipeline picture_stock[2];
 static unsigned picture_alpha;
 
-/* The last picture's screen and chain */
-static unsigned picture_screen;
-static vulkan_filter_chain_t *picture_chain;
-
 static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
       uintptr_t image_tex, const video_views_rect_t *dst,
       const video_views_rect_t *cut, bool nearest, vulkan_filter_chain_t *fc)
 {
    picture_screen = screen;
    picture_chain  = fc;
+   if (fc)
+   {
+      if (vk->views.image_drawn & (1u << screen))
+         picture_agains++;
+      else
+         picture_passes++;
+      vk->views.image_drawn |= 1u << screen;
+   }
    /* It binds the stock pipeline. */
    vk->tracker.pipeline = (VkPipeline)(uintptr_t)1;
    if (vk->views.target)
@@ -1213,6 +1232,7 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    vk->chain = chain;
    allocations = destructions = warnings = fail_allocation = 0;
    offscreen_passes = viewport_passes = replays = agains = 0;
+   memset(&last_offscreen, 0, sizeof(last_offscreen));
    last_pass_w = last_pass_h = last_pass_x = last_pass_y = 0;
    render_passes = frames_ended = fills = 0;
    began_pass = VK_NULL_HANDLE;
@@ -1230,6 +1250,7 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    last_picture  = 0;
    picture_screen = 0;
    picture_chain  = NULL;
+   picture_passes = picture_agains = 0;
    input_chain    = NULL;
    input_image    = VK_NULL_HANDLE;
    picture_whole = true;
@@ -3500,7 +3521,9 @@ static void test_xr_draw_image_chain(void)
    CHECK(pictures == 1 && picture_chain == chain_a && picture_screen == 2);
    CHECK(offscreen_passes == 1 && input_chain == chain_a
          && input_image == tex.image);
+   CHECK(last_offscreen.width == 64.0f && last_offscreen.height == 32.0f);
    CHECK(last_picture_rect.dims == dims && frames_ended == 1);
+   CHECK(picture_passes == 1 && picture_agains == 0);
    CHECK(vk.views.image_drawn == 1u << 2);
 
    init(&vk, &context, &chain);
@@ -3514,6 +3537,8 @@ static void test_xr_draw_image_chain(void)
    xr_draw(&vk, dims);
    CHECK(pictures == 1 && picture_chain == chain_a && picture_screen == 2);
    CHECK(offscreen_passes == 2 && input_chain == chain_a);
+   CHECK(last_offscreen.x == 48.0f && last_offscreen.y == 24.0f);
+   CHECK(last_offscreen.width == 16.0f && last_offscreen.height == 8.0f);
    CHECK(last_pass_w == 64 && frames_ended == 2);
    CHECK(last_picture_rect.pos == VIDEO_POS_PACK(48, 24));
 
@@ -3582,6 +3607,127 @@ static void test_xr_own_take(void)
    CHECK(vulkan_xr_chained(&vk, &info) == 1u << 1);
    info.shader_active = false;
    CHECK(vulkan_xr_chained(&vk, &info) == 0);
+}
+
+/* A two-layer image slot runs its chain's passes once, draws its final
+ * pass again on the second layer and ends the chain's frame once */
+static void test_xr_draw_image_layers(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_texture tex;
+   unsigned dims                  = VIDEO_SCALE_PACK(64, 32);
+   vulkan_filter_chain_t *chain_a = (vulkan_filter_chain_t*)(uintptr_t)5;
+   memset(&tex, 0, sizeof(tex));
+   tex.image = (VkImage)(uintptr_t)9;
+   tex.dims  = VIDEO_SCALE_PACK(8, 8);
+
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   planned.slots[0].layers    = 2;
+   planned.slots[0].image     = true;
+   planned.slots[0].image_tex = (uintptr_t)&tex;
+   vk.xr.own.image[0]         = chain_a;
+   vk.xr.chained              = 1u << 0;
+   xr_draw(&vk, dims);
+   CHECK(render_passes == 3 && pictures == 2 && picture_chain == chain_a);
+   CHECK(offscreen_passes == 1 && input_chain == chain_a);
+   CHECK(picture_passes == 1 && picture_agains == 1);
+   CHECK(frames_ended == 1 && vk.views.image_drawn == 0);
+}
+
+static void xr_settle(vk_t *vk, const video_views_map_t *map,
+      unsigned *count, int *held, unsigned *claimed)
+{
+   unsigned oldest[VIDEO_SCREEN_SHADERS_SLOTS];
+   memset(count, 0, sizeof(unsigned) * VIDEO_SCREEN_SHADERS_SLOTS);
+   memset(oldest, 0, sizeof(oldest));
+   memset(held, 0, sizeof(int) * VIDEO_SCREEN_SHADERS_SLOTS);
+   *claimed = 0;
+   vulkan_xr_own_settle(vk, map, count, oldest, held, claimed);
+}
+
+/* The headset's placed own view and image screen want loads of the
+ * headset's kind, a window's load not counting; the loads built for it
+ * are claimed, then taken and held at their generation; a refused
+ * retire stays held, and once no longer placed they are retired */
+static void test_xr_own_settle(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_views_map_t map;
+   video_screen_shaders_report_t report;
+   unsigned count[VIDEO_SCREEN_SHADERS_SLOTS];
+   int held[VIDEO_SCREEN_SHADERS_SLOTS];
+   unsigned claimed, i;
+   vulkan_filter_chain_t *window = (vulkan_filter_chain_t*)(uintptr_t)5;
+   vulkan_filter_chain_t *own    = (vulkan_filter_chain_t*)(uintptr_t)6;
+   vulkan_filter_chain_t *image  = (vulkan_filter_chain_t*)(uintptr_t)7;
+   init(&vk, &context, &chain);
+   memset(&map, 0, sizeof(map));
+   memset(&report, 0, sizeof(report));
+   map.num_views                 = 1;
+   map.num_screens               = 2;
+   map.views[0].screen           = 0;
+   map.own                       = (1u << 0) | (1u << 1);
+   map.image                     = 1u << 1;
+   map.nearest                   = 1u << 1;
+   map.own_slot                  = 1u << 4;
+   map.own_gen[0]                = 3;
+   map.own_gen[1]                = 2;
+   map.own_report                = &report;
+   vk.views.chains.count         = 1;
+   vk.xr.own.count               = 1;
+   vk.xr.placed                  = 1u << 0;
+   vk.xr.images_placed           = 1u << 1;
+   vk.views.own_pending[0].chain = window;
+   vk.views.own_pending[0].gen   = 3;
+   vk.views.own_pending_count    = 1;
+
+   xr_settle(&vk, &map, count, held, &claimed);
+   CHECK(count[0] == 1 && count[1] == 1 && claimed == 0);
+   CHECK(vk.views.own_want_known == 3 && vk.views.own_want_xr == 3);
+   CHECK(vk.views.own_want_image == 0 && vk.views.own_want_nearest == 2);
+   CHECK(vk.xr.own_want_since[0] && vk.xr.image_want_since[1]);
+
+   vk.views.own_pending[1].chain   = own;
+   vk.views.own_pending[1].gen     = 3;
+   vk.views.own_pending[1].xr      = true;
+   vk.views.own_pending[2].chain   = image;
+   vk.views.own_pending[2].gen     = 2;
+   vk.views.own_pending[2].slot    = 1;
+   vk.views.own_pending[2].nearest = true;
+   vk.views.own_pending[2].xr      = true;
+   vk.views.own_pending_count      = 3;
+   xr_settle(&vk, &map, count, held, &claimed);
+   CHECK(count[0] == 0 && count[1] == 0);
+   CHECK(claimed == ((1u << 1) | (1u << 2)));
+
+   vulkan_xr_own_take(&vk, &map);
+   CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);
+   CHECK(vk.views.own_pending_count == 1);
+   xr_settle(&vk, &map, count, held, &claimed);
+   CHECK(count[0] == 0 && count[1] == 0 && claimed == 0);
+   CHECK(held[0] == 3 && held[1] == 2);
+   CHECK(!vk.xr.own_want_since[0] && !vk.xr.image_want_since[1]);
+
+   vk.xr.placed        = 0;
+   vk.xr.images_placed = 0;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      chain.chain_retired[i] = window;
+   xr_settle(&vk, &map, count, held, &claimed);
+   CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);
+   CHECK(held[0] == 3 && held[1] == 2);
+
+   memset(chain.chain_retired, 0, sizeof(chain.chain_retired));
+   xr_settle(&vk, &map, count, held, &claimed);
+   CHECK(!vk.xr.own.own[0] && !vk.xr.own.image[1]);
+   CHECK(chain.chain_retired[0] == own && chain.chain_retired[1] == image);
+   CHECK(chain.own_retired_gen[0] == 3 && chain.own_retired_gen[1] == 2);
+   CHECK(held[0] == 0 && held[1] == 0 && count[0] == 0 && count[1] == 0);
 }
 
 /* A window that kept its image wants again what its last pick wanted:
@@ -3664,6 +3810,8 @@ int main(void)
    test_windows_images_wanted();
    test_xr_draw_image_chain();
    test_xr_own_take();
-   printf("%u failed (51 Vulkan target cases)\n", failures);
+   test_xr_draw_image_layers();
+   test_xr_own_settle();
+   printf("%u failed (53 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
