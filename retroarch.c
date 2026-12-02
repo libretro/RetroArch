@@ -472,11 +472,6 @@ struct rarch_state
    char dir_savestate[DIR_MAX_LENGTH];
 };
 
-/* Forward declarations */
-#ifdef HAVE_LIBNX
-void libnx_apply_overclock(void);
-#endif
-
 static struct rarch_state rarch_st;
 
 static access_state_t access_state_st     = {0};
@@ -10260,6 +10255,9 @@ bool retroarch_main_init_core(int argc, char *argv[],
             "===========================================================\n");
          RARCH_LOG_OUTPUT("%s", str_output);
       }
+#ifdef HAVE_LIBNX
+      libnx_log_boot_clocks();
+#endif
    }
 
 #if defined(DEBUG) && defined(HAVE_DRMINGW)

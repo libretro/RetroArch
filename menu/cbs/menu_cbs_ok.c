@@ -4897,6 +4897,9 @@ static int action_ok_set_switch_cpu_profile(const char *path,
 
    settings->uints.libnx_overclock = entry_idx;
 
+#ifdef __SWITCH2__
+   libnx_apply_overclock();
+#else
    if (hosversionBefore(8, 0, 0))
       pcvSetClockRate(PcvModule_CpuBus, (u32)profile_clock);
    else
@@ -4906,9 +4909,10 @@ static int action_ok_set_switch_cpu_profile(const char *path,
       clkrstSetClockRate(&session, profile_clock);
       clkrstCloseSession(&session);
    }
+#endif
    /* TODO/FIXME - localize */
-   _len  = strlcpy_lit(command, "Current clock set to", sizeof(command));
-   _len += snprintf(command + _len, sizeof(command) - _len, "%i", profile_clock);
+   _len  = strlcpy_lit(command, "Current clock set to ", sizeof(command));
+   _len += snprintf(command + _len, sizeof(command) - _len, "%u", profile_clock);
 
    runloop_msg_queue_push(command, _len, 1, 90, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);

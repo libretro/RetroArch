@@ -117,6 +117,12 @@ BLACKLIST :=
 
 OBJ := $(filter-out $(BLACKLIST),$(OBJ))
 
+# Switch 2 crash handler
+ifeq ($(DEBUG),1)
+  DEFINES += -DDEBUG
+  OBJ += os/libnx/crash_handler.o
+endif
+
 BUILD := build
 SOURCES := $(CURDIR)/source
 DATA := data
