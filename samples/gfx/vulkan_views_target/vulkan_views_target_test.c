@@ -145,6 +145,7 @@ struct vk_own_pending
    int gen;
    unsigned slot;
    bool nearest;
+   bool image;
 };
 
 #define VK_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
@@ -196,6 +197,7 @@ struct vk_window
    uint8_t hdr_listed;
    bool hdr_fp16;
    video_views_layout_t *layout;
+   video_views_picks_t picks;
 };
 
 typedef struct
@@ -264,6 +266,7 @@ typedef struct
       struct vk_own_pending own_pending[VK_OWN_PENDING];
       unsigned own_pending_count;
       struct video_screen_shaders_report *own_report;
+      unsigned image_stock;
    } views;
    struct { struct vk_effect_template effect_tpl[2]; } display;
    struct
@@ -1050,10 +1053,12 @@ static unsigned pictures_targeted;
 static VkPipeline picture_stock[2];
 static unsigned picture_alpha;
 
-static void vulkan_views_draw_image(vk_t *vk, uintptr_t image_tex,
-      const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest)
+static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
+      uintptr_t image_tex, const video_views_rect_t *dst,
+      const video_views_rect_t *cut, bool nearest, vulkan_filter_chain_t *fc)
 {
+   (void)screen;
+   (void)fc;
    /* It binds the stock pipeline. */
    vk->tracker.pipeline = (VkPipeline)(uintptr_t)1;
    if (vk->views.target)
@@ -2832,7 +2837,7 @@ static void test_views_own_retarget_hdr(void)
    CHECK(vk.views.own_pending_count == 1
          && vk.views.own_pending[0].chain == sdr);
    CHECK(vk.views.chains.own[0] == own && !vk.views.chains.drew_own);
-   vulkan_views_own_take(&vk, &info.views, 0x3);
+   vulkan_views_own_take(&vk, &info.views, 0x3, 0);
    CHECK(vk.views.chains.own_failed == 0x3
          && vk.views.chains.own[0] == own && !vk.views.chains.own[1]);
    CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
@@ -2848,7 +2853,7 @@ static void test_views_own_retarget_hdr(void)
    vulkan_views_own_retarget(&vk, &target);
    CHECK(retro_atomic_load_acquire_int(&report.failed[0]) == 3
          && !vk.views.chains.drew_own);
-   vulkan_views_own_take(&vk, &info.views, 0x3);
+   vulkan_views_own_take(&vk, &info.views, 0x3, 0);
    CHECK(!vk.views.chains.own_failed);
    CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
          &picks, &stock));
@@ -3370,6 +3375,86 @@ static void test_xr_draw_inset_alpha(void)
    }
 }
 
+/* An image screen's chain runs for the placements the draw draws: its
+ * offscreen passes sized for the first of them, not one in an area
+ * left out or outside its own; a screen drawn nowhere runs none */
+static void test_views_imaged(void)
+{
+   video_views_layout_t layout;
+   video_views_map_t map;
+   video_views_picks_t picks;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_SCREENS_MAX];
+   unsigned imaged;
+   unsigned i;
+   static const unsigned at[4][4] = {
+      /* screen, area, x, y */
+      { 2, 1, 32,  0 },
+      { 2, 0, 96,  0 },
+      { 2, 0,  8,  8 },
+      { 3, 1, 48, 16 }
+   };
+   memset(&layout, 0, sizeof(layout));
+   memset(&map, 0, sizeof(map));
+   memset(&picks, 0, sizeof(picks));
+   for (i = 0; i < 4; i++)
+   {
+      video_views_placement_t *p = &layout.placements[i];
+      p->view     = at[i][0];
+      p->area     = at[i][1];
+      p->flags    = VIDEO_VIEWS_PLACEMENT_IMAGE;
+      p->dst.pos  = VIDEO_POS_PACK(at[i][2], at[i][3]);
+      p->dst.dims = VIDEO_SCALE_PACK(16, 16);
+   }
+   layout.num_placements = 4;
+   layout.num_areas      = 2;
+   layout.areas[0].dims  = VIDEO_SCALE_PACK(32, 32);
+   layout.areas[1].pos   = VIDEO_POS_PACK(32, 0);
+   layout.areas[1].dims  = VIDEO_SCALE_PACK(32, 32);
+   for (i = 2; i < 4; i++)
+   {
+      picks.image[i]   = XR_FRAME_CHAIN;
+      map.image_tex[i] = 1;
+   }
+
+   memset(rects, 0, sizeof(rects));
+   imaged = vulkan_views_imaged(&layout, &map, false,
+         VIDEO_SCALE_PACK(64, 32), &picks, chains, rects);
+   CHECK(imaged == 1u << 2 && chains[2] == XR_FRAME_CHAIN);
+   CHECK(rects[2].pos == VIDEO_POS_PACK(8, 8));
+
+   memset(rects, 0, sizeof(rects));
+   imaged = vulkan_views_imaged(&layout, &map, true,
+         VIDEO_SCALE_PACK(64, 32), &picks, chains, rects);
+   CHECK(imaged == ((1u << 2) | (1u << 3)));
+   CHECK(rects[2].pos == VIDEO_POS_PACK(32, 0)
+         && rects[3].pos == VIDEO_POS_PACK(48, 16));
+}
+
+/* A window that kept its image wants again what its last pick wanted:
+ * only for screens it holds that still want an image chain */
+static void test_windows_images_wanted(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_windows_frame_t windows;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(&windows, 0, sizeof(windows));
+   info.windows                         = &windows;
+   windows.window_screens[2]            = 1u << 3;
+   vk.windows.win[2].picks.images_wanted = (1u << 3) | (1u << 5);
+   info.views.image                     = (1u << 3) | (1u << 5);
+   CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 1u << 3);
+   info.views.unshaded = 1u << 3;
+   CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 0);
+   info.views.unshaded = 0;
+   info.views.image    = 1u << 5;
+   CHECK(vulkan_views_windows_images_wanted(&vk, &info) == 0);
+}
+
 int main(void)
 {
    test_desktop_failure(false);
@@ -3422,6 +3507,8 @@ int main(void)
    test_xr_draw_image_inset();
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
-   printf("%u failed (47 Vulkan target cases)\n", failures);
+   test_views_imaged();
+   test_windows_images_wanted();
+   printf("%u failed (49 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
