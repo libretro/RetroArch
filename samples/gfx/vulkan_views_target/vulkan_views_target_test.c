@@ -850,10 +850,12 @@ static unsigned pictures_targeted;
 static VkPipeline picture_stock[2];
 static unsigned picture_alpha;
 
-static void vulkan_views_draw_image(vk_t *vk, uintptr_t image_tex,
-      const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest)
+static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
+      uintptr_t image_tex, const video_views_rect_t *dst,
+      const video_views_rect_t *cut, bool nearest, vulkan_filter_chain_t *fc)
 {
+   (void)screen;
+   (void)fc;
    /* It binds the stock pipeline. */
    vk->tracker.pipeline = (VkPipeline)(uintptr_t)1;
    if (vk->views.target)
