@@ -1758,6 +1758,8 @@ SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
 # A load of screen_a begun by the driver, and its first chain built
 SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
+SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
+SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
 # Two loads of screen_b begun by the driver
 SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
@@ -1771,7 +1773,7 @@ SCREEN_OWN_CASES = [
     # Top's own screen_a beside Bottom's main preset
     ('screens-shader-own', 'shown', [(400, 480, MAGENTA), (1200, 480, YELLOW)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
-      'files': {CORE_FILE: SCREEN_A_FILE % 1}}),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE}),
     # Video Shaders off from the start, or toggled off: Top drawn without
     # its file, in its Filter. The toggle is never skipped on
     # SCREEN_NO_TOGGLE_DRIVERS.
@@ -1788,7 +1790,8 @@ SCREEN_OWN_CASES = [
     # where the default 0 leaves Top green
     ('screens-shader-own-lut', 'shown', [(400, 480, BLUE), (1200, 480, YELLOW)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
-      'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'}}),
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'},
+      'until': SCREEN_LUT_BUILT_RE}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
     # goes while it is hidden and is built again for its return
     ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
@@ -1863,7 +1866,8 @@ SCREEN_IMAGE_SHADER_CASES = [
     ('screens-shader-image-own', 'image',
      [(680, 480, GREEN)]
      + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
-     {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3}}),
+     {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3},
+      'until': SCREEN_A_BUILT_RE}),
     # The main preset changed to screen_b: VMU follows it, Top keeps its
     # own screen_a. No view is drawn through the main preset, which
     # 'preset' would check.
@@ -1873,24 +1877,25 @@ SCREEN_IMAGE_SHADER_CASES = [
      {'args': ('--set-shader={main}',),
       'settings': {'video_shader_enable': 'true'},
       'files': {CORE_FILE: SCREEN_A_FILE % 1},
-      'cmds': ('SET_SHADER {screen_b}',)}),
+      'until': SCREEN_A_BUILT_RE, 'cmds': ('SET_SHADER {screen_b}',)}),
 ]
 # On SCREEN_OWN_FILTER_DRIVERS: screen_b sets no filter, so SHARP's
 # Bottom samples it nearest beside Top's main preset, Bilinear Filtering
 # on, and with the user's Smooth bilinear; then screen_b on both
-# screens, Top Sharp and Bottom Smooth.
+# screens, Top Sharp and Bottom Smooth, shot once the second load has
+# begun: no line marks a second chain of a built file.
 SCREEN_OWN_FILTER_CASES = [
     ('screens-shader-own-filter', 'sharp_view',
      [SCREEN_BOTTOM_MARKER + (GREEN,)],
      {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'},
-      'hard': [SCREEN_BOTTOM_CHECKER_B]}),
+      'hard': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
     ('screens-shader-own-filter-smooth', 'sharp_view',
      [SCREEN_BOTTOM_MARKER + (GREEN,)],
      {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
-      'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+      'blended': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
     ('screens-shader-own-filters', 'shown',
      [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
      {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
@@ -1898,7 +1903,8 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen1_filter = "sharp"\n'
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
-      'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+      'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
+      'until': SCREEN_B_LOADS_RE}),
     # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
     # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
     # times in a burst: chains replaced and retired and loads let go
