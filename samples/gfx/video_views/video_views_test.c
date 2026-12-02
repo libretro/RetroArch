@@ -3027,7 +3027,7 @@ static void test_pick_chains_own_pending(void)
 }
 
 /* A failed own chain draws stock: not the game's preset, not its old
- * chain, not whole. */
+ * chain or one built before its generation failed, not whole. */
 static void test_pick_chains_own_failed(void)
 {
    video_views_map_t map;
@@ -3070,6 +3070,12 @@ static void test_pick_chains_own_failed(void)
             rects, &picks));
    CHECK(chains[2] == &own_objs[2] && picks.stocked == 0x3
          && !set.drew_preset);
+   /* Its generation failed once it was built */
+   set.own_failed = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && picks.stocked == 0x7);
+   CHECK(!picks.wanted && !set.drew_own);
 }
 
 /* One file on two screens with different Filters: a chain each, built
