@@ -241,9 +241,6 @@
 #include "bluetooth/bluetooth_driver.h"
 #endif
 #include "os/lakka/cpufreq/cpufreq.h"
-#if defined(DEBUG) && defined(__SWITCH2__)
-#include "os/libnx/crash_handler.h"
-#endif
 #include "led/led_driver.h"
 #include "midi_driver.h"
 #include "core.h"
@@ -474,12 +471,6 @@ struct rarch_state
    char dir_savefile[DIR_MAX_LENGTH];
    char dir_savestate[DIR_MAX_LENGTH];
 };
-
-/* Forward declarations */
-#ifdef HAVE_LIBNX
-void libnx_apply_overclock(void);
-void libnx_log_boot_clocks(void);
-#endif
 
 static struct rarch_state rarch_st;
 
@@ -7395,12 +7386,6 @@ int rarch_main(int argc, char *argv[], void *data)
     * explicit call just removes any ordering dependency on which
     * config API gets used first. */
    config_file_set_io_default(config_file_io_filestream());
-
-   /* Initialize crash handler for Switch 2 */
-#if defined(DEBUG) && defined(__SWITCH2__)
-   switch2_crash_handler_init();
-#endif
-
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    video_driver_modify_disp_flags(VIDEO_FLAG_SHADER_PRESETS_NEED_RELOAD, 0);
 #endif
@@ -7593,11 +7578,6 @@ int rarch_main(int argc, char *argv[], void *data)
    ui_companion_driver_wimp_deinit();
 
    main_exit(data);
-#endif
-
-   /* Shutdown crash handler for Switch 2 */
-#if defined(DEBUG) && defined(__SWITCH2__)
-   switch2_crash_handler_deinit();
 #endif
 
    return (p_rarch->flags & RARCH_FLAGS_QUIT_FAILURE) ? 1 : 0;

@@ -8208,10 +8208,7 @@ static bool config_load_file(const char *path, settings_t *settings)
 
 #ifdef HAVE_LIBNX
    /* Apply initial clocks */
-   {
-      extern void libnx_apply_overclock(void);
-      libnx_apply_overclock();
-   }
+   libnx_apply_overclock();
 #endif
 
 #ifdef HAVE_LAKKA_SWITCH

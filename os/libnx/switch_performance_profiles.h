@@ -24,6 +24,9 @@ extern char *SWITCH_CPU_SPEEDS[];
 extern unsigned SWITCH_CPU_SPEEDS_VALUES[];
 #define SWITCH_DEFAULT_CPU_PROFILE 3 /* Stock Performance */
 
+void libnx_apply_overclock(void);
+void libnx_log_boot_clocks(void);
+
 #endif
 
 #endif

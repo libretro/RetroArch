@@ -19120,7 +19120,9 @@ static bool menu_displaylist_ctl_internal(
 #endif
 
 #if defined(HAVE_LIBNX)
-               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(
+               /* Switch 2 leaves the rates at 0 when clkrst cannot list them */
+               if (SWITCH_CPU_SPEEDS_VALUES[SWITCH_DEFAULT_CPU_PROFILE]
+                     && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(
                      info->list,
                      MENU_ENUM_LABEL_SWITCH_CPU_PROFILE,
                      PARSE_ACTION, false) == 0)

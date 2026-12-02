@@ -65,6 +65,10 @@
 #include "../../gfx/common/switch_defines.h"
 #include <compat/strl.h>
 
+#if defined(DEBUG) && defined(__SWITCH2__)
+void libnx_crash_handler_init(void);
+#endif
+
 static enum frontend_fork switch_fork_mode = FRONTEND_FORK_NONE;
 #ifdef HAVE_DYNAMIC
 /* The NRO this process runs, from argv[0]: what a restart loads */
@@ -83,7 +87,7 @@ char *SWITCH_CPU_PROFILES[] = {
     NULL
 };
 
-// Used by Switch 1, but they are determined at runtime for Switch 2
+/* Switch 2 fills these in at runtime from the clkrst rate list */
 char *SWITCH_CPU_SPEEDS[] = {
     "1785 MHz",
     "1581 MHz",
@@ -110,6 +114,7 @@ static bool psmInitialized  = false;
 static AppletHookCookie applet_hook_cookie;
 
 #ifdef __SWITCH2__
+/* Profiles never go below this rate, even when the service lists lower ones */
 #define SWITCH2_MIN_CPU_HZ   599950000
 #define SWITCH2_MAX_RATES    128
 #define SWITCH2_PROFILES     7
@@ -137,17 +142,24 @@ static bool switch2_get_rate(PcvModuleId module, u32 *hz)
    return ok;
 }
 
-static u32 switch2_snap_rate(const u32 *rates, s32 count, u32 hz)
+static u32 switch2_snap_rate(const u32 *rates, s32 count, u32 hz,
+      u32 floor_hz)
 {
    s32 i;
-   u32 best = rates[0];
+   u32 best = hz;
+   u32 d_best = 0xFFFFFFFFu;
 
-   for (i = 1; i < count; i++)
+   for (i = 0; i < count; i++)
    {
-      u32 d_new = rates[i] > hz ? rates[i] - hz : hz - rates[i];
-      u32 d_old = best     > hz ? best     - hz : hz - best;
-      if (d_new < d_old)
-         best = rates[i];
+      u32 d;
+      if (rates[i] < floor_hz)
+         continue;
+      d = rates[i] > hz ? rates[i] - hz : hz - rates[i];
+      if (d < d_best)
+      {
+         d_best = d;
+         best   = rates[i];
+      }
    }
    return best;
 }
@@ -227,7 +239,7 @@ static void switch2_build_cpu_profiles(void)
          hz = boot_hz - (u32)(((u64)(boot_hz - min_hz) * (u64)step) / 3);
 
       if (!is_range && step != 0)
-         hz = switch2_snap_rate(rates, count, hz);
+         hz = switch2_snap_rate(rates, count, hz, min_hz);
 
       SWITCH_CPU_SPEEDS_VALUES[i] = hz;
       snprintf(switch2_speed_names[i], sizeof(switch2_speed_names[i]),
@@ -242,6 +254,10 @@ static void switch2_set_cpu_clock(u32 hz, bool force)
    if (!hz || (!force && hz == switch2_applied_cpu_hz))
       return;
 
+   /* Recorded before the attempt: libnx_apply_overclock runs every frame,
+    * and a refused rate must not be retried (and logged) on each call. */
+   switch2_applied_cpu_hz = hz;
+
    if (R_FAILED(clkrstOpenSession(&session, PcvModuleId_CpuBus, 3)))
    {
       RARCH_WARN("[Switch 2] Could not open CPU clock session\n");
@@ -250,9 +266,7 @@ static void switch2_set_cpu_clock(u32 hz, bool force)
    if (R_SUCCEEDED(clkrstSetClockRate(&session, hz)))
    {
       u32 now = 0;
-      if (hz != switch2_applied_cpu_hz)
-         RARCH_LOG("[Switch 2] CPU clock set to %u Hz\n", hz);
-      switch2_applied_cpu_hz = hz;
+      RARCH_LOG("[Switch 2] CPU clock set to %u Hz\n", hz);
       if (R_SUCCEEDED(clkrstGetClockRate(&session, &now)) && now != hz)
          RARCH_WARN("[Switch 2] CPU clock reads back %u Hz\n", now);
    }
@@ -339,7 +353,7 @@ void libnx_log_boot_clocks(void)
          switch2_cpu_min_hz, switch2_cpu_max_hz, (int)switch2_cpu_rate_count);
    if (switch2_applied_cpu_hz)
       RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
-            " CPU clock set to %u Hz\n", switch2_applied_cpu_hz);
+            " CPU clock requested: %u Hz\n", switch2_applied_cpu_hz);
 #endif
 }
 
@@ -349,7 +363,11 @@ void libnx_apply_overclock(void)
    settings_t *settings     = config_get_ptr();
    unsigned libnx_overclock = settings->uints.libnx_overclock;
 
-   if (libnx_overclock < SWITCH2_PROFILES)
+   /* Out of focus the boot rate holds, so HOME and other applets
+    * never run at a raised profile */
+   if (!platform_switch_has_focus)
+      switch2_set_cpu_clock(switch2_boot_cpu_hz, false);
+   else if (libnx_overclock < SWITCH2_PROFILES)
       switch2_set_cpu_clock(SWITCH_CPU_SPEEDS_VALUES[libnx_overclock], false);
 #else
    const size_t profiles_count = sizeof(SWITCH_CPU_PROFILES)
@@ -408,6 +426,8 @@ static void on_applet_hook(AppletHookType hook, void *param)
          }
          else
             libnx_apply_overclock();
+#else
+         libnx_apply_overclock();
 #endif
          break;
 
@@ -866,6 +886,10 @@ static void frontend_switch_init(void *data)
 {
    Result rc;
    bool recording_supported      = false;
+
+#if defined(DEBUG) && defined(__SWITCH2__)
+   libnx_crash_handler_init();
+#endif
 
    nifmInitialize(NifmServiceType_User);
 

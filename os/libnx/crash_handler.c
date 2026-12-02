@@ -1,235 +1,181 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
-/* Copyright (C) 2026 libretro team */
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - Craig Carnell
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
 
-#ifdef __SWITCH2__
+/* Crash log for DEBUG=1 libounce builds. The log is opened once at init
+ * and kept open; the handlers format into a static buffer and write it
+ * with one write(), so nothing allocates or takes a stdio lock while the
+ * process is in an unknown state. Addresses are only read after
+ * svcQueryMemory says they are mapped and readable. */
 
+#include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <unistd.h>
-#include <time.h>
+#include <sys/stat.h>
 #include <switch.h>
-#include <switch/kernel/mutex.h>
 
-#include "../../retroarch.h"
-#include "../../verbosity.h"
-#include "crash_handler.h"
+#define CRASH_LOG_DIR     "/retroarch"
+#define CRASH_LOG_PATH    CRASH_LOG_DIR "/retroarch-crash.log"
+#define CRASH_LOG_OLD     CRASH_LOG_DIR "/retroarch-crash.old.log"
+#define CRASH_FRAMES_MAX  32
+#define CRASH_STACK_WORDS 16
 
-#define CRASH_LOG_PATH "/retroarch/retroarch-crash.log"
+/* libnx runs __libnx_exception_handler on this stack; its weak default
+ * (1 KiB) is too small for formatted output. */
+__attribute__((aligned(16))) u8 __nx_exception_stack[0x10000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 
-static Mutex sw2_crash_mutex;
-static char sw2_crash_buf[16 * 1024];
-static size_t sw2_crash_len;
+static char   crash_buf[8192];
+static size_t crash_len;
+static int    crash_fd = -1;
 
-static void sw2_dump_registers(FILE *f, ThreadExceptionDump *ctx)
+void libnx_crash_handler_init(void);
+void __libnx_exception_handler(ThreadExceptionDump *ctx);
+
+static void crash_printf(const char *fmt, ...)
 {
-   fprintf(f, "=== CPU REGISTERS ===\n");
-   fprintf(f, "X0:  0x%016llx  X1:  0x%016llx  X2:  0x%016llx  X3:  0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[0].x, (unsigned long long)ctx->cpu_gprs[1].x,
-         (unsigned long long)ctx->cpu_gprs[2].x, (unsigned long long)ctx->cpu_gprs[3].x);
-   fprintf(f, "X4:  0x%016llx  X5:  0x%016llx  X6:  0x%016llx  X7:  0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[4].x, (unsigned long long)ctx->cpu_gprs[5].x,
-         (unsigned long long)ctx->cpu_gprs[6].x, (unsigned long long)ctx->cpu_gprs[7].x);
-   fprintf(f, "X8:  0x%016llx  X9:  0x%016llx  X10: 0x%016llx  X11: 0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[8].x, (unsigned long long)ctx->cpu_gprs[9].x,
-         (unsigned long long)ctx->cpu_gprs[10].x, (unsigned long long)ctx->cpu_gprs[11].x);
-   fprintf(f, "X12: 0x%016llx  X13: 0x%016llx  X14: 0x%016llx  X15: 0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[12].x, (unsigned long long)ctx->cpu_gprs[13].x,
-         (unsigned long long)ctx->cpu_gprs[14].x, (unsigned long long)ctx->cpu_gprs[15].x);
-   fprintf(f, "X16: 0x%016llx  X17: 0x%016llx  X18: 0x%016llx  X19: 0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[16].x, (unsigned long long)ctx->cpu_gprs[17].x,
-         (unsigned long long)ctx->cpu_gprs[18].x, (unsigned long long)ctx->cpu_gprs[19].x);
-   fprintf(f, "X20: 0x%016llx  X21: 0x%016llx  X22: 0x%016llx  X23: 0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[20].x, (unsigned long long)ctx->cpu_gprs[21].x,
-         (unsigned long long)ctx->cpu_gprs[22].x, (unsigned long long)ctx->cpu_gprs[23].x);
-   fprintf(f, "X24: 0x%016llx  X25: 0x%016llx  X26: 0x%016llx  X27: 0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[24].x, (unsigned long long)ctx->cpu_gprs[25].x,
-         (unsigned long long)ctx->cpu_gprs[26].x, (unsigned long long)ctx->cpu_gprs[27].x);
-   fprintf(f, "X28: 0x%016llx  X29: 0x%016llx  X30: 0x%016llx  SP:  0x%016llx\n",
-         (unsigned long long)ctx->cpu_gprs[28].x, (unsigned long long)ctx->fp.x,
-         (unsigned long long)ctx->lr.x, (unsigned long long)ctx->sp.x);
-   fprintf(f, "\nControl Registers:\n");
-   fprintf(f, "PC:  0x%016llx  PSTATE: 0x%016llx\n",
-         (unsigned long long)ctx->pc.x, (unsigned long long)ctx->pstate);
-}
-
-static void sw2_dump_stack_memory(FILE *f, u64 sp, size_t bytes)
-{
-   size_t i;
-   fprintf(f, "\n=== STACK MEMORY (from SP) ===\n");
-   fprintf(f, "Address        : Data (8 bytes each)\n");
-   for (i = 0; i < bytes; i += 8)
+   int n;
+   va_list ap;
+   if (crash_len >= sizeof(crash_buf) - 1)
+      return;
+   va_start(ap, fmt);
+   n = vsnprintf(crash_buf + crash_len, sizeof(crash_buf) - crash_len,
+         fmt, ap);
+   va_end(ap);
+   if (n > 0)
    {
-      u64 addr = sp + i;
-      u64 *ptr = (u64 *)addr;
-      fprintf(f, "0x%016llx: 0x%016llx\n", (unsigned long long)addr, (unsigned long long)*ptr);
+      crash_len += (size_t)n;
+      if (crash_len > sizeof(crash_buf) - 1)
+         crash_len = sizeof(crash_buf) - 1;
    }
 }
 
-/* Signal handler for crashes - try to get PC from stack */
-static void sw2_signal_handler(int sig)
+static void crash_flush(void)
 {
-   FILE *f = fopen(CRASH_LOG_PATH, "ab");
-   u64 lr, sp, fp;
-   int i;
-   time_t now;
-   struct tm *tm_info;
-   char timestamp[64];
+   if (crash_fd >= 0 && crash_len)
+      write(crash_fd, crash_buf, crash_len);
+   crash_len = 0;
+}
 
-   if (f)
+static bool crash_readable(u64 addr, u64 len)
+{
+   MemoryInfo info;
+   u32 page;
+   if (R_FAILED(svcQueryMemory(&info, &page, addr)))
+      return false;
+   if (info.type == MemType_Unmapped || !(info.perm & Perm_R))
+      return false;
+   return addr + len <= info.addr + info.size;
+}
+
+/* Start of the mapping holding this code: subtract from a PC for addr2line */
+static u64 crash_text_base(void)
+{
+   MemoryInfo info;
+   u32 page;
+   if (R_FAILED(svcQueryMemory(&info, &page,
+         (u64)(uintptr_t)&crash_readable)))
+      return 0;
+   return info.addr;
+}
+
+static void crash_walk_frames(u64 fp, u64 sp)
+{
+   int n;
+   crash_printf("Frames (frame-pointer chain):\n");
+   for (n = 0; n < CRASH_FRAMES_MAX; n++)
    {
-      time(&now);
-      tm_info = localtime(&now);
-      if (!tm_info || !strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", tm_info))
-         strcpy(timestamp, "unavailable");
-
-      fprintf(f, "\n=== SIGNAL CAUGHT ===\n");
-      fprintf(f, "Crash Time: %s\n", timestamp);
-      fprintf(f, "Signal: %d (%s)\n", sig, strsignal(sig));
-      fprintf(f, "Thread handle: 0x%x\n", (unsigned int)threadGetCurHandle());
-      fprintf(f, "Note: signal() provides no fault-time register context; LR/SP/FP below are handler state.\n");
-
-      __asm__ volatile("mov %0, x30" : "=r"(lr));
-      __asm__ volatile("mov %0, sp" : "=r"(sp));
-      __asm__ volatile("mov %0, x29" : "=r"(fp));
-
-      fprintf(f, "Signal-handler LR: 0x%llx\n", (unsigned long long)lr);
-      fprintf(f, "SP: 0x%llx\n", (unsigned long long)sp);
-      fprintf(f, "FP: 0x%llx\n", (unsigned long long)fp);
-
-      sw2_dump_stack_memory(f, sp, 128);
-
-      fprintf(f, "\nStack trace:\n");
-      for (i = 0; i < 20 && fp; i++)
-      {
-         u64 *frame = (u64 *)fp;
-         u64 next_fp, return_addr;
-
-         if ((fp & 15) || fp < sp || fp - sp > 0x1000000)
-            break;
-
-         return_addr = frame[1];
-         fprintf(f, "Frame %d: PC=0x%llx FP=0x%llx\n", i, (unsigned long long)return_addr, (unsigned long long)fp);
-
-         next_fp = frame[0];
-         if (next_fp <= fp)
-            break;
-         fp = next_fp;
-      }
-
-      fflush(f);
-      fclose(f);
+      const u64 *frame;
+      if ((fp & 15) || fp < sp || !crash_readable(fp, 16))
+         break;
+      frame = (const u64*)(uintptr_t)fp;
+      crash_printf("  #%-2d lr=0x%016llx fp=0x%016llx\n", n,
+            (unsigned long long)frame[1], (unsigned long long)fp);
+      if (frame[0] <= fp)
+         break;
+      fp = frame[0];
    }
+}
 
+static void crash_signal_handler(int sig)
+{
+   crash_printf("\n=== SIGNAL %d (abort) ===\n", sig);
+   crash_printf("text base=0x%016llx thread=0x%x\n",
+         (unsigned long long)crash_text_base(),
+         (unsigned)threadGetCurHandle());
+   crash_walk_frames((u64)(uintptr_t)__builtin_frame_address(0),
+         (u64)(uintptr_t)__builtin_frame_address(0));
+   crash_flush();
    svcExitProcess();
 }
 
-void switch2_crash_handler_init(void)
-{
-   time_t now;
-   struct tm *tm_info;
-   char timestamp[64];
-
-   mutexInit(&sw2_crash_mutex);
-
-   /* Wipe the log file on startup (truncate mode) */
-   FILE *f = fopen(CRASH_LOG_PATH, "w");
-   if (f)
-   {
-      time(&now);
-      tm_info = localtime(&now);
-      strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", tm_info);
-
-      fprintf(f, "=== RetroArch Crash Handler Initialized ===\n");
-      fprintf(f, "Timestamp: %s\n", timestamp);
-      fprintf(f, "\n");
-
-      fflush(f);
-      fclose(f);
-   }
-
-   /* Register signal handlers for common crash signals */
-   signal(SIGSEGV, sw2_signal_handler);
-   signal(SIGABRT, sw2_signal_handler);
-   signal(SIGBUS, sw2_signal_handler);
-   signal(SIGFPE, sw2_signal_handler);
-   signal(SIGILL, sw2_signal_handler);
-}
-
-void switch2_crash_handler_deinit(void)
-{
-   mutexLock(&sw2_crash_mutex);
-   if (sw2_crash_len)
-   {
-      FILE *f = fopen(CRASH_LOG_PATH, "ab");
-      if (f)
-      {
-         fwrite(sw2_crash_buf, 1, sw2_crash_len, f);
-         fclose(f);
-      }
-      sw2_crash_len = 0;
-   }
-   mutexUnlock(&sw2_crash_mutex);
-}
-
-/* Crash breadcrumbs: registers and frame-pointer chain to the trace file. */
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
-   FILE *f;
+   int i;
+   u64 sp = ctx->sp.x;
 
-   f = fopen(CRASH_LOG_PATH, "ab");
-   if (f)
+   crash_printf("\n=== EXCEPTION ===\n");
+   crash_printf("desc=0x%x esr=0x%08x far=0x%016llx pstate=0x%08x\n",
+         ctx->error_desc, ctx->esr, (unsigned long long)ctx->far.x,
+         ctx->pstate);
+   crash_printf("text base=0x%016llx thread=0x%x\n",
+         (unsigned long long)crash_text_base(),
+         (unsigned)threadGetCurHandle());
+   crash_printf("pc=0x%016llx lr=0x%016llx sp=0x%016llx fp=0x%016llx\n",
+         (unsigned long long)ctx->pc.x, (unsigned long long)ctx->lr.x,
+         (unsigned long long)sp, (unsigned long long)ctx->fp.x);
+
+   for (i = 0; i < 29; i++)
+      crash_printf("x%-2d=0x%016llx%s", i,
+            (unsigned long long)ctx->cpu_gprs[i].x,
+            ((i & 3) == 3 || i == 28) ? "\n" : "  ");
+
+   if (crash_readable(sp, CRASH_STACK_WORDS * 8))
    {
-      u64 fp = ctx->fp.x;
-      int n;
-      time_t now;
-      struct tm *tm_info;
-      char timestamp[64];
-
-      time(&now);
-      tm_info = localtime(&now);
-      strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", tm_info);
-
-      fprintf(f, "\n=== EXCEPTION HANDLER CALLED ===\n");
-      fprintf(f, "Crash Time: %s\n", timestamp);
-      fprintf(f, "Thread handle: 0x%x\n", (unsigned int)threadGetCurHandle());
-
-      fprintf(f, "\nException Details:\n");
-      fprintf(f, "Error Description: 0x%x\n", ctx->error_desc);
-      fprintf(f, "ESR (Exception Syndrome Register): 0x%x\n", ctx->esr);
-      fprintf(f, "FAR (Fault Address Register): 0x%llx\n", (unsigned long long)ctx->far.x);
-
-      fprintf(f, "\nProgram Counter and Registers:\n");
-      fprintf(f, "PC (Program Counter): 0x%llx\n", (unsigned long long)ctx->pc.x);
-      fprintf(f, "LR (Link Register):   0x%llx\n", (unsigned long long)ctx->lr.x);
-      fprintf(f, "SP (Stack Pointer):   0x%llx\n", (unsigned long long)ctx->sp.x);
-      fprintf(f, "FP (Frame Pointer):   0x%llx\n", (unsigned long long)ctx->fp.x);
-
-      /* Dump all CPU registers */
-      sw2_dump_registers(f, ctx);
-
-      /* Dump stack memory around SP for debugging local variables */
-      sw2_dump_stack_memory(f, ctx->sp.x, 128);
-
-      fprintf(f, "\n=== STACK UNWINDING ===\n");
-      for (n = 0; n < 32; n++)
-      {
-         u64 *frame;
-         if ((fp & 15) || fp <= ctx->sp.x || fp - ctx->sp.x > 0x1000000)
-            break;
-         frame = (u64*)fp;
-         fprintf(f, "Frame %2d: LR=0x%016llx FP=0x%016llx\n", n,
-               (unsigned long long)frame[1], (unsigned long long)fp);
-         fp = frame[0];
-      }
-
-      fprintf(f, "\n=== END OF CRASH DUMP ===\n\n");
-      fflush(f);
-      fclose(f);
+      const u64 *stack = (const u64*)(uintptr_t)sp;
+      crash_printf("Stack at sp:\n");
+      for (i = 0; i < CRASH_STACK_WORDS; i++)
+         crash_printf("  0x%016llx: 0x%016llx\n",
+               (unsigned long long)(sp + i * 8),
+               (unsigned long long)stack[i]);
    }
+   else
+      crash_printf("Stack at sp: not readable\n");
 
+   crash_walk_frames(ctx->fp.x, sp);
+   crash_printf("=== END ===\n");
+   crash_flush();
    svcExitProcess();
 }
 
-#endif
+void libnx_crash_handler_init(void)
+{
+   /* Keep the previous run's log: a relaunch after a crash must not
+    * wipe it before it is read. */
+   mkdir(CRASH_LOG_DIR, 0777);
+   remove(CRASH_LOG_OLD);
+   rename(CRASH_LOG_PATH, CRASH_LOG_OLD);
+
+   crash_fd = open(CRASH_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+   crash_printf("RetroArch crash handler armed, text base=0x%016llx\n",
+         (unsigned long long)crash_text_base());
+   crash_flush();
+
+   /* Hardware faults reach __libnx_exception_handler; only abort() and
+    * assert() arrive as a signal. */
+   signal(SIGABRT, crash_signal_handler);
+}
