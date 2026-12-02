@@ -800,12 +800,13 @@ HDR_CASES = [
                  dict(WINDOW_REBUILT,
                       **{'[Vulkan] Second output: scRGB': 1}))]}),
     # HDR10 asked where the main window's surface offers scRGB only: its
-    # display's row says so.
+    # display's row says so, and RA-B's for screen 2's window there.
     ('hdr-shown-main', 'ds', MAIN_ROWS, [],
      {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SCRGB_ONLY': '1'},
       'surface': 'scrgb', 'game': None, 'composite': None,
       'after': 'fake-hdr: scRGB swapchain',
-      'shown': [(HDR_PAGE, 'RA-A', 'scRGB (HDR10 not available)')]}),
+      'shown': [(HDR_PAGE, 'RA-A', 'scRGB (HDR10 not available)'),
+                (HDR_PAGE, 'RA-B', 'scRGB (HDR10 not available)')]}),
     # The same through the threaded video wrapper, whose menu draws on
     # the video thread.
     ('hdr-shown-main-threaded', 'ds', dict(MAIN_ROWS, video_threaded='true'),
@@ -843,6 +844,70 @@ HDR_CASES = [
       'game': None, 'composite': None,
       'after': 'fake-hdr: scRGB swapchain',
       'shown': [(HDR_PAGE, 'HDR', 'HDR10 - scRGB (HDR10 not available)')]}),
+    # HDR10 asked where screen 2's window, on RA-B, has a surface with
+    # scRGB only: RA-B's row says so, RA-A's shows the main window's.
+    ('hdr-shown-window', 'ds', dict(RA_B_WINDOW, menu_driver='rgui'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists scrgb',
+              '[Vulkan] Second output: scRGB'],
+      'after': '[Vulkan] Second output: scRGB',
+      'shown': [(HDR_PAGE, 'RA-A', 'HDR10'),
+                (HDR_PAGE, 'RA-B', 'scRGB (HDR10 not available)')]}),
+    # The same through the threaded video wrapper, which makes the
+    # window's output on the video thread.
+    ('hdr-shown-window-threaded', 'ds',
+     dict(RA_B_WINDOW, menu_driver='rgui', video_threaded='true'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists scrgb',
+              '[Vulkan] Second output: scRGB'],
+      'after': '[Vulkan] Second output: scRGB',
+      'shown': [(HDR_PAGE, 'RA-A', 'HDR10'),
+                (HDR_PAGE, 'RA-B', 'scRGB (HDR10 not available)')]}),
+    # The window's surface lists no HDR pair.
+    ('hdr-shown-window-sdr', 'ds', dict(RA_B_WINDOW, menu_driver='rgui'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,sdr'},
+      'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists sdr', SECOND_OUTPUT_SDR],
+      'after': SECOND_OUTPUT_SDR,
+      'shown': [(HDR_PAGE, 'RA-B', 'SDR (display not in HDR)')]}),
+    # RA-B's page turns HDR off: SDR as asked, no reason.
+    ('hdr-shown-window-off', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='0', menu_driver='rgui'), [],
+     {'monitors': TWO_MONITORS, 'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_SDR],
+      'after': SECOND_OUTPUT_SDR,
+      'shown': [(HDR_PAGE, 'RA-B', 'SDR')]}),
+    # RA-B's page asks scRGB where its window's scRGB output serves it:
+    # no rebuild, and the row follows the new ask.
+    ('hdr-shown-window-kept', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='1', menu_driver='rgui'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists scrgb',
+              '[Vulkan] Second output: scRGB'],
+      'after': '[Vulkan] Second output: scRGB',
+      'flips': [(RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT)],
+      'shown': [(HDR_PAGE, 'RA-B', 'scRGB')]}),
+    # A guard: screen 2's window on RA-A, the main window's display, gets
+    # HDR10 on its own surface; RA-A's row keeps the main window's.
+    ('hdr-shown-window-same-display', 'ds',
+     dict(RA_B_WINDOW, video_screen2_display='RA-A', menu_driver='rgui'),
+     [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'scrgb,hdr10'},
+      'surface': 'scrgb', 'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 1 lists scrgb',
+              'fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_HDR10],
+      'after': SECOND_OUTPUT_HDR10,
+      'shown': [(HDR_PAGE, 'RA-A', 'scRGB (HDR10 not available)')]}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
