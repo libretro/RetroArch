@@ -9266,11 +9266,45 @@ int generic_menu_entry_action(
          ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
 
       if (selection_buf && menu_stack)
+      {
+         /* A rebuild no key asked for (MENU_ACTION_NOOP: a task
+          * finishing, a pad plugged in) keeps the cursor on its entry:
+          * some lists reset it, or move it to their checked entry, on
+          * every build. Where rows shifted or changed, or a key caused
+          * the rebuild, the list's own choice stands. */
+         size_t old_size      = selection_buf->size;
+         size_t old_selection = menu_st->selection_ptr;
+         char  *old_path      = NULL;
+         file_list_t *new_buf;
+
+         if (     action == MENU_ACTION_NOOP
+               && old_selection < old_size
+               && selection_buf->list[old_selection].path)
+            old_path = strdup(selection_buf->list[old_selection].path);
+
          menu_driver_displaylist_push(
                menu_st,
                settings,
                selection_buf,
                menu_stack);
+
+         new_buf = menu_st->entries.list
+            ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)0)
+            : NULL;
+         if (     old_path
+               && new_buf
+               && new_buf->size == old_size
+               && menu_st->selection_ptr != old_selection
+               && string_is_equal(new_buf->list[old_selection].path,
+                  old_path))
+         {
+            menu_st->selection_ptr = old_selection;
+            if (menu_st->driver_ctx->navigation_set)
+               menu_st->driver_ctx->navigation_set(menu_st->userdata,
+                     true);
+         }
+         free(old_path);
+      }
       menu_st->flags   &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    }
 
