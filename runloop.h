@@ -1271,6 +1271,19 @@ enum runahead_copy_status
 enum runahead_copy_status secondary_core_ensure_exists(void *data,
       settings_t *settings);
 
+/* A session console's core for slot (2 and up), on the copy task with
+ * a result per slot: the first call pushes the task, PENDING until it
+ * lands. READY hands over the opened library and the copy's path (NULL
+ * for an instance of the core's own file); UNAVAILABLE sets
+ * *gnu_unique when the core was refused for a GNU-unique symbol. */
+enum runahead_copy_status runahead_console_load(unsigned slot,
+      const char *core_path, const char *dir_libretro,
+      function_t primary_run, char **out_path, dylib_t *out_lib,
+      bool *gnu_unique);
+/* Drops slot's result, deleting its copy, and makes one still loading
+ * drop itself */
+void runahead_console_load_cancel(unsigned slot);
+
 void runloop_log_counters(
       struct retro_perf_counter **counters, unsigned num);
 
