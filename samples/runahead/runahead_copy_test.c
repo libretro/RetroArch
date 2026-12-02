@@ -101,6 +101,51 @@ int filestream_copy_close(struct retro_vfs_copy_handle *c)
    return ret;
 }
 
+/* The ELF reader's file calls, on the real file */
+static unsigned file_opens, file_closes;
+struct RFILE { FILE *fp; };
+
+RFILE *filestream_open(const char *path, unsigned mode, unsigned hints)
+{
+   RFILE *f;
+   FILE *fp;
+   (void)mode;
+   (void)hints;
+   if (!(fp = fopen(path, "rb")))
+      return NULL;
+   if (!(f = (RFILE*)malloc(sizeof(*f))))
+   {
+      fclose(fp);
+      return NULL;
+   }
+   f->fp = fp;
+   file_opens++;
+   return f;
+}
+
+int64_t filestream_seek(RFILE *f, int64_t offset, int seek_position)
+{
+   int whence = seek_position == RETRO_VFS_SEEK_POSITION_END ? SEEK_END
+      : seek_position == RETRO_VFS_SEEK_POSITION_CURRENT ? SEEK_CUR : SEEK_SET;
+   return fseek(f->fp, (long)offset, whence) == 0 ? 0 : -1;
+}
+
+int64_t filestream_read(RFILE *f, void *data, int64_t len)
+{
+   size_t n = fread(data, 1, (size_t)len, f->fp);
+   return ferror(f->fp) ? -1 : (int64_t)n;
+}
+
+int filestream_close(RFILE *f)
+{
+   if (!f)
+      return -1;
+   fclose(f->fp);
+   free(f);
+   file_closes++;
+   return 0;
+}
+
 /* The library calls, stubbed: a handle is a counter value, and every
  * open, close and delete is logged in order, so a test can see that a
  * library was closed before its file was deleted. */
@@ -216,6 +261,8 @@ static int      instance_file_mode;
 static int      instance_lib_mode;
 static unsigned instance_files, instance_closes, instance_loads;
 static char     instance_path[512];
+/* the path the check hands over, which the forced load reads */
+static const char *instance_load_path = "/real/a_libretro.so";
 static void     primary_run(void) { }
 static void     instance_run(void) { }
 
@@ -227,7 +274,7 @@ core_file_t *core_load_check_instance_file(const char *path,
       return NULL;
    instance_files++;
    strlcpy(instance_path, path, sizeof(instance_path));
-   *load_path = strdup("/real/a_libretro.so");
+   *load_path = strdup(instance_load_path);
    return (core_file_t*)(uintptr_t)(0x3000 + instance_files);
 }
 
@@ -487,7 +534,7 @@ static void reset_fs(void)
 static void run_copy_to_completion(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 16 && runahead_copy_task_pending; pass++)
+   for (pass = 0; pass < 16 && runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT]; pass++)
       task_queue_check();
 }
 
@@ -588,16 +635,16 @@ static void t_copy_protocol(void)
    task_queue_init(false, NULL);
    st = runahead_copy_poll("/cores/a_libretro.so", "/tmpdir", NULL, &out, &lib);
    CHECK(st == RUNAHEAD_COPY_PENDING, "first poll returned %d, not PENDING", (int)st);
-   CHECK(runahead_copy_task_pending, "a task was not marked pending");
+   CHECK(runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT], "a task was not marked pending");
    st = runahead_copy_poll("/cores/a_libretro.so", "/tmpdir", NULL, &out, &lib);
    CHECK(st == RUNAHEAD_COPY_PENDING, "second poll before the task ran returned %d", (int)st);
    task_queue_check();                                     /* pass one: the destination is opened */
-   CHECK(runahead_copy_task_pending, "the task finished in the pass that only opens the copy");
+   CHECK(runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT], "the task finished in the pass that only opens the copy");
    CHECK(lib_loads == 0, "the library was opened before its copy existed");
    CHECK(dst_count == 1, "%u copies opened for one poll sequence", dst_count);
    CHECK(copy_steps == 0, "%u bytes-moving steps ran in the opening pass", copy_steps);
    run_copy_to_completion();                               /* the copy runs, the callback publishes */
-   CHECK(!runahead_copy_task_pending, "pending still set after the task ran");
+   CHECK(!runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT], "pending still set after the task ran");
    CHECK(dst_count == 1, "%u copies made for one poll sequence", dst_count);
    /* Every step is bounded: a 10MB source cannot be one 10MB call. */
    CHECK(copy_steps >= 3, "a %lldMB source was moved in %u step(s)",
@@ -652,7 +699,7 @@ static void t_generation_discard(void)
    CHECK(st == RUNAHEAD_COPY_PENDING, "poll returned %d", (int)st);
    runahead_copy_reset(true);          /* generation bumps; the in-flight result must be dropped */
    run_copy_to_completion();
-   CHECK(!runahead_copy_slot_done, "a stale result was published after a reset");
+   CHECK(!runahead_copy_slot_done[CORE_INSTANCE_SHADOW_SLOT], "a stale result was published after a reset");
    CHECK(deleted >= 1, "the stale temp file was not deleted");
    CHECK(string_is_equal(fs_log, "LCD"),
          "the stale copy went %s, not opened, closed, then deleted", fs_log);
@@ -675,7 +722,7 @@ static void t_stale_src(void)
    task_queue_init(false, NULL);
    runahead_copy_poll("/cores/a_libretro.so", "/tmpdir", NULL, &out, &lib);
    run_copy_to_completion();
-   CHECK(runahead_copy_slot_done, "core A's copy did not publish");
+   CHECK(runahead_copy_slot_done[CORE_INSTANCE_SHADOW_SLOT], "core A's copy did not publish");
    st = runahead_copy_poll("/cores/b_libretro.so", "/tmpdir", NULL, &out, &lib);
    CHECK(st == RUNAHEAD_COPY_PENDING, "polling core B returned %d, not PENDING", (int)st);
    CHECK(deleted >= 1, "core A's temp file was not deleted");
@@ -880,7 +927,7 @@ static void t_instance_load(void)
    CHECK(instance_files == 1 && string_is_equal(instance_path, "/cores/a_libretro.so"),
          "%u instance files taken, for %s", instance_files, instance_path);
    task_queue_check();
-   CHECK(!runahead_copy_task_pending, "the load took more than its one pass");
+   CHECK(!runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT], "the load took more than its one pass");
    st = runahead_copy_poll("/cores/a_libretro.so", "/tmpdir",
          (function_t)primary_run, &out, &lib);
    CHECK(st == RUNAHEAD_COPY_READY, "poll after the load returned %d", (int)st);
@@ -974,7 +1021,7 @@ static void t_instance_discard(void)
          (function_t)primary_run, &out, &lib);
    runahead_copy_reset(true);
    run_copy_to_completion();
-   CHECK(!runahead_copy_slot_done, "a stale instance was published");
+   CHECK(!runahead_copy_slot_done[CORE_INSTANCE_SHADOW_SLOT], "a stale instance was published");
    CHECK(lib_closes == 1 && deleted == 0, "%u closes, %u deletes", lib_closes, deleted);
    CHECK(instance_closes == 1, "%u file closes", instance_closes);
    copy_mode = CORE_LOAD_COPY_OFF;
@@ -1052,11 +1099,285 @@ static void t_check_unknown(void)
    copy_mode = CORE_LOAD_COPY_NONE;
    st = runahead_copy_poll("/cores/a_libretro.so", "/tmpdir", NULL, &out, &lib);
    CHECK(st == RUNAHEAD_COPY_UNAVAILABLE, "poll gave %d", (int)st);
-   CHECK(!runahead_copy_task_pending, "a copy task was pushed");
+   CHECK(!runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT], "a copy task was pushed");
    CHECK(dst_count == 0, "%u copies opened", dst_count);
    copy_mode = CORE_LOAD_COPY_OFF;
    task_queue_deinit();
 }
+#endif
+
+/* --- session consoles: a load per target slot ------------------------ */
+
+#ifdef RUNAHEAD_INSTANCE_LOAD
+#define TEST_PRIMARY_RUN ((function_t)primary_run)
+#else
+#define TEST_PRIMARY_RUN NULL
+#endif
+
+static bool consoles_pending(void)
+{
+   return runahead_copy_task_pending[2] || runahead_copy_task_pending[3]
+      || runahead_copy_task_pending[4];
+}
+
+static void run_consoles_to_completion(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 32 && consoles_pending(); pass++)
+      task_queue_check();
+}
+
+#ifdef __ELF__
+/* A minimal ELF32 image in host byte order: the null section, a string
+ * table, and a dynamic symbol table of the null symbol and one bound
+ * bind */
+static bool write_elf32(const char *path, unsigned bind)
+{
+   uint8_t img[52 + 3 * 40 + 2 * 16];
+   uint16_t v16;
+   uint32_t v32;
+   const uint16_t one = 1;
+   uint8_t *dynsym    = img + 52 + 2 * 40;
+   FILE *fp;
+   memset(img, 0, sizeof(img));
+   memcpy(img, "\177ELF", 4);
+   img[4] = 1;                                 /* 32-bit */
+   img[5] = *(const uint8_t*)&one ? 1 : 2;     /* host byte order */
+   img[6] = 1;
+   v32 = 52;           memcpy(img + 32, &v32, 4);     /* e_shoff */
+   v16 = 40;           memcpy(img + 46, &v16, 2);     /* e_shentsize */
+   v16 = 3;            memcpy(img + 48, &v16, 2);     /* e_shnum */
+   v32 = 3;            memcpy(img + 52 + 40 + 4, &v32, 4);  /* SHT_STRTAB */
+   v32 = 11;           memcpy(dynsym + 4, &v32, 4);   /* SHT_DYNSYM */
+   v32 = 52 + 3 * 40;  memcpy(dynsym + 16, &v32, 4);  /* sh_offset */
+   v32 = 2 * 16;       memcpy(dynsym + 20, &v32, 4);  /* sh_size */
+   v32 = 16;           memcpy(dynsym + 36, &v32, 4);  /* sh_entsize */
+   img[52 + 3 * 40 + 16 + 12] = (uint8_t)((bind << 4) | 1);  /* st_info */
+   if (!(fp = fopen(path, "wb")))
+      return false;
+   v32 = (uint32_t)fwrite(img, 1, sizeof(img), fp);
+   return fclose(fp) == 0 && v32 == sizeof(img);
+}
+
+/* Both classes: the harness's two built cores, and 32-bit images */
+static void t_elf_gnu_unique(void)
+{
+   static const char elf32[] = "elf32_unique_image.so";
+   printf("   elf_gnu_unique: a GNU-unique symbol found, none in a plain core\n");
+   file_opens = file_closes = 0;
+   CHECK(runahead_elf_gnu_unique("unique_core.so") == 1, "GNU unique: not found");
+   CHECK(runahead_elf_gnu_unique("plain_core.so") == 0, "GNU unique: found in a core without one");
+   CHECK(runahead_elf_gnu_unique("no_such_core.so") == -1, "a missing file was read");
+   CHECK(runahead_elf_gnu_unique("Makefile") == -1, "a text file was read as ELF");
+   CHECK(write_elf32(elf32, 10), "the 32-bit image was not written");
+   CHECK(runahead_elf_gnu_unique(elf32) == 1, "GNU unique: not found in a 32-bit image");
+   CHECK(write_elf32(elf32, 1), "the 32-bit image was not written");
+   CHECK(runahead_elf_gnu_unique(elf32) == 0, "GNU unique: found in a 32-bit image without one");
+   remove(elf32);
+   CHECK(file_opens == file_closes, "%u files opened, %u closed", file_opens, file_closes);
+}
+#endif
+
+/* Three consoles loading at once, one result each, the shadow's left
+ * alone: copies of their own, or instances of the core's own file */
+static void t_console_loads(bool instance)
+{
+   char *path[3];
+   dylib_t lib[3];
+   bool unique[3];
+   enum runahead_copy_status st[3];
+   unsigned i;
+   printf("   console_loads: slots 2, 3 and 4 at once, %s\n",
+         instance ? "instances of the core's own file" : "copies");
+   reset_fs();
+   task_queue_init(false, NULL);
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   reset_instance(instance ? 1 : 0, instance ? 1 : 0);
+#endif
+   for (i = 0; i < 3; i++)
+   {
+      path[i] = NULL;
+      lib[i]  = NULL;
+      st[i]   = runahead_console_load(2 + i, "plain_core.so", "/tmpdir",
+            TEST_PRIMARY_RUN, &path[i], &lib[i], &unique[i]);
+      CHECK(st[i] == RUNAHEAD_COPY_PENDING, "slot %u's first call gave %d", 2 + i, (int)st[i]);
+   }
+   CHECK(consoles_pending() && runahead_copy_task_pending[3]
+         && runahead_copy_task_pending[4], "not every console's task was pushed");
+   run_consoles_to_completion();
+   for (i = 0; i < 3; i++)
+      st[i] = runahead_console_load(2 + i, "plain_core.so", "/tmpdir",
+            TEST_PRIMARY_RUN, &path[i], &lib[i], &unique[i]);
+   CHECK(st[0] == RUNAHEAD_COPY_READY && st[1] == RUNAHEAD_COPY_READY
+         && st[2] == RUNAHEAD_COPY_READY, "console loads: not all three landed");
+   CHECK(lib[0] && lib[1] && lib[2], "a console's library was not handed over");
+   CHECK(!runahead_copy_slot_done[CORE_INSTANCE_SHADOW_SLOT]
+         && !runahead_copy_task_pending[CORE_INSTANCE_SHADOW_SLOT],
+         "a console's load touched the shadow's result");
+   if (!instance)
+   {
+      CHECK(path[0] && path[1] && path[2]
+            && strcmp(path[0], path[1]) && strcmp(path[1], path[2])
+            && strcmp(path[0], path[2]),
+            "console loads: two consoles share a copy");
+      CHECK(lib[0] != lib[1] && lib[1] != lib[2] && lib[0] != lib[2],
+            "two consoles share a library");
+      CHECK(dst_count == 3 && lib_loads == 3, "%u copies, %u opens for three consoles",
+            dst_count, lib_loads);
+   }
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   else
+   {
+      CHECK(!path[0] && !path[1] && !path[2], "an instance came with a path");
+      CHECK(instance_files == 3 && instance_loads == 3 && dst_count == 0,
+            "%u files, %u instance loads, %u copies", instance_files,
+            instance_loads, dst_count);
+   }
+#endif
+   for (i = 0; i < 3; i++)
+      free(path[i]);
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   reset_instance(0, 0);
+#endif
+   task_queue_deinit();
+}
+
+/* A console cancelled while it and two others load: the others land,
+ * it publishes nothing and leaves no file; a published result cancelled
+ * goes too */
+static void t_console_cancel(void)
+{
+   char *path[3];
+   dylib_t lib[3];
+   bool unique;
+   enum runahead_copy_status st;
+   unsigned i;
+   printf("   console_cancel: slot 3 cancelled while 2, 3 and 4 load\n");
+   reset_fs();
+   task_queue_init(false, NULL);
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   reset_instance(0, 0);
+#endif
+   for (i = 0; i < 3; i++)
+   {
+      path[i] = NULL;
+      lib[i]  = NULL;
+      runahead_console_load(2 + i, "plain_core.so", "/tmpdir",
+            TEST_PRIMARY_RUN, &path[i], &lib[i], &unique);
+   }
+   task_queue_check();                     /* pass one opens each copy */
+   CHECK(dst_count == 3, "%u copies opened for three consoles", dst_count);
+   runahead_console_load_cancel(3);
+   run_consoles_to_completion();
+   CHECK(!runahead_copy_slot_done[3], "a cancelled console published its result");
+   st = runahead_console_load(2, "plain_core.so", "/tmpdir",
+         TEST_PRIMARY_RUN, &path[0], &lib[0], &unique);
+   CHECK(st == RUNAHEAD_COPY_READY, "slot 2 did not land beside the cancel: %d", (int)st);
+   st = runahead_console_load(4, "plain_core.so", "/tmpdir",
+         TEST_PRIMARY_RUN, &path[2], &lib[2], &unique);
+   CHECK(st == RUNAHEAD_COPY_READY, "slot 4 did not land beside the cancel: %d", (int)st);
+   CHECK(deleted == 1 && lib_closes == 1 && strstr(fs_log, "CD"),
+         "the cancelled copy went %s (%u deletes)", fs_log, deleted);
+   CHECK(path[0] && path[2] && !string_is_equal(last_deleted, path[0])
+         && !string_is_equal(last_deleted, path[2]),
+         "a landed console's copy was deleted: %s", last_deleted);
+   /* published and never taken, then cancelled */
+   st = runahead_console_load(3, "plain_core.so", "/tmpdir",
+         TEST_PRIMARY_RUN, &path[1], &lib[1], &unique);
+   CHECK(st == RUNAHEAD_COPY_PENDING, "slot 3 after its cancel gave %d", (int)st);
+   run_consoles_to_completion();
+   CHECK(runahead_copy_slot_done[3], "slot 3's fresh load did not publish");
+   runahead_console_load_cancel(3);
+   CHECK(!runahead_copy_slot_done[3] && deleted == 2 && lib_closes == 2,
+         "a published result outlived its cancel (%u deletes, %u closes)",
+         deleted, lib_closes);
+   free(path[0]);
+   free(path[2]);
+   task_queue_deinit();
+}
+
+#ifdef __ELF__
+/* A console's core with a GNU-unique symbol is refused before its copy
+ * is opened; any other refusal is not that; the shadow's copy of that
+ * core is made */
+static void t_console_unique(void)
+{
+   char *out   = NULL;
+   dylib_t lib = NULL;
+   bool unique = false;
+   enum runahead_copy_status st;
+   printf("   console_unique: a console refused a core with a GNU-unique symbol\n");
+   reset_fs();
+   task_queue_init(false, NULL);
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   reset_instance(0, 0);
+#endif
+   runahead_console_load(2, "unique_core.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   run_consoles_to_completion();
+   st = runahead_console_load(2, "unique_core.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   CHECK(st == RUNAHEAD_COPY_UNAVAILABLE && unique,
+         "UNAVAILABLE and gnu_unique: slot 2 gave %d, gnu_unique %d", (int)st, (int)unique);
+   CHECK(dst_count == 0 && lib_loads == 0, "%u copies, %u opens of a refused core",
+         dst_count, lib_loads);
+
+   tmp_dir_private = false;
+   runahead_console_load(2, "plain_core.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   run_consoles_to_completion();
+   st = runahead_console_load(2, "plain_core.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   CHECK(st == RUNAHEAD_COPY_UNAVAILABLE && !unique,
+         "a refusal for another reason gave %d, gnu_unique %d", (int)st, (int)unique);
+   tmp_dir_private = true;
+
+   st = runahead_copy_poll("unique_core.so", "/tmpdir", TEST_PRIMARY_RUN, &out, &lib);
+   CHECK(st == RUNAHEAD_COPY_PENDING, "the shadow's first poll gave %d", (int)st);
+   run_copy_to_completion();
+   st = runahead_copy_poll("unique_core.so", "/tmpdir", TEST_PRIMARY_RUN, &out, &lib);
+   CHECK(st == RUNAHEAD_COPY_READY && out && lib,
+         "the shadow slot on unique_core.so gave %d, not READY as today", (int)st);
+   free(out);
+   task_queue_deinit();
+}
+
+#ifdef RUNAHEAD_INSTANCE_LOAD
+/* Android 6+: a console's forced load is refused on the core's own file
+ * before it is made, and no copy follows; the shadow's is made */
+static void t_console_unique_instance(void)
+{
+   char *out   = NULL;
+   dylib_t lib = NULL;
+   bool unique = false;
+   enum runahead_copy_status st;
+   printf("   console_unique_instance: the core's own file read before the forced load\n");
+   reset_fs();
+   task_queue_init(false, NULL);
+   reset_instance(1, 1);
+   instance_load_path = "unique_core.so";
+   runahead_console_load(2, "/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   run_consoles_to_completion();
+   st = runahead_console_load(2, "/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN,
+         &out, &lib, &unique);
+   CHECK(st == RUNAHEAD_COPY_UNAVAILABLE && unique,
+         "a forced load with a GNU-unique symbol gave %d, gnu_unique %d", (int)st, (int)unique);
+   CHECK(instance_loads == 0 && dst_count == 0, "%u forced loads, %u copies",
+         instance_loads, dst_count);
+   CHECK(instance_closes == instance_files, "%u files taken, %u closed",
+         instance_files, instance_closes);
+   runahead_copy_poll("/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN, &out, &lib);
+   run_copy_to_completion();
+   st = runahead_copy_poll("/cores/a_libretro.so", "/tmpdir", TEST_PRIMARY_RUN, &out, &lib);
+   CHECK(st == RUNAHEAD_COPY_READY && !out && instance_loads == 1,
+         "the shadow's forced load gave %d, %u loads", (int)st, instance_loads);
+   runahead_copy_reset(true);
+   instance_load_path = "/real/a_libretro.so";
+   reset_instance(0, 0);
+   task_queue_deinit();
+}
+#endif
 #endif
 
 int main(void)
@@ -1095,6 +1416,18 @@ int main(void)
    t_android_copy_resolved(CORE_LOAD_COPY_OFF);
    t_android_copy_resolved(CORE_LOAD_COPY_CHECK);
    t_android_copy_refused();
+#endif
+#ifdef __ELF__
+   t_elf_gnu_unique();
+   t_console_unique();
+#endif
+   t_console_loads(false);
+   t_console_cancel();
+#ifdef RUNAHEAD_INSTANCE_LOAD
+   t_console_loads(true);
+#ifdef __ELF__
+   t_console_unique_instance();
+#endif
 #endif
    reset_fs();
    if (failures)
