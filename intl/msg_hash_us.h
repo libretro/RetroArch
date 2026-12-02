@@ -7443,6 +7443,10 @@ MSG_HASH(
    "kept for the game's HDR"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_AFTER,
+   "%s - %s"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    "Output Bit Depth"
    )
