@@ -91,7 +91,7 @@ struct retro_audio_buffer_status_callback *core_instance_audio_buffer_status(
 
 #ifdef DEBUG
 /* Told the slot of each callback the core makes, as the instance it
- * belongs to. */
+ * belongs to; a session's re-pack is told as instance 0's. */
 typedef void (*core_instance_probe_t)(const char *body, const void *detail,
       const struct retro_core_t *given);
 void core_instance_set_probe(core_instance_probe_t probe);

@@ -13472,6 +13472,159 @@ static void lane_session_link(void)
 }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+#ifdef HARNESS_INSTANCE_LANE
+/* past the iteration lane's ten */
+#define LANE_SESSION_GEOMETRY_PHASE (INSTANCE_PHASE_SESSION_ITERATION + 10)
+
+/* The re-packs in the geometry lane's steps @first to @last; with the
+ * records full, never 0 or 1 */
+static unsigned lane_session_resizes(unsigned first, unsigned last)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   unsigned seen = 0;
+
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+      return (unsigned)-1;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && rec->phase >= LANE_SESSION_GEOMETRY_PHASE + (int)first
+            && rec->phase <= LANE_SESSION_GEOMETRY_PHASE + (int)last
+            && !strcmp(rec->body, "session_resize"))
+         seen++;
+   }
+   return seen;
+}
+#endif
+
+/* Step @step of the geometry lane, an iteration in a phase of its own,
+ * so that each re-pack is a record */
+static void lane_session_geometry_step(unsigned step)
+{
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase,
+         LANE_SESSION_GEOMETRY_PHASE + (int)step);
+#else
+   (void)step;
+#endif
+   runloop_iterate();
+   task_queue_check();
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#endif
+}
+#endif
+
+/* Three consoles of 320x240 pack two by two: a size within the cell
+ * keeps the frame, outgrowing it re-packs once, at the next poll. */
+static void lane_session_geometry(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session geometry: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st            = runloop_state_get_ptr();
+   video_driver_state_t *video_st         = video_state_get_ptr();
+   const struct retro_game_geometry *geom = &video_st->av_info.geometry;
+   unsigned *geom_w = (unsigned*)lane_session_sym(1, "harness_geom_w");
+   unsigned *geom_h = (unsigned*)lane_session_sym(1, "harness_geom_h");
+   unsigned *grow_w = (unsigned*)lane_session_sym(2, "harness_grow_w");
+   unsigned *grow_h = (unsigned*)lane_session_sym(2, "harness_grow_h");
+   unsigned had     = failures;
+   unsigned i;
+
+   if (!core_session_up() || !geom_w || !geom_h || !grow_w || !grow_h)
+   {
+      CHECK(0, "session geometry: the consoles are not up or a console's"
+            " harness globals not found");
+      return;
+   }
+   CHECK(   geom->base_width == 642 && geom->base_height == 482
+         && geom->max_width == 642 && geom->max_height == 482,
+         "session geometry: the driver was not sized for the session frame");
+   CHECK(runloop_st->consoles[0].av_info.geometry.max_width == 320,
+         "session geometry: console 0's own geometry was lost");
+
+   /* console 2 sets 200x150 through SET_GEOMETRY */
+   *geom_w = 200;
+   *geom_h = 150;
+   for (i = 0; i < 2; i++)
+      lane_session_geometry_step(i);
+   CHECK(runloop_st->consoles[1].av_info.geometry.base_width == 200,
+         "session geometry: console 2's SET_GEOMETRY was not kept");
+   CHECK(video_st->session_frame_dims == VIDEO_SCALE_PACK(642, 482),
+         "session geometry: a size within the cell re-packed");
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(lane_session_resizes(0, 1) == 0,
+         "session geometry: a size within the cell ran the re-pack");
+#endif
+
+   /* console 3 grows to 400x300 through SET_SYSTEM_AV_INFO */
+   *grow_w = 400;
+   *grow_h = 300;
+   for (i = 2; i < 4; i++)
+      lane_session_geometry_step(i);
+   CHECK(   video_st->session_frame_dims == VIDEO_SCALE_PACK(802, 602)
+         && video_st->session_origins[2] == VIDEO_POS_PACK(0, 302)
+         && geom->max_width == 802,
+         "session geometry: outgrowing the cell did not re-pack");
+
+   for (i = 4; i < 9; i++)
+      lane_session_geometry_step(i);
+   CHECK(video_st->session_frame_dims == VIDEO_SCALE_PACK(802, 602),
+         "session geometry: re-packed more than once");
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(lane_session_resizes(2, 8) == 1,
+         "session geometry: outgrowing the cell ran the re-pack other than"
+         " once");
+#else
+   printf("[skip] session geometry: the re-pack count needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session geometry: three 320x240 consoles in a 642x482"
+            " frame, 200x150 kept it, 400x300 re-packed it once to"
+            " 802x602\n");
+#endif
+}
+
+/* The guard run's console 1 reports a 400x300 max at load, past console
+ * 0's: its cell fits it from the first session iteration. */
+static void lane_session_geometry_load(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session geometry at load: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st            = runloop_state_get_ptr();
+   video_driver_state_t *video_st         = video_state_get_ptr();
+   const struct retro_game_geometry *geom = &video_st->av_info.geometry;
+   unsigned had                           = failures;
+   unsigned i;
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+      run_session_iterations(1);
+   if (!core_session_up())
+   {
+      CHECK(0, "session geometry at load: the consoles did not come up");
+      return;
+   }
+   CHECK(runloop_st->consoles[1].av_info.geometry.max_width == 400,
+         "session geometry at load: console 1's max was not its own");
+   CHECK(   video_st->session_frame_dims == VIDEO_SCALE_PACK(802, 602)
+         && video_st->session_origins[1] == VIDEO_POS_PACK(402, 0)
+         && geom->max_width == 802 && geom->max_height == 602,
+         "session geometry at load: a console larger than console 0 was"
+         " not packed before the first session iteration");
+   if (failures == had)
+      printf("[pass] session geometry at load: a 400x300 max on console 1"
+            " packed the frame to 802x602 before the first session"
+            " iteration\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 static bool lane_session_record_zero(const runloop_console_t *rec)
 {
    const unsigned char *p = (const unsigned char*)rec;
@@ -13907,7 +14060,7 @@ int main(int argc, char *argv[])
     * lanes alone; fail: a.bin b.bin fail.bin, which the core refuses;
     * early: a.bin b.bin, closed while console 1 loads; gpu: a.bin b.bin
     * from a core that draws with the GPU only; guard: a.bin b.bin a.bin,
-    * a link packet sent from another thread */
+    * b.bin's max past a.bin's, a link packet sent from another thread */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -13954,6 +14107,8 @@ int main(int argc, char *argv[])
          setenv("HARNESS_CORE_SRAM", "1", 1);
       if (session_gpu)
          setenv("HARNESS_CORE_HW_RENDER", "1", 1);
+      if (session_guard)
+         setenv("HARNESS_CORE_BIG", "1", 1);
 #endif
    }
 
@@ -14212,11 +14367,17 @@ int main(int argc, char *argv[])
          /* while pad 2's B is held */
          lane_session_threads();
          lane_session_link();
+         /* after the lanes that read the first cells: it re-packs */
+         lane_session_geometry();
          /* last: it closes the session */
          lane_session_close();
       }
       else if (session_guard)
+      {
+         /* first: it watches the consoles come up */
+         lane_session_geometry_load();
          lane_session_guard();
+      }
    }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);

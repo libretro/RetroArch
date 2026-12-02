@@ -56,6 +56,8 @@ static unsigned core_session_failed_console;
 static enum msg_hash_enums core_session_failed_msg;
 static unsigned core_session_ports_needed;
 static char core_session_core_name[256];
+/* a console's max outgrew the cell */
+static bool core_session_repack;
 /* By console, the main thread's calls into it under way, for the link */
 static retro_atomic_int_t core_session_inside_count[RUNLOOP_CONSOLES];
 
@@ -207,6 +209,7 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    if (rec->failed)
       return false;
    core->retro_get_system_av_info(&rec->av_info);
+   core_session_av_changed(k);
 
    core_set_default_callbacks(&rec->callbacks);
    rec->callbacks.frame_cb        = video_driver_frame_slot[slot];
@@ -626,6 +629,48 @@ void core_session_game_loaded(void)
 #endif
 }
 
+void core_session_av_changed(unsigned console)
+{
+#ifdef CORE_SESSION_STARTS
+   const struct retro_game_geometry *geom =
+      &runloop_state_get_ptr()->consoles[console].av_info.geometry;
+   unsigned cell = video_state_get_ptr()->session_cell_dims;
+
+   if (     geom->max_width  > VIDEO_SCALE_W(cell)
+         || geom->max_height > VIDEO_SCALE_H(cell))
+      core_session_repack = true;
+#else
+   (void)console;
+#endif
+}
+
+#ifdef CORE_SESSION_STARTS
+/* The cell takes the largest max; the driver reinits through
+ * SET_SYSTEM_AV_INFO's path, timing unchanged. */
+static void core_session_resize(runloop_state_t *runloop_st)
+{
+   struct retro_system_av_info info = video_state_get_ptr()->av_info;
+   unsigned w                       = 0;
+   unsigned h                       = 0;
+   unsigned k;
+
+   CORE_INSTANCE_PROBE("session_resize", NULL, CORE_INSTANCE_MAIN_SLOT);
+   core_session_repack = false;
+   for (k = 0; k < core_session_count; k++)
+   {
+      const struct retro_game_geometry *geom =
+         &runloop_st->consoles[k].av_info.geometry;
+      if (geom->max_width > w)
+         w = geom->max_width;
+      if (geom->max_height > h)
+         h = geom->max_height;
+   }
+   video_driver_session_size(core_session_count, VIDEO_SCALE_PACK(w, h));
+   video_driver_session_geometry(&info.geometry);
+   runloop_set_system_av_info(&info);
+}
+#endif
+
 bool core_session_poll(void)
 {
 #ifdef CORE_SESSION_STARTS
@@ -640,7 +685,12 @@ bool core_session_poll(void)
    {
       int guard = retro_atomic_load_acquire_int(&core_session_guard);
       if (!guard)
+      {
+         /* between the consoles' calls, never inside one */
+         if (core_session_repack)
+            core_session_resize(runloop_st);
          return true;
+      }
       core_session_keep_name();
       core_session_fail((unsigned)guard - 1, MSG_SESSION_LINK_THREAD);
       return false;
@@ -663,6 +713,9 @@ bool core_session_poll(void)
 
    if (!core_session_ports(runloop_st))
       return false;
+   /* a max past the cell, at load: packed before the first frame */
+   if (core_session_repack)
+      core_session_resize(runloop_st);
    core_session_is_up = true;
    video_driver_session_begin(core_session_count);
    audio_driver_session_begin(core_session_count);
@@ -733,6 +786,7 @@ void core_session_unload(void)
    core_session_failed    = false;
    core_session_closing   = false;
    core_session_is_up     = false;
+   core_session_repack    = false;
    *core_session_core_name = '\0';
 #endif
 }
@@ -794,10 +848,12 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
          rec->av_info.geometry.base_width   = geom->base_width;
          rec->av_info.geometry.base_height  = geom->base_height;
          rec->av_info.geometry.aspect_ratio = geom->aspect_ratio;
+         core_session_av_changed(console);
          return true;
       }
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO):
          rec->av_info = *(const struct retro_system_av_info*)data;
+         core_session_av_changed(console);
          return true;
       /* SET_HW_SHARED_CONTEXT is 44 too, with the experimental bit */
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS):
