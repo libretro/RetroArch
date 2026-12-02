@@ -11700,6 +11700,22 @@ static void instance_console_calls(unsigned k)
    /* the record as it was: unloaded */
    runloop_st->consoles[k].core.flags = 0;
 }
+
+static bool instance_saw(const char *body, const struct retro_core_t *given)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   while (n-- > 0)
+   {
+      struct instance_record *rec = &instance_records[n];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && rec->given == given
+            && !strcmp(rec->body, body))
+         return true;
+   }
+   return false;
+}
 #endif
 
 #ifdef HAVE_THREADS
@@ -12588,6 +12604,81 @@ static unsigned lane_session_netplay_toasts(msg_queue_t *queue)
 }
 #endif
 
+/* Consoles 1 and 2 come up on the iterations after console 0's game
+ * loads; nothing runs and rewind waits until all are up. */
+static void lane_session_lifecycle(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session lifecycle: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st  = runloop_state_get_ptr();
+   const unsigned *runs0        = (const unsigned*)dlsym(
+         runloop_st->lib_handle, "harness_runs");
+   unsigned runs0_before_up     = 0;
+   bool rewind_pending_until_up = true;
+   unsigned had                 = failures;
+   unsigned i;
+   void *lib1;
+   void *lib2;
+   const char *game_path1;
+   const char *game_path2;
+   const bool *save_dir_ok1;
+   const unsigned *max_users1;
+
+   if (!runs0)
+   {
+      CHECK(0, "session lifecycle: console 0's harness_runs not found");
+      return;
+   }
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runs0_before_up = *runs0;
+#ifdef HAVE_REWIND
+      if (!(runloop_st->rewind_st.flags
+               & STATE_MGR_REWIND_ST_FLAG_INIT_PENDING))
+         rewind_pending_until_up = false;
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session lifecycle: three consoles did not come up");
+   if (!core_session_up())
+      return;
+   CHECK(runs0_before_up == 0,
+         "session lifecycle: console 0 ran before every console was up");
+   CHECK(rewind_pending_until_up,
+         "session lifecycle: rewind was set up before every console was up");
+
+   lib1 = runloop_st->consoles[1].lib_handle;
+   lib2 = runloop_st->consoles[2].lib_handle;
+   CHECK(lib1 && lib2 && lib1 != lib2 && lib1 != runloop_st->lib_handle,
+         "session lifecycle: two consoles share a library");
+   if (!lib1 || !lib2)
+      return;
+   game_path1   = (const char*)dlsym(lib1, "harness_game_path");
+   game_path2   = (const char*)dlsym(lib2, "harness_game_path");
+   save_dir_ok1 = (const bool*)dlsym(lib1, "harness_save_dir_ok");
+   max_users1   = (const unsigned*)dlsym(lib1, "harness_max_users");
+   CHECK(   game_path1 && game_path2
+         && !strcmp(path_basename(game_path1), "b.bin")
+         && !strcmp(path_basename(game_path2), "a.bin"),
+         "session lifecycle: a console loaded another console's ROM");
+   CHECK(   save_dir_ok1 && max_users1
+         && !*save_dir_ok1 && *max_users1 == 1,
+         "session lifecycle: console 1's environment answered as console 0");
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(instance_saw("env", &runloop_st->consoles[2].core),
+         "session lifecycle: console 2's env calls were not its own");
+#else
+   printf("[skip] session lifecycle: the probe part needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session lifecycle: consoles 1 and 2 came up after %u"
+            " iterations, each its own library and ROM, console 0 held and"
+            " rewind waiting until then\n", i);
+#endif
+}
+
 /* The session run, --session a.bin b.bin a.bin: the ROMs are kept,
  * consoles 1 and 2 have their content lists, and a session refuses
  * another request, netplay, run-ahead and preemptive frames. */
@@ -12986,7 +13077,11 @@ int main(int argc, char *argv[])
       lane_core_instances();
    }
    else if (session_mode)
+   {
+      /* first: it watches the iterations before the consoles are up */
+      lane_session_lifecycle();
       lane_session_start();
+   }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);
    else

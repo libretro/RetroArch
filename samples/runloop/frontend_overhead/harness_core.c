@@ -34,8 +34,11 @@ static uint16_t frame[W * H];
 static int16_t  audio[AUDIO_FRAMES * 2];
 /* retro_run's count, read through dlsym in each console's image */
 unsigned harness_runs;
-/* HARNESS_CORE_SESSION: the path retro_load_game was given */
+/* HARNESS_CORE_SESSION: the path retro_load_game was given, and what
+ * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
 char harness_game_path[256];
+bool harness_save_dir_ok;
+unsigned harness_max_users;
 
 /* Logged first by each entry point in instance mode. */
 #define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
@@ -607,8 +610,12 @@ bool   retro_load_game(const struct retro_game_info *game)
    if (getenv("HARNESS_CORE_SESSION"))
    {
       const char *base;
+      const char *save_dir = NULL;
       if (!game || !game->path)
          return false;
+      harness_save_dir_ok = environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
+            &save_dir);
+      environ_cb(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &harness_max_users);
       strncpy(harness_game_path, game->path, sizeof(harness_game_path) - 1);
       base = game->path + strlen(game->path);
       while (base > game->path && base[-1] != '/' && base[-1] != '\\')

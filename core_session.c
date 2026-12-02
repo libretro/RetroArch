@@ -19,6 +19,9 @@
 #include <compat/strl.h>
 
 #include "core_session.h"
+#include "core.h"
+#include "paths.h"
+#include "audio/audio_driver.h"
 #include "gfx/video_driver.h"
 #ifdef HAVE_NETWORKING
 #include "network/netplay/netplay.h"
@@ -29,6 +32,9 @@
 static char core_session_roms[CORE_SESSION_MAX][PATH_MAX_LENGTH];
 static unsigned core_session_count;
 static bool core_session_hw_render;
+static bool core_session_landed[CORE_SESSION_MAX];
+static bool core_session_failed;
+static bool core_session_is_up;
 #endif
 
 bool core_session_request(const char *const *roms, unsigned count,
@@ -86,6 +92,158 @@ void core_session_refuse_hw_render(void)
 {
 #ifdef CORE_SESSION_STARTS
    core_session_hw_render = true;
+#endif
+}
+
+#ifdef CORE_SESSION_STARTS
+/* Asks for console k's library: false once it cannot come. */
+static bool core_session_load(runloop_state_t *runloop_st, unsigned k)
+{
+   runloop_console_t *rec = &runloop_st->consoles[k];
+   char *path             = NULL;
+   dylib_t lib            = NULL;
+
+   switch (runahead_console_load(CORE_INSTANCE_CONSOLE_SLOT(k),
+            path_get(RARCH_PATH_CORE),
+            config_get_ptr()->paths.directory_libretro,
+            (function_t)runloop_st->current_core.retro_run,
+            &path, &lib, NULL))
+   {
+      case RUNAHEAD_COPY_PENDING:
+         return true;
+      case RUNAHEAD_COPY_READY:
+         /* NULL for an instance of the core's own file */
+         rec->library_path      = path;
+         rec->lib_handle        = lib;
+         core_session_landed[k] = true;
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+/* On secondary_core_create's template, with console k's own
+ * environment, content and slot. */
+static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
+{
+   runloop_console_t *rec    = &runloop_st->consoles[k];
+   struct retro_core_t *core = &rec->core;
+   unsigned slot             = CORE_INSTANCE_CONSOLE_SLOT(k);
+   unsigned j;
+
+   if (rec->failed || !rec->content)
+      return false;
+   if (!runloop_init_libretro_symbols(CORE_TYPE_PLAIN, core,
+            rec->library_path ? rec->library_path
+            : path_get(RARCH_PATH_CORE)))
+      return false;
+   core->flags |= RETRO_CORE_FLAG_SYMBOLS_INITED;
+
+   /* another console's image would share its state */
+   if (core->retro_run == runloop_st->current_core.retro_run)
+      return false;
+   for (j = 1; j < core_session_count; j++)
+      if (     j != k
+            && (runloop_st->consoles[j].core.flags
+               & RETRO_CORE_FLAG_GAME_LOADED)
+            && runloop_st->consoles[j].core.retro_run == core->retro_run)
+         return false;
+
+   core->retro_set_environment(core_session_environment[k]);
+   core->retro_init();
+   core->flags |= RETRO_CORE_FLAG_INITED;
+   if (!core->retro_load_game(rec->content->game_info))
+      return false;
+   core->flags |= RETRO_CORE_FLAG_GAME_LOADED;
+   if (rec->failed)
+      return false;
+   core->retro_get_system_av_info(&rec->av_info);
+
+   core_set_default_callbacks(&rec->callbacks);
+   rec->callbacks.frame_cb        = video_driver_frame_slot[slot];
+   rec->callbacks.sample_cb       = audio_driver_sample_slot[slot];
+   rec->callbacks.sample_batch_cb = audio_driver_sample_batch_slot[slot];
+   rec->callbacks.poll_cb         = core_input_poll_console[k];
+   rec->callbacks.state_cb        = core_input_state_console[k];
+   core->retro_set_video_refresh(rec->callbacks.frame_cb);
+   core->retro_set_audio_sample(rec->callbacks.sample_cb);
+   core->retro_set_audio_sample_batch(rec->callbacks.sample_batch_cb);
+   core->retro_set_input_state(rec->callbacks.state_cb);
+   core->retro_set_input_poll(rec->callbacks.poll_cb);
+   core->poll_type                = runloop_st->current_core.poll_type;
+   return true;
+}
+#endif
+
+void core_session_game_loaded(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned k;
+
+   memset(core_session_landed, 0, sizeof(core_session_landed));
+   core_session_is_up  = false;
+   core_session_failed = core_session_hw_render;
+   for (k = 1; k < core_session_count && !core_session_failed; k++)
+      if (!core_session_load(runloop_st, k))
+         core_session_failed = true;
+#endif
+}
+
+bool core_session_poll(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool loading                = false;
+   unsigned k;
+
+   if (core_session_hw_render)
+      core_session_failed = true;
+   if (core_session_failed)
+      return false;
+   if (core_session_is_up)
+      return true;
+
+   for (k = 1; k < core_session_count; k++)
+   {
+      if (runloop_st->consoles[k].core.flags & RETRO_CORE_FLAG_GAME_LOADED)
+         continue;
+      if (!core_session_landed[k])
+      {
+         if (!core_session_load(runloop_st, k))
+         {
+            core_session_failed = true;
+            return false;
+         }
+         if (!core_session_landed[k])
+         {
+            loading = true;
+            continue;
+         }
+      }
+      if (!core_session_bring_up(runloop_st, k))
+      {
+         core_session_failed = true;
+         return false;
+      }
+   }
+   if (loading)
+      return false;
+
+   core_session_is_up = true;
+   return true;
+#else
+   return false;
+#endif
+}
+
+bool core_session_up(void)
+{
+#ifdef CORE_SESSION_STARTS
+   return core_session_is_up;
+#else
+   return false;
 #endif
 }
 

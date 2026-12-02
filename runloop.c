@@ -5711,7 +5711,7 @@ bool runloop_init_libretro_symbols(
          {
 #ifdef HAVE_DYNAMIC
 #ifdef HAVE_RUNAHEAD
-            if (!core_instance_parent(inst))
+            if (inst == &runloop_state.current_core)
 #endif
             {
                const char *path = path_get(RARCH_PATH_CORE);
@@ -9744,6 +9744,10 @@ static enum runloop_state_enum runloop_check_state(
          }
 
          if (runloop_st->rewind_st.flags & STATE_MGR_REWIND_ST_FLAG_INIT_PENDING)
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+            /* a session's buffer waits for every console */
+            if (!core_session_pending() || core_session_up())
+#endif
             runloop_rewind_init_pending(runloop_st);
 
 #ifdef HAVE_RUNAHEAD
@@ -11796,6 +11800,10 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
        * should be reset once core is deinitialised */
       input_state_get_ptr()->flags   |=  INP_FLAG_REMAPPING_CACHE_ACTIVE;
       runloop_st->current_core.flags |=  RETRO_CORE_FLAG_GAME_LOADED;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (core_session_pending() >= 2)
+         core_session_game_loaded();
+#endif
 
 #ifdef HAVE_GAME_AI
       /* load models */
@@ -12019,6 +12027,16 @@ bool core_run(void)
       video_driver_cached_frame();
       return false;
    }
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* Until every console is up, as in a content switch */
+   if (core_session_pending() && !core_session_poll())
+   {
+      input_driver_poll_between_frames(input_driver_poll);
+      video_driver_cached_frame();
+      return false;
+   }
+#endif
 
 #ifdef HAVE_PYROWAVE
    if (record_pyrowave_receiver_active())
