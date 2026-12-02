@@ -1256,7 +1256,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # A screen's own preset file: drivers that run one for a screen, that
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
-SCREEN_OWN_DRIVERS = ()
+SCREEN_OWN_DRIVERS = ('vulkan',)
 SCREEN_IMAGE_SHADER_DRIVERS = ()
 SCREEN_OWN_FILTER_DRIVERS = ()
 # HISTORY_PRESET in the languages of the drivers that take no slang
@@ -1290,7 +1290,8 @@ SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
 # driver's SCREENS_PRESETS preset, whose passes sample nearest, or
 # 'linear' through it sampling linear; 'opts' added to the core's
 # options; 'hard' and 'blended' runs as above; 'window' those runs on
-# the one screen window's shot, read on Xvfb in SDR only; 'direct' a
+# the one screen window's shot, read on Xvfb in SDR only, with 'points'
+# in place of SCREEN_WINDOW_POINTS where given; 'direct' a
 # regex for the driver's line saying a view was drawn straight from the
 # frame; 'until' as run_case() has it, which the logs must have; and
 # 'toggle' how many times to toggle the shader before the screenshot.
@@ -1744,9 +1745,18 @@ SCREEN_BOTTOM_MARKER = (812, 192)
 SCREEN_TOP_CHECKER_B = (380, 420, 480, BLACK, GREEN)
 SCREEN_BOTTOM_CHECKER_B = (1180, 1220, 480, BLACK, GREEN)
 SCREEN_A_FILE = 'video_screen%d_shader = "{screen_a}"\n'
+# screen_a loaded again after hide_back's Bottom came back, and settled
+SCREEN_OWN_RELOADED_RE = re.compile(
+    r'screen 1 shown again\n[\s\S]*Deferred: prepared [^\n]*screen_a'
+    r'[\s\S]*screen 1 settled')
+SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
+# A load of screen_a begun by the driver, and its first chain built
+SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
+SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
-# 'logged' how many "could not be loaded" lines the log must have.
+# 'logged' how many "could not be loaded" lines the log must have and
+# 'loads' how many loads of screen_a.
 # On SCREEN_OWN_DRIVERS:
 SCREEN_OWN_CASES = [
     # Top's own screen_a beside Bottom's main preset
@@ -1765,6 +1775,38 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'toggle': 1,
       'blended': [SCREEN_TOP_EDGE]}),
+    # Bottom's own screen_a, hidden a while and shown again: its chain
+    # goes while it is hidden and is built again for its return
+    ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'until': SCREEN_OWN_RELOADED_RE, 'loads': 2}),
+    # Blanked a while instead: its place stays, and its chain
+    ('screens-shader-own-blank', 'blank_back', [(400, 480, GREEN), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'until': SCREEN_GAP_SETTLED_RE, 'loads': 1}),
+    # Both on screen_a, Top's Display off: Bottom, alone, takes the one
+    # load, which Top, placed nowhere, never takes
+    ('screens-shader-own-shared-off', 'shown', [(800, 480, BLUE), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_display = "off"\n'
+                           + SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Bottom's own screen_a in its own window, kept through the sub-frame
+    # calls that leave the window's image as it was
+    ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl'),
+      'settings': dict(SCREEN_WINDOWS, video_shader_subframes='2'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # A file the driver's create refuses: Bottom drawn as None
+    ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
 ]
 # On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_DRIVERS:
 # Bottom's file drawn as None beside Top's main preset, never through
@@ -4235,12 +4277,13 @@ def screen_own_paths(driver):
     """The paths SCREEN_OWN cases name: {main}, the driver's
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
-    there."""
+    there, and {screen_alias}, whose passes share an alias."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
+            'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'missing': os.path.join(HERE, 'missing' + ext)}
 
 
@@ -4251,6 +4294,7 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     name, mode, points, extra = case
     extra = dict(extra)
     logged = extra.pop('logged', None)
+    loads = extra.pop('loads', None)
     paths = screen_own_paths(driver)
     named = {k: winpath(v) for k, v in paths.items()}
     if extra.get('preset') not in (True, 'linear', None):
@@ -4268,6 +4312,11 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     if logged is not None and found != logged:
         errors.append('%d lines /%s/, want %d'
                       % (found, SCREEN_PRESET_FAILED_RE.pattern, logged))
+    found = len(SCREEN_A_LOAD_RE.findall(
+        log_text(case_dir(root, driver, name))))
+    if loads is not None and found != loads:
+        errors.append('%d lines /%s/, want %d'
+                      % (found, SCREEN_A_LOAD_RE.pattern, loads))
     return errors
 
 
@@ -4281,7 +4330,7 @@ def window_run_errors(d, runs):
                 % (len(shots), os.path.join(d, 'xwininfo.txt'))]
     w, h, bpp, rows = read_png(os.path.join(d, shots[0]))
     errors = ['(%d,%d) got %s want %s' % (x, y, got, want)
-              for x, y, want in SCREEN_WINDOW_POINTS
+              for x, y, want in runs.get('points', SCREEN_WINDOW_POINTS)
               for got in [tuple(rows[y][x * bpp:x * bpp + 3])]
               if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
     errors += run_errors(rows, bpp, runs.get('hard', ()), False)
@@ -4844,7 +4893,9 @@ def driver_jobs(retroarch, root, driver):
              + (SCREEN_OWN_FILTER_CASES
                 if driver in SCREEN_OWN_FILTER_DRIVERS else [])
              if wanted(c[0]) and not (driver in SCREEN_OWN_DRIVERS
-                                      and c[0] in SCREEN_UNRUN_CASES)]
+                                      and c[0] in SCREEN_UNRUN_CASES)
+             and driver in c[3].get('drivers', (driver,))
+             and (XVFB and not WINE or 'window' not in c[3])]
     jobs += [lambda c=c: screen_own(c, True)
              for c in (SCREEN_IMAGE_SHADER_CASES
                        if driver in SCREEN_IMAGE_SHADER_DRIVERS else [])

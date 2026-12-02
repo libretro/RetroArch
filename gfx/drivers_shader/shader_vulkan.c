@@ -777,6 +777,8 @@ struct CommonResources
    slang_texture_semantic_name_map texture_semantic_map;
    slang_texture_semantic_name_map texture_semantic_uniform_map;
    struct video_shader *shader_preset;
+   /* shader_preset is lent: read only, never freed here */
+   bool preset_lent;
 
    VkDevice device;
 
@@ -1089,7 +1091,8 @@ static void slang_chain_free(struct vulkan_filter_chain *chain);
 static INLINE void slang_chain_set_shader_preset(
       struct vulkan_filter_chain *chain, struct video_shader *shader)
 {
-   free(chain->common.shader_preset);
+   if (!chain->common.preset_lent)
+      free(chain->common.shader_preset);
    chain->common.shader_preset = shader;
 }
 static INLINE struct video_shader *slang_chain_get_shader_preset(
@@ -2828,7 +2831,8 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
       const glslang_parameter *meta_param = &output.meta.parameters[j];
       struct video_shader_parameter *itr;
 
-      if (shader->num_parameters >= GFX_MAX_PARAMETERS)
+      if (     shader->num_parameters >= GFX_MAX_PARAMETERS
+            && !chain->common.preset_lent)
       {
          RARCH_ERR("[Vulkan] Exceeded maximum number of parameters (%u).\n",
                GFX_MAX_PARAMETERS);
@@ -2856,11 +2860,13 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
 
       if (itr)
       {
-         if (   strcmp(meta_param->desc, itr->desc)
-             || meta_param->initial != itr->initial
-             || meta_param->minimum != itr->minimum
-             || meta_param->maximum != itr->maximum
-             || meta_param->step    != itr->step)
+         /* a lent list was parsed from the sources: it stands */
+         if (   !chain->common.preset_lent
+             && (   strcmp(meta_param->desc, itr->desc)
+                 || meta_param->initial != itr->initial
+                 || meta_param->minimum != itr->minimum
+                 || meta_param->maximum != itr->maximum
+                 || meta_param->step    != itr->step))
          {
             RARCH_ERR("[Vulkan] Duplicate parameters found for \"%s\","
                   " but arguments do not match.\n", itr->id);
@@ -2869,6 +2875,13 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
          }
          slang_chain_add_parameter(chain, pass_idx,
                (unsigned)(itr - shader->parameters), meta_param->id);
+      }
+      else if (chain->common.preset_lent)
+      {
+         RARCH_ERR("[Vulkan] Parameter \"%s\" is not in the preset.\n",
+               meta_param->id);
+         glslang_output_free(&output);
+         return false;
       }
       else
       {
@@ -4063,7 +4076,8 @@ static void common_resources_free(CommonResources *common)
    free(common->original_history);
    free(common->fb_feedback);
    free(common->pass_outputs);
-   free(common->shader_preset);
+   if (!common->preset_lent)
+      free(common->shader_preset);
 }
 
 static void slang_pass_allocate_buffers(struct slang_pass *pass)
@@ -5869,9 +5883,10 @@ error:
 
 /* ---- Deferred (per-frame) Vulkan filter chain construction ---- */
 
-vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
+/* The chain owns @shader, or with @lent only reads it */
+static vulkan_filter_chain_t *slang_chain_create_deferred(
       const struct vulkan_filter_chain_create_info *info,
-      const char *path,
+      struct video_shader *shader, bool lent,
       glslang_filter_chain_filter filter,
       unsigned *out_num_passes)
 {
@@ -5880,17 +5895,6 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
    struct glslang_last_pass last_pass;
    struct vulkan_filter_chain_create_info tmpinfo;
    vulkan_filter_chain *chain = NULL;
-   struct video_shader *shader = (struct video_shader*)
-      calloc(1, sizeof(*shader));
-
-   if (!shader)
-      return NULL;
-
-   if (!video_shader_load_preset_into_shader(path, shader))
-   {
-      free(shader);
-      return NULL;
-   }
 
    glslang_last_pass_init(shader, NULL, &last_pass);
    last_pass_is_fbo = last_pass.needs_target || last_pass.inspect_feedback;
@@ -5900,21 +5904,31 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
    chain = slang_chain_new(&tmpinfo);
    if (!chain)
    {
-      free(shader);
+      if (!lent)
+         free(shader);
       return NULL;
    }
+   chain->common.preset_lent = lent;
    slang_common_set_sim_source_dims(&chain->common, shader);
 
    if (shader->luts && !vulkan_filter_chain_load_luts(info, chain, shader))
    {
-      slang_chain_free(chain);
-      free(shader);
+      /* a lent one has submitted nothing to wait for */
+      if (lent)
+         vulkan_filter_chain_free_retired(chain);
+      else
+      {
+         slang_chain_free(chain);
+         free(shader);
+      }
       return NULL;
    }
 
    chain->last_pass = last_pass;
 
-   shader->num_parameters = 0;
+   /* Refilled by the passes' reflection; a lent list is matched */
+   if (!lent)
+      shader->num_parameters = 0;
 
    /* Set pass names from preset aliases only */
    for (i = 0; i < shader->passes; i++)
@@ -5954,12 +5968,14 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
    }
 
    slang_chain_set_shader_preset(chain, shader);
-   shader = NULL; /* owned by the chain now */
 
    if (!slang_chain_init_alias_early(chain))
    {
       RARCH_ERR("[Vulkan] Deferred: failed to initialize alias map.\n");
-      slang_chain_free(chain);
+      if (lent)
+         vulkan_filter_chain_free_retired(chain);
+      else
+         slang_chain_free(chain);
       return NULL;
    }
 
@@ -5967,6 +5983,37 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
       *out_num_passes = tmpinfo.num_passes;
 
    return chain;
+}
+
+vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
+      const struct vulkan_filter_chain_create_info *info,
+      const char *path,
+      glslang_filter_chain_filter filter,
+      unsigned *out_num_passes)
+{
+   struct video_shader *shader = (struct video_shader*)
+      calloc(1, sizeof(*shader));
+
+   if (!shader)
+      return NULL;
+
+   if (!video_shader_load_preset_into_shader(path, shader))
+   {
+      free(shader);
+      return NULL;
+   }
+   return slang_chain_create_deferred(info, shader, false, filter,
+         out_num_passes);
+}
+
+vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
+      const struct vulkan_filter_chain_create_info *info,
+      const struct video_shader *lent,
+      glslang_filter_chain_filter filter,
+      unsigned *out_num_passes)
+{
+   return slang_chain_create_deferred(info, (struct video_shader*)lent,
+         true, filter, out_num_passes);
 }
 
 bool vulkan_filter_chain_prepare_pass(
