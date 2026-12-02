@@ -147,6 +147,7 @@ struct vulkan_views_draw_ctx
 
 /* libretro.h's */
 #define RETRO_VIDEO_VIEWS_MAX 8
+#define RETRO_VIDEO_SCREENS_MAX 8
 
 /* gfx/video_views.h's */
 #define VIDEO_VIEWS_MAX_PLACEMENTS (RETRO_VIDEO_VIEWS_MAX * 2)
@@ -195,11 +196,14 @@ typedef struct video_views_target
    bool made;
 } video_views_target_t;
 
-/* Which views pick_chains gave stock chains, bit i view i */
+/* What pick_chains gave: bit i view i, bit s screen s */
 typedef struct video_views_picks
 {
    unsigned stocked;   /* views given stock[i] */
-   unsigned nearest;   /* views drawn stock whose screen samples nearest */
+   unsigned nearest;   /* views drawn stock or own whose screen samples nearest */
+   unsigned wanted;    /* views whose own chain the driver still has to build */
+   unsigned images_wanted;                    /* image screens likewise */
+   void *image[RETRO_VIDEO_SCREENS_MAX];      /* each image screen's chain; NULL: the stock quad */
 } video_views_picks_t;
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;

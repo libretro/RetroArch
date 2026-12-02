@@ -2311,6 +2311,7 @@ typedef struct fake_target
 typedef struct fake_drv
 {
    int stock_made, stock_fail, synced;
+   int synced_other;   /* synced chains that are no preset's */
    int made, retired, retire_refuses, make_fails;
    int chains_retired, chain_refuses, last_nearest;
 } fake_drv_t;
@@ -2335,7 +2336,10 @@ static struct
    unsigned alpha;
 } draws[MAX_DRAWS];
 static int num_draws;
+/* Presets' first, then stock */
 static fake_chain_t chain_objs[RETRO_VIDEO_VIEWS_MAX * 2];
+static fake_chain_t own_objs[RETRO_VIDEO_VIEWS_MAX];
+static fake_chain_t image_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static void *fake_stock(fake_drv_t *d, bool nearest)
 {
@@ -2348,8 +2352,12 @@ static void *fake_stock(fake_drv_t *d, bool nearest)
 
 static void fake_sync(fake_drv_t *d, fake_chain_t *c)
 {
-   (void)c;
+   int i;
    d->synced++;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (c == &chain_objs[i])
+         return;
+   d->synced_other++;
 }
 
 static void fake_direct(fake_drv_t *d, const fake_ctx_t *x, unsigned view,
@@ -2428,7 +2436,7 @@ static const video_views_map_t *fake_image_map(fake_drv_t *d,
 
 static void fake_image(fake_drv_t *d, const fake_ctx_t *x, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest)
+      bool nearest, fake_chain_t *chain)
 {
    (void)d;
    if (x != &fake_ctx)
@@ -2437,7 +2445,7 @@ static void fake_image(fake_drv_t *d, const fake_ctx_t *x, unsigned screen,
       return;
    draws[num_draws].kind    = 'I';
    draws[num_draws].view    = (int)screen;
-   draws[num_draws].chain   = NULL;
+   draws[num_draws].chain   = chain;
    draws[num_draws].dst     = *dst;
    draws[num_draws].cut     = *cut;
    draws[num_draws].nearest = nearest ? 1 : 0;
@@ -2497,7 +2505,8 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_ALPHA(drv, x, a)             fake_alpha(drv, x, a)
 #define VV_FILL(drv, x, cut, a)         fake_fill(drv, x, cut, a)
 #define VV_IMAGE_MAP(drv, x)            fake_image_map(drv, x)
-#define VV_IMAGE(drv, x, s, dst, cut, n) fake_image(drv, x, s, dst, cut, n)
+#define VV_IMAGE(drv, x, s, dst, cut, n, c) \
+      fake_image(drv, x, s, dst, cut, n, c)
 #define VV_TARGET                       fake_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
@@ -2622,9 +2631,28 @@ static void t_three_set(video_views_map_t *map, video_views_layout_t *l,
    set->preset[2] = &chain_objs[2];
 }
 
+/* Screen @s takes the file in @slot at @gen. */
+static void t_own(video_views_map_t *map, unsigned s, unsigned slot, int gen)
+{
+   map->own           |= 1u << s;
+   map->own_slot      &= ~(0xfu << (s * 4));
+   map->own_slot      |= slot << (s * 4);
+   map->own_gen[slot]  = gen;
+}
+
+/* View @i's own chain @c, as built from @slot at @gen. */
+static void t_own_built(video_views_chains_t *set, unsigned i,
+      fake_chain_t *c, unsigned slot, int gen)
+{
+   set->own[i]      = c;
+   set->own_slot[i] = (uint8_t)slot;
+   set->own_gen[i]  = gen;
+}
+
 /* Each view takes its screen's choice: None drawn stock in its Filter,
- * Same as Game through the preset without it. With the game drawn
- * stock every view is, each in its own Filter. */
+ * Same as Game through the preset without it, a file through its own
+ * chain. With the game drawn stock every Same as Game view is too,
+ * each in its own Filter. */
 static void test_pick_chains_per_view(void)
 {
    video_views_map_t map;
@@ -2664,6 +2692,57 @@ static void test_pick_chains_per_view(void)
          && chains[2] == &chain_objs[2]);
    CHECK(picks.stocked == 0x2 && picks.nearest == 0x2);
    CHECK(d.stock_made == 3 && !d.chains_retired && set.drew_preset == 0x5);
+
+   /* Screen 2's file, built for its slot and generation: its own chain
+    * in its Filter, never synced */
+   t_own(&map, 2, 3, 7);
+   t_own_built(&set, 2, &own_objs[2], 3, 7);
+   set.own_nearest = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &chain_objs[0] && chains[1] == none
+         && chains[2] == &own_objs[2]);
+   CHECK(picks.stocked == 0x2 && picks.nearest == 0x6 && !picks.wanted);
+   CHECK(set.drew_preset == 0x1 && set.drew_own == 0x4);
+   CHECK(d.synced == 5 && !d.synced_other && d.stock_made == 3);
+   /* Kept while no main preset is loaded */
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] && chains[0] == set.stock[0] && chains[1] == none
+         && chains[2] == &own_objs[2]);
+   CHECK(picks.stocked == 0x3 && picks.nearest == 0x7 && !picks.wanted);
+   CHECK(!set.drew_preset && set.drew_own == 0x4);
+   /* Shaders off: the frame fill names it unshaded */
+   map.own      = 0;
+   map.unshaded = 0x6;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && picks.stocked == 0x6);
+   CHECK(!set.drew_own && !picks.wanted);
+
+   /* A stereo screen's two views take its file: a chain each */
+   layout_3ds(&map, &l, 1600, 960, VIDEO_STEREO_MODE_SBS_FULL);
+   memset(&set, 0, sizeof(set));
+   memset(&d, 0, sizeof(d));
+   set.count     = 3;
+   set.preset[0] = &chain_objs[0];
+   set.preset[1] = &chain_objs[1];
+   set.preset[2] = &chain_objs[2];
+   t_own(&map, 0, 2, 5);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.wanted == 0x3 && picks.stocked == 0x3);
+   CHECK(chains[2] == &chain_objs[2] && set.drew_preset == 0x4);
+   t_own_built(&set, 0, &own_objs[0], 2, 5);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &own_objs[0] && chains[1] == set.stock[1]);
+   CHECK(picks.wanted == 0x2 && picks.stocked == 0x2);
+   t_own_built(&set, 1, &own_objs[1], 2, 5);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &own_objs[0] && chains[1] == &own_objs[1]);
+   CHECK(!picks.wanted && !picks.stocked && set.drew_own == 0x3);
 }
 
 /* A preset that could not be made stops only the views that draw it;
@@ -2846,6 +2925,350 @@ static void test_pick_chains_plain(void)
    CHECK(plain_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
             rects, &picks));
    CHECK(d.stock_made == 3 && !d.chains_retired);
+
+   /* Guard, unchanged: a screen's file is not looked at either */
+   t_own(&map, 2, 3, 7);
+   t_own_built(&set, 2, &own_objs[2], 3, 7);
+   CHECK(plain_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &chain_objs[0] && chains[1] == &chain_objs[1]
+         && chains[2] == &chain_objs[2]);
+   CHECK(!picks.stocked && !picks.wanted && !picks.images_wanted);
+   CHECK(set.drew_preset == 0x7 && !set.drew_own && d.synced == 6);
+   CHECK(plain_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && picks.stocked == 0x7);
+   CHECK(!picks.wanted && !set.drew_own);
+}
+
+/* An own chain not built for the map's slot and generation is wanted.
+ * Until it is, the view draws what it drew the frame before: its old
+ * own chain, the preset, or stock. */
+static void test_pick_chains_own_pending(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+   int synced;
+
+   t_three_set(&map, &l, &set, &d);
+   t_own(&map, 2, 3, 7);
+   t_own_built(&set, 2, &own_objs[2], 3, 6);
+   set.drew_own = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[2] && picks.wanted == 0x4);
+   CHECK(set.drew_own == 0x4 && set.drew_preset == 0x3 && !picks.stocked);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[2] && picks.wanted == 0x4 && !d.stock_made);
+   /* Another slot's likewise */
+   t_own_built(&set, 2, &own_objs[2], 4, 7);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[2] && picks.wanted == 0x4);
+   /* Built */
+   t_own_built(&set, 2, &own_objs[3], 3, 7);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[3] && !picks.wanted && set.drew_own == 0x4);
+
+   /* It drew no own chain the frame before: stock */
+   t_own_built(&set, 2, &own_objs[2], 3, 6);
+   set.drew_own = 0;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && picks.wanted == 0x4);
+   CHECK(picks.stocked == 0x4 && !set.drew_own && set.drew_preset == 0x3);
+
+   /* It drew the preset: the preset, synced, frame after frame, and
+    * never in its Filter */
+   set.drew_preset = 0x7;
+   map.nearest     = 0x4;
+   synced          = d.synced;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &chain_objs[2] && picks.wanted == 0x4);
+   CHECK(set.drew_preset == 0x7 && !picks.stocked && !picks.nearest);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &chain_objs[2] && set.drew_preset == 0x7);
+   CHECK(d.synced == synced + 6 && !d.synced_other && !set.drew_own);
+   /* Then its own, and the preset's turn is over */
+   t_own_built(&set, 2, &own_objs[3], 3, 7);
+   set.own_nearest = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[3] && !picks.wanted);
+   CHECK(set.drew_preset == 0x3 && set.drew_own == 0x4);
+   CHECK(picks.nearest == 0x4);
+
+   /* The preset gone under a pending view: stock, never false */
+   t_own_built(&set, 2, &own_objs[2], 3, 6);
+   set.drew_own    = 0;
+   set.drew_preset = 0x7;
+   set.preset[2]   = NULL;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && set.drew_preset == 0x3);
+   /* No main preset: stock for a pending view that drew it */
+   set.preset[2]   = &chain_objs[2];
+   set.drew_preset = 0x7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && !set.drew_preset);
+   CHECK(picks.wanted == 0x4 && picks.stocked == 0x7);
+}
+
+/* A failed own chain draws stock: not the game's preset, not its old
+ * chain, not whole. */
+static void test_pick_chains_own_failed(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   t_three_set(&map, &l, &set, &d);
+   t_own(&map, 2, 3, 7);
+   t_own_built(&set, 2, &own_objs[2], 3, 6);
+   set.own_failed  = 0x4;
+   set.drew_own    = 0x4;
+   set.drew_preset = 0x7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] && chains[2] == set.stock[2] && picks.stocked == 0x4);
+   CHECK(picks.wanted == 0x4 && !set.drew_own && set.drew_preset == 0x3);
+   CHECK(d.synced == 2 && !d.synced_other);
+
+   /* A failed preset stops nothing while only own and None views are
+    * drawn */
+   memset(set.preset, 0, sizeof(set.preset));
+   set.preset_failed = true;
+   set.drew_preset   = 0x7;
+   map.unshaded      = 0x3;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.stocked == 0x7 && !set.drew_preset);
+   set.own_failed  = 0;
+   set.drew_preset = 0x7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.stocked == 0x7 && picks.wanted == 0x4 && !set.drew_preset);
+   t_own_built(&set, 2, &own_objs[2], 3, 7);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[2] && picks.stocked == 0x3
+         && !set.drew_preset);
+}
+
+/* One file on two screens with different Filters: a chain each, built
+ * with its screen's. A Filter flipped wants that screen's chain again
+ * and leaves the other's. Where the sampler is picked per draw nothing
+ * is wanted. */
+static void test_pick_chains_own_filter(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   t_three_set(&map, &l, &set, &d);
+   t_own(&map, 0, 3, 7);
+   t_own(&map, 1, 3, 7);
+   map.nearest = 0x1;
+   t_own_built(&set, 0, &own_objs[0], 3, 7);
+   t_own_built(&set, 1, &own_objs[1], 3, 7);
+   set.own_nearest = 0x1;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &own_objs[0] && chains[1] == &own_objs[1]);
+   CHECK(!picks.wanted && picks.nearest == 0x1 && set.drew_own == 0x3);
+
+   map.nearest ^= 0x2;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &own_objs[0] && chains[1] == &own_objs[1]);
+   CHECK(picks.wanted == 0x2 && picks.nearest == 0x3);
+   CHECK(!d.chains_retired && !d.stock_made && !picks.stocked);
+   t_own_built(&set, 1, &own_objs[4], 3, 7);
+   set.own_nearest = 0x3;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &own_objs[0] && chains[1] == &own_objs[4]);
+   CHECK(!picks.wanted);
+
+   set.own_nearest = 0;
+   CHECK(atdraw_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[0] == &own_objs[0] && chains[1] == &own_objs[4]);
+   CHECK(!picks.wanted && picks.nearest == 0x3);
+}
+
+/* An image screen's chain by its screen's choice: None the stock quad,
+ * Same as Game the chain built from the main preset, a file the chain
+ * built from its slot and generation in its Filter. Not built: the
+ * stock quad, and wanted. */
+static void test_pick_chains_images(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   map_dsi_inset(&map);
+   map.image_tex[2] = 77;
+   fake_map         = &map;
+   t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
+   memset(&set, 0, sizeof(set));
+   memset(&d, 0, sizeof(d));
+   set.count     = 2;
+   set.preset[0] = &chain_objs[0];
+   set.preset[1] = &chain_objs[1];
+   CHECK(map.image == 0x4);
+
+   /* Same as Game */
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   set.image[2] = &image_objs[2];
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && !picks.images_wanted);
+   CHECK(!picks.image[0] && !picks.image[1] && !picks.wanted);
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, &picks, 0,
+         false);
+   CHECK(t_calls_are("PI") && draws[1].view == 2
+         && draws[1].chain == &image_objs[2]);
+   /* Its Filter is not applied */
+   map.nearest = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && !picks.images_wanted);
+   map.nearest = 0;
+   /* No main preset */
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && !picks.images_wanted);
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, &l, chains, true, full, &picks, 0,
+         false);
+   CHECK(t_calls_are("PI") && !draws[1].chain);
+
+   /* None */
+   map.unshaded = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && !picks.images_wanted);
+
+   /* A file: the main preset's chain is not its own */
+   map.unshaded = 0;
+   t_own(&map, 2, 3, 7);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   set.image_slot[2] = 3;
+   set.image_gen[2]  = 7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && !picks.images_wanted);
+   /* Kept with no main preset */
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, true, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && !picks.images_wanted);
+   /* Its Filter flipped */
+   map.nearest = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   CHECK(atdraw_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && !picks.images_wanted);
+   set.image_nearest = 0x4;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && !picks.images_wanted);
+   /* The next generation, and another slot */
+   map.own_gen[3] = 8;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   t_own(&map, 2, 4, 7);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   /* Same as Game again: the file's chain is not the main preset's */
+   map.own = 0;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   CHECK(d.synced_other == 0);
+   fake_map = NULL;
+   CHECK(!bad_ctx);
+}
+
+/* The live preset's parameters go into preset chains only: an own
+ * chain, new or kept, and an image screen's keep their file's. */
+static void test_sync_params_preset_only(void)
+{
+   video_views_map_t map;
+   video_views_layout_t l;
+   video_views_chains_t set;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned full = VIDEO_SCALE_PACK(1600, 960);
+
+   t_three_set(&map, &l, &set, &d);
+   map.unshaded = 0x2;
+   t_own(&map, 2, 3, 7);
+   t_own_built(&set, 2, &own_objs[2], 3, 7);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[2] && d.synced == 1 && !d.synced_other);
+   map.own_gen[3] = 8;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(chains[2] == &own_objs[2] && d.synced == 2 && !d.synced_other);
+
+   map_dsi_inset(&map);
+   t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
+   memset(&set, 0, sizeof(set));
+   memset(&d, 0, sizeof(d));
+   set.count     = 2;
+   set.preset[0] = &chain_objs[0];
+   set.preset[1] = &chain_objs[1];
+   set.image[2]  = &image_objs[2];
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && d.synced == 1
+         && !d.synced_other);
+   t_own(&map, 2, 3, 7);
+   set.image_slot[2] = 3;
+   set.image_gen[2]  = 7;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(picks.image[2] == &image_objs[2] && d.synced == 2
+         && !d.synced_other);
 }
 
 static void test_draw_placements(void)
@@ -6137,6 +6560,11 @@ int main(void)
    test_pick_chains_stereo();
    test_pick_chains_stock_filter();
    test_pick_chains_plain();
+   test_pick_chains_own_pending();
+   test_pick_chains_own_failed();
+   test_pick_chains_own_filter();
+   test_pick_chains_images();
+   test_sync_params_preset_only();
    test_draw_placements();
    test_draw_placements_direct_mask();
    test_draw_placements_blank();
