@@ -1387,6 +1387,7 @@ static bool companion_core_shader_changed(struct video_shader *s)
  * ids are copied, the resolve rewrites them in place. */
 static void companion_core_shader_reresolve(struct video_shader *s)
 {
+#ifdef COMPANION_HAVE_SHADERS
    struct companion_param_kept { char id[64]; float value; } *kept = NULL;
    unsigned i, j, n = s->num_parameters;
    if (n && (kept = (struct companion_param_kept*)malloc(n * sizeof(*kept))))
@@ -1404,6 +1405,11 @@ static void companion_core_shader_reresolve(struct video_shader *s)
             break;
          }
    free(kept);
+#else
+   /* video_shader_parse.c is a shader stack's; without one there is
+    * no shader to come here with */
+   (void)s;
+#endif
 }
 
 bool companion_core_shader_pass_set(companion_core_t *core, size_t i,
