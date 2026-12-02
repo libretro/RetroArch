@@ -9865,7 +9865,8 @@ static enum runloop_state_enum runloop_check_state(
          check = true;
          state_slot++;
          /* Wrap-around to 0 */
-         if (state_slot > 999)
+         /* Slot count starts from 0 therefore slot size must be -1 */
+         if (state_slot > (int)settings->uints.savestate_slot_size - 1)
             state_slot = 0;
       }
       else if (slot_decrease && !old_slot_decrease)
@@ -9884,7 +9885,7 @@ static enum runloop_state_enum runloop_check_state(
 
          configuration_set_int(settings, settings->ints.state_slot, state_slot);
          _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
-         _len += snprintf(msg + _len, sizeof(msg) - _len, ": %d", state_slot);
+         _len += snprintf(msg + _len, sizeof(msg) - _len, ": #%d", state_slot);
          if (_len >= sizeof(msg))
             _len = sizeof(msg) - 1;
          date_len = runloop_state_slot_append_date(msg + _len,
@@ -9907,7 +9908,7 @@ static enum runloop_state_enum runloop_check_state(
             if (state_slot < 0)
                slot_len = strlcpy(slot, "Auto", sizeof(slot));
             else
-               slot_len = snprintf(slot, sizeof(slot), "%d", state_slot);
+               slot_len = snprintf(slot, sizeof(slot), "#%d", state_slot);
 
             /* The caption is the slot followed by the date already in msg */
             memmove(msg + slot_len, msg + _len - date_len, date_len + 1);

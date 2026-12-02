@@ -240,6 +240,14 @@ MSG_HASH(
    MENU_ENUM_SUBLABEL_CORE_LIST,
    "Select which core to use."
    )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_STATE_SLOT,
+   "State Slot"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_STATE_SLOT,
+   "Change the currently selected state slot."
+   )
 /* GENERATED REGION: first main menu action group (see settings_def_menu_main_actions_1.h). */
 #define SETTINGS_DEF_STRINGS_PASS
 #define S_BOOL(f, T, n, d, sd, df, c, us, sub) \

@@ -524,6 +524,10 @@ MSG_HASH(
    "savestate_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_STATE_SLOT,
+   "state_slot"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_STATE_SLOT_RUN,
    "state_slot_run"
    )

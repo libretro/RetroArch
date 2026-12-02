@@ -1235,8 +1235,9 @@ static int action_left_state_slot(unsigned type, const char *label,
    settings_t       *settings = config_get_ptr();
 
    settings->ints.state_slot--;
+   /* Slot count starts from 0 therefore slot size must be -1 */
    if (settings->ints.state_slot < -1)
-      settings->ints.state_slot = 999;
+      settings->ints.state_slot = settings->uints.savestate_slot_size - 1;
 
    if (menu_st->driver_ctx)
    {
