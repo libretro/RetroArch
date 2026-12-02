@@ -10680,6 +10680,10 @@ int runloop_iterate(void)
 
       if (!core_paused)
          runloop_st->frame_time.callback(delta);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      runloop_st->consoles_frame_time  = delta;
+      runloop_st->consoles_frame_timed = !core_paused;
+#endif
    }
 
    /* Update audio buffer occupancy if buffer status
@@ -12009,6 +12013,9 @@ bool core_run(void)
    bool early_polling          = (new_poll_type == POLL_TYPE_EARLY);
    bool late_polling           = (new_poll_type == POLL_TYPE_LATE);
    bool ran                    = false;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   bool session                = core_session_pending() != 0;
+#endif
 #ifdef HAVE_NETWORKING
    /* Declared with the other locals and assigned below, so the
     * closing guard can return before netplay's pre-frame call
@@ -12038,7 +12045,7 @@ bool core_run(void)
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    /* Until every console is up, as in a content switch */
-   if (core_session_pending() && !core_session_poll())
+   if (session && !core_session_poll())
    {
       input_driver_poll_between_frames(input_driver_poll);
       video_driver_cached_frame();
@@ -12094,7 +12101,16 @@ bool core_run(void)
        * frame, the video thread's between frames. */
       video_thread_core_context_take();
 #endif
-      current_core->retro_run();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      /* every console once, then the one present */
+      if (session)
+      {
+         core_session_run();
+         video_driver_session_present();
+      }
+      else
+#endif
+         current_core->retro_run();
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif

@@ -11210,7 +11210,9 @@ enum instance_phase
 {
    INSTANCE_PHASE_ANY = 0,
    INSTANCE_PHASE_PAUSED,
-   INSTANCE_PHASE_SESSION_ENV
+   INSTANCE_PHASE_SESSION_ENV,
+   /* one a session iteration, from here up */
+   INSTANCE_PHASE_SESSION_ITERATION
 };
 
 #define HARNESS_ENTRY_NAME(name) #name,
@@ -12547,6 +12549,12 @@ static void lane_session_options(void)
          "session options: a menu change did not reach console 1");
    CHECK(opts0->updated,
          "session options: the sync took console 0's update");
+   /* console 0's core has not taken its flag: nothing new to copy */
+   core_session_options_sync();
+   updated_again = true;
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated_again);
+   CHECK(!updated_again,
+         "session options: an unchanged sync flagged console 1 again");
 
    /* the core's own set: console 1's value, never console 0's */
    set.key   = "harness_option";
@@ -12677,6 +12685,127 @@ static void lane_session_lifecycle(void)
       printf("[pass] session lifecycle: consoles 1 and 2 came up after %u"
             " iterations, each its own library and ROM, console 0 held and"
             " rewind waiting until then\n", i);
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+/* Console k's harness-core global @name: each console is its own image */
+static void *lane_session_sym(unsigned k, const char *name)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   void *lib = k ? *core_instance_lib_handle(&runloop_st->consoles[k].core)
+         : runloop_st->lib_handle;
+   return lib ? dlsym(lib, name) : NULL;
+}
+#endif
+
+#if defined(HARNESS_INSTANCE_LANE) && defined(CORE_INSTANCE_HAVE_CONSOLES)
+/* The "video" records of @phase: consoles 0, 1 and 2, in that order */
+static bool lane_session_video_order(int phase)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   const struct retro_core_t *want[3];
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   unsigned seen = 0;
+
+   want[0] = &runloop_st->current_core;
+   want[1] = &runloop_st->consoles[1].core;
+   want[2] = &runloop_st->consoles[2].core;
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+      return false;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     !retro_atomic_load_acquire_int(&rec->written)
+            || rec->phase != phase
+            || strcmp(rec->body, "video"))
+         continue;
+      if (seen >= 3 || rec->given != want[seen])
+         return false;
+      seen++;
+   }
+   return seen == 3;
+}
+#endif
+
+/* Ten iterations once up: each console runs once, in console order, and
+ * hands its frame to the one present; consoles 1+ get console 0's frame
+ * time. */
+static void lane_session_iteration(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session iteration: no sessions in this build\n");
+#else
+   const unsigned *runs[3];
+   const unsigned *ft_calls[3];
+   const retro_usec_t *ft_last[3];
+   const void *harness_frame1  = lane_session_sym(1, "harness_frame");
+   uint64_t frames0            = video_state_get_ptr()->frame_count;
+   unsigned had                = failures;
+   unsigned r[3];
+   unsigned f1;
+   unsigned i;
+   unsigned k;
+#ifdef HARNESS_INSTANCE_LANE
+   bool in_order               = true;
+#endif
+
+   CHECK(core_session_up(), "session iteration: the consoles are not up");
+   if (!core_session_up())
+      return;
+   for (k = 0; k < 3; k++)
+   {
+      runs[k]     = (const unsigned*)lane_session_sym(k, "harness_runs");
+      ft_calls[k] = (const unsigned*)lane_session_sym(k,
+            "harness_frame_time_calls");
+      ft_last[k]  = (const retro_usec_t*)lane_session_sym(k,
+            "harness_frame_time_last");
+      if (!runs[k] || !ft_calls[k] || !ft_last[k] || !harness_frame1)
+      {
+         CHECK(0, "session iteration: a console's harness globals not found");
+         return;
+      }
+      r[k] = *runs[k];
+   }
+   f1 = *ft_calls[1];
+
+   for (i = 0; i < 10; i++)
+   {
+#ifdef HARNESS_INSTANCE_LANE
+      retro_atomic_store_release_int(&instance_phase,
+            INSTANCE_PHASE_SESSION_ITERATION + (int)i);
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#endif
+
+   CHECK(video_state_get_ptr()->frame_count - frames0 == 10,
+         "session iteration: not one present per iteration");
+   CHECK(   *runs[0] - r[0] == 10 && *runs[1] - r[1] == 10
+         && *runs[2] - r[2] == 10,
+         "session iteration: a console did not run once per iteration");
+   CHECK(*ft_calls[1] - f1 == 10 && *ft_last[1] == *ft_last[0],
+         "session iteration: console 1's frame time");
+   CHECK(video_state_get_ptr()->session_frames[1].data == harness_frame1,
+         "session iteration: console 1's frame not staged");
+#ifdef HARNESS_INSTANCE_LANE
+   for (i = 0; i < 10; i++)
+      if (!lane_session_video_order(INSTANCE_PHASE_SESSION_ITERATION + (int)i))
+         in_order = false;
+   CHECK(in_order, "session iteration: console order");
+#else
+   printf("[skip] session iteration: the order check needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session iteration: ten iterations, each console run"
+            " once in console order and one present in each, console 1's"
+            " frame staged and its frame time console 0's\n");
 #endif
 }
 
@@ -13454,6 +13583,7 @@ int main(int argc, char *argv[])
       {
          /* first: it watches the iterations before the consoles are up */
          lane_session_lifecycle();
+         lane_session_iteration();
          lane_session_start();
          /* last: it closes the session */
          lane_session_close();

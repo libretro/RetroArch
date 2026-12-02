@@ -65,6 +65,10 @@ extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];
 
 /* Copies a change to console 0's options into every console's. */
 void core_session_options_sync(void);
+
+/* From core_run once every console is up: each console runs once, in
+ * console order. */
+void core_session_run(void);
 #endif
 
 RETRO_END_DECLS
