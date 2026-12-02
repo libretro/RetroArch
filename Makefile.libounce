@@ -88,6 +88,8 @@ HAVE_LIBNX = 1
 HAVE_OPENGL = 1
 HAVE_OPENGLES = 1
 HAVE_OPENGLES3 = 1
+HAVE_OPENGLES3_1 ?= 1
+HAVE_OPENGLES3_2 ?= 1
 HAVE_VULKAN = 1
 # the Vulkan driver is built on the slang shader runtime; rslc compiles slang
 # without glslang or SPIRV-Cross
@@ -110,6 +112,13 @@ else
   HAVE_MATERIALUI = 0
   HAVE_XMB = 0
   HAVE_OZONE = 0
+endif
+
+ifeq ($(HAVE_OPENGLES3_1),1)
+  DEFINES += -DHAVE_OPENGLES3_1
+endif
+ifeq ($(HAVE_OPENGLES3_2),1)
+  DEFINES += -DHAVE_OPENGLES3_2
 endif
 
 include Makefile.common
