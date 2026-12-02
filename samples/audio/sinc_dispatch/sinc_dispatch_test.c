@@ -93,6 +93,9 @@ static const char *kernel_name(sinc_kernel_t k)
 
 static const char *i16_name(sinc_i16_kernel_t k)
 {
+#ifdef SINC_I16_HAVE_AVX512
+   if (k == sinc_i16_process_avx512) return "avx512";
+#endif
 #ifdef SINC_I16_HAVE_AVX2
    if (k == sinc_i16_process_avx2) return "avx2";
 #endif
@@ -125,6 +128,11 @@ static sinc_i16_kernel_t i16_expected(unsigned mask, int kaiser,
    if (     (mask & RESAMPLER_SIMD_AVX2) && kaiser
          && taps >= SINC_I16_AVX2_MIN_TAPS_KAISER)
       k = sinc_i16_process_avx2;
+#endif
+#ifdef SINC_I16_HAVE_AVX512
+   if (     (mask & RESAMPLER_SIMD_AVX512) && kaiser
+         && taps >= SINC_I16_AVX512_MIN_TAPS_KAISER)
+      k = sinc_i16_process_avx512;
 #endif
 #ifdef SINC_I16_HAVE_NEON
    if (mask & RESAMPLER_SIMD_NEON)
@@ -213,6 +221,7 @@ static void i16_section(void)
       0,
       RESAMPLER_SIMD_SSE2,
       RESAMPLER_SIMD_SSE2 | RESAMPLER_SIMD_AVX2,
+      RESAMPLER_SIMD_SSE2 | RESAMPLER_SIMD_AVX2 | RESAMPLER_SIMD_AVX512,
       RESAMPLER_SIMD_NEON,
       ~0u
    };

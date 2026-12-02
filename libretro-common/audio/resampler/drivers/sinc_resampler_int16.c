@@ -78,6 +78,10 @@
 #define SINC_I16_HAVE_AVX2 1
 #define SINC_I16_TARGET_AVX2
 #endif
+#if _MSC_VER >= 1911
+#define SINC_I16_HAVE_AVX512 1
+#define SINC_I16_TARGET_AVX512
+#endif
 #elif defined(__clang__) && (defined(__SCE__) || defined(_MSC_VER))
 /* These immintrin.h only declare what the whole build enables. */
 #ifdef __SSE2__
@@ -88,20 +92,26 @@
 #define SINC_I16_HAVE_AVX2 1
 #define SINC_I16_TARGET_AVX2
 #endif
+#ifdef __AVX512F__
+#define SINC_I16_HAVE_AVX512 1
+#define SINC_I16_TARGET_AVX512
+#endif
 #elif (defined(__clang__) && __clang_major__ >= 4) \
    || (defined(__GNUC__) && !defined(__clang__) \
       && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9)))
 #define SINC_I16_HAVE_SSE2 1
 #define SINC_I16_HAVE_AVX2 1
-#define SINC_I16_TARGET_SSE2 __attribute__((target("sse2")))
-#define SINC_I16_TARGET_AVX2 __attribute__((target("avx2")))
+#define SINC_I16_HAVE_AVX512 1
+#define SINC_I16_TARGET_SSE2   __attribute__((target("sse2")))
+#define SINC_I16_TARGET_AVX2   __attribute__((target("avx2")))
+#define SINC_I16_TARGET_AVX512 __attribute__((target("avx512f")))
 #elif defined(__SSE2__)
 #define SINC_I16_HAVE_SSE2 1
 #define SINC_I16_TARGET_SSE2
 #endif
 #endif
 
-#if defined(SINC_I16_HAVE_AVX2)
+#if defined(SINC_I16_HAVE_AVX2) || defined(SINC_I16_HAVE_AVX512)
 #include <immintrin.h>
 #elif defined(SINC_I16_HAVE_SSE2)
 #include <emmintrin.h>
@@ -133,10 +143,13 @@
  * taps (16-tap Lanczos: scalar 13.3 ns an output frame, SSE2 16.6); with
  * it, from 16 (Normal: 20.1 against 17.0). AVX2 gains on SSE2 only for a
  * Kaiser table past 16 taps; on the 40-tap decimation stages its 16-wide
- * steps and 8-tap tail lose to SSE2's five 8-wide ones. */
+ * steps and 8-tap tail lose to SSE2's five 8-wide ones. AVX-512 takes the
+ * same Kaiser tables (Higher: AVX2 40.7 ns, AVX-512 24.7; Highest 132
+ * against 68) and loses on every Lanczos one, the stages included. */
 #define SINC_I16_SSE2_MIN_TAPS_LANCZOS 24
 #define SINC_I16_SSE2_MIN_TAPS_KAISER  16
 #define SINC_I16_AVX2_MIN_TAPS_KAISER  24
+#define SINC_I16_AVX512_MIN_TAPS_KAISER 24
 
 /* On targets whose compiler can auto-vectorize an int16*int32->int64 MAC
  * (e.g. AArch64/NEON via smlal), splitting the Kaiser inner loop into a
@@ -876,6 +889,132 @@ static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2(
 }
 #endif
 
+#ifdef SINC_I16_HAVE_AVX512
+/* AVX-512F multiplies signed int32 by int32 into int64 lanes (vpmuldq,
+ * even lanes; the odd ones shifted down), so the coefficients go in whole,
+ * the sums stay exact in int64 and no bound applies. Sixteen taps a step;
+ * taps are a multiple of 8, and a tail of 8 is read with the upper
+ * coefficient lanes masked to zero, which zeroes their products whatever
+ * the upper sample lanes hold. */
+#define SINC_I16_AVX512_INTERP(c, dt16, vds, vsb, zero) do { \
+   __mmask16 n_ = _mm512_cmplt_epi32_mask((dt16), (zero)); \
+   __m512i   m_ = _mm512_abs_epi32(dt16); \
+   __m512i   e_ = _mm512_srl_epi64(_mm512_mul_epu32(m_, (vds)), (vsb)); \
+   __m512i   o_ = _mm512_srl_epi64(_mm512_mul_epu32( \
+         _mm512_srli_epi64(m_, 32), (vds)), (vsb)); \
+   __m512i   q_ = _mm512_or_si512(e_, _mm512_slli_epi64(o_, 32)); \
+   (c) = _mm512_add_epi32((c), _mm512_mask_sub_epi32(q_, n_, (zero), q_)); \
+} while (0)
+
+#define SINC_I16_AVX512_MAC(acc_e, acc_o, x, c, co) do { \
+   (acc_e) = _mm512_add_epi64((acc_e), _mm512_mul_epi32((x), (c))); \
+   (acc_o) = _mm512_add_epi64((acc_o), _mm512_mul_epi32( \
+         _mm512_srli_epi64((x), 32), (co))); \
+} while (0)
+
+static SINC_I16_TARGET_AVX512 int64_t sinc_i16_avx512_sum(__m512i v)
+{
+   int64_t lanes[2];
+   __m256i h = _mm256_add_epi64(_mm512_castsi512_si256(v),
+         _mm512_extracti64x4_epi64(v, 1));
+   _mm_storeu_si128((__m128i*)lanes, _mm_add_epi64(
+            _mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1)));
+   return lanes[0] + lanes[1];
+}
+
+static SINC_I16_TARGET_AVX512 void sinc_i16_process_avx512(
+      rarch_sinc_resampler_int16_t *re, struct resampler_data_int16 *data)
+{
+   unsigned phases   = 1u << (re->phase_bits + re->subphase_bits);
+   uint32_t ratio    = sinc_i16_time_step(re, phases, data->ratio);
+   const int16_t *in = data->data_in;
+   int16_t *output   = data->data_out;
+   size_t frames     = data->input_frames;
+   size_t out_frames = 0;
+   unsigned taps     = re->taps;
+   int kaiser        = (re->window == SINC_I16_WINDOW_KAISER);
+   unsigned stride   = kaiser ? taps * 2 : taps;
+   unsigned sb       = re->subphase_bits;
+   uint32_t sub_mask = kaiser ? re->subphase_mask : 0;
+   uint32_t row_mask = (1u << re->phase_bits) - 1u;
+   __m512i  zero     = _mm512_setzero_si512();
+   __m128i  vsb      = _mm_cvtsi32_si128((int)sb);
+
+   while (frames)
+   {
+      SINC_I16_PUSH(re, in, taps, phases, frames);
+
+      {
+         const int16_t *buffer_l = re->buffer_l + re->ptr;
+         const int16_t *buffer_r = re->buffer_r + re->ptr;
+         while (re->time < phases)
+         {
+            unsigned i        = 0;
+            __m512i  le       = zero;
+            __m512i  lo       = zero;
+            __m512i  re_      = zero;
+            __m512i  ro       = zero;
+            const int32_t *pt = re->phase_table + (re->time >> sb) * stride;
+            const int32_t *dt = pt + taps;
+            uint32_t dsub     = re->time & sub_mask;
+            const int32_t *np = re->phase_table
+                              + (((re->time + ratio) >> sb) & row_mask) * stride;
+            __m512i  vds      = _mm512_set1_epi32((int)dsub);
+
+            SINC_I16_PREFETCH(np);
+            if (dsub)
+               SINC_I16_PREFETCH(np + taps);
+
+            for (; i + 16 <= taps; i += 16)
+            {
+               __m512i co, xl, xr;
+               __m512i c = _mm512_loadu_si512((const void*)(pt + i));
+               if (dsub)
+               {
+                  __m512i d = _mm512_loadu_si512((const void*)(dt + i));
+                  SINC_I16_AVX512_INTERP(c, d, vds, vsb, zero);
+               }
+               co = _mm512_srli_epi64(c, 32);
+               xl = _mm512_cvtepi16_epi32(
+                     _mm256_loadu_si256((const __m256i*)(buffer_l + i)));
+               xr = _mm512_cvtepi16_epi32(
+                     _mm256_loadu_si256((const __m256i*)(buffer_r + i)));
+               SINC_I16_AVX512_MAC(le, lo, xl, c, co);
+               SINC_I16_AVX512_MAC(re_, ro, xr, c, co);
+            }
+            if (i < taps)
+            {
+               __m512i co, xl, xr;
+               __m512i c = _mm512_maskz_loadu_epi32(0x00FF, pt + i);
+               if (dsub)
+               {
+                  __m512i d = _mm512_maskz_loadu_epi32(0x00FF, dt + i);
+                  SINC_I16_AVX512_INTERP(c, d, vds, vsb, zero);
+               }
+               co = _mm512_srli_epi64(c, 32);
+               xl = _mm512_cvtepi16_epi32(_mm256_castsi128_si256(
+                        _mm_loadu_si128((const __m128i*)(buffer_l + i))));
+               xr = _mm512_cvtepi16_epi32(_mm256_castsi128_si256(
+                        _mm_loadu_si128((const __m128i*)(buffer_r + i))));
+               SINC_I16_AVX512_MAC(le, lo, xl, c, co);
+               SINC_I16_AVX512_MAC(re_, ro, xr, c, co);
+            }
+
+            output[0] = sinc_i16_sat(sinc_i16_round_shift(
+                     sinc_i16_avx512_sum(_mm512_add_epi64(le, lo))));
+            output[1] = sinc_i16_sat(sinc_i16_round_shift(
+                     sinc_i16_avx512_sum(_mm512_add_epi64(re_, ro))));
+            output   += 2;
+            out_frames++;
+            re->time += ratio;
+         }
+      }
+   }
+
+   data->output_frames = out_frames;
+}
+#endif
+
 #ifdef SINC_I16_HAVE_NEON
 /* NEON multiplies int32 by int32 into int64 lanes (vmlal_s32), so the
  * coefficients go in whole and no bound applies. */
@@ -1011,6 +1150,11 @@ static sinc_i16_kernel_t sinc_i16_select(
    if (     fit && kaiser && (mask & RESAMPLER_SIMD_AVX2)
          && re->taps >= SINC_I16_AVX2_MIN_TAPS_KAISER)
       kernel = sinc_i16_process_avx2;
+#endif
+#ifdef SINC_I16_HAVE_AVX512
+   if (     kaiser && (mask & RESAMPLER_SIMD_AVX512)
+         && re->taps >= SINC_I16_AVX512_MIN_TAPS_KAISER)
+      kernel = sinc_i16_process_avx512;
 #endif
 #ifdef SINC_I16_HAVE_NEON
    if (mask & RESAMPLER_SIMD_NEON)

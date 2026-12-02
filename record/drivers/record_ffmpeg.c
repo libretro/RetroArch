@@ -32,6 +32,7 @@
 #include <file/config_file.h>
 #include <audio/audio_resampler.h>
 #include <audio/sinc_resampler_int16.h>
+#include <features/features_cpu.h>
 #include <string/stdstring.h>
 #include <audio/conversion/float_to_s16.h>
 #include <audio/conversion/s16_to_float.h>
@@ -490,8 +491,9 @@ static bool ffmpeg_init_audio(ffmpeg_t *handle, const char *audio_resampler)
          /* Pass the raw ratio as bandwidth_mod, matching the main audio
           * path: <1.0 (downsampling) lowers the cutoff for anti-aliasing,
           * >=1.0 (upsampling) leaves it unchanged. */
-         audio->resampler_int16 = sinc_resampler_int16_init(
-               audio->ratio, SINC_INT16_QUALITY_NORMAL);
+         audio->resampler_int16 = sinc_resampler_int16_init_simd(
+               audio->ratio, SINC_INT16_QUALITY_NORMAL, 0,
+               (unsigned)cpu_features_get());
       }
 
       if (!audio->resampler_int16)
