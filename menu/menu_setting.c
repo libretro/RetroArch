@@ -5094,7 +5094,14 @@ static unsigned setting_video_screen_draw_last(unsigned pref)
       return VIDEO_SCREEN_INTEGER_OFF;
    if (pref == VIDEO_SCREEN_PREF_FILTER)
       return VIDEO_SCREEN_FILTER_SHARP;
-   return VIDEO_SCREEN_SHADER_NONE;
+   return VIDEO_SCREEN_SHADER_FILE;
+}
+
+/* Screen @s's own file, kept while its Shader is not File */
+static bool setting_video_screen_has_file(unsigned s)
+{
+   return s < RETRO_VIDEO_SCREENS_MAX
+      && *video_state_get_ptr()->screen_shaders.path[s];
 }
 
 static void setting_video_screen_draw_read(rarch_setting_t *setting)
@@ -5127,7 +5134,11 @@ static void setting_video_screen_draw_change(rarch_setting_t *setting)
    unsigned value = *setting->value.target.unsigned_integer;
    video_driver_screen_get(s, &values);
    member = setting_video_screen_draw_member(&values, pref);
-   if (value <= setting_video_screen_draw_last(pref) && *member != value)
+   if (     value <= setting_video_screen_draw_last(pref)
+         && *member != value
+         && (     pref  != VIDEO_SCREEN_PREF_SHADER
+               || value != VIDEO_SCREEN_SHADER_FILE
+               || setting_video_screen_has_file(s)))
    {
       *member = (unsigned char)value;
       video_driver_screen_set(s, VIDEO_SCREEN_PREF_BIT(pref), &values);
@@ -5137,7 +5148,8 @@ static void setting_video_screen_draw_change(rarch_setting_t *setting)
 
 /* Auto, then the two values, round again; Auto is passed over while
  * nothing is set: it would show the value shown now, the core's or the
- * global one. Shader has no Auto: it goes to the other value. */
+ * global one. Shader has no Auto: Same as Game, None and the last file
+ * picked, round again. */
 static int setting_video_screen_draw_step(rarch_setting_t *setting,
       bool right)
 {
@@ -5152,8 +5164,9 @@ static int setting_video_screen_draw_step(rarch_setting_t *setting,
    v    = setting->value.target.unsigned_integer;
    if (pref == VIDEO_SCREEN_PREF_SHADER)
    {
-      *v = *v == VIDEO_SCREEN_SHADER_NONE
-         ? VIDEO_SCREEN_SHADER_GAME : VIDEO_SCREEN_SHADER_NONE;
+      unsigned count = setting_video_screen_has_file(setting->index_offset)
+         ? VIDEO_SCREEN_SHADER_FILE + 1 : VIDEO_SCREEN_SHADER_FILE;
+      *v = right ? (*v + 1) % count : (*v + count - 1) % count;
       return 0;
    }
    if (right)
@@ -5210,6 +5223,14 @@ static size_t setting_video_screen_draw_text(const rarch_setting_t *setting,
 {
    const char *text;
    unsigned pref = setting_video_screen_draw_pref(setting);
+   if (pref == VIDEO_SCREEN_PREF_SHADER && value == VIDEO_SCREEN_SHADER_FILE)
+   {
+      if (shown->failed)
+         return snprintf(s, len, msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_FAILED),
+               shown->name);
+      return strlcpy(s, shown->name, len);
+   }
    if (pref == VIDEO_SCREEN_PREF_SHADER)
       text = msg_hash_to_str(value == VIDEO_SCREEN_SHADER_NONE
             ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE

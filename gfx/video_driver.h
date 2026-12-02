@@ -1952,8 +1952,12 @@ typedef struct video_windows_routes
 typedef struct video_screen_shown
 {
    video_screen_values_t values;
+   /* The screen's own file's name, kept while its Shader is not File;
+    * "" none */
+   char name[NAME_MAX_LENGTH];
    unsigned defaults;   /* resolve()'s return */
    bool inset;
+   bool failed;         /* the file does not run: drawn as None */
 } video_screen_shown_t;
 
 #define VIDEO_SCREEN_SHOWN_WORDS \
