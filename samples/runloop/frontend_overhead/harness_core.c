@@ -48,6 +48,17 @@ retro_usec_t harness_frame_time_last;
 char harness_game_path[256];
 bool harness_save_dir_ok;
 unsigned harness_max_users;
+/* HARNESS_CORE_SESSION: what retro_run read of port 0, and the keyboard
+ * callback's calls */
+int16_t harness_last_b;
+int16_t harness_last_a;
+int16_t harness_last_key;
+int16_t harness_last_offscreen;
+unsigned harness_key_calls;
+/* set by the harness: retro_run asks for rumble on port 1, past the
+ * session's one port, and keeps the answer */
+int harness_rumble_past;
+bool harness_rumble_past_answer;
 /* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
 static int     sram_mode;
 static uint8_t sram[64];
@@ -96,6 +107,7 @@ static void RETRO_CALLCONV entry_keyboard(bool down, unsigned keycode,
    (void)keycode;
    (void)character;
    (void)key_modifiers;
+   harness_key_calls++;
    log_entry(HARNESS_ENTRY_keyboard);
 }
 
@@ -526,7 +538,22 @@ void retro_run(void)
    else if (!in_queries)
    {
       poll_cb();
-      state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A);
+      if (session_mode)
+      {
+         harness_last_b         = state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+               RETRO_DEVICE_ID_JOYPAD_B);
+         harness_last_a         = state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+               RETRO_DEVICE_ID_JOYPAD_A);
+         harness_last_key       = state_cb(0, RETRO_DEVICE_KEYBOARD, 0,
+               RETROK_a);
+         harness_last_offscreen = state_cb(0, RETRO_DEVICE_POINTER, 0,
+               RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN);
+         if (harness_rumble_past && rumble.set_rumble_state)
+            harness_rumble_past_answer = rumble.set_rumble_state(1,
+                  RETRO_RUMBLE_STRONG, 0x4000);
+      }
+      else
+         state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A);
    }
    else
    {

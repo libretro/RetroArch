@@ -29,6 +29,8 @@
 #include "verbosity.h"
 #include "audio/audio_driver.h"
 #include "gfx/video_driver.h"
+#include "input/input_driver.h"
+#include "input/input_remapping.h"
 #ifdef HAVE_NETWORKING
 #include "network/netplay/netplay.h"
 #endif
@@ -48,6 +50,7 @@ static bool core_session_is_up;
 /* the console the message names, and why */
 static unsigned core_session_failed_console;
 static enum msg_hash_enums core_session_failed_msg;
+static unsigned core_session_ports_needed;
 static char core_session_core_name[256];
 
 /* For the message: the core's system info is freed before it unloads */
@@ -214,6 +217,65 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    return true;
 }
 
+/* As command_event_init_controllers: a port no user plays has none */
+static unsigned core_session_port_device(unsigned port, unsigned max_users)
+{
+   unsigned i;
+   for (i = 0; i < max_users; i++)
+      if (input_remapping_user_port(i) == port)
+         return input_config_get_device(port);
+   return RETRO_DEVICE_NONE;
+}
+
+/* A block of ports per console, bases in console order; false, the
+ * session failed, past Max Users. Nothing holds a base before the check,
+ * so a core's port count indexes no array. */
+static bool core_session_ports(runloop_state_t *runloop_st)
+{
+   unsigned max_users = config_get_ptr()->uints.input_max_users;
+   unsigned count[CORE_SESSION_MAX];
+   unsigned total     = 0;
+   unsigned base      = 0;
+   bool fits          = true;
+   unsigned k;
+   unsigned p;
+
+   if (max_users > MAX_USERS)
+      max_users = MAX_USERS;
+   for (k = 0; k < core_session_count; k++)
+   {
+      unsigned n = k ? runloop_st->consoles[k].port_count
+            : runloop_st->system.ports.size;
+      count[k]   = n ? n : 1;
+      /* one count past it alone could wrap the total */
+      if (count[k] > max_users)
+         fits = false;
+      total     += count[k];
+   }
+   if (!fits || total > max_users)
+   {
+      core_session_ports_needed = total;
+      core_session_fail(0, MSG_SESSION_PORTS);
+      return false;
+   }
+
+   for (k = 0; k < core_session_count; k++)
+   {
+      runloop_st->consoles[k].port_base  = base;
+      runloop_st->consoles[k].port_count = count[k];
+      base                              += count[k];
+   }
+   for (k = 1; k < core_session_count; k++)
+      for (p = 0; p < count[k]; p++)
+      {
+         retro_ctx_controller_info_t pad;
+         pad.port   = runloop_st->consoles[k].port_base + p;
+         pad.device = core_session_port_device(pad.port, max_users);
+         core_set_controller_port_device(&pad);
+      }
+   return true;
+}
+
 /* The one message: the console that failed, or the core */
 static void core_session_show(void)
 {
@@ -222,6 +284,10 @@ static void core_session_show(void)
    if (core_session_failed_msg == MSG_SESSION_CONSOLE_FAILED)
       snprintf(msg, sizeof(msg), msg_hash_to_str(core_session_failed_msg),
             core_session_failed_console + 1);
+   else if (core_session_failed_msg == MSG_SESSION_PORTS)
+      snprintf(msg, sizeof(msg), msg_hash_to_str(core_session_failed_msg),
+            core_session_ports_needed,
+            config_get_ptr()->uints.input_max_users);
    else
       snprintf(msg, sizeof(msg), msg_hash_to_str(core_session_failed_msg),
             core_session_core_name);
@@ -305,6 +371,8 @@ bool core_session_poll(void)
       }
    }
 
+   if (!core_session_ports(runloop_st))
+      return false;
    core_session_is_up = true;
    video_driver_session_begin(core_session_count);
    audio_driver_session_begin(core_session_count);
@@ -344,6 +412,8 @@ void core_session_unload(void)
       return;
    video_driver_session_end();
    audio_driver_session_end();
+   runloop_st->consoles[0].port_base  = 0;
+   runloop_st->consoles[0].port_count = 0;
    /* a failure no close showed: console 0's game refused to load once
     * its SET_HW_RENDER was */
    if (core_session_hw_render)
@@ -610,7 +680,10 @@ void core_session_run(void)
       if (k && timed && rec->frame_time.callback)
          rec->frame_time.callback(runloop_st->consoles_frame_time);
       if (k)
+      {
+         rec->core.flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
          rec->core.retro_run();
+      }
       else
          runloop_st->current_core.retro_run();
       (void)retro_atomic_fetch_sub_int(&core_session_inside_count[k], 1);

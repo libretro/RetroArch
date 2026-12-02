@@ -4823,7 +4823,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS:
-         *(unsigned *)data = settings->uints.input_max_users;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* in a session, console 0's block of ports */
+         if (core_session_pending())
+            *(unsigned *)data = runloop_st->system.ports.size
+               ? runloop_st->system.ports.size : 1;
+         else
+#endif
+            *(unsigned *)data = settings->uints.input_max_users;
          break;
 
       /* Private environment callbacks.
@@ -7087,6 +7094,109 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
    }
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Cleared by core_run each iteration of a session: its first poll, of
+ * any console, polls the devices */
+static bool core_session_polled;
+
+/* A pointer or gun off console k's screens reads off-screen */
+static int16_t core_input_session_point(unsigned k, unsigned port,
+      unsigned device, unsigned idx, unsigned id)
+{
+   bool pointer  = (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_POINTER;
+   unsigned id_x = pointer
+      ? RETRO_DEVICE_ID_POINTER_X : RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X;
+   unsigned id_y = pointer
+      ? RETRO_DEVICE_ID_POINTER_Y : RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y;
+   int16_t x     = input_driver_state_wrapper(port, device, idx, id_x);
+   int16_t y     = input_driver_state_wrapper(port, device, idx, id_y);
+
+   if (video_driver_session_point(k, &x, &y))
+   {
+      if (id == id_x)
+         return x;
+      if (id == id_y)
+         return y;
+   }
+   else if (id == id_x || id == id_y)
+      return -0x8000;
+   else if (id == (pointer ? RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN
+            : RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN))
+      return 1;
+   else if (pointer && id == RETRO_DEVICE_ID_POINTER_PRESSED)
+      return 0;
+   return input_driver_state_wrapper(port, device, idx, id);
+}
+
+#endif
+
+static INLINE void core_input_poll_now(struct retro_core_t *core)
+{
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* a session's later polls only mark their console */
+   if (runloop_state.consoles[0].port_count)
+   {
+      if (!core_session_polled)
+      {
+         runloop_driver_pacing_input_sampled();
+         input_driver_poll();
+         core_session_polled = true;
+      }
+   }
+   else
+#endif
+   {
+      runloop_driver_pacing_input_sampled();
+      input_driver_poll();
+   }
+   core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Console k's port p is global port port_base + p; before the layout,
+ * the global port p. Out of line and polling for itself, so its frame and
+ * stack protector stay off a normal launch's queries; slot last, so the
+ * callback's arguments pass through unmoved. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static int16_t core_input_session_state(unsigned port,
+      unsigned device, unsigned idx, unsigned id, unsigned slot)
+{
+   struct retro_core_t *core    = slot
+      ? core_instance_of_slot(slot) : &runloop_state.current_core;
+   unsigned k                   = CORE_INSTANCE_SLOT_CONSOLE(slot);
+   const runloop_console_t *rec = &runloop_state.consoles[k];
+
+   if (     !(core->flags & RETRO_CORE_FLAG_INPUT_POLLED)
+         && core_poll_type_current() == POLL_TYPE_LATE)
+      core_input_poll_now(core);
+
+   if (!runloop_state.consoles[0].port_count)
+      return input_driver_state_wrapper(port, device, idx, id);
+   if (port >= rec->port_count)
+      return 0;
+   switch (device & RETRO_DEVICE_MASK)
+   {
+      /* console 0's */
+      case RETRO_DEVICE_KEYBOARD:
+      case RETRO_DEVICE_MOUSE:
+         if (k)
+            return 0;
+         break;
+      case RETRO_DEVICE_POINTER:
+      case RETRO_DEVICE_LIGHTGUN:
+         return core_input_session_point(k, rec->port_base + port, device,
+               idx, id);
+      default:
+         break;
+   }
+   return input_driver_state_wrapper(rec->port_base + port, device, idx, id);
+}
+#endif
+
 /* The core's input_state callback, in every poll mode.
  *
  * Under late polling the frame's first query polls. Whether late
@@ -7107,15 +7217,16 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
 static int16_t core_input_state_inst(unsigned slot, unsigned port,
       unsigned device, unsigned idx, unsigned id)
 {
-   struct retro_core_t *core = core_instance_of_slot(slot);
+   struct retro_core_t *core;
    CORE_INSTANCE_PROBE("input_state", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (runloop_state.consoles[0].port_count)
+      return core_input_session_state(port, device, idx, id, slot);
+#endif
+   core = slot ? core_instance_of_slot(slot) : &runloop_state.current_core;
    if (     !(core->flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
-   {
-      runloop_driver_pacing_input_sampled();
-      input_driver_poll();
-      core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
-   }
+      core_input_poll_now(core);
 
    return input_driver_state_wrapper(port, device, idx, id);
 }
@@ -7131,11 +7242,8 @@ static void core_input_poll_inst(unsigned slot)
 {
    CORE_INSTANCE_PROBE("input_poll", NULL, slot);
    if (core_poll_type_current() == POLL_TYPE_NORMAL)
-   {
-      runloop_driver_pacing_input_sampled();
-      input_driver_poll();
-      core_instance_of_slot(slot)->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
-   }
+      core_input_poll_now(slot
+            ? core_instance_of_slot(slot) : &runloop_state.current_core);
 }
 
 static void core_input_state_poll_maybe(void)
@@ -7148,8 +7256,9 @@ static void core_input_state_poll_maybe(void)
 static int16_t core_input_state_cb_console##k(unsigned port, \
       unsigned device, unsigned idx, unsigned id) \
 { \
-   return core_input_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), port, \
-         device, idx, id); \
+   CORE_INSTANCE_PROBE("input_state", NULL, CORE_INSTANCE_CONSOLE_SLOT(k)); \
+   return core_input_session_state(port, device, idx, id, \
+         CORE_INSTANCE_CONSOLE_SLOT(k)); \
 }
 #define CORE_INPUT_STATE_POLL_MAYBE_CONSOLE(k) \
 static void core_input_state_poll_maybe_console##k(void) \
@@ -11740,6 +11849,28 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
 #endif
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* a session's global port is a port of the console holding it */
+   if (runloop_st->consoles[0].port_count)
+   {
+      unsigned k;
+      for (k = 0; k < RUNLOOP_CONSOLES; k++)
+      {
+         runloop_console_t *rec = &runloop_st->consoles[k];
+         if (     pad->port < rec->port_base
+               || pad->port - rec->port_base >= rec->port_count)
+            continue;
+         if (k)
+            rec->core.retro_set_controller_port_device(
+                  pad->port - rec->port_base, pad->device);
+         else
+            runloop_st->current_core.retro_set_controller_port_device(
+                  pad->port, pad->device);
+         break;
+      }
+      return true;
+   }
+#endif
    runloop_st->current_core.retro_set_controller_port_device(pad->port, pad->device);
    return true;
 }
@@ -12069,12 +12200,12 @@ bool core_run(void)
    /* The flag says whether this frame's poll has happened. Early
     * polling polls here; normal and late start the frame without it,
     * and input_poll or the first input_state sets it. */
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (session)
+      core_session_polled = false;
+#endif
    if (early_polling)
-   {
-      runloop_driver_pacing_input_sampled();
-      input_driver_poll();
-      current_core->flags |=  RETRO_CORE_FLAG_INPUT_POLLED;
-   }
+      core_input_poll_now(current_core);
    else
       current_core->flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
 
@@ -12097,6 +12228,9 @@ bool core_run(void)
       {
          core_session_run();
          video_driver_session_present();
+         /* the fallback below is for an iteration no console polled */
+         if (core_session_polled)
+            current_core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
       }
       else
 #endif
