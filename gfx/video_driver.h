@@ -3322,6 +3322,19 @@ bool video_driver_get_display_metadata(unsigned cmd, void *data);
 void video_driver_set_display_peak_nits(float nits);
 unsigned video_driver_get_display_peak_nits(void);
 
+/* Any thread, each a video_hdr_outcome_table() word, 0 for none: the
+ * main window's, and screen window @window's (ids 1 to
+ * RETRO_VIDEO_VIEWS_MAX - 1; others are not stored and read 0). Its
+ * driver writes each where it makes that output; driver init and
+ * deinit clear them. */
+void video_driver_set_hdr_main_outcome(unsigned word);
+unsigned video_driver_hdr_main_outcome(void);
+void video_driver_set_hdr_window_outcome(unsigned window, unsigned word);
+unsigned video_driver_hdr_window_outcome(unsigned window);
+
+/* Any thread: hdr_main_held as the running driver's init took it */
+bool video_driver_hdr_main_held(void);
+
 /* The peak to tell cores: the display's where Use Display Peak is on
  * and one is known, else the Peak Brightness setting. */
 float video_driver_get_hdr_max_nits(void);

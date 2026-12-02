@@ -926,19 +926,27 @@ typedef struct video_windows_held
    unsigned update;
 } video_windows_held_t;
 
-/* Window @w's values by the display it was made on: the Presentation's,
- * else on monitors held->made[w].monitor where known, else Video > HDR's.
+/* The display window @w was made on: the Presentation's, else on
+ * monitors held->made[w].monitor where known; 0 for none. Any thread. */
+static INLINE unsigned video_windows_held_ordinal(
+      const video_windows_frame_t *frame,
+      const video_windows_held_t *held, unsigned w)
+{
+   if (frame->display)
+      return held->display[w];
+   if (held->made_known & (1u << w))
+      return held->made[w].monitor;
+   return 0;
+}
+
+/* Window @w's values by the display it was made on, else Video > HDR's.
  * Any thread. */
 static INLINE const video_hdr_values_t *video_windows_held_hdr_values(
       const video_windows_frame_t *frame,
       const video_windows_held_t *held, unsigned w)
 {
-   unsigned ordinal = 0;
-   if (frame->display)
-      ordinal = held->display[w];
-   else if (held->made_known & (1u << w))
-      ordinal = held->made[w].monitor;
-   return video_windows_hdr_values(frame, ordinal);
+   return video_windows_hdr_values(frame,
+         video_windows_held_ordinal(frame, held, w));
 }
 
 /* @frame's ids with screens, UI layers or a keep, a bit an id: those

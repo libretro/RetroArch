@@ -120,11 +120,50 @@ static void test_query(unsigned cmd)
             &buffer, &snapshot));
 }
 
+static void test_outcome_table(void)
+{
+   /* GL, Thor: HDR10 asked, scRGB made */
+   unsigned w = video_hdr_outcome_table(2, 1, 2, 2, VIDEO_HDR_REASON_NONE);
+   CHECK((w & VIDEO_HDR_OUTCOME_SET) && VIDEO_HDR_OUTCOME_MADE(w) == 2
+         && VIDEO_HDR_OUTCOME_ASKED(w) == 1);
+   CHECK(VIDEO_HDR_OUTCOME_MODE(w, 1) == 2
+         && VIDEO_HDR_OUTCOME_REASON(w, 1) == VIDEO_HDR_REASON_NOT_AVAILABLE);
+   CHECK(VIDEO_HDR_OUTCOME_MODE(w, 2) == 2
+         && VIDEO_HDR_OUTCOME_REASON(w, 2) == VIDEO_HDR_REASON_NONE);
+   CHECK(VIDEO_HDR_OUTCOME_MODE(w, 0) == 0
+         && VIDEO_HDR_OUTCOME_REASON(w, 0) == VIDEO_HDR_REASON_NONE);
+   CHECK(VIDEO_HDR_OUTCOME_ORDINAL(w) == 0 && w < 0x200000u);
+   w = video_hdr_outcome_table(0, 1, 1, 2,
+         video_hdr_outcome_why(false, VIDEO_HDR_DISPLAY_SDR));
+   CHECK(VIDEO_HDR_OUTCOME_MODE(w, 1) == 0
+         && VIDEO_HDR_OUTCOME_REASON(w, 1) == VIDEO_HDR_REASON_DISPLAY_SDR);
+   CHECK(VIDEO_HDR_OUTCOME_REASON(w, 2) == VIDEO_HDR_REASON_DISPLAY_SDR);
+   CHECK(video_hdr_outcome_why(false, VIDEO_HDR_DISPLAY_UNKNOWN)
+         == VIDEO_HDR_REASON_NOT_SUPPORTED);
+   CHECK(video_hdr_outcome_why(false, VIDEO_HDR_DISPLAY_HDR)
+         == VIDEO_HDR_REASON_NOT_SUPPORTED);
+   CHECK(video_hdr_outcome_why(true, VIDEO_HDR_DISPLAY_SDR)
+         == VIDEO_HDR_REASON_NONE);
+   /* KMS: scRGB asked, HDR10 made */
+   w = video_hdr_outcome_table(1, 2, 1, 1, VIDEO_HDR_REASON_NONE);
+   CHECK(VIDEO_HDR_OUTCOME_MODE(w, 2) == 1
+         && VIDEO_HDR_OUTCOME_REASON(w, 2) == VIDEO_HDR_REASON_NOT_AVAILABLE);
+   /* Metal with no PQ colour space */
+   w = video_hdr_outcome_table(0, 1, 0, 2, VIDEO_HDR_REASON_NONE);
+   CHECK(VIDEO_HDR_OUTCOME_REASON(w, 1) == VIDEO_HDR_REASON_NOT_SUPPORTED
+         && VIDEO_HDR_OUTCOME_MODE(w, 2) == 2);
+   CHECK(VIDEO_HDR_OUTCOME_ORDINAL(video_hdr_outcome_on(w, 3)) == 3);
+   CHECK((video_hdr_outcome_on(w, 3) & ~(15u << 5)) == w);
+   CHECK(video_hdr_outcome_on(0, 3) == 0
+         && VIDEO_HDR_OUTCOME_ORDINAL(video_hdr_outcome_on(w, 16)) == 0);
+}
+
 int main(void)
 {
    CHECK(RETRO_ENVIRONMENT_GET_HDR_METADATA != RETRO_ENVIRONMENT_GET_DISPLAY_METADATA);
    test_query(RETRO_ENVIRONMENT_GET_HDR_METADATA);
    test_query(RETRO_ENVIRONMENT_GET_DISPLAY_METADATA);
-   puts("PASS: bounded HDR/display queries, retired IDs, PQ/scRGB contracts, display geometry");
+   test_outcome_table();
+   puts("PASS: bounded HDR/display queries, retired IDs, PQ/scRGB contracts, display geometry, HDR outcome words");
    return 0;
 }

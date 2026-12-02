@@ -1240,6 +1240,41 @@ static void lane_hdr_mode_kept(void)
    hdr_lane_end();
 }
 
+/* A restart leaves no outcome from the driver before it (the null
+ * driver reports none), and the hold reads as the new init took it */
+static void lane_hdr_outcome_cleared(void)
+{
+   video_driver_state_t *video_st  = video_state_get_ptr();
+   enum retro_pixel_format pix_fmt = video_st->pix_fmt;
+
+   hdr_lane_begin();
+   video_driver_set_hdr_main_outcome(0x123);
+   video_driver_set_hdr_window_outcome(1, 0x45);
+   CHECK(video_driver_hdr_main_outcome() == 0x123
+         && video_driver_hdr_window_outcome(1) == 0x45,
+         "the outcomes must read back as stored: %#x, %#x",
+         video_driver_hdr_main_outcome(),
+         video_driver_hdr_window_outcome(1));
+   hdr_restart();
+   CHECK(!video_driver_hdr_main_outcome(),
+         "a restart must clear the main window's outcome, got %#x",
+         video_driver_hdr_main_outcome());
+   CHECK(!video_driver_hdr_window_outcome(1),
+         "a restart must clear a screen window's outcome, got %#x",
+         video_driver_hdr_window_outcome(1));
+
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+   hdr_restart();
+   CHECK(video_driver_hdr_main_held(),
+         "an init with HDR10 frames must read as held");
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_RGB565;
+   hdr_restart();
+   CHECK(!video_driver_hdr_main_held(),
+         "an init with SDR frames must not read as held");
+   video_st->pix_fmt = pix_fmt;
+   hdr_lane_end();
+}
+
 static void lane_input_restart_scope(void)
 {
    rarch_setting_t *s = menu_setting_find_enum(
@@ -2015,6 +2050,7 @@ int main(int argc, char *argv[])
    lane_hdr_latch_capability();
    lane_hdr_no_hdr_path();
    lane_hdr_mode_kept();
+   lane_hdr_outcome_cleared();
    lane_input_restart_scope();
    lane_font_fallback();
    lane_minimum_audio_latency();

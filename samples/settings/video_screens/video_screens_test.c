@@ -8339,6 +8339,42 @@ static void test_window_hdr_ordinals(void)
    hdr_test_end(&saved);
 }
 
+/* The display a window's values and HDR outcome go by: the
+ * Presentation's, else the monitor it was made on, else none */
+static void test_window_held_ordinal(void)
+{
+   static video_windows_frame_t frame;
+   video_windows_held_t held;
+   memset(&frame, 0, sizeof(frame));
+   memset(&held, 0, sizeof(held));
+   frame.display   = 2;
+   held.display[1] = 2;
+   CHECK(video_windows_held_ordinal(&frame, &held, 1) == 2);
+   frame.display        = 0;
+   held.made_known      = 1u << 1;
+   held.made[1].monitor = 3;
+   CHECK(video_windows_held_ordinal(&frame, &held, 1) == 3);
+   held.made_known = 0;
+   CHECK(video_windows_held_ordinal(&frame, &held, 1) == 0);
+}
+
+/* Each output's HDR outcome reads back as stored; the main window's id
+ * and ids past the last are not window channels */
+static void test_hdr_outcome_channels(void)
+{
+   video_driver_set_hdr_main_outcome(0x123);
+   CHECK(video_driver_hdr_main_outcome() == 0x123);
+   video_driver_set_hdr_window_outcome(3, 0x45);
+   CHECK(video_driver_hdr_window_outcome(3) == 0x45);
+   video_driver_set_hdr_window_outcome(0, 0x67);
+   video_driver_set_hdr_window_outcome(RETRO_VIDEO_VIEWS_MAX, 0x67);
+   CHECK(video_driver_hdr_window_outcome(0) == 0);
+   CHECK(video_driver_hdr_window_outcome(RETRO_VIDEO_VIEWS_MAX) == 0);
+   CHECK(video_driver_hdr_main_outcome() == 0x123);
+   video_driver_set_hdr_main_outcome(0);
+   video_driver_set_hdr_window_outcome(3, 0);
+}
+
 #ifdef HAVE_THREADS
 /* The ids a renderer makes for the frame it was just handed, stepping
  * its windows as gl2 and vulkan do */
@@ -10140,6 +10176,8 @@ int main(int argc, char **argv)
    test_window_hdr_values();
    test_window_hdr_sticky();
    test_window_hdr_ordinals();
+   test_window_held_ordinal();
+   test_hdr_outcome_channels();
    test_window_fullscreen_hotkey();
    test_window_bounds_saved();
    test_window_bounds_edit();
