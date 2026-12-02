@@ -5461,6 +5461,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
                ? 1 : (vk->context.swapchain_colour_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
                ? 2 : 0));
          video_driver_set_hdr_main_serves(vk->hdr_serves);
+         video_driver_set_hdr_main_outcome(vk->hdr_outcome);
 #else
          video_driver_set_hdr_output_mode(0);
 #endif
@@ -5603,7 +5604,9 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
 
    format.format = VK_FORMAT_UNDEFINED;
 #ifdef VULKAN_HDR_SWAPCHAIN
-   vk->hdr_serves = 0;
+   vk->hdr_serves  = 0;
+   vk->hdr_outcome = vulkan_hdr_surface_outcome(false, 0, 0, 0,
+         ss->hdr_mode);
 #endif
    if (     format_count == 1
          && (formats[0].format == VK_FORMAT_UNDEFINED))
@@ -5624,6 +5627,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
       {
          unsigned video_hdr_mode = ss->hdr_mode;
          uint32_t hdr_flags      = 0;
+         unsigned made;
 
          /* Advertise HDR capabilities to the menu based on which
           * surface formats the driver actually enumerates.
@@ -5707,11 +5711,15 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
             && format.format != VK_FORMAT_R16G16B16A16_SFLOAT)
             vk->context.flags &= ~VK_CTX_FLAG_HDR_ENABLE;
 
-         vk->hdr_serves = vulkan_hdr_surface_serves(
-               !(vk->context.flags & VK_CTX_FLAG_HDR_ENABLE) ? 0
-               : (vk->context.flags & VK_CTX_FLAG_HDR_SCRGB) ? 2 : 1,
+         made = !(vk->context.flags & VK_CTX_FLAG_HDR_ENABLE) ? 0
+               : (vk->context.flags & VK_CTX_FLAG_HDR_SCRGB) ? 2 : 1;
+         vk->hdr_serves  = vulkan_hdr_surface_serves(made,
                (hdr_flags & VIDEO_FLAG_HDR10_SUPPORT) != 0,
                (hdr_flags & VIDEO_FLAG_SCRGB_SUPPORT) != 0);
+         vk->hdr_outcome = vulkan_hdr_surface_outcome(true,
+               (hdr_flags & VIDEO_FLAG_HDR10_SUPPORT) != 0,
+               (hdr_flags & VIDEO_FLAG_SCRGB_SUPPORT) != 0,
+               made, ss->hdr_mode);
       }
       else
       {
@@ -5870,6 +5878,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
             vk->flags &= ~VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN;
 #ifdef VULKAN_HDR_SWAPCHAIN
             video_driver_set_hdr_main_serves(vk->hdr_serves);
+            video_driver_set_hdr_main_outcome(vk->hdr_outcome);
 #endif
             return true;
          }
@@ -5950,6 +5959,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
                ? 1 : (vk->context.swapchain_colour_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
                ? 2 : 0));
          video_driver_set_hdr_main_serves(vk->hdr_serves);
+         video_driver_set_hdr_main_outcome(vk->hdr_outcome);
 #else
          video_driver_set_hdr_output_mode(0);
 #endif
@@ -6216,6 +6226,7 @@ dxgi_unavailable:
          ? 1 : (vk->context.swapchain_colour_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
          ? 2 : 0));
    video_driver_set_hdr_main_serves(vk->hdr_serves);
+   video_driver_set_hdr_main_outcome(vk->hdr_outcome);
 #else
    video_driver_set_hdr_output_mode(0);
 #endif
