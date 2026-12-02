@@ -838,6 +838,29 @@ static void test_share_targets(void)
    free(r);
 }
 
+/* A lent create that fails has submitted nothing: what it made is
+ * freed without a wait on the driver's submissions */
+static void test_lent_create_failed(
+      const struct vulkan_filter_chain_create_info *info)
+{
+   static struct video_shader lent;
+   unsigned passes = 0;
+   unsigned waits  = submission_waits;
+   int objects     = live_objects;
+
+   memset(&lent, 0, sizeof(lent));
+   lent.passes = 1;
+   /* stubs.c's name maps refuse each name, as a duplicate alias is */
+   strlcpy(lent.pass[0].alias, "Same", sizeof(lent.pass[0].alias));
+   CHECK(!vulkan_filter_chain_create_deferred_lent(info, &lent,
+            GLSLANG_FILTER_CHAIN_LINEAR, &passes),
+         "a lent preset whose alias map fails");
+   CHECK(submission_waits == waits, "a failed lent create waited %u times "
+         "on the driver's submissions", submission_waits - waits);
+   CHECK(live_objects == objects, "a failed lent create left %d Vulkan "
+         "objects", live_objects - objects);
+}
+
 int main(void)
 {
    VkPhysicalDeviceMemoryProperties props;
@@ -916,6 +939,7 @@ int main(void)
       test_final_targets(chain);
       slang_chain_free(chain);
    }
+   test_lent_create_failed(&info);
    /* No pass here reads sensors: none counted, none borrowed */
    CHECK(!test_sensor_readers && !test_sensor_borrows,
          "sensors: %d readers left, %u borrows", test_sensor_readers,

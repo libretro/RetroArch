@@ -124,7 +124,9 @@
  * the second with UPRIGHT on VMU; upright_turned sends the bottom one
  * SHOWN with UPRIGHT and from frame 60 SET_ROTATION 0, logging the
  * switch once; upright_over sends the bottom one so too and VMU's
- * picture OVER it. The modes besides rules log their map's
+ * picture OVER it. hide_back and blank_back send it SHOWN, from frame
+ * 181 to 300 HIDDEN or BLANK, logging when it goes, comes back and has
+ * been back 120 frames. The modes besides rules log their map's
  * screens_left_out each time it changes.
  *
  * VIDEO_VIEWS_TEST_LIBRARY_NAME in the environment replaces the library
@@ -393,6 +395,8 @@ static unsigned scr_left_out;
 /* With SCREENS_MODE, the scr_modes entry, and whether it has switched. */
 static unsigned screens_mode;
 static bool screens_switched;
+/* The lines of a @gap mode's steps logged so far, a bit each */
+static unsigned screens_gap_logged;
 /* The rotation the turned modes sent last; 4 before the first. */
 static unsigned scr_rotation;
 /* The image modes' options, the serial the frontend took last, and
@@ -1141,6 +1145,7 @@ static void read_options(void)
    screens_kind = SCREENS_OFF;
    screens_next = 0;
    screens_switched = false;
+   screens_gap_logged = 0;
    scr_rotation = 4;
    vmu_held     = 0;
    max_raised   = false;
@@ -1233,7 +1238,8 @@ void retro_set_environment(retro_environment_t cb)
         "|image_over_bottom_half|image_over_bottom_blank_half|image_null"
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
-        "|noshader_inset|noshader_restart|sharp_view|integer" },
+        "|noshader_inset|noshader_restart|sharp_view|integer|hide_back"
+        "|blank_back" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2606,6 +2612,14 @@ static const struct
 #define SCR_SWITCH_FRAME 60
 /* image_lend_open hands its buffer in this long after the switch. */
 #define SCR_LEND_FRAMES 30
+/* A @gap mode hides (SCR_GAP_HIDE) or blanks (SCR_GAP_BLANK) screen 1
+ * after SCR_GAP_FROM until SCR_GAP_TO, and logs a line once it has been
+ * back SCR_GAP_SETTLED frames. */
+#define SCR_GAP_HIDE    1
+#define SCR_GAP_BLANK   2
+#define SCR_GAP_FROM    180
+#define SCR_GAP_TO      300
+#define SCR_GAP_SETTLED 120
 /* A mode's Gel: sent while the status says its blend is drawn, or
  * whatever it says. */
 #define GEL_IF_DRAWN 1
@@ -2629,7 +2643,8 @@ static const struct
  * value, has Gel multiply screen 0: as screen 2, a LAYER, when it is
  * sent, in the core's own drawing when it is not. @turn, a TURN_ value,
  * turns the core. @upright_base sends an image mode's screen 1 SHOWN
- * with UPRIGHT, as the picture's base; @shown_base, SHOWN without it. */
+ * with UPRIGHT, as the picture's base; @shown_base, SHOWN without it.
+ * @gap hides or blanks screen 1 for a while, as SCR_GAP_FROM says. */
 static const struct
 {
    const char *name;
@@ -2650,6 +2665,7 @@ static const struct
    unsigned turn;
    bool upright_base;
    bool shown_base;
+   unsigned gap;
 } scr_modes[] = {
    { "no_input",     RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
       RETRO_VIDEO_SCREEN_SHOW_SHOWN,
@@ -2781,7 +2797,15 @@ static const struct
    { "upright_over", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 1.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS,
-      true }
+      true },
+   { "hide_back",    0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_HIDE },
+   { "blank_back",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_BLANK }
 };
 
 /* A null mode from its switch on: each refresh repeats the last frame */
@@ -2963,6 +2987,31 @@ static const char *screens_add(struct retro_video_views *in,
                raise_max();
          }
          screens_switched = true;
+      }
+      if (scr_modes[screens_mode].gap)
+      {
+         static const char *const lines[] = {
+            "[video_views] screen 1 gone\n",
+            "[video_views] screen 1 shown again\n",
+            "[video_views] screen 1 settled\n" };
+         unsigned steps[3];
+         unsigned i;
+         steps[0] = SCR_GAP_FROM;
+         steps[1] = SCR_GAP_TO;
+         steps[2] = SCR_GAP_TO + SCR_GAP_SETTLED;
+         if (frames_run > SCR_GAP_FROM && frames_run <= SCR_GAP_TO)
+         {
+            if (scr_modes[screens_mode].gap == SCR_GAP_BLANK)
+               state = RETRO_VIDEO_SCREEN_STATE_BLANK;
+            else
+               show  = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+         }
+         for (i = 0; i < 3; i++)
+            if (frames_run > steps[i] && !(screens_gap_logged & (1u << i)))
+            {
+               log_cb(RETRO_LOG_INFO, "%s", lines[i]);
+               screens_gap_logged |= 1u << i;
+            }
       }
       if (turn)
       {

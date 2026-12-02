@@ -113,6 +113,7 @@ typedef struct
    VkColorSpaceKHR swapchain_colour_space;
    struct { unsigned bit_depth; } swapchain_settings;
    uint32_t flags;
+   unsigned num_swapchain_images;
    struct vulkan_openxr *xr;
 } test_context_t;
 
@@ -1183,6 +1184,36 @@ static void test_desktop_failure(bool ui)
    CHECK(warnings == 1 && allocations == 1 && destructions == 1);
    CHECK(!vulkan_vv_target_ensure(&vk, &target, image, dims));
    CHECK(warnings == 1 && allocations == 1);
+}
+
+/* A screen load's chain is refused at its finalize once a new
+ * swapchain moved the stock target's pass, format or image count, and
+ * kept through a resize */
+static void test_own_moved(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vulkan_filter_chain_swapchain_info made;
+   init(&vk, &context, &chain);
+   context.swapchain_format     = VK_FORMAT_B8G8R8A8_UNORM;
+   context.num_swapchain_images = 3;
+   vk.render_pass               = (VkRenderPass)(uintptr_t)0x10;
+   vk.sdr_render_pass           = (VkRenderPass)(uintptr_t)0x20;
+   memset(&made, 0, sizeof(made));
+   vulkan_views_chain_target(&vk, &made, false);
+   made.num_indices = 3;
+   CHECK(!vulkan_views_own_moved(&vk, &made));
+   made.vp.width    = 123.0f;
+   CHECK(!vulkan_views_own_moved(&vk, &made));
+   context.flags   |= VK_CTX_FLAG_HDR_ENABLE;
+   CHECK(vulkan_views_own_moved(&vk, &made));
+   context.flags   &= ~VK_CTX_FLAG_HDR_ENABLE;
+   vk.render_pass   = (VkRenderPass)(uintptr_t)0x30;
+   CHECK(vulkan_views_own_moved(&vk, &made));
+   vk.render_pass   = (VkRenderPass)(uintptr_t)0x10;
+   context.num_swapchain_images = 4;
+   CHECK(vulkan_views_own_moved(&vk, &made));
 }
 
 static void test_retirement_saturation(void)
@@ -3113,6 +3144,7 @@ int main(void)
    test_desktop_failure(false);
    test_desktop_failure(true);
    test_retirement_saturation();
+   test_own_moved();
    test_xr_draw_unready();
    test_xr_draw_direct();
    test_xr_draw_movie_frame();
