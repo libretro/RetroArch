@@ -6684,6 +6684,11 @@ void runloop_set_frame_limit(
       const struct retro_system_av_info *av_info,
       float fastforward_ratio)
 {
+#ifdef HAVE_CHEEVOS
+   if (fastforward_ratio < 1.0f && rcheevos_hardcore_active())
+      fastforward_ratio = 0.0f; /* force into "< 0.1f" check on next line */
+#endif
+
    if (fastforward_ratio < 0.1f)
    {
       runloop_state.frame_limit_minimum_time    = 0;
@@ -8311,6 +8316,7 @@ static enum runloop_state_enum runloop_check_state(
    bool widgets_active                 = p_dispwidget->active;
 #endif
 #ifdef HAVE_CHEEVOS
+   static bool old_hardcore_active     = false;
    bool cheevos_hardcore_active        = false;
 #endif
 
@@ -9394,6 +9400,18 @@ static enum runloop_state_enum runloop_check_state(
    /* Make sure not to evaluate this before calling menu_driver_iterate
     * as that may change its value */
    cheevos_hardcore_active = rcheevos_hardcore_active();
+
+   /* Hardcore begins or ends on its own schedule (the game's
+    * achievements load in the background), while a fast-forward keeps
+    * the limit it was engaged with: set it again, so a ratio below 1x
+    * is lifted for as long as hardcore holds. Paused, unpausing sets it. */
+   if (cheevos_hardcore_active != old_hardcore_active)
+   {
+      old_hardcore_active = cheevos_hardcore_active;
+      if (     (runloop_st->flags & RUNLOOP_FLAG_FASTMOTION)
+            && !runloop_paused)
+         command_event(CMD_EVENT_SET_FRAME_LIMIT, NULL);
+   }
 
    if (!cheevos_hardcore_active)
 #endif
