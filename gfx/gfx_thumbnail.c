@@ -5760,62 +5760,6 @@ static bool gfx_savestate_thumbnail_has_state(char *s, const char *state,
    return n >= 0 && n < PATH_MAX_LENGTH && path_is_valid(s);
 }
 
-/* Where a load puts the states of content @name, its path without the
- * extension: into @s, PATH_MAX_LENGTH, which is not @name. */
-static void gfx_savestate_thumbnail_state(char *s, const char *name,
-      const char *core, settings_t *settings)
-{
-   size_t _len;
-   bool sorted = false;
-
-   /* The configured folder, as a content load starts from: the
-    * current one is whatever the last content was redirected to,
-    * or empty when none has run. */
-   strlcpy(s, dir_get_ptr(RARCH_DIR_SAVESTATE), PATH_MAX_LENGTH);
-
-   if (settings->bools.savestates_in_content_dir || !*s)
-      fill_pathname_basedir(s, name, PATH_MAX_LENGTH);
-
-   _len = strcspn(name, "/\\");
-
-   if (     *s
-         && core && *core
-         && !string_is_equal(core, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
-         && !(   settings->bools.sort_savestates_by_content_enable
-              && _len && name[_len - 1] == ':'
-              && path_basename(name) == name + _len + 1))
-   {
-      /* As a load sorts them: a content or core folder right
-       * under the root takes no name the root keeps */
-      bool by_content = false;
-      if (settings->bools.sort_savestates_by_content_enable)
-      {
-         _len = fill_pathname_slash(s, PATH_MAX_LENGTH);
-         if (     !fill_pathname_parent_dir_name(s + _len,
-                     name, PATH_MAX_LENGTH - _len)
-               || runloop_save_dir_name_reserved(s + _len))
-            s[_len]    = '\0';
-         else
-            by_content = true;
-      }
-      if (     settings->bools.sort_savestates_enable
-            && (by_content || !runloop_save_dir_name_reserved(core)))
-         fill_pathname_join(s, s, core, PATH_MAX_LENGTH);
-      sorted =    settings->bools.sort_savestates_enable
-               || settings->bools.sort_savestates_by_content_enable;
-   }
-
-   /* A load creates a sorted folder; an unsorted one that is
-    * missing leaves states named after the content, beside it */
-   if (!sorted && !path_is_directory(s))
-      fill_pathname_basedir(s, name, PATH_MAX_LENGTH);
-
-   if (*s)
-      fill_pathname_slash(s, PATH_MAX_LENGTH);
-   strlcat(s, path_basename(name), PATH_MAX_LENGTH);
-   strlcat(s, ".state", PATH_MAX_LENGTH);
-}
-
 /* Assemble the state name where a load puts states, in the driver's
  * path buffer unless that is too short to look for a state in. */
 static size_t gfx_savestate_playlist_path(char *out, size_t len,
@@ -5868,14 +5812,16 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
             || string_is_equal(outside, kept))
          *outside   = '\0';
 
-      gfx_savestate_thumbnail_state(state, name, core, settings);
+      runloop_savestate_name_for_basename(settings, name, core,
+            state, PATH_MAX_LENGTH);
       for (i = 0; i < 2; i++)
       {
          char *other = i ? outside : kept;
          if (     !*other
                || gfx_savestate_thumbnail_has_state(scratch, state, slot))
             continue;
-         gfx_savestate_thumbnail_state(scratch, other, core, settings);
+         runloop_savestate_name_for_basename(settings, other, core,
+               scratch, PATH_MAX_LENGTH);
          if (     !string_is_equal(scratch, state)
                && gfx_savestate_thumbnail_has_state(other, scratch, slot))
             strlcpy(state, scratch, PATH_MAX_LENGTH);
@@ -5886,7 +5832,8 @@ static size_t gfx_savestate_playlist_path(char *out, size_t len,
       if (delim)
          *delim = '\0';
       path_remove_extension(name);
-      gfx_savestate_thumbnail_state(state, name, core, settings);
+      runloop_savestate_name_for_basename(settings, name, core,
+            state, PATH_MAX_LENGTH);
    }
 
    count = lent ? strlen(out) : strlcpy(out, state, len);

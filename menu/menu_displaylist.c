@@ -20118,7 +20118,9 @@ static bool menu_displaylist_ctl_internal(
                          * thumbnails read; no content is loaded, so it
                          * names nothing else's files. */
                         runloop_savestate_name_for_content(settings,
-                              entry->path, runloop_st->name.savestate,
+                              entry->path,
+                              runloop_st->system.info.library_name,
+                              runloop_st->name.savestate,
                               sizeof(runloop_st->name.savestate));
                         if (settings->bools.savestate_auto_index)
                         {

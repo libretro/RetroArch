@@ -379,6 +379,19 @@ bool content_init(void)
    return true;
 }
 void content_set_subsystem_info(void) {}
+/* The folders a lane sets; "" for none */
+static char test_dir_savefile[64];
+static char test_dir_savestate[64];
+char *dir_get_ptr(enum rarch_dir_type type)
+{
+   static char none[1];
+   if (     type == RARCH_DIR_SAVESTATE
+         || type == RARCH_DIR_SAVESTATE_CONFIGURED)
+      return test_dir_savestate;
+   if (type == RARCH_DIR_SAVEFILE)
+      return test_dir_savefile;
+   return none;
+}
 bool fill_pathname_application_data(char *s, size_t len)
 { (void)s; (void)len; return false; }
 size_t fill_pathname_application_special(char *s, size_t len,
@@ -432,8 +445,6 @@ struct defaults g_defaults;
 static const char *session_roms[] = {
    T "/roms/FireRed.gba", T "/roms/pack.zip#LeafGreen.gba", T "/other/b.gba"
 };
-static char configured_save_dir[] = T "/other";
-static char other_dir[1];
 static unsigned console_failures;
 
 #define CHECK_CONSOLE(condition, msg) do { \
@@ -469,10 +480,6 @@ void video_driver_session_present(void) {}
 static unsigned history_drops;
 void runahead_drop_history(void) { history_drops++; }
 
-char *dir_get_ptr(enum rarch_dir_type type)
-{
-   return type == RARCH_DIR_SAVEFILE ? configured_save_dir : other_dir;
-}
 void dir_set(enum rarch_dir_type type, const char *path)
 {
    (void)type;
@@ -1123,6 +1130,41 @@ static void test_replay_prune_unlisted(void)
    assert(!there("Game.replay0") && there("Game.replay1"));
    states_clear();
    puts("replay prune read error tests passed");
+}
+
+/* state_name_for_content: a playlist entry's states, named as a load
+ * names them with the entry's core, and nothing made (none of these
+ * folders is there) */
+static void test_state_name_for_content(void)
+{
+   char s[PATH_MAX_LENGTH];
+
+   reset(0, false);
+   test_settings.bools.sort_savestates_enable            = true;
+   test_settings.bools.sort_savestates_by_content_enable = true;
+   /* a root that can't be used keeps the names, unsorted */
+   strlcpy(test_dir_savestate, "gone/states", sizeof(test_dir_savestate));
+   runloop_savestate_name_for_content(&test_settings, "roms/snes/Game.sfc",
+         "snes9x", s, sizeof(s));
+   assert(string_is_equal(s, "gone/states/Game.state"));
+   test_dir_savestate[0] = '\0';
+
+   /* beside the content: no content or core folder right under the
+    * root takes a name the root keeps */
+   test_settings.bools.savestates_in_content_dir = true;
+   runloop_savestate_name_for_content(&test_settings, "roms/snes/Game.sfc",
+         "snes9x", s, sizeof(s));
+   assert(string_is_equal(s, "roms/snes/snes/snes9x/Game.state"));
+   runloop_savestate_name_for_content(&test_settings, "roms/snes/Game.sfc",
+         "mesen-s", s, sizeof(s));
+   assert(string_is_equal(s, "roms/snes/snes/mesen-s/Game.state"));
+   runloop_savestate_name_for_content(&test_settings,
+         "roms/backups/Game.sfc", "System", s, sizeof(s));
+   assert(string_is_equal(s, "roms/backups/Game.state"));
+   runloop_savestate_name_for_content(&test_settings,
+         "roms/backups/Game.sfc", "snes9x", s, sizeof(s));
+   assert(string_is_equal(s, "roms/backups/snes9x/Game.state"));
+   puts("state name tests passed");
 }
 
 static int free_replay_slot(int slot)
@@ -1969,6 +2011,7 @@ static void test_console_save_paths(void)
 
    console_paths_clean();
    reset(0, false);
+   strlcpy(test_dir_savefile, T "/other", sizeof(test_dir_savefile));
    runloop_state.system.info.library_name = "Harness";
    session_pending = 3;
    /* the load has checked the root: none is made here past one level */
@@ -2031,7 +2074,8 @@ static void test_console_save_paths(void)
       free(runloop_state.consoles[k].savefile_dir);
    }
    reset(0, false);
-   session_pending = 0;
+   session_pending    = 0;
+   *test_dir_savefile = '\0';
    console_paths_clean();
 }
 
@@ -2070,6 +2114,7 @@ int main(void)
    test_auto_state_order();
    test_auto_state_item_fill();
    test_content_load_sweep();
+   test_state_name_for_content();
    test_suspend_slot();
    test_slots_after_hold();
    test_fill_history();

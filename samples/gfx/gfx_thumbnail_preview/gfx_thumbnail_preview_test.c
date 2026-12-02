@@ -428,6 +428,8 @@ static void env_set(const char *name, const char *value)
 extern int stub_playlist_entry_set(const char *savestate_dir,
       const char *entry_path);
 extern void stub_dir_savestate_set(const char *d);
+extern int stub_savestate_sort_set(const char *core, int by_core,
+      int by_content);
 extern void layout_savestate_options(bool block, bool by_folder, bool by_core);
 static void lane_savestate_thumbnail_path(void)
 {
@@ -439,8 +441,9 @@ static void lane_savestate_thumbnail_path(void)
    /* The configured folder is the base, not the current one, which
     * still holds where the last content's states were redirected */
    stub_dir_savestate_set(".");
-   ok = stub_playlist_entry_set("/states/Other/othercore",
-         "/roms/Some Game.zip");
+   ok =    stub_playlist_entry_set("/states/Other/othercore",
+            "/roms/Some Game.zip")
+        && stub_savestate_sort_set("snes9x", 0, 0);
 
    check("savestate path", "the playlist entry is laid out", ok);
    for (i = 0; ok && i < 64; i++)
@@ -458,11 +461,15 @@ static void lane_savestate_thumbnail_path(void)
    check("savestate path", "built from the entry in the state folder",
          ok && !wrong);
 
-   /* A configured folder that is missing: states sit beside the
-    * content, named after it */
+   /* A configured folder that is missing: a load makes it */
    stub_dir_savestate_set("./no-such-state-folder");
    gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
-   check("savestate path", "beside the content when the folder is missing",
+   check("savestate path", "in a missing folder a load makes",
+         ok && !strcmp(path, "./no-such-state-folder/Some Game.state.png"));
+   /* No state folder: states sit beside the content, named after it */
+   stub_dir_savestate_set("");
+   gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+   check("savestate path", "beside the content with no state folder",
          ok && !strcmp(path, "/roms/Some Game.state.png"));
    stub_dir_savestate_set(".");
    ok = stub_playlist_entry_set(".", "/roms/Game.v2.bin");
@@ -519,6 +526,7 @@ static void lane_savestate_thumbnail_path(void)
    check("savestate path", "flat member sorts by archive parent",
          ok && !strcmp(path, "./snes/Disc.state.png"));
    layout_savestate_options(false, false, false);
+   stub_savestate_sort_set(NULL, 0, 0);
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
 }
@@ -594,7 +602,7 @@ static void lane_savestate_thumbnail_archive(void)
          "./roms/snes9x/Game.state.png", "and the core's under it" },
       { ".", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
          "./Game.state.png", "unsorted, the member's name" },
-      { "./no-such-state-folder", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
+      { "", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
          "/roms/Game.state.png", "beside the archive" },
       { ".", "/roms/pack.7z#Game.sfc", 0, 1,
          "./roms/Game.state.png", "a member at the archive's top" }

@@ -7353,6 +7353,17 @@ static bool runloop_netplay_client(void)
 }
 #endif
 
+/* A save or state folder as written is relative: not "sd:/" (a
+ * console's device), "\saves" (a drive's root) or "default" */
+static bool runloop_save_dir_relative(const char *s)
+{
+   return    !string_is_empty(s)
+          && !path_is_absolute(s)
+          && !PATH_CHAR_IS_SLASH(*s)
+          && !strchr(s, ':')
+          && !string_is_equal(s, "default");
+}
+
 static bool event_init_content(
       runloop_state_t *runloop_st,
       settings_t *settings,
@@ -14231,25 +14242,16 @@ void runloop_path_set_names(void)
 #endif
 }
 
-static bool runloop_save_root_usable(const char *dir)
+/* @make: a missing @dir is made, else only said to be makeable */
+static bool runloop_save_root_usable(const char *dir, bool make)
 {
    char parent[DIR_MAX_LENGTH];
    if (path_is_directory(dir))
       return true;
    /* One level only: never a chain under a missing mount point */
    fill_pathname_parent_dir(parent, dir, sizeof(parent));
-   return *parent && path_is_directory(parent) && path_mkdir(dir);
-}
-
-/* @s, a savestate folder, with the per-content-directory and
- * per-core parts appended in place. */
-static void runloop_savestate_sort_dir(char *s, size_t len,
-      const char *content_dir_name, const char *library_name)
-{
-   if (content_dir_name)
-      fill_pathname_join_special(s, s, content_dir_name, len);
-   if (library_name)
-      fill_pathname_join(s, s, library_name, len);
+   return     *parent && path_is_directory(parent)
+           && (!make || path_mkdir(dir));
 }
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
@@ -14369,7 +14371,7 @@ bool runloop_path_console_save(unsigned console, const char *content_path,
     * saves are off then, and every console's go to recovery files */
    usable =    runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
             && *out->save_root
-            && runloop_save_root_usable(out->save_root);
+            && runloop_save_root_usable(out->save_root, true);
 
    if (library_name && *library_name)
    {
@@ -14387,10 +14389,9 @@ bool runloop_path_console_save(unsigned console, const char *content_path,
          if (     !*content_dir_name
                && runloop_save_dir_name_reserved(library_name))
             sort_by_core     = false;
-         runloop_savestate_sort_dir(out->savefile_dir,
-               sizeof(out->savefile_dir),
-               *content_dir_name ? content_dir_name : NULL,
-               sort_by_core ? library_name : NULL);
+         runloop_save_layout_dir(out->savefile_dir,
+               sizeof(out->savefile_dir), out->save_root, content_dir_name,
+               library_name, sort_by_content, sort_by_core);
          runloop_save_dir_old(out->savefile_dir, sizeof(out->savefile_dir),
                &of, out->save_root, beside, sort_by_content,
                sort_by_core ? library_name : NULL, false);
@@ -14511,13 +14512,7 @@ void runloop_save_root_resolve(char *s, size_t len)
    static bool logged = false;
    char dir[DIR_MAX_LENGTH];
    size_t _len = strlcpy(dir, s, sizeof(dir));
-   /* Not relative: "sd:/" (a console's device), "\saves" (a drive's root) */
-   if (     !*s
-         || !*runloop_save_config_dir
-         || path_is_absolute(s)
-         || PATH_CHAR_IS_SLASH(*s)
-         || strchr(s, ':')
-         || string_is_equal(s, "default"))
+   if (!*runloop_save_config_dir || !runloop_save_dir_relative(s))
       return;
    /* Never a cut path */
    if (     _len < sizeof(dir)
@@ -14534,21 +14529,27 @@ void runloop_save_root_resolve(char *s, size_t len)
    logged = true;
 }
 
-enum runloop_save_root runloop_save_root_check(char *s, size_t len,
-      const char *configured, const char *def)
+static enum runloop_save_root runloop_save_root_pick(char *s, size_t len,
+      const char *configured, const char *def, bool make)
 {
    const char *dir = (configured && *configured) ? configured : def;
    strlcpy(s, dir ? dir : "", len);
    if (dir == configured)
       runloop_save_root_resolve(s, len);
-   if (!*s || runloop_save_root_usable(s))
+   if (!*s || runloop_save_root_usable(s, make))
       return RUNLOOP_SAVE_ROOT_CONFIGURED;
-   if (dir != def && def && *def && runloop_save_root_usable(def))
+   if (dir != def && def && *def && runloop_save_root_usable(def, make))
    {
       strlcpy(s, def, len);
       return RUNLOOP_SAVE_ROOT_FALLBACK;
    }
    return RUNLOOP_SAVE_ROOT_NONE;
+}
+
+enum runloop_save_root runloop_save_root_check(char *s, size_t len,
+      const char *configured, const char *def)
+{
+   return runloop_save_root_pick(s, len, configured, def, true);
 }
 
 bool runloop_save_dir_name_reserved(const char *name)
@@ -14557,6 +14558,20 @@ bool runloop_save_dir_name_reserved(const char *name)
        || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
        || string_is_equal_noncase(name, SAVE_BACKUPS_SYSTEM_DIR)
        || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
+}
+
+size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
+      const char *content_dir_name, const char *core,
+      bool by_content, bool by_core)
+{
+   size_t _len;
+   if (by_content && !string_is_empty(content_dir_name))
+      _len = fill_pathname_join_special(s, root, content_dir_name, len);
+   else
+      _len = strlcpy(s, root, len);
+   if (by_core && !string_is_empty(core))
+      _len = fill_pathname_join(s, s, core, len);
+   return _len;
 }
 
 #ifdef HAVE_COMPRESSION
@@ -14815,43 +14830,70 @@ static void runloop_save_dir_old(char *s, size_t len,
    }
 }
 
-void runloop_savestate_name_for_content(settings_t *settings,
-      const char *content_path, char *s, size_t len)
+void runloop_savestate_name_for_basename(settings_t *settings,
+      const char *basename, const char *core, char *s, size_t len)
 {
-   char basename[PATH_MAX_LENGTH];
+   size_t _len;
    char dir[DIR_MAX_LENGTH];
-   bool sorted              = false;
-   const char *library_name = runloop_state.system.info.library_name;
+   char content_dir_name[NAME_MAX_LENGTH];
+   bool sorted               = false;
+   /* The root a load has or makes; NONE keeps the names in it */
+   bool root_made            = false;
+   bool root_none            = false;
+   bool by_content           = settings->bools.sort_savestates_by_content_enable;
+   bool by_core              = settings->bools.sort_savestates_enable;
+   bool in_content_dir       = settings->bools.savestates_in_content_dir;
+   bool state_path_set       = retroarch_override_setting_is_set(
+         RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
    const char *dir_savestate = dir_get_ptr(RARCH_DIR_SAVESTATE);
 
-   if (!content_path || !*content_path)
+   if (!basename || !*basename)
    {
       *s = '\0';
       return;
    }
-   runloop_content_basename(basename, sizeof(basename), content_path);
 
-   if (     !dir_savestate || !*dir_savestate
-         || settings->bools.savestates_in_content_dir)
+   strlcpy(dir, dir_savestate ? dir_savestate : "", sizeof(dir));
+   /* The root runloop_path_set_redirect() checks, never made here */
+   if (!in_content_dir && !state_path_set)
+   {
+      root_none = runloop_save_root_pick(dir, sizeof(dir),
+            dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED),
+            g_defaults.dirs[DEFAULT_DIR_SAVESTATE], false)
+         == RUNLOOP_SAVE_ROOT_NONE;
+      root_made = *dir != '\0';
+   }
+   if (!*dir || in_content_dir)
       fill_pathname_basedir(dir, basename, sizeof(dir));
-   else
-      strlcpy(dir, dir_savestate, sizeof(dir));
 
+   _len = strcspn(basename, "/\\");
    if (     *dir
-         && library_name && *library_name
+         && !root_none
+         && core && *core
 #ifdef HAVE_MENU
-         && !string_is_equal(library_name,
+         && !string_is_equal(core,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
 #endif
-         && (     settings->bools.sort_savestates_enable
-               || settings->bools.sort_savestates_by_content_enable))
+         && (by_core || by_content)
+         /* Content right under a drive: no folder is made for it */
+         && !(   by_content
+              && _len && basename[_len - 1] == ':'
+              && path_basename(basename) == basename + _len + 1))
    {
-      /* @s holds the folder name until the result is written */
-      if (settings->bools.sort_savestates_by_content_enable)
-         fill_pathname_parent_dir_name(s, basename, len);
-      runloop_savestate_sort_dir(dir, sizeof(dir),
-            settings->bools.sort_savestates_by_content_enable ? s : NULL,
-            settings->bools.sort_savestates_enable ? library_name : NULL);
+      /* No content or core folder right under the root takes a name
+       * the root keeps; under a content folder a core's name is free */
+      content_dir_name[0] = '\0';
+      if (     by_content
+            && (  !fill_pathname_parent_dir_name(content_dir_name,
+                     basename, sizeof(content_dir_name))
+               || runloop_save_dir_name_reserved(content_dir_name)))
+         content_dir_name[0] = '\0';
+      if (runloop_save_dir_name_reserved(core) && !*content_dir_name)
+         by_core = false;
+      /* @s is scratch until the result is written */
+      runloop_save_layout_dir(s, len, dir, content_dir_name, core,
+            by_content, by_core);
+      strlcpy(dir, s, sizeof(dir));
       /* a load creates the folder; a missing one holds no states */
       sorted = true;
    }
@@ -14860,13 +14902,12 @@ void runloop_savestate_name_for_content(settings_t *settings,
     * folder, else a state path set from outside (-S, overrides) that
     * is one.  Otherwise that path stands as it is, and without it the
     * state sits next to the content. */
-   if (library_name && *library_name)
+   if (core && *core)
    {
-      if (!*dir || !(sorted || path_is_directory(dir)))
+      if (!*dir || !(sorted || root_made || path_is_directory(dir)))
       {
          *dir = '\0';
-         if (     retroarch_override_setting_is_set(
-                     RARCH_OVERRIDE_SETTING_STATE_PATH, NULL)
+         if (     state_path_set
                && path_is_directory(runloop_state.name.savestate))
             strlcpy(dir, runloop_state.name.savestate, sizeof(dir));
       }
@@ -14877,14 +14918,27 @@ void runloop_savestate_name_for_content(settings_t *settings,
          return;
       }
    }
-   if (retroarch_override_setting_is_set(
-            RARCH_OVERRIDE_SETTING_STATE_PATH, NULL))
+   if (state_path_set)
    {
       if (s != runloop_state.name.savestate)
          strlcpy(s, runloop_state.name.savestate, len);
    }
    else
       fill_pathname(s, basename, FILE_PATH_STATE_EXTENSION, len);
+}
+
+void runloop_savestate_name_for_content(settings_t *settings,
+      const char *content_path, const char *core, char *s, size_t len)
+{
+   char basename[PATH_MAX_LENGTH];
+
+   if (!content_path || !*content_path)
+   {
+      *s = '\0';
+      return;
+   }
+   runloop_content_basename(basename, sizeof(basename), content_path);
+   runloop_savestate_name_for_basename(settings, basename, core, s, len);
 }
 
 void runloop_path_set_redirect(settings_t *settings,
@@ -15039,21 +15093,10 @@ void runloop_path_set_redirect(settings_t *settings,
                && *new_savefile_dir
                && runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE)
          {
-            /* Append content directory name to save location */
-            if (sort_savefiles_by_content && *content_dir_name)
-               fill_pathname_join_special(
-                     new_savefile_dir,
-                     intermediate_savefile_dir,
-                     content_dir_name,
-                     sizeof(new_savefile_dir));
-
-            /* Append library_name to the save location */
-            if (saves_by_core)
-               fill_pathname_join(
-                     new_savefile_dir,
-                     new_savefile_dir,
-                     sysinfo->library_name,
-                     sizeof(new_savefile_dir));
+            runloop_save_layout_dir(new_savefile_dir,
+                  sizeof(new_savefile_dir), intermediate_savefile_dir,
+                  content_dir_name, sysinfo->library_name,
+                  sort_savefiles_by_content, saves_by_core);
 
             runloop_save_dir_old(new_savefile_dir,
                   sizeof(new_savefile_dir), &of, intermediate_savefile_dir,
@@ -15083,11 +15126,10 @@ void runloop_path_set_redirect(settings_t *settings,
                && *new_savestate_dir
                && runloop_save_roots[1] != RUNLOOP_SAVE_ROOT_NONE)
          {
-            runloop_savestate_sort_dir(new_savestate_dir,
-                  sizeof(new_savestate_dir),
-                  (sort_savestates_by_content && *content_dir_name)
-                  ? content_dir_name : NULL,
-                  states_by_core ? sysinfo->library_name : NULL);
+            runloop_save_layout_dir(new_savestate_dir,
+                  sizeof(new_savestate_dir), intermediate_savestate_dir,
+                  content_dir_name, sysinfo->library_name,
+                  sort_savestates_by_content, states_by_core);
 
             runloop_save_dir_old(new_savestate_dir,
                   sizeof(new_savestate_dir), &of, intermediate_savestate_dir,
