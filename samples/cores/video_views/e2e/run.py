@@ -850,7 +850,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # A screen's own preset file: drivers that run one for a screen, that
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
-SCREEN_OWN_DRIVERS = ()
+SCREEN_OWN_DRIVERS = ('vulkan',)
 SCREEN_IMAGE_SHADER_DRIVERS = ()
 SCREEN_OWN_FILTER_DRIVERS = ()
 # HISTORY_PRESET in the languages of the drivers that take no slang

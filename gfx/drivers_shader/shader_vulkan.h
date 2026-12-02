@@ -319,6 +319,15 @@ vulkan_filter_chain_t *vulkan_filter_chain_create_deferred(
       enum glslang_filter_chain_filter filter,
       unsigned *out_num_passes);
 
+/* As vulkan_filter_chain_create_deferred, from @lent, which the chain
+ * only reads and never frees: a pass's parameter not in its list fails
+ * the build. */
+vulkan_filter_chain_t *vulkan_filter_chain_create_deferred_lent(
+      const struct vulkan_filter_chain_create_info *info,
+      const struct video_shader *lent,
+      enum glslang_filter_chain_filter filter,
+      unsigned *out_num_passes);
+
 /* Pass @pass_index compiled and readied for its pipeline, in pass
  * order, on one thread at a time. */
 bool vulkan_filter_chain_prepare_pass(
