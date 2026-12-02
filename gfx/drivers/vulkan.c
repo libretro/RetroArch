@@ -528,8 +528,12 @@ typedef struct vk
        * last such value logged. */
       unsigned hdr_stock;
       unsigned hdr_stock_logged;
+      /* A screen window's direct encode: its display's paper white over
+       * the HDR pass's, which is the main window's; 0 for the pass's */
+      float hdr_stock_nits;
       /* While stock views draw straight into a second output in another
-       * format: stock_rect made against its pass; else VK_NULL_HANDLE */
+       * format: stock_rect, or stock_rect_hdr when encoded, made against
+       * its pass; else VK_NULL_HANDLE */
       VkPipeline stock_pipeline;
       /* Whether views may be drawn, for get_flags on the main thread.
        * Written only on the video thread, where HDR output and the
@@ -11836,6 +11840,8 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       hdr_ubo.not_used1.height   = ubo.clamp[1];
       hdr_ubo.not_used1.pad0     = ubo.clamp[2];
       hdr_ubo.not_used1.pad1     = ubo.clamp[3];
+      if (vk->views.hdr_stock_nits > 0.0f)
+         hdr_ubo.paper_white_nits = vk->views.hdr_stock_nits;
       vulkan_hdr_ubo_mode(&hdr_ubo, vk->views.hdr_stock - 1);
    }
 #endif
@@ -11852,7 +11858,8 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
 #ifdef VULKAN_HDR_SWAPCHAIN
    if (vk->views.hdr_stock)
    {
-      call.pipeline     = vk->pipelines.stock_rect_hdr;
+      call.pipeline     = vk->views.stock_pipeline
+         ? vk->views.stock_pipeline : vk->pipelines.stock_rect_hdr;
       call.uniform      = &hdr_ubo;
       call.uniform_size = sizeof(hdr_ubo);
    }
@@ -13231,15 +13238,12 @@ static VkPipeline vulkan_views_target_stock_hdr(vk_t *vk, VkFormat format)
 
 #ifdef HAVE_VIDEO_WINDOWS
 #ifdef VULKAN_HDR_SWAPCHAIN
-/* True when @out took the main window's HDR pair, with *@mode the HDR
- * pass's for an SDR source in that encoding; false for an SDR output,
- * which takes a copy of the window's FP16 image */
-static bool vulkan_window_encodes(const vk_t *vk, const vulkan_output_t *out,
+/* True when @out took an HDR pair, in whatever format, with *@mode the
+ * HDR pass's for an SDR source in that encoding; false for an SDR
+ * output, which takes a copy of the window's FP16 image */
+static bool vulkan_window_encodes(const vulkan_output_t *out,
       unsigned *mode)
 {
-   /* The HDR passes and pipelines are made for the main window's format */
-   if (out->format != vk->context->swapchain_format)
-      return false;
    if (out->color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT)
       *mode = 1;
    else if (out->color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
@@ -13256,7 +13260,7 @@ static bool vulkan_window_sdr(const vk_t *vk, const vulkan_output_t *out)
 #ifdef VULKAN_HDR_SWAPCHAIN
    unsigned mode;
    return (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
-      && !vulkan_window_encodes(vk, out, &mode);
+      && !vulkan_window_encodes(out, &mode);
 #else
    return false;
 #endif
@@ -13271,7 +13275,7 @@ static VkPipeline vulkan_window_stock_sdr(vk_t *vk,
 #ifdef VULKAN_HDR_SWAPCHAIN
    unsigned mode;
    if (     !direct || !(vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
-         || vulkan_window_encodes(vk, out, &mode))
+         || vulkan_window_encodes(out, &mode))
       return VK_NULL_HANDLE;
    return vulkan_views_target_stock(vk, out->format);
 #else
@@ -13280,15 +13284,16 @@ static VkPipeline vulkan_window_stock_sdr(vk_t *vk,
 }
 
 /* Whether @out takes the stock views straight from the frame, encoded
- * as the main window's swapchain, with no FP16 image between */
-static bool vulkan_window_stock_encodes(const vk_t *vk,
+ * in its own format, with no FP16 image between: once its HDR pass is
+ * made, when stock_rect_hdr could be made with it */
+static bool vulkan_window_stock_encodes(vk_t *vk,
       const vulkan_output_t *out, bool direct)
 {
 #ifdef VULKAN_HDR_SWAPCHAIN
    unsigned mode;
-   return direct && vk->pipelines.stock_rect_hdr != VK_NULL_HANDLE
-      && (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
-      && vulkan_window_encodes(vk, out, &mode);
+   return direct && (vk->context->flags & VK_CTX_FLAG_HDR_ENABLE)
+      && vulkan_window_encodes(out, &mode)
+      && vulkan_views_target_stock_hdr(vk, out->format) != VK_NULL_HANDLE;
 #else
    return false;
 #endif
@@ -13519,6 +13524,10 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
    {
       int state;
       bool screens;
+#ifdef VULKAN_HDR_SWAPCHAIN
+      unsigned mode;
+      struct vk_hdr_handles h;
+#endif
       struct vk_window *win = &vk->windows.win[w];
       vulkan_output_t *out  = &win->output;
 
@@ -13556,6 +13565,11 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       if (     state > 0
             && (vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK))
          state = 0;
+#ifdef VULKAN_HDR_SWAPCHAIN
+      if (     state > 0 && vulkan_window_encodes(out, &mode)
+            && !vulkan_views_target_hdr(vk, out->format, &h))
+         state = -1;
+#endif
       if (state > 0 && !vulkan_output_acquire(out))
          state = (out->flags & VK_OUTPUT_FLAG_LOST) ? -1 : 0;
       if (state < 0)
@@ -13599,7 +13613,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       }
       /* With HDR output the screens draw in FP16, as the view chains
        * are built for, then onto the window's own swapchain; stock
-       * views straight into one in the main window's encoding */
+       * views straight into one in an HDR pair */
       if (     !hdr
             || (screens && (vulkan_window_stock_encodes(vk, out, direct)
                   || vulkan_window_stock_sdr(vk, out, direct))))
@@ -13685,11 +13699,12 @@ static float vulkan_windows_view_peak(const vk_t *vk, unsigned view)
  * signals. */
 #ifdef VULKAN_HDR_SWAPCHAIN
 /* @win's stock views straight from the frame into its swapchain image's
- * framebuffer @fb, encoded with HDR pass mode @mode, in a pass of its
- * own over cleared black */
+ * framebuffer @fb, encoded with HDR pass mode @mode at @paper_white_nits
+ * by its format's @h, in a pass of its own over cleared black */
 static void vulkan_window_stock_hdr(vk_t *vk,
       const struct vulkan_views_draw_ctx *d, struct vk_window *win,
-      VkFramebuffer fb, unsigned mode)
+      VkFramebuffer fb, unsigned mode, const struct vk_hdr_handles *h,
+      float paper_white_nits)
 {
    VkClearValue clear;
    VkRenderPassBeginInfo rp;
@@ -13699,7 +13714,7 @@ static void vulkan_window_stock_hdr(vk_t *vk,
    clear.color.float32[3]      = 0.0f;
    rp.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
    rp.pNext                    = NULL;
-   rp.renderPass               = vk->render_pass;
+   rp.renderPass               = h->clear;
    rp.framebuffer              = fb;
    rp.renderArea.offset.x      = 0;
    rp.renderArea.offset.y      = 0;
@@ -13710,10 +13725,14 @@ static void vulkan_window_stock_hdr(vk_t *vk,
    vkCmdBeginRenderPass(vk->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
    vk->tracker.dirty   |= VULKAN_DIRTY_DYNAMIC_BIT;
    vk->tracker.pipeline = VK_NULL_HANDLE;
-   vk->views.hdr_stock  = mode + 1;
+   vk->views.hdr_stock      = mode + 1;
+   vk->views.hdr_stock_nits = paper_white_nits;
+   vk->views.stock_pipeline = h->stock_rect_hdr;
    vulkan_vv_draw_placements(vk, d, win->layout, win->chains,
          !win->layout->offscreen, win->output.dims, true);
-   vk->views.hdr_stock  = 0;
+   vk->views.hdr_stock      = 0;
+   vk->views.hdr_stock_nits = 0.0f;
+   vk->views.stock_pipeline = VK_NULL_HANDLE;
    vkCmdEndRenderPass(vk->cmd);
 }
 #endif
@@ -13743,6 +13762,7 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
       bool chains_sdr;
 #ifdef VULKAN_HDR_SWAPCHAIN
       unsigned mode;
+      struct vk_hdr_handles h;
 #endif
       struct vk_window *win = &vk->windows.win[w];
       vulkan_output_t *out  = &win->output;
@@ -13755,10 +13775,10 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
          && d.direct == NULL;
       win->flags &= ~(VK_WINDOW_FLAG_PREPARED | VK_WINDOW_FLAG_SCREENS
             | VK_WINDOW_FLAG_CHAINS);
-      /* Stock views straight into a swapchain in the main window's
-       * encoding; else into its FP16 image, which its swapchain takes as
-       * a copy, or encoded as the main window's in HDR: the view chains
-       * are shared with the main window and built for FP16 there */
+      /* Stock views straight into a swapchain in an HDR pair, encoded in
+       * its own format; else into its FP16 image, which its swapchain
+       * takes as a copy, or encoded as the main window's in HDR: the view
+       * chains are shared with the main window and built for FP16 there */
       stock_hdr = screens && hdr
          && vulkan_window_stock_encodes(vk, out, d.direct != NULL);
       stock_sdr = (screens && hdr && !stock_hdr)
@@ -13795,13 +13815,22 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 #ifdef VULKAN_HDR_SWAPCHAIN
-      /* The main window's game pass and composite, at the window's size:
-       * its swapchain is in the main window's format */
-      if (hdr && vulkan_window_encodes(vk, out, &mode))
+      /* Stock views by its format's HDR pass at its display's paper
+       * white; the main window's game pass and composite, at the
+       * window's size: an output takes HDR in the main window's format */
+      if (     hdr && vulkan_window_encodes(out, &mode)
+            && vulkan_views_target_hdr(vk, out->format, &h))
       {
          VkFramebuffer fb = out->framebuffers[out->index];
          if (stock_hdr)
-            vulkan_window_stock_hdr(vk, &d, win, fb, mode);
+         {
+            const video_hdr_values_t *own = f
+               ? video_windows_held_hdr_values(f, &vk->windows.held, w)
+               : NULL;
+            vulkan_window_stock_hdr(vk, &d, win, fb, mode, &h, own
+                  ? own->paper_white_nits
+                  : vk->hdr.ubo_values.paper_white_nits);
+         }
          else if (screens)
             vulkan_run_hdr_pipeline(vk->pipelines.hdr_opaque,
                   vk->render_pass, &win->hdr, fb, out->dims, vk, mode,

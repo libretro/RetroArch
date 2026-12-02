@@ -78,6 +78,7 @@ struct vk_target_pass
    VkPipeline premult;
    VkPipeline stock_rect;
    VkFormat format;
+   VkPipeline stock_rect_hdr;
 };
 #define VK_VIEWS_TARGETS 4
 
@@ -90,7 +91,8 @@ typedef struct vk
    struct { VkPipeline stock_rect, stock_rect_sdr, stock_rect_hdr; }
       pipelines;
    struct { VkSampler linear, nearest; } samplers;
-   struct { unsigned hdr_stock; VkPipeline stock_pipeline; bool fp16;
+   struct { unsigned hdr_stock; float hdr_stock_nits;
+      VkPipeline stock_pipeline; bool fp16;
       struct vk_target_pass targets[VK_VIEWS_TARGETS]; } views;
    struct { vulkan_hdr_uniform_t ubo_values; } hdr;
    struct { bool smooth; } video;
@@ -262,6 +264,42 @@ static void test_encoded_draw(void)
             "the HDR pass's own values untouched",
             vk.hdr.ubo_values.hdr_mode);
    }
+   /* A window's: its format's pipeline, its display's paper white,
+    * read again at each draw */
+   {
+      vulkan_hdr_uniform_t u;
+      setup();
+      vk.views.hdr_stock      = 2;
+      vk.views.stock_pipeline = 31;
+      draw();
+      memcpy(&u, last.uniform, sizeof(u));
+      expect(t, last.pipeline == 31, "the window's HDR pipeline",
+            (double)last.pipeline);
+      expect(t, last.uniform_size == sizeof(vulkan_hdr_uniform_t),
+            "the HDR uniform for the window's pipeline",
+            (double)last.uniform_size);
+      expect(t, u.paper_white_nits == 203.0f,
+            "the HDR pass's paper white without the window's",
+            u.paper_white_nits);
+      vk.views.hdr_stock_nits = 400.0f;
+      draw();
+      memcpy(&u, last.uniform, sizeof(u));
+      expect(t, u.paper_white_nits == 400.0f, "the window's paper white",
+            u.paper_white_nits);
+      expect(t, vk.hdr.ubo_values.paper_white_nits == 203.0f,
+            "the HDR pass's paper white untouched",
+            vk.hdr.ubo_values.paper_white_nits);
+      vk.views.hdr_stock_nits = 250.0f;
+      draw();
+      memcpy(&u, last.uniform, sizeof(u));
+      expect(t, u.paper_white_nits == 250.0f,
+            "the window's paper white as edited", u.paper_white_nits);
+      vk.views.hdr_stock_nits = 0.0f;
+      draw();
+      memcpy(&u, last.uniform, sizeof(u));
+      expect(t, u.paper_white_nits == 203.0f,
+            "the HDR pass's paper white again", u.paper_white_nits);
+   }
    if (failures == before)
       printf("[pass] %s\n", t);
 }
@@ -367,8 +405,8 @@ static void test_main_window_decision(void)
       printf("[pass] %s\n", t);
 }
 
-/* A window takes them straight in only in the main window's encoding;
- * an SDR window keeps its FP16 image and copy */
+/* A window takes them straight in, in an HDR pair of any format whose
+ * stock_rect_hdr is made; an SDR window keeps its FP16 image and copy */
 static void test_window_decision(void)
 {
    static const char t[] = "test_window_decision";
@@ -390,6 +428,18 @@ static void test_window_decision(void)
    vk.context->flags = 0;
    expect(t, !vulkan_window_stock_encodes(&vk, &out, true),
          "not without HDR output", 4);
+   /* HDR10 beside a main window in scRGB, with its format's pipeline */
+   vk.context->flags                  = VK_CTX_FLAG_HDR_ENABLE;
+   vk.views.targets[1].pass           = 41;
+   vk.views.targets[1].format         = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.views.targets[1].stock_rect_hdr = 44;
+   out.format      = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   expect(t, vulkan_window_stock_encodes(&vk, &out, true),
+         "HDR10 in its own format", 5);
+   vk.views.targets[1].stock_rect_hdr = VK_NULL_HANDLE;
+   expect(t, !vulkan_window_stock_encodes(&vk, &out, true),
+         "not without its format's stock_rect_hdr", 6);
    if (failures == before)
       printf("[pass] %s\n", t);
 }
