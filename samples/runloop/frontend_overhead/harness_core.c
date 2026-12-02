@@ -59,6 +59,35 @@ unsigned harness_key_calls;
  * session's one port, and keeps the answer */
 int harness_rumble_past;
 bool harness_rumble_past_answer;
+/* HARNESS_CORE_SESSION: the netpacket link. start's client id and send
+ * function; set by the harness: where retro_run sends (-1: nowhere), a
+ * poll after it, where a thread it starts and joins sends (-1: none), a
+ * reply from receive to the sender, and the size of one packet sent from
+ * the next receive. What receive saw: its calls, the last sender, calls
+ * made inside this image's own send, packets out of sequence or with the
+ * wrong sender or bytes, and the large packets and the last one's size. */
+uint16_t harness_client_id = 0xffff;
+retro_netpacket_send_t harness_send_fn;
+int harness_send_to = -1;
+int harness_poll_in_run;
+int harness_thread_send_to = -1;
+int harness_reply;
+size_t harness_big_send;
+unsigned harness_recv_count;
+uint16_t harness_recv_from = 0xffff;
+unsigned harness_reentered;
+unsigned harness_recv_bad;
+unsigned harness_recv_big;
+size_t harness_recv_big_len;
+static retro_netpacket_poll_receive_t harness_poll_fn;
+static unsigned harness_in_send;
+/* {sender, sequence, broadcast}: a sequence per receiver and one for
+ * broadcasts, so a receiver sees each of a sender's streams gapless */
+#define HARNESS_LINK_IDS 8
+static uint32_t harness_seq_to[HARNESS_LINK_IDS];
+static uint32_t harness_seq_all;
+static uint32_t harness_seq_expect[2][HARNESS_LINK_IDS];
+static uint8_t  harness_big[80 * 1024];
 /* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
 static int     sram_mode;
 static uint8_t sram[64];
@@ -145,6 +174,97 @@ static void RETRO_CALLCONV entry_audio_set_state(bool enabled)
    log_entry(HARNESS_ENTRY_audio_set_state);
    audio_cb_enabled = enabled;
    audio_cb_fresh   = enabled;
+}
+
+static void harness_send(const void *buf, size_t len, uint16_t to)
+{
+   harness_in_send++;
+   harness_send_fn(RETRO_NETPACKET_RELIABLE, buf, len, to);
+   harness_in_send--;
+}
+
+static void harness_send_seq_to(uint16_t to)
+{
+   uint32_t msg[3];
+   msg[0] = harness_client_id;
+   msg[2] = to == RETRO_NETPACKET_BROADCAST;
+   if (msg[2])
+      msg[1] = harness_seq_all++;
+   else
+      msg[1] = to < HARNESS_LINK_IDS ? harness_seq_to[to]++ : 0;
+   harness_send(msg, sizeof(msg), to);
+}
+
+static void RETRO_CALLCONV entry_netpacket_start(uint16_t client_id,
+      retro_netpacket_send_t send_fn,
+      retro_netpacket_poll_receive_t poll_receive_fn)
+{
+   harness_client_id = client_id;
+   harness_send_fn   = send_fn;
+   harness_poll_fn   = poll_receive_fn;
+}
+
+static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
+      size_t len, uint16_t client_id)
+{
+   uint32_t msg[3];
+   log_entry(HARNESS_ENTRY_netpacket_receive);
+   harness_recv_count++;
+   harness_recv_from = client_id;
+   if (harness_in_send)
+      harness_reentered++;
+   if (len == sizeof(msg) && client_id < HARNESS_LINK_IDS)
+   {
+      uint32_t *expect;
+      memcpy(msg, buf, sizeof(msg));
+      expect = &harness_seq_expect[msg[2] ? 1 : 0][client_id];
+      if (msg[0] != client_id || msg[1] != *expect)
+         harness_recv_bad++;
+      *expect = msg[1] + 1;
+   }
+   else if (   len > sizeof(msg) && len <= sizeof(harness_big)
+            && !memcmp(buf, harness_big, len))
+   {
+      harness_recv_big++;
+      harness_recv_big_len = len;
+   }
+   else
+      harness_recv_bad++;
+   if (!harness_send_fn)
+      return;
+   if (harness_big_send)
+   {
+      size_t n = harness_big_send < sizeof(harness_big)
+         ? harness_big_send : sizeof(harness_big);
+      harness_big_send = 0;
+      harness_send(harness_big, n, client_id);
+   }
+   if (harness_reply)
+      harness_send_seq_to(client_id);
+}
+
+static void RETRO_CALLCONV entry_netpacket_stop(void)
+{
+   log_entry(HARNESS_ENTRY_netpacket_stop);
+   harness_send_fn = NULL;
+   harness_poll_fn = NULL;
+}
+
+#ifndef _WIN32
+/* A thread of the core's own sends while retro_run waits for it */
+static void *harness_thread_send(void *arg)
+{
+   (void)arg;
+   harness_send_seq_to((uint16_t)harness_thread_send_to);
+   return NULL;
+}
+#endif
+
+/* HARNESS_SESSION_REFUSE=k: console k is refused */
+static bool RETRO_CALLCONV entry_netpacket_connected(uint16_t client_id)
+{
+   const char *refuse = getenv("HARNESS_SESSION_REFUSE");
+   return !refuse || (unsigned)atoi(refuse) != client_id;
 }
 
 /* The frames this instance has run, kept in its state so that an
@@ -402,6 +522,19 @@ void retro_init(void)
    log_entry(HARNESS_ENTRY_init);
    if (environ_cb)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
+   if (environ_cb && session_mode)
+   {
+      struct retro_netpacket_callback link;
+      size_t i;
+      for (i = 0; i < sizeof(harness_big); i++)
+         harness_big[i] = (uint8_t)(i * 7 + 1);
+      memset(&link, 0, sizeof(link));
+      link.start     = entry_netpacket_start;
+      link.receive   = entry_netpacket_receive;
+      link.stop      = entry_netpacket_stop;
+      link.connected = entry_netpacket_connected;
+      environ_cb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &link);
+   }
    if (environ_cb && entry_log)
    {
       struct retro_perf_callback perf;
@@ -635,6 +768,22 @@ void retro_run(void)
          sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
       if (led.set_led_state)
          led.set_led_state(0, 0);
+   }
+   if (session_mode && harness_send_fn)
+   {
+#ifndef _WIN32
+      pthread_t thread;
+#endif
+      if (harness_send_to >= 0)
+         harness_send_seq_to((uint16_t)harness_send_to);
+#ifndef _WIN32
+      if (     harness_thread_send_to >= 0
+            && !pthread_create(&thread, NULL, harness_thread_send, NULL))
+         pthread_join(thread, NULL);
+#endif
+      harness_thread_send_to = -1;
+      if (harness_poll_in_run && harness_poll_fn)
+         harness_poll_fn();
    }
    if (session_mode)
       video_cb(harness_frame, SESSION_W, SESSION_H, SESSION_W * 2);

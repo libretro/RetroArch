@@ -50,6 +50,9 @@ bool core_session_poll(void);
 
 bool core_session_up(void);
 
+/* From the first packet any console sends until the session unloads */
+bool core_session_linked(void);
+
 /* Each iteration, outside every core call and core_run's autosave lock,
  * with the menu up or not: a failed session shows its one message and
  * closes. */
