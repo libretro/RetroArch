@@ -1563,6 +1563,8 @@ static void test_option_rows(void)
 static void test_action_lists(void)
 {
    extern int    stub_action_ok_calls;
+   extern int    stub_handle_setting_calls;
+   extern int    stub_handle_setting_save_game;
    extern size_t stub_action_ok_idx;
    extern char   stub_override_loaded[];
    extern char   stub_override_saved_as[];
@@ -1610,9 +1612,12 @@ static void test_action_lists(void)
          && companion_core_action_run(c, 2, "mine")
          && string_is_equal(stub_override_saved_as, "mine"),
          "save as takes a name");
-   stub_action_ok_calls = 0;
-   CHECK(companion_core_action_run(c, 3, NULL) && stub_action_ok_calls == 1,
-         "save game runs the menu's action");
+   stub_action_ok_calls      = 0;
+   stub_handle_setting_calls = 0;
+   CHECK(companion_core_action_run(c, 3, NULL)
+         && stub_handle_setting_calls == 1 && stub_action_ok_calls == 0
+         && stub_handle_setting_save_game,
+         "save game runs its own setting, not the menu's selection");
 
    n = companion_core_actions_build(c, COMPANION_ACTIONS_SHADER_PRESETS);
    CHECK(n == 3, "settings row left out (got %u)", (unsigned)n);

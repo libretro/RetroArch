@@ -1134,6 +1134,7 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
 #ifdef HAVE_MENU
    size_t idx;
    const struct item_file *item;
+   rarch_setting_t *setting;
    const menu_file_list_cbs_t *cbs = companion_core_action_cbs(core, i, &idx);
    if (!cbs)
       return false;
@@ -1159,6 +1160,12 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
          break;
    }
    item = &core->actions->list[idx];
+   /* An action setting (Save Core Overrides) runs by the setting itself:
+    * its list callback runs whatever setting the menu has selected */
+   if (     (setting = menu_setting_find_enum(cbs->enum_idx))
+         && setting->type == ST_ACTION)
+      return menu_action_handle_setting(setting, item->type,
+            MENU_ACTION_OK, false) != -1;
    return cbs->action_ok && cbs->action_ok(item->path, item->label,
          item->type, idx, idx) == 0;
 #else

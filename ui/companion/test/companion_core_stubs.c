@@ -440,6 +440,19 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
       return &stub_sim_h_setting;
    return NULL;
 }
+/* An action setting run by the setting itself, as the companion does */
+int stub_handle_setting_calls;
+int stub_handle_setting_save_game;
+int menu_action_handle_setting(rarch_setting_t *setting,
+      unsigned type, unsigned action, bool wraparound)
+{
+   (void)type; (void)wraparound;
+   if (action != MENU_ACTION_OK)
+      return -1;
+   stub_handle_setting_calls++;
+   stub_handle_setting_save_game = (setting == &stub_save_game_setting);
+   return 0;
+}
 char stub_remap_loaded[PATH_MAX_LENGTH];
 char stub_remap_saved_as[NAME_MAX_LENGTH];
 bool menu_remap_file_load(const char *path)
