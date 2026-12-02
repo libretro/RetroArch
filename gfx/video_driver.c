@@ -1910,8 +1910,10 @@ static bool shader_load_away(shader_load_deferred_t *d, bool yield)
 
 /* Whether a load but @self has work on another thread. The blob table,
  * the offers it lists and the driver's steps are one load's at a time,
- * so @self's take, steps and begin wait for that; with @yield, the
- * screen presets' steppers are asked to end after their pass. */
+ * so @self's take and steps (a screen load's begin too) are put off to
+ * a later tick while that holds; the main load's begin is not. With
+ * @yield, the screen presets' steppers are asked to end after their
+ * pass. */
 static bool video_driver_shader_loads_away(video_driver_state_t *video_st,
       const shader_load_deferred_t *self, bool yield)
 {
@@ -1998,6 +2000,10 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 #ifdef HAVE_SLANG
    /* the compile tasks first: the stepper reads what they publish */
    d->precompile = shader_precompile_start(d->preset_path);
+   /* the release before a begin is the video thread's under threaded
+    * video: one held for an earlier load that never began is dropped */
+   if (video_driver_st.threaded)
+      video_driver_shader_release_held = false;
    /* while a screen preset's load has work on another thread, the
     * tick starts the stepper once that is through */
    video_driver_shader_stepper_held = false;
