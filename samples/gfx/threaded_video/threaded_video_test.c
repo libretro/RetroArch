@@ -148,7 +148,25 @@ static bool                      imglane_sync_out[IMGLANE_SYNCS];
 static retro_atomic_int_t        imglane_synced;
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* A pass whose stages compile, so the passes compiled ahead are
+ * offered */
+static const char scrsh_pass[] =
+   "#version 450\n"
+   "layout(std140,set=0,binding=0) uniform UBO{mat4 MVP;}global;\n"
+   "#pragma stage vertex\n"
+   "layout(location=0) in vec4 Position;\n"
+   "layout(location=1) in vec2 TexCoord;\n"
+   "layout(location=0) out vec2 vTexCoord;\n"
+   "void main(){gl_Position=global.MVP*Position;vTexCoord=TexCoord;}\n"
+   "#pragma stage fragment\n"
+   "layout(location=0) in vec2 vTexCoord;\n"
+   "layout(location=0) out vec4 FragColor;\n"
+   "layout(set=0,binding=2) uniform sampler2D Source;\n"
+   "void main(){FragColor=texture(Source,vTexCoord);}\n";
+
 static int scrsh_begun_from;
+
+static int scrsh_main_done_from;
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -16924,6 +16942,8 @@ static void lane_movie_ring(void)
 /* ------------------------------------------------------------------ */
 
 enum { SCRSH_A = 0, SCRSH_B, SCRSH_MAIN, SCRSH_PASS, SCRSH_FILES };
+/* scrsh_hold: which loads' task-thread steps wait */
+enum { SCRSH_HOLD_MAIN = 1, SCRSH_HOLD_SCREEN = 2, SCRSH_HOLD_ALL = 3 };
 
 static video_driver_t      scrsh_driver;
 static video_driver_t     *scrsh_saved_video;
@@ -16936,13 +16956,22 @@ static char                scrsh_files[SCRSH_FILES][PATH_MAX_LENGTH];
 /* Read by the stub's begin */
 static bool                scrsh_any_thread;
 static unsigned            scrsh_passes;
-static unsigned            scrsh_sink;
-/* A step on the task thread waits while scrsh_hold is set */
+static unsigned            scrsh_main_passes;
+/* Finalizing steps of the main load that ask for one more */
+static retro_atomic_int_t  scrsh_main_extra;
+static retro_atomic_int_t  scrsh_sink;
+/* A step on the task thread waits while its load's bit is set */
 static retro_atomic_int_t  scrsh_hold;
 static retro_atomic_int_t  scrsh_holding;
 /* Steps on the task thread now, and those that met another */
 static retro_atomic_int_t  scrsh_stepping;
 static retro_atomic_int_t  scrsh_overlaps;
+/* Steps on the main thread and offers taken or let go while a step
+ * was on the task thread; with scrsh_probe, a step here first gives a
+ * stepper started beside it time to step */
+static retro_atomic_int_t  scrsh_crossed;
+static retro_atomic_int_t  scrsh_probe;
+static retro_atomic_int_t  scrsh_offers;
 /* Loads begun, those let go, the cancel steps among them, and the
  * main loads finished */
 static retro_atomic_int_t  scrsh_begun;
@@ -16964,12 +16993,37 @@ static void scrsh_run(unsigned n)
    }
 }
 
+#if !defined(__APPLE__) && defined(HAVE_SLANG)
+/* The offers ring through the link's --wrap (build.sh) */
+#define HARNESS_WRAP_OFFERS 1
+struct slang_blob;
+void __real_slang_blob_offer(const char *key, struct slang_blob *vs,
+      struct slang_blob *fs);
+void __real_slang_blob_offers_release(void);
+
+void __wrap_slang_blob_offer(const char *key, struct slang_blob *vs,
+      struct slang_blob *fs)
+{
+   if (retro_atomic_load_acquire_int(&scrsh_stepping))
+      retro_atomic_fetch_add_int(&scrsh_crossed, 1);
+   retro_atomic_fetch_add_int(&scrsh_offers, 1);
+   __real_slang_blob_offer(key, vs, fs);
+}
+
+void __wrap_slang_blob_offers_release(void)
+{
+   if (retro_atomic_load_acquire_int(&scrsh_stepping))
+      retro_atomic_fetch_add_int(&scrsh_crossed, 1);
+   __real_slang_blob_offers_release();
+}
+#endif
+
 static bool scrsh_begin(void *data, shader_load_deferred_t *d)
 {
    (void)data;
    if (d->lent)
-      scrsh_sink += d->lent->passes;
-   d->total_passes    = scrsh_passes;
+      retro_atomic_fetch_add_int(&scrsh_sink, (int)d->lent->passes);
+   d->total_passes    = d->lent ? scrsh_passes : scrsh_main_passes;
    d->current_pass    = 0;
    d->step_any_thread = scrsh_any_thread;
    d->driver_data     = &scrsh_begun;
@@ -16982,9 +17036,18 @@ static bool scrsh_begin(void *data, shader_load_deferred_t *d)
 static bool scrsh_step(void *data, shader_load_deferred_t *d)
 {
    unsigned i;
+   int bit = d->lent ? SCRSH_HOLD_SCREEN : SCRSH_HOLD_MAIN;
    (void)data;
    if (d->lent)
-      scrsh_sink += d->lent->passes;
+      retro_atomic_fetch_add_int(&scrsh_sink, (int)d->lent->passes);
+   if (sthread_get_current_thread_id() == scrsh_main)
+   {
+      for (i = 0; i < 200 && retro_atomic_load_acquire_int(&scrsh_probe)
+            && !retro_atomic_load_acquire_int(&scrsh_stepping); i++)
+         retro_sleep(1);
+      if (retro_atomic_load_acquire_int(&scrsh_stepping))
+         retro_atomic_fetch_add_int(&scrsh_crossed, 1);
+   }
    if (d->state == SHADER_LOAD_FAILED)
    {
       if (d->driver_data)
@@ -17001,11 +17064,11 @@ static bool scrsh_step(void *data, shader_load_deferred_t *d)
       {
          if (retro_atomic_fetch_add_int(&scrsh_stepping, 1) > 0)
             retro_atomic_fetch_add_int(&scrsh_overlaps, 1);
-         if (retro_atomic_load_acquire_int(&scrsh_hold))
+         if (retro_atomic_load_acquire_int(&scrsh_hold) & bit)
          {
             retro_atomic_store_release_int(&scrsh_holding, 1);
             for (i = 0; i < 10000
-                  && retro_atomic_load_acquire_int(&scrsh_hold); i++)
+                  && (retro_atomic_load_acquire_int(&scrsh_hold) & bit); i++)
                retro_sleep(1);
             retro_atomic_store_release_int(&scrsh_holding, 0);
             if (d->lent && retro_atomic_load_acquire_int(&scrsh_late))
@@ -17019,6 +17082,11 @@ static bool scrsh_step(void *data, shader_load_deferred_t *d)
          retro_atomic_fetch_add_int(&scrsh_stepping, -1);
       }
       d->current_pass++;
+      return true;
+   }
+   if (!d->lent && retro_atomic_load_acquire_int(&scrsh_main_extra))
+   {
+      retro_atomic_fetch_add_int(&scrsh_main_extra, -1);
       return true;
    }
    d->state = SHADER_LOAD_DONE;
@@ -17081,7 +17149,7 @@ static void scrsh_lane_begin(bool any_thread, bool tasks)
       settings->bools.threaded_data_runloop_enable = true;
       retroarch_init_task_queue();
    }
-   scrsh_write(SCRSH_PASS, "screen_pass.slang", "#version 450\n");
+   scrsh_write(SCRSH_PASS, "screen_pass.slang", scrsh_pass);
    scrsh_write(SCRSH_A, "screen_a.slangp",
          "shaders = 1\nshader0 = screen_pass.slang\n");
    scrsh_write(SCRSH_B, "screen_b.slangp",
@@ -17099,7 +17167,11 @@ static void scrsh_lane_begin(bool any_thread, bool tasks)
    settings->bools.video_shader_enable = true;
    scrsh_any_thread                    = any_thread;
    scrsh_passes                        = 2;
+   scrsh_main_passes                   = 2;
    scrsh_main                          = sthread_get_current_thread_id();
+   retro_atomic_store_release_int(&scrsh_main_extra, 0);
+   retro_atomic_store_release_int(&scrsh_crossed, 0);
+   retro_atomic_store_release_int(&scrsh_probe, 0);
    retro_atomic_store_release_int(&scrsh_hold, 0);
    retro_atomic_store_release_int(&scrsh_holding, 0);
    retro_atomic_store_release_int(&scrsh_stepping, 0);
@@ -17306,7 +17378,7 @@ static void lane_screen_shader_drop_no_wait(void)
    video_screen_shaders_t *store  = &video_st->screen_shaders;
    unsigned had = failures;
    unsigned slot;
-   int gen;
+   int gen, offers;
 
    scrsh_lane_begin(true, true);
    if (!task_queue_is_threaded())
@@ -17315,16 +17387,19 @@ static void lane_screen_shader_drop_no_wait(void)
       fprintf(stderr, "[skip] screen preset drop lane (no task thread)\n");
       return;
    }
-   retro_atomic_store_release_int(&scrsh_hold, 1);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_ALL);
    video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
    scrsh_frames_until(scrsh_holding_now, 2000);
    CHECK(scrsh_holding_now(), "drop lane: the stepper never stepped");
    if ((slot = scrsh_slot(0)) < VIDEO_SCREEN_SHADERS_SLOTS)
    {
       gen = store->slots[slot].gen;
-      /* Another file in its place */
+      /* Another file in its place, gone once parsed: its load begins
+       * from the lent preset and its passes still compile ahead */
       video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
       scrsh_run(5);
+      remove(scrsh_files[SCRSH_B]);
+      offers = retro_atomic_load_acquire_int(&scrsh_offers);
       CHECK(scrsh_holding_now(), "drop lane: a tick waited for the held "
             "step");
       CHECK(scrsh_retired(gen) && !retro_atomic_load_acquire_int(
@@ -17337,8 +17412,13 @@ static void lane_screen_shader_drop_no_wait(void)
             retro_atomic_load_acquire_int(&scrsh_cancels));
       CHECK(scrsh_built(0), "drop lane: the file in its place never "
             "built");
-      CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
-            "drop lane: two steppers at once");
+#if defined(HARNESS_WRAP_OFFERS) && (defined(HAVE_RSLC) || defined(HAVE_GLSLANG))
+      CHECK(retro_atomic_load_acquire_int(&scrsh_offers) > offers,
+            "drop lane: no pass of the file in its place compiled ahead");
+#endif
+      CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps)
+            && !retro_atomic_load_acquire_int(&scrsh_crossed),
+            "drop lane: two loads' steps at once");
    }
    scrsh_lane_end("drop lane");
    if (failures == had)
@@ -17363,7 +17443,7 @@ static void lane_screen_shader_unload_mid_load(void)
       fprintf(stderr, "[skip] screen preset unload lane (no task thread)\n");
       return;
    }
-   retro_atomic_store_release_int(&scrsh_hold, 1);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_ALL);
    retro_atomic_store_release_int(&scrsh_late, 1);
    video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
    scrsh_frames_until(scrsh_holding_now, 2000);
@@ -17389,7 +17469,7 @@ static void lane_screen_shader_unload_mid_load(void)
       for (i = 0; i < 2000 && retro_atomic_load_acquire_int(&scrsh_late);
             i++)
          retro_sleep(1);
-      retro_atomic_store_release_int(&scrsh_hold, 1);
+      retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_ALL);
       CHECK(!retro_atomic_load_acquire_int(&scrsh_late),
             "unload lane: the held step never ended");
       for (i = 0; i < 20; i++)
@@ -17438,7 +17518,7 @@ static void lane_screen_shader_blob_turns(void)
             "thread)\n");
       return;
    }
-   retro_atomic_store_release_int(&scrsh_hold, 1);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_ALL);
    video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
    video_driver_screen_set_shader(1, scrsh_files[SCRSH_B]);
    scrsh_frames_until(scrsh_holding_now, 2000);
@@ -17451,6 +17531,9 @@ static void lane_screen_shader_blob_turns(void)
          "blob turns lane: the main load was refused");
    CHECK(video_st->shader_deferred.state == SHADER_LOAD_COMPILING,
          "blob turns lane: the main load did not begin deferred");
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed),
+         "blob turns lane: (b) the main load let go of the offers beside "
+         "a screen load's step");
    scrsh_run(3);
    retro_sleep(20);
    CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
@@ -17460,13 +17543,113 @@ static void lane_screen_shader_blob_turns(void)
    CHECK(scrsh_turns_done(), "blob turns lane: not every load finished "
          "(screens built %d %d, main %d)", scrsh_built(0), scrsh_built(1),
          retro_atomic_load_acquire_int(&scrsh_main_done));
-   CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps),
-         "blob turns lane: %d steps met another stepper's",
-         retro_atomic_load_acquire_int(&scrsh_overlaps));
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_overlaps)
+         && !retro_atomic_load_acquire_int(&scrsh_crossed),
+         "blob turns lane: %d steps met another stepper's, %d crossings",
+         retro_atomic_load_acquire_int(&scrsh_overlaps),
+         retro_atomic_load_acquire_int(&scrsh_crossed));
    scrsh_lane_end("blob turns lane");
    if (failures == had)
       fprintf(stderr, "[pass] screen preset blob turns lane (one stepper "
             "at a time, the main load begun mid-step)\n");
+}
+
+static bool scrsh_main_finished(void)
+{
+   return retro_atomic_load_acquire_int(&scrsh_main_done)
+         > scrsh_main_done_from
+      && video_state_get_ptr()->shader_deferred.state == SHADER_LOAD_IDLE;
+}
+
+static bool scrsh_cross_a_done(void)
+{
+   return scrsh_main_finished() && scrsh_built(0);
+}
+
+static bool scrsh_frame_built1(void)
+{
+   return scrsh_built(1);
+}
+
+static bool scrsh_crossed_now(void)
+{
+   return retro_atomic_load_acquire_int(&scrsh_crossed) != 0;
+}
+
+/* No load's offers or steps here meet another load's step on the task
+ * thread: (a) a screen load's finalizing step once the main load's
+ * stepper has started, (c) the main load's finalizing step once its
+ * passes are through and a screen load's stepper could start */
+static void lane_screen_shader_blob_cross(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned had = failures;
+
+   scrsh_lane_begin(true, true);
+   if (!task_queue_is_threaded())
+   {
+      scrsh_lane_end("blob cross lane");
+      fprintf(stderr, "[skip] screen preset blob cross lane (no task "
+            "thread)\n");
+      return;
+   }
+   /* (a) screen 1's one pass held, the main load begun beside it, then
+    * the main load's steps held */
+   scrsh_passes = 1;
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_SCREEN);
+   video_driver_screen_set_shader(0, scrsh_files[SCRSH_A]);
+   scrsh_frames_until(scrsh_holding_now, 2000);
+   CHECK(scrsh_holding_now(), "blob cross lane: screen 1's stepper never "
+         "stepped");
+   scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
+   CHECK(video_shader_apply_shader(settings, RARCH_SHADER_SLANG,
+         scrsh_files[SCRSH_MAIN], false),
+         "blob cross lane: the main load was refused");
+   retro_atomic_store_release_int(&scrsh_probe, 1);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN);
+   scrsh_frames_until(scrsh_crossed_now, 50);
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed),
+         "blob cross lane: (a) a screen load's finalizing step or offers "
+         "beside the main load's step");
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   scrsh_frames_until(scrsh_cross_a_done, 3000);
+   CHECK(scrsh_cross_a_done(), "blob cross lane: (a) the loads never "
+         "finished");
+
+   /* (c) the main load's finalizing step asks for one more; screen 2's
+    * file is picked while the main load's steps are held, and screen
+    * steps are held once the main load's passes are through */
+   scrsh_passes = 2;
+   retro_atomic_store_release_int(&scrsh_crossed, 0);
+   retro_atomic_store_release_int(&scrsh_main_extra, 1);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_MAIN);
+   scrsh_main_done_from = retro_atomic_load_acquire_int(&scrsh_main_done);
+   CHECK(video_shader_apply_shader(settings, RARCH_SHADER_SLANG,
+         scrsh_files[SCRSH_MAIN], false),
+         "blob cross lane: the second main load was refused");
+   video_driver_screen_set_shader(1, scrsh_files[SCRSH_B]);
+   scrsh_frames_until(scrsh_crossed_now, 5);
+   retro_atomic_store_release_int(&scrsh_hold, SCRSH_HOLD_SCREEN);
+   scrsh_frames_until(scrsh_main_finished, 3000);
+   CHECK(scrsh_main_finished(), "blob cross lane: (c) the main load never "
+         "finished");
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed),
+         "blob cross lane: (c) the main load's finalizing step or offers "
+         "beside a screen load's step");
+   retro_atomic_store_release_int(&scrsh_hold, 0);
+   scrsh_frames_until(scrsh_frame_built1, 3000);
+   CHECK(scrsh_built(1), "blob cross lane: (c) screen 2's file never "
+         "built");
+   CHECK(!retro_atomic_load_acquire_int(&scrsh_crossed)
+         && !retro_atomic_load_acquire_int(&scrsh_overlaps),
+         "blob cross lane: %d crossings, %d stepper overlaps",
+         retro_atomic_load_acquire_int(&scrsh_crossed),
+         retro_atomic_load_acquire_int(&scrsh_overlaps));
+   retro_atomic_store_release_int(&scrsh_probe, 0);
+   scrsh_lane_end("blob cross lane");
+   if (failures == had)
+      fprintf(stderr, "[pass] screen preset blob cross lane (no offers or "
+            "steps beside another load's step)\n");
 }
 #endif
 
@@ -17709,6 +17892,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_drop_no_wait();
       lane_screen_shader_unload_mid_load();
       lane_screen_shader_blob_turns();
+      lane_screen_shader_blob_cross();
 #endif
       goto shutdown;
    }
@@ -17938,6 +18122,7 @@ int main(int argc, char *argv[])
       lane_screen_shader_drop_no_wait();
       lane_screen_shader_unload_mid_load();
       lane_screen_shader_blob_turns();
+      lane_screen_shader_blob_cross();
 #endif
    }
    else

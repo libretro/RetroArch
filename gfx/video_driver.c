@@ -122,6 +122,14 @@ static struct
    bool pending;                /* a reinit asked for and not yet made */
 } video_hdr_poll;
 
+#ifdef HAVE_SLANG
+/* The main load's start, put off while a screen preset's load had work
+ * on another thread: the let go of what was listed before its begin,
+ * and its stepper */
+static bool video_driver_shader_release_held;
+static bool video_driver_shader_stepper_held;
+#endif
+
 /* Float <-> bits, for the overlay viewport's atomic fields. */
 static INLINE int video_float_bits(float f)
 {
@@ -1994,47 +2002,6 @@ static bool shader_stepper_through(shader_load_deferred_t *d)
    return true;
 }
 
-/* Whether @d's stepper has the blob table, or @d waits to start one.
- * A step posted to the video thread does not use the table. */
-static bool shader_stepper_turn(shader_load_deferred_t *d)
-{
-   if (d->stepper)
-      return shader_stepper_running(d->stepper);
-   if (!d->step_any_thread || retro_atomic_load_acquire_int(&d->busy))
-      return false;
-   return d->state == SHADER_LOAD_COMPILING
-      && d->current_pass < d->total_passes;
-}
-
-/* Whether @d's stepper still runs; with @yield, it ends after the pass
- * it is on */
-static bool shader_stepper_yield(shader_load_deferred_t *d, bool yield)
-{
-   struct shader_stepper *st = d ? (struct shader_stepper*)d->stepper : NULL;
-   if (!st || !shader_stepper_running(st))
-      return false;
-   if (yield)
-      retro_atomic_store_release_int(&st->stop, 1);
-   return true;
-}
-
-/* Whether a screen preset's stepper has the blob table; with @yield,
- * each is asked to end after its pass */
-static bool video_driver_screen_steppers(video_screen_shaders_t *store,
-      bool yield)
-{
-   video_screen_shaders_retired_t *retired;
-   unsigned i;
-   bool running = false;
-   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-      if (shader_stepper_yield(store->slots[i].load, yield))
-         running = true;
-   for (retired = store->retired; retired; retired = retired->next)
-      if (shader_stepper_yield(retired->load, yield))
-         running = true;
-   return running;
-}
-
 /* Starts the tasks for @shader's passes, reading only their paths;
  * NULL when the work stays with the chain's thread (no task thread, or
  * nothing to read). */
@@ -2194,6 +2161,65 @@ static bool shader_builds_running(void *data)
    return retro_atomic_load_acquire_int(&d->builds) != 0;
 }
 
+/* Whether @d has work on another thread: its stepper, or a step posted
+ * to the video thread; with @yield, its stepper is asked to end after
+ * the pass it is on */
+static bool shader_load_away(shader_load_deferred_t *d, bool yield)
+{
+#ifdef HAVE_SLANG
+   struct shader_stepper *st = (struct shader_stepper*)d->stepper;
+   if (st && shader_stepper_running(st))
+   {
+      if (yield)
+         retro_atomic_store_release_int(&st->stop, 1);
+      return true;
+   }
+#else
+   (void)yield;
+#endif
+   return retro_atomic_load_acquire_int(&d->busy) != 0;
+}
+
+/* Whether a load but @self has work on another thread. The blob table,
+ * the offers it lists and the driver's steps are one load's at a time,
+ * so @self's take and steps (a screen load's begin too) are put off to
+ * a later tick while that holds; the main load's begin is not. With
+ * @yield, the screen presets' steppers are asked to end after their
+ * pass. */
+static bool video_driver_shader_loads_away(video_driver_state_t *video_st,
+      const shader_load_deferred_t *self, bool yield)
+{
+   video_screen_shaders_t *store = &video_st->screen_shaders;
+   video_screen_shaders_retired_t *retired;
+   unsigned i;
+   bool away = false;
+   if (     self != &video_st->shader_deferred
+         && shader_load_away(&video_st->shader_deferred, false))
+      away = true;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (     store->slots[i].load
+            && store->slots[i].load != self
+            && shader_load_away(store->slots[i].load, yield))
+         away = true;
+   for (retired = store->retired; retired; retired = retired->next)
+      if (     retired->load
+            && retired->load != self
+            && shader_load_away(retired->load, yield))
+         away = true;
+   return away;
+}
+
+void video_driver_shader_deferred_release(shader_load_deferred_t *d)
+{
+#ifdef HAVE_SLANG
+   video_driver_shader_release_held = video_driver_shader_loads_away(
+         &video_driver_st, d, true);
+   if (video_driver_shader_release_held)
+      return;
+#endif
+   video_driver_shader_deferred_take(d, true);
+}
+
 void video_driver_shader_deferred_cancel(const char *why)
 {
    video_driver_state_t *video_st  = &video_driver_st;
@@ -2222,10 +2248,11 @@ void video_driver_shader_deferred_cancel(const char *why)
       vid->shader_load_step(video_st->data, d);
       retro_atomic_store_relaxed_int(&d->cancel, 0);
       if (!video_st->threaded)
-         video_driver_shader_deferred_take(d, true);
+         video_driver_shader_deferred_release(d);
    }
 #ifdef HAVE_SLANG
    shader_precompile_stop(d);
+   video_driver_shader_stepper_held = false;
 #endif
    d->state       = SHADER_LOAD_IDLE;
    d->driver_data = NULL;
@@ -2237,12 +2264,21 @@ void video_driver_shader_deferred_start(shader_load_deferred_t *d)
 #ifdef HAVE_SLANG
    /* the compile tasks first: the stepper reads what they publish */
    d->precompile = shader_precompile_start(d->preset_path);
-   /* a screen preset's stepper has the blob table: it ends after its
-    * pass, and the tick starts this one then */
-   if (     d->step_any_thread
-         && !video_driver_screen_steppers(&video_driver_st.screen_shaders,
-            true))
-      d->stepper = shader_stepper_start(d);
+   /* the release before a begin is the video thread's under threaded
+    * video: one held for an earlier load that never began is dropped */
+   if (video_driver_st.threaded)
+      video_driver_shader_release_held = false;
+   /* while a screen preset's load has work on another thread, the
+    * tick starts the stepper once that is through */
+   video_driver_shader_stepper_held = false;
+   if (d->step_any_thread)
+   {
+      if (     video_driver_shader_release_held
+            || video_driver_shader_loads_away(&video_driver_st, d, true))
+         video_driver_shader_stepper_held = true;
+      else
+         d->stepper = shader_stepper_start(d);
+   }
 #else
    (void)d;
 #endif
@@ -2283,19 +2319,30 @@ void video_driver_shader_deferred_tick(void)
          return;
       shader_stepper_stop(d);
    }
-   /* begun while a screen preset's stepper had the blob table */
-   else if (shader_stepper_turn(d) && task_queue_is_threaded())
+   /* begun while a screen preset's load had work on another thread */
+   else if (   video_driver_shader_release_held
+            || video_driver_shader_stepper_held)
    {
-      if (video_driver_screen_steppers(&video_st->screen_shaders, true))
+      if (video_driver_shader_loads_away(video_st, d, true))
          return;
-      if ((d->stepper = shader_stepper_start(d)))
-         return;
+      if (video_driver_shader_release_held)
+         slang_blob_offers_release();
+      video_driver_shader_release_held = false;
+      if (video_driver_shader_stepper_held)
+      {
+         video_driver_shader_stepper_held = false;
+         if ((d->stepper = shader_stepper_start(d)))
+            return;
+      }
    }
    /* the worker has the next pass: the step would only compile it
     * itself, so it waits a frame */
    if (d->state == SHADER_LOAD_COMPILING && shader_precompile_pending(d))
       return;
 #endif
+   /* nor while a screen preset's load has work on another thread */
+   if (video_driver_shader_loads_away(video_st, d, true))
+      return;
    if (!video_st->threaded)
       video_driver_shader_deferred_take(d, false);
 
@@ -2421,13 +2468,19 @@ static bool video_driver_screen_load_step(video_driver_state_t *video_st,
 #ifdef HAVE_SLANG
    if (!shader_stepper_through(d))
       return false;
-   /* The blob table has one owner, the main load's stepper first; a
-    * load left out is asked again next frame */
-   if (shader_stepper_turn(d) && task_queue_is_threaded())
+#endif
+   if (video_driver_shader_loads_away(video_st, d, false))
+      return false;
+#ifdef HAVE_SLANG
+   /* The main load has the blob table's turn from its begin to its end;
+    * a load left out is asked again next frame */
+   if (     d->step_any_thread
+         && d->state == SHADER_LOAD_COMPILING
+         && d->current_pass < d->total_passes
+         && task_queue_is_threaded())
    {
-      if (     shader_stepper_turn(&video_st->shader_deferred)
-            || video_driver_screen_steppers(&video_st->screen_shaders,
-               false))
+      if (     retro_atomic_load_acquire_int(&video_st->shader_deferred.busy)
+            || video_st->shader_deferred.state == SHADER_LOAD_COMPILING)
          return false;
       if ((d->stepper = shader_stepper_start(d)))
          return false;
@@ -2455,13 +2508,14 @@ static bool video_driver_screen_load_drop(video_driver_state_t *video_st,
       shader_load_deferred_t *d)
 {
    retro_atomic_store_release_int(&d->cancel, 1);
+   shader_load_away(d, true);
 #ifdef HAVE_SLANG
-   shader_stepper_yield(d, true);
    if (!shader_stepper_through(d))
       return false;
 #endif
    if (     retro_atomic_load_acquire_int(&d->busy)
-         || retro_atomic_load_acquire_int(&d->builds))
+         || retro_atomic_load_acquire_int(&d->builds)
+         || video_driver_shader_loads_away(video_st, d, false))
       return false;
    if (d->state == SHADER_LOAD_COMPILING)
    {
@@ -2580,8 +2634,10 @@ void video_driver_screen_shaders_tick(void)
          free(d);
          slot->load = NULL;
       }
-      else if (video_driver_screen_load_wanted(video_st, i)
-            && !(slot->load = video_driver_screen_load_begin(video_st, i)))
+      else if (   video_driver_screen_load_wanted(video_st, i)
+               && !video_driver_shader_loads_away(video_st, NULL, false)
+               && !(slot->load = video_driver_screen_load_begin(video_st,
+                     i)))
          retro_atomic_store_release_int(&store->report.failed[i],
                slot->gen);
    }
