@@ -126,7 +126,8 @@
  * switch once; upright_over sends the bottom one so too and VMU's
  * picture OVER it. hide_back and blank_back send it SHOWN, from frame
  * 181 to 300 HIDDEN or BLANK, logging when it goes, comes back and has
- * been back 120 frames. The modes besides rules log their map's
+ * been back 120 frames; hide_churn likewise, hiding it every other 10
+ * frames from 181 to 540, and sending Top SHARP every other 45. The modes besides rules log their map's
  * screens_left_out each time it changes.
  *
  * VIDEO_VIEWS_TEST_LIBRARY_NAME in the environment replaces the library
@@ -1239,7 +1240,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
         "|noshader_inset|noshader_restart|sharp_view|integer|hide_back"
-        "|blank_back" },
+        "|blank_back|hide_churn" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2620,6 +2621,13 @@ static const struct
 #define SCR_GAP_FROM    180
 #define SCR_GAP_TO      300
 #define SCR_GAP_SETTLED 120
+/* SCR_GAP_CHURN hides it every other SCR_CHURN_PERIOD frames from
+ * SCR_GAP_FROM until SCR_CHURN_TO, and sends screen 0 SHARP every other
+ * SCR_CHURN_SHARP */
+#define SCR_GAP_CHURN   3
+#define SCR_CHURN_PERIOD 10
+#define SCR_CHURN_SHARP 45
+#define SCR_CHURN_TO    540
 /* A mode's Gel: sent while the status says its blend is drawn, or
  * whatever it says. */
 #define GEL_IF_DRAWN 1
@@ -2805,7 +2813,11 @@ static const struct
    { "blank_back",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_BLANK }
+      false, SCR_GAP_BLANK },
+   { "hide_churn",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_CHURN }
 };
 
 /* A null mode from its switch on: each refresh repeats the last frame */
@@ -2965,6 +2977,7 @@ static const char *screens_add(struct retro_video_views *in,
       unsigned show  = scr_modes[screens_mode].show;
       unsigned state = scr_modes[screens_mode].state;
       unsigned turn  = scr_modes[screens_mode].turn;
+      unsigned top   = 0;
       bool image     = scr_modes[screens_mode].image;
       bool over;
       /* retro_run() has counted this frame. */
@@ -2996,15 +3009,22 @@ static const char *screens_add(struct retro_video_views *in,
             "[video_views] screen 1 settled\n" };
          unsigned steps[3];
          unsigned i;
+         unsigned gap = scr_modes[screens_mode].gap;
          steps[0] = SCR_GAP_FROM;
-         steps[1] = SCR_GAP_TO;
-         steps[2] = SCR_GAP_TO + SCR_GAP_SETTLED;
-         if (frames_run > SCR_GAP_FROM && frames_run <= SCR_GAP_TO)
+         steps[1] = (gap == SCR_GAP_CHURN) ? SCR_CHURN_TO : SCR_GAP_TO;
+         steps[2] = steps[1] + SCR_GAP_SETTLED;
+         if (frames_run > SCR_GAP_FROM && frames_run <= steps[1])
          {
-            if (scr_modes[screens_mode].gap == SCR_GAP_BLANK)
+            if (gap == SCR_GAP_BLANK)
                state = RETRO_VIDEO_SCREEN_STATE_BLANK;
-            else
+            else if (   gap == SCR_GAP_HIDE
+                     || !(((frames_run - SCR_GAP_FROM - 1)
+                           / SCR_CHURN_PERIOD) & 1))
                show  = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+            if (     gap == SCR_GAP_CHURN
+                  && (((frames_run - SCR_GAP_FROM - 1)
+                        / SCR_CHURN_SHARP) & 1))
+               top   = RETRO_VIDEO_SCREEN_FLAG_SHARP;
          }
          for (i = 0; i < 3; i++)
             if (frames_run > steps[i] && !(screens_gap_logged & (1u << i)))
@@ -3022,7 +3042,7 @@ static const char *screens_add(struct retro_video_views *in,
          scr_rotation = rotation;
       }
       over = (show == RETRO_VIDEO_SCREEN_SHOW_OVER);
-      scr_screens[0]  = mkscreen("Top", 0, 0,
+      scr_screens[0]  = mkscreen("Top", top, 0,
             scr_modes[screens_mode].both ? show : 0,
             0, 0.0f, 0, 0.0f, 0, 0, 0, 0);
       scr_screens[image ? 2 : 1] = mkscreen(image ? "VMU" : "Bottom",

@@ -86,6 +86,8 @@ WINDOW_TOLERANCE = 8
 # that take up the layout, with threaded video's one behind. Wine's
 # software D3D draws a frame in far longer.
 SETTLE = 2.0 if WINE else 0.5
+# Between the commands of a burst: fewer frames than a load takes
+BURST_GAP = 0.25
 
 RED, BLUE, GREEN = (255, 0, 0), (0, 0, 255), (0, 255, 0)
 YELLOW, WHITE = (255, 255, 0), (255, 255, 255)
@@ -1296,7 +1298,8 @@ SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
 # again until they pass, for at most 20 s; 'direct' a
 # regex for the driver's line saying a view was drawn straight from the
 # frame; 'until' as run_case() has it, which the logs must have; and
-# 'toggle' how many times to toggle the shader before the screenshot.
+# 'toggle' how many times to toggle the shader before the screenshot,
+# with 'burst' BURST_GAP apart.
 SCREEN_NONE_CASES = [
     ('screens-shader-none', 'noshader', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,
@@ -1896,6 +1899,19 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B]}),
+    # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
+    # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
+    # times in a burst: chains replaced and retired and loads let go
+    # throughout, none failed. At the end, off, each drawn without its
+    # file in its Filter.
+    ('screens-shader-own-churn', 'hide_churn', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "sharp"\n'},
+      'until': SCREEN_GAP_SETTLED_RE, 'toggle': 9, 'burst': True,
+      'blended': [SCREEN_TOP_EDGE], 'hard': [SCREEN_BOTTOM_EDGE],
+      'logged': 0}),
     # Bottom Sharp in its own window beside Top's Smooth: the window asks
     # for the second chain, and is shot once it draws it
     ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
@@ -3374,9 +3390,9 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     screens' own windows on Xvfb as screen_window_shots() does, before
     the screenshot, and with window_wait(d) given takes them again until
     it is true, for at most 20 s. cmds, commands, are sent once it has
-    settled, a
-    SET_SHADER, and a SHADER_TOGGLE where the driver logs it, waited on
-    until SHADER_APPLIED_RE logs, any other given 3 s."""
+    settled, a SET_SHADER, and a SHADER_TOGGLE where the driver logs it,
+    waited on until SHADER_APPLIED_RE logs, any other given 3 s; a tuple
+    of them is sent BURST_GAP apart, its last waited on so."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -3500,6 +3516,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             if mib is not None:
                 gpu.append(mib)
         for c in cmds:
+            for b in c[:-1] if isinstance(c, tuple) else ():
+                send(b, port)
+                time.sleep(BURST_GAP)
+            c = c[-1] if isinstance(c, tuple) else c
             applied = len(SHADER_APPLIED_RE.findall(log_text(d)))
             send(c, port)
             if not (c.startswith('SET_SHADER ')
@@ -4287,7 +4307,9 @@ def run_screen_shader_case(retroarch, root, driver, case):
         settings.setdefault('video_shader_enable', 'true')
         extra['args'] = ('--set-shader=' + path,)
     extra['settings'] = settings
-    extra['cmds'] = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
+    toggles = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
+    extra['cmds'] = ((toggles,) if toggles and extra.pop('burst', False)
+                     else toggles)
     extra['window_shots'] = window is not None
     if window is not None and window.get('wait'):
         extra['window_wait'] = lambda d: not window_run_errors(d, window)
