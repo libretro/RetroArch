@@ -118,6 +118,7 @@
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../core_instance.h"
+#include "../../../core_session.h"
 #include "../../../led/led_driver.h"
 #include <retro_atomic.h>
 
@@ -11174,7 +11175,8 @@ static const char *const instance_who_name[] = { "none", "MAIN", "COPY", "other"
 enum instance_phase
 {
    INSTANCE_PHASE_ANY = 0,
-   INSTANCE_PHASE_PAUSED
+   INSTANCE_PHASE_PAUSED,
+   INSTANCE_PHASE_SESSION_ENV
 };
 
 #define HARNESS_ENTRY_NAME(name) #name,
@@ -12056,6 +12058,289 @@ static void lane_core_instances(void)
 #endif
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static void RETRO_CALLCONV lane_session_key(bool down, unsigned keycode,
+      uint32_t character, uint16_t key_modifiers)
+{
+   (void)down;
+   (void)keycode;
+   (void)character;
+   (void)key_modifiers;
+}
+
+static void RETRO_CALLCONV lane_session_receive(const void *buf, size_t len,
+      uint16_t client_id)
+{
+   (void)buf;
+   (void)len;
+   (void)client_id;
+}
+
+#define LANE_SESSION_REFUSED(cmd) { RETRO_ENVIRONMENT_##cmd, #cmd }
+#endif
+
+/* Console 2's environment on its record, no session up: what it answers
+ * itself, what it refuses, and whose callbacks the body hands it. Runs
+ * in the instance run, while the core is loaded. */
+static void lane_session_env(void)
+{
+#ifndef CORE_INSTANCE_HAVE_CONSOLES
+   printf("[skip] session env: no consoles in this build\n");
+#else
+   static const struct
+   {
+      unsigned cmd;
+      const char *name;
+   } refused[] = {
+      LANE_SESSION_REFUSED(SET_HW_RENDER),
+      LANE_SESSION_REFUSED(SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE),
+      LANE_SESSION_REFUSED(SET_HW_SHARED_CONTEXT),
+      LANE_SESSION_REFUSED(SET_AUDIO_CALLBACK),
+      LANE_SESSION_REFUSED(SET_FASTFORWARDING_OVERRIDE),
+      LANE_SESSION_REFUSED(SET_DISK_CONTROL_INTERFACE),
+      LANE_SESSION_REFUSED(SET_DISK_CONTROL_EXT_INTERFACE),
+      LANE_SESSION_REFUSED(GET_CAMERA_INTERFACE),
+      LANE_SESSION_REFUSED(GET_LOCATION_INTERFACE),
+      LANE_SESSION_REFUSED(GET_MIDI_INTERFACE),
+      LANE_SESSION_REFUSED(GET_LED_INTERFACE),
+      LANE_SESSION_REFUSED(EXEC_MEM_ALLOC),
+      LANE_SESSION_REFUSED(EXEC_MEM_FREE),
+      LANE_SESSION_REFUSED(SET_SAVESTATE_LIFETIME),
+      LANE_SESSION_REFUSED(GET_CURRENT_SOFTWARE_FRAMEBUFFER),
+      LANE_SESSION_REFUSED(SET_VIDEO_VIEWS)
+   };
+   static const struct retro_controller_description lane_pad[1] = {
+      { "pad", RETRO_DEVICE_JOYPAD }
+   };
+   static char lane_dir[]  = "session-env-saves";
+   static uint8_t lane_mem[16];
+   runloop_state_t *runloop_st     = runloop_state_get_ptr();
+   settings_t *settings            = config_get_ptr();
+   runloop_console_t *rec          = &runloop_st->consoles[1];
+   retro_environment_t env1        = core_session_environment[1];
+   unsigned ports_before           = runloop_st->system.ports.size;
+   unsigned mmaps_before           = runloop_st->system.mmaps.num_descriptors;
+   uint64_t quirks_before          = runloop_st->current_core.serialization_quirks_v;
+   retro_keyboard_event_t key_before = runloop_st->frontend_key_event;
+   bool sensors_before             = settings->bools.input_sensors_enable;
+   unsigned had                    = failures;
+   const char *dir                 = NULL;
+   unsigned n                      = 0;
+   uint64_t quirks;
+   uint64_t zeroed[64];
+   char msg[128];
+   size_t i;
+   enum retro_pixel_format fmt;
+   enum retro_pixel_format other;
+   struct retro_controller_info ports[3];
+   struct retro_keyboard_callback kb;
+   struct retro_netpacket_callback np;
+   struct retro_memory_descriptor desc;
+   struct retro_memory_map maps;
+   struct retro_game_geometry geom;
+   struct retro_log_callback log_cb;
+#ifdef HARNESS_INSTANCE_LANE
+   struct retro_rumble_interface rumble;
+   struct retro_sensor_interface sensor;
+#endif
+
+   memset(rec, 0, sizeof(*rec));
+
+   rec->savefile_dir = lane_dir;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) && dir == lane_dir,
+         "session env: GET_SAVE_DIRECTORY is not the console's");
+   rec->savefile_dir = NULL;
+   CHECK(!env1(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir),
+         "session env: a console without a save folder got one");
+
+   for (i = 0; i < ARRAY_SIZE(refused); i++)
+   {
+      memset(zeroed, 0, sizeof(zeroed));
+      snprintf(msg, sizeof(msg), "session env: %s was not refused",
+            refused[i].name);
+      CHECK(!env1(refused[i].cmd, zeroed), msg);
+   }
+
+   fmt = video_state_get_ptr()->pix_fmt;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt) && !rec->failed,
+         "session env: console 0's pixel format refused");
+   other = (fmt == RETRO_PIXEL_FORMAT_RGB565)
+      ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
+   CHECK(!env1(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &other) && rec->failed,
+         "session env: another pixel format accepted");
+
+   CHECK(env1(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &n) && n == 1,
+         "session env: max users is not 1 without controller info");
+   ports[0].types     = lane_pad;
+   ports[0].num_types = 1;
+   ports[1]           = ports[0];
+   ports[2].types     = NULL;
+   ports[2].num_types = 0;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports),
+         "session env: controller info refused");
+   CHECK(env1(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &n) && n == 2
+         && runloop_st->system.ports.size == ports_before,
+         "session env: controller info");
+
+   kb.callback = lane_session_key;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &kb)
+         && rec->key_event == kb.callback
+         && runloop_st->frontend_key_event == key_before,
+         "session env: the keyboard callback");
+
+   memset(&np, 0, sizeof(np));
+   np.receive = lane_session_receive;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &np)
+         && rec->has_netpacket
+         && rec->netpacket.receive == np.receive,
+         "session env: the netpacket interface");
+
+   memset(&desc, 0, sizeof(desc));
+   desc.ptr             = lane_mem;
+   desc.len             = sizeof(lane_mem);
+   maps.descriptors     = &desc;
+   maps.num_descriptors = 1;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &maps)
+         && runloop_st->system.mmaps.num_descriptors == mmaps_before,
+         "session env: memory maps reached console 0");
+
+   /* 44 is also SET_HW_SHARED_CONTEXT's number, under the experimental
+    * bit */
+   quirks = RETRO_SERIALIZATION_QUIRK_INCOMPLETE;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS, &quirks)
+         && rec->serialization_quirks == quirks
+         && runloop_st->current_core.serialization_quirks_v == quirks_before,
+         "session env: serialization quirks");
+
+   /* the max is SET_SYSTEM_AV_INFO's */
+   rec->av_info.geometry.max_width  = 320;
+   rec->av_info.geometry.max_height = 240;
+   geom.base_width   = 256;
+   geom.base_height  = 224;
+   geom.max_width    = 640;
+   geom.max_height   = 480;
+   geom.aspect_ratio = 4.0f / 3.0f;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_GEOMETRY, &geom)
+         && rec->av_info.geometry.base_width   == 256
+         && rec->av_info.geometry.base_height  == 224
+         && rec->av_info.geometry.aspect_ratio == geom.aspect_ratio
+         && rec->av_info.geometry.max_width    == 320
+         && rec->av_info.geometry.max_height   == 240,
+         "session env: SET_GEOMETRY took more than the base size and aspect");
+
+   log_cb.log = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log_cb) && log_cb.log,
+         "session env: no log interface");
+
+#ifdef HARNESS_INSTANCE_LANE
+   /* records of their own, apart from the core-instance lane's */
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_SESSION_ENV);
+   if (log_cb.log)
+   {
+      log_cb.log(RETRO_LOG_DEBUG, "session env\n");
+      CHECK(instance_last_given("log") == &rec->core,
+            "session env: the log callback is not console 2's");
+   }
+   rumble.set_rumble_state = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)
+         && rumble.set_rumble_state,
+         "session env: no rumble interface");
+   if (rumble.set_rumble_state)
+   {
+      rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 0);
+      CHECK(instance_last_given("rumble") == &rec->core,
+            "session env: the rumble callback is not console 2's");
+   }
+   settings->bools.input_sensors_enable = true;
+   memset(&sensor, 0, sizeof(sensor));
+   CHECK(env1(RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE, &sensor)
+         && sensor.set_sensor_state && sensor.get_sensor_input,
+         "session env: no sensor interface");
+   settings->bools.input_sensors_enable = sensors_before;
+   if (sensor.set_sensor_state)
+   {
+      sensor.set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+      CHECK(instance_last_given("sensor_set") == &rec->core,
+            "session env: the sensor set callback is not console 2's");
+   }
+   if (sensor.get_sensor_input)
+   {
+      sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
+      CHECK(instance_last_given("sensor_get") == &rec->core,
+            "session env: the sensor get callback is not console 2's");
+   }
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#else
+   (void)sensors_before;
+   printf("[skip] session env: whose callbacks needs DEBUG\n");
+#endif
+
+#ifdef HAVE_MCP
+   if (log_cb.log)
+   {
+      unsigned level_before = settings->uints.libretro_log_level;
+      unsigned rarch_before = verbosity_get_log_level();
+      bool verbose_before   = verbosity_is_enabled();
+      bool tagged_log       = false;
+      bool tagged_msg       = false;
+      bool tagged_msg_ext   = false;
+      size_t first;
+      size_t since;
+      size_t next;
+      char lines[1024];
+      struct retro_message message;
+      struct retro_message_ext message_ext;
+
+      verbosity_ring_arm();
+      verbosity_ring_read((size_t)-1, NULL, 0, &first, &since);
+      verbosity_enable();
+      verbosity_set_log_level(0);
+      settings->uints.libretro_log_level = 0;
+
+      log_cb.log(RETRO_LOG_INFO, "session env log line\n");
+      message.msg    = "session env message";
+      message.frames = 1;
+      env1(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+      memset(&message_ext, 0, sizeof(message_ext));
+      message_ext.msg    = "session env message ext";
+      message_ext.level  = RETRO_LOG_INFO;
+      message_ext.target = RETRO_MESSAGE_TARGET_LOG;
+      env1(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message_ext);
+
+      settings->uints.libretro_log_level = level_before;
+      verbosity_set_log_level(rarch_before);
+      if (!verbose_before)
+         verbosity_disable();
+
+      /* other threads may log meanwhile: read on to the head */
+      while (verbosity_ring_read(since, lines, sizeof(lines), &first, &next)
+            && next > since)
+      {
+         if (strstr(lines, "(P2) session env log line"))
+            tagged_log = true;
+         if (strstr(lines, "(P2) session env message\n"))
+            tagged_msg = true;
+         if (strstr(lines, "(P2) session env message ext"))
+            tagged_msg_ext = true;
+         since = next;
+      }
+      CHECK(tagged_log, "session env: console 2's log line has no (P2) tag");
+      CHECK(tagged_msg, "session env: console 2's SET_MESSAGE has no (P2) tag");
+      CHECK(tagged_msg_ext,
+            "session env: console 2's SET_MESSAGE_EXT has no (P2) tag");
+   }
+#else
+   printf("[skip] session env: the (P2) tag needs HAVE_MCP\n");
+#endif
+
+   memset(rec, 0, sizeof(*rec));
+   if (failures == had)
+      printf("[pass] session env: console 2 answers from its record,"
+            " refuses what it may not have and is handed its own"
+            " callbacks\n");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -12234,7 +12519,10 @@ int main(int argc, char *argv[])
     * that depends on it runs: the rest was measured in the default
     * run. */
    if (instance_mode)
+   {
+      lane_session_env();
       lane_core_instances();
+   }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);
    else
