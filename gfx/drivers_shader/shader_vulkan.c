@@ -447,6 +447,7 @@ struct slang_static_texture
    struct slang_buffer buffer;
    char *id;
    Texture texture;
+   unsigned staged_dims;  /* a staged upload's size */
 };
 
 /* Takes ownership of *staging, which is zeroed. */
@@ -615,6 +616,7 @@ struct deferred_fb_dispose
    VkImageView view;
    VkImageView fb_view;
    VkImage image;
+   VkBuffer buffer;
    VkDeviceMemory memory;
    size_t memory_size;
    uint32_t memory_type;
@@ -642,6 +644,8 @@ static void deferred_fb_dispose_run(const struct deferred_fb_dispose *c)
     * the pool only ever hands out blocks whose image is already gone. */
    if (c->image != VK_NULL_HANDLE)
       vkDestroyImage(c->device, c->image, NULL);
+   if (c->buffer != VK_NULL_HANDLE)
+      vkDestroyBuffer(c->device, c->buffer, NULL);
    if (c->memory != VK_NULL_HANDLE)
    {
       if (c->pool)
@@ -1042,6 +1046,7 @@ struct vulkan_filter_chain
    struct slang_framebuffer **original_history;
    size_t num_history;
    bool require_clear;
+   bool luts_unrecorded;  /* a lent preset's, staged */
    /* A frame's final pass was drawn since the passes were built. */
    bool drawn;
    /* See vulkan_filter_chain_create_info. */
@@ -1303,6 +1308,117 @@ static VkFormat glslang_format_to_vk(glslang_format fmt)
    return VK_FORMAT_UNDEFINED;
 }
 
+/* Records into @cmd the copy of @staging into @tex, its other mip
+ * levels and its move to shader reads */
+static void slang_lut_record(VkCommandBuffer cmd, VkImage tex,
+      VkBuffer staging, unsigned width, unsigned height, unsigned levels,
+      bool mipmap)
+{
+   unsigned i;
+   VkBufferImageCopy region;
+
+   VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(cmd,
+         tex,
+         VK_REMAINING_MIP_LEVELS,
+         VK_IMAGE_LAYOUT_UNDEFINED,
+           mipmap
+         ? VK_IMAGE_LAYOUT_GENERAL
+         : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         0,
+         VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_QUEUE_FAMILY_IGNORED,
+         VK_QUEUE_FAMILY_IGNORED
+         );
+
+   region.bufferOffset                    = 0;
+   region.bufferRowLength                 = 0;
+   region.bufferImageHeight               = 0;
+   region.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+   region.imageSubresource.mipLevel       = 0;
+   region.imageSubresource.baseArrayLayer = 0;
+   region.imageSubresource.layerCount     = 1;
+   region.imageOffset.x                   = 0;
+   region.imageOffset.y                   = 0;
+   region.imageOffset.z                   = 0;
+   region.imageExtent.width               = width;
+   region.imageExtent.height              = height;
+   region.imageExtent.depth               = 1;
+
+   vkCmdCopyBufferToImage(cmd,
+         staging,
+         tex,
+         mipmap
+         ? VK_IMAGE_LAYOUT_GENERAL
+         : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         1, &region);
+
+   for (i = 1; i < levels; i++)
+   {
+      VkImageBlit blit_region;
+      unsigned src_width                        = MAX(width >> (i - 1), 1u);
+      unsigned src_height                       = MAX(height >> (i - 1), 1u);
+      unsigned target_width                     = MAX(width >> i, 1u);
+      unsigned target_height                    = MAX(height >> i, 1u);
+
+      blit_region.srcSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+      blit_region.srcSubresource.mipLevel       = i - 1;
+      blit_region.srcSubresource.baseArrayLayer = 0;
+      blit_region.srcSubresource.layerCount     = 1;
+      blit_region.srcOffsets[0].x               = 0;
+      blit_region.srcOffsets[0].y               = 0;
+      blit_region.srcOffsets[0].z               = 0;
+      blit_region.srcOffsets[1].x               = src_width;
+      blit_region.srcOffsets[1].y               = src_height;
+      blit_region.srcOffsets[1].z               = 1;
+      blit_region.dstSubresource                = blit_region.srcSubresource;
+      blit_region.dstSubresource.mipLevel       = i;
+      blit_region.dstOffsets[0].x               = 0;
+      blit_region.dstOffsets[0].y               = 0;
+      blit_region.dstOffsets[0].z               = 0;
+      blit_region.dstOffsets[1].x               = target_width;
+      blit_region.dstOffsets[1].y               = target_height;
+      blit_region.dstOffsets[1].z               = 1;
+
+      /* Only injects execution and memory barriers,
+       * not actual transition. */
+      VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(
+            cmd,
+            tex,
+            VK_REMAINING_MIP_LEVELS,
+            VK_IMAGE_LAYOUT_GENERAL,
+            VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_QUEUE_FAMILY_IGNORED,
+            VK_QUEUE_FAMILY_IGNORED);
+
+      vkCmdBlitImage(cmd,
+            tex, VK_IMAGE_LAYOUT_GENERAL,
+            tex, VK_IMAGE_LAYOUT_GENERAL,
+            1, &blit_region, VK_FILTER_LINEAR);
+   }
+
+   VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(
+         cmd,
+         tex,
+         VK_REMAINING_MIP_LEVELS,
+         mipmap
+         ? VK_IMAGE_LAYOUT_GENERAL
+         : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_ACCESS_SHADER_READ_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+         VK_QUEUE_FAMILY_IGNORED,
+         VK_QUEUE_FAMILY_IGNORED);
+}
+
+/* @cmd VK_NULL_HANDLE: the upload is left staged, to be recorded */
 static bool vulkan_filter_chain_load_lut(
       struct slang_static_texture *out,
       VkCommandBuffer cmd,
@@ -1310,10 +1426,9 @@ static bool vulkan_filter_chain_load_lut(
       vulkan_filter_chain *chain,
       const struct video_shader_lut *shader)
 {
-   unsigned i;
    struct texture_image image;
-   VkBufferImageCopy region;
    VkImageCreateInfo image_info;
+   unsigned staged_dims                = 0;
    struct slang_buffer buffer          = { 0 };
    VkMemoryRequirements mem_reqs;
    VkImageViewCreateInfo view_info;
@@ -1400,105 +1515,11 @@ static bool vulkan_filter_chain_load_lut(
    memcpy(ptr, image.pixels, image.width * image.height * sizeof(uint32_t));
    slang_buffer_unmap(&buffer);
 
-   VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(cmd,
-         tex,
-         VK_REMAINING_MIP_LEVELS,
-         VK_IMAGE_LAYOUT_UNDEFINED,
-           shader->mipmap
-         ? VK_IMAGE_LAYOUT_GENERAL
-         : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-         0,
-         VK_ACCESS_TRANSFER_WRITE_BIT,
-         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-         VK_PIPELINE_STAGE_TRANSFER_BIT,
-         VK_QUEUE_FAMILY_IGNORED,
-         VK_QUEUE_FAMILY_IGNORED
-         );
-
-   region.bufferOffset                    = 0;
-   region.bufferRowLength                 = 0;
-   region.bufferImageHeight               = 0;
-   region.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-   region.imageSubresource.mipLevel       = 0;
-   region.imageSubresource.baseArrayLayer = 0;
-   region.imageSubresource.layerCount     = 1;
-   region.imageOffset.x                   = 0;
-   region.imageOffset.y                   = 0;
-   region.imageOffset.z                   = 0;
-   region.imageExtent.width               = image.width;
-   region.imageExtent.height              = image.height;
-   region.imageExtent.depth               = 1;
-
-   vkCmdCopyBufferToImage(cmd,
-         buffer.buffer,
-         tex,
-         shader->mipmap
-         ? VK_IMAGE_LAYOUT_GENERAL
-         : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-         1, &region);
-
-   for (i = 1; i < image_info.mipLevels; i++)
-   {
-      VkImageBlit blit_region;
-      unsigned src_width                        = MAX(image.width >> (i - 1), 1u);
-      unsigned src_height                       = MAX(image.height >> (i - 1), 1u);
-      unsigned target_width                     = MAX(image.width >> i, 1u);
-      unsigned target_height                    = MAX(image.height >> i, 1u);
-
-      blit_region.srcSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-      blit_region.srcSubresource.mipLevel       = i - 1;
-      blit_region.srcSubresource.baseArrayLayer = 0;
-      blit_region.srcSubresource.layerCount     = 1;
-      blit_region.srcOffsets[0].x               = 0;
-      blit_region.srcOffsets[0].y               = 0;
-      blit_region.srcOffsets[0].z               = 0;
-      blit_region.srcOffsets[1].x               = src_width;
-      blit_region.srcOffsets[1].y               = src_height;
-      blit_region.srcOffsets[1].z               = 1;
-      blit_region.dstSubresource                = blit_region.srcSubresource;
-      blit_region.dstSubresource.mipLevel       = i;
-      blit_region.dstOffsets[0].x               = 0;
-      blit_region.dstOffsets[0].y               = 0;
-      blit_region.dstOffsets[0].z               = 0;
-      blit_region.dstOffsets[1].x               = target_width;
-      blit_region.dstOffsets[1].y               = target_height;
-      blit_region.dstOffsets[1].z               = 1;
-
-      /* Only injects execution and memory barriers,
-       * not actual transition. */
-      VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(
-            cmd,
-            tex,
-            VK_REMAINING_MIP_LEVELS,
-            VK_IMAGE_LAYOUT_GENERAL,
-            VK_IMAGE_LAYOUT_GENERAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_QUEUE_FAMILY_IGNORED,
-            VK_QUEUE_FAMILY_IGNORED);
-
-      vkCmdBlitImage(cmd,
-            tex, VK_IMAGE_LAYOUT_GENERAL,
-            tex, VK_IMAGE_LAYOUT_GENERAL,
-            1, &blit_region, VK_FILTER_LINEAR);
-   }
-
-   VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(
-         cmd,
-         tex,
-         VK_REMAINING_MIP_LEVELS,
-         shader->mipmap
-         ? VK_IMAGE_LAYOUT_GENERAL
-         : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-         VK_ACCESS_TRANSFER_WRITE_BIT,
-         VK_ACCESS_SHADER_READ_BIT,
-         VK_PIPELINE_STAGE_TRANSFER_BIT,
-         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-         VK_QUEUE_FAMILY_IGNORED,
-         VK_QUEUE_FAMILY_IGNORED);
+   if (cmd != VK_NULL_HANDLE)
+      slang_lut_record(cmd, tex, buffer.buffer, image.width, image.height,
+            image_info.mipLevels, shader->mipmap);
+   else
+      staged_dims = VIDEO_SCALE_PACK(image.width, image.height);
 
    image_texture_free(&image);
    image.pixels = NULL;
@@ -1509,6 +1530,7 @@ static bool vulkan_filter_chain_load_lut(
             image_info.mipLevels > 1,
             rarch_wrap_to_address(shader->wrap)))
       goto error;
+   out->staged_dims = staged_dims;
    return true;
 
 error:
@@ -1549,6 +1571,34 @@ static bool vulkan_filter_chain_load_luts(
    return true;
 }
 
+/* The LUTs @read marks that a lent chain has not loaded: made and
+ * staged, for the first frame that draws the chain to record, so its
+ * finalize submits and waits for nothing */
+static bool slang_chain_stage_luts(vulkan_filter_chain *chain,
+      const uint8_t *read)
+{
+   size_t i;
+   struct video_shader *shader = chain->common.shader_preset;
+   for (i = 0; i < chain->common.num_luts; i++)
+   {
+      struct slang_static_texture image;
+      if (!read[i] || chain->common.luts[i].image != VK_NULL_HANDLE)
+         continue;
+      memset(&image, 0, sizeof(image));
+      if (!vulkan_filter_chain_load_lut(&image, VK_NULL_HANDLE,
+               &chain->lut_info, chain, &shader->lut[i]))
+      {
+         RARCH_ERR("[Vulkan] Failed to load LUT \"%s\".\n",
+               shader->lut[i].path);
+         return false;
+      }
+      slang_static_texture_free(&chain->common.luts[i]);
+      chain->common.luts[i]  = image;
+      chain->luts_unrecorded = true;
+   }
+   return true;
+}
+
 /* Loads the LUTs some pass reads and that are not loaded yet; one no
  * pass reads is never decoded or uploaded. */
 static bool slang_chain_load_luts(vulkan_filter_chain *chain)
@@ -1579,6 +1629,8 @@ static bool slang_chain_load_luts(vulkan_filter_chain *chain)
     * than submitting a second upload and waiting for it here. */
    if (chain->common.frame_planar)
       return false;
+   if (chain->common.preset_lent)
+      return slang_chain_stage_luts(chain, read);
 
 
    cmd_info.sType                                = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -1673,6 +1725,37 @@ static bool slang_chain_load_luts(vulkan_filter_chain *chain)
    vkFreeCommandBuffers(info->device, info->command_pool, 1, &cmd);
    slang_chain_release_staging_buffers(chain);
    return true;
+}
+
+/* The staged LUTs into @cmd, the first frame's to draw the chain; their
+ * staging buffers go when that frame's slot comes round */
+static void slang_chain_record_luts(vulkan_filter_chain *chain,
+      VkCommandBuffer cmd)
+{
+   size_t i;
+   const struct video_shader *shader  = chain->common.shader_preset;
+   struct deferred_disposes *disposer =
+      &chain->deferred_calls[chain->current_sync_index];
+   chain->luts_unrecorded = false;
+   for (i = 0; i < chain->common.num_luts; i++)
+   {
+      struct deferred_fb_dispose call;
+      struct slang_static_texture *lut = &chain->common.luts[i];
+      unsigned width  = VIDEO_SCALE_W(lut->staged_dims);
+      unsigned height = VIDEO_SCALE_H(lut->staged_dims);
+      if (lut->buffer.buffer == VK_NULL_HANDLE)
+         continue;
+      slang_lut_record(cmd, lut->image, lut->buffer.buffer, width, height,
+            shader->lut[i].mipmap ? glslang_num_miplevels(width, height) : 1,
+            shader->lut[i].mipmap);
+      memset(&call, 0, sizeof(call));
+      call.device = lut->buffer.device;
+      call.buffer = lut->buffer.buffer;
+      call.memory = lut->buffer.memory;
+      /* refused, it goes with the chain */
+      if (deferred_disposes_push(disposer, &call))
+         memset(&lut->buffer, 0, sizeof(lut->buffer));
+   }
 }
 
 static struct vulkan_filter_chain *slang_chain_new(
@@ -1962,6 +2045,8 @@ static void slang_chain_build_offscreen_passes(struct vulkan_filter_chain *chain
    Texture original;
 
    chain->commands_recorded = true;
+   if (chain->luts_unrecorded)
+      slang_chain_record_luts(chain, cmd);
 
    /* First frame, make sure our history and feedback textures
     * are in a clean state. */
@@ -5178,6 +5263,7 @@ static bool slang_framebuffer_set_size(struct slang_framebuffer *fb,
       call.view        = old_view;
       call.fb_view     = old_fb_view;
       call.image       = old_image;
+      call.buffer      = VK_NULL_HANDLE;
       call.memory      = old_memory;
       call.memory_size = old_memory_size;
       call.memory_type = old_memory_type;
