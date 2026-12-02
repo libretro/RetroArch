@@ -628,6 +628,9 @@ static uint8_t *bsv_movie_scratch(bsv_movie_t *handle, unsigned i,
    return handle->ckpt_scratch[i];
 }
 
+/* Never ends playback itself: on any failure it returns false and
+ * the caller decides.  Playback ends a movie that fails here; a seek
+ * plays on. */
 bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       uint8_t encoding,replay_checkpoint_behavior checkpoint_behavior)
 {
@@ -667,8 +670,7 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          || (encoding == REPLAY_CHECKPOINT2_ENCODING_RAW
          && encoded_size != size))
    {
-      RARCH_ERR("[Replay] Checkpoint sizes do not agree, terminating movie\n");
-      bsv_movie_set_end();
+      RARCH_ERR("[Replay] Checkpoint sizes do not agree\n");
       ret = false;
       goto exit;
    }
@@ -700,16 +702,14 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
             compressed_encoded_size ? compressed_encoded_size : 1);
    if (!handle->cur_save || !compressed_data)
    {
-      RARCH_ERR("[Replay] Out of memory for checkpoint, terminating movie\n");
-      bsv_movie_set_end();
+      RARCH_ERR("[Replay] Out of memory for checkpoint\n");
       ret = false;
       goto exit;
    }
    if (intfstream_read(handle->file, compressed_data,
        compressed_encoded_size) != (int64_t)compressed_encoded_size)
    {
-      RARCH_ERR("[Replay] Truncated checkpoint, terminating movie\n");
-      bsv_movie_set_end();
+      RARCH_ERR("[Replay] Truncated checkpoint\n");
       ret = false;
       goto exit;
    }
