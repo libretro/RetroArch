@@ -5926,8 +5926,9 @@ static VIDEO_NOINLINE unsigned video_driver_screens_insets(
    return insets;
 }
 
-/* Main thread: publishes each screen whose resolved values, defaults
- * or bit in @insets differ from those last published */
+/* Main thread: publishes each screen whose resolved values, defaults,
+ * own file and its state or bit in @insets differ from those last
+ * published */
 static void video_driver_screens_publish(video_driver_state_t *video_st,
       unsigned insets)
 {
@@ -5937,15 +5938,24 @@ static void video_driver_screens_publish(video_driver_state_t *video_st,
       video_screen_shown_t *shown   = &video_st->screens_shown[s];
       video_screen_shown_box_t *box = &video_st->screens_shown_box[s];
       bool inset                    = ((insets >> s) & 1u) != 0;
+      const char *name              = s < RETRO_VIDEO_SCREENS_MAX
+         ? path_basename(video_st->screen_shaders.path[s]) : "";
+      bool failed                   = video_screen_shaders_state(
+            &video_st->screen_shaders, s)
+         == VIDEO_SCREEN_SHADER_STATE_FAILED;
       if (     shown->inset    == inset
+            && shown->failed   == failed
             && shown->defaults == video_st->screens_defaults[s]
+            && string_is_equal(shown->name, name)
             && !memcmp(&shown->values, &video_st->screens_resolved[s],
                sizeof(shown->values)))
          continue;
       memcpy(&shown->values, &video_st->screens_resolved[s],
             sizeof(shown->values));
+      strlcpy(shown->name, name, sizeof(shown->name));
       shown->defaults = video_st->screens_defaults[s];
       shown->inset    = inset;
+      shown->failed   = failed;
       retro_seqlatch_publish(&box->seq, box->words, shown, sizeof(*shown));
    }
    video_st->screens_insets = insets;

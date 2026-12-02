@@ -8191,7 +8191,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SHADER,
-   "Same as Game draws this game screen through the game's shader, None without one; until you choose, a core can leave its shader off. It is kept for this core."
+   "Same as Game draws this game screen through the game's shader, None without one, a preset file through that preset; until you choose, a core can leave its shader off. It is kept for this core."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER,
@@ -8199,7 +8199,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_FILTER,
-   "How this game screen is sampled when it is drawn without a shader: Smooth blends its pixels, Sharp keeps them square. It does not change a Same as Game screen while the game has a shader. Auto follows the core, then Bilinear Filtering. It is kept for this core."
+   "How this game screen is sampled when it is drawn without a shader, and by the passes of its own preset that set no filter: Smooth blends its pixels, Sharp keeps them square. It does not change a Same as Game screen while the game has a shader. Auto follows the core, then Bilinear Filtering. It is kept for this core."
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INTEGER,
@@ -8216,6 +8216,10 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
    "None"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_FAILED,
+   "%s (not loaded)"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH,

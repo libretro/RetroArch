@@ -165,6 +165,7 @@ enum
    ACTION_OK_LOAD_CHEAT_FILE_APPEND,
    ACTION_OK_LOAD_RGUI_MENU_THEME_PRESET,
    ACTION_OK_LOAD_VULKAN_DRIVER,
+   ACTION_OK_LOAD_VIDEO_SCREEN_SHADER,
    ACTION_OK_SET_MANUAL_CONTENT_SCAN_DAT_FILE
 };
 
@@ -1120,12 +1121,35 @@ int generic_action_ok_displaylist_push(
          dl_type            = DISPLAYLIST_GENERIC;
          break;
       case ACTION_OK_DL_VIDEO_SCREEN_SHADER_LIST:
-         info.type          = type;
-         info.directory_ptr = idx;
-         info_path          = path;
-         info_label         = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR;
-         info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST;
-         dl_type            = DISPLAYLIST_GENERIC;
+         {
+            /* @path is the row's enum; the menu keeps its screen while
+             * the list goes through directories */
+            const char *file;
+            unsigned screen = (unsigned)string_to_unsigned(path)
+               - MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER;
+            if (screen >= RETRO_VIDEO_SCREENS_MAX)
+               return -1;
+            menu->scratchpad.unsigned_var = screen;
+            filebrowser_clear_type();
+            file = video_state_get_ptr()->screen_shaders.path[screen];
+            /* A relative one is the shader directory's */
+            if (*file && !path_is_absolute(file))
+            {
+               fill_pathname_join_special(tmp,
+                     settings->paths.directory_video_shader, file,
+                     sizeof(tmp));
+               file = tmp;
+            }
+            action_ok_get_file_browser_start_path(file,
+                  settings->paths.directory_video_shader,
+                  parent_dir, sizeof(parent_dir), true);
+            info.type          = type;
+            info.directory_ptr = idx;
+            info_path          = parent_dir;
+            info_label         = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR;
+            info.enum_idx      = MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST;
+            dl_type            = DISPLAYLIST_GENERIC;
+         }
          break;
       case ACTION_OK_DL_MUSIC:
          if (path && *path)
@@ -2582,6 +2606,19 @@ int generic_action_ok_command(enum event_command cmd)
    return 0;
 }
 
+/* The label of the list a screen's Shader row is in, below each
+ * directory the row's list went through */
+static const char *action_ok_video_screen_shader_row_list(void)
+{
+   file_list_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+   size_t i           = stack ? stack->size : 0;
+   while (i-- > 0)
+      if (!string_is_equal(stack->list[i].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR))
+         return stack->list[i].label;
+   return NULL;
+}
+
 static int generic_action_ok(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
       unsigned id, enum msg_hash_enums flush_id)
@@ -2784,6 +2821,11 @@ static int generic_action_ok(const char *path,
             configuration_set_string(settings,
                   settings->paths.path_rgui_theme_preset, action_path);
          }
+         break;
+      case ACTION_OK_LOAD_VIDEO_SCREEN_SHADER:
+         flush_char = action_ok_video_screen_shader_row_list();
+         video_driver_screen_set_shader(menu->scratchpad.unsigned_var,
+               action_path);
          break;
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
       case ACTION_OK_LOAD_VULKAN_DRIVER:
@@ -3011,6 +3053,7 @@ DEFAULT_ACTION_OK_SET(action_ok_override_file_load,   ACTION_OK_LOAD_OVERRIDE_FI
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 DEFAULT_ACTION_OK_SET(action_ok_shader_preset_load,   ACTION_OK_LOAD_PRESET,           MENU_ENUM_LABEL_SHADER_OPTIONS)
 DEFAULT_ACTION_OK_SET(action_ok_shader_pass_load,     ACTION_OK_LOAD_SHADER_PASS,      MENU_ENUM_LABEL_SHADER_OPTIONS)
+DEFAULT_ACTION_OK_SET(action_ok_video_screen_shader_load, ACTION_OK_LOAD_VIDEO_SCREEN_SHADER, MSG_UNKNOWN)
 #endif
 DEFAULT_ACTION_OK_SET(action_ok_rgui_menu_theme_preset_load,  ACTION_OK_LOAD_RGUI_MENU_THEME_PRESET,  MENU_ENUM_LABEL_MENU_SETTINGS)
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
@@ -8567,7 +8610,8 @@ static int action_ok_push_dropdown_item_video_screen_shader(
    values.shader = (unsigned char)entry_idx;
    video_driver_screen_set(screen,
          VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER), &values);
-   return action_cancel_pop_default(NULL, NULL, 0, 0);
+   menu_entries_flush_stack(action_ok_video_screen_shader_row_list(), 0);
+   return 0;
 }
 
 static int action_ok_push_dropdown_item_playlist_default_core(
@@ -11112,8 +11156,12 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case FILE_TYPE_SHADER_PRESET:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-            /* TODO/FIXME - handle scan case */
-            BIND_ACTION_OK(cbs, action_ok_shader_preset_load);
+            if (string_is_equal(menu_label,
+                     MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR))
+               BIND_ACTION_OK(cbs, action_ok_video_screen_shader_load);
+            else
+               /* TODO/FIXME - handle scan case */
+               BIND_ACTION_OK(cbs, action_ok_shader_preset_load);
 #endif
             break;
          case FILE_TYPE_SHADER:
