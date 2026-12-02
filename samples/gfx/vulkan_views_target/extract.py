@@ -48,7 +48,8 @@ parts = [function(driver, name) for name in
           'vulkan_window_present')]
 for name in ('VV_FN', 'VV_DRV', 'VV_CHAIN', 'VV_PER_SCREEN',
              'VV_CREATE_STOCK', 'VV_RETIRE_CHAIN', 'VV_SYNC_PARAMS',
-             'VV_TARGET', 'VV_TARGET_MAKE', 'VV_TARGET_RETIRE'):
+             'VV_TARGET', 'VV_TARGET_MAKE', 'VV_TARGET_RETIRE',
+             'VV_OWN_RETIRE', 'VV_OWN_FREE'):
     match = re.search(r'^#define ' + name + r'(?:\(|[ \t]|$).*$', driver,
                       re.M)
     if not match:
@@ -86,14 +87,13 @@ parts.append(function(driver, 'vulkan_views_imaged'))
 parts.append('#define HAVE_VIDEO_WINDOWS\n'
              + function(driver, 'vulkan_views_windows_images_wanted')
              + '\n#undef HAVE_VIDEO_WINDOWS')
-for name in ('vulkan_views_own_retire', 'vulkan_views_own_of',
-             'vulkan_views_own_pending_find', 'vulkan_views_image_own_of',
-             'vulkan_views_image_built', 'vulkan_views_image_retire',
-             'vulkan_views_own_built', 'vulkan_views_own_adopt',
-             'vulkan_views_image_adopt',
-             'vulkan_views_own_take', 'vulkan_views_own_writes_hdr',
+parts.append(function(driver, 'vulkan_views_own_retire'))
+for name in ('own_of', 'own_built', 'image_own_of', 'image_built',
+             'own_pending_find', 'own_retire', 'image_retire', 'own_adopt',
+             'image_adopt', 'own_take', 'own_want', 'own_hold'):
+    parts.append(function(shared, 'VV_FN(' + name + ')'))
+for name in ('vulkan_views_own_writes_hdr',
              'vulkan_views_own_fail', 'vulkan_views_own_retarget',
-             'vulkan_views_own_want',
              'vulkan_xr_own_ready', 'vulkan_xr_image_ready',
              'vulkan_xr_own_take', 'vulkan_xr_own_settle',
              'vulkan_xr_placed', 'vulkan_xr_chained'):

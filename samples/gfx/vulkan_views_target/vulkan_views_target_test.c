@@ -141,18 +141,6 @@ typedef struct
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;
 
-struct vk_own_pending
-{
-   vulkan_filter_chain_t *chain;
-   int gen;
-   unsigned slot;
-   bool nearest;
-   bool image;
-   bool xr;
-};
-
-#define VK_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
-
 struct vulkan_filter_chain_swapchain_info
 {
    VkViewport vp;
@@ -266,14 +254,7 @@ typedef struct
       VkPipeline fill_pipeline;
       bool target;
       unsigned alpha;
-      struct vk_own_pending own_pending[VK_OWN_PENDING];
-      unsigned own_pending_count;
-      struct video_screen_shaders_report *own_report;
-      unsigned own_want_clock;
-      unsigned own_want_known;
-      unsigned own_want_image;
-      unsigned own_want_xr;
-      unsigned own_want_nearest;
+      video_views_own_t own;
       unsigned image_stock;
       unsigned image_drawn;
    } views;
@@ -2845,7 +2826,7 @@ static void test_views_own_retarget_hdr(void)
    vk.views.fp16             = true;
    vk.offscreen_buffer.image = (VkImage)(uintptr_t)1;
    vk.filter_chain           = XR_FRAME_CHAIN;
-   vk.views.own_report       = &report;
+   vk.views.own.report       = &report;
    info.shader_active        = true;
    /* Both screens on slot 0's generation 3, Bottom Sharp: Top's chain
     * built, Bottom's pending, and one for slot 1 */
@@ -2873,13 +2854,13 @@ static void test_views_own_retarget_hdr(void)
    vk.views.chains.own[0]           = own;
    vk.views.chains.own_gen[0]       = 3;
    vk.views.chains.drew_own         = 0x1;
-   vk.views.own_pending[0].chain    = sharp;
-   vk.views.own_pending[0].gen      = 3;
-   vk.views.own_pending[0].nearest  = true;
-   vk.views.own_pending[1].chain    = sdr;
-   vk.views.own_pending[1].gen      = 2;
-   vk.views.own_pending[1].slot     = 1;
-   vk.views.own_pending_count       = 2;
+   vk.views.own.pending[0].chain    = sharp;
+   vk.views.own.pending[0].gen      = 3;
+   vk.views.own.pending[0].nearest  = true;
+   vk.views.own.pending[1].chain    = sdr;
+   vk.views.own.pending[1].gen      = 2;
+   vk.views.own.pending[1].slot     = 1;
+   vk.views.own.pending_count       = 2;
    writes_hdr10                     = own;
    writes_hdr16                     = sharp;
 
@@ -2887,17 +2868,18 @@ static void test_views_own_retarget_hdr(void)
    vulkan_views_own_retarget(&vk, &target);
    CHECK(retargets == 3 && !chains_freed
          && !retro_atomic_load_acquire_int(&report.failed[0]));
-   CHECK(vk.views.own_pending_count == 2 && vk.views.chains.drew_own == 0x1);
+   CHECK(vk.views.own.pending_count == 2 && vk.views.chains.drew_own == 0x1);
 
    context.flags = VK_CTX_FLAG_HDR_ENABLE;
    vulkan_views_own_retarget(&vk, &target);
    CHECK(retro_atomic_load_acquire_int(&report.failed[0]) == 3
          && !retro_atomic_load_acquire_int(&report.failed[1]));
    CHECK(chains_freed == 1 && !chains_waited);
-   CHECK(vk.views.own_pending_count == 1
-         && vk.views.own_pending[0].chain == sdr);
+   CHECK(vk.views.own.pending_count == 1
+         && vk.views.own.pending[0].chain == sdr);
    CHECK(vk.views.chains.own[0] == own && !vk.views.chains.drew_own);
-   vulkan_views_own_take(&vk, &info.views, 0x3, 0);
+   vk.views.image_stock = vulkan_vv_own_take(&vk, &vk.views.own,
+         &vk.views.chains, &info.views, 0x3, 0);
    CHECK(vk.views.chains.own_failed == 0x3
          && vk.views.chains.own[0] == own && !vk.views.chains.own[1]);
    CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
@@ -2909,11 +2891,12 @@ static void test_views_own_retarget_hdr(void)
    memset(&report, 0, sizeof(report));
    info.views.own_gen[0]      = 4;
    vk.views.chains.drew_own   = 0x1;
-   vk.views.own_pending_count = 0;
+   vk.views.own.pending_count = 0;
    vulkan_views_own_retarget(&vk, &target);
    CHECK(retro_atomic_load_acquire_int(&report.failed[0]) == 3
          && !vk.views.chains.drew_own);
-   vulkan_views_own_take(&vk, &info.views, 0x3, 0);
+   vk.views.image_stock = vulkan_vv_own_take(&vk, &vk.views.own,
+         &vk.views.chains, &info.views, 0x3, 0);
    CHECK(!vk.views.chains.own_failed);
    CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
          &picks, &stock));
@@ -3579,16 +3562,16 @@ static void test_xr_own_take(void)
    info.views.own_gen[1]       = 2;
    info.views.own_report       = &report;
    vk.views.chains.count       = 1;
-   vk.views.own_pending[0].chain = window;
-   vk.views.own_pending[0].gen   = 3;
-   vk.views.own_pending[1].chain = own;
-   vk.views.own_pending[1].gen   = 3;
-   vk.views.own_pending[1].xr    = true;
-   vk.views.own_pending[2].chain = image;
-   vk.views.own_pending[2].gen   = 2;
-   vk.views.own_pending[2].slot  = 1;
-   vk.views.own_pending[2].xr    = true;
-   vk.views.own_pending_count    = 3;
+   vk.views.own.pending[0].chain = window;
+   vk.views.own.pending[0].gen   = 3;
+   vk.views.own.pending[1].chain = own;
+   vk.views.own.pending[1].gen   = 3;
+   vk.views.own.pending[1].xr    = true;
+   vk.views.own.pending[2].chain = image;
+   vk.views.own.pending[2].gen   = 2;
+   vk.views.own.pending[2].slot  = 1;
+   vk.views.own.pending[2].xr    = true;
+   vk.views.own.pending_count    = 3;
    planned.num_insets            = 0;
    xr_plan(VIDEO_SCALE_PACK(64, 32), 2);
    planned.slots[0].view[0] = 0;
@@ -3600,8 +3583,8 @@ static void test_xr_own_take(void)
    CHECK(vulkan_xr_chained(&vk, &info) == 0);
    vulkan_xr_own_take(&vk, &info.views);
    CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);
-   CHECK(vk.views.own_pending_count == 1
-         && vk.views.own_pending[0].chain == window);
+   CHECK(vk.views.own.pending_count == 1
+         && vk.views.own.pending[0].chain == window);
    CHECK(vulkan_xr_chained(&vk, &info) == ((1u << 0) | (1u << 1)));
    retro_atomic_store_release_int(&report.failed[0], 3);
    CHECK(vulkan_xr_chained(&vk, &info) == 1u << 1);
@@ -3641,12 +3624,12 @@ static void test_xr_draw_image_layers(void)
 static void xr_settle(vk_t *vk, const video_views_map_t *map,
       unsigned *count, int *held, unsigned *claimed)
 {
-   unsigned oldest[VIDEO_SCREEN_SHADERS_SLOTS];
-   memset(count, 0, sizeof(unsigned) * VIDEO_SCREEN_SHADERS_SLOTS);
-   memset(oldest, 0, sizeof(oldest));
-   memset(held, 0, sizeof(int) * VIDEO_SCREEN_SHADERS_SLOTS);
-   *claimed = 0;
-   vulkan_xr_own_settle(vk, map, count, oldest, held, claimed);
+   video_views_own_tally_t tally;
+   memset(&tally, 0, sizeof(tally));
+   vulkan_xr_own_settle(vk, map, &tally);
+   memcpy(count, tally.count, sizeof(tally.count));
+   memcpy(held, tally.held, sizeof(tally.held));
+   *claimed = tally.claimed;
 }
 
 /* The headset's placed own view and image screen want loads of the
@@ -3683,32 +3666,32 @@ static void test_xr_own_settle(void)
    vk.xr.own.count               = 1;
    vk.xr.placed                  = 1u << 0;
    vk.xr.images_placed           = 1u << 1;
-   vk.views.own_pending[0].chain = window;
-   vk.views.own_pending[0].gen   = 3;
-   vk.views.own_pending_count    = 1;
+   vk.views.own.pending[0].chain = window;
+   vk.views.own.pending[0].gen   = 3;
+   vk.views.own.pending_count    = 1;
 
    xr_settle(&vk, &map, count, held, &claimed);
    CHECK(count[0] == 1 && count[1] == 1 && claimed == 0);
-   CHECK(vk.views.own_want_known == 3 && vk.views.own_want_xr == 3);
-   CHECK(vk.views.own_want_image == 0 && vk.views.own_want_nearest == 2);
+   CHECK(vk.views.own.want_known == 3 && vk.views.own.want_xr == 3);
+   CHECK(vk.views.own.want_image == 0 && vk.views.own.want_nearest == 2);
    CHECK(vk.xr.own_want_since[0] && vk.xr.image_want_since[1]);
 
-   vk.views.own_pending[1].chain   = own;
-   vk.views.own_pending[1].gen     = 3;
-   vk.views.own_pending[1].xr      = true;
-   vk.views.own_pending[2].chain   = image;
-   vk.views.own_pending[2].gen     = 2;
-   vk.views.own_pending[2].slot    = 1;
-   vk.views.own_pending[2].nearest = true;
-   vk.views.own_pending[2].xr      = true;
-   vk.views.own_pending_count      = 3;
+   vk.views.own.pending[1].chain   = own;
+   vk.views.own.pending[1].gen     = 3;
+   vk.views.own.pending[1].xr      = true;
+   vk.views.own.pending[2].chain   = image;
+   vk.views.own.pending[2].gen     = 2;
+   vk.views.own.pending[2].slot    = 1;
+   vk.views.own.pending[2].nearest = true;
+   vk.views.own.pending[2].xr      = true;
+   vk.views.own.pending_count      = 3;
    xr_settle(&vk, &map, count, held, &claimed);
    CHECK(count[0] == 0 && count[1] == 0);
    CHECK(claimed == ((1u << 1) | (1u << 2)));
 
    vulkan_xr_own_take(&vk, &map);
    CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);
-   CHECK(vk.views.own_pending_count == 1);
+   CHECK(vk.views.own.pending_count == 1);
    xr_settle(&vk, &map, count, held, &claimed);
    CHECK(count[0] == 0 && count[1] == 0 && claimed == 0);
    CHECK(held[0] == 3 && held[1] == 2);
