@@ -445,6 +445,27 @@ static size_t audio_driver_sample_batch_multi_float_shadow(
 static size_t audio_driver_sample_batch_float_shadow(const float *data,
       size_t frames);
 #endif
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_CONSOLE_DECL(k) \
+static void audio_driver_sample_console##k(int16_t left, int16_t right);
+#define AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_console##k(const int16_t *data, \
+      size_t frames);
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_multi_int16_console##k( \
+      const int16_t *data, size_t frames, unsigned channels, unsigned layout);
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_multi_float_console##k( \
+      const float *data, size_t frames, unsigned channels, unsigned layout);
+#define AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_float_console##k(const float *data, \
+      size_t frames);
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE_DECL)
+#endif
 
 const retro_audio_sample_t audio_driver_sample_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(audio_driver_sample, audio_driver_sample_shadow);
@@ -10274,6 +10295,15 @@ static void audio_driver_sample_shadow(int16_t left, int16_t right)
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_CONSOLE(k) \
+static void audio_driver_sample_console##k(int16_t left, int16_t right) \
+{ \
+   audio_driver_sample_inst(CORE_INSTANCE_CONSOLE_SLOT(k), left, right); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_CONSOLE)
+#endif
+
 void audio_driver_frame_end(void)
 {
    audio_driver_state_t *audio_st  = &audio_driver_st;
@@ -10413,6 +10443,17 @@ static size_t audio_driver_sample_batch_shadow(const int16_t *data,
    return audio_driver_sample_batch_inst(CORE_INSTANCE_SHADOW_SLOT, data,
          frames);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE(k) \
+static size_t audio_driver_sample_batch_console##k(const int16_t *data, \
+      size_t frames) \
+{ \
+   return audio_driver_sample_batch_inst(CORE_INSTANCE_CONSOLE_SLOT(k), \
+         data, frames); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE)
 #endif
 
 static size_t audio_driver_sample_batch_float_inst(unsigned slot,
@@ -10909,6 +10950,17 @@ static size_t audio_driver_sample_batch_multi_int16_shadow(
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE(k) \
+static size_t audio_driver_sample_batch_multi_int16_console##k( \
+      const int16_t *data, size_t frames, unsigned channels, unsigned layout) \
+{ \
+   return audio_driver_sample_batch_multi_int16_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k), data, frames, channels, layout); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE)
+#endif
+
 static size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
       unsigned channels, unsigned layout)
 {
@@ -10923,6 +10975,17 @@ static size_t audio_driver_sample_batch_multi_float_shadow(
    return audio_driver_sample_batch_multi_float_inst(
          CORE_INSTANCE_SHADOW_SLOT, data, frames, channels, layout);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE(k) \
+static size_t audio_driver_sample_batch_multi_float_console##k( \
+      const float *data, size_t frames, unsigned channels, unsigned layout) \
+{ \
+   return audio_driver_sample_batch_multi_float_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k), data, frames, channels, layout); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE)
 #endif
 
 /* Float counterpart of audio_driver_sample_batch(). Used only when the
@@ -11066,6 +11129,17 @@ static size_t audio_driver_sample_batch_float_shadow(const float *data,
    return audio_driver_sample_batch_float_inst(CORE_INSTANCE_SHADOW_SLOT,
          data, frames);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE(k) \
+static size_t audio_driver_sample_batch_float_console##k(const float *data, \
+      size_t frames) \
+{ \
+   return audio_driver_sample_batch_float_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k), data, frames); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE)
 #endif
 
 #ifdef HAVE_REWIND

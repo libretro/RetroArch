@@ -4461,6 +4461,16 @@ static uintptr_t video_driver_get_current_framebuffer_shadow(void)
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define VIDEO_DRIVER_GET_CURRENT_FRAMEBUFFER_CONSOLE(k) \
+static uintptr_t video_driver_get_current_framebuffer_console##k(void) \
+{ \
+   return video_driver_get_current_framebuffer_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k)); \
+}
+CORE_INSTANCE_FOR_CONSOLES(VIDEO_DRIVER_GET_CURRENT_FRAMEBUFFER_CONSOLE)
+#endif
+
 const retro_hw_get_current_framebuffer_t
 video_driver_get_current_framebuffer_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(video_driver_get_current_framebuffer,
@@ -12773,6 +12783,17 @@ static void video_driver_frame_shadow(const void *data, unsigned width,
    video_driver_frame_inst(CORE_INSTANCE_SHADOW_SLOT, data, width, height,
          pitch);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define VIDEO_DRIVER_FRAME_CONSOLE(k) \
+static void video_driver_frame_console##k(const void *data, unsigned width, \
+      unsigned height, size_t pitch) \
+{ \
+   video_driver_frame_inst(CORE_INSTANCE_CONSOLE_SLOT(k), data, width, \
+         height, pitch); \
+}
+CORE_INSTANCE_FOR_CONSOLES(VIDEO_DRIVER_FRAME_CONSOLE)
 #endif
 
 const retro_video_refresh_t video_driver_frame_slot[CORE_INSTANCE_SLOTS] =

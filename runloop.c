@@ -597,6 +597,16 @@ static void runloop_performance_counter_register_shadow(
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define RUNLOOP_PERFORMANCE_COUNTER_REGISTER_CONSOLE(k) \
+static void runloop_performance_counter_register_console##k( \
+      struct retro_perf_counter *perf) \
+{ \
+   runloop_perf_register_inst(CORE_INSTANCE_CONSOLE_SLOT(k), perf); \
+}
+CORE_INSTANCE_FOR_CONSOLES(RUNLOOP_PERFORMANCE_COUNTER_REGISTER_CONSOLE)
+#endif
+
 static const retro_perf_register_t
    runloop_perf_register_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(runloop_performance_counter_register,
@@ -1777,6 +1787,20 @@ static void libretro_log_shadow(
    libretro_log_inst(CORE_INSTANCE_SHADOW_SLOT, level, fmt, vp);
    va_end(vp);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define LIBRETRO_LOG_CB_CONSOLE(k) \
+static void libretro_log_cb_console##k( \
+      enum retro_log_level level, \
+      const char *fmt, ...) \
+{ \
+   va_list vp; \
+   va_start(vp, fmt); \
+   libretro_log_inst(CORE_INSTANCE_CONSOLE_SLOT(k), level, fmt, vp); \
+   va_end(vp); \
+}
+CORE_INSTANCE_FOR_CONSOLES(LIBRETRO_LOG_CB_CONSOLE)
 #endif
 
 static const retro_log_printf_t libretro_log_slot[CORE_INSTANCE_SLOTS] =
@@ -6938,30 +6962,70 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
  * for - before retro_run() (early), in input_poll (normal), or here
  * (late) - so past the frame's poll a query costs one test in every
  * mode. */
-static int16_t core_input_state_cb(unsigned port,
+static int16_t core_input_state_inst(unsigned slot, unsigned port,
       unsigned device, unsigned idx, unsigned id)
 {
-   CORE_INSTANCE_PROBE("input_state", NULL, CORE_INSTANCE_MAIN_SLOT);
-   if (     !(runloop_state.current_core.flags & RETRO_CORE_FLAG_INPUT_POLLED)
+   struct retro_core_t *core = core_instance_of_slot(slot);
+   CORE_INSTANCE_PROBE("input_state", NULL, slot);
+   if (     !(core->flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
    {
       runloop_driver_pacing_input_sampled();
       input_driver_poll();
-      runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
+      core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
    }
 
    return input_driver_state_wrapper(port, device, idx, id);
 }
 
-static void core_input_state_poll_maybe(void)
+static int16_t core_input_state_cb(unsigned port,
+      unsigned device, unsigned idx, unsigned id)
 {
+   return core_input_state_inst(CORE_INSTANCE_MAIN_SLOT, port, device, idx,
+         id);
+}
+
+static void core_input_poll_inst(unsigned slot)
+{
+   CORE_INSTANCE_PROBE("input_poll", NULL, slot);
    if (core_poll_type_current() == POLL_TYPE_NORMAL)
    {
       runloop_driver_pacing_input_sampled();
       input_driver_poll();
-      runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
+      core_instance_of_slot(slot)->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
    }
 }
+
+static void core_input_state_poll_maybe(void)
+{
+   core_input_poll_inst(CORE_INSTANCE_MAIN_SLOT);
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define CORE_INPUT_STATE_CB_CONSOLE(k) \
+static int16_t core_input_state_cb_console##k(unsigned port, \
+      unsigned device, unsigned idx, unsigned id) \
+{ \
+   return core_input_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), port, \
+         device, idx, id); \
+}
+#define CORE_INPUT_STATE_POLL_MAYBE_CONSOLE(k) \
+static void core_input_state_poll_maybe_console##k(void) \
+{ \
+   core_input_poll_inst(CORE_INSTANCE_CONSOLE_SLOT(k)); \
+}
+CORE_INSTANCE_FOR_CONSOLES(CORE_INPUT_STATE_CB_CONSOLE)
+CORE_INSTANCE_FOR_CONSOLES(CORE_INPUT_STATE_POLL_MAYBE_CONSOLE)
+
+const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES] = {
+   core_input_state_cb,
+   CORE_INSTANCE_CONSOLE_FNS(core_input_state_cb)
+};
+const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES] = {
+   core_input_state_poll_maybe,
+   CORE_INSTANCE_CONSOLE_FNS(core_input_state_poll_maybe)
+};
+#endif
 
 
 /**

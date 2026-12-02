@@ -118,6 +118,7 @@
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../core_instance.h"
+#include "../../../led/led_driver.h"
 #include <retro_atomic.h>
 
 #include "harness_core_entries.h"
@@ -11596,6 +11597,108 @@ static void instance_hw_context_restarts(void)
 #endif
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* The instance of @body's newest record. */
+static const struct retro_core_t *instance_last_given(const char *body)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   while (n-- > 0)
+   {
+      struct instance_record *rec = &instance_records[n];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && !strcmp(rec->body, body))
+         return rec->given;
+   }
+   return NULL;
+}
+
+static void instance_console_landed(const char *body, unsigned k)
+{
+   if (instance_last_given(body) != &runloop_state_get_ptr()->consoles[k].core)
+   {
+      fprintf(stderr, "FAIL: core instances: %s for console %u landed"
+            " elsewhere\n", body, k);
+      failures++;
+   }
+}
+
+/* Console k's entry in every table, called as its core would. Input
+ * runs under the instance run's late polling, where a console's poll
+ * calls no input_driver_poll. */
+static void instance_console_calls(unsigned k)
+{
+   static struct retro_perf_counter ctr;
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned slot                  = CORE_INSTANCE_CONSOLE_SLOT(k);
+   int16_t samples[2]             = {0};
+   float fsamples[2]              = {0};
+   struct retro_log_callback log_cb;
+   struct retro_perf_callback perf;
+
+   video_driver_frame_slot[slot](NULL,
+         video_st->av_info.geometry.base_width,
+         video_st->av_info.geometry.base_height, 0);
+   instance_console_landed("video", k);
+   video_driver_get_current_framebuffer_slot[slot]();
+   instance_console_landed("framebuffer", k);
+   audio_driver_sample_slot[slot](0, 0);
+   instance_console_landed("audio_sample", k);
+   audio_driver_sample_batch_slot[slot](samples, 0);
+   instance_console_landed("audio_batch", k);
+   audio_driver_sample_batch_float_slot[slot](fsamples, 0);
+   instance_console_landed("audio_float", k);
+   /* layout 0 is refused before anything is set */
+   audio_driver_sample_batch_multi_int16_slot[slot](samples, 0, 0, 0);
+   instance_console_landed("audio_multi_int16", k);
+   audio_driver_sample_batch_multi_float_slot[slot](fsamples, 0, 0, 0);
+   instance_console_landed("audio_multi_float", k);
+
+   log_cb.log = NULL;
+   CHECK(runloop_environment_inst(slot, RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+            &log_cb) && log_cb.log,
+         "core instances: a console was not given a log callback");
+   if (log_cb.log)
+   {
+      log_cb.log(RETRO_LOG_DEBUG, "console\n");
+      instance_console_landed("log", k);
+   }
+
+   memset(&ctr, 0, sizeof(ctr));
+   ctr.ident = "console";
+   memset(&perf, 0, sizeof(perf));
+   CHECK(runloop_environment_inst(slot, RETRO_ENVIRONMENT_GET_PERF_INTERFACE,
+            &perf) && perf.perf_register,
+         "core instances: a console was not given a perf callback");
+   if (perf.perf_register)
+   {
+      perf.perf_register(&ctr);
+      instance_console_landed("perf_register", k);
+      runloop_instance_release(slot);
+   }
+
+   input_set_rumble_state_slot[slot](0, RETRO_RUMBLE_WEAK, 0);
+   instance_console_landed("rumble", k);
+   input_core_set_sensor_state_slot[slot](0,
+         RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+   instance_console_landed("sensor_set", k);
+   input_core_get_sensor_state_slot[slot](0, RETRO_SENSOR_ACCELEROMETER_X);
+   instance_console_landed("sensor_get", k);
+   led_driver_set_led_slot[slot](0, 0);
+   instance_console_landed("led", k);
+
+   core_input_poll_console[k]();
+   instance_console_landed("input_poll", k);
+   core_input_state_console[k](0, RETRO_DEVICE_JOYPAD, 0,
+         RETRO_DEVICE_ID_JOYPAD_B);
+   instance_console_landed("input_state", k);
+   /* the record as it was: unloaded */
+   runloop_st->consoles[k].core.flags = 0;
+}
+#endif
+
 #ifdef HAVE_THREADS
 /* a watchdog on the wait below, which ends on the record's event */
 #define INSTANCE_WAIT_USEC 10000000
@@ -11965,6 +12068,11 @@ static void lane_core_instances(void)
          " kept");
    CHECK(!retro_get_perf_counter_libretro()[2],
          "core instances: the entry the release left is not NULL");
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   instance_console_calls(1);
+   instance_console_calls(RUNLOOP_CONSOLES - 1);
 #endif
 
    /* the core closes a frame or more later, as a staged load does */
