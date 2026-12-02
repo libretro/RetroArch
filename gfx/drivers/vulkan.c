@@ -323,6 +323,7 @@ struct vk_own_pending
    unsigned slot;
    bool nearest;
    bool image;   /* for an image screen: the picture read whole */
+   bool xr;      /* for the headset: read whole, in its format */
 };
 
 #define VK_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
@@ -587,8 +588,8 @@ typedef struct vk
       /* Screens' own chains: those built and not yet taken; when each
        * view, and each image screen, began to want one, 0 not, from
        * own_want_clock; per slot the nearest of the oldest want, and
-       * whether it is an image screen's, which a load builds for, once
-       * own_want_known. own_report: the last map's. */
+       * whether it is an image screen's or the headset's, which a load
+       * builds for, once own_want_known. own_report: the last map's. */
       struct vk_own_pending own_pending[VK_OWN_PENDING];
       unsigned own_pending_count;
       unsigned own_want_since[RETRO_VIDEO_VIEWS_MAX];
@@ -596,6 +597,7 @@ typedef struct vk
       unsigned own_want_clock;
       unsigned own_want_nearest;
       unsigned own_want_image;
+      unsigned own_want_xr;
       unsigned own_want_known;
       struct video_screen_shaders_report *own_report;
       /* Image screens: whose chain from the main preset failed, until
@@ -652,6 +654,15 @@ typedef struct vk
       vulkan_filter_chain_t *frame_chain;
       vulkan_filter_chain_t *frame_stock;
       vulkan_filter_chain_t *frame_shrink;
+      /* Screens' own chains and image screens' chains of the headset's
+       * own, read whole, kept while its last plan placed their views
+       * and screens; chained: the screens they draw this frame */
+      video_views_chains_t own;
+      unsigned own_want_since[RETRO_VIDEO_VIEWS_MAX];
+      unsigned image_want_since[RETRO_VIDEO_SCREENS_MAX];
+      unsigned placed;
+      unsigned images_placed;
+      unsigned chained;
       struct
       {
          VkImage images[VULKAN_OPENXR_MAX_IMAGES][2];
@@ -7784,12 +7795,12 @@ static bool vulkan_views_retire_chain(vk_t *vk, vulkan_filter_chain_t *fc)
    return false;
 }
 
-/* View @i's own chain retired as vulkan_views_retire_chain() does; false
- * while refused, the chain still held */
-static bool vulkan_views_own_retire(vk_t *vk, unsigned i)
+/* View @i's own chain in @set retired as vulkan_views_retire_chain()
+ * does; false while refused, the chain still held */
+static bool vulkan_views_own_retire(vk_t *vk, video_views_chains_t *set,
+      unsigned i)
 {
-   video_views_chains_t *set = &vk->views.chains;
-   int *gen                  = &vk->chain->own_retired_gen[set->own_slot[i]];
+   int *gen = &vk->chain->own_retired_gen[set->own_slot[i]];
    if (!vulkan_views_retire_chain(vk, (vulkan_filter_chain_t*)set->own[i]))
       return false;
    if (!*gen || set->own_gen[i] < *gen)
@@ -7816,7 +7827,8 @@ static bool vulkan_views_own_of(const video_views_map_t *map,
 }
 
 static unsigned vulkan_views_own_pending_find(const vk_t *vk,
-      unsigned slot, int gen, bool nearest, bool image, unsigned skip)
+      unsigned slot, int gen, bool nearest, bool image, bool xr,
+      unsigned skip)
 {
    unsigned p;
    for (p = 0; p < vk->views.own_pending_count; p++)
@@ -7824,7 +7836,8 @@ static unsigned vulkan_views_own_pending_find(const vk_t *vk,
             && vk->views.own_pending[p].slot    == slot
             && vk->views.own_pending[p].gen     == gen
             && vk->views.own_pending[p].nearest == nearest
-            && vk->views.own_pending[p].image   == image)
+            && vk->views.own_pending[p].image   == image
+            && vk->views.own_pending[p].xr      == xr)
          break;
    return p;
 }
@@ -7853,10 +7866,11 @@ static bool vulkan_views_image_built(const video_views_chains_t *set,
       && ((set->image_nearest & (1u << s)) != 0) == nearest;
 }
 
-/* Image screen @s's chain retired as vulkan_views_own_retire() does */
-static bool vulkan_views_image_retire(vk_t *vk, unsigned s)
+/* Image screen @s's chain in @set retired as vulkan_views_own_retire()
+ * does */
+static bool vulkan_views_image_retire(vk_t *vk, video_views_chains_t *set,
+      unsigned s)
 {
-   video_views_chains_t *set = &vk->views.chains;
    int *gen = &vk->chain->own_retired_gen[set->image_slot[s]];
    if (!vulkan_views_retire_chain(vk, (vulkan_filter_chain_t*)set->image[s]))
       return false;
@@ -7995,9 +8009,10 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
       }
       if (vulkan_views_own_built(set, i, slot, gen, nearest))
          continue;
-      p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false, 0);
+      p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false,
+            false, 0);
       if (     p < vk->views.own_pending_count
-            && (!set->own[i] || vulkan_views_own_retire(vk, i)))
+            && (!set->own[i] || vulkan_views_own_retire(vk, set, i)))
       {
          set->own[i]      = vk->views.own_pending[p].chain;
          set->own_slot[i] = (uint8_t)slot;
@@ -8020,15 +8035,16 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
       if (retro_atomic_load_acquire_int(
                &map->own_report->failed[slot]) == gen)
       {
-         if (set->image[i] && !vulkan_views_image_retire(vk, i))
+         if (set->image[i] && !vulkan_views_image_retire(vk, set, i))
             vk->views.image_stock |= bit;
          continue;
       }
       if (vulkan_views_image_built(set, i, slot, gen, nearest))
          continue;
-      p = vulkan_views_own_pending_find(vk, slot, gen, nearest, true, 0);
+      p = vulkan_views_own_pending_find(vk, slot, gen, nearest, true,
+            false, 0);
       if (     p < vk->views.own_pending_count
-            && (!set->image[i] || vulkan_views_image_retire(vk, i)))
+            && (!set->image[i] || vulkan_views_image_retire(vk, set, i)))
       {
          set->image[i]      = vk->views.own_pending[p].chain;
          set->image_slot[i] = (uint8_t)slot;
@@ -8040,6 +8056,193 @@ static void vulkan_views_own_take(vk_t *vk, const video_views_map_t *map,
       }
    }
 }
+
+/* A want of slot @slot's file since @since, sampling nearest with
+ * @nearest: one load more, and the oldest want's kind the one the next
+ * load builds for */
+static void vulkan_views_own_want(vk_t *vk, unsigned slot, unsigned since,
+      bool nearest, bool image, bool xr, unsigned *count, unsigned *oldest)
+{
+   unsigned bit = 1u << slot;
+   count[slot]++;
+   if (oldest[slot] && oldest[slot] <= since)
+      return;
+   oldest[slot]               = since;
+   vk->views.own_want_known  |= bit;
+   vk->views.own_want_image   = image
+      ? vk->views.own_want_image | bit : vk->views.own_want_image & ~bit;
+   vk->views.own_want_xr      = xr
+      ? vk->views.own_want_xr | bit : vk->views.own_want_xr & ~bit;
+   vk->views.own_want_nearest = nearest
+      ? vk->views.own_want_nearest | bit : vk->views.own_want_nearest & ~bit;
+}
+
+#ifdef HAVE_OPENXR
+/* Whether the headset draws view @i through its own chain: built for
+ * its screen's file as @map has it, and not failed */
+static bool vulkan_xr_own_ready(const vk_t *vk, const video_views_map_t *map,
+      unsigned i)
+{
+   unsigned slot;
+   int gen;
+   bool nearest;
+   return map->own_report
+      && vulkan_views_own_of(map, &vk->xr.own, i, &slot, &gen, &nearest)
+      && vulkan_views_own_built(&vk->xr.own, i, slot, gen, nearest)
+      && retro_atomic_load_acquire_int(&map->own_report->failed[slot]) != gen;
+}
+
+/* Whether the headset draws image screen @s through its chain: one
+ * built for its file, or with @shaded from the main preset */
+static bool vulkan_xr_image_ready(const vk_t *vk,
+      const video_views_map_t *map, unsigned s, bool shaded)
+{
+   unsigned slot;
+   int gen;
+   bool nearest;
+   const video_views_chains_t *set = &vk->xr.own;
+   unsigned bit                    = 1u << s;
+   if (     s >= map->num_screens || !(map->image & bit)
+         || (map->unshaded & bit) || !set->image[s])
+      return false;
+   if (!(map->own & bit))
+      return shaded && !set->image_gen[s];
+   return map->own_report
+      && vulkan_views_image_own_of(map, s, &slot, &gen, &nearest)
+      && vulkan_views_image_built(set, s, slot, gen, nearest)
+      && retro_atomic_load_acquire_int(&map->own_report->failed[slot]) != gen;
+}
+
+/* Before the headset's picks: each view and image screen its plan
+ * places takes a chain built for it, as vulkan_views_own_take() */
+static void vulkan_xr_own_take(vk_t *vk, const video_views_map_t *map)
+{
+   unsigned i, p, slot;
+   int gen;
+   bool nearest;
+   video_views_chains_t *set = &vk->xr.own;
+   set->count                = vk->views.chains.count;
+   if (!map->own_report)
+      return;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      unsigned bit = 1u << i;
+      if (     !(vk->xr.placed & bit)
+            || !vulkan_views_own_of(map, set, i, &slot, &gen, &nearest)
+            || vulkan_views_own_built(set, i, slot, gen, nearest)
+            || retro_atomic_load_acquire_int(
+               &map->own_report->failed[slot]) == gen)
+         continue;
+      p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false,
+            true, 0);
+      if (     p < vk->views.own_pending_count
+            && (!set->own[i] || vulkan_views_own_retire(vk, set, i)))
+      {
+         set->own[i]      = vk->views.own_pending[p].chain;
+         set->own_slot[i] = (uint8_t)slot;
+         set->own_gen[i]  = gen;
+         set->own_nearest = nearest
+            ? set->own_nearest | bit : set->own_nearest & ~bit;
+         vk->views.own_pending[p] =
+            vk->views.own_pending[--vk->views.own_pending_count];
+      }
+   }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      unsigned bit = 1u << i;
+      if (     !(vk->xr.images_placed & bit)
+            || !vulkan_views_image_own_of(map, i, &slot, &gen, &nearest)
+            || vulkan_views_image_built(set, i, slot, gen, nearest)
+            || retro_atomic_load_acquire_int(
+               &map->own_report->failed[slot]) == gen)
+         continue;
+      p = vulkan_views_own_pending_find(vk, slot, gen, nearest, false,
+            true, 0);
+      if (     p < vk->views.own_pending_count
+            && (!set->image[i] || vulkan_views_image_retire(vk, set, i)))
+      {
+         set->image[i]      = vk->views.own_pending[p].chain;
+         set->image_slot[i] = (uint8_t)slot;
+         set->image_gen[i]  = gen;
+         set->image_nearest = nearest
+            ? set->image_nearest | bit : set->image_nearest & ~bit;
+         vk->views.own_pending[p] =
+            vk->views.own_pending[--vk->views.own_pending_count];
+      }
+   }
+}
+
+/* The settle's part for the headset's own and image chains: those its
+ * last plan placed without a chain want one; one placed nowhere, failed
+ * or not the one to draw goes, the stock chain drawing until its
+ * successor is built */
+static void vulkan_xr_own_settle(vk_t *vk, const video_views_map_t *map,
+      unsigned *count, unsigned *oldest, int *held, unsigned *claimed)
+{
+   unsigned i;
+   video_views_chains_t *set = &vk->xr.own;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX + RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      unsigned slot = 0;
+      int gen       = 0;
+      bool nearest  = false;
+      bool image    = i >= RETRO_VIDEO_VIEWS_MAX;
+      unsigned j    = image ? i - RETRO_VIDEO_VIEWS_MAX : i;
+      unsigned bit  = 1u << j;
+      unsigned *since = image ? &vk->xr.image_want_since[j]
+         : &vk->xr.own_want_since[j];
+      bool own      = image
+         ? vulkan_views_image_own_of(map, j, &slot, &gen, &nearest)
+         : vulkan_views_own_of(map, set, j, &slot, &gen, &nearest);
+      bool built    = own && (image
+         ? vulkan_views_image_built(set, j, slot, gen, nearest)
+         : vulkan_views_own_built(set, j, slot, gen, nearest));
+      bool failed   = own && retro_atomic_load_acquire_int(
+            &map->own_report->failed[slot]) == gen;
+      if (     !own || failed || built
+            || !((image ? vk->xr.images_placed : vk->xr.placed) & bit))
+         *since = 0;
+      else
+      {
+         unsigned p = vulkan_views_own_pending_find(vk, slot, gen, nearest,
+               false, true, *claimed);
+         if (!*since)
+            *since = ++vk->views.own_want_clock;
+         if (p < vk->views.own_pending_count)
+            *claimed |= 1u << p;
+         else
+            vulkan_views_own_want(vk, slot, *since, nearest, false, true,
+                  count, oldest);
+      }
+      if (image)
+      {
+         /* A Same as Game chain goes with the preset, or as the
+          * window's does */
+         if (     set->image[j]
+               && (   !(vk->xr.images_placed & bit) || !(map->image & bit)
+                   || (map->unshaded & bit) || failed
+                   || (set->image_gen[j] ? !built : (map->own & bit) != 0)))
+            vulkan_views_image_retire(vk, set, j);
+         if (set->image[j] && set->image_gen[j])
+         {
+            int *low = &held[set->image_slot[j]];
+            if (!*low || set->image_gen[j] < *low)
+               *low = set->image_gen[j];
+         }
+         continue;
+      }
+      if (     set->own[j]
+            && (!built || failed || !(vk->xr.placed & bit)))
+         vulkan_views_own_retire(vk, set, j);
+      if (set->own[j])
+      {
+         int *low = &held[set->own_slot[j]];
+         if (!*low || set->own_gen[j] < *low)
+            *low = set->own_gen[j];
+      }
+   }
+}
+#endif
 
 /* After the frame's picks, @wanted their views without an own chain,
  * screen windows' last picks too: those @placed still without one want
@@ -8079,25 +8282,14 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
       {
          /* one refused a retire this frame waits for it */
          unsigned p = vulkan_views_own_pending_find(vk, slot, gen, nearest,
-               false, claimed);
+               false, false, claimed);
          if (!vk->views.own_want_since[i])
             vk->views.own_want_since[i] = ++vk->views.own_want_clock;
          if (p < vk->views.own_pending_count)
             claimed |= 1u << p;
          else
-         {
-            count[slot]++;
-            if (     !oldest[slot]
-                  || vk->views.own_want_since[i] < oldest[slot])
-            {
-               oldest[slot]               = vk->views.own_want_since[i];
-               vk->views.own_want_known  |= 1u << slot;
-               vk->views.own_want_image  &= ~(1u << slot);
-               vk->views.own_want_nearest = nearest
-                  ? vk->views.own_want_nearest | (1u << slot)
-                  : vk->views.own_want_nearest & ~(1u << slot);
-            }
-         }
+            vulkan_views_own_want(vk, slot, vk->views.own_want_since[i],
+                  nearest, false, false, count, oldest);
       }
       if (!set->own[i])
          continue;
@@ -8106,7 +8298,7 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
             || (   (set->own_slot[i] != slot || set->own_gen[i] != gen
                    || ((set->own_nearest & bit) != 0) != nearest)
                 && (!(set->drew_own & bit) || (set->own_failed & bit))))
-         vulkan_views_own_retire(vk, i);
+         vulkan_views_own_retire(vk, set, i);
       if (set->own[i])
       {
          int *low = &held[set->own_slot[i]];
@@ -8132,25 +8324,14 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
       else
       {
          unsigned p = vulkan_views_own_pending_find(vk, slot, gen, nearest,
-               true, claimed);
+               true, false, claimed);
          if (!vk->views.image_want_since[i])
             vk->views.image_want_since[i] = ++vk->views.own_want_clock;
          if (p < vk->views.own_pending_count)
             claimed |= 1u << p;
          else
-         {
-            count[slot]++;
-            if (     !oldest[slot]
-                  || vk->views.image_want_since[i] < oldest[slot])
-            {
-               oldest[slot]               = vk->views.image_want_since[i];
-               vk->views.own_want_known  |= 1u << slot;
-               vk->views.own_want_image  |= 1u << slot;
-               vk->views.own_want_nearest = nearest
-                  ? vk->views.own_want_nearest | (1u << slot)
-                  : vk->views.own_want_nearest & ~(1u << slot);
-            }
-         }
+            vulkan_views_own_want(vk, slot, vk->views.image_want_since[i],
+                  nearest, true, false, count, oldest);
       }
       if (!set->image[i])
          continue;
@@ -8159,7 +8340,7 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
       if (     !(images_placed & bit) || !(map->image & bit)
             || (map->unshaded & bit)
             || (set->image_gen[i] ? !built : (map->own & bit) != 0))
-         vulkan_views_image_retire(vk, i);
+         vulkan_views_image_retire(vk, set, i);
       if (set->image[i] && set->image_gen[i])
       {
          int *low = &held[set->image_slot[i]];
@@ -8167,6 +8348,9 @@ static void vulkan_views_own_settle(vk_t *vk, const video_views_map_t *map,
             *low = set->image_gen[i];
       }
    }
+#ifdef HAVE_OPENXR
+   vulkan_xr_own_settle(vk, map, count, oldest, held, &claimed);
+#endif
    for (i = vk->views.own_pending_count; i-- > 0; )
    {
       struct vk_own_pending *p = &vk->views.own_pending[i];
@@ -8214,6 +8398,18 @@ static void vulkan_views_own_free(vk_t *vk)
    for (i = 0; i < vk->views.own_pending_count; i++)
       vulkan_filter_chain_free_retired(vk->views.own_pending[i].chain);
    vk->views.own_pending_count = 0;
+#ifdef HAVE_OPENXR
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      vulkan_filter_chain_free((vulkan_filter_chain_t*)vk->xr.own.own[i]);
+      vk->xr.own.own[i] = NULL;
+   }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      vulkan_filter_chain_free((vulkan_filter_chain_t*)vk->xr.own.image[i]);
+      vk->xr.own.image[i] = NULL;
+   }
+#endif
 }
 
 /* Whether own chain @fc writes HDR, which, drawn as stock chains are,
@@ -8279,6 +8475,9 @@ static void vulkan_views_own_retarget(vk_t *vk,
          *p = vk->views.own_pending[--vk->views.own_pending_count];
          continue;
       }
+      /* the headset's follow its pick */
+      if (p->xr)
+         continue;
       vulkan_filter_chain_update_swapchain_info(p->chain, info);
       vulkan_views_hdr_semantics(vk, p->chain);
    }
@@ -8336,6 +8535,32 @@ static void vulkan_xr_retarget(vk_t *vk)
    if (vk->xr.frame_shrink)
       vulkan_filter_chain_update_swapchain_info(vk->xr.frame_shrink,
             &info.swapchain);
+   /* A file writing HDR fails under HDR output, as the window's do */
+   for (v = 0; v < RETRO_VIDEO_VIEWS_MAX; v++)
+      if (vk->xr.own.own[v])
+      {
+         if (vulkan_views_own_writes_hdr(vk,
+                  (vulkan_filter_chain_t*)vk->xr.own.own[v]))
+            vulkan_views_own_fail(vk, vk->xr.own.own_slot[v],
+                  vk->xr.own.own_gen[v]);
+         vulkan_filter_chain_update_swapchain_info(
+               (vulkan_filter_chain_t*)vk->xr.own.own[v], &info.swapchain);
+      }
+   for (v = 0; v < RETRO_VIDEO_SCREENS_MAX; v++)
+      if (vk->xr.own.image[v])
+      {
+         if (     vk->xr.own.image_gen[v]
+               && vulkan_views_own_writes_hdr(vk,
+                  (vulkan_filter_chain_t*)vk->xr.own.image[v]))
+            vulkan_views_own_fail(vk, vk->xr.own.image_slot[v],
+                  vk->xr.own.image_gen[v]);
+         vulkan_filter_chain_update_swapchain_info(
+               (vulkan_filter_chain_t*)vk->xr.own.image[v], &info.swapchain);
+      }
+   for (v = 0; v < vk->views.own_pending_count; v++)
+      if (vk->views.own_pending[v].xr)
+         vulkan_filter_chain_update_swapchain_info(
+               vk->views.own_pending[v].chain, &info.swapchain);
 }
 #endif
 
@@ -8472,12 +8697,22 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path)
    vk->views.chains.stock_failed = false;
    /* Image chains from the main preset borrow it: they go with it */
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
       if (vk->views.chains.image[i] && !vk->views.chains.image_gen[i])
       {
          vulkan_filter_chain_free(
                (vulkan_filter_chain_t*)vk->views.chains.image[i]);
          vk->views.chains.image[i] = NULL;
       }
+#ifdef HAVE_OPENXR
+      if (vk->xr.own.image[i] && !vk->xr.own.image_gen[i])
+      {
+         vulkan_filter_chain_free(
+               (vulkan_filter_chain_t*)vk->xr.own.image[i]);
+         vk->xr.own.image[i] = NULL;
+      }
+#endif
+   }
    vk->views.image_failed = 0;
    vulkan_views_build_chains(vk);
    for (i = 0; i < 2; i++)
@@ -8550,7 +8785,7 @@ static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *vk, unsigned i)
  * it borrows until vulkan_views_set_preset() drops it: built in one
  * frame, its passes from the main load's caches, as the preset's view
  * chains are made, reading the picture whole */
-static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk)
+static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, bool xr)
 {
    unsigned i;
    unsigned passes = 0;
@@ -8565,6 +8800,10 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk)
       return NULL;
    vulkan_views_chain_info(vk, &info);
    vulkan_views_chain_target(vk, &info.swapchain, true);
+#ifdef HAVE_OPENXR
+   if (xr)
+      vulkan_xr_chain_info(vk, &info);
+#endif
    if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset, filter,
                &passes)))
       return NULL;
@@ -8585,32 +8824,33 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk)
 }
 
 /* After the frame's picks: the first Same as Game image screen of
- * @wanted gets its chain, one a frame; a file's chain it held goes
- * first */
-static void vulkan_views_image_build(vk_t *vk, const video_views_map_t *map,
-      unsigned wanted)
+ * @wanted in @set, the window's or with @xr the headset's, gets its
+ * chain, one a frame; a file's chain it held goes first. False when
+ * none was tried. */
+static bool vulkan_views_image_build(vk_t *vk, video_views_chains_t *set,
+      const video_views_map_t *map, unsigned wanted, bool xr)
 {
    unsigned i;
-   video_views_chains_t *set = &vk->views.chains;
    wanted &= ~(map->own | vk->views.image_failed);
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
       /* A window that kept its image wants what it wanted before */
       if (!(wanted & (1u << i)) || (set->image[i] && !set->image_gen[i]))
          continue;
-      if (set->image[i] && !vulkan_views_image_retire(vk, i))
-         return;
-      if (!(set->image[i] = vulkan_views_image_create(vk)))
+      if (set->image[i] && !vulkan_views_image_retire(vk, set, i))
+         return true;
+      if (!(set->image[i] = vulkan_views_image_create(vk, xr)))
       {
          vk->views.image_failed |= 1u << i;
          RARCH_ERR("[Vulkan] Failed to create screen %u's preset: \"%s\".\n",
                i + 1, vk->views.preset);
-         return;
+         return true;
       }
       set->image_gen[i]  = 0;
       set->image_slot[i] = 0;
-      return;
+      return true;
    }
+   return false;
 }
 
 /* Views are not drawn from an HDR10 source. */
@@ -10547,6 +10787,7 @@ typedef struct vulkan_deferred_state
    /* a screen load's, as begun */
    struct vulkan_filter_chain_swapchain_info target;
    bool image;   /* for an image screen */
+   bool xr;      /* for the headset */
 } vulkan_deferred_state_t;
 
 struct vulkan_build_task
@@ -10611,12 +10852,14 @@ static void vulkan_deferred_build(shader_load_deferred_t *deferred,
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
  * preset chains are, or for the oldest want an image screen's, reading
- * the picture whole; its passes that set no filter sample as that want
- * does */
+ * the picture whole, or the headset's, reading its copy or picture
+ * whole in its format; its passes that set no filter sample as that
+ * want does */
 static vulkan_filter_chain_t *vulkan_views_own_create(vk_t *vk,
       shader_load_deferred_t *deferred,
       enum glslang_filter_chain_filter *filter,
-      struct vulkan_filter_chain_swapchain_info *target, bool *image)
+      struct vulkan_filter_chain_swapchain_info *target, bool *image,
+      bool *xr)
 {
    struct vulkan_filter_chain_create_info info;
    unsigned bit = 1u << deferred->screen_slot;
@@ -10625,24 +10868,44 @@ static vulkan_filter_chain_t *vulkan_views_own_create(vk_t *vk,
       : !vk->video.smooth;
    *image  = (vk->views.own_want_known & vk->views.own_want_image & bit)
       != 0;
+   *xr     = false;
    *filter = nearest
       ? GLSLANG_FILTER_CHAIN_NEAREST
       : GLSLANG_FILTER_CHAIN_LINEAR;
    vulkan_views_chain_info(vk, &info);
    info.frame_rect = !*image;
    vulkan_views_chain_target(vk, &info.swapchain, false);
+#ifdef HAVE_OPENXR
+   if (vk->views.own_want_known & vk->views.own_want_xr & bit)
+   {
+      *xr = true;
+      vulkan_xr_chain_info(vk, &info);
+      info.frame_rect = false;
+   }
+#endif
    *target         = info.swapchain;
    return vulkan_filter_chain_create_deferred_lent(&info, deferred->lent,
          *filter, &deferred->total_passes);
 }
 
 /* Whether @made, the target a screen load's chain was begun for, is not
- * the stock target now: a new swapchain came during the load */
+ * the stock target now, or with @xr the headset's: a new swapchain or
+ * pick came during the load */
 static bool vulkan_views_own_moved(vk_t *vk,
-      const struct vulkan_filter_chain_swapchain_info *made)
+      const struct vulkan_filter_chain_swapchain_info *made, bool xr)
 {
    struct vulkan_filter_chain_swapchain_info now;
    vulkan_views_chain_target(vk, &now, false);
+#ifdef HAVE_OPENXR
+   if (xr)
+   {
+      struct vulkan_filter_chain_create_info info;
+      vulkan_xr_chain_info(vk, &info);
+      now = info.swapchain;
+   }
+#else
+   (void)xr;
+#endif
    return now.render_pass != made->render_pass
        || now.format      != made->format
        || vk->context->num_swapchain_images != made->num_indices;
@@ -10658,7 +10921,7 @@ static void vulkan_views_own_finalize(vk_t *vk,
    int gen       = deferred->screen_gen;
    /* Unanswered, the views want it again */
    if (     !retro_atomic_load_acquire_int(&ds->failed)
-         && vulkan_views_own_moved(vk, &ds->target))
+         && vulkan_views_own_moved(vk, &ds->target, ds->xr))
    {
       vulkan_filter_chain_free_retired(ds->new_chain);
       deferred->state = SHADER_LOAD_DONE;
@@ -10685,6 +10948,7 @@ static void vulkan_views_own_finalize(vk_t *vk,
       p->gen     = gen;
       p->nearest = ds->filter == GLSLANG_FILTER_CHAIN_NEAREST;
       p->image   = ds->image;
+      p->xr      = ds->xr;
    }
    if (report)
    {
@@ -10720,7 +10984,7 @@ static bool vulkan_shader_load_begin(void *data,
 
    if (deferred->lent)
       ds->new_chain = vulkan_views_own_create(vk, deferred, &ds->filter,
-            &ds->target, &ds->image);
+            &ds->target, &ds->image, &ds->xr);
    else
    {
       ds->old_chain = vk->filter_chain;
@@ -15446,11 +15710,59 @@ static bool vulkan_xr_stock(vk_t *vk, const video_frame_info_t *video_info)
 }
 
 /* The screens of the map the headset draws with its stock chains: all
- * of them as vulkan_xr_stock() says, else those drawn without a shader. */
+ * of them as vulkan_xr_stock() says but those with a file of their own,
+ * and those drawn without a shader. */
 static unsigned vulkan_xr_stock_screens(vk_t *vk,
       const video_frame_info_t *video_info)
 {
-   return vulkan_xr_stock(vk, video_info) ? ~0u : video_info->views.unshaded;
+   if (!video_info->shader_active)
+      return ~0u;
+   return (vulkan_xr_stock(vk, video_info) ? ~video_info->views.own : 0)
+      | video_info->views.unshaded;
+}
+
+/* The screens the headset's own and image chains draw this frame */
+static unsigned vulkan_xr_chained(vk_t *vk,
+      const video_frame_info_t *video_info)
+{
+   unsigned i;
+   unsigned chained             = 0;
+   const video_views_map_t *map = &video_info->views;
+   bool shaded                  = !vulkan_xr_stock(vk, video_info);
+   if (!video_info->shader_active)
+      return 0;
+   for (i = 0; i < map->num_views && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (vulkan_xr_own_ready(vk, map, i))
+         chained |= 1u << map->views[i].screen;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (vulkan_xr_image_ready(vk, map, i, shaded))
+         chained |= 1u << i;
+   return chained;
+}
+
+/* The views and image screens the headset's plan places, blank too */
+static void vulkan_xr_placed(vk_t *vk)
+{
+   unsigned s, l;
+   const video_xr_quad_set_t *set = &vk->xr.set;
+   vk->xr.placed        = 0;
+   vk->xr.images_placed = 0;
+   for (s = 0; s < VIDEO_XR_MENU_SLOT; s++)
+   {
+      if (set->slots[s].image)
+         vk->xr.images_placed |= 1u << s;
+      for (l = 0; l < set->slots[s].layers; l++)
+         if (set->slots[s].view[l] >= 0)
+            vk->xr.placed |= 1u << set->slots[s].view[l];
+   }
+   for (s = 0; s < set->num_insets; s++)
+   {
+      if (set->insets[s].image)
+         vk->xr.images_placed |= 1u << set->insets[s].screen;
+      for (l = 0; l < 2; l++)
+         if (set->insets[s].view[l] >= 0)
+            vk->xr.placed |= 1u << set->insets[s].view[l];
+   }
 }
 
 /* The stock chain's form for a source larger than its image, for a view
@@ -15584,6 +15896,13 @@ static vulkan_filter_chain_t *vulkan_xr_chain(vk_t *vk,
       bit        = 1u << view;
       stock      = (vulkan_xr_stock_screens(vk, video_info) & s) != 0;
       nearest    = (video_info->views.nearest & s) != 0;
+      /* A file's own chain, stock until it is built or when it failed */
+      if (!stock && (video_info->views.own & s))
+      {
+         if (vulkan_xr_own_ready(vk, &video_info->views, (unsigned)view))
+            return (vulkan_filter_chain_t*)vk->xr.own.own[view];
+         stock = true;
+      }
    }
    else
       stock      = vulkan_xr_stock(vk, video_info);
@@ -15620,9 +15939,10 @@ static vulkan_filter_chain_t *vulkan_xr_chain(vk_t *vk,
    return *chain;
 }
 
-/* Inset i's chain for layer l of slot s, NULL to draw it black or, for
- * an image screen, from its picture, and its pixels there; false when it
- * is not drawn in s. */
+/* Inset i's chain for layer l of slot s, an image screen's through
+ * which its picture is drawn, NULL to draw it black or, for an image
+ * screen, its picture with the stock quad; and its pixels there; false
+ * when it is not drawn in s. */
 static bool vulkan_xr_inset(const vk_t *vk, unsigned s, unsigned l,
       unsigned i, vulkan_filter_chain_t **xr_chains,
       vulkan_filter_chain_t **chain, video_views_rect_t *cut)
@@ -15631,9 +15951,32 @@ static bool vulkan_xr_inset(const vk_t *vk, unsigned s, unsigned l,
    if (     in->slot != s
          || !video_xr_inset_px(in, vk->xr.set.slots[s].dims, cut))
       return false;
-   *chain = (in->blank || in->image || in->view[l] < 0)
-      ? NULL : xr_chains[in->view[l]];
+   if (in->image)
+      *chain = (!in->blank && in->image_tex
+            && (vk->xr.chained & (1u << in->screen)))
+         ? (vulkan_filter_chain_t*)vk->xr.own.image[in->screen] : NULL;
+   else
+      *chain = (in->blank || in->view[l] < 0)
+         ? NULL : xr_chains[in->view[l]];
    return true;
+}
+
+/* @fc reads image screen picture @image_tex whole, its offscreen passes
+ * sized for @vp */
+static void vulkan_xr_image_passes(vk_t *vk, vulkan_filter_chain_t *fc,
+      uintptr_t image_tex, const VkViewport *vp)
+{
+   struct vulkan_filter_chain_texture input;
+   const struct vk_texture *tex = (const struct vk_texture*)image_tex;
+   input.image       = tex->image;
+   input.view        = tex->view;
+   input.layout      = tex->layout;
+   input.dims        = tex->dims;
+   input.padded_dims = 0;
+   input.origin      = 0;
+   input.format      = tex->format;
+   vulkan_filter_chain_set_input_texture(fc, &input);
+   vulkan_filter_chain_build_offscreen_passes(fc, vk->cmd, vp);
 }
 
 /* Slot s's layers, each through its view's headset chain or the whole
@@ -15657,6 +16000,10 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
    VkRenderPassBeginInfo rp;
    const video_xr_slot_t *plan = &vk->xr.set.slots[s];
    const unsigned *index       = vk->xr.slots[s].index;
+   /* An image screen's slot is its screen's */
+   vulkan_filter_chain_t *image_chain = (plan->image && !plan->blank
+         && plan->image_tex && (vk->xr.chained & (1u << s)))
+      ? (vulkan_filter_chain_t*)vk->xr.own.image[s] : NULL;
 
    /* Every layer is drawn again, so what the images held goes. The
     * runtime's acquire barrier ends at colour output, as a WSI one. */
@@ -15693,16 +16040,24 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
          replay = vulkan_filter_chain_replay_ready(chain);
       if (chain && !replay)
          vulkan_filter_chain_build_offscreen_passes(chain, vk->cmd, &vp);
+      /* A picture's chain runs each time it is drawn */
+      if (image_chain && !l)
+         vulkan_xr_image_passes(vk, image_chain, plan->image_tex, &vp);
       /* A view in both layers runs its passes once. */
       for (i = 0; i < set->num_insets; i++)
       {
          VkViewport ivp;
+         const video_xr_inset_t *in = &set->insets[i];
          if (     !vulkan_xr_inset(vk, s, l, i, xr_chains, &ic, &cut) || !ic
-               || (l && set->insets[i].view[0] == set->insets[i].view[l])
-               || (!new_frame && vulkan_filter_chain_replay_ready(ic)))
+               || (l && in->view[0] == in->view[l])
+               || (   !in->image && !new_frame
+                   && vulkan_filter_chain_replay_ready(ic)))
             continue;
          vulkan_views_vp(&cut, &ivp);
-         vulkan_filter_chain_build_offscreen_passes(ic, vk->cmd, &ivp);
+         if (in->image)
+            vulkan_xr_image_passes(vk, ic, in->image_tex, &ivp);
+         else
+            vulkan_filter_chain_build_offscreen_passes(ic, vk->cmd, &ivp);
       }
       rp.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
       rp.pNext                    = NULL;
@@ -15725,8 +16080,8 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
          vulkan_filter_chain_build_viewport_pass(chain, vk->cmd,
                &vp, vk->xr.mvp.data);
       else if (plan->image && !plan->blank && plan->image_tex)
-         vulkan_views_draw_image(vk, 0, plan->image_tex, &whole, &whole,
-               true, NULL);
+         vulkan_views_draw_image(vk, s, plan->image_tex, &whole, &whole,
+               true, image_chain);
       for (i = 0; i < set->num_insets; i++)
       {
          VkViewport ivp;
@@ -15735,15 +16090,15 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
             continue;
          /* At its opacity, as VV_ALPHA sets it */
          vk->views.alpha = (in->alpha < 255) ? in->alpha : 0;
-         if (!ic)
+         if (!ic || in->image)
          {
             /* A picture not landed yet leaves the base, as in the
-             * window. */
+             * window; one through its chain draws solid. */
             if (!in->image || in->blank)
                vulkan_views_fill(vk, &cut, &vk->xr.mvp, in->alpha);
             else if (in->image_tex)
                vulkan_views_draw_image(vk, in->screen, in->image_tex, &cut,
-                     &cut, true, NULL);
+                     &cut, true, ic);
             vk->views.alpha = 0;
             continue;
          }
@@ -15788,9 +16143,12 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
       vkCmdEndRenderPass(vk->cmd);
       if (chain && new_frame)
          vulkan_filter_chain_end_frame(chain, vk->cmd);
+      if (image_chain && l + 1 >= plan->layers)
+         vulkan_filter_chain_end_frame(image_chain, vk->cmd);
       /* After its last layer. */
-      for (i = 0; new_frame && i < set->num_insets; i++)
+      for (i = 0; i < set->num_insets; i++)
          if (     vulkan_xr_inset(vk, s, l, i, xr_chains, &ic, &cut) && ic
+               && (new_frame || set->insets[i].image)
                && (   l + 1 >= plan->layers
                    || set->insets[i].view[l + 1] != set->insets[i].view[l]))
             vulkan_filter_chain_end_frame(ic, vk->cmd);
@@ -16020,10 +16378,17 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
    unsigned omit = 0;
    vulkan_openxr_t *xr = vk->context->xr;
 
+   /* The headset's image chains are drawn here first */
+   unsigned image_drawn = vk->views.image_drawn;
+
    if (window_drawn)
       vk->xr.ui_dims = ui_dims;
-   vk->xr.stock_insets = map ? vulkan_xr_stock_screens(vk, video_info)
+   /* Screens with a chain of their own draw stock until it is ready */
+   vk->xr.stock_insets = map ? (vulkan_xr_stock_screens(vk, video_info)
+         | ((video_info->views.own | video_info->views.image)
+            & ~vk->xr.chained))
       : (vulkan_xr_stock(vk, video_info) ? ~0u : 0);
+   vk->views.image_drawn = 0;
    /* The whole frame's filter is no screen's */
    vk->xr.nearest      = map ? video_info->views.nearest : 0;
    vulkan_xr_plan(vk, video_info, map, eyes, frame_dims, src_dims,
@@ -16091,6 +16456,7 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
    /* A repeat draws the eyes only for a projection not shown yet. */
    if (eyes && (new_frame || !vk->xr.proj_shown))
       vulkan_xr_draw_projection(vk, video_info);
+   vk->views.image_drawn = image_drawn;
 }
 
 /* After the frame's submit, holding the queue lock: the runtime reads
@@ -16558,8 +16924,9 @@ static bool vulkan_frame(void *data, const void *frame,
    /* The window's chains, then the headset's; the view each draws, -1
     * for the whole frame, or -2 - s for image screen s's picture. */
    vulkan_filter_chain_t *setup_chains[RETRO_VIDEO_VIEWS_MAX * 2
-      + RETRO_VIDEO_SCREENS_MAX + 1];
-   int setup_views[RETRO_VIDEO_VIEWS_MAX * 2 + RETRO_VIDEO_SCREENS_MAX + 1];
+      + RETRO_VIDEO_SCREENS_MAX * 2 + 1];
+   int setup_views[RETRO_VIDEO_VIEWS_MAX * 2 + RETRO_VIDEO_SCREENS_MAX * 2
+      + 1];
    unsigned num_setup_chains, num_setup, c;
    /* The views copied out of the frame. */
    unsigned copy_views                           = 0;
@@ -17054,6 +17421,9 @@ static bool vulkan_frame(void *data, const void *frame,
       memset(xr_chains, 0, sizeof(xr_chains));
       xr_map = true;
       vulkan_xr_plan(vk, video_info, true, xr_eyes, 0, 0, 0);
+      vulkan_xr_placed(vk);
+      vulkan_xr_own_take(vk, &video_info->views);
+      vk->xr.chained = vulkan_xr_chained(vk, video_info);
       for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
          for (l = 0; l < vk->xr.set.slots[s].layers; l++)
          {
@@ -17091,6 +17461,16 @@ static bool vulkan_frame(void *data, const void *frame,
                xr_map = false;
          }
       }
+   }
+   else
+   {
+      /* A headset showing no screens holds none of their chains */
+      if (xr_draw)
+      {
+         vk->xr.placed        = 0;
+         vk->xr.images_placed = 0;
+      }
+      vk->xr.chained = 0;
    }
 #endif
 
@@ -17147,9 +17527,21 @@ static bool vulkan_frame(void *data, const void *frame,
          (views ? view_picks.wanted : 0)
          | vulkan_views_windows_wanted(vk, video_info), views_placed,
          views_images_wanted, views_images_placed);
-   if (views)
-      vulkan_views_image_build(vk, &video_info->views,
-            views_images_wanted);
+   {
+      bool image_built = views && vulkan_views_image_build(vk,
+            &vk->views.chains, &video_info->views, views_images_wanted,
+            false);
+#ifdef HAVE_OPENXR
+      /* One a frame, the window's first */
+      if (     !image_built && vk->context->xr
+            && !vulkan_xr_stock(vk, video_info))
+         vulkan_views_image_build(vk, &vk->xr.own, &video_info->views,
+               vk->xr.images_placed & video_info->views.image
+               & ~video_info->views.unshaded, true);
+#else
+      (void)image_built;
+#endif
+   }
    {
       unsigned i;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -17385,6 +17777,14 @@ static bool vulkan_frame(void *data, const void *frame,
          setup_chains[num_setup]  = xr_frame_shrink;
          setup_views[num_setup++] = -1;
       }
+      for (c = 0; xr_map && c < RETRO_VIDEO_SCREENS_MAX; c++)
+         if (     (vk->xr.chained & video_info->views.image & (1u << c))
+               && (vk->xr.images_placed & (1u << c)))
+         {
+            setup_chains[num_setup]  =
+               (vulkan_filter_chain_t*)vk->xr.own.image[c];
+            setup_views[num_setup++] = -2 - (int)c;
+         }
    }
 #endif
 
