@@ -9012,7 +9012,8 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, bool xr)
       vulkan_filter_chain_free_retired(fc);
       return NULL;
    }
-   vulkan_views_hdr_semantics(vk, fc);
+   if (!xr)
+      vulkan_views_hdr_semantics(vk, fc);
    return fc;
 }
 
@@ -11146,7 +11147,9 @@ static void vulkan_views_own_finalize(vk_t *vk,
    {
       struct vk_own_pending *p =
          &vk->views.own_pending[vk->views.own_pending_count++];
-      vulkan_views_hdr_semantics(vk, ds->new_chain);
+      /* The headset's draw SDR, as its other chains */
+      if (!ds->xr)
+         vulkan_views_hdr_semantics(vk, ds->new_chain);
       p->chain   = ds->new_chain;
       p->slot    = slot;
       p->gen     = gen;
