@@ -484,6 +484,72 @@ static void test_decode_rows(void)
    free(file);
 }
 
+static int decode_tga(uint8_t *file, size_t len, uint32_t **out,
+      unsigned *w, unsigned *h)
+{
+   int rc;
+   rtga_t *rtga = rtga_alloc();
+   rtga_set_buf_ptr(rtga, file);
+   do
+   {
+      rc = rtga_process_image(rtga, (void**)out, len, w, h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+   rtga_free(rtga);
+   return rc;
+}
+
+static void test_16bit_colour(void)
+{
+   /* 15/16-bit TGA colour is A1R5G5B5, for truecolour pixels and for
+    * palette entries alike: red, green, blue. */
+   static const uint16_t px[3] = { 0x7C00, 0x03E0, 0x001F };
+   static const uint32_t want[3] =
+      { 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u };
+   uint8_t file[64];
+   uint32_t *out;
+   unsigned w, h;
+   int rc, i, pass, n, ok;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      int indexed = (pass > 0);
+      int bits    = (pass == 2) ? 15 : 16;
+      memset(file, 0, sizeof(file));
+      n = make_tga_header(file, 0, (uint8_t)indexed,
+            (uint8_t)(indexed ? 1 : 2), 0, (uint16_t)(indexed ? 3 : 0),
+            (uint8_t)(indexed ? bits : 0), 3, 1,
+            (uint8_t)(indexed ? 8 : 16), 0x20);
+      for (i = 0; i < 3; i++)
+      {
+         file[n++] = (uint8_t)(px[i] & 0xFF);
+         file[n++] = (uint8_t)(px[i] >> 8);
+      }
+      if (indexed)
+         for (i = 0; i < 3; i++)
+            file[n++] = (uint8_t)i;
+
+      out = NULL;
+      w = h = 0;
+      rc  = decode_tga(file, (size_t)n, &out, &w, &h);
+      ok  = (rc == IMAGE_PROCESS_END && w == 3 && h == 1 && out);
+      for (i = 0; ok && i < 3; i++)
+         if (out[i] != want[i])
+            ok = 0;
+      if (!ok)
+      {
+         printf("[ERROR] TGA %s %d-bit colour: rc=%d px=%08X %08X %08X\n",
+               indexed ? "palette" : "truecolour", bits, rc,
+               out ? (unsigned)out[0] : 0u, out ? (unsigned)out[1] : 0u,
+               out ? (unsigned)out[2] : 0u);
+         failures++;
+      }
+      else
+         printf("[SUCCESS] TGA %s %d-bit colour\n",
+               indexed ? "palette" : "truecolour", bits);
+      free(out);
+   }
+}
+
 int main(void)
 {
    test_malicious_palette_bits();
@@ -492,6 +558,7 @@ int main(void)
    test_oversized_size();
    test_cut_palette();
    test_decode_rows();
+   test_16bit_colour();
 
    if (failures)
    {

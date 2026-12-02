@@ -69,6 +69,7 @@ struct rtga
    unsigned char palette[256 * 4];
    int width, height, comp, inverted;
    int indexed, is_RLE, bits_per_pixel;
+   int rgb16;                    /* 15/16-bit colour: A1R5G5B5 */
    int palette_len, palette_start, palette_bits;
    int swap_rb;                  /* supports_rgba latched at begin */
    int phase;
@@ -195,15 +196,29 @@ static int rtga_get16le(rtga_context *s)
  * here (RLE and indexed, ~280 Mtexel/s) come to roughly 0.23 ms. */
 #define RTGA_TEXELS_PER_CALL 65536
 
+/* A 15/16-bit TGA colour: little-endian A1R5G5B5. The attribute bit
+ * is ignored, as in stb_image, since writers rarely set it. */
+static void rtga_rgb16(const unsigned char *p, unsigned char *r,
+      unsigned char *g, unsigned char *b, unsigned char *a)
+{
+   unsigned v  = p[0] | ((unsigned)p[1] << 8);
+   unsigned r5 = (v >> 10) & 31;
+   unsigned g5 = (v >>  5) & 31;
+   unsigned b5 =  v        & 31;
+   *r = (unsigned char)((r5 << 3) | (r5 >> 2));
+   *g = (unsigned char)((g5 << 3) | (g5 >> 2));
+   *b = (unsigned char)((b5 << 3) | (b5 >> 2));
+   *a = 0xFF;
+}
+
 /* Precompute each reachable palette entry as the finished pixel word,
  * applying exactly the rules the generic loop would: clamp an
- * out-of-range index to 0, gather palette_bits/8 bytes, then assemble
- * by tga_comp.  Note tga_comp is palette_bits/8, so 15- and 16-bit
- * palettes take the <3 branch and replicate byte 0 - preserved here
- * rather than corrected, so the two paths agree. */
+ * out-of-range index to 0, gather the entry's bytes, then assemble
+ * them as the generic loop does. */
 static void rtga_build_pal32(rtga_t *tga, bool supports_rgba)
 {
    int tga_comp         = tga->comp;
+   int rgb16            = tga->rgb16;
    int tga_palette_bits = tga->palette_bits;
    int tga_palette_len  = tga->palette_len;
    int e;
@@ -217,11 +232,13 @@ static void rtga_build_pal32(rtga_t *tga, bool supports_rgba)
 
       if (pal_idx >= tga_palette_len)
          pal_idx = 0;
-      pal_idx *= tga_palette_bits / 8;
+      pal_idx *= (tga_palette_bits + 7) / 8;
       for (j = 0; j * 8 < tga_palette_bits; ++j)
          raw_data[j] = tga->palette[pal_idx + j];
 
-      if (tga_comp >= 3)
+      if (rgb16)
+         rtga_rgb16(raw_data, &r, &g, &b, &a);
+      else if (tga_comp >= 3)
       {
          b = raw_data[0];
          g = raw_data[1];
@@ -427,6 +444,8 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    tga->palette_len    = tga_palette_len;
    tga->palette_start  = tga_palette_start;
    tga->palette_bits   = tga_palette_bits;
+   tga->rgb16          = tga_indexed ? (tga_palette_bits <= 16)
+                       : (tga_image_type == 2 && tga_bits_per_pixel == 16);
    tga->swap_rb        = supports_rgba ? 1 : 0;
    tga->row            = 0;
 
@@ -456,7 +475,7 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
       {
          int n, keep;
          rtga_skip(s, tga_palette_start);
-         n = tga_palette_len * tga_palette_bits / 8;
+         n = tga_palette_len * ((tga_palette_bits + 7) / 8);
          if (s->img_buffer_end - s->img_buffer < (ptrdiff_t)n)
             return false;
          /* Cache the addressable prefix; the cursor still advances over
@@ -673,6 +692,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
    int tga_width              = tga->width;
    int tga_height             = tga->height;
    int tga_comp               = tga->comp;
+   int rgb16                  = tga->rgb16;
    int tga_inverted           = tga->inverted;
    int tga_indexed            = tga->indexed;
    int tga_is_RLE             = tga->is_RLE;
@@ -744,7 +764,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
                int pal_idx = rtga_get8(s);
                if (pal_idx >= tga_palette_len)
                   pal_idx = 0;
-               pal_idx *= tga_palette_bits / 8;
+               pal_idx *= (tga_palette_bits + 7) / 8;
                for (j = 0; j * 8 < tga_palette_bits; ++j)
                   raw_data[j] = tga_palette[pal_idx + j];
             }
@@ -767,7 +787,9 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
          }
 
          /* Assemble pixel in correct byte order */
-         if (tga_comp >= 3)
+         if (rgb16)
+            rtga_rgb16(raw_data, &r, &g, &b, &a);
+         else if (tga_comp >= 3)
          {
             b = raw_data[0];
             g = raw_data[1];
