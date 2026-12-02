@@ -2435,18 +2435,18 @@ static void folders_list(void)
    roots();
    set_time(10, 0, 0);
    plain_writes = synced_writes = 0;
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(plain_writes == 1);
    CHECK(count_of(list, "\"saves\": ") == 1);
    CHECK(count_of(list, "{\"device\": \"kqmz\", \"first_seen\": ") == 1);
    CHECK(count_of(list, "\"first_seen\": \"2026-11-03T10:00:00\"") == 2);
 
    set_time(11, 0, 0);
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(plain_writes == 1);
 
    test_tm.tm_mday = 4;
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(plain_writes == 2);
    CHECK(count_of(list, "\"saves\": ") == 1);
    CHECK(count_of(list, "\"first_seen\": \"2026-11-03T10:00:00\"") == 2);
@@ -2454,13 +2454,17 @@ static void folders_list(void)
 
    save_backups_set_roots(ROOT "/default", ROOT "/states", ROOT "/roms",
          ROOT "/system", ROOT "/config", ROOT "/appdata", "Snes9x");
-   CHECK(save_backups_note_folders("/card/saves", ROOT "/default", true));
-   CHECK(save_backups_note_folders("/card/saves", ROOT "/default", true));
+   CHECK(save_backups_note_folders("/card/saves", ROOT "/default", false,
+         true));
+   CHECK(save_backups_note_folders("/card/saves", ROOT "/default", false,
+         true));
    CHECK(plain_writes == 2);
    CHECK(synced_writes == 1);
    CHECK(count_of(list, "\"saves\": ") == 2);
    CHECK(count_of(list, "\"configured\": \"/card/saves\"") == 1);
    CHECK(count_of(list, "\"used\": ") == 1);
+   CHECK(count_of(list, "\"root\": \"saves\"") == 1);
+   CHECK(count_of(list, "\"root\"") == 1);
    roots();
 }
 
@@ -2479,7 +2483,7 @@ static void folders_old_roots(void)
          "  {\"saves\": \"/b\", \"states\": \"/bs\"},\n"
          "  {\"saves\": \"" ROOT "/saves\", \"states\": \"" ROOT "/states\"}"
          "\n]\n");
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    l = save_backups_old_roots(false);
    CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data, "/b"));
    string_list_free(l);
@@ -2503,7 +2507,7 @@ static void folders_alternate(void)
       save_backups_set_roots((k & 1) ? ROOT "/other" : ROOT "/saves",
             ROOT "/states", ROOT "/roms", ROOT "/system", ROOT "/config",
             ROOT "/appdata", "Snes9x");
-      CHECK(save_backups_note_folders(NULL, NULL, false));
+      CHECK(save_backups_note_folders(NULL, NULL, false, false));
    }
    CHECK(count_of(list, "\"saves\": ") == 2);
    l = save_backups_old_roots(false);
@@ -2528,12 +2532,12 @@ static void save_folders_corrupt_kept(void)
    roots();
    set_time(10, 0, 0);
    put(list, bad);
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(holds(aside, bad));
    CHECK(count_of(list, "\"saves\": \"/old/saves\"") == 1);
    CHECK(count_of(list, "\"saves\": ") == 2);
    put(list, bad);
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(holds(aside, bad) && holds(aside2, bad));
    CHECK(count_of(list, "\"saves\": ") == 2);
    filestream_delete(aside);
@@ -2542,16 +2546,16 @@ static void save_folders_corrupt_kept(void)
    /* not moved aside, nothing written; not written, put back */
    put(list, bad);
    rename_fails = true;
-   CHECK(!save_backups_note_folders(NULL, NULL, false));
+   CHECK(!save_backups_note_folders(NULL, NULL, false, false));
    rename_fails = false;
    CHECK(holds(list, bad) && !path_is_valid(aside));
    write_fails = true;
-   CHECK(!save_backups_note_folders(NULL, NULL, false));
+   CHECK(!save_backups_note_folders(NULL, NULL, false, false));
    write_fails = false;
    CHECK(holds(list, bad) && !path_is_valid(aside));
    /* there but not read: kept aside as well */
    read_fails = true;
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    read_fails = false;
    CHECK(holds(aside, bad) && count_of(list, "\"saves\": ") == 1);
    filestream_delete(aside);
@@ -2597,7 +2601,7 @@ static void device_tag(void)
    copy_device(t, ROOT "/devsaves/backups");
    CHECK(strlen(t) == 4 && save_backups_is_tag(t));
    CHECK(path_mkdir(ROOT "/dev1"));
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    snprintf(pat, sizeof(pat), "\"device\": \"%s\"", t);
    CHECK(count_of(list, pat) == 1 && save_backups_device_kept);
 
@@ -2606,7 +2610,7 @@ static void device_tag(void)
          NULL, "Snes9x");
    save_backups_device_get(u);
    CHECK(!strcmp(u, t) && save_backups_device_kept);
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(count_of(list, pat) == 1 && count_of(list, "\"saves\": ") == 2);
 
    put(list, bad);
@@ -2614,7 +2618,7 @@ static void device_tag(void)
    save_backups_set_roots(ROOT "/devsaves", NULL, NULL, NULL, ROOT "/dev1",
          NULL, "Snes9x");
    CHECK(!retro_atomic_load_acquire_int(&save_backups_device));
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(holds(aside, bad));
    save_backups_device_get(u);
    snprintf(pat, sizeof(pat), "\"device\": \"%s\"", u);
@@ -2630,12 +2634,12 @@ static void device_tag(void)
          "2", 1, true, NULL) == SAVE_BACKUP_MADE);
    copy_device(t, ROOT "/devsaves/backups");
    write_fails = true;
-   CHECK(!save_backups_note_folders(NULL, NULL, false));
+   CHECK(!save_backups_note_folders(NULL, NULL, false, false));
    write_fails = false;
    CHECK(!path_is_valid(list) && !save_backups_device_kept);
    save_backups_device_get(u);
    CHECK(!strcmp(u, t));
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    snprintf(pat, sizeof(pat), "\"device\": \"%s\"", t);
    CHECK(count_of(list, pat) == 1 && save_backups_device_kept);
    use_device("kqmz");
@@ -2656,7 +2660,7 @@ static void device_tag_adopted(void)
    save_backups_set_roots(ROOT "/adsaves", NULL, NULL, NULL, ROOT "/dev2",
          NULL, "Snes9x");
    CHECK(path_mkdir(ROOT "/dev2"));
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    CHECK(count_of(list, pat) == 1);
 
    use_device("abcd");
@@ -2675,7 +2679,7 @@ static void device_tag_adopted(void)
    CHECK(filestream_read_file(list, &buf, &len));
    put(late, (const char*)buf);
    free(buf);
-   CHECK(save_backups_note_folders(NULL, NULL, false));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
    set_time(16, 0, 1);
    CHECK(save_backups_copy_image(ROOT "/adsaves/Game.srm", SAVE_BACKUP_CUT,
          "2", 1, true, NULL) == SAVE_BACKUP_MADE);
@@ -2712,6 +2716,106 @@ static void copy_complete(void)
    CHECK(save_backups_copy_synced(src, dst) && path_get_size(dst) == 0);
    filestream_delete(src);
    filestream_delete(dst);
+}
+
+/* A fallback note keeps its root kind, one without "root" the save
+ * root's; the notes a load read are listed, each once, until the next
+ * load; the same note is kept once a day per root kind */
+static void note_root_kind(void)
+{
+   size_t n;
+   int64_t len;
+   char *p     = NULL;
+   char *text  = NULL;
+   void *buf   = NULL;
+   const struct save_folders_note *notes;
+   const char *folders = ROOT "/notes/" SAVE_BACKUPS_FOLDERS_FILE;
+   const char *old     = ",\n  {\"configured\": \"/card/saves\", "
+         "\"used\": \"" ROOT "/other\", \"time\": \"2026-11-02T10:00:00\"}";
+   save_backups_set_roots(ROOT "/saves", ROOT "/states", ROOT "/roms",
+         ROOT "/system", ROOT "/notes", ROOT "/appdata", "Snes9x");
+   CHECK(path_mkdir(ROOT "/notes"));
+   set_time(10, 0, 0);
+   CHECK(save_backups_note_folders("/card/states", ROOT "/default", true,
+         true));
+   CHECK(file_has(folders, "\"root\": \"states\""));
+   CHECK(count_of(folders, "\"root\"") == 1);
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
+   n     = 0;
+   notes = save_backups_fallback_notes(&n);
+   CHECK(n == 1 && notes[0].states
+         && !strcmp(notes[0].used, ROOT "/default")
+         && !strcmp(notes[0].configured, "/card/states"));
+
+   /* a note written without "root", twice */
+   CHECK(filestream_read_file(folders, &buf, &len));
+   CHECK(buf && (p = strstr((char*)buf, "\n]")));
+   if (buf && p && (text = (char*)malloc((size_t)len + 2 * strlen(old) + 4)))
+   {
+      *p = '\0';
+      sprintf(text, "%s%s%s\n]\n", (char*)buf, old, old);
+      put(folders, text);
+   }
+   free(text);
+   free(buf);
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
+   n     = 0;
+   notes = save_backups_fallback_notes(&n);
+   CHECK(n == 2 && notes[0].states && !notes[1].states);
+   CHECK(n == 2 && !strcmp(notes[1].used, ROOT "/other")
+         && !strcmp(notes[1].configured, "/card/saves"));
+
+   plain_writes = 0;
+   CHECK(save_backups_note_folders("/card/states", ROOT "/default", false,
+         false));
+   CHECK(count_of(folders, "\"root\": \"saves\"") == 1);
+   CHECK(count_of(folders, ROOT "/other\"") == 2);
+   CHECK(save_backups_note_folders("/card/states", ROOT "/default", true,
+         false));
+   CHECK(save_backups_note_folders("/card/states", ROOT "/default", true,
+         false));
+   CHECK(plain_writes == 2);
+   CHECK(count_of(folders, "\"root\": \"states\"") == 2);
+   n     = 0;
+   notes = save_backups_fallback_notes(&n);
+   CHECK(n == 3 && !notes[2].states);
+   filestream_delete(folders);
+   roots();
+}
+
+/* The notes whose stand-in is gone are dropped at the next load, which
+ * rewrites the file for it once; the others stay */
+static void note_dropped_when_gone(void)
+{
+   size_t n;
+   const struct save_folders_note *notes;
+   const char *folders = ROOT "/notes/" SAVE_BACKUPS_FOLDERS_FILE;
+   save_backups_set_roots(ROOT "/saves", ROOT "/states", ROOT "/roms",
+         ROOT "/system", ROOT "/notes", ROOT "/appdata", "Snes9x");
+   set_time(10, 0, 0);
+   put(folders, "[\n"
+         "  {\"device\": \"kqmz\"},\n"
+         "  {\"saves\": \"" ROOT "/saves\", \"states\": \"" ROOT "/states\", "
+         "\"last_seen\": \"2026-11-03T09:00:00\"},\n"
+         "  {\"configured\": \"/card/saves\", \"used\": \"" ROOT "/default\", "
+         "\"time\": \"2026-11-02T10:00:00\", \"root\": \"saves\"},\n"
+         "  {\"configured\": \"/card/saves\", \"used\": \"" ROOT "/other\", "
+         "\"time\": \"2026-11-02T11:00:00\"},\n"
+         "  {\"configured\": \"/card/states\", \"used\": \"" ROOT "/default\", "
+         "\"time\": \"2026-11-02T12:00:00\", \"root\": \"states\"}\n"
+         "]\n");
+   plain_writes = 0;
+   save_backups_drop_notes(ROOT "/default");
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
+   CHECK(plain_writes == 1);
+   CHECK(!file_has(folders, ROOT "/default\"") && file_has(folders, ROOT "/other"));
+   n     = 0;
+   notes = save_backups_fallback_notes(&n);
+   CHECK(n == 1 && !strcmp(notes[0].used, ROOT "/other"));
+   CHECK(save_backups_note_folders(NULL, NULL, false, false));
+   CHECK(plain_writes == 1);
+   filestream_delete(folders);
+   roots();
 }
 
 static void record_roots(void)
@@ -3052,6 +3156,8 @@ int main(void)
    save_folders_corrupt_kept();
    device_tag();
    device_tag_adopted();
+   note_root_kind();
+   note_dropped_when_gone();
    record_path_layout();
    record_round_trip();
 #if TARGET_OS_IPHONE

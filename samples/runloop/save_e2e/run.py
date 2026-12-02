@@ -2557,6 +2557,62 @@ def lane_find_archive_member_loose(args, n):
         lambda roms, archive: (roms / 'game.bin').write_bytes(b'x'))
 
 
+def lane_fallback_return_offer(args, n):
+    """A session on the default folder while the save folder's parent
+    was missing, then the folder back with an older save of its own:
+    the stand-in's save is offered with one notice, though a save is at
+    the expected path; that save loads, and neither file changes."""
+    r = Run(args.run_dir, 'fallback_return_offer-%d' % n)
+    failures = []
+    card = r.dir / 'card'
+    default = r.dir / 'xdg-config' / 'retroarch' / 'saves'
+    cfg = r.config(savefile_directory=card / 'saves')
+    r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCH_FRAME=5,
+                                 SAVE_E2E_SEED=131))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
+    log = log_text(r)
+    check(failures, log.count('not found; saving to') == 1,
+          'run 0: %d fallback notices' % log.count('not found; saving to'))
+    stood = default / 'game.srm'
+    check(failures, stood.is_file() and stood.read_bytes() == pattern(131),
+          'run 0: no progress in the default folder')
+    check(failures, not card.exists(), 'run 0: made %s' % card)
+    if failures:
+        return r, failures
+
+    expected = card / 'saves' / 'game.srm'
+    expected.parent.mkdir(parents=True)
+    expected.write_bytes(pattern(132))
+    older = stood.stat().st_mtime - 3600
+    os.utime(expected, (older, older))
+    kept = [(p, p.read_bytes(), p.stat().st_mtime_ns)
+            for p in (expected, stood)]
+    first = r.dir / 'first-run'
+    r.start(args, cfg, 60, r.env(SAVE_E2E_FIRST_RUN=first))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'run 1: retroarch exit %s' % rc)
+    log = log_text(r)
+    check(failures, 'not found;' not in log, 'run 1: fell back again')
+    check(failures, log.count('Saves made while') == 1,
+          'run 1: %d fallback offers' % log.count('Saves made while'))
+    check(failures, 'Saves made while %s was missing are in Save Backups.'
+          % (card / 'saves') in log, 'run 1: the offer names another folder')
+    check(failures, 'Found "%s" for "%s".' % (stood, expected) in log,
+          'run 1: the stand-in\'s save not offered')
+    check(failures, log.count('were found elsewhere') == 0,
+          'run 1: %d "found elsewhere" notices'
+          % log.count('were found elsewhere'))
+    check(failures, log.count('(copied)') == 0,
+          'run 1: %d "(copied)" lines' % log.count('(copied)'))
+    check(failures, first.exists() and first.read_bytes() == pattern(132),
+          'run 1: the expected save did not load')
+    for p, data, mtime in kept:
+        check(failures, p.read_bytes() == data
+              and p.stat().st_mtime_ns == mtime, 'run 1: %s changed' % p)
+    return r, failures
+
+
 LANES = {
     'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'auto_load_ignored': lane_auto_load_ignored,
@@ -2613,6 +2669,7 @@ LANES = {
     'find_sibling_core': lane_find_sibling_core,
     'find_archive_member_cap': lane_find_archive_member_cap,
     'find_archive_member_loose': lane_find_archive_member_loose,
+    'fallback_return_offer': lane_fallback_return_offer,
 }
 HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'unload_after_held_state', 'load_after_held_state',
@@ -2641,8 +2698,8 @@ POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
                'explicit_save_copies', 'folder_check_each_load',
                'folder_check_override', 'folder_off_recovers',
                'folder_off_unchanged', 'folder_off_session',
-               'relative_default_config',
-               'archive_member_same_name_7z'} | set(HELD_LANES)
+               'relative_default_config', 'archive_member_same_name_7z',
+               'fallback_return_offer'} | set(HELD_LANES)
 
 
 def has_threads(args):

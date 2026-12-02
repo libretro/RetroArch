@@ -649,6 +649,8 @@ struct save_find_input;
 bool event_save_find_files(struct save_find_input *in);
 /* All 0x00 or all 0xFF */
 bool save_image_blank(const void *data, size_t len);
+/* @path holds @data, compressed or not */
+bool save_file_matches(const char *path, const void *data, size_t len);
 /* Two names of one save file, as the platform compares them */
 bool save_files_path_equal(const char *a, const char *b);
 

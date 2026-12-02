@@ -417,8 +417,8 @@ void save_backups_set_roots(const char *savefile_dir,
 { (void)savefile_dir; (void)savestate_dir; (void)content_dir;
   (void)system_dir; (void)config_dir; (void)app_data_dir; (void)core; }
 bool save_backups_note_folders(const char *configured, const char *used,
-      bool sync)
-{ (void)configured; (void)used; (void)sync; return true; }
+      bool states, bool sync)
+{ (void)configured; (void)used; (void)states; (void)sync; return true; }
 void event_save_records_session(const struct save_records_session *s)
 { (void)s; }
 bool core_info_get_current_core(core_info_t **core)
@@ -474,6 +474,13 @@ void save_find_input_free(struct save_find_input *in)
    free(in->info_dir);
    free(in->player_tag);
    free(in->system);
+   for (i = 0; i < in->num_fallbacks; i++)
+      free(in->fallbacks[i]);
+   free(in->fallbacks);
+   free(in->fallback_name);
+   for (i = 0; i < in->num_gone; i++)
+      free(in->gone[i]);
+   free(in->gone);
    string_list_free(in->skip);
    content_lend_return(in->lend);
    free(in);
@@ -497,6 +504,8 @@ void save_find_common_roots(const struct save_find_platform *p, bool states,
 struct defaults g_defaults;
 struct string_list *save_backups_old_roots(bool states)
 { (void)states; return NULL; }
+const struct save_folders_note *save_backups_fallback_notes(size_t *num)
+{ *num = 0; return NULL; }
 size_t playlist_size(playlist_t *playlist) { (void)playlist; return 0; }
 void playlist_get_index(playlist_t *playlist, size_t idx,
       const struct playlist_entry **entry)

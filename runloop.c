@@ -7658,6 +7658,54 @@ static void runloop_save_find_listings(struct save_find_input *in,
    free(s);
 }
 
+/* Row 9: each folder that stood in for the configured save folder
+ * @conf (resolved) and is not it, with the current layout; @s is
+ * scratch */
+static void runloop_save_find_fallbacks(struct save_find_input *in,
+      size_t room, char *s, const char *conf, const char *name,
+      const char *core)
+{
+   size_t i, k;
+   size_t num                            = 0;
+   const struct save_folders_note *notes = save_backups_fallback_notes(&num);
+   settings_t *settings                  = config_get_ptr();
+   bool by_content = settings->bools.sort_savefiles_by_content_enable;
+   /* As the save redirect lays the configured folder out */
+   const char *dir_name = runloop_save_dir_name_reserved(name) ? "" : name;
+   bool by_core         = settings->bools.sort_savefiles_enable
+      && (   string_is_empty(core) || !runloop_save_dir_name_reserved(core)
+          || (by_content && *dir_name));
+   for (i = 0; i < num; i++)
+   {
+      char **fallbacks;
+      const char *used = notes[i].used;
+      if (     notes[i].states || string_is_empty(used)
+            || string_is_equal(used, conf))
+         continue;
+      strlcpy(s, notes[i].configured, PATH_MAX_LENGTH);
+      runloop_save_root_resolve(s, PATH_MAX_LENGTH);
+      if (!string_is_equal(s, conf))
+         continue;
+      for (k = 0; k < in->num_fallbacks; k++)
+         if (string_is_equal(in->fallbacks[k], used))
+            break;
+      if (     k < in->num_fallbacks
+            || !(fallbacks = (char**)realloc(in->fallbacks,
+                  (in->num_fallbacks + 1) * sizeof(*fallbacks))))
+         continue;
+      in->fallbacks = fallbacks;
+      /* As listed: the note is dropped by it */
+      if (!(fallbacks[in->num_fallbacks] = strdup(used)))
+         continue;
+      in->num_fallbacks++;
+      runloop_save_layout_dir(s, PATH_MAX_LENGTH, used, dir_name, core,
+            by_content, by_core);
+      runloop_save_find_dir(in, room, s, used, 9, false);
+   }
+   if (in->num_fallbacks)
+      in->fallback_name = strdup(conf);
+}
+
 /* Discovery for this content's save files: off under netplay, a BSV
  * movie starting, a disabled save load or no save root. It takes the
  * content's lend; else the CRC task does.
@@ -7678,6 +7726,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    core_info_list_t *cores      = NULL;
    size_t room                  = 0;
    size_t rows                  = 0;
+   size_t num_notes             = 0;
    const char *content          = path_get(RARCH_PATH_CONTENT);
    const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
    struct content_lend *lend    = runloop_st->save_find_lend;
@@ -7756,8 +7805,9 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    /* The sum of folders per row: rows 1 to 3 for saves and states, and
     * 8 for each of those; 4's, 5's and 6's in four layouts */
    rows = (cores ? cores->count : 0) + num_history + 4 + 6 + 2 + 4 + 1 + 2;
+   save_backups_fallback_notes(&num_notes);
    room = 3 * rows + 4 * 4 + (old ? 4 * old->size : 0)
-        + (common ? 4 * common->size : 0);
+        + (common ? 4 * common->size : 0) + num_notes;
    if (     p
          && (in->dirs = (struct save_find_dir*)calloc(room,
                sizeof(*in->dirs))))
@@ -7790,6 +7840,19 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       if (*runloop_st->runtime_content_path_basename)
          fill_pathname_parent_dir_name(name,
                runloop_st->runtime_content_path_basename, sizeof(name));
+      /* Row 9 first, for the rows after it; only when this load
+       * checked the configured folder */
+      if (     runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_CONFIGURED
+            && !beside
+            && !retroarch_override_setting_is_set(
+               RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL))
+      {
+         strlcpy(rel, dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED),
+               PATH_MAX_LENGTH);
+         runloop_save_root_resolve(rel, PATH_MAX_LENGTH);
+         if (*rel)
+            runloop_save_find_fallbacks(in, room, p, rel, name, core);
+      }
       runloop_save_find_rows(in, room, p, rel, save_root, beside,
             dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), name, false);
       /* None loaded (a launch with content, a build without a menu):
@@ -8009,9 +8072,9 @@ static bool event_init_content(
                   ? RARCH_DIR_SAVESTATE_CONFIGURED
                   : RARCH_DIR_SAVEFILE_CONFIGURED),
                dir_get_ptr(i ? RARCH_DIR_SAVESTATE : RARCH_DIR_SAVEFILE),
-               false);
+               i == 1, false);
       else
-         save_backups_note_folders(NULL, NULL, false);
+         save_backups_note_folders(NULL, NULL, false, false);
    }
 
    /* Set entry slot from playlist entry if available */

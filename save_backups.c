@@ -183,13 +183,14 @@ enum save_folders_key
    SAVE_FOLDERS_CONFIGURED,
    SAVE_FOLDERS_USED,
    SAVE_FOLDERS_TIME,
+   SAVE_FOLDERS_ROOT,
    SAVE_FOLDERS_KEY_LAST
 };
 
 static const char *const save_folders_keys[SAVE_FOLDERS_KEY_LAST] =
 {
    "device", "saves", "states", "first_seen", "last_seen", "configured",
-   "used", "time"
+   "used", "time", "root"
 };
 
 struct save_folders_entry
@@ -206,6 +207,12 @@ struct save_folders_list
 
 /* What save_backups_note_folders() read and wrote at this load */
 static struct save_folders_list save_folders_kept;
+/* Its fallback notes, each once */
+static struct save_folders_note *save_folders_notes;
+static size_t save_folders_num_notes;
+/* The used folders whose notes the next load drops */
+static struct string_list *save_folders_gone;
+
 /* @t starts with a device's tag */
 static bool save_backups_is_tag(const char *t)
 {
@@ -2562,6 +2569,69 @@ static void save_folders_free(struct save_folders_list *l)
    free(l->e);
 }
 
+static bool save_folders_is_states(const struct save_folders_entry *e)
+{
+   return string_is_equal(e->v[SAVE_FOLDERS_ROOT], "states");
+}
+
+/* Drops the notes save_backups_drop_notes() named; true when any */
+static bool save_folders_drop(struct save_folders_list *l)
+{
+   size_t i, j, k;
+   bool dropped = false;
+   if (!save_folders_gone)
+      return false;
+   for (i = j = 0; i < l->n; i++)
+   {
+      bool gone = false;
+      if (l->e[i].v[SAVE_FOLDERS_CONFIGURED])
+         for (k = 0; !gone && k < save_folders_gone->size; k++)
+            gone = string_is_equal(save_folders_gone->elems[k].data,
+                  l->e[i].v[SAVE_FOLDERS_USED]);
+      if (gone)
+      {
+         for (k = 0; k < SAVE_FOLDERS_KEY_LAST; k++)
+            free(l->e[i].v[k]);
+         dropped = true;
+      }
+      else
+         l->e[j++] = l->e[i];
+   }
+   l->n = j;
+   string_list_free(save_folders_gone);
+   save_folders_gone = NULL;
+   return dropped;
+}
+
+static void save_folders_list_notes(const struct save_folders_list *l)
+{
+   size_t i, j;
+   for (i = 0; i < l->n; i++)
+   {
+      struct save_folders_note *note;
+      const struct save_folders_entry *e = &l->e[i];
+      bool states                        = save_folders_is_states(e);
+      if (!e->v[SAVE_FOLDERS_CONFIGURED] || !e->v[SAVE_FOLDERS_USED])
+         continue;
+      for (j = 0; j < save_folders_num_notes; j++)
+         if (     save_folders_notes[j].states == states
+               && string_is_equal(save_folders_notes[j].configured,
+                  e->v[SAVE_FOLDERS_CONFIGURED])
+               && string_is_equal(save_folders_notes[j].used,
+                  e->v[SAVE_FOLDERS_USED]))
+            break;
+      if (j < save_folders_num_notes)
+         continue;
+      if (!save_folders_notes && !(save_folders_notes =
+               (struct save_folders_note*)calloc(l->n, sizeof(*note))))
+         return;
+      note             = &save_folders_notes[save_folders_num_notes++];
+      note->configured = e->v[SAVE_FOLDERS_CONFIGURED];
+      note->used       = e->v[SAVE_FOLDERS_USED];
+      note->states     = states;
+   }
+}
+
 /* <config>/save_folders.json into @s; false with no config folder */
 static bool save_folders_path(char *s, size_t len)
 {
@@ -2601,7 +2671,7 @@ void save_backups_device_load(const char *config_dir)
 }
 
 bool save_backups_note_folders(const char *configured, const char *used,
-      bool sync)
+      bool states, bool sync)
 {
    size_t i;
    time_t now;
@@ -2616,11 +2686,14 @@ bool save_backups_note_folders(const char *configured, const char *used,
    bool ok                         = true;
    bool whole;
    const char *saves  = save_backups_roots[SAVE_BACKUPS_ROOT_SAVEFILE];
-   const char *states = save_backups_roots[SAVE_BACKUPS_ROOT_SAVESTATE];
+   const char *sroot  = save_backups_roots[SAVE_BACKUPS_ROOT_SAVESTATE];
    char *path         = NULL;
 
    save_folders_free(&save_folders_kept);
    memset(&save_folders_kept, 0, sizeof(save_folders_kept));
+   free(save_folders_notes);
+   save_folders_notes     = NULL;
+   save_folders_num_notes = 0;
    if (     !(path = (char*)malloc(PATH_MAX_LENGTH))
          || !save_folders_path(path, PATH_MAX_LENGTH))
    {
@@ -2635,6 +2708,7 @@ bool save_backups_note_folders(const char *configured, const char *used,
 
    memset(&l, 0, sizeof(l));
    whole = save_folders_read(&l, path);
+   changed = save_folders_drop(&l);
    /* This device's tag: the one kept, else the one copies use added */
    if ((device = save_folders_device(&l)))
       retro_atomic_store_release_int(&save_backups_device,
@@ -2656,14 +2730,14 @@ bool save_backups_note_folders(const char *configured, const char *used,
 
    if (     !last
          || !save_folders_same(last->v[SAVE_FOLDERS_SAVES], saves)
-         || !save_folders_same(last->v[SAVE_FOLDERS_STATES], states))
+         || !save_folders_same(last->v[SAVE_FOLDERS_STATES], sroot))
    {
       /* Roots seen before move to the end rather than repeat */
       for (i = l.n; i-- > 0; )
          if (     (   l.e[i].v[SAVE_FOLDERS_SAVES]
                    || l.e[i].v[SAVE_FOLDERS_STATES])
                && save_folders_same(l.e[i].v[SAVE_FOLDERS_SAVES], saves)
-               && save_folders_same(l.e[i].v[SAVE_FOLDERS_STATES], states))
+               && save_folders_same(l.e[i].v[SAVE_FOLDERS_STATES], sroot))
             break;
       if (i != (size_t)-1)
       {
@@ -2678,7 +2752,7 @@ bool save_backups_note_folders(const char *configured, const char *used,
       else if ((e = save_folders_add(&l)))
       {
          e->v[SAVE_FOLDERS_SAVES]      = strdup(saves ? saves : "");
-         e->v[SAVE_FOLDERS_STATES]     = strdup(states ? states : "");
+         e->v[SAVE_FOLDERS_STATES]     = strdup(sroot ? sroot : "");
          e->v[SAVE_FOLDERS_FIRST_SEEN] = strdup(stamp);
          e->v[SAVE_FOLDERS_LAST_SEEN]  = strdup(stamp);
          changed = true;
@@ -2703,6 +2777,7 @@ bool save_backups_note_folders(const char *configured, const char *used,
             || !save_folders_same(l.e[i].v[SAVE_FOLDERS_CONFIGURED],
                configured)
             || !save_folders_same(l.e[i].v[SAVE_FOLDERS_USED], used)
+            || save_folders_is_states(&l.e[i]) != states
             || !l.e[i].v[SAVE_FOLDERS_TIME]
             || strncmp(l.e[i].v[SAVE_FOLDERS_TIME], stamp, 10))
       {
@@ -2711,6 +2786,8 @@ bool save_backups_note_folders(const char *configured, const char *used,
             e->v[SAVE_FOLDERS_CONFIGURED] = strdup(configured);
             e->v[SAVE_FOLDERS_USED]       = strdup(used ? used : "");
             e->v[SAVE_FOLDERS_TIME]       = strdup(stamp);
+            e->v[SAVE_FOLDERS_ROOT]       = strdup(states ? "states"
+                  : "saves");
             changed = true;
          }
       }
@@ -2729,8 +2806,24 @@ bool save_backups_note_folders(const char *configured, const char *used,
    if (device || (tagged && ok))
       save_backups_device_kept = true;
    save_folders_kept = l;
+   save_folders_list_notes(&save_folders_kept);
    free(path);
    return ok;
+}
+
+const struct save_folders_note *save_backups_fallback_notes(size_t *num)
+{
+   *num = save_folders_num_notes;
+   return save_folders_notes;
+}
+
+void save_backups_drop_notes(const char *gone)
+{
+   union string_list_elem_attr attr;
+   attr.i = 0;
+   if (     !string_is_empty(gone)
+         && (save_folders_gone || (save_folders_gone = string_list_new())))
+      string_list_append(save_folders_gone, gone, attr);
 }
 
 struct string_list *save_backups_old_roots(bool states)

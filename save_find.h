@@ -34,7 +34,9 @@ enum save_found_flags
    SAVE_FOUND_STATE    = (1 << 1), /* a state: listed, never adopted */
    SAVE_FOUND_LISTED   = (1 << 2), /* rows 7-8 and other discs' names: offered only */
    SAVE_FOUND_FALLBACK = (1 << 3), /* row 9: made under a temporary save folder */
-   SAVE_FOUND_COPIED   = (1 << 4)  /* the auto-copy's source */
+   SAVE_FOUND_COPIED   = (1 << 4), /* the auto-copy's source */
+   SAVE_FOUND_STAND_IN = (1 << 5)  /* elsewhere under a temporary save folder:
+                                    * offered only; its file is not copied */
 };
 
 /* The places looked in, by row:
@@ -101,6 +103,7 @@ struct save_find_dir
    unsigned row;        /* as save_found's */
    bool all_names;      /* every name variant and the case stat */
    bool states;         /* N.state, N.state.auto only */
+   bool stand_in;       /* rows 1-8, saves under a fallback: offered only */
    bool of_core;        /* row 2, the running core's folder: not the plain
                          * one nor one by content */
 };
@@ -147,6 +150,15 @@ struct save_find_input
    bool has_crc;
    bool hashed;
    bool offer_only;     /* the session does not write SRAM */
+   /* The folders that stood in for the configured save folder, as
+    * save_backups_fallback_notes() lists them; each one's row 9 dir has
+    * the current layout */
+   char **fallbacks;
+   size_t num_fallbacks;
+   char *fallback_name; /* the configured save folder, for the notice */
+   /* The task's: the fallbacks that are gone, whose notes go */
+   char **gone;
+   size_t num_gone;
 };
 
 enum save_find_os
@@ -192,8 +204,9 @@ bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
 bool save_find_name_add(struct save_find_input *in, const char *stem,
       bool base, bool offer_only);
 /* @d: @dir under @root as row @row, for saves or @states (name variants
- * and the case stat in rows 1-3 of saves only); false when @in lists
- * @dir already for the same, or it could not */
+ * and the case stat in rows 1-3 of saves only; saves under one of @in's
+ * fallbacks offered only); false when @in lists @dir already for the
+ * same, or it could not */
 bool save_find_dir_init(const struct save_find_input *in,
       struct save_find_dir *d, const char *dir, const char *root,
       unsigned row, bool states);

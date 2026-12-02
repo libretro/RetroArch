@@ -2324,9 +2324,6 @@ unprotected:
    }
 }
 
-static bool save_file_matches(const char *path, const void *data,
-      size_t len);
-
 /* save_file_aside_new()'s limit for the aside of slot @slot, in state @w
  * with its image written: the time of a save that holds newer memory,
  * else 0. Not a recovery file's: that can be the save's own, and the
@@ -4381,7 +4378,7 @@ static void save_file_keep_recovery(unsigned slot)
 }
 
 /* @path holds @data, compared in place */
-static bool save_file_matches(const char *path, const void *data,
+bool save_file_matches(const char *path, const void *data,
       size_t len)
 {
 #if defined(HAVE_COMPRESSION)
