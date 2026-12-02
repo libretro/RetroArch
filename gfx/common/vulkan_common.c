@@ -5150,7 +5150,7 @@ bool vulkan_is_hdr10_format(VkFormat format)
    );
 }
 
-PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_entry(
+PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_device_entry(
       const gfx_ctx_vulkan_data_t *vk)
 {
    /* MoltenVK before 1.3.0 over-releases the autoreleased CAEDRMetadata
@@ -5163,11 +5163,18 @@ PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_entry(
     * hint; the layer colour space and EDR flag are still derived from
     * the swapchain colour space by MoltenVK itself. */
    if (     vk->set_hdr_metadata
-         && (vk->context.flags & VK_CTX_FLAG_HDR_ENABLE)
-         && vulkan_is_hdr10_format(vk->context.swapchain_format)
          && !(   vk->wsi_type == VULKAN_WSI_MVK_MACOS
               && vk->context.gpu_properties.driverVersion < 10300))
       return vk->set_hdr_metadata;
+   return NULL;
+}
+
+PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_entry(
+      const gfx_ctx_vulkan_data_t *vk)
+{
+   if (     (vk->context.flags & VK_CTX_FLAG_HDR_ENABLE)
+         && vulkan_is_hdr10_format(vk->context.swapchain_format))
+      return vulkan_hdr_metadata_device_entry(vk);
    return NULL;
 }
 

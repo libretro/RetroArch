@@ -1016,6 +1016,42 @@ static void test_sdr_owner_keeps_its_format(void)
    all_gone();
 }
 
+/* The device's entry for a window's swapchain whatever the main one's
+ * mode; the main one's own only with it in HDR10; on MoltenVK before
+ * 1.3.0, neither */
+static void test_hdr_metadata_device_entry(void)
+{
+   static gfx_ctx_vulkan_data_t data;
+   memset(&data, 0, sizeof(data));
+   data.set_hdr_metadata               = fake_set_hdr_metadata;
+   data.wsi_type                       = VULKAN_WSI_WAYLAND;
+   data.context.flags                 |= VK_CTX_FLAG_HDR_ENABLE;
+   data.context.swapchain_format       = VK_FORMAT_R16G16B16A16_SFLOAT;
+   data.context.swapchain_colour_space =
+      VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(!vulkan_hdr_metadata_entry(&data));
+   CHECK(vulkan_hdr_metadata_device_entry(&data) == fake_set_hdr_metadata);
+
+   data.context.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   data.context.swapchain_colour_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(vulkan_hdr_metadata_entry(&data) == fake_set_hdr_metadata);
+   CHECK(vulkan_hdr_metadata_device_entry(&data) == fake_set_hdr_metadata);
+
+   data.wsi_type                             = VULKAN_WSI_MVK_MACOS;
+   data.context.gpu_properties.driverVersion = 10299;
+   CHECK(!vulkan_hdr_metadata_entry(&data));
+   CHECK(!vulkan_hdr_metadata_device_entry(&data));
+   data.context.swapchain_format       = VK_FORMAT_R16G16B16A16_SFLOAT;
+   data.context.swapchain_colour_space =
+      VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(!vulkan_hdr_metadata_device_entry(&data));
+   data.context.gpu_properties.driverVersion = 10300;
+   CHECK(vulkan_hdr_metadata_device_entry(&data) == fake_set_hdr_metadata);
+
+   data.set_hdr_metadata = NULL;
+   CHECK(!vulkan_hdr_metadata_device_entry(&data));
+}
+
 /* A surface that loses HDR is remade in SDR at the next out of date,
  * with the render pass for its new format, not lost */
 static void test_surface_loses_hdr(void)
@@ -1275,6 +1311,7 @@ int main(void)
    test_wanted_neither_listed();
    test_wanted_changes();
    test_sdr_owner_keeps_its_format();
+   test_hdr_metadata_device_entry();
    test_surface_loses_hdr();
    test_owner_hdr_off_again();
    test_acquire();

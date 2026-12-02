@@ -929,6 +929,11 @@ void vulkan_debug_mark_memory(VkDevice device, VkDeviceMemory memory);
 #ifdef VULKAN_HDR_SWAPCHAIN
 bool vulkan_is_hdr10_format(VkFormat format);
 
+/* @vk's device's vkSetHdrMetadataEXT where it may be called, else NULL:
+ * for any of its swapchains, each sending it only in HDR10 */
+PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_device_entry(
+      const gfx_ctx_vulkan_data_t *vk);
+
 /* @vk's vkSetHdrMetadataEXT where its HDR10 swapchain takes metadata,
  * else NULL */
 PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_entry(
