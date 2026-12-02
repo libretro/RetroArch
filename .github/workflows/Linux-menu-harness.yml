@@ -900,7 +900,8 @@ jobs:
              --lane session_max_frames \
              --lane find_sibling_core \
              --lane find_archive_member_cap \
-             --lane find_archive_member_loose
+             --lane find_archive_member_loose \
+             --lane fallback_return_offer
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test

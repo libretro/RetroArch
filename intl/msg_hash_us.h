@@ -35379,6 +35379,10 @@ MSG_HASH(
    "Loaded your save from %s (copied)."
    )
 MSG_HASH(
+   MSG_SAVE_FALLBACK_OFFER,
+   "Saves made while %s was missing are in Save Backups."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )

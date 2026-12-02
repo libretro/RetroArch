@@ -373,10 +373,26 @@ void save_backups_record_free(struct save_record *r);
 /* <config>/save_folders.json: adds the save and state roots as an
  * entry when they differ from the last one, else updates its last_seen
  * once a day; with @configured, also a note that @used stood in for
- * it; and this device's tag when it holds none, else takes the tag
- * from it. Rewritten only when something changed. */
+ * it, for the state root with @states; drops the notes
+ * save_backups_drop_notes() named; and this device's tag when it holds
+ * none, else takes the tag from it. Rewritten only when something
+ * changed. */
 bool save_backups_note_folders(const char *configured, const char *used,
-      bool sync);
+      bool states, bool sync);
+
+struct save_folders_note
+{
+   char *configured; /* as configured: may be relative or start with ~ */
+   char *used;
+   bool states;      /* "root": "states"; false without the key */
+};
+
+/* Main thread: the fallback notes the last save_backups_note_folders()
+ * read, each once; valid until its next call */
+const struct save_folders_note *save_backups_fallback_notes(size_t *num);
+/* Main thread: the next save_backups_note_folders() drops the notes
+ * whose used folder is @gone, as listed */
+void save_backups_drop_notes(const char *gone);
 /* Main thread: the saves (or @states) folder of each entry but the
  * current one, as this load's save_backups_note_folders() read them;
  * NULL when none */

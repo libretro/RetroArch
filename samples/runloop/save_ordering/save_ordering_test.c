@@ -4498,6 +4498,88 @@ static void lane_crc_close_while_hashing(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* A loose cartridge's save is compared by the CRC discovery hashes at
+ * the load: another game's bytes at the same path keep the first
+ * game's save as an other-content copy, with its notices */
+static void lane_replaced_loose_rom(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char first[SRM_SIZE];
+   void *buf       = NULL;
+   int64_t len     = 0;
+   unsigned before = failures;
+
+   find_setup();
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   find_file(exp, find_dir, "rp", "srm");
+   find_start("rp", "game rp", bin);
+   save_changed(7);
+   queue_wait();
+   find_close();
+   memset(first, 0, sizeof(first));
+   CHECK(   filestream_read_file(exp, &buf, &len) && len == SRM_SIZE,
+         "replaced_loose_rom: first save %d bytes", (int)len);
+   if (buf && len == SRM_SIZE)
+      memcpy(first, buf, SRM_SIZE);
+   free(buf);
+   find_start("rp", "other game, same name", bin);
+   save_changed(9);
+   queue_wait();
+   find_close();
+   fill_pathname_join(bak, find_saves, "backups", sizeof(bak));
+   CHECK(   copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first,
+               SRM_SIZE) == 1
+         && log_count("was written by another game") == 2,
+         "replaced_loose_rom: %u copies of the first game's save, %u notices",
+         copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first, SRM_SIZE),
+         log_count("was written by another game"));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   find_done();
+   printf("[%s] replaced_loose_rom\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The same bytes moved to another folder: the same game, so no copy
+ * and no notice */
+static void lane_moved_loose_rom(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   char moved[PATH_MAX_LENGTH];
+   unsigned n;
+   unsigned before = failures;
+
+   find_setup();
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   find_file(exp, find_dir, "mv", "srm");
+   find_start("mv", "game mv", bin);
+   save_changed(5);
+   queue_wait();
+   find_close();
+   fill_pathname_join(moved, find_root, "moved", sizeof(moved));
+   path_mkdir(moved);
+   find_file(moved, moved, "mv", "bin");
+   filestream_rename(bin, moved);
+   ra_log_start();
+   switch_to(moved);
+   save_changed(5);
+   queue_wait();
+   find_close();
+   find_file(eep, find_dir, "mv", "eep");
+   fill_pathname_join(bak, find_saves, "backups", sizeof(bak));
+   n =   copies_in(bak, exp, SAVE_BACKUP_OTHER_CONTENT)
+       + copies_in(bak, eep, SAVE_BACKUP_OTHER_CONTENT);
+   CHECK(n == 0 && log_count("was written by another game") == 0,
+         "moved_loose_rom: %u other-content copies, %u notices", n,
+         log_count("was written by another game"));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   find_done();
+   printf("[%s] moved_loose_rom\n", failures == before ? "ok" : "FAIL");
+}
+
 #ifdef HAVE_CLOUDSYNC
 static bool sync_held(void)
 {
@@ -6711,8 +6793,8 @@ static void lane_find_netplay_subsystem_listed(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* A state in another core's state folder: listed, never adopted; this
- * session's own, not offered, also kept beside the content */
+/* A state in another core's state folder: listed, never adopted or
+ * told; this session's own, not offered, also kept beside the content */
 static void lane_find_states_listed(void)
 {
    char bin[PATH_MAX_LENGTH];
@@ -6747,6 +6829,7 @@ static void lane_find_states_listed(void)
    find_file(exp, find_dir, "a", "srm");
    find_start("a", "game a", bin);
    find_offered_once("find_states_listed", src, exp, 1, SAVE_FOUND_STATE);
+   CHECK(log_count("were found elsewhere") == 0, "find_states_listed: told");
    find_close();
 
    /* An auto state alone */
@@ -6758,6 +6841,8 @@ static void lane_find_states_listed(void)
    find_start("a", "game a", bin);
    find_offered_once("find_states_listed: auto", src, exp, 1,
          SAVE_FOUND_STATE);
+   CHECK(log_count("were found elsewhere") == 0,
+         "find_states_listed: auto, told");
    find_close();
    strlcpy(conf, states, DIR_MAX_LENGTH);
 
@@ -6790,12 +6875,471 @@ static void lane_find_states_listed(void)
          find_start("a", "game a", bin);
       find_offered_once(i ? "find_states_listed: beside, member"
             : "find_states_listed: beside", src, exp, 1, SAVE_FOUND_STATE);
+      CHECK(log_count("were found elsewhere") == 0,
+            "find_states_listed: beside %u, told", i);
       find_close();
    }
    settings->bools.savestates_in_content_dir = in_content;
    settings->bools.sort_savestates_enable    = by_core;
    find_siblings_done();
    printf("[%s] find_states_listed\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A core with no save RAM never writes its .srm, so it is missing at
+ * every load: a state found for it is listed each time, never told */
+static void lane_nosram_repeat(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned i, n[3], listed[3];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   find_setup();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, find_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   path_mkdir(p);
+   /* The plain state root, as before 1.16 */
+   find_file(src, p, "ns", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   for (i = 0; i < 3; i++)
+   {
+      find_start("ns", "mode:nosram", bin);
+      l         = save_find_found();
+      listed[i] =    l && l->num == 1
+                  && (l->found[0].flags & SAVE_FOUND_STATE)
+                  && string_is_equal(l->found[0].path, src);
+      n[i]      = log_count("were found elsewhere");
+      find_close();
+   }
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   find_done();
+   CHECK(   !n[0] && !n[1] && !n[2] && listed[0] && listed[1] && listed[2],
+         "nosram_repeat: notices %u %u %u, state listed %u %u %u",
+         n[0], n[1], n[2], listed[0], listed[1], listed[2]);
+   printf("[%s] nosram_repeat\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Its control: a core with save RAM, never saved, its .srm offered
+ * from the content's folder beside a state; told at the first load
+ * only, as the close writes the .srm */
+static void lane_unsaved_repeat(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   unsigned i, n[3];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   find_setup();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, find_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   path_mkdir(p);
+   find_file(src, p, "us", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   find_file(src, find_roms, "us", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   for (i = 0; i < 3; i++)
+   {
+      find_start("us", "game us", bin);
+      n[i] = log_count("were found elsewhere");
+      find_close();
+   }
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   find_done();
+   CHECK(n[0] == 1 && !n[1] && !n[2], "unsaved_repeat: notices %u %u %u",
+         n[0], n[1], n[2]);
+   printf("[%s] unsaved_repeat\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The fallback lanes: the configured save folder is
+ * <dir>/fallback/card/saves, its card missing until a lane puts it back, and
+ * the default save folder, <dir>/fallback/default, stands in for it */
+static char fallback_root[PATH_MAX_LENGTH];
+static char fallback_card[PATH_MAX_LENGTH];
+static char fallback_saves[PATH_MAX_LENGTH];
+static char fallback_default[PATH_MAX_LENGTH];
+static char fallback_default_kept[DIR_MAX_LENGTH];
+/* Saves sorted by core, with find_siblings()'s cores */
+static bool fallback_by_core;
+
+static void fallback_setup(bool by_core)
+{
+   fallback_by_core = by_core;
+   if (by_core)
+      find_siblings();
+   else
+      find_setup();
+   fill_pathname_join(fallback_root, dir, "fallback", sizeof(fallback_root));
+   fill_pathname_join(fallback_card, fallback_root, "card",
+         sizeof(fallback_card));
+   fill_pathname_join(fallback_saves, fallback_card, "saves",
+         sizeof(fallback_saves));
+   fill_pathname_join(fallback_default, fallback_root, "default",
+         sizeof(fallback_default));
+   path_mkdir(fallback_default);
+   strlcpy(fallback_default_kept, g_defaults.dirs[DEFAULT_DIR_SRAM],
+         sizeof(fallback_default_kept));
+   strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], fallback_default,
+         sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+   strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), fallback_saves,
+         DIR_MAX_LENGTH);
+}
+
+/* With no load after it: save_folders.json keeps what this one left */
+static void fallback_close(void)
+{
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+}
+
+static void fallback_done(void)
+{
+   strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], fallback_default_kept,
+         sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+   if (fallback_by_core)
+      find_siblings_done();
+   else
+      find_done();
+   fallback_by_core = false;
+   tree_clear(fallback_root);
+}
+
+/* Where this core's saves go under @folder, in @s */
+static void fallback_dir(char *s, const char *folder)
+{
+   if (fallback_by_core)
+      fill_pathname_join(s, folder, "save_core", PATH_MAX_LENGTH);
+   else
+      strlcpy(s, folder, PATH_MAX_LENGTH);
+}
+
+/* save_folders.json holds a fallback note */
+static bool fallback_noted(void)
+{
+   bool noted;
+   void *buf   = NULL;
+   int64_t len = 0;
+   if (!filestream_read_file(find_folders, &buf, &len))
+      return false;
+   noted = strstr((const char*)buf, "\"used\"") != NULL;
+   free(buf);
+   return noted;
+}
+
+/* A session of <name>.bin on the stand-in, its save there changed from
+ * pattern; @p1 gets what it left */
+static void fallback_session(const char *lane, const char *name,
+      unsigned char *p1)
+{
+   char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char text[32];
+   void *buf   = NULL;
+   int64_t len = 0;
+   fallback_dir(d, fallback_default);
+   path_mkdir(d);
+   find_file(srm, d, name, "srm");
+   save_plant(srm, pattern, SRM_SIZE);
+   strlcpy(find_dir, d, sizeof(find_dir));
+   snprintf(text, sizeof(text), "game %s", name);
+   find_start(name, text, bin);
+   CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVEFILE), fallback_default),
+         "%s: saves in %s", lane, dir_get_ptr(RARCH_DIR_SAVEFILE));
+   save_changed(5);
+   fallback_close();
+   memset(p1, 0, SRM_SIZE);
+   if (filestream_read_file(srm, &buf, &len))
+   {
+      if (len == SRM_SIZE)
+         memcpy(p1, buf, SRM_SIZE);
+      free(buf);
+   }
+   CHECK(   len == SRM_SIZE && memcmp(p1, pattern, SRM_SIZE)
+         && fallback_noted(),
+         "%s: stand-in save %s, note %s", lane,
+         len == SRM_SIZE ? "unchanged" : "not written",
+         fallback_noted() ? "kept" : "missing");
+}
+
+/* The card back, holding <name>.srm as @data; a session */
+static void fallback_card_session(const char *name, const unsigned char *data,
+      char *bin)
+{
+   char srm[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char text[32];
+   path_mkdir(fallback_card);
+   path_mkdir(fallback_saves);
+   fallback_dir(d, fallback_saves);
+   path_mkdir(d);
+   find_file(srm, d, name, "srm");
+   if (data)
+      save_plant(srm, data, SRM_SIZE);
+   strlcpy(find_dir, d, sizeof(find_dir));
+   snprintf(text, sizeof(text), "game %s", name);
+   find_start(name, text, bin);
+}
+
+/* Saves made on the stand-in, then the card back with an older save:
+ * the stand-in's offered though a save is in place, nothing copied,
+ * the card's loaded */
+static void lane_fallback_return_offer(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char card_srm[PATH_MAX_LENGTH];
+   char default_srm[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   char line[64];
+   unsigned char p1[SRM_SIZE];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   fallback_setup(false);
+   fallback_session("fallback_return_offer", "a", p1);
+   fallback_card_session("a", pattern, bin);
+   l = save_find_found();
+   find_file(card_srm, fallback_saves, "a", "srm");
+   find_file(default_srm, fallback_default, "a", "srm");
+   loaded_line(line, sizeof(line), pattern);
+   CHECK(   l && l->num == 1 && (l->found[0].flags & SAVE_FOUND_FALLBACK)
+         && string_is_equal(l->found[0].path, default_srm)
+         && string_is_equal(l->found[0].expected, card_srm),
+         "fallback_return_offer: %u found (%s, flags %u)", found_num(),
+         l ? l->found[0].path : "", l ? l->found[0].flags : 0);
+   CHECK(   file_holds(card_srm, pattern, SRM_SIZE)
+         && file_holds(default_srm, p1, SRM_SIZE),
+         "fallback_return_offer: card's %s, stand-in's %s",
+         file_holds(card_srm, pattern, SRM_SIZE) ? "kept" : "changed",
+         file_holds(default_srm, p1, SRM_SIZE) ? "kept" : "changed");
+   CHECK(log_count("Saves made while") == 1 && log_count("(copied)") == 0,
+         "fallback_return_offer: %u told, %u copied",
+         log_count("Saves made while"), log_count("(copied)"));
+   CHECK(strstr(core_log() + log_mark, line) != NULL,
+         "fallback_return_offer: not the card's save:\n%s",
+         core_log() + log_mark);
+   fallback_close();
+
+   /* Missing in place, the stand-in's save under another layout with a
+    * record of this content: offered, never copied */
+   find_file(card_srm, fallback_saves, "o", "srm");
+   fill_pathname_join(other, fallback_default, "save_core", sizeof(other));
+   path_mkdir(other);
+   find_file(other, other, "o", "srm");
+   filestream_write_file(other, pattern, SRM_SIZE);
+   find_record(other, fallback_default, "game o", NULL);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   fallback_card_session("o", NULL, bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, other)
+         && (l->found[0].flags & SAVE_FOUND_STAND_IN)
+         && log_count("(copied)") == 0 && !path_is_valid(card_srm),
+         "fallback_return_offer: other layout: %u found (%s, flags %u), "
+         "%u copied, expected %s", found_num(), l ? l->found[0].path : "",
+         l ? l->found[0].flags : 0, log_count("(copied)"),
+         path_is_valid(card_srm) ? "written" : "missing");
+   fallback_close();
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   fallback_done();
+   printf("[%s] fallback_return_offer\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The stand-in's save the same as the card's, then the card's
+ * compressed with the same bytes: nothing offered */
+static void lane_fallback_offer_same_file(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   unsigned before = failures;
+
+   fallback_setup(false);
+   fallback_session("fallback_offer_same_file", "s", p1);
+   fallback_card_session("s", p1, bin);
+   CHECK(!save_find_found(), "fallback_offer_same_file: %u found",
+         found_num());
+   fallback_close();
+#if defined(HAVE_COMPRESSION)
+   {
+      char srm[PATH_MAX_LENGTH];
+      find_file(srm, fallback_saves, "s", "srm");
+      CHECK(   rzipstream_write_file(srm, p1, SRM_SIZE)
+            && !file_holds(srm, p1, SRM_SIZE),
+            "fallback_offer_same_file: not compressed");
+      fallback_card_session("s", NULL, bin);
+      CHECK(!save_find_found(),
+            "fallback_offer_same_file: compressed: %u found", found_num());
+      fallback_close();
+   }
+#endif
+   /* A fresh card in place, the stand-in's the same bytes */
+   {
+      char srm[PATH_MAX_LENGTH];
+      unsigned char blank[SRM_SIZE];
+      memset(blank, 0xFF, sizeof(blank));
+      find_file(srm, fallback_default, "f", "srm");
+      filestream_write_file(srm, blank, SRM_SIZE);
+      fallback_card_session("f", blank, bin);
+      CHECK(!save_find_found(),
+            "fallback_offer_same_file: fresh card: %u found", found_num());
+      fallback_close();
+   }
+   fallback_done();
+   printf("[%s] fallback_offer_same_file\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The stand-in gone: nothing offered, and its note dropped at the
+ * next load */
+static void lane_fallback_note_dropped(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   unsigned before = failures;
+
+   fallback_setup(false);
+   fallback_session("fallback_note_dropped", "d", p1);
+   tree_clear(fallback_default);
+   CHECK(!path_is_directory(fallback_default),
+         "fallback_note_dropped: stand-in still there");
+   fallback_card_session("d", pattern, bin);
+   CHECK(!save_find_found(), "fallback_note_dropped: %u found",
+         found_num());
+   fallback_close();
+   fallback_card_session("d", NULL, bin);
+   CHECK(!save_find_found() && !fallback_noted(),
+         "fallback_note_dropped: then %u found, note %s", found_num(),
+         fallback_noted() ? "kept" : "dropped");
+   fallback_close();
+   fallback_done();
+   printf("[%s] fallback_note_dropped\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The stand-in on a drive that is out, so that the folder it was in is
+ * gone too: not looked in, its note kept, its save offered once it is
+ * back */
+static void lane_fallback_note_unseen(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char drive[PATH_MAX_LENGTH];
+   char away[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   unsigned i;
+   unsigned before = failures;
+
+   fallback_setup(false);
+   fill_pathname_join(drive, fallback_root, "drive", sizeof(drive));
+   fill_pathname_join(away, fallback_root, "away", sizeof(away));
+   fill_pathname_join(fallback_default, drive, "default",
+         sizeof(fallback_default));
+   path_mkdir(fallback_default);
+   strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], fallback_default,
+         sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+   fallback_session("fallback_note_unseen", "u", p1);
+   CHECK(!filestream_rename(drive, away), "fallback_note_unseen: not moved");
+   find_file(srm, fallback_default, "u", "srm");
+   for (i = 0; i < 2; i++)
+   {
+      stats_watch(srm);
+      fallback_card_session("u", i ? NULL : pattern, bin);
+      CHECK(!found_num() && !stats_of(srm) && fallback_noted(),
+            "fallback_note_unseen: load %u: %u found, %u stats, note %s", i,
+            found_num(), stats_of(srm), fallback_noted() ? "kept" : "dropped");
+      fallback_close();
+   }
+   CHECK(!filestream_rename(away, drive), "fallback_note_unseen: not back");
+   fallback_card_session("u", NULL, bin);
+   CHECK(   found_num() == 1
+         && (save_find_found()->found[0].flags & SAVE_FOUND_FALLBACK),
+         "fallback_note_unseen: back: %u found", found_num());
+   fallback_close();
+   fallback_done();
+   printf("[%s] fallback_note_unseen\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Sorted by core, the save missing in place: Other Core's with a
+ * record of this content, and the stand-in's from this core. Neither
+ * is copied; both are offered. */
+static void lane_fallback_blocks_match(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   const struct save_found_list *l;
+   size_t i;
+   unsigned fallback = 0;
+   unsigned sibling  = 0;
+   unsigned before   = failures;
+
+   fallback_setup(true);
+   fallback_session("fallback_blocks_match", "g", p1);
+   path_mkdir(fallback_card);
+   fill_pathname_join(p, fallback_saves, "Other Core", sizeof(p));
+   path_mkdir(p);
+   find_file(src, p, "g", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   find_record(src, fallback_saves, "game g", NULL);
+   fallback_card_session("g", NULL, bin);
+   l = save_find_found();
+   for (i = 0; l && i < l->num; i++)
+      if (l->found[i].flags & SAVE_FOUND_COPIED)
+         continue;
+      else if (l->found[i].flags & SAVE_FOUND_FALLBACK)
+         fallback++;
+      else if (string_is_equal(l->found[i].path, src))
+         sibling++;
+   fallback_dir(p, fallback_saves);
+   find_file(exp, p, "g", "srm");
+   CHECK(   found_num() == 2 && fallback == 1 && sibling == 1
+         && log_count("(copied)") == 0 && !path_is_valid(exp),
+         "fallback_blocks_match: %u found, %u offered, %u copied, "
+         "expected %s", found_num(), fallback + sibling,
+         log_count("(copied)"), path_is_valid(exp) ? "written" : "missing");
+   fallback_close();
+   fallback_done();
+   printf("[%s] fallback_blocks_match\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Saves kept beside the content, the configured folder not checked:
+ * no note applies */
+static void lane_fallback_beside_content(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   bool *beside    = &config_get_ptr()->bools.savefiles_in_content_dir;
+   unsigned before = failures;
+
+   fallback_setup(false);
+   fallback_session("fallback_beside_content", "c", p1);
+   find_file(srm, find_roms, "c", "srm");
+   save_plant(srm, pattern, SRM_SIZE);
+   strlcpy(find_dir, find_roms, sizeof(find_dir));
+   *beside = true;
+   find_start("c", "game c", bin);
+   CHECK(!save_find_found() && log_count("Saves made while") == 0,
+         "fallback_beside_content: %u found, %u told", found_num(),
+         log_count("Saves made while"));
+   fallback_close();
+   *beside = false;
+   fallback_done();
+   printf("[%s] fallback_beside_content\n",
+         failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -7457,6 +8001,8 @@ int main(int argc, char *argv[])
    lane_find_empty_file();
    lane_find_no_memory();
    lane_find_unload_while_held();
+   lane_replaced_loose_rom();
+   lane_moved_loose_rom();
 #ifdef HAVE_CLOUDSYNC
    lane_find_after_cloud_sync();
    lane_record_held();
@@ -7490,6 +8036,14 @@ int main(int argc, char *argv[])
    lane_find_cut_name_not_offered();
    lane_find_netplay_subsystem_listed();
    lane_find_states_listed();
+   lane_nosram_repeat();
+   lane_unsaved_repeat();
+   lane_fallback_return_offer();
+   lane_fallback_offer_same_file();
+   lane_fallback_note_dropped();
+   lane_fallback_note_unseen();
+   lane_fallback_blocks_match();
+   lane_fallback_beside_content();
 #endif
    /* Last: it quits. */
    lane_quit();
