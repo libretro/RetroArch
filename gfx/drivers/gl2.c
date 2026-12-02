@@ -133,6 +133,15 @@ static bool gl2_core_context_is_mains(gl2_t *gl);
 #define GL_HALF_FLOAT                     0x140B
 #endif
 
+/* Holds under -Os too: its reason is stack, not speed */
+#if defined(__GNUC__) || defined(__clang__)
+#define GL2_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define GL2_NOINLINE __declspec(noinline)
+#else
+#define GL2_NOINLINE
+#endif
+
 #if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
 /* The names of the RGBA16F textures gl2_load_texture made: those are
  * linear scRGB and drawn through gl2_linear_program. Loads, unloads and
@@ -2133,7 +2142,7 @@ static void gl2_set_viewport(gl2_t *gl,
    }
 }
 
-static void gl2_renderchain_render(
+static GL2_NOINLINE void gl2_renderchain_render(
       gl2_t *gl,
       gl2_renderchain_data_t *chain,
       uint64_t frame_count,
