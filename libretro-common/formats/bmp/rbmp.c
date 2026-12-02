@@ -548,7 +548,7 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
        * whole image had alpha 0, force it opaque afterwards (mirrors
        * stb_image's all_a fixup). */
 
-      rbmp_skip(s, offset - 14 - hsz);
+      rbmp_skip(s, offset - (int)(s->img_buffer - s->img_buffer_original));
 
       if (bpp == 24)
          width = 3 * s->img_x;
