@@ -175,11 +175,53 @@ static void test_happy_1x1_24bpp(void)
    rbmp_free(rbmp);
 }
 
+static void test_bitfields_40byte_header(void)
+{
+   /* BI_BITFIELDS with a 40-byte header: the three masks follow the
+    * header, so the pixels start at 66, not 54 + 12.  Two RGB565
+    * pixels, red then blue. */
+   uint8_t file[72];
+   rbmp_t *rbmp;
+   uint32_t *out = NULL;
+   unsigned w = 0, h = 0;
+   int rc;
+   make_bmp_header(file, 2, 1, 16, 3);
+   put32le(file + 10, 66);
+   put32le(file + 54, 0xF800);
+   put32le(file + 58, 0x07E0);
+   put32le(file + 62, 0x001F);
+   put16le(file + 66, 0xF800);
+   put16le(file + 68, 0x001F);
+   memset(file + 70, 0xAA, 2); /* bytes a misplaced read would land on */
+
+   rbmp = rbmp_alloc();
+   rbmp_set_buf_ptr(rbmp, file);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+            &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+
+   if (rc != IMAGE_PROCESS_END || w != 2 || h != 1 || !out
+         || out[0] != 0xFF0000FFu || out[1] != 0xFFFF0000u)
+   {
+      printf("[ERROR] BMP 565 bitfields: rc=%d w=%u h=%u px=%08X %08X\n",
+            rc, w, h, out ? (unsigned)out[0] : 0u,
+            out ? (unsigned)out[1] : 0u);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 565 bitfields with a 40-byte header\n");
+   free(out);
+   rbmp_free(rbmp);
+}
+
 int main(void)
 {
    test_img_y_int_min();
    test_dimension_overflow();
    test_happy_1x1_24bpp();
+   test_bitfields_40byte_header();
 
    if (failures)
    {
