@@ -559,6 +559,8 @@ struct d3d12_window
    d3d12_descriptor_heap_t rtv_heap;
    DXGISwapChain           swap_chain;
    D3D12Resource           buffers[D3D12_WINDOW_BUFFERS];
+   /* The layout drawn, in the slot it is published in */
+   const video_views_layout_t *layout;
    /* Signalled behind the last Present of its buffers: once it is
     * done, neither a list nor a Present holds them */
    UINT64                  fence;
@@ -11112,11 +11114,10 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    D3D12GraphicsCommandList cmd   = d3d12->queue.cmd;
    const video_windows_frame_t *f = video_info->windows;
    struct d3d12_window *win       = &d3d12->windows.win[w];
-   /* Laid out in the slot it is published in: no copy of it */
-   video_views_layout_t *layout   = video_driver_lend_window_layout(w);
+   video_views_layout_t *layout;
    unsigned dims                  = win->native.dims;
 
-   if (     !layout || !f->window_screens[w]
+   if (     !f->window_screens[w]
          || !win->native.configured || !win->native.presentable
          || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return false;
@@ -11130,8 +11131,12 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
       d3d12_window_attach(d3d12, f, w, false);
       return false;
    }
-   video_driver_window_layout_screens(f, f->window_screens[w], dims,
-         layout);
+   /* Laid out in the slot it is published in: no copy of it, nor a
+    * layout again while it is laid out from the same */
+   if (!(layout = video_driver_window_layout_lent(f, w,
+         f->window_screens[w], dims)))
+      return false;
+   win->layout = layout;
    blend = layout->offscreen
       && d3d12_vv_target_ensure(d3d12, &win->canvas_target, &win->canvas,
             layout->canvas_dims);
@@ -11320,9 +11325,8 @@ static VIDEO_NOINLINE void d3d12_windows_present(d3d12_video_t *d3d12,
       }
       presented |= 1u << w;
       video_driver_publish_window_layout(w, win->native.generation,
-            d3d12->windows.held.display[w],
-            video_driver_lend_window_layout(w), &f->core, f->core_dims,
-            win->native.dims);
+            d3d12->windows.held.display[w], win->layout, &f->core,
+            f->core_dims, win->native.dims);
    }
    /* Behind the Presents, not the list: the frame's own signal is
     * ahead of them, and a buffer a Present still holds can't be

@@ -1838,11 +1838,33 @@ typedef struct video_window_bounds
 
 /* A screen's own window's layout, as its renderer last published it;
  * generation 0 for none */
+/* What a window's layout was laid out from: its frame's parameters,
+ * screens and size, and the generation of the frame's core map */
+typedef struct video_window_layout_key
+{
+   float single_aspect;
+   unsigned core_gen;
+   unsigned screens;
+   unsigned dims;
+   unsigned stereo_mode;
+   unsigned screen_layout;
+   unsigned rotation;
+   bool stretch;
+   bool swap_eyes;
+   bool scale_integer;
+} video_window_layout_key_t;
+
 typedef struct video_window_layout
 {
    video_views_layout_t layout;
    video_views_map_t core_map;
    video_window_bounds_t bounds;
+   /* The frame's core map taken into core_map this lend, or NULL */
+   const video_views_map_t *core_lent;
+   /* layout's, while key_valid; core_map is of core_gen while
+    * core_valid */
+   video_window_layout_key_t key;
+   unsigned core_gen;
    unsigned core_dims;
    unsigned window_dims;
    /* The display it was drawn on */
@@ -1852,6 +1874,8 @@ typedef struct video_window_layout
    unsigned generation;
    /* It had the keyboard focus */
    bool focused;
+   bool key_valid;
+   bool core_valid;
 } video_window_layout_t;
 
 /* One window's published layouts, handed over by index as the window

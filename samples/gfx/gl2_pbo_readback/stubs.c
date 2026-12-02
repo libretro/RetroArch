@@ -98,6 +98,26 @@ unsigned video_driver_window_generation(void) { return 0; }
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
       unsigned screens, unsigned dims, video_views_layout_t *out)
 { (void)frame; (void)screens; (void)dims; (void)out; }
+video_views_layout_t *video_driver_window_layout_lent(
+      const video_windows_frame_t *frame, unsigned window, unsigned screens,
+      unsigned dims)
+{
+   video_views_layout_t *out = video_driver_lend_window_layout(window);
+   if (out)
+      video_driver_window_layout_screens(frame, screens, dims, out);
+   return out;
+}
+video_views_layout_t *video_driver_window_layout_blank(unsigned window,
+      unsigned dims)
+{
+   video_views_layout_t *out = video_driver_lend_window_layout(window);
+   if (out)
+   {
+      memset(out, 0, sizeof(*out));
+      out->canvas_dims = dims;
+   }
+   return out;
+}
 const char *video_shader_get_current_shader_preset(void) { return NULL; }
 enum rarch_shader_type video_shader_get_type_from_ext(const char *ext, bool *is_preset)
 { (void)ext; (void)is_preset; return RARCH_SHADER_NONE; }

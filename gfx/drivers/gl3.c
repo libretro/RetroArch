@@ -6345,11 +6345,11 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
       bool all_areas;
       if (     !f->window_screens[w]
             || !gl3_window_ready(gl, f, w)
-            /* Laid out in the slot it is published in: no copy of it */
-            || !(win->layout = video_driver_lend_window_layout(w)))
+            /* Laid out in the slot it is published in: no copy of it,
+             * nor a layout again while it is laid out from the same */
+            || !(win->layout = video_driver_window_layout_lent(f, w,
+                  f->window_screens[w], dims)))
          continue;
-      video_driver_window_layout_screens(f, f->window_screens[w], dims,
-            win->layout);
       if (win->layout->offscreen && !gl->views.blend_tried)
          gl3_views_init_blend(gl);
       win->blend = win->layout->offscreen
@@ -6586,7 +6586,7 @@ static VIDEO_NOINLINE void gl3_windows_ui(gl3_t *gl,
       unsigned dims          = win->native.dims;
       if (ctx->bind_gl(gl->ctx_data, &win->native))
       {
-         video_views_layout_t *layout = video_driver_lend_window_layout(w);
+         video_views_layout_t *layout;
          glBindFramebuffer(GL_FRAMEBUFFER, 0);
          glDisable(GL_SCISSOR_TEST);
          glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -6596,14 +6596,10 @@ static VIDEO_NOINLINE void gl3_windows_ui(gl3_t *gl,
          ctx->present_gl(gl->ctx_data, &win->native);
          ctx->bind_gl(gl->ctx_data, NULL);
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-         if (layout)
-         {
-            memset(layout, 0, sizeof(*layout));
-            layout->canvas_dims = dims;
+         if ((layout = video_driver_window_layout_blank(w, dims)))
             video_driver_publish_window_layout(w, win->native.generation,
                   gl->windows.held.display[w], layout, &f->core,
                   f->core_dims, dims);
-         }
          return;
       }
       ctx->bind_gl(gl->ctx_data, NULL);

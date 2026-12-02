@@ -8575,6 +8575,127 @@ static void lane_views_layout_kept(void)
       fprintf(stderr, "[pass] views kept lane (a frame lays its views out again only on a change)\n");
 }
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* ------------------------------------------------------------------ */
+/* Lane: a screen window's lent slot is laid out again only on a      */
+/*   change                                                           */
+/*   video_driver_window_layout_lent() hands back a slot laid out     */
+/*   from the same frame parameters, screens, size and core map as   */
+/*   it is, and holds the frame's core map so the publish copies     */
+/*   none. A sentinel left in each slot survives that, and is gone   */
+/*   after a change, a plain lend or a blank.                         */
+/* ------------------------------------------------------------------ */
+
+#define WLENT_SENTINEL 0x5a5a5a5au
+
+/* One frame's lend and publish of window 1; whether the slot was laid
+ * out again (its sentinel gone), and whether its core map was copied
+ * again (the map's sentinel gone). */
+static void wlent_round(const video_windows_frame_t *f, unsigned screens,
+      unsigned dims, bool *laid, bool *copied)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_window_layouts_t *box    = &video_st->window_layouts[0];
+   video_window_layout_t *slot    = &box->slot[box->next];
+   video_views_layout_t *l        = video_driver_window_layout_lent(f, 1,
+         screens, dims);
+   *laid   = l->areas[1].dims != WLENT_SENTINEL;
+   *copied = slot->core_map.views[RETRO_VIDEO_VIEWS_MAX - 1].x
+      != WLENT_SENTINEL;
+   l->areas[1].dims = WLENT_SENTINEL;
+   video_driver_publish_window_layout(1, 1, 0, l, &f->core, f->core_dims,
+         dims);
+   *copied = *copied
+      || slot->core_map.views[RETRO_VIDEO_VIEWS_MAX - 1].x != WLENT_SENTINEL;
+   slot->core_map.views[RETRO_VIDEO_VIEWS_MAX - 1].x = WLENT_SENTINEL;
+}
+
+/* Three rounds, one a slot: whether any slot was laid out (copied)
+ * again. */
+static void wlent_rounds(const video_windows_frame_t *f, unsigned screens,
+      unsigned dims, bool *laid, bool *copied)
+{
+   unsigned i;
+   *laid   = false;
+   *copied = false;
+   for (i = 0; i < 3; i++)
+   {
+      bool l, c;
+      wlent_round(f, screens, dims, &l, &c);
+      *laid   = *laid   || l;
+      *copied = *copied || c;
+   }
+}
+
+static void lane_window_layout_lent(void)
+{
+   static video_windows_frame_t f;
+   struct retro_video_view v[2];
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   unsigned had  = failures;
+   bool laid, copied;
+
+   memset(v, 0, sizeof(v));
+   v[0].width  = 32;
+   v[0].height = 32;
+   v[1]        = v[0];
+   v[1].x      = 32;
+   v[1].screen = 1;
+   memset(&f, 0, sizeof(f));
+   video_views_validate(v, 2, &f.core);
+   f.core_dims   = VIDEO_SCALE_PACK(64, 32);
+   f.core_gen    = 1;
+   f.stereo_mode = VIDEO_STEREO_MODE_2D;
+
+   /* Every slot laid out once, and the map taken into each */
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   CHECK(!laid, "window lent lane: an unchanged frame was laid out again");
+   CHECK(!copied, "window lent lane: an unchanged map was copied again");
+
+   wlent_rounds(&f, 2, dims, &laid, &copied);
+   CHECK(laid, "window lent lane: other screens kept the old layout");
+   wlent_rounds(&f, 2, VIDEO_SCALE_PACK(320, 480), &laid, &copied);
+   CHECK(laid, "window lent lane: another size kept the old layout");
+   f.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   CHECK(!laid && !copied,
+         "window lent lane: a settled frame was laid out again");
+   f.screen_layout = VIDEO_SCREEN_LAYOUT_AUTO;
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   CHECK(laid && !copied,
+         "window lent lane: Screen Layout's change (laid %d, copied %d)",
+         (int)laid, (int)copied);
+
+   /* A new core map: laid out and copied */
+   f.core.views[1].width = 16;
+   f.core_gen++;
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   CHECK(laid && copied,
+         "window lent lane: a new map (laid %d, copied %d)",
+         (int)laid, (int)copied);
+
+   /* A plain lend and a blank are written as their caller likes: the
+    * next lent lays the slot out again */
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   video_driver_lend_window_layout(1)->areas[1].dims = WLENT_SENTINEL;
+   video_driver_publish_window_layout(1, 1, 0,
+         video_driver_lend_window_layout(1), &f.core, f.core_dims, dims);
+   video_driver_window_layout_blank(1, dims)->areas[1].dims =
+      WLENT_SENTINEL;
+   video_driver_publish_window_layout(1, 1, 0,
+         video_driver_lend_window_layout(1), &f.core, f.core_dims, dims);
+   wlent_rounds(&f, 3, dims, &laid, &copied);
+   CHECK(laid, "window lent lane: a lent slot's layout was trusted");
+
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   if (failures == had)
+      fprintf(stderr, "[pass] window lent lane (a window's slot is laid out again only on a change)\n");
+}
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Lane: a size pair survives its packed word                         */
 /*   Several width/height pairs travel as one machine word in         */
@@ -15842,6 +15963,9 @@ int main(int argc, char *argv[])
 #endif
       lane_view_count_shrink();
       lane_views_layout_kept();
+#ifdef HAVE_VIDEO_WINDOWS
+      lane_window_layout_lent();
+#endif
       lane_movie_ring();
       lane_suppress_screensaver();
       lane_window_answers();

@@ -8589,11 +8589,10 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    bool blend                     = false;
    const video_windows_frame_t *f = video_info->windows;
    struct d3d11_window *win       = &d3d11->windows.win[w];
-   /* Laid out in the slot it is published in: no copy of it */
-   video_views_layout_t *layout   = video_driver_lend_window_layout(w);
+   video_views_layout_t *layout;
    unsigned dims                  = win->native.dims;
 
-   if (     !layout || !f->window_screens[w]
+   if (     !f->window_screens[w]
          || !win->native.configured || !win->native.presentable
          || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return false;
@@ -8604,8 +8603,11 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
       d3d11_window_attach(d3d11, f, w, false);
       return false;
    }
-   video_driver_window_layout_screens(f, f->window_screens[w], dims,
-         layout);
+   /* Laid out in the slot it is published in: no copy of it, nor a
+    * layout again while it is laid out from the same */
+   if (!(layout = video_driver_window_layout_lent(f, w,
+         f->window_screens[w], dims)))
+      return false;
    blend = layout->offscreen
       && d3d11_vv_target_ensure(d3d11, &win->canvas_target, &win->canvas,
             layout->canvas_dims);

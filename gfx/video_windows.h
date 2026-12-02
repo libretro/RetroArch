@@ -561,6 +561,8 @@ typedef struct video_windows_frame
    video_window_settings_t settings[RETRO_VIDEO_VIEWS_MAX];
    video_windows_plan_t plan;
    unsigned core_dims;
+   /* Changes whenever core does */
+   unsigned core_gen;
    /* Count video_driver_restore_windows(), and the retries
     * (video_driver_retry_windows() and each restore) */
    unsigned restore;
@@ -796,6 +798,19 @@ void video_driver_publish_window_layout(unsigned window,
  * out in place and pass to the publish above. Valid until any publish
  * for that window, bounds and focus included; NULL for no window. */
 video_views_layout_t *video_driver_lend_window_layout(unsigned window);
+
+/* As the lend above, with the slot laid out for @screens of @frame at
+ * @dims (video_driver_window_layout_screens()); a slot already laid out
+ * from the same is handed back as it is, and holds @frame's core map
+ * for the publish, which then copies none. */
+video_views_layout_t *video_driver_window_layout_lent(
+      const video_windows_frame_t *frame, unsigned window,
+      unsigned screens, unsigned dims);
+
+/* As the lend above, with the slot emptied to a layout of @dims with no
+ * placements, which maps every touch off-screen. */
+video_views_layout_t *video_driver_window_layout_blank(unsigned window,
+      unsigned dims);
 
 /* The context's thread: window @window, showing @screens, was left at
  * @dims, and at @pos where @moved, while made for edit count @edit;

@@ -13434,9 +13434,9 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       }
       /* No free image is no failure: its last image stays */
       win->flags |= VK_WINDOW_FLAG_UP;
-      win->layout = video_driver_lend_window_layout(w);
       if (!state)
       {
+         win->layout = video_driver_lend_window_layout(w);
          if (screens && new_frame)
             for (i = 0; i < video_info->views.num_views; i++)
                if (f->window_screens[w]
@@ -13445,10 +13445,14 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
          continue;
       }
 
+      /* Laid out in the slot it is published in, and not again while it
+       * is laid out from the same */
+      win->layout = screens
+         ? video_driver_window_layout_lent(f, w, f->window_screens[w],
+               out->dims)
+         : video_driver_lend_window_layout(w);
       if (screens)
       {
-         video_driver_window_layout_screens(f, f->window_screens[w],
-               out->dims, win->layout);
          screens = vulkan_vv_pick_chains(vk, &vk->views.chains,
                &video_info->views, win->layout, window_stock,
                !win->layout->offscreen, out->dims, win->chains, rects);
@@ -13637,8 +13641,7 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
       if (!screens)
       {
          /* Its touches map off-screen */
-         memset(win->layout, 0, sizeof(*win->layout));
-         win->layout->canvas_dims = out->dims;
+         win->layout = video_driver_window_layout_blank(w, out->dims);
       }
       if (screens && hdr && !stock_hdr && !stock_sdr && !chains_sdr)
       {

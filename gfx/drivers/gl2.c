@@ -7389,7 +7389,7 @@ static bool gl2_window_draw(gl2_t *gl,
    const gfx_ctx_window_driver_t *ctx = gl->ctx_driver->windows;
    struct gl2_window *win             = &gl->windows.win[w];
    /* Laid out in the slot it is published in */
-   video_views_layout_t *layout       = video_driver_lend_window_layout(w);
+   video_views_layout_t *layout       = NULL;
    unsigned dims                      = win->native.dims;
    bool stock                         = !video_info->shader_active
       || !gl->views.preset;
@@ -7403,8 +7403,8 @@ static bool gl2_window_draw(gl2_t *gl,
       return false;
    if (screens)
    {
-      video_driver_window_layout_screens(f, f->window_screens[w], dims,
-            layout);
+      layout = video_driver_window_layout_lent(f, w, f->window_screens[w],
+            dims);
       blend = layout->offscreen
          && gl2_vv_target_ensure(gl, &win->canvas_target, &win->canvas,
                layout->canvas_dims);
@@ -7420,8 +7420,7 @@ static bool gl2_window_draw(gl2_t *gl,
       if (!f->window_ui[w] || gl->windows.ui_window != w)
          return false;
       /* Its touches map off-screen */
-      memset(layout, 0, sizeof(*layout));
-      layout->canvas_dims = dims;
+      layout = video_driver_window_layout_blank(w, dims);
    }
    if (!ctx->bind_gl(gl->ctx_data, &win->native))
    {

@@ -1210,8 +1210,16 @@ void video_driver_publish_window_layout(unsigned window,
    if (layout && core_map)
    {
       if (layout != &slot->layout)
-         slot->layout   = *layout;
-      slot->core_map    = *core_map;
+      {
+         slot->layout    = *layout;
+         slot->key_valid = false;
+      }
+      /* Taken already when it was lent laid out */
+      if (core_map != slot->core_lent)
+      {
+         slot->core_map   = *core_map;
+         slot->core_valid = false;
+      }
       slot->core_dims   = core_dims;
       slot->window_dims = window_dims;
       slot->display     = display;
@@ -1220,6 +1228,7 @@ void video_driver_publish_window_layout(unsigned window,
    }
    else
       slot->generation  = 0;
+   slot->core_lent      = NULL;
    slot->bounds         = box->bounds;
    slot->focused        = slot->generation
       && slot->generation == box->focus;
@@ -1228,11 +1237,79 @@ void video_driver_publish_window_layout(unsigned window,
 
 video_views_layout_t *video_driver_lend_window_layout(unsigned window)
 {
-   video_window_layouts_t *box;
+   video_window_layout_t *slot;
    if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
       return NULL;
-   box = &video_driver_st.window_layouts[window - 1];
-   return &box->slot[box->next].layout;
+   slot            = &video_driver_st.window_layouts[window - 1].slot[
+      video_driver_st.window_layouts[window - 1].next];
+   /* The caller writes it as it likes */
+   slot->key_valid = false;
+   slot->core_lent = NULL;
+   return &slot->layout;
+}
+
+static bool video_window_layout_key_same(const video_window_layout_key_t *a,
+      const video_window_layout_key_t *b)
+{
+   return     a->single_aspect == b->single_aspect
+           && a->core_gen      == b->core_gen
+           && a->screens       == b->screens
+           && a->dims          == b->dims
+           && a->stereo_mode   == b->stereo_mode
+           && a->screen_layout == b->screen_layout
+           && a->rotation      == b->rotation
+           && a->stretch       == b->stretch
+           && a->swap_eyes     == b->swap_eyes
+           && a->scale_integer == b->scale_integer;
+}
+
+video_views_layout_t *video_driver_window_layout_lent(
+      const video_windows_frame_t *frame, unsigned window,
+      unsigned screens, unsigned dims)
+{
+   video_window_layout_key_t key;
+   video_window_layout_t *slot;
+   if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
+      return NULL;
+   slot              = &video_driver_st.window_layouts[window - 1].slot[
+      video_driver_st.window_layouts[window - 1].next];
+   key.single_aspect = frame->single_aspect;
+   key.core_gen      = frame->core_gen;
+   key.screens       = screens;
+   key.dims          = dims;
+   key.stereo_mode   = frame->stereo_mode;
+   key.screen_layout = frame->screen_layout;
+   key.rotation      = frame->rotation;
+   key.stretch       = frame->stretch;
+   key.swap_eyes     = frame->swap_eyes;
+   key.scale_integer = frame->scale_integer;
+   if (!slot->key_valid || !video_window_layout_key_same(&slot->key, &key))
+   {
+      video_driver_window_layout_screens(frame, screens, dims,
+            &slot->layout);
+      slot->key       = key;
+      slot->key_valid = true;
+   }
+   if (!slot->core_valid || slot->core_gen != frame->core_gen)
+   {
+      slot->core_map   = frame->core;
+      slot->core_gen   = frame->core_gen;
+      slot->core_valid = true;
+   }
+   slot->core_lent = &frame->core;
+   return &slot->layout;
+}
+
+video_views_layout_t *video_driver_window_layout_blank(unsigned window,
+      unsigned dims)
+{
+   video_views_layout_t *layout = video_driver_lend_window_layout(window);
+   if (layout)
+   {
+      memset(layout, 0, sizeof(*layout));
+      layout->canvas_dims = dims;
+   }
+   return layout;
 }
 
 /* The publisher's bounds and focus with the last layout, so input keeps
@@ -4542,6 +4619,7 @@ void video_driver_clear_views(void)
    memset(&video_st->views_layout, 0, sizeof(video_st->views_layout));
    video_st->views_frame_dims   = 0;
    video_st->views_gen++;
+   video_st->views_core_gen++;
    video_st->views_snap_valid   = false;
    video_st->views_split_valid  = false;
    video_st->views_layout_valid = false;
@@ -5344,7 +5422,12 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
       w->both       = string_is_equal(display, VIDEO_WINDOW_DISPLAY_BOTH);
       w->edit       = redraw ? 0 : video_st->windows_edit[i];
    }
-   out->core          = video_st->views_core;
+   /* Taken again only when it changed */
+   if (out->core_gen != video_st->views_core_gen)
+   {
+      out->core       = video_st->views_core;
+      out->core_gen   = video_st->views_core_gen;
+   }
    out->core_dims     = video_st->views_frame_dims;
    video_driver_views_params(settings, &params);
    out->single_aspect = params.single_aspect;
