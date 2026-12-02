@@ -25,7 +25,9 @@ all:
 # The two after it load it with normal and with early polling and run
 # the poll-site lane alone: which state callback the core is given used
 # to be decided at load. Then the core-instance lane alone, and the
-# session lanes alone on --session a.bin b.bin a.bin.
+# session lanes alone: run on --session a.bin b.bin a.bin, fail on
+# a.bin b.bin fail.bin, early on a.bin b.bin closed while loading, gpu
+# on a.bin b.bin from a core that draws with the GPU only.
 check: all
 	@for load in "" normal early; do \
 	   HARNESS_LOAD_POLL=$$load; \
@@ -44,13 +46,15 @@ check: all
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc
-	@HARNESS_SESSION=run \
+	@for session in run fail early gpu; do \
+	   HARNESS_SESSION=$$session \
 	   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 	   TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
-	   [ $$rc -eq 0 ] || exit $$rc
+	   [ $$rc -eq 0 ] || exit $$rc; \
+	done
 
 clean:
 	rm -f $(TARGET) check.log harness_core.so retroarch_nomain.o retroarch_nomain.d \

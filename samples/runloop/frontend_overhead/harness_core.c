@@ -39,6 +39,9 @@ unsigned harness_runs;
 char harness_game_path[256];
 bool harness_save_dir_ok;
 unsigned harness_max_users;
+/* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
+static int     sram_mode;
+static uint8_t sram[64];
 
 /* Logged first by each entry point in instance mode. */
 #define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
@@ -310,6 +313,7 @@ void retro_set_environment(retro_environment_t cb)
    bool session    = getenv("HARNESS_CORE_SESSION") != NULL;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
    environ_cb = cb;
+   sram_mode  = getenv("HARNESS_CORE_SRAM") != NULL;
    if (getenv("HARNESS_CORE_INSTANCE") || session)
    {
       struct retro_log_callback log;
@@ -476,6 +480,8 @@ void retro_run(void)
    /* One pixel changes per frame so nothing upstream can treat the
     * frame as a duplicate. */
    frame[harness_runs % (W * H)] ^= 0xffff;
+   if (sram_mode)
+      sram[harness_runs % sizeof(sram)]++;
    harness_runs++;
    frame_number++;
    in_run = 1;
@@ -622,6 +628,15 @@ bool   retro_load_game(const struct retro_game_info *game)
          base--;
       if (!strcmp(base, "fail.bin"))
          return false;
+      /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
+      if (getenv("HARNESS_CORE_HW_RENDER"))
+      {
+         struct retro_hw_render_callback hw;
+         memset(&hw, 0, sizeof(hw));
+         hw.context_type = RETRO_HW_CONTEXT_OPENGL;
+         if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw))
+            return false;
+      }
    }
    harness_core_describe();
    if (entry_log)
@@ -706,14 +721,12 @@ void   retro_cheat_set(unsigned i, bool e, const char *c)
 void  *retro_get_memory_data(unsigned id)
 {
    log_entry(HARNESS_ENTRY_get_memory_data);
-   (void)id;
-   return NULL;
+   return (sram_mode && id == RETRO_MEMORY_SAVE_RAM) ? sram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
    log_entry(HARNESS_ENTRY_get_memory_size);
-   (void)id;
-   return 0;
+   return (sram_mode && id == RETRO_MEMORY_SAVE_RAM) ? sizeof(sram) : 0;
 }
 
 #if defined(__GNUC__)

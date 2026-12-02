@@ -3466,7 +3466,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
       case RETRO_ENVIRONMENT_SET_HW_RENDER | RETRO_ENVIRONMENT_EXPERIMENTAL:
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-         /* closed from the session's poll, not inside the core's call */
+         /* the session closes outside the core's call */
          if (core_session_pending())
          {
             core_session_refuse_hw_render();
@@ -6347,6 +6347,9 @@ void runloop_event_deinit_core(void)
    else
       input_remapping_restore_global_config(true, false);
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   core_session_unload();
+#endif
    core_unload_game();
 
    /* Reset core sensor tracking — the core is going away */
@@ -10739,6 +10742,11 @@ int runloop_iterate(void)
     * the stack, and a list it ends runs no frame past it */
    if (runloop_st->frame_work & RUNLOOP_WORK_RUN_FRAMES)
       command_run_frames_between();
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* before core_run's autosave lock and the menu's own paths */
+   core_session_close_failed();
 #endif
 
    switch ((enum runloop_state_enum)runloop_check_state(
