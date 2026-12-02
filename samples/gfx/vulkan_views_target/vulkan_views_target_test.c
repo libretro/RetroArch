@@ -18,6 +18,7 @@
 #include "gfx/video_defines.h"
 #include "gfx/video_xr.h"
 #include "gfx/common/vulkan_surface_format.h"
+#include <retro_atomic.h>
 
 #define VULKAN_OPENXR_MAX_IMAGES 4
 #define OPENXR_PROJECTION_SLOT VIDEO_XR_MAX_SLOTS
@@ -118,14 +119,35 @@ typedef struct
 } test_context_t;
 
 typedef test_context_t vulkan_context_t;
+/* video_screen_shaders.h's, which would bring video_driver.h in */
+#define VIDEO_SCREEN_SHADERS_SLOTS RETRO_VIDEO_SCREENS_MAX
+typedef struct video_screen_shaders_report
+{
+   retro_atomic_int_t built[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t failed[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t refused[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t released[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t wanted[VIDEO_SCREEN_SHADERS_SLOTS];
+} video_screen_shaders_report_t;
 
 typedef struct
 {
    struct vk_image view_retired[2];
    struct vulkan_filter_chain *chain_retired[RETRO_VIDEO_VIEWS_MAX];
+   int own_retired_gen[VIDEO_SCREEN_SHADERS_SLOTS];
 } test_chain_t;
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;
+
+struct vk_own_pending
+{
+   vulkan_filter_chain_t *chain;
+   int gen;
+   unsigned slot;
+   bool nearest;
+};
+
+#define VK_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
 
 struct vulkan_filter_chain_swapchain_info
 {
@@ -239,6 +261,9 @@ typedef struct
       VkPipeline fill_pipeline;
       bool target;
       unsigned alpha;
+      struct vk_own_pending own_pending[VK_OWN_PENDING];
+      unsigned own_pending_count;
+      struct video_screen_shaders_report *own_report;
    } views;
    struct { struct vk_effect_template effect_tpl[2]; } display;
    struct
@@ -325,6 +350,11 @@ typedef struct
 static unsigned allocations, destructions, warnings, failures;
 static unsigned fail_allocation;
 
+/* The own chains whose last pass writes HDR10 or HDR16 by its format */
+static vulkan_filter_chain_t *writes_hdr10, *writes_hdr16;
+
+static unsigned retargets;
+
 /* The waiting free, and the one that leaves the submissions be */
 static unsigned chains_waited, chains_freed;
 
@@ -409,6 +439,26 @@ static bool vulkan_chain_emits_hdr16(vk_t *vk, vulkan_filter_chain_t *chain)
    (void)vk;
    (void)chain;
    return emits_hdr16;
+}
+
+static bool vulkan_filter_chain_emits_hdr10(vulkan_filter_chain_t *chain)
+{
+   return chain == writes_hdr10;
+}
+
+static bool vulkan_filter_chain_emits_hdr16(vulkan_filter_chain_t *chain)
+{
+   return chain == writes_hdr16;
+}
+
+static bool vulkan_filter_chain_update_swapchain_info(
+      vulkan_filter_chain_t *chain,
+      const struct vulkan_filter_chain_swapchain_info *info)
+{
+   (void)chain;
+   (void)info;
+   retargets++;
+   return true;
 }
 
 /* A view's stock chain, made whenever asked */
@@ -1165,6 +1215,8 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    hdr_pipes_left = -1;
    fail_stock_hdr = false;
    emits_hdr10 = emits_hdr16 = false;
+   writes_hdr10 = writes_hdr16 = NULL;
+   retargets = 0;
    hdr_values_unset();
 }
 
@@ -2699,6 +2751,111 @@ static void test_views_prepare_own_hdr(void)
          && !vk.views.chains.own_stock);
 }
 
+/* A new swapchain turns HDR output on under own chains built in SDR whose
+ * last passes write HDR by their formats: each fails its generation, a
+ * pending one is freed, and their views draw stock, one already built
+ * too. One writing SDR is kept; an old one of an earlier generation
+ * draws no more. */
+static void test_views_own_retarget_hdr(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_screen_shaders_report_t report;
+   struct vulkan_filter_chain_swapchain_info target;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
+   bool stock;
+   unsigned i;
+   unsigned dims                = VIDEO_SCALE_PACK(64, 32);
+   vulkan_filter_chain_t *own   = (vulkan_filter_chain_t*)(uintptr_t)0x0d;
+   vulkan_filter_chain_t *sharp = (vulkan_filter_chain_t*)(uintptr_t)0x0e;
+   vulkan_filter_chain_t *sdr   = (vulkan_filter_chain_t*)(uintptr_t)0x0f;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(&report, 0, sizeof(report));
+   memset(&target, 0, sizeof(target));
+   vk.views.fp16             = true;
+   vk.offscreen_buffer.image = (VkImage)(uintptr_t)1;
+   vk.filter_chain           = XR_FRAME_CHAIN;
+   vk.views.own_report       = &report;
+   info.shader_active        = true;
+   /* Both screens on slot 0's generation 3, Bottom Sharp: Top's chain
+    * built, Bottom's pending, and one for slot 1 */
+   info.views.num_views      = 2;
+   info.views.own            = 0x3;
+   info.views.nearest        = 0x2;
+   info.views.own_gen[0]     = 3;
+   info.views.own_report     = &report;
+   for (i = 0; i < 2; i++)
+   {
+      video_views_placement_t *p = &info.views_layout.placements[i];
+      info.views.views[i].x      = i * 16;
+      info.views.views[i].width  = 16;
+      info.views.views[i].height = 16;
+      info.views.views[i].screen = i;
+      p->view                    = i;
+      p->dst.pos                 = VIDEO_POS_PACK(i * 32, 0);
+      p->dst.dims                = VIDEO_SCALE_PACK(32, 32);
+      vk.views.chains.preset[i]  = XR_FRAME_CHAIN;
+   }
+   info.views_layout.num_placements = 2;
+   info.views_layout.num_areas      = 1;
+   info.views_layout.areas[0].dims  = dims;
+   vk.views.chains.count            = 2;
+   vk.views.chains.own[0]           = own;
+   vk.views.chains.own_gen[0]       = 3;
+   vk.views.chains.drew_own         = 0x1;
+   vk.views.own_pending[0].chain    = sharp;
+   vk.views.own_pending[0].gen      = 3;
+   vk.views.own_pending[0].nearest  = true;
+   vk.views.own_pending[1].chain    = sdr;
+   vk.views.own_pending[1].gen      = 2;
+   vk.views.own_pending[1].slot     = 1;
+   vk.views.own_pending_count       = 2;
+   writes_hdr10                     = own;
+   writes_hdr16                     = sharp;
+
+   /* SDR: retargeted, all kept */
+   vulkan_views_own_retarget(&vk, &target);
+   CHECK(retargets == 3 && !chains_freed
+         && !retro_atomic_load_acquire_int(&report.failed[0]));
+   CHECK(vk.views.own_pending_count == 2 && vk.views.chains.drew_own == 0x1);
+
+   context.flags = VK_CTX_FLAG_HDR_ENABLE;
+   vulkan_views_own_retarget(&vk, &target);
+   CHECK(retro_atomic_load_acquire_int(&report.failed[0]) == 3
+         && !retro_atomic_load_acquire_int(&report.failed[1]));
+   CHECK(chains_freed == 1 && !chains_waited);
+   CHECK(vk.views.own_pending_count == 1
+         && vk.views.own_pending[0].chain == sdr);
+   CHECK(vk.views.chains.own[0] == own && !vk.views.chains.drew_own);
+   vulkan_views_own_take(&vk, &info.views, 0x3);
+   CHECK(vk.views.chains.own_failed == 0x3
+         && vk.views.chains.own[0] == own && !vk.views.chains.own[1]);
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   CHECK(chains[0] && chains[0] != own && chains[1]);
+   CHECK(picks.stocked == 0x3);
+
+   /* Generation 3's chain an old one under generation 4's load */
+   memset(&report, 0, sizeof(report));
+   info.views.own_gen[0]      = 4;
+   vk.views.chains.drew_own   = 0x1;
+   vk.views.own_pending_count = 0;
+   vulkan_views_own_retarget(&vk, &target);
+   CHECK(retro_atomic_load_acquire_int(&report.failed[0]) == 3
+         && !vk.views.chains.drew_own);
+   vulkan_views_own_take(&vk, &info.views, 0x3);
+   CHECK(!vk.views.chains.own_failed);
+   CHECK(vulkan_views_prepare(&vk, &info, true, dims, false, chains, rects,
+         &picks, &stock));
+   CHECK(chains[0] && chains[0] != own && picks.stocked == 0x3);
+   CHECK(picks.wanted == 0x3);
+}
+
 /* The headset's format: the window's without HDR output, its sRGB twin
  * first; with it 8-bit SDR of its own, sRGB first, in a pass of its own
  * format. A new pass retargets the chains, a new format makes the
@@ -3251,6 +3408,7 @@ int main(void)
    test_views_whole_hdr();
    test_views_prepare_pq();
    test_views_prepare_own_hdr();
+   test_views_own_retarget_hdr();
    test_retire_chain();
    test_xr_pick_format();
    test_xr_draw_inset();
@@ -3264,6 +3422,6 @@ int main(void)
    test_xr_draw_image_inset();
    test_xr_draw_image_target();
    test_xr_draw_inset_alpha();
-   printf("%u failed (46 Vulkan target cases)\n", failures);
+   printf("%u failed (47 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }

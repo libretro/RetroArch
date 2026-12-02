@@ -81,6 +81,11 @@ parts.append(function(driver, 'vulkan_views_whole'))
 parts.append(function(shared, 'VV_FN(pick_chains)'))
 parts.append(function(driver, 'vulkan_views_own_drawable'))
 parts.append(function(driver, 'vulkan_views_prepare'))
+for name in ('vulkan_views_own_retire', 'vulkan_views_own_of',
+             'vulkan_views_own_pending_find', 'vulkan_views_own_built',
+             'vulkan_views_own_take', 'vulkan_views_own_writes_hdr',
+             'vulkan_views_own_fail', 'vulkan_views_own_retarget'):
+    parts.append(function(driver, name))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
         '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'
