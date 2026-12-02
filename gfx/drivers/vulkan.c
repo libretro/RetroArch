@@ -16367,7 +16367,8 @@ static void vulkan_xr_draw(vk_t *vk, const video_frame_info_t *video_info,
    unsigned omit = 0;
    vulkan_openxr_t *xr = vk->context->xr;
 
-   /* The headset's image chains are drawn here first */
+   /* Saved and cleared: the window's bits would make the headset's
+    * first final pass an "again" */
    unsigned image_drawn = vk->views.image_drawn;
 
    if (window_drawn)
