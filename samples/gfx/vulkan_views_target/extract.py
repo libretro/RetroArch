@@ -42,7 +42,8 @@ parts = [function(driver, name) for name in
           'vulkan_window_stock',
           'vulkan_window_output_stale', 'vulkan_window_buffers',
           'vulkan_window_kept_wanted', 'vulkan_window_pass_for',
-          'vulkan_window_output')]
+          'vulkan_window_output', 'vulkan_window_acquire',
+          'vulkan_window_present')]
 for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
              'VV_TARGET_RETIRE'):
     match = re.search(r'^#define ' + name + r'(?:\(|\s).*$', driver, re.M)
