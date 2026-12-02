@@ -79,6 +79,7 @@ parts.append(function(driver, 'vulkan_views_direct_ok'))
 parts.append(function(driver, 'vulkan_views_hdr_drawable'))
 parts.append(function(driver, 'vulkan_views_whole'))
 parts.append(function(shared, 'VV_FN(pick_chains)'))
+parts.append(function(driver, 'vulkan_views_own_drawable'))
 parts.append(function(driver, 'vulkan_views_prepare'))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'

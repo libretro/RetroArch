@@ -178,10 +178,11 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
             if (!built)
                picks->wanted |= bit;
             /* Until it is built, what the view drew the frame before:
-             * its old chain, the preset, or stock. A failed one draws
-             * stock. */
-            if (built || (   set->own[i] && (set->drew_own & bit)
-                          && !(set->own_failed & bit)))
+             * its old chain, the preset, or stock. A failed one, or one
+             * its output can't draw, draws stock. */
+            if (     !(set->own_stock & bit)
+                  && (built || (   set->own[i] && (set->drew_own & bit)
+                                && !(set->own_failed & bit))))
             {
                chains[i]         = (VV_CHAIN*)set->own[i];
                set->drew_own    |= bit;
@@ -190,7 +191,8 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
                   picks->nearest |= bit;
                continue;
             }
-            stock =   game_stock || (set->own_failed & bit)
+            stock =   game_stock
+                  || ((set->own_failed | set->own_stock) & bit)
                   || !(set->drew_preset & bit) || !set->preset[i];
          }
       }
