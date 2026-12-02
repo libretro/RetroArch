@@ -1529,9 +1529,16 @@ size_t runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot);
 
 /* Where @content_path's states would be named, as a load resolves
- * it with the current core; changes no state and creates nothing. */
+ * it with core @core; changes no state and creates nothing. The
+ * folder listings a load also makes (an old layout's folder, an
+ * archive member's kept name) are left out. */
 void runloop_savestate_name_for_content(settings_t *settings,
-      const char *content_path, char *s, size_t len);
+      const char *content_path, const char *core, char *s, size_t len);
+
+/* The same for @basename, a content path without its extension as
+ * runloop_path_set_basename() makes it; @s is not @basename. */
+void runloop_savestate_name_for_basename(settings_t *settings,
+      const char *basename, const char *core, char *s, size_t len);
 
 bool runloop_get_replay_path(char *path, size_t len, int slot);
 
@@ -1563,6 +1570,13 @@ void runloop_save_root_set_config(const char *path);
 /* A folder name the save root keeps for itself, in any letter case:
  * no content or core folder right under a root takes one */
 bool runloop_save_dir_name_reserved(const char *name);
+
+/* A save or state folder under @root, joined as the save redirect
+ * does: root[/content dir][/core]. @content_dir_name is not checked
+ * with runloop_save_dir_name_reserved(). */
+size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
+      const char *content_dir_name, const char *core,
+      bool by_content, bool by_core);
 
 #ifdef HAVE_CLOUDSYNC
 /* Cloud sync, which walks only the main config's save and state

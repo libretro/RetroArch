@@ -27,8 +27,6 @@ const size_t settings_layout_sort_states_by_content_off =
  * small for its struct. */
 #include <string.h>
 #include <compat/strl.h>
-#include <encodings/crc32.h>
-#include <file/file_path.h>
 #include "menu/menu_driver.h"
 #include "runloop.h"
 #include "playlist.h"
@@ -66,6 +64,80 @@ int layout_savestate_core_set(void *runloop_blob, size_t runloop_size,
       return 0;
    ((runloop_state_t*)runloop_blob)->system.info.library_name = core;
    return 1;
+}
+
+/* runloop.c's runloop_savestate_name_for_basename(), for a harness
+ * with no state path set from outside and no default state folder: a
+ * configured folder is used, or made, or keeps the names as it is */
+#include <encodings/crc32.h>
+#include <file/file_path.h>
+#include <string/stdstring.h>
+#include "paths.h"
+
+void runloop_savestate_name_for_basename(settings_t *settings,
+      const char *basename, const char *core, char *s, size_t len)
+{
+   size_t _len;
+   char dir[1024];
+   char content_dir_name[256];
+   bool sorted     = false;
+   bool root_made  = false;
+   bool root_none  = false;
+   bool by_content = settings->bools.sort_savestates_by_content_enable;
+   bool by_core    = settings->bools.sort_savestates_enable;
+
+   if (!basename || !*basename)
+   {
+      *s = '\0';
+      return;
+   }
+   dir[0] = '\0';
+   if (!settings->bools.savestates_in_content_dir)
+   {
+      strlcpy(dir, dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED),
+            sizeof(dir));
+      root_made = *dir != '\0';
+      /* Neither there nor makeable: the names stay in it, unsorted */
+      if (root_made && !path_is_directory(dir))
+      {
+         char parent[1024];
+         fill_pathname_parent_dir(parent, dir, sizeof(parent));
+         root_none = !*parent || !path_is_directory(parent);
+      }
+   }
+   if (!*dir)
+      fill_pathname_basedir(dir, basename, sizeof(dir));
+
+   _len = strcspn(basename, "/\\");
+   if (     !root_none
+         && core && *core
+         && (by_core || by_content)
+         && !(   by_content
+              && _len && basename[_len - 1] == ':'
+              && path_basename(basename) == basename + _len + 1))
+   {
+      content_dir_name[0] = '\0';
+      if (     by_content
+            && (  !fill_pathname_parent_dir_name(content_dir_name,
+                     basename, sizeof(content_dir_name))
+               || runloop_save_dir_name_reserved(content_dir_name)))
+         content_dir_name[0] = '\0';
+      if (runloop_save_dir_name_reserved(core) && !*content_dir_name)
+         by_core = false;
+      if (by_content && *content_dir_name)
+         fill_pathname_join_special(dir, dir, content_dir_name,
+               sizeof(dir));
+      if (by_core)
+         fill_pathname_join(dir, dir, core, sizeof(dir));
+      sorted = true;
+   }
+   if (core && *core && (sorted || root_made || path_is_directory(dir)))
+   {
+      fill_pathname_join(s, dir, path_basename(basename), len);
+      strlcat(s, ".state", len);
+   }
+   else
+      fill_pathname(s, basename, ".state", len);
 }
 
 /* runloop.c's runloop_archive_kept_name(): folders that climb and the
