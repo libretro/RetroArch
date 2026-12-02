@@ -2302,7 +2302,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
    unsigned p;
    runloop_state_t *runloop_st            = &runloop_state;
    /* Every slot answers in instance 0: the shadow follows it. The
-    * callbacks handed out are the asking slot's. */
+    * callbacks handed out are the asking slot's; the camera and
+    * location interfaces go to the main slot only. */
    struct retro_core_t *inst              = &runloop_st->current_core;
    core_option_manager_t **core_options   = core_instance_options(inst);
    settings_t         *settings;
@@ -3571,6 +3572,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             (struct retro_camera_callback*)data;
          camera_driver_state_t *camera_st = camera_state_get_ptr();
 
+         /* Frames go to instance 0's callbacks */
+         if (slot != CORE_INSTANCE_MAIN_SLOT)
+            return false;
+
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE.\n");
          cb->start                        = driver_camera_start;
          cb->stop                         = driver_camera_stop;
@@ -3591,6 +3596,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          struct retro_location_callback *cb =
             (struct retro_location_callback*)data;
          location_driver_state_t *loc_st = location_state_get_ptr();
+
+         /* Instance 0 keeps the location callbacks */
+         if (slot != CORE_INSTANCE_MAIN_SLOT)
+            return false;
 
          RARCH_LOG("[Environ] GET_LOCATION_INTERFACE.\n");
          cb->start                       = driver_location_start;

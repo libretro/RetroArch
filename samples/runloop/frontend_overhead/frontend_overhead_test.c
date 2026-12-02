@@ -111,6 +111,7 @@
 #include "../../../frontend/frontend_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../audio/audio_driver.h"
+#include "../../../camera/camera_driver.h"
 #include "../../../input/input_driver.h"
 #include "../../../input/input_registry.h"
 #include "../../../input/input_remapping.h"
@@ -11805,6 +11806,39 @@ static void lane_core_instances(void)
          && retro_get_perf_counter_libretro()[1] == copy_ctr
          && retro_get_perf_counter_libretro()[2] == late_ctr,
          "core instances: the main image's later perf counter is not listed");
+   if (runloop_st->secondary_lib_handle)
+   {
+      void *copy = runloop_st->secondary_lib_handle;
+      bool *main_camera_given;
+      bool *copy_camera_given;
+      bool *main_location_given;
+      bool *copy_location_given;
+      retro_camera_lifetime_status_t main_camera_initialized;
+      retro_location_lifetime_status_t main_location_initialized;
+
+      CHECK(   (main_camera_given = (bool*)dlsym(runloop_st->lib_handle,
+                  "harness_camera_given"))
+            && (copy_camera_given = (bool*)dlsym(copy,
+                  "harness_camera_given"))
+            && *main_camera_given && !*copy_camera_given,
+            "core instances: the copy was given the camera");
+      CHECK(   (main_camera_initialized = (retro_camera_lifetime_status_t)
+                  dlsym(runloop_st->lib_handle, "harness_camera_initialized"))
+            && camera_state_get_ptr()->cb.initialized
+                  == main_camera_initialized,
+            "core instances: the copy took the camera callbacks");
+      CHECK(   (main_location_given = (bool*)dlsym(runloop_st->lib_handle,
+                  "harness_location_given"))
+            && (copy_location_given = (bool*)dlsym(copy,
+                  "harness_location_given"))
+            && *main_location_given && !*copy_location_given,
+            "core instances: the copy was given location");
+      CHECK(   (main_location_initialized = (retro_location_lifetime_status_t)
+                  dlsym(runloop_st->lib_handle, "harness_location_initialized"))
+            && runloop_st->system.location_cb.initialized
+                  == main_location_initialized,
+            "core instances: the copy took the location callbacks");
+   }
    run_loop_frames(10);
    input_keyboard_event(true, RETROK_a, 'a', 0, RETRO_DEVICE_KEYBOARD);
    input_keyboard_event(false, RETROK_a, 0, 0, RETRO_DEVICE_KEYBOARD);
