@@ -654,6 +654,49 @@ typedef struct video_views_picks
    void *image[RETRO_VIDEO_SCREENS_MAX];
 } video_views_picks_t;
 
+/* A chain built from a screen's own file, not yet taken */
+typedef struct video_views_own_pending
+{
+   void *chain;
+   int gen;
+   unsigned slot;
+   bool nearest;
+   bool image;   /* for an image screen: the picture read whole */
+   bool xr;      /* for the headset: read whole, in its format */
+} video_views_own_pending_t;
+
+#define VIDEO_VIEWS_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + RETRO_VIDEO_SCREENS_MAX)
+
+/* Screens' own chains: those built and not yet taken; when each view,
+ * and each image screen, began to want one, 0 not, from want_clock; per
+ * slot the nearest of the oldest want, and whether it is an image
+ * screen's or the headset's, which a load builds for, once want_known.
+ * report: the last map's. */
+typedef struct video_views_own
+{
+   video_views_own_pending_t pending[VIDEO_VIEWS_OWN_PENDING];
+   unsigned pending_count;
+   unsigned want_since[RETRO_VIDEO_VIEWS_MAX];
+   unsigned image_want_since[RETRO_VIDEO_SCREENS_MAX];
+   unsigned want_clock;
+   unsigned want_nearest;
+   unsigned want_image;
+   unsigned want_xr;
+   unsigned want_known;
+   struct video_screen_shaders_report *report;
+} video_views_own_t;
+
+/* A settle's count per slot: the loads still wanted, the oldest want's
+ * since, the lowest generation a chain holds (0 none); and the pending
+ * chains some view waits for */
+typedef struct video_views_own_tally
+{
+   unsigned count[RETRO_VIDEO_SCREENS_MAX];
+   unsigned oldest[RETRO_VIDEO_SCREENS_MAX];
+   int held[RETRO_VIDEO_SCREENS_MAX];
+   unsigned claimed;
+} video_views_own_tally_t;
+
 /* Whether @map has views past @set's count, which pick_chains can't
  * draw: a frame queued before the count shrank, or a dupe laid out
  * from the map before it. Such a frame keeps the last FALLBACK. */
