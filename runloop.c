@@ -5169,6 +5169,19 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          return video_driver_get_display_metadata(cmd, data);
 
       case RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* the session's link; netplay's copy and redirect untouched */
+         if (core_session_pending())
+         {
+            runloop_console_t *rec = &runloop_st->consoles[0];
+            if (data)
+               rec->netpacket = *(const struct retro_netpacket_callback*)data;
+            else
+               memset(&rec->netpacket, 0, sizeof(rec->netpacket));
+            rec->has_netpacket = data != NULL;
+            return true;
+         }
+#endif
 #ifdef HAVE_NETWORKING
          RARCH_LOG("[Environ] SET_NETPACKET_INTERFACE.\n");
          if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_SET_CORE_PACKET_INTERFACE, data))

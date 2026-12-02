@@ -13134,6 +13134,232 @@ static void lane_session_ports(void)
 }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+static void run_session_iterations(unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+}
+
+/* Console k's link globals, in its own image */
+struct lane_link
+{
+   const uint16_t *client_id;
+   const unsigned *recv_count;
+   const uint16_t *recv_from;
+   const unsigned *reentered;
+   const unsigned *recv_bad;
+   const unsigned *recv_big;
+   const size_t *recv_big_len;
+   int *send_to;
+   int *reply;
+   int *poll_in_run;
+   size_t *big_send;
+};
+
+static bool lane_link_find(struct lane_link *l, unsigned k)
+{
+   l->client_id   = (const uint16_t*)lane_session_sym(k, "harness_client_id");
+   l->recv_count  = (const unsigned*)lane_session_sym(k,
+         "harness_recv_count");
+   l->recv_from   = (const uint16_t*)lane_session_sym(k, "harness_recv_from");
+   l->reentered   = (const unsigned*)lane_session_sym(k, "harness_reentered");
+   l->recv_bad    = (const unsigned*)lane_session_sym(k, "harness_recv_bad");
+   l->recv_big    = (const unsigned*)lane_session_sym(k, "harness_recv_big");
+   l->recv_big_len = (const size_t*)lane_session_sym(k,
+         "harness_recv_big_len");
+   l->send_to     = (int*)lane_session_sym(k, "harness_send_to");
+   l->reply       = (int*)lane_session_sym(k, "harness_reply");
+   l->poll_in_run = (int*)lane_session_sym(k, "harness_poll_in_run");
+   l->big_send    = (size_t*)lane_session_sym(k, "harness_big_send");
+   return l->client_id && l->recv_count && l->recv_from && l->reentered
+      && l->recv_bad && l->recv_big && l->recv_big_len
+      && l->send_to && l->reply && l->poll_in_run && l->big_send;
+}
+
+#ifdef HARNESS_INSTANCE_LANE
+/* fmt of the harness core's entry in lib's image */
+static const void *lane_session_entry_fmt(void *lib, int entry)
+{
+   const char *const *fmt = lib ? (const char *const*)dlsym(lib,
+         "harness_core_entry_fmt") : NULL;
+   return fmt ? fmt[entry] : NULL;
+}
+
+/* fmt was logged, each time through want's callbacks */
+static bool lane_session_logged_by(const void *fmt,
+      const struct retro_core_t *want)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   bool seen = false;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; fmt && i < n; i++)
+      if (     retro_atomic_load_acquire_int(&instance_records[i].written)
+            && !strcmp(instance_records[i].body, "log")
+            && instance_records[i].detail == fmt)
+      {
+         if (instance_records[i].given != want)
+            return false;
+         seen = true;
+      }
+   return seen;
+}
+#endif
+#endif
+
+/* The session run, after ports: each console started with its index, a
+ * packet to a console outside any call received at once and the reply
+ * to one inside queued for its next run, never passed by a later packet
+ * from the same sender; broadcast, a poll inside the run, none to the
+ * sender itself, 64 KiB queued and a packet larger than the ring
+ * dropped. Linked from the first packet, not from start(). */
+static void lane_session_link(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session link: no sessions in this build\n");
+#else
+   struct lane_link l[3];
+   unsigned had = failures;
+   unsigned c0;
+   unsigned c1;
+   unsigned c2;
+   unsigned b0;
+   unsigned k;
+#ifdef HARNESS_INSTANCE_LANE
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#endif
+
+   CHECK(core_session_up(), "session link: the consoles are not up");
+   for (k = 0; k < 3; k++)
+      if (!lane_link_find(&l[k], k))
+      {
+         CHECK(0, "session link: a console's link globals not found");
+         return;
+      }
+
+   CHECK(!core_session_linked(), "session link: linked by start() alone");
+   CHECK(*l[0].client_id == 0 && *l[1].client_id == 1
+         && *l[2].client_id == 2, "session link: client ids");
+
+   *l[0].send_to = 2;
+   *l[2].reply   = 1;
+   run_session_iterations(1);
+   CHECK(*l[2].recv_count == 1 && *l[2].recv_from == 0,
+         "session link: console 2 missed console 0's packet that iteration");
+   CHECK(core_session_linked(),
+         "session link: not linked after the first packet");
+   CHECK(*l[0].reentered == 0, "session link: a reply re-entered console 0");
+   run_session_iterations(1);
+   CHECK(*l[0].recv_count == 1 && *l[0].recv_from == 2,
+         "session link: the queued reply was not delivered before console 0"
+         " ran");
+   *l[0].send_to = -1;
+   *l[2].reply   = 0;
+   run_session_iterations(1);
+
+   /* console 1's broadcast: consoles 0 and 2, not 1 */
+   c0 = *l[0].recv_count;
+   c1 = *l[1].recv_count;
+   c2 = *l[2].recv_count;
+   *l[1].send_to = RETRO_NETPACKET_BROADCAST;
+   run_session_iterations(1);
+   *l[1].send_to = -1;
+   CHECK(   *l[0].recv_count == c0 + 1 && *l[0].recv_from == 1
+         && *l[2].recv_count == c2 + 1 && *l[2].recv_from == 1
+         && *l[1].recv_count == c1,
+         "session link: console 1's broadcast did not reach consoles 0 and"
+         " 2 alone");
+
+   /* console 0 polls after its send: the reply in the same iteration */
+   c0 = *l[0].recv_count;
+   *l[0].send_to     = 2;
+   *l[2].reply       = 1;
+   *l[0].poll_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to     = -1;
+   *l[2].reply       = 0;
+   *l[0].poll_in_run = 0;
+   CHECK(*l[0].recv_count == c0 + 1,
+         "session link: console 0's poll did not take the reply in its run");
+
+   /* console 2's reply waits in console 0's ring; its own send to
+    * console 0 later in that iteration must not pass it */
+   c0 = *l[0].recv_count;
+   *l[0].send_to = 2;
+   *l[2].reply   = 1;
+   *l[2].send_to = 0;
+   run_session_iterations(1);
+   *l[0].send_to = -1;
+   *l[2].reply   = 0;
+   *l[2].send_to = -1;
+   CHECK(*l[0].recv_count == c0 + 2 && *l[0].recv_bad == 0,
+         "session link: console 2's send passed its reply queued for"
+         " console 0");
+
+   /* a send to the sender itself goes nowhere */
+   c1 = *l[1].recv_count;
+   *l[1].send_to = 1;
+   run_session_iterations(2);
+   *l[1].send_to = -1;
+   CHECK(*l[1].recv_count == c1,
+         "session link: console 1 received its own packet");
+
+   /* console 2 answers 64 KiB, the most a packet holds, while console 0
+    * is inside: queued, not dropped */
+   b0 = *l[0].recv_big;
+   *l[0].send_to  = 2;
+   *l[2].big_send = 64 * 1024;
+   run_session_iterations(1);
+   *l[0].send_to  = -1;
+   run_session_iterations(1);
+   CHECK(*l[0].recv_big == b0 + 1 && *l[0].recv_big_len == 64 * 1024,
+         "session link: a 64 KiB packet for a console inside a call was"
+         " not delivered");
+
+   /* console 2 answers 80 KiB then its reply while console 0 is inside */
+   c0 = *l[0].recv_count;
+   b0 = *l[0].recv_big;
+   *l[0].send_to  = 2;
+   *l[2].reply    = 1;
+   *l[2].big_send = 80 * 1024;
+   run_session_iterations(1);
+   *l[0].send_to  = -1;
+   *l[2].reply    = 0;
+   run_session_iterations(1);
+   CHECK(   core_session_up() && !*l[2].big_send
+         && *l[0].recv_count == c0 + 1 && *l[0].recv_from == 2
+         && *l[0].recv_big == b0,
+         "session link: a packet larger than the ring was not dropped"
+         " alone");
+   CHECK(   *l[0].recv_bad == 0 && *l[1].recv_bad == 0
+         && *l[2].recv_bad == 0,
+         "session link: a packet out of sequence, or with the wrong sender"
+         " or bytes");
+
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(lane_session_logged_by(lane_session_entry_fmt(
+            runloop_st->consoles[2].lib_handle,
+            HARNESS_ENTRY_netpacket_receive),
+         &runloop_st->consoles[2].core),
+         "session link: console 2's log inside receive was not its own");
+#else
+   printf("[skip] session link: the probe part needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session link: client ids 0-2, a packet received at"
+            " once and its reply queued for console 0's next run and never"
+            " passed, broadcast, a poll in the run, none to the sender, 64 KiB"
+            " queued, 80 KiB dropped alone, every stream in sequence, linked"
+            " from the first packet\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 static bool lane_session_record_zero(const runloop_console_t *rec)
 {
    const unsigned char *p = (const unsigned char*)rec;
@@ -13257,9 +13483,9 @@ static bool lane_session_autosave_after(void)
 #endif
 #endif
 
-/* The end of the session run: consoles 2 and 1 unload and deinit, in
- * that order, before console 0; the session and their records are
- * cleared and their copies deleted. */
+/* The end of the session run: the link stops consoles 2, 1 and 0, then
+ * consoles 2 and 1 unload and deinit, in that order, before console 0;
+ * the session and their records are cleared and their copies deleted. */
 static void lane_session_close(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -13268,28 +13494,43 @@ static void lane_session_close(void)
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    unsigned had                = failures;
 #ifdef HARNESS_INSTANCE_LANE
-   /* slot order 3, 2, 0: unload_game then deinit of each */
-   const void *fmt[6];
-   int at[6];
+   /* the link's stop to consoles 2, 1 and 0, then slot order 3, 2, 0:
+    * unload_game then deinit of each */
+   const void *fmt[9];
+   int at[9];
    unsigned e;
+   bool stopped                = true;
    bool ordered                = true;
+   fmt[0] = lane_session_entry_fmt(runloop_st->consoles[2].lib_handle,
+         HARNESS_ENTRY_netpacket_stop);
+   fmt[1] = lane_session_entry_fmt(runloop_st->consoles[1].lib_handle,
+         HARNESS_ENTRY_netpacket_stop);
+   fmt[2] = lane_session_entry_fmt(runloop_st->lib_handle,
+         HARNESS_ENTRY_netpacket_stop);
    lane_session_entry_fmts(runloop_st->consoles[2].lib_handle,
-         &fmt[0], &fmt[1]);
+         &fmt[3], &fmt[4]);
    lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
-         &fmt[2], &fmt[3]);
-   lane_session_entry_fmts(runloop_st->lib_handle, &fmt[4], &fmt[5]);
+         &fmt[5], &fmt[6]);
+   lane_session_entry_fmts(runloop_st->lib_handle, &fmt[7], &fmt[8]);
 #endif
 
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
 
 #ifdef HARNESS_INSTANCE_LANE
-   for (e = 0; e < 6; e++)
+   for (e = 0; e < 9; e++)
    {
       at[e] = lane_session_entry_at(fmt[e]);
       if (at[e] < 0 || (e && at[e] < at[e - 1]))
-         ordered = false;
+      {
+         if (e < 4)
+            stopped = false;
+         else
+            ordered = false;
+      }
    }
+   CHECK(stopped, "session unload: link stops not highest first, before"
+         " every unload");
    CHECK(ordered, "session unload: not highest first");
 #else
    printf("[skip] session unload: the order part needs DEBUG\n");
@@ -13298,11 +13539,13 @@ static void lane_session_close(void)
          && lane_session_record_zero(&runloop_st->consoles[1])
          && lane_session_record_zero(&runloop_st->consoles[2]),
          "session unload: the session or a console's record was left");
+   CHECK(!core_session_linked(), "session unload: still linked after it");
    CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
          "session unload: a console's copy was left behind");
    if (failures == had)
-      printf("[pass] session unload: consoles 2 and 1 unloaded before"
-            " console 0, records cleared, no copy left\n");
+      printf("[pass] session unload: the link stopped 2, 1, 0, then"
+            " consoles 2 and 1 unloaded before console 0, records cleared,"
+            " no copy left\n");
 #endif
 }
 
@@ -13450,6 +13693,95 @@ static void lane_session_gpu(void)
 #endif
 }
 
+/* The guard run, --session a.bin b.bin a.bin: once up, console 1's run
+ * starts a thread that sends to console 0 and joins it, so only the
+ * thread test catches it (without threads, console 1's send is called
+ * between iterations). The packet is dropped and the session closes
+ * with one message naming the core. */
+static void lane_session_guard(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session guard: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   bool started                = !queue->size
+         && msg_queue_initialize(queue, 8);
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   const unsigned *recv0;
+   retro_netpacket_send_t *send1;
+   unsigned before;
+   unsigned i;
+   char want[256];
+   msg_queue_entry_t entry;
+#ifdef HAVE_THREADS
+   int *thread_send_to1;
+#else
+   static const uint32_t msg[3] = { 1, 0, 0 };
+#endif
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+      run_session_iterations(1);
+   recv0 = (const unsigned*)dlsym(runloop_st->lib_handle,
+         "harness_recv_count");
+   send1 = (retro_netpacket_send_t*)lane_session_sym(1, "harness_send_fn");
+#ifdef HAVE_THREADS
+   thread_send_to1 = (int*)lane_session_sym(1, "harness_thread_send_to");
+   if (!thread_send_to1)
+      send1 = NULL;
+#endif
+   if (!core_session_up() || !recv0 || !send1 || !*send1)
+   {
+      CHECK(0, "session guard: the consoles did not come up linked");
+      return;
+   }
+   before = *recv0;
+   msg_queue_clear(queue);
+
+#ifdef HAVE_THREADS
+   /* console 1 is inside its run: only the thread test drops it */
+   *thread_send_to1 = 0;
+   run_session_iterations(1);
+#else
+   (*send1)(RETRO_NETPACKET_RELIABLE, msg, sizeof(msg), 0);
+#endif
+   CHECK(*recv0 == before,
+         "session guard: console 0 received a packet sent outside console"
+         " 1's own call");
+   run_session_iterations(1);
+   CHECK(core_session_pending() == 0 || *recv0 == before,
+         "session guard: console 0 received the dropped packet later");
+
+   for (i = 1; i < 600 && core_session_pending(); i++)
+      run_session_iterations(1);
+   runahead_wait_tasks();
+   task_queue_check();
+   CHECK(core_session_pending() == 0,
+         "session guard: a send outside console 1's own call left the"
+         " session up");
+   /* the next poll marks it, the iteration after closes */
+   CHECK(i <= 2, "session guard: the close waited past the next iteration");
+   snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_LINK_THREAD),
+         "frontend_overhead_harness");
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1,
+         "session guard: the message naming the core was not shown once");
+   msg_queue_clear(queue);
+   if (started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+   if (failures == had)
+      printf("[pass] session guard: a send outside console 1's own call"
+            " dropped, the session closed after %u iterations with one"
+            " message naming the core\n", i);
+#endif
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -13462,7 +13794,8 @@ int main(int argc, char *argv[])
    /* HARNESS_SESSION=run: --session a.bin b.bin a.bin, the session
     * lanes alone; fail: a.bin b.bin fail.bin, which the core refuses;
     * early: a.bin b.bin, closed while console 1 loads; gpu: a.bin b.bin
-    * from a core that draws with the GPU only */
+    * from a core that draws with the GPU only; guard: a.bin b.bin a.bin,
+    * a link packet sent from another thread */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -13475,6 +13808,8 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "gpu");
    bool        session_run   = session_mode
          && !strcmp(session_env, "run");
+   bool        session_guard = session_mode
+         && !strcmp(session_env, "guard");
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -13491,9 +13826,10 @@ int main(int argc, char *argv[])
 
    if (session_mode)
    {
-      if (!session_run && !session_fail && !session_early && !session_gpu)
+      if (     !session_run && !session_fail && !session_early
+            && !session_gpu && !session_guard)
       {
-         fprintf(stderr, "HARNESS_SESSION: run, fail, early or gpu\n");
+         fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu or guard\n");
          return 1;
       }
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -13702,7 +14038,7 @@ int main(int argc, char *argv[])
       rarch_argv[rarch_argc++] = rom_path[1];
       if (session_fail)
          rarch_argv[rarch_argc++] = rom_path[3];
-      else if (session_run)
+      else if (session_run || session_guard)
          rarch_argv[rarch_argc++] = rom_path[0];
       /* the gpu run's load fails: to the dummy core, not out */
       if (session_gpu)
@@ -13761,9 +14097,12 @@ int main(int argc, char *argv[])
          lane_session_iteration();
          lane_session_start();
          lane_session_ports();
+         lane_session_link();
          /* last: it closes the session */
          lane_session_close();
       }
+      else if (session_guard)
+         lane_session_guard();
    }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);

@@ -15,11 +15,15 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <compat/strl.h>
 #include <retro_atomic.h>
 #include <streams/file_stream.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 
 #include "core_session.h"
 #include "command.h"
@@ -52,6 +56,8 @@ static unsigned core_session_failed_console;
 static enum msg_hash_enums core_session_failed_msg;
 static unsigned core_session_ports_needed;
 static char core_session_core_name[256];
+/* By console, the main thread's calls into it under way, for the link */
+static retro_atomic_int_t core_session_inside_count[RUNLOOP_CONSOLES];
 
 /* For the message: the core's system info is freed before it unloads */
 static void core_session_keep_name(void)
@@ -324,6 +330,283 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
       free(library_path);
    }
 }
+
+/* The link. A packet for a console inside a call waits in its ring,
+ * {from, len, bytes} each, until its next run or poll. */
+#define CORE_SESSION_ALIGN(n) (((n) + 7) & ~(size_t)7)
+
+typedef struct
+{
+   size_t len;
+   unsigned from;
+} core_session_packet_t;
+
+/* an empty ring holds the largest packet, 64 KB */
+#define CORE_SESSION_RING_SIZE \
+   (64 * 1024 + CORE_SESSION_ALIGN(sizeof(core_session_packet_t)))
+
+typedef struct
+{
+   unsigned char *data;
+   size_t used;
+   size_t read;
+   bool draining;
+} core_session_ring_t;
+
+static core_session_ring_t core_session_rings[RUNLOOP_CONSOLES];
+static bool core_session_started[RUNLOOP_CONSOLES];
+static bool core_session_is_linked;
+static bool core_session_drop_logged;
+/* the console whose link call broke the contract, plus one */
+static retro_atomic_int_t core_session_guard;
+#ifdef HAVE_THREADS
+static uintptr_t core_session_main_thread;
+#endif
+
+static void core_session_enter(unsigned k)
+{
+   (void)retro_atomic_fetch_add_int(&core_session_inside_count[k], 1);
+}
+
+static void core_session_leave(unsigned k)
+{
+   (void)retro_atomic_fetch_sub_int(&core_session_inside_count[k], 1);
+}
+
+/* A link call outside its console's own call, or off the main thread,
+ * would run another console's receive there: dropped, and the next
+ * poll closes the session. */
+static bool core_session_link_guard(unsigned from)
+{
+   bool inside = retro_atomic_load_acquire_int(
+         &core_session_inside_count[from]) != 0;
+#ifdef HAVE_THREADS
+   inside = inside
+      && sthread_get_current_thread_id() == core_session_main_thread;
+#endif
+   if (!inside)
+      retro_atomic_store_release_int(&core_session_guard, (int)from + 1);
+   return inside;
+}
+
+static void core_session_queue(unsigned r, unsigned from, const void *buf,
+      size_t len)
+{
+   core_session_ring_t *ring  = &core_session_rings[r];
+   size_t head                = CORE_SESSION_ALIGN(
+         sizeof(core_session_packet_t));
+   size_t left                = ring->data
+      ? CORE_SESSION_RING_SIZE - ring->used : 0;
+   core_session_packet_t *pkt;
+
+   /* len alone first: a huge one would wrap the sum */
+   if (len > left || head + CORE_SESSION_ALIGN(len) > left)
+   {
+      if (!core_session_drop_logged)
+      {
+         core_session_drop_logged = true;
+         RARCH_WARN("[Session] Dropped a link packet of %lu bytes for"
+               " console %u: it did not fit its queue.\n",
+               (unsigned long)len, r + 1);
+      }
+      return;
+   }
+   pkt         = (core_session_packet_t*)(ring->data + ring->used);
+   pkt->len    = len;
+   pkt->from   = from;
+   memcpy(ring->data + ring->used + head, buf, len);
+   ring->used += head + CORE_SESSION_ALIGN(len);
+}
+
+/* What a receive is handed stays put until the drain ends; a packet
+ * queued meanwhile is taken in the same drain, so the ring's size
+ * bounds it. */
+static void core_session_drain(runloop_state_t *runloop_st, unsigned k)
+{
+   core_session_ring_t *ring         = &core_session_rings[k];
+   retro_netpacket_receive_t receive =
+      runloop_st->consoles[k].netpacket.receive;
+   size_t head                       = CORE_SESSION_ALIGN(
+         sizeof(core_session_packet_t));
+
+   if (ring->draining || !core_session_started[k] || !receive)
+      return;
+   ring->draining = true;
+   while (ring->read < ring->used)
+   {
+      const core_session_packet_t *pkt = (const core_session_packet_t*)
+         (ring->data + ring->read);
+      const unsigned char *bytes       = ring->data + ring->read + head;
+      ring->read += head + CORE_SESSION_ALIGN(pkt->len);
+      receive(bytes, pkt->len, (uint16_t)pkt->from);
+   }
+   ring->read     = 0;
+   ring->used     = 0;
+   ring->draining = false;
+}
+
+/* In place on the sender's buffer, or queued while r is inside a call */
+static void core_session_deliver(runloop_state_t *runloop_st, unsigned r,
+      unsigned from, const void *buf, size_t len)
+{
+   retro_netpacket_receive_t receive =
+      runloop_st->consoles[r].netpacket.receive;
+
+   if (!core_session_started[r] || !receive)
+      return;
+   if (retro_atomic_load_acquire_int(&core_session_inside_count[r]))
+      core_session_queue(r, from, buf, len);
+   else
+   {
+      core_session_enter(r);
+      /* reliable packets keep their order: what waits goes first */
+      if (core_session_rings[r].used)
+         core_session_drain(runloop_st, r);
+      receive(buf, len, (uint16_t)from);
+      core_session_leave(r);
+   }
+}
+
+/* FLUSH_HINT does nothing: nothing is held back */
+static void core_session_send_inst(unsigned from, int flags,
+      const void *buf, size_t len, uint16_t to)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned r;
+
+   (void)flags;
+   if (!core_session_link_guard(from))
+      return;
+   /* a flush alone */
+   if (!buf || !len)
+      return;
+   core_session_is_linked = true;
+   if (to == RETRO_NETPACKET_BROADCAST)
+   {
+      for (r = 0; r < core_session_count; r++)
+         if (r != from)
+            core_session_deliver(runloop_st, r, from, buf, len);
+   }
+   /* never back to the sender, as netplay */
+   else if (to != from && to < core_session_count)
+      core_session_deliver(runloop_st, to, from, buf, len);
+}
+
+static void core_session_poll_receive_inst(unsigned console)
+{
+   if (core_session_link_guard(console))
+      core_session_drain(runloop_state_get_ptr(), console);
+}
+
+#define CORE_SESSION_LINK_CONSOLE(k) \
+static void RETRO_CALLCONV core_session_send_console##k(int flags, \
+      const void *buf, size_t len, uint16_t to) \
+{ \
+   core_session_send_inst(k, flags, buf, len, to); \
+} \
+static void RETRO_CALLCONV core_session_poll_receive_console##k(void) \
+{ \
+   core_session_poll_receive_inst(k); \
+}
+CORE_SESSION_LINK_CONSOLE(0)
+CORE_INSTANCE_FOR_CONSOLES(CORE_SESSION_LINK_CONSOLE)
+
+static const retro_netpacket_send_t core_session_send[RUNLOOP_CONSOLES] = {
+   core_session_send_console0,
+   CORE_INSTANCE_CONSOLE_FNS(core_session_send)
+};
+
+static const retro_netpacket_poll_receive_t
+core_session_poll_receive[RUNLOOP_CONSOLES] = {
+   core_session_poll_receive_console0,
+   CORE_INSTANCE_CONSOLE_FNS(core_session_poll_receive)
+};
+
+static void core_session_not_linked(unsigned k)
+{
+   char msg[128];
+   snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SESSION_NOT_LINKED), k + 1);
+   RARCH_WARN("[Session] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
+/* Console 0 hosts, console k joins as client k once console 0 accepts
+ * it. Starting does not link: a core may accept every console. */
+static void core_session_link_start(runloop_state_t *runloop_st)
+{
+   const struct retro_netpacket_callback *host =
+      &runloop_st->consoles[0].netpacket;
+   unsigned k;
+
+   if (!runloop_st->consoles[0].has_netpacket || !host->start)
+      return;
+#ifdef HAVE_THREADS
+   core_session_main_thread = sthread_get_current_thread_id();
+#endif
+   for (k = 0; k < core_session_count; k++)
+      core_session_rings[k].data = (unsigned char*)malloc(
+            CORE_SESSION_RING_SIZE);
+
+   core_session_started[0] = true;
+   core_session_enter(0);
+   host->start(0, core_session_send[0], core_session_poll_receive[0]);
+   core_session_leave(0);
+   for (k = 1; k < core_session_count; k++)
+   {
+      const struct retro_netpacket_callback *client =
+         &runloop_st->consoles[k].netpacket;
+      bool accepted = runloop_st->consoles[k].has_netpacket
+         && client->start;
+      if (accepted && host->connected)
+      {
+         core_session_enter(0);
+         accepted = host->connected((uint16_t)k);
+         core_session_leave(0);
+      }
+      if (!accepted)
+      {
+         core_session_not_linked(k);
+         continue;
+      }
+      core_session_started[k] = true;
+      core_session_enter(k);
+      client->start((uint16_t)k, core_session_send[k],
+            core_session_poll_receive[k]);
+      core_session_leave(k);
+   }
+}
+
+/* Highest first, console 0 last; a stopped console is sent nothing */
+static void core_session_link_stop(runloop_state_t *runloop_st)
+{
+   unsigned k = core_session_count;
+
+   while (k-- > 0)
+   {
+      retro_netpacket_stop_t stop = runloop_st->consoles[k].netpacket.stop;
+      if (!core_session_started[k])
+         continue;
+      core_session_started[k] = false;
+      if (stop)
+      {
+         core_session_enter(k);
+         stop();
+         core_session_leave(k);
+      }
+   }
+   for (k = 0; k < RUNLOOP_CONSOLES; k++)
+   {
+      free(core_session_rings[k].data);
+      memset(&core_session_rings[k], 0, sizeof(core_session_rings[k]));
+   }
+   memset(&runloop_st->consoles[0].netpacket, 0,
+         sizeof(runloop_st->consoles[0].netpacket));
+   runloop_st->consoles[0].has_netpacket = false;
+   core_session_is_linked                = false;
+   core_session_drop_logged              = false;
+   retro_atomic_store_release_int(&core_session_guard, 0);
+}
 #endif
 
 void core_session_game_loaded(void)
@@ -354,7 +637,14 @@ bool core_session_poll(void)
    if (core_session_failed)
       return false;
    if (core_session_is_up)
-      return true;
+   {
+      int guard = retro_atomic_load_acquire_int(&core_session_guard);
+      if (!guard)
+         return true;
+      core_session_keep_name();
+      core_session_fail((unsigned)guard - 1, MSG_SESSION_LINK_THREAD);
+      return false;
+   }
 
    /* up in console order, so a failure finds every console below it up */
    for (k = 1; k < core_session_count; k++)
@@ -376,6 +666,7 @@ bool core_session_poll(void)
    core_session_is_up = true;
    video_driver_session_begin(core_session_count);
    audio_driver_session_begin(core_session_count);
+   core_session_link_start(runloop_st);
    return true;
 #else
    return false;
@@ -386,6 +677,15 @@ bool core_session_up(void)
 {
 #ifdef CORE_SESSION_STARTS
    return core_session_is_up;
+#else
+   return false;
+#endif
+}
+
+bool core_session_linked(void)
+{
+#ifdef CORE_SESSION_STARTS
+   return core_session_is_linked;
 #else
    return false;
 #endif
@@ -420,6 +720,7 @@ void core_session_unload(void)
       core_session_fail(0, MSG_SESSION_HW_RENDER);
    if (core_session_failed && !core_session_closing)
       core_session_show();
+   core_session_link_stop(runloop_st);
    /* a load still in flight lands nowhere; its copy is deleted */
    for (k = 1; k < core_session_count; k++)
       runahead_console_load_cancel(CORE_INSTANCE_CONSOLE_SLOT(k));
@@ -657,11 +958,6 @@ void core_session_options_sync(void)
    }
 }
 
-#ifdef CORE_SESSION_STARTS
-/* By console, the main thread's calls into it under way, for the link */
-static retro_atomic_int_t core_session_inside_count[RUNLOOP_CONSOLES];
-#endif
-
 /* Console 0 first: it is the session's clock, its input read nearest
  * the iteration's start. */
 void core_session_run(void)
@@ -676,7 +972,13 @@ void core_session_run(void)
    for (k = 0; k < core_session_count; k++)
    {
       runloop_console_t *rec = &runloop_st->consoles[k];
-      (void)retro_atomic_fetch_add_int(&core_session_inside_count[k], 1);
+      core_session_enter(k);
+      if (core_session_started[k])
+      {
+         core_session_drain(runloop_st, k);
+         if (rec->netpacket.poll)
+            rec->netpacket.poll();
+      }
       if (k && timed && rec->frame_time.callback)
          rec->frame_time.callback(runloop_st->consoles_frame_time);
       if (k)
@@ -686,7 +988,7 @@ void core_session_run(void)
       }
       else
          runloop_st->current_core.retro_run();
-      (void)retro_atomic_fetch_sub_int(&core_session_inside_count[k], 1);
+      core_session_leave(k);
    }
 #endif
 }

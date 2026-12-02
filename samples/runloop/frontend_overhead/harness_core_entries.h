@@ -37,7 +37,9 @@
    X(audio_set_state) \
    X(disk_get_num_images) \
    X(disk_get_image_index) \
-   X(log_thread)
+   X(log_thread) \
+   X(netpacket_receive) \
+   X(netpacket_stop)
 
 #define HARNESS_ENTRY_ENUM(name) HARNESS_ENTRY_##name,
 enum harness_core_entry

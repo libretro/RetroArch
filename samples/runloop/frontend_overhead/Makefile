@@ -27,7 +27,8 @@ all:
 # to be decided at load. Then the core-instance lane alone, and the
 # session lanes alone: run on --session a.bin b.bin a.bin, fail on
 # a.bin b.bin fail.bin, early on a.bin b.bin closed while loading, gpu
-# on a.bin b.bin from a core that draws with the GPU only.
+# on a.bin b.bin from a core that draws with the GPU only, guard on
+# a.bin b.bin a.bin with a link packet sent from another thread.
 check: all
 	@for load in "" normal early; do \
 	   HARNESS_LOAD_POLL=$$load; \
@@ -46,7 +47,7 @@ check: all
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc
-	@for session in run fail early gpu; do \
+	@for session in run fail early gpu guard; do \
 	   HARNESS_SESSION=$$session \
 	   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
