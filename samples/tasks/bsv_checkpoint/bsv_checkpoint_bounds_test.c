@@ -110,12 +110,8 @@ typedef struct
    struct { unsigned flags; } bsv_movie_state;
 } input_driver_state_t;
 
+/* The copy below never sets it; the test checks that it stays clear. */
 static input_driver_state_t g_input_st;
-static input_driver_state_t *input_state_get_ptr(void) { return &g_input_st; }
-static void bsv_movie_set_end(void)
-{
-   input_state_get_ptr()->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
-}
 
 /* === verbatim copy: input/bsv/bsvmovie.c === */
 /* A checkpoint's scratch buffer @i of at least @need bytes, kept for
@@ -137,6 +133,9 @@ static uint8_t *bsv_movie_scratch(bsv_movie_t *handle, unsigned i,
    return handle->ckpt_scratch[i];
 }
 
+/* Never ends playback itself: on any failure it returns false and
+ * the caller decides.  Playback ends a movie that fails here; a seek
+ * plays on. */
 bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       uint8_t encoding,replay_checkpoint_behavior checkpoint_behavior)
 {
@@ -176,8 +175,7 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          || (encoding == REPLAY_CHECKPOINT2_ENCODING_RAW
          && encoded_size != size))
    {
-      RARCH_ERR("[Replay] Checkpoint sizes do not agree, terminating movie\n");
-      bsv_movie_set_end();
+      RARCH_ERR("[Replay] Checkpoint sizes do not agree\n");
       ret = false;
       goto exit;
    }
@@ -209,16 +207,14 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
             compressed_encoded_size ? compressed_encoded_size : 1);
    if (!handle->cur_save || !compressed_data)
    {
-      RARCH_ERR("[Replay] Out of memory for checkpoint, terminating movie\n");
-      bsv_movie_set_end();
+      RARCH_ERR("[Replay] Out of memory for checkpoint\n");
       ret = false;
       goto exit;
    }
    if (intfstream_read(handle->file, compressed_data,
        compressed_encoded_size) != (int64_t)compressed_encoded_size)
    {
-      RARCH_ERR("[Replay] Truncated checkpoint, terminating movie\n");
-      bsv_movie_set_end();
+      RARCH_ERR("[Replay] Truncated checkpoint\n");
       ret = false;
       goto exit;
    }
@@ -381,7 +377,8 @@ int main(void)
    /* Compressed size larger than the state: refused, nothing read. */
    data = make_checkpoint(16, 16, 256, 256, &len);
    CHECK(!load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "compressed > state");
-   CHECK(g_input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_END, "compressed > state");
+   CHECK(!(g_input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_END),
+         "compressed > state ended the movie; that is the caller's call");
    free(data);
    reset(&h);
 

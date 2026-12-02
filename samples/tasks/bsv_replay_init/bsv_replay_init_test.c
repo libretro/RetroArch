@@ -542,9 +542,9 @@ static void lane_truncated(const char *path)
    CHECK(size > 64, "replay size %lld", (long long)size);
    /* Cut inside the first checkpoint's compressed data: past the
     * header, the compression/encoding bytes and the three size words,
-    * so the reader gets a declared size it cannot fill.  That is the
-    * branch that raised MOVIE_END (bsvmovie.c "Truncated checkpoint,
-    * terminating movie"). */
+    * so the reader gets a declared size it cannot fill (bsvmovie.c
+    * "Truncated checkpoint").  The failed start must not leave
+    * MOVIE_END set. */
    CHECK(size > REPLAY_HEADER_LEN_BYTES + 2 + 12 + 64, "replay too small to cut");
    truncate_file(path, REPLAY_HEADER_LEN_BYTES + 2 + 12 + 16);
 
@@ -655,8 +655,8 @@ static void lane_checkpoint(void)
    ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
          REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
    CHECK(!ret, "short checkpoint loaded");
-   CHECK(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_END,
-         "short checkpoint did not end the movie");
+   CHECK(!(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_END),
+         "the loader ended the movie itself; that is its caller's call");
    CHECK(!h->checkpoint_ready, "short checkpoint marked ready");
    bsv_movie_free(h);
 
@@ -1066,6 +1066,44 @@ static void lane_decode_fail_ends(void)
    lane_done("decode_fail_ends", NULL);
 }
 
+#endif
+
+/* A damaged checkpoint ends playback only when the reader asks: a
+ * seek reads with end_movie false, reports the failure and plays on. */
+static void lane_damage_end_rule(void)
+{
+   static uint8_t buf[4 + 1 + 2 + 1 + 2 + 12 + 10];
+   uint32_t words[3];
+   uint8_t *p;
+   int end_movie;
+
+   reset_counters();
+   for (end_movie = 0; end_movie < 2; end_movie++)
+   {
+      bsv_movie_t *h = (bsv_movie_t*)calloc(1, sizeof(*h));
+      memset(buf, 0, sizeof(buf));
+      p    = buf + 4 + 1 + 2;     /* backref, no keys, no inputs */
+      *p++ = REPLAY_TOKEN_CHECKPOINT2_FRAME;
+      *p++ = REPLAY_CHECKPOINT2_COMPRESSION_NONE;
+      *p++ = REPLAY_CHECKPOINT2_ENCODING_RAW;
+      words[0] = words[1] = words[2] = swap_if_big32(64); /* 10 present */
+      memcpy(p, words, sizeof(words));
+      h->version = 2;
+      h->file    = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(buf));
+      input_st.bsv_movie_state.flags = 0;
+      CHECK(!bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE,
+               end_movie != 0), "cut-short checkpoint read");
+      CHECK(!(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_END)
+            == !end_movie, "end_movie %d: MOVIE_END %s", end_movie,
+            end_movie ? "not raised" : "raised by the loader");
+      bsv_movie_free(h);
+   }
+   input_st.bsv_movie_state.flags = 0;
+   lane_done("damage_end_rule", NULL);
+}
+
+#ifdef HAVE_STATESTREAM
 /* A recorder's handle has cur_save matching its superblock sequence
  * (cur_save_valid).  A decode that fails part way has updated the
  * sequence but not cur_save, so the claim no longer holds. */
@@ -1632,6 +1670,7 @@ int main(int argc, char **argv)
    lane_empty(path);
    lane_stray();
    lane_checkpoint();
+   lane_damage_end_rule();
 #ifdef HAVE_STATESTREAM
    lane_statestream();
    lane_index_gc();
