@@ -4556,6 +4556,17 @@ bool vulkan_output_resize(vulkan_output_t *output, unsigned dims)
    output->present_mode = present_mode;
    output->dims         = VIDEO_SCALE_PACK(extent.width, extent.height);
    output->flags       &= ~VK_OUTPUT_FLAG_RECREATE;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   output->hdr_outcome  = vulkan_hdr_surface_outcome(
+         (ctx->flags & VK_CTX_FLAG_HDR_SUPPORT) != 0,
+         (output->hdr_listed & VULKAN_OUTPUT_LISTS_HDR10) != 0,
+         (output->hdr_listed & VULKAN_OUTPUT_LISTS_SCRGB) != 0,
+           picked.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 1
+         : picked.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
+         ? 2 : 0,
+         output->hdr_mode_wanted);
+   output->flags       |= VK_OUTPUT_FLAG_OUTCOME;
+#endif
    return true;
 }
 

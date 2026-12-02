@@ -12775,6 +12775,9 @@ static void vulkan_window_retire(vk_t *vk, unsigned w, bool keep)
       ctx->destroy(vk->ctx_data, &win->native);
    memset(win, 0, sizeof(*win));
    vk->windows.held.live &= ~(1u << w);
+#ifdef VULKAN_HDR_SWAPCHAIN
+   video_driver_set_hdr_window_outcome(w, 0);
+#endif
 }
 
 /* Window @w's screens back in the main window: closed by the @user
@@ -13822,7 +13825,12 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             && !win->native.surface)
       {
          if (vulkan_output_retire(out))
+         {
             win->flags &= ~(VK_WINDOW_FLAG_OUTPUT | VK_WINDOW_FLAG_DROP);
+#ifdef VULKAN_HDR_SWAPCHAIN
+            video_driver_set_hdr_window_outcome(w, 0);
+#endif
+         }
          continue;
       }
       if (     !(vk->windows.held.live & (1u << w))
@@ -13870,6 +13878,17 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       }
       /* No free image is no failure: its last image stays */
       win->flags |= VK_WINDOW_FLAG_UP;
+#ifdef VULKAN_HDR_SWAPCHAIN
+      /* Told once a swapchain is made; one made by a present is told on
+       * the next frame */
+      if (out->flags & VK_OUTPUT_FLAG_OUTCOME)
+      {
+         out->flags &= ~VK_OUTPUT_FLAG_OUTCOME;
+         video_driver_set_hdr_window_outcome(w, video_hdr_outcome_on(
+               out->hdr_outcome,
+               video_windows_held_ordinal(f, &vk->windows.held, w)));
+      }
+#endif
       if (!state)
       {
          win->layout = video_driver_lend_window_layout(w);

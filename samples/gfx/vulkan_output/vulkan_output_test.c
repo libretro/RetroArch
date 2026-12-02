@@ -35,6 +35,7 @@
 #include <rthreads/rthreads.h>
 
 #include "../../../gfx/common/vulkan_common.h"
+#include "../../../gfx/video_hdr_metadata.h"
 
 bool video_driver_thread_wrapper_active(void) { return false; }
 
@@ -526,7 +527,8 @@ static void reset(void)
    /* The owner's output is SDR */
    ctx.swapchain_format       = VK_FORMAT_B8G8R8A8_UNORM;
    ctx.swapchain_colour_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-   ctx.flags                 &= ~VK_CTX_FLAG_HDR_ENABLE;
+   ctx.flags                 &= ~(VK_CTX_FLAG_HDR_ENABLE
+         | VK_CTX_FLAG_HDR_SUPPORT);
 }
 
 static void hdr10_owner(void)
@@ -1135,6 +1137,68 @@ static void test_owner_hdr_off_again(void)
    all_gone();
 }
 
+/* Each swapchain made records what it made, what was asked and what
+ * each ask makes on its surface, and why, flagged for the caller */
+static void test_output_outcome(void)
+{
+   vulkan_output_t out;
+   reset();
+   hdr10_owner();
+   ctx.flags |= VK_CTX_FLAG_HDR_SUPPORT;
+   list_pair(VK_FORMAT_R16G16B16A16_SFLOAT,
+         VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.flags & VK_OUTPUT_FLAG_OUTCOME);
+   out.flags      &= ~VK_OUTPUT_FLAG_OUTCOME;
+   out.hdr_outcome = 0;
+   CHECK(vulkan_output_resize(&out, VIDEO_SCALE_PACK(1240, 1080)));
+   CHECK(out.flags & VK_OUTPUT_FLAG_OUTCOME);
+   CHECK(out.hdr_outcome & VIDEO_HDR_OUTCOME_SET);
+   CHECK(VIDEO_HDR_OUTCOME_MADE(out.hdr_outcome) == 2);
+   CHECK(VIDEO_HDR_OUTCOME_ASKED(out.hdr_outcome) == 1);
+   CHECK(VIDEO_HDR_OUTCOME_ORDINAL(out.hdr_outcome) == 0);
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 1) == 2
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 1)
+           == VIDEO_HDR_REASON_NOT_AVAILABLE);
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 2) == 2
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 2)
+           == VIDEO_HDR_REASON_NONE);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   /* No HDR pair listed: the display is not in HDR */
+   reset();
+   hdr10_owner();
+   ctx.flags |= VK_CTX_FLAG_HDR_SUPPORT;
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.flags & VK_OUTPUT_FLAG_OUTCOME);
+   CHECK(out.hdr_outcome & VIDEO_HDR_OUTCOME_SET);
+   CHECK(VIDEO_HDR_OUTCOME_MADE(out.hdr_outcome) == 0);
+   CHECK(VIDEO_HDR_OUTCOME_ASKED(out.hdr_outcome) == 1);
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 1) == 0
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 1)
+           == VIDEO_HDR_REASON_DISPLAY_SDR);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
+   /* No HDR colour spaces on the context: not supported */
+   reset();
+   scrgb_owner();
+   ctx.flags &= ~VK_CTX_FLAG_HDR_SUPPORT;
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.hdr_outcome & VIDEO_HDR_OUTCOME_SET);
+   CHECK(VIDEO_HDR_OUTCOME_MADE(out.hdr_outcome) == 0);
+   CHECK(VIDEO_HDR_OUTCOME_ASKED(out.hdr_outcome) == 2);
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 2) == 0
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 2)
+           == VIDEO_HDR_REASON_NOT_SUPPORTED);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+}
+
 /* No image at once is a skipped frame; an image the presentation engine
  * still reads is kept, not waited for */
 static void test_acquire(void)
@@ -1341,6 +1405,7 @@ int main(void)
    test_hdr_metadata_device_entry();
    test_surface_loses_hdr();
    test_owner_hdr_off_again();
+   test_output_outcome();
    test_acquire();
    test_out_of_date();
    test_suboptimal();
