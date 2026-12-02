@@ -27,6 +27,9 @@ RETRO_BEGIN_DECLS
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */
 extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];
+
+/* Copies a change to console 0's options into every console's. */
+void core_session_options_sync(void);
 #endif
 
 RETRO_END_DECLS

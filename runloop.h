@@ -1182,6 +1182,12 @@ void runloop_instance_release(unsigned slot);
 /* Each console's input callbacks, by console. */
 extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
 extern const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES];
+
+/* A console's options, @defs as SET_* command @kind carries them, read
+ * from instance 0's option files. Never written: free it with
+ * core_option_manager_free. */
+core_option_manager_t *runloop_core_options_new(const void *defs,
+      unsigned kind);
 #endif
 
 void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,

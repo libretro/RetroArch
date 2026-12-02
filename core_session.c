@@ -113,16 +113,63 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
       case CORE_SESSION_ENV_BASE(
             RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK):
          return true;
-      /* the body's options are console 0's */
-      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_VARIABLE):
-      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VARIABLES):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE):
+         *(bool*)data = rec->core_options && rec->core_options->updated;
+         return true;
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_VARIABLE):
+      {
+         struct retro_variable *var = (struct retro_variable*)data;
+         size_t opt_idx;
+         if (!var)
+            return true;
+         var->value = NULL;
+         if (!rec->core_options)
+            return true;
+         rec->core_options->updated = false;
+         if (core_option_manager_get_idx(rec->core_options, var->key,
+                  &opt_idx))
+            var->value = core_option_manager_get_val(rec->core_options,
+                  opt_idx);
+         return true;
+      }
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VARIABLE):
-      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION):
+      {
+         const struct retro_variable *var =
+            (const struct retro_variable*)data;
+         size_t opt_idx;
+         size_t val_idx;
+         if (!var)
+            return true;
+         if (     !core_option_manager_get_idx(rec->core_options, var->key,
+                  &opt_idx)
+               || !core_option_manager_get_val_idx(rec->core_options,
+                  opt_idx, var->value, &val_idx))
+            return false;
+         /* not set_val: its display and menu updates are console 0's */
+         if (val_idx != rec->core_options->opts[opt_idx].index)
+         {
+            rec->core_options->opts[opt_idx].index = val_idx;
+            rec->core_options->updated             = true;
+         }
+         return true;
+      }
+      /* read from console 0's option files, never written */
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VARIABLES):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2):
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL):
+         if (rec->core_options)
+            core_option_manager_free(rec->core_options);
+         rec->core_options = runloop_core_options_new(data,
+               CORE_SESSION_ENV_BASE(cmd));
+         /* V2's answer is whether categories are on, as console 0's */
+         if (     CORE_SESSION_ENV_BASE(cmd)
+                  == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
+               || CORE_SESSION_ENV_BASE(cmd)
+                  == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL)
+            return config_get_ptr()->bools.core_option_category_enable;
+         return true;
       /* what a console may not have */
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_HW_RENDER):
       case CORE_SESSION_ENV_BASE(
@@ -163,4 +210,29 @@ const retro_environment_t core_session_environment[RUNLOOP_CONSOLES] = {
    NULL,
    CORE_INSTANCE_CONSOLE_FNS(core_session_environment)
 };
+
+/* Console 0's updated flag stays for console 0 to take. */
+void core_session_options_sync(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   core_option_manager_t *src  = runloop_st->core_options;
+   core_option_manager_t *dst;
+   unsigned k;
+   size_t i;
+   size_t j;
+
+   if (!src || !src->updated)
+      return;
+
+   for (k = 1; k < RUNLOOP_CONSOLES; k++)
+   {
+      if (!(dst = runloop_st->consoles[k].core_options))
+         continue;
+      for (i = 0; i < src->size; i++)
+         if (     core_option_manager_get_idx(dst, src->opts[i].key, &j)
+               && src->opts[i].index < dst->opts[j].vals->size)
+            dst->opts[j].index = src->opts[i].index;
+      dst->updated = true;
+   }
+}
 #endif
