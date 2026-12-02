@@ -594,6 +594,18 @@ HDR_CASES = [
               SECOND_OUTPUT_HDR10],
       'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
       'window_white': 400.0, 'game': False}),
+    # A preset's screen on RA-B: drawn in the window's FP16 image, then
+    # encoded by its own HDR pass at RA-B's paper white.
+    ('hdr-preset-window-own-brightness', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_paper_white_nits='400',
+          video_shader_enable='true'),
+     [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'), 'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: HDR10 swapchain', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
+      'window_white': 400.0}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
