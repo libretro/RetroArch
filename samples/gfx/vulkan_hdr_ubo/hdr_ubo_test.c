@@ -338,9 +338,11 @@ static void test_two_passes_keep_their_values(void)
    setup();
    /* scRGB game pass decoding a PQ preset, then the SDR readback. */
    vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
-         ctx.swapchain_dims, &vk, 3, false);
+         ctx.swapchain_dims, &vk, 3,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, false);
    vulkan_run_hdr_pipeline(3, 4, &backbuffer, readback_image.framebuffer,
-         ctx.swapchain_dims, &vk, 2, false);
+         ctx.swapchain_dims, &vk, 2,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, false);
    if (submit(t, 2, u))
    {
       expect(t, u[0].hdr_mode == 3, "first draw's hdr_mode is 3",
@@ -365,9 +367,11 @@ static void test_menu_nits_only_in_composite(void)
 
    setup();
    vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
-         ctx.swapchain_dims, &vk, 1, false);
+         ctx.swapchain_dims, &vk, 1,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, false);
    vulkan_run_hdr_pipeline(5, 6, &offscreen, backbuffer.framebuffer,
-         ctx.swapchain_dims, &vk, 1, true);
+         ctx.swapchain_dims, &vk, 1,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, true);
    if (submit(t, 2, u))
    {
       expect(t, u[0].paper_white_nits == 203.0f,
@@ -394,9 +398,11 @@ static void test_values_restored(void)
    setup();
    base = vk.hdr.ubo_values;
    vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
-         ctx.swapchain_dims, &vk, 3, false);
+         ctx.swapchain_dims, &vk, 3,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, false);
    vulkan_run_hdr_pipeline(5, 6, &offscreen, backbuffer.framebuffer,
-         ctx.swapchain_dims, &vk, 2, true);
+         ctx.swapchain_dims, &vk, 2,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, true);
    for (i = 0; i < sizeof(base) && a[i] == b[i]; i++) { }
    expect(t, i == sizeof(base),
          "base uniform values unchanged; first changed byte", (double)i);
@@ -415,7 +421,8 @@ static void test_dims_set_render_area(void)
    setup();
    ctx.swapchain_dims = VIDEO_SCALE_PACK(1600, 960);
    vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
-         VIDEO_SCALE_PACK(1240, 1080), &vk, 1, false);
+         VIDEO_SCALE_PACK(1240, 1080), &vk, 1,
+         vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, false);
    expect(t, began_framebuffer == backbuffer.framebuffer,
          "pass begins on the framebuffer given", began_framebuffer);
    expect(t, began_area.extent.width == 1240,
@@ -446,13 +453,51 @@ static void test_failed_allocation_ends_the_pass(void)
       fail_range = (which == 0);
       fail_set   = (which == 1);
       vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
-            ctx.swapchain_dims, &vk, 1, false);
+            ctx.swapchain_dims, &vk, 1,
+            vk.hdr.ubo_values.paper_white_nits, vk.hdr.menu_nits, false);
       expect(t, passes_begun == 1, "the pass begins once", passes_begun);
       expect(t, passes_ended == 1, "the pass ends once", passes_ended);
       expect(t, !pass_open, "no pass left open", pass_open);
       expect(t, began_framebuffer == backbuffer.framebuffer,
             "the pass begins on the framebuffer given", began_framebuffer);
       expect(t, num_draws == 0, "nothing drawn", num_draws);
+   }
+   if (failures == before)
+      printf("[pass] %s\n", t);
+}
+
+/* A screen window's passes take its display's paper white and menu
+ * nits, in the same command buffer as the main window's, which keep
+ * theirs */
+static void test_window_values(void)
+{
+   static const char t[] = "test_window_values";
+   vulkan_hdr_uniform_t u[3];
+   unsigned before = failures;
+
+   setup();
+   vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
+         ctx.swapchain_dims, &vk, 1, 203.0f, 120.0f, false);
+   expect(t, vk.hdr.ubo_values.paper_white_nits == 203.0f,
+         "base paper white unchanged", vk.hdr.ubo_values.paper_white_nits);
+   vulkan_run_hdr_pipeline(5, 6, &offscreen, backbuffer.framebuffer,
+         ctx.swapchain_dims, &vk, 1, 400.0f, 300.0f, true);
+   expect(t, vk.hdr.ubo_values.paper_white_nits == 203.0f,
+         "base paper white unchanged", vk.hdr.ubo_values.paper_white_nits);
+   vulkan_run_hdr_pipeline(1, 2, &offscreen, backbuffer.framebuffer,
+         ctx.swapchain_dims, &vk, 1, 400.0f, 300.0f, false);
+   expect(t, vk.hdr.ubo_values.paper_white_nits == 203.0f,
+         "base paper white unchanged", vk.hdr.ubo_values.paper_white_nits);
+   if (submit(t, 3, u))
+   {
+      expect(t, u[0].paper_white_nits == 203.0f,
+            "main game draw's paper_white_nits is 203", u[0].paper_white_nits);
+      expect(t, u[1].paper_white_nits == 300.0f,
+            "window composite's paper_white_nits is 300 (its menu nits)",
+            u[1].paper_white_nits);
+      expect(t, u[2].paper_white_nits == 400.0f,
+            "window game draw's paper_white_nits is 400",
+            u[2].paper_white_nits);
    }
    if (failures == before)
       printf("[pass] %s\n", t);
@@ -465,5 +510,6 @@ int main(void)
    test_values_restored();
    test_dims_set_render_area();
    test_failed_allocation_ends_the_pass();
+   test_window_values();
    return failures ? 1 : 0;
 }

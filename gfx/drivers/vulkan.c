@@ -11233,7 +11233,7 @@ static void vulkan_hdr_ubo_mode(vulkan_hdr_uniform_t *ubo, unsigned hdr_mode)
    }
 }
 
-static void vulkan_run_hdr_pipeline(VkPipeline pipeline, VkRenderPass render_pass, const struct vk_image* source_image, VkFramebuffer framebuffer, unsigned dims, vk_t* vk, unsigned hdr_mode, bool is_menu_composite)
+static void vulkan_run_hdr_pipeline(VkPipeline pipeline, VkRenderPass render_pass, const struct vk_image* source_image, VkFramebuffer framebuffer, unsigned dims, vk_t* vk, unsigned hdr_mode, float paper_white_nits, float menu_nits, bool is_menu_composite)
 {
    VkRenderPassBeginInfo rp_info;
    VkClearValue clear_color;
@@ -11245,8 +11245,8 @@ static void vulkan_run_hdr_pipeline(VkPipeline pipeline, VkRenderPass render_pas
    vulkan_hdr_ubo_mode(&ubo_values, hdr_mode);
 
    /* Menu/overlay composite: use menu_nits for SDR menu brightness */
-   if (is_menu_composite)
-      ubo_values.paper_white_nits         = vk->hdr.menu_nits;
+   ubo_values.paper_white_nits            = is_menu_composite
+      ? menu_nits : paper_white_nits;
 
    rp_info.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
    rp_info.pNext                    = NULL;
@@ -13648,6 +13648,7 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
          else if (screens)
             vulkan_run_hdr_pipeline(vk->pipelines.hdr_opaque,
                   vk->render_pass, &win->hdr, fb, out->dims, vk, mode,
+                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
                   false);
          if (vk->windows.ui_window == w)
          {
@@ -13663,7 +13664,9 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
             vulkan_run_hdr_pipeline(vk->pipelines.hdr,
                   screens ? vk->keep_render_pass : vk->render_pass,
-                  &vk->windows.ui, fb, out->dims, vk, mode, true);
+                  &vk->windows.ui, fb, out->dims, vk, mode,
+                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
+                  true);
          }
       }
       else
@@ -16176,7 +16179,9 @@ static bool vulkan_frame(void *data, const void *frame,
             vulkan_hdr_log_mode(vk, game_hdr_mode, false);
             vulkan_run_hdr_pipeline(vk->pipelines.hdr_opaque, vk->render_pass,
                   &vk->offscreen_buffer, backbuffer->framebuffer,
-                  vk->context->swapchain_dims, vk, game_hdr_mode, false);
+                  vk->context->swapchain_dims, vk, game_hdr_mode,
+                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
+                  false);
          }
 
          VULKAN_IMAGE_LAYOUT_TRANSITION(vk->cmd, vk->offscreen_buffer.image,
@@ -16383,7 +16388,9 @@ static bool vulkan_frame(void *data, const void *frame,
             vulkan_hdr_log_mode(vk, composite_hdr_mode, true);
             vulkan_run_hdr_pipeline(vk->pipelines.hdr, vk->keep_render_pass,
                   &vk->offscreen_buffer, backbuffer->framebuffer,
-                  vk->context->swapchain_dims, vk, composite_hdr_mode, true);
+                  vk->context->swapchain_dims, vk, composite_hdr_mode,
+                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
+                  true);
          }
       }
 #endif /* VULKAN_HDR_SWAPCHAIN */
@@ -16498,7 +16505,9 @@ static bool vulkan_frame(void *data, const void *frame,
             }
             vulkan_run_hdr_pipeline(vk->pipelines.hdr_to_sdr, vk->readback_render_pass,
                   readback_source, vk->readback_image.framebuffer,
-                  vk->context->swapchain_dims, vk, readback_hdr_mode, false);
+                  vk->context->swapchain_dims, vk, readback_hdr_mode,
+                  vk->hdr.ubo_values.paper_white_nits, vk->hdr.menu_nits,
+                  false);
 
             /* The readback render pass declares its finalLayout as
              * TRANSFER_SRC_OPTIMAL, but with no subpass dependency it
