@@ -1260,7 +1260,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
 SCREEN_OWN_DRIVERS = ('vulkan',)
-SCREEN_IMAGE_SHADER_DRIVERS = ()
+SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan',)
 SCREEN_OWN_FILTER_DRIVERS = ('vulkan',)
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
@@ -1850,7 +1850,8 @@ SCREEN_OWN_NONE_CASES = [
 ]
 SCREEN_UNRUN_CASES = ('screens-shader-unsupported',)
 # On SCREEN_IMAGE_SHADER_DRIVERS, entries as SCREENS_IMAGE_CASES', with
-# 'preset' a path, and 'cmds' as run_case() has them:
+# 'preset' a path, 'cmds' as run_case() has them, and 'window_wait' True
+# to shoot the window again until its colours pass, for at most 20 s:
 SCREEN_IMAGE_SHADER_CASES = [
     # VMU, Same as Game, through the main preset, which is screen_a here;
     # with NO_SHADER, at its own colours.
@@ -1878,6 +1879,19 @@ SCREEN_IMAGE_SHADER_CASES = [
       'settings': {'video_shader_enable': 'true'},
       'files': {CORE_FILE: SCREEN_A_FILE % 1},
       'until': SCREEN_A_BUILT_RE, 'cmds': ('SET_SHADER {screen_b}',)}),
+    # VMU in a window of its own: through the main preset there too, Top
+    # alone in the main window; through its own screen_a beside Top's
+    # main preset
+    ('screens-shader-image-window', 'image',
+     [(800, 480, MAGENTA), (1200, 480, MAGENTA), (100, 480, BLACK)],
+     {'preset': '{screen_a}', 'window': IMAGE_SCREEN_A, 'window_wait': True,
+      'drivers': ('gl', 'vulkan'),
+      'settings': {'video_windows_enable': 'true'}}),
+    ('screens-shader-image-own-window', 'image', SCREENS_TOP_ALONE,
+     {'preset': True, 'window': IMAGE_SCREEN_A, 'window_wait': True,
+      'drivers': ('gl', 'vulkan'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 3}, 'until': SCREEN_A_BUILT_RE}),
 ]
 # On SCREEN_OWN_FILTER_DRIVERS: screen_b sets no filter, so SHARP's
 # Bottom samples it nearest beside Top's main preset, Bilinear Filtering
@@ -2084,10 +2098,10 @@ def pq_row(line, bt2020, raw, memo):
     return out
 
 
-# The picture alone, read raw: the top bytes of its HDR10 codes.
-HDR_IMAGE_PQ = [(x, y, tuple(c >> 2 for c in srgb8_to_pq10(colour)))
-                for x, y, colour in image_points(
-                    SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS, (None,) * 4)]
+# The picture alone, read raw: Same as Game, through a preset that
+# writes HDR10 itself, it keeps its colours there, as Top does.
+HDR_IMAGE_RAW = image_points(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS,
+                             (None,) * 4)
 HDR_YELLOW_PQ = tuple(c >> 2 for c in srgb8_to_pq10(YELLOW))
 # The screens modes in the main window under HDR10 output, entries as
 # HDR_CASES'. A translucent inset or picture blends on SDR values in
@@ -2116,18 +2130,18 @@ HDR_CASES += [
     ('hdr-screens-image-over-half', 'ds', dict(SCREENS_AIM_SETTINGS),
      screens_image_inset(IMAGE_HALF),
      {'opts': {'video_views_test_screens': 'image_over_half'}}),
-    # Under a preset that writes HDR10 the picture is encoded, in one
-    # picture and through the interlaced canvas, and a translucent inset
-    # is drawn solid.
+    # Under a preset that writes HDR10 the picture goes through it, in
+    # one picture and through the interlaced canvas, and a translucent
+    # inset is drawn solid.
     ('hdr-emit-preset-image', 'ds',
      dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
-     HDR_IMAGE_PQ,
+     HDR_IMAGE_RAW,
      {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
       'opts': {'video_views_test_screens': 'image'}, 'game': False}),
     ('hdr-emit-preset-image-interlaced', 'ds',
      dict(SCREENS_AIM_SETTINGS, video_shader_enable='true',
           video_stereo_mode='5'),
-     HDR_IMAGE_PQ,
+     HDR_IMAGE_RAW,
      {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
       'opts': {'video_views_test_screens': 'image'}, 'game': False}),
     ('hdr-emit-preset-over-blank-half', 'ds',
@@ -4395,6 +4409,13 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     if loads is not None and found != loads:
         errors.append('%d lines /%s/, want %d'
                       % (found, SCREEN_A_LOAD_RE.pattern, loads))
+    if image:
+        vuids = {}
+        for line in log_text(case_dir(root, driver, name)).splitlines():
+            m = VALIDATION_ID_RE.search(line)
+            if m and not VALIDATION_INFO_RE.search(line):
+                vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
+        errors += ['validation: %s x%d' % (v, vuids[v]) for v in sorted(vuids)]
     return errors
 
 
@@ -4452,6 +4473,7 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
     blends = extra.pop('blends', ())
     handins = extra.pop('handins', None)
     window = extra.pop('window', None)
+    window_wait = extra.pop('window_wait', False)
     left_out = extra.pop('left_out', None)
     extra.pop('drivers', None)
     extra.pop('hw', None)
@@ -4462,6 +4484,9 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
         extra['env_extra'] = {'TMPDIR': case_dir(root, driver, name, hw)}
     if window:
         extra['window_shots'] = True
+        if window_wait:
+            extra['window_wait'] = (
+                lambda d: not screen_window_errors(d, window))
         if driver in WINDOW_CONTEXTS:
             settings['video_context_driver'] = WINDOW_CONTEXTS[driver]
     if preset:
@@ -4977,7 +5002,8 @@ def driver_jobs(retroarch, root, driver):
     jobs += [lambda c=c: screen_own(c, True)
              for c in (SCREEN_IMAGE_SHADER_CASES
                        if driver in SCREEN_IMAGE_SHADER_DRIVERS else [])
-             if wanted(c[0])]
+             if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
+             and (XVFB and not WINE or 'window' not in c[3])]
     jobs += [lambda c=c, hw=hw: screens_image(c, hw)
              for c in SCREENS_IMAGE_CASES
              if driver in c[3].get('drivers', IMAGES_DRIVERS)
