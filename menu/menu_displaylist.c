@@ -18136,12 +18136,17 @@ static bool menu_displaylist_ctl_internal(
 
                   for (i = -1; i < i_max; i++)
                   {
-                     char val[8];
+                     size_t _len;
+                     char val[32];
 
                      if (i < 0)
-                        strlcpy_lit(val, "Auto", sizeof(val));
+                        _len = strlcpy_lit(val, "Auto", sizeof(val));
                      else
-                        snprintf(val, sizeof(val), "%u", i);
+                        _len = snprintf(val, sizeof(val), "%u", i);
+
+                     runloop_state_slot_append_date(val + _len, sizeof(val) - _len,
+                           runloop_st->name.savestate,
+                           i);
 
                      menu_entries_append(info->list,
                            val,

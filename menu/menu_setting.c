@@ -4810,8 +4810,27 @@ static int setting_uint_action_right_video_openxr_refresh_rate(
 static size_t setting_get_string_representation_state_slot(
       rarch_setting_t *setting, char *s, size_t len)
 {
+   menu_entry_t entry;
+
    if (!setting)
       return 0;
+
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, 0, NULL, true);
+   if (!string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR))
+   {
+      size_t _len = 0;
+      if (*setting->value.target.integer == -1)
+         _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      else
+         _len = snprintf(s, len, "%d", *setting->value.target.integer);
+
+      runloop_state_slot_append_date(s + _len, len - _len,
+            runloop_state_get_ptr()->name.savestate,
+            *setting->value.target.integer);
+      return _len;
+   }
    if (*setting->value.target.integer == -1)
       return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
    return snprintf(s, len, "%d", *setting->value.target.integer);
