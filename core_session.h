@@ -40,6 +40,16 @@ const char *core_session_rom(unsigned console);
 /* Console 0 asked for SET_HW_RENDER: the session closes. */
 void core_session_refuse_hw_render(void);
 
+/* Console 0's game loaded: consoles 1+ start loading side by side. */
+void core_session_game_loaded(void);
+
+/* Each iteration while a session is pending, before anything runs:
+ * brings up the consoles that have landed. True once every console is
+ * up; false while one is loading or once the session is closing. */
+bool core_session_poll(void);
+
+bool core_session_up(void);
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */
 extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];
