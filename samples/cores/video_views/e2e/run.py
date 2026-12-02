@@ -3293,8 +3293,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     none: the statuses alone are checked. window_shots True takes the
     screens' own windows on Xvfb as screen_window_shots() does, before
     the screenshot. cmds, commands, are sent once it has settled, a
-    SHADER_TOGGLE waited on until SHADER_APPLIED_RE logs where the
-    driver logs it, any other given 3 s."""
+    SET_SHADER, and a SHADER_TOGGLE where the driver logs it, waited on
+    until SHADER_APPLIED_RE logs, any other given 3 s."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -3420,7 +3420,9 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         for c in cmds:
             applied = len(SHADER_APPLIED_RE.findall(log_text(d)))
             send(c, port)
-            if c != 'SHADER_TOGGLE' or driver in FAST_TOGGLE_DRIVERS:
+            if not (c.startswith('SET_SHADER ')
+                    or c == 'SHADER_TOGGLE'
+                    and driver not in FAST_TOGGLE_DRIVERS):
                 time.sleep(3)
             elif not wait_matched(p, d, SHADER_APPLIED_RE, applied + 1):
                 unlogged.append('%s never logged /%s/'
