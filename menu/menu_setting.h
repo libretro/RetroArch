@@ -160,6 +160,10 @@ size_t menu_setting_video_display_suffix(
 bool menu_setting_video_hdr_display_open(const char *key);
 const char *menu_setting_video_hdr_display_key(void);
 
+/* In a Video > HDR display row's entry_idx, beside its display's
+ * ordinal: the main window is on that display */
+#define MENU_HDR_DISPLAY_ROW_OWN 0x100
+
 #ifndef ANDROID
 /* Game Screen @screen has a window of its own by its Display setting
  * and the displays listed now. App thread. */

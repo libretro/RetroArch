@@ -1319,6 +1319,174 @@ static void lane_hdr_outcome_text(void)
    hdr_outcome_text_is(0, 1, false, "");
 }
 
+/* Row @idx of Video > HDR's @list, list->size for none */
+static size_t hdr_list_find(const file_list_t *list,
+      enum msg_hash_enums idx)
+{
+   size_t i;
+   for (i = 0; i < list->size; i++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+         list->list[i].actiondata;
+      if (cbs && cbs->enum_idx == idx)
+         break;
+   }
+   return i;
+}
+
+/* Row @idx of @list shows @want, as the menu draws it */
+static void hdr_list_shows(file_list_t *list, enum msg_hash_enums idx,
+      const char *what, const char *want)
+{
+   menu_entry_t entry;
+   size_t i = hdr_list_find(list, idx);
+   CHECK(i < list->size, "%s: no row", what);
+   if (i >= list->size)
+      return;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+   menu_entry_get(&entry, 0, i, list, true);
+   CHECK(string_is_equal(entry.value, want),
+         "%s shows \"%s\", want \"%s\"", what, entry.value, want);
+}
+
+/* Video > HDR, built as the menu builds it */
+static void hdr_list_build(file_list_t *list)
+{
+   memset(list, 0, sizeof(*list));
+   menu_displaylist_build_list(list, config_get_ptr(),
+         DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST, false);
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* A display row shows the output its display got, for the ask its own
+ * page resolves to: the main window's on the display it is on, else
+ * the output of a screen window made there */
+static void lane_hdr_outcome_rows(void)
+{
+   const enum msg_hash_enums row1 = MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS;
+   const enum msg_hash_enums row2 = (enum msg_hash_enums)
+      (MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS + 1);
+   settings_t *settings = config_get_ptr();
+   bool offered         = (video_driver_get_disp_flags()
+         & VIDEO_FLAG_HDR_SUPPORT) != 0;
+   video_window_display_t displays[2];
+   file_list_t list;
+   int slot;
+
+   hdr_lane_begin();
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   settings->uints.video_hdr_mode = 1;
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 0);
+   hdr_list_build(&list);
+
+   video_driver_set_hdr_main_outcome(T(2, 1, 2, 2, NONE));
+   video_driver_set_hdr_window_outcome(1,
+         video_hdr_outcome_on(T(1, 1, 1, 2, NONE), 2));
+   hdr_list_shows(&list, row1, "the main window's display",
+         "scRGB (HDR10 not available)");
+   hdr_list_shows(&list, row2, "screen window 1's display", "HDR10");
+   hdr_list_shows(&list, MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
+         "Mode beside the main window's row", "HDR10");
+
+   /* The main window's output wins the display it shares */
+   video_driver_set_hdr_window_outcome(1,
+         video_hdr_outcome_on(T(1, 1, 1, 2, NONE), 1));
+   hdr_list_shows(&list, row1, "a display both windows are on",
+         "scRGB (HDR10 not available)");
+
+   video_driver_set_hdr_window_outcome(1,
+         video_hdr_outcome_on(T(1, 1, 1, 2, NONE), 0));
+   hdr_list_shows(&list, row2, "a window on no listed display", "");
+
+   video_driver_set_hdr_main_outcome(0);
+   hdr_list_shows(&list, row1, "a main window reporting nothing", "");
+
+   /* The ask is the display's own page's */
+   slot = video_driver_hdr_display_slot(settings, "DP-2", displays, 2,
+         true);
+   CHECK(slot >= 0, "fixture: no HDR slot for DP-2");
+   if (slot >= 0)
+   {
+      settings->uints.video_hdr_display_mode[slot] =
+         VIDEO_HDR_DISPLAY_MODE_OFF;
+      video_driver_set_hdr_window_outcome(1,
+            video_hdr_outcome_on(T(0, 0, 1, 2, NONE), 2));
+      hdr_list_shows(&list, row2, "a display whose page asks Off", "SDR");
+      settings->uints.video_hdr_display_mode[slot] =
+         VIDEO_HDR_DISPLAY_MODE_SCRGB;
+      video_driver_set_hdr_window_outcome(1,
+            video_hdr_outcome_on(T(2, 1, 2, 2, NONE), 2));
+      hdr_list_shows(&list, row2, "a display whose page asks scRGB",
+            "scRGB");
+   }
+
+   file_list_deinitialize(&list);
+   video_driver_set_hdr_window_outcome(1, 0);
+   if (!offered)
+      video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_lane_end();
+}
+#endif
+
+/* With no display row for the main window, Video > HDR's Mode row shows
+ * its output after the setting, where the two differ */
+static void lane_hdr_outcome_mode_row(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool offered         = (video_driver_get_disp_flags()
+         & VIDEO_FLAG_HDR_SUPPORT) != 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   video_window_display_t displays[2];
+#endif
+   file_list_t list;
+
+   hdr_lane_begin();
+   video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
+   settings->uints.video_hdr_mode = 1;
+#ifdef HAVE_VIDEO_WINDOWS
+   hdr_display(&displays[0], 1, "Built-in Screen");
+   hdr_own(displays, 1, 0);
+#endif
+   hdr_list_build(&list);
+   CHECK(hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS)
+         == list.size, "fixture: a display without a slot has a row");
+
+   video_driver_set_hdr_main_outcome(T(2, 1, 2, 2, NONE));
+   hdr_list_shows(&list, MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
+         "Mode with no display row", "HDR10 - scRGB (HDR10 not available)");
+   /* The output the setting names adds nothing */
+   video_driver_set_hdr_main_outcome(T(1, 1, 1, 2, NONE));
+   hdr_list_shows(&list, MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
+         "Mode with HDR10 made", "HDR10");
+   settings->uints.video_hdr_mode = 0;
+   video_driver_set_hdr_main_outcome(T(0, 0, 1, 2, NONE));
+   hdr_list_shows(&list, MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
+         "Mode Off with SDR made", "Off");
+   settings->uints.video_hdr_mode = 1;
+   video_driver_set_hdr_main_outcome(0);
+   hdr_list_shows(&list, MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
+         "Mode with nothing reported", "HDR10");
+   file_list_deinitialize(&list);
+
+#ifdef HAVE_VIDEO_WINDOWS
+   hdr_display(&displays[1], 2, "DP-2");
+   hdr_own(displays, 2, 2);
+   hdr_list_build(&list);
+   video_driver_set_hdr_main_outcome(T(2, 1, 2, 2, NONE));
+   hdr_list_shows(&list, MENU_ENUM_LABEL_VIDEO_HDR_ENABLE,
+         "Mode with no row on the main window",
+         "HDR10 - scRGB (HDR10 not available)");
+   file_list_deinitialize(&list);
+   video_driver_set_hdr_main_outcome(0);
+#endif
+   if (!offered)
+      video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT);
+   hdr_lane_end();
+}
+
 #undef T
 
 static void lane_input_restart_scope(void)
@@ -2098,6 +2266,10 @@ int main(int argc, char *argv[])
    lane_hdr_mode_kept();
    lane_hdr_outcome_cleared();
    lane_hdr_outcome_text();
+#ifdef HAVE_VIDEO_WINDOWS
+   lane_hdr_outcome_rows();
+#endif
+   lane_hdr_outcome_mode_row();
    lane_input_restart_scope();
    lane_font_fallback();
    lane_minimum_audio_latency();

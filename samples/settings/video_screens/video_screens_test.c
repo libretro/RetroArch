@@ -7311,9 +7311,10 @@ static void test_hdr_menu_page(void)
 }
 
 /* A display's row keeps what the list named when Video > HDR was built:
- * its key in alt, its index in entry_idx, and its name. The row is drawn
- * on the video thread under threaded video, where the list is not taken:
- * a newer list is neither shown nor taken there, only by the next build */
+ * its key in alt, its ordinal and own in entry_idx, and its name. The
+ * row is drawn on the video thread under threaded video, where the list
+ * is not taken: a newer list is neither shown nor taken there, only by
+ * the next build */
 static void test_hdr_menu_row_record(void)
 {
    static video_window_display_t displays[2];
@@ -7329,11 +7330,11 @@ static void test_hdr_menu_row_record(void)
    row = window_menu_index(shown, "video_hdr_display2_settings");
    CHECK(row < shown->size && shown->list[row].alt
          && string_is_equal(shown->list[row].alt, "Screen-2")
-         && shown->list[row].entry_idx == 1);
+         && shown->list[row].entry_idx == 2);
    row = window_menu_index(shown, "video_hdr_display1_settings");
    CHECK(row < shown->size && shown->list[row].alt
          && string_is_equal(shown->list[row].alt, "Built-in Screen")
-         && shown->list[row].entry_idx == 0);
+         && shown->list[row].entry_idx == (1 | MENU_HDR_DISPLAY_ROW_OWN));
 
    window_test_named(&newer[0], 1, true, "Screen-3", "LG",
          VIDEO_SCALE_PACK(2560, 1440));

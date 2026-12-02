@@ -2166,6 +2166,110 @@ static size_t menu_action_setting_disp_set_label_video_screen_settings(
 }
 #endif
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* A Video > HDR display row: the HDR output its display got, the main
+ * window's on its own display, else the lowest screen window's made
+ * there; from the row's record, never the display list */
+static size_t menu_action_setting_disp_set_label_video_hdr_display(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   video_hdr_values_t values;
+   unsigned window;
+   unsigned word    = 0;
+   bool held        = false;
+   size_t row       = list->list[i].entry_idx;
+   unsigned ordinal = (unsigned)(row & (MENU_HDR_DISPLAY_ROW_OWN - 1));
+   *w               = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   if (row & MENU_HDR_DISPLAY_ROW_OWN)
+   {
+      word = video_driver_hdr_main_outcome();
+      held = video_driver_hdr_main_held();
+   }
+   else if (ordinal)
+   {
+      for (window = 1; window < RETRO_VIDEO_VIEWS_MAX; window++)
+      {
+         unsigned made = video_driver_hdr_window_outcome(window);
+         if (VIDEO_HDR_OUTCOME_ORDINAL(made) == ordinal)
+         {
+            word = made;
+            break;
+         }
+      }
+   }
+   video_driver_hdr_resolve(config_get_ptr(), list->list[i].alt, &values);
+   return menu_setting_video_hdr_outcome(word, values.mode, held, s, len);
+}
+#endif
+
+/* Video > HDR's Mode, then the main window's output where no display
+ * row shows it and it is not what the setting names */
+static size_t menu_action_setting_disp_set_label_video_hdr_mode(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   char value[128];
+   char outcome[128];
+   video_hdr_values_t values;
+   enum msg_hash_enums named;
+#ifdef HAVE_VIDEO_WINDOWS
+   size_t j;
+#endif
+   settings_t *settings = config_get_ptr();
+   unsigned word        = video_driver_hdr_main_outcome();
+   size_t _len          = menu_action_setting_disp_set_label(list, w, type,
+         i, label, s, len, path, s2, len2);
+   if (!word)
+      return _len;
+#ifdef HAVE_VIDEO_WINDOWS
+   for (j = 0; j < list->size; j++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+         list->list[j].actiondata;
+      if (     cbs
+            && cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST
+            && (list->list[j].entry_idx & MENU_HDR_DISPLAY_ROW_OWN))
+         return _len;
+   }
+   video_driver_hdr_resolve(settings,
+         settings->arrays.video_hdr_main_display, &values);
+#else
+   video_driver_hdr_resolve(settings, NULL, &values);
+#endif
+   menu_setting_video_hdr_outcome(word, values.mode,
+         video_driver_hdr_main_held(), outcome, sizeof(outcome));
+   switch (settings->uints.video_hdr_mode)
+   {
+      case 1:
+         named = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10;
+         break;
+      case 2:
+         named = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB;
+         break;
+      default:
+         named = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_SDR;
+         break;
+   }
+   if (string_is_equal(outcome, msg_hash_to_str(named)))
+      return _len;
+   strlcpy(value, s, sizeof(value));
+   return snprintf(s, len,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_AFTER),
+         value, outcome);
+}
+
 static size_t menu_action_setting_disp_set_label_setting_bool(file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
@@ -2834,6 +2938,10 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
             BIND_ACTION_GET_VALUE(cbs, menu_action_setting_disp_reboot);
 #endif
             return 0;
+         case MENU_ENUM_LABEL_VIDEO_HDR_ENABLE:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_video_hdr_mode);
+            return 0;
          case MENU_ENUM_LABEL_RESTART_RETROARCH:
          case MENU_ENUM_LABEL_QUIT_RETROARCH:
          case MENU_ENUM_LABEL_SWITCH_GPU_PROFILE:
@@ -2858,6 +2966,15 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
    {
       BIND_ACTION_GET_VALUE(cbs,
             menu_action_setting_disp_set_label_video_screen_settings);
+      return 0;
+   }
+#endif
+#ifdef HAVE_VIDEO_WINDOWS
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_video_hdr_display);
       return 0;
    }
 #endif

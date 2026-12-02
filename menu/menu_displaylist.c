@@ -9433,8 +9433,8 @@ static unsigned menu_displaylist_video_screen_window_rows(
 #ifdef HAVE_VIDEO_WINDOWS
 /* A row for each listed display, opening its HDR page; a lone display
  * only once it has a slot. A row keeps its display's key in alt, its
- * index in entry_idx and its name in path: rows are drawn where the
- * list is not read. */
+ * ordinal and own in entry_idx and its name in path: rows are drawn
+ * where the list is not read. */
 static unsigned menu_displaylist_video_hdr_display_rows(
       file_list_t *list, settings_t *settings)
 {
@@ -9460,7 +9460,8 @@ static unsigned menu_displaylist_video_hdr_display_rows(
          menu_setting_video_display_suffix(displays, count, key,
                name + _len, sizeof(name) - _len);
       if (menu_entries_append(list, name, setting->name, row,
-               MENU_SETTING_ACTION, 0, i, NULL))
+               MENU_SETTING_ACTION, 0, displays[i].ordinal
+               | (displays[i].own ? MENU_HDR_DISPLAY_ROW_OWN : 0), NULL))
       {
          file_list_set_alt_at_offset(list, list->size - 1, key);
          rows++;
