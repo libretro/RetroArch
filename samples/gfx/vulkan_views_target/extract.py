@@ -61,6 +61,7 @@ parts.append(function(driver, 'vulkan_views_vp'))
 parts.append(function(driver, 'vulkan_views_sci'))
 parts.append(function(driver, 'vulkan_xr_inset'))
 parts.append(function(driver, 'vulkan_views_target_use'))
+parts.append(function(driver, 'vulkan_xr_image_passes'))
 parts.append(function(driver, 'vulkan_xr_draw_screen'))
 parts.append(function(driver, 'vulkan_xr_slot_ensure'))
 parts.append(function(driver, 'vulkan_xr_copy_ui'))
@@ -90,7 +91,9 @@ for name in ('vulkan_views_own_retire', 'vulkan_views_own_of',
              'vulkan_views_image_built', 'vulkan_views_image_retire',
              'vulkan_views_own_built',
              'vulkan_views_own_take', 'vulkan_views_own_writes_hdr',
-             'vulkan_views_own_fail', 'vulkan_views_own_retarget'):
+             'vulkan_views_own_fail', 'vulkan_views_own_retarget',
+             'vulkan_xr_own_ready', 'vulkan_xr_image_ready',
+             'vulkan_xr_own_take', 'vulkan_xr_placed', 'vulkan_xr_chained'):
     parts.append(function(driver, name))
 # The test's stock_rect_hdr_frag stands in for the shader the maker holds
 blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'

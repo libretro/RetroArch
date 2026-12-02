@@ -95,6 +95,8 @@ struct vk_texture
    VkImage image;
    VkImageView view;
    unsigned dims;
+   VkImageLayout layout;
+   VkFormat format;
 };
 
 struct vk_draw_quad
@@ -146,6 +148,7 @@ struct vk_own_pending
    unsigned slot;
    bool nearest;
    bool image;
+   bool xr;
 };
 
 #define VK_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + VIDEO_SCREEN_SHADERS_SLOTS)
@@ -267,6 +270,7 @@ typedef struct
       unsigned own_pending_count;
       struct video_screen_shaders_report *own_report;
       unsigned image_stock;
+      unsigned image_drawn;
    } views;
    struct { struct vk_effect_template effect_tpl[2]; } display;
    struct
@@ -313,6 +317,10 @@ typedef struct
       bool proj_shown;
       unsigned stock_insets;
       unsigned nearest;
+      video_views_chains_t own;
+      unsigned placed;
+      unsigned images_placed;
+      unsigned chained;
    } xr;
    struct
    {
@@ -360,6 +368,21 @@ static unsigned retargets;
 
 /* The waiting free, and the one that leaves the submissions be */
 static unsigned chains_waited, chains_freed;
+
+struct vulkan_filter_chain_texture
+{
+   VkImage image;
+   VkImageView view;
+   VkImageLayout layout;
+   unsigned dims;
+   unsigned padded_dims;
+   unsigned origin;
+   VkFormat format;
+};
+
+/* The last chain given an input, and its image */
+static vulkan_filter_chain_t *input_chain;
+static VkImage input_image;
 
 /* The blend each pipeline made was made with, and whether its blend
  * constants are dynamic, by its number */
@@ -652,6 +675,14 @@ static void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *chain,
    (void)chain;
    (void)cmd;
    frames_ended++;
+}
+
+static void vulkan_filter_chain_set_input_texture(
+      vulkan_filter_chain_t *chain,
+      const struct vulkan_filter_chain_texture *tex)
+{
+   input_chain = chain;
+   input_image = tex->image;
 }
 
 static void test_begin_render_pass(VkCommandBuffer cmd,
@@ -1053,12 +1084,16 @@ static unsigned pictures_targeted;
 static VkPipeline picture_stock[2];
 static unsigned picture_alpha;
 
+/* The last picture's screen and chain */
+static unsigned picture_screen;
+static vulkan_filter_chain_t *picture_chain;
+
 static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
       uintptr_t image_tex, const video_views_rect_t *dst,
       const video_views_rect_t *cut, bool nearest, vulkan_filter_chain_t *fc)
 {
-   (void)screen;
-   (void)fc;
+   picture_screen = screen;
+   picture_chain  = fc;
    /* It binds the stock pipeline. */
    vk->tracker.pipeline = (VkPipeline)(uintptr_t)1;
    if (vk->views.target)
@@ -1193,6 +1228,10 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    memset(&last_fill, 0, sizeof(last_fill));
    pictures      = 0;
    last_picture  = 0;
+   picture_screen = 0;
+   picture_chain  = NULL;
+   input_chain    = NULL;
+   input_image    = VK_NULL_HANDLE;
    picture_whole = true;
    pictures_targeted = 0;
    memset(picture_stock, 0, sizeof(picture_stock));
@@ -1260,17 +1299,17 @@ static void test_own_moved(void)
    memset(&made, 0, sizeof(made));
    vulkan_views_chain_target(&vk, &made, false);
    made.num_indices = 3;
-   CHECK(!vulkan_views_own_moved(&vk, &made));
+   CHECK(!vulkan_views_own_moved(&vk, &made, false));
    made.vp.width    = 123.0f;
-   CHECK(!vulkan_views_own_moved(&vk, &made));
+   CHECK(!vulkan_views_own_moved(&vk, &made, false));
    context.flags   |= VK_CTX_FLAG_HDR_ENABLE;
-   CHECK(vulkan_views_own_moved(&vk, &made));
+   CHECK(vulkan_views_own_moved(&vk, &made, false));
    context.flags   &= ~VK_CTX_FLAG_HDR_ENABLE;
    vk.render_pass   = (VkRenderPass)(uintptr_t)0x30;
-   CHECK(vulkan_views_own_moved(&vk, &made));
+   CHECK(vulkan_views_own_moved(&vk, &made, false));
    vk.render_pass   = (VkRenderPass)(uintptr_t)0x10;
    context.num_swapchain_images = 4;
-   CHECK(vulkan_views_own_moved(&vk, &made));
+   CHECK(vulkan_views_own_moved(&vk, &made, false));
 }
 
 static void test_retirement_saturation(void)
@@ -3431,6 +3470,120 @@ static void test_views_imaged(void)
          && rects[3].pos == VIDEO_POS_PACK(48, 16));
 }
 
+/* An image screen's slot or inset with a chain of the headset's draws
+ * its picture through it, read whole and sized for its rect, ending a
+ * frame each time; without one, the stock quad. An own screen draws
+ * stock until its chain is ready. */
+static void test_xr_draw_image_chain(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_texture tex;
+   unsigned dims                  = VIDEO_SCALE_PACK(64, 32);
+   vulkan_filter_chain_t *chain_a = (vulkan_filter_chain_t*)(uintptr_t)5;
+   memset(&tex, 0, sizeof(tex));
+   tex.image = (VkImage)(uintptr_t)9;
+   tex.dims  = VIDEO_SCALE_PACK(8, 8);
+
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 3);
+   planned.slots[0].dims      = 0;
+   planned.slots[1].dims      = 0;
+   planned.slots[2].image     = true;
+   planned.slots[2].image_tex = (uintptr_t)&tex;
+   vk.xr.own.image[2]         = chain_a;
+   vk.xr.chained              = 1u << 2;
+   vk.views.image_drawn       = 1u << 2;
+   xr_draw(&vk, dims);
+   CHECK(pictures == 1 && picture_chain == chain_a && picture_screen == 2);
+   CHECK(offscreen_passes == 1 && input_chain == chain_a
+         && input_image == tex.image);
+   CHECK(last_picture_rect.dims == dims && frames_ended == 1);
+   CHECK(vk.views.image_drawn == 1u << 2);
+
+   init(&vk, &context, &chain);
+   xr_plan(dims, 1);
+   xr_plan_inset(-1);
+   planned.insets[0].screen    = 2;
+   planned.insets[0].image     = true;
+   planned.insets[0].image_tex = (uintptr_t)&tex;
+   vk.xr.own.image[2]          = chain_a;
+   vk.xr.chained               = 1u << 2;
+   xr_draw(&vk, dims);
+   CHECK(pictures == 1 && picture_chain == chain_a && picture_screen == 2);
+   CHECK(offscreen_passes == 2 && input_chain == chain_a);
+   CHECK(last_pass_w == 64 && frames_ended == 2);
+   CHECK(last_picture_rect.pos == VIDEO_POS_PACK(48, 24));
+
+   init(&vk, &context, &chain);
+   xr_plan(dims, 1);
+   xr_plan_inset(-1);
+   planned.insets[0].screen    = 2;
+   planned.insets[0].image     = true;
+   planned.insets[0].image_tex = (uintptr_t)&tex;
+   vk.xr.own.image[2]          = chain_a;
+   xr_draw(&vk, dims);
+   CHECK(pictures == 1 && picture_chain == NULL && offscreen_passes == 1);
+}
+
+/* The headset's views and image screens its plan places take the chains
+ * built for the headset, drawn once built and not failed */
+static void test_xr_own_take(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   video_screen_shaders_report_t report;
+   vulkan_filter_chain_t *window = (vulkan_filter_chain_t*)(uintptr_t)5;
+   vulkan_filter_chain_t *own    = (vulkan_filter_chain_t*)(uintptr_t)6;
+   vulkan_filter_chain_t *image  = (vulkan_filter_chain_t*)(uintptr_t)7;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   memset(&report, 0, sizeof(report));
+   info.shader_active          = true;
+   info.views.num_views        = 1;
+   info.views.num_screens      = 2;
+   info.views.views[0].screen  = 0;
+   info.views.own              = (1u << 0) | (1u << 1);
+   info.views.image            = 1u << 1;
+   info.views.own_slot         = 1u << 4;
+   info.views.own_gen[0]       = 3;
+   info.views.own_gen[1]       = 2;
+   info.views.own_report       = &report;
+   vk.views.chains.count       = 1;
+   vk.views.own_pending[0].chain = window;
+   vk.views.own_pending[0].gen   = 3;
+   vk.views.own_pending[1].chain = own;
+   vk.views.own_pending[1].gen   = 3;
+   vk.views.own_pending[1].xr    = true;
+   vk.views.own_pending[2].chain = image;
+   vk.views.own_pending[2].gen   = 2;
+   vk.views.own_pending[2].slot  = 1;
+   vk.views.own_pending[2].xr    = true;
+   vk.views.own_pending_count    = 3;
+   planned.num_insets            = 0;
+   xr_plan(VIDEO_SCALE_PACK(64, 32), 2);
+   planned.slots[0].view[0] = 0;
+   planned.slots[1].image   = true;
+   vk.xr.set                = planned;
+
+   vulkan_xr_placed(&vk);
+   CHECK(vk.xr.placed == 1u && vk.xr.images_placed == 1u << 1);
+   CHECK(vulkan_xr_chained(&vk, &info) == 0);
+   vulkan_xr_own_take(&vk, &info.views);
+   CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);
+   CHECK(vk.views.own_pending_count == 1
+         && vk.views.own_pending[0].chain == window);
+   CHECK(vulkan_xr_chained(&vk, &info) == ((1u << 0) | (1u << 1)));
+   retro_atomic_store_release_int(&report.failed[0], 3);
+   CHECK(vulkan_xr_chained(&vk, &info) == 1u << 1);
+   info.shader_active = false;
+   CHECK(vulkan_xr_chained(&vk, &info) == 0);
+}
+
 /* A window that kept its image wants again what its last pick wanted:
  * only for screens it holds that still want an image chain */
 static void test_windows_images_wanted(void)
@@ -3509,6 +3662,8 @@ int main(void)
    test_xr_draw_inset_alpha();
    test_views_imaged();
    test_windows_images_wanted();
-   printf("%u failed (49 Vulkan target cases)\n", failures);
+   test_xr_draw_image_chain();
+   test_xr_own_take();
+   printf("%u failed (51 Vulkan target cases)\n", failures);
    return failures ? 1 : 0;
 }
