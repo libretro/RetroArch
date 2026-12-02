@@ -574,9 +574,11 @@ typedef struct video_views_chains
    uint8_t image_slot[RETRO_VIDEO_SCREENS_MAX];
    unsigned count;
    unsigned stock_nearest;  /* stock[i] samples nearest */
-   unsigned own_nearest;    /* own[i]'s passes that set no filter sample nearest */
+   /* own[i]'s passes that set no filter sample nearest */
+   unsigned own_nearest;
    unsigned image_nearest;  /* image[s]'s, built from a file, likewise */
-   unsigned own_failed;     /* own[i]'s build for the map's slot and generation failed */
+   /* own[i]'s build for the map's slot and generation failed */
+   unsigned own_failed;
    unsigned drew_own;       /* views that drew own[i] last frame */
    unsigned drew_preset;    /* views last picked to draw preset[i] */
    bool stock_failed;
@@ -587,10 +589,13 @@ typedef struct video_views_chains
 typedef struct video_views_picks
 {
    unsigned stocked;   /* views given stock[i] */
-   unsigned nearest;   /* views drawn stock or own whose screen samples nearest */
-   unsigned wanted;    /* views whose own chain the driver still has to build */
-   unsigned images_wanted;                    /* image screens likewise */
-   void *image[RETRO_VIDEO_SCREENS_MAX];      /* each image screen's chain; NULL: the stock quad */
+   unsigned nearest;   /* stock or own views whose screen samples nearest */
+   /* Views whose own chain is not built for the map's slot, generation
+    * and filter, failed ones included */
+   unsigned wanted;
+   unsigned images_wanted;   /* placed image screens likewise */
+   /* Each image screen's chain; NULL: the stock quad */
+   void *image[RETRO_VIDEO_SCREENS_MAX];
 } video_views_picks_t;
 
 /* Whether @map has views past @set's count, which pick_chains can't

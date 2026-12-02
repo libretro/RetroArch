@@ -200,10 +200,13 @@ typedef struct video_views_target
 typedef struct video_views_picks
 {
    unsigned stocked;   /* views given stock[i] */
-   unsigned nearest;   /* views drawn stock or own whose screen samples nearest */
-   unsigned wanted;    /* views whose own chain the driver still has to build */
-   unsigned images_wanted;                    /* image screens likewise */
-   void *image[RETRO_VIDEO_SCREENS_MAX];      /* each image screen's chain; NULL: the stock quad */
+   unsigned nearest;   /* stock or own views whose screen samples nearest */
+   /* Views whose own chain is not built for the map's slot, generation
+    * and filter, failed ones included */
+   unsigned wanted;
+   unsigned images_wanted;   /* placed image screens likewise */
+   /* Each image screen's chain; NULL: the stock quad */
+   void *image[RETRO_VIDEO_SCREENS_MAX];
 } video_views_picks_t;
 
 typedef struct vulkan_filter_chain vulkan_filter_chain_t;

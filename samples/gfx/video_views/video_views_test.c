@@ -2772,10 +2772,11 @@ static void test_pick_chains_preset_failed(void)
 
    /* Views gone from the map are not counted */
    set.drew_preset = 0xf8;
+   set.drew_own    = 0xf8;
    map.unshaded    = 0x7;
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
             rects, &picks));
-   CHECK(!set.drew_preset);
+   CHECK(!set.drew_preset && !set.drew_own);
 }
 
 /* A stereo screen's two views take its choice. */
@@ -3185,6 +3186,14 @@ static void test_pick_chains_images(void)
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
             rects, &picks));
    CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   /* Not placed: not wanted */
+   map.left_out = 0x6;
+   t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && !picks.images_wanted);
+   map.left_out = 0x2;
+   t_side_layout(&map, VIDEO_STEREO_MODE_2D, &l);
    set.image_slot[2] = 3;
    set.image_gen[2]  = 7;
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,

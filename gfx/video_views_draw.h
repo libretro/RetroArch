@@ -95,6 +95,9 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
       video_views_rect_t *rects, video_views_picks_t *picks)
 {
    unsigned i;
+#ifdef VV_PER_SCREEN
+   unsigned placed = 0;
+#endif
 
    picks->stocked       = 0;
    picks->nearest       = 0;
@@ -135,6 +138,12 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
       }
 #endif
    }
+#ifdef VV_PER_SCREEN
+   for (i = 0; i < layout->num_placements; i++)
+      if (layout->placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+         placed |= 1u << layout->placements[i].view;
+   picks->images_wanted &= placed;
+#endif
    for (i = 0; i < map->num_views; i++)
    {
       unsigned bit = 1u << i;
