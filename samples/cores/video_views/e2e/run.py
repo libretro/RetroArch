@@ -1492,18 +1492,18 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B]}),
-    # Both on screen_b, Top Sharp and Bottom Smooth, Bottom hidden every
-    # other 10 frames for 6 s, then Video Shaders toggled 9 times in a
-    # burst: chains retired and loads let go throughout, none failed. At
-    # the end, off, each drawn without its file in its Filter.
+    # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
+    # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
+    # times in a burst: chains replaced and retired and loads let go
+    # throughout, none failed. At the end, off, each drawn without its
+    # file in its Filter.
     ('screens-shader-own-churn', 'hide_churn', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
-                           'video_screen1_filter = "sharp"\n'
                            'video_screen2_shader = "{screen_b}"\n'
-                           'video_screen2_filter = "smooth"\n'},
+                           'video_screen2_filter = "sharp"\n'},
       'until': SCREEN_GAP_SETTLED_RE, 'toggle': 9, 'burst': True,
-      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'blended': [SCREEN_TOP_EDGE], 'hard': [SCREEN_BOTTOM_EDGE],
       'logged': 0}),
     # Bottom Sharp in its own window beside Top's Smooth: the window asks
     # for the second chain, and is shot once it draws it
