@@ -29,9 +29,11 @@
 
 #include <stdint.h>
 
+#include <boolean.h>
 #include <retro_inline.h>
 
 #include "../include/vulkan/vulkan_core.h"
+#include "../video_hdr_metadata.h"
 
 /* Index into formats[] of the format to use, or -1 when the surface lists
  * no 8-bit UNORM format. */
@@ -82,6 +84,24 @@ static INLINE unsigned vulkan_hdr_surface_serves(unsigned made,
       if (vulkan_hdr_surface_mode(asked, hdr10, scrgb) == made)
          serves |= 1u << asked;
    return serves;
+}
+
+/* The video_hdr_outcome_table() word of the swapchain made in mode @made
+ * for @asked on a surface that lists HDR10 (@hdr10) and scRGB (@scrgb)
+ * as it does; @supported false where the context has no HDR colour
+ * spaces */
+static INLINE unsigned vulkan_hdr_surface_outcome(bool supported,
+      int hdr10, int scrgb, unsigned made, unsigned asked)
+{
+   unsigned why = VIDEO_HDR_REASON_NONE;
+   if (!supported)
+      why = VIDEO_HDR_REASON_NOT_SUPPORTED;
+   else if (!hdr10 && !scrgb)
+      why = VIDEO_HDR_REASON_DISPLAY_SDR;
+   return video_hdr_outcome_table(made, asked,
+         supported ? vulkan_hdr_surface_mode(1, hdr10, scrgb) : 0,
+         supported ? vulkan_hdr_surface_mode(2, hdr10, scrgb) : 0,
+         why);
 }
 
 #endif

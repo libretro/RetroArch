@@ -74,6 +74,56 @@ static void expect_serves(const char *name,
       printf("[ok]   %s\n", name);
 }
 
+static void expect_outcome(const char *name, unsigned w, unsigned ask,
+      unsigned mode, unsigned reason)
+{
+   unsigned got_mode   = VIDEO_HDR_OUTCOME_MODE(w, ask);
+   unsigned got_reason = VIDEO_HDR_OUTCOME_REASON(w, ask);
+   if (got_mode != mode || got_reason != reason)
+   {
+      printf("[FAIL] %s: ask %u makes %u for reason %u, expected %u for %u\n",
+            name, ask, got_mode, got_reason, mode, reason);
+      failures++;
+   }
+   else
+      printf("[ok]   %s\n", name);
+}
+
+/* The outcome word, each ask against the pairs the surface lists */
+static void test_surface_outcome(void)
+{
+   unsigned w = vulkan_hdr_surface_outcome(true, 0, 1, 2, 1);
+   expect_outcome("scrgb only, hdr10 asked", w, 1, 2,
+         VIDEO_HDR_REASON_NOT_AVAILABLE);
+   expect_outcome("scrgb only, scrgb asked", w, 2, 2,
+         VIDEO_HDR_REASON_NONE);
+   expect_outcome("scrgb only, off asked",   w, 0, 0,
+         VIDEO_HDR_REASON_NONE);
+   if (     VIDEO_HDR_OUTCOME_MADE(w)  != 2
+         || VIDEO_HDR_OUTCOME_ASKED(w) != 1)
+   {
+      printf("[FAIL] scrgb only: made %u asked %u, expected 2 and 1\n",
+            VIDEO_HDR_OUTCOME_MADE(w), VIDEO_HDR_OUTCOME_ASKED(w));
+      failures++;
+   }
+
+   w = vulkan_hdr_surface_outcome(true, 0, 0, 0, 1);
+   expect_outcome("no hdr pair, hdr10 asked", w, 1, 0,
+         VIDEO_HDR_REASON_DISPLAY_SDR);
+   expect_outcome("no hdr pair, scrgb asked", w, 2, 0,
+         VIDEO_HDR_REASON_DISPLAY_SDR);
+
+   w = vulkan_hdr_surface_outcome(false, 1, 1, 0, 2);
+   expect_outcome("no colour space, scrgb asked", w, 2, 0,
+         VIDEO_HDR_REASON_NOT_SUPPORTED);
+   expect_outcome("no colour space, hdr10 asked", w, 1, 0,
+         VIDEO_HDR_REASON_NOT_SUPPORTED);
+
+   w = vulkan_hdr_surface_outcome(true, 1, 1, 1, 1);
+   expect_outcome("both, hdr10 asked", w, 1, 1, VIDEO_HDR_REASON_NONE);
+   expect_outcome("both, scrgb asked", w, 2, 2, VIDEO_HDR_REASON_NONE);
+}
+
 int main(void)
 {
    /* RGBA listed first, as the NVIDIA Wayland WSI does. */
@@ -140,6 +190,8 @@ int main(void)
    expect_serves("both, sdr made",          0, 1, 1, 0x1);
    expect_serves("neither, sdr made",       0, 0, 0, 0x7);
    expect_serves("neither, hdr10 made",     1, 0, 0, 0x0);
+
+   test_surface_outcome();
 
    if (failures)
    {

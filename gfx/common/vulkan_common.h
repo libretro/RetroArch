@@ -600,6 +600,8 @@ typedef struct gfx_ctx_vulkan_data
    uint8_t hdr_fallback_warned;
    /* vulkan_hdr_surface_serves() of the swapchain; 0 for none known. */
    uint8_t hdr_serves;
+   /* vulkan_hdr_surface_outcome() of the swapchain */
+   unsigned hdr_outcome;
 #endif
 } gfx_ctx_vulkan_data_t;
 
