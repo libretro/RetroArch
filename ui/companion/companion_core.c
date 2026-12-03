@@ -53,6 +53,11 @@
 #include "../../config.h"
 #endif
 
+#ifdef HAVE_X11
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#endif
+
 #include "../../configuration.h"
 #include "../../content.h"
 #include "../../core_info.h"
@@ -4613,6 +4618,89 @@ bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core)
       && (settings->bools.video_fullscreen
          || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags)
             & VIDEO_FLAG_FORCE_FULLSCREEN));
+}
+
+bool companion_core_cycle_return_focus_on_close(companion_core_t *core,
+      enum companion_cycle_window window)
+{
+   settings_t *settings = config_get_ptr();
+   return core && settings && settings->bools.desktop_menu_toggle_cycle
+      && window >= COMPANION_CYCLE_CORE_OPTIONS
+      && window <= COMPANION_CYCLE_SHADERS;
+}
+
+void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   if (!video_st || !video_st->window)
+   {
+      RARCH_WARN("[Companion] Cannot return focus: no video window.\n");
+      return;
+   }
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   if (video_st->display_type == RARCH_DISPLAY_WIN32)
+   {
+      HWND foreground = GetForegroundWindow();
+      HWND video      = (HWND)video_st->window;
+      if (foreground != (HWND)main_window && foreground != (HWND)dialog_window
+            && foreground != video)
+         return;
+      if (!SetForegroundWindow(video) && GetForegroundWindow() != video)
+         RARCH_WARN("[Companion] Could not return focus to the video window.\n");
+      return;
+   }
+#endif
+#ifdef HAVE_X11
+   if (video_st->display_type == RARCH_DISPLAY_X11)
+   {
+      Display *display = XOpenDisplay(NULL);
+      if (display)
+      {
+         Atom actual, active = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
+         int format;
+         unsigned long count, remaining;
+         unsigned char *data = NULL;
+         Window foreground = None;
+         int result = XGetWindowProperty(display, DefaultRootWindow(display),
+               active, 0, 1, False, XA_WINDOW, &actual, &format, &count,
+               &remaining, &data);
+         if (result == Success && actual == XA_WINDOW && format == 32 && count == 1)
+            foreground = *(Window*)data;
+         if (data)
+            XFree(data);
+         if (foreground == (Window)main_window
+               || foreground == (Window)dialog_window
+               || foreground == (Window)video_st->window)
+         {
+            XEvent event;
+            Status sent;
+            memset(&event, 0, sizeof(event));
+            event.xclient.type         = ClientMessage;
+            event.xclient.window       = (Window)video_st->window;
+            event.xclient.message_type = active;
+            event.xclient.format       = 32;
+            event.xclient.data.l[0]    = 1;
+            event.xclient.data.l[1]    = CurrentTime;
+            event.xclient.data.l[2]    = (long)foreground;
+            sent = XSendEvent(display, DefaultRootWindow(display), False,
+                  SubstructureRedirectMask | SubstructureNotifyMask, &event);
+            XCloseDisplay(display);
+            if (!sent)
+               RARCH_WARN("[Companion] Could not request video window focus.\n");
+            return;
+         }
+         XCloseDisplay(display);
+         if (result != Success || actual != XA_WINDOW || format != 32 || count != 1)
+            RARCH_WARN("[Companion] Cannot determine the active X11 window for focus handoff.\n");
+         return;
+      }
+      RARCH_WARN("[Companion] Cannot open the X11 display for focus handoff.\n");
+      return;
+   }
+#endif
+   (void)main_window;
+   (void)dialog_window;
+   RARCH_WARN("[Companion] Video focus handoff is not supported by this display driver.\n");
 }
 
 bool companion_core_video_started_fullscreen(companion_core_t *core)
