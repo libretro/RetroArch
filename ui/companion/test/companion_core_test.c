@@ -62,6 +62,7 @@
 #include "../../../runloop.h"
 #include "../../../core_option_manager.h"
 #include "../../../gfx/gfx_thumbnail_results.h"
+#include "../../../gfx/video_driver.h"
 #include "../../../gfx/video_shader_parse.h"
 #include "../../../paths.h"
 #include "../companion_core.h"
@@ -1846,16 +1847,36 @@ static void test_settings_table(void)
 static void test_window_cycle(void)
 {
    companion_core_t *c = make_core();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   int saved_flags = retro_atomic_load_relaxed_int(&video_st->flags);
+   bool saved_cycle = test_settings.bools.desktop_menu_toggle_cycle;
+   bool saved_fullscreen = test_settings.bools.video_fullscreen;
+   retro_atomic_store_release_int(&video_st->flags, 0);
+   test_settings.bools.desktop_menu_toggle_cycle = true;
+   test_settings.bools.video_fullscreen = true;
    CHECK(companion_core_cycle_current(c) == COMPANION_CYCLE_INACTIVE,
          "cycle starts inactive");
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "cycle opens main");
+   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "main is not an options close");
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CORE_OPTIONS, "cycle opens core options");
+   CHECK(companion_core_cycle_lower_main_on_options_close(c), "fullscreen options close lowers main");
+   test_settings.bools.video_fullscreen = false;
+   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "windowed options close keeps main");
+   retro_atomic_store_release_int(&video_st->flags, VIDEO_FLAG_FORCE_FULLSCREEN);
+   CHECK(companion_core_cycle_lower_main_on_options_close(c), "forced fullscreen options close lowers main");
+   test_settings.bools.desktop_menu_toggle_cycle = false;
+   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "disabled cycle keeps main");
+   test_settings.bools.desktop_menu_toggle_cycle = true;
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CONTROLS, "cycle opens controls");
+   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "controls close keeps main");
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_SHADERS, "cycle opens shaders");
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "cycle returns to main");
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CORE_OPTIONS, "cycle repeats");
    companion_core_cycle_reset(c);
    CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "reset starts at main");
+   test_settings.bools.desktop_menu_toggle_cycle = saved_cycle;
+   test_settings.bools.video_fullscreen = saved_fullscreen;
+   retro_atomic_store_release_int(&video_st->flags, saved_flags);
    companion_core_free(c);
 }
 

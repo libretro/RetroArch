@@ -6394,7 +6394,9 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
          companion_core_cycle_reset(ui_companion_qt_core());
    }
 
-   if ((event->type() == QEvent::Close || event->type() == QEvent::Hide)
+   /* Escape hides a QDialog without a Close event; an ignored Close
+    * should not reset the cycle before the dialog actually hides. */
+   if (event->type() == QEvent::Hide
          && !m_windowCycleClosing
          && (obj == m_coreOptionsDialog || obj == m_controlsDialog
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
@@ -6402,6 +6404,9 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 #endif
             ))
    {
+      if (obj == m_coreOptionsDialog
+            && companion_core_cycle_lower_main_on_options_close(ui_companion_qt_core()))
+         lower();
       companion_core_cycle_reset(ui_companion_qt_core());
    }
 

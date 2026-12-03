@@ -4603,6 +4603,18 @@ enum companion_cycle_window companion_core_cycle_next(companion_core_t *core)
    return core->cycle_window;
 }
 
+bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core)
+{
+   settings_t *settings           = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   return core && settings && video_st
+      && settings->bools.desktop_menu_toggle_cycle
+      && core->cycle_window == COMPANION_CYCLE_CORE_OPTIONS
+      && (settings->bools.video_fullscreen
+         || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags)
+            & VIDEO_FLAG_FORCE_FULLSCREEN));
+}
+
 bool companion_core_video_started_fullscreen(companion_core_t *core)
 {
    video_driver_state_t *video_st = video_state_get_ptr();

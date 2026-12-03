@@ -180,6 +180,32 @@ def main():
                             or trace.index(old) >= trace.index(new)
                             or "activate main" in trace[trace.index(old):trace.index(new)]):
                         raise AssertionError("Main window activated during dialog handoff: " + repr(trace))
+
+                for close in ("Escape", "Alt+F4"):
+                    # A window manager may raise the desktop independently
+                    # of the active dialog; keep the dialog on top.
+                    subprocess.check_call(["xdotool", "windowraise", main_window])
+                    subprocess.check_call(["xdotool", "windowraise", options])
+                    wait_for("desktop raised", lambda: above(main_window, video))
+                    if close == "Escape":
+                        subprocess.check_call(["xdotool", "key", "Escape"])
+                    else:
+                        subprocess.check_call(["xdotool", "key", "alt+F4"])
+                    wait_for("Core Options closed", lambda: hidden("Core Options"))
+                    wait_for("desktop behind video after close", lambda: above(video, main_window))
+                    time.sleep(0.5)
+                    if not above(video, main_window) or not fullscreen(video):
+                        raise AssertionError("Closing Core Options exposed the desktop or left fullscreen")
+                    if close == "Escape":
+                        subprocess.check_call(["xdotool", "windowactivate", "--sync", main_window])
+                        press()
+                        wait_for("desktop focus after reset", lambda: focused("RetroArch"))
+                        time.sleep(0.3)
+                        if not hidden("Core Options"):
+                            raise AssertionError("Manual close did not reset the cycle")
+                        press()
+                        options = wait_for("Core Options after reset", lambda: find_window("^Core Options$"))
+                        wait_for("Core Options focus after reset", lambda: focused("Core Options"))
             except Exception:
                 output.flush()
                 print(log.read_text()[-6000:], file=sys.stderr)
