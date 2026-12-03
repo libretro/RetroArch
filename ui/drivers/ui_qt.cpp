@@ -5398,16 +5398,9 @@ void MainWindow::onCoreUpdaterListPublished()
          int row = (int)i;
          if (!core_updater_list_get_index(coreList, i, &entry) || !entry)
             continue;
-         if (entry->licenses_list)
-         {
-            size_t j;
-            for (j = 0; j < entry->licenses_list->size; j++)
-            {
-               if (!license.isEmpty())
-                  license += QStringLiteral(", ");
-               license += QString::fromUtf8(entry->licenses_list->elems[j].data);
-            }
-         }
+         if (entry->licenses)
+            license = QString::fromUtf8(entry->licenses)
+                  .replace(QChar('|'), QString(", "));
          if (entry->date.year)
             date = QStringLiteral("%1-%2-%3").arg(entry->date.year, 4, 10, QChar('0'))
                   .arg(entry->date.month, 2, 10, QChar('0'))

@@ -1638,16 +1638,21 @@ static int action_bind_sublabel_core_updater_entry(
    /* Search for specified core */
    if (   core_list
        && core_updater_list_get_filename(core_list, path, &entry)
-       && entry->licenses_list)
+       && entry->licenses)
    {
-      unsigned i;
-      /* Add license text */
-      for (i = 0; i < entry->licenses_list->size; i++)
+      /* Add license text, the info file's '|' shown as ", " */
+      const char *l = entry->licenses;
+      for (; *l && _len + 2 < len; l++)
       {
-         _len += strlcpy(s + _len, entry->licenses_list->elems[i].data, len - _len);
-         if ((i + 1) < entry->licenses_list->size)
-            _len += strlcpy_lit(s + _len, ", ", len - _len);
+         if (*l == '|')
+         {
+            s[_len++] = ',';
+            s[_len++] = ' ';
+         }
+         else
+            s[_len++] = *l;
       }
+      s[_len] = '\0';
    }
    else /* No license found - set to N/A */
       strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), len - _len);

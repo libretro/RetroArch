@@ -103,10 +103,6 @@ static core_info_t *core_info_cache_next_slot(core_info_cache_list_t *list);
 #endif
 
 static core_info_state_t core_info_st = {
-#ifdef HAVE_COMPRESSION
-   NULL,
-#endif
-   NULL,
    NULL,
    NULL
 };
@@ -2410,25 +2406,12 @@ static bool core_info_does_support_file(
    return string_list_find_elem(core->supported_extensions_list, ext + 1);
 }
 
-/* qsort_r() is not in standard C, sadly. */
-
-static int core_info_qsort_cmp(const void *a_, const void *b_)
+/* Orders the supported and unsupported halves of a partitioned
+ * list by display name; entries without one go first. */
+static int core_info_qsort_cmp_display_name(const void *a_, const void *b_)
 {
-   core_info_state_t *p_coreinfo = &core_info_st;
-   const core_info_t          *a = (const core_info_t*)a_;
-   const core_info_t          *b = (const core_info_t*)b_;
-   int support_a                 = core_info_does_support_file(a,
-         p_coreinfo->tmp_path);
-   int support_b                 = core_info_does_support_file(b,
-         p_coreinfo->tmp_path);
-#ifdef HAVE_COMPRESSION
-   if (!support_a)
-      support_a = core_info_does_support_any_file(a, p_coreinfo->tmp_list);
-   if (!support_b)
-      support_b = core_info_does_support_any_file(b, p_coreinfo->tmp_list);
-#endif
-   if (support_a != support_b)
-      return support_b - support_a;
+   const core_info_t *a = (const core_info_t*)a_;
+   const core_info_t *b = (const core_info_t*)b_;
    if (!a->display_name)
       return b->display_name ? -1 : 0;
    if (!b->display_name)
@@ -2700,12 +2683,12 @@ core_info_t *core_info_get(core_info_list_t *list, size_t i)
 void core_info_list_get_supported_cores(core_info_list_t *core_info_list,
       const char *path, const core_info_t **infos, size_t *num_infos)
 {
-   size_t i;
+   size_t i, count;
    size_t supported              = 0;
 #ifdef HAVE_COMPRESSION
    struct string_list *list      = NULL;
 #endif
-   core_info_state_t *p_coreinfo = &core_info_st;
+   core_info_t *cores;
    char dir_path[PATH_MAX_LENGTH];
 
    if (!core_info_list)
@@ -2719,32 +2702,31 @@ void core_info_list_get_supported_cores(core_info_list_t *core_info_list,
       path = dir_path;
    }
 
-   p_coreinfo->tmp_path          = path;
-
 #ifdef HAVE_COMPRESSION
    if (path_is_compressed_file(path))
       list                       = file_archive_get_file_list(path, NULL);
-   p_coreinfo->tmp_list          = list;
 #endif
 
-   /* Let supported core come first in list so we can return
-    * a pointer to them. */
-   qsort(core_info_list->list, core_info_list->count,
-         sizeof(core_info_t), core_info_qsort_cmp);
-
-   for (i = 0; i < core_info_list->count; i++, supported++)
+   /* Supported cores move to the front so a pointer to the list
+    * returns them; each core is tested once, archive members
+    * included, and each half is then ordered by display name. */
+   cores = core_info_list->list;
+   count = core_info_list->count;
+   for (i = 0; i < count; i++)
    {
-      const core_info_t *core = &core_info_list->list[i];
-
-      if (core_info_does_support_file(core, path))
-         continue;
-
+      if (     !core_info_does_support_file(&cores[i], path)
 #ifdef HAVE_COMPRESSION
-      if (core_info_does_support_any_file(core, list))
-         continue;
+            && !core_info_does_support_any_file(&cores[i], list)
 #endif
-
-      break;
+         )
+         continue;
+      if (i != supported)
+      {
+         core_info_t tmp   = cores[supported];
+         cores[supported]  = cores[i];
+         cores[i]          = tmp;
+      }
+      supported++;
    }
 
 #ifdef HAVE_COMPRESSION
@@ -2752,7 +2734,14 @@ void core_info_list_get_supported_cores(core_info_list_t *core_info_list,
       string_list_free(list);
 #endif
 
-   *infos     = core_info_list->list;
+   if (supported > 1)
+      qsort(cores, supported, sizeof(core_info_t),
+            core_info_qsort_cmp_display_name);
+   if (count - supported > 1)
+      qsort(cores + supported, count - supported, sizeof(core_info_t),
+            core_info_qsort_cmp_display_name);
+
+   *infos     = cores;
    *num_infos = supported;
 }
 
@@ -2894,10 +2883,11 @@ core_updater_info_t *core_info_get_core_updater_info(
       return NULL;
    }
 
-   info->is_experimental     = false;
-   info->display_name        = NULL;
-   info->description         = NULL;
-   info->licenses            = NULL;
+   info->is_experimental      = false;
+   info->display_name         = NULL;
+   info->description          = NULL;
+   info->licenses             = NULL;
+   info->supported_extensions = NULL;
 
    /* Fetch required parameters */
 
@@ -2913,6 +2903,10 @@ core_updater_info_t *core_info_get_core_updater_info(
 
    /* > licenses */
    info->licenses = config_take_string(conf, "license");
+
+   /* > supported_extensions */
+   info->supported_extensions = config_take_string(conf,
+         "supported_extensions");
 
    /* Clean up */
    config_file_free(conf);
@@ -2934,8 +2928,10 @@ void core_info_free_core_updater_info(core_updater_info_t *info)
    if (info->licenses)
       free(info->licenses);
 
+   if (info->supported_extensions)
+      free(info->supported_extensions);
+
    free(info);
-   info = NULL;
 }
 
 static int core_info_qsort_func_path(const core_info_t *a,

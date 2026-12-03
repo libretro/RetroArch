@@ -9479,19 +9479,12 @@ bool menu_driver_media_can_open(const char *path)
             && !string_is_equal(ident, "rgui") && !string_is_equal(ident, "glui")));
 }
 
-bool menu_driver_media_open(const char *path)
+/* Queues @path to be shown selected in its directory once the menu is
+ * up, and opened as if picked there.  A viewer launch covers the menu
+ * until the viewer is up; any other launch shows the menu as it is. */
+static bool menu_driver_launch_open(const char *path, bool cover)
 {
-   char *copy;
-   if (!path)
-   {
-      menu_driver_media_launch_clear();
-      menu_media_launch_activate = false;
-      retro_atomic_store_release_int(&menu_media_startup, 0);
-      return false;
-   }
-   if (!menu_driver_media_can_open(path))
-      return false;
-   copy = (char *)malloc(PATH_MAX_LENGTH);
+   char *copy = (char *)malloc(PATH_MAX_LENGTH);
    if (!copy)
       return false;
    if (strlcpy(copy, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
@@ -9506,8 +9499,32 @@ bool menu_driver_media_open(const char *path)
    menu_media_launch_serial = menu_media_launch_serial >= 0x3fffffffU
       ? 1 : menu_media_launch_serial + 1;
    retro_atomic_store_release_int(&menu_media_startup,
-         (int)(menu_media_launch_serial << 1));
+         cover ? (int)(menu_media_launch_serial << 1) : 0);
    return true;
+}
+
+bool menu_driver_media_open(const char *path)
+{
+   if (!path)
+   {
+      menu_driver_media_launch_clear();
+      menu_media_launch_activate = false;
+      retro_atomic_store_release_int(&menu_media_startup, 0);
+      return false;
+   }
+   if (!menu_driver_media_can_open(path))
+      return false;
+   return menu_driver_launch_open(path, true);
+}
+
+bool menu_driver_detect_core_open(const char *path)
+{
+   const menu_ctx_driver_t *driver = menu_driver_find_driver(
+         config_get_ptr(), "menu", false);
+   if (     !path || !*path
+         || !driver || string_is_equal(driver->ident, "null"))
+      return false;
+   return menu_driver_launch_open(path, false);
 }
 
 static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,

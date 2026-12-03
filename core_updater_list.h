@@ -63,7 +63,10 @@ typedef struct
    char *local_info_path;
    char *display_name;
    char *description;
-   struct string_list *licenses_list;
+   /* '|'-delimited, as the core's info file has them;
+    * NULL when the info file has none */
+   char *licenses;
+   char *supported_extensions;
    /* Installed core's size and modification time, as the libretro
     * directory walk of an installed-only parse saw them; valid only
     * when local_metadata is set */

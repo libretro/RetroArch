@@ -2419,10 +2419,12 @@ static unsigned menu_displaylist_parse_supported_cores(
                MENU_ENUM_LABEL_NO_CORES_AVAILABLE,
                0, 0, 0, NULL))
             count++;
-
-         info->flags |= MD_FLAG_DOWNLOAD_CORE;
       }
    }
+
+   /* A core not installed yet can be downloaded from here; the
+    * downloader then lists only cores that support this content */
+   info->flags |= MD_FLAG_DOWNLOAD_CORE;
 
    return count;
 }
@@ -17443,13 +17445,43 @@ static bool menu_displaylist_ctl_internal(
                menu_search_terms_t *search_terms= menu_entries_search_get_terms();
                bool show_experimental_cores     = settings->bools.network_buildbot_show_experimental_cores;
                size_t selection                 = menu_st->selection_ptr;
+               char content_ext[32];
+               size_t content_ext_len           = 0;
+
+               /* Reached from a supported-cores list, only cores
+                * whose info file names the content's extension are
+                * listed; a core with no info file yet stays listed */
+               if (menu && menu->detect_content_path[0])
+               {
+                  const file_list_t *stack = MENU_LIST_GET(
+                        menu_st->entries.list, 0);
+                  size_t j;
+                  for (j = 0; stack && j < stack->size; j++)
+                  {
+                     const char *ext;
+                     if (!string_is_equal(stack->list[j].label,
+                              MENU_ENUM_LABEL_DEFERRED_CORE_LIST_STR))
+                        continue;
+                     ext = path_get_extension(menu->detect_content_path);
+                     for (; ext[content_ext_len]
+                           && content_ext_len < sizeof(content_ext);
+                           content_ext_len++)
+                        content_ext[content_ext_len] = (char)
+                           TOLOWER(ext[content_ext_len]);
+                     /* Longer than any extension: no filter */
+                     if (ext[content_ext_len])
+                        content_ext_len = 0;
+                     break;
+                  }
+               }
 
                if (core_list)
                {
                   size_t menu_index = 0;
+                  size_t list_size  = core_updater_list_size(core_list);
                   size_t i;
 
-                  for (i = 0; i < core_updater_list_size(core_list); i++)
+                  for (i = 0; i < list_size; i++)
                   {
                      const core_updater_list_entry_t *entry = NULL;
 
@@ -17487,6 +17519,14 @@ static bool menu_displaylist_ctl_internal(
                            if (!entry_valid)
                               continue;
                         }
+
+                        if (     content_ext_len
+                              && entry->supported_extensions
+                              && !string_ext_list_find(
+                                 entry->supported_extensions,
+                                 strlen(entry->supported_extensions),
+                                 content_ext, content_ext_len))
+                           continue;
 
                         if (menu_entries_append(info->list,
                                  entry->remote_filename,

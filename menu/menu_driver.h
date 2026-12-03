@@ -914,6 +914,9 @@ void menu_driver_toggle(
 bool menu_driver_media_open(const char *path);
 /* Whether menu_driver_media_open() would take path; queues nothing. */
 bool menu_driver_media_can_open(const char *path);
+/* Queue content no single core claims: the menu opens on it in the file
+ * browser and offers the cores that support it. */
+bool menu_driver_detect_core_open(const char *path);
 /* Startup presentation is released only by the activated fullscreen view. */
 int menu_driver_media_startup_token(void);
 void menu_driver_media_startup_ready(int token);

@@ -5,6 +5,7 @@ TARGET := core_load_paths_test
 MODES  := startup startup-always startup-outside startup-cached \
           startup-cached-always startup-content \
           startup-needs-content startup-moved startup-verbatim-dot \
+          cli-detect-one cli-detect-many null-cli-detect-many \
           null-seed null-refused staged staged-threaded staged-moved \
           staged-verbatim-dot playlist subsystem \
           playlist-sub netplay-sub netplay-join netplay-join-cached \

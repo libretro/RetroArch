@@ -10016,6 +10016,67 @@ enum rarch_core_type retroarch_builtin_core_type(const char *fullpath)
    return CORE_TYPE_PLAIN;
 }
 
+#ifdef HAVE_DYNAMIC
+/* Content given without a core: the one installed core that supports
+ * it is used.  Otherwise the menu opens on the content and offers the
+ * cores that support it; with no menu, the log names the cores and the
+ * core init that follows fails. */
+static void retroarch_detect_cli_core(const char *content_path)
+{
+   core_info_list_t *list   = NULL;
+   const core_info_t *infos = NULL;
+   const core_info_t *found = NULL;
+   size_t count             = 0;
+   size_t installed         = 0;
+   size_t i;
+
+   command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
+   if (core_info_get_list(&list) && list)
+      core_info_list_get_supported_cores(list, content_path,
+            &infos, &count);
+
+   /* An entry whose core file is gone keeps its info, not its path */
+   for (i = 0; i < count; i++)
+   {
+      if (!infos[i].path || !*infos[i].path)
+         continue;
+      if (!found)
+         found = &infos[i];
+      installed++;
+   }
+
+   if (installed == 1)
+   {
+      RARCH_LOG("[Core] \"%s\" is the one installed core supporting \"%s\".\n",
+            found->path, content_path);
+      path_set(RARCH_PATH_CORE, found->path);
+      retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
+      return;
+   }
+
+#ifdef HAVE_MENU
+   if (menu_driver_detect_core_open(content_path))
+   {
+      path_clear(RARCH_PATH_CONTENT);
+      path_clear(RARCH_PATH_BASENAME);
+      runloop_set_current_core_type(CORE_TYPE_DUMMY, false);
+      return;
+   }
+#endif
+
+   if (!installed)
+      RARCH_ERR("[Core] No installed core supports \"%s\".\n", content_path);
+   else
+   {
+      RARCH_ERR("[Core] %u installed cores support \"%s\"; name one with -L:\n",
+            (unsigned)installed, content_path);
+      for (i = 0; i < count; i++)
+         if (infos[i].path && *infos[i].path)
+            RARCH_ERR("\t%s\n", infos[i].path);
+   }
+}
+#endif
+
 bool retroarch_main_init_core(int argc, char *argv[],
       bool find_drivers, bool *verbosity)
 {
@@ -10321,6 +10382,13 @@ bool retroarch_main_init_core(int argc, char *argv[],
                retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
                runloop_set_current_core_type(builtin_type, false);
             }
+#ifdef HAVE_DYNAMIC
+            else if (   !(runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
+                  && runloop_st->current_core_type == CORE_TYPE_PLAIN
+                  && path_is_empty(RARCH_PATH_CORE)
+                  && path_is_empty(RARCH_PATH_SUBSYSTEM))
+               retroarch_detect_cli_core(fullpath);
+#endif
          }
       }
    }

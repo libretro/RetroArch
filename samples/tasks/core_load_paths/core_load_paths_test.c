@@ -2857,6 +2857,76 @@ static bool fw_setup(const char *argv0)
       && fw_info_write(dir, "fws_libretro.info");
 }
 
+/* Info for good_core and, with both set, bad_core: what decides which
+ * cores a command line's content without -L can start */
+static bool detect_info_write(bool both)
+{
+   char path[PATH_MAX_LENGTH];
+   FILE *f;
+   unsigned k;
+   for (k = 0; k < 2; k++)
+   {
+      snprintf(path, sizeof(path), "%s/%s_libretro.info", dir,
+            k ? "bad" : "good");
+      if (!(f = fopen(path, "wb")))
+         return false;
+      fprintf(f, "display_name = \"Detect harness %u\"\n", k);
+      fprintf(f, "supported_extensions = \"%s\"\n",
+            (k && !both) ? "zzz" : "zzz|hct");
+      fclose(f);
+   }
+   return true;
+}
+
+/* Content without -L, one installed core claiming it: that core is
+ * the startup core, held back by the check, and runs the content once
+ * answered */
+static void mode_cli_detect_one(void)
+{
+   CHECK(wait_for(warning_up, 120),
+         "no Security Warning for the one core claiming the content");
+   CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE), "Load Once not taken");
+   CHECK(wait_for(good_runs_game, 600),
+         "the one core claiming the content did not run it");
+}
+
+static bool core_list_shown(void)
+{
+   const char *label = NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   return (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+      && string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_CORE_LIST_STR);
+}
+
+/* Content without -L that two cores claim: no core is opened, the menu
+ * comes up on the content's supported-cores list with both on it */
+static void mode_cli_detect_many(void)
+{
+   file_list_t *list;
+   bool good = false;
+   bool bad  = false;
+   size_t k;
+   if (!wait_for(core_list_shown, 600))
+   {
+      const char *label = NULL;
+      menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+      CHECK(false, "the supported-cores list did not come up");
+      fprintf(stderr, "  on top \"%s\"\n", label ? label : "");
+      return;
+   }
+   CHECK(!warning_up(), "a core was loaded for content two cores claim");
+   CHECK(!runloop_state_get_ptr()->lib_handle, "a core was opened");
+   list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   for (k = 0; list && k < list->size; k++)
+   {
+      if (same_path(list->list[k].path, good_core))
+         good = true;
+      else if (same_path(list->list[k].path, bad_core))
+         bad = true;
+   }
+   CHECK(good && bad, "the supported-cores list lacks a claiming core");
+}
+
 int main(int argc, char *argv[])
 {
    static char env_xdg[400];
@@ -2878,6 +2948,7 @@ int main(int argc, char *argv[])
    bool no_menu         = string_is_equal(mode, "null-seed")
                        || string_is_equal(mode, "null-refused")
                        || string_is_equal(mode, "null-load-core")
+                       || string_is_equal(mode, "null-cli-detect-many")
                        || string_is_equal(mode, "fw-null");
    bool seed_mode       = string_is_equal(mode, "seed")
                        || string_is_equal(mode, "seed-said")
@@ -3084,6 +3155,20 @@ int main(int argc, char *argv[])
       rarch_argv[rarch_argc++] = nc_core;
       startup_dummy            = true;
    }
+   else if (string_starts_with_size(mode, "cli-detect-",
+               STRLEN_CONST("cli-detect-"))
+         || string_is_equal(mode, "null-cli-detect-many"))
+   {
+      snprintf(game, sizeof(game), "%s/title.hct", dir);
+      write_file(game);
+      if (!detect_info_write(!string_is_equal(mode, "cli-detect-one")))
+      {
+         clean_run();
+         return 1;
+      }
+      rarch_argv[rarch_argc++] = game;
+      startup_dummy            = true;
+   }
    else if (string_is_equal(mode, "fw-load-once")
          || string_is_equal(mode, "fw-cancel-startup"))
    {
@@ -3162,7 +3247,15 @@ int main(int argc, char *argv[])
    }
    CHECK(!open_failed_queued(),
          "a held back startup load said its core failed to open");
-   if (string_is_equal(mode, "null-refused"))
+   if (string_is_equal(mode, "null-cli-detect-many"))
+   {
+      /* No menu to offer the cores on: the startup fails, no core
+       * opened */
+      CHECK(!inited, "content two cores claim started with no menu");
+      CHECK(!runloop_state_get_ptr()->lib_handle, "a core was opened");
+      core_load_check_deinit();
+   }
+   else if (string_is_equal(mode, "null-refused"))
    {
       /* Refused with no menu to ask on: the startup fails */
       CHECK(!inited, "a refused startup load with no menu did not fail");
@@ -3210,6 +3303,10 @@ int main(int argc, char *argv[])
          mode_startup(CORE_WARNING_ALWAYS_TRUST);
       else if (string_is_equal(mode, "startup-content"))
          mode_startup_content();
+      else if (string_is_equal(mode, "cli-detect-one"))
+         mode_cli_detect_one();
+      else if (string_is_equal(mode, "cli-detect-many"))
+         mode_cli_detect_many();
       else if (string_is_equal(mode, "startup-needs-content"))
          mode_startup_needs_content();
       else if (string_is_equal(mode, "startup-moved"))
