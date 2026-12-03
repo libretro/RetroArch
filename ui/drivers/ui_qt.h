@@ -586,7 +586,7 @@ public slots:
    void initContentTableWidget();
    void onViewClosedDocksAboutToShow();
    void onShortcutButtonClicked();
-   void toggleWindowCycle(companion_core_t *core);
+   void toggleWindowCycle(bool fromRetroArch);
    void refreshShortcutButtons();
    void layoutShortcutButtons();
    void snapShortcutDockHeight();
@@ -843,10 +843,8 @@ private:
    unsigned m_failedThumbnails;
    bool m_playlistThumbnailDownloadWasCanceled;
    bool m_hasBeenShown;
-   int m_windowCycleStep;
    bool m_windowCycleClosing;
    bool m_windowCycleHotkeyHeld;
-   companion_core_t *m_windowCycleCore;
    bool m_fileBrowserInitialized;
    QString m_pendingDirScrollPath;
 

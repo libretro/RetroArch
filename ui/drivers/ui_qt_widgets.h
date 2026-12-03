@@ -605,6 +605,7 @@ public:
    ~BindButton();
    /* Once a frame: ends the capture under way once the menu has. */
    static void captureIterate(void);
+   static bool captureActive(void) { return s_capture != NULL; }
 public slots:
    void setDefault(void);
    void clear(void);
@@ -817,6 +818,7 @@ public:
    ~ControlsDialog();
    /* Once a frame: the capture of a controller button under way. */
    static void detectIterate(void);
+   static bool detectActive(void) { return s_detect != NULL; }
 public slots:
    void reload();
    void onPortChanged(int index);
@@ -982,6 +984,9 @@ public slots:
 private slots:
    void onThemeComboBoxIndexChanged(int index);
    void onHighlightColorChoose();
+#ifdef HAVE_MENU
+   void onToggleCycleChanged(bool checked);
+#endif
 private:
    void showOrHideHighlightColor();
 

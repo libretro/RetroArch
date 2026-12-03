@@ -1775,10 +1775,8 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_failedThumbnails(0)
    ,m_playlistThumbnailDownloadWasCanceled(false)
    ,m_hasBeenShown(false)
-   ,m_windowCycleStep(0)
    ,m_windowCycleClosing(false)
    ,m_windowCycleHotkeyHeld(false)
-   ,m_windowCycleCore(NULL)
    ,m_fileBrowserInitialized(false)
    ,m_pendingDirScrollPath()
    ,m_thumbnailTimer(new QTimer(this))
@@ -3080,17 +3078,15 @@ void MainWindow::onGotReloadShaderParams()
 #endif
 }
 
-void MainWindow::toggleWindowCycle(companion_core_t *core)
+void MainWindow::toggleWindowCycle(bool fromRetroArch)
 {
-   if (core)
-      m_windowCycleCore = core;
-   else
-      core = m_windowCycleCore;
+   companion_core_t *core = ui_companion_qt_core();
+   enum companion_cycle_window previous;
+   enum companion_cycle_window next;
 
    if (!config_get_ptr()->bools.desktop_menu_toggle_cycle)
    {
-      m_windowCycleStep = 0;
-      m_windowCycleCore = NULL;
+      companion_core_cycle_reset(core);
       companion_core_prepare_show_window(core);
       activateWindow();
       raise();
@@ -3100,79 +3096,60 @@ void MainWindow::toggleWindowCycle(companion_core_t *core)
       return;
    }
 
-   if (m_windowCycleStep == 0)
+   m_windowCycleClosing = true;
+   previous = companion_core_cycle_current(core);
+   if (fromRetroArch)
+      companion_core_cycle_reset(core);
+   else
    {
-      companion_core_prepare_show_window_no_fullscreen(core);
-      show();
-      raise();
-      activateWindow();
-      m_windowCycleStep = 1;
-      return;
+      if (previous == COMPANION_CYCLE_CORE_OPTIONS && m_coreOptionsDialog)
+         m_coreOptionsDialog->close();
+      else if (previous == COMPANION_CYCLE_CONTROLS && m_controlsDialog)
+         m_controlsDialog->close();
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+      else if (previous == COMPANION_CYCLE_SHADERS && m_shaderParamsDialog)
+         m_shaderParamsDialog->close();
+#endif
    }
 
-   m_windowCycleClosing = true;
-   switch (m_windowCycleStep)
+   do
    {
-      case 1:
+      QWidget *target = NULL;
+      next = companion_core_cycle_next(core);
+      switch (next)
+      {
+      case COMPANION_CYCLE_MAIN:
+         if (fromRetroArch)
+            companion_core_prepare_show_window_no_fullscreen(core);
+         target = this;
+         break;
+      case COMPANION_CYCLE_CORE_OPTIONS:
          lower();
          onCoreOptionsClicked();
-         if (m_coreOptionsDialog)
-         {
-            m_coreOptionsDialog->raise();
-            m_coreOptionsDialog->activateWindow();
-         }
-         m_windowCycleStep = 2;
+         target = m_coreOptionsDialog;
          break;
-      case 2:
-         if (m_coreOptionsDialog)
-            m_coreOptionsDialog->close();
+      case COMPANION_CYCLE_CONTROLS:
          onControlsClicked();
-         if (m_controlsDialog)
-         {
-            m_controlsDialog->raise();
-            m_controlsDialog->activateWindow();
-         }
-         m_windowCycleStep = 3;
+         target = m_controlsDialog;
          break;
-      case 3:
-         if (m_controlsDialog)
-            m_controlsDialog->close();
+      case COMPANION_CYCLE_SHADERS:
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
          onShaderParamsClicked();
-         if (m_shaderParamsDialog)
-         {
-            m_shaderParamsDialog->raise();
-            m_shaderParamsDialog->activateWindow();
-            m_windowCycleStep = 4;
-         }
-         else
+         target = m_shaderParamsDialog;
 #endif
-         {
-            show();
-            raise();
-            activateWindow();
-            m_windowCycleStep = 1;
-         }
-         break;
-      case 4:
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
-         if (m_shaderParamsDialog)
-            m_shaderParamsDialog->close();
-#endif
-         show();
-         raise();
-         activateWindow();
-         /* We are now back on the main window. The next press must
-          * advance to Core Options, not repeat the main-window step. */
-         m_windowCycleStep = 1;
          break;
       default:
-         m_windowCycleStep = 0;
-         show();
-         raise();
-         activateWindow();
          break;
-   }
+      }
+
+      if (target && (target == this || target->isVisible()))
+      {
+         target->show();
+         target->raise();
+         target->activateWindow();
+         break;
+      }
+   } while (next != COMPANION_CYCLE_INACTIVE);
    m_windowCycleClosing = false;
 }
 
@@ -6324,8 +6301,7 @@ void MainWindow::restoreDockLayout()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-   m_windowCycleStep = 0;
-   m_windowCycleCore = NULL;
+   companion_core_cycle_reset(ui_companion_qt_core());
    persistSettings();
    QMainWindow::closeEvent(event);
 }
@@ -6371,12 +6347,17 @@ void MainWindow::showEvent(QShowEvent *event)
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
-   if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+   if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+         && !ControlsDialog::detectActive()
+#ifdef HAVE_MENU
+         && !BindButton::captureActive()
+#endif
+         )
    {
       QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
       if (!keyEvent->isAutoRepeat())
       {
-         const struct retro_keybind *toggleBind = input_config_bind(0, RARCH_MENU_TOGGLE);
+         const struct retro_keybind *toggleBind = input_config_bind(0, RARCH_UI_COMPANION_TOGGLE);
          const struct retro_keybind *enableBind = input_config_bind(0, RARCH_ENABLE_HOTKEY);
          unsigned key = qt_bind_key_to_retrok(keyEvent);
          bool down = (event->type() == QEvent::KeyPress);
@@ -6395,28 +6376,35 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 #endif
 
          if (down && key == toggleKey && toggleKey != RETROK_UNKNOWN
-               && (!RETRO_KEYBIND_VALID(enableBind)
+               && (!enableBind || !RETRO_KEYBIND_VALID(enableBind)
                   || enableKey == RETROK_UNKNOWN
                   || m_windowCycleHotkeyHeld || enableKey == toggleKey)
                && config_get_ptr()->bools.desktop_menu_toggle_cycle
                && cycleWindowActive)
          {
-            toggleWindowCycle(NULL);
+            toggleWindowCycle(false);
             keyEvent->accept();
             return true;
          }
       }
    }
 
-   if (event->type() == QEvent::Close && !m_windowCycleClosing
+   if (event->type() == QEvent::ApplicationDeactivate)
+   {
+      m_windowCycleHotkeyHeld = false;
+      if (!m_windowCycleClosing)
+         companion_core_cycle_reset(ui_companion_qt_core());
+   }
+
+   if ((event->type() == QEvent::Close || event->type() == QEvent::Hide)
+         && !m_windowCycleClosing
          && (obj == m_coreOptionsDialog || obj == m_controlsDialog
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
             || obj == m_shaderParamsDialog
 #endif
             ))
    {
-      m_windowCycleStep = 0;
-      m_windowCycleCore = NULL;
+      companion_core_cycle_reset(ui_companion_qt_core());
    }
 
    QToolButton *shortcutButton = qobject_cast<QToolButton*>(obj);
@@ -7768,15 +7756,14 @@ static void ui_companion_qt_toggle(void *data, bool force)
 
    if (ui_companion_toggle || force)
    {
-      win_handle->qtWindow->toggleWindowCycle(handle->core);
+      win_handle->qtWindow->toggleWindowCycle(true);
       win_handle->qtWindow->schedulePersistSettings();
 
       if (!already_started)
       {
          already_started = true;
 
-         if (config_get_ptr()->bools.desktop_menu_show_welcome_screen
-               && !settings->bools.desktop_menu_toggle_cycle)
+         if (config_get_ptr()->bools.desktop_menu_show_welcome_screen)
             win_handle->qtWindow->showWelcomeScreen();
       }
    }
