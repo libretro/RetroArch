@@ -2692,6 +2692,7 @@ static const struct
    char s_79ea50ef[38];
    char s_a64b3a0b[24];
    char s_83e8dc72[24];
+   char s_a4524a62[4];
    char s_7cf985f0[33];
    char s_cfc4e36b[12];
    char s_0f5266ce[13];
@@ -4158,7 +4159,6 @@ static const struct
    char s_8cee3615[222];
    char s_87ba81db[144];
    char s_58c80718[304];
-   char s_14ce7a81[97];
    char s_dc6f9d69[62];
    char s_417085f4[55];
    char s_2e2ca41a[280];
@@ -7907,6 +7907,7 @@ static const struct
    "Hern\303\251 obrazovky na in\303\275ch displejoch",
    "Maxim\303\241lna v\303\275\305\241ka okna",
    "Maxim\303\241lna \305\241\303\255rka okna",
+   "Obe",
    "Pou\305\276i\305\245 vlastn\303\272 ve\304\276kos\305\245 okna",
    "Displej: %s",
    "V\303\275\305\241ka okna",
@@ -10702,8 +10703,6 @@ static const struct
    "luje z\303\241kladn\303\275 roluj\303\272ci skenovac\303\255 riadok cez viacero pod-sn\303\255mo"
    "k rozdelen\303\255m obrazovky vertik\303\241lne a vykres\304\276ovan\303\255m ka\305\276dej \304"
    "\215asti obrazovky pod\304\276a po\304\215tu pod-sn\303\255mok.",
-   "Displej, na ktorom sa t\303\241to hern\303\241 obrazovka zobraz\303\255. Auto jeden vyberie; Vyp"
-   "n\303\272\305\245 ju vynech\303\241.",
    "Ako usporiada\305\245 obrazovky syst\303\251mov s viacer\303\275mi obrazovkami.",
    "Vyberte pl\303\241vaj\303\272cu obrazovku, ktor\303\272 chcete upravi\305\245.",
    "Zatvor\303\255 menu a umo\305\276n\303\255 pres\303\272va\305\245 obrazovky a menu headsetu ovl"
@@ -11716,7 +11715,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (233065u
+      (sizeof(msg_hash_sk_blob) == (232972u
 #ifdef ANDROID
        + 389u
 #endif
@@ -14969,6 +14968,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
@@ -16428,7 +16428,6 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SELECTED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_EDIT,

@@ -2672,6 +2672,7 @@ static const struct
    char s_79ea50ef[40];
    char s_a64b3a0b[29];
    char s_83e8dc72[29];
+   char s_a4524a62[9];
    char s_7cf985f0[47];
    char s_0f5266ce[20];
    char s_ea2674d3[33];
@@ -4085,8 +4086,6 @@ static const struct
    char s_8cee3615[310];
    char s_87ba81db[187];
    char s_58c80718[347];
-   char s_14ce7a81[116];
-   char s_c94003ba[238];
    char s_dc6f9d69[58];
    char s_552c6b9c[94];
    char s_0eeecc15[79];
@@ -7737,6 +7736,7 @@ static const struct
    "\303\211crans de jeu sur d\342\200\231autres moniteurs",
    "Hauteur de fen\303\252tre maximale",
    "Largeur de fen\303\252tre maximale",
+   "Les deux",
    "Utiliser une taille de fen\303\252tre personnalis\303\251e",
    "Hauteur de fen\303\252tre",
    "D\303\251calage horizontal de l'\303\251cran",
@@ -10261,12 +10261,6 @@ static const struct
    "\251crans. \303\200 utiliser \303\240 vos risques et p\303\251rils // Simule une ligne de balaya"
    "ge roulante basique au cours de plusieurs sous-images en divisant l'\303\251cran verticalement e"
    "t en rendant chaque partie de l'\303\251cran en fonction du nombre de sous-images disponibles.",
-   "L'\303\251cran sur lequel ce jeu s'affiche. Auto en s\303\251lectionne un automatiquement, D\303"
-   "\251sactiv\303\251 ne retient aucun \303\251cran.",
-   "O\303\271 cet \303\251cran de jeu s'affiche : dans la fen\303\252tre principale, dans une fen"
-   "\303\252tre d\303\251di\303\251e sur un moniteur, ou nulle part. Auto place l'\303\251cran de je"
-   "u 1 dans la fen\303\252tre principale et attribue aux autres une fen\303\252tre sur un autre mon"
-   "iteur.",
    "Comment disposer les \303\251crans des syst\303\250mes multi-\303\251crans.",
    "L'endroit o\303\271 cet \303\251cran de jeu s'affiche, ainsi que la taille et la position de sa "
    "fen\303\252tre.",
@@ -11145,7 +11139,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fr_blob_check[
-      (sizeof(msg_hash_fr_blob) == (258146u
+      (sizeof(msg_hash_fr_blob) == (257801u
 #ifdef ANDROID
        + 373u
 #endif
@@ -14367,6 +14361,7 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,
@@ -15762,8 +15757,6 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,

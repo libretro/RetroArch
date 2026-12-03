@@ -2062,6 +2062,7 @@ static const struct
    char s_f57f6158[25];
    char s_69b801ef[19];
    char s_52e3d6ea[61];
+   char s_6fc70113[7];
    char s_2c868ae4[7];
    char s_9c535394[7];
    char s_34a16f69[25];
@@ -2122,6 +2123,7 @@ static const struct
    char s_ebf10493[25];
    char s_a64b3a0b[31];
    char s_83e8dc72[28];
+   char s_a4524a62[7];
    char s_7cf985f0[46];
    char s_0f5266ce[25];
    char s_ea2674d3[28];
@@ -7677,6 +7679,7 @@ static const struct
    "\343\203\253\343\203\274\343\203\227\345\233\236\350\273\242\343\202\271\343\202\255\343\203\243"
    "\343\203\263\343\203\251\343\202\244\343\203\263\343\202\267\343\203\237\343\203\245\343\203\254"
    "\343\203\274\343\202\267\343\203\247\343\203\263",
+   "\350\207\252\345\213\225",
    "\346\260\264\345\271\263",
    "\345\236\202\347\233\264",
    "\343\202\246\343\202\243\343\203\263\343\203\211\343\202\246\343\201\256\351\253\230\343\201\225",
@@ -7771,6 +7774,7 @@ static const struct
    "\351\253\230\343\201\225",
    "\343\202\246\343\202\244\343\203\263\343\203\211\343\202\246\343\201\256\346\234\200\345\244\247"
    "\345\271\205",
+   "\344\270\241\346\226\271",
    "\343\202\253\343\202\271\343\202\277\343\203\240\343\202\246\343\202\244\343\203\263\343\203\211"
    "\343\202\246\343\202\265\343\202\244\343\202\272\343\202\222\344\275\277\347\224\250",
    "\343\202\246\343\202\243\343\203\263\343\203\211\343\202\246\343\201\256\351\253\230\343\201\225",
@@ -13904,7 +13908,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ja_blob_check[
-      (sizeof(msg_hash_ja_blob) == (198899u
+      (sizeof(msg_hash_ja_blob) == (198913u
 #ifdef ANDROID
        + 484u
 #endif
@@ -16288,6 +16292,7 @@ static const msg_hash_id_t msg_hash_ja_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
@@ -16348,6 +16353,7 @@ static const msg_hash_id_t msg_hash_ja_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,

@@ -2768,6 +2768,7 @@ static const struct
    char s_79ea50ef[38];
    char s_a64b3a0b[22];
    char s_83e8dc72[23];
+   char s_a4524a62[6];
    char s_7cf985f0[44];
    char s_cfc4e36b[12];
    char s_0f5266ce[13];
@@ -4278,8 +4279,6 @@ static const struct
    char s_8cee3615[259];
    char s_87ba81db[156];
    char s_58c80718[336];
-   char s_14ce7a81[142];
-   char s_c94003ba[269];
    char s_dc6f9d69[89];
    char s_417085f4[53];
    char s_552c6b9c[85];
@@ -8126,6 +8125,7 @@ static const struct
    "Spielbildschirme auf anderen Displays",
    "Maximale Fensterh\303\266he",
    "Maximale Fensterbreite",
+   "Beide",
    "Benutzerdefinierte Fenstergr\303\266\303\237e verwenden",
    "Anzeige: %s",
    "Fensterh\303\266he",
@@ -10670,12 +10670,6 @@ static const struct
    "\274hren. Verwendung auf eigene Gefahr // Simuliert eine einfache rollende Scanline \303\274ber "
    "mehrere Unterbilder, indem der Bildschirm vertikal aufgeteilt wird und jeder Teil des Bildschirm"
    "s entsprechend der Anzahl der Unterbilder dargestellt wird.",
-   "Das Display, auf dem dieses Spielfenster angezeigt wird. Bei \342\200\236Automatisch\342\200\234"
-   " wird eines ausgew\303\244hlt, bei \342\200\236Aus\342\200\234 wird es nicht angezeigt.",
-   "Legt fest, wo dieses Spielfenster angezeigt wird: im Hauptfenster, in einem eigenen Fenster auf "
-   "einem Monitor oder gar nicht. Bei \342\200\236Automatisch\342\200\234 bleibt Spielfenster 1 im H"
-   "auptfenster, w\303\244hrend die \303\274brigen in eigenen Fenstern auf anderen Monitoren angezei"
-   "gt werden.",
    "Legt fest, wie die Bildschirme von Systemen mit mehreren Bildschirmen angeordnet werden.",
    "Den anzupassenden schwebenden Bildschirm ausw\303\244hlen.",
    "Wo dieser Spielbildschirm erscheint, sowie dessen Gr\303\266\303\237e und Position des Fensters.",
@@ -11784,7 +11778,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (270699u
+      (sizeof(msg_hash_de_blob) == (270294u
 #ifdef ANDROID
        + 358u
 #endif
@@ -15134,6 +15128,7 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
@@ -16627,8 +16622,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SELECTED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS,

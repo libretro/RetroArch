@@ -2252,6 +2252,7 @@ static const struct
    char s_69b801ef[12];
    char s_a40653a7[26];
    char s_52e3d6ea[40];
+   char s_6fc70113[12];
    char s_2c868ae4[12];
    char s_9c535394[13];
    char s_34a16f69[17];
@@ -2320,6 +2321,7 @@ static const struct
    char s_ebf10493[13];
    char s_a64b3a0b[28];
    char s_83e8dc72[30];
+   char s_a4524a62[11];
    char s_7cf985f0[19];
    char s_0f5266ce[17];
    char s_ea2674d3[21];
@@ -6728,6 +6730,7 @@ static const struct
    "M\303\251retez\303\251s",
    "Scanline szinkroniz\303\241l\303\241s",
    "G\303\266rd\303\274l\305\221 elektronsug\303\241r szimul\303\241l\303\241sa",
+   "Automatikus",
    "V\303\255zszintes",
    "F\303\274gg\305\221leges",
    "Ablak magass\303\241ga",
@@ -6798,6 +6801,7 @@ static const struct
    "Ablakos m\303\263d",
    "Ablak maxim\303\241lis magass\303\241ga",
    "Ablak maxim\303\241lis sz\303\251less\303\251ge",
+   "Mindkett\305\221",
    "Egyedi ablakm\303\251ret",
    "Ablak magass\303\241ga",
    "V\303\255zszintes eltol\303\241s",
@@ -9770,7 +9774,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_hu_blob_check[
-      (sizeof(msg_hash_hu_blob) == (185666u
+      (sizeof(msg_hash_hu_blob) == (185689u
 #ifdef ANDROID
        + 316u
 #endif
@@ -12447,6 +12451,7 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
@@ -12515,6 +12520,7 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,

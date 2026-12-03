@@ -2040,6 +2040,7 @@ static const struct
    char s_4d7e9b13[23];
    char s_78585119[9];
    char s_69b801ef[9];
+   char s_6fc70113[14];
    char s_34a16f69[16];
    char s_7706edf0[15];
    char s_3253994e[7];
@@ -2093,6 +2094,7 @@ static const struct
    char s_ebf10493[15];
    char s_a64b3a0b[25];
    char s_83e8dc72[24];
+   char s_a4524a62[9];
    char s_7cf985f0[34];
    char s_0f5266ce[16];
    char s_ea2674d3[24];
@@ -5599,6 +5601,7 @@ static const struct
    "Skaalaa kokonaisluvuin",
    "\303\204lyk\303\244s",
    "Skaalaus",
+   "Automaattinen",
    "Ikkunan korkeus",
    "Ikkunan leveys",
    "Skaala",
@@ -5652,6 +5655,7 @@ static const struct
    "Ikkunoitu tila",
    "Ikkunan enimm\303\244iskorkeus",
    "Ikkunan enimm\303\244isleveys",
+   "Molemmat",
    "K\303\244yt\303\244 mukautettua ikkunan kokoa",
    "Ikkunan korkeus",
    "N\303\244yt\303\266n vaakasiirtym\303\244",
@@ -7575,7 +7579,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fi_blob_check[
-      (sizeof(msg_hash_fi_blob) == (123163u
+      (sizeof(msg_hash_fi_blob) == (123186u
 #ifdef HAVE_LAKKA
        + 257u
 #endif
@@ -9940,6 +9944,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
@@ -9993,6 +9998,7 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,

@@ -2306,6 +2306,7 @@ static const struct
    char s_ebf10493[21];
    char s_a64b3a0b[31];
    char s_83e8dc72[33];
+   char s_a4524a62[9];
    char s_7cf985f0[45];
    char s_0f5266ce[23];
    char s_ea2674d3[33];
@@ -6568,6 +6569,7 @@ static const struct
    "Modalit\303\240 a finestra",
    "Altezza massima della finestra",
    "Larghezza massima della finestra",
+   "Entrambi",
    "Usa Dimensione Personalizzata della Finestra",
    "Altezza della finestra",
    "Offset orizzontale dello schermo",
@@ -8844,7 +8846,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_it_blob_check[
-      (sizeof(msg_hash_it_blob) == (181676u
+      (sizeof(msg_hash_it_blob) == (181685u
 #ifdef ANDROID
        + 376u
 #endif
@@ -11576,6 +11578,7 @@ static const msg_hash_id_t msg_hash_it_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,

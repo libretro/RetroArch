@@ -2135,6 +2135,7 @@ static const struct
    char s_ebf10493[12];
    char s_a64b3a0b[25];
    char s_83e8dc72[26];
+   char s_a4524a62[7];
    char s_7cf985f0[32];
    char s_0f5266ce[13];
    char s_ea2674d3[31];
@@ -6211,6 +6212,7 @@ static const struct
    "Re\305\276im okna",
    "Maxim\303\241ln\303\255 v\303\275\305\241ka okna",
    "Maxim\303\241ln\303\255 \305\241\303\255\305\231ka okna",
+   "Oboj\303\255",
    "Pou\305\276\303\255t vlastn\303\255 velikost okna",
    "V\303\275\305\241ka okna",
    "Horizont\303\241ln\303\255 posun obrazovky",
@@ -8790,7 +8792,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cs_blob_check[
-      (sizeof(msg_hash_cs_blob) == (161107u
+      (sizeof(msg_hash_cs_blob) == (161114u
 #ifdef ANDROID
        + 390u
 #endif
@@ -11271,6 +11273,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,

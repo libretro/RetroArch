@@ -2692,6 +2692,7 @@ static const struct
    char s_79ea50ef[36];
    char s_a64b3a0b[22];
    char s_83e8dc72[22];
+   char s_a4524a62[6];
    char s_7cf985f0[33];
    char s_cfc4e36b[15];
    char s_0f5266ce[14];
@@ -4180,8 +4181,6 @@ static const struct
    char s_8cee3615[213];
    char s_87ba81db[147];
    char s_58c80718[291];
-   char s_14ce7a81[76];
-   char s_c94003ba[213];
    char s_dc6f9d69[55];
    char s_417085f4[44];
    char s_552c6b9c[70];
@@ -7926,6 +7925,7 @@ static const struct
    "Spelsk\303\244rmar p\303\245 andra bildsk\303\244rmar",
    "Maximal f\303\266nsterh\303\266jd",
    "Maximal f\303\266nsterbredd",
+   "B\303\245da",
    "Anv\303\244nd anpassad f\303\266nsterstorlek",
    "Bildsk\303\244rm: %s",
    "F\303\266nsterh\303\266jd",
@@ -10511,11 +10511,6 @@ static const struct
    "\303\244nd p\303\245 egen risk // Simulerar en grundl\303\244ggande rullande skanningslinje \303"
    "\266ver flera underrutor genom att dela upp sk\303\244rmen vertikalt och rendera varje del av sk"
    "\303\244rmen beroende p\303\245 hur m\303\245nga underrutor det finns.",
-   "Bildsk\303\244rmen som spelsk\303\244rmen visas p\303\245. Auto v\303\244ljer en, Av utesluter d"
-   "en.",
-   "Var den h\303\244r spelsk\303\244rmen visas: i huvudf\303\266nstret, i ett eget f\303\266nster p"
-   "\303\245 en bildsk\303\244rm eller inte alls. Automatiskt beh\303\245ller spelsk\303\244rm 1 i h"
-   "uvudf\303\266nstret och ger de andra ett f\303\266nster p\303\245 en annan bildsk\303\244rm.",
    "Hur sk\303\244rmarna i system med flera sk\303\244rmar ska ordnas.",
    "V\303\244lj den flytande sk\303\244rm som ska justeras.",
    "Var den h\303\244r spelsk\303\244rmen visas samt f\303\266nstrets storlek och position.",
@@ -11579,7 +11574,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sv_blob_check[
-      (sizeof(msg_hash_sv_blob) == (239853u
+      (sizeof(msg_hash_sv_blob) == (239570u
 #ifdef ANDROID
        + 361u
 #endif
@@ -14841,6 +14836,7 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
@@ -16321,8 +16317,6 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SELECTED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS,

@@ -2736,6 +2736,7 @@ static const struct
    char s_52e3d6ea[52];
    char s_0eea4a53[30];
    char s_f387bafb[26];
+   char s_6fc70113[12];
    char s_8fb9d92f[9];
    char s_fcdb4d6c[18];
    char s_34a16f69[19];
@@ -2876,6 +2877,7 @@ static const struct
    char s_79ea50ef[37];
    char s_a64b3a0b[24];
    char s_83e8dc72[25];
+   char s_a4524a62[6];
    char s_7cf985f0[41];
    char s_cfc4e36b[13];
    char s_968f118c[32];
@@ -4400,8 +4402,6 @@ static const struct
    char s_8cee3615[327];
    char s_87ba81db[230];
    char s_58c80718[409];
-   char s_14ce7a81[135];
-   char s_c94003ba[267];
    char s_dc6f9d69[71];
    char s_417085f4[52];
    char s_552c6b9c[96];
@@ -8237,6 +8237,7 @@ static const struct
    "Simulaci\303\263n de escalonamiento de l\303\255neas de barrido",
    "Imagen de ventana de juego %u",
    "Disposici\303\263n de pantallas",
+   "Autom\303\241tico",
    "Pantalla",
    "Pantalla completa",
    "Alto de la ventana",
@@ -8379,6 +8380,7 @@ static const struct
    "Ventanas de juego en otras pantallas",
    "Alto m\303\241ximo de ventana",
    "Ancho m\303\241ximo de ventana",
+   "Ambos",
    "Usar un tama\303\261o de ventana personalizado",
    "Pantalla: %s",
    "Relaci\303\263n de aspecto de ventana",
@@ -11080,12 +11082,6 @@ static const struct
    "lidad. // Simula de forma b\303\241sica el escalonamiento de las l\303\255neas de barrido a lo l"
    "argo de varios subfotogramas dividendo la pantalla en partes verticales y renderizando cada una "
    "de las mismas en funci\303\263n de los subfotogramas que existan.",
-   "La pantalla en la que se mostrar\303\241 esta ventana de juego. El valor autom\303\241tico elegi"
-   "r\303\241 una, desactiva esta opci\303\263n para no mostrarla.",
-   "Indica d\303\263nde aparecer\303\241 esta ventana de juego: dentro de la ventana principal, en u"
-   "na ventana propia en un monitor o en ninguna parte. El valor autom\303\241tico mantendr\303\241 "
-   "la ventana de juego 1 dentro de la ventana principal y dar\303\241 al resto una ventana en otro "
-   "monitor.",
    "Establece la forma de colocar las pantallas en sistemas multipantalla.",
    "Selecciona la pantalla flotante que se modificar\303\241.",
    "Indica d\303\263nde aparecer\303\241 esta ventana de juego, as\303\255 como el tama\303\261o y p"
@@ -12233,7 +12229,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (293410u
+      (sizeof(msg_hash_es_blob) == (293026u
 #ifdef ANDROID
        + 329u
 #endif
@@ -15546,6 +15542,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
@@ -15686,6 +15683,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX,
@@ -17193,8 +17191,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SELECTED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS,

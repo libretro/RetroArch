@@ -2320,6 +2320,7 @@ static const struct
    char s_69b801ef[8];
    char s_a40653a7[21];
    char s_52e3d6ea[27];
+   char s_6fc70113[10];
    char s_2c868ae4[12];
    char s_9c535394[10];
    char s_34a16f69[14];
@@ -2388,6 +2389,7 @@ static const struct
    char s_ebf10493[19];
    char s_a64b3a0b[23];
    char s_83e8dc72[26];
+   char s_a4524a62[7];
    char s_7cf985f0[30];
    char s_0f5266ce[14];
    char s_ea2674d3[27];
@@ -6721,6 +6723,7 @@ static const struct
    "Skalado",
    "Skanlinia sinkronigo",
    "Imito de rulanta skanlinio",
+   "A\305\255tomata",
    "Horizontala",
    "Vertikala",
    "Fenestra alto",
@@ -6789,6 +6792,7 @@ static const struct
    "Enfenestra re\304\235imo",
    "Maximuma fenestra alto",
    "Maksimuma fenestra lar\304\235o",
+   "Amba\305\255",
    "Uzi propran fenestran grandon",
    "Fenestra alto",
    "Ekrana horizontala de\305\235ovo",
@@ -9133,7 +9137,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (169455u
+      (sizeof(msg_hash_eo_blob) == (169472u
 #ifdef ANDROID
        + 312u
 #endif
@@ -11878,6 +11882,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
@@ -11946,6 +11951,7 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,

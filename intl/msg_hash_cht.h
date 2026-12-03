@@ -2114,6 +2114,7 @@ static const struct
    char s_78585119[10];
    char s_f57f6158[10];
    char s_69b801ef[7];
+   char s_6fc70113[7];
    char s_34a16f69[13];
    char s_7706edf0[13];
    char s_3253994e[7];
@@ -2177,6 +2178,7 @@ static const struct
    char s_ebf10493[13];
    char s_a64b3a0b[19];
    char s_83e8dc72[19];
+   char s_a4524a62[7];
    char s_7cf985f0[19];
    char s_0f5266ce[13];
    char s_ea2674d3[19];
@@ -6642,6 +6644,7 @@ static const struct
    "\346\231\272\350\203\275\345\236\213",
    "\346\234\200\345\260\217\345\214\226",
    "\347\270\256\346\224\276",
+   "\350\207\252\345\213\225",
    "\350\246\226\347\252\227\351\253\230\345\272\246",
    "\350\246\226\347\252\227\345\257\254\345\272\246",
    "\347\270\256\346\224\276",
@@ -6709,6 +6712,7 @@ static const struct
    "\350\246\226\347\252\227\346\250\241\345\274\217",
    "\351\231\220\345\210\266\347\270\256\346\224\276\351\253\230\345\272\246",
    "\351\231\220\345\210\266\347\270\256\346\224\276\345\257\254\345\272\246",
+   "\345\205\250\351\203\250",
    "\350\207\252\350\250\202\350\246\226\347\252\227\345\244\247\345\260\217",
    "\350\246\226\347\252\227\351\253\230\345\272\246",
    "\350\236\242\345\271\225\346\260\264\345\271\263\345\201\217\347\247\273",
@@ -10444,7 +10448,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cht_blob_check[
-      (sizeof(msg_hash_cht_blob) == (119924u
+      (sizeof(msg_hash_cht_blob) == (119938u
 #ifdef ANDROID
        + 157u
 #endif
@@ -12858,6 +12862,7 @@ static const msg_hash_id_t msg_hash_cht_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCALING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_SCALE,
@@ -12921,6 +12926,7 @@ static const msg_hash_id_t msg_hash_cht_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_WIDTH_MAX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,
