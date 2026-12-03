@@ -662,6 +662,7 @@ public slots:
    void onThumbnailDropped(const QImage &image, ThumbnailType type);
 
 private slots:
+   void onCycleReturnFocus();
    void onLoadCoreClicked(const QString &contentPath = QString());
    void onUnloadCoreMenuAction();
    void onTimeout();
@@ -845,11 +846,14 @@ private:
    bool m_hasBeenShown;
    bool m_windowCycleClosing;
    bool m_windowCycleHotkeyHeld;
+   QPointer<QWidget> m_windowCycleActiveQuickWindow;
+   QPointer<QWidget> m_windowCycleClosedWindow;
    bool m_fileBrowserInitialized;
    QString m_pendingDirScrollPath;
 
    QTimer *m_thumbnailTimer;
    QTimer *m_persistTimer;
+   QTimer *m_cycleFocusTimer;
    GridItem m_gridItem;
    BrowserType m_currentBrowser;
    QRegularExpression m_searchRegularExpression;

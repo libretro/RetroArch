@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Exercise the Qt window cycle with a fullscreen X11 video window.
+"""Exercise the Qt window cycle with an X11 video window.
 
 Run on Linux under an X11 session with a window manager, xdotool,
-xprop, pkg-config and the Qt development packages used by the binary:
+xprop, xmessage, pkg-config and the Qt development packages used by the binary:
     python3 tools/companion_qt_cycle_test.py [path/to/retroarch]
 The binary must be built with Qt, X11, OpenGL and GLSL enabled.
+Set RETROARCH_QT_CYCLE_TEST_WINDOWED=1 to test windowed video.
 """
 
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -73,7 +75,45 @@ def press():
     subprocess.check_call(["xdotool", "key", "F6"])
 
 
+def close_window(window):
+    class ClientMessage(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+            ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+            ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+            ("format", ctypes.c_int), ("data", ctypes.c_long * 5),
+        ]
+
+    class Event(ctypes.Union):
+        _fields_ = [("client", ClientMessage), ("pad", ctypes.c_long * 24)]
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
+                              ctypes.c_long, ctypes.POINTER(Event)]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError("Cannot open X11 display")
+    try:
+        event = Event()
+        event.client.type = 33
+        event.client.display = display
+        event.client.window = int(window)
+        event.client.message_type = x11.XInternAtom(display, b"WM_PROTOCOLS", 0)
+        event.client.format = 32
+        event.client.data[0] = x11.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
+        if not x11.XSendEvent(display, int(window), 0, 0, ctypes.byref(event)):
+            raise RuntimeError("Cannot send window close")
+    finally:
+        x11.XCloseDisplay(display)
+
+
 def main():
+    windowed = os.environ.get("RETROARCH_QT_CYCLE_TEST_WINDOWED") == "1"
     with tempfile.TemporaryDirectory(prefix="companion-qt-cycle-") as tmp:
         path = Path(tmp)
         core = path / "info_core.so"
@@ -97,7 +137,7 @@ def main():
         ])
         config.write_text(
             'video_driver = "gl"\n'
-            'video_fullscreen = "true"\n'
+            'video_fullscreen = "' + ("false" if windowed else "true") + '"\n'
             'video_windowed_fullscreen = "true"\n'
             'audio_driver = "null"\n'
             'input_driver = "x"\n'
@@ -125,14 +165,14 @@ def main():
             )
             try:
                 video = wait_for("video window", lambda: find_window("^RetroArch Info Page Core"))
-                wait_for("fullscreen video", lambda: fullscreen(video))
+                wait_for("video mode", lambda: fullscreen(video) != windowed)
                 wait_for("video focus", lambda: focused("RetroArch Info Page Core 1"))
                 press()
                 main_window = wait_for("desktop window", lambda: find_window("^RetroArch$"))
                 wait_for("desktop focus", lambda: focused("RetroArch"))
                 wait_for("desktop above video", lambda: above(main_window, video))
-                if not fullscreen(video):
-                    raise AssertionError("Video left fullscreen opening the desktop")
+                if fullscreen(video) == windowed:
+                    raise AssertionError("Video mode changed opening the desktop")
 
                 press()
                 options = wait_for("Core Options", lambda: find_window("^Core Options$"))
@@ -150,8 +190,8 @@ def main():
                     wait_for(title + " focus", lambda: focused(title))
                     wait_for(title + " stacking", lambda: above(video, main_window) and above(dialog, video))
                     wait_for(previous + " closed", lambda: hidden(previous))
-                    if not fullscreen(video):
-                        raise AssertionError("Video left fullscreen during the cycle")
+                    if fullscreen(video) == windowed:
+                        raise AssertionError("Video mode changed during the cycle")
                     previous = title
 
                 press()
@@ -162,8 +202,8 @@ def main():
                 options = wait_for("Core Options again", lambda: find_window("^Core Options$"))
                 wait_for("cycle repeats", lambda: focused("Core Options"))
                 wait_for("repeated Core Options stacking", lambda: above(video, main_window) and above(options, video))
-                if not fullscreen(video):
-                    raise AssertionError("Video left fullscreen during the cycle")
+                if fullscreen(video) == windowed:
+                    raise AssertionError("Video mode changed during the cycle")
                 trace = events.read_text().splitlines()
                 for shown, hidden_event in (
                     ("show controlsDialog", "hide coreOptionsDialog"),
@@ -181,34 +221,72 @@ def main():
                             or "activate main" in trace[trace.index(old):trace.index(new)]):
                         raise AssertionError("Main window activated during dialog handoff: " + repr(trace))
 
-                for close in ("Escape", "Alt+F4"):
-                    # A window manager may raise the desktop independently
-                    # of the active dialog; keep the dialog on top.
-                    subprocess.check_call(["xdotool", "windowraise", main_window])
-                    subprocess.check_call(["xdotool", "windowraise", options])
-                    wait_for("desktop raised", lambda: above(main_window, video))
-                    if close == "Escape":
-                        subprocess.check_call(["xdotool", "key", "Escape"])
-                    else:
-                        subprocess.check_call(["xdotool", "key", "alt+F4"])
-                    wait_for("Core Options closed", lambda: hidden("Core Options"))
-                    wait_for("desktop behind video after close", lambda: above(video, main_window))
+                for title in ("Core Options", "Controls", "Shaders"):
+                    for close in ("Escape", "alt+F4"):
+                        if title != "Core Options" or close != "Escape":
+                            press()
+                            wait_for("desktop focus after reset", lambda: focused("RetroArch"))
+                            for target in ("Core Options", "Controls", "Shaders"):
+                                press()
+                                wait_for(target + " focus", lambda: focused(target))
+                                if target == title:
+                                    break
+                        dialog = find_window("^" + title + "$")
+                        subprocess.check_call(["xdotool", "windowraise", main_window])
+                        subprocess.check_call(["xdotool", "windowraise", dialog])
+                        wait_for("desktop raised", lambda: above(main_window, video))
+                        subprocess.check_call(["xdotool", "key", close])
+                        wait_for(title + " closed", lambda: hidden(title))
+                        wait_for("video focus after close", lambda: focused("RetroArch Info Page Core 1"))
+                        wait_for("desktop behind video after close", lambda: above(video, main_window))
+                        time.sleep(0.5)
+                        if (not focused("RetroArch Info Page Core 1")
+                                or not above(video, main_window)
+                                or fullscreen(video) == windowed):
+                            raise AssertionError("Closing " + title + " did not return focus to video")
+
+                press()
+                wait_for("desktop focus", lambda: focused("RetroArch"))
+                subprocess.check_call(["xdotool", "key", "alt+v", "Home", "Down", "Return"])
+                wait_for("manually opened Core Options", lambda: focused("Core Options"))
+                subprocess.check_call(["xdotool", "key", "Escape"])
+                wait_for("video focus after manual options", lambda: focused("RetroArch Info Page Core 1"))
+                time.sleep(0.5)
+
+                press()
+                wait_for("desktop focus", lambda: focused("RetroArch"))
+                press()
+                options = wait_for("Core Options", lambda: find_window("^Core Options$"))
+                wait_for("Core Options focus", lambda: focused("Core Options"))
+                subprocess.check_call(["xdotool", "windowactivate", "--sync", main_window])
+                close_window(options)
+                wait_for("background Core Options closed", lambda: hidden("Core Options"))
+                time.sleep(0.5)
+                if not focused("RetroArch"):
+                    raise AssertionError("Closing a background dialog stole focus")
+
+                subprocess.check_call(["xdotool", "key", "alt+v", "Home", "Down", "Return"])
+                options = wait_for("manually opened options", lambda: find_window("^Core Options$"))
+                wait_for("manual options focus", lambda: focused("Core Options"))
+                external = subprocess.Popen(
+                    ["xmessage", "-title", "QtCycleExternal", "External window"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                try:
+                    other = wait_for("external window", lambda: find_window("^QtCycleExternal$"))
+                    subprocess.check_call(["xdotool", "windowactivate", "--sync", other])
+                    close_window(options)
+                    wait_for("background options closed", lambda: hidden("Core Options"))
                     time.sleep(0.5)
-                    if not above(video, main_window) or not fullscreen(video):
-                        raise AssertionError("Closing Core Options exposed the desktop or left fullscreen")
-                    if close == "Escape":
-                        subprocess.check_call(["xdotool", "windowactivate", "--sync", main_window])
-                        press()
-                        wait_for("desktop focus after reset", lambda: focused("RetroArch"))
-                        time.sleep(0.3)
-                        if not hidden("Core Options"):
-                            raise AssertionError("Manual close did not reset the cycle")
-                        press()
-                        options = wait_for("Core Options after reset", lambda: find_window("^Core Options$"))
-                        wait_for("Core Options focus after reset", lambda: focused("Core Options"))
+                    if not focused("QtCycleExternal"):
+                        raise AssertionError("Closing a background dialog stole external focus")
+                finally:
+                    external.terminate()
+                    external.wait(timeout=10)
             except Exception:
                 output.flush()
                 print(log.read_text()[-6000:], file=sys.stderr)
+                print(events.read_text(), file=sys.stderr)
                 raise
             finally:
                 process.terminate()

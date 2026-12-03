@@ -785,6 +785,11 @@ enum companion_cycle_window companion_core_cycle_current(companion_core_t *core)
 enum companion_cycle_window companion_core_cycle_next(companion_core_t *core);
 /* Keep the desktop behind fullscreen video after a manual options close. */
 bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core);
+/* True when a quick-menu close should return focus in cycle mode. */
+bool companion_core_cycle_return_focus_on_close(companion_core_t *core,
+      enum companion_cycle_window window);
+/* Request video focus only if the foreground still belongs to this handoff. */
+void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window);
 /* True when RetroArch started in fullscreen (a companion may prefer to
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);

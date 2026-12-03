@@ -1777,10 +1777,13 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_hasBeenShown(false)
    ,m_windowCycleClosing(false)
    ,m_windowCycleHotkeyHeld(false)
+   ,m_windowCycleActiveQuickWindow(NULL)
+   ,m_windowCycleClosedWindow(NULL)
    ,m_fileBrowserInitialized(false)
    ,m_pendingDirScrollPath()
    ,m_thumbnailTimer(new QTimer(this))
    ,m_persistTimer(new QTimer(this))
+   ,m_cycleFocusTimer(new QTimer(this))
    ,m_gridItem(this)
    ,m_currentBrowser(BROWSER_TYPE_PLAYLISTS)
    ,m_searchRegularExpression()
@@ -1793,6 +1796,7 @@ MainWindow::MainWindow(QWidget *parent) :
 
    m_searchDebounceTimer->setSingleShot(true);
    m_searchDebounceTimer->setInterval(300);
+   m_cycleFocusTimer->setSingleShot(true);
 
    qRegisterMetaType<QPointer<ThumbnailWidget> >("ThumbnailWidget");
    qRegisterMetaType<retro_task_callback_t>("retro_task_callback_t");
@@ -2355,6 +2359,7 @@ void MainWindow::setupSignalConnections()
    connect(m_searchDebounceTimer, SIGNAL(timeout()), this,
          SLOT(onSearchEnterPressed()));
    connect(m_timer, SIGNAL(timeout()), this, SLOT(onTimeout()));
+   connect(m_cycleFocusTimer, SIGNAL(timeout()), this, SLOT(onCycleReturnFocus()));
    connect(m_loadCoreWindow, SIGNAL(coreLoaded()), this,
          SLOT(onCoreLoaded()));
    connect(m_loadCoreWindow, SIGNAL(windowClosed()), this,
@@ -3084,6 +3089,7 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
    enum companion_cycle_window previous;
    enum companion_cycle_window next;
    QWidget *oldWindow = NULL;
+   m_cycleFocusTimer->stop();
 
    if (!config_get_ptr()->bools.desktop_menu_toggle_cycle)
    {
@@ -3156,6 +3162,17 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
       }
    } while (next != COMPANION_CYCLE_INACTIVE);
    m_windowCycleClosing = false;
+}
+
+void MainWindow::onCycleReturnFocus()
+{
+   QWidget *active = QApplication::activeWindow();
+   if (!config_get_ptr()->bools.desktop_menu_toggle_cycle || !isVisible()
+         || !m_windowCycleClosedWindow || m_windowCycleClosedWindow->isVisible()
+         || (active && active != this && active != m_windowCycleClosedWindow))
+      return;
+   companion_core_cycle_focus_video((uintptr_t)winId(),
+         (uintptr_t)m_windowCycleClosedWindow->winId());
 }
 
 void MainWindow::onViewMenuAboutToShow()
@@ -6352,6 +6369,19 @@ void MainWindow::showEvent(QShowEvent *event)
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+   if (event->type() == QEvent::WindowActivate && obj->isWidgetType()
+         && static_cast<QWidget*>(obj)->isWindow())
+   {
+      if (obj == m_coreOptionsDialog || obj == m_controlsDialog
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+            || obj == m_shaderParamsDialog
+#endif
+            )
+         m_windowCycleActiveQuickWindow = static_cast<QWidget*>(obj);
+      else
+         m_windowCycleActiveQuickWindow = NULL;
+   }
+
    if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
          && !ControlsDialog::detectActive()
 #ifdef HAVE_MENU
@@ -6397,6 +6427,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
    if (event->type() == QEvent::ApplicationDeactivate)
    {
       m_windowCycleHotkeyHeld = false;
+      m_windowCycleActiveQuickWindow = NULL;
       if (!m_windowCycleClosing)
          companion_core_cycle_reset(ui_companion_qt_core());
    }
@@ -6411,6 +6442,24 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 #endif
             ))
    {
+      enum companion_cycle_window closed = COMPANION_CYCLE_INACTIVE;
+      if (obj == m_coreOptionsDialog)
+         closed = COMPANION_CYCLE_CORE_OPTIONS;
+      else if (obj == m_controlsDialog)
+         closed = COMPANION_CYCLE_CONTROLS;
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+      else if (obj == m_shaderParamsDialog)
+         closed = COMPANION_CYCLE_SHADERS;
+#endif
+      if (obj == m_windowCycleActiveQuickWindow
+            && companion_core_cycle_return_focus_on_close(ui_companion_qt_core(), closed))
+      {
+         m_windowCycleClosedWindow = static_cast<QWidget*>(obj);
+         /* Let the window manager process the hide before requesting focus. */
+         m_cycleFocusTimer->start(0);
+      }
+      if (obj == m_windowCycleActiveQuickWindow)
+         m_windowCycleActiveQuickWindow = NULL;
       if (obj == m_coreOptionsDialog
             && companion_core_cycle_lower_main_on_options_close(ui_companion_qt_core()))
          lower();
