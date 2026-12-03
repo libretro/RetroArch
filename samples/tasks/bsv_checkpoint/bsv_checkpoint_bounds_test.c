@@ -117,6 +117,21 @@ static void bsv_movie_set_end(void)
    input_state_get_ptr()->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
 }
 
+/* Set to make the copy's next malloc fail. */
+static bool fail_next_malloc = false;
+
+static void *test_malloc(size_t n)
+{
+   if (fail_next_malloc)
+   {
+      fail_next_malloc = false;
+      return NULL;
+   }
+   return malloc(n);
+}
+
+#define malloc(n) test_malloc(n)
+
 /* === verbatim copy: input/bsv/bsvmovie.c === */
 /* A checkpoint's scratch buffer @i of at least @need bytes, kept for
  * the next one. A replay records or plays back a checkpoint every few
@@ -196,8 +211,8 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    }
    if (!handle->cur_save)
    {
-      handle->cur_save_size  = size;
       handle->cur_save       = (uint8_t*)malloc(size);
+      handle->cur_save_size  = handle->cur_save ? size : 0;
       handle->cur_save_valid = false;
    }
 
@@ -323,6 +338,7 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    return ret;
 }
 /* === end verbatim copy === */
+#undef malloc
 
 static int failures = 0;
 
@@ -397,6 +413,15 @@ int main(void)
    CHECK(h.cur_save != NULL, "truncated");
    free(data);
    reset(&h); /* frees cur_save once */
+
+   /* cur_save cannot be allocated: refused, and no size is recorded
+    * for a buffer that does not exist. */
+   data = make_checkpoint(64, 64, 64, 64, &len);
+   fail_next_malloc = true;
+   CHECK(!load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "no memory");
+   CHECK(!h.cur_save && h.cur_save_size == 0, "no memory");
+   free(data);
+   reset(&h);
 
    /* A skipped checkpoint leaves the buffer and its size alone, so a
     * later, larger checkpoint still gets a buffer of its own size. */
