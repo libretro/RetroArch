@@ -85,6 +85,15 @@ S_BOOL_NS(desktop_menu_save_last_tab, DESKTOP_MENU_SAVE_LAST_TAB,
       DEFAULT_DESKTOP_MENU_SAVE_LAST_TAB, SD_FLAG_ADVANCED, 0, 0,
       "Desktop Menu: Remember Last Tab")
 #endif
+#if defined(HAVE_QT) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL_EX(desktop_menu_toggle_cycle, DESKTOP_MENU_TOGGLE_CYCLE,
+      "desktop_menu_toggle_cycle",
+      DEFAULT_DESKTOP_MENU_TOGGLE_CYCLE, SD_FLAG_ADVANCED, 0, 0,
+      setting_bool_action_left_with_refresh, NULL, NULL, NULL,
+      setting_bool_action_left_with_refresh, setting_bool_action_right_with_refresh, 0,
+      "Desktop Menu: Toggle hotkey cycle through windows",
+      "When selected, the Desktop Menu Toggle hotkey will cycle through the main window, then Core Options, Controls and Shaders at consecutive push. RetroArch won't be changed to windowed view in this mode.")
+#endif
 #if (defined(HAVE_QT) || defined(HAVE_COCOA) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_BOOL_NS(desktop_menu_save_geometry, DESKTOP_MENU_SAVE_GEOMETRY,
       "desktop_menu_save_geometry",

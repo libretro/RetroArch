@@ -4553,7 +4553,8 @@ int companion_core_browse_activate(companion_core_t *core, size_t i,
 
 /* --- Window hand-off ---------------------------------------------------- */
 
-void companion_core_prepare_show_window(companion_core_t *core)
+static void companion_core_prepare_show_window_internal(
+      companion_core_t *core, bool toggle_fullscreen)
 {
    settings_t *settings           = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -4565,8 +4566,18 @@ void companion_core_prepare_show_window(companion_core_t *core)
       command_event(CMD_EVENT_GRAB_MOUSE_TOGGLE, NULL);
    if (video_st && video_st->poke && video_st->poke->show_mouse)
       video_st->poke->show_mouse(video_st->data, true);
-   if (settings->bools.video_fullscreen)
+   if (toggle_fullscreen && settings->bools.video_fullscreen)
       command_event(CMD_EVENT_FULLSCREEN_TOGGLE, NULL);
+}
+
+void companion_core_prepare_show_window(companion_core_t *core)
+{
+   companion_core_prepare_show_window_internal(core, true);
+}
+
+void companion_core_prepare_show_window_no_fullscreen(companion_core_t *core)
+{
+   companion_core_prepare_show_window_internal(core, false);
 }
 
 bool companion_core_video_started_fullscreen(companion_core_t *core)

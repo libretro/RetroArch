@@ -71,6 +71,7 @@ extern "C" {
 #include <retro_timers.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
+#include <input/input_driver.h>
 
 #ifdef Q_OS_UNIX
 #include <locale.h>
@@ -1774,6 +1775,10 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_failedThumbnails(0)
    ,m_playlistThumbnailDownloadWasCanceled(false)
    ,m_hasBeenShown(false)
+   ,m_windowCycleStep(0)
+   ,m_windowCycleClosing(false)
+   ,m_windowCycleHotkeyHeld(false)
+   ,m_windowCycleCore(NULL)
    ,m_fileBrowserInitialized(false)
    ,m_pendingDirScrollPath()
    ,m_thumbnailTimer(new QTimer(this))
@@ -1858,6 +1863,11 @@ MainWindow::MainWindow(QWidget *parent) :
 
    setCurrentCoreLabel();
    setCoreActions();
+
+   /* Qt's top-level companion windows receive keyboard input themselves.
+    * A QApplication event filter sees those events regardless of which
+    * companion window currently owns focus. */
+   qApp->installEventFilter(this);
 
    /* Both of these are necessary to get the folder to scroll
     * to the top of the view */
@@ -2457,6 +2467,7 @@ void MainWindow::setupSignalConnections()
 
 MainWindow::~MainWindow()
 {
+   qApp->removeEventFilter(this);
 #ifdef HAVE_MENU
    if (m_viewOptionsDialog)
       m_viewOptionsDialog->applyCurrentCategory();
@@ -3067,6 +3078,102 @@ void MainWindow::onGotReloadShaderParams()
       m_shaderParamsDialog->reload();
 #endif
 #endif
+}
+
+void MainWindow::toggleWindowCycle(companion_core_t *core)
+{
+   if (core)
+      m_windowCycleCore = core;
+   else
+      core = m_windowCycleCore;
+
+   if (!config_get_ptr()->bools.desktop_menu_toggle_cycle)
+   {
+      m_windowCycleStep = 0;
+      m_windowCycleCore = NULL;
+      companion_core_prepare_show_window(core);
+      activateWindow();
+      raise();
+      show();
+      if (companion_core_video_started_fullscreen(core))
+         lower();
+      return;
+   }
+
+   if (m_windowCycleStep == 0)
+   {
+      companion_core_prepare_show_window_no_fullscreen(core);
+      show();
+      raise();
+      activateWindow();
+      m_windowCycleStep = 1;
+      return;
+   }
+
+   m_windowCycleClosing = true;
+   switch (m_windowCycleStep)
+   {
+      case 1:
+         lower();
+         onCoreOptionsClicked();
+         if (m_coreOptionsDialog)
+         {
+            m_coreOptionsDialog->raise();
+            m_coreOptionsDialog->activateWindow();
+         }
+         m_windowCycleStep = 2;
+         break;
+      case 2:
+         if (m_coreOptionsDialog)
+            m_coreOptionsDialog->close();
+         onControlsClicked();
+         if (m_controlsDialog)
+         {
+            m_controlsDialog->raise();
+            m_controlsDialog->activateWindow();
+         }
+         m_windowCycleStep = 3;
+         break;
+      case 3:
+         if (m_controlsDialog)
+            m_controlsDialog->close();
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+         onShaderParamsClicked();
+         if (m_shaderParamsDialog)
+         {
+            m_shaderParamsDialog->raise();
+            m_shaderParamsDialog->activateWindow();
+            m_windowCycleStep = 4;
+         }
+         else
+#endif
+         {
+            show();
+            raise();
+            activateWindow();
+            m_windowCycleStep = 1;
+         }
+         break;
+      case 4:
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+         if (m_shaderParamsDialog)
+            m_shaderParamsDialog->close();
+#endif
+         show();
+         raise();
+         activateWindow();
+         /* We are now back on the main window. The next press must
+          * advance to Core Options, not repeat the main-window step. */
+         m_windowCycleStep = 1;
+         break;
+      default:
+         m_windowCycleStep = 0;
+         show();
+         raise();
+         activateWindow();
+         break;
+   }
+   m_windowCycleClosing = false;
 }
 
 void MainWindow::onViewMenuAboutToShow()
@@ -6217,6 +6324,8 @@ void MainWindow::restoreDockLayout()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+   m_windowCycleStep = 0;
+   m_windowCycleCore = NULL;
    persistSettings();
    QMainWindow::closeEvent(event);
 }
@@ -6262,6 +6371,54 @@ void MainWindow::showEvent(QShowEvent *event)
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+   if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+   {
+      QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
+      if (!keyEvent->isAutoRepeat())
+      {
+         const struct retro_keybind *toggleBind = input_config_bind(0, RARCH_MENU_TOGGLE);
+         const struct retro_keybind *enableBind = input_config_bind(0, RARCH_ENABLE_HOTKEY);
+         unsigned key = qt_bind_key_to_retrok(keyEvent);
+         bool down = (event->type() == QEvent::KeyPress);
+         unsigned toggleKey = toggleBind ? RETRO_KEYBIND_KEY(toggleBind) : RETROK_UNKNOWN;
+         unsigned enableKey = enableBind ? RETRO_KEYBIND_KEY(enableBind) : RETROK_UNKNOWN;
+
+         if (enableKey != RETROK_UNKNOWN && key == enableKey)
+            m_windowCycleHotkeyHeld = down;
+
+         QWidget *activeWindow = QApplication::activeWindow();
+         bool cycleWindowActive = activeWindow == this
+            || activeWindow == m_coreOptionsDialog
+            || activeWindow == m_controlsDialog;
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+         cycleWindowActive = cycleWindowActive || activeWindow == m_shaderParamsDialog;
+#endif
+
+         if (down && key == toggleKey && toggleKey != RETROK_UNKNOWN
+               && (!RETRO_KEYBIND_VALID(enableBind)
+                  || enableKey == RETROK_UNKNOWN
+                  || m_windowCycleHotkeyHeld || enableKey == toggleKey)
+               && config_get_ptr()->bools.desktop_menu_toggle_cycle
+               && cycleWindowActive)
+         {
+            toggleWindowCycle(NULL);
+            keyEvent->accept();
+            return true;
+         }
+      }
+   }
+
+   if (event->type() == QEvent::Close && !m_windowCycleClosing
+         && (obj == m_coreOptionsDialog || obj == m_controlsDialog
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+            || obj == m_shaderParamsDialog
+#endif
+            ))
+   {
+      m_windowCycleStep = 0;
+      m_windowCycleCore = NULL;
+   }
+
    QToolButton *shortcutButton = qobject_cast<QToolButton*>(obj);
    if (shortcutButton && m_shortcutButtons.contains(shortcutButton))
    {
@@ -7611,28 +7768,20 @@ static void ui_companion_qt_toggle(void *data, bool force)
 
    if (ui_companion_toggle || force)
    {
-      companion_core_prepare_show_window(handle->core);
-
-      win_handle->qtWindow->activateWindow();
-      win_handle->qtWindow->raise();
-      win_handle->qtWindow->show();
+      win_handle->qtWindow->toggleWindowCycle(handle->core);
       win_handle->qtWindow->schedulePersistSettings();
-
-      if (companion_core_video_started_fullscreen(handle->core))
-         win_handle->qtWindow->lower();
 
       if (!already_started)
       {
          already_started = true;
 
-         if (config_get_ptr()->bools.desktop_menu_show_welcome_screen)
+         if (config_get_ptr()->bools.desktop_menu_show_welcome_screen
+               && !settings->bools.desktop_menu_toggle_cycle)
             win_handle->qtWindow->showWelcomeScreen();
       }
    }
 }
 
-/* Per-frame: advance the companion core's budgeted work (playlist
- * parses). QApplication itself is pumped via application->process_events. */
 static void ui_companion_qt_iterate(void *data)
 {
    ui_companion_qt_t *handle = (ui_companion_qt_t*)data;

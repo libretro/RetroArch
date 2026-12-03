@@ -65,6 +65,7 @@ class ShaderParamsDialog;
  * Settings list and the Shortcuts dock draw them. */
 QIcon qt_monochrome_icon(const QString &path);
 QIcon qt_settings_category_icon(const QString &iconName);
+unsigned qt_bind_key_to_retrok(const QKeyEvent *event);
 
 #ifdef HAVE_MENU
 class QWidget;
@@ -987,6 +988,7 @@ private:
    MainWindow *m_mainwindow;
    QCheckBox *m_saveGeometryCheckBox;
    QCheckBox *m_saveLastTabCheckBox;
+   QCheckBox *m_toggleCycleCheckBox;
    QCheckBox *m_saveDockPositionsCheckBox;
    QCheckBox *m_showHiddenFilesCheckBox;
    QComboBox *m_themeComboBox;
