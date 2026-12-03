@@ -6022,6 +6022,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    size_t max_buffer_samples      = AUDIO_CHUNK_SIZE_NONBLOCKING * 2;
    bool latency_floored           = false;
    bool open_wrapper              = audio_cb_inited;
+   size_t pipe_ring_frames        = 0;
    /* Accommodate rewind since at some point we might have two full buffers. */
    size_t outsamples_max          = max_buffer_samples * AUDIO_MAX_RATIO * slowmotion_ratio;
    size_t audio_buf_length        = max_buffer_samples * sizeof(float);
@@ -6194,26 +6195,14 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       /* audio_driver_st.input is already set by the caller
        * (driver_adjust_system_rates). */
       size_t pass_frames;
-      size_t frames    = audio_driver_pipe_ring_frames(audio_driver_st.input,
+      /* The ring itself is allocated once the device is open: its width
+       * depends on what the device takes. */
+      pipe_ring_frames = audio_driver_pipe_ring_frames(audio_driver_st.input,
             audio_sync, audio_latency, &pass_frames);
-      size_t bytes;
       audio_driver_st.pipe_latency     = audio_latency;
       audio_driver_st.pipe_float       = audio_driver_st.core_float;
-      /* a multi-channel core's ring carries the canonical wide frame */
-      audio_driver_st.pipe_channels    = audio_driver_st.core_multi
-            ? AUDIO_PIPE_CANON_CHANNELS : 2;
-      audio_driver_st.pipe_frame_bytes = audio_driver_st.pipe_channels
-            * (audio_driver_st.pipe_float ? sizeof(float) : sizeof(int16_t));
       audio_driver_st.pipe_layout = AUDIO_LAYOUT_STEREO;
       audio_pipeline_layout_init(&audio_driver_st.pipe_layouts, AUDIO_LAYOUT_STEREO);
-      bytes            = frames * audio_driver_st.pipe_frame_bytes;
-      if (bytes < 4096)
-         bytes         = 4096;
-      if (!retro_spsc_init_mirrored(&audio_driver_st.pipe_ring, bytes))
-      {
-         RARCH_ERR("[Audio] Cannot allocate the pipeline ring. Exiting...\n");
-         return false;
-      }
       audio_driver_pipe_marks_clear(&audio_driver_st);
       audio_driver_st.pipe_pass_frames    = pass_frames;
       /* A pass of the widest frame for the consumer's front split and
@@ -6225,7 +6214,6 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       if (!audio_driver_st.pipe_arena)
       {
          RARCH_ERR("[Audio] Cannot allocate the pipeline scratch. Exiting...\n");
-         retro_spsc_free(&audio_driver_st.pipe_ring);
          return false;
       }
       audio_driver_st.pipe_scratch = (uint8_t*)audio_driver_st.pipe_arena;
@@ -6261,7 +6249,6 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
           * on to run the audio teardown that would also free them. */
          retro_eventcount_free(&audio_driver_st.pipe_data);
          retro_eventcount_free(&audio_driver_st.pipe_space);
-         retro_spsc_free(&audio_driver_st.pipe_ring);
          RARCH_ERR("[Audio] Cannot create the pipeline throttle. Exiting...\n");
          return false;
       }
@@ -6269,9 +6256,6 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_PIPELINE_THREADED);
       audio_driver_st.pipe_threaded       = true;
       retro_atomic_int_init(&audio_driver_st.pipe_consumer_gone, 0);
-      RARCH_LOG("[Audio] Threaded pipeline: Ring holds %u frames of %s core audio.\n",
-            (unsigned)(audio_driver_st.pipe_ring.capacity / audio_driver_st.pipe_frame_bytes),
-            audio_driver_st.pipe_float ? "float" : "int16");
    }
 #endif
 
@@ -6428,6 +6412,39 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          audio_driver_st.upmix_i16 = NULL;
       }
    }
+
+#ifdef HAVE_THREADS
+   /* The canonical wide frame only where the core's channels reach the
+    * device as they are: a wider device, or the virtual 5.1. Otherwise
+    * the producer folds to stereo and the ring carries that. The
+    * wrapper is parked until audio_driver_start() below. */
+   if (audio_driver_st.pipe_threaded)
+   {
+      size_t bytes;
+      audio_driver_st.pipe_channels    = (audio_driver_st.core_multi
+            && (audio_driver_st.out_channels > 2 || audio_driver_st.virtualize))
+            ? AUDIO_PIPE_CANON_CHANNELS : 2;
+      audio_driver_st.pipe_frame_bytes = audio_driver_st.pipe_channels
+            * (audio_driver_st.pipe_float ? sizeof(float) : sizeof(int16_t));
+      bytes = pipe_ring_frames * audio_driver_st.pipe_frame_bytes;
+      if (bytes < 4096)
+         bytes = 4096;
+      if (!retro_spsc_init_mirrored(&audio_driver_st.pipe_ring, bytes))
+      {
+         /* Nothing may reach the ring; deinit frees the rest. */
+         RARCH_ERR("[Audio] Cannot allocate the pipeline ring. Exiting...\n");
+         AUDIO_FLAGS_CLEAR(&audio_driver_st, AUDIO_FLAG_ACTIVE
+               | AUDIO_FLAG_PIPELINE_THREADED);
+         audio_driver_st.pipe_threaded = false;
+         return false;
+      }
+      else
+         RARCH_LOG("[Audio] Threaded pipeline: Ring holds %u frames of %u-channel %s core audio.\n",
+               (unsigned)(audio_driver_st.pipe_ring.capacity / audio_driver_st.pipe_frame_bytes),
+               audio_driver_st.pipe_channels,
+               audio_driver_st.pipe_float ? "float" : "int16");
+   }
+#endif
 
    if (     !audio_sync
          && (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_ACTIVE))

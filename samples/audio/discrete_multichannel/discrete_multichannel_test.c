@@ -423,8 +423,8 @@ static bool pipe_up(bool core_float, bool float_dev)
    owned[5]              = st->pipe_conv;
    st->pipe_pass_frames  = 800;
    st->pipe_float        = float_dev;
-   /* the core negotiated before the driver came up: the canonical
-    * wide frame, as audio_driver_init sets the ring up */
+   /* a multi-channel core and a 5.1 device: the canonical wide
+    * frame, as audio_driver_init sets the ring up for them */
    st->core_multi        = true;
    st->pipe_channels     = AUDIO_PIPE_CANON_CHANNELS;
    st->pipe_frame_bytes  = AUDIO_PIPE_CANON_CHANNELS * (float_dev ? sizeof(float) : sizeof(int16_t));
@@ -1267,10 +1267,10 @@ end:
  * fold lands in the ring as the classic entry would have published it,
  * in one pass - the fold staging is not touched - for every source and
  * ring format, across batches that split the slices. */
-/* wide: the ring carries the canonical wide frame (the core negotiated
- * before the driver came up) in front of a stereo device. The fold goes
- * into its front pair in place, the rest silent, behind a stereo layout
- * boundary; never through the staging. */
+/* wide: the ring carries the canonical wide frame and the device does
+ * not take the core's layout as it is. The fold goes into its front
+ * pair in place, the rest silent, behind a stereo layout boundary;
+ * never through the staging. */
 static void stereo_ring_fold_case(bool source_float, bool ring_float,
       bool wide)
 {

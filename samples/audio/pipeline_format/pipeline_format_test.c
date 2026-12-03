@@ -38,6 +38,8 @@ static bool test_float(void *data) { (void)data; return true; }
 static bool test_start(void *data, bool shutdown)
 { (void)data; (void)shutdown; return true; }
 static void test_free(void *data) { (void)data; }
+static uint32_t scripted_layout = AUDIO_LAYOUT_STEREO;
+static uint32_t test_layout(void *data) { (void)data; return scripted_layout; }
 
 static void run_case(bool floating, bool threaded, unsigned latency)
 {
@@ -132,7 +134,10 @@ static void wide_then_float_case(void)
    video_state_get_ptr()->av_info.timing.fps         = 60.0;
    video_state_get_ptr()->av_info.timing.sample_rate = 48000;
 
-   /* A core that took the multi-channel entry and int16 output. */
+   /* A core that took the multi-channel entry and int16 output, in
+    * front of a 5.1 device: the ring carries the wide frame. */
+   audio_null.layout = test_layout;
+   scripted_layout   = AUDIO_LAYOUT_5POINT1;
    audio_driver_set_core_multi(true);
    audio_driver_set_core_float(false);
    if (!audio_driver_init_internal(settings, false))
@@ -144,6 +149,8 @@ static void wide_then_float_case(void)
             st->pipe_channels);
       failures++;
       audio_driver_set_core_multi(false);
+      audio_driver_deinit();
+      audio_null.layout = NULL;
       return;
    }
 
@@ -221,6 +228,7 @@ static void wide_then_float_case(void)
    audio_driver_set_core_multi(false);
    audio_driver_set_core_float(false);
    audio_driver_deinit();
+   audio_null.layout = NULL;
 }
 
 /* Rate control against a driver that reports a size but not a fill.
@@ -510,6 +518,60 @@ static void sample_lend_case(unsigned mode)
    audio_driver_deinit();
 }
 
+/* The ring's width for a multi-channel core follows the device: stereo
+ * where the core's channels are folded anyway, the canonical wide frame
+ * for a wider device or the virtual 5.1. On the stereo ring a 5.1 batch
+ * arrives as stereo frames. */
+static void ring_width_case(unsigned mode)
+{
+   static const char *what[] = { "stereo device", "5.1 device", "virtual 5.1" };
+   audio_driver_state_t *st  = &audio_driver_st;
+   settings_t *settings      = config_get_ptr();
+   uint32_t (*saved_layout)(void*) = audio_null.layout;
+   unsigned want = mode ? AUDIO_PIPE_CANON_CHANNELS : 2;
+   int16_t five[64 * 6];
+   size_t i, held;
+
+   audio_null.layout = test_layout;
+   scripted_layout   = mode == 1 ? AUDIO_LAYOUT_5POINT1 : AUDIO_LAYOUT_STEREO;
+   memset(settings, 0, sizeof(*settings));
+   settings->bools.audio_enable             = true;
+   settings->bools.audio_threaded_pipeline  = true;
+   settings->bools.audio_headphone_virtual_surround = mode == 2;
+   settings->uints.audio_output_sample_rate = 48000;
+   settings->uints.audio_latency            = 64;
+   settings->floats.slowmotion_ratio        = 1.0f;
+   strcpy(settings->arrays.audio_resampler, "sinc");
+   settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+   st->input       = 48000;
+   st->volume_gain = 1.0f;
+   audio_driver_set_core_float(false);
+   audio_driver_set_core_multi(true);
+   video_state_get_ptr()->av_info.timing.fps         = 60.0;
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   st->pipe_priming = false;
+   audio_driver_publish_runloop();
+
+   for (i = 0; i < sizeof(five) / sizeof(five[0]); i++)
+      five[i] = (int16_t)(i * 37);
+   audio_driver_sample_batch_multi_int16(five, 64, 6, AUDIO_LAYOUT_5POINT1);
+   held = retro_spsc_read_avail(&st->pipe_ring);
+
+   printf("ring width, %s: %u channels, frame %u bytes, 64 frames held as %u bytes\n",
+         what[mode], st->pipe_channels, (unsigned)st->pipe_frame_bytes,
+         (unsigned)held);
+   if (     st->pipe_channels != want
+         || st->pipe_frame_bytes != want * sizeof(int16_t)
+         || held != 64 * st->pipe_frame_bytes)
+      failures++;
+   audio_driver_deinit();
+   audio_driver_set_core_multi(false);
+   audio_null.layout = saved_layout;
+}
+
 int main(void)
 {
    static const unsigned latencies[] = {0, 8, 16, 32, 64, 66, 67, 68, 80};
@@ -537,8 +599,10 @@ int main(void)
    first_publish_case();
    for (i = 0; i < 3; i++)
       sample_lend_case(i);
+   for (i = 0; i < 3; i++)
+      ring_width_case(i);
    printf("36 cases plus the wide-then-float, control-gate, fastpath-gate,"
-         " first-publish and sample-lend ones, %u failures\n",
+         " first-publish, sample-lend and ring-width ones, %u failures\n",
          failures);
    return failures ? 1 : 0;
 }
