@@ -771,6 +771,7 @@ bool companion_core_playlist_push(companion_core_t *core,
  * the cursor and leave fullscreen so the window can be reached. Every
  * backend's toggle does exactly this. */
 void companion_core_prepare_show_window(companion_core_t *core);
+void companion_core_prepare_show_window_no_fullscreen(companion_core_t *core);
 /* True when RetroArch started in fullscreen (a companion may prefer to
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);

@@ -1504,7 +1504,7 @@ static unsigned bind_qt_modifier_side(const QKeyEvent *ev)
    return RETROK_UNKNOWN;
 }
 
-static unsigned bind_qt_key_to_retrok(const QKeyEvent *ev)
+unsigned qt_bind_key_to_retrok(const QKeyEvent *ev)
 {
    size_t i;
    int key = ev->key();
@@ -1626,7 +1626,7 @@ bool BindButton::event(QEvent *event)
             {
                QKeyEvent *ev = static_cast<QKeyEvent*>(event);
                if (!ev->isAutoRepeat())
-                  input_driver_companion_key(bind_qt_key_to_retrok(ev),
+                  input_driver_companion_key(qt_bind_key_to_retrok(ev),
                         event->type() == QEvent::KeyPress);
             }
             return true;
@@ -3536,6 +3536,7 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
    ,m_mainwindow(mainwindow)
    ,m_saveGeometryCheckBox(new QCheckBox(this))
    ,m_saveLastTabCheckBox(new QCheckBox(this))
+   ,m_toggleCycleCheckBox(new QCheckBox(this))
    ,m_saveDockPositionsCheckBox(new QCheckBox(this))
    ,m_showHiddenFilesCheckBox(new QCheckBox(this))
    ,m_themeComboBox(new QComboBox(this))
@@ -3586,6 +3587,8 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
          m_saveDockPositionsCheckBox);
    form->addRow(msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB), m_saveLastTabCheckBox);
+   form->addRow(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_TOGGLE_CYCLE), m_toggleCycleCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES), m_showHiddenFilesCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST), m_suggestLoadedCoreFirstCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST), m_startupPlaylistComboBox);
@@ -3603,6 +3606,7 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
       struct { QWidget *w; enum msg_hash_enums help; } tips[] = {
          { m_saveGeometryCheckBox,         MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SAVE_GEOMETRY },
          { m_saveLastTabCheckBox,          MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB },
+         { m_toggleCycleCheckBox,           MENU_ENUM_SUBLABEL_DESKTOP_MENU_TOGGLE_CYCLE },
          { m_showHiddenFilesCheckBox,      MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES },
          { m_suggestLoadedCoreFirstCheckBox, MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST },
          { m_startupPlaylistComboBox,      MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST },
@@ -3712,6 +3716,7 @@ void ViewOptionsWidget::loadViewOptions()
 
    m_saveGeometryCheckBox->setChecked(settings->bools.desktop_menu_save_geometry);
    m_saveLastTabCheckBox->setChecked(settings->bools.desktop_menu_save_last_tab);
+   m_toggleCycleCheckBox->setChecked(settings->bools.desktop_menu_toggle_cycle);
    m_saveDockPositionsCheckBox->setChecked(settings->bools.desktop_menu_save_dock_positions);
    m_showHiddenFilesCheckBox->setChecked(settings->bools.show_hidden_files);
    m_suggestLoadedCoreFirstCheckBox->setChecked(settings->bools.desktop_menu_suggest_loaded_core_first);
@@ -3773,6 +3778,7 @@ void ViewOptionsWidget::saveViewOptions()
 
    settings->bools.desktop_menu_save_geometry             = m_saveGeometryCheckBox->isChecked();
    settings->bools.desktop_menu_save_last_tab             = m_saveLastTabCheckBox->isChecked();
+   settings->bools.desktop_menu_toggle_cycle              = m_toggleCycleCheckBox->isChecked();
    settings->bools.desktop_menu_save_dock_positions       = m_saveDockPositionsCheckBox->isChecked();
    settings->uints.desktop_menu_theme                     =
       (unsigned)m_themeComboBox->currentData(Qt::UserRole).toInt();

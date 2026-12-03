@@ -1125,6 +1125,7 @@ typedef struct settings
       bool desktop_menu_enable;
       bool desktop_menu_suggest_loaded_core_first;
       bool desktop_menu_save_last_tab;
+      bool desktop_menu_toggle_cycle;
       bool desktop_menu_save_geometry;
       bool desktop_menu_save_dock_positions;
       bool desktop_menu_show_welcome_screen;
