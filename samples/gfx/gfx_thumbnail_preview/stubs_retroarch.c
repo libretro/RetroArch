@@ -238,6 +238,9 @@ void stub_dir_savestate_set(const char *d)
 char *dir_get_ptr(unsigned t) { (void)t; return g_dir_savestate; }
 void runloop_path_set_redirect(void *a, char *b, char *c)
 { (void)a; (void)b; (void)c; }
+void runloop_save_sort_dir(void *a, char *s, size_t len, const char *c,
+      const char *l, bool f, bool sub)
+{ (void)a; (void)s; (void)len; (void)c; (void)l; (void)f; (void)sub; }
 void dir_set(unsigned t, const char *p) { (void)t; (void)p; }
 void *playlist_get_cached(void)
 { return g_playlist_entry ? (void*)&g_playlist_entry : NULL; }

@@ -10315,6 +10315,40 @@ static size_t setting_get_string_representation_uint_save_compression_codec(
    return 0;
 }
 
+static size_t setting_get_string_representation_sort_precedence(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   return strlcpy(s, msg_hash_to_str(
+         string_is_equal(setting->value.target.string, "corename-contentdir")
+         ? MSG_SORT_PRECEDENCE_CORE_CONTENT
+         : MSG_SORT_PRECEDENCE_CONTENT_CORE), len);
+}
+
+static int setting_string_action_sort_precedence(
+      rarch_setting_t *setting, bool right)
+{
+   bool wraparound = config_get_ptr()->bools.menu_navigation_wraparound_enable;
+   bool core_first = string_is_equal(setting->value.target.string,
+         "corename-contentdir");
+   if (wraparound || right != core_first)
+      strlcpy(setting->value.target.string,
+            core_first ? "contentdir-corename" : "corename-contentdir",
+            setting->size);
+   return 0;
+}
+
+static int setting_string_action_left_sort_precedence(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting_string_action_sort_precedence(setting, false);
+}
+
+static int setting_string_action_right_sort_precedence(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting_string_action_sort_precedence(setting, true);
+}
+
 static size_t setting_get_string_representation_uint_audio_resampler_quality(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -13111,6 +13145,11 @@ static void general_write_handler(rarch_setting_t *setting)
 
          rarch_cmd = CMD_EVENT_APPLY_WINDOWED_SCALE;
          break;
+      case MENU_ENUM_LABEL_SORT_SAVEFILES_ENABLE:
+      case MENU_ENUM_LABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE:
+      case MENU_ENUM_LABEL_SORT_SAVEFILES_BY_CONTENT_SUBFOLDERS_ENABLE:
+      case MENU_ENUM_LABEL_SORT_SAVESTATES_ENABLE:
+      case MENU_ENUM_LABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE:
       case MENU_ENUM_LABEL_REWIND_ENABLE:
          {
             struct menu_state *menu_st = menu_state_get_ptr();
@@ -17721,8 +17760,14 @@ static void settings_build_saving(
                   DEFAULT_SORT_SAVESTATES_ENABLE, SD_FLAG_ADVANCED),
             BOOL_ENTRY(sort_savefiles_by_content_enable, SORT_SAVEFILES_BY_CONTENT_ENABLE,
                   DEFAULT_SORT_SAVEFILES_BY_CONTENT_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_savefiles_by_content_subfolders_enable, SORT_SAVEFILES_BY_CONTENT_SUBFOLDERS_ENABLE,
+                  DEFAULT_SORT_SAVEFILES_BY_CONTENT_SUBFOLDERS_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_savefiles_by_content_parent_lookup_enable, SORT_SAVEFILES_BY_CONTENT_PARENT_LOOKUP_ENABLE,
+                  DEFAULT_SORT_SAVEFILES_BY_CONTENT_PARENT_LOOKUP_ENABLE, SD_FLAG_ADVANCED),
             BOOL_ENTRY(sort_savestates_by_content_enable, SORT_SAVESTATES_BY_CONTENT_ENABLE,
                   DEFAULT_SORT_SAVESTATES_BY_CONTENT_ENABLE, SD_FLAG_ADVANCED),
+            BOOL_ENTRY(sort_savestates_by_content_subfolders_enable, SORT_SAVESTATES_BY_CONTENT_SUBFOLDERS_ENABLE,
+                  DEFAULT_SORT_SAVESTATES_BY_CONTENT_SUBFOLDERS_ENABLE, SD_FLAG_ADVANCED),
             BOOL_ENTRY(sort_screenshots_by_content_enable, SORT_SCREENSHOTS_BY_CONTENT_ENABLE,
                   DEFAULT_SORT_SCREENSHOTS_BY_CONTENT_ENABLE, SD_FLAG_ADVANCED),
             BOOL_ENTRY(block_sram_overwrite, BLOCK_SRAM_OVERWRITE,
@@ -17755,6 +17800,12 @@ static void settings_build_saving(
                   if ((*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE)
                      SETTINGS_ACTION_SET(change, &(*list)[sav_row],
                            savestate_slot_size_change_handler)
+                  if (     (*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SORT_SAVEFILES_PRECEDENCE
+                        || (*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SORT_SAVESTATES_PRECEDENCE)
+                  {
+                     (*list)[sav_row].type       = ST_STRING_OPTIONS;
+                     (*list)[sav_row].aux.values = "contentdir-corename|corename-contentdir";
+                  }
                }
             }
             ADD_DESC(saving2_desc_0);
