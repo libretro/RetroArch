@@ -3485,7 +3485,6 @@ static void audio_driver_ff_frame_end(audio_driver_state_t *audio_st)
       /* Taken by what was there, not stored to zero: the submitter
        * may add beside this, from a thread of its own. */
       size_t frames = retro_atomic_load_acquire_size(&audio_st->pipe_ff_frames);
-      retro_atomic_store_release_int(&audio_st->pipe_first_publish, 1);
       if (audio_st->pipe_transport_follow)
          audio_st->pipe_transport_follow |= AUDIO_TRANSPORT_UPDATE;
       if (frames)
@@ -9779,9 +9778,8 @@ void audio_driver_frame_end(void)
       if (aflags & AUDIO_FLAG_SUSPENDED)
          return;
 
-      /* With the threaded pipeline the rate-control measurement happens
-       * on the audio thread, gated by its own sample count; this flag is
-       * only meaningful when the flush runs here. */
+      /* The threaded pipeline samples its fill on the producer's first
+       * publish after the frame end instead; see pipe_first_publish. */
       if (     (aflags & AUDIO_FLAG_CONTROL)
             && !(aflags & AUDIO_FLAG_PIPELINE_THREADED))
          audio_st->drc_pending = true;
@@ -9790,6 +9788,10 @@ void audio_driver_frame_end(void)
    if (audio_st->data_ptr)
       audio_driver_sample_accum_flush(audio_st);
 
+#ifdef HAVE_THREADS
+   /* Armed for the next frame, so after this one's flush. */
+   retro_atomic_store_release_int(&audio_st->pipe_first_publish, 1);
+#endif
    audio_driver_ff_frame_end(audio_st);
    audio_driver_pipeline_signal(audio_st);
 }
@@ -13313,6 +13315,9 @@ void audio_driver_menu_sample(retro_time_t now)
             false);
 
    /* This is the menu's frame; no frame end follows it. */
+#ifdef HAVE_THREADS
+   retro_atomic_store_release_int(&audio_st->pipe_first_publish, 1);
+#endif
    audio_driver_ff_frame_end(audio_st);
    audio_driver_pipeline_signal(audio_st);
 }

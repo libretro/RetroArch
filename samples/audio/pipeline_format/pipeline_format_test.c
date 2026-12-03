@@ -344,6 +344,79 @@ static void fastpath_gate_case(void)
    printf("fastpath gate: the integer front pair follows the hint\n");
 }
 
+/* Rate control's fill on the threaded pipeline is the frame's, taken
+ * before its first publish: a later publish in the same frame must not
+ * count the earlier ones as pipe fill, and the frame end re-arms it. */
+static size_t quarter_avail(void *data) { (void)data; return device_bytes / 4; }
+
+static void first_publish_case(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   size_t (*saved_avail)(void*) = audio_null.write_avail;
+   int first, second, next;
+
+   audio_null.write_avail = quarter_avail;
+   memset(settings, 0, sizeof(*settings));
+   settings->bools.audio_enable             = true;
+   settings->bools.audio_sync               = true;
+   settings->bools.audio_rate_control       = true;
+   settings->bools.audio_threaded_pipeline  = true;
+   settings->uints.audio_output_sample_rate = 48000;
+   settings->uints.audio_latency            = 64;
+   settings->floats.slowmotion_ratio        = 1.0f;
+   strcpy(settings->arrays.audio_resampler, "sinc");
+   settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+   st->input       = 48000;
+   st->volume_gain = 1.0f;
+   audio_driver_set_core_float(false);
+   video_state_get_ptr()->av_info.timing.fps         = 60.0;
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   if (     !st->pipe_threaded
+         || !(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_CONTROL))
+   {
+      printf("first publish: no threaded pipeline under rate control\n");
+      failures++;
+      audio_driver_deinit();
+      audio_null.write_avail = saved_avail;
+      return;
+   }
+   st->pipe_priming = false;
+
+   audio_driver_publish_runloop();
+   audio_driver_sample_batch(source_i, FRAMES / 2);
+   first  = retro_atomic_load_acquire_int(&st->pipe_ctrl_avail);
+   audio_driver_sample_batch(source_i + FRAMES, FRAMES / 2);
+   second = retro_atomic_load_acquire_int(&st->pipe_ctrl_avail);
+   audio_driver_frame_end();
+   audio_driver_sample_batch(source_i, FRAMES / 2);
+   next   = retro_atomic_load_acquire_int(&st->pipe_ctrl_avail);
+
+   printf("first publish: fill %d, after a second publish %d,"
+         " next frame %d of %u\n",
+         first, second, next, (unsigned)st->buffer_size);
+   if (first <= 0 || first >= (int)st->buffer_size)
+   {
+      printf("first publish: the fill is clamped, the case proves nothing\n");
+      failures++;
+   }
+   else if (second != first)
+   {
+      printf("first publish: a later publish in the frame moved the fill\n");
+      failures++;
+   }
+   else if (next >= first)
+   {
+      printf("first publish: the frame end did not re-arm the sample\n");
+      failures++;
+   }
+   audio_driver_deinit();
+   audio_null.write_avail = saved_avail;
+}
+
 int main(void)
 {
    static const unsigned latencies[] = {0, 8, 16, 32, 64, 66, 67, 68, 80};
@@ -368,8 +441,9 @@ int main(void)
    wide_then_float_case();
    control_gate_case();
    fastpath_gate_case();
-   printf("36 cases plus the wide-then-float, control-gate and fastpath-gate"
-         " ones, %u failures\n",
+   first_publish_case();
+   printf("36 cases plus the wide-then-float, control-gate, fastpath-gate"
+         " and first-publish ones, %u failures\n",
          failures);
    return failures ? 1 : 0;
 }
