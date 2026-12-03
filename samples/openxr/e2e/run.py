@@ -48,6 +48,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -156,6 +157,9 @@ class Result(object):
         self.events = []
         # What each 'until' step that timed out waited for.
         self.missed = []
+        # Why a 'menu' step failed: the case's steps end there, and its
+        # check is not run.
+        self.menu_error = None
         # A pixel of the window inside the 2D map's top screen.
         self.top_px = (800, 240)
         # Seconds after a video reinit's hotkey that its new session's
@@ -279,6 +283,68 @@ def capture_errors(res, case):
         if got and any(g != want for g in got):
             errors.append('sessions on %s, want %s' % (', '.join(got), want))
     return errors
+
+
+def ask(cmd, port, timeout=10):
+    """A network command's reply, '' when none comes within timeout
+    seconds."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.settimeout(timeout)
+        s.sendto(cmd.encode(), ('127.0.0.1', port))
+        return s.recvfrom(65535)[0].decode(errors='replace')
+    except OSError:
+        return ''
+    finally:
+        s.close()
+
+
+def menu_rows(reply):
+    """A MENU reply's title, its rows as (index, label), and the entry
+    its next page starts at, None after the last."""
+    title, rows, more = '', [], None
+    for line in reply.split('\n'):
+        cell = line.split('\t')
+        if len(cell) == 3 and cell[0].isdigit():
+            rows.append((int(cell[0]), cell[1]))
+        elif line.startswith('MENU '):
+            title = line[5:]
+        elif line.startswith('MORE '):
+            more = int(line[5:])
+    return title, rows, more
+
+
+def menu_act(arg, query):
+    """A 'menu' step: MENU's action in arg, on the row whose label follows
+    it where one does ('a Settings'), found on whichever page of the list
+    holds it. MENU answers once the menu has run the action, so no wait
+    follows one. query sends a command and returns its reply. None, or
+    why it failed."""
+    def refused(cmd, reply):
+        if reply.startswith('MENU ') and not reply.startswith('MENU ERROR '):
+            return None
+        return '%s: %s' % (cmd, reply.strip() or 'no answer')
+
+    action, _, label = arg.partition(' ')
+    cmd = 'MENU ' + action
+    if label:
+        seen, start = [], 0
+        while True:
+            show = 'MENU show from %d' % start
+            reply = query(show)
+            error = refused(show, reply)
+            if error:
+                return error
+            title, rows, start = menu_rows(reply)
+            hit = [index for index, name in rows if name == label]
+            if hit:
+                break
+            seen += [name for _, name in rows]
+            if start is None:
+                return ('the menu has no row %r: %r shows %s'
+                        % (label, title, ', '.join(map(repr, seen))))
+        cmd += ' %d' % hit[0]
+    return refused(cmd, query(cmd))
 
 
 def run_case(retroarch, root, monado, case, validate):
@@ -470,6 +536,10 @@ def run_case(retroarch, root, monado, case, validate):
                 what, pick, timeout = arg
                 if not wait_frame(d, pick, timeout):
                     res.missed.append('%s within %g s' % (what, timeout))
+            elif kind == 'menu':
+                res.menu_error = menu_act(arg, lambda cmd: ask(cmd, port))
+                if res.menu_error:
+                    break
         # Without its command interface it cannot be told to quit: stop()
         # ends it.
         if settings.get('network_cmd_enable') != 'false':
@@ -1630,17 +1700,10 @@ def check_menu_closed(res):
     return []
 
 
-# RGUI, OK and Cancel unswapped, from the Quick Menu: back to the Main
-# Menu, Settings (row 5), Video (1), Headset (6), and down to Screen
-# Distance (row 10).
-DISTANCE_NAV = ([('send', 'MENU_B'), ('wait', 0.8)]
-                + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 5
-                + [('send', 'MENU_A'), ('wait', 0.8)]
-                + [('send', 'MENU_DOWN'), ('wait', 0.3)]
-                + [('send', 'MENU_A'), ('wait', 0.8)]
-                + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 6
-                + [('send', 'MENU_A'), ('wait', 0.8)]
-                + [('send', 'MENU_DOWN'), ('wait', 0.3)] * 10)
+# From the Quick Menu: back to the Main Menu, into each list by its
+# row's label, and onto Screen Distance.
+DISTANCE_NAV = [('menu', 'b'), ('menu', 'a Settings'), ('menu', 'a Video'),
+                ('menu', 'a Headset'), ('menu', 'select Screen Distance')]
 STEP_RIGHT = [('send', 'MENU_RIGHT'), ('wait', 2)]
 STEP_LEFT = [('send', 'MENU_LEFT'), ('wait', 2)]
 # Screen Distance out and in, Screen Width out and back, and Width once
@@ -1651,7 +1714,7 @@ STEP_LEFT = [('send', 'MENU_LEFT'), ('wait', 2)]
 MENU_RESIZE = ([('wait', 6), ('script', 'busy new'), ('send', 'MENU_TOGGLE'),
                 ('wait', 3)]
                + DISTANCE_NAV + STEP_RIGHT * 2 + STEP_LEFT * 4 + STEP_RIGHT * 2
-               + [('send', 'MENU_DOWN'), ('wait', 0.3)]
+               + [('menu', 'select Screen Width')]
                + STEP_RIGHT * 2 + STEP_LEFT * 2
                + [('mark', 'closed'), ('send', 'MENU_TOGGLE'), ('wait', 3),
                   ('mark', 'reopen'), ('send', 'MENU_TOGGLE'), ('wait', 2)]
@@ -1681,8 +1744,8 @@ def check_menu_resize(res):
         return no_quads(res)
     dist = stepped(-x['pose'][2] for x in tops)
     if dist[:2] != DISTANCES[:2]:
-        return ['the screens went %s m, not 1.8 then 1.9: the menu walk '
-                'missed Screen Distance' % dist]
+        return ['the screens went %s m, not 1.8 then 1.9: Screen Distance '
+                'did not step' % dist]
     errors = []
     width = stepped(x['size'][0] for x in tops)
     if dist != DISTANCES or width != WIDTHS:
@@ -7560,14 +7623,11 @@ CASES = [
      'check': check_menu_closed},
     # Every frame's images saved, to see each new swapchain's first.
     {'name': 'menu-resize', 'map': '3ds',
-     'settings': {'menu_driver': 'rgui',
-                  'menu_swap_ok_cancel_buttons': 'false'},
+     'settings': {'menu_driver': 'rgui'},
      'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': MENU_RESIZE,
      'check': check_menu_resize},
     {'name': 'menu-resize-running', 'map': '3ds',
-     'settings': {'menu_driver': 'rgui',
-                  'menu_swap_ok_cancel_buttons': 'false',
-                  'menu_pause_libretro': 'false'},
+     'settings': {'menu_driver': 'rgui', 'menu_pause_libretro': 'false'},
      'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': MENU_RESIZE,
      'check': check_menu_resize},
     {'name': 'recenter', 'map': '3ds',
@@ -8975,7 +9035,8 @@ def main():
     failed = 0
     for case in cases:
         res = run_case(retroarch, root, monado, case, validate)
-        errors = case['check'](res) + capture_errors(res, case)
+        errors = ([res.menu_error] if res.menu_error
+                  else case['check'](res)) + capture_errors(res, case)
         if 'hung' in res.marks:
             errors.append('RetroArch did not quit')
         errors += ['no frame showed ' + m for m in res.missed]
