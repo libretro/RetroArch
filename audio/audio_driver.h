@@ -618,6 +618,10 @@ typedef struct
     * over its own input.
     */
    int16_t *sample_accum;
+   /* Where audio_driver_sample() writes: sample_accum, or on an int16
+    * stereo threaded pipeline a span of pipe_ring reserved for the frame,
+    * published in place by the flush. */
+   int16_t *sample_out;
 #ifdef HAVE_DSP_FILTER
    audio_driver_ptr_t dsp;              /* retro_dsp_filter_t */
    /* Filters swapped out while a pass may still run them; the main
@@ -771,7 +775,7 @@ typedef struct
     * estimate reads it on the submit path. Bit pattern of a float. */
    retro_atomic_int_t runloop_ffratio_bits;
    /* Rate control's fill on the threaded pipeline, as free space in
-    * device bytes, sampled by the producer before each publish and
+    * device bytes, sampled by the producer before a frame's first publish and
     * read by the consumer's controller; -1 before the first sample.
     *
     * The device's own fill cannot be the control variable here: the
@@ -792,6 +796,10 @@ typedef struct
    /* Main thread: the publish waited for room since the last
     * audio_driver_publish_runloop(), which takes it into the snapshot */
    bool     writer_held;
+   /* Set at frame end; pipe_ctrl_avail is sampled on the first publish
+    * after it, before any of the frame is in the pipe. Atomic: a core
+    * may publish from a thread of its own. */
+   retro_atomic_int_t pipe_first_publish;
    /* The fast-forward speedup multiplier, measured by the producer on
     * the core's thread and read by the consumer, as a Q16 fixed-point
     * value. The consumer's own cadence is the device's, so it cannot
@@ -866,6 +874,13 @@ typedef struct
     * devices. */
    size_t device_latency_frames;
    size_t data_ptr;
+   size_t sample_out_cap;               /* int16 samples at sample_out */
+   /* pipe_ring's head and request sequences when sample_out was lent;
+    * the span is published in place only while all three still hold. */
+   size_t sample_lend_head;
+   int    sample_lend_rate_seq;
+   int    sample_lend_format_seq;
+   bool   sample_lent;
 
    unsigned free_samples_buf[AUDIO_BUFFER_FREE_SAMPLES_COUNT];
 

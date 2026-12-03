@@ -918,7 +918,9 @@ static void inline_format_cases(void)
             audio_driver_publish_runloop();
             CHECK(audio_driver_transport_configure(settings), "format configure");
             saved = st->inline_transport;
-            st->sample_accum = accum;
+            st->sample_accum   = accum;
+            st->sample_out     = accum;
+            st->sample_out_cap = AUDIO_SAMPLE_ACCUM_INT16S;
             CHECK(saved && saved->channels == (wide ? 11u : 2u), "initial format width");
             for (f = 0; f < 17*2; f++)
                if (native) input.f[f] = 0.3f;
@@ -1117,7 +1119,9 @@ static void inline_callback_cases(void)
          audio_driver_publish_runloop();
          CHECK(audio_driver_transport_configure(settings), "callback prepare");
          saved = st->inline_transport;
-         st->sample_accum = accum;
+         st->sample_accum   = accum;
+         st->sample_out     = accum;
+         st->sample_out_cap = AUDIO_SAMPLE_ACCUM_INT16S;
          st->callback.callback = callbacks ? inline_source_callback : NULL;
          callback_native = native;
          callback_calls = 0;

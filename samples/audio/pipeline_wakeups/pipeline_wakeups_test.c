@@ -1318,6 +1318,7 @@ static void submit_frame(size_t per_frame, unsigned publishes)
    if (!chunk)
       chunk = 1;
 
+   retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
    t0 = cpu_features_get_time_usec();
    if (spread_publishes) clock_gettime(CLOCK_MONOTONIC, &spread_start);
    for (k = 0; k < publishes && done < per_frame; k++)
