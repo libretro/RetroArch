@@ -1267,31 +1267,47 @@ end:
  * fold lands in the ring as the classic entry would have published it,
  * in one pass - the fold staging is not touched - for every source and
  * ring format, across batches that split the slices. */
-static void stereo_ring_fold_case(bool source_float, bool ring_float)
+/* wide: the ring carries the canonical wide frame (the core negotiated
+ * before the driver came up) in front of a stereo device. The fold goes
+ * into its front pair in place, the rest silent, behind a stereo layout
+ * boundary; never through the staging. */
+static void stereo_ring_fold_case(bool source_float, bool ring_float,
+      bool wide)
 {
    const size_t frames = 3 * (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1) + 37;
    audio_driver_state_t *st = &audio_driver_st;
    size_t sample = ring_float ? sizeof(float) : sizeof(int16_t);
+   unsigned pc   = wide ? AUDIO_PIPE_CANON_CHANNELS : 2;
    float   *inf  = (float*)malloc(frames * 6 * sizeof(float));
    int16_t *ini  = (int16_t*)malloc(frames * 6 * sizeof(int16_t));
    float   *ff   = (float*)malloc(frames * 2 * sizeof(float));
    int16_t *fi   = (int16_t*)malloc(frames * 2 * sizeof(int16_t));
-   uint8_t *expected = (uint8_t*)malloc(frames * 2 * sizeof(float));
-   uint8_t *actual   = (uint8_t*)malloc(frames * 2 * sizeof(float));
+   uint8_t *expected = (uint8_t*)malloc(frames * AUDIO_PIPE_CANON_CHANNELS * sizeof(float));
+   uint8_t *actual   = (uint8_t*)malloc(frames * AUDIO_PIPE_CANON_CHANNELS * sizeof(float));
    uint8_t *poison;
    size_t f, done, took;
-   printf("   5.1 core (%s) folded into a stereo threaded ring (%s)\n",
-         source_float ? "float" : "int16", ring_float ? "float" : "int16");
+   printf("   5.1 core (%s) folded into a %s threaded ring (%s)\n",
+         source_float ? "float" : "int16", wide ? "wide" : "stereo",
+         ring_float ? "float" : "int16");
    CHECK(inf && ini && ff && fi && expected && actual, "fold buffers");
    if (!inf || !ini || !ff || !fi || !expected || !actual) goto end;
    CHECK(pipe_up(source_float, ring_float), "fold stand-up");
-   /* the device and the ring are stereo */
+   /* the device is stereo */
    dev_layout           = AUDIO_LAYOUT_STEREO;
    dev_channels         = 2;
    st->out_layout       = AUDIO_LAYOUT_STEREO;
    st->out_channels     = 2;
-   st->pipe_channels    = 2;
-   st->pipe_frame_bytes = 2 * sample;
+   if (wide)
+   {
+      /* the ring last carried the core's own layout */
+      st->pipe_layout = AUDIO_LAYOUT_5POINT1;
+      audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_5POINT1);
+   }
+   else
+   {
+      st->pipe_channels    = 2;
+      st->pipe_frame_bytes = 2 * sample;
+   }
    for (f = 0; f < frames * 6; f++)
    {
       ini[f] = (int16_t)((int)(f * 7919 % 65536) - 32768);
@@ -1306,6 +1322,29 @@ static void stereo_ring_fold_case(bool source_float, bool ring_float)
       convert_s16_to_float((float*)expected, fi, frames * 2, 1.0f);
    else
       convert_float_to_s16((int16_t*)expected, ff, frames * 2);
+   if (wide)
+      for (f = frames; f--; )
+      {
+         uint8_t pair[2 * sizeof(float)];
+         memcpy(pair, expected + f * 2 * sample, 2 * sample);
+         memset(expected + f * pc * sample, 0, pc * sample);
+         memcpy(expected + f * pc * sample, pair, 2 * sample);
+      }
+   if (wide)
+   {
+      /* A wide frame does not divide the ring: start a few frames short
+       * of its end, so one is split by the wrap. */
+      static const uint8_t zero[65536];
+      size_t fb   = pc * sample;
+      size_t skip = (st->pipe_ring.capacity - 3 * fb) / fb * fb, put;
+      for (put = 0; put < skip; )
+      {
+         size_t n = skip - put > sizeof(zero) ? sizeof(zero) : skip - put;
+         n        = retro_spsc_write(&st->pipe_ring, zero, n);
+         retro_spsc_skip(&st->pipe_ring, n);
+         put     += n;
+      }
+   }
    poison = (uint8_t*)st->multi_fold;
    memset(poison, 0xa5, st->multi_fold_frames * 2 * sizeof(float));
    for (done = 0; done < frames; done += took)
@@ -1317,11 +1356,15 @@ static void stereo_ring_fold_case(bool source_float, bool ring_float)
       CHECK(took == n, "fold batch of %u took %u", (unsigned)n, (unsigned)took);
       if (took != n) goto end;
    }
-   CHECK(retro_spsc_read(&st->pipe_ring, actual, frames * 2 * sample)
-         == frames * 2 * sample, "the stereo ring lost folded frames");
-   CHECK(!retro_spsc_read_avail(&st->pipe_ring), "the stereo ring holds more than the fold");
+   CHECK(retro_spsc_read(&st->pipe_ring, actual, frames * pc * sample)
+         == frames * pc * sample, "the ring lost folded frames");
+   CHECK(!retro_spsc_read_avail(&st->pipe_ring), "the ring holds more than the fold");
+   if (wide)
+      CHECK(st->pipe_layouts.published_layout == AUDIO_LAYOUT_STEREO,
+            "the fold was published under layout %#x, not stereo",
+            st->pipe_layouts.published_layout);
    for (f = 0; f < frames; f++)
-      if (memcmp(actual + f * 2 * sample, expected + f * 2 * sample, 2 * sample))
+      if (memcmp(actual + f * pc * sample, expected + f * pc * sample, pc * sample))
       {
          CHECK(0, "folded frame %u differs from the fold", (unsigned)f);
          break;
@@ -3303,10 +3346,14 @@ int main(void)
    RUN("ac3",      ac3_bitstream_case());
    RUN("virtual",  virtual_surround_case());
    RUN("fold",     fold_case());
-   RUN("ringfold", stereo_ring_fold_case(false, false));
-   RUN("ringfold", stereo_ring_fold_case(true, true));
-   RUN("ringfold", stereo_ring_fold_case(false, true));
-   RUN("ringfold", stereo_ring_fold_case(true, false));
+   RUN("ringfold", stereo_ring_fold_case(false, false, false));
+   RUN("ringfold", stereo_ring_fold_case(true, true, false));
+   RUN("ringfold", stereo_ring_fold_case(false, true, false));
+   RUN("ringfold", stereo_ring_fold_case(true, false, false));
+   RUN("ringfold", stereo_ring_fold_case(false, false, true));
+   RUN("ringfold", stereo_ring_fold_case(true, true, true));
+   RUN("ringfold", stereo_ring_fold_case(false, true, true));
+   RUN("ringfold", stereo_ring_fold_case(true, false, true));
    {
       unsigned b;
       for (b = 0; b < UFOLD_COUNT; b++)
