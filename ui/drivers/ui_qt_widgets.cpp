@@ -3588,7 +3588,7 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
    form->addRow(msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB), m_saveLastTabCheckBox);
    form->addRow(msg_hash_to_str(
-            MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_TOGGLE_CYCLE), m_toggleCycleCheckBox);
+            MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE), m_toggleCycleCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES), m_showHiddenFilesCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST), m_suggestLoadedCoreFirstCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST), m_startupPlaylistComboBox);
@@ -3636,7 +3636,17 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
 
    connect(m_themeComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(onThemeComboBoxIndexChanged(int)));
    connect(m_highlightColorPushButton, SIGNAL(clicked()), this, SLOT(onHighlightColorChoose()));
+#ifdef HAVE_MENU
+   connect(m_toggleCycleCheckBox, SIGNAL(clicked(bool)), this, SLOT(onToggleCycleChanged(bool)));
+#endif
 }
+
+#ifdef HAVE_MENU
+void ViewOptionsWidget::onToggleCycleChanged(bool checked)
+{
+   config_get_ptr()->bools.desktop_menu_toggle_cycle = checked;
+}
+#endif
 
 void ViewOptionsWidget::onThemeComboBoxIndexChanged(int)
 {
@@ -3778,7 +3788,7 @@ void ViewOptionsWidget::saveViewOptions()
 
    settings->bools.desktop_menu_save_geometry             = m_saveGeometryCheckBox->isChecked();
    settings->bools.desktop_menu_save_last_tab             = m_saveLastTabCheckBox->isChecked();
-   settings->bools.desktop_menu_toggle_cycle              = m_toggleCycleCheckBox->isChecked();
+   settings->bools.desktop_menu_toggle_cycle             = m_toggleCycleCheckBox->isChecked();
    settings->bools.desktop_menu_save_dock_positions       = m_saveDockPositionsCheckBox->isChecked();
    settings->uints.desktop_menu_theme                     =
       (unsigned)m_themeComboBox->currentData(Qt::UserRole).toInt();

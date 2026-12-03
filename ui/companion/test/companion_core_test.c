@@ -1843,6 +1843,22 @@ static void test_settings_table(void)
    companion_core_free(c);
 }
 
+static void test_window_cycle(void)
+{
+   companion_core_t *c = make_core();
+   CHECK(companion_core_cycle_current(c) == COMPANION_CYCLE_INACTIVE,
+         "cycle starts inactive");
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "cycle opens main");
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CORE_OPTIONS, "cycle opens core options");
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CONTROLS, "cycle opens controls");
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_SHADERS, "cycle opens shaders");
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "cycle returns to main");
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CORE_OPTIONS, "cycle repeats");
+   companion_core_cycle_reset(c);
+   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "reset starts at main");
+   companion_core_free(c);
+}
+
 /* Controller shortcuts: the hotkeys list's entries and macros as rows of
  * text, an empty row of each kind to add the next. */
 extern char stub_entry_text[256][64];
@@ -2915,6 +2931,7 @@ int main(void)
    test_shader_presets();
    test_shader_passes();
    test_settings_table();
+   test_window_cycle();
    test_shortcuts();
    test_hidden_new_delete();
    test_hidden_playlists();

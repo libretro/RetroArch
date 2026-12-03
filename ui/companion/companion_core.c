@@ -100,6 +100,7 @@ struct companion_core
 {
    companion_callbacks_t cb;
    void *ud;
+   enum companion_cycle_window cycle_window;
 
    /* Controller shortcuts as last read: each row's number, combinations
     * first; 0 is an empty row's, which adds the lowest number free */
@@ -4578,6 +4579,28 @@ void companion_core_prepare_show_window(companion_core_t *core)
 void companion_core_prepare_show_window_no_fullscreen(companion_core_t *core)
 {
    companion_core_prepare_show_window_internal(core, false);
+}
+
+void companion_core_cycle_reset(companion_core_t *core)
+{
+   if (core)
+      core->cycle_window = COMPANION_CYCLE_INACTIVE;
+}
+
+enum companion_cycle_window companion_core_cycle_current(companion_core_t *core)
+{
+   return core ? core->cycle_window : COMPANION_CYCLE_INACTIVE;
+}
+
+enum companion_cycle_window companion_core_cycle_next(companion_core_t *core)
+{
+   if (!core)
+      return COMPANION_CYCLE_INACTIVE;
+   if (core->cycle_window == COMPANION_CYCLE_SHADERS)
+      core->cycle_window = COMPANION_CYCLE_MAIN;
+   else
+      core->cycle_window = (enum companion_cycle_window)(core->cycle_window + 1);
+   return core->cycle_window;
 }
 
 bool companion_core_video_started_fullscreen(companion_core_t *core)

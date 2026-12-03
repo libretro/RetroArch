@@ -31800,6 +31800,10 @@ MSG_HASH(
    "Remember last content browser tab:"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE,
+   "Toggle hotkey cycle through windows:"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    "Theme:"
    )
