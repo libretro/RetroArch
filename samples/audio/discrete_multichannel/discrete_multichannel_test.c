@@ -3178,7 +3178,11 @@ static void core_thread_hold(void *data)
    {
       audio_driver_sample_batch_float(core_thread_input, 735);
       retro_atomic_fetch_add_int(&core_thread_frames, 1);
-      retro_sleep(0);
+      /* Wait a millisecond per batch, as the main thread does per
+       * frame. With only a yield, a fast CPU submits all 600 before
+       * the main thread ends its sixth frame, and the check "the main
+       * thread ended frames beside it" fails. */
+      retro_sleep(1);
    }
    retro_atomic_store_release_int(&core_thread_done, 1);
 }
