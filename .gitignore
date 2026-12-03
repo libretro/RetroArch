@@ -294,6 +294,8 @@ samples/tasks/pl_thumbnail_match/fixture/
 samples/gfx/gfx_thumbnail_anim/lookup-fixture/
 libretro-common/test/formats/rxml_oom_test
 libretro-common/test/formats/rxml_write_test
+libretro-common/test/formats/rjson_oom_test
+libretro-common/test/formats/rjson_oom_test_clang
 samples/**/*_test_*
 samples/input/joypad_bridge_checked/rwebpad_checked_test.js
 samples/input/joypad_bridge_checked/mfi_extract.inc

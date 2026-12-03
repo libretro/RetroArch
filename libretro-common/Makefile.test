@@ -22,6 +22,8 @@ LCOV            = :
 GENHTML         = :
 endif
 
+RJSON_OOM_TEST_SRC = test/formats/rjson_oom_test.c string/rstrtod.c -lm
+
 TEST_UNIT_CFLAGS = $(CFLAGS) -Iinclude $(LDFLAGS) $(LIBCHECK_CFLAGS) -Werror -Wdeclaration-after-statement -fsanitize=address -fsanitize=undefined $(COVERAGE_CFLAGS) -ggdb
 
 TEST_GENERIC_QUEUE = test/queues/test_generic_queue
@@ -476,6 +478,17 @@ unit-tests:
 	test/formats/rxml_oom_test
 	$(CC) $(TEST_UNIT_CFLAGS) test/formats/rxml_write_test.c -o test/formats/rxml_write_test
 	test/formats/rxml_write_test
+	$(CC) $(TEST_UNIT_CFLAGS) $(RJSON_OOM_TEST_SRC) -o test/formats/rjson_oom_test
+	test/formats/rjson_oom_test
+	# gcc's UBSan does not flag arithmetic on a NULL pointer; clang's does,
+	# and that is the defect this test locks.
+	@if command -v clang >/dev/null 2>&1; then \
+	   clang -Iinclude -fsanitize=address,undefined -fno-sanitize-recover=undefined -ggdb \
+	      $(RJSON_OOM_TEST_SRC) -o test/formats/rjson_oom_test_clang && \
+	   test/formats/rjson_oom_test_clang || exit 1; \
+	 else \
+	   echo "skipping rjson_oom_test under clang: no clang, so NULL arithmetic goes unchecked"; \
+	 fi
 	# string
 	$(CC) $(TEST_UNIT_CFLAGS) $(TEST_STDSTRING_SRC) $(LIBCHECK_LIBS) -o $(TEST_STDSTRING)
 	$(TEST_STDSTRING)
