@@ -147,7 +147,7 @@ def main():
             'video_windowed_fullscreen = "true"\n'
             'audio_driver = "null"\n'
             'input_driver = "x"\n'
-            'config_save_on_exit = "false"\n'
+            'config_save_on_exit = "true"\n'
             'desktop_menu_enable = "true"\n'
             'ui_companion_enable = "true"\n'
             'ui_companion_start_on_boot = "false"\n'
@@ -189,9 +189,16 @@ def main():
                 wait_for("slider opacity", lambda: abs(opacity(options) - 0.35) < 0.01)
                 subprocess.check_call(["xdotool", "key", "F8"])
                 wait_for("spinbox opacity", lambda: abs(opacity(options) - 0.8) < 0.01)
+                subprocess.check_call(["xdotool", "key", "F9"])
+                wait_for("reset context menus", lambda: "settings reset " in events.read_text())
+                if "settings reset ok" not in events.read_text():
+                    raise AssertionError("Settings context-menu reset failed")
+                wait_for("default opacity", lambda: abs(opacity(options) - 1.0) < 0.01)
+                subprocess.check_call(["xdotool", "key", "F8"])
+                wait_for("restored opacity", lambda: abs(opacity(options) - 0.8) < 0.01)
                 if abs(opacity(main_window) - 1.0) > 0.01:
                     raise AssertionError("Opacity changed the desktop main window")
-                if events.read_text().splitlines().count("opacity control ok") != 2:
+                if events.read_text().splitlines().count("opacity control ok") != 3:
                     raise AssertionError("Opacity slider or input box did not synchronize")
                 wait_for("Core Options stacking", lambda: above(video, main_window) and above(options, video))
 
@@ -300,6 +307,24 @@ def main():
                 finally:
                     external.terminate()
                     external.wait(timeout=10)
+
+                subprocess.check_call(["xdotool", "windowactivate", "--sync", main_window])
+                subprocess.check_call(["xdotool", "key", "F9"])
+                wait_for("second reset", lambda:
+                         events.read_text().count("settings reset ok") == 2)
+                subprocess.check_call(["xdotool", "windowactivate", "--sync", video])
+                subprocess.check_call(["xdotool", "key", "alt+F4"])
+                if process.wait(timeout=20) != 0:
+                    raise AssertionError("RetroArch failed to exit normally")
+                saved = config.read_text()
+                for line in ('menu_scroll_quick = "true"',):
+                    if line not in saved:
+                        raise AssertionError("Reset not saved: " + line)
+                for name, value in (("audio_volume", 0.0),
+                                    ("desktop_menu_quick_menu_opacity", 1.0)):
+                    match = re.search(r'^' + name + r' = "([^"]+)"', saved, re.M)
+                    if match and abs(float(match.group(1)) - value) > 0.001:
+                        raise AssertionError("Reset not saved: " + name)
             except Exception:
                 output.flush()
                 print(log.read_text()[-6000:], file=sys.stderr)

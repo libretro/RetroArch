@@ -1900,6 +1900,24 @@ static void test_quick_menu_opacity(void)
    test_settings.floats.desktop_menu_quick_menu_opacity = saved;
 }
 
+static void test_desktop_setting_reset(void)
+{
+   float opacity = test_settings.floats.desktop_menu_quick_menu_opacity;
+   bool cycle = test_settings.bools.desktop_menu_toggle_cycle;
+   test_settings.floats.desktop_menu_quick_menu_opacity = 0.35f;
+   test_settings.bools.desktop_menu_toggle_cycle = true;
+   CHECK(companion_core_desktop_option_reset(COMPANION_DESKTOP_QUICK_MENU_OPACITY),
+         "reset desktop opacity");
+   CHECK(test_settings.floats.desktop_menu_quick_menu_opacity == 1.0f,
+         "opacity reset to default");
+   CHECK(test_settings.bools.desktop_menu_toggle_cycle,
+         "reset preserves other desktop settings");
+   CHECK(!companion_core_desktop_option_reset((enum companion_desktop_option)-1),
+         "reject unknown desktop setting");
+   test_settings.floats.desktop_menu_quick_menu_opacity = opacity;
+   test_settings.bools.desktop_menu_toggle_cycle = cycle;
+}
+
 /* Controller shortcuts: the hotkeys list's entries and macros as rows of
  * text, an empty row of each kind to add the next. */
 extern char stub_entry_text[256][64];
@@ -2974,6 +2992,7 @@ int main(void)
    test_settings_table();
    test_window_cycle();
    test_quick_menu_opacity();
+   test_desktop_setting_reset();
    test_shortcuts();
    test_hidden_new_delete();
    test_hidden_playlists();

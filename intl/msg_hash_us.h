@@ -32408,6 +32408,10 @@ MSG_HASH(
    "Default"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT,
+   "Reset to Default"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG,
    "Analog"
    )
