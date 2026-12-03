@@ -794,6 +794,24 @@ void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_wi
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);
 float companion_core_quick_menu_opacity(void);
+struct rarch_setting;
+bool companion_core_setting_reset(struct rarch_setting *setting);
+enum companion_desktop_option
+{
+   COMPANION_DESKTOP_SAVE_GEOMETRY,
+   COMPANION_DESKTOP_SAVE_DOCK_POSITIONS,
+   COMPANION_DESKTOP_SAVE_LAST_TAB,
+   COMPANION_DESKTOP_TOGGLE_CYCLE,
+   COMPANION_DESKTOP_QUICK_MENU_OPACITY,
+   COMPANION_DESKTOP_SHOW_HIDDEN_FILES,
+   COMPANION_DESKTOP_SUGGEST_CORE,
+   COMPANION_DESKTOP_INITIAL_PLAYLIST,
+   COMPANION_DESKTOP_THUMBNAIL_CACHE,
+   COMPANION_DESKTOP_THUMBNAIL_SIZE,
+   COMPANION_DESKTOP_THEME,
+   COMPANION_DESKTOP_HIGHLIGHT_COLOR
+};
+bool companion_core_desktop_option_reset(enum companion_desktop_option option);
 
 /* --- Dock layout rows ----------------------------------------------- */
 

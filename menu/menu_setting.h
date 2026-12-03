@@ -114,6 +114,7 @@ enum setting_type menu_setting_get_browser_selection_type(
       rarch_setting_t *setting);
 
 void setting_generic_handle_change(rarch_setting_t *setting);
+bool menu_setting_reset_to_default(rarch_setting_t *setting);
 
 /**
  * menu_setting_new:

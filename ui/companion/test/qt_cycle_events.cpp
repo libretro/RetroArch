@@ -3,10 +3,48 @@
 #include <QWidget>
 #include <QSlider>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QComboBox>
+#include <QPushButton>
+#include <QAction>
+#include <QMenu>
+#include <QContextMenuEvent>
+#include <QTimer>
 #include <QKeyEvent>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+static QAction *resetAction;
+static bool resetMenuSeen;
+static bool resetEditMenuSeen;
+
+static bool exercise_reset(QWidget *widget, bool edit)
+{
+   QWidget *target = widget;
+   QContextMenuEvent *event;
+   bool result;
+   if (!widget)
+      return false;
+   resetAction = widget->findChild<QAction*>("resetToDefaultAction");
+   if (!resetAction)
+      return false;
+   if (edit && !qobject_cast<QLineEdit*>(widget))
+      target = widget->findChild<QLineEdit*>();
+   if (!target)
+      return false;
+   resetMenuSeen = false;
+   resetEditMenuSeen = false;
+   event = new QContextMenuEvent(QContextMenuEvent::Mouse, QPoint(1, 1),
+         target->mapToGlobal(QPoint(1, 1)));
+   QApplication::sendEvent(target, event);
+   delete event;
+   result = resetMenuSeen && (!edit || resetEditMenuSeen);
+   resetAction = NULL;
+   return result;
+}
 
 bool QApplication::notify(QObject *receiver, QEvent *event)
 {
@@ -15,9 +53,106 @@ bool QApplication::notify(QObject *receiver, QEvent *event)
          dlsym(RTLD_NEXT, "_ZN12QApplication6notifyEP7QObjectP6QEvent"));
    const char *path = getenv("RETROARCH_QT_CYCLE_TEST_EVENTS");
 
+   if (resetAction && event->type() == QEvent::Show)
+   {
+      QMenu *menu = qobject_cast<QMenu*>(receiver);
+      if (menu && menu->actions().contains(resetAction))
+      {
+         resetMenuSeen = true;
+         resetEditMenuSeen = menu->actions().size() > 2;
+         QTimer::singleShot(0, resetAction, SLOT(trigger()));
+         QTimer::singleShot(20, menu, SLOT(close()));
+      }
+   }
+
    if (path && event->type() == QEvent::KeyPress)
    {
       QKeyEvent *key = static_cast<QKeyEvent*>(event);
+      if (key->key() == Qt::Key_F9)
+      {
+         QWidgetList widgets = QApplication::allWidgets();
+         QCheckBox *check = NULL;
+         QDoubleSpinBox *volume = NULL;
+         QDoubleSpinBox *opacity = NULL;
+         QLineEdit *username = NULL;
+         QLineEdit *directory = NULL;
+         QPushButton *directoryButton = NULL;
+         QPushButton *menuToggle = NULL;
+         QComboBox *videoDriver = NULL;
+         QSpinBox *delay = NULL;
+         int i;
+         bool ok;
+         bool checkOk = false, volumeOk = false, usernameOk = false, opacityOk = false;
+         bool delayOk = false;
+         bool directoryOk = false, driverOk = false, bindOk = false;
+         for (i = 0; i < widgets.size(); i++)
+         {
+            QString name = widgets[i]->property("retroarchSetting").toString();
+            if (name == "menu_scroll_quick" && qobject_cast<QCheckBox*>(widgets[i]))
+               check = qobject_cast<QCheckBox*>(widgets[i]);
+            else if (name == "audio_volume" && qobject_cast<QDoubleSpinBox*>(widgets[i]))
+               volume = qobject_cast<QDoubleSpinBox*>(widgets[i]);
+            else if (name == "netplay_nickname" && qobject_cast<QLineEdit*>(widgets[i]))
+               username = qobject_cast<QLineEdit*>(widgets[i]);
+            else if (name == "menu_scroll_delay" && qobject_cast<QSpinBox*>(widgets[i]))
+               delay = qobject_cast<QSpinBox*>(widgets[i]);
+            else if (name == "system_directory")
+            {
+               if (qobject_cast<QLineEdit*>(widgets[i]))
+                  directory = qobject_cast<QLineEdit*>(widgets[i]);
+               else if (qobject_cast<QPushButton*>(widgets[i]))
+                  directoryButton = qobject_cast<QPushButton*>(widgets[i]);
+            }
+            else if (name == "video_driver" && qobject_cast<QComboBox*>(widgets[i]))
+               videoDriver = qobject_cast<QComboBox*>(widgets[i]);
+            else if (name == "menu_toggle" && qobject_cast<QPushButton*>(widgets[i]))
+               menuToggle = qobject_cast<QPushButton*>(widgets[i]);
+            if (widgets[i]->objectName() == "quickMenuOpacitySpinBox")
+               opacity = qobject_cast<QDoubleSpinBox*>(widgets[i]);
+         }
+         ok = check && volume && username && opacity && delay && directory
+               && directoryButton && videoDriver && videoDriver->count() > 1 && menuToggle;
+         if (ok)
+         {
+            QString defaultDirectory = directory->text();
+            QString defaultBind = menuToggle->text();
+            check->setChecked(false);
+            volume->setValue(-12.0);
+            delay->setValue(12);
+            username->setText("test-reset-name");
+            QMetaObject::invokeMethod(username, "editingFinished");
+            checkOk = exercise_reset(check, false) && check->isChecked();
+            volumeOk = exercise_reset(volume, true) && volume->value() == 0.0;
+            usernameOk = exercise_reset(username, true) && username->text().isEmpty();
+            opacityOk = exercise_reset(opacity, true) && opacity->value() == 1.0;
+            delayOk = exercise_reset(delay, true) && delay->value() == 256;
+            directory->setText("/tmp/reset-test");
+            QMetaObject::invokeMethod(directory, "editingFinished");
+            directory->setText("/tmp/unsaved-draft");
+            directory->setModified(true);
+            directoryOk = exercise_reset(directoryButton, false)
+                  && directory->text() == defaultDirectory && !directory->isModified();
+            videoDriver->setCurrentIndex(videoDriver->findText("gl") == 0 ? 1 : 0);
+            driverOk = exercise_reset(videoDriver, false)
+                  && videoDriver->currentText() == "gl";
+            QMetaObject::invokeMethod(menuToggle, "clear");
+            bindOk = menuToggle->text() != defaultBind
+                  && exercise_reset(menuToggle, false) && menuToggle->text() == defaultBind;
+            ok = checkOk && volumeOk && usernameOk && opacityOk && delayOk
+                  && directoryOk && driverOk && bindOk;
+         }
+         FILE *file = fopen(path, "a");
+         if (file)
+         {
+            fprintf(file, "settings reset %s check=%d/%d volume=%d/%d username=%d/%d opacity=%d/%d delay=%d/%d directory=%d/%d/%d driver=%d/%d bind=%d/%d\n",
+                  ok ? "ok" : "failed", check != NULL, checkOk, volume != NULL,
+                  volumeOk, username != NULL, usernameOk, opacity != NULL, opacityOk,
+                  delay != NULL, delayOk, directory != NULL, directoryButton != NULL,
+                  directoryOk, videoDriver != NULL, driverOk, menuToggle != NULL, bindOk);
+            fclose(file);
+         }
+         return true;
+      }
       if (key->key() == Qt::Key_F7 || key->key() == Qt::Key_F8)
       {
          QSlider *slider = NULL;

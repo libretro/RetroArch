@@ -1716,7 +1716,7 @@ static int setting_fraction_action_right_default(
  *
  * Reset a setting's value to its defaults.
  **/
-static void setting_reset_setting(rarch_setting_t* setting)
+static void setting_reset_setting_internal(rarch_setting_t* setting, bool notify)
 {
    if (!setting)
       return;
@@ -1757,7 +1757,7 @@ static void setting_reset_setting(rarch_setting_t* setting)
                   strlcpy(setting->value.target.string,
                         setting->default_value.string,
                         setting->size);
-               if (setting->actions->change)
+               if (notify && setting->actions->change)
                   setting->actions->change(setting);
             }
             else
@@ -1769,8 +1769,47 @@ static void setting_reset_setting(rarch_setting_t* setting)
          break;
    }
 
-   if (setting->actions->change)
+   if (notify && setting->actions->change)
       setting->actions->change(setting);
+}
+
+static void setting_reset_setting(rarch_setting_t *setting)
+{
+   setting_reset_setting_internal(setting, true);
+}
+
+bool menu_setting_reset_to_default(rarch_setting_t *setting)
+{
+   if (!setting || !setting->actions)
+      return false;
+   if (setting->type == ST_BIND)
+   {
+      if (!setting->actions->start || setting->actions->start(setting) != 0)
+         return false;
+      setting_generic_handle_change(setting);
+      return true;
+   }
+   switch (setting->type)
+   {
+      case ST_BOOL:
+      case ST_INT:
+      case ST_UINT:
+      case ST_SIZE:
+      case ST_FLOAT:
+         break;
+      case ST_STRING:
+      case ST_STRING_OPTIONS:
+      case ST_PATH:
+      case ST_DIR:
+         if (!setting->value.target.string || !setting->default_value.string)
+            return false;
+         break;
+      default:
+         return false;
+   }
+   setting_reset_setting_internal(setting, false);
+   setting_generic_handle_change(setting);
+   return true;
 }
 
 static int setting_generic_action_start_default(rarch_setting_t *setting)

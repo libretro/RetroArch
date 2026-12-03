@@ -59,6 +59,7 @@
 #endif
 
 #include "../../configuration.h"
+#include "../../config.def.h"
 #include "../../content.h"
 #include "../../core_info.h"
 #include "../../gfx/video_driver.h"
@@ -4715,6 +4716,64 @@ float companion_core_quick_menu_opacity(void)
    if (!(value >= 0.2f))
       return 0.2f;
    return value > 1.0f ? 1.0f : value;
+}
+
+bool companion_core_setting_reset(struct rarch_setting *setting)
+{
+#ifdef HAVE_MENU
+   return menu_setting_reset_to_default(setting);
+#else
+   (void)setting;
+   return false;
+#endif
+}
+
+bool companion_core_desktop_option_reset(enum companion_desktop_option option)
+{
+   settings_t *settings = config_get_ptr();
+   switch (option)
+   {
+      case COMPANION_DESKTOP_SAVE_GEOMETRY:
+         settings->bools.desktop_menu_save_geometry = DEFAULT_DESKTOP_MENU_SAVE_GEOMETRY;
+         break;
+      case COMPANION_DESKTOP_SAVE_DOCK_POSITIONS:
+         settings->bools.desktop_menu_save_dock_positions = DEFAULT_DESKTOP_MENU_SAVE_DOCK_POSITIONS;
+         break;
+      case COMPANION_DESKTOP_SAVE_LAST_TAB:
+         settings->bools.desktop_menu_save_last_tab = DEFAULT_DESKTOP_MENU_SAVE_LAST_TAB;
+         break;
+      case COMPANION_DESKTOP_TOGGLE_CYCLE:
+         settings->bools.desktop_menu_toggle_cycle = DEFAULT_DESKTOP_MENU_TOGGLE_CYCLE;
+         break;
+      case COMPANION_DESKTOP_QUICK_MENU_OPACITY:
+         settings->floats.desktop_menu_quick_menu_opacity = DEFAULT_DESKTOP_MENU_QUICK_MENU_OPACITY;
+         break;
+      case COMPANION_DESKTOP_SHOW_HIDDEN_FILES:
+         settings->bools.show_hidden_files = DEFAULT_SHOW_HIDDEN_FILES;
+         break;
+      case COMPANION_DESKTOP_SUGGEST_CORE:
+         settings->bools.desktop_menu_suggest_loaded_core_first = DEFAULT_DESKTOP_MENU_SUGGEST_LOADED_CORE_FIRST;
+         break;
+      case COMPANION_DESKTOP_INITIAL_PLAYLIST:
+         settings->paths.desktop_menu_initial_playlist[0] = '\0';
+         break;
+      case COMPANION_DESKTOP_THUMBNAIL_CACHE:
+         settings->uints.desktop_menu_thumbnail_cache_limit = DEFAULT_DESKTOP_MENU_THUMBNAIL_CACHE_LIMIT;
+         break;
+      case COMPANION_DESKTOP_THUMBNAIL_SIZE:
+         settings->uints.desktop_menu_thumbnail_max_size = DEFAULT_DESKTOP_MENU_THUMBNAIL_MAX_SIZE;
+         break;
+      case COMPANION_DESKTOP_THEME:
+         settings->uints.desktop_menu_theme = DEFAULT_DESKTOP_MENU_THEME;
+         break;
+      case COMPANION_DESKTOP_HIGHLIGHT_COLOR:
+         settings->arrays.desktop_menu_highlight_color[0] = '\0';
+         break;
+      default:
+         return false;
+   }
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   return true;
 }
 
 /* --- Inbound notifications ------------------------------------------- */
