@@ -8025,8 +8025,8 @@ static size_t audio_driver_pipe_write_mapped(audio_driver_state_t *audio_st,
 }
 
 /* A wider layout folded straight into a stereo ring's reservation:
- * one pass, the fold the classic entry would publish. A source of the
- * other sample format folds into pipe_conv and is converted from there. */
+ * one pass, the fold the classic entry would publish. A float source
+ * for an int16 ring folds into pipe_conv and is converted from there. */
 static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
       const void *data, size_t frames, unsigned channels, unsigned layout,
       bool floating)
@@ -8050,25 +8050,18 @@ static size_t audio_driver_pipe_write_folded(audio_driver_state_t *audio_st,
             else
                audio_downmix_s16((int16_t*)dst, (const int16_t*)src, n, layout, channels);
          }
+         else if (!floating)
+            audio_downmix_s16_to_float((float*)dst, (const int16_t*)src,
+                  n, layout, channels, 1.0f);
          else
          {
             /* pipe_conv holds a slice of stereo float frames */
             if (n > AUDIO_PIPE_SLICE_INT16S / 2)
                n = AUDIO_PIPE_SLICE_INT16S / 2;
-            if (floating)
-            {
-               audio_downmix_f32((float*)audio_st->pipe_conv, (const float*)src,
-                     n, layout, channels);
-               convert_float_to_s16((int16_t*)dst,
-                     (const float*)audio_st->pipe_conv, n * 2);
-            }
-            else
-            {
-               audio_downmix_s16((int16_t*)audio_st->pipe_conv,
-                     (const int16_t*)src, n, layout, channels);
-               convert_s16_to_float((float*)dst,
-                     (const int16_t*)audio_st->pipe_conv, n * 2, 1.0f);
-            }
+            audio_downmix_f32((float*)audio_st->pipe_conv, (const float*)src,
+                  n, layout, channels);
+            convert_float_to_s16((int16_t*)dst,
+                  (const float*)audio_st->pipe_conv, n * 2);
          }
          retro_spsc_write_end(&audio_st->pipe_ring, n * fb);
       }
