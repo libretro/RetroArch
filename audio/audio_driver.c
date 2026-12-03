@@ -9826,6 +9826,22 @@ static size_t audio_driver_sample_batch_inst(unsigned slot,
            && record_st->driver
            && record_st->driver->push_audio;
 
+#ifdef HAVE_THREADS
+   /* The ring takes the batch whole, as one publish. */
+   if (aflags & AUDIO_FLAG_PIPELINE_THREADED)
+   {
+      if (recording_push_audio)
+         audio_driver_record_push(audio_st, data, frames, 2, AUDIO_LAYOUT_STEREO, false);
+      if (flush_audio)
+         audio_driver_submit(audio_st, slowmotion_ratio, data,
+               frames << 1, false,
+               (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
+               (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
+               true);
+      return frames;
+   }
+#endif
+
    /* We want to run this loop at least once, so use a
     * do...while (do...while has only a single conditional
     * jump, as opposed to for and while which have a
@@ -10161,8 +10177,6 @@ static size_t audio_driver_multi_fold_publish(audio_driver_state_t *audio_st,
       bool floating)
 {
    recording_state_t *record_st = recording_state_get_ptr();
-   const size_t frame           = channels
-      * (floating ? sizeof(float) : sizeof(int16_t));
    uint32_t runloop_flags       = (uint32_t)retro_atomic_load_acquire_int(
          &audio_st->runloop_snapshot);
    float slowmotion_ratio       = (runloop_flags & AUDIO_SNAP_SLOWMOTION)
@@ -10173,29 +10187,20 @@ static size_t audio_driver_multi_fold_publish(audio_driver_state_t *audio_st,
          || audio_driver_core_silenced()
          || AUDIO_OUTPUT_DOWN(AUDIO_FLAGS_GET(audio_st))
          || !audio_st->output_samples_buf);
-   size_t done                  = 0;
    /* Netplay's interception, for the float entry it cannot swap */
    if (floating && audio_st->float_gate && audio_st->float_gate())
       return frames;
-   while (done < frames)
+   if (recording)
+      audio_driver_record_push(audio_st, data, frames, channels, layout, floating);
+   if (flush_audio)
    {
-      const uint8_t *src = (const uint8_t*)data + done * frame;
-      size_t n           = frames - done;
-      if (n > (AUDIO_CHUNK_SIZE_NONBLOCKING >> 1))
-         n = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
-      if (recording)
-         audio_driver_record_push(audio_st, src, n, channels, layout, floating);
-      if (flush_audio)
-      {
-         audio_st->pipe_fold_layout = layout;
-         audio_driver_submit_width(audio_st, slowmotion_ratio, src,
-               n * channels, floating,
-               (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
-               (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
-               true, channels);
-         audio_st->pipe_fold_layout = 0;
-      }
-      done += n;
+      audio_st->pipe_fold_layout = layout;
+      audio_driver_submit_width(audio_st, slowmotion_ratio, data,
+            frames * channels, floating,
+            (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
+            (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
+            true, channels);
+      audio_st->pipe_fold_layout = 0;
    }
    return frames;
 }
@@ -10475,6 +10480,23 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
            && record_st->driver
            && record_st->driver->push_audio;
 
+#ifdef HAVE_THREADS
+   /* The ring takes the batch whole, as one publish: float as it is on
+    * a float ring, converted on an int16 one. */
+   if (aflags & AUDIO_FLAG_PIPELINE_THREADED)
+   {
+      if (recording_push_audio)
+         audio_driver_record_push(audio_st, data, frames, 2, AUDIO_LAYOUT_STEREO, true);
+      if (flush_audio)
+         audio_driver_submit(audio_st, slowmotion_ratio,
+               data, frames << 1, true,
+               (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
+               (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
+               true);
+      return frames;
+   }
+#endif
+
    do
    {
       size_t frames_to_write =
@@ -10485,25 +10507,6 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
       /* The recorder consumes int16. Convert just this chunk into the
        * int16 staging buffer (sized for >= a full chunk) and hand that
        * over; push_audio copies synchronously. */
-#ifdef HAVE_THREADS
-      if (aflags & AUDIO_FLAG_PIPELINE_THREADED)
-      {
-         /* The recorder consumes int16: converted into its own staging
-          * only while it records. The ring takes the float frames as
-          * they are on a float ring, and converts them on an int16 one. */
-         if (recording_push_audio)
-            audio_driver_record_push(audio_st, data, frames_to_write, 2, AUDIO_LAYOUT_STEREO, true);
-         if (flush_audio)
-            audio_driver_submit(audio_st, slowmotion_ratio,
-                  data, frames_to_write << 1, true,
-                  (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
-                  (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
-                  true);
-         frames_remaining -= frames_to_write;
-         data             += frames_to_write << 1;
-         continue;
-      }
-#endif
       if (recording_push_audio)
          audio_driver_record_push(audio_st, data, frames_to_write, 2, AUDIO_LAYOUT_STEREO, true);
 
