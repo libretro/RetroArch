@@ -5559,6 +5559,7 @@ void video_driver_free_internal(void)
     * viewport_info(video_st->data, ...), and every GL, Vulkan and D3D
     * implementation dereferences that argument on entry. */
    video_st->data               = NULL;
+   video_st->display_userdata   = 0;
 #ifdef HAVE_OVERLAY
    /* The wrapper handed on every queued page before it went: what
     * waited for them goes now */
