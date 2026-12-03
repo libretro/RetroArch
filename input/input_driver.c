@@ -17078,8 +17078,8 @@ static INPUT_FORCEINLINE void input_keys_pressed(
 
 void input_driver_set_shader_uses_sensors(bool uses)
 {
-   retro_atomic_store_release_int(
-         &input_driver_st.shader_uses_sensors, uses ? 1 : 0);
+   (void)retro_atomic_fetch_add_int(
+         &input_driver_st.shader_uses_sensors, uses ? 1 : -1);
 }
 
 /* The newest the poll has published. Never waits. One reader. */
@@ -19000,7 +19000,7 @@ void input_driver_poll(void)
    {
       bool sensors_on  = settings->bools.input_sensors_enable;
       bool shader_uses = sensors_on && retro_atomic_load_acquire_int(
-               &input_st->shader_uses_sensors);
+               &input_st->shader_uses_sensors) > 0;
       bool want        = shader_uses
          || (sensors_on && (   input_st->core_accel_rate
                             || input_st->core_gyro_rate));
