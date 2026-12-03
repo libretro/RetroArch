@@ -417,6 +417,99 @@ static void first_publish_case(void)
    audio_null.write_avail = saved_avail;
 }
 
+/* A single-sample core on an int16 stereo threaded pipeline writes into
+ * a span of the ring lent for the frame, published in place at the
+ * frame end. 0: a whole frame. 1: the ring goes float mid-frame, and
+ * the samples arrive through the accumulator, converted. 2: a ring with
+ * room for half the frame: the lend is that half, overflows, and the
+ * rest goes through the accumulator. */
+static void sample_lend_case(unsigned mode)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   size_t i, prefill = 0, mismatches = 0;
+   unsigned passes = 0;
+   bool lent_in_ring = false, hidden = true;
+   size_t lend_cap = 0;
+
+   memset(settings, 0, sizeof(*settings));
+   settings->bools.audio_enable             = true;
+   settings->bools.audio_threaded_pipeline  = true;
+   settings->uints.audio_output_sample_rate = 48000;
+   settings->uints.audio_latency            = 64;
+   settings->floats.slowmotion_ratio        = 1.0f;
+   strcpy(settings->arrays.audio_resampler, "sinc");
+   settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+   st->input       = 48000;
+   st->volume_gain = 1.0f;
+   audio_driver_set_core_float(false);
+   video_state_get_ptr()->av_info.timing.fps         = 60.0;
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   st->pipe_priming = false;
+   captured_samples = 0;
+   memset(captured, 0, sizeof(captured));
+   audio_driver_publish_runloop();
+
+   if (mode == 2)
+   {
+      static const uint8_t zero[4096];
+      size_t room = (FRAMES / 2) * 2 * sizeof(int16_t);
+      prefill     = retro_spsc_write_avail(&st->pipe_ring) - room;
+      for (i = 0; i < prefill; )
+      {
+         size_t n = prefill - i > sizeof(zero) ? sizeof(zero) : prefill - i;
+         i += retro_spsc_write(&st->pipe_ring, zero, n);
+      }
+   }
+
+   for (i = 0; i < FRAMES; i++)
+   {
+      audio_driver_sample(source_i[2 * i], source_i[2 * i + 1]);
+      if (!i)
+      {
+         lend_cap     = st->sample_lent ? st->sample_out_cap : 0;
+         lent_in_ring = st->sample_lent
+            && (const uint8_t*)st->sample_out >= st->pipe_ring.buffer
+            && (const uint8_t*)st->sample_out
+               < st->pipe_ring.buffer + st->pipe_ring.capacity;
+         if (retro_spsc_read_avail(&st->pipe_ring) != prefill)
+            hidden = false;
+      }
+      if (mode == 1 && i == FRAMES / 4)
+         audio_driver_set_core_float(true);
+      if (mode == 2 && i == FRAMES / 2)
+         retro_spsc_skip(&st->pipe_ring, prefill);
+   }
+   audio_driver_frame_end();
+
+   while (retro_spsc_read_avail(&st->pipe_ring))
+   {
+      if (++passes > FRAMES)
+         abort();
+      audio_driver_pipeline_consume(st);
+   }
+   /* source_f is not this case's: an earlier one overwrites it. */
+   for (i = 0; i < FRAMES * 2; i++)
+      if (captured[i] != (float)source_i[i] / 32768.0f)
+         mismatches++;
+
+   printf("sample lend %u: lent %u samples in the ring %s, hidden %s,"
+         " ring %s, frames=%u mismatched_samples=%u\n",
+         mode, (unsigned)lend_cap, lent_in_ring ? "yes" : "no",
+         hidden ? "yes" : "no", st->pipe_float ? "float" : "int16",
+         (unsigned)(captured_samples / 2), (unsigned)mismatches);
+   if (     !lent_in_ring || !hidden || st->sample_lent
+         || lend_cap != (mode == 2 ? FRAMES : AUDIO_SAMPLE_ACCUM_INT16S)
+         || (mode == 1) != st->pipe_float
+         || captured_samples != FRAMES * 2 || mismatches)
+      failures++;
+   audio_driver_set_core_float(false);
+   audio_driver_deinit();
+}
+
 int main(void)
 {
    static const unsigned latencies[] = {0, 8, 16, 32, 64, 66, 67, 68, 80};
@@ -442,8 +535,10 @@ int main(void)
    control_gate_case();
    fastpath_gate_case();
    first_publish_case();
-   printf("36 cases plus the wide-then-float, control-gate, fastpath-gate"
-         " and first-publish ones, %u failures\n",
+   for (i = 0; i < 3; i++)
+      sample_lend_case(i);
+   printf("36 cases plus the wide-then-float, control-gate, fastpath-gate,"
+         " first-publish and sample-lend ones, %u failures\n",
          failures);
    return failures ? 1 : 0;
 }
