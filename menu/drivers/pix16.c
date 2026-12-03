@@ -14772,6 +14772,23 @@ static int pix16_find_last_state(const char *content, const char *core_path)
    search.name = name;
    search.name_len = strlen(name);
    search.slot = PIX16_SLOT_NONE;
+   if (settings->bools.sort_savestates_by_content_enable)
+   {
+      bool core_first = string_is_equal(
+            settings->arrays.sort_savestates_precedence, "corename-contentdir");
+      bool subfolders = settings->bools.sort_savestates_by_content_subfolders_enable;
+      char *sort_dir  = (core_first || subfolders)
+            ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+      if (sort_dir)
+      {
+         strlcpy(sort_dir, base_dir, PATH_MAX_LENGTH);
+         runloop_save_sort_dir(settings, sort_dir, PATH_MAX_LENGTH, content,
+               settings->bools.sort_savestates_enable ? core_name : NULL,
+               core_first, subfolders);
+         pix16_scan_states(&search, sort_dir, false);
+         free(sort_dir);
+      }
+   }
    pix16_scan_states(&search, base_dir, false);
    if (*content_dir_name)
    {
