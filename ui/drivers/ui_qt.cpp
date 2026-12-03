@@ -3124,7 +3124,6 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
          target = this;
          break;
       case COMPANION_CYCLE_CORE_OPTIONS:
-         lower();
          onCoreOptionsClicked();
          target = m_coreOptionsDialog;
          break;
@@ -3145,6 +3144,8 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
       if (target && (target == this || target->isVisible()))
       {
          target->show();
+         if (target != this)
+            lower();
          target->raise();
          target->activateWindow();
          break;
