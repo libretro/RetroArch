@@ -303,6 +303,72 @@ static void test_window_config(void)
    CHECK(settings->uints.video_screen_window_dims[2] == VIDEO_SCALE_PACK(65535, 65535));
 }
 
+/* Removing an override takes its file out of the active override list
+ * the Overrides menu shows, leaving the ones still applied; the
+ * overrides stay active, the settings holding their values until the
+ * content closes. */
+static void test_override_remove_active(void)
+{
+   static rarch_system_info_t system_info;
+   static char core_cfg[2048];
+   static char game_cfg[2048];
+   static char active[4200];
+   settings_t *settings        = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+
+   memset(&system_info, 0, sizeof(system_info));
+   system_info.info.library_name = "video_screens_test";
+   load_fixture("");
+   path_set(RARCH_PATH_BASENAME, "remove_game.rom");
+   settings->bools.video_windows_enable = true;
+   CHECK(config_save_overrides(OVERRIDE_CORE, &system_info, false, NULL) == 1);
+   strlcpy(core_cfg, path_get(RARCH_PATH_CONFIG_OVERRIDE), sizeof(core_cfg));
+   settings->uints.video_screen_window_dims[1] = VIDEO_SCALE_PACK(640, 480);
+   CHECK(config_save_overrides(OVERRIDE_GAME, &system_info, false, NULL) == 1);
+   strlcpy(game_cfg, path_get(RARCH_PATH_CONFIG_OVERRIDE), sizeof(game_cfg));
+   CHECK(!string_is_equal(core_cfg, game_cfg));
+   CHECK(path_is_valid(core_cfg) && path_is_valid(game_cfg));
+
+   /* Both applied, as config_load_override() leaves it */
+   snprintf(active, sizeof(active), "%s|%s", core_cfg, game_cfg);
+   path_set(RARCH_PATH_CONFIG_OVERRIDE, active);
+   runloop_st->flags |= RUNLOOP_FLAG_OVERRIDES_ACTIVE;
+
+   config_save_overrides(OVERRIDE_GAME, &system_info, true, NULL);
+   CHECK(!path_is_valid(game_cfg));
+   CHECK(string_is_equal(path_get(RARCH_PATH_CONFIG_OVERRIDE), core_cfg));
+   CHECK(runloop_st->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE);
+
+   /* A file not in the list leaves it as it is */
+   path_set(RARCH_PATH_CONFIG_OVERRIDE, core_cfg);
+   settings->uints.video_screen_window_dims[1] = VIDEO_SCALE_PACK(320, 240);
+   CHECK(config_save_overrides(OVERRIDE_GAME, &system_info, false, NULL) == 1);
+   path_set(RARCH_PATH_CONFIG_OVERRIDE, core_cfg);
+   config_save_overrides(OVERRIDE_GAME, &system_info, true, NULL);
+   CHECK(string_is_equal(path_get(RARCH_PATH_CONFIG_OVERRIDE), core_cfg));
+
+   /* The first of several: the rest stay, in order */
+   snprintf(active, sizeof(active), "%s|%s|%s", core_cfg, game_cfg, game_cfg);
+   path_set(RARCH_PATH_CONFIG_OVERRIDE, active);
+   config_save_overrides(OVERRIDE_CORE, &system_info, true, NULL);
+   CHECK(!path_is_valid(core_cfg));
+   snprintf(active, sizeof(active), "%s|%s", game_cfg, game_cfg);
+   CHECK(string_is_equal(path_get(RARCH_PATH_CONFIG_OVERRIDE), active));
+
+   /* The only one */
+   settings->bools.video_windows_enable = false;
+   CHECK(config_save_overrides(OVERRIDE_CORE, &system_info, false, NULL) == 1);
+   path_set(RARCH_PATH_CONFIG_OVERRIDE, core_cfg);
+   config_save_overrides(OVERRIDE_CORE, &system_info, true, NULL);
+   CHECK(path_is_empty(RARCH_PATH_CONFIG_OVERRIDE));
+   CHECK(runloop_st->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE);
+   config_save_overrides(OVERRIDE_GAME, &system_info, true, NULL);
+
+   runloop_st->flags &= ~RUNLOOP_FLAG_OVERRIDES_ACTIVE;
+   path_clear(RARCH_PATH_BASENAME);
+   load_fixture("");
+}
+
 static void test_xr_config_roundtrip(void)
 {
    settings_t *settings = config_get_ptr();
@@ -8636,6 +8702,7 @@ int main(int argc, char **argv)
    if (argc == 2)
    {
       test_window_config();
+      test_override_remove_active();
       test_window_display_config();
       test_window_migration();
       test_window_menu_config();

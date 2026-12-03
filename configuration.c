@@ -10532,6 +10532,36 @@ bool config_save_file(const char *path)
  *
  * Returns: true (1) on success, (-1) if nothing to write, otherwise returns false (0).
  **/
+/* The active override list (config_load_override() joins the files it
+ * applied with '|') without @path; as it is when @path is not in it */
+static void config_override_path_drop(const char *path)
+{
+   char *list, *p;
+   size_t _len        = strlen(path);
+   const char *active = path_get(RARCH_PATH_CONFIG_OVERRIDE);
+   if (!active || !*active || !(list = strdup(active)))
+      return;
+   for (p = list; p; )
+   {
+      char *end  = strchr(p, '|');
+      size_t seg = end ? (size_t)(end - p) : strlen(p);
+      if (seg == _len && !strncmp(p, path, _len))
+      {
+         if (end)
+            memmove(p, end + 1, strlen(end + 1) + 1);
+         else
+            p[p > list ? -1 : 0] = '\0';
+         if (*list)
+            path_set(RARCH_PATH_CONFIG_OVERRIDE, list);
+         else
+            path_clear(RARCH_PATH_CONFIG_OVERRIDE);
+         break;
+      }
+      p = end ? end + 1 : NULL;
+   }
+   free(list);
+}
+
 int8_t config_save_overrides(enum override_type type,
       void *data, bool remove, const char *path)
 {
@@ -11124,6 +11154,8 @@ int8_t config_save_overrides(enum override_type type,
             if (filestream_delete(override_path) == 0)
             {
                ret = -1;
+               /* The menu shows the overrides still applied */
+               config_override_path_drop(override_path);
                RARCH_LOG("[Override] %s: \"%s\".\n",
                      "Deleted", override_path);
             }
