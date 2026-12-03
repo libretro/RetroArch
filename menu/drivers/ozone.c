@@ -63,6 +63,9 @@
 #include <file/config_file.h>
 #include "../../content.h"
 #include "../../core_info.h"
+#ifdef HAVE_NETWORKING
+#include "../../core_updater_list.h"
+#endif
 #include "../../defaults.h"
 #include "../../file_path_special.h"
 #include "../../runtime_file.h"
@@ -415,6 +418,14 @@ typedef struct
    bool show;
 } ozone_footer_label_t;
 
+/* A justified line of the core list thumbnail bar text */
+typedef struct
+{
+   float spacing;
+   uint16_t start;
+   uint16_t words;
+} ozone_core_info_line_t;
+
 typedef struct ozone_theme
 {
    /* Background color */
@@ -562,6 +573,7 @@ enum ozone_handle_flags
    OZONE_FLAG_EMPTY_PLAYLIST                  = (1 << 17),
    /* true = display it, false = don't */
    OZONE_FLAG_OSK_CURSOR                      = (1 << 18),
+   OZONE_FLAG_IS_CORE_LIST                    = (1 << 19),
    OZONE_FLAG_WANT_THUMBNAIL_BAR              = (1 << 22),
    OZONE_FLAG_SKIP_THUMBNAIL_RESET            = (1 << 23),
    OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE = (1 << 24),
@@ -650,6 +662,7 @@ struct ozone_handle
       ozone_footer_label_t cycle_thumbnails;
       ozone_footer_label_t fullscreen_thumbnails;
       ozone_footer_label_t reset_to_default;
+      ozone_footer_label_t core_information; /* Start on a core */
       ozone_footer_label_t combo_left;   /* a combination row: Left chooses what it does */
       ozone_footer_label_t combo_right;  /* ... Right sets its buttons */
       ozone_footer_label_t pad_find;     /* two controllers of one name: a press finds one */
@@ -819,6 +832,16 @@ struct ozone_handle
    char selection_playtime[NAME_MAX_LENGTH];
    char selection_lastplayed[NAME_MAX_LENGTH];
    char selection_entry_enumeration[NAME_MAX_LENGTH];
+   /* Core list thumbnail bar text: NUL-separated words */
+   struct
+   {
+      ozone_core_info_line_t lines[512];
+      char text[8192];
+      uint64_t scroll_idx;
+      unsigned num_lines; /* 0 unless a core is selected */
+      bool help;  /* Select shows a description */
+      bool start; /* Start opens Core Information */
+   } core_info;
    char fullscreen_thumbnail_label[NAME_MAX_LENGTH];
 
    /* The box's button labels as last measured */
@@ -5099,6 +5122,187 @@ static const char *ozone_playlist_core_name(const struct playlist_entry *entry,
    return NULL;
 }
 
+static INLINE bool ozone_is_core_entry(unsigned type)
+{
+   return    type == FILE_TYPE_CORE
+          || type == FILE_TYPE_DOWNLOAD_CORE
+          || type == MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS
+          || type == MENU_SETTING_ACTION_CONTENTLESS_CORE_RUN;
+}
+
+/* Append "<label>: <value>" on a new line, when there is a value */
+static void ozone_core_info_append(char *s, size_t len,
+      enum msg_hash_enums lbl, const char *val,
+      const struct string_list *list)
+{
+   size_t _len = strlen(s);
+   if (list ? !list->size : (!val || !*val))
+      return;
+   _len += snprintf(s + _len, len - _len, "%s%s: ",
+         _len ? "\n" : "", msg_hash_to_str(lbl));
+   if (list)
+      string_list_join_concat_special(s, len, list, ", ");
+   else if (_len < len)
+   {
+      /* The info file's '|' shown as ", " */
+      for (; *val && _len + 2 < len; val++)
+      {
+         if (*val == '|')
+         {
+            s[_len++] = ',';
+            s[_len++] = ' ';
+         }
+         else
+            s[_len++] = *val;
+      }
+      s[_len] = '\0';
+   }
+}
+
+/* Lay out the selected core's thumbnail bar text */
+static void ozone_update_core_info(ozone_handle_t *ozone)
+{
+   const char *path;
+   char *p;
+   float space;
+   unsigned type;
+   unsigned n                         = 0;
+   float line_w                       = 0.0f;
+   char *text                         = ozone->core_info.text;
+   size_t len                         = sizeof(ozone->core_info.text);
+   ozone_core_info_line_t *line       = ozone->core_info.lines;
+   font_data_t *font                  = ozone->fonts.footer.font;
+   float width                        = (float)(ozone->dimensions.thumbnail_bar_width
+         - ozone->dimensions.sidebar_entry_icon_padding * 4);
+   const char *desc                   = NULL;
+   const struct string_list *licenses = NULL;
+   const char *licenses_str           = NULL;
+   const char *system_name            = NULL;
+   const char *extensions             = NULL;
+   core_info_t *core_info             = NULL;
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   file_list_t *list                  = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   size_t selection                   = menu_st->selection_ptr;
+
+   ozone->core_info.num_lines         = 0;
+   ozone->core_info.scroll_idx        = anim_get_ptr()->ticker_pixel_line_idx;
+   ozone->flags                      &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
+
+   if (     !list
+         || selection >= list->size
+         || !ozone_is_core_entry(type = list->list[selection].type))
+      return;
+
+   /* The bar is for cores only */
+   ozone->flags                      |= OZONE_FLAG_WANT_THUMBNAIL_BAR;
+   path                               = list->list[selection].path;
+
+   if (type == FILE_TYPE_DOWNLOAD_CORE)
+   {
+#ifdef HAVE_NETWORKING
+      const core_updater_list_entry_t *entry = NULL;
+      if (core_updater_list_get_filename(core_updater_list_get_cached(),
+               path, &entry))
+      {
+         desc         = entry->description;
+         licenses_str = entry->licenses;
+         system_name  = entry->system_name;
+         extensions   = entry->supported_extensions;
+      }
+      path        = entry ? entry->local_core_path : NULL;
+#else
+      path        = NULL;
+#endif
+   }
+
+   if (core_info_find(path, &core_info) && type != FILE_TYPE_DOWNLOAD_CORE)
+   {
+      desc     = core_info->description;
+      licenses = core_info->licenses_list;
+   }
+   ozone->core_info.help  = desc && *desc;
+   ozone->core_info.start = (type == FILE_TYPE_DOWNLOAD_CORE) ? core_info != NULL : type == FILE_TYPE_CORE;
+
+   *text = '\0';
+   if (ozone->core_info.help)
+      snprintf(text, len, "%s\n", desc);
+
+   ozone_core_info_append(text, len,
+         MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES, licenses_str, licenses);
+
+   ozone_core_info_append(text, len,
+         MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME,
+         core_info ? core_info->systemname : system_name, NULL);
+
+   if (core_info)
+   {
+      ozone_core_info_append(text, len,
+            MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_MANUFACTURER,
+            core_info->system_manufacturer, NULL);
+      ozone_core_info_append(text, len,
+            MENU_ENUM_LABEL_VALUE_CORE_INFO_AUTHORS,
+            NULL, core_info->authors_list);
+      ozone_core_info_append(text, len,
+            MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_VERSION,
+            core_info->display_version, NULL);
+   }
+
+   ozone_core_info_append(text, len,
+         MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS, extensions,
+         core_info ? core_info->supported_extensions_list : NULL);
+
+   if (!*text)
+      strlcpy(text, msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE), len);
+
+   /* Split into words in place and fill the lines, justifying the text */
+   space          = (float)font_driver_get_message_width(font, " ", 1, 1.0f);
+   line[0].words  = 0;
+   for (p = text; ; p++)
+   {
+      char *word  = p;
+      char sep;
+
+      while (*p && *p != ' ' && *p != '\n')
+         p++;
+      sep = *p;
+      *p  = '\0';
+
+      if (p > word)
+      {
+         float w = (float)font_driver_get_message_width(font, word,
+               p - word, 1.0f);
+
+         if (line[n].words && line_w + space * line[n].words + w > width)
+         {
+            line[n].spacing = (line[n].words > 1)
+                  ? (width - line_w) / (line[n].words - 1)
+                  : space;
+            if (++n >= ARRAY_SIZE(ozone->core_info.lines))
+               break;
+            line[n].words   = 0;
+            line_w          = 0.0f;
+         }
+         if (!line[n].words)
+            line[n].start   = (uint16_t)(word - text);
+         line[n].words++;
+         line_w            += w;
+      }
+
+      if (sep == ' ')
+         continue;
+      if (!sep && !line[n].words)
+         break;
+      line[n].spacing       = space;
+      if (++n >= ARRAY_SIZE(ozone->core_info.lines) || !sep)
+         break;
+      line[n].words         = 0;
+      line_w                = 0.0f;
+   }
+
+   ozone->core_info.num_lines = n;
+}
+
 /* Dual-context: called from the main thread (sidebar navigation,
  * thumbnail refresh) and from the frame path via
  * ozone_compute_entries_position(); the values arrive as arguments
@@ -5112,6 +5316,9 @@ static void ozone_update_content_metadata(ozone_handle_t *ozone,
    menu_list_t *menu_list            = menu_st->entries.list;
    size_t selection                  = menu_st->selection_ptr;
    playlist_t *playlist              = playlist_get_cached();
+
+   if (ozone->flags & OZONE_FLAG_IS_CORE_LIST)
+      return;
 
    /* Must check whether core corresponds to 'viewer'
     * content even when not using a playlist, otherwise
@@ -6726,10 +6933,14 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
          && ozone->depth == 1 && selection_buf->size
          && selection_buf->list[0].type == FILE_TYPE_RPL_ENTRY;
 
+   if (ozone->flags & OZONE_FLAG_IS_CORE_LIST)
+      ozone_update_core_info(ozone);
+
    if (ozone->show_thumbnail_bar != ozone_thumbnail_bar_wanted(ozone))
    {
       if (!(   (ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR)
-            && (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)))
+            && (   (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)
+                || (ozone->flags  & OZONE_FLAG_IS_CORE_LIST))))
          ozone_entries_update_thumbnail_bar(ozone, savestate_thumbnail_enable,
                false, false);
    }
@@ -6829,7 +7040,9 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       {
          ozone->flags         &= ~OZONE_FLAG_EMPTY_PLAYLIST;
 
-         if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
+         if (     menu_show_sublabels
+               && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected))
+               && !ozone_is_core_entry(selection_buf->list[i].type))
          {
             MENU_ENTRY_INITIALIZE(entry);
             entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
@@ -7584,7 +7797,7 @@ border_iterate:
          y                   = (video_info_height / 2) - (60 * scale_factor);
       }
 
-      sublabel_str = e->sublabel;
+      sublabel_str = ozone_is_core_entry(e->type) ? NULL : e->sublabel;
 
       if (menu_show_sublabels && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected)))
       {
@@ -7932,6 +8145,102 @@ border_iterate:
       font_flush(video_dims, &ozone->fonts.entries_sublabel);
 }
 
+/* Draw after the footer labels, which an earlier
+ * flush of the footer font would otherwise clip */
+static void ozone_draw_core_info(ozone_handle_t *ozone,
+      gfx_display_t *p_disp,
+      gfx_animation_t *p_anim,
+      void *userdata,
+      unsigned video_dims)
+{
+   unsigned i;
+   gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
+   const char *text   = ozone->core_info.text;
+   unsigned bar_width = (unsigned)ozone->animations.thumbnail_bar_position;
+   unsigned x_position = VIDEO_SCALE_W(video_dims) - bar_width;
+   float line_height  = ozone->fonts.footer.line_height * 1.60f;
+   int text_width     = ozone->dimensions.thumbnail_bar_width
+         - ozone->dimensions.sidebar_entry_icon_padding * 4;
+   int text_y         = ozone->dimensions.header_height
+         + ozone->dimensions.spacer_1px
+         + ozone->dimensions.sidebar_entry_icon_padding;
+   int text_height    = (int)VIDEO_SCALE_H(video_dims)
+         - ozone->dimensions.footer_height
+         - ozone->dimensions.sidebar_entry_icon_padding
+         - text_y;
+   int excess         = (int)(ozone->core_info.num_lines * line_height) - text_height;
+   int offset         = 0;
+   bool scissor       = dispctx && dispctx->scissor_begin && dispctx->scissor_end;
+
+   if (!bar_width || line_height <= 0.0f || text_height <= 0)
+      return;
+
+   /* When the text is longer than what the sidebar allows, scroll downwards slowly,
+    * hold the end for about 10 seconds, then jump back to the top */
+   if (excess > 0)
+   {
+      size_t line_len     = (ozone->fonts.footer.glyph_width > 0)
+            ? (size_t)(text_width / ozone->fonts.footer.glyph_width) : 1;
+      uint64_t ticks      = MAX(TICKER_LINE_SMOOTH_SCROLL_TICKS(line_len), 1);
+      uint64_t scroll     = (uint64_t)(excess * ticks * 2 / line_height);
+      uint64_t phase      = (p_anim->ticker_pixel_line_idx
+            - ozone->core_info.scroll_idx)
+            % (ticks + scroll + (uint64_t)(10 * TICKER_PIXEL_SPEED));
+      uint64_t t          = (phase < ticks) ? 0 : MIN(phase - ticks, scroll);
+
+      offset          = (int)(t * line_height / (ticks * 2));
+      p_anim->flags  |= GFX_ANIM_FLAG_TICKER_IS_ACTIVE;
+   }
+
+   if (scissor)
+      gfx_display_scissor_begin(p_disp, userdata, video_dims,
+            x_position, text_y, VIDEO_SCALE_PACK(bar_width, text_height));
+
+   for (i = (unsigned)(offset / line_height); i < ozone->core_info.num_lines; i++)
+   {
+      unsigned w;
+      const ozone_core_info_line_t *line = &ozone->core_info.lines[i];
+      size_t off = line->start;
+      float x    = (float)(x_position + ozone->dimensions.sidebar_entry_icon_padding * 2);
+      float y    = text_y + i * line_height - offset;
+
+      if (y >= text_y + text_height)
+         break;
+      if (!scissor && (y < text_y || y + line_height > text_y + text_height))
+         continue;
+
+      for (w = 0; w < line->words; w++)
+      {
+         size_t word_len;
+         while (off < sizeof(ozone->core_info.text) && !text[off])
+            off++;
+         if (off >= sizeof(ozone->core_info.text))
+            break;
+         word_len = strlen(text + off);
+         gfx_display_draw_text(
+               ozone->fonts.footer.font,
+               text + off,
+               x,
+               y + ozone->fonts.footer.line_ascender,
+               video_dims,
+               ozone->theme->text_rgba,
+               TEXT_ALIGN_LEFT,
+               1.0f,
+               false,
+               1.0f,
+               true);
+         x   += font_driver_get_message_width(ozone->fonts.footer.font,
+               text + off, word_len, 1.0f) + line->spacing;
+         off += word_len;
+      }
+   }
+
+   font_flush(video_dims, &ozone->fonts.footer);
+
+   if (scissor)
+      dispctx->scissor_end(userdata, video_dims);
+}
+
 static void ozone_draw_thumbnail_bar(
       ozone_handle_t *ozone,
       struct menu_state *menu_st,
@@ -8027,6 +8336,10 @@ static void ozone_draw_thumbnail_bar(
             GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
       return;
    }
+
+   /* Core lists: leave the text to ozone_draw_core_info() */
+   if (ozone->flags & OZONE_FLAG_IS_CORE_LIST)
+      return;
 
    /* Thumbnails */
    show_right_thumbnail =
@@ -10299,6 +10612,7 @@ static INLINE bool ozone_metadata_override_available(ozone_handle_t *ozone,
                (ozone->flags   & OZONE_FLAG_IS_PLAYLIST)
             || (ozone->flags   & OZONE_FLAG_IS_EXPLORE_LIST)
          )
+         && (!(ozone->flags & OZONE_FLAG_IS_CORE_LIST))
          && (ozone->show_thumbnail_bar)
          && !ozone_uses_cover_details(ozone)
          && (menu_left_thumbnails)
@@ -10316,6 +10630,7 @@ static INLINE bool ozone_fullscreen_thumbnails_available(ozone_handle_t *ozone,
 {
    bool ret =
             (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+         && (!(ozone->flags & OZONE_FLAG_IS_CORE_LIST))
          && (ozone_uses_cover_details(ozone) || ozone->show_thumbnail_bar
                || (ozone->hide_thumbnail_bar
                      && (ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)))
@@ -10341,8 +10656,18 @@ static OZONE_NOINLINE bool ozone_help_available(ozone_handle_t *ozone, size_t cu
    last_entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    menu_entry_get(last_entry, 0, current_selection, NULL, true);
 
+   switch (last_entry->enum_idx)
+   {
+      case MENU_ENUM_LABEL_CORE_UPDATER_ENTRY:
+      case MENU_ENUM_LABEL_CORE_MANAGER_ENTRY:
+      case MENU_ENUM_LABEL_CONTENTLESS_CORE:
+         return ozone->core_info.help;
+      default:
+         break;
+   }
+
    /* If sublabels are not visible, they can be displayed as help. */
-   if (!menu_show_sublabels && *last_entry->sublabel)
+   if ((!menu_show_sublabels || ozone_is_core_entry(last_entry->type)) && *last_entry->sublabel)
       return true;
 
    /* Otherwise check if actual help is available. */
@@ -12436,6 +12761,10 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          MENU_ENUM_LABEL_VALUE_RESET_TO_DEFAULT_CONFIG);
 
    ozone_cache_footer_label(ozone,
+         &ozone->footer_labels.core_information,
+         MENU_ENUM_LABEL_VALUE_CORE_INFORMATION);
+
+   ozone_cache_footer_label(ozone,
          &ozone->footer_labels.random_generic,
          MENU_ENUM_LABEL_VALUE_RANDOM_SELECT);
    ozone_cache_footer_label(ozone,
@@ -13571,6 +13900,14 @@ static void ozone_render(void *data,
          ozone->preserve_scroll_on_compute = true;
    }
 
+   if (     (ozone->flags & OZONE_FLAG_IS_CORE_LIST)
+         && !(ozone->flags & OZONE_FLAG_NEED_COMPUTE)
+         && (ozone->selection != menu_st->selection_ptr))
+   {
+      ozone->flags                     |= OZONE_FLAG_NEED_COMPUTE;
+      ozone->preserve_scroll_on_compute = true;
+   }
+
    if (ozone->flags & OZONE_FLAG_NEED_COMPUTE)
    {
       ozone_compute_entries_position(ozone,
@@ -14588,6 +14925,13 @@ static OZONE_NOINLINE void ozone_draw_footer_pad_find(
          1.0f, false, 1.0f, false);
 }
 
+static ozone_footer_label_t *ozone_footer_start_label(ozone_handle_t *ozone)
+{
+   return ((ozone->flags & OZONE_FLAG_IS_CORE_LIST) && ozone->core_info.num_lines)
+         ? &ozone->footer_labels.core_information
+         : &ozone->footer_labels.reset_to_default;
+}
+
 static void ozone_layout_footer(ozone_handle_t *ozone,
       unsigned video_width, float footer_margin, float icon_size,
       float icon_padding_small, float icon_spacer,
@@ -14631,7 +14975,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    labels[6]  = &ozone->footer_labels.scan;
    labels[7]  = &ozone->footer_labels.combo_right;
    labels[8]  = &ozone->footer_labels.combo_left;
-   labels[9]  = &ozone->footer_labels.reset_to_default;
+   labels[9]  = ozone_footer_start_label(ozone);
    labels[10] = &ozone->footer_labels.help;
    labels[11] = &ozone->footer_labels.fullscreen_thumbnails;
    labels[12] = &ozone->footer_labels.manage;
@@ -14802,6 +15146,7 @@ static void ozone_draw_footer(
    file_list_t *list                      = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    size_t entries_end                     = list->size;
    bool empty_browser                     = !entries_end && list->browser_status;
+   ozone_footer_label_t *start_label      = ozone_footer_start_label(ozone);
    float *col                             = ozone->theme_dynamic.entries_icon;
    float scale_factor                     = ozone->last_scale_factor;
    float footer_margin                    = 40 * scale_factor;
@@ -14893,10 +15238,12 @@ static void ozone_draw_footer(
          && !ozone->footer_labels.clear_setting.show
          && ozone_scan_available(ozone, selection);
 
-   ozone->footer_labels.reset_to_default.show      =
+   start_label->show                               =
             !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !ozone->footer_labels.fullscreen_thumbnails.show
-         && ozone_is_current_entry_settings(selection);
+         && (start_label == &ozone->footer_labels.core_information
+               ? ozone->core_info.start
+               : ozone_is_current_entry_settings(selection));
 
    ozone->footer_labels.combo_right.show           =
             !ozone->footer_labels.fullscreen_thumbnails.show
@@ -15125,7 +15472,7 @@ static void ozone_draw_footer(
          }
 
          /* > Reset to default */
-         if (ozone->footer_labels.reset_to_default.show)
+         if (start_label->show)
             ozone_draw_icon(
                   p_disp,
                   userdata,
@@ -15133,7 +15480,7 @@ static void ozone_draw_footer(
                   icon_size,
                   icon_size,
                   icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_START],
-                  ozone->footer_labels.reset_to_default.x,
+                  start_label->x,
                   icon_y,
                   0.0f,
                   1.0f,
@@ -15354,11 +15701,11 @@ static void ozone_draw_footer(
    }
 
    /* > Reset to default */
-   if (ozone->footer_labels.reset_to_default.show)
+   if (start_label->show)
       gfx_display_draw_text(
             ozone->fonts.footer.font,
-            ozone->footer_labels.reset_to_default.str,
-            ozone->footer_labels.reset_to_default.x + icon_size + icon_padding_small,
+            start_label->str,
+            start_label->x + icon_size + icon_padding_small,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15641,6 +15988,21 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
 
       gfx_animation_kill_by_tag(&tag);
       ozone_update_scroll(ozone, allow_animation, node);
+
+      /* Slide the bar in or out between cores and other entries */
+      if (ozone->flags & OZONE_FLAG_IS_CORE_LIST)
+      {
+         ozone_update_core_info(ozone);
+         if (     ozone_thumbnail_bar_wanted(ozone)
+               != (ozone->show_thumbnail_bar
+                  && !(ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR)))
+         {
+            ozone_entries_update_thumbnail_bar(ozone,
+                  settings->bools.savestate_thumbnail_enable,
+                  false, allow_animation);
+            ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
+         }
+      }
 
       /* Update thumbnail */
       if (!menu_media_controls_settings_active(&ozone->media)
@@ -16297,6 +16659,10 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &ozone->fonts.sidebar);
 
+   if (ozone->flags & OZONE_FLAG_IS_CORE_LIST)
+      ozone_draw_core_info(ozone, p_disp, p_anim, userdata,
+            VIDEO_SCALE_PACK(video_width, video_height));
+
    /* Draw fullscreen thumbnails, if required */
    ozone_draw_fullscreen_thumbnails(ozone,
          userdata,
@@ -16761,6 +17127,21 @@ static void ozone_populate_entries(
 
    ozone->show_playlist_tabs            = settings->bools.menu_content_show_playlist_tabs;
    ozone->show_sidebar                  = settings->bools.ozone_show_sidebar;
+
+   if (!(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE))
+      ozone->flags &= ~OZONE_FLAG_IS_CORE_LIST;
+   {
+      size_t i;
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+      for (i = 0; list && i < list->size; i++)
+      {
+         if (ozone_is_core_entry(list->list[i].type))
+         {
+            ozone->flags |= OZONE_FLAG_IS_CORE_LIST;
+            break;
+         }
+      }
+   }
 
    if ((menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE) > 0)
    {
@@ -17237,7 +17618,7 @@ static int ozone_sidebar_image(ozone_handle_t *ozone,
    unsigned i;
    if (!path || !ozone->show_thumbnail_bar || w <= 0 || h <= 0
          || !(ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR)
-         || ozone->flags & (OZONE_FLAG_IS_STATE_SLOT | OZONE_FLAG_SHOW_SCREENSAVER)
+         || ozone->flags & (OZONE_FLAG_IS_STATE_SLOT | OZONE_FLAG_SHOW_SCREENSAVER | OZONE_FLAG_IS_CORE_LIST)
          || ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS | OZONE_FLAG2_SELECTION_CORE_IS_VIEWER)
          || ozone->media.view.settings_preview || menu_input_dialog_get_display_kb()
          || ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE
@@ -17432,7 +17813,7 @@ static enum menu_action ozone_footer_action(
    labels[8]  = &ozone->footer_labels.scan;
    labels[9]  = &ozone->footer_labels.combo_right;
    labels[10] = &ozone->footer_labels.combo_left;
-   labels[11] = &ozone->footer_labels.reset_to_default;
+   labels[11] = ozone_footer_start_label(ozone);
    labels[12] = &ozone->footer_labels.help;
    labels[13] = &ozone->footer_labels.fullscreen_thumbnails;
    labels[14] = &ozone->footer_labels.manage;
