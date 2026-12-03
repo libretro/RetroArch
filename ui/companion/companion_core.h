@@ -783,6 +783,8 @@ enum companion_cycle_window
 void companion_core_cycle_reset(companion_core_t *core);
 enum companion_cycle_window companion_core_cycle_current(companion_core_t *core);
 enum companion_cycle_window companion_core_cycle_next(companion_core_t *core);
+/* Keep the desktop behind fullscreen video after a manual options close. */
+bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core);
 /* True when RetroArch started in fullscreen (a companion may prefer to
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);
