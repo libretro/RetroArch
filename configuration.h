@@ -699,6 +699,7 @@ typedef struct settings
       float input_analog_sensitivity;
       float input_sensor_accelerometer_sensitivity;
       float input_sensor_gyroscope_sensitivity;
+      float desktop_menu_quick_menu_opacity;
 #ifdef _3DS
       float bottom_font_scale;
 #endif

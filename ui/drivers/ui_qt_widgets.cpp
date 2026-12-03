@@ -3537,6 +3537,8 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
    ,m_saveGeometryCheckBox(new QCheckBox(this))
    ,m_saveLastTabCheckBox(new QCheckBox(this))
    ,m_toggleCycleCheckBox(new QCheckBox(this))
+   ,m_quickMenuOpacitySlider(new QSlider(Qt::Horizontal, this))
+   ,m_quickMenuOpacitySpinBox(new QDoubleSpinBox(this))
    ,m_saveDockPositionsCheckBox(new QCheckBox(this))
    ,m_showHiddenFilesCheckBox(new QCheckBox(this))
    ,m_themeComboBox(new QComboBox(this))
@@ -3556,6 +3558,20 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
 {
    QVBoxLayout *layout = new QVBoxLayout;
    QFormLayout *form   = new QFormLayout;
+   QWidget *opacityControl = new QWidget(this);
+   QHBoxLayout *opacityLayout = new QHBoxLayout(opacityControl);
+
+   opacityControl->setObjectName("quickMenuOpacityControl");
+   m_quickMenuOpacitySlider->setObjectName("quickMenuOpacitySlider");
+   m_quickMenuOpacitySpinBox->setObjectName("quickMenuOpacitySpinBox");
+   opacityLayout->setContentsMargins(0, 0, 0, 0);
+   m_quickMenuOpacitySlider->setRange(20, 100);
+   m_quickMenuOpacitySpinBox->setRange(0.2, 1.0);
+   m_quickMenuOpacitySpinBox->setDecimals(2);
+   m_quickMenuOpacitySpinBox->setSingleStep(0.01);
+   m_quickMenuOpacitySpinBox->setKeyboardTracking(false);
+   opacityLayout->addWidget(m_quickMenuOpacitySlider);
+   opacityLayout->addWidget(m_quickMenuOpacitySpinBox);
 
    m_themeComboBox->addItem(msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT),
@@ -3589,6 +3605,8 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB), m_saveLastTabCheckBox);
    form->addRow(msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE), m_toggleCycleCheckBox);
+   form->addRow(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_QUICK_MENU_OPACITY), opacityControl);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES), m_showHiddenFilesCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST), m_suggestLoadedCoreFirstCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST), m_startupPlaylistComboBox);
@@ -3607,6 +3625,9 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
          { m_saveGeometryCheckBox,         MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SAVE_GEOMETRY },
          { m_saveLastTabCheckBox,          MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB },
          { m_toggleCycleCheckBox,           MENU_ENUM_SUBLABEL_DESKTOP_MENU_TOGGLE_CYCLE },
+         { opacityControl,                 MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY },
+         { m_quickMenuOpacitySlider,       MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY },
+         { m_quickMenuOpacitySpinBox,      MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY },
          { m_showHiddenFilesCheckBox,      MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES },
          { m_suggestLoadedCoreFirstCheckBox, MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST },
          { m_startupPlaylistComboBox,      MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST },
@@ -3636,9 +3657,23 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
 
    connect(m_themeComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(onThemeComboBoxIndexChanged(int)));
    connect(m_highlightColorPushButton, SIGNAL(clicked()), this, SLOT(onHighlightColorChoose()));
+   connect(m_quickMenuOpacitySlider, SIGNAL(valueChanged(int)), this, SLOT(onQuickMenuOpacitySliderChanged(int)));
+   connect(m_quickMenuOpacitySpinBox, SIGNAL(valueChanged(double)), this, SLOT(onQuickMenuOpacityChanged(double)));
 #ifdef HAVE_MENU
    connect(m_toggleCycleCheckBox, SIGNAL(clicked(bool)), this, SLOT(onToggleCycleChanged(bool)));
 #endif
+}
+
+void ViewOptionsWidget::onQuickMenuOpacitySliderChanged(int value)
+{
+   m_quickMenuOpacitySpinBox->setValue((double)value / 100.0);
+}
+
+void ViewOptionsWidget::onQuickMenuOpacityChanged(double value)
+{
+   m_quickMenuOpacitySlider->setValue((int)(value * 100.0 + 0.5));
+   config_get_ptr()->floats.desktop_menu_quick_menu_opacity = (float)value;
+   m_mainwindow->updateQuickMenuOpacity();
 }
 
 #ifdef HAVE_MENU
@@ -3727,6 +3762,8 @@ void ViewOptionsWidget::loadViewOptions()
    m_saveGeometryCheckBox->setChecked(settings->bools.desktop_menu_save_geometry);
    m_saveLastTabCheckBox->setChecked(settings->bools.desktop_menu_save_last_tab);
    m_toggleCycleCheckBox->setChecked(settings->bools.desktop_menu_toggle_cycle);
+   m_quickMenuOpacitySpinBox->setValue(companion_core_quick_menu_opacity());
+   m_quickMenuOpacitySlider->setValue((int)(companion_core_quick_menu_opacity() * 100.0f + 0.5f));
    m_saveDockPositionsCheckBox->setChecked(settings->bools.desktop_menu_save_dock_positions);
    m_showHiddenFilesCheckBox->setChecked(settings->bools.show_hidden_files);
    m_suggestLoadedCoreFirstCheckBox->setChecked(settings->bools.desktop_menu_suggest_loaded_core_first);

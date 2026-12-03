@@ -31764,6 +31764,10 @@ MSG_HASH(
    "Toggle hotkey cycle through windows:"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_QUICK_MENU_OPACITY,
+   "Quick Menu windows transparency:"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    "Theme:"
    )

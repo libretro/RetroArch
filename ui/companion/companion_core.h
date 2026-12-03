@@ -793,6 +793,7 @@ void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_wi
 /* True when RetroArch started in fullscreen (a companion may prefer to
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);
+float companion_core_quick_menu_opacity(void);
 
 /* --- Dock layout rows ----------------------------------------------- */
 

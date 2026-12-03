@@ -71,6 +71,12 @@ def fullscreen(window):
     )
 
 
+def opacity(window):
+    text = command("xprop", "-id", window, "_NET_WM_WINDOW_OPACITY")
+    values = re.findall(r"=\s*(\d+)", text)
+    return int(values[0]) / 0xffffffff if values else 1.0
+
+
 def press():
     subprocess.check_call(["xdotool", "key", "F6"])
 
@@ -148,6 +154,7 @@ def main():
             'ui_companion_toggle = "true"\n'
             'desktop_menu_show_welcome_screen = "false"\n'
             'desktop_menu_toggle_cycle = "true"\n'
+            'desktop_menu_quick_menu_opacity = "0.65"\n'
             'input_desktop_menu_toggle = "f6"\n'
         )
         env = os.environ.copy()
@@ -177,6 +184,15 @@ def main():
                 press()
                 options = wait_for("Core Options", lambda: find_window("^Core Options$"))
                 wait_for("Core Options focus", lambda: focused("Core Options"))
+                wait_for("configured Core Options opacity", lambda: abs(opacity(options) - 0.65) < 0.01)
+                subprocess.check_call(["xdotool", "key", "F7"])
+                wait_for("slider opacity", lambda: abs(opacity(options) - 0.35) < 0.01)
+                subprocess.check_call(["xdotool", "key", "F8"])
+                wait_for("spinbox opacity", lambda: abs(opacity(options) - 0.8) < 0.01)
+                if abs(opacity(main_window) - 1.0) > 0.01:
+                    raise AssertionError("Opacity changed the desktop main window")
+                if events.read_text().splitlines().count("opacity control ok") != 2:
+                    raise AssertionError("Opacity slider or input box did not synchronize")
                 wait_for("Core Options stacking", lambda: above(video, main_window) and above(options, video))
 
                 previous = "Core Options"
@@ -188,6 +204,7 @@ def main():
                     press()
                     dialog = wait_for(title, lambda: find_window("^" + title + "$"))
                     wait_for(title + " focus", lambda: focused(title))
+                    wait_for(title + " opacity", lambda: abs(opacity(dialog) - 0.8) < 0.01)
                     wait_for(title + " stacking", lambda: above(video, main_window) and above(dialog, video))
                     wait_for(previous + " closed", lambda: hidden(previous))
                     if fullscreen(video) == windowed:

@@ -4709,6 +4709,14 @@ bool companion_core_video_started_fullscreen(companion_core_t *core)
    return core && video_st && ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_STARTED_FULLSCREEN);
 }
 
+float companion_core_quick_menu_opacity(void)
+{
+   float value = config_get_ptr()->floats.desktop_menu_quick_menu_opacity;
+   if (!(value >= 0.2f))
+      return 0.2f;
+   return value > 1.0f ? 1.0f : value;
+}
+
 /* --- Inbound notifications ------------------------------------------- */
 
 void companion_core_status_message(companion_core_t *core,

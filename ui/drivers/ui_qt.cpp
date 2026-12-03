@@ -1777,6 +1777,7 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_hasBeenShown(false)
    ,m_windowCycleClosing(false)
    ,m_windowCycleHotkeyHeld(false)
+   ,m_quickMenuOpacity(-1.0f)
    ,m_windowCycleActiveQuickWindow(NULL)
    ,m_windowCycleClosedWindow(NULL)
    ,m_fileBrowserInitialized(false)
@@ -3067,6 +3068,7 @@ void MainWindow::onShaderParamsClicked()
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    if (!m_shaderParamsDialog)
       return;
+   updateQuickMenuOpacity();
    m_shaderParamsDialog->show();
    onGotReloadShaderParams();
 #endif
@@ -3194,6 +3196,7 @@ void MainWindow::onControlsClicked()
        || !m_controlsDialog)
       return;
 
+   updateQuickMenuOpacity();
    m_controlsDialog->show();
    m_controlsDialog->reload();
 }
@@ -3203,6 +3206,7 @@ void MainWindow::onCoreOptionsClicked()
    if (!m_coreOptionsDialog)
       return;
 
+   updateQuickMenuOpacity();
    m_coreOptionsDialog->show();
 
    onGotReloadCoreOptions();
@@ -3219,6 +3223,22 @@ void MainWindow::onCoreOptionsChanged()
    companion_core_option_take_changed(ui_companion_qt_core());
    if (m_coreOptionsDialog)
       m_coreOptionsDialog->syncOptions();
+}
+
+void MainWindow::updateQuickMenuOpacity()
+{
+   float opacity = companion_core_quick_menu_opacity();
+   if (m_quickMenuOpacity == opacity)
+      return;
+   m_quickMenuOpacity = opacity;
+   if (m_coreOptionsDialog)
+      m_coreOptionsDialog->setWindowOpacity(opacity);
+   if (m_controlsDialog)
+      m_controlsDialog->setWindowOpacity(opacity);
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+   if (m_shaderParamsDialog)
+      m_shaderParamsDialog->setWindowOpacity(opacity);
+#endif
 }
 
 void MainWindow::appendLogMessage(const QString &msg)
@@ -5820,6 +5840,7 @@ TreeView* MainWindow::dirTreeView() { return m_dirTree; }
 void MainWindow::onTimeout()
 {
    uint8_t flags = content_get_flags();
+   updateQuickMenuOpacity();
 
    /* Pump the task queue to process pending HTTP transfers etc. */
    task_queue_check();
