@@ -7045,11 +7045,29 @@ static config_file_t *open_default_config_file(void)
    return conf;
 }
 
+static bool parse_log_level_env(const char *value, unsigned *level)
+{
+   if (string_is_equal_noncase(value, "debug"))
+      *level = 0;
+   else if (string_is_equal_noncase(value, "info"))
+      *level = 1;
+   else if (string_is_equal_noncase(value, "warn"))
+      *level = 2;
+   else if (string_is_equal_noncase(value, "error"))
+      *level = 3;
+   else
+      return false;
+
+   return true;
+}
+
 static void check_verbosity_settings(config_file_t *conf,
       settings_t *settings)
 {
    unsigned tmp_uint                               = 0;
    bool tmp_bool                                   = false;
+   const char *frontend_log_level_env = getenv("LIBRETRO_FRONTEND_LOGLEVEL");
+   unsigned env_log_level;
 
    /* Make sure log_to_file is true if 'log-file' command line argument was used. */
    if (retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_LOG_TO_FILE, NULL))
@@ -7082,6 +7100,14 @@ static void check_verbosity_settings(config_file_t *conf,
             verbosity_disable();
       }
    }
+
+   /* Apply environment frontend log level override. */
+   if (frontend_log_level_env && *frontend_log_level_env)
+   {
+      if (parse_log_level_env(frontend_log_level_env, &env_log_level))
+         verbosity_set_log_level(env_log_level);
+   }
+
 }
 
 /* Turbo Bind and Turbo Button index the remap and bind tables
@@ -7526,6 +7552,17 @@ static bool config_load_file(const char *path, settings_t *settings)
       int tmp = 0;
       if (config_get_int(conf, uint_settings[i].ident, &tmp))
          cfg_uint_set(&uint_settings[i], (unsigned)tmp);
+   }
+   /* Apply core log level environment override after config loading. */
+   {
+      const char *core_log_level_env = getenv("LIBRETRO_CORE_LOGLEVEL");
+      unsigned env_log_level;
+
+      if (core_log_level_env && *core_log_level_env)
+      {
+         if (parse_log_level_env(core_log_level_env, &env_log_level))
+            settings->uints.libretro_log_level = env_log_level;
+      }
    }
 
    for (i = 0; i < (unsigned)size_settings_size; i++)
