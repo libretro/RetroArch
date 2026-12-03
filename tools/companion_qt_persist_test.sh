@@ -75,7 +75,7 @@ menu_driver = "rgui"
 video_driver = "null"
 audio_driver = "null"
 input_driver = "null"
-config_save_on_exit = "false"
+config_save_on_exit = "true"
 desktop_menu_enable = "true"
 ui_companion_enable = "true"
 ui_companion_start_on_boot = "true"
@@ -84,6 +84,9 @@ desktop_menu_show_welcome_screen = "false"
 EOF
 run_ra "$OUT/limits.base"
 [ -s "$OUT/limits.base" ] || fail "default layout: no dock report written"
+opacity=$(row desktop_menu_quick_menu_opacity)
+awk -v v="$opacity" 'BEGIN { exit !(v == 1) }' ||
+   fail "quick-menu opacity default is not opaque (got '$opacity')"
 
 # ---- pass 1: fresh config, companion shown on boot, nothing saved yet ----
 cat > "$CFG" <<'EOF'
@@ -99,6 +102,7 @@ ui_companion_toggle = "true"
 desktop_menu_show_welcome_screen = "false"
 desktop_menu_save_geometry = "true"
 desktop_menu_save_dock_positions = "true"
+desktop_menu_quick_menu_opacity = "0.65"
 desktop_menu_dock_log = "bottom,1,0,150,-,0"
 desktop_menu_dock_screenshot = "right,1,0,420,-,0,0"
 desktop_menu_dock_title = "right,1,0,210,-,0,1"
@@ -110,6 +114,9 @@ EOF
 run_ra
 
 check_limits "seeded layout"
+opacity=$(row desktop_menu_quick_menu_opacity)
+awk -v v="$opacity" 'BEGIN { exit !(v > 0.649 && v < 0.651) }' ||
+   fail "quick-menu opacity not saved (got '$opacity')"
 
 # Window geometry landed although the window was never closed by hand.
 w=$(row desktop_menu_window_width); h=$(row desktop_menu_window_height)

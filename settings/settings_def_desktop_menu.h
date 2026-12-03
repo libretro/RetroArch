@@ -95,6 +95,14 @@ S_BOOL_EX(desktop_menu_toggle_cycle, DESKTOP_MENU_TOGGLE_CYCLE,
       "When selected, the Desktop Menu Toggle hotkey will cycle through the main window, then Core Options, Controls and Shaders at consecutive push. RetroArch won't be changed to windowed view in this mode.")
 #endif
 #if (defined(HAVE_QT) || defined(HAVE_COCOA) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_FLOAT_EX(desktop_menu_quick_menu_opacity, DESKTOP_MENU_QUICK_MENU_OPACITY,
+      "desktop_menu_quick_menu_opacity",
+      DEFAULT_DESKTOP_MENU_QUICK_MENU_OPACITY, "%.2f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.2, 1.0, 0.01,
+      setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Desktop Menu: Quick Menu windows transparency",
+      "Select the opacity level of the Core Options, Controls and Shaders windows. 0 is transparent, 1 is opaque.")
+#endif
+#if (defined(HAVE_QT) || defined(HAVE_COCOA) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_BOOL_NS(desktop_menu_save_geometry, DESKTOP_MENU_SAVE_GEOMETRY,
       "desktop_menu_save_geometry",
       DEFAULT_DESKTOP_MENU_SAVE_GEOMETRY, SD_FLAG_ADVANCED, 0, 0,

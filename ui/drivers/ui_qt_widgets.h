@@ -984,6 +984,8 @@ public slots:
 private slots:
    void onThemeComboBoxIndexChanged(int index);
    void onHighlightColorChoose();
+   void onQuickMenuOpacitySliderChanged(int value);
+   void onQuickMenuOpacityChanged(double value);
 #ifdef HAVE_MENU
    void onToggleCycleChanged(bool checked);
 #endif
@@ -994,6 +996,8 @@ private:
    QCheckBox *m_saveGeometryCheckBox;
    QCheckBox *m_saveLastTabCheckBox;
    QCheckBox *m_toggleCycleCheckBox;
+   QSlider *m_quickMenuOpacitySlider;
+   QDoubleSpinBox *m_quickMenuOpacitySpinBox;
    QCheckBox *m_saveDockPositionsCheckBox;
    QCheckBox *m_showHiddenFilesCheckBox;
    QComboBox *m_themeComboBox;

@@ -1888,6 +1888,18 @@ static void test_window_cycle(void)
    companion_core_free(c);
 }
 
+static void test_quick_menu_opacity(void)
+{
+   float saved = test_settings.floats.desktop_menu_quick_menu_opacity;
+   test_settings.floats.desktop_menu_quick_menu_opacity = 0.65f;
+   CHECK(companion_core_quick_menu_opacity() == 0.65f, "opacity within range");
+   test_settings.floats.desktop_menu_quick_menu_opacity = 0.0f;
+   CHECK(companion_core_quick_menu_opacity() == 0.2f, "opacity minimum");
+   test_settings.floats.desktop_menu_quick_menu_opacity = 2.0f;
+   CHECK(companion_core_quick_menu_opacity() == 1.0f, "opacity maximum");
+   test_settings.floats.desktop_menu_quick_menu_opacity = saved;
+}
+
 /* Controller shortcuts: the hotkeys list's entries and macros as rows of
  * text, an empty row of each kind to add the next. */
 extern char stub_entry_text[256][64];
@@ -2961,6 +2973,7 @@ int main(void)
    test_shader_passes();
    test_settings_table();
    test_window_cycle();
+   test_quick_menu_opacity();
    test_shortcuts();
    test_hidden_new_delete();
    test_hidden_playlists();

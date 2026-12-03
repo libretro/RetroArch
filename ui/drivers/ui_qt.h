@@ -622,6 +622,7 @@ public slots:
    void onGotReloadShaderParams();
    void onGotReloadCoreOptions();
    void onCoreOptionsChanged();
+   void updateQuickMenuOpacity();
    void showWelcomeScreen();
    /* Write the window's persistent state (geometry, last tab, view and
     * thumbnail type, zoom) into settings_t. Called from closeEvent and
@@ -846,6 +847,7 @@ private:
    bool m_hasBeenShown;
    bool m_windowCycleClosing;
    bool m_windowCycleHotkeyHeld;
+   float m_quickMenuOpacity;
    QPointer<QWidget> m_windowCycleActiveQuickWindow;
    QPointer<QWidget> m_windowCycleClosedWindow;
    bool m_fileBrowserInitialized;
