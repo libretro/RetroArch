@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the Qt window cycle with a fullscreen X11 video window.
 
-Run under an X11 session with a window manager, xdotool and xprop:
+Run on Linux under an X11 session with a window manager, xdotool,
+xprop, pkg-config and the Qt development packages used by the binary:
     python3 tools/companion_qt_cycle_test.py [path/to/retroarch]
 The binary must be built with Qt, X11, OpenGL and GLSL enabled.
 """
@@ -9,6 +10,7 @@ The binary must be built with Qt, X11, OpenGL and GLSL enabled.
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -77,11 +79,21 @@ def main():
         core = path / "info_core.so"
         config = path / "retroarch.cfg"
         log = path / "retroarch.log"
+        events = path / "events.log"
+        observer = path / "observer.so"
         subprocess.check_call([
             os.environ.get("CC", "cc"), "-shared", "-fPIC",
             "-I" + str(ROOT / "libretro-common/include"),
             str(ROOT / "samples/menu/core_info_page/info_core.c"),
             "-o", str(core),
+        ])
+        libraries = command("ldd", str(RA))
+        qt = "Qt6Widgets" if "libQt6Widgets" in libraries else "Qt5Widgets"
+        flags = shlex.split(command("pkg-config", "--cflags", "--libs", qt))
+        subprocess.check_call([
+            os.environ.get("CXX", "c++"), "-shared", "-fPIC",
+            str(ROOT / "ui/companion/test/qt_cycle_events.cpp"),
+            "-o", str(observer), *flags, "-ldl",
         ])
         config.write_text(
             'video_driver = "gl"\n'
@@ -102,6 +114,10 @@ def main():
         env["HOME"] = tmp
         env["XDG_CONFIG_HOME"] = str(path / "config")
         env["QT_QPA_PLATFORM"] = "xcb"
+        env["RETROARCH_QT_CYCLE_TEST_EVENTS"] = str(events)
+        env["LD_PRELOAD"] = str(observer) + (
+            ":" + env["LD_PRELOAD"] if env.get("LD_PRELOAD") else ""
+        )
         with log.open("w") as output:
             process = subprocess.Popen(
                 [str(RA), "-v", "-c", str(config), "-L", str(core)],
@@ -148,6 +164,22 @@ def main():
                 wait_for("repeated Core Options stacking", lambda: above(video, main_window) and above(options, video))
                 if not fullscreen(video):
                     raise AssertionError("Video left fullscreen during the cycle")
+                trace = events.read_text().splitlines()
+                for shown, hidden_event in (
+                    ("show controlsDialog", "hide coreOptionsDialog"),
+                    ("show shaderParamsDialog", "hide controlsDialog"),
+                ):
+                    if (shown not in trace or hidden_event not in trace
+                            or trace.index(shown) > trace.index(hidden_event)):
+                        raise AssertionError("Dialog handoff exposed the main window: " + repr(trace))
+                for old, new in (
+                    ("activate coreOptionsDialog", "activate controlsDialog"),
+                    ("activate controlsDialog", "activate shaderParamsDialog"),
+                ):
+                    if (old not in trace or new not in trace
+                            or trace.index(old) >= trace.index(new)
+                            or "activate main" in trace[trace.index(old):trace.index(new)]):
+                        raise AssertionError("Main window activated during dialog handoff: " + repr(trace))
             except Exception:
                 output.flush()
                 print(log.read_text()[-6000:], file=sys.stderr)

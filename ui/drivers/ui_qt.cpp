@@ -3083,6 +3083,7 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
    companion_core_t *core = ui_companion_qt_core();
    enum companion_cycle_window previous;
    enum companion_cycle_window next;
+   QWidget *oldWindow = NULL;
 
    if (!config_get_ptr()->bools.desktop_menu_toggle_cycle)
    {
@@ -3103,12 +3104,12 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
    else
    {
       if (previous == COMPANION_CYCLE_CORE_OPTIONS && m_coreOptionsDialog)
-         m_coreOptionsDialog->close();
+         oldWindow = m_coreOptionsDialog;
       else if (previous == COMPANION_CYCLE_CONTROLS && m_controlsDialog)
-         m_controlsDialog->close();
+         oldWindow = m_controlsDialog;
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
       else if (previous == COMPANION_CYCLE_SHADERS && m_shaderParamsDialog)
-         m_shaderParamsDialog->close();
+         oldWindow = m_shaderParamsDialog;
 #endif
    }
 
@@ -3148,6 +3149,9 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
             lower();
          target->raise();
          target->activateWindow();
+         /* Closing the focused dialog first can raise the main window. */
+         if (oldWindow && oldWindow != target)
+            oldWindow->close();
          break;
       }
    } while (next != COMPANION_CYCLE_INACTIVE);
