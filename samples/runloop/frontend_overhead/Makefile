@@ -29,7 +29,9 @@ all:
 # a.bin b.bin fail.bin, early on a.bin b.bin closed while loading, gpu
 # on a.bin b.bin from a core that draws with the GPU only, guard on
 # a.bin b.bin a.bin, b.bin's max past a.bin's, with a link packet sent
-# from another thread.
+# from another thread, nosave on a.bin b.bin with --sram-mode
+# load-nosave. The session runs' lanes check for leaks after a close,
+# not at exit.
 check: all
 	@for load in "" normal early; do \
 	   HARNESS_LOAD_POLL=$$load; \
@@ -48,9 +50,9 @@ check: all
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc
-	@for session in run fail early gpu guard; do \
+	@for session in run fail early gpu guard nosave; do \
 	   HARNESS_SESSION=$$session \
-	   ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 	   TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \

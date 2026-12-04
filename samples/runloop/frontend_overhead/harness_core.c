@@ -113,6 +113,10 @@ unsigned harness_geom_h;
 /* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
 static int     sram_mode;
 static uint8_t sram[64];
+/* HARNESS_CORE_SESSION without it: save RAM holding the client id and
+ * harness_runs, zeroed at unload, and what it held before the first run */
+static uint8_t session_sram[8];
+uint8_t harness_sram_loaded[8];
 
 /* Logged first by each entry point in instance mode. */
 #define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
@@ -684,6 +688,14 @@ void retro_run(void)
    if (sram_mode)
       sram[harness_runs % sizeof(sram)]++;
    harness_runs++;
+   if (session_mode)
+   {
+      uint32_t id = harness_client_id;
+      if (harness_runs == 1)
+         memcpy(harness_sram_loaded, session_sram, sizeof(session_sram));
+      memcpy(session_sram, &id, sizeof(id));
+      memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
+   }
    frame_number++;
    in_run = 1;
    if (trace_mode)
@@ -958,6 +970,7 @@ void   retro_unload_game(void)
    pthread_t thread;
 #endif
    log_entry(HARNESS_ENTRY_unload_game);
+   memset(session_sram, 0, sizeof(session_sram));
 #ifndef _WIN32
    if (     entry_log && getenv("HARNESS_CORE_LOG_THREAD")
          && !pthread_create(&thread, NULL, log_thread, NULL))
@@ -1024,12 +1037,20 @@ void   retro_cheat_set(unsigned i, bool e, const char *c)
 void  *retro_get_memory_data(unsigned id)
 {
    log_entry(HARNESS_ENTRY_get_memory_data);
-   return (sram_mode && id == RETRO_MEMORY_SAVE_RAM) ? sram : NULL;
+   if (id != RETRO_MEMORY_SAVE_RAM)
+      return NULL;
+   if (sram_mode)
+      return sram;
+   return session_mode ? session_sram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
    log_entry(HARNESS_ENTRY_get_memory_size);
-   return (sram_mode && id == RETRO_MEMORY_SAVE_RAM) ? sizeof(sram) : 0;
+   if (id != RETRO_MEMORY_SAVE_RAM)
+      return 0;
+   if (sram_mode)
+      return sizeof(sram);
+   return session_mode ? sizeof(session_sram) : 0;
 }
 
 #if defined(__GNUC__)

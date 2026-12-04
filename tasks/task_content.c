@@ -2022,7 +2022,6 @@ static bool content_file_init(
 
                content_file_list_free(rec->content);
                rec->content = NULL;
-               rec->failed  = false;
                if (     list && files
                      && string_list_append(list, core_session_rom(k), attr)
                      && content_file_list_build(p_content, files, list,
