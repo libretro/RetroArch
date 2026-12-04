@@ -1030,6 +1030,44 @@ static void lane_hdr_latch_capability(void)
    hdr_lane_end();
 }
 
+/* Every content close starts the next core, the dummy one or the new
+ * content's, through CMD_EVENT_CORE_INIT: that init ends the hold the
+ * closed core's HDR frames had, and the mode wanted meanwhile is taken */
+static void lane_hdr_hold_core_init(void)
+{
+   video_driver_state_t *video_st  = video_state_get_ptr();
+   settings_t *settings            = config_get_ptr();
+   enum rarch_core_type type       =
+      runloop_state_get_ptr()->current_core_type;
+   unsigned before;
+
+   hdr_lane_begin();
+   settings->uints.video_hdr_mode = 1;
+   hdr_restart();
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+   hdr_restart();
+   CHECK(video_st->hdr_main_held,
+         "an init with HDR10 frames must hold the mode");
+   settings->uints.video_hdr_mode = 0;
+   CHECK(!video_driver_hdr_main_update(),
+         "a held mode must not ask for a restart");
+
+   command_event(CMD_EVENT_CORE_DEINIT, NULL);
+   CHECK(command_event(CMD_EVENT_CORE_INIT, &type),
+         "fixture: the core did not start again");
+   CHECK(!video_st->hdr_main_held,
+         "the next core's init must end the hold");
+   /* The drivers the core's deinit took down, brought up as a load
+    * does */
+   before = inits;
+   CHECK(retroarch_main_init_drivers(false, false) && inits == before + 1,
+         "fixture: video did not come up again");
+   CHECK(video_driver_hdr_main()->mode == 0,
+         "the drivers brought up must take Video > HDR's Off, got %u",
+         video_driver_hdr_main()->mode);
+   hdr_lane_end();
+}
+
 /* A driver whose init never asks for the HDR values has no HDR path:
  * nothing restarts it, brightness is still kept, and the mode wanted
  * meanwhile is taken by the next init that asks */
@@ -1983,6 +2021,7 @@ int main(int argc, char *argv[])
    lane_disc_insert(dir);
    /* Last: each starts the core again, which changes the core metadata
     * other lanes compare */
+   lane_hdr_hold_core_init();
    lane_hdr_source_next_core();
 
    scratch_remove(dir);
