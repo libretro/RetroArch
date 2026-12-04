@@ -69,7 +69,8 @@ struct slang_spvc_handles;
 
 /* The first pass's SourceSize while the preset carries a simulated
  * size. A pass's uniforms keep its address after the semantics they
- * were reflected into are copied and freed, so it lives here. */
+ * were reflected into are copied and freed, so it lives here; a lent
+ * preset's in its slang_lent_t. */
 static float slang_simulated_size[4];
 
 static const char *texture_semantic_names[] = {
@@ -821,11 +822,13 @@ static bool slang_process_reflection(
 
             if (sim)
             {
-               slang_simulated_size[0] = (float)VIDEO_SCALE_W(sim);
-               slang_simulated_size[1] = (float)VIDEO_SCALE_H(sim);
-               slang_simulated_size[2] = 1.0f / slang_simulated_size[0];
-               slang_simulated_size[3] = 1.0f / slang_simulated_size[1];
-               uniform.data            = slang_simulated_size;
+               float *size = lent ? lent->simulated_size[pass_number]
+                  : slang_simulated_size;
+               size[0]      = (float)VIDEO_SCALE_W(sim);
+               size[1]      = (float)VIDEO_SCALE_H(sim);
+               size[2]      = 1.0f / size[0];
+               size[3]      = 1.0f / size[1];
+               uniform.data = size;
             }
             else
                uniform.data  = (void*)((uintptr_t)map->textures[semantic].size
@@ -2562,8 +2565,13 @@ static bool slang_process_pass(
    }
 
    if (!*pass->alias && output.meta.name[0])
-      strlcpy(lent ? lent->alias[pass_number] : pass->alias,
-            output.meta.name, sizeof(pass->alias) - 1);
+   {
+      if (lent)
+         strlcpy(lent->alias[pass_number], output.meta.name,
+               sizeof(lent->alias[pass_number]) - 1);
+      else
+         strlcpy(pass->alias, output.meta.name, sizeof(pass->alias) - 1);
+   }
 
    if (semantics_map->viewer_colour)
    {

@@ -628,6 +628,8 @@ typedef struct
    char  alias[GFX_MAX_SHADERS][64]; /* a #pragma name the preset left unset */
    bool  feedback[GFX_MAX_SHADERS];
    int   history_size;
+   /* a pass's simulated SourceSize, which its uniform reads */
+   float simulated_size[GFX_MAX_SHADERS][4];
 } slang_lent_t;
 
 /* slang_process() on a lent preset, which it only reads: what it would

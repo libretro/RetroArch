@@ -627,6 +627,58 @@ static void check_lent_preset(void)
          "an owned preset no longer takes what its passes make");
 }
 
+/* A lent build's simulated SourceSize is the caller's, in the pass's
+ * state: the size a main chain's pass reads stays its own. */
+static void check_lent_simulated_size(void)
+{
+   static struct video_shader owned, lent;
+   static slang_lent_t state;
+   semantics_map_t map;
+   pass_semantics_t sem, lent_sem;
+   const uniform_sem_t *u;
+   const float *main_size = NULL;
+   const float *v;
+   float mvp[16];
+   void *source_view = NULL;
+   float source_size[4] = { 1024.0f, 768.0f, 1.0f / 1024.0f, 1.0f / 768.0f };
+
+   memset(&map, 0, sizeof(map));
+   memset(&sem, 0, sizeof(sem));
+   memset(&lent_sem, 0, sizeof(lent_sem));
+   map.textures[SLANG_TEXTURE_SEMANTIC_SOURCE].image = &source_view;
+   map.textures[SLANG_TEXTURE_SEMANTIC_SOURCE].size  = source_size;
+   map.uniforms[SLANG_SEMANTIC_MVP]                  = mvp;
+
+   owned.passes                   = 1;
+   owned.sim_source_dims          = VIDEO_SCALE_PACK(320, 240);
+   owned.pass[0].use_simulated_res = true;
+   strcpy(owned.pass[0].source.path, "sized.slang");
+   lent                           = owned;
+   lent.sim_source_dims           = VIDEO_SCALE_PACK(640, 480);
+
+   CHECK(slang_process(&owned, 0, RARCH_SHADER_HLSL, 50, &map, &sem),
+         "the main pass did not translate");
+   u = find_uniform(&sem, "SourceSize");
+   if (u)
+      main_size = (const float*)u->data;
+   CHECK(main_size && main_size[0] == 320.0f,
+         "the main pass was not told its simulated size");
+
+   CHECK(slang_process_lent(&lent, &state, 0, RARCH_SHADER_HLSL, 50,
+            &map, &lent_sem), "the lent pass did not translate");
+   u = find_uniform(&lent_sem, "SourceSize");
+   v = u ? (const float*)u->data : NULL;
+   CHECK(v && v == state.simulated_size[0] && v[0] == 640.0f
+         && v[1] == 480.0f && v[3] == 1.0f / 480.0f,
+         "the lent pass's simulated size is not in the caller's state");
+   CHECK(main_size && main_size != v && main_size[0] == 320.0f
+         && main_size[1] == 240.0f,
+         "a lent build changed the main chain's simulated size");
+
+   free_lent_pass(&state, 0, &lent_sem);
+   free_pass(&owned, 0, &sem);
+}
+
 /* --- the lane ------------------------------------------------------- */
 
 static void check_viewer_process(enum rarch_shader_type type, unsigned version)
@@ -758,6 +810,7 @@ int main(void)
    check_simulated_source_size();
    check_unread_samplers();
    check_lent_preset();
+   check_lent_simulated_size();
    check_viewer_colour();
    check_viewer_process(RARCH_SHADER_HLSL, 50);
    check_viewer_process(RARCH_SHADER_METAL, 20000);
