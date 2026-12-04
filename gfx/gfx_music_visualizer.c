@@ -538,7 +538,8 @@ static void gfx_music_render(gfx_music_visualizer_t *v, uint32_t *pixels,
    struct gfx_music_target target;
    uint32_t background = 0xff000000u | ((uint32_t)MUSIC_BG_R << 16)
       | ((uint32_t)MUSIC_BG_G << 8) | (uint32_t)MUSIC_BG_B;
-   unsigned row, column, far_k, far = 0;
+   /* not "far": windef.h defines it away */
+   unsigned row, column, far_k, back = 0;
    for (row = 0; row < height; row++)
    {
       uint32_t *out = (uint32_t*)((uint8_t*)pixels + (size_t)row * pitch);
@@ -550,13 +551,13 @@ static void gfx_music_render(gfx_music_visualizer_t *v, uint32_t *pixels,
    target.height = (int)height;
    target.rgba = rgba;
    far_k = gfx_music_step(focal, MUSIC_ROWS);
-   gfx_music_vertices(v, history, v->vertices[far], MUSIC_ROWS, far_k, focal, cx, cy);
+   gfx_music_vertices(v, history, v->vertices[back], MUSIC_ROWS, far_k, focal, cx, cy);
    for (row = MUSIC_ROWS; row-- > 0;)
    {
       unsigned near_k = gfx_music_step(focal, row);
-      gfx_music_vertices(v, history, v->vertices[far ^ 1], row, near_k, focal, cx, cy);
-      gfx_music_band(&target, v->vertices[far ^ 1], near_k, v->vertices[far], far_k);
-      far ^= 1;
+      gfx_music_vertices(v, history, v->vertices[back ^ 1], row, near_k, focal, cx, cy);
+      gfx_music_band(&target, v->vertices[back ^ 1], near_k, v->vertices[back], far_k);
+      back ^= 1;
       far_k = near_k;
    }
 }
