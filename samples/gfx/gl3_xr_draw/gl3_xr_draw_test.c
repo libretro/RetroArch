@@ -327,6 +327,20 @@ static void gl3_filter_chain_end_frame(gl3_filter_chain_t *chain)
    frames_ended++;
 }
 
+/* Shaders on and a main preset loaded: only None screens draw stock */
+static bool gl3_xr_stock(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   (void)gl;
+   (void)video_info;
+   return false;
+}
+static unsigned gl3_xr_stock_screens(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   (void)gl;
+   return video_info->views.unshaded;
+}
 static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
       bool views, bool eyes, unsigned frame_dims, unsigned src_dims,
       unsigned ui_dims)
@@ -336,9 +350,8 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
    (void)frame_dims;
    (void)src_dims;
    (void)ui_dims;
-   gl->xr.set           = planned;
-   gl->xr.stock_screens = video_info->views.unshaded;
-   gl->xr.nearest       = video_info->views.nearest;
+   gl->xr.set     = planned;
+   gl->xr.nearest = video_info->views.nearest;
 }
 static void gl3_xr_forget(gl3_t *gl, unsigned s, bool yield)
 {
@@ -598,6 +611,31 @@ static void test_repeat_choice(void)
       frame_map.nearest  = nearest[i];
       draw(&gl, false);
       CHECK(published[0] == shown0[i] && published[2] == shown2[i]);
+   }
+}
+
+/* A repeat draws a slot again when its screen's own or image chain, or
+ * an inset's, became ready or went over a pause: slots 0 and 2, with
+ * screen 0 a file's and image screen 1 an inset over slot 0. */
+static void test_repeat_chained(void)
+{
+   static const unsigned chained[] = { 0x0, 0x1, 0x1, 0x0, 0x2, 0x0 };
+   static const unsigned shown0[]  = { 1, 2, 2, 3, 4, 5 };
+   unsigned i;
+   gl3_t gl;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   reset(&gl);
+   plan(dims, 3, 0.0f);
+   planned.slots[1].dims = 0;
+   plan_inset(-1);
+   frame_map.own   = 0x1;
+   frame_map.image = 0x2;
+   draw(&gl, true);
+   for (i = 0; i < 6; i++)
+   {
+      gl.xr.chained = chained[i];
+      draw(&gl, false);
+      CHECK(published[0] == shown0[i] && published[2] == 1);
    }
 }
 
@@ -929,6 +967,7 @@ int main(void)
    test_repeat_same();
    test_repeat_changed();
    test_repeat_choice();
+   test_repeat_chained();
    test_repeat_unready();
    test_blank();
    test_projection_blank();
@@ -940,6 +979,6 @@ int main(void)
    test_image_inset();
    test_image_chain();
    test_image_layers();
-   printf("%u failed (15 GL3 headset draw cases)\n", failures);
+   printf("%u failed (16 GL3 headset draw cases)\n", failures);
    return failures ? 1 : 0;
 }

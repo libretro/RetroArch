@@ -7437,7 +7437,6 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
    if (views && eyes)
       p.skip_screens = gl3_xr_eye_screens(video_info);
    video_xr_place(&p, &gl->xr.set);
-   gl->xr.stock_screens = p.stock;
    /* The whole frame's filter is no screen's */
    gl->xr.nearest       = views ? video_info->views.nearest : 0;
    for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
@@ -7805,6 +7804,11 @@ static void gl3_xr_draw(gl3_t *gl, const video_frame_info_t *video_info,
    unsigned image_drawn = gl->views.image_drawn;
 
    gl->views.image_drawn = 0;
+   /* Screens with a chain of their own draw stock until it is ready */
+   gl->xr.stock_screens  = map ? (gl3_xr_stock_screens(gl, video_info)
+         | ((video_info->views.own | video_info->views.image)
+            & ~gl->xr.chained))
+      : (gl3_xr_stock(gl, video_info) ? ~0u : 0);
    gl3_xr_plan(gl, video_info, map, eyes, frame_dims, frame_tex->dims,
          ui_dims);
    if (     frame_shrink
