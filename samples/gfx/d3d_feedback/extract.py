@@ -22,15 +22,20 @@ def block(source, start):
 
 parts = []
 chains = {'d3d11': 'd3d11_chain_t', 'd3d12': 'd3d12_filter_chain_t'}
+# d3d11 reads a screen preset's flags from the chain's lent state
+reads = {'d3d11': r'if \(d3d11_chain_feedback\(c, i\)\)',
+         'd3d12': r'if \(c->shader_preset->pass\[i\]\.feedback\)'}
 for driver in ('d3d11', 'd3d12'):
     source = (root / 'gfx' / 'drivers' / (driver + '.c')).read_text()
+    if driver == 'd3d11':
+        parts.append(block(source,
+                           source.index('static bool d3d11_chain_feedback(')))
     start = source.index('static void ' + driver + '_chain_init_render_targets(')
     parts.append(block(source, start))
     match = re.search(
         r'for \(i = 0; i < c->shader_preset->passes; i\+\+\)\s*\{\s*'
         + driver + r'_pass_t \*pass\s*= &c->pass\[i\];\s*'
-        r'(if \(c->shader_preset->pass\[i\]\.feedback\))',
-        source)
+        r'(' + reads[driver] + ')', source)
     if not match:
         raise RuntimeError('feedback swap loop missing: ' + driver)
     parts.append('static void swap_' + driver + '(' + chains[driver] + ' *c)\n'
