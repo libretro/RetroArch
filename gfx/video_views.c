@@ -1013,7 +1013,7 @@ void video_views_session_cells(unsigned units, unsigned cell_dims,
 
 bool video_views_merge(video_views_map_t *out,
       const video_views_map_t *maps, const unsigned *frame_dims,
-      const unsigned *origins, unsigned units)
+      const float *aspects, const unsigned *origins, unsigned units)
 {
    unsigned k, i;
 
@@ -1044,6 +1044,10 @@ bool video_views_merge(video_views_map_t *out,
             v->screen       = 0;
             v->eye          = RETRO_VIDEO_VIEW_EYE_NONE;
             v->aspect_ratio = 0.0f;
+            /* the range video_views_validate() takes */
+            if (     aspects
+                  && aspects[k] >= 0.01f && aspects[k] <= 100.0f)
+               v->aspect_ratio = aspects[k];
          }
          v->x      += (unsigned)VIDEO_POS_X(origins[k]);
          v->y      += (unsigned)VIDEO_POS_Y(origins[k]);

@@ -3297,6 +3297,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          enum retro_pixel_format pix_fmt =
             *(const enum retro_pixel_format*)data;
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* as the console env: the session frame was sized in it */
+         if (     video_st->session_consoles >= 2
+               && pix_fmt != video_st->pix_fmt)
+            return false;
+#endif
          switch (pix_fmt)
          {
             case RETRO_PIXEL_FORMAT_0RGB1555:
@@ -5120,6 +5126,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_SET_VIDEO_VIEWS:
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* merged with the other consoles' maps at the present */
+         if (core_session_pending() >= 2)
+            return video_driver_session_set_views(0,
+                  (const struct retro_video_views*)data);
+#endif
          if (!video_driver_set_views((struct retro_video_views*)data))
             return false;
 #ifdef HAVE_OPENXR

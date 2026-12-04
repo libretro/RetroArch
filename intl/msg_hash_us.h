@@ -34740,6 +34740,10 @@ MSG_HASH(
    "A session needs %u ports; Max Users is %u."
    )
 MSG_HASH(
+   MSG_SESSION_SCREENS,
+   "Session closed: the consoles have more than 8 screens."
+   )
+MSG_HASH(
    MSG_SCANNING_OF_FILE_FINISHED,
    "Scanning of file finished."
    )

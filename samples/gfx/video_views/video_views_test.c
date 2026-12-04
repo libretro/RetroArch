@@ -954,6 +954,7 @@ static void test_session_merge(void)
 {
    video_views_map_t maps[4];
    video_views_map_t out;
+   float aspects[4];
    unsigned dims[4];
    unsigned o[4];
    unsigned f;
@@ -963,12 +964,27 @@ static void test_session_merge(void)
    memset(maps, 0, sizeof(maps));
    dims[0] = dims[1] = VIDEO_SCALE_PACK(240, 160);
    video_views_session_cells(2, dims[0], &f, o);
-   CHECK(video_views_merge(&out, maps, dims, o, 2));
+   CHECK(video_views_merge(&out, maps, dims, NULL, o, 2));
    CHECK(out.num_views == 2 && out.num_screens == 2 && out.num_units == 2);
    CHECK(view_is(&out.views[0], 0, 0, 240, 160, 0) && out.unit[0] == 0);
    CHECK(view_is(&out.views[1], 242, 0, 240, 160, 1) && out.unit[1] == 1);
    CHECK(out.views[0].aspect_ratio == 0.0f
          && out.views[1].aspect_ratio == 0.0f);
+
+   /* Two 4:3 consoles at 256x224 keep the core's aspect, not 8:7; one
+    * without an aspect, or past validate's range, keeps the view's. */
+   aspects[0] = aspects[1] = 4.0f / 3.0f;
+   aspects[2] = 0.0f;
+   aspects[3] = 1000.0f;
+   dims[0] = dims[1] = dims[2] = dims[3] = VIDEO_SCALE_PACK(256, 224);
+   video_views_session_cells(4, dims[0], &f, o);
+   CHECK(video_views_merge(&out, maps, dims, aspects, o, 4));
+   CHECK(view_is(&out.views[1], 258, 0, 256, 224, 1));
+   CHECK(   out.views[0].aspect_ratio > 1.333f
+         && out.views[0].aspect_ratio < 1.334f
+         && out.views[1].aspect_ratio == out.views[0].aspect_ratio);
+   CHECK(   out.views[2].aspect_ratio == 0.0f
+         && out.views[3].aspect_ratio == 0.0f);
 
    /* Two DSes, screens console-major. */
    for (i = 0; i < 4; i++)
@@ -977,7 +993,7 @@ static void test_session_merge(void)
       dims[i] = VIDEO_SCALE_PACK(256, 384);
    }
    video_views_session_cells(2, dims[0], &f, o);
-   CHECK(video_views_merge(&out, maps, dims, o, 2));
+   CHECK(video_views_merge(&out, maps, dims, NULL, o, 2));
    CHECK(out.num_views == 4 && out.num_screens == 4 && out.num_units == 2);
    CHECK(view_is(&out.views[0],   0,   0, 256, 192, 0) && out.unit[0] == 0);
    CHECK(view_is(&out.views[1],   0, 192, 256, 192, 1) && out.unit[1] == 0);
@@ -986,7 +1002,7 @@ static void test_session_merge(void)
 
    /* Four DSes: eight views, the limit. */
    video_views_session_cells(4, dims[0], &f, o);
-   CHECK(video_views_merge(&out, maps, dims, o, 4));
+   CHECK(video_views_merge(&out, maps, dims, NULL, o, 4));
    CHECK(out.num_views == 8 && out.num_screens == 8 && out.num_units == 4);
    CHECK(view_is(&out.views[7], 774, 192, 256, 192, 7) && out.unit[7] == 3);
 
@@ -997,7 +1013,7 @@ static void test_session_merge(void)
       dims[i] = VIDEO_SCALE_PACK(720, 160);
    }
    video_views_session_cells(3, dims[0], &f, o);
-   CHECK(!video_views_merge(&out, maps, dims, o, 3));
+   CHECK(!video_views_merge(&out, maps, dims, NULL, o, 3));
    CHECK(out.num_views == 0 && out.num_screens == 0 && out.num_units == 0);
 }
 
@@ -1013,7 +1029,7 @@ static void test_session_point(void)
    memset(maps, 0, sizeof(maps));
    dims[0] = dims[1] = VIDEO_SCALE_PACK(240, 160);
    video_views_session_cells(2, dims[0], &f, o);
-   video_views_merge(&map, maps, dims, o, 2);
+   video_views_merge(&map, maps, dims, NULL, o, 2);
    CHECK(f == VIDEO_SCALE_PACK(482, 160));
 
    /* The middle of console 2's screen is the middle of its frame. */
