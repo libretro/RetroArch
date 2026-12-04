@@ -120,6 +120,7 @@ typedef struct gl3
       unsigned tex_dims[RETRO_VIDEO_VIEWS_MAX];
       GLenum tex_format[RETRO_VIDEO_VIEWS_MAX];
       struct gl3_views_fbo canvas;
+      unsigned image_drawn;
       bool blend_tried;
       bool ui_pass;
    } views;
@@ -346,6 +347,10 @@ static bool gl3_views_stock(const gl3_t *gl,
       || !gl->filter_chain
       || gl->filter_chain == gl->filter_chain_default;
 }
+/* No image screens here */
+static void gl3_views_image_passes(gl3_t *gl, gl3_filter_chain_t *fc,
+      const video_views_map_t *map, unsigned s,
+      const struct gl3_viewport *vp) { }
 static void gl3_views_init_blend(gl3_t *gl)
 {
    gl->views.blend_tried            = true;
@@ -553,7 +558,8 @@ static void run_frame(bool direct)
    if (gl3_views_prepare(&gl, &info, true, VIDEO_SCALE_PACK(640, 480),
             chains, rects, &picks, &stock))
       gl3_views_render(&gl, &info, chains, &picks, rects, false,
-            VIDEO_SCALE_PACK(640, 480), &src, false, direct ? ~0u : 0, false);
+            VIDEO_SCALE_PACK(640, 480), &src, false, direct ? ~0u : 0, false,
+            NULL, NULL, 0);
    if (gl.windows.ui_window || in_main)
       gl3_windows_ui(&gl, &info, in_main);
 }
