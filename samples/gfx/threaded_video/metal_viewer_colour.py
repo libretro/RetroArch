@@ -14,9 +14,9 @@ def method(signature):
     start = source.index(signature)
     return source[start:source.index("\n}\n", start) + 3]
 
-clone = method("- (metal_view_chain_t *)makeViewChainForMedia:(BOOL)media\n{")
-clone = clone.replace("- (metal_view_chain_t *)makeViewChainForMedia:(BOOL)media", "static metal_view_chain_t *clone(FrameView *self, bool media)")
-clone = clone.replace("_engine", "self->engine").replace("_shader", "self->shader")
+clone = method("- (metal_view_chain_t *)_chainFrom:(engine_t *)from media:(BOOL)media\n{")
+clone = clone.replace("- (metal_view_chain_t *)_chainFrom:(engine_t *)from media:(BOOL)media", "static metal_view_chain_t *clone(engine_t *from, bool media)")
+history = method("static unsigned metal_engine_history(const engine_t *e)\n{")
 clone = clone.replace("[self freeViewChain:c]", "free_chain(c)")
 clone = clone.replace("id<MTLBuffer>", "object *").replace("src.length", "src->length")
 clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[_context.device\s+newBufferWithLength:src->length\s+options:PLATFORM_METAL_RESOURCE_STORAGE_MODE\]\)', "new_buffer(src->length)", clone)
@@ -42,6 +42,8 @@ typedef struct { void *texture_data; } texture_sem_t;
 typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
 typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; } pass_semantics_t;
 typedef struct { object *view; float size_data; } texture_t;
+typedef struct { unsigned passes,luts,history_size; } preset;
+typedef struct { int history_size; float simulated_size[1][4]; } slang_lent_t;
 typedef struct {
    float mvp;
    gfx_media_history_ring_t *history_ring;
@@ -53,10 +55,11 @@ typedef struct {
       float viewer_colour_rows[12];
    } pass[1];
    texture_t luts[1];
+   const preset *shader;
+   slang_lent_t *lent;
 } engine_t;
-typedef struct { unsigned passes,luts,history_size; } preset;
 typedef struct { engine_t engine;texture_t src16;gfx_media_history_ring_t history_ring; } metal_view_chain_t;
-typedef struct { engine_t engine; preset *shader; } FrameView;
+typedef struct { engine_t engine; } FrameView;
 static unsigned buffers,creates,fail_create;
 static void drop(object *o) { if(o && !--o->refs && o->owned) { buffers--;free(o); } }
 static void assign(object **dst,object *src)
@@ -68,6 +71,7 @@ static object *new_buffer(unsigned length)
    if(++creates==fail_create)return NULL;
    o=(object*)calloc(1,sizeof(*o));assert(o);o->owned=true;o->length=length;buffers++;return o;
 }
+ENGINE_HISTORY
 RELEASE
 CLONE
 int main(void)
@@ -79,7 +83,7 @@ int main(void)
    unsigned i,mode;
    memset(&self,0,sizeof(self));memset(objects,0,sizeof(objects));memset(uniforms,0,sizeof(uniforms));
    for(i=0;i<4;i++) { objects[i].refs=1;objects[i].length=128; }
-   self.shader=&shader;self.engine.pass[0]._state=&objects[0];self.engine.pass[0]._viewerState=&objects[1];
+   self.engine.shader=&shader;self.engine.pass[0]._state=&objects[0];self.engine.pass[0]._viewerState=&objects[1];
    self.engine.pass[0].buffers[0]=self.engine.pass[0].buffers[1]=&objects[2];
    self.engine.luts[0].view=&objects[3];
    for(i=0;i<3;i++) { uniforms[i].data=self.engine.pass[0].viewer_colour_rows+4*i;uniforms[i].size=16; }
@@ -89,7 +93,7 @@ int main(void)
    self.engine.pass[0].viewer_semantics.textures=textures;self.engine.pass[0].viewer_semantics.texture_count=1;
    for(mode=0;mode<2;mode++)
    {
-      metal_view_chain_t *c=clone(&self,mode!=0);
+      metal_view_chain_t *c=clone(&self.engine,mode!=0);
       assert(c && buffers==2 && c->engine.pass[0]._state==&objects[mode]);
       assert(c->history_ring.count==(mode?2u:0u));
       assert(c->engine.history_ring==(mode?&c->history_ring:NULL));
@@ -105,13 +109,42 @@ int main(void)
    for(mode=1;mode<=2;mode++)
    {
       fail_create=creates+mode;
-      assert(!clone(&self,true));assert(!buffers);
+      assert(!clone(&self.engine,true));assert(!buffers);
       for(i=0;i<4;i++) assert(objects[i].refs==1);
    }
-   puts("PASS Metal viewer: borrowed pipeline, rebased uniforms/LUTs, failed buffer allocations released");
+   {
+      /* A template's: its lent preset and state, its history read from
+       * the state, what points into its engine rebased, the rest kept */
+      slang_lent_t lent;
+      preset own={1,1,0};
+      engine_t tpl;
+      uniform_sem_t own_uniforms[3];texture_sem_t own_textures[2];
+      metal_view_chain_t *c;
+      memset(&lent,0,sizeof(lent));memset(&tpl,0,sizeof(tpl));
+      memset(own_uniforms,0,sizeof(own_uniforms));memset(own_textures,0,sizeof(own_textures));
+      lent.history_size=1;
+      tpl.shader=&own;tpl.lent=&lent;tpl.pass[0]._state=&objects[0];
+      tpl.pass[0].buffers[0]=&objects[2];tpl.luts[0].view=&objects[3];
+      own_uniforms[0].data=tpl.pass[0].viewer_colour_rows;own_uniforms[0].size=16;
+      own_uniforms[1].data=lent.simulated_size[0];own_uniforms[1].size=16;
+      tpl.pass[0].semantics.cbuffers[0].uniforms=own_uniforms;tpl.pass[0].semantics.cbuffers[0].uniform_count=2;
+      own_textures[0].texture_data=&tpl.luts[0].view;
+      tpl.pass[0].semantics.textures=own_textures;tpl.pass[0].semantics.texture_count=1;
+      c=clone(&tpl,true);
+      assert(c && c->engine.shader==&own && c->engine.lent==&lent);
+      assert(c->history_ring.count==2u && c->engine.history_ring==&c->history_ring);
+      assert(c->engine.pass[0]._state==&objects[0] && objects[0].refs==2 && objects[3].refs==2);
+      assert(c->engine.pass[0].semantics.cbuffers[0].uniforms[0].data==c->engine.pass[0].viewer_colour_rows);
+      assert(c->engine.pass[0].semantics.cbuffers[0].uniforms[1].data==lent.simulated_size[0]);
+      assert(c->engine.pass[0].semantics.textures[0].texture_data==&c->engine.luts[0].view);
+      assert(buffers==1);
+      free_chain(c);assert(!buffers);
+      for(i=0;i<4;i++) assert(objects[i].refs==1);
+   }
+   puts("PASS Metal viewer: borrowed pipeline, rebased uniforms/LUTs, failed buffer allocations released, template clones");
    return 0;
 }
-'''.replace("RELEASE", release).replace("CLONE", clone)
+'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone)
 cc = shlex.split(os.environ.get("CC", "cc"))
 with tempfile.TemporaryDirectory(prefix="metal-viewer-colour-") as directory:
     unit = Path(directory) / "test.c"
