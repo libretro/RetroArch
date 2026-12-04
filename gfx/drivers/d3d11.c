@@ -8598,10 +8598,19 @@ static void d3d11_views_image_passes(d3d11_video_t *d3d11,
          ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
    c->upright              = true;
    c->history[0].size_data = tex->size_data;
-   /* history is taken from the picture once it can be */
+   /* history is taken from the picture once it can be, then again only
+    * until each slot holds it after a change. Copied, not borrowed: an
+    * update of the picture spares only the media chain's history. */
+   gfx_media_history_begin(&tex->media_history, (uintptr_t)c,
+         c->media_source == (uintptr_t)tex, c->history_made
+            && c->history[0].handle && c->history[0].view
+            && c->rt_frame_dims == map->image_dims[s]);
+   c->media_source  = (uintptr_t)tex;
+   c->media_history = &tex->media_history;
    d3d11_views_chain_frame(d3d11, c, &v, vp_dims, tex->view,
          map->image_dims[s], !d3d11_chain_history(c),
          fresh || !c->history_made, NULL, 0);
+   c->media_history = NULL;
    c->mvp_last_pass = d3d11->ubo_values.mvp;
    d3d11_chain_frame(d3d11, c, video_info, frame_count, one_subframe);
    for (i = 0; i < c->shader_preset->passes; i++)
