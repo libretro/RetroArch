@@ -219,14 +219,25 @@ typedef struct
    struct { video_views_own_t own; video_views_chains_t chains; } views;
 } d3d12_video_t;
 static UINT64 completed;
-static unsigned destroyed;
+static unsigned destroyed, textures;
 static UINT64 fence_done(fence_t *f) { (void)f; return completed; }
-static void d3d12_release_texture(void *d, d3d12_texture_t *t) { (void)d; (void)t; }
+static void d3d12_release_texture(void *d, d3d12_texture_t *t) { (void)d; (void)t; textures++; }
+static bool d3d12_retired_push(d3d12_video_t *d3d12, const struct d3d12_retired *r);
 static void d3d12_views_chain_destroy(d3d12_video_t *d, d3d12_filter_chain_t *c)
 {
-   (void)d;
    assert(!c->lent->freed);
    destroyed++;
+   /* a template going with its last clone retires its LUTs */
+   if (c->lent->slot == 2)
+   {
+      struct d3d12_retired r;
+      memset(&r, 0, sizeof(r));
+      r.texture = (d3d12_texture_t*)calloc(1, sizeof(*r.texture));
+      r.fence   = d->queue.fenceValue + 1;
+      assert(r.texture);
+      if (!d3d12_retired_push(d, &r))
+         abort();
+   }
    free(c);
 }
 @@RING@@
@@ -293,8 +304,30 @@ int main(void)
    completed = 11;
    frame(&d3d12, &map, &preset);
    assert(destroyed == 1 && !d3d12.retired_count && preset.freed);
+   /* Releases that retire more, past the ring's room, while it ticks */
+   {
+      static struct own_preset luts = { 2, 5, false };
+      unsigned i;
+      for (i = 0; i < 17; i++)
+      {
+         struct d3d12_retired r;
+         memset(&r, 0, sizeof(r));
+         r.chain = (d3d12_filter_chain_t*)calloc(1, sizeof(*r.chain));
+         assert(r.chain);
+         r.chain->lent = &luts;
+         r.fence       = 12;
+         assert(d3d12_retired_push(&d3d12, &r));
+      }
+      d3d12.queue.fenceValue = 12;
+      completed              = 12;
+      d3d12_retired_tick(&d3d12);
+      assert(destroyed == 18 && d3d12.retired_count == 17 && !textures);
+      completed = 13;
+      d3d12_retired_tick(&d3d12);
+      assert(textures == 17 && !d3d12.retired_count);
+   }
    free(d3d12.retired);
-   puts("PASS D3D12 own chain retired: its generation held till its fence passes");
+   puts("PASS D3D12 own chain retired: its generation held till its fence passes, releases retiring more");
    return 0;
 }
 '''

@@ -1832,23 +1832,27 @@ static void d3d12_retired_release(d3d12_video_t *d3d12,
       r->object->lpVtbl->Release(r->object);
 }
 
-/* Releases what the fence has passed */
+/* Releases what the fence has passed. Each leaves the ring before it is
+ * released, which may retire more (a template's LUTs). */
 static void d3d12_retired_tick(d3d12_video_t *d3d12)
 {
-   unsigned i, kept;
+   unsigned i;
    UINT64 done;
 
    if (!d3d12->retired_count)
       return;
    done = d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence);
-   for (i = 0, kept = 0; i < d3d12->retired_count; i++)
+   for (i = 0; i < d3d12->retired_count; )
    {
       if (done >= d3d12->retired[i].fence)
-         d3d12_retired_release(d3d12, &d3d12->retired[i]);
+      {
+         struct d3d12_retired r = d3d12->retired[i];
+         d3d12->retired[i]      = d3d12->retired[--d3d12->retired_count];
+         d3d12_retired_release(d3d12, &r);
+      }
       else
-         d3d12->retired[kept++] = d3d12->retired[i];
+         i++;
    }
-   d3d12->retired_count = kept;
 }
 
 /* After a queue drain: everything retired is past */
@@ -4569,14 +4573,15 @@ static void d3d12_own_sampler_unref(d3d12_video_t *d3d12, unsigned id)
 }
 
 /* Template @c let go by a holder: freed with the last, its lookup
- * textures and sampler tables too. Its clones drew; it never did. */
+ * textures and sampler tables too. Its clones drew; it never did, but a
+ * frame still on the GPU may upload its LUTs (d3d12_own_luts_record). */
 static void d3d12_own_unref(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
 {
    unsigned i;
    if (!c || --c->refs)
       return;
    for (i = 0; i < c->shader_preset->luts; i++)
-      d3d12_release_texture(NULL, &c->luts[i]);
+      d3d12_release_texture(d3d12, &c->luts[i]);
    for (i = 0; i < c->shader_preset->passes; i++)
    {
       d3d12_own_sampler_unref(d3d12, c->own_tables[0][i]);
