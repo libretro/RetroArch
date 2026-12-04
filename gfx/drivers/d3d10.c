@@ -246,6 +246,15 @@ typedef struct d3d10_chain
 {
    d3d10_pass_t         pass[GFX_MAX_SHADERS];
    struct video_shader *shader_preset;
+   /* A screen's own chain: what processing its lent preset made, which
+    * the preset does not hold; a clone's template; a template's
+    * holders: its slot or load, and its clones */
+   slang_lent_t        *lent;
+   struct d3d10_chain  *tpl;
+   unsigned             refs;
+   /* The sampler row of passes that set no filter: on an own chain,
+    * its view's Filter */
+   unsigned             unspec;
    d3d10_texture_t      history[GFX_MAX_FRAME_HISTORY + 1];
    d3d10_texture_t      luts[GFX_MAX_TEXTURES];
    /* FinalViewportSize */
@@ -452,6 +461,9 @@ typedef struct
    struct
    {
       video_views_chains_t  chains;
+      /* Screens' own chains, and each slot's template, which its load
+       * built and the views drawn through its file are cloned from */
+      video_views_own_t     own;
       d3d10_texture_t       canvas;
       d3d10_texture_t       ui;
       video_views_target_t  canvas_target;
@@ -3012,6 +3024,19 @@ static void d3d10_update_viewport(d3d10_video_t *d3d10, bool force_full)
    d3d10->flags                   &= ~D3D10_ST_FLAG_RESIZE_VIEWPORT;
 }
 
+/* @c's history frames, and whether pass @i reads its feedback: a lent
+ * preset's are in @c's lent state */
+static int d3d10_chain_history(const d3d10_chain_t *c)
+{
+   return c->lent ? c->lent->history_size : c->shader_preset->history_size;
+}
+
+static bool d3d10_chain_feedback(const d3d10_chain_t *c, unsigned i)
+{
+   return c->lent ? c->lent->feedback[i]
+      : c->shader_preset->pass[i].feedback;
+}
+
 /* What @c holds let go, but for history[0], which the frame is
  * uploaded into without a chain; @c's preset too unless it is @shared
  * (another chain's, which a view's chain reads). */
@@ -3044,10 +3069,10 @@ static void d3d10_chain_free(d3d10_chain_t *c, bool shared)
    }
    memset(c->pass, 0, sizeof(c->pass));
 
-   for (i = 1; (int)i <= c->shader_preset->history_size; i++)
+   for (i = 1; (int)i <= d3d10_chain_history(c); i++)
       d3d10_release_texture(&c->history[i]);
    memset(&c->history[1], 0,
-         sizeof(c->history[1]) * c->shader_preset->history_size);
+         sizeof(c->history[1]) * d3d10_chain_history(c));
 
    for (i = 0; i < c->shader_preset->luts; i++)
       d3d10_release_texture(&c->luts[i]);
@@ -3058,7 +3083,52 @@ static void d3d10_chain_free(d3d10_chain_t *c, bool shared)
    c->shader_preset = NULL;
 }
 
+/* Own chain @c let go by a holder: freed with the last, then a clone's
+ * template let go too */
+static void d3d10_own_unref(d3d10_chain_t *c)
+{
+   d3d10_chain_t *tpl;
+   if (!c || --c->refs)
+      return;
+   tpl = c->tpl;
+   d3d10_chain_free(c, true);
+   d3d10_release_texture(&c->history[0]);
+   if (!tpl)
+   {
+      unsigned i;
+      for (i = 0; i < GFX_MAX_SHADERS; i++)
+      {
+         free(c->lent->vertex[i]);
+         free(c->lent->fragment[i]);
+      }
+      free(c->lent);
+   }
+   free(c);
+   d3d10_own_unref(tpl);
+}
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* A template for lent preset @preset's passes, which only reads it,
+ * held once */
+static d3d10_chain_t *d3d10_own_template(const struct video_shader *preset)
+{
+   d3d10_chain_t *c = (d3d10_chain_t*)calloc(1, sizeof(*c));
+   if (!c)
+      return NULL;
+   if (!(c->lent = (slang_lent_t*)calloc(1, sizeof(*c->lent))))
+   {
+      free(c);
+      return NULL;
+   }
+   /* lent: never written */
+   c->shader_preset = (struct video_shader*)preset;
+   c->refs          = 1;
+   return c;
+}
+#endif
+
 static void d3d10_views_free_chains(d3d10_video_t *d3d10, unsigned first);
+static void d3d10_views_own_free(d3d10_video_t *d3d10);
 static void d3d10_views_release(d3d10_video_t *d3d10);
 static void d3d10_views_publish(d3d10_video_t *d3d10);
 static bool d3d10_views_whole(const d3d10_video_t *d3d10, bool rolling);
@@ -3099,9 +3169,31 @@ typedef struct d3d10_deferred_state
 {
    struct video_shader      *shader_preset;
    d3d10_deferred_pass_t     passes[GFX_MAX_SHADERS];
+   /* A screen's load: the template its passes go into, its lent preset
+    * read through shader_preset, and the LUTs they read, decoded for
+    * the finalize to upload */
+   d3d10_chain_t            *tpl;
+   struct texture_image      luts[GFX_MAX_TEXTURES];
 } d3d10_deferred_state_t;
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* LUT @i of @c's preset made from @image */
+static void d3d10_lut_upload(d3d10_video_t *d3d10, d3d10_chain_t *c,
+      unsigned i, const struct texture_image *image)
+{
+   d3d10_texture_t *t = &c->luts[i];
+   t->desc.Width      = image->width;
+   t->desc.Height     = image->height;
+   t->desc.Format     = DXGI_FORMAT_R8G8B8A8_UNORM;
+   if (c->shader_preset->lut[i].mipmap)
+      t->desc.MiscFlags = D3D10_RESOURCE_MISC_GENERATE_MIPS;
+   d3d10_release_texture(t);
+   d3d10_init_texture(d3d10->device, t);
+   if (t->staging)
+      d3d10_update_texture(d3d10->device, image->width, image->height,
+            0, DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, t);
+}
+
 /* The preset's LUTs some pass samples or takes the size of, loaded
  * once every pass is processed; one no pass reads is never decoded. */
 static bool d3d10_load_luts(d3d10_video_t *d3d10)
@@ -3128,23 +3220,7 @@ static bool d3d10_load_luts(d3d10_video_t *d3d10)
          return false;
       }
 
-      d3d10->chain.luts[i].desc.Width  = image.width;
-      d3d10->chain.luts[i].desc.Height = image.height;
-      d3d10->chain.luts[i].desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-
-      if (preset->lut[i].mipmap)
-         d3d10->chain.luts[i].desc.MiscFlags = D3D10_RESOURCE_MISC_GENERATE_MIPS;
-
-      d3d10_release_texture(&d3d10->chain.luts[i]);
-      d3d10_init_texture(d3d10->device, &d3d10->chain.luts[i]);
-
-      if (d3d10->chain.luts[i].staging)
-         d3d10_update_texture(
-               d3d10->device,
-               image.width, image.height, 0,
-               DXGI_FORMAT_R8G8B8A8_UNORM, image.pixels,
-               &d3d10->chain.luts[i]);
-
+      d3d10_lut_upload(d3d10, &d3d10->chain, i, &image);
       image_texture_free(&image);
    }
    return true;
@@ -3169,21 +3245,36 @@ static bool d3d10_shader_load_begin(void *data,
    if (!ds)
       return false;
 
-   ds->shader_preset = (struct video_shader*)calloc(
-         1, sizeof(*ds->shader_preset));
-   if (!ds->shader_preset)
+   /* A screen's preset was parsed by the frontend */
+   if (deferred->lent)
    {
-      free(ds);
-      return false;
+      if (     !(ds->tpl = d3d10_own_template(deferred->lent))
+            || !video_shader_check_hdr_output(deferred->lent, 0))
+      {
+         d3d10_own_unref(ds->tpl);
+         free(ds);
+         return false;
+      }
+      ds->shader_preset = ds->tpl->shader_preset;
    }
-
-   if (!video_shader_load_preset_into_shader(
-            deferred->preset_path, ds->shader_preset)
-         || !video_shader_check_hdr_output(ds->shader_preset, 0))
+   else
    {
-      free(ds->shader_preset);
-      free(ds);
-      return false;
+      ds->shader_preset = (struct video_shader*)calloc(
+            1, sizeof(*ds->shader_preset));
+      if (!ds->shader_preset)
+      {
+         free(ds);
+         return false;
+      }
+
+      if (!video_shader_load_preset_into_shader(
+               deferred->preset_path, ds->shader_preset)
+            || !video_shader_check_hdr_output(ds->shader_preset, 0))
+      {
+         free(ds->shader_preset);
+         free(ds);
+         return false;
+      }
    }
 
    deferred->total_passes = ds->shader_preset->passes;
@@ -3221,6 +3312,15 @@ static void d3d10_deferred_state_free(
       }
    }
 
+   if (ds->tpl)
+   {
+      d3d10_own_unref(ds->tpl);
+      ds->tpl           = NULL;
+      ds->shader_preset = NULL;
+   }
+   for (i = 0; i < GFX_MAX_TEXTURES; i++)
+      image_texture_free(&ds->luts[i]);
+
    if (ds->shader_preset)
    {
       for (i = 0; i < ds->shader_preset->passes; i++)
@@ -3234,6 +3334,58 @@ static void d3d10_deferred_state_free(
    free(ds);
 }
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* The built passes of @ds into @c */
+static void d3d10_deferred_install(d3d10_deferred_state_t *ds,
+      d3d10_chain_t *c, unsigned passes)
+{
+   unsigned i;
+   for (i = 0; i < passes; i++)
+   {
+      c->pass[i].shader = ds->passes[i].shader;
+      memset(&ds->passes[i].shader, 0,
+            sizeof(ds->passes[i].shader));
+
+      c->pass[i].semantics = ds->passes[i].semantics;
+      memset(&ds->passes[i].semantics, 0,
+            sizeof(ds->passes[i].semantics));
+
+      memcpy(c->pass[i].buffers,
+            ds->passes[i].buffers,
+            sizeof(ds->passes[i].buffers));
+      memset(ds->passes[i].buffers, 0,
+            sizeof(ds->passes[i].buffers));
+   }
+}
+
+/* The LUTs a screen's passes read, decoded into @ds for its finalize to
+ * upload; false if one can't be */
+static bool d3d10_own_luts_load(d3d10_deferred_state_t *ds)
+{
+   unsigned i;
+   uint8_t read[GFX_MAX_TEXTURES];
+   const struct video_shader *preset = ds->shader_preset;
+   memset(read, 0, sizeof(read));
+   for (i = 0; i < preset->passes; i++)
+      slang_semantics_luts_read(&ds->passes[i].semantics,
+            &ds->tpl->luts[0].view, &ds->tpl->luts[0].size_data,
+            sizeof(*ds->tpl->luts), preset->luts, read);
+   for (i = 0; i < preset->luts; i++)
+   {
+      ds->luts[i].supports_rgba = true;
+      if (read[i] && !image_texture_load(&ds->luts[i], preset->lut[i].path))
+      {
+         RARCH_ERR("[D3D10] Failed to load LUT: \"%s\".\n", preset->lut[i].path);
+         return false;
+      }
+   }
+   return true;
+}
+
+static void d3d10_own_finalize(d3d10_video_t *d3d10,
+      shader_load_deferred_t *deferred, d3d10_deferred_state_t *ds);
+#endif
+
 static bool d3d10_shader_load_step(void *data,
       shader_load_deferred_t *deferred)
 {
@@ -3242,12 +3394,15 @@ static bool d3d10_shader_load_step(void *data,
    d3d10_deferred_state_t *ds    =
       (d3d10_deferred_state_t*)deferred->driver_data;
    unsigned pass                 = deferred->current_pass;
+   d3d10_chain_t *c;
 
    if (!d3d10 || !ds)
    {
       deferred->state = SHADER_LOAD_FAILED;
       return false;
    }
+   /* a screen's load builds into its template */
+   c = ds->tpl ? ds->tpl : &d3d10->chain;
 
    if (pass < deferred->total_passes)
    {
@@ -3258,53 +3413,57 @@ static bool d3d10_shader_load_step(void *data,
             pass + 1, deferred->total_passes);
 
       source = (i == 0)
-         ? &d3d10->chain.history[0]
-         : &d3d10->chain.pass[i - 1].rt;
+         ? &c->history[0]
+         : &c->pass[i - 1].rt;
 
       {
          unsigned j;
          semantics_map_t semantics_map = {
             {
-               { &d3d10->chain.history[0].view, 0,
-                  &d3d10->chain.history[0].size_data, 0 },
+               { &c->history[0].view, 0,
+                  &c->history[0].size_data, 0 },
                { &source->view, 0,
                   &source->size_data, 0 },
-               { &d3d10->chain.history[0].view,
-                  sizeof(*d3d10->chain.history),
-                  &d3d10->chain.history[0].size_data,
-                  sizeof(*d3d10->chain.history) },
-               { &d3d10->chain.pass[0].rt.view, sizeof(*d3d10->chain.pass),
-                  &d3d10->chain.pass[0].rt.size_data,
-                  sizeof(*d3d10->chain.pass) },
-               { &d3d10->chain.pass[0].feedback.view, sizeof(*d3d10->chain.pass),
-                  &d3d10->chain.pass[0].feedback.size_data,
-                  sizeof(*d3d10->chain.pass) },
+               { &c->history[0].view,
+                  sizeof(*c->history),
+                  &c->history[0].size_data,
+                  sizeof(*c->history) },
+               { &c->pass[0].rt.view, sizeof(*c->pass),
+                  &c->pass[0].rt.size_data,
+                  sizeof(*c->pass) },
+               { &c->pass[0].feedback.view, sizeof(*c->pass),
+                  &c->pass[0].feedback.size_data,
+                  sizeof(*c->pass) },
                /* the LUTs are the chain's, loaded at the install */
-               { &d3d10->chain.luts[0].view, sizeof(*d3d10->chain.luts),
-                  &d3d10->chain.luts[0].size_data, sizeof(*d3d10->chain.luts) },
+               { &c->luts[0].view, sizeof(*c->luts),
+                  &c->luts[0].size_data, sizeof(*c->luts) },
             },
             {
                &d3d10->mvp,
-               &d3d10->chain.pass[i].rt.size_data,
-               &d3d10->chain.output_size,
-               &d3d10->chain.pass[i].frame_count,
-               &d3d10->chain.pass[i].frame_direction,
-               &d3d10->chain.pass[i].frame_time_delta,
-               &d3d10->chain.pass[i].original_fps,
-               &d3d10->chain.pass[i].rotation,
-               &d3d10->chain.pass[i].core_aspect,
-               &d3d10->chain.pass[i].core_aspect_rot,
-               &d3d10->chain.pass[i].total_subframes,
-               &d3d10->chain.pass[i].current_subframe,
+               &c->pass[i].rt.size_data,
+               &c->output_size,
+               &c->pass[i].frame_count,
+               &c->pass[i].frame_direction,
+               &c->pass[i].frame_time_delta,
+               &c->pass[i].original_fps,
+               &c->pass[i].rotation,
+               &c->pass[i].core_aspect,
+               &c->pass[i].core_aspect_rot,
+               &c->pass[i].total_subframes,
+               &c->pass[i].current_subframe,
             }
          };
 
          semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
-               &d3d10->chain.pass[i].swap_count;
-         if (!slang_process(
+               &c->pass[i].swap_count;
+         if (!(ds->tpl
+                  ? slang_process_lent(ds->shader_preset, c->lent, i,
+                     RARCH_SHADER_HLSL, 40, &semantics_map,
+                     &ds->passes[i].semantics)
+                  : slang_process(
                   ds->shader_preset, i, RARCH_SHADER_HLSL,
                   40, &semantics_map,
-                  &ds->passes[i].semantics))
+                  &ds->passes[i].semantics)))
          {
             RARCH_ERR("[D3D10] Deferred: failed to process pass %u.\n", i);
             d3d10_deferred_state_free(ds, pass);
@@ -3326,26 +3485,27 @@ static bool d3d10_shader_load_step(void *data,
             char _path[PATH_MAX_LENGTH];
             const char *slang_path =
                ds->shader_preset->pass[i].source.path;
-            const char *vs_src =
-               ds->shader_preset->pass[i].source.string.vertex;
-            const char *ps_src =
-               ds->shader_preset->pass[i].source.string.fragment;
+            /* a screen's HLSL is in its template's lent state */
+            char **vs_src = ds->tpl ? &c->lent->vertex[i]
+               : &ds->shader_preset->pass[i].source.string.vertex;
+            char **ps_src = ds->tpl ? &c->lent->fragment[i]
+               : &ds->shader_preset->pass[i].source.string.fragment;
             size_t _len = strlcpy(_path, slang_path, sizeof(_path));
 
             strlcpy_lit(_path + _len, ".vs.hlsl", sizeof(_path) - _len);
-            d3d10_init_shader(d3d10->device, vs_src, 0,
+            d3d10_init_shader(d3d10->device, *vs_src, 0,
                   _path, "main", NULL, NULL, desc, countof(desc),
                   &ds->passes[i].shader);
 
             strlcpy_lit(_path + _len, ".ps.hlsl", sizeof(_path) - _len);
-            d3d10_init_shader(d3d10->device, ps_src, 0, _path,
+            d3d10_init_shader(d3d10->device, *ps_src, 0, _path,
                   NULL, "main", NULL, NULL, 0,
                   &ds->passes[i].shader);
 
-            free(ds->shader_preset->pass[i].source.string.vertex);
-            free(ds->shader_preset->pass[i].source.string.fragment);
-            ds->shader_preset->pass[i].source.string.vertex   = NULL;
-            ds->shader_preset->pass[i].source.string.fragment = NULL;
+            free(*vs_src);
+            free(*ps_src);
+            *vs_src = NULL;
+            *ps_src = NULL;
 
             if (!ds->passes[i].shader.vs || !ds->passes[i].shader.ps)
             {
@@ -3376,6 +3536,17 @@ static bool d3d10_shader_load_step(void *data,
                   d3d10->device, &buf_desc, NULL,
                   &ds->passes[i].buffers[j]);
          }
+
+         /* a screen's LUTs read once every pass has said which it
+          * reads, for its finalize only to upload */
+         if (     ds->tpl && i == ds->shader_preset->passes - 1
+               && !d3d10_own_luts_load(ds))
+         {
+            d3d10_deferred_state_free(ds, pass + 1);
+            deferred->state       = SHADER_LOAD_FAILED;
+            deferred->driver_data = NULL;
+            return false;
+         }
       }
 
       deferred->current_pass++;
@@ -3395,6 +3566,14 @@ static bool d3d10_shader_load_step(void *data,
    /* All passes compiled — install */
    RARCH_LOG("[D3D10] Deferred: finalizing...\n");
 
+   if (ds->tpl)
+   {
+      d3d10_own_finalize(d3d10, deferred, ds);
+      d3d10_deferred_state_free(ds, deferred->total_passes);
+      deferred->driver_data = NULL;
+      return false;
+   }
+
    d3d10->device->lpVtbl->Flush(d3d10->device);
    d3d10_free_shader_preset(d3d10);
 
@@ -3402,27 +3581,8 @@ static bool d3d10_shader_load_step(void *data,
    d3d10->chain.shader_preset = ds->shader_preset;
    ds->shader_preset    = NULL;
 
-   /* Install per-pass state */
-   {
-      unsigned i;
-      for (i = 0; i < deferred->total_passes; i++)
-      {
-         d3d10->chain.pass[i].shader = ds->passes[i].shader;
-         memset(&ds->passes[i].shader, 0,
-               sizeof(ds->passes[i].shader));
-
-         d3d10->chain.pass[i].semantics = ds->passes[i].semantics;
-         memset(&ds->passes[i].semantics, 0,
-               sizeof(ds->passes[i].semantics));
-
-         memcpy(d3d10->chain.pass[i].buffers,
-               ds->passes[i].buffers,
-               sizeof(ds->passes[i].buffers));
-         memset(ds->passes[i].buffers, 0,
-               sizeof(ds->passes[i].buffers));
-      }
-      d3d10_sensor_readers_sync(d3d10);
-   }
+   d3d10_deferred_install(ds, &d3d10->chain, deferred->total_passes);
+   d3d10_sensor_readers_sync(d3d10);
 
    /* The LUTs the installed passes read */
    if (!d3d10_load_luts(d3d10))
@@ -3618,6 +3778,7 @@ static void d3d10_gfx_free(void* data)
 #endif
 
    d3d10_free_shader_preset(d3d10);
+   d3d10_views_own_free(d3d10);
 
    d3d10_release_texture(&d3d10->chain.history[0]);
    d3d10_release_texture(&d3d10->sw_direct.texture);
@@ -4335,7 +4496,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
 
       /* A last pass reading its own feedback needs a target to keep */
       if (     (i != (c->shader_preset->passes - 1))
-            || pass->feedback
+            || d3d10_chain_feedback(c, i)
             || (width  != VIDEO_SCALE_W(vp_dims))
             || (height != VIDEO_SCALE_H(vp_dims)))
       {
@@ -4351,7 +4512,7 @@ static void d3d10_chain_init_render_targets(d3d10_video_t* d3d10,
          d3d10_release_texture(&c->pass[i].rt);
          d3d10_init_texture(d3d10->device, &c->pass[i].rt);
 
-         if (pass->feedback)
+         if (d3d10_chain_feedback(c, i))
          {
             static const float clear_color[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
             c->pass[i].feedback.desc = c->pass[i].rt.desc;
@@ -4402,7 +4563,7 @@ static void d3d10_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
    for (i = 0; i < c->shader_preset->passes; i++)
    {
       d3d10_pass_t *pass = &c->pass[i];
-      if (c->shader_preset->pass[i].feedback)
+      if (d3d10_chain_feedback(c, i))
       {
          d3d10_texture_t tmp = pass->feedback;
          pass->feedback      = pass->rt;
@@ -4497,7 +4658,9 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
       int binding       = texture_sem->binding;
       textures[binding] = *(D3D10ShaderResourceView*)
          texture_sem->texture_data;
-      samplers[binding] = d3d10->samplers[texture_sem->filter][texture_sem->wrap];
+      samplers[binding] = d3d10->samplers[
+         texture_sem->filter == RARCH_FILTER_UNSPEC
+         ? c->unspec : texture_sem->filter][texture_sem->wrap];
    }
    context->lpVtbl->PSSetShaderResources(context, 0, SLANG_NUM_BINDINGS,
          textures);
@@ -4589,6 +4752,8 @@ static bool d3d10_views_make(d3d10_video_t *d3d10, d3d10_texture_t *t,
       unsigned dims);
 static bool d3d10_views_retire(d3d10_video_t *d3d10, d3d10_texture_t *t);
 static void d3d10_views_bind(d3d10_video_t *d3d10);
+static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
+      d3d10_chain_t *src);
 
 /* The views compositor, with these calls bound in. The stock chain's
  * views are drawn straight from the frame in their screen's filter, so
@@ -4609,6 +4774,11 @@ static void d3d10_views_bind(d3d10_video_t *d3d10);
 #define VV_TARGET                       d3d10_texture_t
 #define VV_TARGET_MAKE(drv, t, dims)    d3d10_views_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        d3d10_views_retire(drv, t)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+#define VV_OWN_RETIRE(p, c, s, g)       (d3d10_own_unref(c), true)
+#define VV_OWN_FREE(p, c)               d3d10_own_unref(c)
+#define VV_OWN_CLONE(p, t)              d3d10_chain_clone(p, t)
+#endif
 #include "../video_views_draw.h"
 
 static bool d3d10_views_allowed(const d3d10_video_t *d3d10)
@@ -4926,7 +5096,7 @@ static void d3d10_add_ref(void *object)
  * preset is @src's: its parameters are the ones edited. NULL when it
  * can't be made. */
 static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
-      const d3d10_chain_t *src)
+      d3d10_chain_t *src)
 {
    unsigned i, j;
    const char *lo   = (const char*)src;
@@ -4938,6 +5108,7 @@ static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
       ? (void*)((char*)c + ((const char*)(ptr) - lo)) : (void*)(ptr))
 
    c->shader_preset = src->shader_preset;
+   c->lent          = src->lent;
    for (i = 0; i < src->shader_preset->luts; i++)
    {
       c->luts[i] = src->luts[i];
@@ -4998,6 +5169,14 @@ static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
       }
    }
 #undef D3D10_REBASE
+   c->refs = 1;
+   /* An own chain's clone holds its template, whose lent state its
+    * passes read */
+   if (src->lent)
+   {
+      c->tpl = src;
+      src->refs++;
+   }
    return c;
 
 error:
@@ -5036,6 +5215,95 @@ static void d3d10_views_build_chains(d3d10_video_t *d3d10)
    d3d10->views.chains.preset_failed = i < d3d10->views.chains.count;
 }
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* After the frame's picks, as video_views_draw.h's own_settle, with
+ * the slots' templates kept and cloned as own_templates says */
+static void d3d10_views_own_settle(d3d10_video_t *d3d10,
+      const video_views_map_t *map, unsigned wanted, unsigned placed)
+{
+   video_views_own_tally_t tally;
+   video_views_own_t *own    = &d3d10->views.own;
+   video_views_chains_t *set = &d3d10->views.chains;
+   if (!d3d10_vv_own_settle(d3d10, own, set, map, wanted, placed, 0, 0,
+            &tally))
+      return;
+   d3d10_vv_own_templates(d3d10, own, set, map, &tally);
+   d3d10_vv_own_release(d3d10, own, map, &tally);
+}
+#endif
+
+/* Own and pending chains, and the templates they come from */
+static void d3d10_views_own_free(d3d10_video_t *d3d10)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      d3d10_own_unref((d3d10_chain_t*)d3d10->views.chains.own[i]);
+      d3d10->views.chains.own[i] = NULL;
+   }
+   for (i = 0; i < d3d10->views.own.pending_count; i++)
+      d3d10_own_unref((d3d10_chain_t*)d3d10->views.own.pending[i].chain);
+   d3d10->views.own.pending_count = 0;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      d3d10_own_unref((d3d10_chain_t*)d3d10->views.own.tpl[i]);
+      d3d10->views.own.tpl[i] = NULL;
+   }
+}
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* Whether @c's last pass writes HDR, which views, drawn SDR, can't show */
+static bool d3d10_own_writes_hdr(const d3d10_chain_t *c)
+{
+   const pass_semantics_t *sem =
+      &c->pass[c->shader_preset->passes - 1].semantics;
+   enum glslang_format format  = glslang_hdr_output_encoding(
+         c->shader_preset,
+         sem->explicit_format ? sem->format : SLANG_FORMAT_UNKNOWN);
+   return format == SLANG_FORMAT_R16G16B16A16_SFLOAT
+      || format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+
+/* The LUTs @ds decoded, uploaded into @c's and freed */
+static void d3d10_own_luts_upload(d3d10_video_t *d3d10,
+      d3d10_deferred_state_t *ds, d3d10_chain_t *c)
+{
+   unsigned i;
+   for (i = 0; i < c->shader_preset->luts; i++)
+   {
+      struct texture_image *image = &ds->luts[i];
+      if (!image->pixels)
+         continue;
+      d3d10_lut_upload(d3d10, c, i, image);
+      image_texture_free(image);
+   }
+}
+
+/* Screen load @deferred's last step, on the video thread: its passes
+ * into the template its slot's views are cloned from, the first clone
+ * waiting for the view that wants it; or the generation failed */
+static void d3d10_own_finalize(d3d10_video_t *d3d10,
+      shader_load_deferred_t *deferred, d3d10_deferred_state_t *ds)
+{
+   unsigned slot      = deferred->screen_slot;
+   int gen            = deferred->screen_gen;
+   d3d10_chain_t *tpl = ds->tpl;
+   ds->tpl            = NULL;
+   ds->shader_preset  = NULL;
+   d3d10_deferred_install(ds, tpl, deferred->total_passes);
+   d3d10_own_luts_upload(d3d10, ds, tpl);
+   if (d3d10_own_writes_hdr(tpl))
+      d3d10_vv_own_load_failed(d3d10, &d3d10->views.own, tpl, slot, gen);
+   else if (d3d10_vv_own_template_built(d3d10, &d3d10->views.own, tpl,
+            slot, gen))
+   {
+      deferred->state = SHADER_LOAD_DONE;
+      return;
+   }
+   deferred->state = SHADER_LOAD_FAILED;
+}
+#endif
+
 /* View @v of @frame written into @t, which is its size */
 static void d3d10_views_upload(d3d10_video_t *d3d10, d3d10_texture_t *t,
       const struct retro_video_view *v, const void *frame, unsigned pitch)
@@ -5067,7 +5335,7 @@ static void d3d10_views_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
    if (frame)
    {
       unsigned k;
-      unsigned n        = c->shader_preset->history_size + 1;
+      unsigned n        = d3d10_chain_history(c) + 1;
       /* Written by the CPU, or copied into by the GPU */
       D3D10_USAGE usage = src ? D3D10_USAGE_DEFAULT : D3D10_USAGE_DYNAMIC;
       if (     !c->history_made
@@ -5156,7 +5424,7 @@ static void d3d10_views_draw_pass(d3d10_video_t *d3d10,
       dev->lpVtbl->PSSetShader(dev, d3d10->views.rect.ps);
       dev->lpVtbl->PSSetShaderResources(dev, 0, 1, &c->final->view);
       dev->lpVtbl->PSSetSamplers(dev, 0, 1,
-            &d3d10->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
+            &d3d10->samplers[c->unspec][RARCH_WRAP_EDGE]);
    }
    else
    {
@@ -5267,6 +5535,10 @@ static void d3d10_views_render(d3d10_video_t *d3d10,
       d3d10_chain_t *c = chains[i];
       if (!c || (direct & (1u << i)))
          continue;
+      /* an own chain's passes that set no filter take its view's */
+      if (c->lent)
+         c->unspec = (picks->nearest & (1u << i))
+            ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
       d3d10_views_chain_frame(d3d10, c, &video_info->views.views[i],
             rects[i].dims, frame, pitch, direct ? src : NULL);
       d3d10_chain_frame(d3d10, c, video_info, frame_count, one_subframe);
@@ -5431,6 +5703,9 @@ static bool d3d10_gfx_frame(
    d3d10_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t view_picks;
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   unsigned views_placed;
+#endif
    bool views                     = false;
    bool views_blend               = false;
    unsigned views_direct          = 0;
@@ -5494,8 +5769,17 @@ static bool d3d10_gfx_frame(
 
    if (frame && width && height)
       d3d10->views.frame_dims = VIDEO_SCALE_PACK(width, height);
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   views_placed = d3d10_vv_own_placed(&video_info->views_layout, false);
+   d3d10_vv_own_take(d3d10, &d3d10->views.own, &d3d10->views.chains,
+         &video_info->views, views_placed, 0);
+#endif
    views = d3d10_views_setup(d3d10, video_info, frame, &views_blend,
          &views_direct, view_chains, view_rects, &view_picks);
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   d3d10_views_own_settle(d3d10, &video_info->views,
+         views ? view_picks.wanted : 0, views_placed);
+#endif
    /* d3d10->vp is the whole window while views draw. */
    if (views != d3d10->views.active)
    {
@@ -6941,7 +7225,18 @@ video_driver_t video_d3d10 = {
 #endif
    NULL, /* invalidate_hw_render_cache */
    NULL, /* read_viewport_hdr */
-   &d3d10_font
+   &d3d10_font,
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   NULL, /* read_viewport_bgrx */
+   false, /* max_geometry_in_place */
+   false, /* views_images */
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   1u << RARCH_SHADER_SLANG /* screen_presets */
+#else
+   0    /* screen_presets */
+#endif
 };
 
 static enum video_texture_update gfx_display_d3d10_music_upload(void *data,
