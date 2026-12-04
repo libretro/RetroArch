@@ -1923,6 +1923,7 @@ static const struct
    char s_213b38be[18];
    char s_490eddc7[20];
    char s_2237e69e[17];
+   char s_7f6cf018[9];
    char s_e5d4f181[14];
    char s_7217fd0f[14];
    char s_abfa790d[37];
@@ -7591,6 +7592,7 @@ static const struct
    "Roghnaigh Comhaid",
    "Roghnaigh Fillte\303\241n",
    "Roghnaigh T\303\251ama",
+   "Socraigh",
    "Cuir Pas leis",
    "Glan Gach Pas",
    "N\303\255 th\303\251ann aon sc\303\241th\303\263ir tharainn.",
@@ -13123,7 +13125,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (293508u
+      (sizeof(msg_hash_ga_blob) == (293517u
 #ifdef ANDROID
        + 390u
 #endif
@@ -15613,6 +15615,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SELECT_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SELECT_FOLDER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SELECT_THEME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_NO_PASSES,

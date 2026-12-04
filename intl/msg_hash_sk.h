@@ -261,6 +261,7 @@ static const struct
 #ifndef HAVE_DYNAMIC
    char s_e011fe61[49];
 #endif
+   char s_4e447c6c[35];
    char s_d9a51d02[17];
    char s_12e77e8f[7];
    char s_98760b94[31];
@@ -305,6 +306,8 @@ static const struct
    char s_8c7495e3[17];
    char s_ad7c73f6[16];
    char s_30acd6fb[16];
+   char s_35dcde4f[29];
+   char s_6c9210bf[8];
    char s_ce7da552[38];
    char s_6b5e88c4[46];
    char s_79fff0ec[47];
@@ -354,6 +357,10 @@ static const struct
    char s_213c44cf[16];
    char s_4f4b0d00[11];
    char s_502f623c[7];
+   char s_bb275379[15];
+   char s_ff539b01[23];
+   char s_88d944d3[26];
+   char s_f18e3072[9];
    char s_223dfc81[7];
    char s_b6cd2ff0[45];
    char s_40e7aacd[7];
@@ -380,6 +387,8 @@ static const struct
    char s_5b51050b[6];
    char s_f6f3a242[19];
    char s_5b522dec[27];
+   char s_9dbeaf7f[18];
+   char s_ccb3397d[16];
    char s_b87e5f63[27];
    char s_6419decb[38];
    char s_4b187f62[38];
@@ -413,6 +422,7 @@ static const struct
    char s_fd67817e[52];
    char s_c689058d[10];
    char s_5b5a1fce[4];
+   char s_75742df7[25];
    char s_c6b512c9[8];
    char s_8e0547d6[16];
    char s_d082b54c[14];
@@ -535,6 +545,7 @@ static const struct
    char s_8cefb843[15];
    char s_177845b3[17];
    char s_8fe1a777[23];
+   char s_f70695f9[36];
 #ifdef HAVE_GAME_AI
    char s_8dc1bc3e[10];
 #endif
@@ -579,11 +590,16 @@ static const struct
    char s_734d2a61[6];
    char s_a7a97316[37];
    char s_8b421107[27];
+   char s_2ddc6b1f[28];
 #ifdef HAVE_MIST
    char s_3e0f9900[21];
    char s_67b3c923[21];
 #endif
    char s_543b5a62[23];
+   char s_d6e28152[16];
+   char s_35c7898b[21];
+   char s_51b1ba7c[15];
+   char s_c42e011b[25];
    char s_d1dc5a72[36];
    char s_b72aa8dd[41];
    char s_1d9a045d[32];
@@ -592,7 +608,11 @@ static const struct
    char s_145f5880[18];
    char s_b1b9fd35[33];
    char s_0cc72b4d[32];
+   char s_d895f586[25];
+   char s_45fc8d17[31];
    char s_9c10150b[9];
+   char s_1b848e1d[29];
+   char s_0d0d2449[15];
    char s_9af4bf52[18];
    char s_e5d096ab[11];
    char s_b3d0e60e[28];
@@ -677,6 +697,7 @@ static const struct
    char s_bfba8cdb[11];
    char s_08e9410c[22];
    char s_d95824aa[22];
+   char s_67dc1b4b[32];
    char s_639f529e[17];
    char s_4927597c[15];
    char s_77b74366[13];
@@ -747,6 +768,7 @@ static const struct
    char s_8cfdee2a[27];
    char s_40582c14[18];
    char s_c9afcfe6[18];
+   char s_20def9c4[33];
    char s_75d123f3[18];
    char s_b84a6df0[20];
    char s_35da9191[15];
@@ -882,6 +904,7 @@ static const struct
    char s_009a10e3[6];
    char s_7a9cbfe8[37];
    char s_22c19b64[36];
+   char s_54e9fd88[20];
    char s_58de51be[8];
    char s_cde2111a[20];
    char s_aded1e43[50];
@@ -932,6 +955,7 @@ static const struct
    char s_7febe11e[40];
    char s_da2acf5c[24];
    char s_735c53f7[11];
+   char s_eca2dcb9[49];
    char s_7841d5c4[30];
    char s_41b61e1c[22];
    char s_bacd98a3[19];
@@ -1045,6 +1069,8 @@ static const struct
    char s_800197ff[25];
    char s_93d13126[10];
    char s_7785c81e[35];
+   char s_2b64b4ba[31];
+   char s_2c3e5e41[11];
    char s_4c280c7b[18];
    char s_48da9f69[15];
    char s_f6722142[25];
@@ -1245,6 +1271,8 @@ static const struct
    char s_9da5609f[13];
    char s_269e5dff[25];
    char s_25464734[26];
+   char s_efe8c2d3[35];
+   char s_c3fc7c56[19];
 #ifdef _3DS
    char s_fcde5521[30];
 #endif
@@ -1300,8 +1328,10 @@ static const struct
    char s_7f5c6d63[40];
    char s_c2aa7439[22];
    char s_5b3c8098[23];
+   char s_c39e6c47[32];
    char s_ceb820ad[8];
    char s_63af41a7[34];
+   char s_a4b769ca[35];
 #ifdef HAVE_MIST
    char s_53788998[30];
 #endif
@@ -1319,7 +1349,9 @@ static const struct
    char s_dcbf8b04[29];
    char s_dcbffdfe[28];
    char s_7816d5d5[33];
+   char s_2b1f17e8[22];
    char s_36c3acc7[21];
+   char s_b4c3612a[26];
    char s_f638f238[21];
    char s_f3358a59[26];
    char s_f8098721[51];
@@ -1507,6 +1539,9 @@ static const struct
    char s_4e0dc3eb[40];
    char s_17e361a4[24];
    char s_883e5f82[41];
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+   char s_66c8a76c[45];
+#endif
    char s_e738b2b9[28];
    char s_1dd231f0[30];
    char s_686b74ae[25];
@@ -1679,6 +1714,7 @@ static const struct
    char s_3dabafc0[15];
    char s_aaccb3e6[11];
    char s_f51dc087[38];
+   char s_f80f9c54[30];
    char s_20d15d46[46];
    char s_7a24b32c[44];
    char s_2010df6a[20];
@@ -1699,6 +1735,15 @@ static const struct
    char s_f70406ce[19];
    char s_66df5c89[20];
    char s_ca981b76[10];
+   char s_abf7d054[40];
+   char s_168e9ab8[43];
+   char s_17e4ac87[20];
+   char s_9ceaa254[27];
+   char s_0acff1e2[30];
+   char s_a2370507[28];
+   char s_46f4826e[11];
+   char s_a141feef[27];
+   char s_46f4c26a[32];
    char s_5c3ed998[37];
    char s_26d7f366[20];
    char s_26e72a47[21];
@@ -1711,6 +1756,12 @@ static const struct
    char s_b67675ad[11];
    char s_3361e11d[39];
    char s_9b3ca94b[41];
+   char s_2e4c5291[8];
+   char s_34b33bd8[28];
+   char s_9152eee4[70];
+   char s_fd49f5cf[15];
+   char s_08f750cb[30];
+   char s_d043f4c7[63];
    char s_6d025795[6];
    char s_3181d160[20];
    char s_9433fa60[13];
@@ -1720,6 +1771,14 @@ static const struct
    char s_4c11d465[17];
    char s_50a04cd9[15];
    char s_b893853f[9];
+   char s_4b45cce1[45];
+   char s_acb72279[27];
+   char s_c8fda88b[44];
+   char s_03228e63[25];
+   char s_59aa1662[37];
+   char s_4ace5c07[67];
+   char s_d257935f[29];
+   char s_ca344a5e[41];
    char s_11121f30[23];
    char s_01badaa0[24];
    char s_6127cc52[29];
@@ -1730,10 +1789,13 @@ static const struct
    char s_6d034072[9];
    char s_5dff78c4[32];
    char s_0d7321f6[6];
+   char s_6f9005a9[15];
    char s_9cfaa012[19];
    char s_39b2f935[20];
+   char s_37925bb8[6];
    char s_f585917a[27];
    char s_2942bc3c[45];
+   char s_379423a6[10];
    char s_3794f2cd[4];
    char s_0a3c5b6b[42];
    char s_c46fdd49[39];
@@ -1811,9 +1873,14 @@ static const struct
    char s_213b38be[16];
    char s_490eddc7[19];
    char s_2237e69e[14];
+   char s_7f6cf018[10];
    char s_e5d4f181[18];
    char s_7217fd0f[29];
    char s_abfa790d[26];
+   char s_3a1630fb[8];
+   char s_cba16c03[20];
+   char s_cba1ac81[22];
+   char s_96fba728[24];
    char s_08785e85[18];
    char s_3313a0d7[5];
    char s_094e2bc9[5];
@@ -1821,7 +1888,21 @@ static const struct
    char s_d725639f[13];
    char s_4707850d[18];
    char s_cbddcf50[19];
+   char s_c3f5a23a[40];
    char s_fc5ea9dc[7];
+   char s_0c328c48[38];
+   char s_b721a87b[44];
+   char s_046a7b75[51];
+   char s_5cfb6d7e[7];
+   char s_5d4eaaf8[10];
+   char s_eba55221[15];
+   char s_6998d87c[24];
+   char s_432e1ea9[36];
+   char s_042a2b60[15];
+   char s_f15876c3[41];
+   char s_c65fb536[40];
+   char s_a9f7cb6f[39];
+   char s_638bb6f6[56];
    char s_9abb40fc[23];
    char s_a9dc9f21[86];
    char s_6c786a36[34];
@@ -1829,6 +1910,7 @@ static const struct
    char s_25486b43[6];
    char s_37708c23[7];
    char s_78b36202[12];
+   char s_3b062f2a[11];
    char s_6d0ef3f1[14];
    char s_eb9ccf03[12];
    char s_a85eb9f5[37];
@@ -2085,6 +2167,7 @@ static const struct
    char s_f469be52[23];
    char s_adaa5dca[17];
    char s_4dd4b5ce[26];
+   char s_663b5d41[19];
    char s_97ede950[23];
    char s_14c81b21[18];
    char s_89e8800d[21];
@@ -2275,9 +2358,11 @@ static const struct
    char s_f6affed3[12];
    char s_7a911960[18];
    char s_a436c403[19];
+   char s_19578095[21];
    char s_875b5c6b[5];
    char s_9dcc1f02[20];
    char s_49f54c1b[24];
+   char s_72cd9f39[24];
    char s_e29ee11f[12];
    char s_714b59b6[7];
    char s_ccf131c5[23];
@@ -2365,6 +2450,8 @@ static const struct
    char s_22ee45f4[39];
    char s_4577a14d[45];
    char s_4bceefff[28];
+   char s_d8aa6ca5[12];
+   char s_4db79d8b[35];
    char s_752ce8b2[38];
 #ifdef HAVE_ODROIDGO2
 #else
@@ -2434,6 +2521,7 @@ static const struct
    char s_020e2bc5[26];
    char s_59f183c8[27];
    char s_59f183c9[27];
+   char s_0187751a[17];
    char s_6b395e21[11];
    char s_00ab7f5e[38];
    char s_71747541[10];
@@ -2573,10 +2661,20 @@ static const struct
    char s_f387bafb[23];
    char s_2c868ae4[10];
    char s_9c535394[7];
+   char s_8fb9d92f[8];
+   char s_fcdb4d6c[16];
    char s_34a16f69[13];
    char s_7706edf0[13];
+   char s_0356de68[7];
+   char s_0356de69[7];
    char s_7f065006[10];
    char s_92c235ae[13];
+   char s_85a13a6b[26];
+   char s_03660a67[39];
+   char s_9fd32b8d[34];
+   char s_df1fb594[34];
+   char s_6895740c[28];
+   char s_6895740d[28];
    char s_284873ec[19];
    char s_3220e9be[8];
    char s_3242e549[19];
@@ -2617,11 +2715,16 @@ static const struct
    char s_d59de774[34];
    char s_75c24fec[20];
    char s_697c4a13[20];
+   char s_b7331e1b[34];
    char s_2cb6ab5c[21];
    char s_552163d9[32];
+   char s_c5055b7f[33];
    char s_ef3d53d8[24];
    char s_6dcc2f9f[15];
+   char s_fffc8ce1[26];
+   char s_33fa76bc[31];
    char s_a65bab3e[12];
+   char s_dfb2b7fa[12];
    char s_7a23be94[14];
    char s_07483307[30];
    char s_166f5c6e[12];
@@ -2666,9 +2769,15 @@ static const struct
    char s_574badd6[30];
    char s_258060bf[29];
    char s_3bbc8b05[42];
+   char s_0a06ed6d[46];
    char s_e595f6df[39];
+   char s_bf017624[8];
    char s_2a5f7cd7[33];
    char s_f90edcc2[53];
+#if defined(RARCH_MOBILE)
+   char s_774121c7[37];
+   char s_774121c8[37];
+#endif
    char s_b0fb58d3[24];
    char s_b0fb58d4[24];
    char s_92a02470[32];
@@ -2680,6 +2789,7 @@ static const struct
    char s_9e5596c6[26];
    char s_b9bc0c48[28];
    char s_334daaaa[8];
+   char s_f418b4b6[33];
    char s_9119ef97[23];
 #if defined (WIIU)
 #ifdef WIIU
@@ -2688,6 +2798,7 @@ static const struct
 #endif
    char s_84c46931[21];
    char s_ebf10493[14];
+   char s_d2c13dc3[24];
    char s_d15bd14f[27];
    char s_79ea50ef[38];
    char s_a64b3a0b[24];
@@ -2695,7 +2806,11 @@ static const struct
    char s_a4524a62[4];
    char s_7cf985f0[33];
    char s_cfc4e36b[12];
+   char s_968f118c[18];
+   char s_26b7ebed[28];
+   char s_df4bbfb5[11];
    char s_0f5266ce[13];
+   char s_a458159a[13];
    char s_ea2674d3[27];
    char s_ea2674d4[24];
    char s_2d8cb7ce[20];
@@ -2751,10 +2866,14 @@ static const struct
    char s_13904abd[16];
    char s_2c2fc2c9[10];
    char s_368db7bb[20];
+   char s_727f2bf0[16];
+   char s_e73542c8[13];
    char s_b8a131f0[16];
+   char s_0701b5b6[15];
    char s_550ef26d[15];
    char s_fd7a891b[15];
    char s_f9dd6e61[11];
+   char s_aa8576cb[16];
    char s_f4b6d13e[36];
    char s_25e89959[5];
    char s_a7468d68[19];
@@ -2831,6 +2950,8 @@ static const struct
    char s_f0838a35_1[57];
    char s_95821d83[41];
    char s_bdeebb68[33];
+   char s_84b03e36_0[500];
+   char s_84b03e36_1[43];
    char s_f9005edc[174];
    char s_6ade80dd[38];
    char s_ec7aa7a0[451];
@@ -2843,6 +2964,8 @@ static const struct
    char s_cb67f2a4[35];
    char s_3c3598a9[41];
    char s_3bac47bd[410];
+   char s_2c4ea7ed[34];
+   char s_90e7db40[417];
    char s_b07cd572_0[500];
    char s_b07cd572_1[54];
    char s_1b3f0b9a[370];
@@ -2879,7 +3002,13 @@ static const struct
    char s_a49df80f[66];
    char s_986d445e[66];
    char s_680226fd[35];
+   char s_6ecd34ee[136];
    char s_6fb18a2a[53];
+   char s_d912d227[129];
+   char s_e26409ef[53];
+   char s_91852041[54];
+   char s_01555620[128];
+   char s_2ae9d7ef[55];
    char s_16a53432[80];
    char s_d774fd60[33];
    char s_3494441e[36];
@@ -2902,6 +3031,7 @@ static const struct
    char s_9813eaa4[50];
    char s_be30941b[49];
    char s_0d18752c[58];
+   char s_7e200965[188];
    char s_0339e08c[87];
    char s_11a7b0a0[159];
    char s_f6e584ef[98];
@@ -2992,6 +3122,7 @@ static const struct
    char s_684b0cb1[32];
    char s_1d47af21[54];
    char s_6b3cfbe5[45];
+   char s_1fc320e7[140];
    char s_a64647a4[54];
    char s_67b81e63[158];
    char s_d5475a6a[153];
@@ -3012,7 +3143,11 @@ static const struct
    char s_791acb32[79];
    char s_92cf524f[24];
    char s_48e88dc4[145];
+   char s_33c09b4d[92];
    char s_3d233cd0[63];
+   char s_f4ce0000[59];
+   char s_18d7f879[77];
+   char s_96d0072a[219];
    char s_9198f1a0[169];
    char s_dfe733cb[297];
    char s_165e564b[272];
@@ -3051,6 +3186,8 @@ static const struct
    char s_d11127dc[114];
    char s_7b51019e[48];
    char s_ebf9affa[74];
+   char s_f743a358[151];
+   char s_50c3fdb9[66];
    char s_aa6534cc[24];
    char s_51d334ea[38];
    char s_95de8c94[39];
@@ -3147,6 +3284,7 @@ static const struct
    char s_1e07f209[40];
    char s_475ff311[116];
    char s_2e4a5d12[58];
+   char s_649af136[79];
    char s_13005dc8[95];
    char s_6da9b571[269];
    char s_c2827177[127];
@@ -3162,6 +3300,7 @@ static const struct
    char s_0b56ad4c[53];
    char s_c312b1ca[35];
    char s_35c689e5[147];
+   char s_f82b9e67[159];
    char s_65b253f2[41];
    char s_0ad88e8a[41];
    char s_c09d0211[38];
@@ -3266,7 +3405,10 @@ static const struct
    char s_ece34ee9[257];
    char s_8b8a59ad[135];
    char s_f426bf8c[59];
+   char s_cca3cf68[149];
+   char s_8a9a6eda[48];
    char s_a1003f83[53];
+   char s_91465929[113];
    char s_ba14f8e9[13];
    char s_16246941[51];
    char s_a7f838ad[10];
@@ -3274,6 +3416,7 @@ static const struct
    char s_84959c2c[58];
    char s_e0a0379c[11];
    char s_f88b978c[173];
+   char s_15883ea0[101];
    char s_47df0525[60];
    char s_03e272fc[49];
    char s_5c2cc60f[64];
@@ -3403,6 +3546,8 @@ static const struct
    char s_b3c6310f[61];
    char s_b1305e15[87];
    char s_2b2a7762[79];
+   char s_b252f8c1[196];
+   char s_091ac904[94];
 #ifdef _3DS
    char s_02c2854f[47];
 #endif
@@ -3447,8 +3592,10 @@ static const struct
    char s_3f190491[88];
    char s_a5bae327[73];
    char s_7963c9c6[60];
+   char s_a6aedb35[87];
    char s_ee3a489b[44];
    char s_236bd8d5[59];
+   char s_87c7d8b8[76];
 #ifdef HAVE_MIST
    char s_40e907c6[55];
 #endif
@@ -3466,7 +3613,9 @@ static const struct
    char s_c5a76d72[54];
    char s_c5a7e06c[53];
    char s_37d36d03[58];
+   char s_eadbaf16[44];
    char s_54eaf5f5[29];
+   char s_7de5d198[48];
    char s_3b573ee6[28];
    char s_dc1d6cc7[53];
    char s_28543dcf[62];
@@ -3604,6 +3753,9 @@ static const struct
    char s_8e5bac99[84];
    char s_28a346d2[61];
    char s_998cef30[80];
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+   char s_a1e92cda[87];
+#endif
    char s_f2c17467[66];
    char s_295af39e[110];
    char s_e50c6c1c[54];
@@ -3695,6 +3847,7 @@ static const struct
    char s_49a0a568[114];
    char s_e75f4bb2[170];
    char s_00a68235[177];
+   char s_08cf8182[211];
    char s_e33b9334[100];
    char s_7ff41c9a[119];
    char s_fb6c33d8[53];
@@ -3703,6 +3856,10 @@ static const struct
    char s_0e319bcf[39];
    char s_c11a10f0[136];
    char s_e8bf64a4[30];
+   char s_a2ced282[113];
+   char s_c21f6ed0[139];
+   char s_a81b3535[176];
+   char s_58917bdd[103];
    char s_1e8b7442[129];
    char s_bbc238b8[128];
    char s_a71a2320[78];
@@ -3864,6 +4021,7 @@ static const struct
    char s_b4265580[34];
    char s_96924038[28];
    char s_53a41f3c[37];
+   char s_6c1f8d6f[30];
    char s_611059be[35];
    char s_59e667cf[30];
    char s_8fb7e97b[33];
@@ -3993,8 +4151,10 @@ static const struct
    char s_4c592ae1[88];
    char s_52ac4fb9[107];
    char s_bae1c983[124];
+   char s_22035c03[133];
    char s_a39b8870[131];
    char s_52a12789[48];
+   char s_924fc727[199];
    char s_dcb85773[74];
 #ifdef HAVE_LAKKA
    char s_f77f7a41[74];
@@ -4031,6 +4191,7 @@ static const struct
    char s_0d6c1630[79];
    char s_07e1d73b[325];
    char s_14f1606d[261];
+   char s_eef6b839[259];
    char s_5e14cb20[145];
 #ifdef HAVE_ODROIDGO2
 #else
@@ -4052,6 +4213,7 @@ static const struct
    char s_ab839b13[116];
    char s_9c3126f6[103];
    char s_a9d0ac44[70];
+   char s_60cf8ce7[284];
    char s_bf6397c7[36];
    char s_6cf40c1b[80];
    char s_445f65a0[67];
@@ -4083,6 +4245,7 @@ static const struct
    char s_0d96ed73[45];
    char s_9f0fd076[114];
    char s_9f0fd077[114];
+   char s_caa9e588[86];
    char s_c315b54c[429];
    char s_7a2050af[42];
    char s_d2859556[69];
@@ -4093,10 +4256,12 @@ static const struct
    char s_87ca7bc6[170];
    char s_cfa51e8c[423];
    char s_b62c2f7e[288];
+   char s_456fcbc9[365];
    char s_ba8ff8ce[242];
    char s_82fab47a[28];
    char s_72e21512[200];
    char s_9f6de46b[230];
+   char s_2c7f899a[69];
    char s_26e66ece[178];
    char s_5f131848[103];
    char s_23227a3e[103];
@@ -4119,6 +4284,7 @@ static const struct
    char s_34400c7a[76];
    char s_4a09218b[39];
    char s_ee9c3e5d[70];
+   char s_dea334de[218];
    char s_cacc1492[51];
    char s_9382c86e[246];
    char s_774bb68a[177];
@@ -4159,8 +4325,17 @@ static const struct
    char s_8cee3615[222];
    char s_87ba81db[144];
    char s_58c80718[304];
+   char s_14ce7a81[175];
+   char s_c94003ba[193];
    char s_dc6f9d69[62];
    char s_417085f4[55];
+   char s_552c6b9c[71];
+   char s_7311b899[122];
+   char s_0eeecc15[45];
+   char s_4112463b[67];
+   char s_966f3282[67];
+   char s_2affa9fa[80];
+   char s_2affa9fb[80];
    char s_2e2ca41a[280];
    char s_f48b1fac[55];
    char s_f4ad1b37[83];
@@ -4203,11 +4378,18 @@ static const struct
    char s_e65dcca2[188];
    char s_b0e2d55a[51];
    char s_7acad9c1[51];
+   char s_33d41589[85];
    char s_3c679f0a[304];
    char s_5b059407[144];
+   char s_d4b64f2d_0[500];
+   char s_d4b64f2d_1[89];
    char s_36033606[169];
+   char s_08a8684f[114];
+   char s_1ce2592a[259];
    char s_5d342d82[229];
+   char s_bd0312ce[67];
    char s_3ba8b64d[127];
+   char s_d62ed5dc[423];
    char s_2e69508b[316];
    char s_7e96b5ce[40];
    char s_1c796a6e_0[500];
@@ -4219,19 +4401,34 @@ static const struct
    char s_3547866d_1[35];
    char s_d73ccef3_0[500];
    char s_d73ccef3_1[37];
+   char s_f7776b9b_0[500];
+   char s_f7776b9b_1[76];
    char s_81163acd[400];
+   char s_7ebe0d52[34];
    char s_ecc9b2c5[311];
    char s_c2314d30[190];
 #if defined(RARCH_MOBILE)
+   char s_82c9e375[104];
    char s_82c9e376[117];
 #endif
+   char s_73658ec1[104];
    char s_73658ec2[117];
    char s_8010a29e[106];
    char s_81120e85[67];
    char s_9506fc7d[82];
    char s_9506fc7e[82];
    char s_47ae341f[98];
+   char s_5e122df4[207];
    char s_cc84c32d[36];
+   char s_317fe827[5];
+   char s_56d55f63[255];
+#if defined(__APPLE__)
+   char s_e7165c55[327];
+#endif
+#if defined(_WIN32)
+   char s_1b4f6a0d[261];
+#endif
+   char s_ca351f14[16];
    char s_fa09f4f6[53];
    char s_48696c85[71];
 #if defined (WIIU)
@@ -4241,10 +4438,15 @@ static const struct
 #endif
    char s_3c13e61f[121];
    char s_d96182c1[33];
+   char s_6e4181b1[200];
    char s_d740017d[86];
+   char s_675acf1d[203];
    char s_93bbb839[108];
    char s_4d0b4ce0[108];
    char s_f99a7d5e[186];
+   char s_e09a0ffa[117];
+   char s_e674831b[188];
+   char s_e51b2923[91];
    char s_f83a493c[33];
    char s_ac90aac1[73];
    char s_ac90aac2[71];
@@ -4267,10 +4469,14 @@ static const struct
    char s_4059cb1a[44];
    char s_d9bcee6b[59];
    char s_934171e1[35];
+   char s_29cea8de[72];
+   char s_ed04ac36[60];
    char s_9bb1a0de[179];
+   char s_d0242624[61];
    char s_9a2d3f1b[86];
    char s_1ba1d249[102];
    char s_57dccf4f[39];
+   char s_b3315239[47];
    char s_fa863aac[66];
 #ifdef _3DS
    char s_33e06527[27];
@@ -4309,6 +4515,9 @@ static const struct
    char s_6c868497[53];
    char s_ac3c4c54[32];
    char s_a7a47ea6[21];
+   char s_daf8eae7[47];
+   char s_d0552172[45];
+   char s_445fabb4[45];
    char s_09a5996c[22];
    char s_d80c36a8[204];
    char s_0d8a28d5[25];
@@ -4318,6 +4527,9 @@ static const struct
    char s_73c9507b[86];
    char s_825152dd[38];
    char s_19e809ad[44];
+   char s_0ce0e4ba[49];
+   char s_7e60c5bc[79];
+   char s_d60ff959[31];
    char s_0256d7eb[70];
    char s_531b0e75[11];
    char s_b47316d5[23];
@@ -4390,6 +4602,12 @@ static const struct
    char s_6704b41f[36];
    char s_a1aa860c[35];
    char s_e15fc32e[47];
+   char s_ac27a0f5[200];
+   char s_b678a7e7[37];
+   char s_69adb50b[49];
+   char s_82383be8[335];
+   char s_adb65fc9[27];
+   char s_c0b7091e[36];
    char s_fe3554da[111];
    char s_1c95dd25[47];
    char s_94d31e5d[33];
@@ -4397,7 +4615,14 @@ static const struct
    char s_f9ad51a9[29];
    char s_a3940c93[23];
    char s_2fb7ea2e[29];
+   char s_1257325e[124];
+   char s_0da23518[126];
    char s_4b3a4173[38];
+   char s_3a594147[138];
+   char s_c4d0b550[172];
+   char s_edd11f84[104];
+   char s_28366667[100];
+   char s_23816921[116];
    char s_cd621c40[27];
    char s_a65663f9[50];
    char s_3290a333[52];
@@ -4411,14 +4636,34 @@ static const struct
    char s_fb59e491[26];
    char s_96e03bed[34];
    char s_824867fd[64];
+   char s_88b304a9[206];
+   char s_2bbbed40[71];
+   char s_85dd0c11[78];
+   char s_59617189[145];
 #ifdef HAVE_MIST
    char s_30512c09[25];
    char s_35b60281[20];
    char s_91e3840f[48];
 #endif
+   char s_e35fcbac[77];
+   char s_3c6d611f[102];
+   char s_83afaa15[95];
+   char s_fc23f5d1[98];
+   char s_6eb6b947[118];
+   char s_0544d35e[137];
    char s_e5668863[27];
    char s_0638fe80[60];
    char s_902526ad[55];
+   char s_d06599bf[45];
+   char s_a6c36272[66];
+   char s_16b6f24c[156];
+   char s_63e47549[63];
+   char s_a774d05e[114];
+   char s_34baee15[137];
+   char s_0a6862c7[135];
+   char s_c89f366b[85];
+   char s_936703a0[64];
+   char s_9bf6e2a5[40];
    char s_e487a402[49];
    char s_3b5b6155[45];
    char s_13f7f56e[45];
@@ -4449,6 +4694,7 @@ static const struct
    char s_42cf10ff[52];
    char s_db16e78f[39];
    char s_d28086c9[38];
+   char s_8206cbcf[40];
    char s_eeabb721[12];
    char s_056d83e9[18];
    char s_c8991447[20];
@@ -4586,6 +4832,7 @@ static const struct
    char s_b43a100a[19];
    char s_b8bfcaec[182];
    char s_51df877a[34];
+   char s_0f44783d[20];
    char s_ae6be748[117];
    char s_136098cd[35];
    char s_f482576f[33];
@@ -4764,6 +5011,8 @@ static const struct
    char s_dd03b3c1[89];
    char s_6095bb1c[37];
    char s_263efdcf[35];
+   char s_0a76933b[106];
+   char s_abe248ca[86];
    char s_eebb17f1[27];
    char s_49a2e6d9[34];
    char s_d6c12228[37];
@@ -4819,6 +5068,7 @@ static const struct
    char s_594be7a3[13];
    char s_d8a50a58[94];
    char s_3112d333[76];
+   char s_3a74737d[91];
    char s_636e37aa[22];
    char s_1490e77d[59];
    char s_2f16f307[87];
@@ -4905,9 +5155,25 @@ static const struct
    char s_b7248c5d[67];
    char s_a3e7b13a[105];
    char s_966a8865[86];
+   char s_057af376[97];
+   char s_364db138[112];
+   char s_8df5cec1[80];
+   char s_2cd32f5c[115];
    char s_098459c5[51];
    char s_35e09a43[46];
+   char s_8ea9b2de[117];
+   char s_a27fec29[99];
+   char s_cc487e5f[111];
    char s_7182190e[106];
+   char s_50a4f0bc[26];
+   char s_454e49ac[31];
+   char s_5f9cb68e[39];
+   char s_6457895f[35];
+   char s_5149ee37[68];
+   char s_29f1ac61[66];
+   char s_669c3803[20];
+   char s_70024a05[31];
+   char s_fea43dd2[98];
    char s_a7ae1b42[24];
 #ifdef HAVE_LAKKA
    char s_ebacf443[29];
@@ -5449,6 +5715,7 @@ static const struct
 #ifndef HAVE_DYNAMIC
    "V\305\276dy znova na\304\215\303\255ta\305\245 core pri spusten\303\255 obsahu",
 #endif
+   "Obch\303\241dzanie odpojenia na Androide",
    "Ikona aplik\303\241cie",
    "Assety",
    "Otvori\305\245 ovl\303\241dac\303\255 panel ASIO",
@@ -5493,6 +5760,8 @@ static const struct
    "Stav: Zastaven\303\251",
    "Synchroniz\303\241cia",
    "Synchroniz\303\241cia",
+   "Vl\303\241knov\303\251 spracovanie zvuku",
+   "Vl\303\241kna",
    "Zv\303\275\305\241i\305\245 prioritu zvukov\303\251ho vl\303\241kna",
    "Zmeny r\303\275chlosti so zachovan\303\255m v\303\275\305\241ky t\303\263nu",
    "Dolnopriepustn\303\275 filter viazan\303\275 na r\303\275chlos\305\245",
@@ -5543,6 +5812,10 @@ static const struct
    "Povoli\305\245 kameru",
    "Zariadenie",
    "Kamera",
+   "Obraz v obraze",
+   "Poloha obrazu v obraze",
+   "Ve\304\276kos\305\245 obrazu v obraze",
+   "N\303\241h\304\276ad",
    "Kamera",
    "\303\232spechy nemo\305\276no aktivova\305\245 s t\303\275mto jadrom",
    "Cheaty",
@@ -5569,6 +5842,8 @@ static const struct
    "Popis",
    "Podrobnosti cheatu",
    "S\303\272bor cheatov (nahradi\305\245)",
+   "Stiahnut\303\251 cheaty",
+   "Vlastn\303\251 cheaty",
    "S\303\272bor cheatov (pripoji\305\245)",
    "Na\304\215\303\255ta\305\245 s\303\272bor cheatov (nahradi\305\245)",
    "Na\304\215\303\255ta\305\245 s\303\272bor cheatov (pripoji\305\245)",
@@ -5602,6 +5877,7 @@ static const struct
    "Spusti\305\245 alebo re\305\241tartova\305\245 vyh\304\276ad\303\241vanie cheatov",
    "Povolen\303\251",
    "Typ",
+   "Vlastn\303\251 s\303\272bory cheatov",
    "Hodnota",
    "Akt\303\255vne v\303\275zvy",
    "Takmer hotovo",
@@ -5724,6 +6000,7 @@ static const struct
    "Vymaza\305\245 jadro",
    "Vymaza\305\245 z\303\241lohu",
    "Zobrazi\305\245 n\303\241zov jadra",
+   "Upozornenia na ch\303\275baj\303\272ci firmv\303\251r",
 #ifdef HAVE_GAME_AI
    "Hern\303\251 AI",
 #endif
@@ -5771,11 +6048,16 @@ static const struct
    "Jadro",
    "Vyl\303\272\304\215i\305\245 z menu 'Cores bez obsahu'",
    "Spusti\305\245 jadro automaticky",
+   "Kontrolova\305\245 podpisy jadier",
 #ifdef HAVE_MIST
    "Nain\305\241talova\305\245 jadro",
    "Odin\305\241talova\305\245 jadro",
 #endif
    "V\305\276dy navrhova\305\245 cores",
+   "D\303\264vera v jadro",
+   "Podp\303\255san\303\251 libretom",
+   "D\303\264veruje\305\241 mu",
+   "Zatia\304\276 neskontrolovan\303\251",
    "Z\303\241lohova\305\245 cores pri aktualiz\303\241cii",
    "Komprimova\305\245 automatick\303\251 z\303\241lohy jadier",
    "Ve\304\276kos\305\245 hist\303\263rie z\303\241loh core",
@@ -5784,7 +6066,11 @@ static const struct
    "Stiahnutie jadier",
    "Nastavenia aktualiz\303\241tora jadier",
    "Zobrazi\305\245 experiment\303\241lne cores",
+   "Bezpe\304\215nostn\303\251 varovanie",
+   "V\305\276dy d\303\264verova\305\245 tomuto jadru",
    "Zru\305\241i\305\245",
+   "Nain\305\241talova\305\245 a d\303\264verova\305\245",
+   "Na\304\215\303\255ta\305\245 raz",
    "Architekt\303\272ra CPU",
    "CPU jadr\303\241",
    "Maxim\303\241lna frekvencia jadra",
@@ -5869,6 +6155,7 @@ static const struct
    "Verzia: %s",
    "Na\304\215\303\255ta\305\245 nov\303\275 disk",
    "Aktu\303\241lny index disku",
+   "Pokra\304\215ova\305\245 na vlo\305\276enie disku",
    "Ovl\303\241danie disku",
    "Vysun\303\272\305\245 disk",
    "Vlo\305\276te disk",
@@ -5942,6 +6229,7 @@ static const struct
    "Pod\304\276a exkluzivity konzoly",
    "Pod\304\276a ovl\303\241dania",
    "Pod\304\276a v\303\275voj\303\241ra",
+   "Pod\304\276a roz\305\241iruj\303\272ceho hardv\303\251ru",
    "Pod\304\276a fran\305\241\303\255zy",
    "Pod\304\276a hrate\304\276nosti",
    "Pod\304\276a \305\276\303\241nru",
@@ -6077,6 +6365,7 @@ static const struct
    "Vstup",
    "Povoli\305\245 adapt\303\251r GameCube pre Wii U",
    "Haptick\303\241 sp\303\244tn\303\241 v\303\244zba/vibr\303\241cia",
+   "Ovl\303\241danie headsetu",
    "Dr\305\276a\305\245",
    "Kl\303\241vesov\303\251 skratky",
    "Oneskorenie povolenia hor\303\272cej kl\303\241vesy (sn\303\255mky)",
@@ -6128,6 +6417,7 @@ static const struct
    "Prepnutie menu (kombin\303\241cia kontroleru)",
    "Ovl\303\241dacie prvky ponuky",
    "Slu\305\276ba AI",
+   "Zatemni\305\245 nepou\305\276\303\255van\303\251 obrazovky (prep\303\255nanie)",
    "Predch\303\241dzaj\303\272ci index cheatu",
    "\304\216al\305\241\303\255 index cheatu",
    "Cheaty (prepn\303\272\305\245)",
@@ -6241,6 +6531,8 @@ static const struct
    "Zobrazi\305\245 vstupy z portu",
    "Dotykov\303\251",
    "Zobrazi\305\245 kurzor my\305\241i s overlayom",
+   "Overlay na dotykovej obrazovke",
+   "Stla\304\215en\303\251",
    "Prida\305\245 kontroler",
    "%s (hr\303\241\304\215 %u)",
    "%s (Ovl\303\241da\304\215e portu %u)",
@@ -6442,6 +6734,8 @@ static const struct
    "Hlavn\303\251 menu",
    "Ponuka hrac\303\255ch zoznamov",
    "Povoli\305\245 n\303\241vrat z kariet",
+   "Automaticky vlo\305\276i\305\245 vybran\303\275 disk",
+   "Rozmazanie pozadia",
 #ifdef _3DS
    "Vzh\304\276ad spodnej obrazovky 3DS",
 #endif
@@ -6497,8 +6791,10 @@ static const struct
    "\304\214asov\303\275 limit \305\241etri\304\215a obrazovky menu",
    "Oneskorenie rolovania",
    "Akceler\303\241cia rolovania",
+   "R\303\275chle rolovanie v\304\276avo+vpravo",
    "Vzh\304\276ad",
    "Zobrazi\305\245 'Konfigura\304\215n\303\275 s\303\272bor'",
+   "Zobrazova\305\245 potvrdzovacie dial\303\263gy",
 #ifdef HAVE_MIST
    "Zobrazi\305\245 'Spravova\305\245 jadr\303\241'",
 #endif
@@ -6516,7 +6812,9 @@ static const struct
    "Zobrazi\305\245 'Na\304\215\303\255ta\305\245 jadro'",
    "Zobrazi\305\245 'Na\304\215\303\255ta\305\245 disk'",
    "Zobrazi\305\245 'Online aktualiz\303\241cie'",
+   "Zobrazi\305\245 'Ukon\304\215i\305\245'",
    "Zobrazi\305\245 'Re\305\241tart'",
+   "Zobrazi\305\245 'Re\305\241tartova\305\245'",
    "Zobrazi\305\245 'Vypn\303\272\305\245'",
    "Zobrazi\305\245 pod-popisy menu",
    "Zobrazi\305\245 pod-popisy menu len pre aktu\303\241lny v\303\275ber",
@@ -6706,6 +7004,9 @@ static const struct
    "Ozn\303\241menia zlyhania vstupu (autoconfig)",
    "Ozn\303\241menia cheat k\303\263dov",
    "Ozn\303\241menia o na\304\215\303\255tan\303\255 config override",
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+   "Upozornenia na testovac\303\255 podpisov\303\275 k\304\276\303\272\304\215",
+#endif
    "Ozn\303\241menia ovl\303\241dania disku",
    "Ozn\303\241menia obmedzenia sn\303\255mok",
    "Extra netplay ozn\303\241menia",
@@ -6879,6 +7180,7 @@ static const struct
    "Po\304\215et hran\303\255:",
    "\304\214as behu:",
    "\304\214as behu pod-popisu zoznamu skladieb",
+   "Miniat\303\272ry z in\303\275ch regi\303\263nov",
    "Pou\305\276i\305\245 n\303\241zvy s\303\272borov pre zhodu n\303\241h\304\276adov",
    "Ulo\305\276i\305\245 zoznamy skladieb v starom form\303\241te",
    "Prehra\305\245 opakovanie",
@@ -6900,6 +7202,15 @@ static const struct
    "Teraz volite\304\276n\303\251:",
    "Teraz po\305\276adovan\303\251:",
    "S\303\272kromie",
+   "Prija\305\245 prich\303\241dzaj\303\272ci stream PyroWave",
+   "Odmietnu\305\245 prich\303\241dzaj\303\272ci stream PyroWave",
+   "Zariadenia PyroWave",
+   "N\303\241zov zariadenia PyroWave",
+   "Vyh\304\276ad\303\241vanie PyroWave v LAN",
+   "Streamova\305\245 cel\303\275 RetroArch",
+   "Posla\305\245 do",
+   "Adres\303\241r shaderov PyroWave",
+   "Zastavi\305\245 streamovanie PyroWave",
    "Prid\303\241vaj\303\272 sa s\303\272bory do zoznamu...",
    "Prida\305\245 polo\305\276ku...",
    "Prida\305\245 s\303\272bor(y)...",
@@ -6912,6 +7223,12 @@ static const struct
    "Vybra\305\245...",
    "Naozaj chcete odstr\303\241ni\305\245 zoznam \"%1\"?",
    "Naozaj chcete odstr\303\241ni\305\245 polo\305\276ku \"%1\"?",
+   "Anal\303\263g",
+   "Stla\304\215 tla\304\215idlo kontrolera",
+   "Klikni a potom stla\304\215 tla\304\215idlo kontrolera, ktor\303\251 d\303\241va tento vstup.",
+   "%s na porte %u",
+   "\305\275iadny kontroler na porte %u",
+   "Pre tento typ zariadenia nie s\303\272 \305\276iadne vstupy na priradenie.",
    "Jadro",
    "Inform\303\241cie o jadre",
    "Vo\304\276by jadra",
@@ -6921,6 +7238,15 @@ static const struct
    "Aktu\303\241lny shader",
    "Vlastn\303\241 t\303\251ma",
    "Vymaza\305\245",
+   "Naozaj chce\305\241 odstr\303\241ni\305\245 t\303\272to z\303\241lohu?\n\n%1",
+   "Z\303\241loha bola odstr\303\241nen\303\241.",
+   "Naozaj chce\305\241 odstr\303\241ni\305\245 tento s\303\272bor?\n\n%1",
+   "S\303\272bor bol odstr\303\241nen\303\275.",
+   "S\303\272bor sa nepodarilo odstr\303\241ni\305\245:\n%1",
+   "Naozaj chce\305\241 odstr\303\241ni\305\245 tento prie\304\215inok a cel\303\275 jeho obsah?\n\n"
+   "%1",
+   "Prie\304\215inok bol odstr\303\241nen\303\275.",
+   "Prie\304\215inok sa nepodarilo odstr\303\241ni\305\245:\n%1",
    "Vymaza\305\245 hrac\303\255 zoznam",
    "Nabud\303\272ce nezobrazova\305\245",
    "Stiahnu\305\245 v\305\241etky miniat\303\272ry",
@@ -6931,10 +7257,13 @@ static const struct
    "Upravi\305\245",
    "Zadajte n\303\241zov nov\303\251ho zoznamu:",
    "Chyba",
+   "D\303\241tum \303\272pravy",
    "S\303\272bor neexistuje.",
    "S\303\272bor je pr\303\241zdny.",
+   "Cesta",
    "Cesta s\303\272boru je pr\303\241zdna.",
    "S\303\272bor nebolo mo\305\276n\303\251 otvori\305\245 na \304\215\303\255tanie.",
+   "Ve\304\276kos\305\245",
    "Typ",
    "S\303\272bor nebolo mo\305\276n\303\251 otvori\305\245 na z\303\241pis.",
    "(pou\305\276\303\255va sa na h\304\276adanie n\303\241h\304\276adov)",
@@ -7021,9 +7350,14 @@ static const struct
    "Vyberte s\303\272bory",
    "Vybra\305\245 prie\304\215inok",
    "Vybra\305\245 t\303\251mu",
+   "Nastavi\305\245",
    "Prida\305\245 povolenie",
    "Vy\304\215isti\305\245 v\305\241etky priechody",
    "\305\275iadne shader priechody.",
+   "Skratky",
+   "Prida\305\245 do skratiek",
+   "Pripn\303\272\305\245 do skratiek",
+   "Odstr\303\241ni\305\245 zo skratiek",
    "Spr\303\241vca s\303\272borov",
    "Hore",
    "Hore",
@@ -7031,7 +7365,21 @@ static const struct
    "Obal krabice",
    "Sn\303\255mka obrazovky",
    "Tituln\303\241 obrazovka",
+   "Nepodarilo sa vy\305\276iada\305\245 zoznam obsahu.",
    "Jadr\303\241",
+   "Zoznam jadier sa nepodarilo z\303\255ska\305\245.",
+   "Nepodarilo sa inicializova\305\245 zoznam jadier.",
+   "Nepodarilo sa spusti\305\245 s\305\245ahovanie zoznamu jadier.",
+   "D\303\241tum",
+   "Stiahnu\305\245",
+   "Stiahnut\303\251: %1",
+   "S\305\245ahovanie zlyhalo: %1",
+   "Nepodarilo sa spusti\305\245 s\305\245ahovanie.",
+   "N\303\241zov s\303\272boru",
+   "URL assetov buildbota nie je nastaven\303\241.",
+   "\305\275iadne polo\305\276ky nie s\303\272 k dispoz\303\255cii.",
+   "\305\275iadne s\303\272bory nie s\303\272 k dispoz\303\255cii.",
+   "Nepodarilo sa vy\305\276iada\305\245 zoznam syst\303\251mov\303\275ch s\303\272borov.",
    "Aktualiz\303\241cia zlyhala.",
    "RetroArch bol \303\272spe\305\241ne aktualizovan\303\275. Pre uplatnenie zmien re\305\241tartujt"
    "e aplik\303\241ciu.",
@@ -7040,6 +7388,7 @@ static const struct
    "Ikony",
    "Zoznam",
    "Upozornenie",
+   "\304\214o je to?",
    "Pribl\303\255\305\276enie",
    "Prep\303\255sania",
    "Zobrazi\305\245 'Prida\305\245 do ob\304\276\303\272ben\303\275ch'",
@@ -7296,6 +7645,7 @@ static const struct
    "Zobrazi\305\245 'Slu\305\276ba AI'",
    "Zobrazi\305\245 'Zvuk'",
    "Zobrazi\305\245 \342\200\236Bluetooth\342\200\234",
+   "Zobrazi\305\245 'Kamera'",
    "Zobrazi\305\245 'Nastavenie'",
    "Zobrazi\305\245 'Jadro'",
    "Zobrazi\305\245 'Adres\303\241r'",
@@ -7487,9 +7837,11 @@ static const struct
    "Logo obsahu",
    "Sn\303\255mka obrazovky",
    "Tituln\303\241 obrazovka",
+   "12-hodinov\303\275 form\303\241t",
    "Vzad",
    "Odde\304\276ova\304\215 d\303\241tumu",
    "Zobrazi\305\245 d\303\241tum a \304\215as",
+   "Form\303\241t d\303\241tumu a \304\215asu",
    "Automaticky",
    "Ru\304\215ne",
    "\305\240t\303\275l d\303\241tumu a \304\215asu",
@@ -7578,6 +7930,8 @@ static const struct
    "Iba v okenovom re\305\276ime celej obrazovky",
    "Vkladanie \304\215iernych sn\303\255mok - Tmav\303\251 sn\303\255mky",
    "Vkladanie \304\215iernych sn\303\255mok",
+   "Po\304\215as hier",
+   "Zatemni\305\245 nepou\305\276\303\255van\303\251 obrazovky",
    "Oreza\305\245 overscan (vy\305\276aduje re\305\241tart)",
 #ifdef HAVE_ODROIDGO2
 #else
@@ -7649,6 +8003,7 @@ static const struct
    "Re\305\276im na cel\303\272 obrazovku",
    "\305\240\303\255rka na cel\303\272 obrazovku",
    "V\303\275\305\241ka na cel\303\272 obrazovku",
+   "Hern\303\251 obrazovky",
    "Video gama",
    "Priama podpora SPIR-V (odpor\303\272\304\215anie)",
    "Index GPU",
@@ -7788,10 +8143,20 @@ static const struct
    "Rozlo\305\276enie obrazoviek",
    "Vodorovne",
    "Zvislo",
+   "Displej",
+   "Cel\303\241 obrazovka",
    "V\303\275\305\241ka okna",
    "\305\240\303\255rka okna",
+   "X okna",
+   "Y okna",
    "Obrazovka",
    "Obrazovka %u",
+   "Obnovi\305\245 okn\303\241 obrazoviek",
+   "Hern\303\241 obrazovka %u na cel\303\272 obrazovku",
+   "Hern\303\241 obrazovka %u: V\303\275\305\241ka okna",
+   "Hern\303\241 obrazovka %u: \305\240\303\255rka okna",
+   "Hern\303\241 obrazovka %u: X okna",
+   "Hern\303\241 obrazovka %u: Y okna",
    "Upravi\305\245 obrazovky",
    "N\303\241klon",
    "Obnovi\305\245 obrazovku",
@@ -7832,11 +8197,16 @@ static const struct
    "Simulovan\303\251 vstupn\303\251 rozl\303\255\305\241enie",
    "Simulovan\303\241 v\303\275\305\241ka",
    "Simulovan\303\241 \305\241\303\255rka",
+   "Pou\305\276i\305\245 simulovan\303\251 rozl\303\255\305\241enie",
    "Pod-sn\303\255mky shaderov",
    "Hardv\303\251rov\303\275 zdie\304\276an\303\275 kontext",
+   "Preskakova\305\245 duplicitn\303\251 sn\303\255mky",
    "Biline\303\241rne filtrovanie",
    "M\303\244kk\303\275 filter",
+   "Medzera medzi obrazovkami",
+   "Rozdeli\305\245 sn\303\255mku na obrazovky",
    "Ved\304\276a seba",
+   "Hore a dole",
    "Stereo re\305\276im",
    "Anaglyf (\304\215erven\303\241/az\303\272rov\303\241)",
    "Prekladan\303\251",
@@ -7881,9 +8251,15 @@ static const struct
    "Ostros\305\245 \304\215asov\303\251ho upscalera",
    "Vl\303\241knov\303\251 spracovanie videa",
    "\304\214asovanie zobrazenia vo Vl\303\241knovom videu",
+   "\304\214asovanie zobrazenia pod\304\276a udalost\303\255 VBlank",
    "Opakovanie sn\303\255mok vo Vl\303\241knovom videu",
+   "Vl\303\241kna",
    "Zv\303\275\305\241i\305\245 prioritu vl\303\241kna videa",
    "Pou\305\276i\305\245 Metal Argument Buffers (vy\305\276aduje re\305\241tart)",
+#if defined(RARCH_MOBILE)
+   "Sklon kotvy viewportu X (na v\303\275\305\241ku)",
+   "Sklon kotvy viewportu Y (na v\303\275\305\241ku)",
+#endif
    "Sklon kotvy viewportu X",
    "Sklon kotvy viewportu Y",
    "Vlastn\303\275 pomer str\303\241n (v\303\275\305\241ka)",
@@ -7895,6 +8271,7 @@ static const struct
    "Vlastn\303\275 ovl\303\241da\304\215 Vulkan",
    "Syst\303\251m (bezpe\304\215n\303\275 \305\241tart)",
    "Syst\303\251m",
+   "<Pou\305\276i\305\245 syst\303\251mov\303\275 ovl\303\241da\304\215>",
    "\304\214akate\304\276n\303\251 swapchain",
 #if defined (WIIU)
 #ifdef WIIU
@@ -7903,6 +8280,7 @@ static const struct
 #endif
    "Maximalizovan\303\251 okno",
    "Re\305\276im v okne",
+   "Obch\303\241dzanie VRR v okne",
    "Oddelen\303\251 okn\303\241 obrazoviek",
    "Hern\303\251 obrazovky na in\303\275ch displejoch",
    "Maxim\303\241lna v\303\275\305\241ka okna",
@@ -7910,7 +8288,11 @@ static const struct
    "Obe",
    "Pou\305\276i\305\245 vlastn\303\272 ve\304\276kos\305\245 okna",
    "Displej: %s",
+   "Pomer str\303\241n okna",
+   "Prisp\303\264sobi\305\245 okno displeju",
+   "Okraj okna",
    "V\303\275\305\241ka okna",
+   "Hlavn\303\251 okno",
    "Vodorovn\303\275 posun obrazovky",
    "Zvisl\303\275 posun obrazovky",
    "Prieh\304\276adnos\305\245 okna",
@@ -7966,10 +8348,14 @@ static const struct
    "Slne\304\215n\303\275 l\303\272\304\215",
    "Pod morom",
    "Sope\304\215n\303\241 \304\215erven\303\241",
+   "Plastov\303\275 efekt",
+   "\305\275iara stuhy",
    "Shader pipeline",
+   "\304\214astice stuhy",
    "Efekty tie\305\210ov",
    "Vymeni\305\245 ikony",
    "T\303\251ma ikon",
+   "Ikony v titulku",
    "Vertik\303\241lne usporiadanie n\303\241h\304\276adov",
    "\303\201no",
    "YouTube stream key",
@@ -8126,6 +8512,15 @@ static const struct
    "\303\251 nevedia otvori\305\245 viac ako stereo, ostan\303\272 pri sterei.",
    "V\303\275stupn\303\241 vzorkovacia frekvencia zvuku.",
    "Zmena nastaven\303\255 audio v\303\275stupu.",
+   "Obmedz\303\255 rad Vl\303\241knov\303\251ho spracovania zvuku na to, \304\215o dr\305\276\303"
+   "\255 sn\303\255mkovo synchr\303\263nna cesta, pre najni\305\276\305\241iu latenciu: riadenie r"
+   "\303\275chlosti dr\305\276\303\255 v rade polovicu Oneskorenia zvuku namiesto takmer cel\303\251"
+   "ho a sn\303\255mky navy\305\241e. So zapnutou Synchroniz\303\241ciou a zvukom, ktor\303\275 \304"
+   "\215asuje jadro, napr\303\255klad pri vypnutej Vertik\303\241lnej synchroniz\303\241cii, sa jadr"
+   "o zdr\305\276\303\255 tam, kde by ho zdr\305\276al sn\303\255mkovo synchr\303\263nny z\303\241pi"
+   "s, a nie pri plnom rade. S vypnutou Synchroniz\303\241ciou si rad u\305\276 nedr\305\276\303\255"
+   " Oneskorenie zvuku navy\305\241",
+   "e ako rezervu proti oneskoren\303\275m sn\303\255mkam.",
    "Pom\303\241ha odstr\303\241ni\305\245 nedokonalosti v na\304\215asovan\303\255 pri synchroniz"
    "\303\241cii zvuku a videa. Uvedomte si, \305\276e ak je vypnut\303\241, spr\303\241vnu synchroni"
    "z\303\241ciu je takmer nemo\305\276n\303\251 dosiahnu\305\245.",
@@ -8163,6 +8558,14 @@ static const struct
    "ade spracovania dr\305\276\303\255 pred zariaden\303\255m viac zvuku ne\305\276 cesta synchr\303"
    "\263nna so sn\303\255mkami. Ovl\303\241da\304\215e zvuku, ktor\303\251 sa nevedia zobudi\305\245"
    " pod\304\276a zariadenia, ost\303\241vaj\303\272 na ceste synchr\303\263nnej so sn\303\255mkami.",
+   "Zmen\303\255 nastavenia vl\303\241kien zvuku.",
+   "Po\305\276iada opera\304\215n\303\275 syst\303\251m, aby pl\303\241noval zvukov\303\251 vl\303"
+   "\241kno pred zvy\305\241kom frontendu, tak\305\276e n\303\241ro\304\215n\303\241 sn\303\255mka m"
+   "enej pravdepodobne vyhladuje zvukov\303\251 zariadenie. Na syst\303\251moch, ktor\303\251 to pov"
+   "olia, umo\305\276n\303\255 ni\305\276\305\241ie Oneskorenie zvuku; syst\303\251m, ktor\303\275 o"
+   "dmietne, ponech\303\241 predvolen\303\272 prioritu a ni\304\215 in\303\251 sa nezmen\303\255. Pl"
+   "at\303\255 pre zvukov\303\251 vl\303\241kno, na ktorom be\305\276\303\255 Vl\303\241knov\303\251"
+   " spracovanie zvuku a zvukov\303\251 callbacky jadra.",
    "Zachov\303\241 v\303\275\305\241ku t\303\263nu pri spomalen\303\255 a r\303\275chlom pret\303"
    "\241\304\215an\303\255. Podporuje vl\303\241knov\303\251 aj so sn\303\255mkami synchronizovan"
    "\303\251 prehr\303\241vanie vr\303\241tane dohodnut\303\251ho viackan\303\241lov\303\251ho zvuku"
@@ -8229,7 +8632,17 @@ static const struct
    "URL adresa adres\303\241ra aktualiz\303\241tora assetov na libretro buildbot.",
    "Archivovan\303\275 obsah bude do\304\215asne extrahovan\303\275 do tohto adres\303\241ra.",
    "Povoli\305\245 cores pr\303\255stup ku kamere.",
+   "Prep\303\255\305\241e predvolen\303\251 kamerov\303\251 zariadenie, ktor\303\251 pou\305\276\303"
+   "\255va ovl\303\241da\304\215 kamery. Z\303\241vis\303\255 od ovl\303\241da\304\215a; pre predvol"
+   "en\303\251 nechaj pr\303\241zdne.",
    "Ak\303\275 ovl\303\241da\304\215 kamery pou\305\276i\305\245. (Vy\305\276aduje re\305\241tart)",
+   "K\303\275m be\305\276\303\255 obsah, zobrazuje \305\276iv\303\275 obraz z kamery v rohu obrazovk"
+   "y. Vlastn\303\272 kameru jadra zobraz\303\255 tak, ako ju jadro pou\305\276\303\255va.",
+   "Roh obrazovky, v ktorom sa zobrazuje obraz z kamery.",
+   "V\303\275\305\241ka obrazu z kamery ako podiel v\303\275\305\241ky obrazovky.",
+   "K\303\275m je t\303\241to polo\305\276ka vybran\303\241, zobrazuje \305\276iv\303\275 obraz z ka"
+   "mery. Kameru be\305\276iaceho jadra zobraz\303\255 tak, ako ju jadro pou\305\276\303\255va.",
+   "Zmen\303\255 nastavenia kamery a skontroluje obraz z kamery.",
    "Bitov\303\241 maska adresy, ke\304\217 je ve\304\276kos\305\245 pam\303\244\305\245ov\303\251ho "
    "vyh\304\276ad\303\241vania < 8 bitov.",
    "Prida\305\245 cheat na koniec zoznamu.",
@@ -8258,6 +8671,9 @@ static const struct
    "Stla\304\215en\303\255m v\304\276avo alebo vpravo zmen\303\255te hodnotu.",
    "Skenova\305\245 pam\303\244\305\245 na vytvorenie nov\303\275ch cheatov.",
    "Stla\304\215en\303\255m v\304\276avo alebo vpravo zmen\303\255te ve\304\276kos\305\245 bitov.",
+   "Tvoje vlastn\303\251 a upraven\303\251 s\303\272bory cheatov. Cheaty pre konkr\303\251tnu hru sa"
+   " h\304\276adaj\303\272 najprv tu a nov\303\251 sa ukladaj\303\272 sem. Ak chce\305\241 jeden pri"
+   "e\304\215inok, nastav ho na prie\304\215inok S\303\272bory cheatov.",
    "Nastav\303\255 roh/okraj obrazovky, z ktor\303\251ho sa bud\303\272 objavova\305\245 ozn\303\241"
    "menia achievementov.",
    "Nastavte, \304\215i sa maj\303\272 ozn\303\241menia achievementov zarovn\303\241va\305\245 s in"
@@ -8414,6 +8830,9 @@ static const struct
    "Vyma\305\276e zvolen\303\251 jadro z disku.",
    "Odstr\303\241ni sa s\303\272bor zo zoznamu archivovan\303\275ch z\303\241loh.",
    "Zobrazi\305\245 n\303\241zov aktu\303\241lneho jadra v ponuke.",
+   "Pri spusten\303\255 jadra, ktor\303\251mu ch\303\275ba potrebn\303\275 firmv\303\251r, zobraz"
+   "\303\255 dial\303\263g. Ak info s\303\272bor jadra uv\303\241dza URL, pon\303\272kne stiahnutie "
+   "firmv\303\251ru.",
    "Zobrazi\305\245 inform\303\241cie t\303\275kaj\303\272ce sa aplik\303\241cie/jadra.",
    "Udr\305\276iava\305\245 trval\303\272 lok\303\241lnu cache inform\303\241ci\303\255 o nain\305"
    "\241talovan\303\275ch cores. V\303\275razne zni\305\276uje \304\215asy na\304\215\303\255tania n"
@@ -8452,8 +8871,17 @@ static const struct
    "Zabr\303\241ni\305\245 zobrazeniu tohto jadra na karte/ponuke 'Jadr\303\241 bez obsahu'. Plat"
    "\303\255 iba v pr\303\255pade, \305\276e je re\305\276im zobrazenia nastaven\303\275 na 'Vlastn"
    "\303\275'.",
+   "Varuje pred spusten\303\255m jadra, ktor\303\251 libretro nepodp\303\255salo alebo ktor\303\251 "
+   "sa odvtedy zmenilo.",
    "Navrhne dostupn\303\251 cores aj ke\304\217 je core manu\303\241lne na\304\215\303\255tan\303"
    "\275.",
+   "RetroArch toto jadro skontroluje pri \304\217al\305\241om na\304\215\303\255tan\303\255.",
+   "Na\304\215\303\255ta sa bez Bezpe\304\215nostn\303\251ho varovania, preto\305\276e ho podp\303"
+   "\255salo libretro.",
+   "Na\304\215\303\255ta sa bez Bezpe\304\215nostn\303\251ho varovania: zvolil si pre\305\210 V\305"
+   "\276dy d\303\264verova\305\245 alebo Nain\305\241talova\305\245 a d\303\264verova\305\245, alebo"
+   " bolo nain\305\241talovan\303\251, ke\304\217 sa za\304\215ali kontrolova\305\245 podpisy. Zvo"
+   "\304\276, ak mu u\305\276 nechce\305\241 d\303\264verova\305\245.",
    "Automaticky vytvori\305\245 z\303\241lohu nain\305\241talovan\303\275ch cores pri online aktuali"
    "z\303\241cii. Umo\305\276\305\210uje jednoduch\303\275 n\303\241vrat k funguj\303\272cemu core, "
    "ak aktualiz\303\241cia sp\303\264sob\303\255 regresiu.",
@@ -8528,6 +8956,10 @@ static const struct
    "Zobrazi\305\245 inform\303\241cie vlo\305\276en\303\251ho CD/DVD disku.",
    "Vyber nov\303\275 disk zo s\303\272borov\303\251ho syst\303\251mu a pridaj ho do zoznamu indexov"
    ".",
+   "Vyberie disk z dostupn\303\275ch obrazov. S otvorenou mechanikou ho po v\303\275bere vlo\305\276"
+   ". Ak je Automaticky vlo\305\276i\305\245 vybran\303\275 disk vypnut\303\251, najprv disk vysu"
+   "\305\210.",
+   "Pokra\304\215uj v obsahu, aby sa dokon\304\215ila automatick\303\241 v\303\275mena disku.",
    "Spr\303\241va obrazov diskov.",
    "Otvori\305\245 virtu\303\241lny z\303\241sobn\303\255k disku.",
    "Zatvori\305\245 virtu\303\241lny z\303\241sobn\303\255k disku.",
@@ -8730,6 +9162,7 @@ static const struct
    "\303\241da\304\215e vyn\303\272tia in\303\275 vstupn\303\275 ovl\303\241da\304\215. (Vy\305\276a"
    "duje re\305\241tart)",
    "Zmen\303\255 nastavenia haptickej sp\303\244tnej v\303\244zby a vibr\303\241ci\303\255.",
+   "Rozlo\305\276enie, laserov\303\251 ukazovadlo a nastavenia dotyku pre kontrolery headsetu.",
    "Zmen\303\255 nastavenia a priradenia hor\303\272cich kl\303\241ves, ako napr\303\255klad prepnut"
    "ie menu po\304\215as hrania.",
    "Prida\305\245 oneskorenie v sn\303\255mkach pred zablokovan\303\255m norm\303\241lneho vstupu po"
@@ -8775,6 +9208,9 @@ static const struct
    "Zachyt\303\255 obraz aktu\303\241lneho obsahu na preklad a/alebo nahlas pre\304\215\303\255tanie"
    " textu na obrazovke. 'Slu\305\276ba AI' mus\303\255 by\305\245 povolen\303\241 a nakonfigurovan"
    "\303\241.",
+   "Zatemn\303\255 alebo zobraz\303\255 vstavan\303\251 obrazovky, ktor\303\251 RetroArch nepou\305"
+   "\276\303\255va, len pre be\305\276iacu hru. Nastavenie Zatemni\305\245 nepou\305\276\303\255van"
+   "\303\251 obrazovky ostane, ako je.",
    "Zn\303\255\305\276i aktu\303\241lne vybran\303\275 index cheatu.",
    "Zv\303\275\305\241i aktu\303\241lne vybran\303\275 index cheatu.",
    "Zapne/vypne aktu\303\241lne vybran\303\275 cheat.",
@@ -8960,7 +9396,12 @@ static const struct
    "upy na prekryt\303\255' nastaven\303\251 na 'Fyzick\303\251 (hern\303\275 ovl\303\241da\305\245)"
    "'.",
    "Zobrazi\305\245 kurzor my\305\241i pri pou\305\276it\303\255 overlay na obrazovke.",
+   "Kresl\303\255 overlay na vlastn\303\272 dotykov\303\272 obrazovku zariadenia, napr\303\255klad s"
+   "podn\303\272 obrazovku 3DS, kde preber\303\241 dotyky tejto obrazovky, namiesto cez hru.",
+   "Stla\304\215 tla\304\215idlo na kontroleri, aby sa na\305\241iel.",
    "Nad Maximum u\305\276\303\255vate\304\276ov: hr\303\241 ako Auto (hr\303\241\304\215 %u)",
+   "Vyber pripojen\303\275 kontroler, ktor\303\275 bude hra\305\245 ako hr\303\241\304\215 %u. Presu"
+   "nie sa sem od hr\303\241\304\215a, za ktor\303\251ho hr\303\241 teraz.",
    "Nepripojen\303\275",
    "Nehr\303\241: viac kontrolerov ako Maximum u\305\276\303\255vate\304\276ov",
    "Hr\303\241\304\215 %u",
@@ -8971,6 +9412,8 @@ static const struct
    "Ovplyv\305\210uje, ako sa v RetroArchu vykon\303\241va polling vstupu. Nastavenie na 'Skor\303"
    "\251' alebo 'Neskor\303\251' m\303\264\305\276e vies\305\245 k ni\305\276\305\241ej latencii, v "
    "z\303\241vislosti od va\305\241ej konfigur\303\241cie.",
+   "Prid\303\241 tomuto hr\303\241\304\215ovi kontroler alebo ur\304\215\303\255, za ktor\303\251ho "
+   "hr\303\241\304\215a hr\303\241 ka\305\276d\303\275 z jeho kontrolerov.",
    "Kombin\303\241cia tla\304\215idiel kontroleru na ukon\304\215enie RetroArchu.",
    "Vstupn\303\251 remapy s\303\272 ulo\305\276en\303\251 v tomto adres\303\241ri.",
    "Prep\303\255\305\241e zmeny pomocou upraven\303\275ch volieb pre aktu\303\241lne jadro.",
@@ -9240,6 +9683,11 @@ static const struct
    "\303\255mkach.",
    "Vr\303\241ti\305\245 sa do hlavn\303\251ho menu z kariet/bo\304\215n\303\251ho panelu pri stla"
    "\304\215en\303\255 Sp\303\244\305\245.",
+   "V\303\275ber in\303\251ho disku pri zatvorenej mechanike ju vysunie a nov\303\275 disk automatic"
+   "ky vlo\305\276\303\255. Ke\304\217 je vypnut\303\251, pred v\303\275berom disku ho vysu\305\210."
+   " Disk vybran\303\275 pri otvorenej mechanike sa vklad\303\241 ru\304\215ne.",
+   "Rozma\305\276e ponuku za oknami spr\303\241v a kl\303\241vesnicou na obrazovke, ak to ovl\303"
+   "\241da\304\215 videa dok\303\241\305\276e.",
 #ifdef _3DS
    "Zmeni\305\245 nastavenia vzh\304\276adu spodnej obrazovky.",
 #endif
@@ -9338,8 +9786,12 @@ static const struct
    "Po\304\215iato\304\215n\303\251 oneskorenie v milisekund\303\241ch pri dr\305\276an\303\255 smer"
    "u rolovania.",
    "Maxim\303\241lna r\303\275chlos\305\245 kurzora pri dr\305\276an\303\255 smeru rolovania.",
+   "Povol\303\255 v\304\276avo+vpravo na r\303\275chle rolovanie pri polo\305\276k\303\241ch, ktor"
+   "\303\251 nie s\303\272 nastavenia.",
    "Zmeni\305\245 nastavenia vzh\304\276adu obrazovky menu.",
    "Zobrazi\305\245 vo\304\276bu 'Konfigura\304\215n\303\275 s\303\272bor' v hlavnej ponuke.",
+   "Pred ukon\304\215en\303\255m, resetom alebo zatvoren\303\255m obsahu sa op\303\275ta na potvrden"
+   "ie.",
 #ifdef HAVE_MIST
    "Zobrazi\305\245 mo\305\276nos\305\245 'Spravova\305\245 cores' v hlavnom menu.",
 #endif
@@ -9360,7 +9812,9 @@ static const struct
    "Zobrazi\305\245 vo\304\276bu 'Na\304\215\303\255ta\305\245 jadro' v hlavnej ponuke.",
    "Zobrazi\305\245 vo\304\276bu 'Na\304\215\303\255ta\305\245 disk' v hlavnej ponuke.",
    "Zobrazi\305\245 vo\304\276bu 'Online aktualiz\303\241cie' v hlavnej ponuke.",
+   "Zobraz\303\255 vo\304\276bu 'Ukon\304\215i\305\245' v Hlavnom menu.",
    "Zobrazi\305\245 vo\304\276bu 'Re\305\241tart'.",
+   "Zobraz\303\255 vo\304\276bu 'Re\305\241tartova\305\245' v Hlavnom menu.",
    "Zobrazi\305\245 vo\304\276bu 'Vypn\303\272t'.",
    "Zobrazi\305\245 dodato\304\215n\303\251 inform\303\241cie pre polo\305\276ky menu.",
    "Zobraz\303\255 pod-popis len pre pr\303\241ve zv\303\275raznen\303\272 polo\305\276ku menu.",
@@ -9627,6 +10081,10 @@ static const struct
    "Zobrazi\305\245 spr\303\241vu na obrazovke pri aplikovan\303\255 cheat k\303\263dov.",
    "Zobrazi\305\245 spr\303\241vu na obrazovke pri na\304\215\303\255tan\303\255 s\303\272borov over"
    "ride konfigur\303\241cie.",
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+   "Zobrazuje pripomienku, \305\276e t\303\241to zostava d\303\264veruje testovaciemu podpisov\303"
+   "\251mu k\304\276\303\272\304\215u.",
+#endif
    "Zobrazi\305\245 spr\303\241vu na obrazovke pri vkladan\303\255 a vys\303\272van\303\255 diskov.",
    "Zobrazi\305\245 indik\303\241tor na obrazovke, ke\304\217 je akt\303\255vny r\303\275chly posun "
    "vpred, spomalen\303\275 pohyb alebo pret\303\241\304\215anie.",
@@ -9812,6 +10270,10 @@ static const struct
    "Vyberte, ak\303\275 typ z\303\241znamu logu \304\215asu behu sa m\303\241 zobrazi\305\245 v pod-"
    "popisoch zoznamu skladieb. Zodpovedaj\303\272ci log \304\215asu behu mus\303\255 by\305\245 povo"
    "len\303\275 cez menu mo\305\276nost\303\255 'Ukladanie'.",
+   "Ak vlastn\303\275 regi\303\263n hry nem\303\241 miniat\303\272ru, zobraz\303\255 miniat\303\272r"
+   "u in\303\251ho regi\303\263nu. Ke\304\217 je vypnut\303\251, hra zobrazuje len miniat\303\272ry "
+   "svojho regi\303\263nu, World alebo bez ozna\304\215enia (eur\303\263pska krajina pou\305\276\303"
+   "\255va aj Europe).",
    "Pri zapnut\303\255 sa n\303\241h\304\276ady bud\303\272 vyh\304\276ad\303\241va\305\245 pod\304"
    "\276a n\303\241zvu s\303\272boru polo\305\276ky, namiesto jej popisku.",
    "Zapisova\305\245 zoznamy skladieb v zastaralom textovom form\303\241te. Pri vypnut\303\255 sa zo"
@@ -9824,6 +10286,16 @@ static const struct
    " v hran\303\255 ako jitter, ak sa prekro\304\215\303\255 po\304\215et vn\303\272torn\303\275ch l"
    "ag sn\303\255mok hry.",
    "Zmeni\305\245 nastavenia s\303\272kromia.",
+   "N\303\241zov zobrazen\303\275 ostatn\303\275m zariadeniam s RetroArchom. Ak ostane pr\303\241zdn"
+   "y, pou\305\276ije sa n\303\241zov tohto po\304\215\303\255ta\304\215a.",
+   "Vyh\304\276ad\303\241 prij\303\255ma\304\215e RetroArch v okol\303\255 a povol\303\255 \305\276i"
+   "adosti o stream v tejto sieti. Prich\303\241dzaj\303\272ce streamy vy\305\276aduj\303\272 tvoje "
+   "schv\303\241lenie.",
+   "Zahrnie ponuky, upozornenia a vstavan\303\275 prehr\303\241va\304\215 so zmie\305\241an\303\275m"
+   " zvukom frontendu. Vypnut\303\251 pou\305\276ije viewport obsahu a zvuk jadra. Prejav\303\255 sa"
+   " pri \304\217al\305\241om streame PyroWave.",
+   "Volite\304\276n\303\251 prep\303\255sanie pre v\303\275voj. Ak ostane pr\303\241zdne, pou\305"
+   "\276ij\303\272 sa shadery zabudovan\303\251 v RetroArchu.",
    "Najv\303\244\304\215\305\241\303\255 po\304\215et polo\305\276iek, ktor\303\251 zobrazenie V\305"
    "\241etky hracie zoznamy uk\303\241\305\276e v re\305\276ime mrie\305\276ky. 0 zobraz\303\255 v"
    "\305\241etky polo\305\276ky.",
@@ -10108,6 +10580,7 @@ static const struct
    "Zobraz\303\255 nastavenia 'Slu\305\276ba AI'.",
    "Zobraz\303\255 nastavenia 'Zvuk'.",
    "Zobraz\303\255 nastavenia \342\200\236Bluetooth\342\200\234.",
+   "Zobraz\303\255 nastavenia 'Kamera'.",
    "Zobrazi\305\245 nastavenia 'Nastavenie'.",
    "Zobrazi\305\245 nastavenia 'Jadro'.",
    "Zobrazi\305\245 nastavenia 'Adres\303\241r'.",
@@ -10280,10 +10753,16 @@ static const struct
    "\305\276ke zoznamu. Zvy\304\215ajne sl\303\272\305\276i ako ikona obsahu.",
    "Typ n\303\241h\304\276adu, ktor\303\275 sa zobraz\303\255 v pravom hornom rohu zoznamov. M\303"
    "\264\305\276e sa cyklova\305\245 pomocou prav\303\251ho anal\303\263gu hore/v\304\276avo.",
+   "Zobrazuje \304\215as v 12-hodinovom form\303\241te s AM/PM namiesto 24-hodinov\303\251ho, k\303"
+   "\275m je 'Form\303\241t d\303\241tumu a \304\215asu' nastaven\303\275 na Automaticky.",
    "Ur\304\215i\305\245 znak, ktor\303\275 sa m\303\241 pou\305\276i\305\245 ako odde\304\276ova\304"
    "\215 medzi komponentami rok/mesiac/de\305\210 pri zobrazen\303\255 aktu\303\241lneho d\303\241tu"
    "mu v menu.",
    "Zobrazi\305\245 aktu\303\241lny d\303\241tum a/alebo \304\215as v menu.",
+   "Automaticky zobraz\303\255 mesiac, de\305\210 a \304\215as v porad\303\255 pou\305\276\303\255va"
+   "nom v tvojom \304\215asovom p\303\241sme, v 12-hodinovom alebo 24-hodinovom form\303\241te pod"
+   "\304\276a vo\304\276by. Ru\304\215ne pou\305\276ije zvolen\303\275 '\305\240t\303\275l d\303\241"
+   "tumu a \304\215asu'.",
    "Zmeni\305\245 \305\241t\303\275l, ak\303\275m je aktu\303\241lny d\303\241tum a/alebo \304\215as"
    " zobrazen\303\275 v menu.",
 #ifdef HAVE_LAKKA
@@ -10368,6 +10847,10 @@ static const struct
    "obi\305\245 pretrv\303\241vanie obrazu. Pou\305\276\303\255vate na vlastn\303\251 riziko // Vkla"
    "d\303\241 \304\215iernu sn\303\255mku (sn\303\255mky) medzi sn\303\255mky. M\303\264\305\276e v"
    "\303\275razne redukova\305\245 motion blur emul\303\241ciou skenovania CRT, ale za cenu jasu.",
+   "Prekryje vstavan\303\251 obrazovky, ktor\303\251 RetroArch nepou\305\276\303\255va, \304\215iern"
+   "ou. Obrazovka sa nevypne, tak\305\276e \305\241etr\303\255 energiu len na OLED paneloch. Extern"
+   "\303\251 displeje ostan\303\272 nedotknut\303\251 a hlavn\303\272 obrazovku Androidu prekry\305"
+   "\245 nemo\305\276no. Vy\305\276aduje Android 12 alebo nov\305\241\303\255.",
    "Odre\305\276e nieko\304\276ko pixelov okolo okrajov obrazu, ktor\303\251 v\303\275voj\303\241ri "
    "zvy\304\215ajne nech\303\241vaj\303\272 pr\303\241zdne a ktor\303\251 niekedy obsahuj\303\272 aj"
    " odpadov\303\251 pixely.",
@@ -10406,6 +10889,11 @@ static const struct
    "calers/dlss' v prie\304\215inku RetroArch.",
    "Model s\303\241m n\303\241jde poko\305\276ku a spracuje ju oddelene od zvy\305\241ku sn\303\255m"
    "ky.",
+   "Spust\303\255 nad upscalovanou sn\303\255mkou model neur\303\241lneho vykres\304\276ovania DLSS "
+   "5. Prepracuje osvetlenie a materi\303\241ly pomocou h\304\272bky a pohybu, ktor\303\251 jadro ex"
+   "portuje, a stoj\303\255 nieko\304\276ko milisek\303\272nd na sn\303\255mku. Prv\303\251 zapnutie"
+   " priprav\303\255 model na pozad\303\255; \304\217al\305\241ie prepnutia ho pou\305\276ij\303\272"
+   " znova.",
    "Celkov\303\241 sila modelu v percent\303\241ch.",
    "Ako silno model sprac\303\272va jemn\303\251 detaily a \305\241trukt\303\272ru povrchov, v perce"
    "nt\303\241ch.",
@@ -10495,6 +10983,8 @@ static const struct
    "kna. Pr\303\241zdne pou\305\276ije rozl\303\255\305\241enie pracovnej plochy.",
    "Nastavi\305\245 vlastn\303\272 v\303\275\305\241ku pre celoobrazovkov\303\275 re\305\276im bez o"
    "kna. Pr\303\241zdne pou\305\276ije rozl\303\255\305\241enie pracovnej plochy.",
+   "Usporiada obrazovky jadier, ktor\303\251 ich maj\303\272 viac, a ur\304\215\303\255, kde sa ka"
+   "\305\276d\303\241 zobraz\303\255.",
    "Odovzd\303\241va\305\245 shadery grafick\303\251mu ovl\303\241da\304\215u ako SPIR-V namiesto ic"
    "h predch\303\241dzaj\303\272cej kr\303\255\305\276ovej kompil\303\241cie do GLSL, \304\215o m"
    "\303\264\305\276e skr\303\241ti\305\245 \304\215as na\304\215\303\255tavania predvolieb shaderov"
@@ -10529,6 +11019,12 @@ static const struct
    "nastavte na 80 a jas displeja na maximum. Alternat\303\255vne nastavte na max nity v\303\241\305"
    "\241ho displeja a zn\303\255\305\276te jas displeja, k\303\275m nebude obraz vyzera\305\245 spr"
    "\303\241vne.",
+   "Zapne HDR scanlines. Scanlines s\303\272 hlavn\303\275m d\303\264vodom na pou\305\276\303\255van"
+   "ie HDR v RetroArchu, preto\305\276e presn\303\241 implement\303\241cia scanlines vypne v\303\244"
+   "\304\215\305\241inu obrazovky a HDR \304\215as\305\245 straten\303\251ho jasu vr\303\241ti. Ak p"
+   "otrebuje\305\241 nad scanlines v\303\244\304\215\305\241iu kontrolu, pou\305\276i vlastn\303\251"
+   " shadery, ktor\303\251 RetroArch poskytuje. Nekreslia sa pri hr\303\241ch, ktor\303\275ch obrazo"
+   "vky sa kreslia ako poh\304\276ady.",
    "Ozn\303\241mi kompozitoru Wayland rozsah jasu, ktor\303\275 sn\303\255mka nesie, aby mapoval obs"
    "ah HDR pod\304\276a toho, \304\215o v sn\303\255mke je, a nie pod\304\276a predpokladu. Vypnut"
    "\303\251 popisuje sn\303\255mku ako Windows-scRGB ako doteraz. Prejav\303\255 sa po re\305\241ta"
@@ -10541,6 +11037,7 @@ static const struct
    "\305\240pi\304\215kov\303\251ho jasu, ak ho displej hl\303\241si: to sa oznamuje jadr\303\241m a"
    " to nes\303\272 metad\303\241ta HDR posielan\303\251 do displeja. Vypnut\303\251 pou\305\276ije "
    "\305\240pi\304\215kov\303\275 jas tak, ako je nastaven\303\275.",
+   "Zobraz\303\255 obsah v headsete OpenXR a umiestni jeho obrazovky a ponuku.",
    "Dek\303\263duje n\303\241h\304\276ady videa na GPU, kde to ovl\303\241da\304\215 videa vie (H.26"
    "4 s Vulkanom), a nech\303\241va CPU vo\304\276n\303\251; 'Vypnut\303\251' ich dek\303\263duje na"
    " CPU. Plat\303\255 pre n\303\241h\304\276ady otvoren\303\251 odteraz.",
@@ -10582,6 +11079,10 @@ static const struct
    "aj.",
    "Vybra\305\245 obrazovku, ktor\303\241 sa pou\305\276ije.",
    "Kde sa zobrazuj\303\272 upozornenia, ke\304\217 je menu na inom displeji ako hra.",
+   "Ako sa zobrazuj\303\272 kontrolery headsetu. Spojen\303\251 z oboch urob\303\255 jeden gamepad. "
+   "Oddelen\303\251 urob\303\255 z ka\305\276dej ruky samostatn\303\275 gamepad. Ka\305\276d\303\275"
+   " hr\303\241 ako hr\303\241\304\215, ktor\303\275 je pre\305\210 nastaven\303\275 v Kontroleroch,"
+   " inak ako hr\303\241\304\215 1.",
    "Ako \304\217aleko pred vami headset zobrazuje obrazovky.",
    "Ponech\303\241 t\303\272to medzeru medzi obrazovkami, ktor\303\251 sa stret\303\241vaj\303\272 h"
    "ranou k hrane, ved\304\276a seba, v rohu alebo na p\303\241nte pod uhlom. Do 1 cm obrazovka na "
@@ -10703,8 +11204,24 @@ static const struct
    "luje z\303\241kladn\303\275 roluj\303\272ci skenovac\303\255 riadok cez viacero pod-sn\303\255mo"
    "k rozdelen\303\255m obrazovky vertik\303\241lne a vykres\304\276ovan\303\255m ka\305\276dej \304"
    "\215asti obrazovky pod\304\276a po\304\215tu pod-sn\303\255mok.",
+   "Displej, na ktorom sa t\303\241to hern\303\241 obrazovka zobraz\303\255. Auto vyberie jeden; Oba"
+   " ju zobrazia na inom displeji a z\303\241rove\305\210 na vlastnom displeji RetroArchu; Vypnut"
+   "\303\251 ju vynech\303\241.",
+   "Kde sa t\303\241to hern\303\241 obrazovka zobraz\303\255: v hlavnom okne, vo vlastnom okne na mo"
+   "nitore, oboje, alebo nikde. Auto ponech\303\241 Hern\303\272 obrazovku 1 v hlavnom okne a ostatn"
+   "\303\275m d\303\241 okno na inom monitore.",
    "Ako usporiada\305\245 obrazovky syst\303\251mov s viacer\303\275mi obrazovkami.",
    "Vyberte pl\303\241vaj\303\272cu obrazovku, ktor\303\272 chcete upravi\305\245.",
+   "Kde sa t\303\241to hern\303\241 obrazovka zobrazuje a ve\304\276kos\305\245 a poloha jej okna.",
+   "Pri pokra\304\215ovan\303\255 hry znova otvor\303\255 okn\303\241 obrazoviek zatvoren\303\251 z "
+   "ich titulkov\303\251ho pruhu, v ulo\305\276enej ve\304\276kosti a polohe.",
+   "Okno tejto hernej obrazovky vypln\303\255 monitor.",
+   "V\303\275\305\241ka okna tejto hernej obrazovky. Auto ju nastav\303\255 automaticky.",
+   "\305\240\303\255rka okna tejto hernej obrazovky. Auto ju nastav\303\255 automaticky.",
+   "Kde za\304\215\303\255na okno tejto hernej obrazovky od \304\276av\303\251ho okraja plochy, v pi"
+   "xeloch.",
+   "Kde za\304\215\303\255na okno tejto hernej obrazovky od horn\303\251ho okraja plochy, v pixeloch"
+   ".",
    "Zatvor\303\255 menu a umo\305\276n\303\255 pres\303\272va\305\245 obrazovky a menu headsetu ovl"
    "\303\241da\304\215mi: \303\272chop chyt\303\241, sp\303\272\305\241\305\245 nakl\303\241\305\210"
    "a, p\303\241\304\215ka men\303\255 vzdialenos\305\245 a ve\304\276kos\305\245, p\303\241\304\215"
@@ -10790,6 +11307,8 @@ static const struct
    "\241enie spr\303\241vali na ve\304\276k\303\275ch obrazoch rovnako ako na mal\303\275ch.",
    "V\303\275\305\241ka obrazu, ktor\303\272 dostane prv\303\275 pass shadera.",
    "\305\240\303\255rka obrazu, ktor\303\272 dostane prv\303\275 pass shadera.",
+   "Pre SourceSize tohto prechodu pou\305\276ije nastaven\303\251 simulovan\303\251 vstupn\303\251 r"
+   "ozl\303\255\305\241enie.",
    "VAROVANIE: R\303\275chle blikanie m\303\264\305\276e na niektor\303\275ch displejoch sp\303\264s"
    "obi\305\245 pretrv\303\241vanie obrazu. Pou\305\276\303\255vate na vlastn\303\251 riziko // Simu"
    "luje z\303\241kladn\303\275 roluj\303\272ci skenovac\303\255 riadok cez viacero pod-sn\303\255mo"
@@ -10798,15 +11317,39 @@ static const struct
    "Da\305\245 hardv\303\251rovo renderovan\303\275m cores ich vlastn\303\275 s\303\272kromn\303\275"
    " kontext. Predch\303\241dza nutnosti predpoklada\305\245 zmeny stavu hardv\303\251ru medzi sn"
    "\303\255mkami.",
+   "Nezobraz\303\255 sn\303\255mku, ktor\303\272 jadro ozna\304\215\303\255 ako opakovanie predch"
+   "\303\241dzaj\303\272cej, tak\305\276e displej dostane vlastn\303\272 sn\303\255mkov\303\272 frek"
+   "venciu obsahu: obsah s 30 fps pr\303\255de s 30 Hz. Pre n\303\241stroje na generovanie a interpo"
+   "l\303\241ciu sn\303\255mok, ktor\303\251 pracuj\303\272 so zobrazen\303\275mi sn\303\255mkami. K"
+   "\303\275m sa opakovania preskakuj\303\272, obsah \304\215asuje synchroniz\303\241cia zvuku, Sync"
+   "hroniz\303\241cia scanline alebo \304\215asova\304\215 frontendu namiesto VSync. Vy\305\276aduje"
+   " Duplikovanie sn\303\255mok v jadre. Neuplatn\303\255 sa pri otvorenej ponuke, zr\303\275chlen"
+   "\303\255, Vkladan\303\255",
+   " \304\215iernych sn\303\255mok, podsn\303\255mkach shadera ani pri Opakovan\303\255 sn\303\255mo"
+   "k vo Vl\303\241knovom videu.",
    "Prid\303\241 \304\276ahk\303\251 rozmazanie obrazu pre zjemnenie tvrd\303\275ch okrajov pixelov."
    " T\303\241to mo\305\276nos\305\245 m\303\241 ve\304\276mi mal\303\275 vplyv na v\303\275kon. Pri"
    " pou\305\276it\303\255 shaderov by mala by\305\245 vypnut\303\241.",
+   "Pixely obrazu medzi dvoma obrazovkami, ktor\303\251 nezobrazuje ani jedna, pre jadro, ktor\303"
+   "\251 medzi nimi nech\303\241 medzeru.",
+   "Hru, ktorej jadro neud\303\241va rozlo\305\276enie obrazoviek, zobraz\303\255 ako dve obrazovky "
+   "vystrihnut\303\251 z jej obrazu hore a dole alebo v\304\276avo a vpravo, pre jadr\303\241, ktor"
+   "\303\251 kreslia dve obrazovky do jedn\303\251ho obrazu. Jadro, ktor\303\251 ud\303\241va vlastn"
+   "\303\251 rozlo\305\276enie, si ho ponech\303\241.",
    "Ako zobrazi\305\245 obe o\304\215i stereo 3D obsahu. 2D zobraz\303\255 len \304\276av\303\251 ok"
    "o. Ved\304\276a seba (pln\303\251) sa hod\303\255 pre aplik\303\241cie na prehliadanie v headset"
    "e a pozeranie kr\303\255\305\276om; Ved\304\276a seba (polovi\304\215n\303\251) a Nad sebou sa h"
    "odia pre 3D telev\303\255zory.",
+   "Zmen\303\255, ako sa zobrazuje stereo 3D z jadier, ktor\303\251 ho podporuj\303\272.",
    "Vymeni\305\245 obraz \304\276av\303\251ho a prav\303\251ho oka. Pou\305\276ite pri pozeran\303"
    "\255 kr\303\255\305\276om alebo ke\304\217 displej zobrazuje o\304\215i alebo riadky naopak.",
+   "Bitov\303\241 h\304\272bka v\303\275sledn\303\251ho v\303\275stupn\303\251ho povrchu pri vypnuto"
+   "m HDR. 10-bit odstr\303\241ni pruhovanie sp\303\264soben\303\251 shadermi, ktor\303\251 obraz si"
+   "lno stmavuj\303\272, napr\303\255klad profily l\303\272\304\215a CRT a masky apert\303\272rnej m"
+   "rie\305\276ky. Ak ho displej alebo kompozitor nepon\303\272ka, pou\305\276ije sa 8-bit. Ignoruje"
+   " sa, k\303\275m je zapnut\303\251 HDR, ktor\303\251 si vol\303\255 vlastn\303\275 form\303\241t."
+   " Obrazovky na in\303\275ch displejoch, ktor\303\251 nevedia zobrazi\305\245 HDR, ho pou\305\276"
+   "\303\255vaj\303\272 aj tak.",
    "Pou\305\276i\305\245 vlastn\303\275 interval v\303\275meny pre VSync. Efekt\303\255vne zn\303"
    "\255\305\276i obnovovaciu frekvenciu monitora o zadan\303\275 faktor. 'Auto' nastav\303\255 fakt"
    "or na z\303\241klade sn\303\255mkovej frekvencie hl\303\241senej core, \304\215o poskytuje lep"
@@ -10858,12 +11401,22 @@ static const struct
    "\303\241da\304\215om, ka\305\276d\303\272 sn\303\255mku uvo\304\276\305\210uje ovl\303\241da\304"
    "\215 a zdr\305\276anie ju len dr\305\276\303\255 na obnovovacej frekvencii displeja. Vypnu",
    "t\303\251: \304\215asuje \304\215asova\304\215, ako doteraz.",
+   "Pri \304\214asovan\303\255 zobrazenia vo Vl\303\241knovom videu, vypnutom V-Sync a celej obrazov"
+   "ke uvo\304\276n\303\255 ka\305\276d\303\272 sn\303\255mku jadra na vlastnej udalosti vblank disp"
+   "leja namiesto \304\215asova\304\215a. Plat\303\255 tam, kde m\303\241 zobrazovac\303\255 server "
+   "tieto udalosti (Windows, KMS, X11, Wayland) a zobrazenie ovl\303\241da\304\215a videa trh\303"
+   "\241 obraz namiesto \304\215akania (Direct3D 11/12, Vulkan; OpenGL cez DXGI, na KMS alebo mimo k"
+   "ompozitora); inde \304\215asuje \304\215asova\304\215, rovnako ako v\305\241ade, kde udalosti pr"
+   "estan\303\272 chodi\305\245 alebo nemaj\303\272 pevn\303\272 frekvenciu. \304\214ia",
+   "ra trhania potom ost\303\241va v jednej v\303\275\305\241ke. Vypnut\303\251: \304\215asova\304"
+   "\215 ako doteraz.",
    "Pri Vl\303\241knovom videu zobrazuje posledn\303\272 sn\303\255mku \304\217alej v obnovovacej fr"
    "ekvencii displeja, ke\304\217 jadro zaost\303\241va, namiesto ponechania predch\303\241dzaj\303"
    "\272ceho zobrazenia na obrazovke. Udr\305\276\303\255 Vkladanie \304\215iernych sn\303\255mok a "
    "efekty shaderov viazan\303\251 na obnovovaciu frekvenciu stabiln\303\251 aj pri zasek\303\241van"
    "\303\255 jadra. Plat\303\255 tam, kde video ovl\303\241da\304\215 vie zopakova\305\245 sn\303"
    "\255mku; nepou\305\276ije sa pri podsn\303\255mkach shaderov.",
+   "Zmen\303\255 nastavenia vl\303\241kien videa.",
    "Po\305\276iada\305\245 opera\304\215n\303\275 syst\303\251m, aby pl\303\241noval vl\303\241kno V"
    "l\303\241knov\303\251ho videa pred be\305\276n\303\275mi vl\303\241knami, bez pl\303\241novania "
    "v re\303\241lnom \304\215ase: trieda Games vo Windows, kvalita slu\305\276by user-interactive v "
@@ -10874,9 +11427,13 @@ static const struct
    " pokazi\305\245 niektor\303\251 shadery, hlavne na starom hardv\303\251ri alebo OS verzi\303\241"
    "ch.",
 #if defined(RARCH_MOBILE)
+   "Vodorovn\303\241 poloha obsahu, ke\304\217 je viewport \305\241ir\305\241\303\255 ako obsah. 0.0"
+   " je v\304\276avo, 0.5 v strede, 1.0 vpravo.",
    "Vertik\303\241lna poloha obsahu, ke\304\217 je viewport vy\305\241\305\241\303\255 ne\305\276 v"
    "\303\275\305\241ka obsahu. 0,0 je hore, 0,5 je v strede, 1,0 je dole.",
 #endif
+   "Vodorovn\303\241 poloha obsahu, ke\304\217 je viewport \305\241ir\305\241\303\255 ako obsah. 0.0"
+   " je v\304\276avo, 0.5 v strede, 1.0 vpravo.",
    "Vertik\303\241lna poloha obsahu, ke\304\217 je viewport vy\305\241\305\241\303\255 ne\305\276 v"
    "\303\275\305\241ka obsahu. 0,0 je hore, 0,5 je v strede, 1,0 je dole.",
    "Vlastn\303\241 v\303\275\305\241ka viewportu, ktor\303\241 sa pou\305\276ije, ak je Pomer str"
@@ -10889,7 +11446,31 @@ static const struct
    "na osi Y.",
    "Synchronizova\305\245 video v\303\275stup grafickej karty s obnovovacou frekvenciou obrazovky. O"
    "dpor\303\272\304\215an\303\251.",
+   "Pou\305\276i\305\245 bal\303\255k ovl\303\241da\304\215a Vulkan (.zip) namiesto syst\303\251mov"
+   "\303\251ho ovl\303\241da\304\215a.\nPou\305\276\303\255vaj len bal\303\255ky zo zdroja, ktor\303"
+   "\251mu d\303\264veruje\305\241. Prejav\303\255 sa pri \304\217al\305\241om spusten\303\255 Vulka"
+   "nu.\n\305\240tart: syst\303\251mov\303\275 ovl\303\241da\304\215.",
    "Minule spadol, pou\305\276\303\255va sa Syst\303\251m",
+   "Z %s",
+   "Pou\305\276i\305\245 in\303\275 ovl\303\241da\304\215 Vulkan: vyber jeho .json zo share/vulkan/i"
+   "cd.d.\nPou\305\276\303\255vaj len ovl\303\241da\304\215e zo zdroja, ktor\303\251mu d\303\264veru"
+   "je\305\241. Prejav\303\255 sa pri \304\217al\305\241om spusten\303\255 Vulkanu.\n\305\240tart: s"
+   "yst\303\251mov\303\275 ovl\303\241da\304\215. Jedno spustenie bez neho: --vulkan-driver=system",
+#if defined(__APPLE__)
+   "Pou\305\276i\305\245 in\303\275 ovl\303\241da\304\215 Vulkan: vyber jeho .json z etc/vulkan/icd."
+   "d v Homebrew, z vydania MoltenVK alebo z Vulkan SDK.\nPou\305\276\303\255vaj len ovl\303\241da"
+   "\304\215e zo zdroja, ktor\303\251mu d\303\264veruje\305\241. Prejav\303\255 sa pri \304\217al"
+   "\305\241om spusten\303\255 Vulkanu.\n\305\240tart: syst\303\251mov\303\275 ovl\303\241da\304\215"
+   ". Jedno spustenie bez neho: open -a RetroArch --args --vulkan-driver=system",
+#endif
+#if defined(_WIN32)
+   "Pou\305\276i\305\245 in\303\275 ovl\303\241da\304\215 Vulkan: vyber jeho .json, zvy\304\215ajne "
+   "ved\304\276a jeho .dll.\nPou\305\276\303\255vaj len ovl\303\241da\304\215e zo zdroja, ktor\303"
+   "\251mu d\303\264veruje\305\241. Prejav\303\255 sa pri \304\217al\305\241om spusten\303\255 Vulka"
+   "nu.\n\305\240tart: syst\303\251mov\303\275 ovl\303\241da\304\215. Jedno spustenie bez neho: --vu"
+   "lkan-driver=system",
+#endif
+   "Nepou\305\276it\303\251: %s",
    "%s sa znova pou\305\276ije pri \304\217al\305\241om norm\303\241lnom \305\241tarte",
    "Napevno synchronizova\305\245 CPU a GPU. Zni\305\276uje latenciu na \303\272kor v\303\275konu.",
 #if defined (WIIU)
@@ -10901,8 +11482,15 @@ static const struct
    "Ak v re\305\276ime na cel\303\272 obrazovku, uprednostni\305\245 okno na cel\303\272 obrazovku a"
    " zabr\303\241ni\305\245 prep\303\255naniu zobrazovac\303\255ch re\305\276imov.",
    "Zmena nastaven\303\255 re\305\276imu v okne.",
+   "V re\305\276ime okna pou\305\276ije minim\303\241lnu prieh\304\276adnos\305\245, aby sa predi"
+   "\305\241lo nechcenej premenlivej obnovovacej frekvencii a trhaniu pri \305\245ahan\303\255 okna."
+   " Mierne men\303\255 hodnoty pixelov. Celej obrazovky sa net\303\275ka.",
    "Umo\305\276ni\305\245 ved\304\276aj\305\241\303\255m obrazovk\303\241m pou\305\276\303\255va\305"
    "\245 samostatn\303\251 okn\303\241 na pracovnej ploche.",
+   "Umo\305\276n\303\255 hern\303\275m obrazovk\303\241m a ponuke pou\305\276\303\255va\305\245 in"
+   "\303\251 displeje. Vypnut\303\251 dr\305\276\303\255 v\305\241etko v jednom okne. So zapnut\303"
+   "\275m HDR m\303\264\305\276e Android necha\305\245 druh\303\272 obrazovku tmav\305\241iu; zv\303"
+   "\275\305\241 jej jas, aby zodpovedal.",
    "Nastav\303\255 maxim\303\241lnu v\303\275\305\241ku zobrazovacieho okna pri automatickej zmene v"
    "e\304\276kosti na z\303\241klade 'Mierka okna'.",
    "Nastav\303\255 maxim\303\241lnu \305\241\303\255rku zobrazovacieho okna pri automatickej zmene v"
@@ -10910,6 +11498,14 @@ static const struct
    "Zobrazi\305\245 v\305\241etok obsah v okne s pevnou ve\304\276kos\305\245ou ur\304\215enou hodno"
    "tami '\305\240\303\255rka okna' a 'V\303\275\305\241ka okna'. Ke\304\217 je vypnut\303\251, ve"
    "\304\276kos\305\245 okna sa nastav\303\255 dynamicky na z\303\241klade 'Mierka okna'.",
+   "Nastav\303\255 pomer str\303\241n okna pri jeho prisp\303\264soben\303\255 displeju. 'Pln\303"
+   "\275' vypln\303\255 priestor, ktor\303\275 ponech\303\241 'Okraj okna'.",
+   "Nastav\303\255 okno na najv\303\244\304\215\305\241iu ve\304\276kos\305\245, ktor\303\241 sa zme"
+   "st\303\255 na displej, m\303\255nus 'Okraj okna', v 'Pomere str\303\241n okna'. M\303\241 predno"
+   "s\305\245 pred '\305\240k\303\241lovan\303\255m okna' a vlastn\303\275mi ve\304\276kos\305\245am"
+   "i okna.",
+   "Nastav\303\255 medzeru medzi oknom a ka\305\276d\303\275m okrajom displeja pri prisp\303\264sobe"
+   "n\303\255 okna displeju.",
    "Nastavi\305\245 vlastn\303\272 v\303\275\305\241ku okna.",
    "Vyn\303\272ti ur\304\215it\303\275 horizont\303\241lny posun videa. Posun sa aplikuje glob\303"
    "\241lne.",
@@ -10953,14 +11549,19 @@ static const struct
    "Vyberte in\303\251 rozlo\305\276enie pre rozhranie XMB.",
    "Zobraz\303\255 kartu Nastavenia obsahuj\303\272cu nastavenia programu.",
    "Vyberte in\303\275 mot\303\255v farby pozadia.",
+   "Prid\303\241 ikon\303\241m a textu XMB priesvitn\303\251 plastov\303\251 tie\305\210ovanie a odl"
+   "esky.",
+   "Prid\303\241 shaderu ponuky Stuha jemn\303\272 \305\276iaru. Zni\305\276uje v\303\275kon.",
    "Vyberte animovan\303\275 efekt pozadia. V z\303\241vislosti od efektu m\303\264\305\276e by\305"
    "\245 n\303\241ro\304\215n\303\275 na GPU. Ak je v\303\275kon nedostato\304\215n\303\275, bu\304"
    "\217 to vypnite, alebo sa vr\303\241\305\245te k jednoduch\305\241iemu efektu.",
+   "Kresl\303\255 nad shaderom ponuky Stuha un\303\241\305\241an\303\251 sveteln\303\251 body.",
    "Vykresl\303\255 tiene pre ikony, n\303\241h\304\276ady a p\303\255smen\303\241. Bude to ma\305"
    "\245 mal\303\275 dopad na v\303\275kon.",
    "Pou\305\276i\305\245 ikony namiesto textu ON/OFF na zobrazenie polo\305\276iek nastaven\303\255 "
    "ponuky typu \342\200\236prep\303\255na\304\215\342\200\234.",
    "Vyberte in\303\272 t\303\251mu ikon pre RetroArch.",
+   "Kresl\303\255 ikony pre hodiny a bat\303\251riu v titulku.",
    "Zobraz\303\255 \304\276av\303\275 n\303\241h\304\276ad pod prav\303\275m, na pravej strane obraz"
    "ovky.",
 #ifdef _3DS
@@ -11003,6 +11604,9 @@ static const struct
    "Automatick\303\251 ukladanie sa nepodarilo inicializova\305\245.",
    "Automatick\303\251 ulo\305\276enie stavu do",
    "Z\303\241lohuje sa jadro: ",
+   "\305\275iadna nepou\305\276\303\255van\303\241 obrazovka na zatemnenie",
+   "Zatemni\305\245 nepou\305\276\303\255van\303\251 obrazovky: vypnut\303\251",
+   "Zatemni\305\245 nepou\305\276\303\255van\303\251 obrazovky: zapnut\303\251",
    "Blokova\305\245 prepis SRAM",
    "Bluetooth adapt\303\251r tohto po\304\215\303\255ta\304\215a be\305\276\303\255 na v\305\241eobe"
    "cnom ovl\303\241da\304\215i Windows, ktor\303\275 \304\215asto nen\303\241jde \305\276iadne zari"
@@ -11018,6 +11622,10 @@ static const struct
    "\251 pripojenie/p\303\241rovanie.",
    "Preh\304\276ad\303\241vanie Bluetooth ukon\304\215en\303\251.",
    "Sp\303\272\305\241\305\245a sa pr\303\255kazov\303\251 rozhranie na porte",
+   "Be\305\276iace jadro dr\305\276\303\255 kameru, ale nespustilo ju.",
+   "Pr\303\255stup ku kamere je vypnut\303\275. Na zobrazenie n\303\241h\304\276adu zapni Povoli\305"
+   "\245 kameru.",
+   "Kameru sa nepodarilo otvori\305\245.",
    "Ned\303\241 sa odvodi\305\245 nov\303\241 cesta konfigur\303\241cie. Pou\305\276i\305\245 aktu"
    "\303\241lny \304\215as.",
    "Schopnosti",
@@ -11104,6 +11712,20 @@ static const struct
    "Jadro nepodporuje ovl\303\241danie disku.",
    "Jadro nepodporuje ulo\305\276en\303\251 stavy.",
    "Jadro nepodporuje vr\303\241tenie ulo\305\276en\303\251ho stavu.",
+   "Vo\304\276bou OK spust\303\255\305\241 jadro bez tohto firmv\303\251ru, vo\304\276bou Zru\305"
+   "\241i\305\245 spustenie jadra preru\305\241\303\255\305\241.\n\nPozn\303\241mka: Tieto upozornen"
+   "ia sa daj\303\272 vypn\303\272\305\245 v Nastavenia->Jadro->Upozornenia na ch\303\275baj\303\272"
+   "ci firmv\303\251r.",
+   "Tento firmv\303\251r je mo\305\276n\303\251 stiahnu\305\245.",
+   "Potrebn\303\275 firmv\303\251r sa nepodarilo nain\305\241talova\305\245.",
+   "Vo\304\276bou OK sa stiahne a nain\305\241taluje firmv\303\251r ozna\304\215en\303\275 \342\200"
+   "\236Tento firmv\303\251r je mo\305\276n\303\251 stiahnu\305\245.\342\200\234.\nOstatn\303\275 ch"
+   "\303\275baj\303\272ci firmv\303\251r treba zaobstara\305\245 v s\303\272lade s miestnymi z\303"
+   "\241konmi.\n\nVo\304\276bou Zru\305\241i\305\245 pokra\304\215uje\305\241 bez s\305\245ahovania."
+   "\n\nPozn\303\241mka: Tieto upozornenia sa daj\303\272 vypn\303\272\305\245 v Nastavenia->Jadro->"
+   "Upozornenia na ch\303\275baj\303\272ci firmv\303\251r.",
+   "Ch\303\275ba potrebn\303\275 firmv\303\251r:",
+   "Tento firmv\303\251r treba doda\305\245 ru\304\215ne.",
    "Ned\303\241 sa zapisova\305\245 do adres\303\241ra inform\303\241ci\303\255 jadra - vyrovn\303"
    "\241vacia pam\303\244\305\245 inform\303\241ci\303\255 jadra bude zak\303\241zan\303\241",
    "Vybran\303\275 s\303\272bor jadra je u\305\276 nain\305\241talovan\303\275: ",
@@ -11112,7 +11734,23 @@ static const struct
    "In\305\241tal\303\241cia jadra zlyhala: ",
    "Jadro nain\305\241talovan\303\251:",
    "In\305\241tal\303\241cia jadra zlyhala: ",
+   "Jadro je nain\305\241talovan\303\251 a d\303\264veruje sa mu len v tejto rel\303\241cii: RetroAr"
+   "ch nem\303\264\305\276e ulo\305\276i\305\245 zoznam d\303\264veryhodn\303\275ch jadier.",
+   "Jadro je nain\305\241talovan\303\251, ale zoznam d\303\264veryhodn\303\275ch jadier je pln\303"
+   "\275, tak\305\276e RetroArch sa pri na\304\215\303\255tan\303\255 jadra op\303\275ta znova.",
    "Nepodarilo sa z\303\255ska\305\245 zoznam jadier!",
+   "Jadro nebolo na\304\215\303\255tan\303\251: %s nie je d\303\264veryhodn\303\251. Ak mu chce\305"
+   "\241 d\303\264verova\305\245, na\304\215\303\255taj ho cez Na\304\215\303\255ta\305\245 jadro a "
+   "zvo\304\276 V\305\276dy d\303\264verova\305\245.",
+   "Jadro nebolo na\304\215\303\255tan\303\251: RetroArch nedok\303\241zal overi\305\245, \305\276e "
+   "je bezpe\304\215n\303\251. Ak mu chce\305\241 d\303\264verova\305\245, spusti RetroArch s ponuko"
+   "u, na\304\215\303\255taj jadro a zvo\304\276 V\305\276dy d\303\264verova\305\245.",
+   "Jadro nebolo na\304\215\303\255tan\303\251: RetroArch e\305\241te kontroluje nain\305\241talovan"
+   "\303\251 jadr\303\241. Sk\303\272s to o chv\303\255\304\276u znova.",
+   "Jadru sa d\303\264veruje len v tejto rel\303\241cii: RetroArch nem\303\264\305\276e ulo\305\276i"
+   "\305\245 zoznam d\303\264veryhodn\303\275ch jadier.",
+   "Jadro na\304\215\303\255tan\303\251 len tentoraz: zoznam d\303\264veryhodn\303\275ch jadier je p"
+   "ln\303\275, tak\305\276e si ho RetroArch nemohol zapam\303\244ta\305\245.",
    "Uzamknutie jadra zlyhalo: ",
    "S\303\272bor mo\305\276nost\303\255 jadra bol \303\272spe\305\241ne vytvoren\303\275.",
    "S\303\272bor mo\305\276nost\303\255 jadra bol \303\272spe\305\241ne odstr\303\241nen\303\275.",
@@ -11126,14 +11764,55 @@ static const struct
    "Obnovenie jadra zlyhalo: ",
    "Vybran\303\275 neplatn\303\275 s\303\272bor jadra: ",
    "Odstr\303\241nenie jadra zo zoznamu \342\200\236Jadr\303\241 bez obsahu\342\200\234 zlyhalo: ",
+   "Vypnut\303\255m RetroArch spust\303\255 aj jadr\303\241, ktor\303\251 mohli by\305\245 pozmenen"
+   "\303\251, vr\303\241tane jadier stiahnut\303\275ch cez Online aktualiz\303\241cie. Urob to, len "
+   "ak si jadr\303\241 zostavuje\305\241 alebo in\305\241taluje\305\241 s\303\241m a rozumie\305\241"
+   " riziku.",
+   "Stiahnut\303\251 jadro nepre\305\241lo kontrolou podpisu a nebolo nain\305\241talovan\303\251.",
+   "Stiahnut\303\251 jadro je star\305\241ie ako u\305\276 pou\305\276it\303\251; nain\305\241talova"
+   "n\303\251 jadro ostalo.",
+   "T\303\241to zostava d\303\264veruje testovaciemu podpisov\303\251mu k\304\276\303\272\304\215u: "
+   "spustia sa jadr\303\241, ktor\303\251 m\303\264\305\276e podp\303\255sa\305\245 ktoko\304\276vek"
+   ". Nie na be\305\276n\303\251 pou\305\276\303\255vanie.",
 #ifdef HAVE_MIST
    "Jadro sa pr\303\241ve s\305\245ahuje",
    "In\305\241talujem jadro: ",
    "Core sa odin\305\241taluje pri ukon\304\215en\303\255 RetroArchu.",
 #endif
+   "Jadru sa u\305\276 ned\303\264veruje: RetroArch ho skontroluje pri \304\217al\305\241om na\304"
+   "\215\303\255tan\303\255.",
+   "Jadru sa ned\303\264veruje len v tejto rel\303\241cii: RetroArch nem\303\264\305\276e ulo\305"
+   "\276i\305\245 zoznam d\303\264veryhodn\303\275ch jadier.",
+   "Toto sa teraz ned\303\241 zmeni\305\245: zoznam d\303\264veryhodn\303\275ch jadier ulo\305\276il"
+   "a nov\305\241ia verzia RetroArchu.",
+   "Toto sa teraz ned\303\241 zmeni\305\245: RetroArch nedok\303\241zal pre\304\215\303\255ta\305"
+   "\245 svoj zoznam d\303\264veryhodn\303\275ch jadier.",
+   "RetroArch nedok\303\241zal ulo\305\276i\305\245 zoznam d\303\264veryhodn\303\275ch jadier: zmeny"
+   " d\303\264very v jadr\303\241 v tejto rel\303\241cii sa nezachovaj\303\272.",
+   "RetroArch teraz kontroluje podpisy jadier. Tvoje jadr\303\241 ost\303\241vaj\303\272 d\303\264ve"
+   "ryhodn\303\251; Aktualiz\303\241cia stiahnut\303\275ch jadier stiahne podp\303\255san\303\251.",
    "Odomknutie jadra zlyhalo: ",
    "Pridanie jadra do zoznamu \342\200\236Jadr\303\241 bez obsahu\342\200\234 zlyhalo: ",
    "Aktualiz\303\241cia jadra zak\303\241zan\303\241 - jadro je uzamknut\303\251: ",
+   "Najprv odpovedz na Bezpe\304\215nostn\303\251 varovanie.",
+   "RetroArch nedok\303\241zal toto jadro pre\304\215\303\255ta\305\245, aby ho skontroloval.",
+   "Jadr\303\241 s\303\272 programy s pln\303\275m pr\303\255stupom k zariadeniu a s\303\272borom. P"
+   "okra\304\215uj, len ak si toto jadro zostavil s\303\241m alebo ho m\303\241\305\241 od niekoho, "
+   "komu d\303\264veruje\305\241.",
+   "Toto jadro sa zmenilo od chv\303\255le, ke\304\217 ho libretro podp\303\255salo.",
+   "Toto je star\305\241ia verzia jadra, ne\305\276 ak\303\272 si u\305\276 pou\305\276\303\255val. "
+   "Star\305\241ie verzie m\303\264\305\276u ma\305\245 bezpe\304\215nostn\303\251 probl\303\251my.",
+   "Zoznam d\303\264veryhodn\303\275ch jadier ulo\305\276ila nov\305\241ia verzia RetroArchu, tak"
+   "\305\276e jadr\303\241, ktor\303\275m si predt\303\275m d\303\264veroval, sa bud\303\272 p\303"
+   "\275ta\305\245 znova.",
+   "RetroArch nedok\303\241zal pre\304\215\303\255ta\305\245 zoznam d\303\264veryhodn\303\275ch jadi"
+   "er, tak\305\276e jadr\303\241, ktor\303\275m si predt\303\275m d\303\264veroval, sa bud\303\272 "
+   "p\303\275ta\305\245 znova.",
+   "Tieto kontroly sa daj\303\272 vypn\303\272\305\245 v Nastavenia > Jadro > Kontrolova\305\245 pod"
+   "pisy jadier.",
+   "Toto jadro je podp\303\255san\303\251 k\304\276\303\272\304\215om, ktor\303\275 RetroArch nepozn"
+   "\303\241.",
+   "Toto jadro nie je podp\303\255san\303\251 libretom.",
    "Nepodarilo sa n\303\241js\305\245 \305\276iadny \304\217al\305\241\303\255 ovl\303\241da\304\215",
    "Nepodarilo sa n\303\241js\305\245 kompatibiln\303\275 syst\303\251m.",
    "Nepodarilo sa n\303\241js\305\245 platn\303\272 d\303\241tov\303\272 stopu",
@@ -11168,6 +11847,7 @@ static const struct
    "Nepodarilo sa zapisova\305\245 na disk. Dump preru\305\241en\303\275.",
    "Virtu\303\241lna mechanika disku zatvoren\303\241.",
    "Virtu\303\241lna mechanika disku otvoren\303\241.",
+   "Pred v\303\275berom in\303\251ho disku disk vysu\305\210.",
    "S\305\245ahovanie",
    "S\305\245ahujem jadro: ",
    "S\305\245ahovanie zlyhalo",
@@ -11324,6 +12004,7 @@ static const struct
    "n\303\251 ako \"down 2, down+right 2, a 4\". Sp\303\272\305\241\305\245a ho kombin\303\241cia. S"
    "tart: odstr\303\241ni\305\245.",
    "N\303\241zov s\303\272boru vstupn\303\251ho prepisu",
+   "Stla\304\215 na n\303\241jdenie",
    "Zoznam kontrolerov je pln\303\275: odpojen\303\275 kontroler s hr\303\241\304\215om a bez vlastn"
    "\303\275ch kl\303\241vesov\303\275ch skratiek nastavte na Auto",
    "N\303\241zov s\303\272boru vstupnej predvo\304\276by",
@@ -11541,6 +12222,10 @@ static const struct
    " Zv\303\241\305\276te pou\305\276itie relay servera.",
    "Odstra\305\210uj\303\272 sa zastaran\303\251 z\303\241lohy: ",
    "Mapovanie portu netplay \303\272spe\305\241n\303\251",
+   "\305\275iados\305\245 o prich\303\241dzaj\303\272ci stream PyroWave. Prija\305\245 alebo odmietn"
+   "u\305\245 ho m\303\264\305\276e\305\241 v Nastavenia > Z\303\241znam.",
+   "Ch\303\275baj\303\272 shadery PyroWave. Nastav Adres\303\241r shaderov PyroWave v Nastavenia > Z"
+   "\303\241znam.",
    "Vz\303\241cny \303\272spech odomknut\303\275",
    "\304\214\303\255ta sa prv\303\241 d\303\241tov\303\241 stopa...",
    "Stav internej pam\303\244te: iba \304\215\303\255tanie",
@@ -11604,6 +12289,8 @@ static const struct
    "lo\305\276en\303\251 stavy.",
    "Run-Ahead bolo zak\303\241zan\303\251, preto\305\276e toto jadro nepodporuje ulo\305\276en\303"
    "\251 stavy.",
+   "Run-Ahead nedok\303\241zal obnovi\305\245 stav jadra. Jadro bolo resetovan\303\251 a Run-Ahead b"
+   "ol vypnut\303\275.",
    "Run-Ahead zak\303\241zan\303\251.",
    "Run-Ahead povolen\303\251. Odstr\303\241nen\303\251 sn\303\255mky oneskorenia: %u.",
    "Run-Ahead povolen\303\251 so sekund\303\241rnou in\305\241tanciou. Odstr\303\241nen\303\251 sn"
@@ -11698,10 +12385,35 @@ static const struct
    "\275. Na nov\303\275 pokus ho znova vyberte.",
    "Vlastn\303\275 ovl\303\241da\304\215 Vulkan sa nepodarilo spusti\305\245. Pou\305\276\303\255va "
    "sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
+   "S\303\272bor .json vlastn\303\251ho ovl\303\241da\304\215a Vulkan sa ned\303\241 pou\305\276i"
+   "\305\245. Pou\305\276\303\255va sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
+   "Vlastn\303\251mu ovl\303\241da\304\215u Vulkan ch\303\275baj\303\272 funkcie, ktor\303\251 Retro"
+   "Arch potrebuje. Pou\305\276\303\255va sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
+   "Vlastn\303\275 ovl\303\241da\304\215 Vulkan sa nepou\305\276il: %s. Pou\305\276\303\255va sa sys"
+   "t\303\251mov\303\275 ovl\303\241da\304\215.",
+   "macOS dal vlastn\303\275 ovl\303\241da\304\215 Vulkan do karant\303\251ny; v logu je, ako ju zru"
+   "\305\241i\305\245. Pou\305\276\303\255va sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
    "Na zmenu ovl\303\241da\304\215a Vulkan re\305\241tartujte RetroArch.",
    "Spusten\303\251 so syst\303\251mov\303\275m ovl\303\241da\304\215om Vulkan.",
+   "Kontextov\303\275 ovl\303\241da\304\215 SDL3 nem\303\264\305\276e na macOS pou\305\276i\305\245 "
+   "vlastn\303\275 ovl\303\241da\304\215 Vulkan. Pou\305\276\303\255va sa syst\303\251mov\303\275 ov"
+   "l\303\241da\304\215.",
+   "Vlastn\303\251 ovl\303\241da\304\215e Vulkan vy\305\276aduj\303\272 Android 9 alebo nov\305\241"
+   "\303\255. Pou\305\276\303\255va sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
+   "Vlastn\303\251 ovl\303\241da\304\215e Vulkan vy\305\276aduj\303\272 Vulkan loader 1.3.235 alebo "
+   "nov\305\241\303\255. Pou\305\276\303\255va sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
    "Vlastn\303\275 ovl\303\241da\304\215 Vulkan nebol vybran\303\275 v menu alebo sa zmenil. Ak ho c"
    "hcete pou\305\276i\305\245, znova ho vyberte.",
+   "nepodarilo sa ho spusti\305\245",
+   "kni\305\276nica sa nena\304\215\303\255tala (%s)",
+   "syst\303\251mov\303\275 Vulkan loader ho nepou\305\276il",
+   "nena\305\241iel \305\276iadne podporovan\303\251 GPU",
+   "nena\305\241iel \305\276iadne podporovan\303\251 GPU (toto zariadenie m\303\241 GPU Adreno)",
+   "nena\305\241iel \305\276iadne podporovan\303\251 GPU (toto zariadenie m\303\241 GPU Mali)",
+   "chybn\303\275 bal\303\255k (%s)",
+   "nepodarilo sa ho spusti\305\245 (%s)",
+   "Runtime headsetu nem\303\264\305\276e pou\305\276i\305\245 vlastn\303\275 ovl\303\241da\304\215 "
+   "Vulkan. Pou\305\276\303\255va sa syst\303\251mov\303\275 ovl\303\241da\304\215.",
    "\304\214ak\303\241 sa na klienta...",
 #ifdef HAVE_LAKKA
    "Prip\303\241ja sa k Wi-Fi \342\200\236%s\342\200\234",
@@ -11715,7 +12427,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (232972u
+      (sizeof(msg_hash_sk_blob) == (252066u
 #ifdef ANDROID
        + 389u
 #endif
@@ -11866,6 +12578,9 @@ typedef char msg_hash_sk_blob_check[
        + 19u
        + 11u
 #endif
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+       + 45u
+#endif
 #ifdef HAVE_QT
        + 664u
 #endif
@@ -11992,6 +12707,10 @@ typedef char msg_hash_sk_blob_check[
 #endif
 #if defined(HAVE_RSLC) && defined(HAVE_GLSLANG)
        + 21u
+#endif
+#if defined(RARCH_MOBILE)
+       + 37u
+       + 37u
 #endif
 #if defined (WIIU)
 #ifdef WIIU
@@ -12135,6 +12854,9 @@ typedef char msg_hash_sk_blob_check[
        + 68u
        + 213u
 #endif
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+       + 87u
+#endif
 #ifdef HAVE_GAME_AI
        + 35u
 #endif
@@ -12259,7 +12981,14 @@ typedef char msg_hash_sk_blob_check[
        + 158u
 #endif
 #if defined(RARCH_MOBILE)
+       + 104u
        + 117u
+#endif
+#if defined(__APPLE__)
+       + 327u
+#endif
+#if defined(_WIN32)
+       + 261u
 #endif
 #if defined (WIIU)
 #ifdef WIIU
@@ -12538,6 +13267,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
 #ifndef HAVE_DYNAMIC
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ANDROID_INPUT_DISCONNECT_WORKAROUND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_APPICON_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_ASSETS_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_ASIO_CONTROL_PANEL,
@@ -12582,6 +13312,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_STREAM_STATE_STOPPED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_SYNCHRONIZATION_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREADED_PIPELINE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREADING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_AUDIO_TIME_STRETCH_LOWPASS,
@@ -12631,6 +13363,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_ALLOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_PIP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_PIP_CORNER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_PIP_SIZE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_PREVIEW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CANNOT_ACTIVATE_ACHIEVEMENTS_WITH_THIS_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT,
@@ -12657,6 +13393,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_DESC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_DETAILS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILES_DOWNLOADED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILES_USER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILE_APPEND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD_APPEND,
@@ -12690,6 +13428,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_RESTART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_STATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_TYPE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_USER_PATH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEAT_VALUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_ACTIVE_CHALLENGES_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CHEEVOS_ALMOST_THERE_ENTRY,
@@ -12812,6 +13551,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_DELETE_BACKUP_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_FIRMWARE_NOTIFICATION_ENABLE,
 #ifdef HAVE_GAME_AI
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_GAME_AI_OPTIONS,
 #endif
@@ -12856,11 +13596,16 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_STANDALONE_EXEMPT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SET_SUPPORTS_NO_CONTENT_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SIGNATURE_CHECK,
 #ifdef HAVE_MIST
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_STEAM_INSTALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_STEAM_UNINSTALL,
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_SUGGEST_ALWAYS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_TRUST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_TRUST_SIGNED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_TRUST_TRUSTED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_TRUST_UNCHECKED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_AUTO_BACKUP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_AUTO_BACKUP_COMPRESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE,
@@ -12869,7 +13614,11 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING_ALWAYS_TRUST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING_CANCEL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING_INSTALL_TRUST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CORE_WARNING_LOAD_ONCE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_ARCHITECTURE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_CORES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_CPU_MANAGED_MAX_FREQ,
@@ -12954,6 +13703,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISC_INFO_VERSION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_IMAGE_APPEND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_INDEX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_INSERT_PENDING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DISK_TRAY_INSERT,
@@ -13024,6 +13774,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_CONSOLE_EXCLUSIVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_CONTROLS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_DEVELOPER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_ENHANCEMENT_HW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_FRANCHISE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_GAMEPLAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_EXPLORE_BY_GENRE,
@@ -13159,6 +13910,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_GCA_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_HEADSET_CONTROLS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_HOLD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_HOTKEY_BINDS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_HOTKEY_BLOCK_DELAY,
@@ -13209,6 +13961,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_MENU_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_AI_SERVICE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_BLANK_UNUSED_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CHEAT_INDEX_MINUS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CHEAT_INDEX_PLUS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_META_CHEAT_TOGGLE,
@@ -13322,6 +14075,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_PORT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_TOUCHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_TOUCH_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PAD_PRESSED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_ADD_ITEM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_BINDS,
@@ -13522,6 +14277,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ALLOW_TABS_BACK,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_AUTO_INSERT_DISK,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BACKDROP_BLUR,
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
@@ -13577,8 +14334,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_TIMEOUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCROLL_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCROLL_FAST,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SCROLL_QUICK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_CONFIGURATIONS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_CONFIRM,
 #ifdef HAVE_MIST
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_CORE_MANAGER_STEAM,
 #endif
@@ -13596,7 +14355,9 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_LOAD_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_LOAD_DISC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_ONLINE_UPDATER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_QUIT_RETROARCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_REBOOT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_RESTART_RETROARCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_SHUTDOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_SUBLABELS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY,
@@ -13784,6 +14545,9 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_AUTOCONFIG_FAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_CHEATS_APPLIED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD,
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_CORE_SIGNING_TEST_KEY,
+#endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_DISK_CONTROL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_FAST_FORWARD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_NETPLAY_EXTRA,
@@ -13956,6 +14720,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_PLAY_COUNT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_RUNTIME_TYPE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_THUMBNAIL_OTHER_REGIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_USE_FILENAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAYLIST_USE_OLD_FORMAT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PLAY_REPLAY,
@@ -13976,6 +14741,15 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRESENT_OPTIONAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRESENT_REQUIRED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PRIVACY_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_ACCEPT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_DECLINE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICE_NAME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_DISCOVERY_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_FULL_OUTPUT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_SEND,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_SHADER_DIRECTORY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_PYROWAVE_STOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADDING_FILES_TO_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_ENTRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ADD_FILES,
@@ -13988,6 +14762,12 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CHOOSE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST_ITEM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT_TIP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DEVICE_ON_PORT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_DEVICE_ON_PORT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_INFO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS,
@@ -13997,6 +14777,14 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CURRENT_SHADER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_CUSTOM_THEME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_BACKUP_CONFIRM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_BACKUP_DONE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_FILE_CONFIRM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_FILE_DONE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_FILE_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_FOLDER_CONFIRM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_FOLDER_DONE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_FOLDER_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DELETE_PLAYLIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DONT_SHOW_AGAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS,
@@ -14007,10 +14795,13 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_EDIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ERROR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_DATE_MODIFIED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_DOES_NOT_EXIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_IS_EMPTY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_PATH_IS_BLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_READ_OPEN_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FILE_WRITE_OPEN_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_FOR_THUMBNAILS,
@@ -14087,9 +14878,14 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SELECT_FILES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SELECT_FOLDER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SELECT_THEME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SET,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHADER_NO_PASSES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_ADD,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_PIN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SHORTCUTS_REMOVE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER_TOP,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_TAB_FILE_BROWSER_UP,
@@ -14097,7 +14893,21 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_BOXART,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_THUMBNAIL_TITLE_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CONTENT_LIST_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORE_LIST_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORE_LIST_INIT_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_CORE_LIST_START_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_DATE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOAD,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOADED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOAD_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_DOWNLOAD_START_FAILED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_FILE_NAME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_NO_BUILDBOT_URL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_NO_ENTRIES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_NO_FILES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATER_SYSTEM_FILES_LIST_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FAILED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_FINISHED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_UPDATE_RETROARCH_NIGHTLY,
@@ -14105,6 +14915,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_VIEW_TYPE_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_VIEW_TYPE_LIST,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_WARNING,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_WHATS_THIS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_ZOOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QUICK_MENU_SHOW_ADD_TO_FAVORITES,
@@ -14361,6 +15172,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AI_SERVICE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_AUDIO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_BLUETOOTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CAMERA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CONFIGURATION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_CORE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_SETTINGS_SHOW_DIRECTORY,
@@ -14551,9 +15363,11 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_LOGOS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_SCREENSHOTS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_TITLE_SCREENS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_12HOUR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_AGO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_DATE_SEPARATOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_AUTOMATIC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_MODE_MANUAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_TIMEDATE_STYLE,
@@ -14641,6 +15455,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_WINDOWED_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_BFI_DARK_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_BLACK_FRAME_INSERTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_BLANK_UNUSED_GAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_BLANK_UNUSED_SCREENS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_CROP_OVERSCAN,
 #ifdef HAVE_ODROIDGO2
 #else
@@ -14710,6 +15526,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_Y,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GAME_SCREENS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GAMMA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GL_DIRECT_SPIRV,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_INDEX,
@@ -14849,10 +15666,20 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_X,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_WINDOW_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SELECTED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOWS_RESTORE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_HEIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_X,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_EDIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_PITCH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_XR_RESET,
@@ -14893,11 +15720,16 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_INPUT_RES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_RES_PASS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SUBFRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SHARED_CONTEXT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SMOOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SOFT_FILTER,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_GAP,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_STACKED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED,
@@ -14942,9 +15774,15 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED_DISPLAY_PACING,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED_PACING_VBLANK,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADED_PRESENT_REPEAT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREADING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_USE_METAL_ARG_BUFFERS,
+#if defined(RARCH_MOBILE)
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_BIAS_PORTRAIT_X,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y,
+#endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_BIAS_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_BIAS_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VIEWPORT_CUSTOM_HEIGHT,
@@ -14956,6 +15794,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_USE_SYSTEM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WAITABLE_SWAPCHAINS,
 #if defined (WIIU)
 #ifdef WIIU
@@ -14964,6 +15803,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_MODE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWED_VRR_WORKAROUND,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
@@ -14971,7 +15811,11 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_FIT_MARGIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_HEIGHT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_MAIN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OFFSET_Y,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_OPACITY,
@@ -15027,10 +15871,14 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_SUNBEAM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_UNDERSEA,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_VOLCANIC_RED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_PLASTIC_EFFECT_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_BLOOM_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_PARTICLES_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SWITCH_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_THEME,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_TITLE_ICONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_VERTICAL_THUMBNAILS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_YOUTUBE_STREAM_KEY,
@@ -15103,6 +15951,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_PIPELINE_FILL_CAP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RATE_CONTROL_DELTA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING,
@@ -15114,6 +15963,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREADED_PIPELINE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREADING_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH_LOWPASS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_AUDIO_VOLUME,
@@ -15149,7 +16000,13 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CACHE_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_ALLOW,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DEVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_DRIVER,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_CORNER,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PIP_SIZE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_PREVIEW,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CAMERA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADDRESS_BIT_POSITION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADD_NEW_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_ADD_NEW_TOP,
@@ -15172,6 +16029,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_SEARCH_EXACT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_START_OR_CONT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_START_OR_RESTART,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEAT_USER_PATH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEEVOS_APPEARANCE_ANCHOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEEVOS_APPEARANCE_PADDING_AUTO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CHEEVOS_APPEARANCE_PADDING_H,
@@ -15262,6 +16120,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_DELETE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_DELETE_BACKUP_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_INFO_CACHE_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_INFO_SAVESTATE_BYPASS,
@@ -15282,7 +16141,11 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_RESTORE_BACKUP_LIST,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_SET_STANDALONE_EXEMPT,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_SIGNATURE_CHECK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_SUGGEST_ALWAYS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_TRUST,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_TRUST_SIGNED,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_TRUST_TRUSTED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE,
@@ -15321,6 +16184,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISCORD_ALLOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISC_INFORMATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INDEX,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_INSERT_PENDING,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_OPTIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT,
@@ -15417,6 +16282,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DISABLE_SEARCH_BUTTON,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_HEADSET_CONTROLS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BINDS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BLOCK_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_HOTKEY_DEVICE_MERGE,
@@ -15432,6 +16298,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_MENU_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_AI_SERVICE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_BLANK_UNUSED_TOGGLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_CHEAT_INDEX_MINUS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_CHEAT_INDEX_PLUS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_META_CHEAT_TOGGLE,
@@ -15536,7 +16403,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_OVERLAY_TOUCH_SCREEN,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PAD_FIND,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ABOVE_MAX_USERS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ADD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_GONE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_NO_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_PLAYER,
@@ -15544,6 +16414,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_SHARING,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_THIS_PORT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_POLL_TYPE_BEHAVIOR,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_PORT_CONTROLLERS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_QUIT_GAMEPAD_COMBO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_REMAPPING_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_INPUT_REMAP_BINDS_ENABLE,
@@ -15673,6 +16544,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_ALLOW_TABS_BACK,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_AUTO_INSERT_DISK,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_BACKDROP_BLUR,
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_BOTTOM_SETTINGS,
 #endif
@@ -15717,8 +16590,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SCREENSAVER_TIMEOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SCROLL_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SCROLL_FAST,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SCROLL_QUICK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_CONFIGURATIONS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_CONFIRM,
 #ifdef HAVE_MIST
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_CORE_MANAGER_STEAM,
 #endif
@@ -15736,7 +16611,9 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CORE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_DISC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_ONLINE_UPDATER,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_QUIT_RETROARCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_REBOOT,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_RESTART_RETROARCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_SHUTDOWN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_SUBLABELS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY,
@@ -15874,6 +16751,9 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CHEATS_APPLIED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD,
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CORE_SIGNING_TEST_KEY,
+#endif
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_DISK_CONTROL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_FAST_FORWARD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_NETPLAY_EXTRA,
@@ -15965,6 +16845,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAYLIST_SORT_ALPHABETICAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAYLIST_SUBLABEL_RUNTIME_TYPE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAYLIST_USE_FILENAME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAYLIST_USE_OLD_FORMAT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PLAY_REPLAY,
@@ -15973,6 +16854,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_POWER_MANAGEMENT_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PREEMPT_FRAMES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_PRIVACY_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_PYROWAVE_DEVICE_NAME,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_PYROWAVE_DISCOVERY_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_PYROWAVE_FULL_OUTPUT,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_PYROWAVE_SHADER_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_ALL_PLAYLISTS_GRID_MAX_COUNT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_ALL_PLAYLISTS_LIST_MAX_COUNT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_CUSTOM_THEME,
@@ -16134,6 +17019,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AI_SERVICE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AUDIO,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_BLUETOOTH,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CAMERA,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CONFIGURATION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CORE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DIRECTORY,
@@ -16263,8 +17149,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_THUMBNAILS_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_THUMBNAILS_MATERIALUI,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_THUMBNAILS_RGUI,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_TIMEDATE_12HOUR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_TIMEDATE_DATE_SEPARATOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_TIMEDATE_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_TIMEDATE_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_TIMEDATE_STYLE,
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_TIMEZONE,
@@ -16301,6 +17189,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_AUTOSWITCH_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_BFI_DARK_FRAMES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_BLACK_FRAME_INSERTION,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_BLANK_UNUSED_SCREENS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_CROP_OVERSCAN,
 #ifdef HAVE_ODROIDGO2
 #else
@@ -16322,6 +17211,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DISABLE_COMPOSITION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DLSS_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_AUTO_MASK,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_INTENSITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_LOCAL_STRUCTURE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_LOCAL_TONE,
@@ -16352,6 +17242,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_Y,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GAME_SCREENS_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GL_DIRECT_SPIRV,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_RECORD,
@@ -16362,10 +17253,12 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SEND_LUMINANCE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
@@ -16388,6 +17281,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_Y,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MONITOR_INDEX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_NOTIFICATIONS_WINDOW,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OPENXR_CONTROLLERS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OPENXR_DISTANCE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_HINGE_GAP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_PAUSE,
@@ -16428,8 +17322,17 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SELECTED,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOWS_RESTORE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_HEIGHT,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_X,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_Y,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_EDIT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_PITCH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_RESET,
@@ -16472,11 +17375,17 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_INPUT_RES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_RES_PASS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHADER_SUBFRAMES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SHARED_CONTEXT,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SKIP_DUPE_FRAMES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SMOOTH,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SPLIT_GAP,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SPLIT_SCREENS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_MODE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_STEREO_SWAP_EYES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER,
@@ -16485,19 +17394,33 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADED_DISPLAY_PACING,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADED_PACING_VBLANK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADED_PRESENT_REPEAT,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREADING_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_THREAD_PRIORITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_USE_METAL_ARG_BUFFERS,
 #if defined(RARCH_MOBILE)
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y,
 #endif
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_Y,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_Y,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VSYNC,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_CRASHED,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_FROM,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD,
+#if defined(__APPLE__)
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD_MACOS,
+#endif
+#if defined(_WIN32)
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD_WINDOWS,
+#endif
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_NOT_USED,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WAITABLE_SWAPCHAINS,
 #if defined (WIIU)
@@ -16507,10 +17430,15 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
 #endif
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_FULLSCREEN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_MODE_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_VRR_WORKAROUND,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE_ANDROID,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_DISPLAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_MARGIN,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OFFSET_X,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OFFSET_Y,
@@ -16532,10 +17460,14 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_MAIN_MENU_ENABLE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_MENU_COLOR_THEME,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_PLASTIC_EFFECT_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_BLOOM_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_PARTICLES_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SWITCH_ICONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_THEME,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_TITLE_ICONS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_VERTICAL_THUMBNAILS,
 #ifdef _3DS
    (msg_hash_id_t)MSG_3DS_BOTTOM_MENU_ASSET_NOT_FOUND,
@@ -16574,6 +17506,9 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_AUTOSAVE_FAILED,
    (msg_hash_id_t)MSG_AUTO_SAVE_STATE_TO,
    (msg_hash_id_t)MSG_BACKING_UP_CORE,
+   (msg_hash_id_t)MSG_BLANK_UNUSED_SCREENS_NONE,
+   (msg_hash_id_t)MSG_BLANK_UNUSED_SCREENS_OFF,
+   (msg_hash_id_t)MSG_BLANK_UNUSED_SCREENS_ON,
    (msg_hash_id_t)MSG_BLOCKING_SRAM_OVERWRITE,
    (msg_hash_id_t)MSG_BLUETOOTH_ADAPTER_GENERIC_DRIVER,
    (msg_hash_id_t)MSG_BLUETOOTH_PAIRED,
@@ -16583,6 +17518,9 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_BLUETOOTH_PAIRING_REMOVED,
    (msg_hash_id_t)MSG_BLUETOOTH_SCAN_COMPLETE,
    (msg_hash_id_t)MSG_BRINGING_UP_COMMAND_INTERFACE_ON_PORT,
+   (msg_hash_id_t)MSG_CAMERA_PREVIEW_CORE_IDLE,
+   (msg_hash_id_t)MSG_CAMERA_PREVIEW_DISALLOWED,
+   (msg_hash_id_t)MSG_CAMERA_PREVIEW_FAILED,
    (msg_hash_id_t)MSG_CANNOT_INFER_NEW_CONFIG_PATH,
    (msg_hash_id_t)MSG_CAPABILITIES,
    (msg_hash_id_t)MSG_CHANGE_THUMBNAIL_TYPE,
@@ -16655,6 +17593,12 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_CORE_DOES_NOT_SUPPORT_DISK_OPTIONS,
    (msg_hash_id_t)MSG_CORE_DOES_NOT_SUPPORT_SAVESTATES,
    (msg_hash_id_t)MSG_CORE_DOES_NOT_SUPPORT_SAVESTATE_UNDO,
+   (msg_hash_id_t)MSG_CORE_FIRMWARE_CONTINUE_PROMPT,
+   (msg_hash_id_t)MSG_CORE_FIRMWARE_DOWNLOAD_AVAILABLE,
+   (msg_hash_id_t)MSG_CORE_FIRMWARE_DOWNLOAD_FAILED,
+   (msg_hash_id_t)MSG_CORE_FIRMWARE_DOWNLOAD_PROMPT,
+   (msg_hash_id_t)MSG_CORE_FIRMWARE_MISSING,
+   (msg_hash_id_t)MSG_CORE_FIRMWARE_SUPPLY_MANUALLY,
    (msg_hash_id_t)MSG_CORE_INFO_CACHE_UNSUPPORTED,
    (msg_hash_id_t)MSG_CORE_INSTALLATION_ALREADY_INSTALLED,
    (msg_hash_id_t)MSG_CORE_INSTALLATION_COMPLETE,
@@ -16662,7 +17606,14 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_CORE_INSTALLATION_FAILED,
    (msg_hash_id_t)MSG_CORE_INSTALLED,
    (msg_hash_id_t)MSG_CORE_INSTALL_FAILED,
+   (msg_hash_id_t)MSG_CORE_INSTALL_TRUST_CANT_SAVE,
+   (msg_hash_id_t)MSG_CORE_INSTALL_TRUST_LIST_FULL,
    (msg_hash_id_t)MSG_CORE_LIST_FAILED,
+   (msg_hash_id_t)MSG_CORE_LOAD_REFUSED_LOAD_CORE,
+   (msg_hash_id_t)MSG_CORE_LOAD_REFUSED_NO_MENU,
+   (msg_hash_id_t)MSG_CORE_LOAD_REFUSED_SEED_PENDING,
+   (msg_hash_id_t)MSG_CORE_LOAD_TRUST_CANT_SAVE,
+   (msg_hash_id_t)MSG_CORE_LOAD_TRUST_LIST_FULL,
    (msg_hash_id_t)MSG_CORE_LOCK_FAILED,
    (msg_hash_id_t)MSG_CORE_OPTIONS_FILE_CREATED_SUCCESSFULLY,
    (msg_hash_id_t)MSG_CORE_OPTIONS_FILE_REMOVED_SUCCESSFULLY,
@@ -16676,14 +17627,34 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_CORE_RESTORATION_FAILED,
    (msg_hash_id_t)MSG_CORE_RESTORATION_INVALID_CONTENT,
    (msg_hash_id_t)MSG_CORE_SET_STANDALONE_EXEMPT_FAILED,
+   (msg_hash_id_t)MSG_CORE_SIGNATURE_CHECK_OFF_CONFIRM,
+   (msg_hash_id_t)MSG_CORE_SIGNATURE_DOWNLOAD_FAILED,
+   (msg_hash_id_t)MSG_CORE_SIGNATURE_DOWNLOAD_OLDER,
+   (msg_hash_id_t)MSG_CORE_SIGNING_TEST_KEY,
 #ifdef HAVE_MIST
    (msg_hash_id_t)MSG_CORE_STEAM_CURRENTLY_DOWNLOADING,
    (msg_hash_id_t)MSG_CORE_STEAM_INSTALLING,
    (msg_hash_id_t)MSG_CORE_STEAM_UNINSTALLED,
 #endif
+   (msg_hash_id_t)MSG_CORE_TRUST_FORGOTTEN,
+   (msg_hash_id_t)MSG_CORE_TRUST_FORGOTTEN_CANT_SAVE,
+   (msg_hash_id_t)MSG_CORE_TRUST_NEWER,
+   (msg_hash_id_t)MSG_CORE_TRUST_READ_ONLY,
+   (msg_hash_id_t)MSG_CORE_TRUST_SAVE_FAILED,
+   (msg_hash_id_t)MSG_CORE_TRUST_SEEDED,
    (msg_hash_id_t)MSG_CORE_UNLOCK_FAILED,
    (msg_hash_id_t)MSG_CORE_UNSET_STANDALONE_EXEMPT_FAILED,
    (msg_hash_id_t)MSG_CORE_UPDATE_DISABLED,
+   (msg_hash_id_t)MSG_CORE_WARNING_ANSWER_FIRST,
+   (msg_hash_id_t)MSG_CORE_WARNING_ERROR,
+   (msg_hash_id_t)MSG_CORE_WARNING_FULL_ACCESS,
+   (msg_hash_id_t)MSG_CORE_WARNING_MODIFIED,
+   (msg_hash_id_t)MSG_CORE_WARNING_OLDER,
+   (msg_hash_id_t)MSG_CORE_WARNING_STORE_NEWER,
+   (msg_hash_id_t)MSG_CORE_WARNING_STORE_UNREADABLE,
+   (msg_hash_id_t)MSG_CORE_WARNING_TURN_OFF,
+   (msg_hash_id_t)MSG_CORE_WARNING_UNKNOWN_KEY,
+   (msg_hash_id_t)MSG_CORE_WARNING_UNSIGNED,
    (msg_hash_id_t)MSG_COULD_NOT_FIND_ANY_NEXT_DRIVER,
    (msg_hash_id_t)MSG_COULD_NOT_FIND_COMPATIBLE_SYSTEM,
    (msg_hash_id_t)MSG_COULD_NOT_FIND_VALID_DATA_TRACK,
@@ -16714,6 +17685,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_DISC_DUMP_FAILED_TO_WRITE_TO_DISK,
    (msg_hash_id_t)MSG_DISK_CLOSED,
    (msg_hash_id_t)MSG_DISK_EJECTED,
+   (msg_hash_id_t)MSG_DISK_EJECT_BEFORE_SELECTING,
    (msg_hash_id_t)MSG_DOWNLOADING,
    (msg_hash_id_t)MSG_DOWNLOADING_CORE,
    (msg_hash_id_t)MSG_DOWNLOAD_FAILED,
@@ -16851,6 +17823,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_INPUT_KIOSK_MODE_PASSWORD_OK,
    (msg_hash_id_t)MSG_INPUT_MACRO_ROW_SUBLABEL,
    (msg_hash_id_t)MSG_INPUT_OVERRIDE_FILENAME,
+   (msg_hash_id_t)MSG_INPUT_PAD_PRESS_TO_FIND,
    (msg_hash_id_t)MSG_INPUT_PLAYS_AS_FULL,
    (msg_hash_id_t)MSG_INPUT_PRESET_FILENAME,
    (msg_hash_id_t)MSG_INPUT_REMAP_FILENAME,
@@ -17029,6 +18002,8 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_PRIVATE_OR_SHARED_ADDRESS,
    (msg_hash_id_t)MSG_PRUNING_CORE_BACKUP_HISTORY,
    (msg_hash_id_t)MSG_PUBLIC_ADDRESS,
+   (msg_hash_id_t)MSG_PYROWAVE_INCOMING,
+   (msg_hash_id_t)MSG_PYROWAVE_SHADERS_MISSING,
    (msg_hash_id_t)MSG_RARE_ACHIEVEMENT_UNLOCKED,
    (msg_hash_id_t)MSG_READING_FIRST_DATA_TRACK,
    (msg_hash_id_t)MSG_READ_ONLY,
@@ -17084,6 +18059,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_ROOM_PASSWORDED,
    (msg_hash_id_t)MSG_RUNAHEAD_CORE_DOES_NOT_SUPPORT_RUNAHEAD,
    (msg_hash_id_t)MSG_RUNAHEAD_CORE_DOES_NOT_SUPPORT_SAVESTATES,
+   (msg_hash_id_t)MSG_RUNAHEAD_CORE_RESET,
    (msg_hash_id_t)MSG_RUNAHEAD_DISABLED,
    (msg_hash_id_t)MSG_RUNAHEAD_ENABLED,
    (msg_hash_id_t)MSG_RUNAHEAD_ENABLED_WITH_SECOND_INSTANCE,
@@ -17170,9 +18146,25 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_VRR_RUNLOOP_ENABLED,
    (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_CRASHED,
    (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_FAILED,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_INVALID_ICD,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_MISSING_FEATURES,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_NOT_USED,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_QUARANTINED,
    (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_RESTART,
    (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_SAFE_MODE,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_SDL3_UNSUPPORTED,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_UNSUPPORTED,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_UNSUPPORTED_LOADER,
    (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_UNTRUSTED,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_FAILED,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_LIBRARY,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_LOADER,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_NO_GPU,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_NO_GPU_ADRENO,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_NO_GPU_MALI,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_PACKAGE,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_WHY_START,
+   (msg_hash_id_t)MSG_VULKAN_CUSTOM_DRIVER_XR_UNSUPPORTED,
    (msg_hash_id_t)MSG_WAITING_FOR_CLIENT,
 #ifdef HAVE_LAKKA
    (msg_hash_id_t)MSG_WIFI_CONNECTING_TO,
