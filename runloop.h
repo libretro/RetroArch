@@ -183,6 +183,8 @@ typedef struct core_options_callbacks
  * record is an unloaded console. */
 #define RUNLOOP_CONSOLES 8
 
+struct save_console;
+
 typedef struct runloop_console
 {
    struct retro_core_t core;                     /* uint64_t alignment */
@@ -196,7 +198,9 @@ typedef struct runloop_console
    core_option_manager_t *core_options;
    core_options_callbacks_t core_options_callback;
    content_file_list_t *content;
+   struct save_console *save;
    char *library_path;
+   char *savefile;
    char *savefile_dir;
    dylib_t lib_handle;
    retro_keyboard_event_t key_event;
@@ -205,6 +209,15 @@ typedef struct runloop_console
    bool has_netpacket;
    bool failed;
 } runloop_console_t;
+
+/* A console's .srm, its GET_SAVE_DIRECTORY answer and the root they
+ * were made from */
+typedef struct runloop_console_save
+{
+   char savefile[PATH_MAX_LENGTH];
+   char savefile_dir[DIR_MAX_LENGTH];
+   char save_root[DIR_MAX_LENGTH];
+} runloop_console_save_t;
 
 struct runloop
 {
@@ -1144,6 +1157,10 @@ void runloop_performance_counter_register(
  * and before its library is closed. */
 void runloop_instance_release(unsigned slot);
 
+/* As core_get_memory, for a session's console */
+bool core_get_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info);
+
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
 /* Each console's input callbacks, by console. */
 extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
@@ -1154,6 +1171,14 @@ extern const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES];
  * core_option_manager_free. */
 core_option_manager_t *runloop_core_options_new(const void *defs,
       unsigned kind);
+
+/* Console @console's save names as a single game of @content_path would
+ * have them from @save_root; a name console 0 or a lower console has
+ * takes the console's suffix. Reads no settings. False when the save
+ * folder cannot be made. */
+bool runloop_path_console_save(unsigned console, const char *content_path,
+      const char *save_root, bool sort_by_content, bool sort_by_core,
+      runloop_console_save_t *out);
 #endif
 
 void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,

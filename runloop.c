@@ -11963,6 +11963,23 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
    return true;
 }
 
+bool core_get_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info)
+{
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (console && info)
+   {
+      struct retro_core_t *core = &runloop_state.consoles[console].core;
+      info->size  = core->retro_get_memory_size(info->id);
+      info->data  = core->retro_get_memory_data(info->id);
+      return true;
+   }
+#else
+   (void)console;
+#endif
+   return core_get_memory(info);
+}
+
 bool core_load_game(retro_ctx_load_content_info_t *load_info)
 {
    bool             game_loaded   = false;
@@ -12462,6 +12479,147 @@ static void runloop_savestate_sort_dir(char *s, size_t len,
       fill_pathname_join(s, s, library_name, len);
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Whether save paths @a and @b name one file: resolved, so a ROM given
+ * relative and absolute, or through a link, clashes */
+static bool runloop_console_save_clash(const char *a, const char *b)
+{
+   bool clash;
+   char *ra;
+   char *rb;
+
+   if (!b || !*b)
+      return false;
+   ra = (char*)malloc(PATH_MAX_LENGTH);
+   rb = (char*)malloc(PATH_MAX_LENGTH);
+   if (ra && rb)
+   {
+      strlcpy(ra, a, PATH_MAX_LENGTH);
+      strlcpy(rb, b, PATH_MAX_LENGTH);
+      if (     path_resolve_realpath_weak(ra, PATH_MAX_LENGTH)
+            && path_resolve_realpath_weak(rb, PATH_MAX_LENGTH))
+      {
+         a = ra;
+         b = rb;
+      }
+   }
+   /* as content_savefile_is_live compares */
+   clash = string_is_equal_noncase(a, b);
+   free(ra);
+   free(rb);
+   return clash;
+}
+
+bool runloop_path_console_save(unsigned console, const char *content_path,
+      const char *save_root, bool sort_by_content, bool sort_by_core,
+      runloop_console_save_t *out)
+{
+   unsigned k;
+   size_t _len;
+   bool taken;
+   char name[NAME_MAX_LENGTH];
+   char content_dir_name[NAME_MAX_LENGTH];
+   char player[24];
+   runloop_state_t *runloop_st = &runloop_state;
+   const char *library_name    = runloop_st->system.info.library_name;
+
+   strlcpy(out->save_root, save_root, sizeof(out->save_root));
+   strlcpy(out->savefile_dir, save_root, sizeof(out->savefile_dir));
+   /* the content's basename until the name is made */
+   runloop_content_basename(out->savefile, sizeof(out->savefile),
+         content_path);
+   strlcpy(name, path_basename(out->savefile), sizeof(name));
+
+   if (     *out->savefile_dir
+         && library_name && *library_name
+         && (sort_by_content || sort_by_core))
+   {
+      if (sort_by_content)
+         fill_pathname_parent_dir_name(content_dir_name, out->savefile,
+               sizeof(content_dir_name));
+      runloop_savestate_sort_dir(out->savefile_dir,
+            sizeof(out->savefile_dir),
+            sort_by_content ? content_dir_name : NULL,
+            sort_by_core ? library_name : NULL);
+      if (     !path_is_directory(out->savefile_dir)
+            && !path_mkdir(out->savefile_dir))
+         strlcpy(out->savefile_dir, save_root, sizeof(out->savefile_dir));
+   }
+
+   fill_pathname_join(out->savefile, out->savefile_dir, name,
+         sizeof(out->savefile));
+   _len = strlen(out->savefile);
+   strlcpy(out->savefile + _len, FILE_PATH_SRM_EXTENSION,
+         sizeof(out->savefile) - _len);
+   taken = runloop_console_save_clash(out->savefile,
+         runloop_st->name.savefile);
+   for (k = 1; !taken && k < console; k++)
+      taken = runloop_console_save_clash(out->savefile,
+            runloop_st->consoles[k].savefile);
+   if (taken)
+      snprintf(out->savefile + _len, sizeof(out->savefile) - _len,
+            FILE_PATH_CONSOLE_SAVE_SUFFIX FILE_PATH_SRM_EXTENSION,
+            console + 1);
+
+   snprintf(player, sizeof(player), FILE_PATH_CONSOLE_SAVE_DIR, console + 1);
+   fill_pathname_join(out->savefile_dir, out->savefile_dir, player,
+         sizeof(out->savefile_dir));
+   return path_is_directory(out->savefile_dir)
+      || path_mkdir(out->savefile_dir);
+}
+
+/* Consoles 1+ of a pending session. With saves beside content, each
+ * beside its own ROM as given: an archive member's beside the archive.
+ * Kept out of line, so its locals stay out of runloop_path_set_redirect's
+ * frame. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void runloop_path_console_saves(const char *save_root,
+      bool root_is_content, bool sort_by_content, bool sort_by_core)
+{
+   unsigned k;
+   runloop_state_t *runloop_st = &runloop_state;
+   unsigned count              = core_session_pending();
+   struct runloop_console_saves_tmp
+   {
+      runloop_console_save_t out;
+      char content_root[DIR_MAX_LENGTH];
+   } *tmp = (struct runloop_console_saves_tmp*)malloc(sizeof(*tmp));
+
+   for (k = 1; k < count && k < RUNLOOP_CONSOLES; k++)
+   {
+      runloop_console_t *rec = &runloop_st->consoles[k];
+      const char *rom        = core_session_rom(k);
+      const char *root       = save_root;
+
+      free(rec->savefile);
+      free(rec->savefile_dir);
+      rec->savefile          = NULL;
+      rec->savefile_dir      = NULL;
+      if (tmp && root_is_content)
+      {
+         runloop_content_basename(tmp->out.savefile,
+               sizeof(tmp->out.savefile), rom);
+         fill_pathname_basedir(tmp->content_root, tmp->out.savefile,
+               sizeof(tmp->content_root));
+         root = tmp->content_root;
+      }
+      if (tmp && runloop_path_console_save(k, rom, root, sort_by_content,
+               sort_by_core, &tmp->out))
+      {
+         rec->savefile     = strdup(tmp->out.savefile);
+         rec->savefile_dir = strdup(tmp->out.savefile_dir);
+      }
+      else
+         rec->failed       = true;
+   }
+   free(tmp);
+}
+#endif
+
 void runloop_savestate_name_for_content(settings_t *settings,
       const char *content_path, char *s, size_t len)
 {
@@ -12745,6 +12903,13 @@ void runloop_path_set_redirect(settings_t *settings,
                msg_hash_to_str(MSG_REDIRECTING_CHEATFILE_TO),
                runloop_st->name.cheatfile);
       }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (core_session_pending() >= 2)
+         runloop_path_console_saves(intermediate_savefile_dir,
+               !*old_savefile_dir || savefiles_in_content_dir,
+               sort_savefiles_by_content, sort_savefiles);
 #endif
    }
 
