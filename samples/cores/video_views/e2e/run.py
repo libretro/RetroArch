@@ -1355,6 +1355,8 @@ SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+SCREEN_FEEDBACK_BUILT_RE = re.compile(
+    r'shader preset built: screen_feedback\.')
 # Two loads of screen_b begun by the driver
 SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
@@ -1387,6 +1389,13 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'},
       'until': SCREEN_LUT_BUILT_RE}),
+    # Top's own screen_feedback, one pass that reads its own feedback:
+    # cyan, where without it Top stays green
+    ('screens-shader-own-feedback', 'shown',
+     [(400, 480, CYAN), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
+      'until': SCREEN_FEEDBACK_BUILT_RE}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
     # goes while it is hidden and is built again for its return
     ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
@@ -3596,14 +3605,16 @@ def screen_own_paths(driver):
     """The paths SCREEN_OWN cases name: {main}, the driver's
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
-    there, {screen_lut}, {screen_alias}, whose passes share an alias, and
-    {hdr10_pass}, a slang file that writes HDR10."""
+    there, {screen_lut}, {screen_feedback}, which reads its own feedback,
+    {screen_alias}, whose passes share an alias, and {hdr10_pass}, a
+    slang file that writes HDR10."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
+            'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
             'missing': os.path.join(HERE, 'missing' + ext)}

@@ -6348,7 +6348,7 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
 
 
       if (     !last_pass
-			|| pass->feedback
+			|| d3d11_chain_feedback(c, i)
             || (width  != VIDEO_SCALE_W(vp_dims))
             || (height != VIDEO_SCALE_H(vp_dims)))
       {
