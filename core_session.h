@@ -37,6 +37,10 @@ unsigned core_session_pending(void);
 
 const char *core_session_rom(unsigned console);
 
+/* A pending session's state and replay names again, after a config
+ * reload named them after ROM 0. */
+void core_session_names(void);
+
 /* Console 0 asked for SET_HW_RENDER: the session closes. */
 void core_session_refuse_hw_render(void);
 
@@ -54,7 +58,8 @@ void core_session_av_changed(unsigned console);
 
 bool core_session_up(void);
 
-/* From the first packet any console sends until the session unloads */
+/* From the first packet any console sends until the session unloads:
+ * rewind drops its buffer at the next poll and states are refused. */
 bool core_session_linked(void);
 
 /* Each iteration, outside every core call and core_run's autosave lock,

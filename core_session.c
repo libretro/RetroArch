@@ -120,6 +120,18 @@ unsigned core_session_pending(void)
 #endif
 }
 
+void core_session_names(void)
+{
+#ifdef CORE_SESSION_STARTS
+   const char *roms[CORE_SESSION_MAX];
+   unsigned k;
+   for (k = 0; k < core_session_count; k++)
+      roms[k] = core_session_roms[k];
+   if (k)
+      runloop_path_set_session_names(roms, k);
+#endif
+}
+
 const char *core_session_rom(unsigned console)
 {
 #ifdef CORE_SESSION_STARTS
@@ -385,6 +397,8 @@ typedef struct
 static core_session_ring_t core_session_rings[RUNLOOP_CONSOLES];
 static bool core_session_started[RUNLOOP_CONSOLES];
 static bool core_session_is_linked;
+/* the first packet's message shown and rewind dropped */
+static bool core_session_linked_told;
 static bool core_session_drop_logged;
 /* the console whose link call broke the contract, plus one */
 static retro_atomic_int_t core_session_guard;
@@ -581,6 +595,17 @@ static void core_session_sound_check(void)
    core_session_sound_told = left;
 }
 
+/* Rewind would move the consoles back without the link's own state */
+static void core_session_link_began(void)
+{
+   const char *_msg         = msg_hash_to_str(MSG_SESSION_LINKED);
+   core_session_linked_told = true;
+   command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+   RARCH_WARN("[Session] %s\n", _msg);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
 /* Console 0 hosts, console k joins as client k once console 0 accepts
  * it. Starting does not link: a core may accept every console. */
 static void core_session_link_start(runloop_state_t *runloop_st)
@@ -654,6 +679,7 @@ static void core_session_link_stop(runloop_state_t *runloop_st)
          sizeof(runloop_st->consoles[0].netpacket));
    runloop_st->consoles[0].has_netpacket = false;
    core_session_is_linked                = false;
+   core_session_linked_told              = false;
    core_session_drop_logged              = false;
    retro_atomic_store_release_int(&core_session_guard, 0);
 }
@@ -737,6 +763,8 @@ bool core_session_poll(void)
          /* between the consoles' calls, never inside one */
          if (core_session_repack)
             core_session_resize(runloop_st);
+         if (core_session_is_linked && !core_session_linked_told)
+            core_session_link_began();
          core_session_sound_check();
          return true;
       }

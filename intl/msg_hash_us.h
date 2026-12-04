@@ -34748,6 +34748,10 @@ MSG_HASH(
    "Console %u's sound is left out: it is not 16-bit stereo at console 1's rate."
    )
 MSG_HASH(
+   MSG_SESSION_LINKED,
+   "The consoles are linked: save states and rewind are off."
+   )
+MSG_HASH(
    MSG_SCANNING_OF_FILE_FINISHED,
    "Scanning of file finished."
    )

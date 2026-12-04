@@ -48,6 +48,8 @@ unsigned harness_buffer_status_calls;
  * the client id and harness_runs; only the console that saved it takes
  * it back. */
 unsigned harness_unserialized;
+/* The batch callback last set: rewind's audio swap rebinds it */
+retro_audio_sample_batch_t harness_audio_batch;
 /* HARNESS_CORE_SESSION: the path retro_load_game was given, and what
  * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
 char harness_game_path[256];
@@ -532,7 +534,8 @@ void retro_set_audio_sample(retro_audio_sample_t cb)
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
 {
    log_entry(HARNESS_ENTRY_set_audio_sample_batch);
-   audio_cb = cb;
+   audio_cb            = cb;
+   harness_audio_batch = cb;
 }
 void retro_set_input_poll(retro_input_poll_t cb)
 {
