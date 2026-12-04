@@ -1373,6 +1373,9 @@ void runloop_path_set_redirect(settings_t *settings, const char *a, const char *
 
 void runloop_path_set_special(char **argv, unsigned num_content);
 
+void runloop_path_set_session_names(const char *const *roms,
+      unsigned count);
+
 void runloop_path_deinit_subsystem(void);
 
 /**

@@ -6641,6 +6641,18 @@ static bool event_init_content(
       return true;
 
    content_set_subsystem_info();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   /* again, as a subsystem's: the core's redirect named them after ROM 0 */
+   if (core_session_pending())
+   {
+      const char *roms[CORE_SESSION_MAX];
+      unsigned count = core_session_pending();
+      unsigned k;
+      for (k = 0; k < count && k < CORE_SESSION_MAX; k++)
+         roms[k] = core_session_rom(k);
+      runloop_path_set_session_names(roms, k);
+   }
+#endif
 
    if (flags & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
       runloop_path_init_savefile_internal(runloop_st);
@@ -6704,6 +6716,18 @@ static bool event_init_content(
          configuration_set_int(settings, settings->ints.state_slot, runloop_st->entry_state_slot);
    }
 
+#ifdef HAVE_BSV_MOVIE
+   /* console 0's input alone cannot replay a session */
+   if (     core_session_pending()
+         && (input_st->bsv_movie_state.flags
+            & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK)))
+   {
+      input_st->bsv_movie_state.flags &= ~(BSV_FLAG_MOVIE_START_RECORDING
+            | BSV_FLAG_MOVIE_START_PLAYBACK);
+      RARCH_WARN("[Session] Replays are off in a session.\n");
+   }
+#endif
+
    /*
     * Since the operations are asynchronous we can't
     * guarantee users will not use auto_load_state to cheat on
@@ -6736,6 +6760,7 @@ static bool event_init_content(
 #endif
       {
          if (     runloop_st->entry_state_slot < 0
+               && !core_session_pending()
                && (     settings->bools.savestate_auto_load
                      || runloop_st->auto_state_load_asked))
             command_event_load_auto_state();
@@ -9910,6 +9935,12 @@ static enum runloop_state_enum runloop_check_state(
          if (menu_st->flags & MENU_ST_FLAG_ALIVE)
             rewind_pressed   = false;
 #endif
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* never back past the first packet, though the buffer is
+          * dropped only at core_run's poll */
+         if (core_session_linked())
+            rewind_pressed   = false;
+#endif
 
          /* Prevent rewind hold while paused to rewind only one frame */
          if (     runloop_paused
@@ -12204,7 +12235,9 @@ static void runloop_load_deferred_auto_state(void)
       return;
    }
 
+   /* a session takes no auto state */
    if (     runloop_st->content_closing
+         || core_session_pending()
          || !(runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED))
    {
       runloop_st->auto_state_load_pending   = false;
@@ -12935,35 +12968,50 @@ void runloop_path_deinit_subsystem(void)
    runloop_st->subsystem_fullpaths = NULL;
 }
 
+/* The basenames of @paths, without extensions, joined with " + " */
+static void runloop_path_join_names(char *s, size_t len,
+      const char *const *paths, unsigned count)
+{
+   unsigned i;
+   union string_list_elem_attr attr;
+   struct string_list names = {0};
+
+   string_list_initialize(&names);
+   attr.i = 0;
+   for (i = 0; i < count; i++)
+   {
+      char *dot;
+      if (     string_list_append(&names, path_basename(paths[i]), attr)
+            && (dot = strrchr(names.elems[names.size - 1].data, '.')))
+         *dot = '\0';
+   }
+
+   *s = '\0';
+   string_list_join_concat(s, len, &names, " + ");
+   string_list_deinitialize(&names);
+}
+
 void runloop_path_set_special(char **argv, unsigned num_content)
 {
    size_t i;
    char str[PATH_MAX_LENGTH];
    union string_list_elem_attr attr;
    bool is_dir                         = false;
-   struct string_list subsystem_paths  = {0};
    runloop_state_t         *runloop_st = &runloop_state;
    const char *savestate_dir           = runloop_st->savestate_dir;
 
    /* First content file is the significant one. */
    runloop_path_set_basename(argv[0]);
 
-   string_list_initialize(&subsystem_paths);
-
    runloop_st->subsystem_fullpaths     = string_list_new();
 
    attr.i = 0;
 
    for (i = 0; i < num_content; i++)
-   {
       string_list_append(runloop_st->subsystem_fullpaths, argv[i], attr);
-      fill_pathname(str, argv[i], "", sizeof(str));
-      string_list_append(&subsystem_paths, path_basename(str), attr);
-   }
 
-   str[0] = '\0';
-   string_list_join_concat(str, sizeof(str), &subsystem_paths, " + ");
-   string_list_deinitialize(&subsystem_paths);
+   runloop_path_join_names(str, sizeof(str), (const char *const*)argv,
+         num_content);
 
    /* We defer SRAM path updates until we can resolve it.
     * It is more complicated for special content types. */
@@ -12993,4 +13041,24 @@ void runloop_path_set_special(char **argv, unsigned num_content)
             msg_hash_to_str(MSG_REDIRECTING_SAVESTATE_TO),
             runloop_st->name.savestate);
    }
+}
+
+/* A session's state and replay, named after every ROM in console 0's
+ * state folder: never a single game's */
+void runloop_path_set_session_names(const char *const *roms,
+      unsigned count)
+{
+   char str[PATH_MAX_LENGTH];
+   runloop_state_t *runloop_st = &runloop_state;
+
+   if (!*runloop_st->name.savestate)
+      return;
+   runloop_path_join_names(str, sizeof(str), roms, count);
+   /* the folder, or a state in it */
+   if (!path_is_directory(runloop_st->name.savestate))
+      path_basedir(runloop_st->name.savestate);
+   fill_pathname_dir(runloop_st->name.savestate, str,
+         FILE_PATH_STATE_EXTENSION, sizeof(runloop_st->name.savestate));
+   fill_pathname(runloop_st->name.replay, runloop_st->name.savestate,
+         FILE_PATH_BSV_EXTENSION, sizeof(runloop_st->name.replay));
 }

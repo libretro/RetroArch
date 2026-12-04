@@ -13372,21 +13372,101 @@ static void lane_session_threads(void)
 #endif
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+/* A command interface for the checkpoint commands; replies dropped */
+static command_t lane_session_cmd;
+/* the run's auto state queued to load at startup */
+static bool lane_session_auto_state_queued;
+
+static void lane_session_replier(command_t *cmd, const char *data,
+      size_t len)
+{
+   (void)cmd;
+   (void)data;
+   (void)len;
+}
+
+/* @path's bytes into @to */
+static bool lane_session_copy_file(const char *path, const char *to)
+{
+   char chunk[256];
+   size_t n;
+   bool ok  = false;
+   FILE *in = fopen(path, "rb");
+   FILE *out;
+   if (!in)
+      return false;
+   if ((out = fopen(to, "wb")))
+   {
+      ok = true;
+      while (ok && (n = fread(chunk, 1, sizeof(chunk), in)) > 0)
+         ok = fwrite(chunk, 1, n, out) == n;
+      fclose(out);
+   }
+   fclose(in);
+   return ok;
+}
+
+/* A deferred auto state found by the iteration, as one a core that
+ * must run first leaves: true if it loaded */
+static bool lane_session_deferred_auto_loads(const char *state_path,
+      const unsigned *unserialized1)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   bool saved_load             = settings->bools.savestate_auto_load;
+   char auto_path[PATH_MAX_LENGTH + 8];
+   unsigned u1                 = *unserialized1;
+
+   snprintf(auto_path, sizeof(auto_path), "%s.auto",
+         runloop_st->name.savestate);
+   if (!lane_session_copy_file(state_path, auto_path))
+      return true;
+   settings->bools.savestate_auto_load  = true;
+   runloop_st->auto_state_load_pending  = true;
+   runloop_st->auto_state_load_core_ran = true;
+   run_loop_frames(1);
+   content_wait_for_load_state_task();
+   settings->bools.savestate_auto_load  = saved_load;
+   remove(auto_path);
+   return runloop_st->auto_state_load_pending || *unserialized1 != u1;
+}
+#endif
+
 /* Consoles 1+ serialize on the main thread, each through its own core;
- * a length other than the size never reaches the core. */
+ * a length other than the size never reaches the core. Before the link
+ * lane's first packet: whole-session states, sized over every console
+ * and named after every ROM, and rewind, whose step keeps console 0's
+ * sound in the mix; no auto state, replay or checkpoint. */
 static void lane_session_states(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
    printf("[skip] session states: no sessions in this build\n");
 #else
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   settings_t *settings          = config_get_ptr();
+   const unsigned *unserialized1 = (const unsigned*)lane_session_sym(1,
+         "harness_unserialized");
    const unsigned *unserialized2 = (const unsigned*)lane_session_sym(2,
          "harness_unserialized");
+   const retro_audio_sample_batch_t *batch0 =
+      (const retro_audio_sample_batch_t*)lane_session_sym(0,
+            "harness_audio_batch");
+   /* the identifier, MEM, a CONS block for consoles 2 and 3, END */
+   size_t expected_size          = 8 + (8 + 16) + 2 * (8 + 8 + 16) + 8;
+   char state_path[PATH_MAX_LENGTH];
+   char rewind_msg[64];
+   unsigned rewind_time          = 0;
    unsigned char buf[16];
    unsigned had = failures;
+   unsigned u1;
+   unsigned u2;
+   bool ok;
 
-   if (!core_session_up() || !unserialized2)
+   if (     !core_session_up() || !unserialized1 || !unserialized2
+         || !batch0)
    {
-      CHECK(0, "session states: the consoles are not up or console 3's"
+      CHECK(0, "session states: the consoles are not up or a console's"
             " harness globals not found");
       return;
    }
@@ -13399,10 +13479,71 @@ static void lane_session_states(void)
    CHECK(   !core_session_unserialize(2, buf, 8) && *unserialized2 == 1
          && core_session_serialize_size(7) == 0,
          "session states: a bad size was taken");
+
+   CHECK(!core_session_linked(), "session states: linked before any packet");
+   CHECK(runloop_st->rewind_st.state != NULL,
+         "session states: no rewind in an unlinked session");
+   CHECK(   content_get_serialized_size() == expected_size
+         && runloop_st->rewind_st.size  == expected_size,
+         "session states: rewind is not sized over every console");
+   CHECK(!strcmp(path_basename(runloop_st->name.savestate),
+            "a + b + a.state"),
+         "session states: the session state is not named after every ROM");
+
+   runloop_get_savestate_path(state_path, sizeof(state_path),
+         settings->ints.state_slot);
+   remove(state_path);
+   ok = command_event(CMD_EVENT_SAVE_STATE, NULL);
+   content_wait_for_save_state_task();
+   CHECK(ok && path_is_valid(state_path),
+         "session states: an unlinked session could not save");
+   u1 = *unserialized1;
+   u2 = *unserialized2;
+   ok = command_event(CMD_EVENT_LOAD_STATE, NULL);
+   content_wait_for_load_state_task();
+   CHECK(ok && *unserialized1 == u1 + 1 && *unserialized2 == u2 + 1,
+         "session states: an unlinked session could not load");
+
+   /* one rewind step as the rewind hotkey takes it */
+   u2 = *unserialized2;
+   ok = state_manager_check_rewind(&runloop_st->rewind_st,
+         &runloop_st->current_core, true,
+         settings->uints.rewind_granularity, false,
+         rewind_msg, sizeof(rewind_msg), &rewind_time);
+   CHECK(ok && *unserialized2 == u2 + 1,
+         "session states: an unlinked session could not rewind");
+   /* the mix plays the step backwards, console 0's sound with the rest */
+   CHECK(*batch0 != audio_driver_sample_batch_rewind,
+         "session states: rewind swapped console 0's sound out of the mix");
+   run_loop_frames(1);
+
+   CHECK(   !content_auto_save_state(state_path)
+         && !command_event(CMD_EVENT_RECORD_REPLAY, NULL),
+         "session states: an auto state or a replay in a session");
+   CHECK(!lane_session_deferred_auto_loads(state_path, unserialized1),
+         "session states: a deferred auto state loaded in a session");
+   CHECK(!lane_session_auto_state_queued,
+         "session states: the auto state there at startup was loaded");
+#ifdef HAVE_BSV_MOVIE
+   /* the run starts with -R */
+   CHECK(   !retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL)
+         && !(input_state_get_ptr()->bsv_movie_state.flags
+            & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_RECORDING))
+         && settings->uints.rewind_granularity == 2,
+         "session states: -R recorded a session or set rewind's granularity");
+#endif
+   lane_session_cmd.replier = lane_session_replier;
+   CHECK(   !command_checkpoint_save(&lane_session_cmd, "")
+         && !command_checkpoint_rollback(&lane_session_cmd, ""),
+         "session states: a checkpoint of console 1 alone in a session");
    if (failures == had)
       printf("[pass] session states: consoles 2 and 3 have 16-byte states,"
             " console 3's round-trips on the main thread, 8 bytes and"
-            " console 8 are refused\n");
+            " console 8 are refused; unlinked, a state over every console"
+            " named \"a + b + a.state\" saves and loads, rewind steps with"
+            " console 0's sound in the mix, and no auto state, replay or"
+            " checkpoint is taken, at startup (-R, the auto state) or"
+            " after\n");
 #endif
 }
 
@@ -13415,6 +13556,57 @@ static void run_session_iterations(unsigned n)
       runloop_iterate();
       task_queue_check();
    }
+}
+
+/* One iteration with rewind's hotkey held, if the test pad can hold it */
+static bool run_session_iteration_rewinding(void)
+{
+#ifdef HAVE_TEST_DRIVERS
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   struct retro_keybind saved               =
+      input_config_binds[0][RARCH_REWIND];
+   struct retro_keybind *rw                 =
+      &input_config_binds[0][RARCH_REWIND];
+
+   syn_joypad               = *joypad_real;
+   syn_joypad.view          = NULL; /* its reads are the harness's */
+   syn_joypad.button        = syn_button;
+   syn_joypad.axis          = syn_axis;
+   syn_joypad.state         = syn_state;
+   syn_joypad.get_buttons   = syn_get_buttons;
+   input_st->primary_joypad = &syn_joypad;
+   rw->joykey               = 20;
+   rw->joyaxis              = AXIS_NONE;
+   RETRO_KEYBIND_SET_KEY(rw, RETROK_UNKNOWN);
+   RETRO_KEYBIND_SET_MBUTTON(rw, NO_BTN);
+   binds_written_by_a_lane();
+   syn_buttons = 1u << 20;
+   run_session_iterations(1);
+   syn_buttons = 0;
+   input_config_binds[0][RARCH_REWIND] = saved;
+   binds_written_by_a_lane();
+   input_st->primary_joypad = joypad_real;
+   return true;
+#else
+   run_session_iterations(1);
+   return false;
+#endif
+}
+
+/* Consoles 1-3's retro_unserialize calls, together */
+static unsigned lane_session_unserialized(void)
+{
+   unsigned total = 0;
+   unsigned k;
+   for (k = 0; k < 3; k++)
+   {
+      const unsigned *n = (const unsigned*)lane_session_sym(k,
+            "harness_unserialized");
+      if (n)
+         total += *n;
+   }
+   return total;
 }
 
 /* Console k's link globals, in its own image */
@@ -13503,6 +13695,8 @@ static void lane_session_link(void)
    unsigned c2;
    unsigned b0;
    unsigned k;
+   unsigned unserialized;
+   bool rewinding;
 #ifdef HARNESS_INSTANCE_LANE
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 #endif
@@ -13527,7 +13721,16 @@ static void lane_session_link(void)
    CHECK(core_session_linked(),
          "session link: not linked after the first packet");
    CHECK(*l[0].reentered == 0, "session link: a reply re-entered console 0");
-   run_session_iterations(1);
+   /* rewind's buffer goes only at this iteration's poll, after its
+    * hotkey is read */
+   unserialized = lane_session_unserialized();
+   rewinding    = run_session_iteration_rewinding();
+   if (rewinding)
+      CHECK(lane_session_unserialized() == unserialized,
+            "session link: a rewind held after the first packet stepped a"
+            " console back");
+   else
+      printf("[skip] session link: the held rewind needs the test pad\n");
    CHECK(*l[0].recv_count == 1 && *l[0].recv_from == 2,
          "session link: the queued reply was not delivered before console 0"
          " ran");
@@ -13629,6 +13832,111 @@ static void lane_session_link(void)
             " passed, broadcast, a poll in the run, none to the sender, 64 KiB"
             " queued, 80 KiB dropped alone, every stream in sequence, linked"
             " from the first packet\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+static bool lane_session_paused_after(enum event_command cmd)
+{
+   command_event(cmd, NULL);
+   return (runloop_get_flags() & RUNLOOP_FLAG_PAUSED) != 0;
+}
+
+/* Fast-forward's hotkey pressed twice: on, then off */
+static bool lane_session_fastforward_toggles(void)
+{
+#ifdef HAVE_TEST_DRIVERS
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   struct retro_keybind saved               =
+      input_config_binds[0][RARCH_FAST_FORWARD_KEY];
+   struct retro_keybind *ff                 =
+      &input_config_binds[0][RARCH_FAST_FORWARD_KEY];
+   bool on;
+   bool off;
+
+   syn_joypad               = *joypad_real;
+   syn_joypad.view          = NULL; /* its reads are the harness's */
+   syn_joypad.button        = syn_button;
+   syn_joypad.axis          = syn_axis;
+   syn_joypad.state         = syn_state;
+   syn_joypad.get_buttons   = syn_get_buttons;
+   input_st->primary_joypad = &syn_joypad;
+   ff->joykey               = 21;
+   ff->joyaxis              = AXIS_NONE;
+   RETRO_KEYBIND_SET_KEY(ff, RETROK_UNKNOWN);
+   RETRO_KEYBIND_SET_MBUTTON(ff, NO_BTN);
+   binds_written_by_a_lane();
+   syn_buttons = 1u << 21;
+   run_session_iterations(1);
+   syn_buttons = 0;
+   run_session_iterations(1);
+   on          = (runloop_get_flags() & RUNLOOP_FLAG_FASTMOTION) != 0;
+   syn_buttons = 1u << 21;
+   run_session_iterations(1);
+   syn_buttons = 0;
+   run_session_iterations(1);
+   off         = !(runloop_get_flags() & RUNLOOP_FLAG_FASTMOTION);
+   input_config_binds[0][RARCH_FAST_FORWARD_KEY] = saved;
+   binds_written_by_a_lane();
+   input_st->primary_joypad = joypad_real;
+   return on && off;
+#else
+   return true;
+#endif
+}
+#endif
+
+/* After the link lane's packets: rewind dropped its buffer, states,
+ * undo and rewind are refused, a state saved before linking too;
+ * pause and fast-forward still work. */
+static void lane_session_states_linked(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session states linked: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   const unsigned *unserialized2 = (const unsigned*)lane_session_sym(2,
+         "harness_unserialized");
+   unsigned had = failures;
+   unsigned u2;
+   bool ok;
+
+   if (!core_session_up() || !unserialized2)
+   {
+      CHECK(0, "session states: the consoles are not up or console 3's"
+            " harness globals not found");
+      return;
+   }
+   CHECK(core_session_linked(),
+         "session states: the first packet did not link the session");
+   CHECK(!runloop_st->rewind_st.state,
+         "session states: rewind kept its buffer after linking");
+   CHECK(!command_event(CMD_EVENT_SAVE_STATE, NULL),
+         "session states: saved while linked");
+   lane_session_cmd.replier = lane_session_replier;
+   CHECK(   !command_load_state_slot(&lane_session_cmd, "0")
+         && !command_save_state_slot(&lane_session_cmd, "0"),
+         "session states: a network state command while linked");
+   content_wait_for_save_state_task();
+   u2 = *unserialized2;
+   ok = command_event(CMD_EVENT_LOAD_STATE, NULL);
+   content_wait_for_load_state_task();
+   CHECK(!ok && *unserialized2 == u2,
+         "session states: loaded a state saved before linking");
+   CHECK(   !command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL)
+         && !command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL)
+         && !command_event(CMD_EVENT_REWIND_INIT, NULL)
+         && !runloop_st->rewind_st.state && *unserialized2 == u2,
+         "session states: an undo, a state in RAM or rewind while linked");
+   CHECK(   lane_session_paused_after(CMD_EVENT_PAUSE)
+         && !lane_session_paused_after(CMD_EVENT_UNPAUSE)
+         && lane_session_fastforward_toggles(),
+         "session states: pause or fast-forward refused while linked");
+   if (failures == had)
+      printf("[pass] session states linked: rewind dropped its buffer;"
+            " save, load, undo, a state in RAM and rewind refused, the state"
+            " saved before linking too; pause and fast-forward work\n");
 #endif
 }
 
@@ -14440,6 +14748,19 @@ int main(int argc, char *argv[])
       /* the consoles' copies go in the run's own folder */
       setenv("TMPDIR", dir, 1);
 #endif
+      if (session_run)
+      {
+         /* the session's auto state, there before it starts */
+         char auto_state[512];
+         FILE *f;
+         snprintf(auto_state, sizeof(auto_state), "%s/a + b + a.state.auto",
+               dir);
+         if ((f = fopen(auto_state, "wb")))
+         {
+            fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
+            fclose(f);
+         }
+      }
       if (session_fail || session_run || session_nosave)
       {
          char saves[512];
@@ -14485,6 +14806,16 @@ int main(int argc, char *argv[])
              || session_mode) ? "true" : "false");
       if (session_mode)
          fprintf(cfg, "rewind_enable = \"true\"\n");
+      if (session_run)
+      {
+         /* the states lane's: an auto state there at startup, and the
+          * granularity -R would set to 1 */
+         fprintf(cfg, "savestate_auto_load = \"true\"\n");
+         fprintf(cfg, "savestate_directory = \"%s\"\n", dir);
+         fprintf(cfg, "sort_savestates_enable = \"false\"\n");
+         fprintf(cfg, "sort_savestates_by_content_enable = \"false\"\n");
+         fprintf(cfg, "rewind_granularity = \"2\"\n");
+      }
       if (session_fail || session_run || session_nosave)
       {
          /* autosave on, its files where the lanes look */
@@ -14598,6 +14929,13 @@ int main(int argc, char *argv[])
    }
    if (session_mode)
    {
+      if (session_run)
+      {
+         static char replay[512];
+         snprintf(replay, sizeof(replay), "%s/session.replay", dir);
+         rarch_argv[rarch_argc++] = (char*)"-R";
+         rarch_argv[rarch_argc++] = replay;
+      }
       rarch_argv[rarch_argc++] = (char*)"--session";
       rarch_argv[rarch_argc++] = rom_path[0];
       rarch_argv[rarch_argc++] = rom_path[1];
@@ -14619,6 +14957,10 @@ int main(int argc, char *argv[])
       fprintf(stderr, "FAIL: retroarch_main_init failed\n");
       return 1;
    }
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+   if (session_run)
+      lane_session_auto_state_queued = content_load_state_in_progress(NULL);
+#endif
 
    /* each watches the first iterations after console 0's game loaded,
     * or after its load failed */
@@ -14666,6 +15008,7 @@ int main(int argc, char *argv[])
          lane_session_threads();
          lane_session_states();
          lane_session_link();
+         lane_session_states_linked();
          /* after the lanes that read the first cells: it re-packs */
          lane_session_geometry();
          /* last: it closes the session */
