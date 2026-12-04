@@ -68,22 +68,33 @@ static retro_atomic_size_t consumed;
 static retro_atomic_int_t  done_flag;
 static retro_atomic_int_t  woke_count;
 static retro_atomic_int_t  watchdog_stop;
+/* Bumped as each lane starts: the watchdog's bound is per lane, so a
+ * slow sleep tier (Wine's keyed events and events go through the
+ * server) that keeps making progress is not taken for a lost wake */
+static retro_atomic_int_t  watchdog_lane;
 static retro_atomic_int_t  parks;
 
 static void watchdog_thread(void *unused)
 {
    int i;
+   int lane = retro_atomic_load_acquire_int(&watchdog_lane);
    (void)unused;
 
    for (i = 0; i < WATCHDOG_SECONDS * 10; i++)
    {
+      int now;
       if (retro_atomic_load_acquire_int(&watchdog_stop))
          return;
+      if ((now = retro_atomic_load_acquire_int(&watchdog_lane)) != lane)
+      {
+         lane = now;
+         i    = 0;
+      }
       ec_test_sleep_ms(100);
    }
 
-   fprintf(stderr, "FAIL: watchdog fired after %d s -- a waiter was "
-         "never woken\n", WATCHDOG_SECONDS);
+   fprintf(stderr, "FAIL: watchdog fired after %d s in lane %d -- a "
+         "waiter was never woken\n", WATCHDOG_SECONDS, lane);
    fflush(stderr);
    _exit(1);
 }
@@ -751,16 +762,20 @@ int main(void)
          retro_eventcount_backend_name(), RETRO_ATOMIC_BACKEND_NAME);
 
    retro_atomic_int_init(&watchdog_stop, 0);
+   retro_atomic_int_init(&watchdog_lane, 1);
    wd = sthread_create(watchdog_thread, NULL);
 
-   rc |= lane_handoff();
-   rc |= lane_poll();
-   rc |= lane_wakeup();
-   rc |= lane_broadcast();
-   rc |= lane_broadcast_stress();
-   rc |= lane_timed_race();
-   rc |= lane_crowd();
-   rc |= lane_wrap();
+#define EC_LANE(f) \
+   do { rc |= f(); retro_atomic_fetch_add_int(&watchdog_lane, 1); } while (0)
+   EC_LANE(lane_handoff);
+   EC_LANE(lane_poll);
+   EC_LANE(lane_wakeup);
+   EC_LANE(lane_broadcast);
+   EC_LANE(lane_broadcast_stress);
+   EC_LANE(lane_timed_race);
+   EC_LANE(lane_crowd);
+   EC_LANE(lane_wrap);
+#undef EC_LANE
 
    retro_atomic_store_release_int(&watchdog_stop, 1);
    sthread_join(wd);

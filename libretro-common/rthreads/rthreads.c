@@ -3318,11 +3318,16 @@ static void slock_lock_slow(slock_t *lock)
       }
       scond_push(&lock->head, &w);
       scond_unlock(&lock->head);
+      /* Once committed, the unlock that takes the block wakes it, and
+       * that wake has to be slept off even if WOKEN shows first: a keyed
+       * release left unconsumed holds the unlocker in the kernel, and an
+       * alert or event left set wakes this thread's next wait early */
       if (     !scond_spin(&w)
             && !(retro_atomic_fetch_or_int(&w.flags, SCOND_W_ASLEEP)
                & SCOND_W_WOKEN))
-         while (!(retro_atomic_load_acquire_int(&w.flags) & SCOND_W_WOKEN))
+         do
             scond_sleep(&w, NULL);
+         while (!(retro_atomic_load_acquire_int(&w.flags) & SCOND_W_WOKEN));
    }
 }
 
