@@ -2318,6 +2318,9 @@ typedef struct fake_drv
     * one, and its generation when retired */
    int own_refuses, own_retired, own_freed, own_last_gen;
    fake_chain_t *own_last;
+   /* Clones of a template tried, whether they fail, the last template */
+   int own_cloned, clone_fails;
+   fake_chain_t *clone_tpl;
    /* Image chains made from the main preset: tries, the last one's xr,
     * and whether they fail */
    int image_made, image_last_xr, image_fails;
@@ -2515,6 +2518,16 @@ static void fake_own_free(fake_drv_t *d, fake_chain_t *c)
    d->own_last = c;
 }
 
+static fake_chain_t clone_objs[RETRO_VIDEO_SCREENS_MAX];
+
+static fake_chain_t *fake_own_clone(fake_drv_t *d, fake_chain_t *tpl)
+{
+   d->clone_tpl = tpl;
+   if (d->clone_fails)
+      return NULL;
+   return &clone_objs[d->own_cloned++ % RETRO_VIDEO_SCREENS_MAX];
+}
+
 static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
       bool xr)
 {
@@ -2545,6 +2558,7 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
 #define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
+#define VV_OWN_CLONE(drv, t)            fake_own_clone(drv, t)
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
 #define VV_ROWS_UP
 #include "gfx/video_views_draw.h"
@@ -2582,6 +2596,7 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
 #define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
+#define VV_OWN_CLONE(drv, t)            fake_own_clone(drv, t)
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
 #include "gfx/video_views_draw.h"
 
@@ -6604,17 +6619,24 @@ typedef struct t_own_fns
          bool game_stock, bool all_areas, unsigned dims,
          fake_chain_t **chains, video_views_rect_t *rects,
          video_views_picks_t *picks);
+   void (*templates)(fake_drv_t *d, video_views_own_t *own,
+         const video_views_chains_t *set, const video_views_map_t *map,
+         video_views_own_tally_t *tally);
+   bool (*template_built)(fake_drv_t *d, video_views_own_t *own,
+         fake_chain_t *tpl, unsigned slot, int gen);
    bool at_draw;
 } t_own_fns_t;
 
 static const t_own_fns_t t_own_fns[2] = {
    { "fake", fake_vv_own_placed, fake_vv_own_take, fake_vv_own_settle,
      fake_vv_own_release, fake_vv_own_load_built, fake_vv_own_load_failed,
-     fake_vv_imaged, fake_vv_image_build, fake_vv_pick_chains, false },
+     fake_vv_imaged, fake_vv_image_build, fake_vv_pick_chains,
+     fake_vv_own_templates, fake_vv_own_template_built, false },
    { "atdraw", atdraw_vv_own_placed, atdraw_vv_own_take,
      atdraw_vv_own_settle, atdraw_vv_own_release, atdraw_vv_own_load_built,
      atdraw_vv_own_load_failed, atdraw_vv_imaged, atdraw_vv_image_build,
-     atdraw_vv_pick_chains, true }
+     atdraw_vv_pick_chains, atdraw_vv_own_templates,
+     atdraw_vv_own_template_built, true }
 };
 
 static fake_chain_t t_own_objs[8];
@@ -7102,6 +7124,114 @@ static void t_own_image_filter(const t_own_fns_t *f)
             && tally.count[2] == 1 && (own.want_nearest & (1u << 2)));
 }
 
+static fake_chain_t t_tpl_objs[2];
+
+static void t_own_frame(const t_own_fns_t *f, fake_drv_t *d,
+      video_views_own_t *own, video_views_chains_t *set,
+      const video_views_map_t *map, unsigned wanted, unsigned placed,
+      video_views_own_tally_t *tally)
+{
+   CHECK(f->settle(d, own, set, map, wanted, placed, 0, 0, tally));
+   f->templates(d, own, set, map, tally);
+   f->release(d, own, map, tally);
+}
+
+/* Slots 0 and 1's templates, as views 0 and 1 want and hold chains:
+ * the oldest want cloned, one clone a frame for every slot, the wants
+ * spent; a template held, never cloned, while the map names an older
+ * generation or none; dropped once nothing of its generation is wanted,
+ * held or pending, or the map names a newer one. */
+static void t_own_templates(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   video_views_own_tally_t tally;
+   fake_drv_t d;
+   fake_chain_t *o = t_own_objs;
+   fake_chain_t *t = t_tpl_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   map.nearest    = 1u << 1;
+   own.report     = &report;
+   own.tpl[0]     = &t[0];
+   own.tpl_gen[0] = 3;
+   own.tpl[1]     = &t[1];
+   own.tpl_gen[1] = 2;
+
+   /* one clone a frame, the wants spent */
+   t_own_frame(f, &d, &own, &set, &map, 0x3, 0x3, &tally);
+   CHECK(d.own_cloned == 1 && d.clone_tpl == &t[0]);
+   CHECK(   own.pending_count == 1 && own.pending[0].slot == 0
+         && own.pending[0].gen == 3 && !own.pending[0].nearest);
+   CHECK(!t_atomic(&report.wanted[0]) && !t_atomic(&report.wanted[1]));
+   CHECK(tally.held[0] == 3 && tally.held[1] == 2);
+   t_own_frame(f, &d, &own, &set, &map, 0x3, 0x3, &tally);
+   CHECK(d.own_cloned == 2 && d.clone_tpl == &t[1]);
+   CHECK(   own.pending_count == 2 && own.pending[1].slot == 1
+         && own.pending[1].nearest);
+   CHECK(!t_atomic(&report.wanted[1]) && t_atomic(&report.built[1]) == 2);
+
+   /* kept while a chain of its generation is held, else dropped */
+   own.pending_count = 0;
+   t_own_built(&set, 0, &o[0], 0, 3);
+   t_own_frame(f, &d, &own, &set, &map, 0, 0x1, &tally);
+   CHECK(own.tpl[0] == &t[0] && !own.tpl[1] && d.own_freed == 1);
+   CHECK(d.own_last == &t[1] && d.own_cloned == 2);
+
+   /* held, not cloned, on an older map or one naming none */
+   map.own_gen[0] = 2;
+   t_own_frame(f, &d, &own, &set, &map, 0x1, 0x1, &tally);
+   CHECK(own.tpl[0] == &t[0] && tally.held[0] == 3 && d.own_cloned == 2);
+   CHECK(t_atomic(&report.wanted[0]) == 1);
+   set.own[0]     = NULL;
+   map.own_gen[0] = 0;
+   t_own_frame(f, &d, &own, &set, &map, 0x1, 0x1, &tally);
+   CHECK(own.tpl[0] == &t[0] && tally.held[0] == 3 && d.own_cloned == 2);
+
+   /* a newer generation named: dropped, though wanted */
+   map.own_gen[0] = 4;
+   t_own_frame(f, &d, &own, &set, &map, 0x1, 0x1, &tally);
+   CHECK(!own.tpl[0] && d.own_freed == 2 && d.own_last == &t[0]);
+   CHECK(!tally.held[0] && t_atomic(&report.wanted[0]) == 1);
+}
+
+/* A load's template takes its slot's last one's place, its first clone
+ * pending for the oldest want's filter and kind; with no clone, or no
+ * room for one, it is freed and its generation failed. */
+static void t_own_template_built(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   fake_chain_t *t = t_tpl_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   own.report       = &report;
+   own.want_nearest = 1u << 2;
+   own.want_image   = 1u << 2;
+   CHECK(f->template_built(&d, &own, &t[0], 2, 5));
+   CHECK(   own.tpl[2] == &t[0] && own.tpl_gen[2] == 5
+         && d.own_cloned == 1 && d.clone_tpl == &t[0] && !d.own_freed);
+   CHECK(   own.pending_count == 1 && own.pending[0].slot == 2
+         && own.pending[0].gen == 5 && own.pending[0].nearest
+         && own.pending[0].image && !own.pending[0].xr);
+   CHECK(t_atomic(&report.built[2]) == 5);
+   CHECK(f->template_built(&d, &own, &t[1], 2, 6));
+   CHECK(own.tpl[2] == &t[1] && own.tpl_gen[2] == 6);
+   CHECK(d.own_freed == 1 && d.own_last == &t[0]);
+   d.clone_fails = 1;
+   CHECK(!f->template_built(&d, &own, &t[0], 2, 7));
+   CHECK(own.tpl[2] == &t[1] && d.own_freed == 2 && d.own_last == &t[0]);
+   CHECK(t_atomic(&report.failed[2]) == 7 && own.pending_count == 2);
+   d.clone_fails     = 0;
+   own.pending_count = VIDEO_VIEWS_OWN_PENDING;
+   CHECK(!f->template_built(&d, &own, &t[0], 2, 8));
+   CHECK(d.own_cloned == 2 && d.own_freed == 3);
+   CHECK(t_atomic(&report.failed[2]) == 8 && own.tpl[2] == &t[1]);
+}
+
 static void test_own_bookkeeping(void)
 {
    unsigned i;
@@ -7115,6 +7245,8 @@ static void test_own_bookkeeping(void)
       t_own_imaged(&t_own_fns[i]);
       t_own_image_build(&t_own_fns[i]);
       t_own_image_filter(&t_own_fns[i]);
+      t_own_templates(&t_own_fns[i]);
+      t_own_template_built(&t_own_fns[i]);
       if (failures != before)
          printf("  (own bookkeeping, %s instantiation)\n", t_own_fns[i].name);
    }

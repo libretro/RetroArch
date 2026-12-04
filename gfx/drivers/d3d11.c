@@ -554,11 +554,9 @@ typedef struct
    struct
    {
       video_views_chains_t  chains;
-      /* Screens' own chains: each slot's template, which its load built
-       * and the views drawn through its file are cloned from */
+      /* Screens' own chains, and each slot's template, which its load
+       * built and the views drawn through its file are cloned from */
       video_views_own_t     own;
-      d3d11_chain_t        *own_tpl[RETRO_VIDEO_SCREENS_MAX];
-      int                   own_tpl_gen[RETRO_VIDEO_SCREENS_MAX];
       d3d11_texture_t       canvas;
       d3d11_texture_t       ui;
       video_views_target_t  canvas_target;
@@ -7622,6 +7620,8 @@ static bool d3d11_views_make(d3d11_video_t *d3d11, d3d11_texture_t *t,
       unsigned dims);
 static bool d3d11_views_retire(d3d11_video_t *d3d11, d3d11_texture_t *t);
 static void d3d11_views_bind(d3d11_video_t *d3d11);
+static d3d11_chain_t *d3d11_chain_clone(d3d11_video_t *d3d11,
+      d3d11_chain_t *src, bool viewer);
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
       unsigned s);
@@ -7652,6 +7652,7 @@ static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 #define VV_OWN_RETIRE(p, c, s, g)       (d3d11_own_unref(c), true)
 #define VV_OWN_FREE(p, c)               d3d11_own_unref(c)
+#define VV_OWN_CLONE(p, t)              d3d11_chain_clone(p, t, false)
 #define VV_IMAGE_CREATE(p, s, xr)       d3d11_views_image_create(p, s)
 #endif
 #include "../video_views_draw.h"
@@ -8157,62 +8158,19 @@ static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
    return NULL;
 }
 
-/* After the frame's picks, as video_views_draw.h's own_settle; then a
- * slot's template stays while a placed view or image screen of its
- * generation wants a chain or holds one, and the oldest want, of its
- * filter and kind, is cloned one a frame, with no load asked for it */
+/* After the frame's picks, as video_views_draw.h's own_settle, with
+ * the slots' templates kept and cloned as own_templates says */
 static void d3d11_views_own_settle(d3d11_video_t *d3d11,
       const video_views_map_t *map, unsigned wanted, unsigned placed,
       unsigned images_wanted, unsigned images_placed)
 {
-   unsigned s, i;
    video_views_own_tally_t tally;
-   bool cloned                 = false;
-   video_views_own_t *own      = &d3d11->views.own;
-   video_views_chains_t *set   = &d3d11->views.chains;
+   video_views_own_t *own    = &d3d11->views.own;
+   video_views_chains_t *set = &d3d11->views.chains;
    if (!d3d11_vv_own_settle(d3d11, own, set, map, wanted, placed,
             images_wanted, images_placed, &tally))
       return;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-   {
-      d3d11_chain_t *tpl = d3d11->views.own_tpl[s];
-      int gen            = d3d11->views.own_tpl_gen[s];
-      bool used          = tally.count[s] != 0;
-      if (!tpl)
-         continue;
-      for (i = 0; !used && i < RETRO_VIDEO_VIEWS_MAX; i++)
-         used = set->own[i] && set->own_slot[i] == s
-            && set->own_gen[i] == gen;
-      for (i = 0; !used && i < RETRO_VIDEO_SCREENS_MAX; i++)
-         used = set->image[i] && set->image_slot[i] == s
-            && set->image_gen[i] == gen;
-      for (i = 0; !used && i < own->pending_count; i++)
-         used = (tally.claimed & (1u << i)) && own->pending[i].slot == s
-            && own->pending[i].gen == gen;
-      if (map->own_gen[s] > gen || (map->own_gen[s] == gen && !used))
-      {
-         d3d11_own_unref(tpl);
-         d3d11->views.own_tpl[s] = NULL;
-         continue;
-      }
-      d3d11_vv_own_hold(&tally, s, gen);
-      if (map->own_gen[s] != gen)
-         continue;
-      if (     tally.count[s] && !cloned
-            && own->pending_count < VIDEO_VIEWS_OWN_PENDING)
-      {
-         d3d11_chain_t *c = d3d11_chain_clone(d3d11, tpl, false);
-         cloned           = true;
-         if (c)
-         {
-            tally.claimed |= 1u << own->pending_count;
-            d3d11_vv_own_load_built(own, c, s, gen,
-                  (own->want_nearest & (1u << s)) != 0,
-                  (own->want_image & (1u << s)) != 0, false);
-         }
-      }
-      tally.count[s] = 0;
-   }
+   d3d11_vv_own_templates(d3d11, own, set, map, &tally);
    d3d11_vv_own_release(d3d11, own, map, &tally);
 }
 #endif
@@ -8236,8 +8194,8 @@ static void d3d11_views_own_free(d3d11_video_t *d3d11)
    d3d11->views.own.pending_count = 0;
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
    {
-      d3d11_own_unref(d3d11->views.own_tpl[i]);
-      d3d11->views.own_tpl[i] = NULL;
+      d3d11_own_unref((d3d11_chain_t*)d3d11->views.own.tpl[i]);
+      d3d11->views.own.tpl[i] = NULL;
    }
 }
 
@@ -8278,28 +8236,19 @@ static void d3d11_own_finalize(d3d11_video_t *d3d11,
    unsigned slot      = deferred->screen_slot;
    int gen            = deferred->screen_gen;
    d3d11_chain_t *tpl = ds->tpl;
-   d3d11_chain_t *c   = NULL;
    ds->tpl            = NULL;
    ds->shader_preset  = NULL;
    d3d11_deferred_install(ds, tpl, deferred->total_passes);
    d3d11_own_luts_upload(d3d11, ds, tpl);
-   if (     d3d11_own_writes_hdr(tpl)
-         || d3d11->views.own.pending_count >= VIDEO_VIEWS_OWN_PENDING
-         || !(c = d3d11_chain_clone(d3d11, tpl, false)))
-   {
+   if (d3d11_own_writes_hdr(tpl))
       d3d11_vv_own_load_failed(d3d11, &d3d11->views.own, tpl, slot, gen);
-      deferred->state = SHADER_LOAD_FAILED;
+   else if (d3d11_vv_own_template_built(d3d11, &d3d11->views.own, tpl,
+            slot, gen))
+   {
+      deferred->state = SHADER_LOAD_DONE;
       return;
    }
-   d3d11_own_unref(d3d11->views.own_tpl[slot]);
-   d3d11->views.own_tpl[slot]     = tpl;
-   d3d11->views.own_tpl_gen[slot] = gen;
-   /* made for the oldest want's filter and kind, which own_take
-    * matches */
-   d3d11_vv_own_load_built(&d3d11->views.own, c, slot, gen,
-         (d3d11->views.own.want_nearest & (1u << slot)) != 0,
-         (d3d11->views.own.want_image & (1u << slot)) != 0, false);
-   deferred->state = SHADER_LOAD_DONE;
+   deferred->state = SHADER_LOAD_FAILED;
 }
 #endif
 
