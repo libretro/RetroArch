@@ -1762,6 +1762,9 @@ SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+# Built, then VMU's SHARP turned on and off again
+SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
+                                 r'VMU SHARP on[\s\S]*VMU SHARP off')
 SCREEN_FEEDBACK_BUILT_RE = re.compile(
     r'shader preset built: screen_feedback\.')
 # Two loads of screen_b begun by the driver
@@ -1882,6 +1885,16 @@ SCREEN_IMAGE_SHADER_CASES = [
      + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
      {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3},
       'until': SCREEN_A_BUILT_RE}),
+    # The same, VMU's SHARP turned over every 45 frames under Bilinear
+    # Filtering: d3d11 sets the filter at the draw, so its chain and the
+    # one load are kept
+    ('screens-shader-image-own-flip', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True, 'drivers': ('d3d11',), 'settings': SCREEN_SMOOTH,
+      'opts': {'video_views_test_image_sharp': 'flip'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 3},
+      'until': SCREEN_A_FLIPPED_RE, 'loads': 1}),
     # The main preset changed to screen_b: VMU follows it, Top keeps its
     # own screen_a. No view is drawn through the main preset, which
     # 'preset' would check.

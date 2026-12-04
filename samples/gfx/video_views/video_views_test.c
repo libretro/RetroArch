@@ -7200,15 +7200,22 @@ typedef struct t_own_fns
    bool (*image_build)(fake_drv_t *d, video_views_own_t *own,
          video_views_chains_t *set, const video_views_map_t *map,
          unsigned wanted, bool xr);
+   bool (*pick)(fake_drv_t *d, video_views_chains_t *set,
+         const video_views_map_t *map, const video_views_layout_t *layout,
+         bool game_stock, bool all_areas, unsigned dims,
+         fake_chain_t **chains, video_views_rect_t *rects,
+         video_views_picks_t *picks);
+   bool at_draw;
 } t_own_fns_t;
 
 static const t_own_fns_t t_own_fns[2] = {
    { "fake", fake_vv_own_placed, fake_vv_own_take, fake_vv_own_settle,
      fake_vv_own_release, fake_vv_own_load_built, fake_vv_own_load_failed,
-     fake_vv_imaged, fake_vv_image_build },
+     fake_vv_imaged, fake_vv_image_build, fake_vv_pick_chains, false },
    { "atdraw", atdraw_vv_own_placed, atdraw_vv_own_take,
      atdraw_vv_own_settle, atdraw_vv_own_release, atdraw_vv_own_load_built,
-     atdraw_vv_own_load_failed, atdraw_vv_imaged, atdraw_vv_image_build }
+     atdraw_vv_own_load_failed, atdraw_vv_imaged, atdraw_vv_image_build,
+     atdraw_vv_pick_chains, true }
 };
 
 /* Views 0 and 1 on screens 0 and 1, both files: slot 0 at generation 3
@@ -7639,6 +7646,61 @@ static void t_own_image_build(const t_own_fns_t *f)
    CHECK(!set.image_gen[3] && !set.image_slot[3]);
 }
 
+/* Image screen 2's file chain across a Filter change, as a frame takes,
+ * picks and settles: the chain the picks draw is kept, the filter set
+ * at the draw where the stock draws set it; elsewhere it is not drawn,
+ * the new filter's is wanted and it goes. */
+static void t_own_image_filter(const t_own_fns_t *f)
+{
+   unsigned frame;
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   video_views_own_tally_t tally;
+   video_views_layout_t l;
+   video_views_picks_t picks;
+   fake_drv_t d;
+   fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   fake_chain_t *o = t_own_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   t_own(&map, 2, 2, 5);
+   map.image        = 1u << 2;
+   map.image_tex[2] = 77;
+   memset(&l, 0, sizeof(l));
+   l.placements[0].view     = 2;
+   l.placements[0].flags    = VIDEO_VIEWS_PLACEMENT_IMAGE;
+   l.placements[0].dst.dims = VIDEO_SCALE_PACK(16, 16);
+   l.num_placements         = 1;
+   l.num_areas              = 1;
+   l.areas[0].dims          = VIDEO_SCALE_PACK(32, 32);
+   set.image[2]      = &o[3];
+   set.image_slot[2] = 2;
+   set.image_gen[2]  = 5;
+   map.nearest       = 1u << 2;
+   for (frame = 0; frame < 2; frame++)
+   {
+      unsigned placed = f->placed(&l, true);
+      CHECK(placed == 1u << 2);
+      f->take(&d, &own, &set, &map, 0, placed);
+      CHECK(f->pick(&d, &set, &map, &l, false, true,
+               VIDEO_SCALE_PACK(32, 32), chains, rects, &picks));
+      t_own_settle_run(f, &d, &own, &set, &map, picks.wanted, 0,
+            picks.images_wanted, placed, &tally);
+      if (picks.image[2])
+         CHECK(set.image[2] == picks.image[2] && !d.own_retired);
+      if (!f->at_draw)
+         break;
+      CHECK(picks.image[2] == &o[3] && !picks.images_wanted);
+      CHECK(!tally.count[2] && tally.held[2] == 5);
+      map.nearest = 0;
+   }
+   if (!f->at_draw)
+      CHECK(   !picks.image[2] && !set.image[2] && d.own_retired == 1
+            && tally.count[2] == 1 && (own.want_nearest & (1u << 2)));
+}
+
 static void test_own_bookkeeping(void)
 {
    unsigned i;
@@ -7651,6 +7713,7 @@ static void test_own_bookkeeping(void)
       t_own_load(&t_own_fns[i]);
       t_own_imaged(&t_own_fns[i]);
       t_own_image_build(&t_own_fns[i]);
+      t_own_image_filter(&t_own_fns[i]);
       if (failures != before)
          printf("  (own bookkeeping, %s instantiation)\n", t_own_fns[i].name);
    }
