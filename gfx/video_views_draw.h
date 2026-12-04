@@ -82,6 +82,9 @@
  *                                   Defined where screens' own chains
  *                                   are kept: the own_ calls below
  *   VV_OWN_FREE(drv, chain)         a chain never drawn freed
+ *   VV_XR                           defined, with VV_OWN_RETIRE, where a
+ *                                   headset keeps chains of its own:
+ *                                   the xr_ calls below
  * Rectangles are top-left video_views_rect_t's. The macros are undefined
  * again at the end. */
 
@@ -707,6 +710,145 @@ static bool VV_FN(own_settle)(VV_DRV *drv, video_views_own_t *own,
    return true;
 }
 
+#ifdef VV_XR
+/* The headset's own and image chains, kept in a set of its own and
+ * taken from the pending chains built for the headset */
+
+/* Whether the headset draws view @i through its own chain in @set:
+ * built for its screen's file as @map has it, and not failed */
+static bool VV_FN(xr_own_ready)(const video_views_map_t *map,
+      const video_views_chains_t *set, unsigned i)
+{
+   unsigned slot;
+   int gen;
+   bool nearest;
+   return map->own_report
+      && VV_FN(own_of)(map, set, i, &slot, &gen, &nearest)
+      && VV_FN(own_built)(set, i, slot, gen, nearest)
+      && retro_atomic_load_acquire_int(&map->own_report->failed[slot]) != gen;
+}
+
+/* Whether the headset draws image screen @s through its chain in @set:
+ * one built for its file, or with @shaded from the main preset */
+static bool VV_FN(xr_image_ready)(const video_views_map_t *map,
+      const video_views_chains_t *set, unsigned s, bool shaded)
+{
+   unsigned slot;
+   int gen;
+   bool nearest;
+   unsigned bit = 1u << s;
+   if (     s >= map->num_screens || !(map->image & bit)
+         || (map->unshaded & bit) || !set->image[s])
+      return false;
+   if (!(map->own & bit))
+      return shaded && !set->image_gen[s];
+   return map->own_report
+      && VV_FN(image_own_of)(map, s, &slot, &gen, &nearest)
+      && VV_FN(image_built)(set, s, slot, gen, nearest)
+      && retro_atomic_load_acquire_int(&map->own_report->failed[slot]) != gen;
+}
+
+/* Before the headset's picks: each view @placed and image screen
+ * @images_placed by its plan takes into @set a chain built for it, as
+ * own_take */
+static void VV_FN(xr_own_take)(VV_DRV *drv, video_views_own_t *own,
+      video_views_chains_t *set, const video_views_map_t *map,
+      unsigned placed, unsigned images_placed)
+{
+   unsigned i, p, slot;
+   int gen;
+   bool nearest;
+   if (!map->own_report)
+      return;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      unsigned bit = 1u << i;
+      if (     !(placed & bit)
+            || !VV_FN(own_of)(map, set, i, &slot, &gen, &nearest)
+            || VV_FN(own_built)(set, i, slot, gen, nearest)
+            || retro_atomic_load_acquire_int(
+               &map->own_report->failed[slot]) == gen)
+         continue;
+      p = VV_FN(own_pending_find)(own, slot, gen, nearest, false, true, 0);
+      VV_FN(own_adopt)(drv, own, set, i, p);
+   }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      unsigned bit = 1u << i;
+      if (     !(images_placed & bit)
+            || !VV_FN(image_own_of)(map, i, &slot, &gen, &nearest)
+            || VV_FN(image_built)(set, i, slot, gen, nearest)
+            || retro_atomic_load_acquire_int(
+               &map->own_report->failed[slot]) == gen)
+         continue;
+      p = VV_FN(own_pending_find)(own, slot, gen, nearest, false, true, 0);
+      VV_FN(image_adopt)(drv, own, set, i, p);
+   }
+}
+
+/* The settle's part for the headset's chains in @set, into @tally after
+ * own_settle: those its last plan placed (@placed, @images_placed)
+ * without a chain want one, since @want_since or @image_want_since; one
+ * placed nowhere, failed or not the one to draw goes, the stock chain
+ * drawing until its successor is built */
+static void VV_FN(xr_own_settle)(VV_DRV *drv, video_views_own_t *own,
+      video_views_chains_t *set, const video_views_map_t *map,
+      unsigned placed, unsigned images_placed, unsigned *want_since,
+      unsigned *image_want_since, video_views_own_tally_t *tally)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX + RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      unsigned slot = 0;
+      int gen       = 0;
+      bool nearest  = false;
+      bool image    = i >= RETRO_VIDEO_VIEWS_MAX;
+      unsigned j    = image ? i - RETRO_VIDEO_VIEWS_MAX : i;
+      unsigned bit  = 1u << j;
+      unsigned *since = image ? &image_want_since[j] : &want_since[j];
+      bool is_own   = image
+         ? VV_FN(image_own_of)(map, j, &slot, &gen, &nearest)
+         : VV_FN(own_of)(map, set, j, &slot, &gen, &nearest);
+      bool built    = is_own && (image
+         ? VV_FN(image_built)(set, j, slot, gen, nearest)
+         : VV_FN(own_built)(set, j, slot, gen, nearest));
+      bool failed   = is_own && retro_atomic_load_acquire_int(
+            &map->own_report->failed[slot]) == gen;
+      if (     !is_own || failed || built
+            || !((image ? images_placed : placed) & bit))
+         *since = 0;
+      else
+      {
+         unsigned p = VV_FN(own_pending_find)(own, slot, gen, nearest,
+               false, true, tally->claimed);
+         if (!*since)
+            *since = ++own->want_clock;
+         if (p < own->pending_count)
+            tally->claimed |= 1u << p;
+         else
+            VV_FN(own_want)(own, tally, slot, *since, nearest, false, true);
+      }
+      if (image)
+      {
+         /* A Same as Game chain goes with the preset, or as the
+          * window's does */
+         if (     set->image[j]
+               && (   !(images_placed & bit) || !(map->image & bit)
+                   || (map->unshaded & bit) || failed
+                   || (set->image_gen[j] ? !built : (map->own & bit) != 0)))
+            VV_FN(image_retire)(drv, set, j);
+         if (set->image[j] && set->image_gen[j])
+            VV_FN(own_hold)(tally, set->image_slot[j], set->image_gen[j]);
+         continue;
+      }
+      if (set->own[j] && (!built || failed || !(placed & bit)))
+         VV_FN(own_retire)(drv, set, j);
+      if (set->own[j])
+         VV_FN(own_hold)(tally, set->own_slot[j], set->own_gen[j]);
+   }
+}
+#endif
+
 /* After an own_settle that returned true, and any other settle of the
  * frame into @tally: the pending chains no view waits for freed, and
  * @map's report told, per slot, the loads wanted and the generations no
@@ -798,3 +940,4 @@ static void VV_FN(own_load_failed)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_ROWS_UP
 #undef VV_OWN_RETIRE
 #undef VV_OWN_FREE
+#undef VV_XR
