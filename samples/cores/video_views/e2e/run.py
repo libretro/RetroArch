@@ -852,9 +852,11 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # A screen's own preset file: drivers that run one for a screen, that
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
-SCREEN_OWN_DRIVERS = ('vulkan', 'glcore')
+SCREEN_OWN_DRIVERS = ('vulkan', 'glcore', 'd3d11')
 SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore')
-SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore')
+SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
+# Own drivers that clone every chain of a file from its one load
+SCREEN_OWN_CLONE_DRIVERS = ('d3d11',)
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1411,9 +1413,11 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
-    # A file the driver's create refuses: Bottom drawn as None
+    # A file the driver's create refuses: Bottom drawn as None. d3d11
+    # lets two passes share an alias.
     ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
-     {'preset': True, 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': ('vulkan', 'glcore'),
+      'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
       'logged': 1}),
@@ -1490,7 +1494,8 @@ SCREEN_IMAGE_SHADER_CASES = [
 # Bottom samples it nearest beside Top's main preset, Bilinear Filtering
 # on, and with the user's Smooth bilinear; then screen_b on both
 # screens, Top Sharp and Bottom Smooth, shot once the second load has
-# begun: no line marks a second chain of a built file.
+# begun, or on SCREEN_OWN_CLONE_DRIVERS once the one load is built: no
+# line marks a second chain of a built file.
 SCREEN_OWN_FILTER_CASES = [
     ('screens-shader-own-filter', 'sharp_view',
      [SCREEN_BOTTOM_MARKER + (GREEN,)],
@@ -1511,7 +1516,7 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
-      'until': SCREEN_B_LOADS_RE}),
+      'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
     # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
     # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
     # times in a burst: chains replaced and retired and loads let go
@@ -3612,6 +3617,9 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     extra = dict(extra)
     logged = extra.pop('logged', None)
     loads = extra.pop('loads', None)
+    cloned = extra.pop('until_cloned', None)
+    if cloned and driver in SCREEN_OWN_CLONE_DRIVERS:
+        extra['until'] = cloned
     paths = screen_own_paths(driver)
     named = {k: winpath(v) for k, v in paths.items()}
     if extra.get('preset') not in (True, 'linear', None):
