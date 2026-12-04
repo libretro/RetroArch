@@ -244,6 +244,10 @@ typedef struct gl3
       bool alpha_blend;
       /* Screens' own chains built and not yet taken, and the wants */
       video_views_own_t own;
+      /* Image screens whose Same as Game chain failed, until the preset
+       * changes; drawn through their chains this frame */
+      unsigned image_failed;
+      unsigned image_drawn;
    } views;
 #ifdef HAVE_GL3_XR
    /* Headset output: the host, and the headset's own chains, one per
@@ -587,7 +591,7 @@ static void gl3_views_draw_direct(gl3_t *gl,
 static void gl3_views_draw_image(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest);
+      bool nearest, gl3_filter_chain_t *fc);
 static void gl3_views_draw_pass(gl3_t *gl, const struct gl3_views_draw *d,
       gl3_filter_chain_t *fc, const video_views_rect_t *dst,
       const video_views_rect_t *cut, bool again);
@@ -612,7 +616,8 @@ static bool gl3_views_target_retire(gl3_t *gl, struct gl3_views_fbo *t);
 #define VV_ALPHA(p, d, a)               gl3_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             gl3_views_fill(p, d, c, a)
 #define VV_IMAGE_MAP(p, d)              (&(d)->video_info->views)
-#define VV_IMAGE(p, d, s, r, c, n, ch)  gl3_views_draw_image(p, d, s, r, c, n)
+#define VV_IMAGE(p, d, s, r, c, n, ch)  gl3_views_draw_image(p, d, s, r, \
+      c, n, ch)
 #define VV_TARGET                       struct gl3_views_fbo
 #define VV_TARGET_MAKE(drv, t, dims)    gl3_views_target_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        gl3_views_target_retire(drv, t)
@@ -3430,9 +3435,19 @@ static void gl3_views_build_chains(gl3_t *gl)
  * none. */
 static void gl3_views_set_preset(gl3_t *gl, const char *path)
 {
+   unsigned i;
    strlcpy(gl->views.preset, path ? path : "", sizeof(gl->views.preset));
    gl3_views_free_chains(gl, 0, true);
    gl->views.chains.stock_failed = false;
+   /* Image chains from the main preset borrow it: they go with it */
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (gl->views.chains.image[i] && !gl->views.chains.image_gen[i])
+      {
+         gl3_filter_chain_free_retired(
+               (gl3_filter_chain_t*)gl->views.chains.image[i]);
+         gl->views.chains.image[i] = NULL;
+      }
+   gl->views.image_failed = 0;
    gl3_views_build_chains(gl);
    gl3_filter_chain_free(gl->media_shader_chain);
    gl->media_shader_chain = NULL;
@@ -4883,24 +4898,27 @@ typedef struct gl3_deferred_state
    gl3_filter_chain_t *media_chain;
    unsigned core_passes, media_passes;
    enum glslang_filter_chain_filter filter;
+   bool image;   /* a screen load's chain reads an image screen's picture */
 } gl3_deferred_state_t;
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
- * preset chains are; its passes that set no filter sample as the oldest
- * want does */
+ * preset chains are, or with *@image reading an image screen's picture
+ * whole; its passes that set no filter sample as the oldest want does */
 static gl3_filter_chain_t *gl3_views_own_create(gl3_t *gl,
       shader_load_deferred_t *deferred,
-      enum glslang_filter_chain_filter *filter)
+      enum glslang_filter_chain_filter *filter, bool *image)
 {
    unsigned bit = 1u << deferred->screen_slot;
    bool nearest = (gl->views.own.want_known & bit)
       ? (gl->views.own.want_nearest & bit) != 0
       : !gl->video_info.smooth;
+   *image  = (gl->views.own.want_known & gl->views.own.want_image & bit)
+      != 0;
    *filter = nearest
       ? GLSLANG_FILTER_CHAIN_NEAREST
       : GLSLANG_FILTER_CHAIN_LINEAR;
    return gl3_filter_chain_create_deferred_lent(deferred->lent, *filter,
-         true, &deferred->total_passes, false);
+         !*image, &deferred->total_passes, false);
 }
 
 /* Screen load @deferred's last step: its chain waits for the views
@@ -4918,7 +4936,7 @@ static void gl3_views_own_finalize(gl3_t *gl,
       return;
    }
    gl3_vv_own_load_built(&gl->views.own, ds->new_chain, slot, gen,
-         ds->filter == GLSLANG_FILTER_CHAIN_NEAREST, false, false);
+         ds->filter == GLSLANG_FILTER_CHAIN_NEAREST, ds->image, false);
    deferred->state = SHADER_LOAD_DONE;
 }
 
@@ -4946,7 +4964,8 @@ static bool gl3_shader_load_begin(void *data,
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
 
    if (deferred->lent)
-      ds->new_chain = gl3_views_own_create(gl, deferred, &ds->filter);
+      ds->new_chain = gl3_views_own_create(gl, deferred, &ds->filter,
+            &ds->image);
    else
    {
       /* Keep old chain alive — it continues rendering
@@ -6224,15 +6243,16 @@ static bool gl3_views_prepare(gl3_t *gl,
 
 /* After the frame's picks, as video_views_draw.h's own_settle */
 static void gl3_views_own_settle(gl3_t *gl, const video_views_map_t *map,
-      unsigned wanted, unsigned placed)
+      unsigned wanted, unsigned placed, unsigned images_wanted,
+      unsigned images_placed)
 {
    video_views_own_tally_t tally;
    if (gl3_vv_own_settle(gl, &gl->views.own, &gl->views.chains, map, wanted,
-            placed, 0, 0, &tally))
+            placed, images_wanted, images_placed, &tally))
       gl3_vv_own_release(gl, &gl->views.own, map, &tally);
 }
 
-/* Own and pending chains */
+/* Own, image and pending chains */
 static void gl3_views_own_free(gl3_t *gl)
 {
    unsigned i;
@@ -6242,10 +6262,122 @@ static void gl3_views_own_free(gl3_t *gl)
             (gl3_filter_chain_t*)gl->views.chains.own[i]);
       gl->views.chains.own[i] = NULL;
    }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      gl3_filter_chain_free_retired(
+            (gl3_filter_chain_t*)gl->views.chains.image[i]);
+      gl->views.chains.image[i] = NULL;
+   }
    for (i = 0; i < gl->views.own.pending_count; i++)
       gl3_filter_chain_free_retired(
             (gl3_filter_chain_t*)gl->views.own.pending[i].chain);
    gl->views.own.pending_count = 0;
+}
+
+/* An image screen's chain from the main chain's parsed preset, which it
+ * borrows until gl3_views_set_preset() drops it: built in one frame, as
+ * the preset's view chains are, reading the picture whole */
+static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl)
+{
+   unsigned i;
+   unsigned passes = 0;
+   gl3_filter_chain_t *fc;
+   const struct video_shader *preset;
+   enum glslang_filter_chain_filter filter = gl->video_info.smooth
+      ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST;
+   if (     !*gl->views.preset || !gl->filter_chain
+         || !(preset = gl3_filter_chain_get_preset(gl->filter_chain)))
+      return NULL;
+   if (!(fc = gl3_filter_chain_create_deferred_lent(preset, filter, false,
+               &passes, false)))
+      return NULL;
+   for (i = 0; i < passes; i++)
+      if (!gl3_filter_chain_compile_pass(fc, i, filter))
+         break;
+   if (i < passes || !gl3_filter_chain_finalize(fc))
+   {
+      gl3_filter_chain_free_retired(fc);
+      return NULL;
+   }
+   return fc;
+}
+
+/* After the frame's picks: the first Same as Game image screen of
+ * @wanted in @set gets its chain, one a frame; a file's chain it held
+ * goes first. False when none was tried. */
+static bool gl3_views_image_build(gl3_t *gl, video_views_chains_t *set,
+      const video_views_map_t *map, unsigned wanted)
+{
+   unsigned i;
+   wanted &= ~(map->own | gl->views.image_failed);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      if (!(wanted & (1u << i)) || (set->image[i] && !set->image_gen[i]))
+         continue;
+      if (set->image[i] && !gl3_vv_image_retire(gl, set, i))
+         return true;
+      if (!(set->image[i] = gl3_views_image_create(gl)))
+      {
+         gl->views.image_failed |= 1u << i;
+         RARCH_ERR("[GLCore] Failed to create screen %u's preset: \"%s\".\n",
+               i + 1, gl->views.preset);
+         return true;
+      }
+      set->image_gen[i]  = 0;
+      set->image_slot[i] = 0;
+      return true;
+   }
+   return false;
+}
+
+/* The image screens @layout draws into a target of size @dims through
+ * the chains @picks gives, as draw_placements() picks placements
+ * (@all_areas false: the first area only): each one's chain in @chains,
+ * NULL for the others, and its first drawn placement in @rects, which
+ * its offscreen passes are sized for */
+static unsigned gl3_views_imaged(const video_views_layout_t *layout,
+      const video_views_map_t *map, bool all_areas, unsigned dims,
+      const video_views_picks_t *picks, gl3_filter_chain_t **chains,
+      video_views_rect_t *rects)
+{
+   unsigned i;
+   unsigned imaged = 0;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      chains[i] = NULL;
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      video_views_rect_t cut;
+      const video_views_placement_t *p = &layout->placements[i];
+      if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || (!all_areas && p->area != 0)
+            || p->view >= RETRO_VIDEO_SCREENS_MAX
+            || (imaged & (1u << p->view))
+            || !picks->image[p->view] || !map->image_tex[p->view]
+            || !video_views_visible(layout, p, dims, &cut))
+         continue;
+      imaged         |= 1u << p->view;
+      chains[p->view] = (gl3_filter_chain_t*)picks->image[p->view];
+      rects[p->view]  = p->dst;
+   }
+   return imaged;
+}
+
+/* @fc reads screen @s's picture whole, its offscreen passes sized for
+ * @vp */
+static void gl3_views_image_passes(gl3_t *gl, gl3_filter_chain_t *fc,
+      const video_views_map_t *map, unsigned s,
+      const struct gl3_viewport *vp)
+{
+   struct gl3_filter_chain_texture tex;
+   tex.image       = gl_media_pool_resolve(gl->media_pool,
+         (GLuint)map->image_tex[s]);
+   tex.dims        = map->image_dims[s];
+   tex.padded_dims = tex.dims;
+   tex.origin      = 0;
+   tex.format      = GL_RGBA8;
+   gl3_filter_chain_set_input_texture(fc, &tex);
+   gl3_filter_chain_build_offscreen_passes(fc, vp);
 }
 
 /* Gives view i a texture of its rectangle's size in format. */
@@ -6847,18 +6979,33 @@ static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
          gl->mvp_no_rot_yflip.data, !nearest);
 }
 
-/* Screen @screen's picture over @dst, cut to @cut. A preset's last pass
- * turns the blend off, so it goes on again here. */
+/* Screen @screen's picture over @dst, cut to @cut, or chain @fc's final
+ * pass, its Filter the chain's. A preset's last pass turns the blend
+ * off, so it goes on again here. */
 static void gl3_views_draw_image(gl3_t *gl,
       const struct gl3_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest)
+      bool nearest, gl3_filter_chain_t *fc)
 {
    struct gl3_viewport vp, sc;
    const video_views_map_t *map = &d->video_info->views;
 
    gl3_views_vp(dst, d->target_height, &vp);
    gl3_views_vp(cut, d->target_height, &sc);
+   if (fc)
+   {
+      glBindFramebuffer(GL_FRAMEBUFFER, d->target);
+      gl3_filter_chain_set_scissor(fc, &sc);
+      if (gl->views.image_drawn & (1u << screen))
+         gl3_filter_chain_build_viewport_pass_again(fc, &vp,
+               gl->mvp_no_rot_yflip.data);
+      else
+         gl3_filter_chain_build_viewport_pass(fc, &vp,
+               gl->mvp_no_rot_yflip.data);
+      gl3_filter_chain_set_scissor(fc, NULL);
+      gl->views.image_drawn |= 1u << screen;
+      return;
+   }
    gl3_picture_draw(gl, d->target, map->image_tex[screen],
          map->image_dims[screen], &vp, &sc, gl->views.alpha_blend, nearest);
 }
@@ -6939,7 +7086,8 @@ static void gl3_views_render(gl3_t *gl,
       gl3_filter_chain_t **chains, const video_views_picks_t *picks,
       const video_views_rect_t *rects, bool blend, unsigned dims,
       const struct gl3_filter_chain_texture *src, bool bottom_up,
-      unsigned direct, bool in_place)
+      unsigned direct, bool in_place, gl3_filter_chain_t **image_chains,
+      const video_views_rect_t *image_rects, unsigned imaged)
 {
    unsigned i;
    GLuint target;
@@ -6979,6 +7127,16 @@ static void gl3_views_render(gl3_t *gl,
       gl3_views_vp(&rects[i], target_height, &vp);
       gl3_filter_chain_build_offscreen_passes(chains[i], &vp);
    }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      struct gl3_viewport vp;
+      if (!(imaged & (1u << i)))
+         continue;
+      gl3_views_vp(&image_rects[i], target_height, &vp);
+      gl3_views_image_passes(gl, image_chains[i], &video_info->views, i,
+            &vp);
+   }
+   gl->views.image_drawn = 0;
 
    target = blend ? gl->views.canvas.fbo : gl3_frame_target_fbo(gl, dims);
    glBindFramebuffer(GL_FRAMEBUFFER, target);
@@ -6997,6 +7155,9 @@ static void gl3_views_render(gl3_t *gl,
    for (i = 0; i < video_info->views.num_views; i++)
       if (chains[i] && !(direct & (1u << i)))
          gl3_filter_chain_end_frame(chains[i]);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (imaged & (1u << i))
+         gl3_filter_chain_end_frame(image_chains[i]);
 
    if (blend)
    {
@@ -7740,6 +7901,10 @@ static bool gl3_frame(void *data, const void *frame,
    bool views_in_place                     = false;
    bool views_held                         = false;
    unsigned views_placed                   = 0;
+   unsigned views_images_placed            = 0;
+   unsigned views_imaged                   = 0;
+   gl3_filter_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
    bool views_ui                           = false;
    bool views_ui_menu                      = false;
    unsigned ui_layer_dims                  = 0;
@@ -8093,9 +8258,11 @@ static bool gl3_frame(void *data, const void *frame,
       xr_views |= gl3_xr_eye_views(video_info);
 #endif
 #ifdef HAVE_SLANG
-   views_placed = gl3_vv_own_placed(&video_info->views_layout, false);
+   views_placed        = gl3_vv_own_placed(&video_info->views_layout, false);
+   views_images_placed = gl3_vv_own_placed(&video_info->views_layout, true);
+   /* Retires are never refused here: no failed image chain is held */
    gl3_vv_own_take(gl, &gl->views.own, &gl->views.chains, &video_info->views,
-         views_placed, 0);
+         views_placed, views_images_placed);
    views = gl3_views_setup(gl, video_info, frame, &texture,
          video_info->dims, &views_blend, &views_direct, &views_in_place,
          view_chains, view_rects, &view_picks,
@@ -8105,8 +8272,19 @@ static bool gl3_frame(void *data, const void *frame,
          0,
 #endif
          &views_sw, pitch, &views_held);
+   if (views)
+      views_imaged = gl3_views_imaged(&video_info->views_layout,
+            &video_info->views,
+            views_blend || !video_info->views_layout.offscreen,
+            views_blend ? video_info->views_layout.canvas_dims
+                        : video_info->dims,
+            &view_picks, image_chains, image_rects);
    gl3_views_own_settle(gl, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed);
+         views ? view_picks.wanted : 0, views_placed,
+         views ? view_picks.images_wanted : 0, views_images_placed);
+   if (views)
+      gl3_views_image_build(gl, &gl->views.chains, &video_info->views,
+            view_picks.images_wanted);
    /* Views that would have been copied have theirs written straight
     * in; drawn any other way the frame is written now. */
    if (views_sw && !(views && !views_direct && !views_in_place))
@@ -8322,9 +8500,12 @@ static bool gl3_frame(void *data, const void *frame,
       setup_chains     = views ? view_chains : &filter_chain;
       num_setup_chains = views ? video_info->views.num_views : 1;
 
-      for (c = 0; c < num_setup_chains; c++)
+      /* past the views, the image screens' chains */
+      for (c = 0; c < num_setup_chains + RETRO_VIDEO_SCREENS_MAX; c++)
       {
-         gl3_filter_chain_t *fc = setup_chains[c];
+         int image              = (int)c - (int)num_setup_chains;
+         gl3_filter_chain_t *fc = (image < 0) ? setup_chains[c]
+            : (views_imaged & (1u << image)) ? image_chains[image] : NULL;
          if (!fc)
             continue;
          gl3_filter_chain_set_frame_count(fc, frame_count);
@@ -8348,9 +8529,13 @@ static bool gl3_frame(void *data, const void *frame,
                gl->scrgb.active ? video_info->hdr_max_nits : 0.0f);
 
          {
-            uint32_t rot          = gl->rotation_raw;
-            /* A view's chain sees that view's display aspect. */
-            float core_aspect     = views
+            /* A picture is never turned */
+            uint32_t rot          = (image < 0) ? gl->rotation_raw : 0;
+            /* A view's chain sees that view's display aspect, a
+             * picture's its own. */
+            float core_aspect     = (image >= 0)
+               ? video_info->views.image_aspect[image]
+               : views
                ? (float)video_views_aspect(&video_info->views.views[c])
                : video_driver_get_core_aspect();
             float core_aspect_rot = core_aspect;
@@ -8405,7 +8590,8 @@ static bool gl3_frame(void *data, const void *frame,
                view_rects, views_blend, video_info->dims, &texture,
                (gl->flags & GL3_FLAG_HW_RENDER_ENABLE)
                && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT),
-               views_direct, views_in_place);
+               views_direct, views_in_place, image_chains, image_rects,
+               views_imaged);
       /* The stock chain would copy a frame out of a larger texture
        * first; it is drawn straight from it instead. */
       else if (   filter_chain == gl->filter_chain_default
