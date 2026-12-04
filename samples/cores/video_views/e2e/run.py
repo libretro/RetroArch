@@ -1260,7 +1260,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
 SCREEN_OWN_DRIVERS = ('vulkan', 'glcore', 'd3d11')
-SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore')
+SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
 SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
 # Own drivers that clone every chain of a file from its one load
 SCREEN_OWN_CLONE_DRIVERS = ('d3d11',)

@@ -85,6 +85,7 @@ typedef struct chain
    d3d11_pass_t pass[3];
    int mvp_last_pass;
    bool rt_banded, rt_shared;
+   bool upright;
 } d3d11_chain_t;
 typedef d3d11_chain_t d3d12_filter_chain_t;
 struct video_viewport { unsigned dims, pos; };
@@ -109,6 +110,8 @@ typedef d3d11_video_t d3d12_video_t;
 
 static struct resource resources[256];
 static unsigned created;
+
+static int test_rotation;
 
 static void clear(struct context *ctx, struct resource *r, const float *color, ...)
 {
@@ -159,7 +162,7 @@ static void release_texture(d3d11_texture_t *t)
 /* D3D12's takes the driver too, to wait for frames in flight */
 #define d3d12_release_texture(d, t) ((void)(d), release_texture(t))
 static unsigned glslang_format_to_dxgi(unsigned format) { return format; }
-static int video_driver_get_rotation_snapshot(void) { return 0; }
+static int video_driver_get_rotation_snapshot(void) { return test_rotation; }
 
 static void d3d12_generate_mipmaps(struct context *cmd,
       d3d12_texture_t *texture, d3d12_video_t *video)
@@ -282,6 +285,37 @@ static void run_case(int api, unsigned passes, unsigned feedback_pass,
    }
 }
 
+/* An image screen's chain is sized for its picture, never turned: under
+ * a quarter turn its last pass still draws into each placement, where
+ * the frame's takes a render target of the turned size */
+static void check_upright(void)
+{
+   struct context_vtable vtable = { clear };
+   struct context context;
+   struct video_shader preset;
+   struct video v;
+   d3d11_chain_t c;
+   memset(&preset, 0, sizeof(preset));
+   memset(&v, 0, sizeof(v));
+   context.lpVtbl  = &vtable;
+   v.context       = &context;
+   preset.passes   = 1;
+   test_rotation   = 1;
+   memset(&c, 0, sizeof(c));
+   c.shader_preset = &preset;
+   d3d11_chain_init_render_targets(&v, &c, 80, 60, 80 | (60 << 16));
+   CHECK(c.pass[0].rt.handle && c.pass[0].rt.desc.Width == 60
+         && c.pass[0].rt.desc.Height == 80);
+   memset(&c, 0, sizeof(c));
+   c.shader_preset = &preset;
+   c.upright       = true;
+   d3d11_chain_init_render_targets(&v, &c, 80, 60, 80 | (60 << 16));
+   CHECK(!c.pass[0].rt.handle);
+   CHECK(c.pass[0].rt.size_data.x == 80.0f
+         && c.pass[0].rt.size_data.y == 60.0f);
+   test_rotation   = 0;
+}
+
 int main(void)
 {
    int api;
@@ -295,6 +329,7 @@ int main(void)
    /* A screen's own preset, its flags in the lent state */
    run_case(11, 1, 0, true);
    run_case(11, 3, 2, true);
+   check_upright();
    if (!failures)
       puts("ok: D3D11/12 feedback allocation, initial contents, states, swaps and resize");
    return failures ? 1 : 0;

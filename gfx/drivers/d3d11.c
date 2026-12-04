@@ -465,6 +465,8 @@ typedef struct d3d11_chain
    /* The last pass's MVP: the frame's for a pass drawing into the
     * target, else the identity a render target's pass takes */
    math_matrix_4x4      mvp_last_pass;
+   /* An image screen's: sized and drawn for its picture, never turned */
+   bool                 upright;
    /* A view's chain (d3d11_chain_clone): the frame and viewport its
     * render targets are sized for, whether its history is, the view
     * of the frame its first pass reads in place of history[0] or NULL,
@@ -3940,8 +3942,8 @@ static void d3d11_chain_free(d3d11_chain_t *c, bool shared)
    c->shader_preset = NULL;
 }
 
-/* Own chain @c let go by a holder: freed with the last, then a clone's
- * template let go too */
+/* Own or image chain @c let go by a holder: freed with the last, then a
+ * clone's template let go too */
 static void d3d11_own_unref(d3d11_chain_t *c)
 {
    d3d11_chain_t *tpl;
@@ -3950,7 +3952,8 @@ static void d3d11_own_unref(d3d11_chain_t *c)
    tpl = c->tpl;
    d3d11_chain_free(c, true);
    d3d11_release_texture(&c->history[0]);
-   if (!tpl)
+   /* a template; a clone of the main chain has no lent state */
+   if (!tpl && c->lent)
    {
       unsigned i;
       for (i = 0; i < GFX_MAX_SHADERS; i++)
@@ -3997,10 +4000,25 @@ static void d3d11_sensor_readers_sync(d3d11_video_t *d3d11)
    input_driver_shader_sensors_sync(&d3d11->sensor_readers, n);
 }
 
+/* Image screens' chains copied from the main chain: they go with its
+ * passes and are made again */
+static void d3d11_views_images_free(d3d11_video_t *d3d11)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (d3d11->views.chains.image[i] && !d3d11->views.chains.image_gen[i])
+      {
+         d3d11_own_unref((d3d11_chain_t*)d3d11->views.chains.image[i]);
+         d3d11->views.chains.image[i] = NULL;
+      }
+   d3d11->views.own.image_failed = 0;
+}
+
 static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
 {
    /* The views' chains read its preset */
    d3d11_views_free_chains(d3d11, 0);
+   d3d11_views_images_free(d3d11);
    if (d3d11->media_shader_chain)
    {
       d3d11_chain_free(d3d11->media_shader_chain, true);
@@ -5038,6 +5056,7 @@ static void d3d11_frame_rect_rebuild(d3d11_video_t *d3d11)
       return;
    /* The views' chains are copies of the passes rebuilt here */
    d3d11_views_free_chains(d3d11, 0);
+   d3d11_views_images_free(d3d11);
    shader_model = d3d11_shader_model(d3d11, &hint);
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
    {
@@ -6645,7 +6664,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
    unsigned orig_height = height;
    d3d11_share_plan_t share_plan;
    c->mvp_last_pass = d3d11->ubo_values.mvp;
-   rot                  = video_driver_get_rotation_snapshot();
+   rot                  = c->upright ? 0
+      : video_driver_get_rotation_snapshot();
 
    /* Each pass's target made or borrowed in turn: a borrowed one let
     * go first, the plan worked out before any is made. */
@@ -7961,6 +7981,8 @@ struct d3d11_views_draw
    D3D11RenderTargetView target;
    D3D11ShaderResourceView src;
    unsigned src_dims;
+   /* The views are read in the main preset's HDR encoding */
+   bool hdr;
 };
 
 static void d3d11_views_draw_direct(d3d11_video_t *d3d11,
@@ -7970,7 +7992,7 @@ static void d3d11_views_draw_direct(d3d11_video_t *d3d11,
 static void d3d11_views_draw_image(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest);
+      bool nearest, d3d11_chain_t *c);
 static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, d3d11_chain_t *c,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
@@ -7982,6 +8004,10 @@ static bool d3d11_views_make(d3d11_video_t *d3d11, d3d11_texture_t *t,
       unsigned dims);
 static bool d3d11_views_retire(d3d11_video_t *d3d11, d3d11_texture_t *t);
 static void d3d11_views_bind(d3d11_video_t *d3d11);
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
+      unsigned s);
+#endif
 
 /* The views compositor, with these calls bound in. The stock chain's
  * views are drawn straight from the frame in their screen's filter, so
@@ -8000,13 +8026,15 @@ static void d3d11_views_bind(d3d11_video_t *d3d11);
 #define VV_ALPHA(p, d, a)               d3d11_views_alpha(p, a)
 #define VV_FILL(p, d, c, a)             d3d11_views_fill(p, d, c, a)
 #define VV_IMAGE_MAP(p, d)              (&(d)->video_info->views)
-#define VV_IMAGE(p, d, s, r, c, n, ch)  d3d11_views_draw_image(p, d, s, r, c, n)
+#define VV_IMAGE(p, d, s, r, c, n, ch)  d3d11_views_draw_image(p, d, s, r, \
+      c, n, ch)
 #define VV_TARGET                       d3d11_texture_t
 #define VV_TARGET_MAKE(drv, t, dims)    d3d11_views_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        d3d11_views_retire(drv, t)
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 #define VV_OWN_RETIRE(p, c, s, g)       (d3d11_own_unref(c), true)
 #define VV_OWN_FREE(p, c)               d3d11_own_unref(c)
+#define VV_IMAGE_CREATE(p, s, xr)       d3d11_views_image_create(p, s)
 #endif
 #include "../video_views_draw.h"
 
@@ -8338,12 +8366,13 @@ static void d3d11_views_fill(d3d11_video_t *d3d11,
 }
 
 /* Screen @screen's picture whole over @dst, cut to @cut, its first row
- * at the top and never turned. A chain's last pass may have bound its
- * own stages. */
+ * at the top and never turned (black under views in an HDR encoding,
+ * which only its chain writes); or chain @c's last pass, its Filter the
+ * chain's. A chain's last pass may have bound its own stages. */
 static void d3d11_views_draw_image(d3d11_video_t *d3d11,
       const struct d3d11_views_draw *d, unsigned screen,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
-      bool nearest)
+      bool nearest, d3d11_chain_t *c)
 {
    D3D11_VIEWPORT vp;
    D3D11_RECT sc;
@@ -8351,6 +8380,11 @@ static void d3d11_views_draw_image(d3d11_video_t *d3d11,
    d3d11_texture_t *tex   = (d3d11_texture_t*)
       d->video_info->views.image_tex[screen];
 
+   if (c)
+   {
+      d3d11_views_draw_pass(d3d11, d, c, dst, cut);
+      return;
+   }
    d3d11_views_bind(d3d11);
    d3d11_views_vp(dst, &vp);
    sc.left   = VIDEO_POS_X(cut->pos);
@@ -8358,7 +8392,8 @@ static void d3d11_views_draw_image(d3d11_video_t *d3d11,
    sc.right  = sc.left + (LONG)VIDEO_SCALE_W(cut->dims);
    sc.bottom = sc.top  + (LONG)VIDEO_SCALE_H(cut->dims);
    ctx->lpVtbl->RSSetScissorRects(ctx, 1, &sc);
-   d3d11_views_quad(d3d11, &d3d11->views.rect, tex->view,
+   /* A null view samples black */
+   d3d11_views_quad(d3d11, &d3d11->views.rect, d->hdr ? NULL : tex->view,
          d3d11->samplers[nearest ? RARCH_FILTER_NEAREST
          : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE], &vp);
 }
@@ -8501,20 +8536,34 @@ static void d3d11_views_build_chains(d3d11_video_t *d3d11)
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* Image screen @s's chain from the main chain, whose preset it borrows
+ * until d3d11_free_shader_preset() drops it */
+static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
+      unsigned s)
+{
+   d3d11_chain_t *c = NULL;
+   if (     d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes
+         && (c = d3d11_chain_clone(d3d11, &d3d11->chain, false)))
+      return c;
+   RARCH_ERR("[D3D11] Failed to create screen %u's preset.\n", s + 1);
+   return NULL;
+}
+
 /* After the frame's picks, as video_views_draw.h's own_settle; then a
- * slot's template stays while a placed view of its generation wants a
- * chain or holds one, and the oldest want, of its filter, is cloned
- * one a frame, with no load asked for it */
+ * slot's template stays while a placed view or image screen of its
+ * generation wants a chain or holds one, and the oldest want, of its
+ * filter and kind, is cloned one a frame, with no load asked for it */
 static void d3d11_views_own_settle(d3d11_video_t *d3d11,
-      const video_views_map_t *map, unsigned wanted, unsigned placed)
+      const video_views_map_t *map, unsigned wanted, unsigned placed,
+      unsigned images_wanted, unsigned images_placed)
 {
    unsigned s, i;
    video_views_own_tally_t tally;
    bool cloned                 = false;
    video_views_own_t *own      = &d3d11->views.own;
    video_views_chains_t *set   = &d3d11->views.chains;
-   if (!d3d11_vv_own_settle(d3d11, own, set, map, wanted, placed, 0, 0,
-            &tally))
+   if (!d3d11_vv_own_settle(d3d11, own, set, map, wanted, placed,
+            images_wanted, images_placed, &tally))
       return;
    for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
    {
@@ -8526,6 +8575,9 @@ static void d3d11_views_own_settle(d3d11_video_t *d3d11,
       for (i = 0; !used && i < RETRO_VIDEO_VIEWS_MAX; i++)
          used = set->own[i] && set->own_slot[i] == s
             && set->own_gen[i] == gen;
+      for (i = 0; !used && i < RETRO_VIDEO_SCREENS_MAX; i++)
+         used = set->image[i] && set->image_slot[i] == s
+            && set->image_gen[i] == gen;
       for (i = 0; !used && i < own->pending_count; i++)
          used = (tally.claimed & (1u << i)) && own->pending[i].slot == s
             && own->pending[i].gen == gen;
@@ -8547,7 +8599,8 @@ static void d3d11_views_own_settle(d3d11_video_t *d3d11,
          {
             tally.claimed |= 1u << own->pending_count;
             d3d11_vv_own_load_built(own, c, s, gen,
-                  (own->want_nearest & (1u << s)) != 0, false, false);
+                  (own->want_nearest & (1u << s)) != 0,
+                  (own->want_image & (1u << s)) != 0, false);
          }
       }
       tally.count[s] = 0;
@@ -8556,7 +8609,7 @@ static void d3d11_views_own_settle(d3d11_video_t *d3d11,
 }
 #endif
 
-/* Own and pending chains, and the templates they come from */
+/* Own, image and pending chains, and the templates they come from */
 static void d3d11_views_own_free(d3d11_video_t *d3d11)
 {
    unsigned i;
@@ -8564,6 +8617,11 @@ static void d3d11_views_own_free(d3d11_video_t *d3d11)
    {
       d3d11_own_unref((d3d11_chain_t*)d3d11->views.chains.own[i]);
       d3d11->views.chains.own[i] = NULL;
+   }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      d3d11_own_unref((d3d11_chain_t*)d3d11->views.chains.image[i]);
+      d3d11->views.chains.image[i] = NULL;
    }
    for (i = 0; i < d3d11->views.own.pending_count; i++)
       d3d11_own_unref((d3d11_chain_t*)d3d11->views.own.pending[i].chain);
@@ -8629,9 +8687,11 @@ static void d3d11_own_finalize(d3d11_video_t *d3d11,
    d3d11_own_unref(d3d11->views.own_tpl[slot]);
    d3d11->views.own_tpl[slot]     = tpl;
    d3d11->views.own_tpl_gen[slot] = gen;
-   /* made for the oldest want's filter, which own_take matches */
+   /* made for the oldest want's filter and kind, which own_take
+    * matches */
    d3d11_vv_own_load_built(&d3d11->views.own, c, slot, gen,
-         (d3d11->views.own.want_nearest & (1u << slot)) != 0, false, false);
+         (d3d11->views.own.want_nearest & (1u << slot)) != 0,
+         (d3d11->views.own.want_image & (1u << slot)) != 0, false);
    deferred->state = SHADER_LOAD_DONE;
 }
 #endif
@@ -8803,7 +8863,7 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       clamp[2] = 1.0f - 0.5f / tw;
       clamp[3] = 1.0f - 0.5f / th;
       d3d11_views_bind(d3d11);
-      d3d11_views_ubo(d3d11, c == d3d11->media_shader_chain
+      d3d11_views_ubo(d3d11, c->upright || c == d3d11->media_shader_chain
             ? &d3d11->ubo_values.mvp : &d3d11->mvp, whole, clamp);
       context->lpVtbl->PSSetShader(context, d3d11->views.rect.ps, NULL, 0);
       context->lpVtbl->PSSetShaderResources(context, 0, 1, &c->final->view);
@@ -8868,8 +8928,7 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
    /* A rolling scanline is drawn by the frame's own draw. */
    views = video_info->views.num_views
       && d3d11_views_allowed(d3d11)
-      && !(hdr && ((video_info->views.unshaded | video_info->views.own
-                  | video_info->views.image)
+      && !(hdr && ((video_info->views.unshaded | video_info->views.own)
             & ~(video_info->views.left_out | video_info->views.blank)))
       && !(video_info->shader_subframes > 1 && video_info->scan_subframes)
       && video_views_fit_frame(&video_info->views,
@@ -8931,12 +8990,55 @@ struct d3d11_views_src
    bool in_place;
    bool fresh;
    bool one_subframe;
+   /* The views are read in the main preset's HDR encoding */
+   bool hdr;
 };
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* Image screen @s's chain @c made ready to read its picture whole, and
+ * its passes drawn but for a last pass that draws into each placement,
+ * the first @vp_dims in size */
+static void d3d11_views_image_passes(d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info, d3d11_chain_t *c, unsigned s,
+      unsigned vp_dims, bool fresh, uint64_t frame_count,
+      bool one_subframe)
+{
+   unsigned i;
+   struct retro_video_view v;
+   const video_views_map_t *map = &video_info->views;
+   d3d11_texture_t *tex         = (d3d11_texture_t*)map->image_tex[s];
+
+   memset(&v, 0, sizeof(v));
+   v.width  = VIDEO_SCALE_W(map->image_dims[s]);
+   v.height = VIDEO_SCALE_H(map->image_dims[s]);
+   /* a file's passes that set no filter take the screen's */
+   if (c->lent)
+      c->unspec = (map->nearest & (1u << s))
+         ? RARCH_FILTER_NEAREST : RARCH_FILTER_LINEAR;
+   c->upright              = true;
+   c->history[0].size_data = tex->size_data;
+   /* history is taken from the picture once it can be */
+   d3d11_views_chain_frame(d3d11, c, &v, vp_dims, tex->view,
+         map->image_dims[s], !d3d11_chain_history(c),
+         fresh || !c->history_made, NULL, 0);
+   c->mvp_last_pass = d3d11->ubo_values.mvp;
+   d3d11_chain_frame(d3d11, c, video_info, frame_count, one_subframe);
+   for (i = 0; i < c->shader_preset->passes; i++)
+   {
+      c->pass[i].rotation        = 0;
+      c->pass[i].source_hdr      = 0;
+      c->pass[i].core_aspect     = map->image_aspect[s];
+      c->pass[i].core_aspect_rot = map->image_aspect[s];
+   }
+   c->final = d3d11_chain_render(d3d11, c, c->frame_view, NULL);
+}
+#endif
 
 /* Draws @layout's views of @src into @rtv, sized @dims, or with @blend
  * into @canvas, whose halves one pass then blends into @rtv: those in
  * @src's direct, a bit a view, straight from the frame, the others each
- * through its chain in @chains, whose passes are drawn first. */
+ * through its chain in @chains, whose passes are drawn first; image
+ * screens through the chains @picks gives them. */
 static void d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
@@ -8951,6 +9053,14 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    D3D11DeviceContext ctx             = d3d11->context;
    D3D11ShaderResourceView view       = src->view;
    D3D11RenderTargetView target       = blend ? canvas->rt_view : rtv;
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   d3d11_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
+   unsigned imaged = d3d11_vv_imaged(layout, &video_info->views,
+         blend || !layout->offscreen,
+         blend ? layout->canvas_dims : dims, picks,
+         image_chains, image_rects);
+#endif
 
    for (i = 0; i < video_info->views.num_views; i++)
    {
@@ -8968,6 +9078,13 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
             src->one_subframe);
       c->final = d3d11_chain_render(d3d11, c, c->frame_view, NULL);
    }
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (imaged & (1u << i))
+         d3d11_views_image_passes(d3d11, video_info, image_chains[i], i,
+               image_rects[i].dims, src->fresh, src->frame_count,
+               src->one_subframe);
+#endif
 
    d3d11_views_bind(d3d11);
    ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &target, NULL);
@@ -8981,6 +9098,7 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    d.target     = target;
    d.src        = src->view;
    d.src_dims   = d3d11->views.src_dims;
+   d.hdr        = src->hdr;
    d3d11_vv_draw_placements(d3d11, &d, layout, chains,
          blend || !layout->offscreen,
          blend ? layout->canvas_dims : dims, picks, src->direct);
@@ -10113,6 +10231,7 @@ static bool d3d11_gfx_frame_body(
    video_views_picks_t view_picks;
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    unsigned views_placed;
+   unsigned views_images_placed;
 #endif
    bool views                     = false;
    bool views_blend               = false;
@@ -10600,10 +10719,11 @@ static bool d3d11_gfx_frame_body(
    }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   /* Image screens' own chains are not kept here */
-   views_placed = d3d11_vv_own_placed(&video_info->views_layout, false);
+   views_placed        = d3d11_vv_own_placed(&video_info->views_layout, false);
+   views_images_placed = d3d11_vv_own_placed(&video_info->views_layout, true);
+   /* Retires are never refused here: no failed image chain is held */
    d3d11_vv_own_take(d3d11, &d3d11->views.own, &d3d11->views.chains,
-         &video_info->views, views_placed, 0);
+         &video_info->views, views_placed, views_images_placed);
 #endif
    memset(&view_picks, 0, sizeof(view_picks));
    views = d3d11_views_setup(d3d11, video_info, frame,
@@ -10617,7 +10737,11 @@ static bool d3d11_gfx_frame_body(
          view_rects, &view_picks);
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    d3d11_views_own_settle(d3d11, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed);
+         views ? view_picks.wanted : 0, views_placed,
+         views ? view_picks.images_wanted : 0, views_images_placed);
+   if (views)
+      d3d11_vv_image_build(d3d11, &d3d11->views.own, &d3d11->views.chains,
+            &video_info->views, view_picks.images_wanted, false);
 #endif
    /* Views through a preset have theirs written straight in
     * (d3d11_views_chain_frame); otherwise, and beside views drawn
@@ -10894,6 +11018,13 @@ static bool d3d11_gfx_frame_body(
       views_src.stock        = !video_info->shader_active
          || !d3d11->chain.shader_preset
          || !d3d11->chain.shader_preset->passes;
+#ifdef HAVE_DXGI_HDR
+      views_src.hdr          = !views_src.stock
+         && d3d11_views_content(d3d11, shader_hdr_mode, back_buffer_format)
+            != D3D11_VIEWS_CONTENT_SDR;
+#else
+      views_src.hdr          = false;
+#endif
       views_src.in_place     = views_in_place;
       views_src.fresh        = frame != NULL;
       views_src.one_subframe = black_frame_insertion || nonblock_state
