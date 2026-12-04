@@ -25,10 +25,9 @@
  *
  * Key events arrive between run loop iterations, and in-game the poll
  * runs inside the core's frame, after the frontend's hotkey checks.
- * Written as they arrived, a key read live and the poll's list of the
- * bound keys disagreed for a frame after every press and release
- * (issue #20210). So a change is queued as it arrives and applied at
- * the poll, as the other drivers apply theirs.
+ * Each change is queued as it arrives and applied at the poll, so every
+ * keyboard read in a frame - live or from the poll's list of the bound
+ * keys - sees the same keys.
  *
  * Kept free of Apple types so samples/input/cocoa_key_state can build
  * it on a host. */
@@ -37,10 +36,10 @@
 
 typedef struct
 {
-   uint16_t code[COCOA_KEY_QUEUE_SIZE];
-   uint8_t  down[COCOA_KEY_QUEUE_SIZE];
    unsigned head;
    unsigned count;
+   uint16_t code[COCOA_KEY_QUEUE_SIZE];
+   uint8_t  down[COCOA_KEY_QUEUE_SIZE];
 } cocoa_key_queue_t;
 
 /* A key's change, for the next poll; @code is an index into @state.

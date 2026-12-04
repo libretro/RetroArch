@@ -1,12 +1,8 @@
 /* cocoa_key_state_test.c -- key presses and releases, through the
  * queue that holds the Cocoa input driver's key state to the poll.
  *
- * The bug this pins (issue #20210): Cocoa wrote a key's state as its
- * event arrived, between run loop iterations. In-game the poll runs
- * inside the core's frame, after the frontend's hotkey checks, so a key
- * read live and the poll's list of the bound keys disagreed for a frame
- * after every press and release: a Menu Toggle sharing a key with
- * Hotkey Enable opened the menu on the press.
+ * Key events arrive between run loop iterations; every keyboard read
+ * in a frame must see the keys as they were at the poll.
  *
  * The claims:
  *
@@ -19,9 +15,10 @@
  *      had overflowed.
  *   4. Clearing drops what is queued and leaves the state alone.
  *
- * The queue is the driver's own, from cocoa_key_state.h. A sabotage
- * mode writes the state as the event arrives, as the driver did, and
- * is asserted to be caught. */
+ * The queue is the driver's own, from cocoa_key_state.h; the driver
+ * itself only builds against the Apple SDKs, so its wiring is not
+ * exercised here. A sabotage mode writes the state as the event
+ * arrives and is asserted to be caught. */
 
 #include <stdio.h>
 #include <string.h>

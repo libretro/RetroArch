@@ -136,7 +136,7 @@ static void apple_key_write(unsigned code, bool down)
 }
 
 /* Drops every key that is currently held. The release is published to
- * the input layer as well as cleared locally, so a core's keyboard
+ * the input layer as well as queued for the poll, so a core's keyboard
  * callback, the menu's flush-and-wait-for-release and anything else
  * driven by key events see the key-up that the window or the
  * application never got to deliver. */
@@ -148,13 +148,13 @@ void apple_input_keyboard_reset(void)
    {
       if (!apple_key_state[i])
          continue;
-      apple_key_state[i] = false;
+      /* Queued behind any pending change, so the reads see the
+       * release at the next poll like any other. */
+      apple_key_write(i, false);
       input_keyboard_event(false,
             input_keymaps_translate_keysym_to_rk(i),
             0, 0, RETRO_DEVICE_KEYBOARD);
    }
-   memset(apple_key_polled, 0, sizeof(apple_key_polled));
-   cocoa_key_queue_clear(&apple_key_queue);
 
 #if TARGET_OS_IPHONE
    /* The small-keyboard layer latches on a held modifier, so it goes
