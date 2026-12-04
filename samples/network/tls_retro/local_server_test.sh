@@ -5,7 +5,8 @@
 # failures that must fail (wrong host, untrusted CA). Needs openssl.
 set -e
 command -v openssl >/dev/null 2>&1 || { echo "skip: no openssl"; exit 0; }
-D=$(mktemp -d); trap 'rm -rf $D; kill $SRV 2>/dev/null || true' EXIT
+D=$(mktemp -d); PRX=
+trap 'rm -rf $D; kill $SRV $PRX 2>/dev/null || true' EXIT
 cd "$(dirname "$0")"
 # RUNNER prefixes every tool invocation: empty natively, "wine" for a
 # MinGW build of the tools
@@ -372,17 +373,26 @@ pool "a pooled connection is not lent to other settings"   rsa   1 "get 2 failed
 pool "nor one with its own settings to a later GET"        untr  1 "get 2 failed" 2 -- -t $D/cca.der -g -u
 pool "settings of its own, a connection each time"         rsa   0 "get 2 ok"     2 -- -t $D/ca.der -g -g
 # A CBC record changed in flight fails its MAC: the transfer stops there
-# with a record error rather than handing over the altered bytes.
+# with a record error rather than handing over the altered bytes. The
+# proxy listens on a port the kernel picks and names it in a file: a
+# fixed one sits in the ephemeral range, where an outgoing connection
+# can already hold it.
 cat > $D/flip.py << 'PYEOF'
-import socket, sys, threading
+import os, socket, sys, threading
 lst = socket.socket(); lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-lst.bind(("127.0.0.1", 44332)); lst.listen(1)
+lst.bind(("127.0.0.1", 0)); lst.listen(1)
+with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(lst.getsockname()[1]))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
 c, _ = lst.accept(); s = socket.create_connection(("127.0.0.1", 44331))
 def up():
-    while True:
-        b = c.recv(65536)
-        if not b: break
-        s.sendall(b)
+    # the client resets the connection once the MAC fails
+    try:
+        while True:
+            b = c.recv(65536)
+            if not b: break
+            s.sendall(b)
+    except OSError:
+        pass
 threading.Thread(target=up, daemon=True).start()
 seen = 0
 while True:
@@ -393,9 +403,11 @@ while True:
 c.close()
 PYEOF
 for s in AES256-SHA:0035 AES128-SHA256:003c ECDHE-RSA-AES256-SHA384:c028; do
+   rm -f $D/flip.port
    (cd $D/cfgwww && exec openssl s_server -accept 44331 -cert $D/rsa.pem -key $D/rsa.key -tls1_2 -cipher ${s%%:*} -WWW) >/dev/null 2>&1 &
-   SRV=$!; python3 $D/flip.py & PRX=$!; listening 44331; listening 44332
-   set +e; $RUN ./tls_config$EXE localhost 44332 -t $D/ca.der -s ${s##*:} $G > $D/cfg.out 2>&1; rc=$?; set -e
+   SRV=$!; python3 $D/flip.py $D/flip.port & PRX=$!; listening 44331
+   n=0; until [ -s $D/flip.port ] || [ $n -ge 250 ]; do n=$((n + 1)); sleep 0.02; done
+   set +e; $RUN ./tls_config$EXE localhost $(cat $D/flip.port) -t $D/ca.der -s ${s##*:} $G > $D/cfg.out 2>&1; rc=$?; set -e
    kill $SRV $PRX 2>/dev/null || true; wait $SRV $PRX 2>/dev/null || true
    if [ $rc -eq 1 ] && grep -q "receive error -4" $D/cfg.out; then echo "ok:   ${s%%:*}: a record changed in flight is refused"
    else echo "FAIL: ${s%%:*}: changed record (rc=$rc): $(cat $D/cfg.out)"; exit 1; fi
