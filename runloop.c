@@ -289,10 +289,12 @@ static struct
    void    *rw;
    size_t   size;
    unsigned mode;
+   unsigned slot;
 } exec_mem_ledger[EXEC_MEM_MAX_ALLOCS];
 static unsigned exec_mem_ledger_count = 0;
 
-static void exec_mem_ledger_add(void *rx, void *rw, size_t size, unsigned mode)
+static void exec_mem_ledger_add(unsigned slot, void *rx, void *rw,
+      size_t size, unsigned mode)
 {
    if (exec_mem_ledger_count < EXEC_MEM_MAX_ALLOCS)
    {
@@ -300,6 +302,7 @@ static void exec_mem_ledger_add(void *rx, void *rw, size_t size, unsigned mode)
       exec_mem_ledger[exec_mem_ledger_count].rw   = rw;
       exec_mem_ledger[exec_mem_ledger_count].size = size;
       exec_mem_ledger[exec_mem_ledger_count].mode = mode;
+      exec_mem_ledger[exec_mem_ledger_count].slot = slot;
       exec_mem_ledger_count++;
    }
 }
@@ -320,6 +323,23 @@ static bool exec_mem_ledger_remove(void *ptr)
       }
    }
    return false;
+}
+
+static void exec_mem_ledger_free_slot(unsigned slot)
+{
+   unsigned i = 0;
+   while (i < exec_mem_ledger_count)
+   {
+      if (exec_mem_ledger[i].slot != slot)
+      {
+         i++;
+         continue;
+      }
+      exec_mem_free(exec_mem_ledger[i].rx, exec_mem_ledger[i].rw,
+                    exec_mem_ledger[i].size,
+                    exec_mem_ledger[i].mode == RETRO_EXEC_MEM_MODE_DUAL_MAP);
+      exec_mem_ledger[i] = exec_mem_ledger[--exec_mem_ledger_count];
+   }
 }
 
 static void exec_mem_ledger_free_all(void)
@@ -549,15 +569,38 @@ unsigned retro_get_perf_count_libretro(void)
    return runloop_state.perf_ptr_libretro;
 }
 
-void runloop_performance_counter_register(struct retro_perf_counter *perf)
+static void runloop_perf_register_inst(unsigned slot,
+      struct retro_perf_counter *perf)
 {
    unsigned ptr = runloop_state.perf_ptr_libretro;
+
+   CORE_INSTANCE_PROBE("perf_register", perf, slot);
+
    if (perf->registered || ptr >= MAX_COUNTERS)
       return;
    runloop_state.perf_counters_libretro[ptr] = perf;
+   runloop_state.perf_slot_libretro[ptr]     = (uint8_t)slot;
    runloop_state.perf_ptr_libretro           = ptr + 1;
    perf->registered                          = true;
 }
+
+void runloop_performance_counter_register(struct retro_perf_counter *perf)
+{
+   runloop_perf_register_inst(CORE_INSTANCE_MAIN_SLOT, perf);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void runloop_performance_counter_register_shadow(
+      struct retro_perf_counter *perf)
+{
+   runloop_perf_register_inst(CORE_INSTANCE_SHADOW_SLOT, perf);
+}
+#endif
+
+static const retro_perf_register_t
+   runloop_perf_register_slot[CORE_INSTANCE_SLOTS] =
+   CORE_INSTANCE_SLOT_TABLE(runloop_performance_counter_register,
+         runloop_performance_counter_register_shadow);
 
 void runloop_log_counters(
       struct retro_perf_counter **counters, unsigned num)
@@ -582,6 +625,32 @@ static void runloop_perf_log(void)
    RARCH_LOG("[PERF] Performance counters (libretro):\n");
    runloop_log_counters(runloop_state.perf_counters_libretro,
          runloop_state.perf_ptr_libretro);
+}
+
+void runloop_instance_release(unsigned slot)
+{
+   runloop_state_t *runloop_st = &runloop_state;
+   unsigned num                = runloop_st->perf_ptr_libretro;
+   unsigned kept               = 0;
+   unsigned i;
+
+   for (i = 0; i < num; i++)
+   {
+      if (runloop_st->perf_slot_libretro[i] == slot)
+         continue;
+      runloop_st->perf_counters_libretro[kept] =
+         runloop_st->perf_counters_libretro[i];
+      runloop_st->perf_slot_libretro[kept]     =
+         runloop_st->perf_slot_libretro[i];
+      kept++;
+   }
+   /* a menu list made before still indexes these */
+   for (i = kept; i < num; i++)
+      runloop_st->perf_counters_libretro[i] = NULL;
+   runloop_st->perf_ptr_libretro = kept;
+#if TARGET_OS_IPHONE
+   exec_mem_ledger_free_slot(slot);
+#endif
 }
 
 /* ---- what a core reports of itself before it is loaded ----
@@ -2233,7 +2302,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
    unsigned p;
    runloop_state_t *runloop_st            = &runloop_state;
    /* Every slot answers in instance 0: the shadow follows it. The
-    * callbacks handed out are the asking slot's. */
+    * callbacks handed out are the asking slot's; the camera and
+    * location interfaces go to the main slot only. */
    struct retro_core_t *inst              = &runloop_st->current_core;
    core_option_manager_t **core_options   = core_instance_options(inst);
    settings_t         *settings;
@@ -3502,6 +3572,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             (struct retro_camera_callback*)data;
          camera_driver_state_t *camera_st = camera_state_get_ptr();
 
+         /* Frames go to instance 0's callbacks */
+         if (slot != CORE_INSTANCE_MAIN_SLOT)
+            return false;
+
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE.\n");
          cb->start                        = driver_camera_start;
          cb->stop                         = driver_camera_stop;
@@ -3522,6 +3596,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          struct retro_location_callback *cb =
             (struct retro_location_callback*)data;
          location_driver_state_t *loc_st = location_state_get_ptr();
+
+         /* Instance 0 keeps the location callbacks */
+         if (slot != CORE_INSTANCE_MAIN_SLOT)
+            return false;
 
          RARCH_LOG("[Environ] GET_LOCATION_INTERFACE.\n");
          cb->start                       = driver_location_start;
@@ -3585,7 +3663,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          cb->get_cpu_features = cpu_features_get;
          cb->get_perf_counter = cpu_features_get_perf_counter;
 
-         cb->perf_register    = runloop_performance_counter_register;
+         cb->perf_register    = runloop_perf_register_slot[slot];
          cb->perf_start       = core_performance_counter_start;
          cb->perf_stop        = core_performance_counter_stop;
          cb->perf_log         = runloop_perf_log;
@@ -4884,7 +4962,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                return true;
             }
             if (alloc->size > 0)
-               exec_mem_ledger_add(alloc->rx, alloc->rw,
+               exec_mem_ledger_add(slot, alloc->rx, alloc->rw,
                                    alloc->size, alloc->mode);
 #else
             if (alloc->size > 0)

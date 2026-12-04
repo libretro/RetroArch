@@ -187,6 +187,25 @@ static unsigned long rumble_true;
 /* asked for in instance mode */
 static struct retro_sensor_interface sensor;
 static struct retro_led_interface    led;
+/* read by the instance lane, by name, in each image */
+struct retro_perf_counter harness_perf_counter = { "harness_perf" };
+struct retro_perf_counter harness_perf_counter_late = { "harness_perf_late" };
+bool harness_camera_given;
+bool harness_location_given;
+
+void RETRO_CALLCONV harness_camera_initialized(void) { }
+void RETRO_CALLCONV harness_camera_deinitialized(void) { }
+void RETRO_CALLCONV harness_location_initialized(void) { }
+void RETRO_CALLCONV harness_location_deinitialized(void) { }
+
+/* A counter registered after init, as a core does on first use. */
+void harness_core_perf_register_late(void)
+{
+   struct retro_perf_callback perf;
+   if (     environ_cb
+         && environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf))
+      perf.perf_register(&harness_perf_counter_late);
+}
 
 void harness_core_rumble(unsigned calls)
 {
@@ -333,8 +352,24 @@ void retro_init(void)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
    if (environ_cb && entry_log)
    {
+      struct retro_perf_callback perf;
+      struct retro_camera_callback cam;
+      struct retro_location_callback loc;
       environ_cb(RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE, &sensor);
       environ_cb(RETRO_ENVIRONMENT_GET_LED_INTERFACE, &led);
+      if (environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf))
+         perf.perf_register(&harness_perf_counter);
+      /* caps 0: no camera driver starts */
+      memset(&cam, 0, sizeof(cam));
+      cam.initialized        = harness_camera_initialized;
+      cam.deinitialized      = harness_camera_deinitialized;
+      harness_camera_given   = environ_cb(
+            RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &cam);
+      memset(&loc, 0, sizeof(loc));
+      loc.initialized        = harness_location_initialized;
+      loc.deinitialized      = harness_location_deinitialized;
+      harness_location_given = environ_cb(
+            RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &loc);
    }
 }
 void retro_deinit(void) { log_entry(HARNESS_ENTRY_deinit); }
