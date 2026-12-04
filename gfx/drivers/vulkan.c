@@ -15762,50 +15762,6 @@ static unsigned vulkan_xr_stock_screens(vk_t *vk,
       | video_info->views.unshaded;
 }
 
-/* The screens the headset's own and image chains draw this frame */
-static unsigned vulkan_xr_chained(vk_t *vk,
-      const video_frame_info_t *video_info)
-{
-   unsigned i;
-   unsigned chained             = 0;
-   const video_views_map_t *map = &video_info->views;
-   bool shaded                  = !vulkan_xr_stock(vk, video_info);
-   if (!video_info->shader_active)
-      return 0;
-   for (i = 0; i < map->num_views && i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (vulkan_vv_xr_own_ready(map, &vk->xr.own, i))
-         chained |= 1u << map->views[i].screen;
-   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
-      if (vulkan_vv_xr_image_ready(map, &vk->xr.own, i, shaded))
-         chained |= 1u << i;
-   return chained;
-}
-
-/* The views and image screens the headset's plan places, blank too */
-static void vulkan_xr_placed(vk_t *vk)
-{
-   unsigned s, l;
-   const video_xr_quad_set_t *set = &vk->xr.set;
-   vk->xr.placed        = 0;
-   vk->xr.images_placed = 0;
-   for (s = 0; s < VIDEO_XR_MENU_SLOT; s++)
-   {
-      if (set->slots[s].image)
-         vk->xr.images_placed |= 1u << s;
-      for (l = 0; l < set->slots[s].layers; l++)
-         if (set->slots[s].view[l] >= 0)
-            vk->xr.placed |= 1u << set->slots[s].view[l];
-   }
-   for (s = 0; s < set->num_insets; s++)
-   {
-      if (set->insets[s].image)
-         vk->xr.images_placed |= 1u << set->insets[s].screen;
-      for (l = 0; l < 2; l++)
-         if (set->insets[s].view[l] >= 0)
-            vk->xr.placed |= 1u << set->insets[s].view[l];
-   }
-}
-
 /* The stock chain's form for a source larger than its image, for a view
  * or, when view is negative, the whole frame. Made on first use, as the
  * stock chains are; NULL if it can't be. */
@@ -17468,9 +17424,10 @@ static bool vulkan_frame(void *data, const void *frame,
       memset(xr_chains, 0, sizeof(xr_chains));
       xr_map = true;
       vulkan_xr_plan(vk, video_info, true, xr_eyes, 0, 0, 0);
-      vulkan_xr_placed(vk);
+      video_xr_placed(&vk->xr.set, &vk->xr.placed, &vk->xr.images_placed);
       vulkan_xr_own_take(vk, &video_info->views);
-      vk->xr.chained = vulkan_xr_chained(vk, video_info);
+      vk->xr.chained = vulkan_vv_xr_chained(&video_info->views, &vk->xr.own,
+            !vulkan_xr_stock(vk, video_info), video_info->shader_active);
       for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
          for (l = 0; l < vk->xr.set.slots[s].layers; l++)
          {

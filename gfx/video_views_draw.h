@@ -754,6 +754,24 @@ static bool VV_FN(xr_image_ready)(const video_views_map_t *map,
       && retro_atomic_load_acquire_int(&map->own_report->failed[slot]) != gen;
 }
 
+/* The screens the headset draws through its chains in @set this frame,
+ * none unless @shader_active; @shaded: it draws the main preset */
+static unsigned VV_FN(xr_chained)(const video_views_map_t *map,
+      const video_views_chains_t *set, bool shaded, bool shader_active)
+{
+   unsigned i;
+   unsigned chained = 0;
+   if (!shader_active)
+      return 0;
+   for (i = 0; i < map->num_views && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (VV_FN(xr_own_ready)(map, set, i))
+         chained |= 1u << map->views[i].screen;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (VV_FN(xr_image_ready)(map, set, i, shaded))
+         chained |= 1u << i;
+   return chained;
+}
+
 /* Before the headset's picks: @set's count becomes @count, the window
  * set's, which the xr_ calls read; then each view @placed and image
  * screen @images_placed by its plan takes into @set a chain built for

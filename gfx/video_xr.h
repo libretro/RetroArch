@@ -733,6 +733,11 @@ void video_xr_window_rect(const video_viewport_t *vp, unsigned frame_dims,
 bool video_xr_inset_px(const video_xr_inset_t *in, unsigned dims,
       video_views_rect_t *out);
 
+/* The views (a bit each) and image screens set places in its screens'
+ * slots and its insets, blank ones too. */
+void video_xr_placed(const video_xr_quad_set_t *set, unsigned *placed,
+      unsigned *images_placed);
+
 /* The quads of a window that holds the frame, the menu and all, as
  * the Quest's GL host shows it: p's map as video_xr_place puts its screens
  * while it is untracked and the menu is closed, each slot's layers cut

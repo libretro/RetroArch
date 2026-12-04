@@ -3536,8 +3536,18 @@ static void test_xr_draw_image_chain(void)
    CHECK(pictures == 1 && picture_chain == NULL && offscreen_passes == 1);
 }
 
+/* The screens the headset draws through its chains, drawing the main
+ * preset when @shaded */
+static unsigned xr_chained(vk_t *vk, const video_frame_info_t *info,
+      bool shaded)
+{
+   return vulkan_vv_xr_chained(&info->views, &vk->xr.own, shaded,
+         info->shader_active);
+}
+
 /* The headset's views and image screens its plan places take the chains
- * built for the headset, drawn once built and not failed */
+ * built for the headset, drawn once built and not failed; a Same as Game
+ * image screen's only while the headset draws the main preset */
 static void test_xr_own_take(void)
 {
    vk_t vk;
@@ -3578,18 +3588,23 @@ static void test_xr_own_take(void)
    planned.slots[1].image   = true;
    vk.xr.set                = planned;
 
-   vulkan_xr_placed(&vk);
+   video_xr_placed(&vk.xr.set, &vk.xr.placed, &vk.xr.images_placed);
    CHECK(vk.xr.placed == 1u && vk.xr.images_placed == 1u << 1);
-   CHECK(vulkan_xr_chained(&vk, &info) == 0);
+   CHECK(xr_chained(&vk, &info, true) == 0);
    vulkan_xr_own_take(&vk, &info.views);
    CHECK(vk.xr.own.own[0] == own && vk.xr.own.image[1] == image);
    CHECK(vk.views.own.pending_count == 1
          && vk.views.own.pending[0].chain == window);
-   CHECK(vulkan_xr_chained(&vk, &info) == ((1u << 0) | (1u << 1)));
+   CHECK(xr_chained(&vk, &info, true) == ((1u << 0) | (1u << 1)));
    retro_atomic_store_release_int(&report.failed[0], 3);
-   CHECK(vulkan_xr_chained(&vk, &info) == 1u << 1);
+   CHECK(xr_chained(&vk, &info, true) == 1u << 1);
    info.shader_active = false;
-   CHECK(vulkan_xr_chained(&vk, &info) == 0);
+   CHECK(xr_chained(&vk, &info, true) == 0);
+   info.shader_active     = true;
+   info.views.own         = 1u << 0;
+   vk.xr.own.image_gen[1] = 0;
+   CHECK(xr_chained(&vk, &info, true) == 1u << 1);
+   CHECK(xr_chained(&vk, &info, false) == 0);
 }
 
 /* A two-layer image slot runs its chain's passes once, draws its final

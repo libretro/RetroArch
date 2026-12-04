@@ -8022,50 +8022,6 @@ static unsigned gl3_xr_stock_screens(const gl3_t *gl,
       | video_info->views.unshaded;
 }
 
-/* The screens the headset's own and image chains draw this frame */
-static unsigned gl3_xr_chained(const gl3_t *gl,
-      const video_frame_info_t *video_info)
-{
-   unsigned i;
-   unsigned chained             = 0;
-   const video_views_map_t *map = &video_info->views;
-   bool shaded                  = !gl3_xr_stock(gl, video_info);
-   if (!video_info->shader_active)
-      return 0;
-   for (i = 0; i < map->num_views && i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (gl3_vv_xr_own_ready(map, &gl->xr.own, i))
-         chained |= 1u << map->views[i].screen;
-   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
-      if (gl3_vv_xr_image_ready(map, &gl->xr.own, i, shaded))
-         chained |= 1u << i;
-   return chained;
-}
-
-/* The views and image screens the headset's plan places, blank too */
-static void gl3_xr_placed(gl3_t *gl)
-{
-   unsigned s, l;
-   const video_xr_quad_set_t *set = &gl->xr.set;
-   gl->xr.placed        = 0;
-   gl->xr.images_placed = 0;
-   for (s = 0; s < VIDEO_XR_MENU_SLOT; s++)
-   {
-      if (set->slots[s].image)
-         gl->xr.images_placed |= 1u << s;
-      for (l = 0; l < set->slots[s].layers; l++)
-         if (set->slots[s].view[l] >= 0)
-            gl->xr.placed |= 1u << set->slots[s].view[l];
-   }
-   for (s = 0; s < set->num_insets; s++)
-   {
-      if (set->insets[s].image)
-         gl->xr.images_placed |= 1u << set->insets[s].screen;
-      for (l = 0; l < 2; l++)
-         if (set->insets[s].view[l] >= 0)
-            gl->xr.placed |= 1u << set->insets[s].view[l];
-   }
-}
-
 /* The stock chain's form for a source larger than its image, for a view
  * or, when view is negative, the whole frame. Made on first use, as the
  * stock chains are; NULL if it can't be. */
@@ -9171,9 +9127,10 @@ static bool gl3_frame(void *data, const void *frame,
       unsigned s, l;
       xr_map = true;
       gl3_xr_plan(gl, video_info, true, xr_eyes, 0, 0, 0);
-      gl3_xr_placed(gl);
+      video_xr_placed(&gl->xr.set, &gl->xr.placed, &gl->xr.images_placed);
       gl3_xr_own_take(gl, &video_info->views);
-      gl->xr.chained = gl3_xr_chained(gl, video_info);
+      gl->xr.chained = gl3_vv_xr_chained(&video_info->views, &gl->xr.own,
+            !gl3_xr_stock(gl, video_info), video_info->shader_active);
       for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
          for (l = 0; l < gl->xr.set.slots[s].layers; l++)
          {
