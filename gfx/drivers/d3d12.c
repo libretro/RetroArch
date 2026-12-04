@@ -496,6 +496,16 @@ typedef struct d3d12_filter_chain
 {
    d3d12_pass_t         pass[GFX_MAX_SHADERS];
    struct video_shader *shader_preset;
+   /* A screen's own chain: what processing its lent preset made, which
+    * the preset does not hold; a clone's template; a template's holders:
+    * its slot or load, and its clones; a template's sampler tables, two
+    * sets of one a pass, the second's passes that set no filter sampled
+    * nearest; whether a clone's view samples them nearest */
+   slang_lent_t               *lent;
+   struct d3d12_filter_chain  *tpl;
+   unsigned                    refs;
+   D3D12_CPU_DESCRIPTOR_HANDLE sampler_sets;
+   bool                        nearest;
    d3d12_texture_t      history[GFX_MAX_FRAME_HISTORY + 1];
    d3d12_texture_t      luts[GFX_MAX_TEXTURES];
    /* FinalViewportSize */
@@ -623,6 +633,9 @@ typedef struct
    struct
    {
       video_views_chains_t      chains;
+      /* Screens' own chains, and each slot's template, which its load
+       * built and the views drawn through its file are cloned from */
+      video_views_own_t         own;
       d3d12_texture_t           canvas;
       d3d12_texture_t           ui;
       video_views_target_t      canvas_target;
@@ -1114,6 +1127,7 @@ static void d3d12_record_free(d3d12_video_t *d3d12);
 static void d3d12_sw_fb_free(d3d12_video_t *d3d12);
 static void d3d12_record_teardown(d3d12_video_t *d3d12);
 static void d3d12_views_release(d3d12_video_t *d3d12);
+static void d3d12_views_own_free(d3d12_video_t *d3d12);
 static void d3d12_bloom_free(d3d12_video_t *d3d12);
 static void d3d12_views_publish(d3d12_video_t *d3d12);
 static bool d3d12_views_whole(const d3d12_video_t *d3d12,
@@ -4450,6 +4464,19 @@ static void d3d12_update_viewport(d3d12_video_t *d3d12, bool force_full)
    d3d12->flags              &= ~D3D12_ST_FLAG_RESIZE_VIEWPORT;
 }
 
+/* @c's history frames, and whether pass @i reads its feedback: a lent
+ * preset's are in @c's lent state */
+static int d3d12_chain_history(const d3d12_filter_chain_t *c)
+{
+   return c->lent ? c->lent->history_size : c->shader_preset->history_size;
+}
+
+static bool d3d12_chain_feedback(const d3d12_filter_chain_t *c, unsigned i)
+{
+   return c->lent ? c->lent->feedback[i]
+      : c->shader_preset->pass[i].feedback;
+}
+
 /* What @c holds let go, but for history[0], which the frame is
  * uploaded into without a chain; @c's preset and lookup textures too
  * unless it is @shared (a view's, which reads another chain's). After a
@@ -4492,10 +4519,10 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
    }
    memset(c->pass, 0, sizeof(c->pass));
 
-   for (i = 1; (int)i <= c->shader_preset->history_size; i++)
+   for (i = 1; (int)i <= d3d12_chain_history(c); i++)
       d3d12_release_texture(NULL, &c->history[i]);
    memset(&c->history[1], 0,
-         sizeof(c->history[1]) * c->shader_preset->history_size);
+         sizeof(c->history[1]) * d3d12_chain_history(c));
 
    if (!shared)
    {
@@ -4505,6 +4532,29 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
    }
    memset(c->luts, 0, sizeof(c->luts));
    c->shader_preset = NULL;
+}
+
+/* Template @c let go by a holder: freed with the last, its lookup
+ * textures and sampler tables too. Its clones drew; it never did. */
+static void d3d12_own_unref(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
+{
+   unsigned i;
+   if (!c || --c->refs)
+      return;
+   for (i = 0; i < c->shader_preset->luts; i++)
+      d3d12_release_texture(NULL, &c->luts[i]);
+   if (c->sampler_sets.ptr)
+      d3d12_descriptor_heap_range_free(&d3d12->desc.sampler_heap,
+            c->sampler_sets, 2 * c->shader_preset->passes
+            * SLANG_NUM_BINDINGS);
+   d3d12_chain_free(c, true);
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+   {
+      free(c->lent->vertex[i]);
+      free(c->lent->fragment[i]);
+   }
+   free(c->lent);
+   free(c);
 }
 
 static void d3d12_free_shader_preset(d3d12_video_t* d3d12)
@@ -4615,6 +4665,11 @@ typedef struct d3d12_deferred_state
    d3d12_deferred_pass_t  passes[GFX_MAX_SHADERS];
    bool                   frame_rect;   /* read at begin: the step's thread reads no flags */
    bool                   viewer_colour;
+   /* A screen's load: the template its passes go into, its lent preset
+    * read through shader_preset, and the LUTs they read, decoded on
+    * the task thread for the finalize to upload */
+   d3d12_filter_chain_t  *tpl;
+   struct texture_image   luts[GFX_MAX_TEXTURES];
 } d3d12_deferred_state_t;
 
 static unsigned d3d12_hdr_output_mode(const d3d12_video_t *video)
@@ -4679,6 +4734,27 @@ static bool d3d12_load_luts(d3d12_video_t *d3d12)
 }
 #endif
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* A template for lent preset @preset's passes, which only reads it,
+ * held once */
+static d3d12_filter_chain_t *d3d12_own_template(
+      const struct video_shader *preset)
+{
+   d3d12_filter_chain_t *c = (d3d12_filter_chain_t*)calloc(1, sizeof(*c));
+   if (!c)
+      return NULL;
+   if (!(c->lent = (slang_lent_t*)calloc(1, sizeof(*c->lent))))
+   {
+      free(c);
+      return NULL;
+   }
+   /* lent: never written */
+   c->shader_preset = (struct video_shader*)preset;
+   c->refs          = 1;
+   return c;
+}
+#endif
+
 static bool d3d12_shader_load_begin(void *data,
       shader_load_deferred_t *deferred)
 {
@@ -4699,21 +4775,37 @@ static bool d3d12_shader_load_begin(void *data,
    retro_atomic_int_init(&ds->building, 0);
    retro_atomic_int_init(&ds->failed, 0);
 
-   ds->shader_preset = (struct video_shader*)calloc(
-         1, sizeof(*ds->shader_preset));
-   if (!ds->shader_preset)
+   /* A screen's preset was parsed by the frontend */
+   if (deferred->lent)
    {
-      free(ds);
-      return false;
+      if (     !(ds->tpl = d3d12_own_template(deferred->lent))
+            || !video_shader_check_hdr_output(deferred->lent,
+               d3d12_hdr_output_mode(d3d12)))
+      {
+         d3d12_own_unref(d3d12, ds->tpl);
+         free(ds);
+         return false;
+      }
+      ds->shader_preset = ds->tpl->shader_preset;
    }
-
-   if (!video_shader_load_preset_into_shader(
-            deferred->preset_path, ds->shader_preset)
-         || !video_shader_check_hdr_output(ds->shader_preset, d3d12_hdr_output_mode(d3d12)))
+   else
    {
-      free(ds->shader_preset);
-      free(ds);
-      return false;
+      ds->shader_preset = (struct video_shader*)calloc(
+            1, sizeof(*ds->shader_preset));
+      if (!ds->shader_preset)
+      {
+         free(ds);
+         return false;
+      }
+
+      if (!video_shader_load_preset_into_shader(
+               deferred->preset_path, ds->shader_preset)
+            || !video_shader_check_hdr_output(ds->shader_preset, d3d12_hdr_output_mode(d3d12)))
+      {
+         free(ds->shader_preset);
+         free(ds);
+         return false;
+      }
    }
 
    deferred->total_passes = ds->shader_preset->passes;
@@ -4728,7 +4820,9 @@ static bool d3d12_shader_load_begin(void *data,
    deferred->step_any_thread = d3d_compiler_load();
    ds->frame_rect            = (d3d12->flags & D3D12_ST_FLAG_HW_IFACE_ENABLE) != 0;
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
-   ds->viewer_colour = (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) != 0;
+   /* no viewer for a screen's own chain */
+   ds->viewer_colour = !ds->tpl
+      && (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) != 0;
 #endif
    deferred->driver_data     = ds;
    return true;
@@ -4818,6 +4912,15 @@ static void d3d12_deferred_state_free(
 
    if (!ds)
       return;
+
+   if (ds->tpl)
+   {
+      d3d12_own_unref(d3d12, ds->tpl);
+      ds->tpl           = NULL;
+      ds->shader_preset = NULL;
+   }
+   for (i = 0; i < GFX_MAX_TEXTURES; i++)
+      image_texture_free(&ds->luts[i]);
 
    if (ds->shader_preset)
    {
@@ -4981,18 +5084,79 @@ static void d3d12_deferred_build(d3d12_video_t *d3d12,
 
 /* A hardware core's frame may lie in the corner of a larger texture:
  * the preset's passes are rewritten to read it there where they can,
- * through d3d12->filter.frame_rect. */
-static void d3d12_frame_rect_semantics(d3d12_video_t *d3d12,
+ * through @c's frame_rect. */
+static void d3d12_frame_rect_semantics(d3d12_filter_chain_t *c,
       semantics_map_t *map, bool enabled)
 {
    if (!enabled)
       return;
-   map->uniforms[SLANG_SEMANTIC_ORIGINAL_RECT]   = d3d12->filter.frame_rect.values;
-   map->uniforms[SLANG_SEMANTIC_ORIGINAL_CLAMP]  = d3d12->filter.frame_rect.values + 4;
-   map->uniforms[SLANG_SEMANTIC_ORIGINAL_TEXELS] = d3d12->filter.frame_rect.values + 8;
+   map->uniforms[SLANG_SEMANTIC_ORIGINAL_RECT]   = c->frame_rect.values;
+   map->uniforms[SLANG_SEMANTIC_ORIGINAL_CLAMP]  = c->frame_rect.values + 4;
+   map->uniforms[SLANG_SEMANTIC_ORIGINAL_TEXELS] = c->frame_rect.values + 8;
    /* The passes' samplers filter an unspecified filter linearly. */
    map->frame_smooth                             = true;
 }
+#endif
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* The built passes of @ds into @c */
+static void d3d12_deferred_install(d3d12_deferred_state_t *ds,
+      d3d12_filter_chain_t *c, unsigned passes)
+{
+   unsigned i;
+   for (i = 0; i < passes; i++)
+   {
+      c->pass[i].viewer_pipe = ds->passes[i].viewer_pipe;
+      ds->passes[i].viewer_pipe = NULL;
+      c->pass[i].viewer_semantics = ds->passes[i].viewer_semantics;
+      memset(&ds->passes[i].viewer_semantics, 0, sizeof(ds->passes[i].viewer_semantics));
+      c->pass[i].pipe = ds->passes[i].pipe;
+      ds->passes[i].pipe  = NULL; /* ownership transferred */
+      c->pass[i].alpha_pipe = ds->passes[i].alpha_pipe;
+      ds->passes[i].alpha_pipe = NULL;
+
+      c->pass[i].semantics = ds->passes[i].semantics;
+      memset(&ds->passes[i].semantics, 0,
+            sizeof(ds->passes[i].semantics));
+
+      memcpy(c->pass[i].buffers,
+            ds->passes[i].buffers,
+            sizeof(ds->passes[i].buffers));
+      memset(ds->passes[i].buffers, 0,
+            sizeof(ds->passes[i].buffers));
+
+      memcpy(c->pass[i].buffer_view,
+            ds->passes[i].buffer_view,
+            sizeof(ds->passes[i].buffer_view));
+   }
+}
+
+/* The LUTs a screen's passes read, decoded into @ds for its finalize to
+ * upload; false if one can't be */
+static bool d3d12_own_luts_load(d3d12_deferred_state_t *ds)
+{
+   unsigned i;
+   uint8_t read[GFX_MAX_TEXTURES];
+   const struct video_shader *preset = ds->shader_preset;
+   memset(read, 0, sizeof(read));
+   for (i = 0; i < preset->passes; i++)
+      slang_semantics_luts_read(&ds->passes[i].semantics,
+            &ds->tpl->luts[0], &ds->tpl->luts[0].size_data,
+            sizeof(*ds->tpl->luts), preset->luts, read);
+   for (i = 0; i < preset->luts; i++)
+   {
+      ds->luts[i].supports_rgba = true;
+      if (read[i] && !image_texture_load(&ds->luts[i], preset->lut[i].path))
+      {
+         RARCH_ERR("[D3D12] Failed to load LUT: \"%s\".\n", preset->lut[i].path);
+         return false;
+      }
+   }
+   return true;
+}
+
+static void d3d12_own_finalize(d3d12_video_t *d3d12,
+      shader_load_deferred_t *deferred, d3d12_deferred_state_t *ds);
 #endif
 
 static bool d3d12_shader_load_step(void *data,
@@ -5003,12 +5167,15 @@ static bool d3d12_shader_load_step(void *data,
    d3d12_deferred_state_t *ds    =
       (d3d12_deferred_state_t*)deferred->driver_data;
    unsigned pass                 = deferred->current_pass;
+   d3d12_filter_chain_t *c;
 
    if (!d3d12 || !ds)
    {
       deferred->state = SHADER_LOAD_FAILED;
       return false;
    }
+   /* a screen's load builds into its template */
+   c = ds->tpl ? ds->tpl : &d3d12->filter;
 
    /* A build that failed ends the load at the next step, as one that
     * failed in the step itself did; builds still running let go of the
@@ -5030,56 +5197,56 @@ static bool d3d12_shader_load_step(void *data,
       RARCH_LOG("[D3D12] Deferred: compiling pass %u/%u...\n",
             pass + 1, deferred->total_passes);
 
-      /* Build semantics map pointing at real d3d12->filter.pass[].rt
-       * and d3d12->filter.history[] — the pointers are stored
-       * but only dereferenced at render time after completion. */
+      /* Build semantics map pointing at real c->pass[].rt and
+       * c->history[] — the pointers are stored but only dereferenced
+       * at render time after completion. */
       source = (i == 0)
-         ? &d3d12->filter.history[0]
-         : &d3d12->filter.pass[i - 1].rt;
+         ? &c->history[0]
+         : &c->pass[i - 1].rt;
 
       {
          semantics_map_t semantics_map = {
             {
-               { &d3d12->filter.history[0], 0,
-                  &d3d12->filter.history[0].size_data, 0 },
+               { &c->history[0], 0,
+                  &c->history[0].size_data, 0 },
                { source, 0,
                   &source->size_data, 0 },
-               { &d3d12->filter.history[0],
-                  sizeof(*d3d12->filter.history),
-                  &d3d12->filter.history[0].size_data,
-                  sizeof(*d3d12->filter.history) },
-               { &d3d12->filter.pass[0].rt, sizeof(*d3d12->filter.pass),
-                  &d3d12->filter.pass[0].rt.size_data,
-                  sizeof(*d3d12->filter.pass) },
-               { &d3d12->filter.pass[0].feedback, sizeof(*d3d12->filter.pass),
-                  &d3d12->filter.pass[0].feedback.size_data,
-                  sizeof(*d3d12->filter.pass) },
-               /* the LUTs are the filter's, loaded at the install */
-               { &d3d12->filter.luts[0], sizeof(*d3d12->filter.luts),
-                  &d3d12->filter.luts[0].size_data, sizeof(*d3d12->filter.luts) },
+               { &c->history[0],
+                  sizeof(*c->history),
+                  &c->history[0].size_data,
+                  sizeof(*c->history) },
+               { &c->pass[0].rt, sizeof(*c->pass),
+                  &c->pass[0].rt.size_data,
+                  sizeof(*c->pass) },
+               { &c->pass[0].feedback, sizeof(*c->pass),
+                  &c->pass[0].feedback.size_data,
+                  sizeof(*c->pass) },
+               /* the LUTs are the chain's, loaded at the install */
+               { &c->luts[0], sizeof(*c->luts),
+                  &c->luts[0].size_data, sizeof(*c->luts) },
             },
             {
                i == ds->shader_preset->passes - 1
                   ? &d3d12->mvp : &d3d12->identity,
-               &d3d12->filter.pass[i].rt.size_data,
-               &d3d12->filter.output_size,
-               &d3d12->filter.pass[i].frame_count,
-               &d3d12->filter.pass[i].frame_direction,
-               &d3d12->filter.pass[i].frame_time_delta,
-               &d3d12->filter.pass[i].original_fps,
-               &d3d12->filter.pass[i].rotation,
-               &d3d12->filter.pass[i].core_aspect,
-               &d3d12->filter.pass[i].core_aspect_rot,
-               &d3d12->filter.pass[i].total_subframes,
-               &d3d12->filter.pass[i].current_subframe,
+               &c->pass[i].rt.size_data,
+               &c->output_size,
+               &c->pass[i].frame_count,
+               &c->pass[i].frame_direction,
+               &c->pass[i].frame_time_delta,
+               &c->pass[i].original_fps,
+               &c->pass[i].rotation,
+               &c->pass[i].core_aspect,
+               &c->pass[i].core_aspect_rot,
+               &c->pass[i].total_subframes,
+               &c->pass[i].current_subframe,
 #ifdef HAVE_DXGI_HDR
-               &d3d12->filter.pass[i].hdr_mode,
-               &d3d12->filter.pass[i].paper_white_nits,
-               &d3d12->filter.pass[i].scanlines,
-               &d3d12->filter.pass[i].subpixel_layout,
-               &d3d12->filter.pass[i].expand_gamut,
-               &d3d12->filter.pass[i].inverse_tonemap,
-               &d3d12->filter.pass[i].hdr10
+               &c->pass[i].hdr_mode,
+               &c->pass[i].paper_white_nits,
+               &c->pass[i].scanlines,
+               &c->pass[i].subpixel_layout,
+               &c->pass[i].expand_gamut,
+               &c->pass[i].inverse_tonemap,
+               &c->pass[i].hdr10
 #endif
             }
          };
@@ -5088,22 +5255,26 @@ static bool d3d12_shader_load_step(void *data,
                semantics_map.uniforms[SLANG_SEMANTIC_PAPER_WHITE_NITS];
 #ifdef HAVE_DXGI_HDR
          semantics_map.uniforms[SLANG_SEMANTIC_PEAK_NITS] =
-               &d3d12->filter.pass[i].peak_nits;
+               &c->pass[i].peak_nits;
          semantics_map.uniforms[SLANG_SEMANTIC_MAX_NITS_ALIAS] =
                semantics_map.uniforms[SLANG_SEMANTIC_PEAK_NITS];
          semantics_map.uniforms[SLANG_SEMANTIC_ENABLE_HDR] =
-               &d3d12->filter.pass[i].enable_hdr;
+               &c->pass[i].enable_hdr;
 #endif
          semantics_map.uniforms[SLANG_SEMANTIC_SOURCE_HDR] =
-               &d3d12->filter.pass[i].source_hdr;
+               &c->pass[i].source_hdr;
          semantics_map.uniforms[SLANG_SEMANTIC_PASSTHROUGH] =
-               &d3d12->filter.pass[i].passthrough;
+               &c->pass[i].passthrough;
          semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
-            &d3d12->filter.pass[i].swap_count;
-         d3d12_frame_rect_semantics(d3d12, &semantics_map, ds->frame_rect);
-         if (!slang_process(
+            &c->pass[i].swap_count;
+         d3d12_frame_rect_semantics(c, &semantics_map, ds->frame_rect);
+         if (!(ds->tpl
+                  ? slang_process_lent(ds->shader_preset, c->lent, i,
+                     RARCH_SHADER_HLSL, 50, &semantics_map,
+                     &ds->passes[i].semantics)
+                  : slang_process(
                   ds->shader_preset, i, RARCH_SHADER_HLSL, 50,
-                  &semantics_map, &ds->passes[i].semantics))
+                  &semantics_map, &ds->passes[i].semantics)))
          {
             RARCH_ERR("[D3D12] Deferred: failed to process pass %u.\n", i);
             d3d12_deferred_state_free(d3d12, ds);
@@ -5114,11 +5285,21 @@ static bool d3d12_shader_load_step(void *data,
 
          /* The HLSL to the build, which compiles it and makes the
           * pass's pipeline and buffers */
-         ds->passes[i].vs_src = ds->shader_preset->pass[i].source.string.vertex;
-         ds->passes[i].ps_src = ds->shader_preset->pass[i].source.string.fragment;
+         if (ds->tpl)
+         {
+            ds->passes[i].vs_src = c->lent->vertex[i];
+            ds->passes[i].ps_src = c->lent->fragment[i];
+            c->lent->vertex[i]   = NULL;
+            c->lent->fragment[i] = NULL;
+         }
+         else
+         {
+            ds->passes[i].vs_src = ds->shader_preset->pass[i].source.string.vertex;
+            ds->passes[i].ps_src = ds->shader_preset->pass[i].source.string.fragment;
+            ds->shader_preset->pass[i].source.string.vertex   = NULL;
+            ds->shader_preset->pass[i].source.string.fragment = NULL;
+         }
          ds->passes[i].path   = strdup(ds->shader_preset->pass[i].source.path);
-         ds->shader_preset->pass[i].source.string.vertex   = NULL;
-         ds->shader_preset->pass[i].source.string.fragment = NULL;
          if (ds->viewer_colour)
          {
             if (!d3d12_process_viewer(ds->shader_preset, i, &semantics_map,
@@ -5137,6 +5318,16 @@ static bool d3d12_shader_load_step(void *data,
          }
          ds->passes[i].last = i + 1 == deferred->total_passes;
          d3d12_deferred_build(d3d12, ds, i);
+         /* a screen's LUTs read here, off the video thread, once every
+          * pass has said which it reads */
+         if (     ds->tpl && ds->passes[i].last
+               && !d3d12_own_luts_load(ds))
+         {
+            d3d12_deferred_state_free(d3d12, ds);
+            deferred->state       = SHADER_LOAD_FAILED;
+            deferred->driver_data = NULL;
+            return false;
+         }
       }
 
       deferred->current_pass++;
@@ -5176,6 +5367,14 @@ static bool d3d12_shader_load_step(void *data,
    /* All passes compiled — install */
    RARCH_LOG("[D3D12] Deferred: finalizing...\n");
 
+   if (ds->tpl)
+   {
+      d3d12_own_finalize(d3d12, deferred, ds);
+      d3d12_deferred_state_free(d3d12, ds);
+      deferred->driver_data = NULL;
+      return false;
+   }
+
    {
       D3D12Fence fence = d3d12->queue.fence;
       d3d12_queue_drain(d3d12);
@@ -5185,35 +5384,13 @@ static bool d3d12_shader_load_step(void *data,
    /* Install preset */
    d3d12->filter.shader_preset = ds->shader_preset;
    ds->shader_preset    = NULL; /* ownership transferred */
+   d3d12_deferred_install(ds, &d3d12->filter, deferred->total_passes);
 
    /* Install per-pass state */
    {
       unsigned i;
       for (i = 0; i < deferred->total_passes; i++)
       {
-         d3d12->filter.pass[i].viewer_pipe = ds->passes[i].viewer_pipe;
-         ds->passes[i].viewer_pipe = NULL;
-         d3d12->filter.pass[i].viewer_semantics = ds->passes[i].viewer_semantics;
-         memset(&ds->passes[i].viewer_semantics, 0, sizeof(ds->passes[i].viewer_semantics));
-         d3d12->filter.pass[i].pipe = ds->passes[i].pipe;
-         ds->passes[i].pipe  = NULL; /* ownership transferred */
-         d3d12->filter.pass[i].alpha_pipe = ds->passes[i].alpha_pipe;
-         ds->passes[i].alpha_pipe = NULL;
-
-         d3d12->filter.pass[i].semantics = ds->passes[i].semantics;
-         memset(&ds->passes[i].semantics, 0,
-               sizeof(ds->passes[i].semantics));
-
-         memcpy(d3d12->filter.pass[i].buffers,
-               ds->passes[i].buffers,
-               sizeof(ds->passes[i].buffers));
-         memset(ds->passes[i].buffers, 0,
-               sizeof(ds->passes[i].buffers));
-
-         memcpy(d3d12->filter.pass[i].buffer_view,
-               ds->passes[i].buffer_view,
-               sizeof(ds->passes[i].buffer_view));
-
          /* Set up descriptor heap pointers */
 #ifdef HAVE_DXGI_HDR
          d3d12->filter.pass[i].rt.rt_view.ptr =
@@ -5477,7 +5654,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
             &d3d12->filter.pass[i].passthrough;
       semantics_map.uniforms[SLANG_SEMANTIC_SWAP_COUNT] =
             &d3d12->filter.pass[i].swap_count;
-      d3d12_frame_rect_semantics(d3d12, &semantics_map,
+      d3d12_frame_rect_semantics(&d3d12->filter, &semantics_map,
             (d3d12->flags & D3D12_ST_FLAG_HW_IFACE_ENABLE) != 0);
       if (!slang_process(
                d3d12->filter.shader_preset, (unsigned)i, RARCH_SHADER_HLSL, 50, &semantics_map,
@@ -6260,6 +6437,7 @@ static void d3d12_gfx_free(void* data)
 #endif
    d3d12_bloom_free(d3d12);
    d3d12_views_release(d3d12);
+   d3d12_views_own_free(d3d12);
 #ifdef D3D12_FRAME_IMPORT
    d3d12_frame_import_deinit(d3d12);
 #endif
@@ -6938,8 +7116,10 @@ static void d3d12_init_descriptors(d3d12_video_t* d3d12)
    d3d12_init_descriptor_heap(d3d12->device, &d3d12->desc.srv_heap);
 
    d3d12->desc.sampler_heap.desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
-   d3d12->desc.sampler_heap.desc.NumDescriptors =
-      SLANG_NUM_BINDINGS * GFX_MAX_SHADERS + 2 * RARCH_WRAP_MAX;
+   /* the passes' tables and the driver's samplers; the rest of what a
+    * shader-visible sampler heap may hold to screens' own presets
+    * (d3d12_own_samplers) */
+   d3d12->desc.sampler_heap.desc.NumDescriptors = 2048;
    d3d12->desc.sampler_heap.desc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
    d3d12_init_descriptor_heap(d3d12->device, &d3d12->desc.sampler_heap);
 
@@ -7863,7 +8043,7 @@ static void d3d12_chain_init_history(d3d12_video_t *d3d12,
    /* TODO/FIXME: should we init history to max_width/max_height instead ?
     * to prevent out of memory errors happening several frames later
     * and to reduce memory fragmentation */
-   for (i = 0; i < (unsigned)c->shader_preset->history_size + 1; i++)
+   for (i = 0; i < (unsigned)d3d12_chain_history(c) + 1; i++)
    {
       c->history[i].desc.Width     = width;
       c->history[i].desc.Height    = height;
@@ -7965,7 +8145,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
       RARCH_DBG("[D3D12] Updating framebuffer size %ux%u.\n", width, height);
 
       if (     (i == (c->shader_preset->passes - 1))
-            && !pass->feedback
+            && !d3d12_chain_feedback(c, i)
             && !media_target)
       {
          c->pass[i].viewport.TopLeftX    = VIDEO_POS_X(vp->pos);
@@ -7994,7 +8174,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
       }
 
       if (     (i != (c->shader_preset->passes - 1))
-            || pass->feedback
+            || d3d12_chain_feedback(c, i)
             || media_target
             || (width  != VIDEO_SCALE_W(vp->dims))
             || (height != VIDEO_SCALE_H(vp->dims)))
@@ -8011,7 +8191,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
             ? UINT16_MAX : 1;
          d3d12_init_texture(d3d12->device, &c->pass[i].rt);
 
-         if (pass->feedback)
+         if (d3d12_chain_feedback(c, i))
          {
             d3d12_release_texture(d3d12, &c->pass[i].feedback);
             c->pass[i].feedback.desc     = c->pass[i].rt.desc;
@@ -8042,7 +8222,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
    {
       if (c->pass[k].rt.handle)
       {
-         if (c->shader_preset->pass[k].feedback)
+         if (d3d12_chain_feedback(c, k))
          {
             cmd->lpVtbl->ClearRenderTargetView(cmd,
                   c->pass[k].rt.rt_view, clear_color, 0, NULL);
@@ -8052,7 +8232,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
                c->pass[k].rt.handle,
                D3D12_RESOURCE_STATE_RENDER_TARGET,
                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-         if (c->shader_preset->pass[k].feedback)
+         if (d3d12_chain_feedback(c, k))
             d3d12_generate_mipmaps(cmd, &c->pass[k].rt, d3d12);
       }
       if (c->pass[k].feedback.handle)
@@ -8835,7 +9015,7 @@ static void d3d12_chain_frame(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
    for (i = 0; i < c->shader_preset->passes; i++)
    {
       d3d12_pass_t *pass = &c->pass[i];
-      if (c->shader_preset->pass[i].feedback)
+      if (d3d12_chain_feedback(c, i))
       {
          d3d12_texture_t tmp = pass->feedback;
          pass->feedback      = pass->rt;
@@ -9223,6 +9403,10 @@ static bool d3d12_views_make(d3d12_video_t *d3d12, d3d12_texture_t *t,
       unsigned dims);
 static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
 static void d3d12_views_bind(d3d12_video_t *d3d12);
+static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
+      d3d12_filter_chain_t *src, bool viewer);
+static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
+static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
 
 /* The views compositor, with these calls bound in. The stock chain's
  * views are drawn straight from the frame in their screen's filter, so
@@ -9242,6 +9426,11 @@ static void d3d12_views_bind(d3d12_video_t *d3d12);
 #define VV_TARGET                       d3d12_texture_t
 #define VV_TARGET_MAKE(drv, t, dims)    d3d12_views_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        d3d12_views_retire(drv, t)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+#define VV_OWN_RETIRE(p, c, s, g)       d3d12_own_retire(p, c)
+#define VV_OWN_FREE(p, c)               d3d12_own_free(p, c)
+#define VV_OWN_CLONE(p, t)              d3d12_chain_clone(p, t, false)
+#endif
 #include "../video_views_draw.h"
 
 /* The swap chain's format, which views draw in */
@@ -10094,6 +10283,7 @@ static void d3d12_views_fill(d3d12_video_t *d3d12,
 static void d3d12_views_chain_destroy(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *c)
 {
+   d3d12_filter_chain_t *tpl = c->tpl;
    d3d12_chain_free(c, true);
    /* Retired behind its fence, or drained */
    d3d12_release_texture(NULL, &c->history[0]);
@@ -10102,6 +10292,7 @@ static void d3d12_views_chain_destroy(d3d12_video_t *d3d12,
    Release(c->rtv_heap.handle);
    free(c->rtv_heap.map);
    free(c);
+   d3d12_own_unref(d3d12, tpl);
 }
 
 /* A view's chain: @src's passes, referenced, and its lookup textures,
@@ -10109,9 +10300,10 @@ static void d3d12_views_chain_destroy(d3d12_video_t *d3d12,
  * values and textures - where @src's point into @src, these point at the
  * same place in the copy - and constant buffers, descriptor tables,
  * render targets and history of its own. The preset is @src's: its
- * parameters are the ones edited. NULL when it can't be made. */
+ * parameters are the ones edited. An own chain's template is held, its
+ * sampler tables read. NULL when it can't be made. */
 static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
-      const d3d12_filter_chain_t *src, bool viewer)
+      d3d12_filter_chain_t *src, bool viewer)
 {
    unsigned i, j;
    const char *lo          = (const char*)src;
@@ -10128,6 +10320,7 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
       ? (void*)((char*)c + ((const char*)(ptr) - lo)) : (void*)(ptr))
 
    c->shader_preset = src->shader_preset;
+   c->lent          = src->lent;
    c->frame_rect    = src->frame_rect;
    c->output_size   = src->output_size;
    memcpy(c->luts, src->luts, sizeof(c->luts));
@@ -10158,8 +10351,10 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
          pass->alpha_pipe = sp->alpha_pipe;
          pass->alpha_pipe->lpVtbl->AddRef(pass->alpha_pipe);
       }
-      /* The sampler table is written the same by either chain. */
+      /* The sampler table is written the same by either chain; a
+       * template's are written */
       pass->samplers         = sp->samplers;
+      pass->samplers_valid   = src->lent != NULL;
       pass->textures.ptr     = c->tables.ptr - d3d12->desc.srv_heap.cpu.ptr
          + d3d12->desc.srv_heap.gpu.ptr
          + i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride;
@@ -10212,6 +10407,11 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
       }
    }
 #undef D3D12_REBASE
+   if (src->lent)
+   {
+      c->tpl = src;
+      src->refs++;
+   }
    return c;
 
 error:
@@ -10255,6 +10455,219 @@ static void d3d12_views_build_chains(d3d12_video_t *d3d12)
          break;
    d3d12->views.chains.preset_failed = i < d3d12->views.chains.count;
 }
+
+/* An own chain let go behind the fence; false, kept, when it can't be
+ * remembered */
+static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
+{
+   struct d3d12_retired r;
+   r.texture = NULL;
+   r.object  = NULL;
+   r.chain   = c;
+   r.fence   = d3d12->queue.fenceValue + 1;
+   if (d3d12_retired_push(d3d12, &r))
+      return true;
+   if (d3d12->queue.handle && d3d12->queue.fence)
+      return false;
+   d3d12_views_chain_destroy(d3d12, c);
+   return true;
+}
+
+/* A clone never drawn, or a template, let go now */
+static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
+{
+   if (c->tpl)
+      d3d12_views_chain_destroy(d3d12, c);
+   else
+      d3d12_own_unref(d3d12, c);
+}
+
+/* Own chain @c's passes that set no filter sampled nearest with
+ * @nearest: its template's second set of tables */
+static void d3d12_own_filter(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
+      bool nearest)
+{
+   unsigned k;
+   unsigned passes = c->shader_preset->passes;
+   UINT64 table    = SLANG_NUM_BINDINGS * d3d12->desc.sampler_heap.stride;
+   UINT64 base     = c->tpl->sampler_sets.ptr
+      - d3d12->desc.sampler_heap.cpu.ptr + d3d12->desc.sampler_heap.gpu.ptr
+      + (nearest ? passes * table : 0);
+   c->nearest      = nearest;
+   for (k = 0; k < passes; k++)
+      c->pass[k].samplers.ptr = base + k * table;
+}
+
+/* Own chains, pending ones and the templates they come from */
+static void d3d12_views_own_free(d3d12_video_t *d3d12)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      if (d3d12->views.chains.own[i])
+         d3d12_views_chain_destroy(d3d12,
+               (d3d12_filter_chain_t*)d3d12->views.chains.own[i]);
+      d3d12->views.chains.own[i] = NULL;
+   }
+   for (i = 0; i < d3d12->views.own.pending_count; i++)
+      d3d12_views_chain_destroy(d3d12,
+            (d3d12_filter_chain_t*)d3d12->views.own.pending[i].chain);
+   d3d12->views.own.pending_count = 0;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      d3d12_own_unref(d3d12, (d3d12_filter_chain_t*)d3d12->views.own.tpl[i]);
+      d3d12->views.own.tpl[i] = NULL;
+   }
+}
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* Template @c's sampler tables, two sets of one a pass, written once:
+ * its passes that set no filter sample linearly in the first, nearest
+ * in the second. False when there is no room. */
+static bool d3d12_own_samplers(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
+{
+   unsigned set, i;
+   unsigned passes = c->shader_preset->passes;
+   c->sampler_sets = d3d12_descriptor_heap_range_alloc(
+         &d3d12->desc.sampler_heap, 2 * passes * SLANG_NUM_BINDINGS);
+   if (!c->sampler_sets.ptr)
+      return false;
+   for (set = 0; set < 2; set++)
+      for (i = 0; i < passes; i++)
+      {
+         const texture_sem_t *sem = c->pass[i].semantics.textures;
+         for (; sem && sem->stage_mask; sem++)
+         {
+            D3D12_SAMPLER_DESC desc;
+            D3D12_CPU_DESCRIPTOR_HANDLE handle;
+            handle.ptr = c->sampler_sets.ptr
+               + ((set * passes + i) * SLANG_NUM_BINDINGS + sem->binding)
+               * d3d12->desc.sampler_heap.stride;
+            memset(&desc, 0, sizeof(desc));
+            desc.Filter = (sem->filter == RARCH_FILTER_NEAREST
+                  || (set && sem->filter == RARCH_FILTER_UNSPEC))
+               ? D3D12_FILTER_MIN_MAG_MIP_POINT
+               : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+            switch (sem->wrap)
+            {
+               case RARCH_WRAP_EDGE:
+                  desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                  break;
+               case RARCH_WRAP_REPEAT:
+                  desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+                  break;
+               case RARCH_WRAP_MIRRORED_REPEAT:
+                  desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+                  break;
+               default:
+                  desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+                  break;
+            }
+            desc.AddressV       = desc.AddressU;
+            desc.AddressW       = desc.AddressU;
+            desc.MaxAnisotropy  = 1;
+            desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+            desc.MinLOD         = -D3D12_FLOAT32_MAX;
+            desc.MaxLOD         =  D3D12_FLOAT32_MAX;
+            d3d12->device->lpVtbl->CreateSampler(d3d12->device, &desc,
+                  handle);
+         }
+      }
+   return true;
+}
+
+/* Whether @c's last pass writes HDR, which views, drawn SDR, can't show */
+static bool d3d12_own_writes_hdr(const d3d12_filter_chain_t *c)
+{
+   const pass_semantics_t *sem =
+      &c->pass[c->shader_preset->passes - 1].semantics;
+   enum glslang_format format  = glslang_hdr_output_encoding(
+         c->shader_preset,
+         sem->explicit_format ? sem->format : SLANG_FORMAT_UNKNOWN);
+   return format == SLANG_FORMAT_R16G16B16A16_SFLOAT
+      || format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+
+/* The LUTs @ds decoded, made into @c's and freed; the next frame's
+ * command list uploads them (d3d12_own_luts_record) */
+static void d3d12_own_luts_upload(d3d12_video_t *d3d12,
+      d3d12_deferred_state_t *ds, d3d12_filter_chain_t *c)
+{
+   unsigned i;
+   for (i = 0; i < c->shader_preset->luts; i++)
+   {
+      struct texture_image *image = &ds->luts[i];
+      d3d12_texture_t *lut        = &c->luts[i];
+      if (!image->pixels)
+         continue;
+      lut->desc.Width  = image->width;
+      lut->desc.Height = image->height;
+      lut->desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      lut->srv_heap    = &d3d12->desc.srv_heap;
+      if (c->shader_preset->lut[i].mipmap)
+         lut->desc.MipLevels = UINT16_MAX;
+      d3d12_init_texture(d3d12->device, lut);
+      if (lut->upload_buffer)
+         d3d12_update_texture(image->width, image->height, 0,
+               DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, lut);
+      image_texture_free(image);
+   }
+}
+
+/* The slots' templates' LUTs not yet uploaded, into this frame's list
+ * ahead of the views' draws */
+static void d3d12_own_luts_record(d3d12_video_t *d3d12)
+{
+   unsigned s, i;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+   {
+      d3d12_filter_chain_t *c =
+         (d3d12_filter_chain_t*)d3d12->views.own.tpl[s];
+      for (i = 0; c && i < c->shader_preset->luts; i++)
+         if (c->luts[i].dirty)
+            d3d12_upload_texture(d3d12->queue.cmd, &c->luts[i], d3d12);
+   }
+}
+
+/* Screen load @deferred's last step, on the video thread: its passes
+ * into the template its slot's views are cloned from, the first clone
+ * waiting for the view that wants it; or the generation failed */
+static void d3d12_own_finalize(d3d12_video_t *d3d12,
+      shader_load_deferred_t *deferred, d3d12_deferred_state_t *ds)
+{
+   unsigned slot             = deferred->screen_slot;
+   int gen                   = deferred->screen_gen;
+   d3d12_filter_chain_t *tpl = ds->tpl;
+   ds->tpl                   = NULL;
+   ds->shader_preset         = NULL;
+   d3d12_deferred_install(ds, tpl, deferred->total_passes);
+   d3d12_own_luts_upload(d3d12, ds, tpl);
+   if (d3d12_own_writes_hdr(tpl) || !d3d12_own_samplers(d3d12, tpl))
+      d3d12_vv_own_load_failed(d3d12, &d3d12->views.own, tpl, slot, gen);
+   else if (d3d12_vv_own_template_built(d3d12, &d3d12->views.own, tpl,
+            slot, gen))
+   {
+      deferred->state = SHADER_LOAD_DONE;
+      return;
+   }
+   deferred->state = SHADER_LOAD_FAILED;
+}
+
+/* After the frame's picks, as video_views_draw.h's own_settle, with
+ * the slots' templates kept and cloned as own_templates says */
+static void d3d12_views_own_settle(d3d12_video_t *d3d12,
+      const video_views_map_t *map, unsigned wanted, unsigned placed)
+{
+   video_views_own_tally_t tally;
+   video_views_own_t *own    = &d3d12->views.own;
+   video_views_chains_t *set = &d3d12->views.chains;
+   if (!d3d12_vv_own_settle(d3d12, own, set, map, wanted, placed, 0, 0,
+            &tally))
+      return;
+   d3d12_vv_own_templates(d3d12, own, set, map, &tally);
+   d3d12_vv_own_release(d3d12, own, map, &tally);
+}
+#endif
 
 /* Where a software frame is, until the views say where it goes: a
  * buffer the GPU copies it out of, laid out as @layout with the frame at
@@ -10349,7 +10762,7 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
    c->history_borrowed = borrow;
 
    c->history_shared = !in_place && c->history_ring.count
-         == (unsigned)c->shader_preset->history_size + 1;
+         == (unsigned)d3d12_chain_history(c) + 1;
    if (in_place)
    {
       if (c->history_ring.count)
@@ -10369,7 +10782,7 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
       if (fresh)
       {
          unsigned k;
-         unsigned n         = c->shader_preset->history_size + 1;
+         unsigned n         = d3d12_chain_history(c) + 1;
          DXGI_FORMAT format = c == d3d12->media_shader_chain
             ? d3d12->media_shader_texture->desc.Format
             : d3d12->filter.history[0].desc.Format;
@@ -10507,8 +10920,11 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
       cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO, cb);
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T,
             c->final->gpu_descriptor[0]);
+      /* an own chain's in its view's filter */
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_SAMPLER_T,
-            d3d12->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
+            d3d12->samplers[!c->lent ? RARCH_FILTER_UNSPEC
+            : c->nearest ? RARCH_FILTER_NEAREST
+            : RARCH_FILTER_LINEAR][RARCH_WRAP_EDGE]);
    }
    else
    {
@@ -10599,7 +11015,7 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
       const d3d12_filter_chain_t *c = chains[i];
       if (!(chained & (1u << i)))
          continue;
-      if (c->shader_preset->history_size)
+      if (d3d12_chain_history(c))
          *in_place = false;
       for (k = 0; *in_place && k < c->shader_preset->passes; k++)
          if (!c->pass[k].semantics.frame_in_place)
@@ -10713,6 +11129,8 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
                d3d12->desc.sl_rootSignature);
          bound = true;
       }
+      if (c->lent)
+         d3d12_own_filter(d3d12, c, (picks->nearest & (1u << i)) != 0);
       d3d12_chain_frame(d3d12, c, video_info, frame_count, one_subframe);
       c->final = d3d12_chain_render(d3d12, c, c->frame_res, NULL);
    }
@@ -10971,6 +11389,9 @@ static bool d3d12_gfx_frame_body(
    d3d12_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
    video_views_picks_t view_picks;
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   unsigned views_placed;
+#endif
    bool views                     = false;
    bool views_blend               = false;
    unsigned views_direct          = 0;
@@ -11593,9 +12014,19 @@ recording_resize_deferred:;
    }
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   views_placed = d3d12_vv_own_placed(&video_info->views_layout, false);
+   d3d12_vv_own_take(d3d12, &d3d12->views.own, &d3d12->views.chains,
+         &video_info->views, views_placed, 0);
+#endif
    views = d3d12_views_setup(d3d12, video_info, frame, &views_blend,
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   d3d12_views_own_settle(d3d12, &video_info->views,
+         views ? view_picks.wanted : 0, views_placed);
+   d3d12_own_luts_record(d3d12);
+#endif
    if (     sw_pending && views_copies && !views_direct
          && !d3d12->views.written_seen)
    {
@@ -15225,7 +15656,13 @@ video_driver_t video_d3d12 = {
    NULL, /* set_vr_content_info */
 #endif
    NULL, /* read_viewport_bgrx */
-   true /* max_geometry_in_place */
+   true, /* max_geometry_in_place */
+   false, /* views_images */
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   1u << RARCH_SHADER_SLANG /* screen_presets */
+#else
+   0    /* screen_presets */
+#endif
 };
 
 #ifdef HAVE_SLANG

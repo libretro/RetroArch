@@ -107,8 +107,10 @@ typedef struct {
 } d3d12_texture_t;
 struct d3d12_media_version {d3d12_texture_t texture;unsigned refs;uint64_t read_serial;};
 typedef struct { int history_size; } preset;
+typedef struct { int history_size; } slang_lent_t;
 typedef struct {
    preset *shader_preset;
+   slang_lent_t *lent;
    d3d12_texture_t history[4];
    gfx_media_history_t *media_history;
    d3d12_texture_t *media_owner;
@@ -475,7 +477,7 @@ b = d3d.index("   chain->media_history = NULL;", a)
 d3d_fixture = d3d_fixture.replace("\nDRAW_BODY\n", "\n" + d3d[a:b] + "\n")
 
 d3d_fixture = d3d_fixture.replace("\nUPLOAD\n", function(d3d, "static void d3d12_upload_texture(D3D12GraphicsCommandList"))
-d3d_fixture = d3d_fixture.replace("\nFRAME\n", function(d3d, "static bool d3d12_views_chain_frame("))
+d3d_fixture = d3d_fixture.replace("\nFRAME\n", function(d3d, "static int d3d12_chain_history(") + function(d3d, "static bool d3d12_views_chain_frame("))
 
 metal = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
 method = function(metal[metal.index("@implementation FrameView"):],

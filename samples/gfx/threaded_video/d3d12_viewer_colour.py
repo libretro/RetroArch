@@ -2,6 +2,7 @@
 """Exercise the shipping D3D12 viewer clone and output encoding selection."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -10,7 +11,8 @@ root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/drivers/d3d12.c").read_text(encoding="utf-8")
 
 def function(signature):
-    start = source.index(signature)
+    # the definition, not a prototype
+    start = re.search(re.escape(signature) + r'[^;{]*\{', source).start()
     return source[start:source.index("\n}\n", start) + 3]
 
 fixture = r'''
@@ -58,10 +60,13 @@ typedef struct {
    float viewer_colour_rows[12];
    handle samplers,textures,textures_alt;
    texture rt,feedback;
+   bool samplers_valid;
 } d3d12_pass_t;
 struct preset { unsigned passes; int hdr_mode; unsigned history_size; };
 typedef struct {
    struct preset *shader_preset;
+   void *lent,*tpl;
+   unsigned refs;
    float frame_rect,output_size;
    texture luts[1];
    d3d12_pass_t pass[1];
@@ -156,6 +161,12 @@ int main(void)
    { d3d12_filter_chain_t *c=d3d12_chain_clone(&v,&src,true);
      assert(c && c->pass[0].pipe==&core && c->pass[0].alpha_pipe==&alpha);
      d3d12_views_chain_destroy(&v,c);assert(alpha.refs==1); }
+   /* A screen's template: its clone holds it and reads its samplers */
+   { int lent;d3d12_filter_chain_t *c;src.lent=&lent;src.refs=1;
+     c=d3d12_chain_clone(&v,&src,false);
+     assert(c && c->tpl==&src && src.refs==2 && c->lent==&lent);
+     assert(c->pass[0].samplers_valid);
+     d3d12_views_chain_destroy(&v,c);src.lent=NULL; }
    src.pass[0].semantics.format=SLANG_FORMAT_R16G16B16A16_SFLOAT;
    assert(d3d12_viewer_output_mode(&src)==0);
    src.pass[0].semantics.explicit_format=true;

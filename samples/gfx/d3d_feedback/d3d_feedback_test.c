@@ -316,6 +316,8 @@ int main(void)
    /* A screen's own preset, its flags in the lent state */
    run_case(11, 1, 0, true);
    run_case(11, 3, 2, true);
+   run_case(12, 1, 0, true);
+   run_case(12, 3, 2, true);
    check_upright();
    if (!failures)
       puts("ok: D3D11/12 feedback allocation, initial contents, states, swaps and resize");
