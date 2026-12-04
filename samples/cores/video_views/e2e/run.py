@@ -1761,6 +1761,12 @@ SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+SCREEN_LONG_BUILT_RE = re.compile(r'shader preset built: screen_long\.')
+SCREEN_LONG_TWO_BUILT_RE = re.compile(
+    r'shader preset built: screen_long_[ab]\.[\s\S]*'
+    r'shader preset built: screen_long_[ab]\.')
+SCREEN_B_SCALED_BUILT_RE = re.compile(
+    r'shader preset built: screen_b_scaled\.')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 # Built, then VMU's SHARP turned on and off again
 SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
@@ -1832,6 +1838,19 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Top's own screen_long, 33 passes; then a file of 17 passes a
+    # screen, sampled two ways, at once
+    ('screens-shader-own-long', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_long}"\n'},
+      'until': SCREEN_LONG_BUILT_RE, 'logged': 0}),
+    ('screens-shader-own-long-two', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_long_a}"\n'
+                           'video_screen2_shader = "{screen_long_b}"\n'},
+      'until': SCREEN_LONG_TWO_BUILT_RE, 'logged': 0}),
     # A file the driver's create refuses: Bottom drawn as None. d3d11
     # lets two passes share an alias.
     ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
@@ -1945,6 +1964,14 @@ SCREEN_OWN_FILTER_CASES = [
      {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'},
       'hard': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
+    # Its last pass drawn at the game's size, then into Bottom in
+    # Bottom's filter
+    ('screens-shader-own-filter-scaled', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'drivers': ('d3d11', 'd3d12'), 'opts': SCREEN_CHECKER,
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b_scaled}"\n'},
+      'hard': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_SCALED_BUILT_RE}),
     ('screens-shader-own-filter-smooth', 'sharp_view',
      [SCREEN_BOTTOM_MARKER + (GREEN,)],
      {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
@@ -4409,7 +4436,10 @@ def screen_own_paths(driver):
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
     {screen_history}, which keeps history, {screen_alias}, whose passes
-    share an alias, and {hdr10_pass}, a slang file that writes HDR10."""
+    share an alias, {hdr10_pass}, a slang file that writes HDR10, and
+    the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
+    and {screen_long_b}, 17 each, sampled two ways, and {screen_b_scaled},
+    screen_b drawn at the game's size."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
@@ -4420,6 +4450,10 @@ def screen_own_paths(driver):
             'screen_history': os.path.join(HERE, 'screen_history' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
+            'screen_long': os.path.join(HERE, 'screen_long.slangp'),
+            'screen_long_a': os.path.join(HERE, 'screen_long_a.slangp'),
+            'screen_long_b': os.path.join(HERE, 'screen_long_b.slangp'),
+            'screen_b_scaled': os.path.join(HERE, 'screen_b_scaled.slangp'),
             'missing': os.path.join(HERE, 'missing' + ext)}
 
 
