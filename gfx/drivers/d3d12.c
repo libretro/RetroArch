@@ -4725,6 +4725,25 @@ static unsigned d3d12_hdr_output_mode(const d3d12_video_t *video)
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* LUT @i of @c's preset made from @image; the next frame's command list
+ * uploads it */
+static void d3d12_lut_upload(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
+      unsigned i, const struct texture_image *image)
+{
+   d3d12_texture_t *t = &c->luts[i];
+   t->desc.Width      = image->width;
+   t->desc.Height     = image->height;
+   t->desc.Format     = DXGI_FORMAT_R8G8B8A8_UNORM;
+   t->srv_heap        = &d3d12->desc.srv_heap;
+   if (c->shader_preset->lut[i].mipmap)
+      t->desc.MipLevels = UINT16_MAX;
+   d3d12_release_texture(d3d12, t);
+   d3d12_init_texture(d3d12->device, t);
+   if (t->upload_buffer)
+      d3d12_update_texture(image->width, image->height, 0,
+            DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, t);
+}
+
 /* The preset's LUTs some pass samples or takes the size of, loaded
  * once every pass is processed; one no pass reads is never decoded.
  * Each is uploaded by the next frame's command list. */
@@ -4752,22 +4771,7 @@ static bool d3d12_load_luts(d3d12_video_t *d3d12)
          return false;
       }
 
-      d3d12->filter.luts[i].desc.Width  = image.width;
-      d3d12->filter.luts[i].desc.Height = image.height;
-      d3d12->filter.luts[i].desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-      d3d12->filter.luts[i].srv_heap    = &d3d12->desc.srv_heap;
-
-      if (preset->lut[i].mipmap)
-         d3d12->filter.luts[i].desc.MipLevels = UINT16_MAX;
-
-      d3d12_release_texture(d3d12, &d3d12->filter.luts[i]);
-      d3d12_init_texture(d3d12->device, &d3d12->filter.luts[i]);
-
-      if (d3d12->filter.luts[i].upload_buffer)
-         d3d12_update_texture(
-               image.width, image.height, 0, DXGI_FORMAT_R8G8B8A8_UNORM, image.pixels,
-               &d3d12->filter.luts[i]);
-
+      d3d12_lut_upload(d3d12, &d3d12->filter, i, &image);
       image_texture_free(&image);
    }
    return true;
@@ -9442,9 +9446,11 @@ static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
 static void d3d12_views_bind(d3d12_video_t *d3d12);
 static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *src, bool viewer);
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
       unsigned slot, int gen);
 static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
+#endif
 
 /* The views compositor, with these calls bound in. The stock chain's
  * views are drawn straight from the frame in their screen's filter, so
@@ -10496,6 +10502,7 @@ static void d3d12_views_build_chains(d3d12_video_t *d3d12)
    d3d12->views.chains.preset_failed = i < d3d12->views.chains.count;
 }
 
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 /* An own chain, of @slot's generation @gen, let go behind the fence;
  * false, kept, when it can't be remembered */
 static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
@@ -10524,6 +10531,7 @@ static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
    else
       d3d12_own_unref(d3d12, c);
 }
+#endif
 
 /* Own chain @c's passes that set no filter sampled nearest with
  * @nearest: its template's second set of tables */
@@ -10655,19 +10663,9 @@ static void d3d12_own_luts_upload(d3d12_video_t *d3d12,
    for (i = 0; i < c->shader_preset->luts; i++)
    {
       struct texture_image *image = &ds->luts[i];
-      d3d12_texture_t *lut        = &c->luts[i];
       if (!image->pixels)
          continue;
-      lut->desc.Width  = image->width;
-      lut->desc.Height = image->height;
-      lut->desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-      lut->srv_heap    = &d3d12->desc.srv_heap;
-      if (c->shader_preset->lut[i].mipmap)
-         lut->desc.MipLevels = UINT16_MAX;
-      d3d12_init_texture(d3d12->device, lut);
-      if (lut->upload_buffer)
-         d3d12_update_texture(image->width, image->height, 0,
-               DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, lut);
+      d3d12_lut_upload(d3d12, c, i, image);
       image_texture_free(image);
    }
 }
