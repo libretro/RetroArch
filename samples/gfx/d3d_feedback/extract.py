@@ -22,14 +22,13 @@ def block(source, start):
 
 parts = []
 chains = {'d3d11': 'd3d11_chain_t', 'd3d12': 'd3d12_filter_chain_t'}
-# d3d11 reads a screen preset's flags from the chain's lent state
+# A screen preset's flags are read from the chain's lent state
 reads = {'d3d11': r'if \(d3d11_chain_feedback\(c, i\)\)',
-         'd3d12': r'if \(c->shader_preset->pass\[i\]\.feedback\)'}
+         'd3d12': r'if \(d3d12_chain_feedback\(c, i\)\)'}
 for driver in ('d3d11', 'd3d12'):
     source = (root / 'gfx' / 'drivers' / (driver + '.c')).read_text()
-    if driver == 'd3d11':
-        parts.append(block(source,
-                           source.index('static bool d3d11_chain_feedback(')))
+    parts.append(block(source,
+                       source.index('static bool ' + driver + '_chain_feedback(')))
     # The render-target sharing the allocation loop plans and borrows
     # through, as shipped
     for name in ('static void ' + driver + '_pass_release_rt(',

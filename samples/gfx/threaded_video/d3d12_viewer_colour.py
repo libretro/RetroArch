@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the shipping D3D12 viewer clone and output encoding selection."""
+"""Exercise the shipping D3D12 viewer clone, output encoding selection
+and an own chain's retire behind the fence."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -10,7 +12,8 @@ root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/drivers/d3d12.c").read_text(encoding="utf-8")
 
 def function(signature):
-    start = source.index(signature)
+    # the definition, not a prototype
+    start = re.search(re.escape(signature) + r'[^;{]*\{', source).start()
     return source[start:source.index("\n}\n", start) + 3]
 
 fixture = r'''
@@ -58,10 +61,13 @@ typedef struct {
    float viewer_colour_rows[12];
    handle samplers,textures,textures_alt;
    texture rt,feedback;
+   bool samplers_valid;
 } d3d12_pass_t;
 struct preset { unsigned passes; int hdr_mode; unsigned history_size; };
 typedef struct {
    struct preset *shader_preset;
+   void *lent,*tpl;
+   unsigned refs;
    float frame_rect,output_size;
    texture luts[1];
    d3d12_pass_t pass[1];
@@ -156,6 +162,12 @@ int main(void)
    { d3d12_filter_chain_t *c=d3d12_chain_clone(&v,&src,true);
      assert(c && c->pass[0].pipe==&core && c->pass[0].alpha_pipe==&alpha);
      d3d12_views_chain_destroy(&v,c);assert(alpha.refs==1); }
+   /* A screen's template: its clone holds it and reads its samplers */
+   { int lent;d3d12_filter_chain_t *c;src.lent=&lent;src.refs=1;
+     c=d3d12_chain_clone(&v,&src,false);
+     assert(c && c->tpl==&src && src.refs==2 && c->lent==&lent);
+     assert(c->pass[0].samplers_valid);
+     d3d12_views_chain_destroy(&v,c);src.lent=NULL; }
    src.pass[0].semantics.format=SLANG_FORMAT_R16G16B16A16_SFLOAT;
    assert(d3d12_viewer_output_mode(&src)==0);
    src.pass[0].semantics.explicit_format=true;
@@ -170,13 +182,186 @@ int main(void)
 }
 '''.replace("CLONE", function("static d3d12_filter_chain_t *d3d12_chain_clone(")).replace(
     "OUTPUT_MODE", function("static unsigned d3d12_viewer_output_mode("))
+# An own chain retired behind the fence holds its generation: the main
+# thread frees a preset only once no chain of it is left to read it.
+retire = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "gfx/video_views.h"
+#define VIDEO_SCREEN_SHADERS_SLOTS RETRO_VIDEO_SCREENS_MAX
+struct video_screen_shaders_report
+{
+   retro_atomic_int_t built[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t failed[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t refused[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t released[VIDEO_SCREEN_SHADERS_SLOTS];
+   retro_atomic_int_t wanted[VIDEO_SCREEN_SHADERS_SLOTS];
+};
+typedef unsigned long long UINT64;
+typedef struct iunknown IUnknown;
+struct iunknown { struct { unsigned long (*Release)(IUnknown *); } *lpVtbl; };
+typedef struct { int unused; } d3d12_texture_t;
+typedef struct fence fence_t;
+struct fence_vtbl { UINT64 (*GetCompletedValue)(fence_t *); };
+struct fence { struct fence_vtbl *lpVtbl; };
+/* A screen's preset, as the main thread frees it */
+struct own_preset { int slot, gen; bool freed; };
+typedef struct d3d12_filter_chain { struct own_preset *lent; } d3d12_filter_chain_t;
+@@RETIRED@@
+typedef struct
+{
+   struct { void *handle; fence_t *fence; UINT64 fenceValue; } queue;
+   struct d3d12_retired *retired;
+   unsigned retired_count, retired_cap;
+   struct { video_views_own_t own; video_views_chains_t chains; } views;
+} d3d12_video_t;
+static UINT64 completed;
+static unsigned destroyed, textures;
+static UINT64 fence_done(fence_t *f) { (void)f; return completed; }
+static void d3d12_release_texture(void *d, d3d12_texture_t *t) { (void)d; (void)t; textures++; }
+static bool d3d12_retired_push(d3d12_video_t *d3d12, const struct d3d12_retired *r);
+static void d3d12_views_chain_destroy(d3d12_video_t *d, d3d12_filter_chain_t *c)
+{
+   assert(!c->lent->freed);
+   destroyed++;
+   /* a template going with its last clone retires its LUTs */
+   if (c->lent->slot == 2)
+   {
+      struct d3d12_retired r;
+      memset(&r, 0, sizeof(r));
+      r.texture = (d3d12_texture_t*)calloc(1, sizeof(*r.texture));
+      r.fence   = d->queue.fenceValue + 1;
+      assert(r.texture);
+      if (!d3d12_retired_push(d, &r))
+         abort();
+   }
+   free(c);
+}
+@@RING@@
+@@OWN_RETIRE@@
+#define VV_FN(name) d3d12_vv_##name
+#define VV_DRV d3d12_video_t
+#define VV_CHAIN d3d12_filter_chain_t
+#define VV_OWN_FREE(p, c) ((void)(p), (void)(c), abort())
+@@OWN_RETIRE_DEFINE@@
+@@VV_FNS@@
+/* own_settle as the screen moves to another file: its chain retired */
+static bool d3d12_vv_own_settle(d3d12_video_t *drv, video_views_own_t *own,
+      video_views_chains_t *set, const video_views_map_t *map,
+      unsigned wanted, unsigned placed, unsigned images_wanted,
+      unsigned images_placed, video_views_own_tally_t *tally)
+{
+   unsigned i;
+   (void)own; (void)wanted; (void)placed; (void)images_wanted; (void)images_placed;
+   memset(tally, 0, sizeof(*tally));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (set->own[i] && !d3d12_vv_own_retire(drv, set, i))
+         abort();
+   return map->own_report != NULL;
+}
+static void d3d12_vv_own_templates(d3d12_video_t *drv, video_views_own_t *own,
+      const video_views_chains_t *set, const video_views_map_t *map,
+      video_views_own_tally_t *tally)
+{ (void)drv; (void)own; (void)set; (void)map; (void)tally; }
+@@SETTLE@@
+/* A frame: the fence ring ticked at its top, its own chains settled,
+ * then the main thread frees what was released */
+static void frame(d3d12_video_t *d3d12, video_views_map_t *map,
+      struct own_preset *p)
+{
+   d3d12_retired_tick(d3d12);
+   d3d12_views_own_settle(d3d12, map, 0, 0);
+   if (retro_atomic_load_acquire_int(&map->own_report->released[p->slot]) >= p->gen)
+      p->freed = true;
+}
+int main(void)
+{
+   static d3d12_video_t d3d12;
+   static video_views_map_t map;
+   static struct video_screen_shaders_report report;
+   static struct own_preset preset = { 1, 3, false };
+   static struct fence_vtbl vt = { fence_done };
+   fence_t fence;
+   d3d12_filter_chain_t *c = (d3d12_filter_chain_t*)calloc(1, sizeof(*c));
+   assert(c);
+   fence.lpVtbl           = &vt;
+   d3d12.queue.handle     = &d3d12;
+   d3d12.queue.fence      = &fence;
+   d3d12.queue.fenceValue = 10;
+   completed              = 10;
+   map.own_report         = &report;
+   map.own_gen[1]         = 4;
+   c->lent                = &preset;
+   d3d12.views.chains.own[0]      = c;
+   d3d12.views.chains.own_slot[0] = 1;
+   d3d12.views.chains.own_gen[0]  = 3;
+   frame(&d3d12, &map, &preset);
+   assert(d3d12.retired_count == 1 && !destroyed);
+   assert(!preset.freed);
+   completed = 11;
+   frame(&d3d12, &map, &preset);
+   assert(destroyed == 1 && !d3d12.retired_count && preset.freed);
+   /* Releases that retire more, past the ring's room, while it ticks */
+   {
+      static struct own_preset luts = { 2, 5, false };
+      unsigned i;
+      for (i = 0; i < 17; i++)
+      {
+         struct d3d12_retired r;
+         memset(&r, 0, sizeof(r));
+         r.chain = (d3d12_filter_chain_t*)calloc(1, sizeof(*r.chain));
+         assert(r.chain);
+         r.chain->lent = &luts;
+         r.fence       = 12;
+         assert(d3d12_retired_push(&d3d12, &r));
+      }
+      d3d12.queue.fenceValue = 12;
+      completed              = 12;
+      d3d12_retired_tick(&d3d12);
+      assert(destroyed == 18 && d3d12.retired_count == 17 && !textures);
+      completed = 13;
+      d3d12_retired_tick(&d3d12);
+      assert(textures == 17 && !d3d12.retired_count);
+   }
+   free(d3d12.retired);
+   puts("PASS D3D12 own chain retired: its generation held till its fence passes, releases retiring more");
+   return 0;
+}
+'''
+draw = (root / "gfx/video_views_draw.h").read_text(encoding="utf-8")
+
+def struct(name):
+    start = source.index(name + "\n{")
+    return source[start:source.index("\n};\n", start) + 4]
+
+def shared(signature):
+    start = draw.index(signature)
+    return draw[start:draw.index("\n}\n", start) + 3]
+
+for placeholder, text in (
+        ("@@RETIRED@@", struct("struct d3d12_retired")),
+        ("@@RING@@", "".join(function(s) for s in (
+            "static void d3d12_retired_release(", "static void d3d12_retired_tick(",
+            "static bool d3d12_retired_push("))),
+        ("@@OWN_RETIRE@@", function("static bool d3d12_own_retire(")),
+        ("@@OWN_RETIRE_DEFINE@@", re.search(r"^#define VV_OWN_RETIRE\(.*$", source, re.M)[0]),
+        ("@@VV_FNS@@", "".join(shared(s) for s in (
+            "static bool VV_FN(own_retire)(", "static void VV_FN(own_hold)(",
+            "static void VV_FN(own_release)("))),
+        ("@@SETTLE@@", function("static void d3d12_views_own_settle("))):
+    retire = retire.replace(placeholder, text)
+
 cc = shlex.split(os.environ.get("CC", "cc"))
 with tempfile.TemporaryDirectory(prefix="d3d12-viewer-colour-") as directory:
-    unit = Path(directory) / "test.c"
-    exe = Path(directory) / ("test.exe" if os.name == "nt" or "mingw" in " ".join(cc) else "test")
-    unit.write_bytes(fixture.encode("utf-8"))
-    subprocess.run(cc + shlex.split(os.environ.get("CFLAGS", "")) + [
-        "-std=gnu89", "-Wall", "-Wextra", "-Werror", "-Werror=declaration-after-statement",
-        "-I" + str(root), "-I" + str(root / "libretro-common/include"),
-        str(unit), "-o", str(exe)], check=True)
-    subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)
+    for name, code in (("test", fixture), ("retire", retire)):
+        unit = Path(directory) / (name + ".c")
+        exe = Path(directory) / (name + (".exe" if os.name == "nt" or "mingw" in " ".join(cc) else ""))
+        unit.write_bytes(code.encode("utf-8"))
+        subprocess.run(cc + shlex.split(os.environ.get("CFLAGS", "")) + [
+            "-std=gnu89", "-Wall", "-Wextra", "-Werror", "-Werror=declaration-after-statement",
+            "-I" + str(root), "-I" + str(root / "libretro-common/include"),
+            str(unit), "-o", str(exe)], check=True)
+        subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)
