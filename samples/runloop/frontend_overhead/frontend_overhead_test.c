@@ -12662,6 +12662,8 @@ static void lane_session_lifecycle(void)
    const char *game_path1;
    const char *game_path2;
    const bool *save_dir_ok1;
+   const char *save_dir1;
+   const char *save_dir2;
    const unsigned *max_users1;
 
    if (!runs0)
@@ -12697,14 +12699,19 @@ static void lane_session_lifecycle(void)
    game_path1   = (const char*)dlsym(lib1, "harness_game_path");
    game_path2   = (const char*)dlsym(lib2, "harness_game_path");
    save_dir_ok1 = (const bool*)dlsym(lib1, "harness_save_dir_ok");
+   save_dir1    = (const char*)dlsym(lib1, "harness_save_dir");
+   save_dir2    = (const char*)dlsym(lib2, "harness_save_dir");
    max_users1   = (const unsigned*)dlsym(lib1, "harness_max_users");
    CHECK(   game_path1 && game_path2
          && !strcmp(path_basename(game_path1), "b.bin")
          && !strcmp(path_basename(game_path2), "a.bin"),
          "session lifecycle: a console loaded another console's ROM");
-   CHECK(   save_dir_ok1 && max_users1
-         && !*save_dir_ok1 && *max_users1 == 1,
+   CHECK(max_users1 && *max_users1 == 1,
          "session lifecycle: console 1's environment answered as console 0");
+   CHECK(   save_dir_ok1 && *save_dir_ok1
+         && string_ends_with(save_dir1, "player2")
+         && string_ends_with(save_dir2, "player3"),
+         "session lifecycle: a console's save folder is not its player folder");
 #ifdef HARNESS_INSTANCE_LANE
    CHECK(instance_saw("env", &runloop_st->consoles[2].core),
          "session lifecycle: console 2's env calls were not its own");

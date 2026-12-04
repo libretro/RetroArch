@@ -52,6 +52,7 @@ unsigned harness_unserialized;
  * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
 char harness_game_path[256];
 bool harness_save_dir_ok;
+char harness_save_dir[256];
 unsigned harness_max_users;
 /* HARNESS_CORE_BIG: given b.bin, the max is 400x300, as for a core whose
  * max depends on its content */
@@ -895,6 +896,8 @@ bool   retro_load_game(const struct retro_game_info *game)
          return false;
       harness_save_dir_ok = environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
             &save_dir);
+      if (harness_save_dir_ok && save_dir)
+         strncpy(harness_save_dir, save_dir, sizeof(harness_save_dir) - 1);
       environ_cb(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &harness_max_users);
       strncpy(harness_game_path, game->path, sizeof(harness_game_path) - 1);
       base = game->path + strlen(game->path);

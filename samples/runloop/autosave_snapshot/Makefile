@@ -4,8 +4,19 @@ TARGET := autosave_snapshot_test
 SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c \
            $(ROOT)/libretro-common/rthreads/retro_eventcount.c \
            $(ROOT)/libretro-common/features/features_cpu.c \
-           $(ROOT)/libretro-common/time/rtime.c
+           $(ROOT)/libretro-common/time/rtime.c \
+           $(ROOT)/libretro-common/streams/file_stream.c \
+           $(ROOT)/libretro-common/vfs/vfs_implementation.c \
+           $(ROOT)/libretro-common/file/file_path.c \
+           $(ROOT)/libretro-common/file/file_path_io.c \
+           $(ROOT)/libretro-common/lists/string_list.c \
+           $(ROOT)/libretro-common/string/stdstring.c \
+           $(ROOT)/libretro-common/encodings/encoding_utf.c \
+           $(ROOT)/libretro-common/compat/compat_strl.c \
+           $(ROOT)/libretro-common/compat/fopen_utf8.c
+# A session's consoles (save_console_get) are compiled in.
 CFLAGS += -std=gnu89 -Wall -Wextra -g -O1 -DHAVE_THREADS \
+          -DHAVE_RUNAHEAD -DHAVE_DYNAMIC \
           -ffunction-sections -fdata-sections \
           -I$(ROOT) -I$(ROOT)/libretro-common/include
 LDFLAGS += -Wl,--gc-sections
