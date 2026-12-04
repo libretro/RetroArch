@@ -1,0 +1,15 @@
+# The libav* libraries are stock shared libraries built without
+# instrumentation: see ../ffmpeg_audio_pipe/tsan.supp, whose entries
+# these are. Mesa's software rasteriser is the same - its own threads
+# and locks, out of TSan's sight - so it is suppressed by library too;
+# a race in the core's own code is still reported.
+race:libavcodec.so
+race:libavutil.so
+race:libavformat.so
+race:libswresample.so
+race:libswscale.so
+race:av_buffer_unref
+race:av_buffer_replace
+race:libgallium
+race:libEGL_mesa
+race:libGLX_mesa

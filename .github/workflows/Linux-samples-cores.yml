@@ -42,7 +42,7 @@ jobs:
     name: Build and run samples/cores
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential pkg-config ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libv4l-dev libasound2-dev ccache libavdevice-dev libavfilter-dev libpipewire-0.3-dev mesa-vulkan-drivers
+      APT_PKGS: build-essential pkg-config ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libv4l-dev libasound2-dev ccache libavdevice-dev libavfilter-dev libpipewire-0.3-dev mesa-vulkan-drivers libegl-dev libgl-dev libegl-mesa0 libgl1-mesa-dri
     timeout-minutes: 25
 
     steps:
@@ -234,6 +234,27 @@ jobs:
           TSAN_OPTIONS=halt_on_error=1:suppressions=../ffmpeg_audio_pipe/tsan.supp \
              timeout 60 ./ffmpeg_finished_wait_test
           echo "[pass] ffmpeg_finished_wait_test"
+
+      - name: Build and run ffmpeg_gl_planar_test (ASan + UBSan, TSan)
+        shell: bash
+        working-directory: samples/cores/ffmpeg_gl_planar
+        run: |
+          set -eu
+          # The core's GL video path in an EGL surfaceless context on
+          # Mesa's software rasteriser: I420, odd-sized I420, NV12,
+          # full-range and BT.709 clips drawn from their own planes,
+          # with sws_scale() counted to prove it, against swscale; a
+          # 4:4:4 clip still through the scaler.
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+             timeout 600 ./ffmpeg_gl_planar_test | tee gl_planar.log
+          grep -q "PASS ffmpeg_gl_planar_test" gl_planar.log
+          make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1:suppressions=tsan.supp \
+             timeout 900 ./ffmpeg_gl_planar_test | tee gl_planar.log
+          grep -q "PASS ffmpeg_gl_planar_test" gl_planar.log
+          rm -f gl_planar.log
+          echo "[pass] ffmpeg_gl_planar_test"
 
       - name: Build and run ffmpeg_audio_pipe_test (ASan + UBSan, TSan)
         shell: bash

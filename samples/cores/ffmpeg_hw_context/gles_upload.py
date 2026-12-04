@@ -8,9 +8,8 @@ import tempfile
 
 root = Path(__file__).resolve().parents[3]
 source = (root / 'cores/libretro-ffmpeg/ffmpeg_core.c').read_text()
-start = source.index('#ifdef HAVE_OPENGLES\n               data ')
-end = source.index('video_buffer_open_slot(VIDEO_BUFFER_STR, ctx);', start)
-body = source[start:end] + 'video_buffer_open_slot(VIDEO_BUFFER_STR, ctx);'
+start = source.index('static void ffmpeg_frame_upload_rgb(')
+body = source[start:source.index('\n}\n', start) + 3]
 start = source.index('static bool ffmpeg_gles_has_unpack_row_length(void)')
 capability = source[start:source.index('\n}\n', start) + 3]
 
@@ -34,7 +33,9 @@ fixture = r'''
 #define GL_EXTENSIONS 2048
 typedef unsigned GLuint;
 static struct { unsigned width, height; } media;
-static struct { unsigned pbo, tex; } frames[2];
+#define FFMPEG_FRAME_RGB 0
+struct frame { unsigned pbo, tex, kind; };
+static struct frame frames[2];
 typedef struct { uint8_t *data[1]; int linesize[1]; } frame;
 typedef struct { frame *target; } video_decoder_context_t;
 static uint32_t scratch[128], pbo[128];
@@ -93,18 +94,13 @@ static void video_buffer_open_slot(void *buffer, video_decoder_context_t *ctx)
 static void *counted_copy(void *dst, const void *src, size_t size)
 { assert(!uploads && !releases); copied += (unsigned)size; return memcpy(dst, src, size); }
 #define memcpy counted_copy
+/* SHIPPING_UPLOAD */
+#undef memcpy
 static void upload(video_decoder_context_t *ctx)
 {
-   unsigned y;
-   int stride, width;
-#ifdef HAVE_OPENGLES
-   int unpack_row_length = 0;
-#endif
-   const uint8_t *src = NULL;
-   uint32_t *data = NULL;
-   /* SHIPPING_UPLOAD */
+   ffmpeg_frame_upload_rgb(&FRAMES_STR[1], ctx);
+   video_buffer_open_slot(VIDEO_BUFFER_STR, ctx);
 }
-#undef memcpy
 int main(void)
 {
    static const unsigned widths[] = {1, 3, 8, 16};
