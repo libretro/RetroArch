@@ -51,7 +51,7 @@ typedef struct {
 } pass_semantics_t;
 typedef struct { handle rt_view; } texture;
 typedef struct {
-   object *pipe,*viewer_pipe;
+   object *pipe,*viewer_pipe,*alpha_pipe;
    pass_semantics_t semantics,viewer_semantics;
    object *buffers[2];
    buffer_view buffer_view[2];
@@ -93,6 +93,7 @@ static void d3d12_views_chain_destroy(d3d12_video_t *v,d3d12_filter_chain_t *c)
    for(i=0;i<c->shader_preset->passes;i++)
    {
       if(c->pass[i].pipe) c->pass[i].pipe->refs--;
+      if(c->pass[i].alpha_pipe) c->pass[i].alpha_pipe->refs--;
       free(c->pass[i].semantics.textures);
       for(j=0;j<2;j++)
       {
@@ -111,11 +112,12 @@ int main(void)
    d3d12_video_t v;
    d3d12_filter_chain_t src;
    struct preset preset={1,-1,2};
-   object core={&vt,1},viewer={&vt,1},buffer={&vt,1};
+   object core={&vt,1},viewer={&vt,1},alpha={&vt,1},buffer={&vt,1};
    uniform_sem_t uniforms[4];texture_sem_t textures[2];
    unsigned i,mode;
    memset(&v,0,sizeof(v));memset(&src,0,sizeof(src));memset(uniforms,0,sizeof(uniforms));
    src.shader_preset=&preset;src.pass[0].pipe=&core;src.pass[0].viewer_pipe=&viewer;
+   src.pass[0].alpha_pipe=&alpha;
    for(i=0;i<3;i++) { uniforms[i].data=src.pass[0].viewer_colour_rows+4*i;uniforms[i].size=16; }
    textures[0].texture_data=&src.luts[0];textures[1].texture_data=NULL;
    src.pass[0].viewer_semantics.textures=textures;src.pass[0].viewer_semantics.texture_count=1;
@@ -130,6 +132,7 @@ int main(void)
       assert(c->history_ring.count==(mode ? 3u : 0u));
       assert(c->history_ring.order==(unsigned*)(c+1));
       assert(c->pass[0].pipe==(mode ? &viewer : &core));
+      assert(c->pass[0].alpha_pipe==(mode ? NULL : &alpha) && alpha.refs==(mode ? 1u : 2u));
       assert(c->pass[0].buffer_view[1].SizeInBytes==512);
       if(mode)
       {
@@ -138,17 +141,21 @@ int main(void)
       }
       assert(src.pass[0].viewer_semantics.cbuffers[0].uniforms==uniforms);
       d3d12_views_chain_destroy(&v,c);
-      assert(core.refs==1 && viewer.refs==1 && !live_buffers && !live_tables && !live_heaps);
+      assert(core.refs==1 && viewer.refs==1 && alpha.refs==1 && !live_buffers && !live_tables && !live_heaps);
    }
    for(mode=1;mode<=2;mode++)
    {
       fail_create=creates+mode;
+      assert(!d3d12_chain_clone(&v,&src,false));
+      assert(core.refs==1 && viewer.refs==1 && alpha.refs==1 && !live_buffers && !live_tables && !live_heaps);
+      fail_create=creates+mode;
       assert(!d3d12_chain_clone(&v,&src,true));
-      assert(core.refs==1 && viewer.refs==1 && !live_buffers && !live_tables && !live_heaps);
+      assert(core.refs==1 && viewer.refs==1 && alpha.refs==1 && !live_buffers && !live_tables && !live_heaps);
    }
    src.pass[0].viewer_pipe=NULL;fail_create=0;
    { d3d12_filter_chain_t *c=d3d12_chain_clone(&v,&src,true);
-     assert(c && c->pass[0].pipe==&core);d3d12_views_chain_destroy(&v,c); }
+     assert(c && c->pass[0].pipe==&core && c->pass[0].alpha_pipe==&alpha);
+     d3d12_views_chain_destroy(&v,c);assert(alpha.refs==1); }
    src.pass[0].semantics.format=SLANG_FORMAT_R16G16B16A16_SFLOAT;
    assert(d3d12_viewer_output_mode(&src)==0);
    src.pass[0].semantics.explicit_format=true;
@@ -158,7 +165,7 @@ int main(void)
    preset.hdr_mode=0;assert(d3d12_viewer_output_mode(&src)==0);
    preset.hdr_mode=2;assert(d3d12_viewer_output_mode(&src)==2);
    preset.hdr_mode=1;assert(d3d12_viewer_output_mode(&src)==1);
-   puts("PASS D3D12 viewer: prebuilt pipeline, rebased bindings, allocation failures, SDR/linear/PQ output");
+   puts("PASS D3D12 viewer: prebuilt pipeline, inset pipeline, rebased bindings, allocation failures, SDR/linear/PQ output");
    return 0;
 }
 '''.replace("CLONE", function("static d3d12_filter_chain_t *d3d12_chain_clone(")).replace(

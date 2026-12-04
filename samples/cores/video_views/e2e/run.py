@@ -1242,14 +1242,13 @@ SCREENS_PRESET_CASES = [
                                video_shader_enable='true')))
     for name, mode, points, extra in SCREENS_DRAW_CASES
     if mode in [m for m, _, _ in SCREENS_OVER_MODES]]
-# Not on glcore and vulkan, and checked solid on d3d12: their preset's
-# last pass draws a translucent inset solid.
+# Not on glcore and vulkan: their preset's last pass draws a translucent
+# inset solid.
 SCREENS_PRESET_HALF = ('screens-over-half-preset',
                        'screens-over-half-sbs-preset',
                        'screens-over-half-interlaced-preset')
 SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
                         'vulkan': SCREENS_PRESET_HALF}
-SCREENS_PRESET_CHECKED_SOLID = {'d3d12': SCREENS_PRESET_HALF}
 # A screen drawn without a shader (the core's NO_SHADER, the user's
 # "none") and a screen's Filter: on the drivers that draw them.
 SCREEN_NONE_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
@@ -4925,8 +4924,6 @@ def driver_jobs(retroarch, root, driver):
 
     def screens_preset(case):
         name, mode, points, extra = case
-        if name in SCREENS_PRESET_CHECKED_SOLID.get(driver, ()):
-            points = extra['solid']
         preset = os.path.join(HERE, SCREENS_PRESETS[driver])
         extra = dict(extra, args=('--set-shader=' + preset,))
         errors = run_screens_show_case(retroarch, root, driver,
