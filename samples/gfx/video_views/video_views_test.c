@@ -2940,6 +2940,8 @@ typedef struct fake_drv
    /* Image chains made from the main preset: tries, the last one's xr,
     * and whether they fail */
    int image_made, image_last_xr, image_fails;
+   /* A retired chain's slot and generation (0: none) still held */
+   int held_slot, held_gen;
 } fake_drv_t;
 
 typedef struct fake_ctx
@@ -3167,9 +3169,17 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
 #define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_OWN_CLONE(drv, t)            fake_own_clone(drv, t)
+#define VV_OWN_HELD(drv, t)             fake_own_held(drv, t)
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
 #define VV_ROWS_UP
+static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally);
 #include "gfx/video_views_draw.h"
+
+static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally)
+{
+   if (d->held_gen)
+      fake_vv_own_hold(tally, (unsigned)d->held_slot, d->held_gen);
+}
 
 /* The same driver without the alpha, fill, image and own-chain hooks,
  * and without screens' own choices, as the drivers that keep no own
@@ -7227,19 +7237,30 @@ typedef struct t_own_fns
          video_views_own_tally_t *tally);
    bool (*template_built)(fake_drv_t *d, video_views_own_t *own,
          fake_chain_t *tpl, unsigned slot, int gen);
+   bool (*finalize)(fake_drv_t *d, video_views_own_t *own,
+         fake_chain_t *tpl, unsigned slot, int gen, bool drawable);
+   void (*settle_templates)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned wanted, unsigned placed, unsigned images_wanted,
+         unsigned images_placed);
+   void (*clear)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set);
    bool at_draw;
+   bool held;   /* VV_OWN_HELD bound */
 } t_own_fns_t;
 
 static const t_own_fns_t t_own_fns[2] = {
    { "fake", fake_vv_own_placed, fake_vv_own_take, fake_vv_own_settle,
      fake_vv_own_release, fake_vv_own_load_built, fake_vv_own_load_failed,
      fake_vv_imaged, fake_vv_image_build, fake_vv_pick_chains,
-     fake_vv_own_templates, fake_vv_own_template_built, false },
+     fake_vv_own_templates, fake_vv_own_template_built, fake_vv_own_finalize,
+     fake_vv_own_settle_templates, fake_vv_own_clear, false, true },
    { "atdraw", atdraw_vv_own_placed, atdraw_vv_own_take,
      atdraw_vv_own_settle, atdraw_vv_own_release, atdraw_vv_own_load_built,
      atdraw_vv_own_load_failed, atdraw_vv_imaged, atdraw_vv_image_build,
      atdraw_vv_pick_chains, atdraw_vv_own_templates,
-     atdraw_vv_own_template_built, true }
+     atdraw_vv_own_template_built, atdraw_vv_own_finalize,
+     atdraw_vv_own_settle_templates, atdraw_vv_own_clear, true, false }
 };
 
 /* Views 0 and 1 on screens 0 and 1, both files: slot 0 at generation 3
@@ -7856,6 +7877,88 @@ static void t_own_template_built(const t_own_fns_t *f)
    CHECK(t_atomic(&report.failed[2]) == 8 && own.tpl[2] == &t[1]);
 }
 
+/* A load's last step keeps a template views can draw, as
+ * template_built; one they can't, or whose first clone can't be made,
+ * is freed and its generation failed, the slot's last template kept */
+static void t_own_finalize(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   fake_chain_t *t = t_tpl_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   own.report = &report;
+   CHECK(f->finalize(&d, &own, &t[0], 2, 5, true));
+   CHECK(own.tpl[2] == &t[0] && own.tpl_gen[2] == 5 && !d.own_freed);
+   CHECK(own.pending_count == 1 && t_atomic(&report.built[2]) == 5);
+   CHECK(!f->finalize(&d, &own, &t[1], 2, 6, false));
+   CHECK(own.tpl[2] == &t[0] && own.tpl_gen[2] == 5);
+   CHECK(d.own_freed == 1 && d.own_last == &t[1] && d.own_cloned == 1);
+   CHECK(own.pending_count == 1 && t_atomic(&report.failed[2]) == 6);
+   CHECK(t_atomic(&report.built[2]) == 5);
+   d.clone_fails = 1;
+   CHECK(!f->finalize(&d, &own, &t[1], 2, 7, true));
+   CHECK(own.tpl[2] == &t[0] && d.own_freed == 2 && d.own_last == &t[1]);
+   CHECK(own.pending_count == 1 && t_atomic(&report.failed[2]) == 7);
+}
+
+/* A frame's settle with templates: a template's clone is claimed, not
+ * freed by the release; the wants left are reported, and a generation
+ * the driver holds (VV_OWN_HELD) is not released. Nothing without a
+ * report. */
+static void t_own_settle_templates(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   fake_chain_t *t = t_tpl_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   own.report     = &report;
+   own.tpl[0]     = &t[0];
+   own.tpl_gen[0] = 3;
+   d.held_slot    = 1;
+   d.held_gen     = 2;
+   map.own_report = NULL;
+   f->settle_templates(&d, &own, &set, &map, 0x3, 0x3, 0, 0);
+   CHECK(!d.own_cloned && !own.pending_count && !own.want_since[0]);
+   map.own_report = &report;
+   f->settle_templates(&d, &own, &set, &map, 0x3, 0x3, 0, 0);
+   CHECK(d.own_cloned == 1 && d.clone_tpl == &t[0] && !d.own_freed);
+   CHECK(own.pending_count == 1 && own.pending[0].gen == 3);
+   CHECK(!t_atomic(&report.wanted[0]) && t_atomic(&report.wanted[1]) == 1);
+   CHECK(t_atomic(&report.released[0]) == 2);
+   CHECK(t_atomic(&report.released[1]) == (f->held ? 1 : 2));
+}
+
+/* Teardown frees every own, image and pending chain and template */
+static void t_own_clear(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   unsigned i;
+   fake_chain_t *o = t_own_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   set.own[0]   = &o[0];
+   set.own[1]   = &o[1];
+   set.image[2] = &o[2];
+   t_pend(&own, &o[3], 0, 3, false, false, false);
+   t_pend(&own, &o[4], 1, 2, false, true, false);
+   own.tpl[1]   = &t_tpl_objs[0];
+   f->clear(&d, &own, &set);
+   CHECK(d.own_freed == 6 && !own.pending_count);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!set.own[i]);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!set.image[i] && !own.tpl[i]);
+}
+
 static void test_own_bookkeeping(void)
 {
    unsigned i;
@@ -7872,6 +7975,9 @@ static void test_own_bookkeeping(void)
       t_own_templates(&t_own_fns[i]);
       t_own_template_built(&t_own_fns[i]);
       t_own_template_clone_fail(&t_own_fns[i]);
+      t_own_finalize(&t_own_fns[i]);
+      t_own_settle_templates(&t_own_fns[i]);
+      t_own_clear(&t_own_fns[i]);
       if (failures != before)
          printf("  (own bookkeeping, %s instantiation)\n", t_own_fns[i].name);
    }

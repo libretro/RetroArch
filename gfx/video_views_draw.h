@@ -88,6 +88,10 @@
  *                                   @tpl, NULL if it can't be made; the
  *                                   own_template calls below. A template
  *                                   is freed with VV_OWN_FREE.
+ *   VV_OWN_HELD(drv, tally)         with VV_OWN_CLONE: the generations of
+ *                                   chains retired but not yet let go,
+ *                                   held in @tally with own_hold.
+ *                                   Undefined: none
  *   VV_IMAGE_CREATE(drv, screen, xr)
  *                                   image screen @screen's chain from
  *                                   the main preset, the headset's with
@@ -1038,6 +1042,65 @@ static bool VV_FN(own_template_built)(VV_DRV *drv, video_views_own_t *own,
          (own->want_image & (1u << slot)) != 0, false);
    return true;
 }
+
+/* A load's last step: slot @slot's generation @gen built template @tpl,
+ * which views can draw with @drawable, as own_template_built; else @tpl
+ * freed and the generation failed. False when it failed. */
+static bool VV_FN(own_finalize)(VV_DRV *drv, video_views_own_t *own,
+      VV_CHAIN *tpl, unsigned slot, int gen, bool drawable)
+{
+   if (drawable)
+      return VV_FN(own_template_built)(drv, own, tpl, slot, gen);
+   VV_FN(own_load_failed)(drv, own, tpl, slot, gen);
+   return false;
+}
+
+/* After the frame's picks: own_settle, then the slots' templates kept
+ * and cloned as own_templates says, then own_release */
+static void VV_FN(own_settle_templates)(VV_DRV *drv,
+      video_views_own_t *own, video_views_chains_t *set,
+      const video_views_map_t *map, unsigned wanted, unsigned placed,
+      unsigned images_wanted, unsigned images_placed)
+{
+   video_views_own_tally_t tally;
+   if (!VV_FN(own_settle)(drv, own, set, map, wanted, placed,
+            images_wanted, images_placed, &tally))
+      return;
+   VV_FN(own_templates)(drv, own, set, map, &tally);
+#ifdef VV_OWN_HELD
+   VV_OWN_HELD(drv, &tally);
+#endif
+   VV_FN(own_release)(drv, own, map, &tally);
+}
+
+/* Every own, image and pending chain and every template freed, with
+ * nothing drawing: the driver's teardown */
+static void VV_FN(own_clear)(VV_DRV *drv, video_views_own_t *own,
+      video_views_chains_t *set)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      if (set->own[i])
+         VV_OWN_FREE(drv, (VV_CHAIN*)set->own[i]);
+      set->own[i] = NULL;
+   }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      if (set->image[i])
+         VV_OWN_FREE(drv, (VV_CHAIN*)set->image[i]);
+      set->image[i] = NULL;
+   }
+   for (i = 0; i < own->pending_count; i++)
+      VV_OWN_FREE(drv, (VV_CHAIN*)own->pending[i].chain);
+   own->pending_count = 0;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      if (own->tpl[i])
+         VV_OWN_FREE(drv, (VV_CHAIN*)own->tpl[i]);
+      own->tpl[i] = NULL;
+   }
+}
 #endif
 
 #ifdef VV_IMAGE_CREATE
@@ -1129,5 +1192,6 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_OWN_RETIRE
 #undef VV_OWN_FREE
 #undef VV_OWN_CLONE
+#undef VV_OWN_HELD
 #undef VV_IMAGE_CREATE
 #undef VV_XR
