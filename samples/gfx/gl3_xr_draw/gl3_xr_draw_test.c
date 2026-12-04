@@ -6,7 +6,8 @@
  * blank screen's texture is only cleared, and so are the tracked eyes'
  * of a blank screen, whose views are not read. A slot's insets are
  * drawn into its texture after it, each in its rect. An image screen's
- * slot or inset is drawn from its picture, with no chain. */
+ * slot or inset is drawn from its picture, with no chain, or through its
+ * screen's chain once that is ready, whose passes run each time. */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -40,6 +41,7 @@ typedef unsigned GLbitfield;
 #define GL_TEXTURE_WRAP_S            0x2802
 #define GL_TEXTURE_WRAP_T            0x2803
 #define GL_CLAMP_TO_EDGE             0x812F
+#define GL_RGBA8                     0x8058
 
 #define GL3_FLAG_HW_RENDER_BOTTOM_LEFT (1 << 0)
 
@@ -76,6 +78,7 @@ struct gl3_viewport
 
 typedef struct gl3_filter_chain gl3_filter_chain_t;
 typedef struct gl_openxr gl_openxr_t;
+typedef struct gl_media_pool gl_media_pool_t;
 
 typedef struct
 {
@@ -92,6 +95,7 @@ typedef struct gl3
       unsigned tex_dims[RETRO_VIDEO_VIEWS_MAX];
       GLenum tex_format[RETRO_VIDEO_VIEWS_MAX];
       unsigned copied;
+      unsigned image_drawn;
    } views;
    struct
    {
@@ -101,6 +105,8 @@ typedef struct gl3
    struct
    {
       gl_openxr_t *host;
+      video_views_chains_t own;
+      unsigned chained;
       video_xr_quad_set_t set;
       struct
       {
@@ -122,9 +128,20 @@ typedef struct gl3
    } xr;
    math_matrix_4x4 mvp_no_rot;
    math_matrix_4x4 mvp_no_rot_yflip;
+   gl_media_pool_t *media_pool;
    unsigned rotation_raw;
    unsigned flags;
 } gl3_t;
+
+struct gl3_views_draw
+{
+   const video_frame_info_t *video_info;
+   const struct gl3_filter_chain_texture *src;
+   const float *mvp;
+   GLuint target;
+   unsigned target_height;
+   bool bottom_up;
+};
 
 static unsigned failures;
 
@@ -148,6 +165,15 @@ static unsigned pictures, last_picture_dims, last_picture_pos;
 static unsigned last_picture_size;
 static uintptr_t last_picture;
 static bool picture_solid = true;
+/* What the chains read and where their offscreen passes ran, and the
+ * pictures drawn through a chain */
+static struct gl3_filter_chain_texture last_input;
+static unsigned last_offscreen_pos, last_offscreen_dims;
+static unsigned picture_passes, picture_agains, picture_target_height;
+static unsigned last_picture_screen;
+static gl3_filter_chain_t *last_picture_chain;
+static video_views_rect_t last_picture_dst;
+static bool picture_target_ok = true;
 
 static void glGetIntegerv(GLenum pname, GLint *v)
 {
@@ -245,14 +271,21 @@ static void gl3_filter_chain_set_input_texture(gl3_filter_chain_t *chain,
       const struct gl3_filter_chain_texture *in)
 {
    (void)chain;
-   (void)in;
+   last_input = *in;
 }
 static void gl3_filter_chain_build_offscreen_passes(
       gl3_filter_chain_t *chain, const struct gl3_viewport *vp)
 {
    (void)chain;
-   (void)vp;
    offscreen_passes++;
+   last_offscreen_pos  = vp->pos;
+   last_offscreen_dims = vp->dims;
+}
+/* A picture's name in the pool is its own plus 0x1000 */
+static GLuint gl_media_pool_resolve(gl_media_pool_t *list, GLuint handle)
+{
+   (void)list;
+   return handle + 0x1000u;
 }
 static bool gl3_filter_chain_replay_ready(const gl3_filter_chain_t *chain)
 {
@@ -294,6 +327,20 @@ static void gl3_filter_chain_end_frame(gl3_filter_chain_t *chain)
    frames_ended++;
 }
 
+/* Shaders on and a main preset loaded: only None screens draw stock */
+static bool gl3_xr_stock(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   (void)gl;
+   (void)video_info;
+   return false;
+}
+static unsigned gl3_xr_stock_screens(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   (void)gl;
+   return video_info->views.unshaded;
+}
 static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
       bool views, bool eyes, unsigned frame_dims, unsigned src_dims,
       unsigned ui_dims)
@@ -303,9 +350,8 @@ static void gl3_xr_plan(gl3_t *gl, const video_frame_info_t *video_info,
    (void)frame_dims;
    (void)src_dims;
    (void)ui_dims;
-   gl->xr.set           = planned;
-   gl->xr.stock_screens = video_info->views.unshaded;
-   gl->xr.nearest       = video_info->views.nearest;
+   gl->xr.set     = planned;
+   gl->xr.nearest = video_info->views.nearest;
 }
 static void gl3_xr_forget(gl3_t *gl, unsigned s, bool yield)
 {
@@ -360,6 +406,28 @@ static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
          || sc->pos != vp->pos || sc->dims != vp->dims)
       picture_solid = false;
 }
+/* A picture through its chain: a first final pass, or "again" once the
+ * screen's was drawn this frame, as the real one */
+static void gl3_views_draw_image(gl3_t *gl,
+      const struct gl3_views_draw *d, unsigned screen,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      bool nearest, gl3_filter_chain_t *fc)
+{
+   (void)nearest;
+   if (     !fc || d->target != gl->xr.fbo || d->video_info->views.num_views
+         != frame_map.num_views || cut->pos != dst->pos
+         || cut->dims != dst->dims)
+      picture_target_ok = false;
+   picture_target_height = d->target_height;
+   last_picture_screen   = screen;
+   last_picture_chain    = fc;
+   last_picture_dst      = *dst;
+   if (gl->views.image_drawn & (1u << screen))
+      picture_agains++;
+   else
+      picture_passes++;
+   gl->views.image_drawn |= 1u << screen;
+}
 static void gl3_xr_copy_ui(gl3_t *gl, unsigned s, GLuint tex,
       unsigned ui_dims)
 {
@@ -389,6 +457,7 @@ void gl_openxr_projection(gl_openxr_t *xr, unsigned width,
 
 /* Any chain: the pass steps are stubbed. */
 #define FRAME_CHAIN ((gl3_filter_chain_t*)(uintptr_t)1)
+#define IMAGE_CHAIN ((gl3_filter_chain_t*)(uintptr_t)2)
 
 /* @screens screens drawn whole, no menu. */
 static void plan(unsigned dims, unsigned screens, float x)
@@ -455,6 +524,13 @@ static void reset(gl3_t *gl)
    pictures = last_picture_dims = last_picture_pos = last_picture_size = 0;
    last_picture  = 0;
    picture_solid = true;
+   memset(&last_input, 0, sizeof(last_input));
+   last_offscreen_pos = last_offscreen_dims = 0;
+   picture_passes = picture_agains = picture_target_height = 0;
+   last_picture_screen = 0;
+   last_picture_chain  = NULL;
+   memset(&last_picture_dst, 0, sizeof(last_picture_dst));
+   picture_target_ok   = true;
 }
 
 /* A new frame: each screen straight into the runtime's texture, one
@@ -535,6 +611,31 @@ static void test_repeat_choice(void)
       frame_map.nearest  = nearest[i];
       draw(&gl, false);
       CHECK(published[0] == shown0[i] && published[2] == shown2[i]);
+   }
+}
+
+/* A repeat draws a slot again when its screen's own or image chain, or
+ * an inset's, became ready or went over a pause: slots 0 and 2, with
+ * screen 0 a file's and image screen 1 an inset over slot 0. */
+static void test_repeat_chained(void)
+{
+   static const unsigned chained[] = { 0x0, 0x1, 0x1, 0x0, 0x2, 0x0 };
+   static const unsigned shown0[]  = { 1, 2, 2, 3, 4, 5 };
+   unsigned i;
+   gl3_t gl;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   reset(&gl);
+   plan(dims, 3, 0.0f);
+   planned.slots[1].dims = 0;
+   plan_inset(-1);
+   frame_map.own   = 0x1;
+   frame_map.image = 0x2;
+   draw(&gl, true);
+   for (i = 0; i < 6; i++)
+   {
+      gl.xr.chained = chained[i];
+      draw(&gl, false);
+      CHECK(published[0] == shown0[i] && published[2] == 1);
    }
 }
 
@@ -774,12 +875,99 @@ static void test_image_inset(void)
    CHECK(last_picture_size == VIDEO_SCALE_PACK(16, 8));
 }
 
+/* Image screen 0 in its slot, its picture 48x32 */
+static void plan_image(unsigned dims)
+{
+   plan(dims, 1, 0.0f);
+   planned.slots[0].image     = true;
+   planned.slots[0].image_tex = 77;
+   frame_map.image_tex[0]     = 77;
+   frame_map.image_dims[0]    = VIDEO_SCALE_PACK(48, 32);
+}
+
+/* An image screen whose chain is ready draws its picture through it, in
+ * its slot and as an inset: the picture whole as its input, its passes
+ * at the slot's size or the inset's rect, then its final pass there and
+ * its frame ended, on a repeat too. The window's drawn bits make no
+ * "again" of the headset's first pass, and are kept. Not ready, the
+ * picture is drawn as before. */
+static void test_image_chain(void)
+{
+   gl3_t gl;
+   unsigned dims    = VIDEO_SCALE_PACK(64, 32);
+   unsigned changed = VIDEO_SCALE_PACK(80, 40);
+   reset(&gl);
+   plan_image(dims);
+   gl.xr.chained        = 0x1;
+   gl.xr.own.image[0]   = IMAGE_CHAIN;
+   gl.views.image_drawn = 0x1;
+   draw(&gl, true);
+   CHECK(offscreen_passes == 1 && viewport_passes == 0);
+   CHECK(last_offscreen_pos == 0 && last_offscreen_dims == dims);
+   CHECK(last_input.image == 77 + 0x1000u && last_input.format == GL_RGBA8);
+   CHECK(last_input.dims == VIDEO_SCALE_PACK(48, 32));
+   CHECK(pictures == 0 && picture_passes == 1 && picture_agains == 0);
+   CHECK(last_picture_chain == IMAGE_CHAIN && last_picture_screen == 0);
+   CHECK(last_picture_dst.pos == 0 && last_picture_dst.dims == dims);
+   CHECK(picture_target_ok && picture_target_height == 32);
+   CHECK(frames_ended == 1 && replays == 0 && clears == 1);
+   CHECK(gl.views.image_drawn == 0x1 && published[0] == 1);
+   plan_image(changed);
+   draw(&gl, false);
+   CHECK(offscreen_passes == 2 && last_offscreen_dims == changed);
+   CHECK(picture_passes == 2 && frames_ended == 2 && replays == 0);
+
+   reset(&gl);
+   plan(dims, 1, 0.0f);
+   plan_inset(-1);
+   planned.insets[0].screen    = 2;
+   planned.insets[0].image     = true;
+   planned.insets[0].image_tex = 77;
+   frame_map.image_tex[2]      = 77;
+   frame_map.image_dims[2]     = VIDEO_SCALE_PACK(48, 32);
+   gl.xr.chained               = 0x4;
+   gl.xr.own.image[2]          = IMAGE_CHAIN;
+   draw(&gl, true);
+   CHECK(offscreen_passes == 2 && viewport_passes == 1 && pictures == 0);
+   CHECK(last_offscreen_pos == VIDEO_POS_PACK(48, 0));
+   CHECK(last_offscreen_dims == VIDEO_SCALE_PACK(16, 8));
+   CHECK(picture_passes == 1 && last_picture_screen == 2);
+   CHECK(last_picture_dst.pos == VIDEO_POS_PACK(48, 24));
+   CHECK(last_picture_dst.dims == VIDEO_SCALE_PACK(16, 8));
+   CHECK(picture_target_ok && frames_ended == 2);
+
+   reset(&gl);
+   plan_image(dims);
+   gl.xr.own.image[0] = IMAGE_CHAIN;
+   draw(&gl, true);
+   CHECK(offscreen_passes == 0 && picture_passes == 0 && pictures == 1);
+   CHECK(frames_ended == 0);
+}
+
+/* A two-layer image slot through its chain: its passes run once, the
+ * second layer draws its final pass again, and its frame ends once. */
+static void test_image_layers(void)
+{
+   gl3_t gl;
+   reset(&gl);
+   plan_image(VIDEO_SCALE_PACK(64, 32));
+   planned.slots[0].layers  = 2;
+   planned.slots[0].view[1] = -1;
+   gl.xr.chained            = 0x1;
+   gl.xr.own.image[0]       = IMAGE_CHAIN;
+   draw(&gl, true);
+   CHECK(offscreen_passes == 1 && runtime_attaches == 2 && clears == 2);
+   CHECK(picture_passes == 1 && picture_agains == 1);
+   CHECK(frames_ended == 1 && gl.views.image_drawn == 0);
+}
+
 int main(void)
 {
    test_direct();
    test_repeat_same();
    test_repeat_changed();
    test_repeat_choice();
+   test_repeat_chained();
    test_repeat_unready();
    test_blank();
    test_projection_blank();
@@ -789,6 +977,8 @@ int main(void)
    test_inset_stereo();
    test_image();
    test_image_inset();
-   printf("%u failed (13 GL3 headset draw cases)\n", failures);
+   test_image_chain();
+   test_image_layers();
+   printf("%u failed (16 GL3 headset draw cases)\n", failures);
    return failures ? 1 : 0;
 }
