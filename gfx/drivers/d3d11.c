@@ -6001,14 +6001,18 @@ static void *d3d11_gfx_init(const video_info_t* video)
       d3d11->hw_iface.D3DCompile        = D3DCompile;
       /* Version 2 only for a core that asked for it; every other core
        * compares interface_version against 1 and refuses anything else. */
-      if (d3d11_hw_interface_negotiated_version()
-            >= RETRO_HW_RENDER_INTERFACE_D3D11_VERSION_2)
+      if (     d3d11_hw_interface_negotiated_version()
+               >= RETRO_HW_RENDER_INTERFACE_D3D11_VERSION_2
+            && !d3d11->hw_v2.lock_ready)
       {
-         if (!d3d11->hw_v2.lock_ready)
-         {
-            d3d11_turns_init(&d3d11->hw_v2.lock);
-            d3d11->hw_v2.lock_ready = true;
-         }
+         /* Out of memory for the turns' wait leaves the core version 1 */
+         if (!(d3d11->hw_v2.lock_ready = d3d11_turns_init(&d3d11->hw_v2.lock)))
+            d3d11_turns_deinit(&d3d11->hw_v2.lock);
+      }
+      if (     d3d11_hw_interface_negotiated_version()
+               >= RETRO_HW_RENDER_INTERFACE_D3D11_VERSION_2
+            && d3d11->hw_v2.lock_ready)
+      {
          /* A fresh context is nobody's: the core's first lock_context
           * says so, and it binds everything. */
          d3d11->hw_v2.frontend_used         = true;
@@ -6396,14 +6400,14 @@ static void d3d11_hw_v2_enter(d3d11_video_t *d3d11)
 {
    if (!d3d11->hw_v2.active)
       return;
-   d3d11_turns_frontend_enter(&d3d11->hw_v2.lock);
+   d3d11_turns_enter(&d3d11->hw_v2.lock);
    d3d11->hw_v2.frontend_used = true;
 }
 
 static void d3d11_hw_v2_leave(d3d11_video_t *d3d11)
 {
    if (d3d11->hw_v2.active)
-      d3d11_turns_frontend_leave(&d3d11->hw_v2.lock);
+      d3d11_turns_leave(&d3d11->hw_v2.lock);
 }
 
 /* The frame blocks in places that do not touch the context at all -
@@ -6420,14 +6424,14 @@ static void d3d11_hw_v2_leave(d3d11_video_t *d3d11)
 static void d3d11_hw_v2_yield_begin(d3d11_video_t *d3d11)
 {
    if (d3d11->hw_v2.active)
-      d3d11_turns_frontend_leave(&d3d11->hw_v2.lock);
+      d3d11_turns_leave(&d3d11->hw_v2.lock);
 }
 
 static void d3d11_hw_v2_yield_end(d3d11_video_t *d3d11)
 {
    if (!d3d11->hw_v2.active)
       return;
-   d3d11_turns_frontend_enter(&d3d11->hw_v2.lock);
+   d3d11_turns_enter(&d3d11->hw_v2.lock);
    d3d11->hw_v2.frontend_used = true;
 }
 
@@ -6472,7 +6476,7 @@ static bool d3d11_hw_v2_lock_context(void *data)
    bool used;
    /* With no wrapper in front the frontend is this thread and never
     * waits. */
-   d3d11_turns_core_enter(&d3d11->hw_v2.lock);
+   d3d11_turns_enter(&d3d11->hw_v2.lock);
    used                       = d3d11->hw_v2.frontend_used;
    d3d11->hw_v2.frontend_used = false;
    return used;
@@ -6481,7 +6485,7 @@ static bool d3d11_hw_v2_lock_context(void *data)
 static void d3d11_hw_v2_unlock_context(void *data)
 {
    d3d11_video_t *d3d11 = (d3d11_video_t*)data;
-   d3d11_turns_core_leave(&d3d11->hw_v2.lock);
+   d3d11_turns_leave(&d3d11->hw_v2.lock);
 }
 
 /* No threaded wrapper in front: the frame that follows, inside
@@ -11743,13 +11747,13 @@ static bool d3d11_hw_ring_present_slot(void *data, unsigned slot)
       /* Version 2: the reference is taken here, under the lock the
        * capture replaces the slot's texture under, and becomes the
        * frame's. One left over from a frame that never came is dropped. */
-      d3d11_turns_frontend_enter(&d3d11->hw_v2.lock);
+      d3d11_turns_enter(&d3d11->hw_v2.lock);
       Release(d3d11->hw_ring.present);
       d3d11->hw_ring.present        = d3d11->hw_ring.slot[slot].texture;
       d3d11->hw_ring.present_format = d3d11->hw_ring.slot[slot].format;
       if (d3d11->hw_ring.present)
          d3d11->hw_ring.present->lpVtbl->AddRef(d3d11->hw_ring.present);
-      d3d11_turns_frontend_leave(&d3d11->hw_v2.lock);
+      d3d11_turns_leave(&d3d11->hw_v2.lock);
       return d3d11->hw_ring.present != NULL;
    }
    d3d11->hw_ring.present        = d3d11->hw_ring.slot[slot].texture;
@@ -11778,13 +11782,13 @@ static bool d3d11_hw_ring_install(void *data, const void *image,
    if (!d3d11 || !texture || !d3d11->hw_v2.active)
       return false;
    texture->lpVtbl->GetDesc(texture, &desc);
-   d3d11_turns_frontend_enter(&d3d11->hw_v2.lock);
+   d3d11_turns_enter(&d3d11->hw_v2.lock);
    Release(d3d11->hw_ring.present);
    texture->lpVtbl->AddRef(texture);
    d3d11->hw_ring.present        = texture;
    d3d11->hw_ring.present_format = desc.Format;
    d3d11->hw_direct.eligible     = true;
-   d3d11_turns_frontend_leave(&d3d11->hw_v2.lock);
+   d3d11_turns_leave(&d3d11->hw_v2.lock);
    return true;
 }
 

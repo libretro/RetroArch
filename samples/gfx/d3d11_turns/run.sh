@@ -1,11 +1,10 @@
 #!/bin/sh
 # Builds d3d11_turns_test with mingw-w64 and runs it under Wine. No
-# D3D11 device is needed: the turns are a critical section and an
-# eventcount.
+# D3D11 device is needed: the turns are a ticket lock and an eventcount.
 #
-# Two runs: the turns as the driver takes them must pass, and a core
-# that does not give way must FAIL, or the test no longer tells them
-# apart.
+# Two runs: the turns as the driver takes them must pass, and a plain
+# critical section in their place must FAIL, or the test no longer tells
+# them apart.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -53,10 +52,10 @@ case "$out" in
    *) echo "FAIL"; exit 1 ;;
 esac
 
-# Each run of the unfair core either catches the frontend kept waiting
-# or, when the host had the core off the CPU at every counted ask, does
-# not; one catch in a few runs is the test telling them apart.
-echo "== a core that does not give way (must fail)"
+# Each run of the critical section either catches the frontend kept
+# waiting or, when the host had the core off the CPU at every counted
+# ask, does not; one catch in a few runs is the test telling them apart.
+echo "== a plain critical section (must fail)"
 caught=0
 for attempt in 1 2 3 4 5; do
    run d3d11_turns_unfair_test.exe
