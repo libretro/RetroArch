@@ -671,7 +671,8 @@ typedef struct video_views_own_pending
  * and each image screen, began to want one, 0 not, from want_clock; per
  * slot the nearest of the oldest want, and whether it is an image
  * screen's or the headset's, which a load builds for, once want_known.
- * report: the last map's. */
+ * report: the last map's. image_failed: the image screens whose chain
+ * from the main preset failed, until it changes. */
 typedef struct video_views_own
 {
    video_views_own_pending_t pending[VIDEO_VIEWS_OWN_PENDING];
@@ -683,6 +684,7 @@ typedef struct video_views_own
    unsigned want_image;
    unsigned want_xr;
    unsigned want_known;
+   unsigned image_failed;
    struct video_screen_shaders_report *report;
 } video_views_own_t;
 

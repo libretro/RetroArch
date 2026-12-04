@@ -83,7 +83,7 @@ parts.append(function(driver, 'vulkan_views_whole'))
 parts.append(function(shared, 'VV_FN(pick_chains)'))
 parts.append(function(driver, 'vulkan_views_own_drawable'))
 parts.append(function(driver, 'vulkan_views_prepare'))
-parts.append(function(driver, 'vulkan_views_imaged'))
+parts.append(function(shared, 'VV_FN(imaged)'))
 parts.append('#define HAVE_VIDEO_WINDOWS\n'
              + function(driver, 'vulkan_views_windows_images_wanted')
              + '\n#undef HAVE_VIDEO_WINDOWS')

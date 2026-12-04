@@ -3461,13 +3461,13 @@ static void test_views_imaged(void)
    }
 
    memset(rects, 0, sizeof(rects));
-   imaged = vulkan_views_imaged(&layout, &map, false,
+   imaged = vulkan_vv_imaged(&layout, &map, false,
          VIDEO_SCALE_PACK(64, 32), &picks, chains, rects);
    CHECK(imaged == 1u << 2 && chains[2] == XR_FRAME_CHAIN);
    CHECK(rects[2].pos == VIDEO_POS_PACK(8, 8));
 
    memset(rects, 0, sizeof(rects));
-   imaged = vulkan_views_imaged(&layout, &map, true,
+   imaged = vulkan_vv_imaged(&layout, &map, true,
          VIDEO_SCALE_PACK(64, 32), &picks, chains, rects);
    CHECK(imaged == ((1u << 2) | (1u << 3)));
    CHECK(rects[2].pos == VIDEO_POS_PACK(32, 0)

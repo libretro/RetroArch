@@ -82,6 +82,12 @@
  *                                   Defined where screens' own chains
  *                                   are kept: the own_ calls below
  *   VV_OWN_FREE(drv, chain)         a chain never drawn freed
+ *   VV_IMAGE_CREATE(drv, screen, xr)
+ *                                   image screen @screen's chain from
+ *                                   the main preset, the headset's with
+ *                                   @xr; NULL, logged, if it can't be
+ *                                   made. With VV_OWN_RETIRE: the
+ *                                   imaged and image_build calls below
  *   VV_XR                           defined, with VV_OWN_RETIRE, where a
  *                                   headset keeps chains of its own:
  *                                   the xr_ calls below
@@ -748,16 +754,18 @@ static bool VV_FN(xr_image_ready)(const video_views_map_t *map,
       && retro_atomic_load_acquire_int(&map->own_report->failed[slot]) != gen;
 }
 
-/* Before the headset's picks: each view @placed and image screen
- * @images_placed by its plan takes into @set a chain built for it, as
- * own_take */
+/* Before the headset's picks: @set's count becomes @count, the window
+ * set's, which the xr_ calls read; then each view @placed and image
+ * screen @images_placed by its plan takes into @set a chain built for
+ * it, as own_take */
 static void VV_FN(xr_own_take)(VV_DRV *drv, video_views_own_t *own,
       video_views_chains_t *set, const video_views_map_t *map,
-      unsigned placed, unsigned images_placed)
+      unsigned count, unsigned placed, unsigned images_placed)
 {
    unsigned i, p, slot;
    int gen;
    bool nearest;
+   set->count = count;
    if (!map->own_report)
       return;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -916,6 +924,71 @@ static void VV_FN(own_load_failed)(VV_DRV *drv, video_views_own_t *own,
    if (own->report)
       retro_atomic_store_release_int(&own->report->failed[slot], gen);
 }
+
+#ifdef VV_IMAGE_CREATE
+/* The image screens @layout draws into a target of size @dims through
+ * the chains @picks gives, as draw_placements() picks placements
+ * (@all_areas false: the first area only): each one's chain in @chains,
+ * NULL for the others, and its first drawn placement in @rects, which
+ * its offscreen passes are sized for */
+static unsigned VV_FN(imaged)(const video_views_layout_t *layout,
+      const video_views_map_t *map, bool all_areas, unsigned dims,
+      const video_views_picks_t *picks, VV_CHAIN **chains,
+      video_views_rect_t *rects)
+{
+   unsigned i;
+   unsigned imaged = 0;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      chains[i] = NULL;
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      video_views_rect_t cut;
+      const video_views_placement_t *p = &layout->placements[i];
+      if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
+            || (!all_areas && p->area != 0)
+            || p->view >= RETRO_VIDEO_SCREENS_MAX
+            || (imaged & (1u << p->view))
+            || !picks->image[p->view] || !map->image_tex[p->view]
+            || !video_views_visible(layout, p, dims, &cut))
+         continue;
+      imaged         |= 1u << p->view;
+      chains[p->view] = (VV_CHAIN*)picks->image[p->view];
+      rects[p->view]  = p->dst;
+   }
+   return imaged;
+}
+
+/* After the frame's picks: the first Same as Game image screen of
+ * @wanted in @set, the window's or with @xr the headset's, gets its
+ * chain, one a frame; a file's chain it held goes first. One whose
+ * chain failed is not tried again until @own's image_failed is
+ * cleared, as the main preset changes. False when none was tried. */
+static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
+      video_views_chains_t *set, const video_views_map_t *map,
+      unsigned wanted, bool xr)
+{
+   unsigned i;
+   wanted &= ~(map->own | own->image_failed);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      /* A window that kept its image wants what it wanted before */
+      if (!(wanted & (1u << i)) || (set->image[i] && !set->image_gen[i]))
+         continue;
+      if (set->image[i] && !VV_FN(image_retire)(drv, set, i))
+         return true;
+      if (!(set->image[i] = VV_IMAGE_CREATE(drv, i, xr)))
+      {
+         own->image_failed |= 1u << i;
+         return true;
+      }
+      set->image_gen[i]  = 0;
+      set->image_slot[i] = 0;
+      return true;
+   }
+   return false;
+}
+#endif
 #endif
 
 #undef VV_FN
@@ -940,4 +1013,5 @@ static void VV_FN(own_load_failed)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_ROWS_UP
 #undef VV_OWN_RETIRE
 #undef VV_OWN_FREE
+#undef VV_IMAGE_CREATE
 #undef VV_XR
