@@ -523,6 +523,9 @@ jobs:
             # Runs its natural tier only here; procbarrier-tiers.yml
             # forces every tier on Linux, Windows and macOS runners.
             retro_procbarrier_test
+            # rthreads' lock: exclusion, try_lock, scond handoff, timed
+            # wait; the Windows step below runs it on every sleep tier.
+            slock_test
             retro_asym_eventcount_test
             # Two processes hand a counter back and forth 200000 times,
             # each parked between turns: a lost wake hangs it, and its
@@ -2134,6 +2137,19 @@ jobs:
             -I../../../include thread_cleanup_test.c ../../../rthreads/rthreads.c \
             -lwinmm -o thread_cleanup_test.exe
           timeout 30 wine ./thread_cleanup_test.exe
+
+      - name: rthreads lock on every sleep tier under Wine
+        shell: bash
+        working-directory: libretro-common/samples/rthreads/slock_test
+        env:
+          WINEDEBUG: -all
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          # The Win32 slock is rthreads' own lock word and parks as
+          # scond does: run on the alert, keyed and event tiers, with
+          # and without the spin before parking.
+          WINE=wine ./run.sh
 
       - name: rtt under Wine
         shell: bash
