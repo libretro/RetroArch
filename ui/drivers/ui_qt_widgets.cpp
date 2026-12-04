@@ -288,7 +288,7 @@ void SettingResetMenu::reset()
          if (m_setting->type == ST_UINT)
             index = combo->findData(setting_uint_get(m_setting));
          else if (m_setting->type == ST_STRING || m_setting->type == ST_STRING_OPTIONS)
-            index = combo->findText(QString::fromUtf8(m_setting->value.target.string));
+            index = combo->findData(QString::fromUtf8(m_setting->value.target.string));
          if (index >= 0)
             combo->setCurrentIndex(index);
       }
@@ -878,24 +878,40 @@ StringComboBox::StringComboBox(rarch_setting_t *setting, QWidget *parent) :
    ,m_setting(setting)
    ,m_value(setting->value.target.string)
 {
-   addItems(QString(setting->aux.values).split('|'));
+   int i;
+   QByteArray orig_value(m_value);
+   QStringList values = QString(setting->aux.values).split('|');
 
-   connect(this, SIGNAL(currentTextChanged(const QString&)), this,
-		 SLOT(onCurrentTextChanged(const QString&)));
+   for (i = 0; i < values.size(); i++)
+   {
+      char val_s[NAME_MAX_LENGTH];
+
+      strlcpy(m_value, values.at(i).toUtf8().data(), setting->size);
+      setting->actions->repr(setting, val_s, sizeof(val_s));
+      addItem(val_s, values.at(i));
+   }
+
+   strlcpy(m_value, orig_value.data(), setting->size);
+   setCurrentIndex(findData(QString(m_value)));
+
+   connect(this, SIGNAL(currentIndexChanged(int)), this, SLOT(onCurrentIndexChanged(int)));
 
    add_sublabel_and_whats_this(this, m_setting);
 }
 
-void StringComboBox::onCurrentTextChanged(const QString &text)
+void StringComboBox::onCurrentIndexChanged(int index)
 {
-   strlcpy(m_value, text.toUtf8().data(), m_setting->size);
+   strlcpy(m_value, itemData(index).toString().toUtf8().data(), m_setting->size);
 
    setting_generic_handle_change(m_setting);
 }
 
 void StringComboBox::paintEvent(QPaintEvent *event)
 {
-   setCurrentText(m_value);
+   int index = findData(QString(m_value));
+
+   if (index >= 0)
+      setCurrentIndex(index);
    QComboBox::paintEvent(event);
 }
 

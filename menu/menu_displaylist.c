@@ -17487,7 +17487,7 @@ unsigned menu_displaylist_build_list(
             bool menu_materialui_show_nav_bar          = settings->bools.menu_materialui_show_nav_bar;
             bool menu_use_preferred_system_color_theme = settings->bools.menu_use_preferred_system_color_theme;
             bool truncate_playlist                     = settings->bools.ozone_truncate_playlist_name;
-            unsigned menu_rgui_color_theme             = settings->uints.menu_rgui_color_theme;
+            const char *menu_rgui_color_theme          = settings->arrays.menu_rgui_color_theme;
             unsigned menu_rgui_particle_effect         = settings->uints.menu_rgui_particle_effect;
             unsigned menu_screensaver_timeout          = settings->uints.menu_screensaver_timeout;
             unsigned ozone_font_scale                  = settings->uints.menu_ozone_font_scale;
@@ -17502,13 +17502,13 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_XMB_RIBBON_OPACITY,                           PARSE_ONLY_UINT,   false},
                {MENU_ENUM_LABEL_XMB_RIBBON_BLOOM_ENABLE,                      PARSE_ONLY_BOOL,   false},
                {MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE,                  PARSE_ONLY_BOOL,   false},
-               {MENU_ENUM_LABEL_XMB_THEME,                                    PARSE_ONLY_UINT,   true},
-               {MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME,                         PARSE_ONLY_UINT,   true},
+               {MENU_ENUM_LABEL_XMB_THEME,                                    PARSE_ONLY_STRING_OPTIONS, true},
+               {MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME,                         PARSE_ONLY_STRING_OPTIONS, true},
                {MENU_ENUM_LABEL_XMB_ALPHA_FACTOR,                             PARSE_ONLY_UINT,   true},
                {MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME,                       PARSE_ONLY_STRING_OPTIONS, false},
-               {MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME,                  PARSE_ONLY_UINT,   true},
+               {MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME,                  PARSE_ONLY_STRING_OPTIONS, true},
                {MENU_ENUM_LABEL_MATERIALUI_CUTIE_HIGHLIGHT,                   PARSE_ONLY_UINT,   false},
-               {MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME,                        PARSE_ONLY_UINT,   true},
+               {MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME,                        PARSE_ONLY_STRING_OPTIONS, true},
                {MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET,                       PARSE_ONLY_PATH,   false},
 #ifndef RARCH_MOBILE
                {MENU_ENUM_LABEL_MENU_PIX16_WIDESCREEN,                        PARSE_ONLY_BOOL,   true},
@@ -17648,12 +17648,12 @@ unsigned menu_displaylist_build_list(
                      build_list[i].checked = string_is_equal(settings->arrays.menu_driver, "xmb");
                      break;
                   case MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET:
-                     build_list[i].checked = (menu_rgui_color_theme == RGUI_THEME_CUSTOM);
+                     build_list[i].checked = string_is_equal(menu_rgui_color_theme, "custom");
                      break;
                   case MENU_ENUM_LABEL_MENU_RGUI_TRANSPARENCY:
                      build_list[i].checked =
-                           (menu_rgui_color_theme != RGUI_THEME_CUSTOM)
-                        && (menu_rgui_color_theme != RGUI_THEME_DYNAMIC);
+                           string_is_not_equal(menu_rgui_color_theme, "custom")
+                        && string_is_not_equal(menu_rgui_color_theme, "dynamic");
                      break;
                   case MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED:
                      build_list[i].checked =
@@ -17667,7 +17667,7 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_MATERIALUI_CUTIE_HIGHLIGHT:
                      build_list[i].checked =
                            string_is_equal(settings->arrays.menu_driver, "glui")
-                        && MATERIALUI_THEME_IS_CUTIE(settings->uints.menu_materialui_color_theme);
+                        && string_starts_with(settings->arrays.menu_materialui_color_theme, "cutie_");
                      break;
                   case MENU_ENUM_LABEL_MATERIALUI_PLAYLIST_ICONS_ENABLE:
                      build_list[i].checked = menu_materialui_icons_enable;

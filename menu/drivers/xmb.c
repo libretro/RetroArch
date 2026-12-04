@@ -52,6 +52,8 @@
 #include "../menu_str.h"
 #include "../menu_entries.h"
 #include "../menu_screensaver.h"
+#include "xmb_color_themes.h"
+#include "xmb_icon_themes.h"
 
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_thumbnail.h"
@@ -60,6 +62,7 @@
 #include "../../gfx/common/win32_common.h"
 #endif
 
+#include "../../config.def.h"
 #include "../../configuration.h"
 #include "../../content.h"
 #include "../../core_info.h"
@@ -908,9 +911,50 @@ static void xmb_calculate_visible_range(const xmb_handle_t *xmb,
    }
 }
 
+static unsigned xmb_icon_theme_from_ident(const char *ident)
+{
+#define XMB_ICON_THEME_ROW(ident, theme, label) { ident, theme },
+   static const struct
+   {
+      const char *ident;
+      unsigned theme;
+   } xmb_icon_themes[] = {
+      XMB_ICON_THEME_LIST(XMB_ICON_THEME_ROW)
+   };
+#undef XMB_ICON_THEME_ROW
+   size_t i;
+
+   for (i = 0; i < ARRAY_SIZE(xmb_icon_themes); i++)
+      if (string_is_equal(ident, xmb_icon_themes[i].ident))
+         return xmb_icon_themes[i].theme;
+   return string_is_equal(ident, DEFAULT_XMB_ICON_THEME)
+         ? 0 : xmb_icon_theme_from_ident(DEFAULT_XMB_ICON_THEME);
+}
+
+static unsigned xmb_color_theme_from_ident(const char *ident)
+{
+#define XMB_COLOR_THEME_ROW(ident, theme, label) { ident, theme },
+   static const struct
+   {
+      const char *ident;
+      unsigned theme;
+   } xmb_color_themes[] = {
+      XMB_COLOR_THEME_LIST(XMB_COLOR_THEME_ROW)
+   };
+#undef XMB_COLOR_THEME_ROW
+   size_t i;
+
+   for (i = 0; i < ARRAY_SIZE(xmb_color_themes); i++)
+      if (string_is_equal(ident, xmb_color_themes[i].ident))
+         return xmb_color_themes[i].theme;
+   return string_is_equal(ident, DEFAULT_XMB_THEME)
+         ? 0 : xmb_color_theme_from_ident(DEFAULT_XMB_THEME);
+}
+
 const char* xmb_theme_ident(void)
 {
-   unsigned menu_xmb_theme = config_get_ptr()->uints.menu_xmb_theme;
+   unsigned menu_xmb_theme = xmb_icon_theme_from_ident(
+         config_get_ptr()->arrays.menu_xmb_theme);
 
    switch (menu_xmb_theme)
    {
@@ -2559,7 +2603,8 @@ static void xmb_path_dynamic_wallpaper(xmb_handle_t *xmb, char *s, size_t len)
 {
    settings_t *settings               = config_get_ptr();
    bool menu_dynamic_wallpaper_enable = settings->bools.menu_dynamic_wallpaper_enable;
-   unsigned xmb_color_theme           = settings->uints.menu_xmb_color_theme;
+   unsigned xmb_color_theme           = xmb_color_theme_from_ident(
+         settings->arrays.menu_xmb_color_theme);
    const char *path_menu_wallpaper    = settings->paths.path_menu_wallpaper;
    const char *dir_dynamic_wallpapers = settings->paths.directory_dynamic_wallpapers;
    unsigned depth                     = (unsigned)xmb_list_get_size(xmb, MENU_LIST_PLAIN);
@@ -4641,7 +4686,7 @@ static void xmb_toggle_horizontal_list(xmb_handle_t *xmb)
 
 static enum menu_art_style xmb_system_style(void)
 {
-   switch (config_get_ptr()->uints.menu_xmb_theme)
+   switch (xmb_icon_theme_from_ident(config_get_ptr()->arrays.menu_xmb_theme))
    {
       case XMB_ICON_THEME_FLATUI:
       case XMB_ICON_THEME_FLATUX:
@@ -4791,7 +4836,8 @@ static struct xmb_mono_art *xmb_find_mono_art(xmb_handle_t *xmb,
 
 static void xmb_bind_core_art(xmb_handle_t *xmb, const menu_rows_t *list)
 {
-   unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
+   unsigned theme = xmb_icon_theme_from_ident(
+         config_get_ptr()->arrays.menu_xmb_theme);
    struct gfx_mono_work *work = NULL;
    uint32_t *scratch = NULL;
    bool rgba = gfx_surface_wants_rgba();
@@ -4953,7 +4999,8 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
    unsigned i;
    uint32_t *scratch = NULL;
    enum menu_art_style style = xmb_system_style();
-   unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
+   unsigned theme = xmb_icon_theme_from_ident(
+         config_get_ptr()->arrays.menu_xmb_theme);
    bool need_mono = theme == XMB_ICON_THEME_MONOCHROME
          || theme == XMB_ICON_THEME_MONOCHROME_INVERTED;
    bool custom = theme == XMB_ICON_THEME_CUSTOM;
@@ -7271,7 +7318,7 @@ XMB_NOINLINE static int xmb_draw_item(
             unsigned corner;
             float previous_alpha[4];
             float *gradient = xmb_gradient_ident(current
-                  ? config_get_ptr()->uints.menu_xmb_color_theme
+                  ? xmb_color_theme_from_ident(video_info->xmb_color_theme)
                   : entry->dropdown_value);
             /* Borrow the shared palette for this synchronous draw, then
              * restore its alpha before another row or background uses it. */
@@ -12371,7 +12418,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    float alpha_factor                  = video_info->xmb_alpha_factor;
    bool cursor_visible                 = video_info->menu_mouse_enable &&
          (video_info->fullscreen || video_info->input_driver_grab_mouse_state);
-   unsigned color_theme                = video_info->xmb_color_theme;
+   unsigned color_theme                = xmb_color_theme_from_ident(
+         video_info->xmb_color_theme);
    bool libretro_running               = video_info->libretro_running;
    unsigned menu_shader_pipeline       = video_info->menu_shader_pipeline;
    float menu_wallpaper_opacity        = video_info->menu_wallpaper_opacity;
@@ -13805,7 +13853,8 @@ static void xmb_context_reset(void *data, bool is_threaded)
    {
       menu_button_textures_init();
       xmb_context_reset_internal(xmb, is_threaded,
-            config_get_ptr()->uints.menu_xmb_theme);
+            xmb_icon_theme_from_ident(
+               config_get_ptr()->arrays.menu_xmb_theme));
       menu_media_icons_init(&xmb->media);
       menu_tile_icons_init(&xmb->browser_icons, false);
    }
