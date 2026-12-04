@@ -8777,6 +8777,42 @@ static void test_xr_inset_px(void)
    CHECK(!video_xr_inset_px(&in, 0, &r));
 }
 
+/* The views and image screens a plan places: its screens' slots, each
+ * layer, and its insets, blank ones too; the menu slot places none */
+static void test_xr_placed(void)
+{
+   video_xr_quad_set_t set;
+   unsigned placed, images_placed;
+   memset(&set, 0, sizeof(set));
+   set.slots[0].layers  = 2;
+   set.slots[0].view[0] = 0;
+   set.slots[0].view[1] = 3;
+   set.slots[1].layers  = 1;
+   set.slots[1].view[0] = -1;
+   set.slots[1].image   = true;
+   set.slots[2].layers  = 1;
+   set.slots[2].view[0] = 1;
+   set.slots[2].blank   = true;
+   set.slots[VIDEO_XR_MENU_SLOT].layers  = 1;
+   set.slots[VIDEO_XR_MENU_SLOT].view[0] = 5;
+   set.slots[VIDEO_XR_MENU_SLOT].image   = true;
+   set.num_insets        = 2;
+   set.insets[0].view[0] = 2;
+   set.insets[0].view[1] = 4;
+   set.insets[0].screen  = 2;
+   set.insets[1].view[0] = -1;
+   set.insets[1].view[1] = -1;
+   set.insets[1].screen  = 3;
+   set.insets[1].blank   = true;
+   set.insets[1].image   = true;
+   set.insets[2].view[0] = 6;
+   set.insets[2].image   = true;
+   set.insets[2].screen  = 4;
+   video_xr_placed(&set, &placed, &images_placed);
+   CHECK(placed == 0x1fu);
+   CHECK(images_placed == ((1u << 1) | (1u << 3)));
+}
+
 /* A quad is live for a screen on it that takes input and that the mode
  * makes live: screen 0 over a NO_INPUT screen 1 has none in Auto, and
  * the inset alone in Always. */
@@ -9332,6 +9368,7 @@ int main(void)
    test_xr_inset_auto();
    test_xr_inset_auto_no_input_base();
    test_xr_inset_px();
+   test_xr_placed();
    test_xr_auto_no_inset();
    test_xr_inset_blank();
    test_place_insets_alpha();
