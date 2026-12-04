@@ -9450,6 +9450,8 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
 static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
       unsigned slot, int gen);
 static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
+static void d3d12_own_held(d3d12_video_t *d3d12,
+      video_views_own_tally_t *tally);
 #endif
 
 /* The views compositor, with these calls bound in. The stock chain's
@@ -9474,6 +9476,7 @@ static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
 #define VV_OWN_RETIRE(p, c, s, g)       d3d12_own_retire(p, c, s, g)
 #define VV_OWN_FREE(p, c)               d3d12_own_free(p, c)
 #define VV_OWN_CLONE(p, t)              d3d12_chain_clone(p, t, false)
+#define VV_OWN_HELD(p, t)               d3d12_own_held(p, t)
 #endif
 #include "../video_views_draw.h"
 
@@ -10549,23 +10552,9 @@ static void d3d12_own_filter(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
 /* Own chains, pending ones and the templates they come from */
 static void d3d12_views_own_free(d3d12_video_t *d3d12)
 {
-   unsigned i;
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-   {
-      if (d3d12->views.chains.own[i])
-         d3d12_views_chain_destroy(d3d12,
-               (d3d12_filter_chain_t*)d3d12->views.chains.own[i]);
-      d3d12->views.chains.own[i] = NULL;
-   }
-   for (i = 0; i < d3d12->views.own.pending_count; i++)
-      d3d12_views_chain_destroy(d3d12,
-            (d3d12_filter_chain_t*)d3d12->views.own.pending[i].chain);
-   d3d12->views.own.pending_count = 0;
-   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
-   {
-      d3d12_own_unref(d3d12, (d3d12_filter_chain_t*)d3d12->views.own.tpl[i]);
-      d3d12->views.own.tpl[i] = NULL;
-   }
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   d3d12_vv_own_clear(d3d12, &d3d12->views.own, &d3d12->views.chains);
+#endif
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
@@ -10691,43 +10680,26 @@ static void d3d12_own_luts_record(d3d12_video_t *d3d12)
 static void d3d12_own_finalize(d3d12_video_t *d3d12,
       shader_load_deferred_t *deferred, d3d12_deferred_state_t *ds)
 {
-   unsigned slot             = deferred->screen_slot;
-   int gen                   = deferred->screen_gen;
    d3d12_filter_chain_t *tpl = ds->tpl;
    ds->tpl                   = NULL;
    ds->shader_preset         = NULL;
    d3d12_deferred_install(ds, tpl, deferred->total_passes);
    d3d12_own_luts_upload(d3d12, ds, tpl);
-   if (d3d12_own_writes_hdr(tpl) || !d3d12_own_samplers(d3d12, tpl))
-      d3d12_vv_own_load_failed(d3d12, &d3d12->views.own, tpl, slot, gen);
-   else if (d3d12_vv_own_template_built(d3d12, &d3d12->views.own, tpl,
-            slot, gen))
-   {
-      deferred->state = SHADER_LOAD_DONE;
-      return;
-   }
-   deferred->state = SHADER_LOAD_FAILED;
+   deferred->state           = d3d12_vv_own_finalize(d3d12,
+         &d3d12->views.own, tpl, deferred->screen_slot, deferred->screen_gen,
+         !d3d12_own_writes_hdr(tpl) && d3d12_own_samplers(d3d12, tpl))
+      ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
 }
 
-/* After the frame's picks, as video_views_draw.h's own_settle, with
- * the slots' templates kept and cloned as own_templates says and the
- * generations of own chains retired behind the fence held */
-static void d3d12_views_own_settle(d3d12_video_t *d3d12,
-      const video_views_map_t *map, unsigned wanted, unsigned placed)
+/* The generations of own chains retired behind the fence, held */
+static void d3d12_own_held(d3d12_video_t *d3d12,
+      video_views_own_tally_t *tally)
 {
    unsigned i;
-   video_views_own_tally_t tally;
-   video_views_own_t *own    = &d3d12->views.own;
-   video_views_chains_t *set = &d3d12->views.chains;
-   if (!d3d12_vv_own_settle(d3d12, own, set, map, wanted, placed, 0, 0,
-            &tally))
-      return;
-   d3d12_vv_own_templates(d3d12, own, set, map, &tally);
    for (i = 0; i < d3d12->retired_count; i++)
       if (d3d12->retired[i].gen)
-         d3d12_vv_own_hold(&tally, d3d12->retired[i].slot,
+         d3d12_vv_own_hold(tally, d3d12->retired[i].slot,
                d3d12->retired[i].gen);
-   d3d12_vv_own_release(d3d12, own, map, &tally);
 }
 #endif
 
@@ -12085,8 +12057,9 @@ recording_resize_deferred:;
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   d3d12_views_own_settle(d3d12, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed);
+   d3d12_vv_own_settle_templates(d3d12, &d3d12->views.own,
+         &d3d12->views.chains, &video_info->views,
+         views ? view_picks.wanted : 0, views_placed, 0, 0);
    d3d12_own_luts_record(d3d12);
 #endif
    if (     sw_pending && views_copies && !views_direct
