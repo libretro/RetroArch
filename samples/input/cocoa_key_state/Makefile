@@ -3,7 +3,7 @@ TARGET := cocoa_key_state_test
 LIBRETRO_COMM_DIR := ../../../libretro-common
 DRIVER_DIR        := ../../../input/drivers
 
-# The queue is the driver's own (cocoa_key_state.h, which takes no
+# The key state is the driver's own (cocoa_key_state.h, which takes no
 # Apple types); the driver itself only builds against the Apple SDKs.
 SOURCES := cocoa_key_state_test.c
 

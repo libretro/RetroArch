@@ -81,10 +81,9 @@ typedef struct icade_map
 float cocoa_screen_get_backing_scale_factor(void);
 #endif
 
-/* The keys as the reads see them, changed only at the poll; see
+/* The keys: written as events arrive, read as of the poll; see
  * cocoa_key_state.h. */
-static bool apple_key_polled[MAX_KEYS];
-static cocoa_key_queue_t apple_key_queue;
+static cocoa_key_state_t apple_keys;
 
 #if TARGET_OS_IPHONE
 /* TODO/FIXME - static globals */
@@ -127,14 +126,6 @@ static id cocoa_keypress_haptics(void)
 #endif
 #endif
 
-static bool apple_key_state[MAX_KEYS];
-
-static void apple_key_write(unsigned code, bool down)
-{
-   apple_key_state[code] = down;
-   cocoa_key_queue_push(&apple_key_queue, apple_key_polled, code, down);
-}
-
 /* Drops every key that is currently held. The release is published to
  * the input layer as well as queued for the poll, so a core's keyboard
  * callback, the menu's flush-and-wait-for-release and anything else
@@ -146,11 +137,10 @@ void apple_input_keyboard_reset(void)
 
    for (i = 1; i < MAX_KEYS; i++)
    {
-      if (!apple_key_state[i])
+      if (!COCOA_KEY_LIVE(apple_keys, i))
          continue;
-      /* Queued behind any pending change, so the reads see the
-       * release at the next poll like any other. */
-      apple_key_write(i, false);
+      /* The reads see the release at the next poll like any other. */
+      COCOA_KEY_WRITE(apple_keys, i, false);
       input_keyboard_event(false,
             input_keymaps_translate_keysym_to_rk(i),
             0, 0, RETRO_DEVICE_KEYBOARD);
@@ -173,7 +163,7 @@ void apple_direct_input_keyboard_event(bool down,
     if (!apple_key)
        return;
 
-    apple_key_write(apple_key, down);
+    COCOA_KEY_WRITE(apple_keys, apple_key, down);
     input_keyboard_event(down,
           code,
           character, (enum retro_mod)mod, device);
@@ -222,10 +212,10 @@ static bool apple_input_handle_small_keyboard(unsigned* code, bool down)
       translated_code = mapping[*code];
 
    /* Allow old keys to be released. */
-   if (!down && apple_key_state[*code])
+   if (!down && COCOA_KEY_LIVE(apple_keys, *code))
       return false;
 
-   if ((!down && apple_key_state[translated_code]) ||
+   if ((!down && COCOA_KEY_LIVE(apple_keys, translated_code)) ||
          small_keyboard_active)
    {
       *code = translated_code;
@@ -408,13 +398,13 @@ void apple_input_keyboard_event(bool down,
 
    /* Update state for both original and translated keys if different */
    if (original_code > 0 && original_code < MAX_KEYS)
-      apple_key_write(original_code, down);
+      COCOA_KEY_WRITE(apple_keys, original_code, down);
 
    if (code == 0 || code >= MAX_KEYS)
       return;
 
    if (code != original_code)
-      apple_key_write(code, down);
+      COCOA_KEY_WRITE(apple_keys, code, down);
 
    input_keyboard_event(down,
          input_keymaps_translate_keysym_to_rk(code),
@@ -440,7 +430,7 @@ void apple_input_keyboard_event(bool down,
    if (code == 0 || code >= MAX_KEYS)
       return;
 
-   apple_key_write(code, down);
+   COCOA_KEY_WRITE(apple_keys, code, down);
 
    input_keyboard_event(down,
          input_keymaps_translate_keysym_to_rk(code),
@@ -482,6 +472,7 @@ static void *cocoa_input_init(const char *joypad_driver)
 static void cocoa_input_poll(void *data)
 {
    uint32_t i;
+   struct video_viewport vp;
    cocoa_input_data_t *apple    = (cocoa_input_data_t*)data;
 #if !TARGET_OS_IPHONE
    float   backing_scale_factor = cocoa_screen_get_backing_scale_factor();
@@ -492,7 +483,7 @@ static void cocoa_input_poll(void *data)
    if (!apple)
       return;
 
-   cocoa_key_queue_apply(&apple_key_queue, apple_key_polled);
+   COCOA_KEY_POLL(apple_keys);
 
    {
       uint32_t pos        = apple->window_pos;
@@ -503,23 +494,21 @@ static void cocoa_input_poll(void *data)
       apple->mouse_last   = pos;
    }
 
+   /* The poll's viewport, taken once for every touch. Each position is
+    * written whole by the translation, and left as it was without a
+    * viewport. */
+   if (!input_driver_poll_viewport(&vp))
+      return;
+
    for (i = 0; i < apple->touch_count || i == 0; i++)
    {
-      struct video_viewport vp;
       cocoa_touch_data_t *touch = &apple->touches[i];
       int screen_x              = COCOA_POS_X(touch->screen_pos) * backing_scale_factor;
       int screen_y              = COCOA_POS_Y(touch->screen_pos) * backing_scale_factor;
-      vp.pos                    = 0;
-      vp.dims                   = 0;
-      vp.full_dims              = 0;
-      /* Each position is written whole by the translation, and left as
-       * it was if that fails */
-      input_driver_translate_coord_viewport_confined_wrap(
-            &vp, screen_x, screen_y,
-            &touch->confined_pos, &touch->full_pos);
-      input_driver_translate_coord_viewport_wrap(
-            &vp, screen_x, screen_y,
-            &touch->fixed_pos, &touch->full_pos);
+      video_driver_translate_coord_viewport(&vp, screen_x, screen_y,
+            &touch->confined_pos, &touch->full_pos, false);
+      video_driver_translate_coord_viewport(&vp, screen_x, screen_y,
+            &touch->fixed_pos, &touch->full_pos, true);
    }
 }
 
@@ -588,7 +577,7 @@ static void cocoa_keys_down(void *data, unsigned port,
    (void)port;
    (void)bind;
    for (i = 0; i < count; i++)
-      if (apple_key_polled[rarch_keysym_lut[keys[i]]])
+      if (COCOA_KEY_POLLED(apple_keys, rarch_keysym_lut[keys[i]]))
          down[i >> 5] |= (1u << (i & 31));
 }
 
@@ -610,7 +599,7 @@ static int16_t cocoa_input_state(
        * they are bound to keys or mouse buttons, are the frontend's to
        * answer: it asks cocoa_keys_down() for the keys once a poll. */
       case RETRO_DEVICE_KEYBOARD:
-         return (id && id < RETROK_LAST) && apple_key_polled[rarch_keysym_lut[(enum retro_key)id]];
+         return (id && id < RETROK_LAST) && COCOA_KEY_POLLED(apple_keys, rarch_keysym_lut[(enum retro_key)id]);
       case RETRO_DEVICE_MOUSE:
       case RARCH_DEVICE_MOUSE_SCREEN:
          switch (id)
@@ -721,9 +710,7 @@ static void cocoa_input_free(void *data)
    }
 #endif
 
-   memset(apple_key_state, 0, sizeof(apple_key_state));
-   memset(apple_key_polled, 0, sizeof(apple_key_polled));
-   cocoa_key_queue_clear(&apple_key_queue);
+   COCOA_KEY_CLEAR(apple_keys);
 
    free(apple);
 }

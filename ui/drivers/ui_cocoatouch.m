@@ -345,7 +345,7 @@ enum
     if (!event._hidEvent)
        return [super handleKeyUIEvent:event];
 
-    /* apple_input_keyboard_event() indexes apple_key_state with the
+    /* apple_input_keyboard_event() indexes its key state with the
      * keycode and ignores anything outside it. */
     code = event._keyCode;
     if (code <= 0 || code >= MAX_KEYS)
@@ -549,7 +549,7 @@ enum
    /* UIKit delivers pressesCancelled instead of pressesEnded when the
     * system interrupts a press (incoming call, app switcher, keyboard
     * shortcut HUD, ...). Without treating it as a release the key stays
-    * latched in apple_key_state until it is pressed again. */
+    * latched in the input driver's key state until it is pressed again. */
    if (ios_keyboard_active())
       return [super pressesCancelled:presses withEvent:event];
 
