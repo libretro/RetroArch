@@ -76,6 +76,14 @@ void core_session_options_sync(void);
 /* From core_run once every console is up: each console runs once, in
  * console order. */
 void core_session_run(void);
+
+/* A console 1+ has a buffer status callback. */
+bool core_session_buffer_status_wanted(void);
+
+/* The iteration's buffer status, which consoles 1+ are given as console
+ * 0 is: every console sees the session's one buffer. */
+void core_session_buffer_status(bool active, unsigned occupancy,
+      bool underrun_likely);
 #endif
 
 RETRO_END_DECLS

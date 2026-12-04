@@ -34824,6 +34824,10 @@ MSG_HASH(
    "Session closed: the consoles have more than 8 screens."
    )
 MSG_HASH(
+   MSG_SESSION_SOUND,
+   "Console %u's sound is left out: it is not 16-bit stereo at console 1's rate."
+   )
+MSG_HASH(
    MSG_SCANNING_OF_FILE_FINISHED,
    "Scanning of file finished."
    )

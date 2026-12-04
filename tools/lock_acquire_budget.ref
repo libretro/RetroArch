@@ -49,7 +49,7 @@ ffmpeg_push_video                0
 ffmpeg_push_audio                0
 ffmpeg_thread                    0
 video_driver_frame_present       0
-audio_driver_sample_batch_inst   0
+audio_driver_batch_submit        0
 runloop_iterate                  0
 # The emulated mailbox's acquire thread: atomic words and eventcounts.
 vulkan_emulated_mailbox_loop     0

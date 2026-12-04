@@ -121,6 +121,9 @@ typedef struct audio_binaural
  * over, which at 48kHz is about 21ms and 3ms respectively. */
 #define AUDIO_PAUSE_HIST_FRAMES         2048
 
+/* A session's consoles, RUNLOOP_CONSOLES */
+#define AUDIO_SESSION_CONSOLES 8
+
 RETRO_BEGIN_DECLS
 
 /* The DSP filter and the record tap are published with pointer atomics
@@ -1312,8 +1315,14 @@ typedef struct
    struct audio_pipeline_stretch *pipe_transport_suspended;
 #endif
    struct audio_inline_transport *inline_transport;
-   /* From audio_driver_session_begin(); 0 outside a session */
+   /* From audio_driver_session_begin(); 0 outside a session. The mix
+    * is s16 stereo; each console adds at its own cursor. */
+   int16_t *session_mix;
+   size_t session_mix_frames;
+   size_t session_cursor[AUDIO_SESSION_CONSOLES];
    unsigned session_consoles;
+   /* bit k: console k is not heard */
+   unsigned session_left_out;
    /* Frozen at audio reinitialization; SRC owns speed in filter-only mode. */
    bool transport_lpf_only;
 } audio_driver_state_t;
@@ -1521,9 +1530,12 @@ void audio_driver_publish_runloop(void);
  **/
 void audio_driver_frame_end(void);
 
-/* While a session of @consoles runs, consoles 1+ go to its sound. */
+/* While a session of @consoles runs, every console adds to one mix,
+ * which audio_driver_frame_end() submits once. */
 void audio_driver_session_begin(unsigned consoles);
 void audio_driver_session_end(void);
+/* @console's sound is not s16 stereo at console 0's rate */
+void audio_driver_session_leave_out(unsigned console);
 
 /**
  * audio_driver_callback:

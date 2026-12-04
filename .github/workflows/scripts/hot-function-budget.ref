@@ -6,4 +6,4 @@
 runloop_iterate             8026  120
 video_driver_frame_present  8191  3992
 video_thread_frame          4825  200
-audio_driver_sample_batch_inst 623  24
+audio_driver_batch_submit   623  24

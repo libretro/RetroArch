@@ -10863,7 +10863,12 @@ int runloop_iterate(void)
 
    /* Update audio buffer occupancy if buffer status
     * callback is in use by the core */
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (     runloop_st->audio_buffer_status.callback
+         || core_session_buffer_status_wanted())
+#else
    if (runloop_st->audio_buffer_status.callback)
+#endif
    {
       bool audio_buf_active        = false;
       unsigned audio_buf_occupancy = 0;
@@ -10897,8 +10902,15 @@ int runloop_iterate(void)
       }
 
       if (!core_paused)
-         runloop_st->audio_buffer_status.callback(
-               audio_buf_active, audio_buf_occupancy, audio_buf_underrun);
+      {
+         if (runloop_st->audio_buffer_status.callback)
+            runloop_st->audio_buffer_status.callback(
+                  audio_buf_active, audio_buf_occupancy, audio_buf_underrun);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         core_session_buffer_status(audio_buf_active, audio_buf_occupancy,
+               audio_buf_underrun);
+#endif
+      }
    }
 
    /* A driver's request to be reinitialised - a device change or an

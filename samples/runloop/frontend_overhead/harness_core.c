@@ -43,6 +43,7 @@ static int session_mode;
 uint16_t harness_frame[SESSION_W * SESSION_H];
 unsigned harness_frame_time_calls;
 retro_usec_t harness_frame_time_last;
+unsigned harness_buffer_status_calls;
 /* HARNESS_CORE_SESSION: the path retro_load_game was given, and what
  * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
 char harness_game_path[256];
@@ -136,6 +137,7 @@ static void RETRO_CALLCONV entry_audio_buffer_status(bool active,
    (void)active;
    (void)occupancy;
    (void)underrun_likely;
+   harness_buffer_status_calls++;
    log_entry(HARNESS_ENTRY_audio_buffer_status);
 }
 
@@ -849,10 +851,13 @@ void retro_run(void)
          harness_poll_fn();
    }
 #ifndef _WIN32
-   /* the thread's frame and batch are this run's */
+   /* the thread's frame is this run's; its batch follows the run's
+    * samples */
    if (session_mode && harness_thread_calls)
    {
       pthread_t thread;
+      audio_cb(audio, SESSION_AUDIO_FRAMES);
+      sample_cb(0, 0);
       if (!pthread_create(&thread, NULL, harness_thread_call, NULL))
          pthread_join(thread, NULL);
       in_run = 0;
