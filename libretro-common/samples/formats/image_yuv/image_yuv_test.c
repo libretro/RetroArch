@@ -547,6 +547,65 @@ static void test_yuyv_nv12(unsigned w, unsigned h)
    free(src); free(dst);
 }
 
+/* Picked columns of one row: each pixel the frame conversion gives at
+ * the column picked, forwards and reversed, planar and interleaved,
+ * for fewer, as many and more pixels than the row has. */
+static void test_row_sample(unsigned w, unsigned flags)
+{
+   static const unsigned counts[] = { 1, 3, 7, 8, 9, 16, 17, 33, 160 };
+   unsigned cw = (w + 1) / 2;
+   uint8_t  *yp   = (uint8_t*)malloc(w);
+   uint8_t  *up   = (uint8_t*)malloc(cw);
+   uint8_t  *vp   = (uint8_t*)malloc(cw);
+   uint8_t  *uv   = (uint8_t*)malloc((size_t)cw * 2);
+   uint32_t *row  = (uint32_t*)malloc((size_t)w * 4);
+   uint32_t *out  = (uint32_t*)malloc(((w > 160 ? w : 160) + 1) * 4);
+   unsigned i, c, step, reverse, rgba;
+   char what[128];
+
+   for (i = 0; i < w; i++)
+      yp[i] = (uint8_t)rnd();
+   for (i = 0; i < cw; i++)
+   {
+      up[i] = (uint8_t)rnd();
+      vp[i] = (uint8_t)rnd();
+      uv[2 * i]     = up[i];
+      uv[2 * i + 1] = vp[i];
+   }
+   for (rgba = 0; rgba < 2; rgba++)
+   {
+      unsigned f = flags | (rgba ? IMAGE_YUV_FLAG_RGBA : 0);
+      image_yuv_420_to_rgb32(row, w, yp, w, up, cw, vp, cw, 1, w, 1, f);
+      for (step = 1; step <= 2; step++)
+         for (reverse = 0; reverse < 2; reverse++)
+            for (c = 0; c <= sizeof(counts) / sizeof(counts[0]); c++)
+            {
+               /* the last count is the row's own width */
+               unsigned n = c < sizeof(counts) / sizeof(counts[0])
+                  ? counts[c] : w;
+               int same   = 1;
+               memset(out, 0x5a, (size_t)(n + 1) * 4);
+               if (step == 1)
+                  image_yuv_420_row_sample_rgb32(out, n, yp, up, vp, 1,
+                        w, reverse, f);
+               else
+                  image_yuv_420_row_sample_rgb32(out, n, yp, uv, uv + 1, 2,
+                        w, reverse, f);
+               for (i = 0; i < n && same; i++)
+               {
+                  unsigned x = (unsigned)(((unsigned long)i * w) / n);
+                  if (out[i] != row[reverse ? w - 1 - x : x])
+                     same = 0;
+               }
+               sprintf(what, "row %u flags %u%s: %u picked%s, chroma step %u",
+                     w, flags, rgba ? " RGBA" : "", n,
+                     reverse ? " reversed" : "", step);
+               CHECK(same && out[n] == 0x5a5a5a5au, what);
+            }
+   }
+   free(yp); free(up); free(vp); free(uv); free(row); free(out);
+}
+
 int main(int argc, char **argv)
 {
    static const unsigned sizes[][2] = { { 1, 1 }, { 2, 2 }, { 7, 5 }, { 64, 48 }, { 321, 241 } };
@@ -578,6 +637,15 @@ int main(int argc, char **argv)
       for (s = 0; s < sizeof(widths) / sizeof(widths[0]); s++)
          for (flags = 0; flags < 8; flags += 2)
             test_words(widths[s], (s & 1) ? 3 : 4,
+                  ((flags & 2) ? IMAGE_YUV_FLAG_FULL_RANGE : 0)
+                  | ((flags & 4) ? IMAGE_YUV_FLAG_BT709 : 0));
+   }
+
+   {
+      static const unsigned widths[] = { 1, 2, 7, 16, 17, 65, 640, 1281 };
+      for (s = 0; s < sizeof(widths) / sizeof(widths[0]); s++)
+         for (flags = 0; flags < 8; flags += 2)
+            test_row_sample(widths[s],
                   ((flags & 2) ? IMAGE_YUV_FLAG_FULL_RANGE : 0)
                   | ((flags & 4) ? IMAGE_YUV_FLAG_BT709 : 0));
    }

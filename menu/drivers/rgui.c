@@ -320,7 +320,7 @@ typedef struct
    gfx_media_cpu_t *media_player;
    gfx_thumbnail_t media_gpu;
    /* Settings > Camera > Preview: each frame point-sampled into a
-    * mini thumbnail, a source row at a time. */
+    * mini thumbnail, the pixels picked from a source row at a time. */
    uint32_t *camera_row;
    rgui_media_gpu_view_t media_gpu_views[3];
    retro_atomic_int_t media_gpu_states[3];
@@ -6596,14 +6596,6 @@ static unsigned rgui_camera_fit(const rgui_t *rgui, unsigned w, unsigned h)
    return VIDEO_SCALE_PACK(MAX(tw, 1), MAX(th, 1));
 }
 
-/* Source row @sy into camera_row, with the chroma row it shares */
-#define RGUI_CAMERA_ROW(sy) \
-   image_yuv_420_to_rgb32(rgui->camera_row, f->width, \
-         f->planes[0] + (sy) * f->strides[0], (unsigned)f->strides[0], \
-         f->planes[1] + ((sy) >> 1) * f->strides[1], (unsigned)f->strides[1], \
-         f->planes[2] + ((sy) >> 1) * f->strides[2], (unsigned)f->strides[2], \
-         (unsigned)f->chroma_step, f->width, 1, flags)
-
 static void rgui_camera_planar(void *user,
       const struct retro_camera_planar_frame *f)
 {
@@ -6612,68 +6604,53 @@ static void rgui_camera_planar(void *user,
    unsigned flags    = 0;
    /* Quarter turns clockwise that stand the frame upright */
    unsigned turns    = (f->rotation % 90) ? 0 : (f->rotation / 90) & 3;
-   unsigned dims, tw, th, x, y;
+   /* The upright picture's axes */
+   unsigned uw       = (turns & 1) ? f->height : f->width;
+   unsigned uh       = (turns & 1) ? f->width  : f->height;
+   unsigned dims, tw, th, n, m, i, j;
    if (!t->data || !f->width || !f->height)
       return;
-   if (rgui->camera_row_len < f->width)
-   {
-      uint32_t *row = (uint32_t*)realloc(rgui->camera_row,
-            f->width * sizeof(uint32_t));
-      if (!row)
-         return;
-      rgui->camera_row     = row;
-      rgui->camera_row_len = f->width;
-   }
    if (f->flags & RETRO_CAMERA_PLANAR_FULL_RANGE)
       flags |= IMAGE_YUV_FLAG_FULL_RANGE;
    if (f->flags & RETRO_CAMERA_PLANAR_BT709)
       flags |= IMAGE_YUV_FLAG_BT709;
-   if (!turns)
+   dims = rgui_camera_fit(rgui, uw, uh);
+   tw   = VIDEO_SCALE_W(dims);
+   th   = VIDEO_SCALE_H(dims);
+   /* Each source row read gives a thumbnail row, or a thumbnail column
+    * when turned a quarter: @n rows read, @m pixels picked from each */
+   n    = (turns & 1) ? tw : th;
+   m    = (turns & 1) ? th : tw;
+   if (rgui->camera_row_len < m)
    {
-      dims = rgui_camera_fit(rgui, f->width, f->height);
-      tw   = VIDEO_SCALE_W(dims);
-      th   = VIDEO_SCALE_H(dims);
-      for (y = 0; y < th; y++)
-      {
-         unsigned sy = (unsigned)(((uint64_t)y * f->height) / th);
-         uint16_t *dst = t->data + (size_t)y * tw;
-         /* One source row, with the chroma row it shares */
-         RGUI_CAMERA_ROW(sy);
-         for (x = 0; x < tw; x++)
-            dst[x] = argb32_to_pixel_platform_format(
-                  rgui->camera_row[((uint64_t)x * f->width) / tw]);
-      }
+      uint32_t *row = (uint32_t*)realloc(rgui->camera_row,
+            m * sizeof(uint32_t));
+      if (!row)
+         return;
+      rgui->camera_row     = row;
+      rgui->camera_row_len = m;
    }
-   else
+   for (i = 0; i < n; i++)
    {
-      /* Sampled turned, (ux, uy) the upright picture's: a quarter turn
-       * reads a source row into a thumbnail column */
-      unsigned uw = (turns & 1) ? f->height : f->width;
-      unsigned uh = (turns & 1) ? f->width  : f->height;
-      unsigned n, m, i, j;
-      dims = rgui_camera_fit(rgui, uw, uh);
-      tw   = VIDEO_SCALE_W(dims);
-      th   = VIDEO_SCALE_H(dims);
-      n    = (turns & 1) ? tw : th;
-      m    = (turns & 1) ? th : tw;
-      for (i = 0; i < n; i++)
-      {
-         /* 1: sy = h-1-ux; 2: sy = h-1-uy; 3: sy = ux */
-         unsigned u  = (turns & 1)
-            ? (unsigned)(((uint64_t)i * uw) / tw)
-            : (unsigned)(((uint64_t)i * uh) / th);
-         unsigned sy = (turns == 3) ? u : f->height - 1 - u;
-         RGUI_CAMERA_ROW(sy);
+      /* The upright coordinate the row read stands for; turns 1 and 2
+       * read the source bottom up, turns 2 and 3 each row right to
+       * left */
+      unsigned u  = (unsigned)(((uint64_t)i * ((turns & 1) ? uw : uh)) / n);
+      unsigned sy = (turns == 1 || turns == 2) ? f->height - 1 - u : u;
+      image_yuv_420_row_sample_rgb32(rgui->camera_row, m,
+            f->planes[0] + sy * f->strides[0],
+            f->planes[1] + (sy >> 1) * f->strides[1],
+            f->planes[2] + (sy >> 1) * f->strides[2],
+            (unsigned)f->chroma_step, f->width, turns >= 2, flags);
+      if (turns & 1)
          for (j = 0; j < m; j++)
-         {
-            /* 1: sx = uy; 2: sx = w-1-ux; 3: sx = w-1-uy */
-            unsigned v  = (turns & 1)
-               ? (unsigned)(((uint64_t)j * uh) / th)
-               : (unsigned)(((uint64_t)j * uw) / tw);
-            unsigned sx = (turns == 1) ? v : f->width - 1 - v;
-            t->data[(turns & 1) ? (size_t)j * tw + i : (size_t)i * tw + j] =
-               argb32_to_pixel_platform_format(rgui->camera_row[sx]);
-         }
+            t->data[(size_t)j * tw + i] =
+               argb32_to_pixel_platform_format(rgui->camera_row[j]);
+      else
+      {
+         uint16_t *dst = t->data + (size_t)i * tw;
+         for (j = 0; j < m; j++)
+            dst[j] = argb32_to_pixel_platform_format(rgui->camera_row[j]);
       }
    }
    t->dims      = dims;

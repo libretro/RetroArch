@@ -270,6 +270,188 @@ static unsigned image_yuv_row_simd(uint32_t *d, const uint8_t *yp,
 }
 #endif
 
+/* The columns image_yuv_420_row_sample_rgb32 reads: sample i is
+ * column (i * w) / n, stepped as a quotient and remainder so nothing is
+ * divided per sample, mirrored to w - 1 - that when @reverse. */
+typedef struct
+{
+   unsigned q, r;     /* column and remainder of the next sample */
+   unsigned dq, dr;   /* w / n and w % n */
+   unsigned n, last;  /* the count, and w - 1 */
+   unsigned reverse;
+} image_yuv_cols_t;
+
+#define IMAGE_YUV_COL_NEXT(k, x) do { \
+   (x)     = (k)->reverse ? (k)->last - (k)->q : (k)->q; \
+   (k)->q += (k)->dq; \
+   (k)->r += (k)->dr; \
+   if ((k)->r >= (k)->n) { (k)->r -= (k)->n; (k)->q++; } \
+} while (0)
+
+/* Eight samples at a time, each with its own chroma, gathered into the
+ * lanes image_yuv_row_simd computes in, in its fixed point. Returns how
+ * many were done, a multiple of eight. */
+#if defined(IMAGE_YUV_SSE2)
+static unsigned image_yuv_sample_simd(uint32_t *d, unsigned n,
+      const uint8_t *yp, const uint8_t *cb, const uint8_t *cr,
+      unsigned step, image_yuv_cols_t *k,
+      const image_yuv_coef_t *c, unsigned rgba)
+{
+   const __m128i zero  = _mm_setzero_si128();
+   const __m128i c128  = _mm_set1_epi16(128);
+   const __m128i alpha = _mm_set1_epi8(-1);
+   const __m128i ym    = _mm_set1_epi16((short)c->ym);
+   const __m128i yb    = _mm_set1_epi32(c->yb);
+   const __m128i kr    = _mm_set_epi16((short)c->rv, 0, (short)c->rv, 0,
+         (short)c->rv, 0, (short)c->rv, 0);
+   const __m128i kg    = _mm_set_epi16((short)c->gv, (short)c->gu,
+         (short)c->gv, (short)c->gu, (short)c->gv, (short)c->gu,
+         (short)c->gv, (short)c->gu);
+   const __m128i kb    = _mm_set_epi16(0, (short)(c->bu >> 1),
+         0, (short)(c->bu >> 1), 0, (short)(c->bu >> 1),
+         0, (short)(c->bu >> 1));
+   unsigned i          = 0;
+
+   for (; i + 8 <= n; i += 8)
+   {
+      __m128i yv = zero, u = zero, v = zero;
+      __m128i uvlo, uvhi, lo, hi, ylo, yhi, r, g, b, p, q;
+      unsigned x;
+#define IMAGE_YUV_GATHER(lane) \
+      IMAGE_YUV_COL_NEXT(k, x); \
+      yv = _mm_insert_epi16(yv, yp[x], lane); \
+      u  = _mm_insert_epi16(u, cb[(x >> 1) * step], lane); \
+      v  = _mm_insert_epi16(v, cr[(x >> 1) * step], lane)
+      IMAGE_YUV_GATHER(0); IMAGE_YUV_GATHER(1);
+      IMAGE_YUV_GATHER(2); IMAGE_YUV_GATHER(3);
+      IMAGE_YUV_GATHER(4); IMAGE_YUV_GATHER(5);
+      IMAGE_YUV_GATHER(6); IMAGE_YUV_GATHER(7);
+#undef IMAGE_YUV_GATHER
+      u    = _mm_sub_epi16(u, c128);
+      v    = _mm_sub_epi16(v, c128);
+      uvlo = _mm_unpacklo_epi16(u, v);
+      uvhi = _mm_unpackhi_epi16(u, v);
+      lo   = _mm_mullo_epi16(yv, ym);
+      hi   = _mm_mulhi_epi16(yv, ym);
+      ylo  = _mm_add_epi32(_mm_unpacklo_epi16(lo, hi), yb);
+      yhi  = _mm_add_epi32(_mm_unpackhi_epi16(lo, hi), yb);
+#define IMAGE_YUV_SSE2_CH(klo, khi) _mm_packus_epi16(_mm_packs_epi32( \
+         _mm_srai_epi32(_mm_add_epi32(ylo, klo), IMAGE_YUV_SHIFT), \
+         _mm_srai_epi32(_mm_add_epi32(yhi, khi), IMAGE_YUV_SHIFT)), zero)
+      r    = IMAGE_YUV_SSE2_CH(_mm_madd_epi16(uvlo, kr),
+            _mm_madd_epi16(uvhi, kr));
+      g    = IMAGE_YUV_SSE2_CH(_mm_madd_epi16(uvlo, kg),
+            _mm_madd_epi16(uvhi, kg));
+      b    = IMAGE_YUV_SSE2_CH(_mm_slli_epi32(_mm_madd_epi16(uvlo, kb), 1),
+            _mm_slli_epi32(_mm_madd_epi16(uvhi, kb), 1));
+#undef IMAGE_YUV_SSE2_CH
+      p    = _mm_unpacklo_epi8(rgba ? r : b, g);
+      q    = _mm_unpacklo_epi8(rgba ? b : r, alpha);
+      _mm_storeu_si128((__m128i*)(d + i),     _mm_unpacklo_epi16(p, q));
+      _mm_storeu_si128((__m128i*)(d + i + 4), _mm_unpackhi_epi16(p, q));
+   }
+   return i;
+}
+#elif defined(IMAGE_YUV_NEON)
+static unsigned image_yuv_sample_simd(uint32_t *d, unsigned n,
+      const uint8_t *yp, const uint8_t *cb, const uint8_t *cr,
+      unsigned step, image_yuv_cols_t *k,
+      const image_yuv_coef_t *c, unsigned rgba)
+{
+   const int32x4_t yb  = vdupq_n_s32(c->yb);
+   const int16x8_t mid = vdupq_n_s16(128);
+   unsigned i          = 0;
+
+   for (; i + 8 <= n; i += 8)
+   {
+      int16x8_t yv = vdupq_n_s16(0), u = vdupq_n_s16(0), v = vdupq_n_s16(0);
+      int32x4_t ylo, yhi;
+      uint8x8x4_t px;
+      unsigned x;
+#define IMAGE_YUV_GATHER(lane) \
+      IMAGE_YUV_COL_NEXT(k, x); \
+      yv = vsetq_lane_s16((int16_t)yp[x], yv, lane); \
+      u  = vsetq_lane_s16((int16_t)cb[(x >> 1) * step], u, lane); \
+      v  = vsetq_lane_s16((int16_t)cr[(x >> 1) * step], v, lane)
+      IMAGE_YUV_GATHER(0); IMAGE_YUV_GATHER(1);
+      IMAGE_YUV_GATHER(2); IMAGE_YUV_GATHER(3);
+      IMAGE_YUV_GATHER(4); IMAGE_YUV_GATHER(5);
+      IMAGE_YUV_GATHER(6); IMAGE_YUV_GATHER(7);
+#undef IMAGE_YUV_GATHER
+      u   = vsubq_s16(u, mid);
+      v   = vsubq_s16(v, mid);
+      ylo = vaddq_s32(vmull_n_s16(vget_low_s16(yv), (int16_t)c->ym), yb);
+      yhi = vaddq_s32(vmull_n_s16(vget_high_s16(yv), (int16_t)c->ym), yb);
+#define IMAGE_YUV_NEON_CH(tlo, thi) vqmovun_s16(vcombine_s16( \
+         vqmovn_s32(vshrq_n_s32(vaddq_s32(ylo, tlo), IMAGE_YUV_SHIFT)), \
+         vqmovn_s32(vshrq_n_s32(vaddq_s32(yhi, thi), IMAGE_YUV_SHIFT))))
+      {
+         uint8x8_t r = IMAGE_YUV_NEON_CH(
+               vmull_n_s16(vget_low_s16(v),  (int16_t)c->rv),
+               vmull_n_s16(vget_high_s16(v), (int16_t)c->rv));
+         uint8x8_t g = IMAGE_YUV_NEON_CH(
+               vmlal_n_s16(vmull_n_s16(vget_low_s16(u), (int16_t)c->gu),
+                  vget_low_s16(v), (int16_t)c->gv),
+               vmlal_n_s16(vmull_n_s16(vget_high_s16(u), (int16_t)c->gu),
+                  vget_high_s16(v), (int16_t)c->gv));
+         uint8x8_t b = IMAGE_YUV_NEON_CH(
+               vmulq_n_s32(vmovl_s16(vget_low_s16(u)),  c->bu),
+               vmulq_n_s32(vmovl_s16(vget_high_s16(u)), c->bu));
+#undef IMAGE_YUV_NEON_CH
+         px.val[0] = rgba ? r : b;
+         px.val[1] = g;
+         px.val[2] = rgba ? b : r;
+         px.val[3] = vdup_n_u8(0xFF);
+      }
+      vst4_u8((uint8_t*)(d + i), px);
+   }
+   return i;
+}
+#endif
+
+void image_yuv_420_row_sample_rgb32(uint32_t *dst, unsigned n,
+      const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
+      unsigned chroma_step, unsigned w, unsigned reverse, unsigned flags)
+{
+   const image_yuv_coef_t *c =
+      &image_yuv_coefs[((flags & IMAGE_YUV_FLAG_BT709) ? 2 : 0)
+                     | ((flags & IMAGE_YUV_FLAG_FULL_RANGE) ? 1 : 0)];
+   unsigned rgba = flags & IMAGE_YUV_FLAG_RGBA;
+   image_yuv_cols_t k;
+   unsigned i    = 0;
+
+   if (!n || !w)
+      return;
+   /* Every column in order: the row's own conversion */
+   if (n == w && !reverse)
+   {
+#if defined(IMAGE_YUV_SSE2) || defined(IMAGE_YUV_NEON)
+      if (chroma_step <= 2)
+         i = image_yuv_row_simd(dst, y, cb, cr, chroma_step, w, c, rgba);
+#endif
+      image_yuv_row(dst, y, cb, chroma_step, cr, chroma_step, i, w, c, rgba);
+      return;
+   }
+   k.q       = 0;
+   k.r       = 0;
+   k.dq      = w / n;
+   k.dr      = w % n;
+   k.n       = n;
+   k.last    = w - 1;
+   k.reverse = reverse;
+#if defined(IMAGE_YUV_SSE2) || defined(IMAGE_YUV_NEON)
+   i = image_yuv_sample_simd(dst, n, y, cb, cr, chroma_step, &k, c, rgba);
+#endif
+   for (; i < n; i++)
+   {
+      unsigned x;
+      IMAGE_YUV_COL_NEXT(&k, x);
+      image_yuv_pair(dst + i, 1, y + x,
+            (int)cb[(x >> 1) * chroma_step] - 128,
+            (int)cr[(x >> 1) * chroma_step] - 128, c, rgba);
+   }
+}
+
 /* The frame, two rows at a time sharing their chroma row. */
 static void image_yuv_frame(uint32_t *dst, unsigned dst_stride,
       const uint8_t *y, unsigned y_stride,

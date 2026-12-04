@@ -56,6 +56,15 @@ void image_yuv_420_to_rgb32(uint32_t *dst, unsigned dst_stride,
       const uint8_t *cr, unsigned cr_stride,
       unsigned chroma_step, unsigned w, unsigned h, unsigned flags);
 
+/* @n pixels picked from one row @w wide, nearest: pixel i of @dst is
+ * column (i * w) / n of the row, or w - 1 less that column when
+ * @reverse, converted as image_yuv_420_to_rgb32 converts it. @y is the
+ * row's luma, @cb and @cr the chroma row it shares, @chroma_step as
+ * there. Only the columns picked are read. */
+void image_yuv_420_row_sample_rgb32(uint32_t *dst, unsigned n,
+      const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
+      unsigned chroma_step, unsigned w, unsigned reverse, unsigned flags);
+
 /* Y plane and one interleaved chroma plane (NV12; NV21 with FLAG_VU). */
 void image_yuv_nv12_to_rgb32(uint32_t *dst, unsigned dst_stride,
       const uint8_t *y, unsigned y_stride,
