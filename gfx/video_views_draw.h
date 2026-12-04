@@ -88,10 +88,12 @@
  *                                   @tpl, NULL if it can't be made; the
  *                                   own_template calls below. A template
  *                                   is freed with VV_OWN_FREE.
- *   VV_OWN_HELD(drv, tally)         with VV_OWN_CLONE: the generations of
- *                                   chains retired but not yet let go,
- *                                   held in @tally with own_hold.
- *                                   Undefined: none
+ *   VV_OWN_HELD(drv, tally)         with VV_OWN_CLONE: the generations
+ *                                   the driver holds besides its chains
+ *                                   (chains retired but not yet let go,
+ *                                   files it may still build from), held
+ *                                   in @tally with own_hold. Undefined:
+ *                                   none
  *   VV_IMAGE_CREATE(drv, screen, xr)
  *                                   image screen @screen's chain from
  *                                   the main preset, the headset's with

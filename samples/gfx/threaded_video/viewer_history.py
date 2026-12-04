@@ -597,11 +597,15 @@ typedef struct { unsigned format,width,height,usage; } Descriptor;
 #define MTLTextureUsageShaderRead 1
 #define MTLTextureUsageShaderWrite 2
 typedef struct { gpu *view;float4 size_data; } texture_t;
+typedef struct { unsigned passes,history_size; } preset;
+typedef struct { int history_size; } slang_lent_t;
 typedef struct {
    bool media;
    gfx_media_history_ring_t *history_ring;
    struct { bool valid; texture_t texture[4];float4 output_size; } frame;
    struct { float viewer_colour_rows[12]; } pass[1];
+   const preset *shader;
+   slang_lent_t *lent;
 } engine_t;
 typedef struct {
    engine_t engine;
@@ -615,7 +619,6 @@ typedef struct {
    unsigned rt_frame_dims,rt_vp_dims;
 } metal_view_chain_t;
 typedef struct { bool hdrEnabled;float menuNits;Command *blitCommandBuffer; } Context;
-typedef struct { unsigned passes,history_size; } preset;
 typedef struct {
    engine_t engine;
    preset *shader;
@@ -721,7 +724,7 @@ static void test_borrowed_pool(void)
    memset(&self,0,sizeof(self));memset(&c,0,sizeof(c));
    memset(&t,0,sizeof(t));memset(&other,0,sizeof(other));
    memset(&image,0,sizeof(image));
-   self.shader=&p;self.context=&ctx;self.pendingMem=-1;
+   self.shader=&p;c.engine.shader=&p;self.context=&ctx;self.pendingMem=-1;
    gfx_media_history_ring_init(&c.history_ring,storage,3);
    t.texture=new_texture(2,2,MTLPixelFormatRGBA16Float);
    t.texture->value=100;t._mediaHistory.managed=true;t._mediaBorrowable=true;
@@ -805,7 +808,7 @@ int main(void)
    unsigned i,before,storage[6];
    assert(pixels);
    memset(&self,0,sizeof(self));memset(&c,0,sizeof(c));memset(&t,0,sizeof(t));
-   self.shader=&p;self.context=&ctx;self.pendingMem=-1;
+   self.shader=&p;c.engine.shader=&p;self.context=&ctx;self.pendingMem=-1;
    gfx_media_history_ring_init(&c.history_ring,storage,3);
    c.engine.history_ring=&c.history_ring;
    t.texture=new_texture(320,240,1);t.texture->value=19;t._mediaHistory.managed=true;
@@ -887,7 +890,7 @@ int main(void)
    return 0;
 }
 '''
-metal_fixture = metal_fixture.replace("\nMETAL_HELPERS\n", function(metal, "static const void *metal_history_data(") + function(metal, "static texture_t *metal_history_texture("))
+metal_fixture = metal_fixture.replace("\nMETAL_HELPERS\n", function(metal, "static const void *metal_history_data(") + function(metal, "static texture_t *metal_history_texture(") + function(metal, "static unsigned metal_engine_history("))
 metal_fixture = metal_fixture.replace("\nWRITABLE\n", writable)
 metal_fixture = metal_fixture.replace("\nPLANAR\n", planar).replace("\nUPDATE\n", update).replace("\nMETHOD\n", method)
 
