@@ -428,15 +428,21 @@ static bool VV_FN(image_own_of)(const video_views_map_t *map,
       && !(map->unshaded & bit);
 }
 
-/* Whether image screen @s's chain is the one for @slot, @gen and
- * @nearest */
+/* Whether image screen @s's chain is the one for @slot, @gen and, as
+ * pick_chains has it, @nearest unless the filter is set at the draw */
 static bool VV_FN(image_built)(const video_views_chains_t *set,
       unsigned s, unsigned slot, int gen, bool nearest)
 {
+#ifdef VV_STOCK_FILTER_AT_DRAW
+   (void)nearest;
+#endif
    return set->image[s]
       && set->image_slot[s] == slot
       && set->image_gen[s]  == gen
-      && ((set->image_nearest & (1u << s)) != 0) == nearest;
+#ifndef VV_STOCK_FILTER_AT_DRAW
+      && ((set->image_nearest & (1u << s)) != 0) == nearest
+#endif
+      ;
 }
 
 /* The views, or with @image the image screens, placed in @layout, blank
