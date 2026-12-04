@@ -118,6 +118,15 @@
 #define GL3_DEFAULT_SHADER_TYPE RARCH_SHADER_NONE
 #endif
 
+/* Holds under -Os too: its reason is stack, not speed */
+#if defined(__GNUC__) || defined(__clang__)
+#define GL3_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define GL3_NOINLINE __declspec(noinline)
+#else
+#define GL3_NOINLINE
+#endif
+
 struct gl3_streamed_texture
 {
    GLuint tex;
@@ -6113,7 +6122,7 @@ static void gl3_renderchain_start_render(
    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-static void gl3_renderchain_render(
+static GL3_NOINLINE void gl3_renderchain_render(
       gl3_t *gl,
       uint64_t frame_count,
       const struct video_tex_info *tex_info,
