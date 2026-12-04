@@ -601,10 +601,8 @@ typedef struct vk
       bool written_seen;
       /* Screens' own chains built and not yet taken, and the wants */
       video_views_own_t own;
-      /* Image screens: whose chain from the main preset failed, until
-       * it changes; drawn with the stock quad though their chain is
+      /* Image screens: drawn with the stock quad though their chain is
        * held; whose chain's final pass ran this frame */
-      unsigned image_failed;
       unsigned image_stock;
       unsigned image_drawn;
    } views;
@@ -8009,6 +8007,8 @@ static void vulkan_views_fill(vk_t *vk, const video_views_rect_t *cut,
       const math_matrix_4x4 *mvp, unsigned alpha);
 static bool vulkan_views_make(vk_t *vk, struct vk_image *img, unsigned dims);
 static bool vulkan_views_retire(vk_t *vk, struct vk_image *img);
+static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
+      bool xr);
 #ifdef HAVE_VIDEO_WINDOWS
 static void vulkan_windows_free(vk_t *vk);
 static void vulkan_windows_take(vk_t *vk);
@@ -8039,6 +8039,7 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 #define VV_TARGET_RETIRE(drv, t)        vulkan_views_retire(drv, t)
 #define VV_OWN_RETIRE(p, c, s, g)       vulkan_views_own_retire(p, c, s, g)
 #define VV_OWN_FREE(drv, c)             vulkan_filter_chain_free_retired(c)
+#define VV_IMAGE_CREATE(p, s, xr)       vulkan_views_image_create(p, s, xr)
 #ifdef HAVE_OPENXR
 #define VV_XR
 #endif
@@ -8124,9 +8125,8 @@ static unsigned vulkan_views_windows_images_wanted(const vk_t *vk,
 /* Before the headset's picks, as video_views_draw.h's xr_own_take */
 static void vulkan_xr_own_take(vk_t *vk, const video_views_map_t *map)
 {
-   vk->xr.own.count = vk->views.chains.count;
    vulkan_vv_xr_own_take(vk, &vk->views.own, &vk->xr.own, map,
-         vk->xr.placed, vk->xr.images_placed);
+         vk->views.chains.count, vk->xr.placed, vk->xr.images_placed);
 }
 
 /* The settle's part for the headset, as video_views_draw.h's
@@ -8434,7 +8434,7 @@ static void vulkan_views_set_preset(vk_t *vk, const char *path)
       }
 #endif
    }
-   vk->views.image_failed = 0;
+   vk->views.own.image_failed = 0;
    vulkan_views_build_chains(vk);
    for (i = 0; i < 2; i++)
    {
@@ -8502,11 +8502,12 @@ static vulkan_filter_chain_t *vulkan_media_planar_chain(vk_t *vk, unsigned i)
    return vk->media_planar_chain[i];
 }
 
-/* An image screen's chain from the main chain's parsed preset, which
+/* Image screen @s's chain from the main chain's parsed preset, which
  * it borrows until vulkan_views_set_preset() drops it: built in one
  * frame, its passes from the main load's caches, as the preset's view
  * chains are made, reading the picture whole */
-static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, bool xr)
+static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, unsigned s,
+      bool xr)
 {
    unsigned i;
    unsigned passes = 0;
@@ -8516,9 +8517,9 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, bool xr)
    enum glslang_filter_chain_filter filter = vk->video.smooth
       ? GLSLANG_FILTER_CHAIN_LINEAR : GLSLANG_FILTER_CHAIN_NEAREST;
    if (!*vk->views.preset || !vk->filter_chain)
-      return NULL;
+      goto error;
    if (!(preset = vulkan_filter_chain_get_preset(vk->filter_chain)))
-      return NULL;
+      goto error;
    vulkan_views_chain_info(vk, &info);
    vulkan_views_chain_target(vk, &info.swapchain, true);
 #ifdef HAVE_OPENXR
@@ -8527,7 +8528,7 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, bool xr)
 #endif
    if (!(fc = vulkan_filter_chain_create_deferred_lent(&info, preset, filter,
                &passes)))
-      return NULL;
+      goto error;
    for (i = 0; i < passes; i++)
       if (     !vulkan_filter_chain_prepare_pass(fc, i, filter)
             || !vulkan_filter_chain_build_pipeline(fc, i))
@@ -8538,41 +8539,16 @@ static vulkan_filter_chain_t *vulkan_views_image_create(vk_t *vk, bool xr)
    {
       /* never drawn: nothing to wait for */
       vulkan_filter_chain_free_retired(fc);
-      return NULL;
+      goto error;
    }
    if (!xr)
       vulkan_views_hdr_semantics(vk, fc);
    return fc;
-}
 
-/* After the frame's picks: the first Same as Game image screen of
- * @wanted in @set, the window's or with @xr the headset's, gets its
- * chain, one a frame; a file's chain it held goes first. False when
- * none was tried. */
-static bool vulkan_views_image_build(vk_t *vk, video_views_chains_t *set,
-      const video_views_map_t *map, unsigned wanted, bool xr)
-{
-   unsigned i;
-   wanted &= ~(map->own | vk->views.image_failed);
-   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
-   {
-      /* A window that kept its image wants what it wanted before */
-      if (!(wanted & (1u << i)) || (set->image[i] && !set->image_gen[i]))
-         continue;
-      if (set->image[i] && !vulkan_vv_image_retire(vk, set, i))
-         return true;
-      if (!(set->image[i] = vulkan_views_image_create(vk, xr)))
-      {
-         vk->views.image_failed |= 1u << i;
-         RARCH_ERR("[Vulkan] Failed to create screen %u's preset: \"%s\".\n",
-               i + 1, vk->views.preset);
-         return true;
-      }
-      set->image_gen[i]  = 0;
-      set->image_slot[i] = 0;
-      return true;
-   }
-   return false;
+error:
+   RARCH_ERR("[Vulkan] Failed to create screen %u's preset: \"%s\".\n",
+         s + 1, vk->views.preset);
+   return NULL;
 }
 
 /* Views are not drawn from an HDR10 source. */
@@ -12644,37 +12620,6 @@ static void vulkan_views_offscreen(vk_t *vk,
    }
 }
 
-/* The image screens @layout draws into a target of size @dims through
- * the chains @picks gives, as draw_placements() picks placements
- * (@all_areas false: the first area only): each one's chain in @chains
- * and its first drawn placement in @rects, which its offscreen passes
- * are sized for */
-static unsigned vulkan_views_imaged(const video_views_layout_t *layout,
-      const video_views_map_t *map, bool all_areas, unsigned dims,
-      const video_views_picks_t *picks, vulkan_filter_chain_t **chains,
-      video_views_rect_t *rects)
-{
-   unsigned i;
-   unsigned imaged = 0;
-   for (i = 0; i < layout->num_placements; i++)
-   {
-      video_views_rect_t cut;
-      const video_views_placement_t *p = &layout->placements[i];
-      if (     !(p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
-            || (p->flags & VIDEO_VIEWS_PLACEMENT_BLANK)
-            || (!all_areas && p->area != 0)
-            || p->view >= RETRO_VIDEO_SCREENS_MAX
-            || (imaged & (1u << p->view))
-            || !picks->image[p->view] || !map->image_tex[p->view]
-            || !video_views_visible(layout, p, dims, &cut))
-         continue;
-      imaged         |= 1u << p->view;
-      chains[p->view] = (vulkan_filter_chain_t*)picks->image[p->view];
-      rects[p->view]  = p->dst;
-   }
-   return imaged;
-}
-
 /* @fc reads image screen picture @image_tex whole, its offscreen passes
  * sized for @vp */
 static void vulkan_views_image_passes(vk_t *vk, vulkan_filter_chain_t *fc,
@@ -14638,7 +14583,7 @@ static void vulkan_window_chains_target(const struct vk_window *win,
 }
 
 /* @win's image screens drawn through their chains, given with their
- * first drawn placements in @chains and @rects as vulkan_views_imaged()
+ * first drawn placements in @chains and @rects as vulkan_vv_imaged()
  * gives them; a file's chain failed or held after a refused retire, or
  * one drawn elsewhere this frame (@taken), draws the stock quad */
 static unsigned vulkan_window_imaged(const vk_t *vk,
@@ -14652,7 +14597,7 @@ static unsigned vulkan_window_imaged(const vk_t *vk,
                 || (   vk->views.chains.image_gen[s]
                     && (vk->views.image_stock & (1u << s)))))
          win->picks.image[s] = NULL;
-   return vulkan_views_imaged(win->layout, map, !win->layout->offscreen,
+   return vulkan_vv_imaged(win->layout, map, !win->layout->offscreen,
          win->output.dims, &win->picks, chains, rects);
 }
 
@@ -17604,7 +17549,7 @@ static bool vulkan_frame(void *data, const void *frame,
             views_direct_ok, view_chains, view_rects, &view_picks,
             &views_stock);
    if (views)
-      views_imaged = vulkan_views_imaged(&video_info->views_layout,
+      views_imaged = vulkan_vv_imaged(&video_info->views_layout,
             &video_info->views, views_all_areas, views_dims, &view_picks,
             image_chains, image_rects);
    views_images_chained = views_imaged;
@@ -17631,16 +17576,17 @@ static bool vulkan_frame(void *data, const void *frame,
          | vulkan_views_windows_wanted(vk, video_info), views_placed,
          views_images_wanted, views_images_placed);
    {
-      bool image_built = views && vulkan_views_image_build(vk,
-            &vk->views.chains, &video_info->views, views_images_wanted,
-            false);
+      bool image_built = views && vulkan_vv_image_build(vk,
+            &vk->views.own, &vk->views.chains, &video_info->views,
+            views_images_wanted, false);
 #ifdef HAVE_OPENXR
       /* One a frame, the window's first */
       if (     !image_built && vk->context->xr
             && !vulkan_xr_stock(vk, video_info))
-         vulkan_views_image_build(vk, &vk->xr.own, &video_info->views,
-               vk->xr.images_placed & video_info->views.image
-               & ~video_info->views.unshaded, true);
+         vulkan_vv_image_build(vk, &vk->views.own, &vk->xr.own,
+               &video_info->views, vk->xr.images_placed
+               & video_info->views.image & ~video_info->views.unshaded,
+               true);
 #else
       (void)image_built;
 #endif
