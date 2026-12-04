@@ -4669,7 +4669,7 @@ SCREEN_SHADER_CASES = [
      'steps': SETTLE, 'check': check_screens_shader_inset(True)},
 ]
 # A Same as Game image screen through the preset, which inverts it, as a
-# quad of its own and as an inset over Top: on vulkan.
+# quad of its own and as an inset over Top: on vulkan and glcore.
 SCREEN_A = os.path.join(ROOT, 'samples', 'cores', 'video_views', 'e2e',
                         'screen_a.slangp')
 IMAGE_INVERTED = tuple(tuple(255 - v for v in c) for c in IMAGE_QUADRANTS)
@@ -9393,6 +9393,7 @@ for custom_driver in GL_BASE:
     GL_BASE[custom_driver] += [c['name'] for c in SCREENS_CASES]
 GL_BASE['glcore'] += GL_EDIT_MENU
 GL_BASE['glcore'] += [c['name'] for c in SCREEN_SHADER_CASES]
+GL_BASE['glcore'] += [c['name'] for c in SCREEN_IMAGE_SHADER_CASES]
 
 # Where a GL host's answer is its own, by driver.
 GL_CHECKS = {
