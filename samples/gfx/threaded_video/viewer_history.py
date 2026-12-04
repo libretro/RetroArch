@@ -938,8 +938,9 @@ static void update_plane(struct context *c,gpu *g,unsigned sub,const D3D11_BOX *
 static struct ctx_vtbl context_vtbl={copy_region,map,unmap,mips,update_plane};
 static struct context context={&context_vtbl};
 typedef struct {gpu *handle,*view,*rt_view;D3D11ShaderResourceView *media_versions;unsigned media_version_count;bool media_borrowable;D3D11_TEXTURE2D_DESC desc;float4 size_data;gfx_media_history_t media_history;} d3d11_texture_t;
-typedef struct {unsigned history_size;} preset;
-typedef struct {preset *shader_preset;d3d11_texture_t history[4];struct {float values[12];} frame_rect;bool history_made,history_borrowed;d3d11_texture_t *media_owner;gfx_media_history_t *media_history;uintptr_t media_source;gpu *frame_view;unsigned rt_frame_dims,rt_vp_dims,frame_format;float4 output_size;} d3d11_chain_t;
+typedef struct {int history_size;} preset;
+typedef struct {int history_size;} slang_lent_t;
+typedef struct {preset *shader_preset;slang_lent_t *lent;d3d11_texture_t history[4];struct {float values[12];} frame_rect;bool history_made,history_borrowed;d3d11_texture_t *media_owner;gfx_media_history_t *media_history;uintptr_t media_source;gpu *frame_view;unsigned rt_frame_dims,rt_vp_dims,frame_format;float4 output_size;} d3d11_chain_t;
 struct device;
 struct device_vtbl { int (*CreateUnorderedAccessView)(struct device*,gpu*,const void*,gpu**); };
 struct device { struct device_vtbl *lpVtbl; };
@@ -1173,7 +1174,7 @@ d3d11_fixture = d3d11_fixture.replace('\nUNLOAD\n', function(d3d11[d3d11.rindex(
 
 d3d11_fixture = d3d11_fixture.replace('\nPLANAR\n', function(d3d11, 'static D3D11UnorderedAccessView d3d11_planar_writable(') + function(d3d11, 'static enum video_texture_update d3d11_planar_update('))
 
-d3d11_fixture = d3d11_fixture.replace('\nCHAIN\n', function(d3d11, 'static void d3d11_views_chain_frame('))
+d3d11_fixture = d3d11_fixture.replace('\nCHAIN\n', function(d3d11, 'static int d3d11_chain_history(') + function(d3d11, 'static void d3d11_views_chain_frame('))
 a = d3d11.index('   gfx_media_history_begin(', d3d11.index('static bool gfx_display_d3d11_media_shader_draw('))
 b = d3d11.index('   chain->mvp_last_pass', a)
 d3d11_fixture = d3d11_fixture.replace('\nDRAW\n', d3d11[a:b])
