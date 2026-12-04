@@ -11915,7 +11915,15 @@ static void lane_core_instances(void)
    settings->bools.run_ahead_secondary_instance = saved_second;
    settings->bools.run_ahead_hide_warnings      = saved_hide;
    settings->uints.run_ahead_frames             = saved_frames;
+#ifdef HAVE_MENU
+   menu_state_get_ptr()->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+#endif
    runahead_secondary_core_destroy(runloop_st);
+#ifdef HAVE_MENU
+   CHECK(menu_state_get_ptr()->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH,
+         "core instances: the menu was not told its perf counter entries"
+         " moved");
+#endif
    CHECK(   retro_get_perf_counter_libretro()[0] == main_ctr
          && retro_get_perf_counter_libretro()[1] != copy_ctr,
          "core instances: the closed copy's perf counter is still listed");

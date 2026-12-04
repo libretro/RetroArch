@@ -648,6 +648,15 @@ void runloop_instance_release(unsigned slot)
    for (i = kept; i < num; i++)
       runloop_st->perf_counters_libretro[i] = NULL;
    runloop_st->perf_ptr_libretro = kept;
+#ifdef HAVE_MENU
+   /* Performance Counters entries carry their index: rebuild them */
+   if (kept != num)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                     |  MENU_ST_FLAG_PREVENT_POPULATE;
+   }
+#endif
 #if TARGET_OS_IPHONE
    exec_mem_ledger_free_slot(slot);
 #endif

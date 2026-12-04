@@ -360,14 +360,24 @@ void retro_init(void)
       if (environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf))
          perf.perf_register(&harness_perf_counter);
       /* caps 0: no camera driver starts */
-      memset(&cam, 0, sizeof(cam));
-      cam.initialized        = harness_camera_initialized;
-      cam.deinitialized      = harness_camera_deinitialized;
-      harness_camera_given   = environ_cb(
+      cam.caps                  = 0;
+      cam.width                 = 0;
+      cam.height                = 0;
+      cam.start                 = NULL;
+      cam.stop                  = NULL;
+      cam.frame_raw_framebuffer = NULL;
+      cam.frame_opengl_texture  = NULL;
+      cam.initialized           = harness_camera_initialized;
+      cam.deinitialized         = harness_camera_deinitialized;
+      cam.frame_planar          = NULL;
+      harness_camera_given      = environ_cb(
             RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &cam);
-      memset(&loc, 0, sizeof(loc));
-      loc.initialized        = harness_location_initialized;
-      loc.deinitialized      = harness_location_deinitialized;
+      loc.start                 = NULL;
+      loc.stop                  = NULL;
+      loc.get_position          = NULL;
+      loc.set_interval          = NULL;
+      loc.initialized           = harness_location_initialized;
+      loc.deinitialized         = harness_location_deinitialized;
       harness_location_given = environ_cb(
             RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &loc);
    }
