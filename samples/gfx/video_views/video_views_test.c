@@ -7196,6 +7196,31 @@ static void t_own_templates(const t_own_fns_t *f)
    CHECK(!tally.held[0] && t_atomic(&report.wanted[0]) == 1);
 }
 
+/* A clone that can't be made fails its generation, once: its views
+ * want no more and the template goes */
+static void t_own_template_clone_fail(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   video_views_own_tally_t tally;
+   fake_drv_t d;
+   fake_chain_t *t = t_tpl_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   own.report     = &report;
+   own.tpl[0]     = &t[0];
+   own.tpl_gen[0] = 3;
+   d.clone_fails  = 1;
+   t_own_frame(f, &d, &own, &set, &map, 0x1, 0x1, &tally);
+   CHECK(d.clone_tpl == &t[0] && !own.pending_count);
+   CHECK(t_atomic(&report.failed[0]) == 3);
+   d.clone_tpl = NULL;
+   f->take(&d, &own, &set, &map, 0x1, 0);
+   t_own_frame(f, &d, &own, &set, &map, 0x1, 0x1, &tally);
+   CHECK(!d.clone_tpl && !own.tpl[0] && d.own_last == &t[0]);
+}
+
 /* A load's template takes its slot's last one's place, its first clone
  * pending for the oldest want's filter and kind; with no clone, or no
  * room for one, it is freed and its generation failed. */
@@ -7247,6 +7272,7 @@ static void test_own_bookkeeping(void)
       t_own_image_filter(&t_own_fns[i]);
       t_own_templates(&t_own_fns[i]);
       t_own_template_built(&t_own_fns[i]);
+      t_own_template_clone_fail(&t_own_fns[i]);
       if (failures != before)
          printf("  (own bookkeeping, %s instantiation)\n", t_own_fns[i].name);
    }

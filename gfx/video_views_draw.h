@@ -960,7 +960,8 @@ static void VV_FN(own_load_failed)(VV_DRV *drv, video_views_own_t *own,
  * and goes once @map names a newer generation or none of its own is
  * wanted or held. While @map names its generation, its oldest want, of
  * that want's filter and kind, is cloned, one clone a frame for every
- * slot, and the slot's wants are spent: no load is asked for them. */
+ * slot, and the slot's wants are spent: no load is asked for them. A
+ * clone that can't be made fails the generation. */
 static void VV_FN(own_templates)(VV_DRV *drv, video_views_own_t *own,
       const video_views_chains_t *set, const video_views_map_t *map,
       video_views_own_tally_t *tally)
@@ -1004,6 +1005,9 @@ static void VV_FN(own_templates)(VV_DRV *drv, video_views_own_t *own,
                   (own->want_nearest & (1u << s)) != 0,
                   (own->want_image & (1u << s)) != 0, false);
          }
+         /* its views draw stock, the user told once, and want no more */
+         else if (own->report)
+            retro_atomic_store_release_int(&own->report->failed[s], gen);
       }
       tally->count[s] = 0;
    }
