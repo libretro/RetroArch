@@ -2032,6 +2032,10 @@ MSG_HASH(
    "playlist_manager_left_thumbnail_mode"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS,
+   "playlist_manager_use_database_icons"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,
    "playlist_manager_sort_mode"
    )

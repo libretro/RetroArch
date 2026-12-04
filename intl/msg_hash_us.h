@@ -23558,6 +23558,14 @@ MSG_HASH(
    "Change how the content labels are displayed in this playlist."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_USE_DATABASE_ICONS,
+   "Use Database Content Icons"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS,
+   "Choose content icons by each entry's database in Ozone. Use the playlist's content icon when no matching icon is available."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE,
    "Sorting Method"
    )
