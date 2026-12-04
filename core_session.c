@@ -838,6 +838,67 @@ void core_session_unload(void)
 #endif
 }
 
+#ifdef CORE_SESSION_STARTS
+static struct retro_core_t *core_session_state_core(unsigned console)
+{
+   if (!core_session_is_up || !console || console >= core_session_count)
+      return NULL;
+   return &runloop_state_get_ptr()->consoles[console].core;
+}
+#endif
+
+size_t core_session_serialize_size(unsigned console)
+{
+#ifdef CORE_SESSION_STARTS
+   struct retro_core_t *core = core_session_state_core(console);
+   size_t size;
+
+   if (!core)
+      return 0;
+   core_session_enter(console);
+   size = core->retro_serialize_size();
+   core_session_leave(console);
+   return size;
+#else
+   return 0;
+#endif
+}
+
+bool core_session_serialize(unsigned console, void *data, size_t len)
+{
+#ifdef CORE_SESSION_STARTS
+   struct retro_core_t *core = core_session_state_core(console);
+   bool ok;
+
+   if (!core)
+      return false;
+   core_session_enter(console);
+   ok = core->retro_serialize(data, len);
+   core_session_leave(console);
+   return ok;
+#else
+   return false;
+#endif
+}
+
+bool core_session_unserialize(unsigned console, const void *data,
+      size_t len)
+{
+#ifdef CORE_SESSION_STARTS
+   struct retro_core_t *core = core_session_state_core(console);
+   bool ok;
+
+   if (!core || len != core_session_serialize_size(console))
+      return false;
+   core_session_enter(console);
+   ok = core->retro_unserialize(data, len);
+   core_session_leave(console);
+   return ok;
+#else
+   return false;
+#endif
+}
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 #define CORE_SESSION_ENV_BASE(cmd) ((cmd) & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
 

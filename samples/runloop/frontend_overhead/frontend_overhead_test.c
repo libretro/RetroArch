@@ -13344,6 +13344,40 @@ static void lane_session_threads(void)
 #endif
 }
 
+/* Consoles 1+ serialize on the main thread, each through its own core;
+ * a length other than the size never reaches the core. */
+static void lane_session_states(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session states: no sessions in this build\n");
+#else
+   const unsigned *unserialized2 = (const unsigned*)lane_session_sym(2,
+         "harness_unserialized");
+   unsigned char buf[16];
+   unsigned had = failures;
+
+   if (!core_session_up() || !unserialized2)
+   {
+      CHECK(0, "session states: the consoles are not up or console 3's"
+            " harness globals not found");
+      return;
+   }
+   CHECK(   core_session_serialize_size(1) == 16
+         && core_session_serialize_size(2) == 16,
+         "session states: a console's state size");
+   CHECK(   core_session_serialize(2, buf, 16)
+         && core_session_unserialize(2, buf, 16) && *unserialized2 == 1,
+         "session states: console 3's state did not round-trip");
+   CHECK(   !core_session_unserialize(2, buf, 8) && *unserialized2 == 1
+         && core_session_serialize_size(7) == 0,
+         "session states: a bad size was taken");
+   if (failures == had)
+      printf("[pass] session states: consoles 2 and 3 have 16-byte states,"
+            " console 3's round-trips on the main thread, 8 bytes and"
+            " console 8 are refused\n");
+#endif
+}
+
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 static void run_session_iterations(unsigned n)
 {
@@ -14465,6 +14499,7 @@ int main(int argc, char *argv[])
          lane_session_ports();
          /* while pad 2's B is held */
          lane_session_threads();
+         lane_session_states();
          lane_session_link();
          /* after the lanes that read the first cells: it re-packs */
          lane_session_geometry();

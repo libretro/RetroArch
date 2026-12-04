@@ -44,6 +44,10 @@ uint16_t harness_frame[SESSION_W * SESSION_H];
 unsigned harness_frame_time_calls;
 retro_usec_t harness_frame_time_last;
 unsigned harness_buffer_status_calls;
+/* HARNESS_CORE_SESSION: retro_unserialize's calls. A state holds "HSTA",
+ * the client id and harness_runs; only the console that saved it takes
+ * it back. */
+unsigned harness_unserialized;
 /* HARNESS_CORE_SESSION: the path retro_load_game was given, and what
  * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
 char harness_game_path[256];
@@ -959,7 +963,12 @@ void   retro_unload_game(void)
 }
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 bool   retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n) { (void)t; (void)i; (void)n; return false; }
-static size_t state_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
+static size_t state_size(void)
+{
+   if (no_states)
+      return 0;
+   return session_mode ? 16 : sizeof(frame) + sizeof(frame_number);
+}
 size_t retro_serialize_size(void)
 {
    log_entry(HARNESS_ENTRY_serialize_size);
@@ -970,6 +979,15 @@ bool   retro_serialize(void *d, size_t n)
    log_entry(HARNESS_ENTRY_serialize);
    if (no_states || n < state_size() || (must_initialize && !harness_runs))
       return false;
+   if (session_mode)
+   {
+      uint32_t id = harness_client_id;
+      memset(d, 0, 16);
+      memcpy(d, "HSTA", 4);
+      memcpy((uint8_t*)d + 4, &id, sizeof(id));
+      memcpy((uint8_t*)d + 8, &harness_runs, sizeof(harness_runs));
+      return true;
+   }
    memcpy(d, frame, sizeof(frame));
    memcpy((uint8_t*)d + sizeof(frame), &frame_number, sizeof(frame_number));
    return true;
@@ -977,8 +995,19 @@ bool   retro_serialize(void *d, size_t n)
 bool   retro_unserialize(const void *d, size_t n)
 {
    log_entry(HARNESS_ENTRY_unserialize);
+   if (session_mode)
+      harness_unserialized++;
    if (no_states || n < state_size() || (must_initialize && !harness_runs) || refuse_states)
       return false;
+   if (session_mode)
+   {
+      uint32_t id;
+      memcpy(&id, (const uint8_t*)d + 4, sizeof(id));
+      if (memcmp(d, "HSTA", 4) || id != harness_client_id)
+         return false;
+      memcpy(&harness_runs, (const uint8_t*)d + 8, sizeof(harness_runs));
+      return true;
+   }
    memcpy(frame, d, sizeof(frame));
    memcpy(&frame_number, (const uint8_t*)d + sizeof(frame), sizeof(frame_number));
    return true;
