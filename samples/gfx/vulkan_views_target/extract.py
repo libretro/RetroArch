@@ -90,11 +90,12 @@ parts.append('#define HAVE_VIDEO_WINDOWS\n'
 parts.append(function(driver, 'vulkan_views_own_retire'))
 for name in ('own_of', 'own_built', 'image_own_of', 'image_built',
              'own_pending_find', 'own_retire', 'image_retire', 'own_adopt',
-             'image_adopt', 'own_take', 'own_want', 'own_hold'):
+             'image_adopt', 'own_take', 'own_want', 'own_hold',
+             'xr_own_ready', 'xr_image_ready', 'xr_own_take',
+             'xr_own_settle'):
     parts.append(function(shared, 'VV_FN(' + name + ')'))
 for name in ('vulkan_views_own_writes_hdr',
              'vulkan_views_own_fail', 'vulkan_views_own_retarget',
-             'vulkan_xr_own_ready', 'vulkan_xr_image_ready',
              'vulkan_xr_own_take', 'vulkan_xr_own_settle',
              'vulkan_xr_placed', 'vulkan_xr_chained'):
     parts.append(function(driver, name))
