@@ -1,0 +1,4 @@
+shaders = 1
+shader0 = screen_b.slang
+scale_type0 = source
+scale0 = 1.0

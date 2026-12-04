@@ -11,14 +11,11 @@
 #define GFX_MAX_SHADERS    64
 #define SLANG_NUM_BINDINGS 16
 #define SLANG_NUM_SEMANTICS 35
-#define RARCH_WRAP_MAX     4
 #define countof(a) (sizeof(a) / sizeof((a)[0]))
 
 #define D3D12_FRAMES 2
-#define SRV_SLOTS     (SLANG_NUM_BINDINGS * GFX_MAX_SHADERS + 2048 \
-      + 2 * SLANG_NUM_BINDINGS * GFX_MAX_SHADERS \
-      + (D3D12_FRAMES - 1) * 3 * SLANG_NUM_BINDINGS * GFX_MAX_SHADERS)
-#define SAMPLER_SLOTS (SLANG_NUM_BINDINGS * GFX_MAX_SHADERS + 2 * RARCH_WRAP_MAX)
+/* The heaps' sizes, as the driver gives them (run.py) */
+#include "heaps.inc"
 #define CPU_BASE 0x10000u
 #define GPU_BASE 0x900000u
 #define STRIDE   32u
