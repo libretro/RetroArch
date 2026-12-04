@@ -2318,6 +2318,9 @@ typedef struct fake_drv
     * one, and its generation when retired */
    int own_refuses, own_retired, own_freed, own_last_gen;
    fake_chain_t *own_last;
+   /* Image chains made from the main preset: tries, the last one's xr,
+    * and whether they fail */
+   int image_made, image_last_xr, image_fails;
 } fake_drv_t;
 
 typedef struct fake_ctx
@@ -2512,6 +2515,14 @@ static void fake_own_free(fake_drv_t *d, fake_chain_t *c)
    d->own_last = c;
 }
 
+static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
+      bool xr)
+{
+   d->image_made++;
+   d->image_last_xr = xr ? 1 : 0;
+   return d->image_fails ? NULL : &image_objs[screen];
+}
+
 static const video_views_picks_t t_no_picks = { 0, 0 };
 
 #define VV_FN(name)                     fake_vv_##name
@@ -2534,11 +2545,13 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
 #define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
+#define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
 #define VV_ROWS_UP
 #include "gfx/video_views_draw.h"
 
-/* The same driver without the alpha, fill and image hooks, and without
- * screens' own choices */
+/* The same driver without the alpha, fill, image and own-chain hooks,
+ * and without screens' own choices, as the drivers that keep no own
+ * chains */
 #define VV_FN(name)                     plain_vv_##name
 #define VV_DRV                          fake_drv_t
 #define VV_CHAIN                        fake_chain_t
@@ -2550,8 +2563,6 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET                       fake_target_t
 #define VV_TARGET_MAKE(drv, t, dims)    fake_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
-#define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
-#define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_ROWS_UP
 #include "gfx/video_views_draw.h"
 
@@ -2571,6 +2582,7 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_TARGET_RETIRE(drv, t)        fake_retire(drv, t)
 #define VV_OWN_RETIRE(drv, c, s, g)     fake_own_retire(drv, c, s, g)
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
+#define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
 #include "gfx/video_views_draw.h"
 
 static void layout_3ds(video_views_map_t *map, video_views_layout_t *l,
@@ -6561,7 +6573,8 @@ static void test_touch_point_inset_rotated(void)
    CHECK(x == top_x && y == top_y);
 }
 
-/* The own-chain bookkeeping of each instantiation above */
+/* The own-chain bookkeeping of the instantiations above that keep own
+ * chains */
 typedef struct t_own_fns
 {
    const char *name;
@@ -6579,17 +6592,22 @@ typedef struct t_own_fns
          unsigned slot, int gen, bool nearest, bool image, bool xr);
    void (*load_failed)(fake_drv_t *d, video_views_own_t *own,
          fake_chain_t *chain, unsigned slot, int gen);
+   unsigned (*imaged)(const video_views_layout_t *layout,
+         const video_views_map_t *map, bool all_areas, unsigned dims,
+         const video_views_picks_t *picks, fake_chain_t **chains,
+         video_views_rect_t *rects);
+   bool (*image_build)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned wanted, bool xr);
 } t_own_fns_t;
 
-static const t_own_fns_t t_own_fns[3] = {
+static const t_own_fns_t t_own_fns[2] = {
    { "fake", fake_vv_own_placed, fake_vv_own_take, fake_vv_own_settle,
-     fake_vv_own_release, fake_vv_own_load_built, fake_vv_own_load_failed },
-   { "plain", plain_vv_own_placed, plain_vv_own_take, plain_vv_own_settle,
-     plain_vv_own_release, plain_vv_own_load_built,
-     plain_vv_own_load_failed },
+     fake_vv_own_release, fake_vv_own_load_built, fake_vv_own_load_failed,
+     fake_vv_imaged, fake_vv_image_build },
    { "atdraw", atdraw_vv_own_placed, atdraw_vv_own_take,
      atdraw_vv_own_settle, atdraw_vv_own_release, atdraw_vv_own_load_built,
-     atdraw_vv_own_load_failed }
+     atdraw_vv_own_load_failed, atdraw_vv_imaged, atdraw_vv_image_build }
 };
 
 static fake_chain_t t_own_objs[8];
@@ -6874,16 +6892,166 @@ static void t_own_placed(const t_own_fns_t *f)
    CHECK(f->placed(&l, true) == 0x2);
 }
 
+/* Screens 2 and 3 drawn through chains in two 32x32 areas side by side:
+ * screen 2 in the right one, then twice in the left; screen 3 in the
+ * right one */
+static void t_imaged_setup(video_views_layout_t *l, video_views_map_t *map,
+      video_views_picks_t *picks)
+{
+   unsigned i;
+   static const unsigned at[4][4] = {
+      /* screen, area, x, y */
+      { 2, 1, 32,  0 },
+      { 2, 0,  8,  8 },
+      { 3, 1, 48, 16 },
+      { 2, 0, 16, 16 }
+   };
+   memset(l, 0, sizeof(*l));
+   memset(map, 0, sizeof(*map));
+   memset(picks, 0, sizeof(*picks));
+   for (i = 0; i < 4; i++)
+   {
+      video_views_placement_t *p = &l->placements[i];
+      p->view     = at[i][0];
+      p->area     = at[i][1];
+      p->flags    = VIDEO_VIEWS_PLACEMENT_IMAGE;
+      p->dst.pos  = VIDEO_POS_PACK(at[i][2], at[i][3]);
+      p->dst.dims = VIDEO_SCALE_PACK(16, 16);
+   }
+   l->num_placements = 4;
+   l->num_areas      = 2;
+   l->areas[0].dims  = VIDEO_SCALE_PACK(32, 32);
+   l->areas[1].pos   = VIDEO_POS_PACK(32, 0);
+   l->areas[1].dims  = VIDEO_SCALE_PACK(32, 32);
+   for (i = 2; i < 4; i++)
+   {
+      picks->image[i]   = &image_objs[i];
+      map->image_tex[i] = 77;
+   }
+}
+
+/* @f's imaged into 64x32 if it gives the image screens fake's
+ * draw_placements draws through a chain, each with that chain and its
+ * first drawn rect, and NULL for the others; -1 if not */
+static int t_imaged_drawn(const t_own_fns_t *f,
+      const video_views_layout_t *l, const video_views_map_t *map,
+      bool all_areas, const video_views_picks_t *picks)
+{
+   int i;
+   unsigned s, imaged;
+   unsigned drawn = 0;
+   unsigned dims  = VIDEO_SCALE_PACK(64, 32);
+   fake_drv_t d;
+   fake_chain_t *views[RETRO_VIDEO_VIEWS_MAX];
+   fake_chain_t *chains[RETRO_VIDEO_SCREENS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_SCREENS_MAX];
+   memset(&d, 0, sizeof(d));
+   memset(views, 0, sizeof(views));
+   memset(rects, 0, sizeof(rects));
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      chains[s] = &t_own_objs[7];
+   fake_map  = map;
+   num_draws = 0;
+   fake_vv_draw_placements(&d, &fake_ctx, l, views, all_areas, dims, picks,
+         0, false);
+   imaged = f->imaged(l, map, all_areas, dims, picks, chains, rects);
+   for (i = 0; i < num_draws; i++)
+   {
+      unsigned bit = 1u << draws[i].view;
+      if (draws[i].kind != 'I' || !draws[i].chain || (drawn & bit))
+         continue;
+      drawn |= bit;
+      if (     chains[draws[i].view]      != draws[i].chain
+            || rects[draws[i].view].pos  != draws[i].dst.pos
+            || rects[draws[i].view].dims != draws[i].dst.dims)
+         return -1;
+   }
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if (!(imaged & (1u << s)) && chains[s])
+         return -1;
+   return imaged == drawn ? (int)imaged : -1;
+}
+
+/* An image screen's chain runs for the placements draw_placements draws
+ * through it: the first one sized for, none in an area left out,
+ * without a picture or chain, blank or out of its area */
+static void t_own_imaged(const t_own_fns_t *f)
+{
+   video_views_layout_t l;
+   video_views_map_t map;
+   video_views_picks_t picks;
+   t_imaged_setup(&l, &map, &picks);
+   CHECK(t_imaged_drawn(f, &l, &map, true, &picks) == 0xc);
+   CHECK(t_imaged_drawn(f, &l, &map, false, &picks) == 0x4);
+   map.image_tex[3] = 0;
+   CHECK(t_imaged_drawn(f, &l, &map, true, &picks) == 0x4);
+   map.image_tex[3] = 77;
+   picks.image[3]   = NULL;
+   CHECK(t_imaged_drawn(f, &l, &map, true, &picks) == 0x4);
+   picks.image[3]         = &image_objs[3];
+   l.placements[2].flags |= VIDEO_VIEWS_PLACEMENT_BLANK;
+   CHECK(t_imaged_drawn(f, &l, &map, true, &picks) == 0x4);
+   l.placements[2].flags   = VIDEO_VIEWS_PLACEMENT_IMAGE;
+   l.placements[0].dst.pos = VIDEO_POS_PACK(96, 0);
+   CHECK(t_imaged_drawn(f, &l, &map, true, &picks) == 0xc);
+}
+
+/* The wanted Same as Game image screens, not a file's, get chains from
+ * the main preset, one a frame, the headset's with xr; one built is
+ * kept. One that failed is not tried again. A file's chain held is
+ * retired first, kept while refused. */
+static void t_own_image_build(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   fake_drv_t d;
+   fake_chain_t *o = t_own_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   /* screen 1 is a file's */
+   CHECK(   f->image_build(&d, &own, &set, &map, 0xe, true)
+         && set.image[2] == &image_objs[2] && !set.image[1]
+         && !set.image[3] && d.image_made == 1 && d.image_last_xr);
+   CHECK(   f->image_build(&d, &own, &set, &map, 0xe, false)
+         && set.image[3] == &image_objs[3] && d.image_made == 2
+         && !d.image_last_xr);
+   CHECK(!f->image_build(&d, &own, &set, &map, 0xe, false)
+         && d.image_made == 2);
+
+   map.own      &= ~0x1u;
+   d.image_fails = 1;
+   CHECK(   f->image_build(&d, &own, &set, &map, 0x1, false)
+         && !set.image[0] && own.image_failed == 0x1);
+   d.image_fails = 0;
+   CHECK(!f->image_build(&d, &own, &set, &map, 0x1, false)
+         && d.image_made == 3);
+
+   set.image[3]      = &o[5];
+   set.image_gen[3]  = 5;
+   set.image_slot[3] = 2;
+   d.own_refuses     = 1;
+   CHECK(   f->image_build(&d, &own, &set, &map, 0x8, false)
+         && set.image[3] == &o[5] && d.image_made == 3);
+   d.own_refuses     = 0;
+   CHECK(   f->image_build(&d, &own, &set, &map, 0x8, false)
+         && d.own_last == &o[5] && d.own_last_gen == 5
+         && set.image[3] == &image_objs[3]);
+   CHECK(!set.image_gen[3] && !set.image_slot[3]);
+}
+
 static void test_own_bookkeeping(void)
 {
    unsigned i;
-   for (i = 0; i < 3; i++)
+   for (i = 0; i < sizeof(t_own_fns) / sizeof(t_own_fns[0]); i++)
    {
       int before = failures;
       t_own_placed(&t_own_fns[i]);
       t_own_take(&t_own_fns[i]);
       t_own_settle(&t_own_fns[i]);
       t_own_load(&t_own_fns[i]);
+      t_own_imaged(&t_own_fns[i]);
+      t_own_image_build(&t_own_fns[i]);
       if (failures != before)
          printf("  (own bookkeeping, %s instantiation)\n", t_own_fns[i].name);
    }
