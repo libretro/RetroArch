@@ -100,7 +100,8 @@
  * one HIDDEN and screen 2, VMU, as a 48x32 picture of four colours,
  * through a lent buffer or, with video_views_test_image copy, from
  * padded rows of the core's own;
- * SHARP unless video_views_test_image_sharp is off: image, SHOWN;
+ * SHARP unless video_views_test_image_sharp is off, or with flip every
+ * other SCR_IMAGE_FLIP frames, logging each change: image, SHOWN;
  * image_noshader, the same with NO_SHADER; image_over, OVER as over
  * does, at opacity 1; image_over_half, the same at half opacity;
  * image_over_blank, the same BLANK.
@@ -404,6 +405,7 @@ static unsigned scr_rotation;
  * whether image_restart has raised the maximum size. */
 static bool vmu_copy;
 static bool vmu_sharp = true;
+static bool vmu_flip  = false;
 static unsigned vmu_held;
 static bool max_raised;
 /* image_lend_open's buffer, lent in the first retro_run(). */
@@ -1150,8 +1152,10 @@ static void read_options(void)
 
    var.key   = "video_views_test_image_sharp";
    var.value = NULL;
-   vmu_sharp = !(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
-      && var.value && !strcmp(var.value, "off"));
+   if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var))
+      var.value = NULL;
+   vmu_flip  = var.value && !strcmp(var.value, "flip");
+   vmu_sharp = !vmu_flip && !(var.value && !strcmp(var.value, "off"));
 
    var.key   = "video_views_test_map";
    var.value = NULL;
@@ -1227,7 +1231,7 @@ void retro_set_environment(retro_environment_t cb)
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
-        "Image screen SHARP; on|off" },
+        "Image screen SHARP; on|off|flip" },
       { NULL, NULL }
    };
    struct retro_log_callback logging;
@@ -2620,6 +2624,8 @@ static const struct
 #define SCR_CHURN_PERIOD 10
 #define SCR_CHURN_SHARP 45
 #define SCR_CHURN_TO    540
+/* video_views_test_image_sharp flip turns VMU's SHARP over this often */
+#define SCR_IMAGE_FLIP  45
 /* A mode's Gel: sent while the status says its blend is drawn, or
  * whatever it says. */
 #define GEL_IF_DRAWN 1
@@ -3067,6 +3073,13 @@ static const char *screens_add(struct retro_video_views *in,
                0, 0.0f, 0, 0.0f, 0, 0, 0, 0);
          if (base)
             scr_screens[2].base = 1;
+         if (     vmu_flip
+               && vmu_sharp != (((frames_run / SCR_IMAGE_FLIP) & 1) != 0))
+         {
+            vmu_sharp = !vmu_sharp;
+            log_cb(RETRO_LOG_INFO, "[video_views] VMU SHARP %s\n",
+                  vmu_sharp ? "on" : "off");
+         }
          if (vmu_sharp)
             scr_screens[2].flags |= RETRO_VIDEO_SCREEN_FLAG_SHARP;
          if (scr_modes[screens_mode].lend_open)
