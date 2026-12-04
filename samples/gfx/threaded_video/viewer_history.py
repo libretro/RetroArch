@@ -459,6 +459,23 @@ int main(void)
    c.history[gfx_media_history_ring_target(&c.history_ring,false)].handle=NULL;
    assert(!draw(&v,&c,&t) && !c.history_made);
    assert(draw(&v,&c,&t) && c.history_made);
+   /* A screen's own chain keeps the history its lent state asks for,
+    * not its preset's */
+   {
+      d3d12_filter_chain_t own;
+      preset none={0};
+      slang_lent_t lent={2};
+      unsigned order[6];
+      struct retro_video_view view;
+      memset(&own,0,sizeof(own));memset(&view,0,sizeof(view));
+      own.shader_preset=&none;own.lent=&lent;
+      gfx_media_history_ring_init(&own.history_ring,order,3);
+      view.width=t.desc.Width;view.height=t.desc.Height;before=allocated;
+      d3d12_views_chain_frame(&v,&own,&view,VIDEO_SCALE_PACK(800,600),t.handle,
+            VIDEO_SCALE_PACK(view.width,view.height),false,true);
+      assert(own.history_shared && allocated==before+3);
+      for(i=0;i<3;i++)d3d12_release_texture(&v,&own.history[i]);
+   }
    test_pool();
    test_planar_pool();
    test_import_pool();
