@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <unistd.h>
+#include <sys/time.h>
 
 #include <X11/Xatom.h>
 
@@ -2673,18 +2674,25 @@ static Bool x11_wait_notify(Display *d, XEvent *e, char *arg)
  * up the start for good: past the wait the window goes on unmapped,
  * and its MapNotify, if it ever comes, reaches the event loop. */
 #define X11_MAP_WAIT_USEC 5000000
+/* gettimeofday, not features_cpu: the X11 samples link this file alone */
+static int64_t x11_wait_now(void)
+{
+   struct timeval tv;
+   gettimeofday(&tv, NULL);
+   return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+}
+
 static bool x11_wait_map(XEvent *event)
 {
-   retro_time_t deadline = cpu_features_get_time_usec()
-      + X11_MAP_WAIT_USEC;
+   int64_t deadline = x11_wait_now() + X11_MAP_WAIT_USEC;
    XFlush(g_x11_dpy);
    for (;;)
    {
       struct pollfd fd;
-      retro_time_t left;
+      int64_t left;
       if (XCheckIfEvent(g_x11_dpy, event, x11_wait_notify, NULL))
          return true;
-      if ((left = deadline - cpu_features_get_time_usec()) <= 0)
+      if ((left = deadline - x11_wait_now()) <= 0)
          return false;
       fd.fd      = ConnectionNumber(g_x11_dpy);
       fd.events  = POLLIN;
