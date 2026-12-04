@@ -14,7 +14,8 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
 	$(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
-	$(LIBRETRO_COMM_DIR)/features/features_cpu.c
+	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+	$(LIBRETRO_COMM_DIR)/time/rtime.c
 
 OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
@@ -22,12 +23,9 @@ CFLAGS  += -Wall -pedantic -std=gnu99 -g1 -O0 -I$(LIBRETRO_COMM_DIR)/include
 LDFLAGS += -lpthread
 
 # rthreads.c uses clock_gettime + CLOCK_REALTIME on Linux glibc; on
-# older glibc those live in -lrt.  Harmless on newer glibc.
-# Only glibc has it; MinGW has no librt and the link fails on it.
-ifeq ($(OS),Windows_NT)
-else
-LDFLAGS += -lrt
-endif
+# older glibc those live in -lrt.  Harmless on newer glibc.  MinGW has
+# no librt, so it is left out when the compiler targets Windows.
+LDFLAGS += $(if $(findstring mingw,$(shell $(CC) -dumpmachine)),,-lrt)
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
