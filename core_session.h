@@ -66,6 +66,13 @@ void core_session_close_failed(void);
  * in flight are discarded and their copies deleted. */
 void core_session_unload(void);
 
+/* Console 1..N-1's state calls, main thread only: size 0 and false while
+ * the console is not up, and unserialize takes only the size's length. */
+size_t core_session_serialize_size(unsigned console);
+bool core_session_serialize(unsigned console, void *data, size_t len);
+bool core_session_unserialize(unsigned console, const void *data,
+      size_t len);
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */
 extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];
