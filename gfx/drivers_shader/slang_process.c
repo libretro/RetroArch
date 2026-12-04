@@ -509,11 +509,13 @@ static bool slang_output_has_tables(const glslang_output *output)
 #endif
 }
 
-/* @spvc is read only when @output carries no tables. */
+/* @spvc is read only when @output carries no tables. With @lent,
+ * @shader_info is only read. */
 static bool slang_process_reflection(
       const struct slang_spvc_handles *spvc,
       const glslang_output*  output,
       struct video_shader*   shader_info,
+      slang_lent_t*          lent,
       unsigned               pass_number,
       const semantics_map_t* map,
       pass_semantics_t*      out)
@@ -549,6 +551,8 @@ static bool slang_process_reflection(
    for (i = 0; i < shader_info->passes; i++)
    {
       const char *name = shader_info->pass[i].alias;
+      if (!*name && lent)
+         name = lent->alias[i];
       if (!*name)
          continue;
 
@@ -785,11 +789,20 @@ static bool slang_process_reflection(
                goto out;
 
             if (semantic == SLANG_TEXTURE_SEMANTIC_PASS_FEEDBACK)
-               shader_info->pass[index].feedback = true;
+            {
+               if (lent)
+                  lent->feedback[index] = true;
+               else
+                  shader_info->pass[index].feedback = true;
+            }
 
-            if (semantic == SLANG_TEXTURE_SEMANTIC_ORIGINAL_HISTORY &&
-                (unsigned)shader_info->history_size < index)
-               shader_info->history_size = index;
+            if (semantic == SLANG_TEXTURE_SEMANTIC_ORIGINAL_HISTORY)
+            {
+               int *history = lent ? &lent->history_size
+                  : &shader_info->history_size;
+               if ((unsigned)*history < index)
+                  *history = index;
+            }
          }
 
          if (src->push_constant || src->uniform)
@@ -2159,8 +2172,9 @@ void slang_blob_offers_release(void)
    }
 }
 
-bool slang_preprocess_parse_parameters_meta(const glslang_meta *meta,
-      struct video_shader *shader, unsigned pass)
+/* With @lent the list is only read: a parameter it lacks fails. */
+static bool slang_parameters_merge(const glslang_meta *meta,
+      struct video_shader *shader, unsigned pass, bool lent)
 {
    unsigned i;
    unsigned old_num_parameters = shader->num_parameters;
@@ -2208,6 +2222,14 @@ bool slang_preprocess_parse_parameters_meta(const glslang_meta *meta,
             continue;
       }
 
+      if (lent)
+      {
+         if (!p)
+            RARCH_ERR("[Slang] Parameter \"%s\" is not in the preset.\n",
+                  mid);
+         return false;
+      }
+
       if (mismatch_dup || shader->num_parameters == GFX_MAX_PARAMETERS)
       {
          shader->num_parameters = old_num_parameters;
@@ -2231,6 +2253,12 @@ bool slang_preprocess_parse_parameters_meta(const glslang_meta *meta,
    }
 
    return true;
+}
+
+bool slang_preprocess_parse_parameters_meta(const glslang_meta *meta,
+      struct video_shader *shader, unsigned pass)
+{
+   return slang_parameters_merge(meta, shader, pass, false);
 }
 
 /* -----------------------------------------------------------------------
@@ -2275,11 +2303,12 @@ bool slang_preprocess_parse_parameters_cached(const char *shader_path,
 }
 
 #if !defined(SLANG_RSLC_ONLY)
-/* The pass's text and reflection through SPIRV-Cross, for stages the
- * compiler printed no text or wrote no tables for; @output stays the
- * caller's. */
+/* The pass's text, into @vs_text and @fs_text, and reflection through
+ * SPIRV-Cross, for stages the compiler printed no text or wrote no
+ * tables for; @output stays the caller's. */
 static bool slang_process_cross(glslang_output *output,
-      struct video_shader *shader_info, unsigned pass_number,
+      struct video_shader *shader_info, slang_lent_t *lent,
+      char **vs_text, char **fs_text, unsigned pass_number,
       enum rarch_shader_type dst_type, unsigned version,
       const semantics_map_t *semantics_map, pass_semantics_t *out)
 {
@@ -2299,7 +2328,6 @@ static bool slang_process_cross(glslang_output *output,
    const char             *ps_code     = NULL;
    const spvc_reflected_resource *list = NULL;
    size_t                  list_num    = 0;
-   struct video_shader_pass *pass      = &shader_info->pass[pass_number];
 
    switch (dst_type)
    {
@@ -2456,8 +2484,8 @@ static bool slang_process_cross(glslang_output *output,
    {
       /* the compiler's text, owned by the pass from here; Cross still
        * reflects the SPIR-V */
-      pass->source.string.vertex   = output->vertex_text;
-      pass->source.string.fragment = output->fragment_text;
+      *vs_text                      = output->vertex_text;
+      *fs_text                      = output->fragment_text;
       output->vertex_text           = NULL;
       output->fragment_text         = NULL;
       RARCH_LOG("[Slang] Using the compiler's %s directly.\n", backend_name);
@@ -2468,9 +2496,9 @@ static bool slang_process_cross(glslang_output *output,
           || spvc_compiler_compile(ps_compiler, &ps_code) != SPVC_SUCCESS)
          goto spvc_error;
 
-      pass->source.string.vertex   = strdup(vs_code);
-      pass->source.string.fragment = strdup(ps_code);
-      if (!pass->source.string.vertex || !pass->source.string.fragment)
+      *vs_text = strdup(vs_code);
+      *fs_text = strdup(ps_code);
+      if (!*vs_text || !*fs_text)
          goto error;
    }
 
@@ -2478,7 +2506,7 @@ static bool slang_process_cross(glslang_output *output,
    handles.ps     = ps_compiler;
    handles.vs_res = vs_resources;
    handles.ps_res = ps_resources;
-   if (!slang_process_reflection(&handles, output, shader_info,
+   if (!slang_process_reflection(&handles, output, shader_info, lent,
             pass_number, semantics_map, out))
       goto error;
 
@@ -2498,8 +2526,10 @@ error:
 #endif
 
 
-bool slang_process(
+/* With @lent, @shader_info is only read */
+static bool slang_process_pass(
       struct video_shader*   shader_info,
+      slang_lent_t*          lent,
       unsigned               pass_number,
       enum rarch_shader_type dst_type,
       unsigned               version,
@@ -2508,6 +2538,10 @@ bool slang_process(
 {
    glslang_output          output;
    struct video_shader_pass *pass      = &shader_info->pass[pass_number];
+   char                   **vs_text    = lent ? &lent->vertex[pass_number]
+      : &pass->source.string.vertex;
+   char                   **fs_text    = lent ? &lent->fragment[pass_number]
+      : &pass->source.string.fragment;
    struct slang_text_target text;
 
    /* D3D and Metal take the compiler's own HLSL / MSL when it prints
@@ -2520,15 +2554,16 @@ bool slang_process(
             text.hlsl || text.msl ? &text : NULL))
       return false;
 
-   if (!slang_preprocess_parse_parameters_meta(&output.meta, shader_info,
-            pass_number))
+   if (!slang_parameters_merge(&output.meta, shader_info, pass_number,
+            lent != NULL))
    {
       glslang_output_free(&output);
       return false;
    }
 
    if (!*pass->alias && output.meta.name[0])
-      strlcpy(pass->alias, output.meta.name, sizeof(pass->alias) - 1);
+      strlcpy(lent ? lent->alias[pass_number] : pass->alias,
+            output.meta.name, sizeof(pass->alias) - 1);
 
    if (semantics_map->viewer_colour)
    {
@@ -2670,21 +2705,21 @@ bool slang_process(
          && video_shader_get_hdr_mode(shader_info) > 0)
       out->explicit_format = true;
 
-   pass->source.string.vertex   = NULL;
-   pass->source.string.fragment = NULL;
+   *vs_text = NULL;
+   *fs_text = NULL;
 
    if (output.vertex_text && output.fragment_text
          && slang_output_has_tables(&output))
    {
       /* the compiler's text and its tables: nothing for SPIRV-Cross */
-      pass->source.string.vertex   = output.vertex_text;
-      pass->source.string.fragment = output.fragment_text;
+      *vs_text                     = output.vertex_text;
+      *fs_text                     = output.fragment_text;
       output.vertex_text           = NULL;
       output.fragment_text         = NULL;
       RARCH_LOG("[Slang] Using the compiler's %s and its tables directly.\n",
             dst_type == RARCH_SHADER_METAL ? "MSL" : "HLSL");
       if (!slang_process_reflection(NULL, &output,
-               shader_info, pass_number, semantics_map, out))
+               shader_info, lent, pass_number, semantics_map, out))
          goto error;
       /* The source printers use fixed cbuffer slots, independently of
        * the descriptor bindings retained in the SPIR-V tables. */
@@ -2695,8 +2730,8 @@ bool slang_process(
    }
 
 #if !defined(SLANG_RSLC_ONLY)
-   if (slang_process_cross(&output, shader_info, pass_number, dst_type,
-            version, semantics_map, out))
+   if (slang_process_cross(&output, shader_info, lent, vs_text, fs_text,
+            pass_number, dst_type, version, semantics_map, out))
    {
       glslang_output_free(&output);
       return true;
@@ -2709,12 +2744,37 @@ bool slang_process(
 #endif
 
 error:
-   free(pass->source.string.vertex);
-   free(pass->source.string.fragment);
-   pass->source.string.vertex   = NULL;
-   pass->source.string.fragment = NULL;
+   free(*vs_text);
+   free(*fs_text);
+   *vs_text = NULL;
+   *fs_text = NULL;
    glslang_output_free(&output);
    return false;
+}
+
+bool slang_process(
+      struct video_shader*   shader_info,
+      unsigned               pass_number,
+      enum rarch_shader_type dst_type,
+      unsigned               version,
+      const semantics_map_t* semantics_map,
+      pass_semantics_t*      out)
+{
+   return slang_process_pass(shader_info, NULL, pass_number, dst_type,
+         version, semantics_map, out);
+}
+
+bool slang_process_lent(
+      const struct video_shader* shader_info,
+      slang_lent_t*          lent,
+      unsigned               pass_number,
+      enum rarch_shader_type dst_type,
+      unsigned               version,
+      const semantics_map_t* semantics_map,
+      pass_semantics_t*      out)
+{
+   return slang_process_pass((struct video_shader*)shader_info, lent,
+         pass_number, dst_type, version, semantics_map, out);
 }
 
 static bool set_ubo_texture_offset(

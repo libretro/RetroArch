@@ -618,6 +618,29 @@ bool slang_process(
       const semantics_map_t* semantics_map,
       pass_semantics_t*      out);
 
+/* What slang_process() writes into its preset, kept here instead for a
+ * preset the caller is lent: one per chain, zeroed before its first
+ * pass. The caller takes each pass's text as it would source.string's. */
+typedef struct
+{
+   char *vertex[GFX_MAX_SHADERS];
+   char *fragment[GFX_MAX_SHADERS];
+   char  alias[GFX_MAX_SHADERS][64]; /* a #pragma name the preset left unset */
+   bool  feedback[GFX_MAX_SHADERS];
+   int   history_size;
+} slang_lent_t;
+
+/* slang_process() on a lent preset, which it only reads: what it would
+ * write goes to @lent, and a parameter not in the preset's list fails. */
+bool slang_process_lent(
+      const struct video_shader* shader_info,
+      slang_lent_t*          lent,
+      unsigned               pass_number,
+      enum rarch_shader_type dst_type,
+      unsigned               version,
+      const semantics_map_t* semantics_map,
+      pass_semantics_t*      out);
+
 RETRO_END_DECLS
 
 #ifdef __cplusplus
