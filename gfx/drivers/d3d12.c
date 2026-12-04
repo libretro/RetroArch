@@ -411,6 +411,9 @@ struct d3d12_retired
    IUnknown                  *object;
    struct d3d12_filter_chain *chain;
    UINT64                     fence;
+   /* An own chain's slot and generation, held till it goes */
+   unsigned                   slot;
+   int                        gen;
 };
 
 typedef struct ALIGN(16)
@@ -1873,6 +1876,8 @@ static void d3d12_retire(d3d12_video_t *d3d12,
    r.object  = object;
    r.chain   = NULL;
    r.fence   = fence;
+   r.slot    = 0;
+   r.gen     = 0;
 
    if (d3d12_retired_push(d3d12, &r))
       return;
@@ -9405,7 +9410,8 @@ static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
 static void d3d12_views_bind(d3d12_video_t *d3d12);
 static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *src, bool viewer);
-static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
+static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
+      unsigned slot, int gen);
 static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
 
 /* The views compositor, with these calls bound in. The stock chain's
@@ -9427,7 +9433,7 @@ static void d3d12_own_free(d3d12_video_t *d3d12, d3d12_filter_chain_t *c);
 #define VV_TARGET_MAKE(drv, t, dims)    d3d12_views_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        d3d12_views_retire(drv, t)
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-#define VV_OWN_RETIRE(p, c, s, g)       d3d12_own_retire(p, c)
+#define VV_OWN_RETIRE(p, c, s, g)       d3d12_own_retire(p, c, s, g)
 #define VV_OWN_FREE(p, c)               d3d12_own_free(p, c)
 #define VV_OWN_CLONE(p, t)              d3d12_chain_clone(p, t, false)
 #endif
@@ -10431,6 +10437,8 @@ static void d3d12_views_free_chains(d3d12_video_t *d3d12, unsigned first)
       r.object  = NULL;
       r.chain   = (d3d12_filter_chain_t*)d3d12->views.chains.preset[i];
       r.fence   = d3d12->queue.fenceValue + 1;
+      r.slot    = 0;
+      r.gen     = 0;
       if (!r.chain)
          continue;
       if (d3d12_retired_push(d3d12, &r))
@@ -10456,15 +10464,18 @@ static void d3d12_views_build_chains(d3d12_video_t *d3d12)
    d3d12->views.chains.preset_failed = i < d3d12->views.chains.count;
 }
 
-/* An own chain let go behind the fence; false, kept, when it can't be
- * remembered */
-static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
+/* An own chain, of @slot's generation @gen, let go behind the fence;
+ * false, kept, when it can't be remembered */
+static bool d3d12_own_retire(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
+      unsigned slot, int gen)
 {
    struct d3d12_retired r;
    r.texture = NULL;
    r.object  = NULL;
    r.chain   = c;
    r.fence   = d3d12->queue.fenceValue + 1;
+   r.slot    = slot;
+   r.gen     = gen;
    if (d3d12_retired_push(d3d12, &r))
       return true;
    if (d3d12->queue.handle && d3d12->queue.fence)
@@ -10654,10 +10665,12 @@ static void d3d12_own_finalize(d3d12_video_t *d3d12,
 }
 
 /* After the frame's picks, as video_views_draw.h's own_settle, with
- * the slots' templates kept and cloned as own_templates says */
+ * the slots' templates kept and cloned as own_templates says and the
+ * generations of own chains retired behind the fence held */
 static void d3d12_views_own_settle(d3d12_video_t *d3d12,
       const video_views_map_t *map, unsigned wanted, unsigned placed)
 {
+   unsigned i;
    video_views_own_tally_t tally;
    video_views_own_t *own    = &d3d12->views.own;
    video_views_chains_t *set = &d3d12->views.chains;
@@ -10665,6 +10678,10 @@ static void d3d12_views_own_settle(d3d12_video_t *d3d12,
             &tally))
       return;
    d3d12_vv_own_templates(d3d12, own, set, map, &tally);
+   for (i = 0; i < d3d12->retired_count; i++)
+      if (d3d12->retired[i].gen)
+         d3d12_vv_own_hold(&tally, d3d12->retired[i].slot,
+               d3d12->retired[i].gen);
    d3d12_vv_own_release(d3d12, own, map, &tally);
 }
 #endif
