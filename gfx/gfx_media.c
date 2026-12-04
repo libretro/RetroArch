@@ -39,10 +39,6 @@
          || defined(GFX_MEDIA_WITH_CPU))
 #include "gfx_music_player.h"
 #endif
-#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER) \
-      && (!defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU))
-#include "gfx_music_visualizer.h"
-#endif
 
 /* Every piece builds by default. The tests build the pieces they need:
  * define GFX_MEDIA_ONLY and a GFX_MEDIA_WITH_<piece> per piece wanted,
@@ -60,6 +56,10 @@ struct gfx_media_cpu
    void *user;
    uint32_t *slots[2];
    unsigned num_slots;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   size_t music_capacity;
+   unsigned music_dims;
+#endif
    bool ended, completed_pending;
    struct gfx_media_cpu *retired_next;
 };
@@ -801,22 +801,25 @@ gfx_media_cpu_t *gfx_media_cpu_new(gfx_anim_preview_t *session,
 
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
 gfx_media_cpu_t *gfx_media_cpu_new_music(const char *path,
-      gfx_media_cpu_present_t present, void *user)
+      gfx_media_cpu_present_t present, void *user, unsigned dims)
 {
    gfx_media_cpu_t *p;
    if (!present || !(p = (gfx_media_cpu_t*)calloc(1, sizeof(*p)))) return NULL;
    p->present = present;
    p->user = user;
-   p->slots[0] = (uint32_t*)malloc(GFX_MUSIC_VISUALIZER_WIDTH
-         * GFX_MUSIC_VISUALIZER_HEIGHT * sizeof(uint32_t));
-   if (!p->slots[0] || !(p->music = gfx_music_player_new(path)))
+   p->music_dims = dims;
+   if (!(p->music = gfx_music_player_new(path)))
    {
-      free(p->slots[0]);
       free(p);
       return NULL;
    }
    p->num_slots = 1;
    return p;
+}
+
+void gfx_media_cpu_set_music_dims(gfx_media_cpu_t *p, unsigned dims)
+{
+   if (p && p->music) p->music_dims = dims;
 }
 #endif
 
@@ -827,14 +830,26 @@ enum video_player_state gfx_media_cpu_poll(gfx_media_cpu_t *p, int64_t wall_us)
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (p->music)
    {
+      unsigned width = VIDEO_SCALE_W(p->music_dims), height = VIDEO_SCALE_H(p->music_dims);
+      size_t bytes = (size_t)width * height * sizeof(uint32_t);
+      if (bytes > p->music_capacity)
+      {
+         free(p->slots[0]);
+         if (!(p->slots[0] = (uint32_t*)malloc(bytes)))
+         {
+            p->music_capacity = 0;
+            return VIDEO_PLAYER_PLAYING;
+         }
+         p->music_capacity = bytes;
+      }
       if (gfx_music_player_render(p->music, p->slots[0],
-               GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), false))
+               width * sizeof(uint32_t), p->music_dims, false))
       {
          video_player_frame_t frame;
          memset(&frame, 0, sizeof(frame));
          frame.pixels = p->slots[0];
-         frame.width = GFX_MUSIC_VISUALIZER_WIDTH;
-         frame.height = GFX_MUSIC_VISUALIZER_HEIGHT;
+         frame.width = width;
+         frame.height = height;
          frame.native = true;
          frame.how = VIDEO_PLAYER_DIRECT;
          if (!p->present(p->user, &frame)) gfx_music_player_invalidate(p->music);

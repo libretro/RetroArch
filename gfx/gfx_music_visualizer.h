@@ -7,12 +7,29 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
+/* The fixed internal resolution choice. */
 #define GFX_MUSIC_VISUALIZER_WIDTH 640
 #define GFX_MUSIC_VISUALIZER_HEIGHT 360
+/* Largest size Auto picks, per axis and in pixels. */
+#define GFX_MUSIC_VISUALIZER_MAX_DIM 4096
+#define GFX_MUSIC_VISUALIZER_MAX_PIXELS (3840u * 2160u)
+
+/* media_player_visualizer_resolution */
+enum gfx_music_visualizer_resolution
+{
+   GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO = 0,
+   GFX_MUSIC_VISUALIZER_RESOLUTION_640X360,
+   GFX_MUSIC_VISUALIZER_RESOLUTION_LAST
+};
 
 typedef struct gfx_music_visualizer gfx_music_visualizer_t;
 
 RETRO_BEGIN_DECLS
+
+/* The packed size (VIDEO_SCALE_PACK) to render at for @resolution when
+ * the menu draws at @menu_dims: Auto takes the menu's size, scaled down
+ * with its aspect kept when it is past the limits above. */
+unsigned gfx_music_visualizer_pick_dims(unsigned resolution, unsigned menu_dims);
 
 /* Create/free/reset only while producer and consumer are quiescent. */
 gfx_music_visualizer_t *gfx_music_visualizer_new(void);
@@ -23,10 +40,12 @@ void gfx_music_visualizer_invalidate(gfx_music_visualizer_t *visualizer);
 /* One audio producer: borrow stereo PCM for this call, before mixing. */
 void gfx_music_visualizer_feed(gfx_music_visualizer_t *visualizer,
       const void *samples, size_t frames, bool floating, unsigned rate);
-/* One display consumer: write a lent surface slot, honouring its pitch.
- * False means no new spectrum, or invalid destination; pixels stay untouched. */
+/* One display consumer: write a lent surface slot of packed size @dims,
+ * honouring its pitch. Each call shows at most one spectrum row more
+ * than the last, so the history scrolls one row per shown frame.
+ * False means no new row, or invalid destination; pixels stay untouched. */
 bool gfx_music_visualizer_render(gfx_music_visualizer_t *visualizer,
-      uint32_t *pixels, size_t pitch, bool rgba);
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba);
 
 RETRO_END_DECLS
 #endif

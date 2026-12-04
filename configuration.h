@@ -371,6 +371,7 @@ typedef struct settings
       unsigned menu_thumbnail_preview_threads;
       unsigned media_player_seek_seconds;
       unsigned media_player_controls_timeout;
+      unsigned media_player_visualizer_resolution;
       unsigned menu_rgui_thumbnail_downscaler;
       unsigned menu_rgui_thumbnail_delay;
       unsigned menu_rgui_color_theme;

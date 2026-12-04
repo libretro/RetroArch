@@ -68,3 +68,10 @@ S_INT(media_player_subtitle_delay, MEDIA_PLAYER_SUBTITLE_DELAY,
       -600000, 600000, 100, 0, setting_action_ok_uint, NULL,
       "Subtitle Delay (Milliseconds)",
       "Positive values display subtitles later; negative values display them earlier.")
+
+S_UINT(media_player_visualizer_resolution, MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+      "media_player_visualizer_resolution",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0, 1, 1, 0,
+      setting_action_ok_uint, setting_get_string_representation_uint_media_player_visualizer_resolution,
+      "Internal Resolution",
+      "Size the music visualizer renders at. 'Auto' renders at the size the menu is drawn at, scaled down to at most 3840x2160 pixels.")

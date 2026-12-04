@@ -38,10 +38,17 @@ static void test_free(void *p)
 
 #define WIDTH GFX_MUSIC_VISUALIZER_WIDTH
 #define HEIGHT GFX_MUSIC_VISUALIZER_HEIGHT
+#define DIMS VIDEO_SCALE_PACK(WIDTH, HEIGHT)
 #define STRIDE (WIDTH + 4)
+#define BIG_WIDTH 1280
+#define BIG_HEIGHT 720
+#define BACKGROUND 0xff192619u
 static uint32_t loan[HEIGHT * STRIDE + 2];
+static uint32_t other[WIDTH * HEIGHT];
+static uint32_t big[BIG_WIDTH * BIG_HEIGHT];
 static int16_t pcm[MUSIC_FFT_SIZE * 6];
-static float floating_pcm[MUSIC_FFT_SIZE * 2];
+static float floating_pcm[MUSIC_FFT_SIZE * 6];
+
 static const struct gfx_music_row *last_row(gfx_music_visualizer_t *v)
 {
    const void *first, *second;
@@ -60,23 +67,79 @@ static const struct gfx_music_row *last_row(gfx_music_visualizer_t *v)
    return row;
 }
 
-static void spectrum(gfx_music_visualizer_t *v)
+/* A bin-32 tone in the left channel, the right one @right_sign times it. */
+static void tone(int right_sign)
 {
    unsigned i;
-   const struct gfx_music_row *row;
-   static fft_complex_t input[MUSIC_FFT_SIZE], reference[MUSIC_FFT_SIZE];
-   for (i = 0; i < MUSIC_FFT_SIZE; i++)
+   for (i = 0; i < MUSIC_FFT_SIZE * 3; i++)
    {
       pcm[i * 2] = (int16_t)(24000 * sin(2.0 * MUSIC_PI * 32 * i / MUSIC_FFT_SIZE));
-      pcm[i * 2 + 1] = 0;
+      pcm[i * 2 + 1] = (int16_t)(right_sign * pcm[i * 2]);
       floating_pcm[i * 2] = pcm[i * 2] / 32768.0f;
-      floating_pcm[i * 2 + 1] = 0;
+      floating_pcm[i * 2 + 1] = pcm[i * 2 + 1] / 32768.0f;
    }
-   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
+}
+
+static void sizes(void)
+{
+   unsigned fixed = VIDEO_SCALE_PACK(640, 360);
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_640X360,
+            VIDEO_SCALE_PACK(2576, 1448)) == fixed);
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO,
+            VIDEO_SCALE_PACK(2576, 1448)) == VIDEO_SCALE_PACK(2576, 1448));
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO,
+            VIDEO_SCALE_PACK(320, 240)) == VIDEO_SCALE_PACK(320, 240));
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO,
+            VIDEO_SCALE_PACK(7680, 4320)) == VIDEO_SCALE_PACK(3840, 2160));
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO,
+            VIDEO_SCALE_PACK(8192, 1024)) == VIDEO_SCALE_PACK(4096, 512));
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO, 0) == fixed);
+   assert(gfx_music_visualizer_pick_dims(GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO,
+            VIDEO_SCALE_PACK(8, 8)) == fixed);
+}
+
+static void spectrum(gfx_music_visualizer_t *v)
+{
+   unsigned i, channel;
+   const struct gfx_music_row *row;
+   static fft_complex_t input[MUSIC_FFT_SIZE], reference[MUSIC_FFT_SIZE];
+   tone(0);
+   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE * 3, false, 48000);
+   assert(v->sequence >= 3);
    row = last_row(v);
-   assert(row->height[8][0] > 20);
-   assert(row->height[8][2] < -39);
-   assert(row->height[8][0] > row->height[40][0] + 30);
+   /* Left loud at its bin, right silent, mid between, far bins quiet. */
+   assert(row->height[32][0] > 180);
+   assert(row->height[32][2] == 0);
+   assert(row->height[32][1] > 150);
+   assert(row->height[32][0] > row->height[160][0] + 90);
+   /* The 3x3 causal gaussian over the last three raw rows. */
+   for (i = 0; i < MUSIC_BINS; i++)
+   {
+      const float (*a)[4] = (const float(*)[4])v->raw[v->raw_index];
+      const float (*b)[4] = (const float(*)[4])v->raw[v->raw_index == 2 ? 0 : v->raw_index + 1];
+      const float (*c)[4] = (const float(*)[4])v->raw[v->raw_index ? v->raw_index - 1 : 2];
+      unsigned left = i ? i - 1 : 1, right = i < MUSIC_BINS - 1 ? i + 1 : i;
+      for (channel = 0; channel < 4; channel++)
+      {
+         double expect = 0.0, total = 0.0;
+         int dy, dx;
+         for (dy = 0; dy < 3; dy++)
+            for (dx = -1; dx <= 1; dx++)
+            {
+               const float (*src)[4] = dy == 0 ? a : dy == 1 ? b : c;
+               unsigned bin = dx < 0 ? left : dx > 0 ? right : i;
+               double w = exp(-0.35 * (dx * dx + dy * dy));
+               expect += w * src[bin][channel];
+               total += w;
+            }
+         assert(fabs(expect / total * 255.0 - row->height[i][channel]) <= 1.0);
+      }
+   }
+   /* Each coarser level halves the one before it. */
+   for (i = 0; i < 128; i++)
+      for (channel = 0; channel < 4; channel++)
+         assert(abs((int)row->height[257 + i][channel]
+               - ((int)row->height[i * 2][channel] + row->height[i * 2 + 1][channel]) / 2) <= 1);
    for (i = 0; i < MUSIC_FFT_SIZE; i++)
    {
       unsigned source = (v->position + i) & (MUSIC_FFT_SIZE - 1);
@@ -87,18 +150,87 @@ static void spectrum(gfx_music_visualizer_t *v)
    fft_process_forward_stereo_window(v->fft, v->output, v->pcm, v->window, v->position);
    assert(!memcmp(reference, v->output, sizeof(reference)));
    gfx_music_visualizer_reset(v);
-   for (i = 0; i < MUSIC_FFT_SIZE; i++) pcm[i * 2 + 1] = -pcm[i * 2];
-   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
+   tone(-1);
+   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE * 3, false, 48000);
    row = last_row(v);
-   assert(row->height[8][1] < -39);
-   assert(row->height[8][3] > 20);
+   assert(row->height[32][1] == 0);
+   assert(row->height[32][3] > 180);
+}
+
+/* The left channel is drawn on the left, the bins rising from the floor. */
+static void layout(gfx_music_visualizer_t *v)
+{
+   unsigned x, y, left = 0, right = 0;
+   gfx_music_visualizer_reset(v);
+   tone(0);
+   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE * 3, false, 48000);
+   while (gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false)) { }
+   for (y = HEIGHT / 2; y < HEIGHT; y++)
+      for (x = 0; x < WIDTH / 2; x++)
+      {
+         unsigned l = (other[y * WIDTH + x] >> 16) & 0xff;
+         unsigned r = (other[y * WIDTH + WIDTH - 1 - x] >> 16) & 0xff;
+         if (l > left) left = l;
+         if (r > right) right = r;
+      }
+   assert(left > 150 && right < 80);
+}
+
+/* Silence is a smooth tube: everything between the nearest drawn row
+ * and the fog is covered, without a background pixel showing through. */
+static void coverage(gfx_music_visualizer_t *v, uint32_t *pixels,
+      unsigned width, unsigned height)
+{
+   unsigned x, y;
+   float focal = height * 0.5f;
+   float inner = 120.0f * focal / (60.0f + 2.0f * 150.0f) + 2.0f;
+   float outer = 120.0f * focal / (60.0f + 2.0f * 1.0f) - 2.0f;
+   gfx_music_visualizer_reset(v);
+   memset(pcm, 0, sizeof(pcm));
+   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE * 3, false, 48000);
+   assert(gfx_music_visualizer_render(v, pixels, width * 4,
+            VIDEO_SCALE_PACK(width, height), false));
+   for (y = 0; y < height; y++)
+      for (x = 0; x < width; x++)
+      {
+         float dx = x + 0.5f - width * 0.5f, dy = y + 0.5f - height * 0.5f;
+         float distance = (float)sqrt(dx * dx + dy * dy);
+         if (distance > inner && distance < outer)
+            assert(pixels[y * width + x] != BACKGROUND);
+         assert((pixels[y * width + x] >> 24) == 255);
+      }
+}
+
+/* A burst of rows is shown one per frame, skipping only past the lag. */
+static void pacing(gfx_music_visualizer_t *v)
+{
+   unsigned shown = 0;
+   gfx_music_visualizer_reset(v);
+   tone(0);
+   while (v->sequence < 20)
+      gfx_music_visualizer_feed(v, pcm, 800, false, 48000);
+   while (gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false))
+   {
+      shown++;
+      assert(v->head == 20 - MUSIC_LAG - 1 + shown);
+   }
+   assert(shown == MUSIC_LAG + 1 && v->head == v->sequence);
+   gfx_music_visualizer_invalidate(v);
+   assert(gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
+   assert(!gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
 }
 
 int main(void)
 {
    gfx_music_visualizer_t *v;
    unsigned i, row, col, allocated;
-   for (i = 1; i <= 5; i++)
+   sizes();
+   v = gfx_music_visualizer_new();
+   assert(v);
+   allocated = attempts;
+   gfx_music_visualizer_free(v);
+   assert(!live);
+   for (i = 1; i <= allocated; i++)
    {
       attempts = 0;
       fail_at = i;
@@ -106,14 +238,19 @@ int main(void)
       assert(!v && !live);
    }
    fail_at = 0;
+   attempts = 0;
    v = gfx_music_visualizer_new();
-   assert(v);
-   allocated = attempts;
+   assert(v && attempts == allocated);
    spectrum(v);
+   layout(v);
+   coverage(v, other, WIDTH, HEIGHT);
+   coverage(v, big, BIG_WIDTH, BIG_HEIGHT);
+   pacing(v);
    gfx_music_visualizer_reset(v);
+   tone(0);
    for (i = 0; i < sizeof(loan) / sizeof(*loan); i++) loan[i] = 0xabcdef01u;
    gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
-   assert(gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), false));
+   assert(gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), DIMS, false));
    assert(loan[0] == 0xabcdef01u && loan[HEIGHT * STRIDE + 1] == 0xabcdef01u);
    for (row = 0; row < HEIGHT; row++)
    {
@@ -122,27 +259,29 @@ int main(void)
       for (col = WIDTH; col < STRIDE; col++)
          assert(loan[1 + row * STRIDE + col] == 0xabcdef01u);
    }
-   assert(!gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), false));
-   assert(!gfx_music_visualizer_render(v, loan + 1, 1, false));
-   assert(!gfx_music_visualizer_render(v, loan + 1, (size_t)-1, false));
-   assert(!gfx_music_visualizer_render(v, (uint32_t*)((uint8_t*)loan + 1), WIDTH * 4, false));
+   /* The second row is the next frame's; then nothing is new. */
+   assert(gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), DIMS, false));
+   assert(!gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), DIMS, false));
+   gfx_music_visualizer_invalidate(v);
+   assert(!gfx_music_visualizer_render(v, loan + 1, 1, DIMS, false));
+   assert(!gfx_music_visualizer_render(v, loan + 1, (size_t)-1, DIMS, false));
+   assert(!gfx_music_visualizer_render(v, (uint32_t*)((uint8_t*)loan + 1), WIDTH * 4, DIMS, false));
+   assert(!gfx_music_visualizer_render(v, loan, WIDTH * 4, 0, false));
+   assert(!gfx_music_visualizer_render(v, loan, WIDTH * 4, VIDEO_SCALE_PACK(WIDTH, 0), false));
+   assert(!gfx_music_visualizer_render(v, loan, 8192 * 4, VIDEO_SCALE_PACK(4097, 2), false));
    gfx_music_visualizer_reset(v);
-   for (i = 0; i < MUSIC_FFT_SIZE; i++) pcm[i * 2 + 1] = 0;
    gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
-   assert(gfx_music_visualizer_render(v, loan, WIDTH * 4, false));
+   assert(gfx_music_visualizer_render(v, loan, WIDTH * 4, DIMS, false));
    gfx_music_visualizer_reset(v);
    gfx_music_visualizer_feed(v, floating_pcm, MUSIC_FFT_SIZE, true, 48000);
-   {
-      static uint32_t other[WIDTH * HEIGHT];
-      assert(gfx_music_visualizer_render(v, other, WIDTH * 4, false));
-      assert(!memcmp(loan, other, sizeof(other)));
-      gfx_music_visualizer_reset(v);
-      gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
-      assert(gfx_music_visualizer_render(v, other, WIDTH * 4, true));
-      for (i = 0; i < WIDTH * HEIGHT; i++)
-         assert(other[i] == ((loan[i] & 0xff00ff00u)
-               | ((loan[i] & 0xffu) << 16) | ((loan[i] >> 16) & 0xffu)));
-   }
+   assert(gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
+   assert(!memcmp(loan, other, sizeof(other)));
+   gfx_music_visualizer_reset(v);
+   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
+   assert(gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, true));
+   for (i = 0; i < WIDTH * HEIGHT; i++)
+      assert(other[i] == ((loan[i] & 0xff00ff00u)
+            | ((loan[i] & 0xffu) << 16) | ((loan[i] >> 16) & 0xffu)));
    gfx_music_visualizer_reset(v);
    gfx_music_visualizer_feed(v, pcm, 713, false, 48000);
    gfx_music_visualizer_feed(v, pcm + 1426, MUSIC_FFT_SIZE - 713, false, 48000);
@@ -151,13 +290,13 @@ int main(void)
    /* A stalled display exhausts a bounded loan pool; audio keeps running. */
    for (i = 0; i < 600; i++) gfx_music_visualizer_feed(v, pcm, 800, false, 48000);
    assert(v->sequence == MUSIC_HISTORY * 2);
-   assert(gfx_music_visualizer_render(v, loan, WIDTH * 4, false));
+   assert(gfx_music_visualizer_render(v, loan, WIDTH * 4, DIMS, false));
    gfx_music_visualizer_feed(v, pcm, 800, false, 48000);
    assert(v->sequence == MUSIC_HISTORY * 2 + 1);
-   assert(gfx_music_visualizer_render(v, loan, WIDTH * 4, false));
+   assert(gfx_music_visualizer_render(v, loan, WIDTH * 4, DIMS, false));
    assert(attempts == allocated);
    gfx_music_visualizer_free(v);
    assert(!live);
-   puts("PASS: stereo spectrum, fused FFT, reset, circular PCM, float PCM, lent rows/pitched output, pause, bounded stalls and allocation failures");
+   puts("PASS: sizes, stereo spectrum, causal blur and bin pyramid, fused FFT, channel layout, crack-free coverage, one-row pacing, lent rows/pitched output, float PCM, bounded stalls and allocation failures");
    return 0;
 }

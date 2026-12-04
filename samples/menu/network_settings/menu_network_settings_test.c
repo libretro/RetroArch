@@ -172,7 +172,7 @@ static void media_settings(const char *cfg_path)
    bool show_browser = settings->bools.settings_show_file_browser;
    bool kiosk = settings->bools.kiosk_mode_enable;
    config_file_t *cfg;
-   unsigned seek = 0, timeout = 1;
+   unsigned seek = 0, timeout = 1, resolution = 0;
    CHECK(settings->uints.media_player_seek_seconds == 5
          && settings->uints.media_player_controls_timeout == 3, "media control defaults");
    settings->bools.settings_show_file_browser = true;
@@ -201,15 +201,28 @@ static void media_settings(const char *cfg_path)
             && list_has_label(MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT_STR),
             "Media Player OK opens both backed settings");
    }
+   CHECK(settings->uints.media_player_visualizer_resolution == 0,
+         "visualizer internal resolution defaults to Auto");
+   CHECK(list_has_label(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION_STR),
+         "Media Player lists the visualizer internal resolution");
+   CHECK(pick_uint(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION, "640x360") == 1,
+         "visualizer resolution offers its fixed size");
+   CHECK(pick_uint(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION, "Auto") == 0,
+         "visualizer resolution offers Auto");
+   CHECK(pick_uint(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION, "640x360") == 1,
+         "visualizer resolution keeps the fixed size");
    CHECK(pick_uint(MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS, "12") == 12, "seek step is editable");
    CHECK(pick_uint(MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS, "0") == -1, "zero seek step is not offered");
    CHECK(pick_uint(MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT, "0") == 0, "controls can remain visible");
    CHECK(config_save_file(cfg_path), "media settings save");
    cfg = config_file_new_from_path_to_string(cfg_path);
    CHECK(cfg && config_get_uint(cfg, "media_player_seek_seconds", &seek) && seek == 12
-         && config_get_uint(cfg, "media_player_controls_timeout", &timeout) && timeout == 0,
+         && config_get_uint(cfg, "media_player_controls_timeout", &timeout) && timeout == 0
+         && config_get_uint(cfg, "media_player_visualizer_resolution", &resolution)
+         && resolution == 1,
          "saved media settings retain selected values");
    if (cfg) config_file_free(cfg);
+   settings->uints.media_player_visualizer_resolution = 0;
    settings->bools.kiosk_mode_enable = true;
    open_list(DISPLAYLIST_LOAD_CONTENT_LIST,
          MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);

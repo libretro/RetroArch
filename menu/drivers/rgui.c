@@ -48,6 +48,9 @@
 #include "../menu_media_controls.h"
 #include "../menu_media_browser.h"
 #include "../../gfx/gfx_media_cpu.h"
+#ifdef HAVE_AUDIOMIXER
+#include "../../gfx/gfx_music_visualizer.h"
+#endif
 #include "../../gfx/gfx_surface.h"
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_thumbnail.h"
@@ -3291,6 +3294,16 @@ static void rgui_media_close(rgui_t *rgui, bool context_reset)
       gfx_media_subtitle_update(rgui->media.subtitle, NULL, NULL, 0, 0, false);
 }
 
+#ifdef HAVE_AUDIOMIXER
+/* The music visualizer's size: RGUI's framebuffer under Auto. */
+static unsigned rgui_media_music_dims(void)
+{
+   return gfx_music_visualizer_pick_dims(
+         config_get_ptr()->uints.media_player_visualizer_resolution,
+         disp_get_ptr()->framebuf_dims);
+}
+#endif
+
 static bool rgui_media_present(void *user, const video_player_frame_t *frame)
 {
    rgui_t *rgui = (rgui_t*)user;
@@ -3437,7 +3450,8 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
             if (gpu)
                gfx_thumbnail_request_music_file(rgui->media_path, &rgui->media_gpu);
             else
-               rgui->media_player = gfx_media_cpu_new_music(rgui->media_path, rgui_media_present, rgui);
+               rgui->media_player = gfx_media_cpu_new_music(rgui->media_path,
+                     rgui_media_present, rgui, rgui_media_music_dims());
          }
          else
 #endif
@@ -3489,6 +3503,9 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    {
       video_player_set_threads(gfx_thumbnail_anim_threads_wanted());
       gfx_media_cpu_set_repeat(rgui->media_player, !once);
+#ifdef HAVE_AUDIOMIXER
+      gfx_media_cpu_set_music_dims(rgui->media_player, rgui_media_music_dims());
+#endif
       if (gfx_media_cpu_poll(rgui->media_player, now) == VIDEO_PLAYER_ENDED)
       {
          if (gfx_media_cpu_completed(rgui->media_player))

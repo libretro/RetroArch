@@ -21,7 +21,7 @@ struct gfx_music_player
    size_t last_published;
    retro_atomic_size_t published_frames;
    retro_atomic_int_t references, active, bound;
-   unsigned slot, rate;
+   unsigned slot, rate, dims;
    bool paused, rgba;
 };
 
@@ -124,6 +124,7 @@ gfx_music_player_t *gfx_music_player_new(const char *path)
    retro_atomic_int_init(&p->bound, 0);
    retro_atomic_size_init(&p->published_frames, 0);
    p->rate = rate;
+   p->dims = VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
    p->path = (char*)malloc(strlen(path) + 1);
    p->visualizer = gfx_music_visualizer_new();
    if (!p->path || !p->visualizer)
@@ -169,7 +170,7 @@ bool gfx_music_player_state(gfx_music_player_t *p, gfx_media_playback_state_t *s
    size_t frames;
    if (!p || !state) return false;
    memset(state, 0, sizeof(*state));
-   state->dims = VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
+   state->dims = p->dims;
    state->paused = p->paused;
    if (retro_atomic_load_acquire_int(&p->bound))
       state->duration_us = p->duration_us;
@@ -204,9 +205,15 @@ static void gfx_music_player_shown(void *user, gfx_surface_t *surface, unsigned 
 }
 
 bool gfx_music_player_render(gfx_music_player_t *p,
-      uint32_t *pixels, size_t pitch, bool rgba)
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba)
 {
-   return p && gfx_music_visualizer_render(p->visualizer, pixels, pitch, rgba);
+   if (!p) return false;
+   if (p->dims != dims)
+   {
+      p->dims = dims;
+      gfx_music_visualizer_invalidate(p->visualizer);
+   }
+   return gfx_music_visualizer_render(p->visualizer, pixels, pitch, dims, rgba);
 }
 
 void gfx_music_player_invalidate(gfx_music_player_t *p)
@@ -214,7 +221,8 @@ void gfx_music_player_invalidate(gfx_music_player_t *p)
    if (p) gfx_music_visualizer_invalidate(p->visualizer);
 }
 
-void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail)
+void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
+      unsigned dims)
 {
    gfx_surface_t *surface;
    uint32_t *pixels;
@@ -222,11 +230,18 @@ void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail)
    enum gfx_surface_submit_result result;
    if (!p || !thumbnail) return;
    surface = (gfx_surface_t*)thumbnail->anim_surface;
+   if (surface && surface->dims != dims)
+   {
+      /* The texture shown goes with its surface; the next frame replaces it. */
+      thumbnail->texture = 0;
+      retro_atomic_store_release_int(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+      gfx_surface_free(surface);
+      thumbnail->anim_surface = surface = NULL;
+   }
    if (!surface)
    {
       p->rgba = gfx_surface_wants_rgba();
-      surface = gfx_surface_new(VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH,
-               GFX_MUSIC_VISUALIZER_HEIGHT), 1, IMAGE_PIXFMT_8888,
+      surface = gfx_surface_new(dims, 1, IMAGE_PIXFMT_8888,
             TEXTURE_FILTER_LINEAR, gfx_music_player_shown, thumbnail);
       if (!surface) return;
       surface->padded = 1;
@@ -235,8 +250,13 @@ void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail)
    if (!gfx_surface_slot_writable(surface, 0)) return;
    pixels = gfx_surface_slot_begin(surface, 0);
    if (!pixels) return;
+   if (p->dims != dims)
+   {
+      p->dims = dims;
+      gfx_music_visualizer_invalidate(p->visualizer);
+   }
    changed = gfx_music_visualizer_render(p->visualizer, pixels,
-         surface->pitch[0], p->rgba);
+         surface->pitch[0], dims, p->rgba);
    gfx_surface_slot_end(surface, 0);
    if (!changed) return;
    result = gfx_surface_submit(surface, 0, p->rgba);

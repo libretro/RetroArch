@@ -5,7 +5,7 @@
 
 static retro_atomic_int_t music_feeds, music_observers, music_frees, music_bad_owner;
 static uint32_t music_hash;
-static unsigned music_changes;
+static unsigned music_changes, music_dims;
 
 void __real_gfx_music_visualizer_feed(gfx_music_visualizer_t*,
       const void*, size_t, bool, unsigned);
@@ -15,19 +15,21 @@ void __wrap_gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
    retro_atomic_fetch_add_int(&music_feeds, 1);
    __real_gfx_music_visualizer_feed(v, pcm, frames, floating, rate);
 }
-bool __real_gfx_music_visualizer_render(gfx_music_visualizer_t*, uint32_t*, size_t, bool);
+bool __real_gfx_music_visualizer_render(gfx_music_visualizer_t*, uint32_t*, size_t,
+      unsigned, bool);
 bool __wrap_gfx_music_visualizer_render(gfx_music_visualizer_t *v,
-      uint32_t *pixels, size_t pitch, bool rgba)
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba)
 {
-   bool result = __real_gfx_music_visualizer_render(v, pixels, pitch, rgba);
+   bool result = __real_gfx_music_visualizer_render(v, pixels, pitch, dims, rgba);
    if (result)
    {
       unsigned x, y;
       uint32_t hash = 2166136261u;
-      for (y = 0; y < GFX_MUSIC_VISUALIZER_HEIGHT; y += 3)
+      music_dims = dims;
+      for (y = 0; y < VIDEO_SCALE_H(dims); y += 3)
       {
          const uint32_t *row = (const uint32_t*)((const uint8_t*)pixels + y * pitch);
-         for (x = 0; x < GFX_MUSIC_VISUALIZER_WIDTH; x += 3)
+         for (x = 0; x < VIDEO_SCALE_W(dims); x += 3)
             hash = (hash ^ row[x]) * 16777619u;
       }
       if (hash != music_hash) music_changes++;
@@ -112,6 +114,28 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       printf("music position=%.0f paused=%u\n", (double)state.position_us, state.paused);
    MUSIC_REQUIRE(i < 4000);
    MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
+   /* Auto draws at the menu's size; a picked size applies while playing. */
+   printf("music visualizer %ux%u, menu %ux%u\n", VIDEO_SCALE_W(music_dims),
+         VIDEO_SCALE_H(music_dims), VIDEO_SCALE_W(disp_get_ptr()->framebuf_dims),
+         VIDEO_SCALE_H(disp_get_ptr()->framebuf_dims));
+   MUSIC_REQUIRE(config_get_ptr()->uints.media_player_visualizer_resolution
+         == GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO);
+   MUSIC_REQUIRE(music_dims == gfx_music_visualizer_pick_dims(
+            GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO, disp_get_ptr()->framebuf_dims));
+   MUSIC_REQUIRE(state.dims == music_dims);
+   config_get_ptr()->uints.media_player_visualizer_resolution
+      = GFX_MUSIC_VISUALIZER_RESOLUTION_640X360;
+   for (i = 0; i < 400 && music_dims != VIDEO_SCALE_PACK(640, 360); i++)
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+   MUSIC_REQUIRE(music_dims == VIDEO_SCALE_PACK(640, 360));
+   MUSIC_REQUIRE(target.state(target.user, menu_st->current_time_us, &state)
+         && state.dims == music_dims);
+   config_get_ptr()->uints.media_player_visualizer_resolution
+      = GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO;
+   for (i = 0; i < 400 && music_dims == VIDEO_SCALE_PACK(640, 360); i++)
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+   MUSIC_REQUIRE(music_dims == gfx_music_visualizer_pick_dims(
+            GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO, disp_get_ptr()->framebuf_dims));
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_observers) == 1);
    MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_bad_owner));
    MUSIC_REQUIRE(target.pause(target.user, true, menu_st->current_time_us));

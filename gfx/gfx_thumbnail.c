@@ -1283,6 +1283,16 @@ bool gfx_thumbnail_seek(gfx_thumbnail_t *thumbnail, int64_t target_us,
    return result;
 }
 
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+/* The music visualizer's size: the menu framebuffer's under Auto. */
+static unsigned gfx_thumbnail_music_dims(void)
+{
+   return gfx_music_visualizer_pick_dims(
+         config_get_ptr()->uints.media_player_visualizer_resolution,
+         disp_get_ptr()->framebuf_dims);
+}
+#endif
+
 /* Advances an animated thumbnail: at most one frame shown a call, once
  * its duration has elapsed. The decode runs on video_player's worker
  * where there is one, a frame ahead of the clock, and this only shows
@@ -1304,7 +1314,8 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    gfx_music_player_reap();
    if (thumbnail && thumbnail->music_player)
    {
-      gfx_music_player_poll((gfx_music_player_t*)thumbnail->music_player, thumbnail);
+      gfx_music_player_poll((gfx_music_player_t*)thumbnail->music_player,
+            thumbnail, gfx_thumbnail_music_dims());
       return;
    }
 #endif
@@ -2051,9 +2062,9 @@ bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbna
    gfx_thumbnail_reset(thumbnail);
    thumbnail->music_player = player;
    thumbnail->file_hash = gfx_thumbnail_file_hash(path);
-   thumbnail->dims = VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
+   thumbnail->dims = gfx_thumbnail_music_dims();
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_music_player_poll(player, thumbnail);
+   gfx_music_player_poll(player, thumbnail, thumbnail->dims);
    return true;
 }
 #endif

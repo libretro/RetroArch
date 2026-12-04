@@ -146,6 +146,7 @@ void android_app_set_window_settings(bool notch_write_over,
 #include "../gfx/common/vulkan_custom_driver.h"
 #endif
 #include "../gfx/video_views.h"
+#include "../gfx/gfx_music_visualizer.h"
 #include "../gfx/video_windows.h"
 #ifdef HAVE_OPENXR
 #include "../input/common/input_openxr.h"
@@ -9033,6 +9034,18 @@ static size_t setting_get_string_representation_uint_audio_output_layout(
       }
    }
    return 0;
+}
+
+static size_t setting_get_string_representation_uint_media_player_visualizer_resolution(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   if (*setting->value.target.unsigned_integer == GFX_MUSIC_VISUALIZER_RESOLUTION_640X360)
+      return (size_t)snprintf(s, len, "%ux%u",
+            GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
+   return strlcpy(s, msg_hash_to_str(
+         MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO), len);
 }
 
 static size_t setting_get_string_representation_uint_audio_format_negotiation(

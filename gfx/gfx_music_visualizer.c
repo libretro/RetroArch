@@ -5,51 +5,97 @@
 #include <string.h>
 #include <retro_spsc.h>
 #include "../libretro-common/audio/dsp_filters/fft/fft.h"
+#include "video_defines.h"
 #include "gfx_music_visualizer.h"
 
 #define MUSIC_FFT_LOG2 11
 #define MUSIC_FFT_SIZE (1u << MUSIC_FFT_LOG2)
-#define MUSIC_BANDS 64
+/* Bins 0..256 of the transform: one per mesh column on each side. */
+#define MUSIC_BINS 257
+/* Bin pyramid: 257, 129, 65 and 33 entries. */
+#define MUSIC_LEVELS 4
+#define MUSIC_LEVEL_ENTRIES (257 + 129 + 65 + 33)
 #define MUSIC_HISTORY 256
-#define MUSIC_ROWS 64
-#define MUSIC_COLUMNS (MUSIC_BANDS * 2)
+/* Mesh rows: row r lies at depth 2r, fully fogged from row 200 on. */
+#define MUSIC_ROWS 200
+/* Rows a paced display may trail the producer by before it skips. */
+#define MUSIC_LAG 8
+#define MUSIC_COLUMNS 513
 #define MUSIC_ROW_BYTES 2048
 #define MUSIC_QUEUE_BYTES (MUSIC_ROW_BYTES * MUSIC_HISTORY * 2)
+#define MUSIC_PALETTE 320
+/* Narrowest mesh column on screen, in pixels. */
+#define MUSIC_MIN_COLUMN_PIXELS 3.0f
 #define MUSIC_PI 3.14159265358979323846
+#define MUSIC_BG_R 25.0f
+#define MUSIC_BG_G 38.0f
+#define MUSIC_BG_B 25.0f
 
 struct gfx_music_vertex
 {
-   float x, y, z, r, g, b;
+   float x, y, r, g, b;
 };
 
+/* Heights in [-40, 40] as 0..255; channels left, mid, right, side. */
 struct gfx_music_row
 {
-   float height[MUSIC_BANDS + 1][4];
+   uint8_t height[MUSIC_LEVEL_ENTRIES][4];
    size_t sequence;
+};
+
+struct gfx_music_target
+{
+   uint32_t *pixels;
+   size_t pitch;
+   int width, height;
+   bool rgba;
 };
 
 struct gfx_music_history
 {
    const uint8_t *first, *second;
-   size_t first_bytes, bytes;
+   size_t first_bytes, bytes, skip;
 };
 
 struct gfx_music_visualizer
 {
    retro_spsc_t rows;
    fft_t *fft;
-   float *depth;
    float pcm[MUSIC_FFT_SIZE * 2];
    float window[MUSIC_FFT_SIZE];
    fft_complex_t output[MUSIC_FFT_SIZE];
-   float silence[MUSIC_BANDS + 1][4];
-   float sine[MUSIC_COLUMNS + 1], cosine[MUSIC_COLUMNS + 1];
-   float palette[161];
-   struct gfx_music_vertex vertices[MUSIC_ROWS + 1][MUSIC_COLUMNS + 1];
-   size_t sequence, shown_sequence;
-   unsigned position, phase;
+   /* The last three unblurred rows, 0..1, for the causal blur. */
+   float raw[3][MUSIC_BINS][4];
+   float level[MUSIC_LEVEL_ENTRIES][4];
+   float blur[3][2];
+   float sine[MUSIC_COLUMNS], cosine[MUSIC_COLUMNS];
+   float palette[MUSIC_PALETTE + 1];
+   struct gfx_music_vertex vertices[2][MUSIC_COLUMNS];
+   struct gfx_music_row silence;
+   size_t sequence, head, shown_sequence;
+   unsigned position, phase, raw_index;
    bool shown;
 };
+
+static const unsigned gfx_music_level_offset[MUSIC_LEVELS] = { 0, 257, 386, 451 };
+static const unsigned gfx_music_level_count[MUSIC_LEVELS]  = { 257, 129, 65, 33 };
+
+unsigned gfx_music_visualizer_pick_dims(unsigned resolution, unsigned menu_dims)
+{
+   double w = VIDEO_SCALE_W(menu_dims), h = VIDEO_SCALE_H(menu_dims), scale = 1.0;
+   if (resolution != GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO || w < 16 || h < 16)
+      return VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
+   if (w * scale > GFX_MUSIC_VISUALIZER_MAX_DIM) scale = GFX_MUSIC_VISUALIZER_MAX_DIM / w;
+   if (h * scale > GFX_MUSIC_VISUALIZER_MAX_DIM) scale = GFX_MUSIC_VISUALIZER_MAX_DIM / h;
+   if (w * h * scale * scale > GFX_MUSIC_VISUALIZER_MAX_PIXELS)
+      scale = sqrt(GFX_MUSIC_VISUALIZER_MAX_PIXELS / (w * h));
+   if (scale < 1.0)
+   {
+      w = floor(w * scale);
+      h = floor(h * scale);
+   }
+   return VIDEO_SCALE_PACK((unsigned)w, (unsigned)h);
+}
 
 static double gfx_music_bessel(double value)
 {
@@ -65,15 +111,12 @@ static double gfx_music_bessel(double value)
 
 void gfx_music_visualizer_reset(gfx_music_visualizer_t *v)
 {
-   unsigned band, channel;
    if (!v) return;
    retro_spsc_clear(&v->rows);
    memset(v->pcm, 0, sizeof(v->pcm));
-   for (band = 0; band <= MUSIC_BANDS; band++)
-      for (channel = 0; channel < 4; channel++)
-         v->silence[band][channel] = -40.0f;
-   v->sequence = v->shown_sequence = 0;
-   v->position = v->phase = 0;
+   memset(v->raw, 0, sizeof(v->raw));
+   v->sequence = v->head = v->shown_sequence = 0;
+   v->position = v->phase = v->raw_index = 0;
    v->shown = false;
 }
 
@@ -82,7 +125,6 @@ void gfx_music_visualizer_free(gfx_music_visualizer_t *v)
    if (!v) return;
    fft_free(v->fft);
    retro_spsc_free(&v->rows);
-   free(v->depth);
    free(v);
 }
 
@@ -95,13 +137,10 @@ gfx_music_visualizer_t *gfx_music_visualizer_new(void)
 {
    gfx_music_visualizer_t *v = (gfx_music_visualizer_t*)calloc(1, sizeof(*v));
    unsigned i;
-   double normal = gfx_music_bessel(12.0);
+   double normal = gfx_music_bessel(12.0), total = 0.0;
    if (!v) return NULL;
    v->fft = fft_new(MUSIC_FFT_LOG2);
-
-   v->depth = (float*)malloc(GFX_MUSIC_VISUALIZER_WIDTH
-         * GFX_MUSIC_VISUALIZER_HEIGHT * sizeof(*v->depth));
-   if (!v->fft || !v->depth || !retro_spsc_init(&v->rows, MUSIC_QUEUE_BYTES))
+   if (!v->fft || !retro_spsc_init(&v->rows, MUSIC_QUEUE_BYTES))
    {
       gfx_music_visualizer_free(v);
       return NULL;
@@ -111,14 +150,24 @@ gfx_music_visualizer_t *gfx_music_visualizer_new(void)
       double phase = ((double)i - MUSIC_FFT_SIZE / 2) / (MUSIC_FFT_SIZE / 2);
       v->window[i] = (float)(gfx_music_bessel(12.0 * sqrt(1.0 - phase * phase)) / normal);
    }
-   for (i = 0; i <= MUSIC_COLUMNS; i++)
+   /* 3x3 gaussian over a bin's neighbours and the two rows before it. */
+   for (i = 0; i < 6; i++)
    {
-      double angle = ((double)i / MUSIC_BANDS - 1.0) * MUSIC_PI;
+      unsigned age = i >> 1, side = i & 1;
+      double weight = exp(-0.35 * (double)(age * age + side));
+      v->blur[age][side] = (float)weight;
+      total += side ? 2.0 * weight : weight;
+   }
+   for (i = 0; i < 6; i++)
+      v->blur[i >> 1][i & 1] = (float)(v->blur[i >> 1][i & 1] / total);
+   for (i = 0; i < MUSIC_COLUMNS; i++)
+   {
+      double angle = ((double)i - 256.0) * MUSIC_PI / 256.0;
       v->sine[i] = (float)sin(angle);
       v->cosine[i] = (float)cos(angle);
    }
-   for (i = 0; i <= 160; i++)
-      v->palette[i] = (float)(1.0 / (1.0 + exp(-0.08 * (i * 0.5 - 40.0))));
+   for (i = 0; i <= MUSIC_PALETTE; i++)
+      v->palette[i] = (float)(255.0 / (1.0 + exp(-0.08 * (i * 0.25 - 40.0))));
    gfx_music_visualizer_reset(v);
    return v;
 }
@@ -126,166 +175,390 @@ gfx_music_visualizer_t *gfx_music_visualizer_new(void)
 static float gfx_music_height(float real, float imag)
 {
    float height = (float)(9.0 * log(real * real + imag * imag + 0.0001) - 22.0);
-   return height < -40.0f ? -40.0f : height > 40.0f ? 40.0f : height;
+   return height < -40.0f ? 0.0f : height > 40.0f ? 1.0f : (height + 40.0f) * (1.0f / 80.0f);
 }
 
 static void gfx_music_analyse(gfx_music_visualizer_t *v)
 {
-   unsigned i, channel, band;
+   unsigned i, channel, level;
    void *memory = NULL;
    struct gfx_music_row *row;
+   float (*raw)[4];
+   const float (*older)[4], (*oldest)[4];
    if (retro_spsc_write_begin(&v->rows, &memory) < MUSIC_ROW_BYTES) return;
    row = (struct gfx_music_row*)memory;
    /* One complex transform carries both real stereo channels. */
    fft_process_forward_stereo_window(v->fft, v->output,
          v->pcm, v->window, v->position);
-   for (band = 0; band <= MUSIC_BANDS; band++)
+   v->raw_index = v->raw_index ? v->raw_index - 1 : 2;
+   raw = v->raw[v->raw_index];
+   older = (const float(*)[4])v->raw[v->raw_index == 2 ? 0 : v->raw_index + 1];
+   oldest = (const float(*)[4])v->raw[v->raw_index ? v->raw_index - 1 : 2];
+   for (i = 0; i < MUSIC_BINS; i++)
    {
-      float *height = row->height[band];
-      unsigned first = band * 256 / MUSIC_BANDS;
-      unsigned last = first + 256 / MUSIC_BANDS;
-      for (channel = 0; channel < 4; channel++) height[channel] = -40.0f;
-      if (last > 257) last = 257;
-      for (i = first; i < last; i++)
+      fft_complex_t a = v->output[i];
+      fft_complex_t b = v->output[(MUSIC_FFT_SIZE - i) & (MUSIC_FFT_SIZE - 1)];
+      float lr = (a.real + b.real) * 0.5f, li = (a.imag - b.imag) * 0.5f;
+      float rr = (a.imag + b.imag) * 0.5f, ri = (b.real - a.real) * 0.5f;
+      raw[i][0] = gfx_music_height(lr, li);
+      raw[i][1] = gfx_music_height((lr + rr) * 0.5f, (li + ri) * 0.5f);
+      raw[i][2] = gfx_music_height(rr, ri);
+      raw[i][3] = gfx_music_height((lr - rr) * 0.5f, (li - ri) * 0.5f);
+   }
+   /* A real channel's spectrum mirrors at bin 0, so bin -1 is bin 1. */
+   for (i = 0; i < MUSIC_BINS; i++)
+   {
+      unsigned left = i ? i - 1 : 1, right = i < MUSIC_BINS - 1 ? i + 1 : i;
+      for (channel = 0; channel < 4; channel++)
+         v->level[i][channel] =
+              v->blur[0][0] * raw[i][channel]
+            + v->blur[0][1] * (raw[left][channel] + raw[right][channel])
+            + v->blur[1][0] * older[i][channel]
+            + v->blur[1][1] * (older[left][channel] + older[right][channel])
+            + v->blur[2][0] * oldest[i][channel]
+            + v->blur[2][1] * (oldest[left][channel] + oldest[right][channel]);
+   }
+   for (level = 1; level < MUSIC_LEVELS; level++)
+   {
+      const float (*fine)[4] = (const float(*)[4])(v->level + gfx_music_level_offset[level - 1]);
+      float (*coarse)[4] = v->level + gfx_music_level_offset[level];
+      unsigned last = gfx_music_level_count[level - 1] - 1;
+      for (i = 0; i < gfx_music_level_count[level]; i++)
       {
-         fft_complex_t a = v->output[i];
-         fft_complex_t b = v->output[(MUSIC_FFT_SIZE - i) & (MUSIC_FFT_SIZE - 1)];
-         float lr = (a.real + b.real) * 0.5f, li = (a.imag - b.imag) * 0.5f;
-         float rr = (a.imag + b.imag) * 0.5f, ri = (b.real - a.real) * 0.5f;
-         float values[4];
-         values[0] = gfx_music_height(lr, li);
-         values[1] = gfx_music_height((lr + rr) * 0.5f, (li + ri) * 0.5f);
-         values[2] = gfx_music_height(rr, ri);
-         values[3] = gfx_music_height((lr - rr) * 0.5f, (li - ri) * 0.5f);
+         unsigned odd = i * 2 + 1 > last ? last : i * 2 + 1;
          for (channel = 0; channel < 4; channel++)
-            if (values[channel] > height[channel]) height[channel] = values[channel];
+            coarse[i][channel] = (fine[i * 2][channel] + fine[odd][channel]) * 0.5f;
       }
    }
+   for (i = 0; i < MUSIC_LEVEL_ENTRIES; i++)
+      for (channel = 0; channel < 4; channel++)
+         row->height[i][channel] = (uint8_t)(v->level[i][channel] * 255.0f + 0.5f);
    row->sequence = ++v->sequence;
    retro_spsc_write_end(&v->rows, MUSIC_ROW_BYTES);
 }
 
-static float gfx_music_colour(const gfx_music_visualizer_t *v, float height)
-{
-   int index = (int)((height + 40.0f) * 2.0f + 0.5f);
-   return v->palette[index < 0 ? 0 : index > 160 ? 160 : index];
-}
-
+/* Row @age of the history, 1 being the newest one shown. */
 static const struct gfx_music_row *gfx_music_row_at(
-      const struct gfx_music_history *history, size_t offset)
+      const gfx_music_visualizer_t *v, const struct gfx_music_history *history,
+      unsigned age)
 {
+   size_t back = (history->skip + age) * MUSIC_ROW_BYTES, offset;
+   if (back > history->bytes) return &v->silence;
+   offset = history->bytes - back;
    return (const struct gfx_music_row*)(offset < history->first_bytes
          ? history->first + offset
          : history->second + offset - history->first_bytes);
 }
 
-static void gfx_music_vertices(gfx_music_visualizer_t *v,
-      const struct gfx_music_history *history)
+/* Four channels at bin @bin, linear between entries of @level. */
+static void gfx_music_sample(const struct gfx_music_row *row, unsigned level,
+      unsigned bin, float *out)
 {
-   unsigned row, column;
-   for (row = 0; row <= MUSIC_ROWS; row++)
+   const uint8_t *entry;
+   float pos = (bin + 0.5f) / (float)(1u << level) - 0.5f, t;
+   unsigned i, next;
+   if (pos < 0.0f) pos = 0.0f;
+   i = (unsigned)pos;
+   t = pos - (float)i;
+   next = i + 1 < gfx_music_level_count[level] ? i + 1 : i;
+   entry = row->height[gfx_music_level_offset[level] + i];
+   if (t > 0.0f)
    {
-      unsigned age = row ? 1 + (row - 1) * (MUSIC_HISTORY - 2) / (MUSIC_ROWS - 1) : 0;
-      const struct gfx_music_row *source = age && age <= history->bytes / MUSIC_ROW_BYTES
-         ? gfx_music_row_at(history, history->bytes - age * MUSIC_ROW_BYTES) : NULL;
-      float world_z = age * 2.0f;
-      float scale = (GFX_MUSIC_VISUALIZER_HEIGHT * 0.5f) / (60.0f + world_z);
-      float fog = world_z / 400.0f;
-      if (fog > 1.0f) fog = 1.0f;
-      if (!age) fog = 1.0f;
-      for (column = 0; column <= MUSIC_COLUMNS; column++)
-      {
-         unsigned band = column < MUSIC_BANDS ? MUSIC_BANDS - column : column - MUSIC_BANDS;
-         const float *h = source ? source->height[band] : v->silence[band];
-         float weight = band * (1.0f / MUSIC_BANDS);
-         float height = h[column < MUSIC_BANDS ? 2 : 0] * (1.0f - weight) + h[1] * weight;
-         float radius = 80.0f - height;
-         struct gfx_music_vertex *p = &v->vertices[row][column];
-         p->x = GFX_MUSIC_VISUALIZER_WIDTH * 0.5f + radius * v->sine[column] * scale;
-         p->y = GFX_MUSIC_VISUALIZER_HEIGHT * 0.5f + radius * v->cosine[column] * scale;
-         p->z = 1.0f / (60.0f + world_z);
-         p->r = 255.0f * (gfx_music_colour(v, height) * (1.0f - fog) + 0.1f * fog);
-         p->g = 255.0f * (0.7f * gfx_music_colour(v, h[1]) * (1.0f - fog) + 0.15f * fog);
-         p->b = 255.0f * (0.7f * gfx_music_colour(v, h[3]) * (1.0f - fog) + 0.1f * fog);
-      }
+      const uint8_t *after = row->height[gfx_music_level_offset[level] + next];
+      out[0] = entry[0] + (after[0] - entry[0]) * t;
+      out[1] = entry[1] + (after[1] - entry[1]) * t;
+      out[2] = entry[2] + (after[2] - entry[2]) * t;
+      out[3] = entry[3] + (after[3] - entry[3]) * t;
+   }
+   else
+   {
+      out[0] = entry[0];
+      out[1] = entry[1];
+      out[2] = entry[2];
+      out[3] = entry[3];
    }
 }
 
-static float gfx_music_edge(const struct gfx_music_vertex *a,
-      const struct gfx_music_vertex *b, float x, float y)
+static float gfx_music_colour(const gfx_music_visualizer_t *v, float height)
 {
-   return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x);
+   int index = (int)((height + 40.0f) * 4.0f + 0.5f);
+   return v->palette[index < 0 ? 0 : index > MUSIC_PALETTE ? MUSIC_PALETTE : index];
 }
 
-static void gfx_music_triangle(gfx_music_visualizer_t *v, uint32_t *pixels,
-      size_t pitch, bool rgba, const struct gfx_music_vertex *a,
+/* The focal length is half the height: a 90 degree vertical field. */
+static float gfx_music_scale(float focal, unsigned row)
+{
+   return focal / (60.0f + 2.0f * row);
+}
+
+/* The column step, 1 << k, keeping columns of @row at least
+ * MUSIC_MIN_COLUMN_PIXELS wide; it never shrinks with distance. */
+static unsigned gfx_music_step(float focal, unsigned row)
+{
+   float width = (float)(2.0 * MUSIC_PI * 80.0 / 512.0) * gfx_music_scale(focal, row);
+   unsigned k = 0;
+   while (k < MUSIC_LEVELS - 1 && width * (float)(1u << k) < MUSIC_MIN_COLUMN_PIXELS) k++;
+   return k;
+}
+
+static void gfx_music_vertices(const gfx_music_visualizer_t *v,
+      const struct gfx_music_history *history, struct gfx_music_vertex *out,
+      unsigned row, unsigned k, float focal, float cx, float cy)
+{
+   const struct gfx_music_row *source = gfx_music_row_at(v, history, row ? row : 1);
+   float z = 2.0f * row, scale = gfx_music_scale(focal, row);
+   float fog = row ? (z >= 400.0f ? 1.0f : z * (1.0f / 400.0f)) : 1.0f;
+   float lod = (float)(log(z + 1.0) / log(2.0)) - 6.0f;
+   unsigned step = 1u << k, column, level;
+   float t;
+   if (lod < (float)k) lod = (float)k;
+   if (lod > MUSIC_LEVELS - 1) lod = MUSIC_LEVELS - 1;
+   level = (unsigned)lod;
+   t = lod - (float)level;
+   for (column = 0; column < MUSIC_COLUMNS; column += step, out++)
+   {
+      unsigned bin = column > 256 ? column - 256 : 256 - column;
+      float h[4], height, radius;
+      gfx_music_sample(source, level, bin, h);
+      if (t > 0.0f)
+      {
+         float next[4];
+         gfx_music_sample(source, level + 1, bin, next);
+         h[0] += (next[0] - h[0]) * t;
+         h[1] += (next[1] - h[1]) * t;
+         h[2] += (next[2] - h[2]) * t;
+         h[3] += (next[3] - h[3]) * t;
+      }
+      /* 0..255 to -40..40; left above 256, right below, mid at the top. */
+      height = h[column > 256 ? 0 : column < 256 ? 2 : 1];
+      height += (h[1] - height) * (bin * (1.0f / 256.0f));
+      height = height * (80.0f / 255.0f) - 40.0f;
+      radius = (80.0f - height) * scale;
+      out->x = cx - radius * v->sine[column];
+      out->y = cy + radius * v->cosine[column];
+      out->r = gfx_music_colour(v, height) * (1.0f - fog) + MUSIC_BG_R * fog;
+      out->g = 0.7f * gfx_music_colour(v, h[1] * (80.0f / 255.0f) - 40.0f) * (1.0f - fog)
+         + MUSIC_BG_G * fog;
+      out->b = 0.7f * gfx_music_colour(v, h[3] * (80.0f / 255.0f) - 40.0f) * (1.0f - fog)
+         + MUSIC_BG_B * fog;
+   }
+}
+
+/* ceil() for the screen's range, without a libm call per span. */
+static int gfx_music_ceil(float value)
+{
+   int i = (int)value;
+   return i + (value > (float)i);
+}
+
+/* A colour channel as 16.16, clamped to 0..255. */
+static int32_t gfx_music_fixed(float value)
+{
+   value = value < 0.0f ? 0.0f : value > 255.0f ? 255.0f : value;
+   return (int32_t)(value * 65536.0f);
+}
+
+/* An edge's position and colours at the current scanline's centre. */
+struct gfx_music_edge
+{
+   float x, r, g, b, slope, dr, dg, db;
+   int end;
+};
+
+/* @upper to @lower, from scanline @y; both polygons sharing an edge
+ * start it from its upper end, so they place it alike. */
+static void gfx_music_edge_start(struct gfx_music_edge *e,
+      const struct gfx_music_vertex *upper, const struct gfx_music_vertex *lower, int y)
+{
+   float span = lower->y - upper->y, step = span > 0.0f ? 1.0f / span : 0.0f;
+   float offset = (float)y + 0.5f - upper->y;
+   e->slope = (lower->x - upper->x) * step;
+   e->dr = (lower->r - upper->r) * step;
+   e->dg = (lower->g - upper->g) * step;
+   e->db = (lower->b - upper->b) * step;
+   e->x = upper->x + offset * e->slope;
+   e->r = upper->r + offset * e->dr;
+   e->g = upper->g + offset * e->dg;
+   e->b = upper->b + offset * e->db;
+   e->end = gfx_music_ceil(lower->y - 0.5f);
+}
+
+/* A convex polygon wound like the front faces, painted over what is
+ * behind it. Pixel centres on its left and top edges are inside. */
+static void gfx_music_polygon(const struct gfx_music_target *t,
+      const struct gfx_music_vertex *const *p, unsigned n)
+{
+   struct gfx_music_edge left, right;
+   unsigned i, top = 0, left_index, right_index;
+   float bottom_y = p[0]->y;
+   int y, y1;
+   for (i = 1; i < n; i++)
+   {
+      if (p[i]->y < p[top]->y) top = i;
+      if (p[i]->y > bottom_y) bottom_y = p[i]->y;
+   }
+   y = gfx_music_ceil(p[top]->y - 0.5f);
+   y1 = gfx_music_ceil(bottom_y - 0.5f);
+   if (y < 0) y = 0;
+   if (y1 > t->height) y1 = t->height;
+   if (y >= y1) return;
+   /* Front faces turn clockwise on screen: the next vertex is right. */
+   left_index = top ? top - 1 : n - 1;
+   right_index = top + 1 < n ? top + 1 : 0;
+   gfx_music_edge_start(&left, p[top], p[left_index], y);
+   gfx_music_edge_start(&right, p[top], p[right_index], y);
+   for (; y < y1; y++)
+   {
+      int x0, x1, count;
+      unsigned turns;
+      for (turns = 0; y >= left.end && turns < n; turns++)
+      {
+         unsigned next = left_index ? left_index - 1 : n - 1;
+         gfx_music_edge_start(&left, p[left_index], p[next], y);
+         left_index = next;
+      }
+      for (turns = 0; y >= right.end && turns < n; turns++)
+      {
+         unsigned next = right_index + 1 < n ? right_index + 1 : 0;
+         gfx_music_edge_start(&right, p[right_index], p[next], y);
+         right_index = next;
+      }
+      x0 = gfx_music_ceil(left.x - 0.5f);
+      x1 = gfx_music_ceil(right.x - 0.5f);
+      if (x0 < 0) x0 = 0;
+      if (x1 > t->width) x1 = t->width;
+      count = x1 - x0;
+      if (count > 0)
+      {
+         uint32_t *out = (uint32_t*)((uint8_t*)t->pixels + (size_t)y * t->pitch) + x0;
+         uint32_t *end = out + count;
+         float offset = (float)x0 + 0.5f - left.x;
+         int32_t r, g, bl, step_r = 0, step_g = 0, step_b = 0;
+         /* Pixel centres lie between the edges, so their colours stay
+          * between the edges' ones; the half unit absorbs stepping error. */
+         if (count > 1)
+         {
+            float inverse = 65536.0f / (right.x - left.x);
+            step_r = (int32_t)((right.r - left.r) * inverse);
+            step_g = (int32_t)((right.g - left.g) * inverse);
+            step_b = (int32_t)((right.b - left.b) * inverse);
+         }
+         r = gfx_music_fixed(left.r) + (int32_t)((float)step_r * offset) + 32768;
+         g = gfx_music_fixed(left.g) + (int32_t)((float)step_g * offset) + 32768;
+         bl = gfx_music_fixed(left.b) + (int32_t)((float)step_b * offset) + 32768;
+         if (t->rgba)
+            for (; out < end; out++, r += step_r, g += step_g, bl += step_b)
+               *out = 0xff000000u | ((uint32_t)bl & 0xff0000u)
+                  | (((uint32_t)g >> 8) & 0xff00u) | ((uint32_t)r >> 16);
+         else
+            for (; out < end; out++, r += step_r, g += step_g, bl += step_b)
+               *out = 0xff000000u | ((uint32_t)r & 0xff0000u)
+                  | (((uint32_t)g >> 8) & 0xff00u) | ((uint32_t)bl >> 16);
+      }
+      left.x += left.slope;
+      left.r += left.dr;
+      left.g += left.dg;
+      left.b += left.db;
+      right.x += right.slope;
+      right.r += right.dr;
+      right.g += right.dg;
+      right.b += right.db;
+   }
+}
+
+/* Positive for a front face: clockwise on screen, y pointing down. */
+static float gfx_music_turn(const struct gfx_music_vertex *a,
       const struct gfx_music_vertex *b, const struct gfx_music_vertex *c)
 {
-   float area = gfx_music_edge(a, b, c->x, c->y);
-   float min_x = a->x, max_x = a->x, min_y = a->y, max_y = a->y;
-   int x0, x1, y0, y1, x, y;
-   if (fabs(area) < 0.0001f) return;
-   if (b->x < min_x) min_x = b->x;
-   if (c->x < min_x) min_x = c->x;
-   if (b->x > max_x) max_x = b->x;
-   if (c->x > max_x) max_x = c->x;
-   if (b->y < min_y) min_y = b->y;
-   if (c->y < min_y) min_y = c->y;
-   if (b->y > max_y) max_y = b->y;
-   if (c->y > max_y) max_y = c->y;
-   x0 = min_x < 0 ? 0 : (int)min_x;
-   y0 = min_y < 0 ? 0 : (int)min_y;
-   x1 = max_x >= GFX_MUSIC_VISUALIZER_WIDTH ? GFX_MUSIC_VISUALIZER_WIDTH - 1 : (int)max_x;
-   y1 = max_y >= GFX_MUSIC_VISUALIZER_HEIGHT ? GFX_MUSIC_VISUALIZER_HEIGHT - 1 : (int)max_y;
-   area = 1.0f / area;
-   for (y = y0; y <= y1; y++)
+   return (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
+}
+
+static void gfx_music_triangle(const struct gfx_music_target *t,
+      const struct gfx_music_vertex *a, const struct gfx_music_vertex *b,
+      const struct gfx_music_vertex *c)
+{
+   const struct gfx_music_vertex *p[3];
+   if (!(gfx_music_turn(a, b, c) > 0.0f)) return;
+   p[0] = a;
+   p[1] = b;
+   p[2] = c;
+   gfx_music_polygon(t, p, 3);
+}
+
+/* The band between mesh rows @row (near) and @row + 1 (far); the far
+ * row's step is the same or twice the near one's. A cell that is a
+ * convex front face is one polygon; a folded one goes triangle by
+ * triangle, back faces culled. */
+static void gfx_music_band(const struct gfx_music_target *t,
+      const struct gfx_music_vertex *near_row, unsigned near_k,
+      const struct gfx_music_vertex *far_row, unsigned far_k)
+{
+   unsigned i, j, count = 512u >> far_k, corners = far_k == near_k ? 4 : 5;
+   for (i = 0; i < count; i++)
    {
-      uint32_t *out = (uint32_t*)((uint8_t*)pixels + (size_t)y * pitch);
-      float *depth = v->depth + y * GFX_MUSIC_VISUALIZER_WIDTH;
-      float u = gfx_music_edge(b, c, x0 + 0.5f, y + 0.5f) * area;
-      float w = gfx_music_edge(c, a, x0 + 0.5f, y + 0.5f) * area;
-      float du = (b->y - c->y) * area, dw = (c->y - a->y) * area;
-      for (x = x0; x <= x1; x++, u += du, w += dw)
+      const struct gfx_music_vertex *p[5];
+      bool convex = true;
+      if (corners == 4)
       {
-         float t = 1.0f - u - w;
-         if (u >= -0.00001f && w >= -0.00001f && t >= -0.00001f)
-         {
-            float z = u * a->z + w * b->z + t * c->z;
-            if (z >= depth[x])
-            {
-               uint32_t red = (uint32_t)(u * a->r + w * b->r + t * c->r);
-               uint32_t green = (uint32_t)(u * a->g + w * b->g + t * c->g);
-               uint32_t blue = (uint32_t)(u * a->b + w * b->b + t * c->b);
-               out[x] = rgba ? 0xff000000u | (blue << 16) | (green << 8) | red
-                  : 0xff000000u | (red << 16) | (green << 8) | blue;
-               depth[x] = z;
-            }
-         }
+         p[0] = &near_row[i];
+         p[1] = &near_row[i + 1];
+      }
+      else
+      {
+         p[0] = &near_row[i * 2];
+         p[1] = &near_row[i * 2 + 1];
+         p[2] = &near_row[i * 2 + 2];
+      }
+      p[corners - 2] = &far_row[i + 1];
+      p[corners - 1] = &far_row[i];
+      for (j = 0; j < corners && convex; j++)
+         convex = gfx_music_turn(p[j], p[j + 1 < corners ? j + 1 : 0],
+               p[j + 2 < corners ? j + 2 : j + 2 - corners]) > 0.0f;
+      if (convex)
+         gfx_music_polygon(t, p, corners);
+      else if (corners == 4)
+      {
+         gfx_music_triangle(t, p[0], p[1], p[3]);
+         gfx_music_triangle(t, p[1], p[2], p[3]);
+      }
+      else
+      {
+         gfx_music_triangle(t, p[0], p[1], p[4]);
+         gfx_music_triangle(t, p[1], p[3], p[4]);
+         gfx_music_triangle(t, p[1], p[2], p[3]);
       }
    }
 }
 
 static void gfx_music_render(gfx_music_visualizer_t *v, uint32_t *pixels,
-      size_t pitch, bool rgba, const struct gfx_music_history *history)
+      size_t pitch, unsigned width, unsigned height, bool rgba,
+      const struct gfx_music_history *history)
 {
-   unsigned row, column;
-   memset(v->depth, 0, GFX_MUSIC_VISUALIZER_WIDTH * GFX_MUSIC_VISUALIZER_HEIGHT * sizeof(float));
-   for (row = 0; row < GFX_MUSIC_VISUALIZER_HEIGHT; row++)
+   float focal = height * 0.5f, cx = width * 0.5f, cy = height * 0.5f;
+   struct gfx_music_target target;
+   uint32_t background = 0xff000000u | ((uint32_t)MUSIC_BG_R << 16)
+      | ((uint32_t)MUSIC_BG_G << 8) | (uint32_t)MUSIC_BG_B;
+   unsigned row, column, far_k, far = 0;
+   for (row = 0; row < height; row++)
    {
       uint32_t *out = (uint32_t*)((uint8_t*)pixels + (size_t)row * pitch);
-      for (column = 0; column < GFX_MUSIC_VISUALIZER_WIDTH; column++) out[column] = 0xff192619u;
+      for (column = 0; column < width; column++) out[column] = background;
    }
-   gfx_music_vertices(v, history);
-   for (row = MUSIC_ROWS; row > 0; row--)
-      for (column = 0; column < MUSIC_COLUMNS; column++)
-      {
-         const struct gfx_music_vertex *a = &v->vertices[row][column];
-         const struct gfx_music_vertex *b = &v->vertices[row][column + 1];
-         const struct gfx_music_vertex *c = &v->vertices[row - 1][column];
-         const struct gfx_music_vertex *d = &v->vertices[row - 1][column + 1];
-         gfx_music_triangle(v, pixels, pitch, rgba, a, b, c);
-         gfx_music_triangle(v, pixels, pitch, rgba, c, b, d);
-      }
+   target.pixels = pixels;
+   target.pitch = pitch;
+   target.width = (int)width;
+   target.height = (int)height;
+   target.rgba = rgba;
+   far_k = gfx_music_step(focal, MUSIC_ROWS);
+   gfx_music_vertices(v, history, v->vertices[far], MUSIC_ROWS, far_k, focal, cx, cy);
+   for (row = MUSIC_ROWS; row-- > 0;)
+   {
+      unsigned near_k = gfx_music_step(focal, row);
+      gfx_music_vertices(v, history, v->vertices[far ^ 1], row, near_k, focal, cx, cy);
+      gfx_music_band(&target, v->vertices[far ^ 1], near_k, v->vertices[far], far_k);
+      far ^= 1;
+      far_k = near_k;
+   }
 }
 
 void gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
@@ -315,30 +588,42 @@ void gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
 }
 
 bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
-      uint32_t *pixels, size_t pitch, bool rgba)
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba)
 {
    const void *first, *second;
    struct gfx_music_history history;
-   size_t sequence = 0;
-   if (!v || !pixels || pitch < GFX_MUSIC_VISUALIZER_WIDTH * sizeof(*pixels)
-         || pitch > INT_MAX || pitch > ((size_t)-1) / GFX_MUSIC_VISUALIZER_HEIGHT
+   size_t latest = 0;
+   unsigned width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   if (!v || !pixels || !width || !height
+         || width > GFX_MUSIC_VISUALIZER_MAX_DIM || height > GFX_MUSIC_VISUALIZER_MAX_DIM
+         || pitch < width * sizeof(*pixels)
+         || pitch > INT_MAX || pitch > ((size_t)-1) / height
          || (pitch & 3) || ((uintptr_t)pixels & 3)) return false;
    history.bytes = retro_spsc_read_begin_pair(&v->rows, &first,
          &history.first_bytes, &second, MUSIC_QUEUE_BYTES);
    history.first = (const uint8_t*)first;
    history.second = (const uint8_t*)second;
+   history.skip = 0;
    if (history.bytes)
-      sequence = gfx_music_row_at(&history, history.bytes - MUSIC_ROW_BYTES)->sequence;
-   if (v->shown && v->shown_sequence == sequence)
+   {
+      history.skip = 1;
+      latest = gfx_music_row_at(v, &history, 0)->sequence;
+   }
+   /* One row per shown frame; a display far behind skips ahead. */
+   if (v->head > latest) v->head = latest;
+   if (v->head < latest)
+      v->head = latest - v->head > MUSIC_LAG ? latest - MUSIC_LAG : v->head + 1;
+   if (v->shown && v->shown_sequence == v->head)
    {
       if (history.bytes) retro_spsc_read_end(&v->rows, 0);
       return false;
    }
-   gfx_music_render(v, pixels, pitch, rgba, &history);
+   history.skip = latest - v->head;
+   gfx_music_render(v, pixels, pitch, width, height, rgba, &history);
    if (history.bytes)
       retro_spsc_read_end(&v->rows, history.bytes > MUSIC_HISTORY * MUSIC_ROW_BYTES
             ? history.bytes - MUSIC_HISTORY * MUSIC_ROW_BYTES : 0);
-   v->shown_sequence = sequence;
+   v->shown_sequence = v->head;
    v->shown = true;
    return true;
 }

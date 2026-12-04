@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <retro_atomic.h>
 #include "../../../gfx/gfx_music_visualizer.h"
+#include "../../../gfx/video_defines.h"
 
+#define DIMS VIDEO_SCALE_PACK(GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT)
 static gfx_music_visualizer_t *visualizer;
 static retro_atomic_int_t finished;
 static uint32_t pixels[GFX_MUSIC_VISUALIZER_WIDTH * GFX_MUSIC_VISUALIZER_HEIGHT];
@@ -36,12 +38,12 @@ int main(void)
    for (i = 0; i < 2000; i++)
    {
       gfx_music_visualizer_render(visualizer, pixels,
-            GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), false);
+            GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), DIMS, false);
       if (retro_atomic_load_acquire_int(&finished)) break;
    }
    assert(!pthread_join(producer, NULL));
    gfx_music_visualizer_render(visualizer, pixels,
-         GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), false);
+         GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), DIMS, false);
    for (i = 0; i < sizeof(pixels) / sizeof(*pixels); i++) assert((pixels[i] >> 24) == 255);
    gfx_music_visualizer_free(visualizer);
    puts("PASS: audio producer and display consumer share bounded spectrum loans without races");
