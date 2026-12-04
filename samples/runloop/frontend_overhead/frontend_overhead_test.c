@@ -126,6 +126,18 @@
 
 #include "harness_core_entries.h"
 
+/* ASan's leak check, which the session runs leave on for their lanes */
+#if defined(__SANITIZE_ADDRESS__)
+#define HARNESS_LEAK_CHECK 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HARNESS_LEAK_CHECK 1
+#endif
+#endif
+#ifdef HARNESS_LEAK_CHECK
+#include <sanitizer/lsan_interface.h>
+#endif
+
 #define FRAME_US_LIMIT   1000.0
 #define HEAP_FRAMES      300
 #define TIMED_FRAMES     20000
@@ -146,6 +158,10 @@
 /* The session run's pad 2 B is pressed here, after its other lanes,
  * and released 30 frames later */
 #define SESSION_PAD_FRAME 1000
+/* The run and nosave sessions' saves/b.srm, which console 1 loads: the
+ * harness core's client id 0x77 and runs 0x12345 */
+static const uint8_t session_sram_seed[8] = {
+   0x77, 0, 0, 0, 0x45, 0x23, 0x01, 0 };
 #define INPUT_FRAMES     4000
 /* Tripwires, not targets: CI runners vary. They catch a blocking call,
  * a sleep or a device open landing in poll or state. */
@@ -12633,6 +12649,7 @@ static void lane_session_lifecycle(void)
    const char *save_dir1;
    const char *save_dir2;
    const unsigned *max_users1;
+   const uint8_t *sram_loaded1;
 
    if (!runs0)
    {
@@ -12670,6 +12687,7 @@ static void lane_session_lifecycle(void)
    save_dir1    = (const char*)dlsym(lib1, "harness_save_dir");
    save_dir2    = (const char*)dlsym(lib2, "harness_save_dir");
    max_users1   = (const unsigned*)dlsym(lib1, "harness_max_users");
+   sram_loaded1 = (const uint8_t*)dlsym(lib1, "harness_sram_loaded");
    CHECK(   game_path1 && game_path2
          && !strcmp(path_basename(game_path1), "b.bin")
          && !strcmp(path_basename(game_path2), "a.bin"),
@@ -12680,6 +12698,9 @@ static void lane_session_lifecycle(void)
          && string_ends_with(save_dir1, "player2")
          && string_ends_with(save_dir2, "player3"),
          "session lifecycle: a console's save folder is not its player folder");
+   CHECK(   sram_loaded1
+         && !memcmp(sram_loaded1, session_sram_seed, sizeof(session_sram_seed)),
+         "session lifecycle: a console's save was not loaded at bring-up");
 #ifdef HARNESS_INSTANCE_LANE
    CHECK(instance_saw("env", &runloop_st->consoles[2].core),
          "session lifecycle: console 2's env calls were not its own");
@@ -13743,6 +13764,53 @@ static bool lane_session_record_zero(const runloop_console_t *rec)
    return true;
 }
 
+/* Up to @len bytes of the run's save folder's @name: how many */
+static size_t lane_session_read_save(const char *name, uint8_t *buf,
+      size_t len)
+{
+   char path[600];
+   size_t n = 0;
+   FILE *f;
+   snprintf(path, sizeof(path), "%s/saves/%s", harness_dir_g, name);
+   if ((f = fopen(path, "rb")))
+   {
+      n = fread(buf, 1, len, f);
+      fclose(f);
+   }
+   return n;
+}
+
+/* The run's save folder's @name holds the harness core's session save
+ * RAM: client id @id, then @runs */
+static bool file_holds(const char *name, unsigned id, unsigned runs)
+{
+   uint8_t want[8];
+   uint8_t got[9];
+   uint32_t id32   = id;
+   uint32_t runs32 = runs;
+   memcpy(want, &id32, sizeof(id32));
+   memcpy(want + 4, &runs32, sizeof(runs32));
+   return lane_session_read_save(name, got, sizeof(got)) == sizeof(want)
+      && !memcmp(got, want, sizeof(want));
+}
+
+static bool lane_session_seeded(const char *name)
+{
+   uint8_t got[sizeof(session_sram_seed) + 1];
+   return lane_session_read_save(name, got, sizeof(got))
+         == sizeof(session_sram_seed)
+      && !memcmp(got, session_sram_seed, sizeof(session_sram_seed));
+}
+
+/* b.srm no longer its seed, and "a (P3).srm" made */
+static bool lane_session_autosaved(void)
+{
+   uint8_t got[1];
+   return    lane_session_read_save("b.srm", got, sizeof(got))
+          && !lane_session_seeded("b.srm")
+          && lane_session_read_save("a (P3).srm", got, sizeof(got));
+}
+
 /* Files in the copy folder, which session runs keep in the run's dir */
 static unsigned lane_session_copies_left(void)
 {
@@ -13866,6 +13934,10 @@ static void lane_session_close(void)
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    unsigned had                = failures;
+   const unsigned *runs_at[3];
+   unsigned runs[3];
+   retro_time_t until;
+   unsigned k;
 #ifdef HARNESS_INSTANCE_LANE
    /* the link's stop to consoles 2, 1 and 0, then slot order 3, 2, 0:
     * unload_game then deinit of each */
@@ -13887,8 +13959,30 @@ static void lane_session_close(void)
    lane_session_entry_fmts(runloop_st->lib_handle, &fmt[7], &fmt[8]);
 #endif
 
+   /* a watchdog: autosave's first write follows the first runs */
+   until = cpu_features_get_time_usec() + 15000000;
+   while (   !lane_session_autosaved()
+          && cpu_features_get_time_usec() < until)
+   {
+      runloop_iterate();
+      task_queue_check();
+      retro_sleep(1);
+   }
+   CHECK(lane_session_autosaved(),
+         "session unload: autosave did not write every console's SRAM");
+   for (k = 0; k < 3; k++)
+   {
+      runs_at[k] = (const unsigned*)lane_session_sym(k, "harness_runs");
+      runs[k]    = runs_at[k] ? *runs_at[k] : 0;
+   }
+
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
+
+   CHECK(   file_holds("b.srm", 1, runs[1])
+         && file_holds("a (P3).srm", 2, runs[2])
+         && file_holds("a.srm", 0, runs[0]),
+         "session lifecycle: a console's SRAM was not written before its unload");
 
 #ifdef HARNESS_INSTANCE_LANE
    for (e = 0; e < 9; e++)
@@ -13916,9 +14010,9 @@ static void lane_session_close(void)
    CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
          "session unload: a console's copy was left behind");
    if (failures == had)
-      printf("[pass] session unload: the link stopped 2, 1, 0, then"
-            " consoles 2 and 1 unloaded before console 0, records cleared,"
-            " no copy left\n");
+      printf("[pass] session unload: autosave and the close wrote each"
+            " console's SRAM, the link stopped 2, 1, 0, then consoles 2 and"
+            " 1 unloaded before console 0, records cleared, no copy left\n");
 #endif
 }
 
@@ -13964,6 +14058,11 @@ static void lane_session_fail(void)
    }
    runahead_wait_tasks();
    task_queue_check();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(), "session fail: the close leaked");
+#else
+   printf("[skip] session fail: the leak part needs ASan\n");
+#endif
 
    CHECK(core_session_pending() == 0,
          "session fail: a console that did not start left the session up");
@@ -14022,6 +14121,11 @@ static void lane_session_early(void)
          "session close: console 1 was up before the close");
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(), "session close: the close leaked");
+#else
+   printf("[skip] session close: the leak part needs ASan\n");
+#endif
 
    CHECK(   core_session_pending() == 0
          && lane_session_record_zero(&runloop_st->consoles[1]),
@@ -14031,6 +14135,42 @@ static void lane_session_early(void)
    if (failures == had)
       printf("[pass] session close: closed while console 1 loaded, its"
             " late result discarded, no copy left\n");
+#endif
+}
+
+/* The nosave run, --sram-mode load-nosave --session a.bin b.bin: console
+ * 1 loads its save as console 0 would, and the close writes none. */
+static void lane_session_nosave(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session nosave: no sessions in this build\n");
+#else
+   unsigned had = failures;
+   unsigned i;
+   const uint8_t *loaded1;
+   char path[600];
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session nosave: console 1 did not come up");
+   if (!core_session_up())
+      return;
+   loaded1 = (const uint8_t*)lane_session_sym(1, "harness_sram_loaded");
+   CHECK(   loaded1
+         && !memcmp(loaded1, session_sram_seed, sizeof(session_sram_seed)),
+         "session nosave: console 1's save was not loaded with load-nosave");
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+   snprintf(path, sizeof(path), "%s/saves/a.srm", harness_dir_g);
+   CHECK(lane_session_seeded("b.srm") && !path_is_valid(path),
+         "session nosave: the close wrote a save with load-nosave");
+   if (failures == had)
+      printf("[pass] session nosave: console 1 loaded its save, the close"
+            " wrote none\n");
 #endif
 }
 
@@ -14168,7 +14308,8 @@ int main(int argc, char *argv[])
     * lanes alone; fail: a.bin b.bin fail.bin, which the core refuses;
     * early: a.bin b.bin, closed while console 1 loads; gpu: a.bin b.bin
     * from a core that draws with the GPU only; guard: a.bin b.bin a.bin,
-    * b.bin's max past a.bin's, a link packet sent from another thread */
+    * b.bin's max past a.bin's, a link packet sent from another thread;
+    * nosave: a.bin b.bin with --sram-mode load-nosave */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -14183,6 +14324,8 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "run");
    bool        session_guard = session_mode
          && !strcmp(session_env, "guard");
+   bool        session_nosave = session_mode
+         && !strcmp(session_env, "nosave");
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -14200,9 +14343,10 @@ int main(int argc, char *argv[])
    if (session_mode)
    {
       if (     !session_run && !session_fail && !session_early
-            && !session_gpu && !session_guard)
+            && !session_gpu && !session_guard && !session_nosave)
       {
-         fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu or guard\n");
+         fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard or"
+               " nosave\n");
          return 1;
       }
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -14264,11 +14408,18 @@ int main(int argc, char *argv[])
       /* the consoles' copies go in the run's own folder */
       setenv("TMPDIR", dir, 1);
 #endif
-      if (session_fail)
+      if (session_fail || session_run || session_nosave)
       {
          char saves[512];
+         FILE *f;
          snprintf(saves, sizeof(saves), "%s/saves", dir);
          path_mkdir(saves);
+         snprintf(saves, sizeof(saves), "%s/saves/b.srm", dir);
+         if (!session_fail && (f = fopen(saves, "wb")))
+         {
+            fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
+            fclose(f);
+         }
       }
    }
 
@@ -14302,9 +14453,9 @@ int main(int argc, char *argv[])
              || session_mode) ? "true" : "false");
       if (session_mode)
          fprintf(cfg, "rewind_enable = \"true\"\n");
-      if (session_fail)
+      if (session_fail || session_run || session_nosave)
       {
-         /* autosave on, its files where the fail lane looks */
+         /* autosave on, its files where the lanes look */
          fprintf(cfg, "autosave_interval = \"1\"\n");
          fprintf(cfg, "savefile_directory = \"%s/saves\"\n", dir);
          fprintf(cfg, "sort_savefiles_enable = \"false\"\n");
@@ -14406,6 +14557,13 @@ int main(int argc, char *argv[])
    snprintf(harness_dir_g, sizeof(harness_dir_g), "%s", dir);
    if (getenv("HARNESS_VERBOSE"))
       rarch_argv[rarch_argc++] = (char*)"-v";
+   if (session_nosave)
+   {
+      /* --sram-mode's parser compares 13 bytes, whatever the value */
+      static char sram_mode[16] = "load-nosave";
+      rarch_argv[rarch_argc++] = (char*)"--sram-mode";
+      rarch_argv[rarch_argc++] = sram_mode;
+   }
    if (session_mode)
    {
       rarch_argv[rarch_argc++] = (char*)"--session";
@@ -14487,6 +14645,8 @@ int main(int argc, char *argv[])
          lane_session_geometry_load();
          lane_session_guard();
       }
+      else if (session_nosave)
+         lane_session_nosave();
    }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);

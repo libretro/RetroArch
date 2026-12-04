@@ -26,6 +26,7 @@
 #endif
 
 #include "core_session.h"
+#include "autosave.h"
 #include "command.h"
 #include "content.h"
 #include "core.h"
@@ -191,7 +192,9 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    unsigned slot             = CORE_INSTANCE_CONSOLE_SLOT(k);
    unsigned j;
 
-   if (rec->failed || !rec->content)
+   /* no save path: its save folder could not be made */
+   if (     rec->failed || !rec->content
+         || !rec->savefile || !rec->savefile_dir)
       return false;
    if (!runloop_init_libretro_symbols(CORE_TYPE_PLAIN, core,
             rec->library_path ? rec->library_path
@@ -232,6 +235,14 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    core->retro_set_input_state(rec->callbacks.state_cb);
    core->retro_set_input_poll(rec->callbacks.poll_cb);
    core->poll_type                = runloop_st->current_core.poll_type;
+
+   /* as content init does console 0's */
+   if (!(rec->save = save_console_new()))
+      return false;
+   path_init_savefile_new_console(k);
+   path_init_savefile_rtc_console(k, rec->savefile);
+   event_load_save_files_console(k,
+         runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED);
    return true;
 }
 
@@ -332,6 +343,11 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    if (rec->core_options)
       core_option_manager_free(rec->core_options);
    content_console_list_free(rec->content);
+   /* the close has written its SRAM */
+   path_deinit_savefile_console(k);
+   save_console_free(rec->save);
+   free(rec->savefile);
+   free(rec->savefile_dir);
    /* nothing reaches the image once it is closed */
    memset(rec, 0, sizeof(*rec));
    video_driver_session_drop(k);
@@ -757,6 +773,9 @@ bool core_session_poll(void)
       return false;
    }
    core_session_is_up = true;
+   /* autosave over every console, as content init starts console 0's */
+   if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
+      command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
    audio_driver_session_begin(core_session_count);
    /* the mix has no resampler of its own */
    for (k = 1; k < core_session_count; k++)
