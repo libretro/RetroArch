@@ -984,6 +984,30 @@ bool video_xr_inset_px(const video_xr_inset_t *in, unsigned dims,
    return true;
 }
 
+void video_xr_placed(const video_xr_quad_set_t *set, unsigned *placed,
+      unsigned *images_placed)
+{
+   unsigned s, l;
+   *placed        = 0;
+   *images_placed = 0;
+   for (s = 0; s < VIDEO_XR_MENU_SLOT; s++)
+   {
+      if (set->slots[s].image)
+         *images_placed |= 1u << s;
+      for (l = 0; l < set->slots[s].layers; l++)
+         if (set->slots[s].view[l] >= 0)
+            *placed |= 1u << set->slots[s].view[l];
+   }
+   for (s = 0; s < set->num_insets; s++)
+   {
+      if (set->insets[s].image)
+         *images_placed |= 1u << set->insets[s].screen;
+      for (l = 0; l < 2; l++)
+         if (set->insets[s].view[l] >= 0)
+            *placed |= 1u << set->insets[s].view[l];
+   }
+}
+
 void video_xr_place_window(const video_xr_params_t *p, bool menu,
       bool tracked, const video_viewport_t *vp, unsigned frame_dims,
       video_xr_quad_set_t *out,
