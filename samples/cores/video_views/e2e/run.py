@@ -1762,6 +1762,7 @@ SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 # Built, then VMU's SHARP turned on and off again
 SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
                                  r'VMU SHARP on[\s\S]*VMU SHARP off')
@@ -1895,6 +1896,13 @@ SCREEN_IMAGE_SHADER_CASES = [
       'opts': {'video_views_test_image_sharp': 'flip'},
       'files': {CORE_FILE: SCREEN_A_FILE % 3},
       'until': SCREEN_A_FLIPPED_RE, 'loads': 1}),
+    # VMU's own screen_history, the picture a frame back inverted
+    ('screens-shader-image-own-history', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True,
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
+      'until': SCREEN_HISTORY_BUILT_RE}),
     # The main preset changed to screen_b: VMU follows it, Top keeps its
     # own screen_a. No view is drawn through the main preset, which
     # 'preset' would check.
@@ -4394,8 +4402,8 @@ def screen_own_paths(driver):
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
-    {screen_alias}, whose passes share an alias, and {hdr10_pass}, a
-    slang file that writes HDR10."""
+    {screen_history}, which keeps history, {screen_alias}, whose passes
+    share an alias, and {hdr10_pass}, a slang file that writes HDR10."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
@@ -4403,6 +4411,7 @@ def screen_own_paths(driver):
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
+            'screen_history': os.path.join(HERE, 'screen_history' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
             'missing': os.path.join(HERE, 'missing' + ext)}
