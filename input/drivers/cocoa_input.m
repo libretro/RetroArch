@@ -34,6 +34,7 @@
 #include "../../configuration.h"
 
 #include "../drivers_keyboard/keyboard_event_apple.h"
+#include "cocoa_key_state.h"
 #include "../../ui/drivers/cocoa/cocoa_common.h"
 #include "../../ui/ui_companion_driver.h"
 #ifdef __MACH__
@@ -80,6 +81,11 @@ typedef struct icade_map
 float cocoa_screen_get_backing_scale_factor(void);
 #endif
 
+/* The keys as the reads see them, changed only at the poll; see
+ * cocoa_key_state.h. */
+static bool apple_key_polled[MAX_KEYS];
+static cocoa_key_queue_t apple_key_queue;
+
 #if TARGET_OS_IPHONE
 /* TODO/FIXME - static globals */
 static bool small_keyboard_active = false;
@@ -123,8 +129,14 @@ static id cocoa_keypress_haptics(void)
 
 static bool apple_key_state[MAX_KEYS];
 
+static void apple_key_write(unsigned code, bool down)
+{
+   apple_key_state[code] = down;
+   cocoa_key_queue_push(&apple_key_queue, apple_key_polled, code, down);
+}
+
 /* Drops every key that is currently held. The release is published to
- * the input layer as well as cleared locally, so a core's keyboard
+ * the input layer as well as queued for the poll, so a core's keyboard
  * callback, the menu's flush-and-wait-for-release and anything else
  * driven by key events see the key-up that the window or the
  * application never got to deliver. */
@@ -136,7 +148,9 @@ void apple_input_keyboard_reset(void)
    {
       if (!apple_key_state[i])
          continue;
-      apple_key_state[i] = false;
+      /* Queued behind any pending change, so the reads see the
+       * release at the next poll like any other. */
+      apple_key_write(i, false);
       input_keyboard_event(false,
             input_keymaps_translate_keysym_to_rk(i),
             0, 0, RETRO_DEVICE_KEYBOARD);
@@ -159,7 +173,7 @@ void apple_direct_input_keyboard_event(bool down,
     if (!apple_key)
        return;
 
-    apple_key_state[apple_key] = down;
+    apple_key_write(apple_key, down);
     input_keyboard_event(down,
           code,
           character, (enum retro_mod)mod, device);
@@ -394,13 +408,13 @@ void apple_input_keyboard_event(bool down,
 
    /* Update state for both original and translated keys if different */
    if (original_code > 0 && original_code < MAX_KEYS)
-      apple_key_state[original_code] = down;
+      apple_key_write(original_code, down);
 
    if (code == 0 || code >= MAX_KEYS)
       return;
 
    if (code != original_code)
-      apple_key_state[code] = down;
+      apple_key_write(code, down);
 
    input_keyboard_event(down,
          input_keymaps_translate_keysym_to_rk(code),
@@ -426,7 +440,7 @@ void apple_input_keyboard_event(bool down,
    if (code == 0 || code >= MAX_KEYS)
       return;
 
-   apple_key_state[code] = down;
+   apple_key_write(code, down);
 
    input_keyboard_event(down,
          input_keymaps_translate_keysym_to_rk(code),
@@ -477,6 +491,8 @@ static void cocoa_input_poll(void *data)
 
    if (!apple)
       return;
+
+   cocoa_key_queue_apply(&apple_key_queue, apple_key_polled);
 
    {
       uint32_t pos        = apple->window_pos;
@@ -572,7 +588,7 @@ static void cocoa_keys_down(void *data, unsigned port,
    (void)port;
    (void)bind;
    for (i = 0; i < count; i++)
-      if (apple_key_state[rarch_keysym_lut[keys[i]]])
+      if (apple_key_polled[rarch_keysym_lut[keys[i]]])
          down[i >> 5] |= (1u << (i & 31));
 }
 
@@ -594,7 +610,7 @@ static int16_t cocoa_input_state(
        * they are bound to keys or mouse buttons, are the frontend's to
        * answer: it asks cocoa_keys_down() for the keys once a poll. */
       case RETRO_DEVICE_KEYBOARD:
-         return (id && id < RETROK_LAST) && apple_key_state[rarch_keysym_lut[(enum retro_key)id]];
+         return (id && id < RETROK_LAST) && apple_key_polled[rarch_keysym_lut[(enum retro_key)id]];
       case RETRO_DEVICE_MOUSE:
       case RARCH_DEVICE_MOUSE_SCREEN:
          switch (id)
@@ -706,6 +722,8 @@ static void cocoa_input_free(void *data)
 #endif
 
    memset(apple_key_state, 0, sizeof(apple_key_state));
+   memset(apple_key_polled, 0, sizeof(apple_key_polled));
+   cocoa_key_queue_clear(&apple_key_queue);
 
    free(apple);
 }

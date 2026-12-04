@@ -430,6 +430,22 @@ jobs:
           make clean
           echo "[pass] android_key_state_test (ASan)"
 
+      - name: Build and run cocoa_key_state_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/input/cocoa_key_state
+        run: |
+          set -eu
+          # The queue that holds the Cocoa driver's key state to the
+          # poll. Pins that a change is seen only after the poll, in
+          # the order it came, past a full queue too, and that clearing
+          # drops what is queued. A state written as events arrive is
+          # asserted to be caught.
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             timeout 60 ./cocoa_key_state_test
+          make clean
+          echo "[pass] cocoa_key_state_test (ASan)"
+
       - name: Build and run android_poll_changes_test (ASan + UBSan)
         shell: bash
         working-directory: samples/input/android_poll_changes
