@@ -82,6 +82,12 @@
  *                                   Defined where screens' own chains
  *                                   are kept: the own_ calls below
  *   VV_OWN_FREE(drv, chain)         a chain never drawn freed
+ *   VV_OWN_CLONE(drv, tpl)          with VV_OWN_RETIRE, where a slot's
+ *                                   load builds a template that views'
+ *                                   chains are cloned from: a chain of
+ *                                   @tpl, NULL if it can't be made; the
+ *                                   own_template calls below. A template
+ *                                   is freed with VV_OWN_FREE.
  *   VV_IMAGE_CREATE(drv, screen, xr)
  *                                   image screen @screen's chain from
  *                                   the main preset, the headset's with
@@ -949,6 +955,91 @@ static void VV_FN(own_load_failed)(VV_DRV *drv, video_views_own_t *own,
       retro_atomic_store_release_int(&own->report->failed[slot], gen);
 }
 
+#ifdef VV_OWN_CLONE
+/* After an own_settle that returned true into @tally, before its
+ * own_release: each slot's template stays while a view or image screen
+ * of its generation wants a chain, holds one or has one pending for it,
+ * and goes once @map names a newer generation or none of its own is
+ * wanted or held. While @map names its generation, its oldest want, of
+ * that want's filter and kind, is cloned, one clone a frame for every
+ * slot, and the slot's wants are spent: no load is asked for them. A
+ * clone that can't be made fails the generation. */
+static void VV_FN(own_templates)(VV_DRV *drv, video_views_own_t *own,
+      const video_views_chains_t *set, const video_views_map_t *map,
+      video_views_own_tally_t *tally)
+{
+   unsigned s, i;
+   bool cloned = false;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+   {
+      VV_CHAIN *tpl = (VV_CHAIN*)own->tpl[s];
+      int gen       = own->tpl_gen[s];
+      bool used     = tally->count[s] != 0;
+      if (!tpl)
+         continue;
+      for (i = 0; !used && i < RETRO_VIDEO_VIEWS_MAX; i++)
+         used = set->own[i] && set->own_slot[i] == s
+            && set->own_gen[i] == gen;
+      for (i = 0; !used && i < RETRO_VIDEO_SCREENS_MAX; i++)
+         used = set->image[i] && set->image_slot[i] == s
+            && set->image_gen[i] == gen;
+      for (i = 0; !used && i < own->pending_count; i++)
+         used = (tally->claimed & (1u << i)) && own->pending[i].slot == s
+            && own->pending[i].gen == gen;
+      if (map->own_gen[s] > gen || (map->own_gen[s] == gen && !used))
+      {
+         VV_OWN_FREE(drv, tpl);
+         own->tpl[s] = NULL;
+         continue;
+      }
+      VV_FN(own_hold)(tally, s, gen);
+      if (map->own_gen[s] != gen)
+         continue;
+      if (     tally->count[s] && !cloned
+            && own->pending_count < VIDEO_VIEWS_OWN_PENDING)
+      {
+         VV_CHAIN *c = VV_OWN_CLONE(drv, tpl);
+         cloned      = true;
+         if (c)
+         {
+            tally->claimed |= 1u << own->pending_count;
+            VV_FN(own_load_built)(own, c, s, gen,
+                  (own->want_nearest & (1u << s)) != 0,
+                  (own->want_image & (1u << s)) != 0, false);
+         }
+         /* its views draw stock, the user told once, and want no more */
+         else if (own->report)
+            retro_atomic_store_release_int(&own->report->failed[s], gen);
+      }
+      tally->count[s] = 0;
+   }
+}
+
+/* Slot @slot's load of generation @gen built template @tpl: it takes the
+ * place of the slot's last one, and its first clone, for the oldest
+ * want's filter and kind, waits pending. False, @tpl freed and the
+ * generation failed, when no clone can be made. */
+static bool VV_FN(own_template_built)(VV_DRV *drv, video_views_own_t *own,
+      VV_CHAIN *tpl, unsigned slot, int gen)
+{
+   VV_CHAIN *c = NULL;
+   if (     own->pending_count >= VIDEO_VIEWS_OWN_PENDING
+         || !(c = VV_OWN_CLONE(drv, tpl)))
+   {
+      VV_FN(own_load_failed)(drv, own, tpl, slot, gen);
+      return false;
+   }
+   if (own->tpl[slot])
+      VV_OWN_FREE(drv, (VV_CHAIN*)own->tpl[slot]);
+   own->tpl[slot]     = tpl;
+   own->tpl_gen[slot] = gen;
+   VV_FN(own_load_built)(own, c, slot, gen,
+         (own->want_nearest & (1u << slot)) != 0,
+         (own->want_image & (1u << slot)) != 0, false);
+   return true;
+}
+#endif
+
 #ifdef VV_IMAGE_CREATE
 /* The image screens @layout draws into a target of size @dims through
  * the chains @picks gives, as draw_placements() picks placements
@@ -1037,5 +1128,6 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_ROWS_UP
 #undef VV_OWN_RETIRE
 #undef VV_OWN_FREE
+#undef VV_OWN_CLONE
 #undef VV_IMAGE_CREATE
 #undef VV_XR

@@ -2,13 +2,16 @@
 """The shipping viewer clone borrows the prebuilt shader variant and owns its bindings."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/drivers/d3d11.c").read_text(encoding="utf-8")
-start = source.index("static d3d11_chain_t *d3d11_chain_clone(")
+# the definition, not a prototype
+start = re.search(re.escape("static d3d11_chain_t *d3d11_chain_clone(")
+                  + r'[^;{]*\{', source).start()
 end = source.index("\n}\n", start) + 3
 def function(name):
     begin = source.index("static void " + name + "(")
