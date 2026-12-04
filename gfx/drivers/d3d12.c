@@ -433,6 +433,8 @@ typedef struct d3d12_pass
 {
    D3D12PipelineState              pipe;
    D3D12PipelineState              viewer_pipe;
+   /* The last pass's pipe at the blend factor, for a translucent inset */
+   D3D12PipelineState              alpha_pipe;
    pass_semantics_t                viewer_semantics;
    float                           viewer_colour_rows[12];
    D3D12_GPU_DESCRIPTOR_HANDLE     sampler;
@@ -1180,6 +1182,20 @@ static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_disable_desc = {
    D3D12_BLEND_OP_ADD,
    D3D12_BLEND_SRC_ALPHA,
    D3D12_BLEND_INV_SRC_ALPHA,
+   D3D12_BLEND_OP_ADD,
+   D3D12_LOGIC_OP_NOOP,
+   D3D12_COLOR_WRITE_ENABLE_ALL,
+};
+
+/* An inset at its opacity, by the blend factor */
+static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_factor_desc = {
+   TRUE,
+   FALSE,
+   D3D12_BLEND_BLEND_FACTOR,
+   D3D12_BLEND_INV_BLEND_FACTOR,
+   D3D12_BLEND_OP_ADD,
+   D3D12_BLEND_BLEND_FACTOR,
+   D3D12_BLEND_INV_BLEND_FACTOR,
    D3D12_BLEND_OP_ADD,
    D3D12_LOGIC_OP_NOOP,
    D3D12_COLOR_WRITE_ENABLE_ALL,
@@ -4469,6 +4485,7 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
       }
       Release(c->pass[i].pipe);
       Release(c->pass[i].viewer_pipe);
+      Release(c->pass[i].alpha_pipe);
       free(c->pass[i].viewer_semantics.textures);
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
          free(c->pass[i].viewer_semantics.cbuffers[j].uniforms);
@@ -4571,6 +4588,7 @@ typedef struct d3d12_deferred_pass
 {
    D3D12PipelineState     pipe;
    D3D12PipelineState     viewer_pipe;
+   D3D12PipelineState     alpha_pipe;
    pass_semantics_t       viewer_semantics;
    char                  *viewer_vs_src, *viewer_ps_src;
    pass_semantics_t       semantics;
@@ -4581,6 +4599,7 @@ typedef struct d3d12_deferred_pass
    char                  *vs_src;
    char                  *ps_src;
    char                  *path;
+   bool                   last;   /* also built as alpha_pipe */
 } d3d12_deferred_pass_t;
 
 /* A pass is built - its stages compiled, its pipeline and buffers made
@@ -4770,6 +4789,7 @@ static void d3d12_deferred_state_unref(d3d12_deferred_state_t *ds)
       unsigned j;
       Release(ds->passes[i].pipe);
       Release(ds->passes[i].viewer_pipe);
+      Release(ds->passes[i].alpha_pipe);
       free(ds->passes[i].viewer_semantics.textures);
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
          free(ds->passes[i].viewer_semantics.cbuffers[j].uniforms);
@@ -4850,6 +4870,12 @@ static void d3d12_deferred_build_pass(D3D12Device device,
    desc.InputLayout.NumElements        = countof(inputElementDesc);
 
    d3d12_init_pipeline(device, vs_code, ps_code, NULL, &desc, &p->pipe);
+   if (p->last)
+   {
+      desc.BlendState.RenderTarget[0] = d3d12_blend_factor_desc;
+      d3d12_init_pipeline(device, vs_code, ps_code, NULL, &desc,
+            &p->alpha_pipe);
+   }
 
    if (p->viewer_vs_src && !d3d12_compile_viewer(device, root,
             p->viewer_vs_src, p->viewer_ps_src, p->path,
@@ -5109,6 +5135,7 @@ static bool d3d12_shader_load_step(void *data,
             ds->shader_preset->pass[i].source.string.vertex = NULL;
             ds->shader_preset->pass[i].source.string.fragment = NULL;
          }
+         ds->passes[i].last = i + 1 == deferred->total_passes;
          d3d12_deferred_build(d3d12, ds, i);
       }
 
@@ -5170,6 +5197,8 @@ static bool d3d12_shader_load_step(void *data,
          memset(&ds->passes[i].viewer_semantics, 0, sizeof(ds->passes[i].viewer_semantics));
          d3d12->filter.pass[i].pipe = ds->passes[i].pipe;
          ds->passes[i].pipe  = NULL; /* ownership transferred */
+         d3d12->filter.pass[i].alpha_pipe = ds->passes[i].alpha_pipe;
+         ds->passes[i].alpha_pipe = NULL;
 
          d3d12->filter.pass[i].semantics = ds->passes[i].semantics;
          memset(&ds->passes[i].semantics, 0,
@@ -5488,6 +5517,12 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 
          d3d12_init_pipeline(
                d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->filter.pass[i].pipe);
+         if (i + 1 == d3d12->filter.shader_preset->passes)
+         {
+            desc.BlendState.RenderTarget[0] = d3d12_blend_factor_desc;
+            d3d12_init_pipeline(d3d12->device, vs_code, ps_code, NULL,
+                  &desc, &d3d12->filter.pass[i].alpha_pipe);
+         }
 
          free(d3d12->filter.shader_preset->pass[i].source.string.vertex);
          free(d3d12->filter.shader_preset->pass[i].source.string.fragment);
@@ -9356,10 +9391,7 @@ static bool d3d12_views_init(d3d12_video_t *d3d12)
       d3d12_init_pipeline(d3d12->device, vs, ps_layer, NULL, &desc,
             &d3d12->views.layer);
       /* An inset at its opacity, by the blend factor; black at it */
-      desc.BlendState.RenderTarget[0].SrcBlend       = D3D12_BLEND_BLEND_FACTOR;
-      desc.BlendState.RenderTarget[0].DestBlend      = D3D12_BLEND_INV_BLEND_FACTOR;
-      desc.BlendState.RenderTarget[0].SrcBlendAlpha  = D3D12_BLEND_BLEND_FACTOR;
-      desc.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_BLEND_FACTOR;
+      desc.BlendState.RenderTarget[0]                = d3d12_blend_factor_desc;
       d3d12_init_pipeline(d3d12->device, vs, ps_rect, NULL, &desc,
             &d3d12->views.rect_alpha);
       desc.BlendState.RenderTarget[0].SrcBlend       = D3D12_BLEND_ZERO;
@@ -10021,9 +10053,8 @@ static void d3d12_views_bind(d3d12_video_t *d3d12)
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
 }
 
-/* The stock draws that follow at @alpha, by a constant blend the
- * shaders' own alpha takes no part in; at 255 not blended. A preset's
- * last pass draws solid. */
+/* The draws that follow at @alpha, by a constant blend the shaders' own
+ * alpha takes no part in; at 255 not blended. */
 static void d3d12_views_alpha(d3d12_video_t *d3d12, unsigned alpha)
 {
    float factor[4];
@@ -10121,6 +10152,12 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
          ? &sp->viewer_semantics : &sp->semantics;
       pass->pipe             = viewer && sp->viewer_pipe ? sp->viewer_pipe : sp->pipe;
       pass->pipe->lpVtbl->AddRef(pass->pipe);
+      /* None for the viewer's shaders: it draws no inset */
+      if (sp->alpha_pipe && !(viewer && sp->viewer_pipe))
+      {
+         pass->alpha_pipe = sp->alpha_pipe;
+         pass->alpha_pipe->lpVtbl->AddRef(pass->alpha_pipe);
+      }
       /* The sampler table is written the same by either chain. */
       pass->samplers         = sp->samplers;
       pass->textures.ptr     = c->tables.ptr - d3d12->desc.srv_heap.cpu.ptr
@@ -10465,7 +10502,8 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
             ? &d3d12->mvp_no_rot : &d3d12->mvp, whole, clamp)))
          return;
       d3d12_views_bind(d3d12);
-      cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.rect);
+      cmd->lpVtbl->SetPipelineState(cmd, d3d12->views.blended
+            ? d3d12->views.rect_alpha : d3d12->views.rect);
       cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO, cb);
       cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T,
             c->final->gpu_descriptor[0]);
@@ -10474,11 +10512,14 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
    }
    else
    {
+      d3d12_pass_t *last = &c->pass[c->shader_preset->passes - 1];
       d3d12_views_bind(d3d12);
       cmd->lpVtbl->SetGraphicsRootSignature(cmd,
             d3d12->desc.sl_rootSignature);
       d3d12_chain_bind_pass(d3d12, c, c->shader_preset->passes - 1,
             c->frame_res);
+      if (d3d12->views.blended && last->alpha_pipe)
+         cmd->lpVtbl->SetPipelineState(cmd, last->alpha_pipe);
    }
    cmd->lpVtbl->OMSetRenderTargets(cmd, 1, &d->target, FALSE, NULL);
    d3d12_views_vp(dst, &vp, &sc_dst);
