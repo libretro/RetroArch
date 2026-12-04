@@ -63,7 +63,7 @@ static void gfx_widget_camera_pip_planar(void *user,
    if (VIDEO_SCALE_FITS(f->width, f->height))
       gfx_thumbnail_live_planes((gfx_thumbnail_t*)user, f->planes,
             f->strides, (unsigned)f->chroma_step,
-            VIDEO_SCALE_PACK(f->width, f->height), yuv);
+            VIDEO_SCALE_PACK(f->width, f->height), yuv, f->rotation);
 }
 
 static void gfx_widget_camera_pip_raw(void *user, const uint32_t *buf,

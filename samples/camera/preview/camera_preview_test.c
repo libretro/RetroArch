@@ -157,6 +157,7 @@ camera_driver_t camera_v4l2 = {
 static unsigned core_raw, core_planar, core_gl, sink_raw, sink_planar;
 static unsigned core_rotation, sink_rotation, sink_w, sink_h, sink_flags;
 static uint8_t  sink_y[64], sink_cb[16], sink_cr[16];
+static const uint8_t *sink_plane0;
 
 static void RETRO_CALLCONV core_raw_cb(const uint32_t *b, unsigned w,
       unsigned h, size_t p) { (void)b; (void)w; (void)h; (void)p; core_raw++; }
@@ -172,6 +173,7 @@ static void sink_planar_cb(void *user,
    (*(unsigned*)user)++;
    sink_planar++;
    sink_rotation = f->rotation;
+   sink_plane0   = f->planes[0];
    sink_w        = f->width;
    sink_h        = f->height;
    sink_flags    = f->flags;
@@ -247,8 +249,9 @@ static void core_camera_deinit(void)
 }
 
 /* A camera mounted sideways (Android): the preview is handed the frame
- * upright, the core the frame as it came. Source 6 x 4 I420, luma
- * rows ten apart, chroma 3 x 2. */
+ * as it came, its own planes and the turn that stands it upright, as
+ * the core is; the turn is the draw's. Source 6 x 4 I420, luma rows
+ * eight apart, chroma 3 x 2. */
 static void lane_rotation(void)
 {
    static const uint8_t src_y[4 * 8] = {
@@ -258,22 +261,9 @@ static void lane_rotation(void)
       30, 31, 32, 33, 34, 35, 99, 99 };
    static const uint8_t src_cb[2 * 4] = { 40, 41, 42, 99, 50, 51, 52, 99 };
    static const uint8_t src_cr[2 * 4] = { 60, 61, 62, 99, 70, 71, 72, 99 };
-   /* clockwise 90: 4 x 6, column 0 read bottom-up */
-   static const uint8_t y90[24] = {
-      30, 20, 10, 0,   31, 21, 11, 1,   32, 22, 12, 2,
-      33, 23, 13, 3,   34, 24, 14, 4,   35, 25, 15, 5 };
-   static const uint8_t cb90[6] = { 50, 40, 51, 41, 52, 42 };
-   static const uint8_t cr90[6] = { 70, 60, 71, 61, 72, 62 };
-   static const uint8_t y180[24] = {
-      35, 34, 33, 32, 31, 30,   25, 24, 23, 22, 21, 20,
-      15, 14, 13, 12, 11, 10,    5,  4,  3,  2,  1,  0 };
-   static const uint8_t cb180[6] = { 52, 51, 50, 42, 41, 40 };
-   static const uint8_t y270[24] = {
-      5, 15, 25, 35,   4, 14, 24, 34,   3, 13, 23, 33,
-      2, 12, 22, 32,   1, 11, 21, 31,   0, 10, 20, 30 };
-   static const uint8_t cr270[6] = { 62, 72, 61, 71, 60, 70 };
+   static const unsigned turns[4] = { 90, 180, 270, 0 };
    struct retro_camera_planar_frame f;
-   camera_driver_state_t *st = camera_state_get_ptr();
+   unsigned i;
 
    printf("rotated camera:\n");
    memset(&f, 0, sizeof(f));
@@ -290,30 +280,21 @@ static void lane_rotation(void)
    driver_camera_start();
    open_preview();
 
-   f.rotation = 90;
-   camera_driver_poll();
-   CHECK(core_rotation == 90, "the core gets the frame as it came");
-   CHECK(sink_rotation == 0 && sink_w == 4 && sink_h == 6
-         && sink_flags == RETRO_CAMERA_PLANAR_FULL_RANGE,
-         "90: the preview gets it upright, the colour kept");
-   CHECK(!memcmp(sink_y, y90, sizeof(y90)) && !memcmp(sink_cb, cb90, 6)
-         && !memcmp(sink_cr, cr90, 6), "90: every sample in place");
-   f.rotation = 180;
-   camera_driver_poll();
-   CHECK(sink_w == 6 && sink_h == 4 && !memcmp(sink_y, y180, sizeof(y180))
-         && !memcmp(sink_cb, cb180, 6), "180: every sample in place");
-   f.rotation = 270;
-   camera_driver_poll();
-   CHECK(sink_w == 4 && sink_h == 6 && !memcmp(sink_y, y270, sizeof(y270))
-         && !memcmp(sink_cr, cr270, 6), "270: every sample in place");
-   f.rotation = 0;
-   sink_planar = 0;
-   camera_driver_poll();
-   CHECK(sink_planar == 1 && sink_w == 6 && !memcmp(sink_y, src_y, 6),
-         "0: the frame as it came");
-   CHECK(st->preview_upright, "the upright buffer is kept while open");
+   for (i = 0; i < 4; i++)
+   {
+      f.rotation  = turns[i];
+      sink_planar = 0;
+      sink_plane0 = NULL;
+      camera_driver_poll();
+      CHECK(core_rotation == turns[i], "the core gets the frame as it came");
+      CHECK(sink_planar == 1 && sink_plane0 == src_y
+            && sink_rotation == turns[i] && sink_w == 6 && sink_h == 4
+            && sink_flags == RETRO_CAMERA_PLANAR_FULL_RANGE,
+            "the preview gets the camera's own planes and its turn");
+      CHECK(!memcmp(sink_y, src_y, 6) && sink_cb[0] == 40 && sink_cr[0] == 60,
+            "every sample as it came");
+   }
    camera_driver_preview_close();
-   CHECK(!st->preview_upright, "and freed with the preview");
 
    fake_custom = NULL;
    core_camera_deinit();

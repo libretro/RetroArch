@@ -342,6 +342,8 @@ jobs:
           samples/menu/rgui_media/thumbnail_point_test
           python3 samples/menu/rgui_media/build.py --test-source samples/menu/rgui_media/thumbnail_filtered_test.c --output samples/menu/rgui_media/thumbnail_filtered_test
           samples/menu/rgui_media/thumbnail_filtered_test
+          python3 samples/menu/rgui_media/build.py --test-source samples/menu/rgui_media/camera_turn_test.c --output samples/menu/rgui_media/camera_turn_test
+          samples/menu/rgui_media/camera_turn_test
       - name: Opened music uses menu audio across all four menus
         run: |
           set -eu

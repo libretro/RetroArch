@@ -106,6 +106,7 @@ extern int  gt_lend_owned, gt_update_fail, gt_lend_freed, gt_lend_refuse;
 void gt_async_flush(void);
 int gt_surface_outcome_test(void);
 int gt_thumbnail_lookup_test(void);
+int gt_thumbnail_turn_test(void);
 
 /* Whether the thumbnail's animation surface has a frame on its way to
  * the video thread. */
@@ -227,27 +228,27 @@ static int test_live(void)
    gfx_thumbnail_live_begin(&a, live_end, &live_ends);
    LIVE_CHECK(a.status == GFX_THUMBNAIL_STATUS_PENDING, "begin leaves it pending");
    LIVE_CHECK(!gfx_thumbnail_live_planes(&b, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0), "a thumbnail not live took a frame");
+            VIDEO_SCALE_PACK(W, H), 0, 0), "a thumbnail not live took a frame");
    LIVE_CHECK(!gfx_thumbnail_live_planes(&a, planes, strides, 3,
-            VIDEO_SCALE_PACK(W, H), 0), "a chroma step of 3 was taken");
+            VIDEO_SCALE_PACK(W, H), 0, 0), "a chroma step of 3 was taken");
 
    gt_uploads = 0;
    gt_updates = 0;
    LIVE_CHECK(gfx_thumbnail_live_planes(&a, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0), "planes refused");
+            VIDEO_SCALE_PACK(W, H), 0, 0), "planes refused");
    LIVE_CHECK(a.status == GFX_THUMBNAIL_STATUS_AVAILABLE && a.texture
          && a.dims == VIDEO_SCALE_PACK(W, H), "first frame not shown");
    LIVE_CHECK(gt_uploads + gt_updates == 1, "first frame not uploaded once");
    s = (gfx_surface_t*)a.anim_surface;
    LIVE_CHECK(s && s->pixfmt == IMAGE_PIXFMT_NV12, "no NV12 surface");
    LIVE_CHECK(gfx_thumbnail_live_planes(&a, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0) && a.anim_surface == s
+            VIDEO_SCALE_PACK(W, H), 0, 0) && a.anim_surface == s
          && gt_uploads + gt_updates == 2,
          "second frame did not reuse the surface");
 
    /* A new size replaces the surface. */
    LIVE_CHECK(gfx_thumbnail_live_planes(&a, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H - 2), IMAGE_YUV_FLAG_FULL_RANGE)
+            VIDEO_SCALE_PACK(W, H - 2), IMAGE_YUV_FLAG_FULL_RANGE, 0)
          && a.dims == VIDEO_SCALE_PACK(W, H - 2)
          && a.status == GFX_THUMBNAIL_STATUS_AVAILABLE,
          "resized frame not shown");
@@ -266,27 +267,57 @@ static int test_live(void)
    LIVE_CHECK(s && ((const uint32_t*)s->slots[0])[0] == 0xFF7F7F7Fu,
          "XRGB not uploaded opaque");
 
+   /* A turned frame goes up as it came; the thumbnail is the turned
+    * picture's size and draws its texture turned. */
+   LIVE_CHECK(gfx_thumbnail_live_planes(&a, planes, strides, 2,
+            VIDEO_SCALE_PACK(W, H - 2), 0, 90)
+         && a.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+         && a.dims == VIDEO_SCALE_PACK(H - 2, W)
+         && GFX_THUMB_TURNS(a.flags) == 1
+         && ((gfx_surface_t*)a.anim_surface)->dims
+            == VIDEO_SCALE_PACK(W, H - 2),
+         "a quarter-turned frame not shown turned");
+   LIVE_CHECK(gfx_thumbnail_live_planes(&a, planes, strides, 2,
+            VIDEO_SCALE_PACK(W, H - 2), 0, 180)
+         && a.dims == VIDEO_SCALE_PACK(W, H - 2)
+         && GFX_THUMB_TURNS(a.flags) == 2,
+         "a half-turned frame not shown turned");
+   LIVE_CHECK(gfx_thumbnail_live_planes(&a, planes, strides, 2,
+            VIDEO_SCALE_PACK(W, H - 2), 0, 45)
+         && a.dims == VIDEO_SCALE_PACK(W, H - 2)
+         && !GFX_THUMB_TURNS(a.flags),
+         "a turn not a quarter one was kept");
+
    /* Another thumbnail going live ends the first. */
    gt_async_mode = 1;
    gfx_thumbnail_live_begin(&c, live_end, &live_ends);
    LIVE_CHECK(live_ends == 1 && a.status == GFX_THUMBNAIL_STATUS_UNKNOWN
          && !a.anim_surface, "the first thumbnail did not end");
    LIVE_CHECK(!gfx_thumbnail_live_planes(&a, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0), "an ended thumbnail took a frame");
+            VIDEO_SCALE_PACK(W, H), 0, 0), "an ended thumbnail took a frame");
 
    /* Under the thread wrapper: shown when the video thread takes it,
     * and one frame in flight at a time. */
    LIVE_CHECK(gfx_thumbnail_live_planes(&c, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0), "queued frame refused");
+            VIDEO_SCALE_PACK(W, H), 0, 0), "queued frame refused");
    LIVE_CHECK(c.status == GFX_THUMBNAIL_STATUS_PENDING,
          "queued frame shown before the video thread took it");
    LIVE_CHECK(!gfx_thumbnail_live_planes(&c, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0), "a second frame in flight was taken");
+            VIDEO_SCALE_PACK(W, H), 0, 0), "a second frame in flight was taken");
    gt_async_flush();
    LIVE_CHECK(c.status == GFX_THUMBNAIL_STATUS_AVAILABLE && c.texture,
          "taken frame not shown");
+   /* A turned frame on its way: the turn is shown with it */
    LIVE_CHECK(gfx_thumbnail_live_planes(&c, planes, strides, 2,
-            VIDEO_SCALE_PACK(W, H), 0), "next frame refused");
+            VIDEO_SCALE_PACK(W, H), 0, 270)
+         && !GFX_THUMB_TURNS(c.flags) && c.dims == VIDEO_SCALE_PACK(W, H),
+         "a queued frame's turn shown before the frame");
+   gt_async_flush();
+   LIVE_CHECK(GFX_THUMB_TURNS(c.flags) == 3
+         && c.dims == VIDEO_SCALE_PACK(H, W),
+         "a queued frame's turn not shown with it");
+   LIVE_CHECK(gfx_thumbnail_live_planes(&c, planes, strides, 2,
+            VIDEO_SCALE_PACK(W, H), 0, 0), "next frame refused");
    /* Reset with a frame in flight: the end runs once, the flush
     * reaches no thumbnail. */
    gfx_thumbnail_reset(&c);
@@ -300,8 +331,8 @@ static int test_live(void)
 #undef LIVE_CHECK
    if (ok)
       printf("[ok]   live: frames shown in place, resized, as pixels, "
-             "queued one at a time, and the source ended once by the "
-             "reset or the next live thumbnail\n");
+             "turned, queued one at a time with their turn, and the "
+             "source ended once by the reset or the next live thumbnail\n");
    return ok;
 }
 
@@ -928,6 +959,10 @@ int main(void)
 
    /* thumbnail lookup order */
    if (gt_thumbnail_lookup_test())
+      bad = 1;
+
+   /* a turned thumbnail's draw */
+   if (gt_thumbnail_turn_test())
       bad = 1;
 
    /* 13. threaded video, a release that frees its surface - a load's

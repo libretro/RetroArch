@@ -201,7 +201,9 @@ bool video_driver_get_viewport_info(void *vp) { (void)vp; return false; }
 typedef struct { char pad[65536]; } gt_blob_t;
 static gt_blob_t gt_blob;
 void *config_get_ptr(void)        { return &gt_blob; }
-void *disp_get_ptr(void)          { return &gt_blob; }
+/* The turn lane points this at a display with a driver */
+void *gt_disp;
+void *disp_get_ptr(void)          { return gt_disp ? gt_disp : &gt_blob; }
 void *menu_state_get_ptr(void)    { return &gt_blob; }
 int menu_driver_media_startup_token(void) { return 0; }
 void *runloop_state_get_ptr(void) { return &gt_blob; }
@@ -290,13 +292,15 @@ bool gfx_display_draw_media_shader(void *ctx,
    return false;
 }
 
+/* The turn lane reads each draw through this */
+void (*gt_draw_hook)(void *dispctx, void *draw, void *data,
+      unsigned video_dims);
 void gfx_display_draw(void *dispctx, void *draw, void *data,
       unsigned video_dims)
 {
-   unsigned video_width  = VIDEO_SCALE_W(video_dims);
-   unsigned video_height = VIDEO_SCALE_H(video_dims);
- (void)dispctx; (void)draw; (void)data;
-  (void)video_width; (void)video_height; }
+   if (gt_draw_hook)
+      gt_draw_hook(dispctx, draw, data, video_dims);
+}
 
 /* Blending goes through gfx_display now, on the same terms as the
  * draw above: void* for the same reason, and nothing to do here. */

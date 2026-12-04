@@ -57,7 +57,7 @@ enum camera_preview_state camera_driver_preview_poll(void)
 static gfx_thumbnail_t *live;
 static gfx_thumbnail_live_end_t live_end;
 static void *live_user;
-static unsigned planes_taken, pixels_taken, last_yuv;
+static unsigned planes_taken, pixels_taken, last_yuv, last_rotation;
 
 void gfx_thumbnail_reset(gfx_thumbnail_t *t)
 {
@@ -92,9 +92,10 @@ static void shown(gfx_thumbnail_t *t, unsigned dims)
 
 bool gfx_thumbnail_live_planes(gfx_thumbnail_t *t,
       const uint8_t *const planes[3], const size_t strides[3],
-      unsigned chroma_step, unsigned dims, unsigned yuv)
+      unsigned chroma_step, unsigned dims, unsigned yuv, unsigned rotation)
 {
    (void)planes; (void)strides; (void)chroma_step;
+   last_rotation = rotation;
    if (t != live)
       return false;
    planes_taken++;
@@ -159,6 +160,7 @@ static void camera_frame(unsigned w, unsigned h)
    f.chroma_step = 2;
    f.width = w; f.height = h;
    f.flags = RETRO_CAMERA_PLANAR_FULL_RANGE | RETRO_CAMERA_PLANAR_BT709;
+   f.rotation = 270;
    CHECK(sink.planar);
    sink.planar(sink.user, &f);
 }
@@ -190,10 +192,11 @@ int main(void)
    CHECK(!draws);
 
    /* A 4:3 frame: a quarter of the height, bottom right inside the
-    * padding; range and matrix carried */
+    * padding; range, matrix and turn carried */
    camera_frame(640, 480);
    CHECK(planes_taken == 1
-         && last_yuv == (IMAGE_YUV_FLAG_FULL_RANGE | IMAGE_YUV_FLAG_BT709));
+         && last_yuv == (IMAGE_YUV_FLAG_FULL_RANGE | IMAGE_YUV_FLAG_BT709)
+         && last_rotation == 270);
    gfx_widget_camera_pip_update(true);
    CHECK(opens == 1 && polls == 2);
    frame(1280, 720);

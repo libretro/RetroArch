@@ -1,0 +1,180 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/* A turned thumbnail's draw: on a display that takes strips the quad
+ * fills the fitted rectangle of the turned picture, and each corner
+ * samples the texture where the turn puts it; on one that does not,
+ * and unturned, the draw is the plain quad. */
+
+#include <stdio.h>
+#include <string.h>
+
+#include <boolean.h>
+#include <retro_atomic.h>
+
+#include "../../../gfx/gfx_display.h"
+#include "../../../gfx/gfx_thumbnail.h"
+
+extern void *gt_disp;
+extern void (*gt_draw_hook)(void *dispctx, void *draw, void *data,
+      unsigned video_dims);
+
+#define TURN_VW 400
+#define TURN_VH 200
+
+static int   turn_draws;
+static bool  turn_has_vertex;
+static float turn_vertex[8];
+static float turn_uv[8];
+static unsigned turn_pos;
+static unsigned turn_dims;
+
+static void turn_hook(void *dispctx, void *draw, void *data,
+      unsigned video_dims)
+{
+   const gfx_display_ctx_draw_t *d = (const gfx_display_ctx_draw_t*)draw;
+   (void)dispctx; (void)data; (void)video_dims;
+   turn_draws++;
+   turn_pos        = d->pos;
+   turn_dims       = d->dims;
+   turn_has_vertex = d->coords->vertex && d->coords->tex_coord
+      && d->coords->vertices == 4;
+   if (turn_has_vertex)
+   {
+      memcpy(turn_vertex, d->coords->vertex,    sizeof(turn_vertex));
+      memcpy(turn_uv,     d->coords->tex_coord, sizeof(turn_uv));
+   }
+}
+
+/* The texture coordinate an upright corner samples: (u, v) turned back
+ * a quarter counter-clockwise @turns times */
+static void turn_back(unsigned turns, float *u, float *v)
+{
+   while (turns--)
+   {
+      float t = *u;
+      *u      = *v;
+      *v      = 1.0f - t;
+   }
+}
+
+int gt_thumbnail_turn_test(void)
+{
+   static gfx_display_ctx_driver_t ctx;
+   static gfx_display_t disp;
+   gfx_thumbnail_t th;
+   unsigned turns;
+   int bad = 0;
+
+   memset(&ctx, 0, sizeof(ctx));
+   memset(&disp, 0, sizeof(disp));
+   ctx.handles_transform    = true;
+   ctx.handles_vertex_strip = true;
+   disp.dispctx             = &ctx;
+   gt_disp                  = &disp;
+   gt_draw_hook             = turn_hook;
+
+   for (turns = 0; turns < 4; turns++)
+   {
+      unsigned i;
+      gfx_thumbnail_init_blank(&th);
+      th.texture = 1;
+      /* The turned picture is twice as tall as wide; the box is square */
+      th.dims    = VIDEO_SCALE_PACK(30, 60);
+      th.alpha   = 1.0f;
+      th.flags   = (uint8_t)(turns << GFX_THUMB_FLAG_TURNS_SHIFT);
+      retro_atomic_int_init(&th.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+      turn_draws = 0;
+      gfx_thumbnail_draw(NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH), &th,
+            100.0f, 0.0f, VIDEO_SCALE_PACK(100, 100),
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+      if (turn_draws != 1)
+      {
+         printf("[FAIL] turn %u: %d draws\n", turns, turn_draws);
+         bad = 1;
+         continue;
+      }
+      if (!turns)
+      {
+         if (turn_has_vertex || turn_dims != VIDEO_SCALE_PACK(50, 100))
+         {
+            printf("[FAIL] turn 0: not the plain quad of the fitted size\n");
+            bad = 1;
+         }
+         continue;
+      }
+      if (     !turn_has_vertex || turn_pos != VIDEO_POS_PACK(0, 0)
+            || turn_dims != VIDEO_SCALE_PACK(TURN_VW, TURN_VH))
+      {
+         printf("[FAIL] turn %u: not a strip over the screen\n", turns);
+         bad = 1;
+         continue;
+      }
+      /* The fitted 50x100 centred in the box at x 100..200, y 0..100
+       * from the top: x 125..175, y 100..200 from the bottom */
+      if (     turn_vertex[0] != 125.0f / TURN_VW
+            || turn_vertex[2] != 175.0f / TURN_VW
+            || turn_vertex[1] != 100.0f / TURN_VH
+            || turn_vertex[5] != 200.0f / TURN_VH
+            || turn_vertex[4] != turn_vertex[0]
+            || turn_vertex[6] != turn_vertex[2]
+            || turn_vertex[3] != turn_vertex[1]
+            || turn_vertex[7] != turn_vertex[5])
+      {
+         printf("[FAIL] turn %u: the quad is not the fitted rectangle\n",
+               turns);
+         bad = 1;
+      }
+      /* Bottom left, bottom right, top left, top right, v down */
+      for (i = 0; i < 4; i++)
+      {
+         float u = (i & 1) ? 1.0f : 0.0f;
+         float v = (i & 2) ? 0.0f : 1.0f;
+         turn_back(turns, &u, &v);
+         if (turn_uv[i * 2] != u || turn_uv[i * 2 + 1] != v)
+         {
+            printf("[FAIL] turn %u: corner %u samples (%g, %g), "
+                  "not (%g, %g)\n", turns, i,
+                  turn_uv[i * 2], turn_uv[i * 2 + 1], u, v);
+            bad = 1;
+         }
+      }
+   }
+
+   /* A display that reads four fixed vertices draws it unturned */
+   ctx.handles_vertex_strip = false;
+   gfx_thumbnail_init_blank(&th);
+   th.texture = 1;
+   th.dims    = VIDEO_SCALE_PACK(30, 60);
+   th.alpha   = 1.0f;
+   th.flags   = (uint8_t)(1 << GFX_THUMB_FLAG_TURNS_SHIFT);
+   retro_atomic_int_init(&th.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+   turn_draws = 0;
+   gfx_thumbnail_draw(NULL, VIDEO_SCALE_PACK(TURN_VW, TURN_VH), &th,
+         100.0f, 0.0f, VIDEO_SCALE_PACK(100, 100),
+         GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+   if (turn_draws != 1 || turn_has_vertex)
+   {
+      printf("[FAIL] turn: a display without strips was handed one\n");
+      bad = 1;
+   }
+
+   gt_draw_hook = NULL;
+   gt_disp      = NULL;
+   if (!bad)
+      printf("[ok]   turn: a turned thumbnail draws its texture turned "
+             "into the fitted rectangle, as one strip\n");
+   return bad;
+}

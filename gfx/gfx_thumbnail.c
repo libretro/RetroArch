@@ -190,6 +190,15 @@ static unsigned gfx_thumb_parked_n;     /* slots holding a live image */
 static unsigned gfx_thumb_parked_next;
 static bool     gfx_thumb_parking;
 
+/* The thumbnail a live source feeds, one at a time, and what ends the
+ * source when the thumbnail resets; the quarter turns of the frame on
+ * its way, one at a time, as the surface takes no other until it
+ * lands. */
+static gfx_thumbnail_t           *gfx_thumb_live;
+static gfx_thumbnail_live_end_t   gfx_thumb_live_end;
+static void                      *gfx_thumb_live_user;
+static unsigned                   gfx_thumb_live_turns;
+
 #define GFX_THUMB_PARKED_LIVE(p) ((p)->img.pixels && !(p)->dying)
 
 static void gfx_thumbnail_parked_drop(gfx_thumbnail_parked_t *p)
@@ -886,15 +895,20 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
 /* The surface's texture is what the thumbnail draws: adopt it. On
  * the first frame of a preview opened without a still decode this is
  * also what makes the thumbnail drawable and starts its fade. */
-static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
+/* @s's texture shown at @turns quarter turns clockwise */
+static void gfx_thumbnail_surface_shown(gfx_thumbnail_t *thumbnail,
+      gfx_surface_t *s, unsigned turns)
 {
-   gfx_thumbnail_t *thumbnail         = (gfx_thumbnail_t*)user;
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
 
    if (!s->handle)
       return;
    thumbnail->texture = s->handle;
-   thumbnail->dims    = s->dims;
+   thumbnail->dims    = (turns & 1)
+      ? VIDEO_SCALE_PACK(VIDEO_SCALE_H(s->dims), VIDEO_SCALE_W(s->dims))
+      : s->dims;
+   thumbnail->flags   = (uint8_t)((thumbnail->flags & ~GFX_THUMB_FLAG_TURNS)
+         | ((turns & 3) << GFX_THUMB_FLAG_TURNS_SHIFT));
    /* Release-store pairs with the acquire-load in the draw path:
     * texture and dims are visible before AVAILABLE is. */
    if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) ==
@@ -904,6 +918,11 @@ static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
             GFX_THUMBNAIL_STATUS_AVAILABLE);
       gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
    }
+}
+
+static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
+{
+   gfx_thumbnail_surface_shown((gfx_thumbnail_t*)user, s, 0);
 }
 
 /* A still's upload has landed on the video thread: the image the
@@ -931,19 +950,13 @@ static void gfx_thumbnail_still_release(void *user, gfx_surface_t *s,
    gfx_thumbnail_anim_shown(thumbnail, s);
 }
 
-/* The thumbnail a live source feeds, one at a time, and what ends the
- * source when the thumbnail resets. */
-static gfx_thumbnail_t           *gfx_thumb_live;
-static gfx_thumbnail_live_end_t   gfx_thumb_live_end;
-static void                      *gfx_thumb_live_user;
-
 static void gfx_thumbnail_live_release(void *user, gfx_surface_t *s,
       unsigned slot)
 {
    gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
    (void)slot;
    if (thumbnail == gfx_thumb_live && thumbnail->anim_surface == s)
-      gfx_thumbnail_anim_shown(thumbnail, s);
+      gfx_thumbnail_surface_shown(thumbnail, s, gfx_thumb_live_turns);
 }
 
 /* The surface for frames of @dims in @pixfmt; a different size or
@@ -968,10 +981,12 @@ static gfx_surface_t *gfx_thumbnail_live_surface(gfx_thumbnail_t *thumbnail,
 }
 
 static bool gfx_thumbnail_live_submitted(gfx_thumbnail_t *thumbnail,
-      gfx_surface_t *s, enum gfx_surface_submit_result r)
+      gfx_surface_t *s, enum gfx_surface_submit_result r, unsigned turns)
 {
-   if (r == GFX_SURFACE_SUBMIT_DONE)
-      gfx_thumbnail_anim_shown(thumbnail, s);
+   if (r == GFX_SURFACE_SUBMIT_QUEUED)
+      gfx_thumb_live_turns = turns;
+   else if (r == GFX_SURFACE_SUBMIT_DONE)
+      gfx_thumbnail_surface_shown(thumbnail, s, turns);
    return r == GFX_SURFACE_SUBMIT_DONE || r == GFX_SURFACE_SUBMIT_QUEUED;
 }
 
@@ -992,7 +1007,8 @@ void gfx_thumbnail_live_begin(gfx_thumbnail_t *thumbnail,
 
 bool gfx_thumbnail_live_planes(gfx_thumbnail_t *thumbnail,
       const uint8_t *const planes[3], const size_t strides[3],
-      unsigned chroma_step, unsigned dims, unsigned yuv)
+      unsigned chroma_step, unsigned dims, unsigned yuv,
+      unsigned rotation)
 {
    gfx_surface_planes_t p;
    gfx_surface_t *s;
@@ -1011,9 +1027,11 @@ bool gfx_thumbnail_live_planes(gfx_thumbnail_t *thumbnail,
                chroma_step == 1 ? IMAGE_PIXFMT_I420 : IMAGE_PIXFMT_NV12)))
       return false;
    gfx_surface_set_yuv(s, yuv);
-   /* The planes are the source's again once this returns. */
+   /* The planes are the source's again once this returns; the turn
+    * is the draw's, so the frame goes up as it came. */
    return gfx_thumbnail_live_submitted(thumbnail, s,
-         gfx_surface_submit_planes(s, &p, gfx_surface_wants_rgba()));
+         gfx_surface_submit_planes(s, &p, gfx_surface_wants_rgba()),
+         (rotation % 90) ? 0 : (rotation / 90) & 3);
 }
 
 bool gfx_thumbnail_live_pixels(gfx_thumbnail_t *thumbnail,
@@ -1041,7 +1059,7 @@ bool gfx_thumbnail_live_pixels(gfx_thumbnail_t *thumbnail,
          dst[x] = src[x] | 0xFF000000u;
    }
    return gfx_thumbnail_live_submitted(thumbnail, s,
-         gfx_surface_submit(s, 0, false));
+         gfx_surface_submit(s, 0, false), 0);
 }
 
 /* Main thread, from a later frame's poll: the video thread has taken
@@ -2875,8 +2893,41 @@ static void gfx_thumbnail_draw_internal(
       draw.dims    = VIDEO_SCALE_PACK((unsigned)draw_width, (unsigned)draw_height);
       draw.pos     = VIDEO_POS_PACK(VIDEO_PX(draw_x), VIDEO_PX(draw_y));
 
+      /* A turned texture: the quad's corners take the texture
+       * coordinates turned with it, as one strip in the order the
+       * display batch sends - bottom left, bottom right, top left, top
+       * right - over the whole screen */
+      if (     GFX_THUMB_TURNS(thumb_flags)
+            && dispctx->handles_vertex_strip
+            && VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
+      {
+         /* Each corner's (u, v) by quarter turns clockwise */
+         static const float turned_uv[4][8] = {
+            { 0.0f, 1.0f,  1.0f, 1.0f,  0.0f, 0.0f,  1.0f, 0.0f },
+            { 1.0f, 1.0f,  1.0f, 0.0f,  0.0f, 1.0f,  0.0f, 0.0f },
+            { 1.0f, 0.0f,  0.0f, 0.0f,  1.0f, 1.0f,  0.0f, 1.0f },
+            { 0.0f, 0.0f,  0.0f, 1.0f,  1.0f, 0.0f,  1.0f, 1.0f }
+         };
+         float x0 = (float)VIDEO_POS_X(draw.pos) / (float)video_width;
+         float x1 = (float)(VIDEO_POS_X(draw.pos)
+               + (int)VIDEO_SCALE_W(draw.dims)) / (float)video_width;
+         float y0 = (float)VIDEO_POS_Y(draw.pos) / (float)video_height;
+         float y1 = (float)(VIDEO_POS_Y(draw.pos)
+               + (int)VIDEO_SCALE_H(draw.dims)) / (float)video_height;
+         float vertex[8];
+         vertex[0] = x0; vertex[1] = y0;
+         vertex[2] = x1; vertex[3] = y0;
+         vertex[4] = x0; vertex[5] = y1;
+         vertex[6] = x1; vertex[7] = y1;
+         coords.vertex    = vertex;
+         coords.tex_coord = turned_uv[GFX_THUMB_TURNS(thumb_flags)];
+         draw.pos         = VIDEO_POS_PACK(0, 0);
+         draw.dims        = video_dims;
+         draw.matrix_data = NULL;
+         gfx_display_draw(dispctx, &draw, userdata, video_dims);
+      }
       /* The surface owns this texture through the draw, as for a plain quad. */
-      if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0
+      else if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0
             && !(shader && dispctx->media_shader_draw && thumbnail_alpha >= 0.9999f
                && gfx_display_draw_media_shader(dispctx, userdata, thumb_texture,
                   VIDEO_SCALE_PACK(thumb_width, thumb_height), video_dims,

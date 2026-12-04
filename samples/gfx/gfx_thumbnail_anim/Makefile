@@ -27,6 +27,7 @@ MEDIA_OBJ := gfx_media_uut.o
 # gfx_surface.h, so it takes the unit's flags.
 OUTCOME_OBJ := surface_outcome_test.o
 LOOKUP_OBJ := thumbnail_lookup_test.o
+TURN_OBJ := thumbnail_turn_test.o
 
 SOURCES := gfx_thumbnail_anim_test.c \
            stubs_retroarch.c \
@@ -128,8 +129,11 @@ $(OUTCOME_OBJ): surface_outcome_test.c
 $(LOOKUP_OBJ): thumbnail_lookup_test.c
 	$(CC) -c -o $@ $< $(UUT_CFLAGS)
 
+$(TURN_OBJ): thumbnail_turn_test.c
+	$(CC) -c -o $@ $< $(UUT_CFLAGS)
+
 $(TARGET): $(OBJS) $(UUT_OBJ) $(ANIM_PREVIEW_OBJ) $(SURFACE_OBJ) \
-      $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ)
+      $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ) $(TURN_OBJ)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 # ASan and TSan are mutually exclusive, hence separate passes.
@@ -145,6 +149,6 @@ sweep:
 clean:
 	rm -rf $(SAMPLE_OBJDIR) lookup-fixture
 	rm -f $(TARGET) $(OBJS) $(UUT_OBJ) $(ANIM_PREVIEW_OBJ) $(SURFACE_OBJ) \
-	   $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ)
+	   $(MEDIA_OBJ) $(OUTCOME_OBJ) $(LOOKUP_OBJ) $(TURN_OBJ)
 
 .PHONY: all sweep clean
