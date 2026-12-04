@@ -172,6 +172,15 @@ static bool env_cb(unsigned cmd, void *data)
          *(bool*)data = true;
          return true;
       case RETRO_ENVIRONMENT_GET_VARIABLE:
+         /* Decoded in software: the picture held against the reference
+          * is the GL path's, and a hardware decoder on the runner (Mesa's
+          * Vulkan FFV1, wrong at odd sizes in either path) is not */
+         if (!strcmp(((struct retro_variable*)data)->key,
+                  "ffmpeg_hw_decoder"))
+         {
+            ((struct retro_variable*)data)->value = "off";
+            return true;
+         }
          ((struct retro_variable*)data)->value = NULL;
          return false;
       case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:

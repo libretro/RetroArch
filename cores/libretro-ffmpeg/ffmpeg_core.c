@@ -4231,6 +4231,9 @@ static int decode_video_frames(AVCodecContext *ctx)
             video_buffer_return_open_slot(VIDEO_BUFFER_STR, decoder_ctx);
             return -1;
          }
+         /* The copy carries the pixels only: the matrix, range and
+          * timestamps the frame is read with come from the decoded one */
+         av_frame_copy_props(decoder_ctx->hw_source, decoder_ctx->source);
       }
 #endif
 
