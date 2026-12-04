@@ -4570,6 +4570,23 @@ static bool d3d11_shader_load_step(void *data,
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* LUT @i of @c's preset made from @image */
+static void d3d11_lut_upload(d3d11_video_t *d3d11, d3d11_chain_t *c,
+      unsigned i, const struct texture_image *image)
+{
+   d3d11_texture_t *t = &c->luts[i];
+   t->desc.Width      = image->width;
+   t->desc.Height     = image->height;
+   t->desc.Format     = DXGI_FORMAT_R8G8B8A8_UNORM;
+   if (c->shader_preset->lut[i].mipmap)
+      t->desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+   d3d11_release_texture(t);
+   d3d11_init_texture(d3d11->device, t);
+   if (t->staging)
+      d3d11_update_texture(d3d11->context, image->width, image->height,
+            0, DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, t);
+}
+
 /* The preset's LUTs some pass samples or takes the size of, loaded
  * once every pass is processed; one no pass reads is never decoded. */
 static bool d3d11_load_luts(d3d11_video_t *d3d11)
@@ -4596,21 +4613,7 @@ static bool d3d11_load_luts(d3d11_video_t *d3d11)
          return false;
       }
 
-      d3d11->chain.luts[i].desc.Width  = image.width;
-      d3d11->chain.luts[i].desc.Height = image.height;
-      d3d11->chain.luts[i].desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-
-      if (preset->lut[i].mipmap)
-         d3d11->chain.luts[i].desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-
-      d3d11_release_texture(&d3d11->chain.luts[i]);
-      d3d11_init_texture(d3d11->device, &d3d11->chain.luts[i]);
-
-      if (d3d11->chain.luts[i].staging)
-         d3d11_update_texture(
-               d3d11->context, image.width, image.height, 0, DXGI_FORMAT_R8G8B8A8_UNORM, image.pixels,
-               &d3d11->chain.luts[i]);
-
+      d3d11_lut_upload(d3d11, &d3d11->chain, i, &image);
       image_texture_free(&image);
    }
    return true;
@@ -8206,15 +8209,7 @@ static void d3d11_own_luts_upload(d3d11_video_t *d3d11,
       struct texture_image *image = &ds->luts[i];
       if (!image->pixels)
          continue;
-      c->luts[i].desc.Width  = image->width;
-      c->luts[i].desc.Height = image->height;
-      c->luts[i].desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-      if (c->shader_preset->lut[i].mipmap)
-         c->luts[i].desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-      d3d11_init_texture(d3d11->device, &c->luts[i]);
-      if (c->luts[i].staging)
-         d3d11_update_texture(d3d11->context, image->width, image->height,
-               0, DXGI_FORMAT_R8G8B8A8_UNORM, image->pixels, &c->luts[i]);
+      d3d11_lut_upload(d3d11, c, i, image);
       image_texture_free(image);
    }
 }
