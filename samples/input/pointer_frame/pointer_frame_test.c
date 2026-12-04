@@ -43,7 +43,12 @@
  * 17. Android's publication against the driver's own answers before
  *     it published, finger by finger;
  * 18. the driver's own lightgun buttons: a tap on a main window that
- *     shows no screen counts no finger, one in the letterbox does. */
+ *     shows no screen counts no finger, one in the letterbox does;
+ * 19. Cocoa's publication against the driver's own answers before it
+ *     published: a hovering and a clicking mouse, in and off the
+ *     viewport, a Retina scale, fingers; written in place, placed only
+ *     when read, and the touch slots are what keep a touch's
+ *     IS_OFFSCREEN. */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -825,6 +830,243 @@ static void test_lent_frames(void)
       "places written in place are read as published");
 }
 
+/* 19. Cocoa's publication against the driver as it was. */
+#include "input/drivers/cocoa_pointers.h"
+
+void input_driver_publish_pointers(const input_pointer_frame_t *frames,
+      unsigned count, unsigned flags)
+{
+   input_pointer_frames_set(frames, NULL, count, flags);
+}
+
+void input_driver_publish_touches(const uint32_t *pos, unsigned count,
+      unsigned present, unsigned down)
+{
+   input_pointer_touches_set(pos, NULL, count, present, down);
+}
+
+/* cocoa_input_state() before the publication: its touches placed three
+ * ways at the poll, its mouse's motion worked out there, its lightgun
+ * aimed at the mouse */
+static int16_t cocoa_was(const cocoa_input_data_t *a, uint32_t rel,
+      float scale, unsigned device, unsigned idx, unsigned id)
+{
+   uint32_t fixed, confined, full, scr;
+   int x, y;
+   switch (device)
+   {
+      case RETRO_DEVICE_MOUSE:
+         if (id == RETRO_DEVICE_ID_MOUSE_X)
+            return VIDEO_POS_X(rel);
+         if (id == RETRO_DEVICE_ID_MOUSE_Y)
+            return VIDEO_POS_Y(rel);
+         /* fall through */
+      case RARCH_DEVICE_MOUSE_SCREEN:
+         if (id == RETRO_DEVICE_ID_MOUSE_X)
+            return (int16_t)(VIDEO_POS_X(a->window_pos) * scale);
+         if (id == RETRO_DEVICE_ID_MOUSE_Y)
+            return (int16_t)(VIDEO_POS_Y(a->window_pos) * scale);
+         if (id == RETRO_DEVICE_ID_MOUSE_LEFT)
+            return (a->mouse_buttons & 1) != 0;
+         if (id == RETRO_DEVICE_ID_MOUSE_RIGHT)
+            return (a->mouse_buttons & 2) != 0;
+         return 0;
+      case RETRO_DEVICE_LIGHTGUN:
+         x = (int)(VIDEO_POS_X(a->window_pos) * scale);
+         y = (int)(VIDEO_POS_Y(a->window_pos) * scale);
+         video_driver_translate_coord_viewport(NULL, x, y, &fixed, &scr, true);
+         if (id == RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X)
+            return VIDEO_POS_X(fixed);
+         if (id == RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y)
+            return VIDEO_POS_Y(fixed);
+         return input_driver_pointer_is_offscreen(
+               VIDEO_POS_X(fixed), VIDEO_POS_Y(fixed));
+      case RETRO_DEVICE_POINTER:
+      case RARCH_DEVICE_POINTER_SCREEN:
+         if (!((idx == 0 || idx < a->touch_count) && idx < MAX_TOUCHES))
+            return 0;
+         x = (int)(VIDEO_POS_X(a->touch_pos[idx]) * scale);
+         y = (int)(VIDEO_POS_Y(a->touch_pos[idx]) * scale);
+         video_driver_translate_coord_viewport(NULL, x, y, &confined, &full, false);
+         video_driver_translate_coord_viewport(NULL, x, y, &fixed, &full, true);
+         switch (id)
+         {
+            case RETRO_DEVICE_ID_POINTER_PRESSED:
+               if (!a->touch_count)
+                  return 0;
+               scr = (device == RARCH_DEVICE_POINTER_SCREEN) ? full : fixed;
+               return VIDEO_POS_X(scr) != -0x8000 && VIDEO_POS_Y(scr) != -0x8000;
+            case RETRO_DEVICE_ID_POINTER_X:
+               return VIDEO_POS_X((device == RARCH_DEVICE_POINTER_SCREEN) ? full : confined);
+            case RETRO_DEVICE_ID_POINTER_Y:
+               return VIDEO_POS_Y((device == RARCH_DEVICE_POINTER_SCREEN) ? full : confined);
+            case RETRO_DEVICE_ID_POINTER_COUNT:
+               return (int16_t)a->touch_count;
+            case RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN:
+               return input_driver_pointer_is_offscreen(
+                     VIDEO_POS_X(fixed), VIDEO_POS_Y(fixed));
+         }
+         return 0;
+   }
+   return 0;
+}
+
+/* Publishes @a as the Cocoa poll does, then reads at two ports every
+ * answer it had and compares; the number that differ. The lightgun's
+ * IS_OFFSCREEN is the touch's at its index (TOUCH_SLOTS): compared at
+ * index 0, where the touch is the mouse, unless @fingers. With
+ * @flags_off, those flags are taken away after the publication, to
+ * show what each one keeps. */
+static unsigned cocoa_compare(const char *what, cocoa_input_data_t *a,
+      float scale, bool fingers, unsigned flags_off)
+{
+   static const unsigned pdev[2] = { RETRO_DEVICE_POINTER,
+      RARCH_DEVICE_POINTER_SCREEN };
+   static const unsigned pid[5]  = { RETRO_DEVICE_ID_POINTER_X,
+      RETRO_DEVICE_ID_POINTER_Y, RETRO_DEVICE_ID_POINTER_PRESSED,
+      RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN, RETRO_DEVICE_ID_POINTER_COUNT };
+   static const unsigned mid[4]  = { RETRO_DEVICE_ID_MOUSE_X,
+      RETRO_DEVICE_ID_MOUSE_Y, RETRO_DEVICE_ID_MOUSE_LEFT,
+      RETRO_DEVICE_ID_MOUSE_RIGHT };
+   uint32_t last = a->mouse_last;
+   uint32_t rel  = VIDEO_POS_PACK(
+         VIDEO_POS_X(a->window_pos) - VIDEO_POS_X(last),
+         VIDEO_POS_Y(a->window_pos) - VIDEO_POS_Y(last));
+   unsigned port, d, idx, i;
+   unsigned bad  = 0;
+
+   input_pointer_frames_clear();
+   cocoa_pointers_publish(a, scale);
+   if (flags_off)
+      input_pointers.flags &= (uint16_t)~flags_off;
+
+   for (port = 0; port < 2; port++)
+   {
+      for (d = 0; d < 2; d++)
+         for (idx = 0; idx < 18; idx++)
+            for (i = 0; i < 5; i++)
+            {
+               int16_t got, want;
+               /* COUNT was told only at an index that had a touch */
+               if (     pid[i] == RETRO_DEVICE_ID_POINTER_COUNT
+                     && !(idx == 0 || idx < a->touch_count))
+                  continue;
+               got  = rd(port, pdev[d], idx, pid[i]);
+               want = cocoa_was(a, rel, scale, pdev[d], idx, pid[i]);
+               if (got != want && !bad++)
+                  printf("  %s: device %x idx %u id %u reads %d, was %d\n",
+                        what, pdev[d], idx, pid[i], got, want);
+            }
+      for (i = 0; i < 4; i++)
+      {
+         int16_t got  = rd(port, RETRO_DEVICE_MOUSE, 0, mid[i]);
+         int16_t want = cocoa_was(a, rel, scale, RETRO_DEVICE_MOUSE, 0, mid[i]);
+         if (got != want && !bad++)
+            printf("  %s: mouse id %u reads %d, was %d\n", what, mid[i], got, want);
+         got  = rd(port, RARCH_DEVICE_MOUSE_SCREEN, 0, mid[i]);
+         want = cocoa_was(a, rel, scale, RARCH_DEVICE_MOUSE_SCREEN, 0, mid[i]);
+         if (got != want && !bad++)
+            printf("  %s: screen mouse id %u reads %d, was %d\n", what, mid[i], got, want);
+      }
+      for (idx = 0; idx < 2; idx++)
+         for (i = RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X;
+               i <= RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN; i++)
+         {
+            int16_t got, want;
+            if (     i == RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN
+                  && (idx || fingers))
+               continue;
+            got  = rd(port, RETRO_DEVICE_LIGHTGUN, idx, i);
+            want = cocoa_was(a, rel, scale, RETRO_DEVICE_LIGHTGUN, idx, i);
+            if (got != want && !bad++)
+               printf("  %s: lightgun idx %u id %u reads %d, was %d\n",
+                     what, idx, i, got, want);
+         }
+   }
+   a->mouse_last = last;   /* the next compare publishes the same poll */
+   return bad;
+}
+
+static void test_cocoa_answers(void)
+{
+   cocoa_input_data_t a;
+   unsigned before;
+
+   memset(&a, 0, sizeof(a));
+   a.mouse_last   = VIDEO_POS_PACK(10, 10);
+   a.window_pos   = VIDEO_POS_PACK(40, 30);
+   a.touch_pos[0] = a.window_pos;
+   CHECK(!cocoa_compare("hovering", &a, 1.0f, false, 0),
+         "Cocoa, the mouse hovering: every answer as before");
+
+   /* written in place, placed only when read */
+   translations = 0;
+   input_pointer_frames_clear();
+   cocoa_pointers_publish(&a, 1.0f);
+   before       = translations;
+   CHECK( input_pointers.count == 1 && input_pointers.touch_count == 1
+      &&  before == 0
+      &&  rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == 40
+      &&  translations == 1
+      &&  rd(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y) == 30
+      &&  translations == 1,
+         "Cocoa: the poll places nothing; a touch is placed once, when read");
+   CHECK( input_pointers.frame[0].rel == VIDEO_POS_PACK(30, 20)
+      &&  a.mouse_last == a.window_pos,
+         "Cocoa: the mouse's motion since the last poll, and this poll's place kept for the next");
+   a.mouse_last = VIDEO_POS_PACK(10, 10);
+
+   a.touch_count   = 1;
+   a.mouse_buttons = 1;
+   CHECK(!cocoa_compare("clicking", &a, 1.0f, false, 0),
+         "Cocoa, a click: the pointer pressed, every answer as before");
+   a.mouse_buttons = 2;
+   CHECK(!cocoa_compare("right click", &a, 1.0f, false, 0),
+         "Cocoa, a right click: the pointer pressed, every answer as before");
+
+   a.window_pos    = VIDEO_POS_PACK(250, 40);
+   a.touch_pos[0]  = a.window_pos;
+   CHECK(!cocoa_compare("clicking off the viewport", &a, 1.0f, false, 0),
+         "Cocoa, a click right of the viewport: on the screen pressed, in the viewport not, as before");
+   a.touch_count   = 0;
+   a.mouse_buttons = 0;
+   CHECK(!cocoa_compare("hovering off the viewport", &a, 1.0f, false, 0),
+         "Cocoa, hovering right of the viewport: off-screen, as before");
+
+   a.window_pos    = VIDEO_POS_PACK(60, 20);
+   a.touch_pos[0]  = a.window_pos;
+   a.touch_count   = 1;
+   a.mouse_buttons = 1;
+   CHECK(!cocoa_compare("Retina", &a, 2.0f, false, 0),
+         "Cocoa at two pixels a point: every answer as before");
+
+   /* iOS: fingers, the mouse elsewhere */
+   a.window_pos    = VIDEO_POS_PACK(5, 5);
+   a.mouse_buttons = 0;
+   a.touch_count   = 3;
+   a.touch_pos[0]  = VIDEO_POS_PACK(10, 10);
+   a.touch_pos[1]  = VIDEO_POS_PACK(250, 40);
+   a.touch_pos[2]  = VIDEO_POS_PACK(60, 90);
+   CHECK(!cocoa_compare("three fingers", &a, 1.0f, true, 0),
+         "Cocoa, three fingers, one off the viewport: every answer as before");
+   CHECK(cocoa_compare("three fingers, no slots", &a, 1.0f, true,
+            INPUT_POINTERS_TOUCH_SLOTS) != 0,
+         "Cocoa: without TOUCH_SLOTS a finger off the viewport is not off-screen - the lane sees it");
+   CHECK(cocoa_compare("three fingers, pressed anywhere", &a, 1.0f, true,
+            INPUT_POINTERS_PRESSED_INSIDE) != 0,
+         "Cocoa: without PRESSED_INSIDE a finger off the viewport is pressed - the lane sees it");
+   CHECK( rd(0, RETRO_DEVICE_LIGHTGUN, 1, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) == 1
+      &&  rd(0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) == 0,
+         "Cocoa: the lightgun's IS_OFFSCREEN is the finger's at its index");
+
+   /* every touch let go */
+   a.touch_count   = 0;
+   a.touch_pos[0]  = 0;
+   CHECK(!cocoa_compare("touches reset", &a, 1.0f, true, 0),
+         "Cocoa, every touch let go: every answer as before");
+   input_pointer_frames_clear();
+}
+
 int main(void)
 {
    input_pointer_frame_t f[2];
@@ -1429,6 +1671,7 @@ int main(void)
    test_android_answers();
    test_android_gun_fingers();
    test_lent_frames();
+   test_cocoa_answers();
    if (failures)
    {
       printf("FAIL pointer_frame_test: %u failure(s)\n", failures);

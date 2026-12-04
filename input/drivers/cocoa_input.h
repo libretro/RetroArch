@@ -36,27 +36,19 @@
 #define COCOA_POS_X(p)       VIDEO_POS_X(p)
 #define COCOA_POS_Y(p)       VIDEO_POS_Y(p)
 
+/* The mouse and the touches as the UI hands them over, in the view's
+ * points. The poll writes them into the frontend's own frames
+ * (input_driver_pointers_lend(), input_driver_touches_lend()) and
+ * publishes them; the frontend places them in the viewport when one
+ * is read, and answers the mouse, the pointer and the lightgun's aim. */
 typedef struct
 {
-   uint32_t screen_pos;      /* COCOA_POS_PACK(x, y) */
-   uint32_t fixed_pos;       /* in the viewport, -0x8000 outside */
-   uint32_t full_pos;        /* on the whole screen */
-   uint32_t confined_pos;    /* in the viewport, held to its edges */
-} cocoa_touch_data_t;
-
-typedef struct
-{
+   uint32_t touch_pos[MAX_TOUCHES]; /* COCOA_POS_PACK(x, y); [0] is the
+                                     * pointer's place with none down */
    uint32_t touch_count;
-
    uint32_t mouse_buttons;
-   cocoa_touch_data_t touches[MAX_TOUCHES];
    uint32_t mouse_last;      /* the pointer at the last poll, packed */
    uint32_t window_pos;      /* COCOA_POS_PACK(x, y) */
-   uint32_t mouse_rel;       /* the mouse's motion, packed */
-   int16_t mouse_wu;
-   int16_t mouse_wd;
-   int16_t mouse_wl;
-   int16_t mouse_wr;
    bool mouse_grabbed;
 } cocoa_input_data_t;
 

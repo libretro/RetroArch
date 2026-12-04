@@ -728,7 +728,8 @@ jobs:
           # asked: one fetch a poll and one translation a device,
           # however many values are read; a wheel notch the same for
           # every reader of the frame; real touches and the mouse
-          # standing for them.
+          # standing for them; Android's and Cocoa's publications
+          # against the answers each driver gave itself.
           make clean && make -j$(nproc) all
           timeout 60 ./pointer_frame_test
           make clean SANITIZER=address && make -j$(nproc) all SANITIZER=address

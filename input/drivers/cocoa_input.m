@@ -35,6 +35,7 @@
 
 #include "../drivers_keyboard/keyboard_event_apple.h"
 #include "cocoa_key_state.h"
+#include "cocoa_pointers.h"
 #include "../../ui/drivers/cocoa/cocoa_common.h"
 #include "../../ui/ui_companion_driver.h"
 #ifdef __MACH__
@@ -471,86 +472,23 @@ static void *cocoa_input_init(const char *joypad_driver)
 
 static void cocoa_input_poll(void *data)
 {
-   uint32_t i;
-   struct video_viewport vp;
-   cocoa_input_data_t *apple    = (cocoa_input_data_t*)data;
-#if !TARGET_OS_IPHONE
-   float   backing_scale_factor = cocoa_screen_get_backing_scale_factor();
-#else
-   int     backing_scale_factor = 1;
-#endif
+   cocoa_input_data_t *apple = (cocoa_input_data_t*)data;
 
    if (!apple)
       return;
 
    COCOA_KEY_POLL(apple_keys);
-
-   {
-      uint32_t pos        = apple->window_pos;
-      uint32_t last       = apple->mouse_last;
-      apple->mouse_rel    = COCOA_POS_PACK(
-            COCOA_POS_X(pos) - COCOA_POS_X(last),
-            COCOA_POS_Y(pos) - COCOA_POS_Y(last));
-      apple->mouse_last   = pos;
-   }
-
-   /* The poll's viewport, taken once for every touch. Each position is
-    * written whole by the translation, and left as it was without a
-    * viewport. */
-   if (!input_driver_poll_viewport(&vp))
-      return;
-
-   for (i = 0; i < apple->touch_count || i == 0; i++)
-   {
-      cocoa_touch_data_t *touch = &apple->touches[i];
-      int screen_x              = COCOA_POS_X(touch->screen_pos) * backing_scale_factor;
-      int screen_y              = COCOA_POS_Y(touch->screen_pos) * backing_scale_factor;
-      video_driver_translate_coord_viewport(&vp, screen_x, screen_y,
-            &touch->confined_pos, &touch->full_pos, false);
-      video_driver_translate_coord_viewport(&vp, screen_x, screen_y,
-            &touch->fixed_pos, &touch->full_pos, true);
-   }
-}
-
-static int16_t cocoa_lightgun_aiming_state(
-      cocoa_input_data_t *apple, unsigned idx, unsigned id)
-{
-   struct video_viewport vp    = {0};
-   uint32_t res_pos            = 0;
-   uint32_t res_screen_pos     = 0;
-
-   int16_t x = COCOA_POS_X(apple->window_pos);
-   int16_t y = COCOA_POS_Y(apple->window_pos);
-
-#if !TARGET_OS_IPHONE
-   x *= cocoa_screen_get_backing_scale_factor();
-   y *= cocoa_screen_get_backing_scale_factor();
+#if TARGET_OS_OSX
+   cocoa_pointers_publish(apple, cocoa_screen_get_backing_scale_factor());
+#else
+   cocoa_pointers_publish(apple, 1.0f);
 #endif
-
-   if (input_driver_translate_coord_viewport_wrap(
-               &vp, x, y,
-               &res_pos, &res_screen_pos))
-   {
-      switch (id)
-      {
-         case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X:
-            return VIDEO_POS_X(res_pos);
-         case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y:
-            return VIDEO_POS_Y(res_pos);
-         case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN:
-            return input_driver_pointer_is_offscreen(VIDEO_POS_X(res_pos), VIDEO_POS_Y(res_pos));
-         default:
-            break;
-      }
-   }
-
-   return 0;
 }
 
 /* What the mouse is holding, for the controls bound to its buttons.
  * There is the one mouse, and it is the port's whose Mouse Index is 0:
- * the rule the lightgun's buttons went by here. Left, right and the
- * wheel; the other buttons are not kept. */
+ * the rule the lightgun's buttons go by here. Left and right; the
+ * other buttons are not kept. */
 static unsigned cocoa_bind_mouse_buttons(void *data, unsigned port)
 {
    cocoa_input_data_t *apple = (cocoa_input_data_t*)data;
@@ -560,10 +498,6 @@ static unsigned cocoa_bind_mouse_buttons(void *data, unsigned port)
       return 0;
    if (apple->mouse_buttons & 1) held |= INPUT_POINTER_LEFT;
    if (apple->mouse_buttons & 2) held |= INPUT_POINTER_RIGHT;
-   if (apple->mouse_wu)          held |= INPUT_POINTER_WHEEL_UP;
-   if (apple->mouse_wd)          held |= INPUT_POINTER_WHEEL_DOWN;
-   if (apple->mouse_wl)          held |= INPUT_POINTER_HWHEEL_UP;
-   if (apple->mouse_wr)          held |= INPUT_POINTER_HWHEEL_DOWN;
    return held;
 }
 
@@ -591,104 +525,13 @@ static int16_t cocoa_input_state(
       unsigned idx,
       unsigned id)
 {
-   cocoa_input_data_t *apple = (cocoa_input_data_t*)data;
-
-   switch (device)
-   {
-      /* The RetroPad's buttons, the hotkeys and a stick's axes, where
-       * they are bound to keys or mouse buttons, are the frontend's to
-       * answer: it asks cocoa_keys_down() for the keys once a poll. */
-      case RETRO_DEVICE_KEYBOARD:
-         return (id && id < RETROK_LAST) && COCOA_KEY_POLLED(apple_keys, rarch_keysym_lut[(enum retro_key)id]);
-      case RETRO_DEVICE_MOUSE:
-      case RARCH_DEVICE_MOUSE_SCREEN:
-         switch (id)
-         {
-         case RETRO_DEVICE_ID_MOUSE_X:
-            if (device == RARCH_DEVICE_MOUSE_SCREEN)
-            {
-#if TARGET_OS_IPHONE
-               return COCOA_POS_X(apple->window_pos);
-#else
-               return COCOA_POS_X(apple->window_pos) * cocoa_screen_get_backing_scale_factor();
-#endif
-            }
-            return COCOA_POS_X(apple->mouse_rel);
-         case RETRO_DEVICE_ID_MOUSE_Y:
-            if (device == RARCH_DEVICE_MOUSE_SCREEN)
-            {
-#if TARGET_OS_IPHONE
-               return COCOA_POS_Y(apple->window_pos);
-#else
-               return COCOA_POS_Y(apple->window_pos) * cocoa_screen_get_backing_scale_factor();
-#endif
-            }
-            return COCOA_POS_Y(apple->mouse_rel);
-         case RETRO_DEVICE_ID_MOUSE_LEFT:
-            return apple->mouse_buttons & 1;
-         case RETRO_DEVICE_ID_MOUSE_RIGHT:
-            return apple->mouse_buttons & 2;
-         case RETRO_DEVICE_ID_MOUSE_WHEELUP:
-            return apple->mouse_wu;
-         case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
-            return apple->mouse_wd;
-         case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
-            return apple->mouse_wl;
-         case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
-            return apple->mouse_wr;
-         }
-         break;
-      case RETRO_DEVICE_POINTER:
-      case RARCH_DEVICE_POINTER_SCREEN:
-         {
-            // with a physical mouse that is hovering, the touch_count will be 0
-            // and apple->touches[0] will have the hover position
-            if ((idx == 0 || idx < apple->touch_count) && (idx < MAX_TOUCHES))
-            {
-               const cocoa_touch_data_t *touch = (const cocoa_touch_data_t *)
-                  &apple->touches[idx];
-
-               if (touch)
-               {
-                  switch (id)
-                  {
-                     case RETRO_DEVICE_ID_POINTER_PRESSED:
-                        if (!apple->touch_count)
-                           return 0;
-                        if (device == RARCH_DEVICE_POINTER_SCREEN)
-                           return (COCOA_POS_X(touch->full_pos)  != -0x8000) && (COCOA_POS_Y(touch->full_pos)  != -0x8000); /* Inside? */
-                        return    (COCOA_POS_X(touch->fixed_pos) != -0x8000) && (COCOA_POS_Y(touch->fixed_pos) != -0x8000); /* Inside? */
-                     case RETRO_DEVICE_ID_POINTER_X:
-                        return (device == RARCH_DEVICE_POINTER_SCREEN) ? COCOA_POS_X(touch->full_pos) : COCOA_POS_X(touch->confined_pos);
-                     case RETRO_DEVICE_ID_POINTER_Y:
-                        return (device == RARCH_DEVICE_POINTER_SCREEN) ? COCOA_POS_Y(touch->full_pos) : COCOA_POS_Y(touch->confined_pos);
-                     case RETRO_DEVICE_ID_POINTER_COUNT:
-                        return apple->touch_count;
-                     case RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN:
-                        return input_driver_pointer_is_offscreen(COCOA_POS_X(touch->fixed_pos), COCOA_POS_Y(touch->fixed_pos));
-                  }
-               }
-            }
-         }
-         break;
-      case RETRO_DEVICE_LIGHTGUN:
-         switch (id)
-         {
-            /*aiming*/
-            case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X:
-            case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y:
-            case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN:
-               return cocoa_lightgun_aiming_state(apple, idx, id);
-            /* The buttons are what they are bound to - a pad's
-             * button or axis, a key, a mouse button - and are the
-             * frontend's to answer: it has the pad and the keys, and
-             * asks cocoa_bind_mouse_buttons() for the mouse. */
-            default:
-               break;
-         }
-         break;
-   }
-
+   /* The RetroPad's buttons, the hotkeys and a stick's axes, where they
+    * are bound to keys or mouse buttons, are the frontend's to answer:
+    * it asks cocoa_keys_down() for the keys once a poll, and
+    * cocoa_bind_mouse_buttons() for the mouse. The mouse, the pointer
+    * and the lightgun's aim it answers from what the poll published. */
+   if (device == RETRO_DEVICE_KEYBOARD)
+      return (id && id < RETROK_LAST) && COCOA_KEY_POLLED(apple_keys, rarch_keysym_lut[(enum retro_key)id]);
    return 0;
 }
 
@@ -1147,18 +990,15 @@ void cocoa_input_mouse_moved(int16_t dx, int16_t dy, int16_t x, int16_t y)
    cocoa_input_data_t *apple = cocoa_input_current();
    if (!apple)
       return;
-   /* Relative */
-   apple->mouse_rel           = COCOA_POS_PACK(
-         COCOA_POS_X(apple->mouse_rel) + dx,
-         COCOA_POS_Y(apple->mouse_rel) + dy);
-   /* Absolute */
-   apple->touches[0].screen_pos = COCOA_POS_PACK(x, y);
    if (apple->mouse_grabbed)
       apple->window_pos       = COCOA_POS_PACK(
             COCOA_POS_X(apple->window_pos) + dx,
             COCOA_POS_Y(apple->window_pos) + dy);
    else
       apple->window_pos       = COCOA_POS_PACK(x, y);
+   /* The pointer and the lightgun's aim are where the mouse is, held
+    * in the window or not */
+   apple->touch_pos[0]        = apple->window_pos;
 }
 
 /* A mouse with no position of its own moved the pointer by @dx, @dy
@@ -1171,6 +1011,9 @@ void cocoa_input_mouse_moved_by(int16_t dx, int16_t dy)
    apple->window_pos = COCOA_POS_PACK(
          COCOA_POS_X(apple->window_pos) + dx,
          COCOA_POS_Y(apple->window_pos) + dy);
+   /* With no finger down the pointer hovers where the mouse is */
+   if (!apple->touch_count)
+      apple->touch_pos[0] = apple->window_pos;
 }
 
 /* Mouse button @number went down or up. With @as_touch it is the one
@@ -1195,7 +1038,7 @@ void cocoa_input_pointer_at(int16_t x, int16_t y)
    cocoa_input_data_t *apple = cocoa_input_current();
    if (!apple)
       return;
-   apple->touches[0].screen_pos = COCOA_POS_PACK(x, y);
+   apple->touch_pos[0]        = COCOA_POS_PACK(x, y);
    apple->window_pos          = COCOA_POS_PACK(x, y);
 }
 
@@ -1214,7 +1057,7 @@ bool cocoa_input_touch_add(int16_t x, int16_t y)
    cocoa_input_data_t *apple = cocoa_input_current();
    if (!apple || apple->touch_count >= MAX_TOUCHES)
       return false;
-   apple->touches[apple->touch_count++].screen_pos = COCOA_POS_PACK(x, y);
+   apple->touch_pos[apple->touch_count++] = COCOA_POS_PACK(x, y);
    return true;
 }
 
@@ -1225,8 +1068,8 @@ void cocoa_input_touches_reset(void)
    cocoa_input_data_t *apple = cocoa_input_current();
    if (!apple)
       return;
-   apple->touch_count = 0;
-   memset(apple->touches, 0, sizeof(apple->touches));
+   apple->touch_count  = 0;
+   apple->touch_pos[0] = 0;
 }
 
 /* Whether the mouse is held in the window. */
