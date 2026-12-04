@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Identifiers the Windows SDK headers turn into types.
+"""Identifiers the Windows SDK headers define away.
 
 rpcndr.h, which windows.h, the D3D, DXGI and EGL headers and every
 UWP build pull in, has
@@ -7,7 +7,8 @@ UWP build pull in, has
     #define small char
     #define hyper __int64
 
-so a variable or parameter by either name stops compiling under MSVC
+and windef.h defines near and far as nothing, so a variable or
+parameter by any of these names stops compiling under MSVC
 - and only in a translation unit that happens to include it, which in
 a griffin build is all of them. GCC and Clang on the other platforms
 never see it. This finds them before MSVC does: every C, C++ and
@@ -22,10 +23,13 @@ import re
 import subprocess
 import sys
 
-NAMES = ("small", "hyper")
+NAMES = ("small", "hyper", "near", "far")
 EXTS = ("*.c", "*.h", "*.cpp", "*.cc", "*.m", "*.mm")
-# deps/ is not ours; the samples are built by GCC and Clang only
-SKIP = ("deps/", "samples/", "libretro-common/samples/")
+# deps/ is not ours; the samples are built by GCC and Clang only; the
+# console SDK stand-ins keep their SDKs' own prototypes and are never
+# built for Windows
+SKIP = ("deps/", "samples/", "libretro-common/samples/",
+        "os/gekko/include/", "tools/platform_stubs/")
 
 LITERAL = re.compile(
     r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
@@ -60,6 +64,7 @@ def selftest():
         "static bool f(unsigned small, int x)\n"
         "{\n"
         "   long long hyper = x;\n"
+        "   float near = 0.1f, far = 100.0f;\n"
         "   unsigned w = SCALE_W(small);\n"
         "}\n")
     good = (
@@ -67,10 +72,13 @@ def selftest():
         "#define LABEL small\n"
         "static const char *s = \"small hyper\";\n"
         "x = b->small + a.small + c-> hyper;\n"
-        "unsigned small_dims, smaller, hypertext;\n")
+        "unsigned small_dims, smaller, hypertext, far_k, nearest;\n"
+        "/* as far as it goes */\n"
+        "m->far = v.near;\n")
     got = [name for _, name in scan(bad)]
-    if got != ["small", "hyper", "small"]:
-        print("selftest: expected small, hyper, small; got %s" % got)
+    if got != ["small", "hyper", "near", "far", "small"]:
+        print("selftest: expected small, hyper, near, far, small; got %s"
+              % got)
         return 1
     if scan(good):
         print("selftest: false positives %s" % scan(good))
@@ -94,8 +102,9 @@ def main():
         except OSError:
             continue
         for number, name in scan(text):
-            print("%s:%d: '%s' is a type under the Windows SDK (rpcndr.h);"
-                  " give it another name" % (path, number, name))
+            print("%s:%d: '%s' is a macro under the Windows SDK"
+                  " (rpcndr.h, windef.h); give it another name"
+                  % (path, number, name))
             failures += 1
     if failures:
         print("%d identifier(s) the Windows headers redefine" % failures)

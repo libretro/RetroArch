@@ -117,9 +117,9 @@ writing the code:
   `OUT` and `OPTIONAL` as nothing, `objbase.h` defines `interface` as
   `struct`, and windows.h defines `min` and `max` as function-like
   macros. mingw-w64 guards some of these defines, so a mingw build is
-  no proof. `tools/win_macro_names_check.py` covers `small` and
-  `hyper`. To check a file by hand, compile it with `-Dsmall=char
-  -Dhyper=__int64`.
+  no proof. `tools/win_macro_names_check.py` covers `small`, `hyper`,
+  `near` and `far`. To check a file by hand, compile it with
+  `-Dsmall=char -Dhyper=__int64 -Dnear= -Dfar=`.
 - The griffin builds (MSVC, UWP and most consoles) compile almost every
   .c file as one translation unit through `griffin/griffin.c`. So
   file-scope `static` names must be unique across all the files griffin

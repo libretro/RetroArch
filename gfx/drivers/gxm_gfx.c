@@ -426,7 +426,7 @@ static void fragment_usse_free(SceUID uid)
 }
 
 static void matrix_init_orthographic(float *m, float left, float right,
-      float bottom, float top, float near, float far)
+      float bottom, float top, float z_near, float z_far)
 {
    m[0x0] = 2.0f/(right-left);
    m[0x4] = 0.0f;
@@ -440,8 +440,8 @@ static void matrix_init_orthographic(float *m, float left, float right,
 
    m[0x2] = 0.0f;
    m[0x6] = 0.0f;
-   m[0xA] = -2.0f/(far-near);
-   m[0xE] = (far+near)/(far-near);
+   m[0xA] = -2.0f/(z_far-z_near);
+   m[0xE] = (z_far+z_near)/(z_far-z_near);
 
    m[0x3] = 0.0f;
    m[0x7] = 0.0f;
