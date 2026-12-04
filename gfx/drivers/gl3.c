@@ -262,6 +262,15 @@ typedef struct gl3
       gl3_filter_chain_t *frame_chain;
       gl3_filter_chain_t *frame_stock;
       gl3_filter_chain_t *frame_shrink;
+      /* Screens' own chains and image screens' chains of the headset's
+       * own, read whole, kept while its last plan placed their views
+       * and screens; chained: the screens they draw this frame */
+      video_views_chains_t own;
+      unsigned own_want_since[RETRO_VIDEO_VIEWS_MAX];
+      unsigned image_want_since[RETRO_VIDEO_SCREENS_MAX];
+      unsigned placed;
+      unsigned images_placed;
+      unsigned chained;
       video_xr_quad_set_t set;
       /* Each slot as it was last published: a repeat draws a slot again
        * only when its quads moved or its insets changed. */
@@ -624,6 +633,9 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s);
 #define VV_OWN_RETIRE(p, c, s, g)       gl3_views_retire_chain(p, c)
 #define VV_OWN_FREE(p, c)               gl3_filter_chain_free_retired(c)
 #define VV_IMAGE_CREATE(p, s, xr)       gl3_views_image_create(p, s)
+#ifdef HAVE_GL3_XR
+#define VV_XR
+#endif
 #include "../video_views_draw.h"
 #endif
 #ifdef HAVE_GL3_XR
@@ -3447,6 +3459,15 @@ static void gl3_views_set_preset(gl3_t *gl, const char *path)
                (gl3_filter_chain_t*)gl->views.chains.image[i]);
          gl->views.chains.image[i] = NULL;
       }
+#ifdef HAVE_GL3_XR
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (gl->xr.own.image[i] && !gl->xr.own.image_gen[i])
+      {
+         gl3_filter_chain_free_retired(
+               (gl3_filter_chain_t*)gl->xr.own.image[i]);
+         gl->xr.own.image[i] = NULL;
+      }
+#endif
    gl->views.own.image_failed = 0;
    gl3_views_build_chains(gl);
    gl3_filter_chain_free(gl->media_shader_chain);
@@ -4899,14 +4920,16 @@ typedef struct gl3_deferred_state
    unsigned core_passes, media_passes;
    enum glslang_filter_chain_filter filter;
    bool image;   /* a screen load's chain reads an image screen's picture */
+   bool xr;      /* ... or is the headset's, reading its source whole */
 } gl3_deferred_state_t;
 
 /* Screen load @deferred's chain from its lent preset, made as the views'
  * preset chains are, or with *@image reading an image screen's picture
- * whole; its passes that set no filter sample as the oldest want does */
+ * whole, or with *@xr the headset's; its passes that set no filter
+ * sample as the oldest want does */
 static gl3_filter_chain_t *gl3_views_own_create(gl3_t *gl,
       shader_load_deferred_t *deferred,
-      enum glslang_filter_chain_filter *filter, bool *image)
+      enum glslang_filter_chain_filter *filter, bool *image, bool *xr)
 {
    unsigned bit = 1u << deferred->screen_slot;
    bool nearest = (gl->views.own.want_known & bit)
@@ -4914,11 +4937,12 @@ static gl3_filter_chain_t *gl3_views_own_create(gl3_t *gl,
       : !gl->video_info.smooth;
    *image  = (gl->views.own.want_known & gl->views.own.want_image & bit)
       != 0;
+   *xr     = (gl->views.own.want_known & gl->views.own.want_xr & bit) != 0;
    *filter = nearest
       ? GLSLANG_FILTER_CHAIN_NEAREST
       : GLSLANG_FILTER_CHAIN_LINEAR;
    return gl3_filter_chain_create_deferred_lent(deferred->lent, *filter,
-         !*image, &deferred->total_passes, false);
+         !*image && !*xr, &deferred->total_passes, false);
 }
 
 /* Screen load @deferred's last step: its chain waits for the views
@@ -4936,7 +4960,7 @@ static void gl3_views_own_finalize(gl3_t *gl,
       return;
    }
    gl3_vv_own_load_built(&gl->views.own, ds->new_chain, slot, gen,
-         ds->filter == GLSLANG_FILTER_CHAIN_NEAREST, ds->image, false);
+         ds->filter == GLSLANG_FILTER_CHAIN_NEAREST, ds->image, ds->xr);
    deferred->state = SHADER_LOAD_DONE;
 }
 
@@ -4965,7 +4989,7 @@ static bool gl3_shader_load_begin(void *data,
 
    if (deferred->lent)
       ds->new_chain = gl3_views_own_create(gl, deferred, &ds->filter,
-            &ds->image);
+            &ds->image, &ds->xr);
    else
    {
       /* Keep old chain alive — it continues rendering
@@ -6241,15 +6265,31 @@ static bool gl3_views_prepare(gl3_t *gl,
    return false;
 }
 
-/* After the frame's picks, as video_views_draw.h's own_settle */
+#ifdef HAVE_GL3_XR
+/* Before the headset's picks, as video_views_draw.h's xr_own_take */
+static void gl3_xr_own_take(gl3_t *gl, const video_views_map_t *map)
+{
+   gl3_vv_xr_own_take(gl, &gl->views.own, &gl->xr.own, map,
+         gl->views.chains.count, gl->xr.placed, gl->xr.images_placed);
+}
+#endif
+
+/* After the frame's picks, as video_views_draw.h's own_settle, the
+ * headset's chains too */
 static void gl3_views_own_settle(gl3_t *gl, const video_views_map_t *map,
       unsigned wanted, unsigned placed, unsigned images_wanted,
       unsigned images_placed)
 {
    video_views_own_tally_t tally;
-   if (gl3_vv_own_settle(gl, &gl->views.own, &gl->views.chains, map, wanted,
-            placed, images_wanted, images_placed, &tally))
-      gl3_vv_own_release(gl, &gl->views.own, map, &tally);
+   if (!gl3_vv_own_settle(gl, &gl->views.own, &gl->views.chains, map,
+            wanted, placed, images_wanted, images_placed, &tally))
+      return;
+#ifdef HAVE_GL3_XR
+   gl3_vv_xr_own_settle(gl, &gl->views.own, &gl->xr.own, map,
+         gl->xr.placed, gl->xr.images_placed, gl->xr.own_want_since,
+         gl->xr.image_want_since, &tally);
+#endif
+   gl3_vv_own_release(gl, &gl->views.own, map, &tally);
 }
 
 /* Own, image and pending chains */
@@ -6272,6 +6312,20 @@ static void gl3_views_own_free(gl3_t *gl)
       gl3_filter_chain_free_retired(
             (gl3_filter_chain_t*)gl->views.own.pending[i].chain);
    gl->views.own.pending_count = 0;
+#ifdef HAVE_GL3_XR
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      gl3_filter_chain_free_retired(
+            (gl3_filter_chain_t*)gl->xr.own.own[i]);
+      gl->xr.own.own[i] = NULL;
+   }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+   {
+      gl3_filter_chain_free_retired(
+            (gl3_filter_chain_t*)gl->xr.own.image[i]);
+      gl->xr.own.image[i] = NULL;
+   }
+#endif
 }
 
 /* Image screen @s's chain from the main chain's parsed preset, which it
@@ -7134,11 +7188,60 @@ static bool gl3_xr_stock(const gl3_t *gl,
       || gl->filter_chain == gl->filter_chain_default;
 }
 
-/* The screens the headset's stock chains draw, a bit a screen. */
+/* The screens the headset's stock chains draw, a bit a screen: all of
+ * them as gl3_xr_stock() says but those with a file of their own, and
+ * those drawn without a shader. */
 static unsigned gl3_xr_stock_screens(const gl3_t *gl,
       const video_frame_info_t *video_info)
 {
-   return gl3_xr_stock(gl, video_info) ? ~0u : video_info->views.unshaded;
+   if (!video_info->shader_active)
+      return ~0u;
+   return (gl3_xr_stock(gl, video_info) ? ~video_info->views.own : 0)
+      | video_info->views.unshaded;
+}
+
+/* The screens the headset's own and image chains draw this frame */
+static unsigned gl3_xr_chained(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   unsigned i;
+   unsigned chained             = 0;
+   const video_views_map_t *map = &video_info->views;
+   bool shaded                  = !gl3_xr_stock(gl, video_info);
+   if (!video_info->shader_active)
+      return 0;
+   for (i = 0; i < map->num_views && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (gl3_vv_xr_own_ready(map, &gl->xr.own, i))
+         chained |= 1u << map->views[i].screen;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (gl3_vv_xr_image_ready(map, &gl->xr.own, i, shaded))
+         chained |= 1u << i;
+   return chained;
+}
+
+/* The views and image screens the headset's plan places, blank too */
+static void gl3_xr_placed(gl3_t *gl)
+{
+   unsigned s, l;
+   const video_xr_quad_set_t *set = &gl->xr.set;
+   gl->xr.placed        = 0;
+   gl->xr.images_placed = 0;
+   for (s = 0; s < VIDEO_XR_MENU_SLOT; s++)
+   {
+      if (set->slots[s].image)
+         gl->xr.images_placed |= 1u << s;
+      for (l = 0; l < set->slots[s].layers; l++)
+         if (set->slots[s].view[l] >= 0)
+            gl->xr.placed |= 1u << set->slots[s].view[l];
+   }
+   for (s = 0; s < set->num_insets; s++)
+   {
+      if (set->insets[s].image)
+         gl->xr.images_placed |= 1u << set->insets[s].screen;
+      for (l = 0; l < 2; l++)
+         if (set->insets[s].view[l] >= 0)
+            gl->xr.placed |= 1u << set->insets[s].view[l];
+   }
 }
 
 /* The stock chain's form for a source larger than its image, for a view
@@ -7181,8 +7284,16 @@ static gl3_filter_chain_t *gl3_xr_chain(gl3_t *gl,
    if (view >= 0)
    {
       unsigned s = 1u << video_info->views.views[view].screen;
-      stock      = stock || (video_info->views.unshaded & s);
+      stock      = (gl3_xr_stock_screens(gl, video_info) & s) != 0;
       nearest    = (video_info->views.nearest & s) != 0;
+      /* A file's own chain, stock until it is built or when it failed */
+      if (!stock && (video_info->views.own & s))
+      {
+         if (gl3_vv_xr_own_ready(&video_info->views, &gl->xr.own,
+                  (unsigned)view))
+            return (gl3_filter_chain_t*)gl->xr.own.own[view];
+         stock = true;
+      }
    }
    if (stock && shrink && (shrinking = gl3_xr_shrink_chain(gl, view)))
       return shrinking;
@@ -7220,12 +7331,12 @@ static gl3_filter_chain_t *gl3_xr_chain(gl3_t *gl,
    return *chain;
 }
 
-/* A headset chain's state for this frame, as the window's chains get. */
-static void gl3_xr_chain_frame(gl3_t *gl, gl3_filter_chain_t *fc,
+/* A headset chain's state for this frame, as the window's chains get,
+ * turned by @rot. */
+static void gl3_xr_chain_frame(gl3_filter_chain_t *fc,
       const video_frame_info_t *video_info, uint64_t frame_count,
-      float core_aspect)
+      float core_aspect, uint32_t rot)
 {
-   uint32_t rot = gl->rotation_raw;
    gl3_filter_chain_set_frame_count(fc, frame_count);
    gl3_filter_chain_set_swap_count(fc, video_info->swap_count);
 #ifdef HAVE_REWIND
@@ -7410,23 +7521,40 @@ static void gl3_xr_forget(gl3_t *gl, unsigned s, bool yield)
 /* Each layer of a screen slot drawn whole into tex by its view's
  * headset chain or the whole frame's: its passes at the image's size; a
  * blank screen's is only cleared, an image screen's drawn from its
- * picture in map. Then the slot's insets, each by its view's chain into
- * its rect, from its picture, or cleared there. A repeat - a screen
- * moved, resized or not yet shown while no new frame came - replays the
- * last frame's final pass, so feedback and history stay where that frame
- * left them. */
+ * picture, through its screen's chain when that has one, whose passes
+ * run each time it is drawn. Then the slot's insets, each by its view's
+ * chain into its rect, from its picture as a slot's, or cleared there.
+ * A repeat - a screen moved, resized or not yet shown while no new frame
+ * came - replays the last frame's final pass, so feedback and history
+ * stay where that frame left them. */
 static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
       gl3_filter_chain_t **chains, gl3_filter_chain_t *frame_chain,
       const struct gl3_filter_chain_texture *frame_tex,
-      const video_views_map_t *map, bool new_frame)
+      const video_frame_info_t *video_info, bool new_frame)
 {
    unsigned l, i;
    struct gl3_viewport vp;
+   struct gl3_views_draw d;
+   video_views_rect_t whole;
+   const video_views_map_t *map   = &video_info->views;
    const video_xr_quad_set_t *set = &gl->xr.set;
    const video_xr_slot_t *plan    = &set->slots[s];
+   /* An image screen's slot is its screen's */
+   gl3_filter_chain_t *image_chain = (plan->image && !plan->blank
+         && plan->image_tex && (gl->xr.chained & (1u << s)))
+      ? (gl3_filter_chain_t*)gl->xr.own.image[s] : NULL;
 
-   vp.pos  = 0;
-   vp.dims = plan->dims;
+   vp.pos          = 0;
+   vp.dims         = plan->dims;
+   whole.pos       = 0;
+   whole.dims      = plan->dims;
+   /* A picture through its chain is drawn as the window's */
+   d.video_info    = video_info;
+   d.src           = NULL;
+   d.mvp           = gl->xr.mvp;
+   d.target        = gl->xr.fbo;
+   d.target_height = VIDEO_SCALE_H(plan->dims);
+   d.bottom_up     = false;
    for (l = 0; l < plan->layers; l++)
    {
       struct gl3_filter_chain_texture in;
@@ -7451,6 +7579,9 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
          gl3_filter_chain_set_input_texture(chain, &in);
          gl3_filter_chain_build_offscreen_passes(chain, &vp);
       }
+      /* A picture's chain runs each time it is drawn */
+      if (image_chain && !l)
+         gl3_views_image_passes(gl, image_chain, map, s, &vp);
       /* Every layer is drawn again, so what the texture held goes. */
       glBindFramebuffer(GL_FRAMEBUFFER, gl->xr.fbo);
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -7465,6 +7596,12 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
          gl3_filter_chain_build_viewport_pass(chain, &vp, gl->xr.mvp);
          if (new_frame)
             gl3_filter_chain_end_frame(chain);
+      }
+      else if (image_chain)
+      {
+         gl3_views_draw_image(gl, &d, s, &whole, &whole, true, image_chain);
+         if (l + 1 >= plan->layers)
+            gl3_filter_chain_end_frame(image_chain);
       }
       else if (plan->image && !plan->blank && plan->image_tex)
          gl3_picture_draw(gl, gl->xr.fbo, plan->image_tex,
@@ -7486,10 +7623,23 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
          if (e->image && !e->blank)
          {
             /* A picture not landed yet leaves the base, as in the
-             * window. */
-            if (e->image_tex)
-               gl3_picture_draw(gl, gl->xr.fbo, e->image_tex,
-                     map->image_dims[e->screen], &ivp, &ivp, false, true);
+             * window; one through its chain draws solid. */
+            if (!(ic = (e->image_tex
+                        && (gl->xr.chained & (1u << e->screen)))
+                     ? (gl3_filter_chain_t*)gl->xr.own.image[e->screen]
+                     : NULL))
+            {
+               if (e->image_tex)
+                  gl3_picture_draw(gl, gl->xr.fbo, e->image_tex,
+                        map->image_dims[e->screen], &ivp, &ivp, false,
+                        true);
+               continue;
+            }
+            if (!again)
+               gl3_views_image_passes(gl, ic, map, e->screen, &ivp);
+            gl3_views_draw_image(gl, &d, e->screen, &cut, &cut, true, ic);
+            if (l + 1 >= plan->layers || e->view[l + 1] != e->view[l])
+               gl3_filter_chain_end_frame(ic);
             continue;
          }
          if (!(ic = (iv >= 0) ? chains[iv] : NULL))
@@ -7650,7 +7800,11 @@ static void gl3_xr_draw(gl3_t *gl, const video_frame_info_t *video_info,
    GLint vp[4]   = { 0, 0, 0, 0 };
    GLboolean scissor, blend;
    gl_openxr_t *xr = gl->xr.host;
+   /* Saved and cleared: the window's bits would make the headset's
+    * first final pass an "again" */
+   unsigned image_drawn = gl->views.image_drawn;
 
+   gl->views.image_drawn = 0;
    gl3_xr_plan(gl, video_info, map, eyes, frame_dims, frame_tex->dims,
          ui_dims);
    if (     frame_shrink
@@ -7691,7 +7845,7 @@ static void gl3_xr_draw(gl3_t *gl, const video_frame_info_t *video_info,
          gl3_xr_copy_ui(gl, s, tex[0], ui_dims);
       else
          gl3_xr_draw_screen(gl, s, tex, chains, frame_chain, frame_tex,
-               &video_info->views, new_frame);
+               video_info, new_frame);
       gl_openxr_slot_publish(xr, s, &gl->xr.set, NULL);
       gl3_xr_keep(gl, s);
    }
@@ -7719,6 +7873,7 @@ static void gl3_xr_draw(gl3_t *gl, const video_frame_info_t *video_info,
       glEnable(GL_BLEND);
    else
       glDisable(GL_BLEND);
+   gl->views.image_drawn = image_drawn;
 }
 
 /* While the headset paces the core, the window presents without
@@ -8155,6 +8310,9 @@ static bool gl3_frame(void *data, const void *frame,
       unsigned s, l;
       xr_map = true;
       gl3_xr_plan(gl, video_info, true, xr_eyes, 0, 0, 0);
+      gl3_xr_placed(gl);
+      gl3_xr_own_take(gl, &video_info->views);
+      gl->xr.chained = gl3_xr_chained(gl, video_info);
       for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
          for (l = 0; l < gl->xr.set.slots[s].layers; l++)
          {
@@ -8193,6 +8351,16 @@ static bool gl3_frame(void *data, const void *frame,
          }
       }
    }
+   else
+   {
+      /* A headset showing no screens holds none of their chains */
+      if (xr_draw)
+      {
+         gl->xr.placed        = 0;
+         gl->xr.images_placed = 0;
+      }
+      gl->xr.chained = 0;
+   }
    /* The headset's views and its tracked eyes come from the same
     * copies. */
    if (xr_map)
@@ -8227,9 +8395,22 @@ static bool gl3_frame(void *data, const void *frame,
    gl3_views_own_settle(gl, &video_info->views,
          views ? view_picks.wanted : 0, views_placed,
          views ? view_picks.images_wanted : 0, views_images_placed);
-   if (views)
-      gl3_vv_image_build(gl, &gl->views.own, &gl->views.chains,
-            &video_info->views, view_picks.images_wanted, false);
+   {
+      bool image_built = views && gl3_vv_image_build(gl, &gl->views.own,
+            &gl->views.chains, &video_info->views, view_picks.images_wanted,
+            false);
+#ifdef HAVE_GL3_XR
+      /* One a frame, the window's first */
+      if (     !image_built && gl->xr.host
+            && !gl3_xr_stock(gl, video_info))
+         gl3_vv_image_build(gl, &gl->views.own, &gl->xr.own,
+               &video_info->views, gl->xr.images_placed
+               & video_info->views.image & ~video_info->views.unshaded,
+               true);
+#else
+      (void)image_built;
+#endif
+   }
    /* Views that would have been copied have theirs written straight
     * in; drawn any other way the frame is written now. */
    if (views_sw && !(views && !views_direct && !views_in_place))
@@ -8277,13 +8458,22 @@ static bool gl3_frame(void *data, const void *frame,
       float aspect = video_driver_get_core_aspect();
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
          if (xr_chains[i])
-            gl3_xr_chain_frame(gl, xr_chains[i], video_info, frame_count,
-                  (float)video_views_aspect(&video_info->views.views[i]));
+            gl3_xr_chain_frame(xr_chains[i], video_info, frame_count,
+                  (float)video_views_aspect(&video_info->views.views[i]),
+                  gl->rotation_raw);
       if (xr_frame)
-         gl3_xr_chain_frame(gl, xr_frame, video_info, frame_count, aspect);
+         gl3_xr_chain_frame(xr_frame, video_info, frame_count, aspect,
+               gl->rotation_raw);
       if (xr_frame_shrink)
-         gl3_xr_chain_frame(gl, xr_frame_shrink, video_info, frame_count,
-               aspect);
+         gl3_xr_chain_frame(xr_frame_shrink, video_info, frame_count,
+               aspect, gl->rotation_raw);
+      /* A picture is never turned, and sees its own aspect */
+      for (i = 0; xr_map && i < RETRO_VIDEO_SCREENS_MAX; i++)
+         if (     (gl->xr.chained & video_info->views.image & (1u << i))
+               && (gl->xr.images_placed & (1u << i)))
+            gl3_xr_chain_frame((gl3_filter_chain_t*)gl->xr.own.image[i],
+                  video_info, frame_count,
+                  video_info->views.image_aspect[i], 0);
    }
 #endif
 

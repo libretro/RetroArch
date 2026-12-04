@@ -154,12 +154,16 @@ class GlLanes(unittest.TestCase):
                                  driver == 'glcore')
 
     def test_screens_image_shader_lanes(self):
-        # An image screen through the preset in the headset: vulkan.
+        # An image screen through the preset in the headset: vulkan and
+        # glcore.
         names = [c['name'] for c in self.gl_cases]
         for c in run.SCREEN_IMAGE_SHADER_CASES:
             self.assertIn(c, run.CASES)
             for lane, driver, context in run.GL_LANES:
-                self.assertNotIn(lane + '-' + c['name'], names)
+                if driver == 'glcore':
+                    self.assertIn(lane + '-' + c['name'], names)
+                else:
+                    self.assertNotIn(lane + '-' + c['name'], names)
 
     def test_edit_lanes(self):
         names = [c['name'] for c in self.gl_cases]
