@@ -61,6 +61,8 @@ enum event_command
    CMD_EVENT_UNDO_LOAD_STATE,
    /* Rewrites a savestate on disk. */
    CMD_EVENT_UNDO_SAVE_STATE,
+   /* Deletes state and thumbnail. */
+   CMD_EVENT_DELETE_STATE,
    /* Save state hotkeys. */
    CMD_EVENT_LOAD_STATE,
    CMD_EVENT_SAVE_STATE,
@@ -1481,6 +1483,7 @@ bool command_event_disk_control_append_image(const char *path);
 bool command_event_reinit(const int flags);
 
 bool command_event_main_state(unsigned cmd);
+void command_event_refresh_savestate_thumbnail(void);
 
 RETRO_END_DECLS
 
