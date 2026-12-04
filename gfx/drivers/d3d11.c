@@ -3765,6 +3765,7 @@ static d3d11_chain_t *d3d11_own_template(const struct video_shader *preset)
       free(c);
       return NULL;
    }
+   /* lent: never written */
    c->shader_preset = (struct video_shader*)preset;
    c->refs          = 1;
    return c;
@@ -7988,7 +7989,7 @@ static void d3d11_add_ref(void *object)
  * preset is @src's: its parameters are the ones edited. NULL when it
  * can't be made. */
 static d3d11_chain_t *d3d11_chain_clone(d3d11_video_t *d3d11,
-      const d3d11_chain_t *src, bool viewer)
+      d3d11_chain_t *src, bool viewer)
 {
    unsigned i, j;
    const char *lo   = (const char*)src;
@@ -8070,8 +8071,8 @@ static d3d11_chain_t *d3d11_chain_clone(d3d11_video_t *d3d11,
     * passes read */
    if (src->lent)
    {
-      c->tpl = (d3d11_chain_t*)src;
-      c->tpl->refs++;
+      c->tpl = src;
+      src->refs++;
    }
    return c;
 
@@ -8241,8 +8242,7 @@ static void d3d11_own_finalize(d3d11_video_t *d3d11,
    d3d11->views.own_tpl_gen[slot] = gen;
    /* made for the oldest want's filter, which own_take matches */
    d3d11_vv_own_load_built(&d3d11->views.own, c, slot, gen,
-         (d3d11->views.own.want_known & d3d11->views.own.want_nearest
-          & (1u << slot)) != 0, false, false);
+         (d3d11->views.own.want_nearest & (1u << slot)) != 0, false, false);
    deferred->state = SHADER_LOAD_DONE;
 }
 #endif
