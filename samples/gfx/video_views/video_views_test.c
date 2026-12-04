@@ -7279,8 +7279,8 @@ static void t_own_template_built(const t_own_fns_t *f)
 }
 
 /* A load's last step keeps a template views can draw, as
- * template_built; one they can't is freed and its generation failed,
- * the slot's last template kept and nothing cloned */
+ * template_built; one they can't, or whose first clone can't be made,
+ * is freed and its generation failed, the slot's last template kept */
 static void t_own_finalize(const t_own_fns_t *f)
 {
    video_views_map_t map;
@@ -7299,6 +7299,10 @@ static void t_own_finalize(const t_own_fns_t *f)
    CHECK(d.own_freed == 1 && d.own_last == &t[1] && d.own_cloned == 1);
    CHECK(own.pending_count == 1 && t_atomic(&report.failed[2]) == 6);
    CHECK(t_atomic(&report.built[2]) == 5);
+   d.clone_fails = 1;
+   CHECK(!f->finalize(&d, &own, &t[1], 2, 7, true));
+   CHECK(own.tpl[2] == &t[0] && d.own_freed == 2 && d.own_last == &t[1]);
+   CHECK(own.pending_count == 1 && t_atomic(&report.failed[2]) == 7);
 }
 
 /* A frame's settle with templates: a template's clone is claimed, not
