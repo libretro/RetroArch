@@ -1903,6 +1903,13 @@ SCREEN_IMAGE_SHADER_CASES = [
      {'preset': True,
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
       'until': SCREEN_HISTORY_BUILT_RE}),
+    # A core that turns itself turns Top, never VMU's picture through its
+    # own screen_a
+    ('screens-shader-image-own-turned', 'image_turned',
+     [(710, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_ROTATED, IMAGE_SCREEN_A),
+     {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3},
+      'until': SCREEN_A_BUILT_RE, 'left_out': [0x0]}),
     # The main preset changed to screen_b: VMU follows it, Top keeps its
     # own screen_a. No view is drawn through the main preset, which
     # 'preset' would check.
