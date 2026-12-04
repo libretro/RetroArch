@@ -320,11 +320,12 @@ void video_views_session_cells(unsigned units, unsigned cell_dims,
 
 /* The maps of @units consoles as one, in console order: each view moved
  * to its cell, screens counted on and unit[] set. A console without a
- * map shows its whole frame. False, with @out emptied, past
- * RETRO_VIDEO_VIEWS_MAX views or screens. */
+ * map shows its whole frame at its entry in @aspects (NULL or 0: the
+ * view's own). False, with @out emptied, past RETRO_VIDEO_VIEWS_MAX
+ * views or screens. */
 bool video_views_merge(video_views_map_t *out,
       const video_views_map_t *maps, const unsigned *frame_dims,
-      const unsigned *origins, unsigned units);
+      const float *aspects, const unsigned *origins, unsigned units);
 
 /* A point normalised to the frame as pointers read it, moved into
  * @unit's own frame (@origin, @unit_dims) when it lies in one of that

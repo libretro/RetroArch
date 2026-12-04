@@ -1990,6 +1990,18 @@ typedef struct
    unsigned session_cell_dims;
    unsigned session_frame_dims;
    unsigned session_origins[VIDEO_SESSION_CONSOLES];
+   /* By console, its own view map, merged into views at the present
+    * after one changes or a frame changes size */
+   video_views_map_t session_maps[VIDEO_SESSION_CONSOLES];
+   /* By console, the aspect its frame shows at without a map */
+   float session_aspects[VIDEO_SESSION_CONSOLES];
+   /* Bit k: console k handed over a frame since the last present */
+   unsigned session_fresh;
+   /* The session frame where no lend is taken: console 0's pixel
+    * format, zeroed at begin */
+   void *session_fallback;
+   unsigned session_fallback_pitch;
+   bool session_map_dirty;
 #ifdef HAVE_VIDEO_FILTER
    rarch_softfilter_t *state_filter;
    void               *state_buffer;
@@ -3545,11 +3557,22 @@ void video_driver_session_present(void);
 /* A pointer reading normalised to the session frame into @console's
  * own; false off its screens. */
 bool video_driver_session_point(unsigned console, int16_t *x, int16_t *y);
+/* @console's SET_VIDEO_VIEWS; false, its map kept, for a TRACKED map or
+ * one the merge would take past RETRO_VIDEO_VIEWS_MAX views or screens. */
+bool video_driver_session_set_views(unsigned console,
+      const struct retro_video_views *views);
+/* False when the consoles' maps merge past RETRO_VIDEO_VIEWS_MAX. */
+bool video_driver_session_maps_fit(void);
+/* Before @console's image closes: nothing of it is read again. */
+void video_driver_session_drop(unsigned console);
 /* Packs @consoles cells of @cell_dims into the session frame; the driver
  * takes it through av_info. */
 void video_driver_session_size(unsigned consoles, unsigned cell_dims);
 /* The session frame as a core's geometry; false while unsized. */
 bool video_driver_session_geometry(struct retro_game_geometry *geom);
+/* @console's geometry, for the aspect its frame shows at without a map */
+void video_driver_session_aspect(unsigned console,
+      const struct retro_game_geometry *geom);
 
 /**
  * video_driver_ff_frameskip_decide:

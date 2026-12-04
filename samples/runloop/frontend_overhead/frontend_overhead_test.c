@@ -12166,8 +12166,7 @@ static void lane_session_env(void)
       LANE_SESSION_REFUSED(EXEC_MEM_ALLOC),
       LANE_SESSION_REFUSED(EXEC_MEM_FREE),
       LANE_SESSION_REFUSED(SET_SAVESTATE_LIFETIME),
-      LANE_SESSION_REFUSED(GET_CURRENT_SOFTWARE_FRAMEBUFFER),
-      LANE_SESSION_REFUSED(SET_VIDEO_VIEWS)
+      LANE_SESSION_REFUSED(GET_CURRENT_SOFTWARE_FRAMEBUFFER)
    };
    static const struct retro_controller_description lane_pad[1] = {
       { "pad", RETRO_DEVICE_JOYPAD }
@@ -12219,6 +12218,34 @@ static void lane_session_env(void)
       snprintf(msg, sizeof(msg), "session env: %s was not refused",
             refused[i].name);
       CHECK(!env1(refused[i].cmd, zeroed), msg);
+   }
+
+   /* a console's map is its own, merged at the session's present */
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      video_views_map_t views_before = video_st->views;
+      struct retro_video_view view;
+      struct retro_video_views map;
+
+      view.x            = 0;
+      view.y            = 0;
+      view.width        = 8;
+      view.height       = 8;
+      view.screen       = 0;
+      view.eye          = RETRO_VIDEO_VIEW_EYE_NONE;
+      view.aspect_ratio = 0.0f;
+      memset(&map, 0, sizeof(map));
+      map.views         = &view;
+      map.num_views     = 1;
+      CHECK(   env1(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map)
+            && video_st->session_maps[1].num_views == 1
+            && !memcmp(&views_before, &video_st->views,
+               sizeof(views_before)),
+            "session env: SET_VIDEO_VIEWS is not console 2's own map");
+      map.flags         = RETRO_VIDEO_VIEWS_FLAG_TRACKED;
+      CHECK(!env1(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map),
+            "session env: a tracked map was taken");
+      video_driver_session_drop(1);
    }
 
    fmt = video_state_get_ptr()->pix_fmt;
@@ -12814,7 +12841,8 @@ static void lane_session_iteration(void)
 
 /* The session run, --session a.bin b.bin a.bin: the ROMs are kept,
  * consoles 1 and 2 have their content lists, and a session refuses
- * another request, netplay, run-ahead and preemptive frames. */
+ * another request, netplay, run-ahead, preemptive frames and a new pixel
+ * format. */
 static void lane_session_start(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -12880,6 +12908,16 @@ static void lane_session_start(void)
       struct retro_audio_callback audio_cb;
       struct retro_fastforwarding_override ff;
       struct retro_framebuffer fb;
+      enum retro_pixel_format before = video_state_get_ptr()->pix_fmt;
+      enum retro_pixel_format wider  = RETRO_PIXEL_FORMAT_XRGB8888;
+      /* the session frame was sized at begin in the harness core's
+       * RGB565 */
+      CHECK(   before == RETRO_PIXEL_FORMAT_RGB565
+            && !runloop_environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+                  &wider)
+            && video_state_get_ptr()->pix_fmt == before,
+            "session start: console 0 changed the pixel format of a begun"
+            " session");
       memset(&audio_cb, 0, sizeof(audio_cb));
       memset(&ff, 0, sizeof(ff));
       memset(&fb, 0, sizeof(fb));
@@ -12971,8 +13009,8 @@ static void lane_session_start(void)
    run_loop_frames(5);
    if (failures == had)
       printf("[pass] session start: three ROMs kept in order, consoles 1"
-            " and 2 have their lists, requests, netplay, run-ahead and"
-            " preemptive frames refused\n");
+            " and 2 have their lists, requests, netplay, run-ahead,"
+            " preemptive frames and a new pixel format refused\n");
 #endif
 }
 
@@ -13181,9 +13219,13 @@ static void lane_session_threads(void)
    const input_device_driver_t *joypad_real = input_st->primary_joypad;
    int *thread_calls1         = (int*)lane_session_sym(1,
          "harness_thread_calls");
-   const void *thread_frame1  = lane_session_sym(1, "harness_thread_frame");
+   uint16_t *thread_frame1    = (uint16_t*)lane_session_sym(1,
+         "harness_thread_frame");
    const int16_t *thread_b1   = (const int16_t*)lane_session_sym(1,
          "harness_thread_b");
+   const video_driver_state_t *video_st = video_state_get_ptr();
+   bool in_cell;
+   unsigned i;
    unsigned had               = failures;
 #if defined(HARNESS_INSTANCE_LANE) && defined(HAVE_THREADS)
    runloop_state_t *runloop_st = runloop_state_get_ptr();
@@ -13221,6 +13263,9 @@ static void lane_session_threads(void)
    verbosity_set_log_level(0);
    settings->uints.libretro_log_level = 0;
 #endif
+   /* harness_core.c's 64x64 */
+   for (i = 0; i < 64 * 64; i++)
+      thread_frame1[i] = (uint16_t)(i * 7 + 1);
    *thread_calls1 = 1;
    runloop_iterate();
    task_queue_check();
@@ -13253,6 +13298,15 @@ static void lane_session_threads(void)
 #endif
    CHECK(video_state_get_ptr()->session_frames[1].data == thread_frame1,
          "session threads: the frame is not console 1's");
+   /* the null driver lends nothing: the session frame is the fallback */
+   in_cell = video_st->session_fallback
+      && video_st->session_origins[1] == VIDEO_POS_PACK(322, 0);
+   for (i = 0; in_cell && i < 64; i++)
+      in_cell = !memcmp((const uint8_t*)video_st->session_fallback
+            + i * video_st->session_fallback_pitch + 322 * sizeof(uint16_t),
+            thread_frame1 + i * 64, 64 * sizeof(uint16_t));
+   CHECK(in_cell,
+         "session threads: console 2's thread frame is not in its cell");
    CHECK(*thread_b1 == 1,
          "session threads: input not read from global port 1");
 #ifdef HAVE_MCP
@@ -13272,8 +13326,8 @@ static void lane_session_threads(void)
          "session threads: the rumble did not reach pad index 1 alone");
    if (failures == had)
       printf("[pass] session threads: calls from console 1's own thread"
-            " landed in console 1: its frame, global port 1's input, a"
-            " (P2) log line and pad index 1's rumble\n");
+            " landed in console 1: its frame, in its cell, global port 1's"
+            " input, a (P2) log line and pad index 1's rumble\n");
 #endif
 }
 

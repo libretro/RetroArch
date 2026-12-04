@@ -325,6 +325,7 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    content_console_list_free(rec->content);
    /* nothing reaches the image once it is closed */
    memset(rec, 0, sizeof(*rec));
+   video_driver_session_drop(k);
    if (lib)
       dylib_close(lib);
    if (library_path)
@@ -636,6 +637,7 @@ void core_session_av_changed(unsigned console)
       &runloop_state_get_ptr()->consoles[console].av_info.geometry;
    unsigned cell = video_state_get_ptr()->session_cell_dims;
 
+   video_driver_session_aspect(console, geom);
    if (     geom->max_width  > VIDEO_SCALE_W(cell)
          || geom->max_height > VIDEO_SCALE_H(cell))
       core_session_repack = true;
@@ -713,11 +715,17 @@ bool core_session_poll(void)
 
    if (!core_session_ports(runloop_st))
       return false;
+   video_driver_session_aspect(0, &runloop_st->consoles[0].av_info.geometry);
    /* a max past the cell, at load: packed before the first frame */
    if (core_session_repack)
       core_session_resize(runloop_st);
-   core_session_is_up = true;
    video_driver_session_begin(core_session_count);
+   if (!video_driver_session_maps_fit())
+   {
+      core_session_fail(0, MSG_SESSION_SCREENS);
+      return false;
+   }
+   core_session_is_up = true;
    audio_driver_session_begin(core_session_count);
    core_session_link_start(runloop_st);
    return true;
@@ -962,8 +970,10 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SAVESTATE_LIFETIME):
       case CORE_SESSION_ENV_BASE(
             RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER):
-      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS):
          return false;
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS):
+         return video_driver_session_set_views(console,
+               (const struct retro_video_views*)data);
       default:
          break;
    }
