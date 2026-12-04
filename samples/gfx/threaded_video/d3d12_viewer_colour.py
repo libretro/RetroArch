@@ -247,6 +247,9 @@ static void d3d12_views_chain_destroy(d3d12_video_t *d, d3d12_filter_chain_t *c)
 #define VV_CHAIN d3d12_filter_chain_t
 #define VV_OWN_FREE(p, c) ((void)(p), (void)(c), abort())
 @@OWN_RETIRE_DEFINE@@
+@@OWN_HELD_DEFINE@@
+static void d3d12_own_held(d3d12_video_t *d3d12,
+      video_views_own_tally_t *tally);
 @@VV_FNS@@
 /* own_settle as the screen moves to another file: its chain retired */
 static bool d3d12_vv_own_settle(d3d12_video_t *drv, video_views_own_t *own,
@@ -273,7 +276,8 @@ static void frame(d3d12_video_t *d3d12, video_views_map_t *map,
       struct own_preset *p)
 {
    d3d12_retired_tick(d3d12);
-   d3d12_views_own_settle(d3d12, map, 0, 0);
+   d3d12_vv_own_settle_templates(d3d12, &d3d12->views.own,
+         &d3d12->views.chains, map, 0, 0, 0, 0);
    if (retro_atomic_load_acquire_int(&map->own_report->released[p->slot]) >= p->gen)
       p->freed = true;
 }
@@ -348,10 +352,12 @@ for placeholder, text in (
             "static bool d3d12_retired_push("))),
         ("@@OWN_RETIRE@@", function("static bool d3d12_own_retire(")),
         ("@@OWN_RETIRE_DEFINE@@", re.search(r"^#define VV_OWN_RETIRE\(.*$", source, re.M)[0]),
+        ("@@OWN_HELD_DEFINE@@", re.search(r"^#define VV_OWN_HELD\(.*$", source, re.M)[0]),
         ("@@VV_FNS@@", "".join(shared(s) for s in (
             "static bool VV_FN(own_retire)(", "static void VV_FN(own_hold)(",
             "static void VV_FN(own_release)("))),
-        ("@@SETTLE@@", function("static void d3d12_views_own_settle("))):
+        ("@@SETTLE@@", function("static void d3d12_own_held(")
+            + shared("static void VV_FN(own_settle_templates)("))):
     retire = retire.replace(placeholder, text)
 
 cc = shlex.split(os.environ.get("CC", "cc"))

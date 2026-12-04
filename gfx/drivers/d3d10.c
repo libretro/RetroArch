@@ -5215,40 +5215,12 @@ static void d3d10_views_build_chains(d3d10_video_t *d3d10)
    d3d10->views.chains.preset_failed = i < d3d10->views.chains.count;
 }
 
-#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-/* After the frame's picks, as video_views_draw.h's own_settle, with
- * the slots' templates kept and cloned as own_templates says */
-static void d3d10_views_own_settle(d3d10_video_t *d3d10,
-      const video_views_map_t *map, unsigned wanted, unsigned placed)
-{
-   video_views_own_tally_t tally;
-   video_views_own_t *own    = &d3d10->views.own;
-   video_views_chains_t *set = &d3d10->views.chains;
-   if (!d3d10_vv_own_settle(d3d10, own, set, map, wanted, placed, 0, 0,
-            &tally))
-      return;
-   d3d10_vv_own_templates(d3d10, own, set, map, &tally);
-   d3d10_vv_own_release(d3d10, own, map, &tally);
-}
-#endif
-
 /* Own and pending chains, and the templates they come from */
 static void d3d10_views_own_free(d3d10_video_t *d3d10)
 {
-   unsigned i;
-   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-   {
-      d3d10_own_unref((d3d10_chain_t*)d3d10->views.chains.own[i]);
-      d3d10->views.chains.own[i] = NULL;
-   }
-   for (i = 0; i < d3d10->views.own.pending_count; i++)
-      d3d10_own_unref((d3d10_chain_t*)d3d10->views.own.pending[i].chain);
-   d3d10->views.own.pending_count = 0;
-   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
-   {
-      d3d10_own_unref((d3d10_chain_t*)d3d10->views.own.tpl[i]);
-      d3d10->views.own.tpl[i] = NULL;
-   }
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   d3d10_vv_own_clear(d3d10, &d3d10->views.own, &d3d10->views.chains);
+#endif
 }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
@@ -5285,22 +5257,14 @@ static void d3d10_own_luts_upload(d3d10_video_t *d3d10,
 static void d3d10_own_finalize(d3d10_video_t *d3d10,
       shader_load_deferred_t *deferred, d3d10_deferred_state_t *ds)
 {
-   unsigned slot      = deferred->screen_slot;
-   int gen            = deferred->screen_gen;
    d3d10_chain_t *tpl = ds->tpl;
    ds->tpl            = NULL;
    ds->shader_preset  = NULL;
    d3d10_deferred_install(ds, tpl, deferred->total_passes);
    d3d10_own_luts_upload(d3d10, ds, tpl);
-   if (d3d10_own_writes_hdr(tpl))
-      d3d10_vv_own_load_failed(d3d10, &d3d10->views.own, tpl, slot, gen);
-   else if (d3d10_vv_own_template_built(d3d10, &d3d10->views.own, tpl,
-            slot, gen))
-   {
-      deferred->state = SHADER_LOAD_DONE;
-      return;
-   }
-   deferred->state = SHADER_LOAD_FAILED;
+   deferred->state    = d3d10_vv_own_finalize(d3d10, &d3d10->views.own, tpl,
+         deferred->screen_slot, deferred->screen_gen,
+         !d3d10_own_writes_hdr(tpl)) ? SHADER_LOAD_DONE : SHADER_LOAD_FAILED;
 }
 #endif
 
@@ -5777,8 +5741,9 @@ static bool d3d10_gfx_frame(
    views = d3d10_views_setup(d3d10, video_info, frame, &views_blend,
          &views_direct, view_chains, view_rects, &view_picks);
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   d3d10_views_own_settle(d3d10, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed);
+   d3d10_vv_own_settle_templates(d3d10, &d3d10->views.own,
+         &d3d10->views.chains, &video_info->views,
+         views ? view_picks.wanted : 0, views_placed, 0, 0);
 #endif
    /* d3d10->vp is the whole window while views draw. */
    if (views != d3d10->views.active)
