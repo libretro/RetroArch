@@ -24,7 +24,6 @@
 #include <errno.h>
 #include <poll.h>
 #include <unistd.h>
-#include <sys/time.h>
 
 #include <X11/Xatom.h>
 
@@ -2672,33 +2671,28 @@ static Bool x11_wait_notify(Display *d, XEvent *e, char *arg)
 /* The map, for as long as a window manager may take over it. One that
  * holds the redirect and never answers the MapRequest must not hold
  * up the start for good: past the wait the window goes on unmapped,
- * and its MapNotify, if it ever comes, reaches the event loop. */
-#define X11_MAP_WAIT_USEC 5000000
-/* gettimeofday, not features_cpu: the X11 samples link this file alone */
-static int64_t x11_wait_now(void)
-{
-   struct timeval tv;
-   gettimeofday(&tv, NULL);
-   return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
-}
-
+ * and its MapNotify, if it ever comes, reaches the event loop.
+ * Bounded by the wait itself, not a clock: poll() on the connection
+ * with a timeout, ended by a quiet timeout or by a burst of other
+ * events that never brings the map. */
+#define X11_MAP_WAIT_MSEC  5000
+#define X11_MAP_WAIT_WAKES 256
 static bool x11_wait_map(XEvent *event)
 {
-   int64_t deadline = x11_wait_now() + X11_MAP_WAIT_USEC;
+   unsigned wakes;
    XFlush(g_x11_dpy);
-   for (;;)
+   for (wakes = 0; wakes < X11_MAP_WAIT_WAKES; wakes++)
    {
       struct pollfd fd;
-      int64_t left;
       if (XCheckIfEvent(g_x11_dpy, event, x11_wait_notify, NULL))
          return true;
-      if ((left = deadline - x11_wait_now()) <= 0)
-         return false;
       fd.fd      = ConnectionNumber(g_x11_dpy);
       fd.events  = POLLIN;
       fd.revents = 0;
-      poll(&fd, 1, (int)((left + 999) / 1000));
+      if (poll(&fd, 1, X11_MAP_WAIT_MSEC) == 0)
+         return false;
    }
+   return XCheckIfEvent(g_x11_dpy, event, x11_wait_notify, NULL);
 }
 
 /* Without a window manager no ConfigureNotify follows the map. */
@@ -2712,8 +2706,8 @@ void x11_event_queue_check(XEvent *event)
        * itself, or a manager there now answers this one */
       XMapWindow(g_x11_dpy, g_x11_win);
       if (!x11_wait_map(event))
-         RARCH_WARN("[X11] The window was not mapped within %d s; "
-               "going on without it.\n", 2 * X11_MAP_WAIT_USEC / 1000000);
+         RARCH_WARN("[X11] The window manager has not mapped the window; "
+               "going on without it.\n");
    }
 #ifdef RARCH_HAVE_X11_MONITORS
    x11_monitors_window(g_x11_win);
