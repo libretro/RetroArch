@@ -253,8 +253,8 @@ typedef struct openxr_frame
    retro_atomic_int_t want_rate;
    float asked_rate;               /* XR thread */
    float requested_rate;           /* XR thread */
-   int64_t rate_retry_usec;        /* XR thread */
-   int64_t perf_retry_usec;        /* XR thread */
+   int64_t rate_retry_at;          /* XR thread, the runtime's XrTime */
+   int64_t perf_retry_at;          /* XR thread, the runtime's XrTime */
    unsigned perf_applied;         /* CPU/GPU success bits, XR thread */
    /* XR_EXT_performance_settings: the clocks last asked for this
     * session, -1 none yet, 0 sustained high, 1 boosted. XR thread. */

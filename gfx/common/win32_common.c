@@ -436,8 +436,13 @@ static void d3dkmt_init(void)
 static retro_eventcount_t d3dkmt_vb_tick;
 static retro_eventcount_t d3dkmt_vb_wake;
 static retro_atomic_int_t d3dkmt_vb_count   = RETRO_ATOMIC_INT_INITIALIZER(0);
-/* low 32 bits of the latest one's time */
+#ifdef RETRO_ATOMIC_HAS_64
+/* the latest one's time, whole */
+static retro_atomic_64_t  d3dkmt_vb_at64;
+#else
+/* low 32 bits of the latest one's time, widened by a reading */
 static retro_atomic_int_t d3dkmt_vb_at      = RETRO_ATOMIC_INT_INITIALIZER(0);
+#endif
 static retro_atomic_int_t d3dkmt_vb_asked   = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t d3dkmt_vb_ticking = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* The caller's: 0 not started, 1 running, -1 cannot */
@@ -476,8 +481,12 @@ static void d3dkmt_vblank_thread(void *userdata)
                ? quick + 1 : 0;
             if (quick < 2)
             {
+#ifdef RETRO_ATOMIC_HAS_64
+               retro_atomic_store_release_64(&d3dkmt_vb_at64, (int64_t)now);
+#else
                retro_atomic_store_release_int(&d3dkmt_vb_at,
                      (int)(uint32_t)now);
+#endif
                retro_atomic_store_release_int(&d3dkmt_vb_count,
                      n ? n : 1);
                retro_atomic_store_release_int(&d3dkmt_vb_ticking, 1);
@@ -504,7 +513,10 @@ unsigned d3dkmt_vblank_wait(unsigned seen, unsigned timeout_us,
 {
 #ifdef HAVE_THREADS
    unsigned n;
-   retro_time_t now, left;
+   retro_time_t left;
+#ifndef RETRO_ATOMIC_HAS_64
+   retro_time_t now;
+#endif
    cpu_features_bound_t bound;
    if (d3dkmt_vb_state <= 0)
    {
@@ -541,10 +553,14 @@ unsigned d3dkmt_vblank_wait(unsigned seen, unsigned timeout_us,
       }
       retro_eventcount_commit_wait_timeout(&d3dkmt_vb_tick, key, left);
    }
-   /* The one clock reading: the vblank's 32-bit stamp widened to it */
+#ifdef RETRO_ATOMIC_HAS_64
+   *at = (retro_time_t)retro_atomic_load_acquire_64(&d3dkmt_vb_at64);
+#else
+   /* The vblank's 32-bit stamp widened to a reading */
    now = cpu_features_get_time_usec();
    *at = now - (retro_time_t)(uint32_t)((uint32_t)now
          - (uint32_t)retro_atomic_load_acquire_int(&d3dkmt_vb_at));
+#endif
    return n;
 #else
    return 0;

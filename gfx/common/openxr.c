@@ -2169,11 +2169,12 @@ static void openxr_frame_tick(openxr_frame_t *f)
 }
 
 /* Performance Boost on: CPU boost, GPU sustained high. Off: both at
- * sustained high, the level a runtime holds when never asked. */
-static void openxr_frame_ask_perf(openxr_frame_t *f)
+ * sustained high, the level a runtime holds when never asked. A refusal
+ * is asked again a second later on @now, the frame's predicted display
+ * time. */
+static void openxr_frame_ask_perf(openxr_frame_t *f, XrTime now)
 {
    XrResult cpu = XR_SUCCESS, gpu = XR_SUCCESS;
-   retro_time_t now;
    int want = video_xr_perf_boost() ? 1 : 0;
    bool changed = want != f->asked_perf;
    if (     !f->rt->perf_settings
@@ -2188,12 +2189,11 @@ static void openxr_frame_ask_perf(openxr_frame_t *f)
    if (changed)
    {
       f->perf_applied = 0;
-      f->perf_retry_usec = 0;
+      f->perf_retry_at = 0;
    }
    if (f->perf_applied == 3)
       return;
-   now = cpu_features_get_time_usec();
-   if (now < f->perf_retry_usec)
+   if (now < f->perf_retry_at)
       return;
    f->asked_perf = want;
    if (!(f->perf_applied & 1))
@@ -2213,7 +2213,7 @@ static void openxr_frame_ask_perf(openxr_frame_t *f)
       if (XR_SUCCEEDED(gpu))
          f->perf_applied |= 2;
    }
-   f->perf_retry_usec = now + 1000000;
+   f->perf_retry_at = now + 1000000000;
    if (f->perf_applied == 3)
       RARCH_LOG("[OpenXR] Performance: %s.\n", want
             ? "CPU boost, GPU sustained high"
@@ -2223,11 +2223,11 @@ static void openxr_frame_ask_perf(openxr_frame_t *f)
             (int)cpu, (int)gpu);
 }
 
-/* The rate the drawing thread wants, retained after runtime acceptance. */
-static void openxr_frame_ask_rate(openxr_frame_t *f)
+/* The rate the drawing thread wants, retained after runtime acceptance;
+ * asked again a second later on @now, as the performance levels are. */
+static void openxr_frame_ask_rate(openxr_frame_t *f, XrTime now)
 {
    XrResult res;
-   retro_time_t now;
    float hz;
    bool changed;
    int bits = retro_atomic_load_acquire_int(&f->want_rate);
@@ -2238,17 +2238,16 @@ static void openxr_frame_ask_rate(openxr_frame_t *f)
    if (changed)
    {
       f->requested_rate = hz;
-      f->rate_retry_usec = 0;
+      f->rate_retry_at = 0;
    }
    if (hz <= 0.0f || hz == f->asked_rate)
       return;
-   now = cpu_features_get_time_usec();
-   if (now < f->rate_retry_usec)
+   if (now < f->rate_retry_at)
       return;
    res           = f->rt->RequestDisplayRefreshRateFB(f->session->session, hz);
    if (XR_SUCCEEDED(res))
       f->asked_rate = hz;
-   f->rate_retry_usec = now + 1000000;
+   f->rate_retry_at = now + 1000000000;
    if (changed || XR_SUCCEEDED(res))
       RARCH_LOG("[OpenXR] Asked the headset for %.2f Hz (%d).\n", hz,
             (int)res);
@@ -2291,8 +2290,8 @@ static bool openxr_frame_wait_begin(openxr_frame_t *f,
       RARCH_LOG("[OpenXR] The headset runs at %.2f Hz.\n",
             1000000000.0 / (double)f->period.published);
    }
-   openxr_frame_ask_rate(f);
-   openxr_frame_ask_perf(f);
+   openxr_frame_ask_rate(f, state.predictedDisplayTime);
+   openxr_frame_ask_perf(f, state.predictedDisplayTime);
    f->tracked.predicted_time = state.predictedDisplayTime;
    /* The world moves at the next core frame, so the screens wait too. */
    if (!f->repeating && retro_atomic_load_acquire_int(&f->recenter))
@@ -2715,10 +2714,10 @@ bool openxr_frame_start(openxr_frame_t *f)
    f->tick_interval = 0;
    f->asked_rate    = 0.0f;
    f->requested_rate = 0.0f;
-   f->rate_retry_usec = 0;
+   f->rate_retry_at = 0;
    f->asked_perf    = -1;
    f->perf_applied  = 0;
-   f->perf_retry_usec = 0;
+   f->perf_retry_at = 0;
    f->frame_failed  = false;
    retro_atomic_store_release_int(&f->thread_started, 0);
    retro_atomic_store_release_int(&f->quit, 0);
@@ -2775,10 +2774,10 @@ bool openxr_frame_start_inline(openxr_frame_t *f)
    retro_atomic_store_release_int(&f->period_ns, 0);
    f->asked_rate     = 0.0f;
    f->requested_rate = 0.0f;
-   f->rate_retry_usec = 0;
+   f->rate_retry_at = 0;
    f->asked_perf     = -1;
    f->perf_applied   = 0;
-   f->perf_retry_usec = 0;
+   f->perf_retry_at = 0;
    f->frame_failed   = false;
    f->pace_anchor_ns = 0;
    f->inline_host    = true;
@@ -2945,19 +2944,21 @@ void openxr_frame_pace_wait(openxr_frame_t *f)
          f->tick_late = true;
          RARCH_WARN("[OpenXR] No headset frame for two intervals; the core carries on.\n");
       }
-      f->pace_anchor_ns = (int64_t)cpu_features_get_time_usec() * 1000;
    }
    else
    {
-      /* No ticks to wait on: keep the core's rate on the clock, from
-       * the last tick on. */
+      /* No ticks to wait on: keep the core's rate on the clock, laid
+       * from the frame the headset stopped showing the session on. */
       retro_time_t sleep_us;
+      retro_time_t now = cpu_features_get_time_usec();
       if (f->pace_mode != 2)
+      {
          RARCH_LOG("[OpenXR] Pacing on the clock while the headset does not show the session.\n");
+         f->pace_anchor_ns = (int64_t)now * 1000;
+      }
       f->pace_mode = 2;
       openxr_frame_pace_skip(f);
-      sleep_us     = runloop_pace_schedule(&f->pace_anchor_ns, period,
-            cpu_features_get_time_usec());
+      sleep_us     = runloop_pace_schedule(&f->pace_anchor_ns, period, now);
       if (sleep_us > 0)
          retro_sleep_us((unsigned)sleep_us);
    }

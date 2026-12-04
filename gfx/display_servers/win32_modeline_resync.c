@@ -36,11 +36,14 @@
  * refresh takes two notifications: the monitor interface arrival and
  * the device-node change. A hidden window on its own thread receives
  * them and notifies the waiter; the wait itself blocks on an
- * eventcount and gives up after RESYNC_TIMEOUT_MS so a driver that
- * never re-plugs cannot hang the mode switch. No lock: each of the
- * two notifications, and the thread's "window is up", is one atomic
- * word, stored before the notify. */
+ * eventcount, bounded by the wait and not a clock: it gives up after
+ * RESYNC_TIMEOUT_MS with no notification, or after RESYNC_WAKES that
+ * never bring both, so a driver that never re-plugs cannot hang the
+ * mode switch. No lock: each of the two notifications, and the
+ * thread's "window is up", is one atomic word, stored before the
+ * notify. */
 #define RESYNC_TIMEOUT_MS 5000
+#define RESYNC_WAKES      16
 
 static const GUID guid_devinterface_monitor =
    { 0xe6f07b5f, 0xee97, 0x4a90,
@@ -244,25 +247,23 @@ void win32_modeline_resync_arm(win32_modeline_resync_t *r)
 void win32_modeline_resync_wait(win32_modeline_resync_t *r)
 {
 #ifdef HAVE_THREADS
-   int64_t start, now;
    const int64_t limit_us = (int64_t)RESYNC_TIMEOUT_MS * 1000;
+   retro_perf_tick_t start;
+   unsigned wakes;
 
    if (!r || !r->thread)
       return;
 
-   start = cpu_features_get_time_usec();
-   now   = start;
-   for (;;)
+   start = CPU_FEATURES_MARK();
+   for (wakes = 0; ; wakes++)
    {
       int key;
-      int64_t left;
       if (resync_both(r))
          break;
-      left = limit_us - (now - start);
-      if (left <= 0)
+      if (wakes >= RESYNC_WAKES)
       {
-         RARCH_WARN("[Resync] No monitor re-plug notification within %d ms\n",
-               RESYNC_TIMEOUT_MS);
+         RARCH_WARN("[Resync] No monitor re-plug in %u notifications\n",
+               wakes);
          break;
       }
       key = retro_eventcount_prepare_wait(&r->wake);
@@ -271,14 +272,18 @@ void win32_modeline_resync_wait(win32_modeline_resync_t *r)
          retro_eventcount_cancel_wait(&r->wake);
          break;
       }
-      retro_eventcount_commit_wait_timeout(&r->wake, key, left);
-      now = cpu_features_get_time_usec();
+      if (!retro_eventcount_commit_wait_timeout(&r->wake, key, limit_us))
+      {
+         RARCH_WARN("[Resync] No monitor re-plug notification within %d ms\n",
+               RESYNC_TIMEOUT_MS);
+         break;
+      }
    }
    /* Consumed; the next arm/wait pair starts clean */
    retro_atomic_store_release_int(&r->notified_arrival, 0);
    retro_atomic_store_release_int(&r->notified_nodes, 0);
    RARCH_DBG("[Resync] Resync time elapsed %d ms\n",
-         (int)((now - start) / 1000));
+         (int)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
 #else
    /* Without a message thread nothing can deliver the notification;
     * give the driver the time it usually takes. */

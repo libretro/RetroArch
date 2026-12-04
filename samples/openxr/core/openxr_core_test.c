@@ -4140,50 +4140,50 @@ static void test_frame_perf(void)
    {
       unsigned calls, applied = 3 ^ i;
       video_xr_set_perf_boost(false);
-      openxr_frame_ask_perf(&f);
+      openxr_frame_ask_perf(&f, 1);
       video_xr_set_perf_boost(true);
       t_perf_fail = i;
       calls = t_perf_calls;
-      openxr_frame_ask_perf(&f);
+      openxr_frame_ask_perf(&f, 1);
       CHECK(t_perf_calls == calls + 2 && f.perf_applied == applied,
             "partial failure %u lost applied domain state", i);
       calls = t_perf_calls;
       t_reset_log();
-      openxr_frame_ask_perf(&f);
+      openxr_frame_ask_perf(&f, 1);
       CHECK(t_perf_calls == calls && !t_log[0],
             "failed performance request retried or logged before deadline");
-      f.perf_retry_usec = 0;
-      openxr_frame_ask_perf(&f);
+      f.perf_retry_at = 0;
+      openxr_frame_ask_perf(&f, 1);
       CHECK(t_perf_calls == calls + (i == 3 ? 2 : 1)
             && f.perf_applied == applied && !t_log[0],
             "retry repeated successful domain or warning");
       t_perf_fail = 0;
       calls = t_perf_calls;
-      f.perf_retry_usec = 0;
-      openxr_frame_ask_perf(&f);
+      f.perf_retry_at = 0;
+      openxr_frame_ask_perf(&f, 1);
       CHECK(t_perf_calls == calls + (i == 3 ? 2 : 1)
             && f.perf_applied == 3
             && t_perf_cpu == XR_PERF_SETTINGS_LEVEL_BOOST_EXT
             && t_perf_gpu == XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT,
             "failed performance request did not recover");
       calls = t_perf_calls;
-      openxr_frame_ask_perf(&f);
+      openxr_frame_ask_perf(&f, 1);
       CHECK(t_perf_calls == calls, "completed request repeated");
    }
    video_xr_set_perf_boost(false);
    t_perf_fail = 1;
-   openxr_frame_ask_perf(&f);
+   openxr_frame_ask_perf(&f, 1);
    CHECK(f.perf_applied == 2, "failed boost removal lost GPU success");
    video_xr_set_perf_boost(true);
    t_perf_fail = 0;
-   openxr_frame_ask_perf(&f);
+   openxr_frame_ask_perf(&f, 1);
    CHECK(f.perf_applied == 3 && f.asked_perf == 1,
          "new setting was delayed by old retry deadline");
    openxr_frame_stop_inline(&f);
    CHECK(openxr_frame_start_inline(&f) && f.asked_perf == -1
-         && !f.perf_applied && !f.perf_retry_usec,
+         && !f.perf_applied && !f.perf_retry_at,
          "session restart retained performance retry state");
-   openxr_frame_ask_perf(&f);
+   openxr_frame_ask_perf(&f, 1);
    CHECK(f.perf_applied == 3, "session restart did not reapply boost");
    video_xr_set_perf_boost(false);
    t_frame_free(&rt, &s, &f);
@@ -4205,55 +4205,57 @@ static void test_frame_rate_retry(void)
    t_rate_applied = 72.0f;
    t_rate_result = XR_ERROR_RUNTIME_FAILURE;
    openxr_frame_request_rate(&f, 90.0f);
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 1 && f.asked_rate == 0.0f
          && t_rate_applied == 72.0f, "failed rate cached as applied");
    t_reset_log();
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 1 && !t_log[0], "rate retry ignored deadline");
-   f.rate_retry_usec = 0;
-   openxr_frame_ask_rate(&f);
+   /* A second on, on the runtime's frame time */
+   openxr_frame_ask_rate(&f, 1000000000);
+   CHECK(t_rate_requests == 1, "rate retried short of a second");
+   openxr_frame_ask_rate(&f, 1000000001);
    CHECK(t_rate_requests == 2 && !t_log[0], "rate retry missing or logged again");
    t_rate_result = XR_SUCCESS;
-   f.rate_retry_usec = 0;
-   openxr_frame_ask_rate(&f);
+   f.rate_retry_at = 0;
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 3 && f.asked_rate == 90.0f
          && t_rate_applied == 90.0f, "rate retry did not recover");
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 3, "accepted rate requested again");
 
    t_rate_result = XR_ERROR_RUNTIME_FAILURE;
    openxr_frame_request_rate(&f, 120.0f);
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 4 && f.asked_rate == 90.0f,
          "changed rate delayed or replaced accepted rate on failure");
    openxr_frame_request_rate(&f, 90.0f);
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 4, "return to accepted rate requested it again");
    openxr_frame_request_rate(&f, 120.0f);
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 5, "return to failed rate retained old deadline");
    openxr_frame_request_rate(&f, 0.0f);
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 5 && f.requested_rate == 0.0f,
          "disabled rate did not cancel retries");
 
    openxr_frame_stop_inline(&f);
    CHECK(openxr_frame_start_inline(&f) && !f.asked_rate
-         && !f.requested_rate && !f.rate_retry_usec,
+         && !f.requested_rate && !f.rate_retry_at,
          "session restart retained rate state");
    t_rate_result = XR_SUCCESS;
    openxr_frame_request_rate(&f, 90.0f);
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == 6 && f.asked_rate == 90.0f,
          "session restart did not reapply rate");
    calls = t_rate_requests;
    openxr_frame_request_rate(&f, 120.0f);
    rt.refresh_ext = false;
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    rt.refresh_ext = true;
    rt.RequestDisplayRefreshRateFB = NULL;
-   openxr_frame_ask_rate(&f);
+   openxr_frame_ask_rate(&f, 1);
    CHECK(t_rate_requests == calls, "rate requested without extension or function");
    t_frame_free(&rt, &s, &f);
 }

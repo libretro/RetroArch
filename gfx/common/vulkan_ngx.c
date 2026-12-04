@@ -421,7 +421,7 @@ vulkan_ngx_t *vulkan_ngx_init(VkInstance instance, VkPhysicalDevice gpu,
    int available = 0;
    int in_use = 0;
    const ngx_lib_t *lib;
-   retro_time_t start = cpu_features_get_time_usec();
+   retro_perf_tick_t start = CPU_FEATURES_MARK();
 
    if (!ngx_dlss_feature_in(dlss_dir ? dlss_dir : ""))
    {
@@ -468,7 +468,7 @@ vulkan_ngx_t *vulkan_ngx_init(VkInstance instance, VkPhysicalDevice gpu,
    }
    RARCH_LOG("[Vulkan] Temporal Upscaler: NGX initialised (%s) in %u ms.\n",
          lib->vulkan.init_project_id_ext ? "Init_ProjectID_Ext" : "Init_ProjectID",
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    ngx->lib    = lib;
    ngx->device = device;
    ngx->create_image = (PFN_vkCreateImage)gdpa(device, "vkCreateImage");
@@ -518,7 +518,7 @@ vulkan_ngx_t *vulkan_ngx_init(VkInstance instance, VkPhysicalDevice gpu,
    }
    video_upscaler_reset_nr_status();
    RARCH_LOG("[Vulkan] Temporal Upscaler: DLSS Super Resolution ready in %u ms.\n",
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    return ngx;
 }
 
@@ -874,7 +874,7 @@ static bool vulkan_ngx_create_feature(vulkan_ngx_t *ngx,
    const ngx_lib_t *lib = ngx->lib;
    ngx_parameter_t *p   = ngx->params;
    ngx_result_t res;
-   retro_time_t start;
+   retro_perf_tick_t start;
 
    if (ngx->defer_create)
    {
@@ -906,7 +906,7 @@ static bool vulkan_ngx_create_feature(vulkan_ngx_t *ngx,
    vulkan_ngx_set_preset(lib, p, quality);
    lib->param.set_i(p, NGX_PARAM_DLSS_CREATE_FLAGS, (int)flags);
    lib->param.set_i(p, NGX_PARAM_DLSS_ENABLE_OUTPUT_SUBRECTS, 0);
-   start = cpu_features_get_time_usec();
+   start = CPU_FEATURES_MARK();
    res   = lib->vulkan.create_feature1((void*)ngx->device, (void*)cmd,
          NGX_FEATURE_SUPER_SAMPLING, p, &ngx->feature);
    if (NGX_FAILED(res))
@@ -930,7 +930,7 @@ static bool vulkan_ngx_create_feature(vulkan_ngx_t *ngx,
          VIDEO_SCALE_W(max_dims), VIDEO_SCALE_H(max_dims),
          VIDEO_SCALE_W(out_dims), VIDEO_SCALE_H(out_dims),
          vulkan_ngx_quality_name(quality), vulkan_ngx_preset_name(quality), flags,
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    return true;
 }
 
@@ -997,7 +997,7 @@ static bool vulkan_ngx_nr_create(vulkan_ngx_t *ngx, VkCommandBuffer cmd,
    ngx_parameter_t *p;
    unsigned skin;
    ngx_result_t res;
-   retro_time_t start;
+   retro_perf_tick_t start;
 
    if (ngx->defer_create)
    {
@@ -1052,7 +1052,7 @@ static bool vulkan_ngx_nr_create(vulkan_ngx_t *ngx, VkCommandBuffer cmd,
          skin ? (skin - 1) * VIDEO_UPSCALER_NR_STEP : -1.0f);
    lib->param.set_ui(p, NGX_PARAM_DLSSNR_AUTO_MASK,
          (nr & VIDEO_UPSCALER_NR_AUTO_MASK) ? 1 : 0);
-   start = cpu_features_get_time_usec();
+   start = CPU_FEATURES_MARK();
    res   = lib->vulkan.create_feature1((void*)ngx->device, (void*)cmd,
          NGX_FEATURE_DLSS_NR, p, &ngx->nr_feature);
    if (NGX_FAILED(res))
@@ -1078,7 +1078,7 @@ static bool vulkan_ngx_nr_create(vulkan_ngx_t *ngx, VkCommandBuffer cmd,
    ngx_lib_keep_feature(ngx->runtime_dir, NGX_FEATURE_DLSS_NR);
    RARCH_LOG("[Vulkan] Temporal Upscaler: DLSS Neural Rendering feature at %ux%u, in %u ms.\n",
          VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims),
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    return true;
 }
 

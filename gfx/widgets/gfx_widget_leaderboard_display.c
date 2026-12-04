@@ -16,7 +16,6 @@
  */
 
 #include <compat/strl.h>
-#include <features/features_cpu.h>
 #include <string/stdstring.h>
 
 #include "../gfx_display.h"
@@ -831,8 +830,8 @@ static void gfx_widget_set_achievement_progress_state(const char* badge, const c
    }
    else
    {
-      /* show indicator */
-      const retro_time_t now = cpu_features_get_time_usec();
+      /* show indicator, timed from the frame the widgets animate by */
+      const retro_time_t now = anim_widgets_get_ptr()->cur_time;
       gfx_surface_t *image   = gfx_widget_progress_tracker_find_badge(tracker, badge);
 
       snprintf(tracker->next_display, sizeof(tracker->next_display), "%s", progress);

@@ -134,7 +134,7 @@ d3d12_ngx_t *d3d12_ngx_init(ID3D12Device *device, const char *dlss_dir)
    int available = 0;
    int in_use = 0;
    const ngx_lib_t *lib;
-   retro_time_t start = cpu_features_get_time_usec();
+   retro_perf_tick_t start = CPU_FEATURES_MARK();
 
    if (!ngx_dlss_feature_in(dlss_dir ? dlss_dir : ""))
    {
@@ -211,7 +211,7 @@ d3d12_ngx_t *d3d12_ngx_init(ID3D12Device *device, const char *dlss_dir)
    }
    video_upscaler_reset_nr_status();
    RARCH_LOG("[D3D12] Temporal Upscaler: DLSS Super Resolution ready in %u ms.\n",
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    return ngx;
 }
 
@@ -491,7 +491,7 @@ static bool d3d12_ngx_create_feature(d3d12_ngx_t *ngx,
    const ngx_lib_t *lib = ngx->lib;
    ngx_parameter_t *p   = ngx->params;
    ngx_result_t res;
-   retro_time_t start;
+   retro_perf_tick_t start;
 
    if (ngx->defer_create)
    {
@@ -522,7 +522,7 @@ static bool d3d12_ngx_create_feature(d3d12_ngx_t *ngx,
    d3d12_ngx_set_preset(lib, p, quality);
    lib->param.set_i(p, NGX_PARAM_DLSS_CREATE_FLAGS, (int)flags);
    lib->param.set_i(p, NGX_PARAM_DLSS_ENABLE_OUTPUT_SUBRECTS, 0);
-   start = cpu_features_get_time_usec();
+   start = CPU_FEATURES_MARK();
    res   = lib->d3d12.create_feature((void*)cmd, NGX_FEATURE_SUPER_SAMPLING,
          p, &ngx->feature);
    if (NGX_FAILED(res))
@@ -546,7 +546,7 @@ static bool d3d12_ngx_create_feature(d3d12_ngx_t *ngx,
          VIDEO_SCALE_W(max_dims), VIDEO_SCALE_H(max_dims),
          VIDEO_SCALE_W(out_dims), VIDEO_SCALE_H(out_dims),
          d3d12_ngx_quality_name(quality), d3d12_ngx_preset_name(quality), flags,
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    return true;
 }
 
@@ -566,7 +566,7 @@ static bool d3d12_ngx_nr_create(d3d12_ngx_t *ngx,
    ngx_parameter_t *p;
    unsigned skin;
    ngx_result_t res;
-   retro_time_t start;
+   retro_perf_tick_t start;
 
    if (ngx->defer_create)
    {
@@ -620,7 +620,7 @@ static bool d3d12_ngx_nr_create(d3d12_ngx_t *ngx,
          skin ? (skin - 1) * VIDEO_UPSCALER_NR_STEP : -1.0f);
    lib->param.set_ui(p, NGX_PARAM_DLSSNR_AUTO_MASK,
          (nr & VIDEO_UPSCALER_NR_AUTO_MASK) ? 1 : 0);
-   start = cpu_features_get_time_usec();
+   start = CPU_FEATURES_MARK();
    res   = lib->d3d12.create_feature((void*)cmd, NGX_FEATURE_DLSS_NR, p,
          &ngx->nr_feature);
    if (NGX_FAILED(res))
@@ -651,7 +651,7 @@ static bool d3d12_ngx_nr_create(d3d12_ngx_t *ngx,
    ngx_lib_keep_feature(ngx->runtime_dir, NGX_FEATURE_DLSS_NR);
    RARCH_LOG("[D3D12] Temporal Upscaler: DLSS Neural Rendering feature at %ux%u, in %u ms.\n",
          VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims),
-         (unsigned)((cpu_features_get_time_usec() - start) / 1000));
+         (unsigned)(CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - start) / 1000));
    return true;
 }
 
