@@ -463,6 +463,9 @@ SECOND_OUTPUT_HDR10 = '[Vulkan] Second output: HDR10'
 WINDOW_NOT_DRAWN = "A screen window can't be drawn"
 # The X window x11_video_window_create() makes for screen 2.
 SCREEN2_WINDOW = b'RetroArch - Screen 2'
+# The fake HDR layer's line once screen 2's window, the second surface
+# made, has presented a frame
+WINDOW_PRESENTED = 'fake-hdr: surface 2 presented'
 # The HDR10 pairs on the main window's surface only, so a screen
 # window's output is SDR.
 SDR_WINDOWS = {'FAKE_HDR_FIRST_SURFACE_ONLY': '1'}
@@ -1960,11 +1963,11 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     is the main window's for it. The screenshot waits for the log line
     after, when given. window, points on screen 2's window, are checked
     by window_errors() at paper white window_white on Xvfb, with
-    RetroArch still up. On Xvfb, monitors, (name, x) each, split the
-    screen into those RandR monitors before RetroArch starts, and screen
-    2's window must be on the one its video_screen2_display names.
-    flips are pressed in the menu as flip_errors() has them, after
-    the line after."""
+    RetroArch still up, once the window has presented. On Xvfb,
+    monitors, (name, x) each, split the screen into those RandR monitors
+    before RetroArch starts, and screen 2's window must be on the one
+    its video_screen2_display names. flips are pressed in the menu as
+    flip_errors() has them, after the line after."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -2096,7 +2099,15 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             if pngs and png_done(os.path.join(d, 'shots', pngs[0])):
                 shot = os.path.join(d, 'shots', pngs[0])
         if window and XVFB:
-            window_got = window_errors(env['DISPLAY'], window, window_white)
+            # Read before its first frame, the window is black
+            if hdr:
+                wait_logged(p, d, WINDOW_PRESENTED)
+            if hdr and WINDOW_PRESENTED not in log_text(d):
+                window_got = ["screen 2's window not read: '%s' not logged "
+                              "within 20 s" % WINDOW_PRESENTED]
+            else:
+                window_got = window_errors(env['DISPLAY'], window,
+                                           window_white)
         elif window:
             print('[e2e] %s: window points not checked' % name, flush=True)
         on = [x for n, x in monitors or ()

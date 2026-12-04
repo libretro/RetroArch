@@ -38,7 +38,9 @@
  * swapchain the surface really has.
  *
  * Each swapchain it rewrote is logged, so a run can tell that the HDR
- * path was taken rather than silently falling back to SDR.
+ * path was taken rather than silently falling back to SDR. Each
+ * surface's first present is logged too, so a run can wait for a
+ * window to have shown a frame before it reads one.
  *
  * With FAKE_HDR_DROP_AFTER=<n> the display loses HDR10 after n
  * presents: the HDR10 pairs go from the format lists, and each HDR10
@@ -141,6 +143,10 @@ static int                       s_dropped;
  * date since the drop */
 static VkSwapchainKHR            s_live[FH_SWAPCHAINS];
 static int                       s_told[FH_SWAPCHAINS];
+/* Each live swapchain's surface number, and the surfaces presented to */
+static VkSwapchainKHR            s_on[FH_SWAPCHAINS];
+static unsigned                  s_on_surface[FH_SWAPCHAINS];
+static int                       s_presented[FH_SURFACES];
 static struct fh_standin         s_standins[FH_STANDINS];
 
 static PFN_vkVoidFunction fh_next_instance(const char *name)
@@ -633,6 +639,13 @@ static void fh_swapchain_made(const VkSwapchainCreateInfoKHR *info,
          (int)info->imageFormat,
          (unsigned long long)(uint64_t)info->oldSwapchain);
    fflush(stdout);
+   for (i = 0; i < FH_SWAPCHAINS; i++)
+      if (s_on[i] == VK_NULL_HANDLE)
+      {
+         s_on[i]         = swapchain;
+         s_on_surface[i] = n;
+         break;
+      }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateSwapchainKHR(VkDevice device,
@@ -707,6 +720,18 @@ static VkResult fh_presented(const VkPresentInfoKHR *info, VkResult res)
    if (res < 0)
       return res;
    s_presents++;
+   for (i = 0; i < info->swapchainCount; i++)
+      for (j = 0; j < FH_SWAPCHAINS; j++)
+         if (     s_on[j] != VK_NULL_HANDLE
+               && s_on[j] == info->pSwapchains[i]
+               && s_on_surface[j]
+               && !s_presented[s_on_surface[j] - 1])
+         {
+            s_presented[s_on_surface[j] - 1] = 1;
+            printf("[info] fake-hdr: surface %u presented\n",
+                  s_on_surface[j]);
+            fflush(stdout);
+         }
    if (s_drop_after && !s_dropped && s_presents >= s_drop_after)
    {
       s_dropped = 1;
@@ -787,8 +812,12 @@ static VKAPI_ATTR void VKAPI_CALL fh_DestroySwapchainKHR(VkDevice device,
    unsigned i;
 
    for (i = 0; i < FH_SWAPCHAINS; i++)
+   {
       if (swapchain != VK_NULL_HANDLE && s_live[i] == swapchain)
          s_live[i] = VK_NULL_HANDLE;
+      if (swapchain != VK_NULL_HANDLE && s_on[i] == swapchain)
+         s_on[i] = VK_NULL_HANDLE;
+   }
    if (s)
       fh_standin_free(s);
    FH_NEXT(DestroySwapchainKHR)(device, swapchain, cb);
@@ -852,6 +881,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fh_CreateInstance(
    s_drop_after        = drop ? strtoul(drop, NULL, 10) : 0;
    s_suboptimal_every  = suboptimal ? strtoul(suboptimal, NULL, 10) : 0;
    s_num_surfaces      = 0;
+   memset(s_on, 0, sizeof(s_on));
+   memset(s_presented, 0, sizeof(s_presented));
    if (!fh_parse_kinds(surfaces,
             first_only && !strcmp(first_only, "1"),
             scrgb_only && !strcmp(scrgb_only, "1")))
