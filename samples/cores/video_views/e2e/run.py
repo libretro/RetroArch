@@ -1259,9 +1259,11 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # A screen's own preset file: drivers that run one for a screen, that
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
-SCREEN_OWN_DRIVERS = ('vulkan', 'glcore')
+SCREEN_OWN_DRIVERS = ('vulkan', 'glcore', 'd3d11')
 SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore')
-SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore')
+SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
+# Own drivers that clone every chain of a file from its one load
+SCREEN_OWN_CLONE_DRIVERS = ('d3d11',)
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1760,6 +1762,8 @@ SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+SCREEN_FEEDBACK_BUILT_RE = re.compile(
+    r'shader preset built: screen_feedback\.')
 # Two loads of screen_b begun by the driver
 SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
@@ -1792,6 +1796,13 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'},
       'until': SCREEN_LUT_BUILT_RE}),
+    # Top's own screen_feedback, one pass that reads its own feedback:
+    # cyan, where without it Top stays green
+    ('screens-shader-own-feedback', 'shown',
+     [(400, 480, CYAN), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
+      'until': SCREEN_FEEDBACK_BUILT_RE}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
     # goes while it is hidden and is built again for its return
     ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
@@ -1818,9 +1829,11 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
-    # A file the driver's create refuses: Bottom drawn as None
+    # A file the driver's create refuses: Bottom drawn as None. d3d11
+    # lets two passes share an alias.
     ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
-     {'preset': True, 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': ('vulkan', 'glcore'),
+      'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
       'logged': 1}),
@@ -1897,7 +1910,8 @@ SCREEN_IMAGE_SHADER_CASES = [
 # Bottom samples it nearest beside Top's main preset, Bilinear Filtering
 # on, and with the user's Smooth bilinear; then screen_b on both
 # screens, Top Sharp and Bottom Smooth, shot once the second load has
-# begun: no line marks a second chain of a built file.
+# begun, or on SCREEN_OWN_CLONE_DRIVERS once the one load is built: no
+# line marks a second chain of a built file.
 SCREEN_OWN_FILTER_CASES = [
     ('screens-shader-own-filter', 'sharp_view',
      [SCREEN_BOTTOM_MARKER + (GREEN,)],
@@ -1918,7 +1932,7 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
-      'until': SCREEN_B_LOADS_RE}),
+      'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
     # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
     # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
     # times in a burst: chains replaced and retired and loads let go
@@ -4366,14 +4380,16 @@ def screen_own_paths(driver):
     """The paths SCREEN_OWN cases name: {main}, the driver's
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
-    there, {screen_lut}, {screen_alias}, whose passes share an alias, and
-    {hdr10_pass}, a slang file that writes HDR10."""
+    there, {screen_lut}, {screen_feedback}, which reads its own feedback,
+    {screen_alias}, whose passes share an alias, and {hdr10_pass}, a
+    slang file that writes HDR10."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
+            'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
             'missing': os.path.join(HERE, 'missing' + ext)}
@@ -4387,6 +4403,9 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     extra = dict(extra)
     logged = extra.pop('logged', None)
     loads = extra.pop('loads', None)
+    cloned = extra.pop('until_cloned', None)
+    if cloned and driver in SCREEN_OWN_CLONE_DRIVERS:
+        extra['until'] = cloned
     paths = screen_own_paths(driver)
     named = {k: winpath(v) for k, v in paths.items()}
     if extra.get('preset') not in (True, 'linear', None):

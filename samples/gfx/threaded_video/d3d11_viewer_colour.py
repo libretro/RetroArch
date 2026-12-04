@@ -42,8 +42,12 @@ typedef struct {
    float viewer_colour_rows[12];
 } d3d11_pass_t;
 struct preset { unsigned passes,luts; };
-typedef struct {
+typedef struct slang_lent { int unused; } slang_lent_t;
+typedef struct d3d11_chain {
    struct preset *shader_preset;
+   slang_lent_t *lent;
+   struct d3d11_chain *tpl;
+   unsigned refs;
    float frame_rect,mvp_last_pass;
    texture luts[1];
    d3d11_pass_t pass[1];
@@ -117,7 +121,7 @@ int main(void)
    for(mode=0;mode<2;mode++)
    {
       d3d11_chain_t *c=d3d11_chain_clone(&video,&src,mode!=0);
-      assert(c && creates==2*(mode+1) && buffers==2);
+      assert(c && creates==2*(mode+1) && buffers==2 && !c->tpl && !src.refs);
       assert(c->pass[0].shader.ps==(mode ? &objects[5]:&objects[2]));
       assert(c->pass[0].semantics.textures[0].texture_data==&c->luts[0].view);
       if(mode)
@@ -127,6 +131,16 @@ int main(void)
       assert(src.pass[0].viewer_semantics.cbuffers[0].uniforms==viewer);
       d3d11_chain_free(c,true);free(c);assert(!buffers);
       for(i=0;i<8;i++) assert(objects[i].refs==1);
+   }
+   {
+      /* a clone of a screen preset's template holds it */
+      slang_lent_t lent;
+      d3d11_chain_t *c;
+      src.lent=&lent;src.refs=1;
+      c=d3d11_chain_clone(&video,&src,false);
+      assert(c && c->lent==&lent && c->tpl==&src && c->refs==1 && src.refs==2);
+      d3d11_chain_free(c,true);free(c);assert(!buffers);
+      src.lent=NULL;src.refs=0;
    }
    for(mode=1;mode<=2;mode++)
    {
