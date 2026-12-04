@@ -41,6 +41,8 @@
 
 typedef char core_session_video_consoles_checked[
       VIDEO_SESSION_CONSOLES == RUNLOOP_CONSOLES ? 1 : -1];
+typedef char core_session_audio_consoles_checked[
+      AUDIO_SESSION_CONSOLES == RUNLOOP_CONSOLES ? 1 : -1];
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 #define CORE_SESSION_STARTS
@@ -60,6 +62,13 @@ static char core_session_core_name[256];
 static bool core_session_repack;
 /* By console, the main thread's calls into it under way, for the link */
 static retro_atomic_int_t core_session_inside_count[RUNLOOP_CONSOLES];
+/* The consoles whose left-out sound has been told */
+static unsigned core_session_sound_told;
+/* The iteration's buffer status, for consoles 1+ */
+static bool core_session_status_given;
+static bool core_session_status_active;
+static unsigned core_session_status_occupancy;
+static bool core_session_status_underrun;
 
 /* For the message: the core's system info is freed before it unloads */
 static void core_session_keep_name(void)
@@ -535,6 +544,27 @@ static void core_session_not_linked(unsigned k)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
+/* Told once for each console newly left out of the mix */
+static void core_session_sound_check(void)
+{
+   unsigned left = audio_state_get_ptr()->session_left_out;
+   unsigned k;
+
+   if (left == core_session_sound_told)
+      return;
+   for (k = 0; k < core_session_count; k++)
+   {
+      char msg[128];
+      if (!(left & ~core_session_sound_told & (1u << k)))
+         continue;
+      snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SESSION_SOUND), k + 1);
+      RARCH_WARN("[Session] %s\n", msg);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   }
+   core_session_sound_told = left;
+}
+
 /* Console 0 hosts, console k joins as client k once console 0 accepts
  * it. Starting does not link: a core may accept every console. */
 static void core_session_link_start(runloop_state_t *runloop_st)
@@ -691,6 +721,7 @@ bool core_session_poll(void)
          /* between the consoles' calls, never inside one */
          if (core_session_repack)
             core_session_resize(runloop_st);
+         core_session_sound_check();
          return true;
       }
       core_session_keep_name();
@@ -727,6 +758,12 @@ bool core_session_poll(void)
    }
    core_session_is_up = true;
    audio_driver_session_begin(core_session_count);
+   /* the mix has no resampler of its own */
+   for (k = 1; k < core_session_count; k++)
+      if (     runloop_st->consoles[k].av_info.timing.sample_rate
+            != video_state_get_ptr()->av_info.timing.sample_rate)
+         audio_driver_session_leave_out(k);
+   core_session_sound_check();
    core_session_link_start(runloop_st);
    return true;
 #else
@@ -795,6 +832,8 @@ void core_session_unload(void)
    core_session_closing   = false;
    core_session_is_up     = false;
    core_session_repack    = false;
+   core_session_sound_told   = 0;
+   core_session_status_given = false;
    *core_session_core_name = '\0';
 #endif
 }
@@ -1031,10 +1070,12 @@ void core_session_run(void)
 #ifdef CORE_SESSION_STARTS
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    bool timed                  = runloop_st->consoles_frame_timed;
+   bool status                 = core_session_status_given;
    unsigned k;
 
    core_session_options_sync();
    runloop_st->consoles_frame_timed = false;
+   core_session_status_given        = false;
    for (k = 0; k < core_session_count; k++)
    {
       runloop_console_t *rec = &runloop_st->consoles[k];
@@ -1045,6 +1086,9 @@ void core_session_run(void)
          if (rec->netpacket.poll)
             rec->netpacket.poll();
       }
+      if (k && status && rec->audio_buffer_status.callback)
+         rec->audio_buffer_status.callback(core_session_status_active,
+               core_session_status_occupancy, core_session_status_underrun);
       if (k && timed && rec->frame_time.callback)
          rec->frame_time.callback(runloop_st->consoles_frame_time);
       if (k)
@@ -1056,6 +1100,32 @@ void core_session_run(void)
          runloop_st->current_core.retro_run();
       core_session_leave(k);
    }
+#endif
+}
+
+bool core_session_buffer_status_wanted(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned k;
+
+   if (!core_session_is_up)
+      return false;
+   for (k = 1; k < core_session_count; k++)
+      if (runloop_st->consoles[k].audio_buffer_status.callback)
+         return true;
+#endif
+   return false;
+}
+
+void core_session_buffer_status(bool active, unsigned occupancy,
+      bool underrun_likely)
+{
+#ifdef CORE_SESSION_STARTS
+   core_session_status_given     = core_session_is_up;
+   core_session_status_active    = active;
+   core_session_status_occupancy = occupancy;
+   core_session_status_underrun  = underrun_likely;
 #endif
 }
 #endif

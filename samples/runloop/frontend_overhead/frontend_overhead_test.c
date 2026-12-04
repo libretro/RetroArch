@@ -12740,10 +12740,12 @@ static void lane_session_iteration(void)
    const unsigned *runs[3];
    const unsigned *ft_calls[3];
    const retro_usec_t *ft_last[3];
+   const unsigned *status_calls[3];
    const void *harness_frame1  = lane_session_sym(1, "harness_frame");
    uint64_t frames0            = video_state_get_ptr()->frame_count;
    unsigned had                = failures;
    unsigned r[3];
+   unsigned s[3];
    unsigned f1;
    unsigned i;
    unsigned k;
@@ -12761,12 +12763,16 @@ static void lane_session_iteration(void)
             "harness_frame_time_calls");
       ft_last[k]  = (const retro_usec_t*)lane_session_sym(k,
             "harness_frame_time_last");
-      if (!runs[k] || !ft_calls[k] || !ft_last[k] || !harness_frame1)
+      status_calls[k] = (const unsigned*)lane_session_sym(k,
+            "harness_buffer_status_calls");
+      if (     !runs[k] || !ft_calls[k] || !ft_last[k] || !status_calls[k]
+            || !harness_frame1)
       {
          CHECK(0, "session iteration: a console's harness globals not found");
          return;
       }
       r[k] = *runs[k];
+      s[k] = *status_calls[k];
    }
    f1 = *ft_calls[1];
 
@@ -12790,6 +12796,8 @@ static void lane_session_iteration(void)
          "session iteration: a console did not run once per iteration");
    CHECK(*ft_calls[1] - f1 == 10 && *ft_last[1] == *ft_last[0],
          "session iteration: console 1's frame time");
+   CHECK(   *status_calls[1] - s[1] == 10 && *status_calls[2] - s[2] == 10,
+         "session iteration: a console's buffer status was not called");
    CHECK(video_state_get_ptr()->session_frames[1].data == harness_frame1,
          "session iteration: console 1's frame not staged");
 #ifdef HARNESS_INSTANCE_LANE
@@ -12803,7 +12811,8 @@ static void lane_session_iteration(void)
    if (failures == had)
       printf("[pass] session iteration: ten iterations, each console run"
             " once in console order and one present in each, console 1's"
-            " frame staged and its frame time console 0's\n");
+            " frame staged, its frame time console 0's and consoles 1 and"
+            " 2's buffer status called in each\n");
 #endif
 }
 
@@ -13275,6 +13284,9 @@ static void lane_session_threads(void)
             thread_frame1 + i * 64, 64 * sizeof(uint16_t));
    CHECK(in_cell,
          "session threads: console 2's thread frame is not in its cell");
+   /* the run's samples, as console 0's, and its thread's 4 */
+   CHECK(audio_state_get_ptr()->session_cursor[1] == 4,
+         "session threads: console 2's thread audio is not at its cursor");
    CHECK(*thread_b1 == 1,
          "session threads: input not read from global port 1");
 #ifdef HAVE_MCP
@@ -13294,8 +13306,9 @@ static void lane_session_threads(void)
          "session threads: the rumble did not reach pad index 1 alone");
    if (failures == had)
       printf("[pass] session threads: calls from console 1's own thread"
-            " landed in console 1: its frame, in its cell, global port 1's"
-            " input, a (P2) log line and pad index 1's rumble\n");
+            " landed in console 1: its frame, in its cell, its audio at its"
+            " cursor, global port 1's input, a (P2) log line and pad"
+            " index 1's rumble\n");
 #endif
 }
 

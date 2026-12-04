@@ -109,6 +109,153 @@ static void expect(const char *what, bool ok)
    }
 }
 
+/* stubs_retroarch.c's state_manager_frame_is_reversed() */
+extern bool stub_frame_reversed;
+
+#define MIX_FRAMES 1470
+static int16_t c1000[900 * 2];
+static int16_t c32000[900 * 2];
+static int16_t mix_out[MIX_FRAMES * 2];
+static size_t  mix_frames;
+
+static bool mix_record(void *data, const struct record_audio_data *audio)
+{
+   size_t n = audio->frames;
+   (void)data;
+   if (mix_frames + n > MIX_FRAMES)
+      n = mix_frames < MIX_FRAMES ? MIX_FRAMES - mix_frames : 0;
+   memcpy(mix_out + mix_frames * 2, audio->data, n * 2 * sizeof(int16_t));
+   mix_frames += audio->frames;
+   return true;
+}
+
+static const record_driver_t mix_recorder = {
+   NULL, NULL, NULL, mix_record, NULL, "mix"
+};
+
+static int16_t sat(int v)
+{
+   return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
+/* A session of three: console 1 (slot 0) sends the source, console 2
+ * 1000s, console 3 32000s; each adds at its own cursor and the frame
+ * end submits console 1's frame count once. */
+static void test_session_mix(void)
+{
+   audio_driver_state_t *st     = &audio_driver_st;
+   recording_state_t *record_st = recording_state_get_ptr();
+   const record_driver_t *was   = record_st->driver;
+   unsigned before              = write_calls;
+   unsigned k;
+   bool ok;
+   size_t i;
+
+   printf("session mix:\n");
+   for (i = 0; i < 900 * 2; i++)
+   {
+      c1000[i]  = 1000;
+      c32000[i] = 32000;
+   }
+   record_st->driver = &mix_recorder;
+   mix_frames        = 0;
+   audio_driver_session_begin(3);
+
+   /* iteration 1: 800, 800, 900 frames */
+   audio_driver_sample_batch(source_i, 800);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 800);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(2)](c32000, 900);
+   expect("session mix: nothing reaches the device before the frame end",
+         write_calls == before);
+   audio_driver_frame_end();
+   expect("session mix: one flush of console 1's 800 frames",
+         mix_frames == 800 && write_calls > before);
+   ok = true;
+   for (i = 0; i < 800 * 2; i++)
+      if (mix_out[i] != sat(sat(source_i[i] + 1000) + 32000))
+         ok = false;
+   expect("session mix: saturated sums", ok);
+   expect("session mix: console 3's surplus carried",
+         st->session_cursor[2] == 100);
+
+   /* iteration 2: 800, 700, 700 frames */
+   mix_frames = 0;
+   audio_driver_sample_batch(source_i, 800);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 700);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(2)](c32000, 700);
+   audio_driver_frame_end();
+   ok = mix_frames == 800;
+   for (i = 0; i < 800 * 2; i++)
+   {
+      int16_t want = (i < 100 * 2)
+         ? sat(sat(32000 + source_i[i]) + 1000)
+         : (i < 700 * 2)
+         ? sat(sat(source_i[i] + 1000) + 32000)
+         : sat(source_i[i] + 32000);
+      if (mix_out[i] != want)
+         ok = false;
+   }
+   expect("session mix: surplus first, a short console silent",
+            ok && st->session_cursor[1] == 0 && st->session_cursor[2] == 0);
+
+   /* iteration 3, rewound: the mix plays backwards, every console's */
+   mix_frames          = 0;
+   stub_frame_reversed = true;
+   audio_driver_sample_batch(source_i, 800);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 800);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(2)](c1000, 800);
+   audio_driver_frame_end();
+   stub_frame_reversed = false;
+   ok = mix_frames == 800;
+   for (i = 0; i < 800; i++)
+      if (     mix_out[i * 2]     != source_i[(799 - i) * 2]     + 2000
+            || mix_out[i * 2 + 1] != source_i[(799 - i) * 2 + 1] + 2000)
+         ok = false;
+   expect("session mix: a reversed frame reverses the whole mix", ok);
+
+   audio_driver_sample_batch_float_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](
+         source_f, 800);
+   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 800);
+   ok = true;
+   for (i = 0; i < st->session_mix_frames * 2; i++)
+      if (st->session_mix[i])
+         ok = false;
+   expect("session mix: a float console is left out, its frames counted",
+            (st->session_left_out & 2u)
+         && st->session_cursor[1] == MIX_FRAMES && ok);
+
+   expect("session mix: two frames of console 1's timing",
+         st->session_mix_frames == MIX_FRAMES);
+   audio_driver_session_end();
+   expect("session mix: the end frees the mix",
+         !st->session_mix && !st->session_mix_frames && !st->session_consoles);
+
+   /* console 1 sends float: left out, its count still goes out */
+   audio_driver_session_begin(2);
+   ok = true;
+   for (k = 0; k < 2; k++)
+   {
+      before     = write_calls;
+      mix_frames = 0;
+      audio_driver_sample_batch_float_slot[CORE_INSTANCE_MAIN_SLOT](
+            source_f, 800);
+      if (k)
+         audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](
+               c1000, 800);
+      audio_driver_frame_end();
+      if (mix_frames != 800 || write_calls == before)
+         ok = false;
+      for (i = 0; i < 800 * 2; i++)
+         if (mix_out[i] != (k ? 1000 : 0))
+            ok = false;
+   }
+   expect("session mix: a float console 1 still sends its count, each"
+         " iteration, silent but for console 2",
+         ok && (st->session_left_out & 1u));
+   audio_driver_session_end();
+   record_st->driver = was;
+}
+
 int main(void)
 {
    audio_driver_state_t *st = &audio_driver_st;
@@ -185,6 +332,8 @@ int main(void)
 
    expect("recording keeps complete PCM after device output resumes",
          recorded_frames == before_recorded + expected_frames && !record_bad);
+
+   test_session_mix();
    record_st->data = NULL;
    record_st->driver = NULL;
    audio_driver_deinit();
