@@ -377,6 +377,44 @@ static unsigned video_views_grid_rows(unsigned count, double cell_w,
    return rows;
 }
 
+/* The grid of items 0..num-1 not in skip in an area of size cdims: their
+ * extent in e and the grid that shows them biggest in g; its scale, 0
+ * with no item. */
+static double video_views_grid_measure(unsigned num, unsigned skip,
+      const double *disp_w, const double *disp_h, unsigned cdims,
+      bool integer, video_views_extent_t *e, video_views_grid_t *g)
+{
+   unsigned i;
+
+   e->sum_w = 0.0;
+   e->sum_h = 0.0;
+   e->max_w = 0.0;
+   e->max_h = 0.0;
+   e->count = 0;
+   g->scale = 0.0;
+   g->rows  = 0;
+   g->cols  = 0;
+   for (i = 0; i < num; i++)
+   {
+      if (skip & (1u << i))
+         continue;
+      e->sum_w += disp_w[i];
+      e->sum_h += disp_h[i];
+      if (disp_w[i] > e->max_w)
+         e->max_w = disp_w[i];
+      if (disp_h[i] > e->max_h)
+         e->max_h = disp_h[i];
+      e->count++;
+   }
+   if (!e->count)
+      return 0.0;
+
+   g->rows = video_views_grid_rows(e->count, e->max_w, e->max_h, cdims,
+         integer, &g->scale);
+   g->cols = (e->count + g->rows - 1) / g->rows;
+   return g->scale;
+}
+
 /* Items 0..num-1 not in skip as grid g within an area of size cdims:
  * equal cells of the largest item's size, each item centred in its own,
  * a short last row centred. */
@@ -449,6 +487,93 @@ static unsigned video_views_auto_layout(const video_views_extent_t *e,
    return pick;
 }
 
+/* A merged map's consoles as the grid's items, each console's screens
+ * arranged by the layout within its item; Auto takes the arrangement
+ * the grid shows bigger, a tie to Column. */
+static void video_views_fit_units(const video_views_layout_params_t *p,
+      unsigned cdims, const double *disp_w, const double *disp_h,
+      video_views_rect_t *fit)
+{
+   unsigned s, u, a;
+   /* [0] stacks a console's screens, [1] lines them up */
+   double unit_w[2][RETRO_VIDEO_VIEWS_MAX];
+   double unit_h[2][RETRO_VIDEO_VIEWS_MAX];
+   double pos[RETRO_VIDEO_VIEWS_MAX];
+   video_views_extent_t e;
+   video_views_grid_t g;
+   video_views_rect_t item[RETRO_VIDEO_VIEWS_MAX];
+   const video_views_map_t *map = p->map;
+   unsigned units               = map->num_units;
+   unsigned skip                = (1u << units) - 1;
+
+   for (u = 0; u < units; u++)
+   {
+      unit_w[0][u] = unit_h[0][u] = 0.0;
+      unit_w[1][u] = unit_h[1][u] = 0.0;
+      pos[u]       = 0.0;
+   }
+   for (s = 0; s < map->num_screens; s++)
+   {
+      if (p->exclude_screens & (1u << s))
+         continue;
+      u     = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
+      skip &= ~(1u << u);
+      if (disp_w[s] > unit_w[0][u])
+         unit_w[0][u] = disp_w[s];
+      unit_h[0][u] += disp_h[s];
+      unit_w[1][u] += disp_w[s];
+      if (disp_h[s] > unit_h[1][u])
+         unit_h[1][u] = disp_h[s];
+   }
+
+   a = (p->screen_layout == VIDEO_SCREEN_LAYOUT_HORIZONTAL) ? 1 : 0;
+   if (p->screen_layout == VIDEO_SCREEN_LAYOUT_AUTO)
+   {
+      double col = video_views_grid_measure(units, skip, unit_w[0],
+            unit_h[0], cdims, p->scale_integer, &e, &g);
+      double row = video_views_grid_measure(units, skip, unit_w[1],
+            unit_h[1], cdims, p->scale_integer, &e, &g);
+      a = (row > col * (1.0 + 1e-6)) ? 1 : 0;
+   }
+
+   video_views_grid_measure(units, skip, unit_w[a], unit_h[a], cdims,
+         p->scale_integer, &e, &g);
+   video_views_fit_grid(units, skip, unit_w[a], unit_h[a], cdims, &e, &g,
+         item);
+
+   for (s = 0; s < map->num_screens; s++)
+   {
+      int x0, y0;
+      double sx, sy, x, y, w, h;
+      if (p->exclude_screens & (1u << s))
+         continue;
+      u  = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
+      sx = VIDEO_SCALE_W(item[u].dims) / unit_w[a][u];
+      sy = VIDEO_SCALE_H(item[u].dims) / unit_h[a][u];
+      w  = disp_w[s] * sx;
+      h  = disp_h[s] * sy;
+      x  = VIDEO_POS_X(item[u].pos);
+      y  = VIDEO_POS_Y(item[u].pos);
+      if (a)
+      {
+         x      += pos[u];
+         y      += (unit_h[a][u] - disp_h[s]) * sy / 2.0;
+         pos[u] += w;
+      }
+      else
+      {
+         x      += (unit_w[a][u] - disp_w[s]) * sx / 2.0;
+         y      += pos[u];
+         pos[u] += h;
+      }
+      x0          = video_views_round(x);
+      y0          = video_views_round(y);
+      fit[s].pos  = VIDEO_POS_PACK(x0, y0);
+      fit[s].dims = VIDEO_SCALE_PACK(video_views_round(x + w) - x0,
+            video_views_round(y + h) - y0);
+   }
+}
+
 /* Screen rectangles within an area of size cdims, in screen order. */
 static void video_views_fit(const video_views_layout_params_t *p,
       unsigned cdims, unsigned count, unsigned first,
@@ -507,6 +632,12 @@ static void video_views_fit(const video_views_layout_params_t *p,
          e.max_w = disp_w[s];
       if (disp_h[s] > e.max_h)
          e.max_h = disp_h[s];
+   }
+
+   if (map->num_units >= 2)
+   {
+      video_views_fit_units(p, cdims, disp_w, disp_h, fit);
+      return;
    }
 
    if (p->screen_layout == VIDEO_SCREEN_LAYOUT_AUTO)
