@@ -858,6 +858,8 @@ struct slang_pass
    unsigned num_sync_indices;
    unsigned sync_index;
    bool final_pass;
+   /* Counted once in the input driver's sensor readers. */
+   bool reads_sensors;
    /* The stages were offered the rewrite to read the frame in place;
     * frame_copy, they read it in a way only an image of its own
     * serves. */
@@ -3217,6 +3219,8 @@ static void slang_buffer_free(struct slang_buffer *buf)
 static void slang_pass_free(struct slang_pass *pass)
 {
    size_t i;
+   if (pass->reads_sensors)
+      input_driver_set_shader_uses_sensors(false);
    slang_pass_clear_vk(pass);
    slang_framebuffer_delete(&pass->framebuffer);
    slang_framebuffer_delete(&pass->fb_feedback);
@@ -4193,10 +4197,14 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
          &pass->reflection.semantics[SLANG_SEMANTIC_ACCELEROMETER];
       const slang_semantic_meta *r =
          &pass->reflection.semantics[SLANG_SEMANTIC_ACCELEROMETER_REST];
-      if (g->uniform || g->push_constant ||
-          a->uniform || a->push_constant ||
-          r->uniform || r->push_constant)
+      if (    !pass->reads_sensors
+          && (g->uniform || g->push_constant ||
+              a->uniform || a->push_constant ||
+              r->uniform || r->push_constant))
+      {
+         pass->reads_sensors = true;
          input_driver_set_shader_uses_sensors(true);
+      }
    }
 
    /* Filter out pass->parameters which we will never use anyways.
@@ -5817,7 +5825,6 @@ void vulkan_filter_chain_free(
       vulkan_filter_chain_t *chain)
 {
    slang_chain_free(chain);
-   input_driver_set_shader_uses_sensors(false);
 }
 
 void vulkan_filter_chain_set_shader(

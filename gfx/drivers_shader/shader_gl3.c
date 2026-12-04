@@ -1247,6 +1247,8 @@ struct gl3_pass
 {
 
    bool final_pass;
+   /* Counted once in the input driver's sensor readers. */
+   bool reads_sensors;
 
    GLuint pipeline;                    /* program->id */
    struct gl3_program *program;        /* one reference */
@@ -2119,10 +2121,14 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
          &pass->reflection.semantics[SLANG_SEMANTIC_ACCELEROMETER];
       const slang_semantic_meta *r =
          &pass->reflection.semantics[SLANG_SEMANTIC_ACCELEROMETER_REST];
-      if (g->uniform || g->push_constant ||
-          a->uniform || a->push_constant ||
-          r->uniform || r->push_constant)
+      if (    !pass->reads_sensors
+          && (g->uniform || g->push_constant ||
+              a->uniform || a->push_constant ||
+              r->uniform || r->push_constant))
+      {
+         pass->reads_sensors = true;
          input_driver_set_shader_uses_sensors(true);
+      }
    }
 
    gl3_pass_reflect_texture_parameter(pass, "OriginalSize",
@@ -2603,6 +2609,8 @@ static void gl3_pass_free(struct gl3_pass *pass)
    if (!pass)
       return;
 
+   if (pass->reads_sensors)
+      input_driver_set_shader_uses_sensors(false);
    gl3_program_unref(pass->program);
    /* the unique_ptrs these replaced were released by ~Pass itself */
    gl3_framebuffer_delete(pass->framebuffer);
@@ -5238,7 +5246,6 @@ struct video_shader *gl3_filter_chain_get_preset(
 void gl3_filter_chain_free(gl3_filter_chain_t *chain)
 {
    gl3_chain_free(chain);
-   input_driver_set_shader_uses_sensors(false);
 }
 
 void gl3_filter_chain_set_shader(

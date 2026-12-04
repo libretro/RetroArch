@@ -1039,11 +1039,11 @@ typedef struct
    float rest_accum[3];
    unsigned rest_sample_count;
    bool rest_capturing;
-   /* Set from the shader backends' pass builders (video thread under
-    * the threaded wrapper) through
+   /* How many live shader passes read sensors. Counted by the shader
+    * backends (video thread under the threaded wrapper) through
     * input_driver_set_shader_uses_sensors(), read by the poll's
-    * demand check on the main thread: atomic with release/acquire,
-    * not a plain bool. */
+    * demand check on the main thread. A count, as a shader swap
+    * builds the new chain before it frees the old one. */
    retro_atomic_int_t shader_uses_sensors;
    /* The sensor caches below, as the shader backends read them each
     * frame from the video thread (input_sensor_snap.h). */
@@ -1150,8 +1150,8 @@ bool input_driver_set_rumble_gain(
  *
  * @return true if the sensor state has been successfully set
  **/
-/* Release-stores the shader-demand latch; callable from the shader
- * backends on the video thread. */
+/* True adds a shader pass that reads sensors, false drops one;
+ * callable from the shader backends on the video thread. */
 void input_driver_set_shader_uses_sensors(bool uses);
 
 /* Seqlock read of the poll-published sensor snapshot: gyroscope,
