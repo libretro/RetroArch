@@ -2386,6 +2386,8 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_RESTART_CONTENT:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESTART_CONTENT:
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RELOAD];
+      case MENU_ENUM_LABEL_MARK_COMPLETE:
+         return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK];
       case MENU_ENUM_LABEL_RENAME_ENTRY:
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RENAME];
       case MENU_ENUM_LABEL_RESUME_CONTENT:
@@ -5219,6 +5221,17 @@ static void ozone_free_list_nodes(file_list_t *list, bool actiondata)
    }
 }
 
+static void ozone_check_completion(menu_entry_t *entry, size_t idx)
+{
+   if (entry->type == FILE_TYPE_RPL_ENTRY)
+   {
+      const struct playlist_entry *game = NULL;
+      playlist_get_index(playlist_get_cached(), idx, &game);
+      if (game && PLAYLIST_IS_COMPLETE(game))
+         entry->flags |= MENU_ENTRY_FLAG_CHECKED;
+   }
+}
+
 /* Capture the visible range of the outgoing list.
  *
  * This used to be ozone_list_deep_copy(): a second file_list_t with
@@ -5282,6 +5295,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
+      ozone_check_completion(&e->entry, e->entry_idx);
    }
 
    ozone->entries_old_size = j;
@@ -5975,7 +5989,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       char *value,
       unsigned x, unsigned y,
       uint32_t alpha_uint32,
-      menu_entry_t *entry,
+      const menu_entry_t *entry,
       math_matrix_4x4 *mymat)
 {
    bool switch_is_on                 = true;
@@ -5986,7 +6000,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    /* Check icon */
    if (entry->flags & MENU_ENTRY_FLAG_CHECKED)
    {
-      uintptr_t check_texture = ozone->theme->name
+      uintptr_t check_texture = entry->type != FILE_TYPE_RPL_ENTRY && ozone->theme->name
             ? GFX_SURFACE_HANDLE(ozone->theme->textures[OZONE_THEME_TEXTURE_CHECK])
             : 0;
       float *col = ozone->theme_dynamic.entries_checkmark;
@@ -6716,6 +6730,7 @@ border_iterate:
    for (i = 0; i < entries_end; i++)
    {
       char *rich_label             = ozone->draw_entry.rich_label;
+      int label_width;
       char *entry_value_ticker     = ozone->draw_entry.entry_value_ticker;
       char *wrapped_sublabel_str   = ozone->draw_entry.wrapped_sublabel_str;
       menu_entry_t *entry          = &ozone->draw_entry.entry;
@@ -6786,6 +6801,7 @@ border_iterate:
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
          menu_entry_get(entry, 0, (unsigned)i, selection_buf, true);
+         ozone_check_completion(entry, selection_buf->list[i].entry_idx);
          e = entry;
       }
 
@@ -6793,6 +6809,12 @@ border_iterate:
          entry_value         = e->password_value;
       else
          entry_value         = e->value;
+
+      label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
+      if (e->type == FILE_TYPE_RPL_ENTRY && (e->flags & MENU_ENTRY_FLAG_CHECKED))
+         label_width -= ozone->dimensions.entry_icon_padding * 2;
+      if (label_width < 1)
+         label_width = 1;
 
       /* Prepare text */
       if (*e->rich_label)
@@ -6803,7 +6825,7 @@ border_iterate:
       if (use_smooth_ticker)
       {
          ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker_smooth.field_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
+         ticker_smooth.field_width = label_width;
          ticker_smooth.src_str     = entry_rich_label;
          ticker_smooth.dst_str     = rich_label;
          ticker_smooth.dst_str_len = NAME_MAX_LENGTH;
@@ -6816,7 +6838,7 @@ border_iterate:
          ticker.s_len    = NAME_MAX_LENGTH;
          ticker.str      = entry_rich_label;
          ticker.selected = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker.len      = (entry_width - ozone->dimensions.entry_icon_padding * 6) / ozone->fonts.entries_label.glyph_width;
+         ticker.len      = label_width / ozone->fonts.entries_label.glyph_width;
 
          gfx_animation_ticker(&ticker);
       }
@@ -7178,7 +7200,7 @@ border_iterate:
                   + ozone->fonts.entries_label.line_centre_offset
                   + scroll_y),
             alpha_uint32,
-            entry,
+            e,
             mymat);
 
       y += OZONE_NODE_HEIGHT(node);

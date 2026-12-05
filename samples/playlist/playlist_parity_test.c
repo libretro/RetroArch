@@ -322,6 +322,37 @@ static void lane_json_full(void)
       fprintf(stderr, "[pass] json full-schema lane\n");
 }
 
+static void lane_completion(void)
+{
+   char path[512];
+   playlist_config_t config;
+   unsigned pass;
+
+   snprintf(path, sizeof(path), "%s/completion.lpl", fixture_dir);
+   CHECK(write_whole(path, json_full), "completion fixture write");
+   config_defaults(&config, path);
+
+   /* Reopen after each toggle to check both directions on disk. */
+   for (pass = 0; pass < 3; pass++)
+   {
+      const struct playlist_entry *first = NULL;
+      const struct playlist_entry *second = NULL;
+      playlist_t *pl = playlist_init(&config);
+      CHECK(pl != NULL, "completion: open %u", pass);
+      if (!pl)
+         return;
+      playlist_get_index(pl, 0, &first);
+      playlist_get_index(pl, 1, &second);
+      CHECK(first && !PLAYLIST_IS_COMPLETE(first), "unrelated entry changed");
+      CHECK(second && PLAYLIST_IS_COMPLETE(second) == (pass == 1),
+            "completion mismatch on open %u", pass);
+      CHECK(!playlist_toggle_complete(pl, playlist_size(pl)), "invalid index");
+      if (pass < 2)
+         CHECK(playlist_toggle_complete(pl, 1), "completion toggle %u", pass);
+      playlist_free(pl);
+   }
+}
+
 static void lane_json_truncated(void)
 {
    unsigned had = failures;
@@ -2070,6 +2101,7 @@ int main(int argc, char *argv[])
    }
 
    lane_json_full();
+   lane_completion();
    lane_json_truncated();
    lane_old_format();
    lane_compressed();

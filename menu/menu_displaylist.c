@@ -5573,6 +5573,15 @@ static int menu_displaylist_parse_horizontal_content_actions(
       {
          bool remove_entry_enabled = false;
 
+         if (entry && !playlist_get_config(playlist)->old_format)
+            menu_entries_append(list,
+                  msg_hash_to_str(PLAYLIST_IS_COMPLETE(entry)
+                     ? MENU_ENUM_LABEL_VALUE_MARK_INCOMPLETE
+                     : MENU_ENUM_LABEL_VALUE_MARK_COMPLETE),
+                  MENU_ENUM_LABEL_MARK_COMPLETE_STR,
+                  MENU_ENUM_LABEL_MARK_COMPLETE,
+                  FILE_TYPE_PLAYLIST_ENTRY, 0, idx, NULL);
+
          if (settings->bools.playlist_entry_rename)
             menu_entries_append(list,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RENAME_ENTRY),
