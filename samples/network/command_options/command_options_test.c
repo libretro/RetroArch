@@ -7,6 +7,7 @@
 #include "../../../configuration.h"
 #include "../../../command.h"
 #include "../../../core_info.h"
+#include "../../../core_session.h"
 #include "../../../driver.h"
 #include "../../../runloop.h"
 #include "../../../paths.h"
@@ -115,6 +116,8 @@ void audio_driver_fastforward_end(void)
 { CHECK(nonblock_updates == 1); ff_ends++; }
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
 { (void)data; CHECK(state == RARCH_NETPLAY_CTL_ALLOW_TIMESKIP); return allow_timeskip; }
+unsigned core_session_pending(void) { return 0; }
+bool core_session_linked(void) { return false; }
 
 bool command_event(enum event_command event, void *data)
 {

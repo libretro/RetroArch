@@ -178,6 +178,10 @@ size_t content_get_subsystem_friendly_name(const char* subsystem_name, char *s, 
  * specific content file types */
 bool content_file_override_set(const struct retro_system_content_info_override *overrides);
 
+struct content_file_list;
+/* A session console's list, its temporary files removed. */
+void content_console_list_free(struct content_file_list *list);
+
 RETRO_END_DECLS
 
 #endif

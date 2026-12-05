@@ -445,6 +445,27 @@ static size_t audio_driver_sample_batch_multi_float_shadow(
 static size_t audio_driver_sample_batch_float_shadow(const float *data,
       size_t frames);
 #endif
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_CONSOLE_DECL(k) \
+static void audio_driver_sample_console##k(int16_t left, int16_t right);
+#define AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_console##k(const int16_t *data, \
+      size_t frames);
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_multi_int16_console##k( \
+      const int16_t *data, size_t frames, unsigned channels, unsigned layout);
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_multi_float_console##k( \
+      const float *data, size_t frames, unsigned channels, unsigned layout);
+#define AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE_DECL(k) \
+static size_t audio_driver_sample_batch_float_console##k(const float *data, \
+      size_t frames);
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE_DECL)
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE_DECL)
+#endif
 
 const retro_audio_sample_t audio_driver_sample_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(audio_driver_sample, audio_driver_sample_shadow);
@@ -9861,109 +9882,21 @@ static void audio_driver_sample_accum_flush(audio_driver_state_t *audio_st)
    audio_st->data_ptr = 0;
 }
 
-static void audio_driver_sample_inst(unsigned slot,
-      int16_t left, int16_t right)
-{
-   audio_driver_state_t *audio_st  = &audio_driver_st;
-   CORE_INSTANCE_PROBE("audio_sample", NULL, slot);
-   if (!audio_st->sample_accum)
-      return;
-   if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
-      return;
-#ifdef HAVE_THREADS
-   if (     !audio_st->data_ptr
-         && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_PIPELINE_THREADED))
-      audio_driver_sample_lend(audio_st);
-#endif
-   audio_st->sample_out[audio_st->data_ptr++] = left;
-   audio_st->sample_out[audio_st->data_ptr++] = right;
-
-   /* Overflow guard only: the frame's audio is normally flushed as one
-    * unit by audio_driver_frame_end() once retro_run() returns. */
-   if (audio_st->data_ptr < audio_st->sample_out_cap)
-      return;
-
-   audio_driver_sample_accum_flush(audio_st);
-}
-
-void audio_driver_sample(int16_t left, int16_t right)
-{
-   audio_driver_sample_inst(CORE_INSTANCE_MAIN_SLOT, left, right);
-}
-
-#ifdef CORE_INSTANCE_HAVE_SHADOW
-static void audio_driver_sample_shadow(int16_t left, int16_t right)
-{
-   audio_driver_sample_inst(CORE_INSTANCE_SHADOW_SLOT, left, right);
-}
-#endif
-
-void audio_driver_frame_end(void)
-{
-   audio_driver_state_t *audio_st  = &audio_driver_st;
-
-   audio_driver_publish_runloop();
-#ifdef HAVE_AUDIOMIXER
-   audio_driver_mixer_reap();
-#endif
-#ifdef HAVE_DSP_FILTER
-   audio_driver_dsp_reap(audio_st);
-#endif
-
-   /* A core audio callback fills the accumulator on the audio thread and
-    * audio_driver_callback() flushes it there; touching it here would
-    * race that thread. The frame boundary itself is still this thread's
-    * to measure - it is the only cadence fast-forward changes for a
-    * callback core. */
-   if (audio_st->callback.callback)
-   {
-      audio_driver_ff_callback_frame_end(audio_st);
-      return;
-   }
-
-   /* A suspended frame (run-ahead, preemptive frames) produced nothing
-    * and flushes nothing, so arming here would leave the flag to be
-    * consumed by a mid-frame guard flush of the next audible frame and
-    * that frame's own flush would then recompute a second time. */
-   {
-      int aflags = AUDIO_FLAGS_GET(audio_st);
-      if (aflags & AUDIO_FLAG_SUSPENDED)
-         return;
-
-      /* The threaded pipeline samples its fill on the producer's first
-       * publish after the frame end instead; see pipe_first_publish. */
-      if (     (aflags & AUDIO_FLAG_CONTROL)
-            && !(aflags & AUDIO_FLAG_PIPELINE_THREADED))
-         audio_st->drc_pending = true;
-   }
-
-   if (audio_st->data_ptr)
-      audio_driver_sample_accum_flush(audio_st);
-
-#ifdef HAVE_THREADS
-   /* Armed for the next frame, so after this one's flush. */
-   retro_atomic_store_release_int(&audio_st->pipe_first_publish, 1);
-#endif
-   audio_driver_ff_frame_end(audio_st);
-   audio_driver_pipeline_signal(audio_st);
-}
-
-static size_t audio_driver_sample_batch_inst(unsigned slot,
-      const int16_t *data, size_t frames)
+/* The int16 batch's recording and submit, in its chunks. The caller has
+ * checked for a suspended frame and an empty batch. Returns the frames
+ * it took, counted: the batch callback tail-calls it, and clang keeps a
+ * returned argument live across the call instead. */
+static size_t audio_driver_batch_submit(audio_driver_state_t *audio_st,
+      int aflags, const int16_t *data, size_t frames)
 {
    uint32_t runloop_flags;
    bool recording_push_audio      = false;
    bool flush_audio               = false;
    size_t frames_remaining        = frames;
+   size_t frames_done             = 0;
    recording_state_t *record_st   = recording_state_get_ptr();
-   audio_driver_state_t *audio_st = &audio_driver_st;
-   int aflags                     = AUDIO_FLAGS_GET(audio_st);
    float slowmotion_ratio;
 
-   CORE_INSTANCE_PROBE("audio_batch", NULL, slot);
-
-   if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
-      return frames;
    audio_driver_inline_settle(audio_st);
 
    runloop_flags                  = (uint32_t)retro_atomic_load_acquire_int(
@@ -10019,10 +9952,299 @@ static size_t audio_driver_sample_batch_inst(unsigned slot,
                true);
 
       frames_remaining -= frames_to_write;
+      frames_done      += frames_to_write;
       data             += frames_to_write << 1;
    } while (frames_remaining > 0);
 
+   return frames_done;
+}
+
+/* The mix holds two of console 0's frames: room for a console a frame
+ * ahead of it. */
+void audio_driver_session_begin(unsigned consoles)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+   const struct retro_system_timing *timing =
+         &video_state_get_ptr()->av_info.timing;
+   size_t frames                  = 0;
+
+   if (timing->fps > 0.0 && timing->sample_rate > 0.0)
+      frames = 2 * (size_t)ceil(timing->sample_rate / timing->fps);
+   audio_st->session_mix          = frames
+         ? (int16_t*)calloc(frames * 2, sizeof(int16_t)) : NULL;
+   audio_st->session_mix_frames   = audio_st->session_mix ? frames : 0;
+   memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
+   audio_st->session_left_out     = 0;
+   audio_st->session_consoles     = consoles;
+}
+
+void audio_driver_session_end(void)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+
+   audio_st->session_consoles     = 0;
+   free(audio_st->session_mix);
+   audio_st->session_mix          = NULL;
+   audio_st->session_mix_frames   = 0;
+   memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
+   audio_st->session_left_out     = 0;
+}
+
+void audio_driver_session_leave_out(unsigned console)
+{
+   if (console < AUDIO_SESSION_CONSOLES)
+      audio_driver_st.session_left_out |= 1u << console;
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Every slot's samples while a session runs */
+#define AUDIO_DRIVER_SESSION(audio_st) ((audio_st)->session_consoles >= 2)
+
+/* A left-out console's frames are not heard but still counted, so
+ * console 0's count goes out, as silence where nothing else adds. */
+static size_t audio_driver_session_skip(audio_driver_state_t *audio_st,
+      unsigned console, size_t frames)
+{
+   size_t room = audio_st->session_mix_frames
+         - audio_st->session_cursor[console];
+
+   audio_driver_session_leave_out(console);
+   audio_st->session_cursor[console] += frames < room ? frames : room;
    return frames;
+}
+
+/* Summed into the mix at the console's cursor, saturating as the synth
+ * sum does; frames past the mix are dropped. Out of line, so a normal
+ * launch's sample callbacks keep their size. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static size_t audio_driver_session_add(audio_driver_state_t *audio_st,
+      unsigned console, const int16_t *data, size_t frames)
+{
+   size_t cursor = audio_st->session_cursor[console];
+   size_t n      = audio_st->session_mix_frames - cursor;
+   int16_t *mix;
+   size_t i;
+
+   if (audio_st->session_left_out & (1u << console))
+      return audio_driver_session_skip(audio_st, console, frames);
+   if (n > frames)
+      n = frames;
+   if (!n)
+      return frames;
+   mix = audio_st->session_mix + cursor * 2;
+   for (i = 0; i < n * 2; i++)
+   {
+      int32_t v = (int32_t)mix[i] + data[i];
+      if      (v >  32767) v =  32767;
+      else if (v < -32768) v = -32768;
+      mix[i] = (int16_t)v;
+   }
+   audio_st->session_cursor[console] = cursor + n;
+   return frames;
+}
+
+/* Out of line: the pair's buffer would put a stack guard on every
+ * sample of a normal launch. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void audio_driver_session_sample(audio_driver_state_t *audio_st,
+      unsigned console, int16_t left, int16_t right)
+{
+   int16_t samples[2];
+   samples[0] = left;
+   samples[1] = right;
+   audio_driver_session_add(audio_st, console, samples, 1);
+}
+
+#ifdef HAVE_REWIND
+static void audio_driver_session_reverse(int16_t *mix, size_t frames)
+{
+   int16_t *lo = mix;
+   int16_t *hi = mix + (frames - 1) * 2;
+   while (lo < hi)
+   {
+      int16_t l = lo[0];
+      int16_t r = lo[1];
+      lo[0]     = hi[0];
+      lo[1]     = hi[1];
+      hi[0]     = l;
+      hi[1]     = r;
+      lo       += 2;
+      hi       -= 2;
+   }
+}
+#endif
+
+/* Console 0's frame count, through the batch's submit; a console
+ * ahead of it keeps its surplus for the next iteration. A rewound frame
+ * plays backwards, every console's sound at once. Out of line, so a
+ * normal launch's frame end keeps its size. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void audio_driver_session_flush(audio_driver_state_t *audio_st)
+{
+   size_t n    = audio_st->session_cursor[0];
+   size_t used = n;
+   unsigned k;
+
+   for (k = 1; k < audio_st->session_consoles; k++)
+      if (audio_st->session_cursor[k] > used)
+         used = audio_st->session_cursor[k];
+   if (!used)
+      return;
+   if (n)
+   {
+#ifdef HAVE_REWIND
+      if (state_manager_frame_is_reversed())
+         audio_driver_session_reverse(audio_st->session_mix, n);
+#endif
+      audio_driver_batch_submit(audio_st, AUDIO_FLAGS_GET(audio_st),
+            audio_st->session_mix, n);
+   }
+   memmove(audio_st->session_mix, audio_st->session_mix + n * 2,
+         (used - n) * 2 * sizeof(int16_t));
+   memset(audio_st->session_mix + (used - n) * 2, 0,
+         n * 2 * sizeof(int16_t));
+   for (k = 0; k < audio_st->session_consoles; k++)
+      audio_st->session_cursor[k] = audio_st->session_cursor[k] > n
+            ? audio_st->session_cursor[k] - n : 0;
+}
+#endif
+
+static void audio_driver_sample_inst(unsigned slot,
+      int16_t left, int16_t right)
+{
+   audio_driver_state_t *audio_st  = &audio_driver_st;
+   CORE_INSTANCE_PROBE("audio_sample", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (AUDIO_DRIVER_SESSION(audio_st))
+   {
+      audio_driver_session_sample(audio_st,
+            CORE_INSTANCE_SLOT_CONSOLE(slot), left, right);
+      return;
+   }
+#endif
+   if (!audio_st->sample_accum)
+      return;
+   if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_SUSPENDED)
+      return;
+#ifdef HAVE_THREADS
+   if (     !audio_st->data_ptr
+         && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_PIPELINE_THREADED))
+      audio_driver_sample_lend(audio_st);
+#endif
+   audio_st->sample_out[audio_st->data_ptr++] = left;
+   audio_st->sample_out[audio_st->data_ptr++] = right;
+
+   /* Overflow guard only: the frame's audio is normally flushed as one
+    * unit by audio_driver_frame_end() once retro_run() returns. */
+   if (audio_st->data_ptr < audio_st->sample_out_cap)
+      return;
+
+   audio_driver_sample_accum_flush(audio_st);
+}
+
+void audio_driver_sample(int16_t left, int16_t right)
+{
+   audio_driver_sample_inst(CORE_INSTANCE_MAIN_SLOT, left, right);
+}
+
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+static void audio_driver_sample_shadow(int16_t left, int16_t right)
+{
+   audio_driver_sample_inst(CORE_INSTANCE_SHADOW_SLOT, left, right);
+}
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_CONSOLE(k) \
+static void audio_driver_sample_console##k(int16_t left, int16_t right) \
+{ \
+   audio_driver_sample_inst(CORE_INSTANCE_CONSOLE_SLOT(k), left, right); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_CONSOLE)
+#endif
+
+void audio_driver_frame_end(void)
+{
+   audio_driver_state_t *audio_st  = &audio_driver_st;
+
+   audio_driver_publish_runloop();
+#ifdef HAVE_AUDIOMIXER
+   audio_driver_mixer_reap();
+#endif
+#ifdef HAVE_DSP_FILTER
+   audio_driver_dsp_reap(audio_st);
+#endif
+
+   /* A core audio callback fills the accumulator on the audio thread and
+    * audio_driver_callback() flushes it there; touching it here would
+    * race that thread. The frame boundary itself is still this thread's
+    * to measure - it is the only cadence fast-forward changes for a
+    * callback core. */
+   if (audio_st->callback.callback)
+   {
+      audio_driver_ff_callback_frame_end(audio_st);
+      return;
+   }
+
+   /* A suspended frame (run-ahead, preemptive frames) produced nothing
+    * and flushes nothing, so arming here would leave the flag to be
+    * consumed by a mid-frame guard flush of the next audible frame and
+    * that frame's own flush would then recompute a second time. */
+   {
+      int aflags = AUDIO_FLAGS_GET(audio_st);
+      if (aflags & AUDIO_FLAG_SUSPENDED)
+         return;
+
+      /* The threaded pipeline samples its fill on the producer's first
+       * publish after the frame end instead; see pipe_first_publish. */
+      if (     (aflags & AUDIO_FLAG_CONTROL)
+            && !(aflags & AUDIO_FLAG_PIPELINE_THREADED))
+         audio_st->drc_pending = true;
+   }
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (AUDIO_DRIVER_SESSION(audio_st))
+      audio_driver_session_flush(audio_st);
+#endif
+   if (audio_st->data_ptr)
+      audio_driver_sample_accum_flush(audio_st);
+
+#ifdef HAVE_THREADS
+   /* Armed for the next frame, so after this one's flush. */
+   retro_atomic_store_release_int(&audio_st->pipe_first_publish, 1);
+#endif
+   audio_driver_ff_frame_end(audio_st);
+   audio_driver_pipeline_signal(audio_st);
+}
+
+static size_t audio_driver_sample_batch_inst(unsigned slot,
+      const int16_t *data, size_t frames)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+   int aflags                     = AUDIO_FLAGS_GET(audio_st);
+
+   CORE_INSTANCE_PROBE("audio_batch", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (AUDIO_DRIVER_SESSION(audio_st))
+      return audio_driver_session_add(audio_st,
+            CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
+#endif
+
+   if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
+      return frames;
+   return audio_driver_batch_submit(audio_st, aflags, data, frames);
 }
 
 size_t audio_driver_sample_batch(const int16_t *data, size_t frames)
@@ -10037,6 +10259,17 @@ static size_t audio_driver_sample_batch_shadow(const int16_t *data,
    return audio_driver_sample_batch_inst(CORE_INSTANCE_SHADOW_SLOT, data,
          frames);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE(k) \
+static size_t audio_driver_sample_batch_console##k(const int16_t *data, \
+      size_t frames) \
+{ \
+   return audio_driver_sample_batch_inst(CORE_INSTANCE_CONSOLE_SLOT(k), \
+         data, frames); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_CONSOLE)
 #endif
 
 static size_t audio_driver_sample_batch_float_inst(unsigned slot,
@@ -10368,6 +10601,11 @@ static size_t audio_driver_sample_batch_multi_int16_inst(
    CORE_INSTANCE_PROBE("audio_multi_int16", NULL, slot);
    if (!data || !audio_driver_multi_layout_ok(channels, layout))
       return 0;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (AUDIO_DRIVER_SESSION(audio_st))
+      return audio_driver_session_skip(audio_st,
+            CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
+#endif
    audio_st->core_layout = layout;
 #ifdef HAVE_REWIND
    if (state_manager_frame_is_reversed())
@@ -10449,6 +10687,11 @@ static size_t audio_driver_sample_batch_multi_float_inst(
    CORE_INSTANCE_PROBE("audio_multi_float", NULL, slot);
    if (!data || !audio_driver_multi_layout_ok(channels, layout))
       return 0;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (AUDIO_DRIVER_SESSION(audio_st))
+      return audio_driver_session_skip(audio_st,
+            CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
+#endif
    audio_st->core_layout = layout;
 #ifdef HAVE_REWIND
    if (state_manager_frame_is_reversed())
@@ -10533,6 +10776,17 @@ static size_t audio_driver_sample_batch_multi_int16_shadow(
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE(k) \
+static size_t audio_driver_sample_batch_multi_int16_console##k( \
+      const int16_t *data, size_t frames, unsigned channels, unsigned layout) \
+{ \
+   return audio_driver_sample_batch_multi_int16_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k), data, frames, channels, layout); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_INT16_CONSOLE)
+#endif
+
 static size_t audio_driver_sample_batch_multi_float(const float *data, size_t frames,
       unsigned channels, unsigned layout)
 {
@@ -10547,6 +10801,17 @@ static size_t audio_driver_sample_batch_multi_float_shadow(
    return audio_driver_sample_batch_multi_float_inst(
          CORE_INSTANCE_SHADOW_SLOT, data, frames, channels, layout);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE(k) \
+static size_t audio_driver_sample_batch_multi_float_console##k( \
+      const float *data, size_t frames, unsigned channels, unsigned layout) \
+{ \
+   return audio_driver_sample_batch_multi_float_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k), data, frames, channels, layout); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_MULTI_FLOAT_CONSOLE)
 #endif
 
 /* Float counterpart of audio_driver_sample_batch(). Used only when the
@@ -10570,6 +10835,11 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
    float slowmotion_ratio         = 1.0f;
 
    CORE_INSTANCE_PROBE("audio_float", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (AUDIO_DRIVER_SESSION(audio_st))
+      return audio_driver_session_skip(audio_st,
+            CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
+#endif
 
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
       return frames;
@@ -10690,6 +10960,17 @@ static size_t audio_driver_sample_batch_float_shadow(const float *data,
    return audio_driver_sample_batch_float_inst(CORE_INSTANCE_SHADOW_SLOT,
          data, frames);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE(k) \
+static size_t audio_driver_sample_batch_float_console##k(const float *data, \
+      size_t frames) \
+{ \
+   return audio_driver_sample_batch_float_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k), data, frames); \
+}
+CORE_INSTANCE_FOR_CONSOLES(AUDIO_DRIVER_SAMPLE_BATCH_FLOAT_CONSOLE)
 #endif
 
 #ifdef HAVE_REWIND

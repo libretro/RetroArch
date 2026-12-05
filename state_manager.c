@@ -35,6 +35,7 @@
 #include "retroarch.h"
 #include "verbosity.h"
 #include "content.h"
+#include "core_session.h"
 #include "audio/audio_driver.h"
 
 #ifdef HAVE_NETWORKING
@@ -1328,17 +1329,20 @@ bool state_manager_check_rewind(
    /* Update core audio callbacks */
    if (current_core)
    {
+      bool reversed = (rewind_st->flags
+            & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED) ? true : false;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      /* every console's sound goes to the mix, which plays backwards */
+      if (core_session_up())
+         reversed = false;
+#endif
       if (current_core->retro_set_audio_sample)
-         current_core->retro_set_audio_sample(
-               (rewind_st->flags
-                & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED)
+         current_core->retro_set_audio_sample(reversed
                ? audio_driver_sample_rewind
                : audio_driver_sample);
 
       if (current_core->retro_set_audio_sample_batch)
-         current_core->retro_set_audio_sample_batch(
-               (  rewind_st->flags
-                & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED)
+         current_core->retro_set_audio_sample_batch(reversed
                ? audio_driver_sample_batch_rewind
                : audio_driver_sample_batch);
    }

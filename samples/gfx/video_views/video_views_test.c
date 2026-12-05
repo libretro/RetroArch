@@ -920,6 +920,274 @@ static void test_map_point(void)
    CHECK(!video_views_map_point(&l, &map, VIDEO_SCALE_PACK(800, 480), 400, 240, true, &pos));
 }
 
+/* A pixel position as a frame-normalised pointer reads it. */
+static int16_t norm_px(unsigned px, unsigned size)
+{
+   return (int16_t)((int)((px * 65534L) / size) - 32767);
+}
+
+static void test_session_cells(void)
+{
+   unsigned f;
+   unsigned o[4];
+
+   /* Two GBAs side by side. */
+   video_views_session_cells(2, VIDEO_SCALE_PACK(240, 160), &f, o);
+   CHECK(f == VIDEO_SCALE_PACK(482, 160) && o[0] == 0
+         && o[1] == VIDEO_POS_PACK(242, 0));
+   /* Three GBAs two by two. */
+   video_views_session_cells(3, VIDEO_SCALE_PACK(240, 160), &f, o);
+   CHECK(f == VIDEO_SCALE_PACK(482, 322) && o[2] == VIDEO_POS_PACK(0, 162));
+   /* Four GBAs two by two. */
+   video_views_session_cells(4, VIDEO_SCALE_PACK(240, 160), &f, o);
+   CHECK(o[3] == VIDEO_POS_PACK(242, 162));
+   /* Two DSes side by side. */
+   video_views_session_cells(2, VIDEO_SCALE_PACK(256, 384), &f, o);
+   CHECK(f == VIDEO_SCALE_PACK(514, 384) && o[1] == VIDEO_POS_PACK(258, 0));
+   /* frontend_overhead's harness core. */
+   video_views_session_cells(3, VIDEO_SCALE_PACK(320, 240), &f, o);
+   CHECK(f == VIDEO_SCALE_PACK(642, 482) && o[1] == VIDEO_POS_PACK(322, 0)
+         && o[2] == VIDEO_POS_PACK(0, 242));
+}
+
+static void test_session_merge(void)
+{
+   video_views_map_t maps[4];
+   video_views_map_t out;
+   float aspects[4];
+   unsigned dims[4];
+   unsigned o[4];
+   unsigned f;
+   unsigned i;
+
+   /* Two GBAs without maps: each shows its whole frame. */
+   memset(maps, 0, sizeof(maps));
+   dims[0] = dims[1] = VIDEO_SCALE_PACK(240, 160);
+   video_views_session_cells(2, dims[0], &f, o);
+   CHECK(video_views_merge(&out, maps, dims, NULL, o, 2));
+   CHECK(out.num_views == 2 && out.num_screens == 2 && out.num_units == 2);
+   CHECK(view_is(&out.views[0], 0, 0, 240, 160, 0) && out.unit[0] == 0);
+   CHECK(view_is(&out.views[1], 242, 0, 240, 160, 1) && out.unit[1] == 1);
+   CHECK(out.views[0].aspect_ratio == 0.0f
+         && out.views[1].aspect_ratio == 0.0f);
+
+   /* Two 4:3 consoles at 256x224 keep the core's aspect, not 8:7; one
+    * without an aspect, or past validate's range, keeps the view's. */
+   aspects[0] = aspects[1] = 4.0f / 3.0f;
+   aspects[2] = 0.0f;
+   aspects[3] = 1000.0f;
+   dims[0] = dims[1] = dims[2] = dims[3] = VIDEO_SCALE_PACK(256, 224);
+   video_views_session_cells(4, dims[0], &f, o);
+   CHECK(video_views_merge(&out, maps, dims, aspects, o, 4));
+   CHECK(view_is(&out.views[1], 258, 0, 256, 224, 1));
+   CHECK(   out.views[0].aspect_ratio > 1.333f
+         && out.views[0].aspect_ratio < 1.334f
+         && out.views[1].aspect_ratio == out.views[0].aspect_ratio);
+   CHECK(   out.views[2].aspect_ratio == 0.0f
+         && out.views[3].aspect_ratio == 0.0f);
+
+   /* Two DSes, screens console-major. */
+   for (i = 0; i < 4; i++)
+   {
+      map_ds(&maps[i]);
+      dims[i] = VIDEO_SCALE_PACK(256, 384);
+   }
+   video_views_session_cells(2, dims[0], &f, o);
+   CHECK(video_views_merge(&out, maps, dims, NULL, o, 2));
+   CHECK(out.num_views == 4 && out.num_screens == 4 && out.num_units == 2);
+   CHECK(view_is(&out.views[0],   0,   0, 256, 192, 0) && out.unit[0] == 0);
+   CHECK(view_is(&out.views[1],   0, 192, 256, 192, 1) && out.unit[1] == 0);
+   CHECK(view_is(&out.views[2], 258,   0, 256, 192, 2) && out.unit[2] == 1);
+   CHECK(view_is(&out.views[3], 258, 192, 256, 192, 3) && out.unit[3] == 1);
+
+   /* Four DSes: eight views, the limit. */
+   video_views_session_cells(4, dims[0], &f, o);
+   CHECK(video_views_merge(&out, maps, dims, NULL, o, 4));
+   CHECK(out.num_views == 8 && out.num_screens == 8 && out.num_units == 4);
+   CHECK(view_is(&out.views[7], 774, 192, 256, 192, 7) && out.unit[7] == 3);
+
+   /* Three rows of three screens: a ninth screen. */
+   for (i = 0; i < 3; i++)
+   {
+      map_row(&maps[i], 3, 240, 160);
+      dims[i] = VIDEO_SCALE_PACK(720, 160);
+   }
+   video_views_session_cells(3, dims[0], &f, o);
+   CHECK(!video_views_merge(&out, maps, dims, NULL, o, 3));
+   CHECK(out.num_views == 0 && out.num_screens == 0 && out.num_units == 0);
+}
+
+static void test_session_point(void)
+{
+   video_views_map_t maps[2];
+   video_views_map_t map;
+   unsigned dims[2];
+   unsigned o[2];
+   unsigned f;
+   int16_t x, y;
+
+   memset(maps, 0, sizeof(maps));
+   dims[0] = dims[1] = VIDEO_SCALE_PACK(240, 160);
+   video_views_session_cells(2, dims[0], &f, o);
+   video_views_merge(&map, maps, dims, NULL, o, 2);
+   CHECK(f == VIDEO_SCALE_PACK(482, 160));
+
+   /* The middle of console 2's screen is the middle of its frame. */
+   x = norm_px(362, 482);
+   y = norm_px(80, 160);
+   CHECK(video_views_unit_point(&map, 1, o[1], dims[1], f, &x, &y));
+   CHECK(x >= -1 && x <= 1 && y >= -1 && y <= 1);
+   x = norm_px(362, 482);
+   y = norm_px(80, 160);
+   CHECK(!video_views_unit_point(&map, 0, o[0], dims[0], f, &x, &y));
+   CHECK(x == norm_px(362, 482) && y == norm_px(80, 160));
+
+   /* The gap between the cells is neither console's. */
+   x = norm_px(241, 482);
+   CHECK(!video_views_unit_point(&map, 0, o[0], dims[0], f, &x, &y));
+   CHECK(!video_views_unit_point(&map, 1, o[1], dims[1], f, &x, &y));
+
+   x = norm_px(120, 482);
+   CHECK(video_views_unit_point(&map, 0, o[0], dims[0], f, &x, &y));
+   CHECK(x >= -1 && x <= 1);
+}
+
+/* A session's consoles are the grid's units; the layout arranges each
+ * console's screens in its own. */
+static void test_layout_session(void)
+{
+   video_views_map_t maps[4];
+   video_views_map_t map;
+   video_views_layout_params_t p;
+   video_views_layout_t l;
+   unsigned dims[4];
+   unsigned o[4];
+   unsigned f;
+   unsigned i;
+
+   /* GBAs without maps, under Column: still a grid. */
+   memset(maps, 0, sizeof(maps));
+   for (i = 0; i < 4; i++)
+      dims[i] = VIDEO_SCALE_PACK(240, 160);
+   video_views_session_cells(2, dims[0], &f, o);
+   CHECK(video_views_merge(&map, maps, dims, NULL, o, 2));
+   params_init(&p, &map, 1920, 1080);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 220, 960, 640));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960, 220, 960, 640));
+
+   video_views_session_cells(3, dims[0], &f, o);
+   CHECK(video_views_merge(&map, maps, dims, NULL, o, 3));
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 150,   0, 810, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,   0, 810, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 555, 540, 810, 540));
+
+   /* A console whose screens are all excluded leaves the grid. */
+   p.exclude_screens = 1u << 1;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 220, 960, 640));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 960, 220, 960, 640));
+   p.exclude_screens = 0;
+
+   video_views_session_cells(4, dims[0], &f, o);
+   CHECK(video_views_merge(&map, maps, dims, NULL, o, 4));
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 150,   0, 810, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,   0, 810, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 150, 540, 810, 540));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 960, 540, 810, 540));
+
+   /* Two DSes, Column: each console's screens stacked in its cell. */
+   for (i = 0; i < 2; i++)
+   {
+      map_ds(&maps[i]);
+      dims[i] = VIDEO_SCALE_PACK(256, 384);
+   }
+   video_views_session_cells(2, dims[0], &f, o);
+   CHECK(video_views_merge(&map, maps, dims, NULL, o, 2));
+   params_init(&p, &map, 1920, 1080);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240,   0, 720, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 240, 540, 720, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 960,   0, 720, 540));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 960, 540, 720, 540));
+
+   /* Its bottom screen excluded, the first console's top screen is
+    * centred in a cell the second console's height. */
+   p.exclude_screens = 1u << 1;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240, 270, 720, 540));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 960,   0, 720, 540));
+   CHECK(l.placements[2].view == 3 && rect_is(&l.placements[2].dst, 960, 540, 720, 540));
+   p.exclude_screens = 0;
+
+   /* Integer scaling: each screen at twice its size. */
+   p.scale_integer = true;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 448, 156, 512, 384));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 448, 540, 512, 384));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 960, 156, 512, 384));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 960, 540, 512, 384));
+   p.scale_integer = false;
+
+   /* Row: each console's screens in a line, the consoles one above the
+    * other. */
+   p.screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240,   0, 720, 540));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 960,   0, 720, 540));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 240, 540, 720, 540));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 960, 540, 720, 540));
+
+   /* Auto: Column and Row fit the same size, so Column. */
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_VERTICAL));
+   CHECK(l.num_placements == 4);
+
+   /* The same four screens without units: one column. */
+   map.num_units = 0;
+   params_init(&p, &map, 1920, 1080);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 780,   0, 360, 270));
+   CHECK(l.placements[1].view == 1 && rect_is(&l.placements[1].dst, 780, 270, 360, 270));
+   CHECK(l.placements[2].view == 2 && rect_is(&l.placements[2].dst, 780, 540, 360, 270));
+   CHECK(l.placements[3].view == 3 && rect_is(&l.placements[3].dst, 780, 810, 360, 270));
+
+   /* Two 3DSes, Column: the narrower bottom screen centred under the
+    * top. */
+   for (i = 0; i < 2; i++)
+   {
+      map_3ds(&maps[i]);
+      dims[i] = VIDEO_SCALE_PACK(800, 480);
+   }
+   video_views_session_cells(2, dims[0], &f, o);
+   CHECK(video_views_merge(&map, maps, dims, NULL, o, 2));
+   params_init(&p, &map, 1440, 1080);
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0, 108, 720, 432));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst,  72, 540, 576, 432));
+   CHECK(l.placements[2].view == 3 && rect_is(&l.placements[2].dst, 720, 108, 720, 432));
+   CHECK(l.placements[3].view == 5 && rect_is(&l.placements[3].dst, 792, 540, 576, 432));
+
+   /* Auto: here two consoles of Row, one above the other, are bigger. */
+   CHECK(auto_is(&p, &l, VIDEO_SCREEN_LAYOUT_HORIZONTAL));
+   CHECK(l.num_placements == 4);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst,   0,  60, 800, 480));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 800,  60, 640, 480));
+   CHECK(l.placements[2].view == 3 && rect_is(&l.placements[2].dst,   0, 540, 800, 480));
+   CHECK(l.placements[3].view == 5 && rect_is(&l.placements[3].dst, 800, 540, 640, 480));
+}
+
 static int ui_point_is(const video_views_layout_t *l, int x, int y,
       int want_x, int want_y)
 {
@@ -1705,6 +1973,10 @@ int main(void)
    test_layout_one_screen();
    test_clip();
    test_map_point();
+   test_session_cells();
+   test_session_merge();
+   test_session_point();
+   test_layout_session();
    test_ui_point();
    test_pick_chains();
    test_draw_placements();

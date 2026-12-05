@@ -1944,6 +1944,18 @@ typedef struct video_windows_routes
 #define VIDEO_VP_PARAM_SLOTS 8
 #endif
 
+/* A session's consoles: each hands its frame to the iteration's one
+ * present */
+#define VIDEO_SESSION_CONSOLES 8
+
+typedef struct video_session_frame
+{
+   const void *data;
+   size_t pitch;
+   unsigned width;
+   unsigned height;
+} video_session_frame_t;
+
 typedef struct
 {
 #ifdef HAVE_MODELINE
@@ -1966,6 +1978,28 @@ typedef struct
     * reported present times (true) or the frame loop (false). Stats. */
    bool frame_time_from_display;
    uint8_t *record_gpu_buffer;
+   /* By console, the frame it last handed over: a borrow of its memory
+    * until the present; main thread */
+   video_session_frame_t session_frames[VIDEO_SESSION_CONSOLES];
+   /* From video_driver_session_begin(); 0 outside a session */
+   unsigned session_consoles;
+   /* From video_driver_session_size(): a console's cell, the frame the
+    * cells pack into and each cell's origin; 0 outside a session */
+   unsigned session_cell_dims;
+   unsigned session_frame_dims;
+   unsigned session_origins[VIDEO_SESSION_CONSOLES];
+   /* By console, its own view map, merged into views at the present
+    * after one changes or a frame changes size */
+   video_views_map_t session_maps[VIDEO_SESSION_CONSOLES];
+   /* By console, the aspect its frame shows at without a map */
+   float session_aspects[VIDEO_SESSION_CONSOLES];
+   /* Bit k: console k handed over a frame since the last present */
+   unsigned session_fresh;
+   /* The session frame where no lend is taken: console 0's pixel
+    * format, zeroed at begin */
+   void *session_fallback;
+   unsigned session_fallback_pitch;
+   bool session_map_dirty;
 #ifdef HAVE_VIDEO_FILTER
    rarch_softfilter_t *state_filter;
    void               *state_buffer;
@@ -3489,6 +3523,34 @@ void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch);
 /* By instance slot (core_instance.h); slot 0's is the function itself. */
 extern const retro_video_refresh_t video_driver_frame_slot[];
+
+/* While a session of @consoles runs, each console's frame is staged and
+ * video_driver_session_present() shows the iteration's frames once. */
+void video_driver_session_begin(unsigned consoles);
+void video_driver_session_end(void);
+void video_driver_session_present(void);
+/* A pointer reading normalised to the session frame into @console's
+ * own; false off its screens. */
+bool video_driver_session_point(unsigned console, int16_t *x, int16_t *y);
+/* @console's SET_VIDEO_VIEWS; false, its map kept, for a TRACKED map or
+ * one the merge would take past RETRO_VIDEO_VIEWS_MAX views or screens. */
+bool video_driver_session_set_views(unsigned console,
+      const struct retro_video_views *views);
+/* False when the consoles' maps merge past RETRO_VIDEO_VIEWS_MAX. */
+bool video_driver_session_maps_fit(void);
+/* Before @console's image closes: nothing of it is read again. */
+void video_driver_session_drop(unsigned console);
+/* Before @console's retro_reset, which may free its frame: its last
+ * frame is not read again; its cell is empty until its next frame. */
+void video_driver_session_retire(unsigned console);
+/* Packs @consoles cells of @cell_dims into the session frame; the driver
+ * takes it through av_info. */
+void video_driver_session_size(unsigned consoles, unsigned cell_dims);
+/* The session frame as a core's geometry; false while unsized. */
+bool video_driver_session_geometry(struct retro_game_geometry *geom);
+/* @console's geometry, for the aspect its frame shows at without a map */
+void video_driver_session_aspect(unsigned console,
+      const struct retro_game_geometry *geom);
 
 /**
  * video_driver_ff_frameskip_decide:

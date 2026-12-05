@@ -52,6 +52,7 @@
 #include "msg_hash_lbl_str.h"
 #include "defaults.h"
 #include "core.h"
+#include "core_session.h"
 #include "paths.h"
 #include "retroarch.h"
 #include "verbosity.h"
@@ -8273,6 +8274,7 @@ static bool config_load_file(const char *path, settings_t *settings)
                path_get(RARCH_PATH_BASENAME),
                ".replay",
                sizeof(runloop_st->name.replay));
+         core_session_names();
       }
       else
          RARCH_WARN("[Config] \"savestate_directory\" is not a directory, ignoring...\n");

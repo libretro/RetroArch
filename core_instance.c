@@ -21,6 +21,48 @@
 static core_instance_probe_t core_instance_probe_cb = NULL;
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Console k's record (k 1..7); NULL for any other address. */
+static runloop_console_t *core_instance_record(runloop_state_t *runloop_st,
+      const struct retro_core_t *inst)
+{
+   unsigned k;
+   if (inst == &runloop_st->current_core)
+      return NULL;
+   for (k = 1; k < RUNLOOP_CONSOLES; k++)
+      if (inst == &runloop_st->consoles[k].core)
+         return &runloop_st->consoles[k];
+   return NULL;
+}
+#endif
+
+struct retro_core_t *core_instance_of_slot(unsigned slot)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (slot > CORE_INSTANCE_SHADOW_SLOT)
+      return &runloop_st->consoles[CORE_INSTANCE_SLOT_CONSOLE(slot)].core;
+#endif
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   if (slot == CORE_INSTANCE_SHADOW_SLOT)
+      return &runloop_st->secondary_core;
+#endif
+   (void)slot;
+   return &runloop_st->current_core;
+}
+
+unsigned core_instance_console(const struct retro_core_t *inst)
+{
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return (unsigned)(rec - runloop_st->consoles);
+#endif
+   (void)inst;
+   return 0;
+}
+
 struct retro_core_t *core_instance_parent(const struct retro_core_t *inst)
 {
 #ifdef CORE_INSTANCE_HAVE_SHADOW
@@ -36,6 +78,11 @@ struct retro_core_t *core_instance_parent(const struct retro_core_t *inst)
 dylib_t *core_instance_lib_handle(struct retro_core_t *inst)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->lib_handle;
+#endif
 #ifdef CORE_INSTANCE_HAVE_SHADOW
    if (inst == &runloop_st->secondary_core)
       return &runloop_st->secondary_lib_handle;
@@ -48,6 +95,11 @@ dylib_t *core_instance_lib_handle(struct retro_core_t *inst)
 retro_keyboard_event_t *core_instance_key_event(struct retro_core_t *inst)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->key_event;
+#endif
 #ifdef CORE_INSTANCE_HAVE_SHADOW
    if (inst == &runloop_st->secondary_core)
       return &runloop_st->secondary_key_event;
@@ -59,12 +111,81 @@ retro_keyboard_event_t *core_instance_key_event(struct retro_core_t *inst)
 struct retro_callbacks *core_instance_callbacks(struct retro_core_t *inst)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->callbacks;
+#endif
 #ifdef CORE_INSTANCE_HAVE_SHADOW
    if (inst == &runloop_st->secondary_core)
       return &runloop_st->secondary_callbacks;
 #endif
    (void)inst;
    return &runloop_st->retro_ctx;
+}
+
+rarch_system_info_t *core_instance_system(const struct retro_core_t *inst)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->system;
+#endif
+   (void)inst;
+   return &runloop_st->system;
+}
+
+core_option_manager_t **core_instance_options(
+      const struct retro_core_t *inst)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->core_options;
+#endif
+   (void)inst;
+   return &runloop_st->core_options;
+}
+
+core_options_callbacks_t *core_instance_options_update_display(
+      const struct retro_core_t *inst)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->core_options_callback;
+#endif
+   (void)inst;
+   return &runloop_st->core_options_callback;
+}
+
+struct retro_frame_time_callback *core_instance_frame_time(
+      const struct retro_core_t *inst)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->frame_time;
+#endif
+   (void)inst;
+   return &runloop_st->frame_time;
+}
+
+struct retro_audio_buffer_status_callback *core_instance_audio_buffer_status(
+      const struct retro_core_t *inst)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   runloop_console_t *rec      = core_instance_record(runloop_st, inst);
+   if (rec)
+      return &rec->audio_buffer_status;
+#endif
+   (void)inst;
+   return &runloop_st->audio_buffer_status;
 }
 
 #ifdef DEBUG
@@ -76,16 +197,8 @@ void core_instance_set_probe(core_instance_probe_t probe)
 void core_instance_probe(const char *body, const void *detail,
       unsigned slot)
 {
-   runloop_state_t *runloop_st;
-   const struct retro_core_t *given;
    if (!core_instance_probe_cb)
       return;
-   runloop_st = runloop_state_get_ptr();
-   given      = &runloop_st->current_core;
-#ifdef CORE_INSTANCE_HAVE_SHADOW
-   if (slot == CORE_INSTANCE_SHADOW_SLOT)
-      given   = &runloop_st->secondary_core;
-#endif
-   core_instance_probe_cb(body, detail, given);
+   core_instance_probe_cb(body, detail, core_instance_of_slot(slot));
 }
 #endif
