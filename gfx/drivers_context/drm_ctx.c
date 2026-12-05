@@ -1300,6 +1300,13 @@ static bool gfx_ctx_drm_set_video_mode(void *data,
       goto error;
 
    video_driver_set_hdr_output_mode(drm->hdr10 ? 1 : 0);
+   video_driver_set_hdr_main_outcome(video_hdr_outcome_table(
+         drm->hdr10 ? 1 : 0, video_driver_hdr_main()->mode, 1, 1,
+         video_hdr_outcome_why(video_driver_hdr_main()->mode
+            ? drm->hdr10
+            : (video_driver_get_disp_flags()
+               & VIDEO_FLAG_HDR_SUPPORT) != 0,
+            drm->hdr_capable ? VIDEO_HDR_DISPLAY_HDR : VIDEO_HDR_DISPLAY_SDR)));
    return true;
 
 error:
