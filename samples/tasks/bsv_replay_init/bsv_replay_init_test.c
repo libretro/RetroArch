@@ -94,7 +94,8 @@
  *             header cut short records no size (valgrind shows the
  *             uninitialised read), a load leaves last_save_size describing last_save, and a
  *             legacy checkpoint frame too large to allocate ends the
- *             movie without reading into a NULL buffer.
+ *             movie without reading into a NULL buffer, and a raw load
+ *             clears cur_save_valid.
  *  statestream  (STATESTREAM=1 builds only) damaged deduplicated
  *             checkpoints: an encoded length past the stored bytes, a
  *             superblock sequence longer than the previous one, and
@@ -115,6 +116,9 @@
  *             checkpoint is read or when the core takes it, is read.
  *  decode_fail_invalid  (STATESTREAM) a recorder's handle whose decode
  *             fails no longer claims cur_save matches its sequence.
+ *  statestream_cur_save  (STATESTREAM) a statestream checkpoint after a
+ *             raw one rewrites the state, and a smaller state decodes
+ *             only its own length into a larger buffer.
  *  index_hash_missing   (STATESTREAM) collecting an object whose hash
  *             its map no longer holds adds nothing to the map.
  */
@@ -753,6 +757,23 @@ static void lane_checkpoint(void)
          (unsigned)h->cur_save_size);
    bsv_movie_free(h);
 
+   /* A raw state replaces cur_save whole, so cur_save no longer matches
+    * the statestream superblock sequence it was decoded from. */
+   input_st.bsv_movie_state.flags = 0;
+   h   = checkpoint_handle(buf, 64, 64, 64, 64);
+   h->cur_save       = (uint8_t*)calloc(64, 1);
+   h->cur_save_cap   = 64;
+   h->cur_save_size  = 64;
+   h->cur_save_valid = true;
+   /* A lent state leaves cur_save alone; this one is read into it. */
+   view_declines     = true;
+   ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
+         REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
+   view_declines     = false;
+   CHECK(ret, "raw checkpoint into a kept buffer failed to load");
+   CHECK(!h->cur_save_valid, "cur_save still claimed valid after a raw load");
+   bsv_movie_free(h);
+
    /* And an intact one still loads, in place. */
    input_st.bsv_movie_state.flags = 0;
    h   = checkpoint_handle(buf, 64, 64, 64, 64);
@@ -1150,6 +1171,68 @@ static void lane_decode_fail_invalid(void)
    input_st.bsv_movie_state.flags = 0;
    bsv_movie_free(h);
    lane_done("decode_fail_invalid", NULL);
+}
+
+/* cur_save across loads on one handle.  A raw checkpoint replaces the
+ * whole state, so a later statestream checkpoint naming the same
+ * superblocks must rewrite them rather than trust cur_save.  And the
+ * decoder writes only the new state's length, even into a buffer left
+ * larger by an earlier state. */
+static void lane_statestream_cur_save(void)
+{
+   static const uint8_t seq2[] = { 0x00, 0x00, 0x03, 0x92, 0x00, 0x00 };
+   static uint8_t buf[12 + 64];
+   static uint8_t raw[12 + 64];
+   uint32_t words[3];
+   uint32_t size40 = swap_if_big32(40);
+   bsv_movie_t *h;
+   size_t i;
+
+   reset_counters();
+   input_st.bsv_movie_state.flags = 0;
+   h = statestream_handle(NULL, buf, seq2, sizeof(seq2), sizeof(seq2));
+   CHECK(load_statestream(h), "two-entry sequence failed to load");
+   /* as the recorder leaves it after writing a checkpoint */
+   h->cur_save_valid = true;
+   /* a raw 64-byte state of 1, 2, 3, ... on the same handle */
+   words[0] = words[1] = words[2] = swap_if_big32(64);
+   memcpy(raw, words, sizeof(words));
+   for (i = 0; i < 64; i++)
+      raw[sizeof(words) + i] = (uint8_t)(i + 1);
+   intfstream_close(h->file);
+   free(h->file);
+   h->file = intfstream_open_memory(raw, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(raw));
+   /* read into cur_save, not lent */
+   view_declines = true;
+   CHECK(bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
+            REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE),
+         "raw checkpoint failed to load");
+   view_declines = false;
+   statestream_handle(h, buf, seq2, sizeof(seq2), sizeof(seq2));
+   CHECK(load_statestream(h), "second two-entry sequence failed to load");
+   CHECK(h->cur_save && h->cur_save[0] == 0 && h->cur_save[63] == 0,
+         "statestream checkpoint after a raw one kept the raw state");
+   bsv_movie_free(h);
+
+   /* A 40-byte state into a 256-byte buffer from an earlier state; the
+    * two-entry sequence covers 64 bytes, the last 24 of them padding. */
+   input_st.bsv_movie_state.flags = 0;
+   h = statestream_handle(NULL, buf, seq2, sizeof(seq2), sizeof(seq2));
+   memcpy(buf, &size40, sizeof(size40));
+   h->cur_save      = (uint8_t*)malloc(256);
+   memset(h->cur_save, 0xAA, 256);
+   h->cur_save_cap  = 256;
+   h->cur_save_size = 256;
+   CHECK(load_statestream(h), "40-byte state failed to load");
+   CHECK(h->cur_save_size == 40, "cur_save_size %u for a 40-byte state",
+         (unsigned)h->cur_save_size);
+   CHECK(h->cur_save[39] == 0 && h->cur_save[40] == 0xAA,
+         "decoder wrote past the 40-byte state");
+   bsv_movie_free(h);
+
+   input_st.bsv_movie_state.flags = 0;
+   lane_done("statestream_cur_save", NULL);
 }
 
 /* Collecting an object whose hash its map no longer names (a hashes[]
@@ -1858,6 +1941,7 @@ int main(int argc, char **argv)
    lane_no_index();
    lane_decode_fail_ends();
    lane_decode_fail_invalid();
+   lane_statestream_cur_save();
    lane_index_hash_missing();
    lane_config_read_order();
    lane_config_write_order(path);
