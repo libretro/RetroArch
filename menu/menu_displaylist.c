@@ -18065,9 +18065,13 @@ static bool menu_displaylist_ctl_internal(
                 * from the quick menu finds the quick menu's entries in
                 * the buffer) or the cursor is now past the end. A
                 * background refresh keeps the cursor. */
-               if (     (!refresh || menu_st->selection_ptr >= count)
-                     && contentless_core_ptr < count)
-                  menu_st->selection_ptr = contentless_core_ptr;
+               if (!refresh || menu_st->selection_ptr >= count)
+               {
+                  if (contentless_core_ptr < count)
+                     menu_st->selection_ptr = contentless_core_ptr;
+                  else if (menu_st->selection_ptr >= count)
+                     menu_st->selection_ptr = 0;
+               }
 
                info->flags    &= ~MD_FLAG_NEED_SORT;
                info->flags    |=  MD_FLAG_NEED_PUSH;

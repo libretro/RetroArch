@@ -33,6 +33,7 @@
 #include <memory/mempool.h>
 #include <retro_atomic.h>
 #include <formats/image.h>
+#include <lrc_hash.h>
 
 #include "menu_str.h"
 
@@ -9281,17 +9282,30 @@ int generic_menu_entry_action(
          /* A rebuild no key asked for (MENU_ACTION_NOOP: a task
           * finishing, a pad plugged in) keeps the cursor on its entry:
           * some lists reset it, or move it to their checked entry, on
-          * every build. Where rows shifted or changed, or a key caused
-          * the rebuild, the list's own choice stands. */
-         size_t old_size      = selection_buf->size;
-         size_t old_selection = menu_st->selection_ptr;
-         char  *old_path      = NULL;
-         file_list_t *new_buf;
+          * every build. Where rows shifted or changed, the menu level
+          * changed, or a key caused the rebuild, the list's own choice
+          * stands.
+          *
+          * The rebuild frees the old entry's strings, so its path is
+          * remembered as a hash (no copy, no allocation) together with
+          * its type. A hash collision can only keep the cursor on the
+          * same row of a list of the same size at the same level. */
+         size_t old_size       = selection_buf->size;
+         size_t old_depth      = menu_stack->size;
+         size_t old_selection  = menu_st->selection_ptr;
+         unsigned old_type     = 0;
+         uint32_t old_hash     = 0;
+         bool keep_cursor      = false;
 
          if (     action == MENU_ACTION_NOOP
                && old_selection < old_size
                && selection_buf->list[old_selection].path)
-            old_path = strdup(selection_buf->list[old_selection].path);
+         {
+            old_type    = selection_buf->list[old_selection].type;
+            old_hash    = djb2_calculate(
+                  selection_buf->list[old_selection].path);
+            keep_cursor = true;
+         }
 
          menu_driver_displaylist_push(
                menu_st,
@@ -9299,22 +9313,31 @@ int generic_menu_entry_action(
                selection_buf,
                menu_stack);
 
-         new_buf = menu_st->entries.list
-            ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)0)
-            : NULL;
-         if (     old_path
-               && new_buf
-               && new_buf->size == old_size
-               && menu_st->selection_ptr != old_selection
-               && string_is_equal(new_buf->list[old_selection].path,
-                  old_path))
+         if (keep_cursor && menu_st->selection_ptr != old_selection)
          {
-            menu_st->selection_ptr = old_selection;
-            if (menu_st->driver_ctx->navigation_set)
-               menu_st->driver_ctx->navigation_set(menu_st->userdata,
-                     true);
+            const file_list_t *new_buf   = menu_st->entries.list
+               ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)0)
+               : NULL;
+            const file_list_t *new_stack = menu_st->entries.list
+               ? MENU_LIST_GET(menu_st->entries.list, (unsigned)0)
+               : NULL;
+
+            if (     new_buf
+                  && new_stack
+                  && new_stack->size == old_depth
+                  && new_buf->size   == old_size
+                  && new_buf->list[old_selection].type == old_type
+                  && new_buf->list[old_selection].path
+                  && djb2_calculate(new_buf->list[old_selection].path)
+                     == old_hash)
+            {
+               menu_st->selection_ptr = old_selection;
+               if (     menu_st->driver_ctx
+                     && menu_st->driver_ctx->navigation_set)
+                  menu_st->driver_ctx->navigation_set(menu_st->userdata,
+                        true);
+            }
          }
-         free(old_path);
       }
       menu_st->flags   &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    }
