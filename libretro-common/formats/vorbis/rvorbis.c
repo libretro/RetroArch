@@ -5018,6 +5018,8 @@ skip:;
          return error(f, RVORBIS_invalid_setup);
       r->classifications = get_bits(f,6)+1;
       r->classbook = get_bits(f,8);
+      if (r->classbook >= f->codebook_count)
+         return error(f, RVORBIS_invalid_setup);
       for (j=0; j < r->classifications; ++j) {
          uint8_t high_bits=0;
          uint8_t low_bits=get_bits(f,3);

@@ -212,7 +212,8 @@ jobs:
             data_transfer_prefix_test
             data_transfer_window_test
             audio_transfer_window_test
-            # rvorbis' codebook size bound, and a real stream past it.
+            # rvorbis' codebook size bound, a real stream past it, all
+            # 16 submaps of a mapping, and a residue classbook's bound.
             rvorbis_codebook_test
             rjpeg_test
             # Baseline JPEG encoding, decoded back with rjpeg; a step
