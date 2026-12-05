@@ -101,9 +101,10 @@
  * through a lent buffer or, with video_views_test_image copy, from
  * padded rows of the core's own;
  * SHARP unless video_views_test_image_sharp is off, or with flip every
- * other SCR_IMAGE_FLIP frames, logging each change: image, SHOWN;
- * image_noshader, the same with NO_SHADER; image_aspect, image with the
- * picture's aspect_ratio 2:1; image_over, OVER as over
+ * other SCR_IMAGE_FLIP frames, logging each change, or with late from
+ * SCR_GAP_TO, logging then and SCR_GAP_SETTLED frames later: image,
+ * SHOWN; image_noshader, the same with NO_SHADER; image_aspect, image
+ * with the picture's aspect_ratio 2:1; image_over, OVER as over
  * does, at opacity 1; image_over_half, the same at half opacity;
  * image_over_blank, the same BLANK.
  * image_over_bottom_half sends the bottom one SHOWN and the picture
@@ -409,6 +410,8 @@ static unsigned scr_rotation;
 static bool vmu_copy;
 static bool vmu_sharp = true;
 static bool vmu_flip  = false;
+static bool vmu_late  = false;
+static bool vmu_late_settled = false;
 static unsigned vmu_held;
 static bool max_raised;
 /* image_lend_open's buffer, lent in the first retro_run(). */
@@ -1401,7 +1404,10 @@ static void read_options(void)
    if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var))
       var.value = NULL;
    vmu_flip  = var.value && !strcmp(var.value, "flip");
-   vmu_sharp = !vmu_flip && !(var.value && !strcmp(var.value, "off"));
+   vmu_late  = var.value && !strcmp(var.value, "late");
+   vmu_late_settled = false;
+   vmu_sharp = !vmu_flip && !vmu_late
+      && !(var.value && !strcmp(var.value, "off"));
 
    var.key   = "video_views_test_map";
    var.value = NULL;
@@ -1477,7 +1483,7 @@ void retro_set_environment(retro_environment_t cb)
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
-        "Image screen SHARP; on|off|flip" },
+        "Image screen SHARP; on|off|flip|late" },
       { NULL, NULL }
    };
    struct retro_log_callback logging;
@@ -3109,6 +3115,17 @@ static const char *screens_add(struct retro_video_views *in,
             vmu_sharp = !vmu_sharp;
             log_cb(RETRO_LOG_INFO, "[video_views] VMU SHARP %s\n",
                   vmu_sharp ? "on" : "off");
+         }
+         if (vmu_late && !vmu_sharp && frames_run > SCR_GAP_TO)
+         {
+            vmu_sharp = true;
+            log_cb(RETRO_LOG_INFO, "[video_views] VMU SHARP on\n");
+         }
+         if (     vmu_late && !vmu_late_settled
+               && frames_run > SCR_GAP_TO + SCR_GAP_SETTLED)
+         {
+            vmu_late_settled = true;
+            log_cb(RETRO_LOG_INFO, "[video_views] VMU SHARP settled\n");
          }
          if (vmu_sharp)
             scr_screens[2].flags |= RETRO_VIDEO_SCREEN_FLAG_SHARP;

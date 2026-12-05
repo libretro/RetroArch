@@ -6775,6 +6775,7 @@ static void gl2_views_draw_image(gl2_t *gl,
    glBindTexture(GL_TEXTURE_2D, (GLuint)map->image_tex[screen]);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+   gl->views.image_params[screen] = 0;
    glUseProgram(gl->views.rect.prog);
    if (gl->views.rect.loc_clamp >= 0)
       glUniform4f(gl->views.rect.loc_clamp, 0.5f / w, 0.5f / h,
@@ -6833,6 +6834,23 @@ static void gl2_views_rows(const gl2_t *gl, const struct retro_video_view *v,
    }
 }
 
+/* View i's texture k sampled as the frame's textures are, for the
+ * preset's first pass: set when made or when the preset's filter or
+ * wrap moves, as theirs are */
+static void gl2_views_slot_params(gl2_t *gl, unsigned i, unsigned k)
+{
+   unsigned params = (unsigned)gl->tex_min_filter
+      | ((unsigned)gl->wrap_mode << 16);
+   if (gl->views.tex_params[i][k] == params)
+      return;
+   glBindTexture(GL_TEXTURE_2D, gl->views.tex[i][k]);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl->tex_min_filter);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl->tex_mag_filter);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl->wrap_mode);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl->wrap_mode);
+   gl->views.tex_params[i][k] = params;
+}
+
 /* View i's texture for this draw, of the @depth it keeps: a new
  * frame's the next, the oldest, a dupe's the newest again. Made at the
  * view's size, as the frame's textures are when a software frame's view
@@ -6844,8 +6862,6 @@ static GLuint gl2_views_slot(gl2_t *gl, unsigned i,
    GLuint *tex;
    unsigned dims   = VIDEO_SCALE_PACK(v->width, v->height);
    unsigned k      = gl->views.head[i] % depth;
-   unsigned params = (unsigned)gl->tex_min_filter
-      | ((unsigned)gl->wrap_mode << 16);
 
    if (fresh && depth > 1)
       k = (k + 1) % depth;
@@ -6871,17 +6887,8 @@ static GLuint gl2_views_slot(gl2_t *gl, unsigned i,
       gl->views.tex_written[i][k] = written;
       gl->views.tex_params[i][k]  = 0;
    }
+   gl2_views_slot_params(gl, i, k);
    glBindTexture(GL_TEXTURE_2D, *tex);
-   /* As the frame's textures are, for the preset's first pass: set when
-    * made or when the preset's filter or wrap moves, as theirs are */
-   if (gl->views.tex_params[i][k] != params)
-   {
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl->tex_min_filter);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl->tex_mag_filter);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl->wrap_mode);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl->wrap_mode);
-      gl->views.tex_params[i][k] = params;
-   }
    return *tex;
 }
 
@@ -7474,18 +7481,30 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
                gl2_views_slot(gl, i, &v, depth, fresh, false), &v,
                picture, tex_coords);
       gl->views.image_copied[s] = ready ? map->image_gen[s] : 0;
+      /* Kept for many draws: each copy sampled as this one asks */
+      for (j = 0; ready && j < depth; j++)
+         if (gl->views.tex[i][j])
+            gl2_views_slot_params(gl, i, j);
    }
    else
    {
       /* Read where it lies, sampled as the first pass asks */
+      unsigned params = (unsigned)gl->tex_min_filter
+         | ((unsigned)gl->wrap_mode << 16);
       gl->views.in_place_tex = picture;
-      glBindTexture(GL_TEXTURE_2D, picture);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-            gl->tex_min_filter);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-            gl->tex_mag_filter);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl->wrap_mode);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl->wrap_mode);
+      if (     gl->views.image_params[s] != params
+            || gl->views.image_params_gen[s] != map->image_gen[s])
+      {
+         glBindTexture(GL_TEXTURE_2D, picture);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+               gl->tex_min_filter);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+               gl->tex_mag_filter);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl->wrap_mode);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl->wrap_mode);
+         gl->views.image_params[s]     = params;
+         gl->views.image_params_gen[s] = map->image_gen[s];
+      }
    }
    if (ready)
    {
