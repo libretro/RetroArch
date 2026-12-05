@@ -794,7 +794,7 @@ bool command_drivers_reinit(command_t *cmd, const char* arg);
 #define COMMAND_MENU_PAGE      50
 #define COMMAND_DISK_ACTIONS   "eject|next|prev"
 #define COMMAND_REINIT_DRIVERS "video|audio|all"
-#define COMMAND_STATE_ACTIONS  "save|load|checkpoint|rollback|rewind"
+#define COMMAND_STATE_ACTIONS  "save|load|checkpoint|rollback|checkpoints|rewind"
 #define COMMAND_REPLAY_ACTIONS "play|seek|record|halt|checkpoint"
 #define COMMAND_CORE_ACTIONS   "load|start|unload"
 #define COMMAND_INPUT_ACTIONS  "set|release|show"
@@ -803,9 +803,15 @@ bool command_menu(command_t *cmd, const char *arg);
 bool command_disk(command_t *cmd, const char *arg);
 bool command_reinit(command_t *cmd, const char *arg);
 bool command_state(command_t *cmd, const char *arg);
-/* CHECKPOINT_STATE and ROLLBACK_STATE: one state kept in memory for
- * the content's life, which command_checkpoint_clear() drops. */
+/* CHECKPOINT_STATE [name] and ROLLBACK_STATE [name]: states kept in
+ * memory for the content's life, which command_checkpoint_clear()
+ * drops - one unnamed, and up to COMMAND_CHECKPOINTS_MAX by name, a
+ * name past those refused rather than one of them dropped for it.
+ * LIST_CHECKPOINTS names them. */
+#define COMMAND_CHECKPOINTS_MAX     8
+#define COMMAND_CHECKPOINT_NAME_MAX 16
 bool command_checkpoint_save(command_t *cmd, const char *arg);
+bool command_checkpoint_list(command_t *cmd, const char *arg);
 /* RESET [on|off]: the hotkey's reset, paused after it with on. */
 bool command_reset(command_t *cmd, const char *arg);
 bool command_checkpoint_rollback(command_t *cmd, const char *arg);
@@ -947,7 +953,8 @@ static const struct cmd_param cmd_params_press[] = {
 };
 static const struct cmd_param cmd_params_steps[] = {
    { "steps", "In order, by \";\": run <frames>, press <player> <controls> "
-      "<frames>, until <condition> as RUN_UNTIL's, checkpoint, and up to "
+      "<frames>, until <condition> as RUN_UNTIL's, checkpoint [name] as "
+      "STATE's, and up to "
       "four stop <condition> that end it: \"until 86 >= 200; "
       "press 1 a 20; until 1d == 0; stop e == 11\". 32 at most. A press "
       "after a press lets go for a frame first. stop becomes <condition> "
@@ -1024,6 +1031,13 @@ static const struct cmd_param cmd_params_read_memory[] = {
    { "more", "Further ranges in the same request, as address and byte "
       "count pairs: \"4a2 18 568 18\". Each answers a line, given as "
       "ranges.", CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { "file", "Write the bytes raw to this file in the screenshot "
+      "directory instead, ranges one after another, 1048576 bytes in all: "
+      "answers with its path and the bytes of each range written. A name "
+      "only: letters, digits, _ - and .",
+      CMD_PARAM_STRING, false, " file ", NULL, NULL },
+   { "overwrite", "on: replace a file of that name, which is otherwise "
+      "refused.", CMD_PARAM_STRING, false, " overwrite ", "on|off", NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_write[] = {
@@ -1035,6 +1049,11 @@ static const struct cmd_param cmd_params_write[] = {
 };
 static const struct cmd_param cmd_params_slot[] = {
    { "slot", "The slot number.", CMD_PARAM_INT, true, NULL, NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_checkpoint[] = {
+   { "name", "Which of the named ones; the unnamed one when left out.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_seconds[] = {
@@ -1066,15 +1085,20 @@ static const struct cmd_param cmd_params_reinit[] = {
 };
 static const struct cmd_param cmd_params_state[] = {
    { "action", "checkpoint keeps a state in memory until the content "
-      "closes; rollback returns to it, the quick retry after a mistake. "
-      "rewind goes back some seconds through the rewind buffer, which "
-      "OPTION rewind turns on.",
+      "closes; rollback returns to it, the quick retry after a mistake; "
+      "checkpoints lists the names kept. rewind goes back some seconds "
+      "through the rewind buffer, which OPTION rewind turns on.",
       CMD_PARAM_STRING, true, NULL,
       COMMAND_STATE_ACTIONS, NULL },
    { "slot", "For save and load.", CMD_PARAM_INT, false,
       NULL, NULL, NULL },
    { "seconds", "For rewind: how far back to go.", CMD_PARAM_INT, false,
       NULL, NULL, NULL },
+   { "name", "For checkpoint and rollback: keeps one of up to 8 apart "
+      "from the unnamed one, \"entry\" before a stretch and \"try\" "
+      "inside it. A letter, then letters, digits, _ - or ., 16 at most. "
+      "A ninth name is refused; taking a name again replaces it.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_reset[] = {
@@ -1273,9 +1297,13 @@ static const struct cmd_column cmd_cols_read[] = {
 };
 static const struct cmd_trailer cmd_trailers_read[] = {
    { "TRUNCATED", "truncated", "read", "Bytes read, short of those asked." },
+   { "WROTE", NULL, "wrote", "With file, in place of bytes: how many of "
+      "the range it holds." },
+   { "FILE", NULL, "file", "With file: its path.", false, true },
    { NULL }
 };
-static const struct cmd_rows cmd_rows_read      = { cmd_cols_read, cmd_trailers_read, 0, 0, " ", "ranges" };
+/* with file, a range's line is its address alone */
+static const struct cmd_rows cmd_rows_read      = { cmd_cols_read, cmd_trailers_read, 0, 1, " ", "ranges" };
 /* "MENU Main Menu", the entries, then which is selected of how many */
 static const struct cmd_column cmd_cols_menu[] = {
    { "index", NULL },
@@ -1338,16 +1366,17 @@ static const struct cmd_action_map action_map[] = {
    { "READ_CORE_RAM",    command_read_ram,         "<address> <number of bytes>", "Read bytes from core memory at an achievement address (needs a game with achievements).", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_read },
    { "WRITE_CORE_RAM",   command_write_ram,        "<address> <byte1> <byte2> ...", "Write bytes to core memory at an achievement address (needs a game with achievements).", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_write },
 #endif
-   { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]...", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked.", CMD_INFO_READ_ONLY, cmd_params_read_memory, &cmd_rows_read },
+   { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]... [file <name> [overwrite on]]", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked. With file, writes them to a file instead.", 0, cmd_params_read_memory, &cmd_rows_read },
    { "GET_MEMORY_MAP",   command_get_memory_map,   "No argument", "The core's memory map: start, length, select and disconnect in hexadecimal, as READ_CORE_MEMORY takes them. A core with none lists the RAM it hands over, in space core: system RAM from 0, save RAM after.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_memory },
    { "WRITE_CORE_MEMORY",command_write_memory,     "<address> <byte1> <byte2> ...", "Write bytes to core memory at a system address. Answers with the address and how many bytes were written.", CMD_INFO_DESTRUCTIVE, cmd_params_write },
 
    { "LOAD_STATE_SLOT",command_load_state_slot, "<slot number>", "Load the save state in the given slot, replacing the current game state.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "SAVE_STATE_SLOT",command_save_state_slot, "<slot number>", "Save a state to the given slot, overwriting what it held.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
-   { "CHECKPOINT_STATE", command_checkpoint_save, "No argument", "Keep a state in memory, for ROLLBACK_STATE, until the content closes.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
-   { "ROLLBACK_STATE", command_checkpoint_rollback, "No argument", "Restore the state CHECKPOINT_STATE kept.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
+   { "CHECKPOINT_STATE", command_checkpoint_save, "[name]", "Keep a state in memory, for ROLLBACK_STATE, until the content closes; a name keeps one of 8 apart from the unnamed one.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
+   { "ROLLBACK_STATE", command_checkpoint_rollback, "[name]", "Restore the state CHECKPOINT_STATE kept, under that name if one is given.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
+   { "LIST_CHECKPOINTS", command_checkpoint_list, "No argument", "The names CHECKPOINT_STATE keeps, oldest first, and whether it keeps the unnamed one.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, NULL },
    { "REWIND_SECONDS", command_rewind_seconds, "<seconds>", "Go back some seconds through the rewind buffer, or as far as it holds.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_seconds },
-   { "STATE",         command_state,         "<save|load|checkpoint|rollback|rewind> [slot|seconds]", "Save a state to a slot, or load the one in it; checkpoint one in memory and roll back to it; or rewind some seconds.", CMD_INFO_DESTRUCTIVE, cmd_params_state },
+   { "STATE",         command_state,         "<save|load|checkpoint|rollback|checkpoints|rewind> [slot|seconds|name]", "Save a state to a slot, or load the one in it; checkpoint one in memory, by name or not, and roll back to it; or rewind some seconds.", CMD_INFO_DESTRUCTIVE, cmd_params_state },
    { "PLAY_REPLAY_SLOT",command_play_replay_slot, "<slot number>", "Play back the replay in the given slot.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "SEEK_REPLAY",command_seek_replay, "<frame number>", "Seek the playing replay to the given frame.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_frame },
    { "REPLAY",        command_replay,        "<play|seek|record|halt|checkpoint> [slot|frame]", "Play, seek, record, halt or checkpoint a replay.", CMD_INFO_DESTRUCTIVE, cmd_params_replay },

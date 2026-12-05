@@ -1841,8 +1841,9 @@ bool command_state(command_t *cmd, const char *arg)
    static const struct cmd_choice choices[] = {
       { "save",       "SAVE_STATE_SLOT",  true  },
       { "load",       "LOAD_STATE_SLOT",  true  },
-      { "checkpoint", "CHECKPOINT_STATE", false },
-      { "rollback",   "ROLLBACK_STATE",   false },
+      { "checkpoint", "CHECKPOINT_STATE", true  },
+      { "rollback",   "ROLLBACK_STATE",   true  },
+      { "checkpoints", "LIST_CHECKPOINTS", false },
       { "rewind",     "REWIND_SECONDS",   true  }
    };
    return command_run_choice(cmd, "STATE", choices, ARRAY_SIZE(choices),
@@ -2173,74 +2174,164 @@ static bool command_state_slot(command_t *cmd, const char *arg, bool load)
    return false;
 }
 
-/* The state STATE checkpoint keeps, in memory rather than a slot's
- * file, for STATE rollback; dropped when the content closes. The next
- * one is serialized into @spare and the two swap once it is whole, so
- * a checkpoint reuses the buffer of the one before last and a failed
- * one leaves the last as it was. */
-static struct
+/* The states STATE checkpoint keeps, in memory rather than a slot's
+ * file, for STATE rollback; dropped when the content closes. The
+ * first is the unnamed one, the rest those kept by name, in the order
+ * their names were first taken. The next state is serialized into
+ * @spare and swapped with the one it replaces once it is whole, so a
+ * checkpoint reuses the buffer the last one let go of, and a failed
+ * one leaves the state it would have replaced as it was. */
+struct command_checkpoint
 {
+   char   name[COMMAND_CHECKPOINT_NAME_MAX + 1]; /* empty: the unnamed one */
    void  *data;
-   void  *spare;
    size_t size;
    size_t cap;       /* what @data holds */
+};
+
+/* room for every name, separated by spaces */
+#define COMMAND_CHECKPOINT_NAMES_LEN \
+   (COMMAND_CHECKPOINTS_MAX * (COMMAND_CHECKPOINT_NAME_MAX + 1))
+
+static struct
+{
+   struct command_checkpoint kept[1 + COMMAND_CHECKPOINTS_MAX];
+   void  *spare;
    size_t spare_cap; /* what @spare holds */
-} command_checkpoint;
+} command_checkpoints;
 
 void command_checkpoint_clear(void)
 {
-   free(command_checkpoint.data);
-   free(command_checkpoint.spare);
-   command_checkpoint.data      = NULL;
-   command_checkpoint.spare     = NULL;
-   command_checkpoint.size      = 0;
-   command_checkpoint.cap       = 0;
-   command_checkpoint.spare_cap = 0;
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+      free(command_checkpoints.kept[i].data);
+   free(command_checkpoints.spare);
+   memset(&command_checkpoints, 0, sizeof(command_checkpoints));
 }
 
-/* Keeps the core's state as the checkpoint. Serializing re-enters the
- * core, so only with the core off the stack. */
-static bool command_checkpoint_take(void)
+/* A checkpoint name: a letter, then letters, digits, "_", "-" and "."
+ * - nothing a slot number, a STEPS list or a "|" could be read as. */
+static bool command_checkpoint_name_valid(const char *s)
+{
+   size_t n;
+   if (!ISALPHA((unsigned char)*s))
+      return false;
+   for (n = 0; s[n]; n++)
+      if (     !ISALNUM((unsigned char)s[n])
+            && s[n] != '_' && s[n] != '-' && s[n] != '.')
+         return false;
+   return n <= COMMAND_CHECKPOINT_NAME_MAX;
+}
+
+/* The checkpoint kept as @name, "" being the unnamed one, or NULL; with
+ * @make, a free one for a name not kept yet, NULL where all are in use. */
+static struct command_checkpoint *command_checkpoint_find(const char *name,
+      bool make)
+{
+   size_t i;
+   if (!*name)
+      return &command_checkpoints.kept[0];
+   for (i = 1; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+   {
+      struct command_checkpoint *c = &command_checkpoints.kept[i];
+      if (!c->data)
+         return make ? c : NULL;
+      if (string_is_equal(c->name, name))
+         return c;
+   }
+   return NULL;
+}
+
+/* The names kept, oldest first and separated by spaces, or "none". */
+static void command_checkpoint_names(char *s, size_t len)
+{
+   size_t i;
+   size_t _len = 0;
+   *s = '\0';
+   for (i = 1; i < ARRAY_SIZE(command_checkpoints.kept); i++)
+   {
+      if (!command_checkpoints.kept[i].data)
+         break;
+      if (_len)
+         strlcpy_append(s, len, &_len, " ");
+      strlcpy_append(s, len, &_len, command_checkpoints.kept[i].name);
+   }
+   if (!_len)
+      strlcpy(s, "none", len);
+}
+
+/* Keeps the core's state as the checkpoint @name, "" for the unnamed
+ * one, replacing what that name kept. Serializing re-enters the core,
+ * so only with the core off the stack. False with the reason in @why. */
+static bool command_checkpoint_take(const char *name, char *why,
+      size_t why_len)
 {
    retro_ctx_serialize_info_t info;
+   struct command_checkpoint *c;
    size_t len = core_serialize_size();
    void  *buf;
+   if (!(c = command_checkpoint_find(name, true)))
+   {
+      char names[COMMAND_CHECKPOINT_NAMES_LEN];
+      command_checkpoint_names(names, sizeof(names));
+      snprintf(why, why_len, "%u named checkpoints at most: take one "
+            "of %s again", (unsigned)COMMAND_CHECKPOINTS_MAX, names);
+      return false;
+   }
+   strlcpy(why, "this core cannot save a state right now", why_len);
    if (!len)
       return false;
-   if (command_checkpoint.spare_cap < len)
+   if (command_checkpoints.spare_cap < len)
    {
       /* nothing in it is kept, so no realloc to copy it */
-      free(command_checkpoint.spare);
-      command_checkpoint.spare     = malloc(len);
-      command_checkpoint.spare_cap = command_checkpoint.spare ? len : 0;
-      if (!command_checkpoint.spare)
+      free(command_checkpoints.spare);
+      command_checkpoints.spare     = malloc(len);
+      command_checkpoints.spare_cap = command_checkpoints.spare ? len : 0;
+      if (!command_checkpoints.spare)
          return false;
    }
    info.data_const = NULL;
-   info.data       = command_checkpoint.spare;
+   info.data       = command_checkpoints.spare;
    info.size       = len;
    if (!core_serialize(&info))
       return false;
-   buf                          = command_checkpoint.data;
-   command_checkpoint.data      = command_checkpoint.spare;
-   command_checkpoint.spare     = buf;
-   command_checkpoint.size      = len;
-   len                          = command_checkpoint.cap;
-   command_checkpoint.cap       = command_checkpoint.spare_cap;
-   command_checkpoint.spare_cap = len;
+   buf                           = c->data;
+   c->data                       = command_checkpoints.spare;
+   command_checkpoints.spare     = buf;
+   c->size                       = len;
+   len                           = c->cap;
+   c->cap                        = command_checkpoints.spare_cap;
+   command_checkpoints.spare_cap = len;
+   strlcpy(c->name, name, sizeof(c->name));
    return true;
 }
 
 /* Serializing re-enters the core, so this runs from the reply's main
- * thread task, as a save to a slot does. */
+ * thread task, as a save to a slot does. The checkpoint's name is in
+ * @path, empty for the unnamed one. */
 static bool command_checkpoint_start(struct command_reply *r)
 {
+   char        why[COMMAND_CHECKPOINT_NAMES_LEN + 128];
    const char *error = NULL;
    if (r->state_loaded)
    {
+      struct command_checkpoint *c = command_checkpoint_find(r->path, false);
       bool ramped;
-      if (!command_checkpoint.data)
-         error = "no checkpoint to roll back to; STATE checkpoint keeps one";
+      if (!c || !c->data)
+      {
+         char names[COMMAND_CHECKPOINT_NAMES_LEN];
+         command_checkpoint_names(names, sizeof(names));
+         if (*r->path)
+            snprintf(why, sizeof(why), "no checkpoint named %.*s; named: %s",
+                  (int)COMMAND_CHECKPOINT_NAME_MAX, r->path, names);
+         else if (command_checkpoints.kept[1].data)
+            snprintf(why, sizeof(why), "no unnamed checkpoint to roll back "
+                  "to; named: %s", names);
+         else
+            strlcpy(why, "no checkpoint to roll back to; STATE checkpoint "
+                  "keeps one", sizeof(why));
+         error = why;
+      }
       /* as a load from a slot is refused: the recording would go on
        * from a state it never saw */
       else if (input_driver_replay_recording())
@@ -2251,14 +2342,16 @@ static bool command_checkpoint_start(struct command_reply *r)
           * which resets the achievements and stops a replay playing,
           * as a load does */
          ramped = audio_driver_jump_fade_begin();
-         if (!content_deserialize_state(command_checkpoint.data,
-                  command_checkpoint.size))
+         if (!content_deserialize_state(c->data, c->size))
             error = "the core could not restore the checkpoint";
          audio_driver_jump_fade_end(ramped);
       }
    }
-   else if (!command_checkpoint_take())
-      error = "this core cannot save a state right now";
+   else if (!command_checkpoint_take(r->path, why, sizeof(why)))
+      error = why;
+   if (!error && *r->path)
+      snprintf(r->ok, sizeof(r->ok), "%s %.*s", r->name,
+            (int)COMMAND_CHECKPOINT_NAME_MAX, r->path);
    command_reply_done(NULL, NULL, r, error);
    return true;
 }
@@ -2270,9 +2363,11 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
    struct command_reply *r;
    while (arg && *arg == ' ')
       arg++;
-   if (arg && *arg)
+   if (arg && *arg && !command_checkpoint_name_valid(arg))
    {
-      command_reply_error(cmd, name, "nothing after it");
+      command_reply_error(cmd, name, "a name of up to %u letters, digits, "
+            "\"_\", \"-\" and \".\", starting with a letter, or none",
+            (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
       return false;
    }
    if (!core_info_current_supports_savestate())
@@ -2293,9 +2388,32 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       command_reply_error(cmd, name, "out of memory");
       return false;
    }
+   if (arg)
+      strlcpy(r->path, arg, sizeof(r->path));
    r->state_loaded = rollback;
    r->start        = command_checkpoint_start;
    return command_reply_push(cmd, r);
+}
+
+/* LIST_CHECKPOINTS: the names kept, oldest first, then whether the
+ * unnamed one is. */
+bool command_checkpoint_list(command_t *cmd, const char *arg)
+{
+   char   names[COMMAND_CHECKPOINT_NAMES_LEN];
+   char   reply[sizeof(names) + 64];
+   size_t _len;
+   while (arg && *arg == ' ')
+      arg++;
+   if (arg && *arg)
+   {
+      command_reply_error(cmd, "LIST_CHECKPOINTS", "nothing after it");
+      return false;
+   }
+   command_checkpoint_names(names, sizeof(names));
+   _len = (size_t)snprintf(reply, sizeof(reply), "LIST_CHECKPOINTS %s%s\n",
+         names, command_checkpoints.kept[0].data ? ", unnamed" : "");
+   cmd->replier(cmd, reply, _len);
+   return true;
 }
 
 bool command_checkpoint_save(command_t *cmd, const char *arg)
@@ -2610,6 +2728,10 @@ bool command_load_savefiles(command_t *cmd, const char* arg)
  * keeps `nbytes * 3` far from wrapping in unsigned int, which a request
  * of ~1431655766 bytes did, allocating a few bytes and writing 4 GiB. */
 #define COMMAND_READ_NBYTES_MAX 16384u
+/* READ_CORE_MEMORY ... file: nothing goes back in the reply, so all of
+ * a 64K bank, or a megabyte of a core's RAM, in one request */
+#define COMMAND_READ_FILE_NBYTES_MAX 0x100000u
+#define COMMAND_READ_FILE_NAME_MAX   128
 
 /* A system or achievement address in hexadecimal, range-checked before
  * it is narrowed, so 100001001 is refused rather than read as 1001. */
@@ -3853,6 +3975,8 @@ struct command_step
    uint8_t             kind;   /* enum cmd_step_kind */
    uint8_t             idx;    /* its number in its list, from 1; a
                                   STOP's among the stops */
+   /* CHECKPOINT: the name it is kept as, empty for the unnamed one */
+   char                name[COMMAND_CHECKPOINT_NAME_MAX + 1];
 };
 
 #define COMMAND_STEPS_MAX 32
@@ -3908,7 +4032,7 @@ static struct
    bool                queued;
    /* how a queued list stopped, gave up or failed, as one PREVIOUS
     * line, until the next call that runs frames carries it */
-   char                prev[192];
+   char                prev[256];
    /* the PREVIOUS line this job's answer carries */
    char                carry[192];
    /* queued: when it ran dry, and the content paused waiting for more */
@@ -4045,7 +4169,7 @@ static void command_run_frames_end(const char *how)
  * one's goes to the next call as a PREVIOUS ERROR line. */
 void command_run_frames_cancel(const char *why)
 {
-   char msg[128];
+   char msg[256];
    if (command_run_frames_st.queued)
    {
       snprintf(command_run_frames_st.prev,
@@ -4179,12 +4303,12 @@ static void command_run_frames_enter(bool safe)
       }
       if (s->kind == CMD_STEP_CHECKPOINT)
       {
+         char lost[COMMAND_CHECKPOINT_NAMES_LEN + 96];
          if (!safe)
             return;
-         if (!command_checkpoint_take())
+         if (!command_checkpoint_take(s->name, lost, sizeof(lost)))
          {
-            command_run_frames_cancel("the core could not keep a "
-                  "checkpoint");
+            command_run_frames_cancel(lost);
             return;
          }
          command_run_frames_st.cur++;
@@ -5125,7 +5249,8 @@ bool command_steps(command_t *cmd, const char *arg)
       {
          s      = &first[count++];
          s->idx = (uint8_t)count;
-         if (string_is_equal(entry, "checkpoint"))
+         if (     string_is_equal(entry, "checkpoint")
+               || !strncmp(entry, "checkpoint ", 11))
          {
             if (!core_info_current_supports_savestate())
             {
@@ -5133,6 +5258,19 @@ bool command_steps(command_t *cmd, const char *arg)
                      "cannot save a state", count);
                return false;
             }
+            /* "checkpoint <name>" keeps it as STATE checkpoint <name>
+             * does, bare "checkpoint" as the unnamed one */
+            for (entry += 10; *entry == ' '; entry++)
+               ;
+            if (*entry && !command_checkpoint_name_valid(entry))
+            {
+               command_reply_error(cmd, "STEPS", "step %u: checkpoint "
+                     "takes a name of up to %u letters, digits, \"_\", "
+                     "\"-\" and \".\", starting with a letter", count,
+                     (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+               return false;
+            }
+            strlcpy(s->name, entry, sizeof(s->name));
             s->kind = CMD_STEP_CHECKPOINT;
          }
          else if (!strncmp(entry, "until ", 6))
@@ -6609,11 +6747,261 @@ bool command_get_status(command_t *cmd, const char* arg)
 }
 
 /* READ_CORE_MEMORY <address> <bytes> [<address> <bytes>]...
+ *                  [file <name> [overwrite on|off]]
  *
  * Each range a line of its own, in the order asked, so the arrays a
  * step needs - positions, health - are one request rather than one
- * apiece. Where nothing maps one, that line alone is the answer. */
+ * apiece. Where nothing maps one, that line alone is the answer.
+ *
+ * With file, the bytes go to <name> in the directory SCREENSHOT writes
+ * to, raw and one range after another, rather than into the reply,
+ * which says where each range is and how much of it was written. */
 #define COMMAND_READ_RANGES_MAX 16
+
+/* Where "file" or "overwrite" starts after the ranges in @arg, or
+ * NULL: neither is a hexadecimal address. */
+static const char *command_read_options(const char *arg)
+{
+   const char *p = arg;
+   while (p && *p)
+   {
+      while (*p == ' ')
+         p++;
+      if (!strncmp(p, "file ", 5) || !strncmp(p, "overwrite ", 10))
+         return p;
+      while (*p && *p != ' ')
+         p++;
+   }
+   return NULL;
+}
+
+/* "file <name>" and "overwrite on|off", in either order and each once;
+ * false where the name is missing or something else is there. */
+static bool command_read_options_parse(const char *s, char *name,
+      size_t name_len, bool *overwrite)
+{
+   bool named = false;
+   bool told  = false;
+   *overwrite = false;
+   for (;;)
+   {
+      const char *v;
+      size_t      n;
+      bool        file;
+      while (*s == ' ')
+         s++;
+      if (!*s)
+         break;
+      if ((file = !strncmp(s, "file ", 5)))
+         v = s + 5;
+      else if (!strncmp(s, "overwrite ", 10))
+         v = s + 10;
+      else
+         return false;
+      while (*v == ' ')
+         v++;
+      for (n = 0; v[n] && v[n] != ' '; n++)
+         ;
+      if (file)
+      {
+         if (named || !n || n >= name_len)
+            return false;
+         memcpy(name, v, n);
+         name[n] = '\0';
+         named   = true;
+      }
+      else
+      {
+         if (told)
+            return false;
+         told = true;
+         if (n == 2 && !strncmp(v, "on", 2))
+            *overwrite = true;
+         else if (n != 3 || strncmp(v, "off", 3))
+            return false;
+      }
+      s = v + n;
+   }
+   return named;
+}
+
+/* A file name and nothing more: letters, digits, "_", "-" and ".",
+ * not starting with "." - no directory, so nothing outside the one it
+ * is written to. */
+static bool command_read_file_name_valid(const char *s)
+{
+   size_t n;
+   if (*s == '.')
+      return false;
+   for (n = 0; s[n]; n++)
+      if (     !ISALNUM((unsigned char)s[n])
+            && s[n] != '_' && s[n] != '-' && s[n] != '.')
+         return false;
+   return n && n <= COMMAND_READ_FILE_NAME_MAX;
+}
+
+/* @name in the directory SCREENSHOT writes to, chosen as it chooses
+ * it: the screenshot directory, in a folder for the content's where
+ * screenshots are sorted so, else the content's own; made where it is
+ * not there yet. False, with why in @why, where there is none. */
+static bool command_read_file_path(const char *name, char *s, size_t len,
+      char *why, size_t why_len)
+{
+   settings_t      *settings   = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   const char      *shots      = settings->paths.directory_screenshot;
+   const char      *content    = path_get(RARCH_PATH_BASENAME);
+   char             dir[DIR_MAX_LENGTH];
+   *dir = '\0';
+   if (*shots && !settings->bools.screenshots_in_content_dir)
+   {
+      if (     settings->bools.sort_screenshots_by_content_enable
+            && content && *content)
+      {
+         char sub[DIR_MAX_LENGTH];
+         fill_pathname_parent_dir_name(sub, content, sizeof(sub));
+         fill_pathname_join_special(dir, shots, sub, sizeof(dir));
+      }
+      else
+         strlcpy(dir, shots, sizeof(dir));
+   }
+   else if (*runloop_st->runtime_content_path_basename)
+      fill_pathname_basedir(dir, runloop_st->runtime_content_path_basename,
+            sizeof(dir));
+   if (!*dir)
+   {
+      strlcpy(why, "no screenshot directory is set, and no content runs "
+            "to write beside", why_len);
+      return false;
+   }
+   if (!path_is_directory(dir) && !path_mkdir(dir))
+   {
+      snprintf(why, why_len, "could not make %s", dir);
+      return false;
+   }
+   fill_pathname_join_special(s, dir, name, len);
+   return true;
+}
+
+/* The ranges' bytes to the file @opts names, the reply a line for each
+ * range - its address, then how many bytes of it the file holds - and
+ * the file's path after the first. Nothing is written where nothing
+ * maps a range: that line alone is the answer, as without a file. */
+static bool command_read_memory_file(command_t *cmd,
+      const unsigned *addrs, const unsigned *counts, unsigned nranges,
+      unsigned total, const char *opts)
+{
+   char      name[COMMAND_READ_FILE_NAME_MAX + 1];
+   char      path[PATH_MAX_LENGTH];
+   char      why[PATH_MAX_LENGTH + 64];
+   char     *reply;
+   uint8_t  *buf;
+   size_t    _len    = 0;
+   size_t    alloc_size;
+   unsigned  written = 0;
+   unsigned  r;
+   bool      overwrite;
+   bool      lent;
+   struct command_mem mem;
+
+   if (!command_read_options_parse(opts, name, sizeof(name), &overwrite))
+   {
+      command_reply_error(cmd, "READ_CORE_MEMORY", "file <name> after the "
+            "ranges, and overwrite on to replace a file already there");
+      return false;
+   }
+   if (!command_read_file_name_valid(name))
+   {
+      command_reply_error(cmd, "READ_CORE_MEMORY", "a file name of up to "
+            "%u letters, digits, \"_\", \"-\" and \".\", not starting with "
+            "\".\": it goes in the screenshot directory",
+            (unsigned)COMMAND_READ_FILE_NAME_MAX);
+      return false;
+   }
+   if (!command_read_file_path(name, path, sizeof(path), why, sizeof(why)))
+   {
+      command_reply_error(cmd, "READ_CORE_MEMORY", "%s", why);
+      return false;
+   }
+   if (path_is_directory(path) || (!overwrite && path_is_valid(path)))
+   {
+      command_reply_error(cmd, "READ_CORE_MEMORY", "%s is there already; "
+            "overwrite on replaces a file", path);
+      return false;
+   }
+
+   alloc_size = 64 * nranges + strlen(path) + 16;
+   if (!(buf = (uint8_t*)malloc(total)))
+   {
+      command_reply_error(cmd, "READ_CORE_MEMORY", "out of memory");
+      return false;
+   }
+   if (!(reply = command_reply_alloc(cmd, alloc_size, &lent)))
+   {
+      free(buf);
+      command_reply_error(cmd, "READ_CORE_MEMORY", "out of memory");
+      return false;
+   }
+
+   COMMAND_MEM_INIT(&mem);
+   for (r = 0; r < nranges; r++)
+   {
+      char          *line      = reply + _len;
+      unsigned int   max_bytes = 0;
+      unsigned int   read      = 0;
+      const uint8_t *data;
+      _len += (size_t)snprintf(line, alloc_size - _len,
+            "READ_CORE_MEMORY %x", addrs[r]);
+      if (!(data = command_memory_get_pointer(&mem, addrs[r], &max_bytes,
+                  0, reply + _len, alloc_size - _len)))
+      {
+         /* the reason is on the line, the form line clients read: this
+          * range's line alone */
+         _len = strlen(line);
+         memmove(reply, line, _len + 1);
+         cmd->error = true;
+         break;
+      }
+      /* on into the region that follows, as without a file */
+      while (data)
+      {
+         unsigned int n = counts[r] - read < max_bytes
+            ? counts[r] - read : max_bytes;
+         if (!n)
+            break;
+         memcpy(buf + written + read, data, n);
+         read += n;
+         if (read >= counts[r])
+            break;
+         data  = command_memory_get_pointer(&mem, addrs[r] + read,
+               &max_bytes, 0, why, sizeof(why));
+      }
+      written += read;
+      _len    += (size_t)snprintf(reply + _len, alloc_size - _len,
+            "\nWROTE %u\n", read);
+      if (read < counts[r])
+         _len += (size_t)snprintf(reply + _len, alloc_size - _len,
+               "TRUNCATED %u\n", read);
+      if (!r)
+         _len += (size_t)snprintf(reply + _len, alloc_size - _len,
+               "FILE %s\n", path);
+   }
+
+   if (!cmd->error && !filestream_write_file(path, buf, written))
+   {
+      free(buf);
+      if (!lent)
+         free(reply);
+      command_reply_error(cmd, "READ_CORE_MEMORY", "could not write %s",
+            path);
+      return false;
+   }
+   free(buf);
+   cmd->replier(cmd, reply, _len);
+   if (!lent)
+      free(reply);
+   return !cmd->error;
+}
 
 bool command_read_memory(command_t *cmd, const char *arg)
 {
@@ -6630,11 +7018,15 @@ bool command_read_memory(command_t *cmd, const char *arg)
    unsigned int address               = -1;
    size_t _len                        = 0;
    unsigned int max_bytes             = 0;
+   /* where "file" starts, which raises the cap */
+   const char *opts                   = command_read_options(arg);
+   unsigned int cap                   = opts
+      ? COMMAND_READ_FILE_NBYTES_MAX : COMMAND_READ_NBYTES_MAX;
    bool lent;
    struct command_mem mem;
 
    COMMAND_MEM_INIT(&mem);
-   while (arg && *arg)
+   while (arg && *arg && arg != opts)
    {
       char *end       = NULL;
       unsigned long num;
@@ -6651,12 +7043,12 @@ bool command_read_memory(command_t *cmd, const char *arg)
          return false;
       }
       num             = strtoul(end + 1, &end, 10);
-      nbytes          = num <= COMMAND_READ_NBYTES_MAX ? (unsigned)num : 0;
-      if (nbytes == 0 || total + nbytes > COMMAND_READ_NBYTES_MAX)
+      nbytes          = num <= cap ? (unsigned)num : 0;
+      if (nbytes == 0 || total + nbytes > cap)
       {
          command_reply_error(cmd, "READ_CORE_MEMORY", nranges
                ? "byte counts from 1, %u in all"
-               : "a byte count from 1 to %u", COMMAND_READ_NBYTES_MAX);
+               : "a byte count from 1 to %u", cap);
          return false;
       }
       addrs[nranges]  = address;
@@ -6673,6 +7065,9 @@ bool command_read_memory(command_t *cmd, const char *arg)
             "a hexadecimal address, a space and a byte count");
       return false;
    }
+   if (opts)
+      return command_read_memory_file(cmd, addrs, counts, nranges, total,
+            opts);
 
    /* Ensure large enough to return all requested bytes or an error message */
    alloc_size = 96 * nranges + total * 3;
