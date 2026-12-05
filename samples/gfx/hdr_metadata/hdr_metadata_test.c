@@ -156,6 +156,9 @@ static void test_outcome_table(void)
    CHECK((video_hdr_outcome_on(w, 3) & ~(15u << 5)) == w);
    CHECK(video_hdr_outcome_on(0, 3) == 0
          && VIDEO_HDR_OUTCOME_ORDINAL(video_hdr_outcome_on(w, 16)) == 0);
+   /* The top bit: scRGB asked, not supported */
+   w = video_hdr_outcome_table(0, 2, 0, 0, VIDEO_HDR_REASON_NOT_SUPPORTED);
+   CHECK((w & (1u << 20)) && w < 0x200000u && (int)w > 0);
 }
 
 int main(void)

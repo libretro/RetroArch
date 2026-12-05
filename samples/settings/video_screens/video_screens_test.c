@@ -8351,9 +8351,12 @@ static void test_window_held_ordinal(void)
    frame.display   = 2;
    held.display[1] = 2;
    CHECK(video_windows_held_ordinal(&frame, &held, 1) == 2);
-   frame.display        = 0;
+   /* The Presentation's display wins over the monitor made on */
+   held.display[1]      = 4;
    held.made_known      = 1u << 1;
    held.made[1].monitor = 3;
+   CHECK(video_windows_held_ordinal(&frame, &held, 1) == 4);
+   frame.display        = 0;
    CHECK(video_windows_held_ordinal(&frame, &held, 1) == 3);
    held.made_known = 0;
    CHECK(video_windows_held_ordinal(&frame, &held, 1) == 0);
