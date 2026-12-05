@@ -173,6 +173,7 @@ static void media_settings(const char *cfg_path)
    bool kiosk = settings->bools.kiosk_mode_enable;
    config_file_t *cfg;
    unsigned seek = 0, timeout = 1, resolution = 0;
+   bool lod = true;
    CHECK(settings->uints.media_player_seek_seconds == 5
          && settings->uints.media_player_controls_timeout == 3, "media control defaults");
    settings->bools.settings_show_file_browser = true;
@@ -201,6 +202,22 @@ static void media_settings(const char *cfg_path)
             && list_has_label(MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT_STR),
             "Media Player OK opens both backed settings");
    }
+   CHECK(settings->bools.media_player_visualizer_lod, "visualizer LOD defaults to enabled");
+   CHECK(list_has_label(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_LOD_STR),
+         "Media Player lists visualizer Level of Detail");
+   cbs = entry_cbs(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_LOD_STR);
+   CHECK(cbs && cbs->action_ok, "visualizer LOD has a toggle action");
+   buf = selection_buf();
+   for (i = 0; buf && i < buf->size; i++)
+      if (string_is_equal(buf->list[i].label, MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_LOD_STR)
+            && cbs && cbs->action_ok)
+      {
+         menu_state_get_ptr()->selection_ptr = i;
+         cbs->action_ok(buf->list[i].path, buf->list[i].label,
+               buf->list[i].type, i, buf->list[i].entry_idx);
+         break;
+      }
+   CHECK(!settings->bools.media_player_visualizer_lod, "visualizer LOD toggles off");
    CHECK(settings->uints.media_player_visualizer_resolution == 0,
          "visualizer internal resolution defaults to Auto");
    CHECK(list_has_label(MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION_STR),
@@ -219,10 +236,12 @@ static void media_settings(const char *cfg_path)
    CHECK(cfg && config_get_uint(cfg, "media_player_seek_seconds", &seek) && seek == 12
          && config_get_uint(cfg, "media_player_controls_timeout", &timeout) && timeout == 0
          && config_get_uint(cfg, "media_player_visualizer_resolution", &resolution)
-         && resolution == 1,
+         && resolution == 1
+         && config_get_bool(cfg, "media_player_visualizer_lod", &lod) && !lod,
          "saved media settings retain selected values");
    if (cfg) config_file_free(cfg);
    settings->uints.media_player_visualizer_resolution = 0;
+   settings->bools.media_player_visualizer_lod = true;
    settings->bools.kiosk_mode_enable = true;
    open_list(DISPLAYLIST_LOAD_CONTENT_LIST,
          MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);

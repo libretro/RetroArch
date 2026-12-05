@@ -75,3 +75,9 @@ S_UINT(media_player_visualizer_resolution, MEDIA_PLAYER_VISUALIZER_RESOLUTION,
       setting_action_ok_uint, setting_get_string_representation_uint_media_player_visualizer_resolution,
       "Internal Resolution",
       "Size the music visualizer renders at. 'Auto' renders at the size the menu is drawn at, scaled down to at most 3840x2160 pixels.")
+
+S_BOOL(media_player_visualizer_lod, MEDIA_PLAYER_VISUALIZER_LOD,
+      "media_player_visualizer_lod",
+      true, SD_FLAG_NONE, 0, CMD_EVENT_NONE,
+      "Level of Detail",
+      "Reduce music visualizer mesh and spectrum detail with distance. Disable to use the full mesh and spectrum detail. Applies while playing; disabling can increase rendering cost.")

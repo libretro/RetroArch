@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <retro_spsc.h>
+#include <retro_atomic.h>
 #if !defined(MUSIC_SPAN_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
 #include <emmintrin.h>
 #define MUSIC_SPAN_SSE2
@@ -85,7 +86,8 @@ struct gfx_music_visualizer
    int64_t display_time;
    unsigned scroll_phase, shown_phase, prefill;
    unsigned position, phase, raw_index;
-   bool shown, timed;
+   retro_atomic_int_t lod_requested;
+   bool shown, timed, lod;
 };
 
 static const unsigned gfx_music_level_offset[MUSIC_LEVELS] = { 0, 257, 386, 451 };
@@ -141,6 +143,11 @@ void gfx_music_visualizer_free(gfx_music_visualizer_t *v)
    free(v);
 }
 
+void gfx_music_visualizer_set_lod(gfx_music_visualizer_t *v, bool enabled)
+{
+   if (v) retro_atomic_store_release_int(&v->lod_requested, enabled ? 1 : 0);
+}
+
 void gfx_music_visualizer_invalidate(gfx_music_visualizer_t *v)
 {
    if (v) v->shown = false;
@@ -181,6 +188,8 @@ gfx_music_visualizer_t *gfx_music_visualizer_new(void)
    }
    for (i = 0; i <= MUSIC_PALETTE; i++)
       v->palette[i] = (float)(255.0 / (1.0 + exp(-0.08 * (i * 0.25 - 40.0))));
+   retro_atomic_int_init(&v->lod_requested, 1);
+   v->lod = true;
    gfx_music_visualizer_reset(v);
    return v;
 }
@@ -343,7 +352,7 @@ static void gfx_music_vertices(const gfx_music_visualizer_t *v,
       ? gfx_music_row_at(v, history, age - 1) : source;
    float z = 2.0f * row, scale = gfx_music_scale(focal, row);
    float fog = row ? (z >= 400.0f ? 1.0f : z * (1.0f / 400.0f)) : 1.0f;
-   float lod = (float)(log(z + 1.0) / log(2.0)) - 6.0f;
+   float lod = v->lod ? (float)(log(z + 1.0) / log(2.0)) - 6.0f : 0.0f;
    unsigned step = 1u << k, column, level;
    float t;
    if (lod < (float)k) lod = (float)k;
@@ -640,11 +649,11 @@ static void gfx_music_render(gfx_music_visualizer_t *v, uint32_t *pixels,
    target.width = (int)width;
    target.height = (int)height;
    target.rgba = rgba;
-   far_k = gfx_music_step(focal, MUSIC_ROWS);
+   far_k = v->lod ? gfx_music_step(focal, MUSIC_ROWS) : 0;
    gfx_music_vertices(v, history, v->vertices[back], MUSIC_ROWS, far_k, focal, cx, cy);
    for (row = MUSIC_ROWS; row-- > 0;)
    {
-      unsigned near_k = gfx_music_step(focal, row);
+      unsigned near_k = v->lod ? gfx_music_step(focal, row) : 0;
       gfx_music_vertices(v, history, v->vertices[back ^ 1], row, near_k, focal, cx, cy);
       gfx_music_band(&target, v->vertices[back ^ 1], near_k, v->vertices[back], far_k);
       back ^= 1;
@@ -685,12 +694,19 @@ bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
    const void *first, *second;
    struct gfx_music_history history;
    size_t latest = 0;
+   bool requested_lod;
    unsigned width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
    if (!v || !pixels || !width || !height
          || width > GFX_MUSIC_VISUALIZER_MAX_DIM || height > GFX_MUSIC_VISUALIZER_MAX_DIM
          || pitch < width * sizeof(*pixels)
          || pitch > INT_MAX || pitch > ((size_t)-1) / height
          || (pitch & 3) || ((uintptr_t)pixels & 3)) return false;
+   requested_lod = retro_atomic_load_acquire_int(&v->lod_requested) != 0;
+   if (requested_lod != v->lod)
+   {
+      v->lod = requested_lod;
+      v->shown = false;
+   }
    history.bytes = retro_spsc_read_begin_pair(&v->rows, &first,
          &history.first_bytes, &second, MUSIC_QUEUE_BYTES);
    history.first = (const uint8_t*)first;

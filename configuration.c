@@ -6880,7 +6880,7 @@ static config_file_t *open_default_config_file(void)
 #ifndef RARCH_CONSOLE
    char application_data[PATH_MAX_LENGTH] = {0};
 #endif
-#if defined(_WIN32) && !defined(_XBOX)
+#if defined(_WIN32) && !defined(RARCH_CONSOLE)
    char app_path[PATH_MAX_LENGTH]         = {0};
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
    /* On UWP, the app install directory is not writable so use the writable LocalState dir instead */

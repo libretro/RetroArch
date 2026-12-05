@@ -1165,6 +1165,7 @@ typedef struct settings
       bool media_player_crt_switch;
       bool media_player_refresh_rate;
       bool media_player_subtitles;
+      bool media_player_visualizer_lod;
 
       /* Bundle */
       bool bundle_finished;

@@ -8,7 +8,9 @@
 #include "../../../audio/audio_driver.h"
 #include "../../../tasks/task_audio_mixer.h"
 #include "../../../gfx/gfx_music_player.h"
+#include "../../../configuration.h"
 #include "../../../gfx/gfx_music_visualizer.h"
+#include "../../../gfx/gfx_surface.h"
 
 static task_audio_mixer_viewer_t pending;
 static pthread_barrier_t admission;
@@ -16,6 +18,47 @@ static pthread_t main_thread;
 static retro_atomic_int_t removed;
 static unsigned freed;
 static bool late;
+static settings_t music_lifetime_settings;
+settings_t *config_get_ptr(void) { return &music_lifetime_settings; }
+
+/* PE linkers retain unused public player methods too. */
+bool audio_mixer_voice_clock(audio_mixer_voice_t *voice,
+      size_t *frames, unsigned *rate, size_t *serial)
+{
+   (void)voice; (void)frames; (void)rate; (void)serial;
+   assert(0); return false;
+}
+void audio_mixer_voice_set_paused(audio_mixer_voice_t *voice, bool paused)
+{
+   (void)voice; (void)paused; assert(0);
+}
+bool gfx_surface_wants_rgba(void) { assert(0); return false; }
+gfx_surface_t *gfx_surface_new(unsigned dims, unsigned slots, uint32_t pixfmt,
+      enum texture_filter_type filter, gfx_surface_release_t release, void *user)
+{
+   (void)dims; (void)slots; (void)pixfmt; (void)filter; (void)release; (void)user;
+   assert(0); return NULL;
+}
+void gfx_surface_free(gfx_surface_t *surface) { (void)surface; assert(0); }
+bool gfx_surface_slot_writable(gfx_surface_t *surface, unsigned slot)
+{
+   (void)surface; (void)slot; assert(0); return false;
+}
+uint32_t *gfx_surface_slot_begin(gfx_surface_t *surface, unsigned slot)
+{
+   (void)surface; (void)slot; assert(0); return NULL;
+}
+void gfx_surface_slot_end(gfx_surface_t *surface, unsigned slot)
+{
+   (void)surface; (void)slot; assert(0);
+}
+enum gfx_surface_submit_result gfx_surface_submit(gfx_surface_t *surface,
+      unsigned slot, bool rgba)
+{
+   (void)surface; (void)slot; (void)rgba; assert(0);
+   return (enum gfx_surface_submit_result)0;
+}
+
 
 
 bool audio_driver_mixer_prepare_format(unsigned *rate, bool *s16)

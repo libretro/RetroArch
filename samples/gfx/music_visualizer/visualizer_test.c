@@ -358,6 +358,30 @@ static void spans(void)
    puts("PASS: exact packed gradients, unaligned spans and DPI-bounded geometry");
 }
 
+static void lod_toggle(gfx_music_visualizer_t *v)
+{
+   unsigned i;
+   size_t head;
+   unsigned phase;
+   gfx_music_visualizer_reset(v);
+   tone(1);
+   for (i = 0; i < 80; i++) gfx_music_visualizer_feed(v, pcm, 800, false, 48000);
+   assert((gfx_music_visualizer_render)(v, other, WIDTH * 4, DIMS, false, 1000000, true));
+   assert(v->lod);
+   memcpy(loan, other, sizeof(other));
+   head = v->head; phase = v->scroll_phase;
+   gfx_music_visualizer_set_lod(v, false);
+   assert((gfx_music_visualizer_render)(v, other, WIDTH * 4, DIMS, false, 1000000, true));
+   assert(!v->lod && v->head == head && v->scroll_phase == phase);
+   assert(memcmp(loan, other, sizeof(other)));
+   gfx_music_visualizer_set_lod(v, false);
+   assert(!(gfx_music_visualizer_render)(v, other, WIDTH * 4, DIMS, false, 1000000, true));
+   gfx_music_visualizer_set_lod(v, true);
+   assert((gfx_music_visualizer_render)(v, other, WIDTH * 4, DIMS, false, 1000000, true));
+   assert(v->lod && !memcmp(loan, other, sizeof(other)));
+   puts("PASS: live LOD toggle redraws while paused without moving the audio timeline");
+}
+
 int main(void)
 {
    gfx_music_visualizer_t *v;
@@ -387,6 +411,7 @@ int main(void)
    pacing(v);
    cadence(v);
    batched_cadence(v);
+   lod_toggle(v);
    gfx_music_visualizer_reset(v);
    tone(0);
    for (i = 0; i < sizeof(loan) / sizeof(*loan); i++) loan[i] = 0xabcdef01u;

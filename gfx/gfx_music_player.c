@@ -8,6 +8,7 @@
 #include "gfx_music_visualizer.h"
 #include "gfx_surface.h"
 #include "../audio/audio_driver.h"
+#include "../configuration.h"
 #include "../tasks/task_audio_mixer.h"
 
 struct gfx_music_player
@@ -303,6 +304,7 @@ bool gfx_music_player_render(gfx_music_player_t *p,
       p->dims = dims;
       gfx_music_visualizer_invalidate(p->visualizer);
    }
+   gfx_music_visualizer_set_lod(p->visualizer, config_get_ptr()->bools.media_player_visualizer_lod);
    return gfx_music_visualizer_render(p->visualizer, pixels, pitch, dims, rgba, now_us, p->paused);
 }
 
@@ -348,6 +350,7 @@ void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
       p->dims = dims;
       gfx_music_visualizer_invalidate(p->visualizer);
    }
+   gfx_music_visualizer_set_lod(p->visualizer, config_get_ptr()->bools.media_player_visualizer_lod);
    changed = gfx_music_visualizer_render(p->visualizer, pixels,
          surface->pitch[0], dims, p->rgba, now_us, p->paused);
    gfx_surface_slot_end(surface, 0);

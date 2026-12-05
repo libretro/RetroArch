@@ -37,6 +37,8 @@ void gfx_music_visualizer_free(gfx_music_visualizer_t *visualizer);
 void gfx_music_visualizer_reset(gfx_music_visualizer_t *visualizer);
 /* Display consumer only: retry a dropped upload into the next writable slot. */
 void gfx_music_visualizer_invalidate(gfx_music_visualizer_t *visualizer);
+/* Publish options without modifying a renderer that may be on another thread. */
+void gfx_music_visualizer_set_lod(gfx_music_visualizer_t *visualizer, bool enabled);
 /* One audio producer: borrow stereo PCM for this call, before mixing. */
 void gfx_music_visualizer_feed(gfx_music_visualizer_t *visualizer,
       const void *samples, size_t frames, bool floating, unsigned rate);
