@@ -2154,6 +2154,16 @@ SCREEN_OWN_FILTER_CASES = [
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'
                            'video_screen2_filter = "smooth"\n'},
       'blended': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
+    # The same over a hardware core's frame with Bilinear Filtering off:
+    # screen_b's pass, rewritten to read the frame where it lies, still
+    # samples it in Bottom's Filter
+    ('screens-shader-own-filter-smooth-hw', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'drivers': ('d3d11',), 'hw': 'd3d11',
+      'opts': SCREEN_CHECKER, 'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'blended': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
     ('screens-shader-own-filters', 'shown',
      [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
      {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
