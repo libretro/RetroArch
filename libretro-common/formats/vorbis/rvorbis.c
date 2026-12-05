@@ -5162,7 +5162,7 @@ skip:;
    if (f->alloc.alloc_buffer) {
       assert(f->temp_offset == f->alloc.alloc_buffer_length_in_bytes);
       /* check if there's enough temp memory so we don't error later */
-      if (f->setup_offset + sizeof(*f) + f->temp_memory_required > (unsigned) f->temp_offset)
+      if (f->setup_offset + f->temp_memory_required > (unsigned) f->temp_offset)
          return error(f, RVORBIS_outofmem);
    }
 
@@ -5271,10 +5271,27 @@ int rvorbis_get_error(rvorbis *f)
    return e;
 }
 
-static rvorbis * vorbis_alloc(rvorbis *f)
+/* The decoder is set up where it will live, never as a stack
+ * temporary: the struct is over 2 KiB, and an 8 KiB PSP or GX thread
+ * stack cannot spare that.  With a caller's buffer it takes the
+ * buffer's first bytes, as setup memory is carved from the front. */
+static rvorbis *vorbis_new(rvorbis_alloc *z)
 {
-   rvorbis *p = (rvorbis *)setup_malloc(f, sizeof(*p));
-   return p;
+   rvorbis *f;
+   int      sz = ((int)sizeof(*f) + 3) & ~3;
+   if (z && z->alloc_buffer)
+   {
+      if (sz > ((z->alloc_buffer_length_in_bytes + 3) & ~3))
+         return NULL;
+      f = (rvorbis *)z->alloc_buffer;
+   }
+   else if (!(f = (rvorbis *)malloc(sizeof(*f))))
+      return NULL;
+   vorbis_init(f, z);
+   f->setup_memory_required = sz;
+   if (f->alloc.alloc_buffer)
+      f->setup_offset       = sz;
+   return f;
 }
 
 /* DATA-PULLING API */
@@ -5838,34 +5855,33 @@ void rvorbis_seek_start(rvorbis *f)
 
 rvorbis * rvorbis_open_memory(const unsigned char *data, int len, int *error, rvorbis_alloc *alloc)
 {
-   rvorbis *f, p;
+   rvorbis *f;
    if (!data)
       return NULL;
-   vorbis_init(&p, alloc);
-   p.stream       = (uint8_t *) data;
-   p.stream_end   = (uint8_t *) data + len;
-   p.stream_start = (uint8_t *) p.stream;
-   p.stream_len   = len;
-   p.push_mode    = 0;
-   if (start_decoder(&p))
+   if (!(f = vorbis_new(alloc)))
    {
-      f = vorbis_alloc(&p);
-      if (f)
-      {
-         *f = p;
-         /* Defer the first-frame pump until the caller has chosen an
-          * output mode (float or s16): pumping here would decode
-          * frame 0 through the float pipeline even for s16-only
-          * consumers, leaving float-provenance data in the overlap
-          * history.  Materialized lazily by the getters (after their
-          * mode select) and by seek (which needs the p_first capture
-          * the pump performs). */
-         f->first_frame_pending = 1;
-         return f;
-      }
+      if (error) *error = RVORBIS_outofmem;
+      return NULL;
    }
-   if (error) *error = p.error;
-   vorbis_deinit(&p);
+   f->stream       = (uint8_t *) data;
+   f->stream_end   = (uint8_t *) data + len;
+   f->stream_start = (uint8_t *) f->stream;
+   f->stream_len   = len;
+   f->push_mode    = 0;
+   if (start_decoder(f))
+   {
+      /* Defer the first-frame pump until the caller has chosen an
+       * output mode (float or s16): pumping here would decode
+       * frame 0 through the float pipeline even for s16-only
+       * consumers, leaving float-provenance data in the overlap
+       * history.  Materialized lazily by the getters (after their
+       * mode select) and by seek (which needs the p_first capture
+       * the pump performs). */
+      f->first_frame_pending = 1;
+      return f;
+   }
+   if (error) *error = f->error;
+   rvorbis_close(f);
    return NULL;
 }
 
@@ -6033,7 +6049,7 @@ rvorbis * rvorbis_open_packets(const unsigned char *id_header, int id_len,
       const unsigned char *setup_header, int setup_len,
       int *error, rvorbis_alloc *alloc)
 {
-   rvorbis *f, p;
+   rvorbis *f;
    if (   !id_header    || id_len != 30
        || !setup_header || setup_len <= 0)
    {
@@ -6041,34 +6057,34 @@ rvorbis * rvorbis_open_packets(const unsigned char *id_header, int id_len,
          *error = RVORBIS_invalid_first_page;
       return NULL;
    }
-   vorbis_init(&p, alloc);
-   p.packet_mode  = 1;
+   if (!(f = vorbis_new(alloc)))
+   {
+      if (error)
+         *error = RVORBIS_outofmem;
+      return NULL;
+   }
+   f->packet_mode  = 1;
    /* The identification header is a flat 30 bytes; read it where it
     * lies, exactly as the Ogg opener reads it out of its one-segment
     * first page. */
-   p.stream       = (uint8_t *)id_header;
-   p.stream_start = (uint8_t *)id_header;
-   p.stream_end   = (uint8_t *)id_header + id_len;
-   p.stream_len   = (uint32_t)id_len;
-   if (parse_id_header(&p))
+   f->stream       = (uint8_t *)id_header;
+   f->stream_start = (uint8_t *)id_header;
+   f->stream_end   = (uint8_t *)id_header + id_len;
+   f->stream_len   = (uint32_t)id_len;
+   if (parse_id_header(f))
    {
-      rvorbis_feed_packet(&p, setup_header, (uint32_t)setup_len);
-      if (start_decoder_setup(&p))
+      rvorbis_feed_packet(f, setup_header, (uint32_t)setup_len);
+      if (start_decoder_setup(f))
       {
-         f = vorbis_alloc(&p);
-         if (f)
-         {
-            *f = p;
-            /* Nothing to pump: there is no stream to read the first
-             * frame out of ahead of the caller feeding it. */
-            f->first_frame_pending = 0;
-            return f;
-         }
+         /* Nothing to pump: there is no stream to read the first
+          * frame out of ahead of the caller feeding it. */
+         f->first_frame_pending = 0;
+         return f;
       }
    }
    if (error)
-      *error = p.error;
-   vorbis_deinit(&p);
+      *error = f->error;
+   rvorbis_close(f);
    return NULL;
 }
 
