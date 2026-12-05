@@ -4846,12 +4846,7 @@ static void d3d12_own_unref(d3d12_video_t *d3d12, d3d12_filter_chain_t *c)
       d3d12_own_sampler_unref(d3d12, c->own_tables[1][i]);
    }
    d3d12_chain_free(c, true);
-   for (i = 0; i < GFX_MAX_SHADERS; i++)
-   {
-      free(c->lent->vertex[i]);
-      free(c->lent->fragment[i]);
-   }
-   free(c->lent);
+   slang_lent_free(c->lent);
    free(c);
 }
 

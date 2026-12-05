@@ -3951,16 +3951,8 @@ static void d3d11_own_unref(d3d11_chain_t *c)
    d3d11_chain_free(c, true);
    d3d11_release_texture(&c->history[0]);
    /* a template; a clone of the main chain has no lent state */
-   if (!tpl && c->lent)
-   {
-      unsigned i;
-      for (i = 0; i < GFX_MAX_SHADERS; i++)
-      {
-         free(c->lent->vertex[i]);
-         free(c->lent->fragment[i]);
-      }
-      free(c->lent);
-   }
+   if (!tpl)
+      slang_lent_free(c->lent);
    free(c);
    d3d11_own_unref(tpl);
 }

@@ -8078,20 +8078,6 @@ static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,
    return c->engine.unspec == RARCH_FILTER_NEAREST ? vs->nearest : vs->linear;
 }
 
-/* What slang_process_lent kept for a template freed */
-static void metal_lent_free(slang_lent_t *lent)
-{
-   unsigned i;
-   if (!lent)
-      return;
-   for (i = 0; i < GFX_MAX_SHADERS; i++)
-   {
-      free(lent->vertex[i]);
-      free(lent->fragment[i]);
-   }
-   free(lent);
-}
-
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
 /* Own chain or template @c let go by a holder: freed with the last, then
  * a clone's template let go too. The command buffers it was drawn in
@@ -8103,7 +8089,7 @@ static void metal_own_unref(metal_views_t *vs, metal_view_chain_t *c)
       return;
    tpl = c->tpl;
    if (!tpl)
-      metal_lent_free(c->engine.lent);
+      slang_lent_free(c->engine.lent);
    [vs->frameView freeViewChain:c];
    metal_own_unref(vs, tpl);
 }
@@ -10316,7 +10302,7 @@ error:
    if (     (c->engine.lent = (slang_lent_t *)calloc(1, sizeof(*c->engine.lent)))
          && [self _buildShader:preset lent:c->engine.lent engine:&c->engine])
       return c;
-   metal_lent_free(c->engine.lent);
+   slang_lent_free(c->engine.lent);
    [self freeViewChain:c];
    return NULL;
 }
