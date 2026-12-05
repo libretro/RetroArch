@@ -165,6 +165,7 @@ static unsigned pictures, last_picture_dims, last_picture_pos;
 static unsigned last_picture_size;
 static uintptr_t last_picture;
 static bool picture_solid = true;
+static bool picture_nearest;
 /* What the chains read and where their offscreen passes ran, and the
  * pictures drawn through a chain */
 static struct gl3_filter_chain_texture last_input;
@@ -401,8 +402,9 @@ static void gl3_picture_draw(gl3_t *gl, GLuint target, uintptr_t image_tex,
    last_picture_dims = image_dims;
    last_picture_pos  = vp->pos;
    last_picture_size = vp->dims;
-   /* Into the runtime's texture, whole in its rect, nearest, opaque */
-   if (     target != gl->xr.fbo || blend || !nearest
+   picture_nearest   = nearest;
+   /* Into the runtime's texture, whole in its rect, opaque */
+   if (     target != gl->xr.fbo || blend
          || sc->pos != vp->pos || sc->dims != vp->dims)
       picture_solid = false;
 }
@@ -524,6 +526,7 @@ static void reset(gl3_t *gl)
    pictures = last_picture_dims = last_picture_pos = last_picture_size = 0;
    last_picture  = 0;
    picture_solid = true;
+   picture_nearest = false;
    memset(&last_input, 0, sizeof(last_input));
    last_offscreen_pos = last_offscreen_dims = 0;
    picture_passes = picture_agains = picture_target_height = 0;
@@ -829,7 +832,16 @@ static void test_image(void)
    CHECK(clears == 1 && pictures == 1 && picture_solid);
    CHECK(last_picture == 77 && last_picture_dims == VIDEO_SCALE_PACK(48, 32));
    CHECK(last_picture_pos == 0 && last_picture_size == dims);
-   CHECK(published[0] == 1);
+   CHECK(published[0] == 1 && !picture_nearest);
+
+   /* Sampled as its screen's Filter says */
+   reset(&gl);
+   plan(dims, 1, 0.0f);
+   planned.slots[0].image     = true;
+   planned.slots[0].image_tex = 77;
+   frame_map.nearest          = 0x1;
+   draw(&gl, true);
+   CHECK(pictures == 1 && picture_nearest);
 
    reset(&gl);
    plan(dims, 1, 0.0f);
@@ -873,6 +885,10 @@ static void test_image_inset(void)
    CHECK(last_picture == 77 && last_picture_dims == VIDEO_SCALE_PACK(48, 32));
    CHECK(last_picture_pos == VIDEO_POS_PACK(48, 0));
    CHECK(last_picture_size == VIDEO_SCALE_PACK(16, 8));
+   CHECK(!picture_nearest);
+   frame_map.nearest = 0x4;
+   draw(&gl, true);
+   CHECK(pictures == 2 && picture_nearest);
 }
 
 /* Image screen 0 in its slot, its picture 48x32 */

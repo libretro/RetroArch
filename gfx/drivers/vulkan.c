@@ -16066,7 +16066,7 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
                &vp, vk->xr.mvp.data);
       else if (plan->image && !plan->blank && plan->image_tex)
          vulkan_views_draw_image(vk, s, plan->image_tex, &whole, &whole,
-               true, image_chain);
+               (vk->xr.nearest & (1u << s)) != 0, image_chain);
       for (i = 0; i < set->num_insets; i++)
       {
          VkViewport ivp;
@@ -16083,7 +16083,7 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
                vulkan_views_fill(vk, &cut, &vk->xr.mvp, in->alpha);
             else if (in->image_tex)
                vulkan_views_draw_image(vk, in->screen, in->image_tex, &cut,
-                     &cut, true, ic);
+                     &cut, (vk->xr.nearest & (1u << in->screen)) != 0, ic);
             vk->views.alpha = 0;
             continue;
          }
