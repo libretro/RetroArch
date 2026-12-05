@@ -1214,70 +1214,120 @@ static void alph_unfilter_row(int filter, const uint8_t *prev,
    }
 }
 
-/* Decode an ALPH chunk straight into the alpha byte (the top byte of
- * the word, in either channel order) of the w*h frame at pix.  No
- * plane: each row's filtered bytes go through a two-row buffer - the
- * row, and the one above it that the vertical and gradient filters
- * predict from - and are merged as soon as they are unfiltered, so
- * the frame is walked once while it is cache-warm instead of building
- * a w*h plane, unfiltering it and merging it in passes of their own.
- * Returns 0, with pix untouched (opaque alpha kept), on any failure:
- * every check that can fail is made before the first row is written. */
-static int alph_apply(const uint8_t *data, size_t len,
-      unsigned w, unsigned h, uint32_t *pix)
+/* An ALPH chunk's plane, handed out a row at a time in order, so the
+ * lossy frame can take its alpha as each of its rows is made - by the
+ * sliced decode, the rpng-style row sink, or the one-shot path alike -
+ * and no frame-sized ARGB buffer has to exist just to carry it.
+ *
+ * Raw alpha (method 0) is the chunk's own bytes, borrowed: each row is
+ * unfiltered in a two-row buffer (the row, and the one above that the
+ * vertical and gradient filters predict from).  VP8L alpha (method 1)
+ * decodes to ARGB words with the value in green; the words are packed
+ * down to a byte each in place, where every row is then unfiltered in
+ * place against the already-unfiltered row above it - a byte a pixel
+ * held instead of four, and no row buffers. */
+typedef struct
 {
-   int method, filter, rsrv;
-   uint8_t  *lines, *row, *prev;
-   uint32_t *src32 = NULL;
-   unsigned  x, y;
+   const uint8_t *raw;     /* method 0: the chunk's rows, borrowed     */
+   uint8_t       *plane;   /* method 1: one byte a pixel, owned        */
+   uint8_t       *lines;   /* method 0: the row and the one above      */
+   unsigned       w;       /* 0: no alpha (none, or it failed: opaque) */
+   unsigned       h;
+   unsigned       next;    /* the row the next alph_row must be        */
+   int            filter;
+} alph_st;
 
+static void alph_end(alph_st *a)
+{
+   free(a->plane);
+   free(a->lines);
+   memset(a, 0, sizeof(*a));
+}
+
+/* Returns 0, leaving no alpha (opaque kept), on any failure: every
+ * check that can fail is made here, before the first row */
+static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
+      unsigned w, unsigned h)
+{
+   int method, rsrv;
+
+   memset(a, 0, sizeof(*a));
    if (len < 1 || w == 0 || h == 0)
       return 0;
-   method = data[0] & 3;
-   filter = (data[0] >> 2) & 3;
-   rsrv   = (data[0] >> 6) & 3;
+   method    = data[0] & 3;
+   a->filter = (data[0] >> 2) & 3;
+   rsrv      = (data[0] >> 6) & 3;
    if (method > 1 || rsrv != 0)
       return 0;
    if (method == 0)
    {
       if (len - 1 < (size_t)w * h)
          return 0;
+      if (!(a->lines = (uint8_t*)malloc((size_t)w * 2)))
+         return 0;
+      a->raw = data + 1;
    }
    else
    {
-      vbr br;
+      vbr       br;
+      uint32_t *src32;
+      uint8_t  *b, *shrunk;
+      size_t    i, n = (size_t)w * h;
       vbr_init(&br, data + 1, len - 1);
       if (!(src32 = vl_decode_body(&br, w, h, 0)))
          return 0;
+      /* Byte i lands at or below word i's first byte: in place is safe */
+      b = (uint8_t*)src32;
+      for (i = 0; i < n; i++)
+         b[i] = (uint8_t)((src32[i] >> 8) & 0xFF);   /* green */
+      shrunk   = (uint8_t*)realloc(b, n);
+      a->plane = shrunk ? shrunk : b;
    }
-   if (!(lines = (uint8_t*)malloc((size_t)w * 2)))
+   a->w = w;
+   a->h = h;
+   return 1;
+}
+
+/* Row y's alpha into the top byte of each word of out (either channel
+ * order keeps alpha there).  Rows come in order; one that does not, or
+ * no alpha at all, leaves the row opaque. */
+static void alph_row(alph_st *a, unsigned y, uint32_t *out)
+{
+   const uint8_t *r;
+   unsigned       x;
+
+   if (!a->w || y != a->next || y >= a->h)
+      return;
+   if (a->plane)
    {
-      free(src32);
+      uint8_t *row = a->plane + (size_t)y * a->w;
+      alph_unfilter_row(a->filter, y ? row - a->w : NULL, row, (int)a->w);
+      r = row;
+   }
+   else
+   {
+      uint8_t *row  = a->lines + (size_t)(y & 1) * a->w;
+      uint8_t *prev = a->lines + (size_t)((y & 1) ^ 1) * a->w;
+      memcpy(row, a->raw + (size_t)y * a->w, a->w);
+      alph_unfilter_row(a->filter, y ? prev : NULL, row, (int)a->w);
+      r = row;
+   }
+   for (x = 0; x < a->w; x++)
+      out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)r[x] << 24);
+   a->next = y + 1;
+}
+
+/* A whole w*h frame's alpha at once (the one-shot and animation paths) */
+static int alph_apply(const uint8_t *data, size_t len,
+      unsigned w, unsigned h, uint32_t *pix)
+{
+   alph_st  a;
+   unsigned y;
+   if (!alph_begin(&a, data, len, w, h))
       return 0;
-   }
-   row  = lines;
-   prev = lines + w;
    for (y = 0; y < h; y++)
-   {
-      uint32_t *out = pix + (size_t)y * w;
-      uint8_t  *t;
-      if (src32)
-      {
-         const uint32_t *s = src32 + (size_t)y * w;
-         for (x = 0; x < w; x++)
-            row[x] = (uint8_t)((s[x] >> 8) & 0xFF); /* green */
-      }
-      else
-         memcpy(row, data + 1 + (size_t)y * w, w);
-      alph_unfilter_row(filter, y ? prev : NULL, row, (int)w);
-      for (x = 0; x < w; x++)
-         out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)row[x] << 24);
-      t    = prev;
-      prev = row;
-      row  = t;
-   }
-   free(lines);
-   free(src32);
+      alph_row(&a, y, pix + (size_t)y * w);
+   alph_end(&a);
    return 1;
 }
 
@@ -2227,6 +2277,8 @@ struct rwebp
    const struct rwebp_rows *rows;
    uint32_t *rows_buf;
    size_t    rows_buf_w;
+   /* A lossy image's ALPH plane, merged into each row as it is made */
+   alph_st   alph;
 };
 
 /* A row made for rwebp_set_rows's caller, in byte order */
@@ -2235,6 +2287,9 @@ static void rwebp_row_out(void *user, unsigned y, uint32_t *row)
    rwebp_t *rwebp = (rwebp_t*)user;
 #ifdef MSB_FIRST
    int x;
+#endif
+   alph_row(&rwebp->alph, y, row);
+#ifdef MSB_FIRST
    for (x = 0; x < rwebp->u.d.w; x++)
    {
       uint32_t v = row[x];
@@ -2261,6 +2316,7 @@ static void rwebp_proc_reset(rwebp_t *rwebp)
       free(rwebp->output_image);
       rwebp->output_image = NULL;
    }
+   alph_end(&rwebp->alph);
    rwebp->phase  = RWEBP_PHASE_IDLE;
    rwebp->cursor = 0;
 }
@@ -2280,9 +2336,21 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          rw_ctr c;
          if (rw_parse(rwebp->buff_data, len, &c)
                && c.vp8 && c.vp8s > 0
-               && !(c.vp8l && c.vp8ls > 0)
-               && !(c.alph && c.alphs > 0))
+               && !(c.vp8l && c.vp8ls > 0))
          {
+            /* The alpha plane first: VP8L alpha decodes through a
+             * frame of ARGB words before it packs to a byte a pixel, and
+             * that peak is better spent before the colour planes and any
+             * output exist than on top of them.  Its size is the key
+             * frame's (bytes 6-9 of the VP8 chunk, which rvp8_begin reads
+             * too); one that turns out not to match is dropped below.
+             * A failed ALPH leaves the image opaque, as the one-shot path
+             * always has. */
+            alph_end(&rwebp->alph);   /* one a failed step left */
+            if (c.alph && c.alphs > 0 && c.vp8s >= 10)
+               alph_begin(&rwebp->alph, c.alph, c.alphs,
+                     (unsigned)((c.vp8[6] | (c.vp8[7] << 8)) & 0x3FFF),
+                     (unsigned)((c.vp8[8] | (c.vp8[9] << 8)) & 0x3FFF));
             /* Sliced lossy path.  rwebp_set_rows: rows instead of the
              * image, decoded, filtered and converted together in planes a
              * few MB rows tall - unless the size is declined, when the
@@ -2321,6 +2389,11 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                rvp8_abort(&rwebp->u.d);
                return IMAGE_PROCESS_ERROR;
             }
+            /* Alpha goes into each row as it is made, sliced or
+             * streamed */
+            if (     rwebp->alph.w != (unsigned)rwebp->u.d.w
+                  || rwebp->alph.h != (unsigned)rwebp->u.d.h)
+               alph_end(&rwebp->alph);
             rwebp->phase   = rwebp->rows ? RWEBP_PHASE_FUSED
                                          : RWEBP_PHASE_ROWS;
             rwebp->cursor  = 0;
@@ -2331,7 +2404,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             *height = (unsigned)rwebp->u.d.h;
             return IMAGE_PROCESS_NEXT;
          }
-         /* Lossless and alpha images are made whole */
+         /* Lossless images are made whole */
          rwebp->rows = NULL;
          if (rw_parse(rwebp->buff_data, len, &c)
                && c.vp8l && c.vp8ls > 0)
@@ -2455,9 +2528,15 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       }
 
       case RWEBP_PHASE_UPSAMPLE:
+      {
+         int y = rwebp->cursor;
          rwebp->cursor = rvp8_upsample_rows(&rwebp->u.d,
                rwebp->output_image, rwebp->cursor,
                RWEBP_UPS_ROWS_PER_CALL);
+         /* The rows just made take their alpha while cache-warm */
+         for (; y < rwebp->cursor; y++)
+            alph_row(&rwebp->alph, (unsigned)y,
+                  rwebp->output_image + (size_t)y * rwebp->u.d.w);
          *width  = (unsigned)rwebp->u.d.w;
          *height = (unsigned)rwebp->u.d.h;
          if (rwebp->cursor >= rwebp->u.d.h)
@@ -2468,7 +2547,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             return IMAGE_PROCESS_END;
          }
          return IMAGE_PROCESS_NEXT;
-
+      }
    }
    return IMAGE_PROCESS_ERROR;
 }
