@@ -212,6 +212,7 @@ typedef struct glsl_shader_data
    GLint attribs_elems[32 * PREV_TEXTURES + 2 + 4 + GFX_MAX_SHADERS];
    unsigned attribs_index;
    unsigned media_source_dims;
+   float media_source_aspect;
    unsigned active_idx;
    unsigned current_idx;
    GLuint lut_textures[GFX_MAX_TEXTURES];
@@ -1526,6 +1527,16 @@ static void gl_glsl_set_uniform_parameter(
    }
 }
 
+/* A borrowed preset's source's aspect: the one it was given, else its
+ * size's */
+static float gl_glsl_media_aspect(const glsl_shader_data_t *glsl)
+{
+   if (glsl->media_source_aspect > 0.0f)
+      return glsl->media_source_aspect;
+   return (float)VIDEO_SCALE_W(glsl->media_source_dims)
+      / VIDEO_SCALE_H(glsl->media_source_dims);
+}
+
 static void gl_glsl_set_params(void *dat, void *shader_data)
 {
    unsigned i;
@@ -1624,14 +1635,14 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
 
   if (uni->core_aspect >= 0)
       glUniform1f(uni->core_aspect, (glsl->media_source_dims
-            ? (float)VIDEO_SCALE_W(glsl->media_source_dims) / VIDEO_SCALE_H(glsl->media_source_dims)
+            ? gl_glsl_media_aspect(glsl)
             : video_driver_get_core_aspect()));
 
   if (uni->core_aspect_rot >= 0)
   {
      /* OriginalAspectRotated: return 1/aspect for 90 and 270 rotated content */
      float core_aspect_rot = (glsl->media_source_dims
-            ? (float)VIDEO_SCALE_W(glsl->media_source_dims) / VIDEO_SCALE_H(glsl->media_source_dims)
+            ? gl_glsl_media_aspect(glsl)
             : video_driver_get_core_aspect());
      uint32_t rot = (glsl->media_source_dims
             ? 0 : video_driver_get_rotation_snapshot());
@@ -2951,7 +2962,14 @@ static bool gl_glsl_set_media_colour(void *data, const float *rows)
 
 static void gl_glsl_set_media_source(void *data, unsigned dims)
 {
-   ((glsl_shader_data_t*)data)->media_source_dims = dims;
+   glsl_shader_data_t *glsl  = (glsl_shader_data_t*)data;
+   glsl->media_source_dims   = dims;
+   glsl->media_source_aspect = 0.0f;
+}
+
+void gl_glsl_set_media_aspect(void *data, float aspect)
+{
+   ((glsl_shader_data_t*)data)->media_source_aspect = aspect;
 }
 
 const shader_backend_t gl_glsl_backend = {

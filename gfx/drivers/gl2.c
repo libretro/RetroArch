@@ -7460,6 +7460,11 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
    }
    if (gl->shader->set_media_source)
       gl->shader->set_media_source(gl->shader_data, map->image_dims[s]);
+#ifdef HAVE_GLSL
+   /* OriginalAspect: the screen's, as the slang drivers give it */
+   if (gl->shader == &gl_glsl_backend)
+      gl_glsl_set_media_aspect(gl->shader_data, map->image_aspect[s]);
+#endif
    depth = gl->shader->get_prev_textures(gl->shader_data) + 1;
    if (depth > 1)
    {

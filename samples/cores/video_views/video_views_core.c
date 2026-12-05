@@ -102,7 +102,8 @@
  * padded rows of the core's own;
  * SHARP unless video_views_test_image_sharp is off, or with flip every
  * other SCR_IMAGE_FLIP frames, logging each change: image, SHOWN;
- * image_noshader, the same with NO_SHADER; image_over, OVER as over
+ * image_noshader, the same with NO_SHADER; image_aspect, image with the
+ * picture's aspect_ratio 2:1; image_over, OVER as over
  * does, at opacity 1; image_over_half, the same at half opacity;
  * image_over_blank, the same BLANK.
  * image_over_bottom_half sends the bottom one SHOWN and the picture
@@ -421,6 +422,232 @@ static struct retro_video_screen scr_screens[RETRO_VIDEO_SCREENS_MAX];
 static struct retro_video_screen_image scr_image;
 static uint32_t scr_pixels[48 * 32];
 static uint32_t scr_large[513 * 32];
+
+/* A mode whose @late differs from its @state switches at this frame. */
+#define SCR_SWITCH_FRAME 60
+/* image_lend_open hands its buffer in this long after the switch. */
+#define SCR_LEND_FRAMES 30
+/* A @gap mode hides (SCR_GAP_HIDE) or blanks (SCR_GAP_BLANK) screen 1
+ * after SCR_GAP_FROM until SCR_GAP_TO, and logs a line once it has been
+ * back SCR_GAP_SETTLED frames. */
+#define SCR_GAP_HIDE    1
+#define SCR_GAP_BLANK   2
+#define SCR_GAP_FROM    180
+#define SCR_GAP_TO      300
+#define SCR_GAP_SETTLED 120
+/* SCR_GAP_CHURN hides it every other SCR_CHURN_PERIOD frames from
+ * SCR_GAP_FROM until SCR_CHURN_TO, and sends screen 0 SHARP every other
+ * SCR_CHURN_SHARP */
+#define SCR_GAP_CHURN   3
+/* SCR_GAP_SHARP hides nothing, and sends both screens SHARP after
+ * SCR_GAP_TO */
+#define SCR_GAP_SHARP   4
+#define SCR_CHURN_PERIOD 10
+#define SCR_CHURN_SHARP 45
+#define SCR_CHURN_TO    540
+/* video_views_test_image_sharp flip turns VMU's SHARP over this often */
+#define SCR_IMAGE_FLIP  45
+/* A mode's Gel: sent while the status says its blend is drawn, or
+ * whatever it says. */
+#define GEL_IF_DRAWN 1
+#define GEL_ALWAYS   2
+#define GEL_COL      0xFF80FF
+/* A mode's SET_ROTATION, sent when it changes: 1, or 1 until the
+ * switch and 0 from it. */
+#define TURN_ALWAYS 1
+#define TURN_EARLY  2
+
+/* video_views_test_screens' modes besides rules: how the ds map's
+ * screen 1 is sent, @late being its state from SCR_SWITCH_FRAME on.
+ * @both gives screen 0 the same show. @opacity is screen 1's. A @null
+ * mode switches there with a NULL refresh and sends every refresh after
+ * it NULL, screen 1 from then @null_show with @null_flags. @size is
+ * screen 1's when it is not OVER. @image sends screen 1 HIDDEN and the
+ * fields above for screen 2, the VMU picture, which a @null mode
+ * mirrors at the switch. @restart raises the maximum size there.
+ * @lend_open keeps the picture's buffer from the first frame and sends
+ * no picture until SCR_LEND_FRAMES after the switch. @gel, a GEL_
+ * value, has Gel multiply screen 0: as screen 2, a LAYER, when it is
+ * sent, in the core's own drawing when it is not. @turn, a TURN_ value,
+ * turns the core. @upright_base sends an image mode's screen 1 SHOWN
+ * with UPRIGHT, as the picture's base; @shown_base, SHOWN without it.
+ * @gap hides or blanks screen 1 for a while, as SCR_GAP_FROM says.
+ * @aspect is the picture's aspect_ratio. */
+static const struct
+{
+   const char *name;
+   unsigned flags;
+   unsigned show;
+   unsigned state;
+   unsigned late;
+   bool both;
+   float opacity;
+   bool null;
+   unsigned null_show;
+   unsigned null_flags;
+   float size;
+   bool image;
+   bool restart;
+   bool lend_open;
+   unsigned gel;
+   unsigned turn;
+   bool upright_base;
+   bool shown_base;
+   unsigned gap;
+   float aspect;
+} scr_modes[] = {
+   { "no_input",     RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "no_input_off", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "shown",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "hidden",       0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "over",         0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "over_half",    0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.5f },
+   { "over_blank",   0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 0.0f },
+   { "over_blank_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 0.5f },
+   { "blank",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 0.0f },
+   { "blank_late",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 0.0f },
+   { "absent",       0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ABSENT, RETRO_VIDEO_SCREEN_STATE_ABSENT,
+      false, 0.0f },
+   { "absent_back",  0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ABSENT, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "none_shown",   0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      true, 0.0f },
+   { "hide_null",    0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_HIDDEN, 0 },
+   { "no_input_null", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_FLAG_NO_INPUT },
+   { "blank_null",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_SHOWN, 0 },
+   { "over_no_input", RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
+      RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "shown_sized",  0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.25f },
+   { "noshader",     RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "noshader_inset", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+      RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.5f },
+   { "noshader_restart", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, true },
+   { "sharp_view",   RETRO_VIDEO_SCREEN_FLAG_SHARP,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "integer",      RETRO_VIDEO_SCREEN_FLAG_INTEGER,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f },
+   { "image",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true },
+   { "image_noshader", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true },
+   { "image_aspect", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true, false, false, 0, 0, false,
+      false, 0, 2.0f },
+   { "image_over",   0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 1.0f, false, 0, 0, 0.0f, true },
+   { "image_over_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.5f, false, 0, 0, 0.0f, true },
+   { "image_over_blank", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 1.0f, false, 0, 0, 0.0f, true },
+   { "image_over_bottom_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.5f, false, 0, 0, 0.0f, true, false, false, 0, 0, false,
+      true },
+   { "image_over_bottom_blank_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
+      false, 0.5f, false, 0, 0, 0.0f, true, false, false, 0, 0, false,
+      true },
+   { "image_null",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_SHOWN, 0, 0.0f, true },
+   { "image_restart", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true, true },
+   { "image_lend_open", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true, true, true },
+   { "layer",        0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, GEL_IF_DRAWN },
+   { "layer_sent",   0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, GEL_ALWAYS },
+   { "image_turned", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS },
+   { "image_upright_turned", RETRO_VIDEO_SCREEN_FLAG_UPRIGHT,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS },
+   { "upright_turned", RETRO_VIDEO_SCREEN_FLAG_UPRIGHT,
+      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, TURN_EARLY },
+   { "upright_over", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 1.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS,
+      true },
+   { "hide_back",    0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_HIDE },
+   { "blank_back",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_BLANK },
+   { "hide_churn",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_CHURN },
+   { "sharp_late",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_SHARP }
+};
 
 /* The image modes' picture, and the core's own rows of it, padded as a
  * core's may be. */
@@ -1246,7 +1473,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
         "|noshader_inset|noshader_restart|sharp_view|integer|hide_back"
-        "|blank_back|hide_churn|sharp_late" },
+        "|blank_back|hide_churn|sharp_late|image_aspect" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2615,226 +2842,6 @@ static const struct
    { "order-mixed-first",    scr_order_mixed_first    }
 };
 
-/* A mode whose @late differs from its @state switches at this frame. */
-#define SCR_SWITCH_FRAME 60
-/* image_lend_open hands its buffer in this long after the switch. */
-#define SCR_LEND_FRAMES 30
-/* A @gap mode hides (SCR_GAP_HIDE) or blanks (SCR_GAP_BLANK) screen 1
- * after SCR_GAP_FROM until SCR_GAP_TO, and logs a line once it has been
- * back SCR_GAP_SETTLED frames. */
-#define SCR_GAP_HIDE    1
-#define SCR_GAP_BLANK   2
-#define SCR_GAP_FROM    180
-#define SCR_GAP_TO      300
-#define SCR_GAP_SETTLED 120
-/* SCR_GAP_CHURN hides it every other SCR_CHURN_PERIOD frames from
- * SCR_GAP_FROM until SCR_CHURN_TO, and sends screen 0 SHARP every other
- * SCR_CHURN_SHARP */
-#define SCR_GAP_CHURN   3
-/* SCR_GAP_SHARP hides nothing, and sends both screens SHARP after
- * SCR_GAP_TO */
-#define SCR_GAP_SHARP   4
-#define SCR_CHURN_PERIOD 10
-#define SCR_CHURN_SHARP 45
-#define SCR_CHURN_TO    540
-/* video_views_test_image_sharp flip turns VMU's SHARP over this often */
-#define SCR_IMAGE_FLIP  45
-/* A mode's Gel: sent while the status says its blend is drawn, or
- * whatever it says. */
-#define GEL_IF_DRAWN 1
-#define GEL_ALWAYS   2
-#define GEL_COL      0xFF80FF
-/* A mode's SET_ROTATION, sent when it changes: 1, or 1 until the
- * switch and 0 from it. */
-#define TURN_ALWAYS 1
-#define TURN_EARLY  2
-
-/* video_views_test_screens' modes besides rules: how the ds map's
- * screen 1 is sent, @late being its state from SCR_SWITCH_FRAME on.
- * @both gives screen 0 the same show. @opacity is screen 1's. A @null
- * mode switches there with a NULL refresh and sends every refresh after
- * it NULL, screen 1 from then @null_show with @null_flags. @size is
- * screen 1's when it is not OVER. @image sends screen 1 HIDDEN and the
- * fields above for screen 2, the VMU picture, which a @null mode
- * mirrors at the switch. @restart raises the maximum size there.
- * @lend_open keeps the picture's buffer from the first frame and sends
- * no picture until SCR_LEND_FRAMES after the switch. @gel, a GEL_
- * value, has Gel multiply screen 0: as screen 2, a LAYER, when it is
- * sent, in the core's own drawing when it is not. @turn, a TURN_ value,
- * turns the core. @upright_base sends an image mode's screen 1 SHOWN
- * with UPRIGHT, as the picture's base; @shown_base, SHOWN without it.
- * @gap hides or blanks screen 1 for a while, as SCR_GAP_FROM says. */
-static const struct
-{
-   const char *name;
-   unsigned flags;
-   unsigned show;
-   unsigned state;
-   unsigned late;
-   bool both;
-   float opacity;
-   bool null;
-   unsigned null_show;
-   unsigned null_flags;
-   float size;
-   bool image;
-   bool restart;
-   bool lend_open;
-   unsigned gel;
-   unsigned turn;
-   bool upright_base;
-   bool shown_base;
-   unsigned gap;
-} scr_modes[] = {
-   { "no_input",     RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "no_input_off", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "shown",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "hidden",       0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "over",         0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "over_half",    0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.5f },
-   { "over_blank",   0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 0.0f },
-   { "over_blank_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 0.5f },
-   { "blank",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 0.0f },
-   { "blank_late",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 0.0f },
-   { "absent",       0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ABSENT, RETRO_VIDEO_SCREEN_STATE_ABSENT,
-      false, 0.0f },
-   { "absent_back",  0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ABSENT, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "none_shown",   0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      true, 0.0f },
-   { "hide_null",    0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_HIDDEN, 0 },
-   { "no_input_null", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_FLAG_NO_INPUT },
-   { "blank_null",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_SHOWN, 0 },
-   { "over_no_input", RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
-      RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "shown_sized",  0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.25f },
-   { "noshader",     RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "noshader_inset", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
-      RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.5f },
-   { "noshader_restart", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, true },
-   { "sharp_view",   RETRO_VIDEO_SCREEN_FLAG_SHARP,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "integer",      RETRO_VIDEO_SCREEN_FLAG_INTEGER,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f },
-   { "image",        0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, true },
-   { "image_noshader", RETRO_VIDEO_SCREEN_FLAG_NO_SHADER,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, true },
-   { "image_over",   0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 1.0f, false, 0, 0, 0.0f, true },
-   { "image_over_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.5f, false, 0, 0, 0.0f, true },
-   { "image_over_blank", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 1.0f, false, 0, 0, 0.0f, true },
-   { "image_over_bottom_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.5f, false, 0, 0, 0.0f, true, false, false, 0, 0, false,
-      true },
-   { "image_over_bottom_blank_half", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_BLANK,  RETRO_VIDEO_SCREEN_STATE_BLANK,
-      false, 0.5f, false, 0, 0, 0.0f, true, false, false, 0, 0, false,
-      true },
-   { "image_null",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, true, RETRO_VIDEO_SCREEN_SHOW_SHOWN, 0, 0.0f, true },
-   { "image_restart", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, true, true },
-   { "image_lend_open", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, true, true, true },
-   { "layer",        0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, GEL_IF_DRAWN },
-   { "layer_sent",   0, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, GEL_ALWAYS },
-   { "image_turned", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS },
-   { "image_upright_turned", RETRO_VIDEO_SCREEN_FLAG_UPRIGHT,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS },
-   { "upright_turned", RETRO_VIDEO_SCREEN_FLAG_UPRIGHT,
-      RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, TURN_EARLY },
-   { "upright_over", 0, RETRO_VIDEO_SCREEN_SHOW_OVER,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 1.0f, false, 0, 0, 0.0f, true, false, false, 0, TURN_ALWAYS,
-      true },
-   { "hide_back",    0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_HIDE },
-   { "blank_back",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_BLANK },
-   { "hide_churn",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_CHURN },
-   { "sharp_late",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
-      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
-      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_SHARP }
-};
-
 /* A null mode from its switch on: each refresh repeats the last frame */
 static bool screens_repeat(void)
 {
@@ -2935,7 +2942,7 @@ static const struct retro_video_screen_image *vmu_picture(void)
    vmu_image.height       = VMU_H;
    vmu_image.pitch        = buf.pitch;
    vmu_image.format       = RETRO_PIXEL_FORMAT_XRGB8888;
-   vmu_image.aspect_ratio = 0.0f;
+   vmu_image.aspect_ratio = scr_modes[screens_mode].aspect;
    vmu_image.serial       = serial;
    return &vmu_image;
 }
