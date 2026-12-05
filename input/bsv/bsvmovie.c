@@ -394,7 +394,8 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
 }
 
 static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
-      uint8_t compression, uint8_t encoding, uint8_t **state, size_t *size);
+      uint8_t compression, uint8_t encoding, unsigned lead,
+      uint8_t **state, size_t *size);
 
 static bool bsv_movie_reset_recording_internal(bsv_movie_t *handle,
       uint8_t **state, size_t *size)
@@ -418,11 +419,10 @@ static bool bsv_movie_reset_recording_internal(bsv_movie_t *handle,
    handle->write_end      = UINT64_MAX;
 
    intfstream_seek(handle->file, REPLAY_HEADER_LEN_BYTES, SEEK_SET);
-   intfstream_write(handle->file, &compression, 1);
-   intfstream_write(handle->file, &encoding, 1);
    handle->frame_counter = 0;
+   /* the compression and encoding bytes go with the sizes */
    checkpoint_size = bsv_movie_write_checkpoint_from_state(handle,
-         compression, encoding, state, size);
+         compression, encoding, 2, state, size);
    if (checkpoint_size < 0)
    {
       if (!state)
@@ -837,13 +837,21 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
 
 /* With @state, the caller's buffer of *@size bytes holds the state and
  * is taken as the checkpoint's own rather than copied: the caller is
- * handed back the buffer it replaces, NULL or its own to free. */
+ * handed back the buffer it replaces, NULL or its own to free.
+ *
+ * @lead is what goes before the three sizes in the same write: 0
+ * nothing, 2 the compression and encoding bytes, 3 the CHECKPOINT2
+ * token and those two.  Nothing is written for a checkpoint that
+ * fails before its sizes are known.  The return counts neither. */
 static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
-      uint8_t compression, uint8_t encoding, uint8_t **state, size_t *size)
+      uint8_t compression, uint8_t encoding, unsigned lead,
+      uint8_t **state, size_t *size)
 {
    uint8_t *swap;
    size_t size_swap;
    int64_t ret = -1;
+   uint8_t head[3 + 3 * sizeof(uint32_t)];
+   size_t head_len = 0;
    uint32_t encoded_size = 0, compressed_encoded_size, size_ = 0;
    uint8_t *encoded_data = NULL, *compressed_encoded_data = NULL;
    retro_ctx_serialize_info_t serial_info;
@@ -970,23 +978,24 @@ static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
          ret = -1;
          goto exit;
    }
-   /* uncompressed, unencoded size */
+   if (lead == 3)
+      head[head_len++] = REPLAY_TOKEN_CHECKPOINT2_FRAME;
+   if (lead >= 2)
+   {
+      head[head_len++] = compression;
+      head[head_len++] = encoding;
+   }
+   /* uncompressed unencoded, uncompressed encoded, compressed encoded */
    size_ = swap_if_big32((uint32_t)serial_info.size);
-   if (intfstream_write(handle->file, &size_, sizeof(uint32_t)) < (int64_t)sizeof(uint32_t))
-   {
-      ret = -1;
-      goto exit;
-   }
-   /* uncompressed, encoded size */
+   memcpy(head + head_len, &size_, sizeof(uint32_t));
+   head_len += sizeof(uint32_t);
    size_ = swap_if_big32(encoded_size);
-   if (intfstream_write(handle->file, &size_, sizeof(uint32_t)) < (int64_t)sizeof(uint32_t))
-   {
-      ret = -1;
-      goto exit;
-   }
-   /* compressed, encoded size */
+   memcpy(head + head_len, &size_, sizeof(uint32_t));
+   head_len += sizeof(uint32_t);
    size_ = swap_if_big32(compressed_encoded_size);
-   if (intfstream_write(handle->file, &size_, sizeof(uint32_t)) < (int64_t)sizeof(uint32_t))
+   memcpy(head + head_len, &size_, sizeof(uint32_t));
+   head_len += sizeof(uint32_t);
+   if (intfstream_write(handle->file, head, head_len) < (int64_t)head_len)
    {
       ret = -1;
       goto exit;
@@ -1013,7 +1022,7 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle,
       uint8_t compression, uint8_t encoding)
 {
    return bsv_movie_write_checkpoint_from_state(handle,
-         compression, encoding, NULL, NULL);
+         compression, encoding, 0, NULL, NULL);
 }
 
 bool bsv_movie_read_next_events(bsv_movie_t *handle,
@@ -1305,7 +1314,6 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
             && (handle->frame_counter > 0)
             && (handle->frame_counter % (checkpoint_interval*60) == 0))))
       {
-         uint8_t frame_tok   = REPLAY_TOKEN_CHECKPOINT2_FRAME;
          uint8_t compression = handle->checkpoint_compression;
          bool forced         = !external_state && (input_st->bsv_movie_state.flags
                & BSV_FLAG_MOVIE_FORCE_CHECKPOINT) != 0;
@@ -1316,13 +1324,10 @@ static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
 #endif
          if (!external_state)
             input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_FORCE_CHECKPOINT;
-         /* "next frame is a checkpoint" */
-         intfstream_write(handle->file, (uint8_t *)(&frame_tok), sizeof(uint8_t));
-         /* compression and encoding schemes */
-         intfstream_write(handle->file, (uint8_t *)(&compression), sizeof(uint8_t));
-         intfstream_write(handle->file, (uint8_t *)(&encoding), sizeof(uint8_t));
+         /* "next frame is a checkpoint", its compression and encoding
+          * schemes, and its sizes, in one write */
          if (bsv_movie_write_checkpoint_from_state(handle,
-                  compression, encoding, state, size) < 0)
+                  compression, encoding, 3, state, size) < 0)
          {
             if (!external_state)
                RARCH_ERR("[Replay] failed to write checkpoint, exiting record\n");
