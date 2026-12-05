@@ -3228,6 +3228,7 @@ static void test_pick_chains_images(void)
    fake_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    unsigned full = VIDEO_SCALE_PACK(1600, 960);
+   unsigned i;
 
    map_dsi_inset(&map);
    map.image_tex[2] = 77;
@@ -3324,6 +3325,14 @@ static void test_pick_chains_images(void)
    CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
             rects, &picks));
    CHECK(!picks.image[2] && picks.images_wanted == 0x4);
+   /* Placed blank: not wanted */
+   for (i = 0; i < l.num_placements; i++)
+      if (     (l.placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            && l.placements[i].view == 2)
+         l.placements[i].flags |= VIDEO_VIEWS_PLACEMENT_BLANK;
+   CHECK(fake_vv_pick_chains(&d, &set, &map, &l, false, true, full, chains,
+            rects, &picks));
+   CHECK(!picks.image[2] && !picks.images_wanted);
    CHECK(d.synced_other == 0);
    fake_map = NULL;
    CHECK(!bad_ctx);

@@ -188,8 +188,11 @@ static bool VV_FN(pick_chains)(VV_DRV *drv, video_views_chains_t *set,
 #endif
    }
 #ifdef VV_PER_SCREEN
+   /* A blank placement draws no picture */
    for (i = 0; i < layout->num_placements; i++)
-      if (layout->placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+      if ((layout->placements[i].flags & (VIDEO_VIEWS_PLACEMENT_IMAGE
+                  | VIDEO_VIEWS_PLACEMENT_BLANK))
+            == VIDEO_VIEWS_PLACEMENT_IMAGE)
          placed |= 1u << layout->placements[i].view;
    picks->images_wanted &= placed;
 #endif
