@@ -78,12 +78,11 @@ static void video_screen_shaders_fill(video_screen_shaders_t *store,
 #endif
 }
 
-/* A new generation of @slot's file: nothing posted, built or refused */
+/* A new generation of @slot's file: nothing built or refused */
 static void video_screen_shaders_regen(video_screen_shaders_t *store,
       video_screen_shaders_slot_t *slot)
 {
    slot->gen     = ++store->next_gen;
-   slot->posted  = 0;
    slot->failed  = !slot->preset;
    slot->refused = false;
    slot->built   = false;
@@ -199,6 +198,9 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       }
       store->slot[i].screens |= 1u << s;
    }
+   /* A screen that left a file posts again when it picks it again */
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      store->slot[i].posted &= store->slot[i].screens;
 
    map->unshaded   = 0;
    map->own        = 0;

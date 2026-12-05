@@ -50,7 +50,7 @@ typedef struct video_screen_shaders_slot
    struct video_shader *preset;       /* parsed here, then only lent */
    unsigned type;                     /* enum rarch_shader_type */
    unsigned screens;                  /* the screens on it */
-   unsigned posted;                   /* screens returned for this generation */
+   unsigned posted;                   /* screens returned since they picked it */
    int gen;
    bool failed;                       /* parse or build failed: None */
    bool refused;                      /* the driver cannot run it now */
@@ -104,8 +104,8 @@ typedef struct video_screen_shaders
  * newest retired generation.
  * @types: the 1u << RARCH_SHADER_ bits the driver runs for a screen.
  * @shaders_on: video_shader_enable and shader_active. Returns the
- * screens whose file failed, was refused or does not run here since
- * the last call. */
+ * screens whose file failed, was refused or does not run here, each
+ * once while it keeps that file. */
 unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       const video_screen_values_t *resolved, unsigned num_screens,
       const char *shader_dir, unsigned types, bool shaders_on,
