@@ -3044,19 +3044,20 @@ static void test_window_displays(void)
    window_test_run();
    CHECK(window_test_seen.plan.separate_mask == 2u);
 
-   /* An external monitor takes Game Screen 1, so RetroArch is to move there;
-    * first Game Screen 2's Presentation on the display it leaves */
+   /* An external monitor plugged in mid-game takes Game Screen 1 in a
+    * Presentation; RetroArch stays on its panel, which takes none, with
+    * Game Screen 2 */
    video_driver_publish_window_displays(displays, 3);
    window_test_run();
-   CHECK(window_test_seen.display == 1);
-   CHECK(window_test_seen.plan.main_mask == 1u);
-   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(window_test_seen.display == 3);
+   CHECK(window_test_seen.plan.main_mask == 2u);
+   CHECK(window_test_seen.plan.separate_mask == 1u);
    CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION]
-         == 2u);
-   CHECK(video_state_get_ptr()->windows_host.make == 1);
-   CHECK(video_state_get_ptr()->windows_host.host == 3);
+         == 1u);
+   CHECK(video_state_get_ptr()->windows_host.make == 0);
+   CHECK(video_state_get_ptr()->windows_host.host == 1);
    CHECK(window_test_placements() == 1
-         && video_driver_get_views_layout()->placements[0].view == 0);
+         && video_driver_get_views_layout()->placements[0].view == 1);
 
    /* Nowhere to go: the screen stays attached */
    displays[1].on = false;
@@ -7909,18 +7910,18 @@ static void test_window_redraw(void)
       /* The main thread's frames go straight to the test driver, as
        * without the wrapper; window_test_redraw() installs it */
       video_st->thread_wrapper_active = false;
-      /* An external monitor takes Game Screen 1: Game Screen 2's Presentation
-       * first on RetroArch's display; a redraw keeps the route */
+      /* An external monitor takes Game Screen 1 in a Presentation,
+       * RetroArch staying on its panel; a redraw keeps the route */
       video_driver_publish_window_displays(displays, 3);
       window_test_run();
-      CHECK(window_test_seen.display == 1);
+      CHECK(window_test_seen.display == 3);
       CHECK(!window_test_seen.monitors);
       window_test_redraw(threaded, data);
-      CHECK(window_test_seen.display == 1);
-      CHECK(window_test_seen.plan.main_mask == 1u);
-      CHECK(window_test_seen.plan.separate_mask == 2u);
+      CHECK(window_test_seen.display == 3);
+      CHECK(window_test_seen.plan.main_mask == 2u);
+      CHECK(window_test_seen.plan.separate_mask == 1u);
       CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION]
-            == 2u);
+            == 1u);
       CHECK(window_test_seen.serial == video_st->windows.serial);
 
       /* With the UI, a keep and the logo routed: every UI layer is the
