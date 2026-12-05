@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "SLES/OpenSLES.h"
 #include "SLES/OpenSLES_Android.h"
+#include <retro_atomic.h>
 #include "../../../audio/audio_driver.h"
 
 extern audio_driver_t audio_opensl;
@@ -155,6 +156,107 @@ static void lend_case(unsigned latency, unsigned burst, unsigned rate)
    audio_opensl.free(h);
 }
 
+/* What the runloop does with the frontend's reinit latch: reads it and
+ * clears it. */
+static int take_reinit_request(void)
+{
+   return retro_atomic_fetch_and_int(
+         &audio_state_get_ptr()->reinit_request, 0) != 0;
+}
+
+/* A sleep and wake over HDMI: the frontend stops the player, the track
+ * under it is lost, and the player it starts again on wake never plays.
+ * Only a new player does, so the driver asks the frontend for one -
+ * once, and not for a stall it was not restarted into. */
+static void reopen_case(void)
+{
+   void    *h;
+   unsigned new_rate = 0, i;
+   size_t   total, played;
+
+   opensl_mock_reset();
+   take_reinit_request();
+   h = audio_opensl.init(NULL, 48000, 64, &new_rate);
+   CHECK(h != NULL, "reopen: init failed");
+   if (!h)
+      return;
+   total = audio_opensl.buffer_size(h);
+   audio_opensl.set_nonblock_state(h, false);
+   audio_opensl.start(h, false);
+   for (i = 0; i < 8; i++)
+      audio_opensl.write(h, pcm, total / 4);
+   CHECK(opensl_mock_consumed() > 0, "reopen: the device played nothing");
+   CHECK(!take_reinit_request(), "a playing device was reopened");
+
+   /* The track goes quiet before the frontend stops the player. */
+   opensl_mock_freeze(1);
+   audio_opensl.write(h, pcm, total);
+   CHECK(!take_reinit_request(), "a stall before any stop was reopened");
+   audio_opensl.stop(h);
+   audio_opensl.write(h, pcm, total);
+   CHECK(!take_reinit_request(), "a stopped player was reopened");
+
+   /* Wake: started again, and still nothing is taken. */
+   audio_opensl.start(h, false);
+   CHECK(audio_opensl.wait_writable(h, total / 2) == 0,
+         "wait_writable found room at a frozen device");
+   CHECK(take_reinit_request(),
+         "a player restarted onto a track that never plays was not reopened");
+   /* Until the frontend replaces it, the lost player holds no one up. */
+   CHECK(audio_opensl.write(h, pcm, total) == (ssize_t)total,
+         "a lost player held the writer back");
+   CHECK(audio_opensl.wait_writable(h, total / 2) != 0,
+         "wait_writable parked on a lost player");
+   CHECK(!take_reinit_request(), "the reopen was asked for twice");
+
+   /* The frontend's answer: the driver freed and opened again. */
+   audio_opensl.free(h);
+   opensl_mock_freeze(0);
+   h = audio_opensl.init(NULL, 48000, 64, &new_rate);
+   CHECK(h != NULL, "reopen: init again failed");
+   if (!h)
+      return;
+   audio_opensl.set_nonblock_state(h, false);
+   audio_opensl.start(h, false);
+   played = opensl_mock_consumed();
+   for (i = 0; i < 8; i++)
+      audio_opensl.write(h, pcm, total / 4);
+   CHECK(opensl_mock_consumed() > played, "the reopened player played nothing");
+   CHECK(!take_reinit_request(), "a reopened player that plays was reopened");
+
+   /* Restarted and playing again: a later stall is not a lost track. */
+   audio_opensl.stop(h);
+   audio_opensl.start(h, false);
+   for (i = 0; i < 16; i++)
+      audio_opensl.write(h, pcm, total / 4);
+   opensl_mock_freeze(1);
+   audio_opensl.write(h, pcm, total);
+   CHECK(!take_reinit_request(),
+         "a restarted player that played again was reopened on a later stall");
+   opensl_mock_freeze(0);
+
+   /* The next sleep and wake is recovered the same way, here through
+    * the write rather than wait_writable. */
+   audio_opensl.stop(h);
+   opensl_mock_freeze(1);
+   audio_opensl.start(h, false);
+   audio_opensl.write(h, pcm, total);
+   CHECK(take_reinit_request(), "the reopened player was not reopened in turn");
+
+   /* Nor is a lost player's buffer lent once the device drains again. */
+   played = audio_opensl.frames_consumed(h);
+   opensl_mock_freeze(0);
+   for (i = 0; i < 2000 && audio_opensl.frames_consumed(h) == played; i++)
+      usleep(1000);
+   {
+      void *region = NULL;
+      CHECK(audio_opensl.write_begin(h, total, &region) == 0,
+            "a lost player lent its buffer");
+   }
+   audio_opensl.free(h);
+   CHECK(opensl_mock_objects() == 0, "reopen: %d object(s) left alive", opensl_mock_objects());
+}
+
 int main(void)
 {
    void *h;
@@ -251,9 +353,13 @@ int main(void)
       CHECK(w >= 0 && w < (ssize_t)total, "a frozen device took %ld of %u bytes", (long)w, (unsigned)total);
       CHECK(audio_opensl.wait_writable(h, total / 2) == 0,
             "wait_writable found room at a frozen device");
+      CHECK(!take_reinit_request(), "a player that was never stopped was reopened");
       opensl_mock_freeze(0);
       audio_opensl.free(h);
    }
+
+   printf("   a player restarted onto a track that never plays: reopened, once\n");
+   reopen_case();
 
    /* Issue #19561: a callback already on its way when the driver is
     * freed. Android reports STOPPED and returns from Destroy without

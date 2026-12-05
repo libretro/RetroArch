@@ -13,6 +13,11 @@ void RARCH_DBG(const char *fmt, ...)  { (void)fmt; }
 void audio_driver_set_buffer_size(size_t bufsize) { (void)bufsize; }
 void audio_driver_set_device_latency(size_t frames) { (void)frames; }
 uint32_t audio_driver_requested_layout(void) { return 0x3; }
+audio_driver_state_t *audio_state_get_ptr(void)
+{
+   static audio_driver_state_t state;
+   return &state;
+}
 
 /* The device's transfer granularity, as the platform reports it. The
  * harness sets it to model a phone's fast-mixer burst. */

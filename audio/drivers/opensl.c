@@ -51,6 +51,7 @@ typedef struct sl
 {
    uint8_t **buffer;
    uint8_t *buffer_chunk;
+   retro_atomic_int_t *reinit_request;
 
    SLObjectItf engine_object;
    SLEngineItf engine;
@@ -74,6 +75,9 @@ typedef struct sl
    unsigned channels;
    bool nonblock;
    bool is_paused;
+   bool was_stopped;
+   bool lost;
+   size_t consumed_at_start;
 } sl_t;
 
 /* What the callback reaches.  Android dispatches into a player after
@@ -228,6 +232,8 @@ static void *sl_init(const char *device, unsigned rate, unsigned latency,
    (void)device;
    if (!sl)
       goto error;
+
+   sl->reinit_request = &audio_state_get_ptr()->reinit_request;
 
    /* calloc zero-fill is not a portable initializer for an atomic -
     * initialize it explicitly before anything can touch it. */
@@ -438,6 +444,8 @@ static bool sl_stop(void *data)
    sl_t      *sl = (sl_t*)data;
    sl->is_paused = (SLPlayItf_SetPlayState(sl->player, SL_PLAYSTATE_STOPPED)
          == SL_RESULT_SUCCESS) ? true : false;
+   if (sl->is_paused)
+      sl->was_stopped = true;
 
    return sl->is_paused ? true : false;
 }
@@ -462,6 +470,7 @@ static bool sl_start(void *data, bool is_shutdown)
    sl_t      *sl = (sl_t*)data;
    sl->is_paused = (SLPlayItf_SetPlayState(sl->player, SL_PLAYSTATE_PLAYING)
          == SL_RESULT_SUCCESS) ? false : true;
+   sl->consumed_at_start = retro_atomic_load_acquire_size(&sl_shared.consumed);
    return sl->is_paused ? false : true;
 }
 
@@ -482,11 +491,37 @@ static bool sl_enqueue(sl_t *sl)
    return true;
 }
 
+/* Restarted after a stop and still taking nothing: Android can bring
+ * the track back paused behind the player (sleep and wake over HDMI),
+ * where no play state reaches it. Only a new player plays, so the
+ * frontend is asked once to open one, as for an AAudio disconnect. */
+static void sl_stalled(sl_t *sl)
+{
+   size_t played;
+   if (sl->is_paused || !sl->was_stopped || sl->lost)
+      return;
+   /* A whole queue played since the restart: the track came back, and
+    * blocks still in flight at the stop cannot add up to that much. */
+   played = retro_atomic_load_acquire_size(&sl_shared.consumed)
+      - sl->consumed_at_start;
+   if (played >= (size_t)sl->buf_count * sl_shared.frames_per_block)
+   {
+      sl->was_stopped = false;
+      return;
+   }
+   sl->lost = true;
+   retro_atomic_store_release_int(sl->reinit_request, 1);
+}
+
 static ssize_t sl_write(void *data, const void *s, size_t len)
 {
    size_t _len = 0;
    sl_t           *sl = (sl_t*)data;
    const uint8_t *buf = (const uint8_t*)s;
+
+   /* A lost player takes everything until the frontend replaces it. */
+   if (sl->lost)
+      return (ssize_t)len;
 
    while (len)
    {
@@ -522,6 +557,7 @@ static ssize_t sl_write(void *data, const void *s, size_t len)
             if (!retro_eventcount_commit_wait_timeout(&sl_shared.park, key,
                      OPENSL_STALL_TIMEOUT_US))
             {
+               sl_stalled(sl);
                stalled = true;
                break;
             }
@@ -565,7 +601,7 @@ static size_t sl_write_begin(void *data, size_t len, void **region)
    sl_t  *sl = (sl_t*)data;
    size_t free_blocks, span;
    *region = NULL;
-   if (!sl || !sl->buffer_chunk)
+   if (!sl || !sl->buffer_chunk || sl->lost)
       return 0;
    free_blocks = sl->buf_count
       - (size_t)retro_atomic_load_acquire_int(&sl_shared.buffered_blocks);
@@ -609,6 +645,8 @@ static size_t sl_wait_writable(void *data, size_t len)
 
    if (len > total / 2)
       len = total / 2;
+   if (sl->lost)
+      return len;
 
    for (;;)
    {
@@ -641,7 +679,10 @@ static size_t sl_wait_writable(void *data, size_t len)
          }
          if (!retro_eventcount_commit_wait_timeout(&sl_shared.park, key,
                   OPENSL_STALL_TIMEOUT_US))
+         {
+            sl_stalled(sl);
             return 0;
+         }
       }
    }
 }
