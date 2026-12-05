@@ -963,36 +963,28 @@ static void VV_FN(own_load_failed)(VV_DRV *drv, video_views_own_t *own,
 
 #ifdef VV_OWN_CLONE
 /* After an own_settle that returned true into @tally, before its
- * own_release: each slot's template stays while a view or image screen
- * of its generation wants a chain, holds one or has one pending for it,
- * and goes once @map names a newer generation or none of its own is
- * wanted or held. While @map names its generation, its oldest want, of
+ * own_release: each slot's template stays, drawn or not, till @map
+ * names a newer generation of its slot, names its own without a preset
+ * (retired) or it failed; held, not cloned, while @map names an older
+ * one or none. While @map names its generation, its oldest want, of
  * that want's filter and kind, is cloned, one clone a frame for every
  * slot, and the slot's wants are spent: no load is asked for them. A
  * clone that can't be made fails the generation. */
 static void VV_FN(own_templates)(VV_DRV *drv, video_views_own_t *own,
-      const video_views_chains_t *set, const video_views_map_t *map,
-      video_views_own_tally_t *tally)
+      const video_views_map_t *map, video_views_own_tally_t *tally)
 {
-   unsigned s, i;
+   unsigned s;
    bool cloned = false;
    for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
    {
       VV_CHAIN *tpl = (VV_CHAIN*)own->tpl[s];
       int gen       = own->tpl_gen[s];
-      bool used     = tally->count[s] != 0;
       if (!tpl)
          continue;
-      for (i = 0; !used && i < RETRO_VIDEO_VIEWS_MAX; i++)
-         used = set->own[i] && set->own_slot[i] == s
-            && set->own_gen[i] == gen;
-      for (i = 0; !used && i < RETRO_VIDEO_SCREENS_MAX; i++)
-         used = set->image[i] && set->image_slot[i] == s
-            && set->image_gen[i] == gen;
-      for (i = 0; !used && i < own->pending_count; i++)
-         used = (tally->claimed & (1u << i)) && own->pending[i].slot == s
-            && own->pending[i].gen == gen;
-      if (map->own_gen[s] > gen || (map->own_gen[s] == gen && !used))
+      if (     map->own_gen[s] > gen
+            || (map->own_gen[s] == gen && !map->own_preset[s])
+            || retro_atomic_load_acquire_int(
+               &map->own_report->failed[s]) == gen)
       {
          VV_OWN_FREE(drv, tpl);
          own->tpl[s] = NULL;
@@ -1068,7 +1060,7 @@ static void VV_FN(own_settle_templates)(VV_DRV *drv,
    if (!VV_FN(own_settle)(drv, own, set, map, wanted, placed,
             images_wanted, images_placed, &tally))
       return;
-   VV_FN(own_templates)(drv, own, set, map, &tally);
+   VV_FN(own_templates)(drv, own, map, &tally);
 #ifdef VV_OWN_HELD
    VV_OWN_HELD(drv, &tally);
 #endif
