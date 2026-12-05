@@ -582,6 +582,25 @@ static INLINE int64_t runloop_content_frame_time_ns(float core_hz)
    return period;
 }
 
+/* One period on for a schedule kept in microseconds: the whole
+ * microseconds of @period_ns, and one more whenever the parts under a
+ * microsecond, carried in @carry_ns, add up to one. The steps then sum
+ * to the period exactly over any span - 16666 us a frame for a 60 fps
+ * core is 40 parts in a million fast, which nothing but the audio's
+ * queue takes up. */
+static INLINE retro_time_t runloop_content_step_us(int64_t period_ns,
+      unsigned *carry_ns)
+{
+   retro_time_t step = (retro_time_t)(period_ns / 1000);
+   *carry_ns        += (unsigned)(period_ns % 1000);
+   if (*carry_ns >= 1000)
+   {
+      *carry_ns -= 1000;
+      step++;
+   }
+   return step;
+}
+
 /* The gap limiter's schedule, in nanoseconds so that a period that is
  * not a whole number of microseconds - 16683.35 us at 59.94 Hz - is
  * kept exactly over any span. @anchor_ns is where the last frame was

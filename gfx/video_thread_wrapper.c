@@ -4057,7 +4057,8 @@ static VIDEO_NOINLINE bool video_thread_hold_vblank(thread_video_t *thr,
    if (thr->vblank_due <= 0 || thr->vblank_due < now - content)
       thr->vblank_due  = at;
    else
-      thr->vblank_due += content;
+      thr->vblank_due += runloop_content_step_us(thr->content_period_ns,
+            &thr->content_carry_ns);
    bound = now + content * 2;
    /* A frame went out a period late for having queued behind another:
     * a content period more, so the queue drains */
@@ -4237,8 +4238,15 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * Rate 'Content Rate': then this hold is what holds it there,
        * with the timer standing aside for it (runloop_pace_sources). */
       if (!thr->core_running && !thr->menu_content_rate)
+      {
          content = period;
-      thr->content_period = content;
+         fps     = 0.0;
+      }
+      thr->content_period    = content;
+      /* The due time moves by the period exactly, not by its whole
+       * microseconds */
+      thr->content_period_ns = (fps > 1.0)
+         ? (int64_t)(1000000000.0 / fps) : (int64_t)content * 1000;
       /* For the video thread, which judges a queued frame by it */
       retro_atomic_store_release_int(&thr->content_period_us,
             (int)content);
@@ -4250,7 +4258,8 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       if (thr->content_due <= 0 || thr->content_due < now - content)
          thr->content_due = next;
       else
-         thr->content_due += content;
+         thr->content_due += runloop_content_step_us(
+               thr->content_period_ns, &thr->content_carry_ns);
       /* Once after a frame went out a period late for having queued
        * behind another: skip a content period, so the queue drains and
        * the frames after go out on their own vblank. The due time

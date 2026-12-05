@@ -1103,6 +1103,52 @@ static void test_sync_audio_exact(void)
           "rate wherever the display does not hold the core back\n");
 }
 
+/* --- a schedule in microseconds keeps a period that is not ------- */
+
+static void test_content_step(void)
+{
+   static const double rates[] =
+   {
+      24.0, 50.0, 59.7275, 59.8261, 59.94, 60.0, 60.0988, 75.0, 90.0,
+      119.88, 120.0, 144.0, 240.0
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(rates); i++)
+   {
+      char     msg[160];
+      int64_t  period_ns = (int64_t)(1000000000.0 / rates[i]);
+      /* Ten minutes of frames */
+      unsigned frames    = (unsigned)(rates[i] * 600.0);
+      unsigned carry     = 0;
+      int64_t  due_us    = 0;
+      int64_t  exact_us;
+      unsigned f;
+      bool     stepped   = true;
+
+      for (f = 0; f < frames; f++)
+      {
+         retro_time_t step = runloop_content_step_us(period_ns, &carry);
+         if (step != period_ns / 1000 && step != period_ns / 1000 + 1)
+            stepped = false;
+         due_us += step;
+      }
+      exact_us = (int64_t)frames * period_ns / 1000;
+
+      snprintf(msg, sizeof(msg), "%.4f fps: a step that is neither the "
+            "period's microseconds nor one more", rates[i]);
+      check(stepped, msg);
+      /* The whole microseconds alone are up to 59 parts in a million
+       * fast - 24 ms over these ten minutes at 60 fps */
+      snprintf(msg, sizeof(msg), "%.4f fps: %u frames came due at %ld us, "
+            "not %ld", rates[i], frames, (long)due_us, (long)exact_us);
+      check(due_us - exact_us >= -1 && due_us - exact_us <= 1, msg);
+      check(carry < 1000, "a carry of a microsecond or more left over");
+   }
+   printf("   content step: a schedule in microseconds keeps the "
+          "content's period to the nanosecond over ten minutes\n");
+}
+
 #define MENU_ROW(rate, v, a, d, r, sc, want, what) \
    check(runloop_pace_decide(menu_facts(rate, v, a, d, r, sc)) == (want), what)
 
@@ -1188,6 +1234,7 @@ int main(void)
    test_swap_interval();
    test_sync_plan();
    test_sync_audio_exact();
+   test_content_step();
    test_menu_table();
    test_driver_pacing();
    test_driver_interval();
