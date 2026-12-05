@@ -55,6 +55,10 @@ static unsigned core_session_bus_depth;
 static uint64_t core_session_bus_targets[RUNLOOP_CONSOLES];
 /* the console a run left waiting in its frame, plus one */
 static unsigned core_session_bus_waited;
+/* the bus released since the last load, and the console it names, plus
+ * one, until told */
+static bool core_session_bus_release_noted;
+static unsigned core_session_bus_news;
 static struct core_session_bus_port
    core_session_bus_ports[RUNLOOP_CONSOLES][CORE_SESSION_BUS_PORTS];
 static unsigned core_session_bus_port_count[RUNLOOP_CONSOLES];
@@ -243,6 +247,7 @@ void core_session_bus_gone(unsigned console)
 
 void core_session_bus_run(void)
 {
+   struct link_sched_stuck stuck;
    unsigned k;
 
    link_bus_journal_reset(core_session_bus_link);
@@ -250,17 +255,34 @@ void core_session_bus_run(void)
       core_session_bus_targets[k] =
          link_sched_frames(core_session_bus_scheduler, k) + 1;
    if (     link_sched_run(core_session_bus_scheduler, core_session_bus_targets)
-         != LINK_SCHED_FRAME_WAITING)
+         == LINK_SCHED_FRAME_WAITING)
+   {
+      /* Equal spans never wait. Released, no console can park, so the
+       * second run ends every frame at its target: its result is DONE. */
+      for (k = 0; k < core_session_bus_consoles; k++)
+         if (link_sched_in_frame(core_session_bus_scheduler, k))
+         {
+            core_session_bus_waited = k + 1;
+            break;
+         }
+      link_bus_release(core_session_bus_link);
+      link_sched_run(core_session_bus_scheduler, core_session_bus_targets);
+   }
+   if (     core_session_bus_release_noted
+         || !link_bus_released(core_session_bus_link))
       return;
-   /* Equal spans never wait; released, every frame ends at its target */
-   for (k = 0; k < core_session_bus_consoles; k++)
-      if (link_sched_in_frame(core_session_bus_scheduler, k))
-      {
-         core_session_bus_waited = k + 1;
-         break;
-      }
-   link_bus_release(core_session_bus_link);
-   link_sched_run(core_session_bus_scheduler, core_session_bus_targets);
+   core_session_bus_release_noted = true;
+   if (core_session_bus_waited)
+      core_session_bus_news = core_session_bus_waited;
+   else if (link_sched_stuck_report(core_session_bus_scheduler, &stuck, 1))
+      core_session_bus_news = stuck.console + 1;
+}
+
+int core_session_bus_released_news(void)
+{
+   int k                 = (int)core_session_bus_news - 1;
+   core_session_bus_news = 0;
+   return k;
 }
 
 /* A shared medium joins by protocol, with no cable; a max_ports of 1
@@ -380,6 +402,8 @@ void core_session_bus_end(void)
    core_session_bus_entered   = -1;
    core_session_bus_depth     = 0;
    core_session_bus_waited    = 0;
+   core_session_bus_release_noted = false;
+   core_session_bus_news          = 0;
    core_session_bus_recable   = false;
    core_session_bus_told      = 0;
    core_session_bus_ceiling_bytes = 0;
@@ -463,6 +487,10 @@ bool core_session_bus_state_load(const void *data, size_t len)
             core_session_bus_ports[k][i].next =
                CORE_SESSION_BUS_PAIR_UNTRIED;
    core_session_bus_recable = true;
+   /* the load ended any release: a release it ended is not told */
+   core_session_bus_release_noted = false;
+   core_session_bus_news          = 0;
+   core_session_bus_waited        = 0;
    return true;
 }
 

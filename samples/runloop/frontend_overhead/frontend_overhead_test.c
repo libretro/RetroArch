@@ -16030,6 +16030,165 @@ static void lane_link_late(void)
    lane_link_recable();
 }
 
+/* The release case's message once the bus has released: it names the
+ * first console the scheduler found stuck */
+static char lane_link_release_text[256];
+
+/* One iteration, then the release messages counted */
+static void lane_link_release_step(unsigned *seen)
+{
+   const char *want    = lane_link_release_text;
+   link_sched_t *sched = core_session_bus_sched();
+   uint64_t was        = link_sched_frames(sched, 0);
+   struct link_sched_stuck stuck;
+
+   runloop_iterate();
+   task_queue_check();
+   /* a session closed in the iteration took its scheduler with it */
+   if ((sched = core_session_bus_sched()))
+      lane_link_frame += (unsigned)(link_sched_frames(sched, 0) - was);
+   if (     !lane_link_release_text[0]
+         && link_bus_released(core_session_bus_get())
+         && link_sched_stuck_report(sched, &stuck, 1))
+      snprintf(lane_link_release_text, sizeof(lane_link_release_text),
+            msg_hash_to_str(MSG_SESSION_LINK_RELEASED), stuck.console + 1,
+            "link test");
+   lane_link_queued(&want, 1, seen);
+}
+
+static void lane_link_release_to(unsigned frame, unsigned *seen)
+{
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+      lane_link_release_step(seen);
+}
+
+/* The release case, a b, both consoles making no progress in frame 20:
+ * the bus releases there with one message naming the console and the
+ * core, and play goes on unlinked. A state saved before the release
+ * links them again and arms the message for the next release; so does
+ * rewinding to before it. The session closes with the link released. */
+static void lane_link_release(void)
+{
+#ifdef HAVE_TEST_DRIVERS
+   const char *want = lane_link_release_text;
+   unsigned told;
+   bool below       = false;
+#endif
+   /* the frames after the load, by frame */
+   uint64_t h[20];
+   uint64_t f0[2];
+   unsigned had     = failures;
+   unsigned seen    = 0;
+   unsigned i;
+   unsigned k;
+   bool every       = true;
+
+   if (!lane_link_wait_up() || !core_session_bus_sched())
+   {
+      CHECK(0, "link release: no bus once the consoles were up");
+      return;
+   }
+   lane_link_release_text[0] = '\0';
+   lane_link_frame = (unsigned)link_sched_frames(core_session_bus_sched(), 0);
+   CHECK(lane_link_frame < 10,
+         "link release: the consoles came up past frame 10");
+   lane_link_release_to(10, &seen);
+   CHECK(   lane_link_frame == 10
+         && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link release: no state at frame 10");
+   task_queue_check();
+   lane_link_release_to(25, &seen);
+   CHECK(link_bus_released(core_session_bus_get()),
+         "link release: no release at frame 20");
+   CHECK(seen == 1, "link release: not one message");
+
+   for (k = 0; k < 2; k++)
+      f0[k] = link_sched_frames(core_session_bus_sched(), k);
+   for (i = 0; i < 30; i++)
+      lane_link_release_step(&seen);
+   for (k = 0; k < 2; k++)
+      if (link_sched_frames(core_session_bus_sched(), k) - f0[k] != 30)
+         every = false;
+   CHECK(seen == 1 && core_session_up() && every,
+         "link release: a message each frame, or play stopped");
+   if (!core_session_up())
+      return;
+
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link release: the state at frame 10 was not loaded");
+   task_queue_check();
+   lane_link_frame = 10;
+   CHECK(!link_bus_released(core_session_bus_get()),
+         "link release: a load did not end the release");
+   memset(h, 0, sizeof(h));
+   for (i = 0; i < 9 && lane_link_frame < 19; i++)
+   {
+      lane_link_release_to(lane_link_frame + 1, &seen);
+      if (lane_link_frame < 20)
+         h[lane_link_frame] = lane_link_hash();
+   }
+   CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+         "link release: the exchange did not resume");
+   lane_link_release_to(25, &seen);
+   CHECK(link_bus_released(core_session_bus_get()) && seen == 2,
+         "link release: the message was not armed again");
+
+#ifdef HAVE_TEST_DRIVERS
+   /* a step runs a frame after its load: held until the frame shown is
+    * one recorded before 20, the release re-run on the way */
+   lane_link_release_to(40, &seen);
+   told = seen;
+   for (i = 0; i < 60 && !below; i++)
+   {
+      uint64_t now;
+      unsigned f;
+      run_session_iteration_rewinding();
+      lane_link_queued(&want, 1, &seen);
+      now = lane_link_hash();
+      for (f = 11; f < 20 && !below; f++)
+         if (h[f] == now)
+         {
+            lane_link_frame = f;
+            below           = true;
+         }
+   }
+   CHECK(below, "link release: rewind did not step back below frame 20");
+   CHECK(!link_bus_released(core_session_bus_get()),
+         "link release: rewinding before the release did not end it");
+   CHECK(seen == told,
+         "link release: a release the next rewind step ended was told");
+   lane_link_release_to(25, &seen);
+   CHECK(seen == 3,
+         "link release: no message for the release after rewinding");
+#else
+   printf("[skip] link release: the rewind part needs the test pad\n");
+#endif
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(),
+         "link release: the close leaked");
+#else
+   printf("[skip] link release: the leak part needs ASan\n");
+#endif
+   CHECK(!core_session_bus_get() && !core_session_bus_sched(),
+         "link release: the link outlived the close");
+   if (failures == had)
+#ifdef HAVE_TEST_DRIVERS
+      printf("[pass] link release: \"%s\" once at frame 20, play going on"
+            " unlinked; a load and a rewind to before it each linked the"
+            " consoles again and armed one more message; closed released,"
+            " the link freed\n", lane_link_release_text);
+#else
+      printf("[pass] link release: \"%s\" once at frame 20, play going on"
+            " unlinked; a load to before it linked the consoles again and"
+            " armed one more message; closed released, the link freed\n",
+            lane_link_release_text);
+#endif
+}
+
 /* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
  * ROMs, a letter each, the test core's options as key and value
  * without "link_test_", and its lanes */
@@ -16075,7 +16234,11 @@ static const struct lane_link_case lane_link_cases[] = {
       { "late_0", "on", "reattach_0", "30", "send_0", "broadcast", NULL },
       lane_link_late },
    { "both", "ab", { NULL }, lane_link_both, "1" },
-   { "probe", "ab", { NULL }, lane_link_probe, "probe" }
+   { "probe", "ab", { NULL }, lane_link_probe, "probe" },
+   { "release", "ab",
+      { "mode", "no_progress", "bad_frame", "20", "send_0", "broadcast",
+        NULL },
+      lane_link_release }
 };
 #endif
 

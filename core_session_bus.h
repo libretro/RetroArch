@@ -71,6 +71,11 @@ void core_session_bus_gone(unsigned console);
 /* Each console one frame on */
 void core_session_bus_run(void);
 
+/* Between iterations: the console a new release names, once per
+ * release, else -1. A state load ends the release, told or not, and
+ * arms the next. */
+int core_session_bus_released_news(void);
+
 /* Between iterations: cables console k's port to console k+1's of the
  * same number, in console order. A bit per console newly left with no
  * partner on an attached port. */
