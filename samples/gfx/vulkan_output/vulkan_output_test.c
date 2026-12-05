@@ -1188,7 +1188,8 @@ static void test_output_outcome(void)
    CHECK(vulkan_output_retire(&out));
    all_gone();
 
-   /* No HDR pair listed: the display is not in HDR */
+   /* No HDR pair listed: the display is not in HDR, where the WSI can
+    * tell */
    reset();
    hdr10_owner();
    ctx.flags |= VK_CTX_FLAG_HDR_SUPPORT;
@@ -1198,9 +1199,16 @@ static void test_output_outcome(void)
    CHECK(out.hdr_outcome & VIDEO_HDR_OUTCOME_SET);
    CHECK(VIDEO_HDR_OUTCOME_MADE(out.hdr_outcome) == 0);
    CHECK(VIDEO_HDR_OUTCOME_ASKED(out.hdr_outcome) == 1);
+#ifdef _WIN32
    CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 1) == 0
          &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 1)
            == VIDEO_HDR_REASON_DISPLAY_SDR);
+#else
+   /* Xlib cannot tell an SDR display from a missing HDR path */
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 1) == 0
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 1)
+           == VIDEO_HDR_REASON_NOT_SUPPORTED);
+#endif
    CHECK(vulkan_output_retire(&out));
    all_gone();
 

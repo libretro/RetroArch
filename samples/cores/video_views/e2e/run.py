@@ -831,14 +831,15 @@ HDR_CASES = [
       'after': 'fake-hdr: HDR10 swapchain',
       'shown': [(HDR_PAGE, 'RA-A', 'HDR10')]}),
     # The main window's surface lists no HDR pair; screen 2's window, on
-    # RA-B's HDR10 surface, offers the menu.
+    # RA-B's HDR10 surface, offers the menu. X11 cannot tell an SDR
+    # display from a missing HDR path: not supported.
     ('hdr-shown-main-sdr', 'ds', dict(RA_B_WINDOW, menu_driver='rgui'), [],
      # run.log, then retroarch.log
      {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'},
       'game': None, 'composite': None,
       'log': ['fake-hdr: surface 1 lists sdr', SECOND_OUTPUT_HDR10],
       'after': SECOND_OUTPUT_HDR10,
-      'shown': [(HDR_PAGE, 'RA-A', 'SDR (display not in HDR)')]}),
+      'shown': [(HDR_PAGE, 'RA-A', 'SDR (not supported)')]}),
     # scRGB asked on the same surface: served without a rebuild, and the
     # row follows the new ask.
     ('hdr-shown-main-kept', 'ds', MAIN_ROWS, [],
@@ -877,14 +878,15 @@ HDR_CASES = [
       'after': '[Vulkan] Second output: scRGB',
       'shown': [(HDR_PAGE, 'RA-A', 'HDR10'),
                 (HDR_PAGE, 'RA-B', 'scRGB (HDR10 not available)')]}),
-    # The window's surface lists no HDR pair.
+    # The window's surface lists no HDR pair, read on X11 as for the
+    # main window.
     ('hdr-shown-window-sdr', 'ds', dict(RA_B_WINDOW, menu_driver='rgui'), [],
      # run.log, then retroarch.log
      {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,sdr'},
       'game': None, 'composite': None,
       'log': ['fake-hdr: surface 2 lists sdr', SECOND_OUTPUT_SDR],
       'after': SECOND_OUTPUT_SDR,
-      'shown': [(HDR_PAGE, 'RA-B', 'SDR (display not in HDR)')]}),
+      'shown': [(HDR_PAGE, 'RA-B', 'SDR (not supported)')]}),
     # RA-B's page turns HDR off: SDR as asked, no reason.
     ('hdr-shown-window-off', 'ds',
      dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
