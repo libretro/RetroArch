@@ -428,6 +428,14 @@ enum vk_window_flags
    VK_WINDOW_FLAG_CHAINS   = (1 << 7)
 };
 
+/* The HDR pass for one output format: the pass its framebuffers are
+ * made for, a LOAD twin of it, and its pipelines against them */
+struct vk_hdr_handles
+{
+   VkRenderPass clear, keep;
+   VkPipeline hdr_opaque, hdr, stock_rect_hdr;
+};
+
 /* A screen window: the context's record and the output drawn into it */
 struct vk_window
 {
@@ -450,6 +458,10 @@ struct vk_window
    uint8_t flags;      /* VK_WINDOW_FLAG_* */
    uint8_t hdr_listed; /* output.hdr_listed, which a retire clears */
    bool hdr_fp16;      /* hdr was made in FP16 */
+   /* Its output's HDR pass as this frame's prepare found it, for an
+    * output in hdr_pass_format; VK_FORMAT_UNDEFINED for none */
+   struct vk_hdr_handles hdr_pass;
+   VkFormat hdr_pass_format;
 };
 #endif
 
@@ -470,13 +482,6 @@ struct vk_target_pass
    VkPipeline stock_rect_hdr;
 };
 
-/* The HDR pass for one output format: the pass its framebuffers are
- * made for, a LOAD twin of it, and its pipelines against them */
-struct vk_hdr_handles
-{
-   VkRenderPass clear, keep;
-   VkPipeline hdr_opaque, hdr, stock_rect_hdr;
-};
 
 #define VK_VIEWS_TARGETS 4
 #endif
@@ -13803,7 +13808,6 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
       bool screens;
 #ifdef VULKAN_HDR_SWAPCHAIN
       unsigned mode;
-      struct vk_hdr_handles h;
 #endif
       struct vk_window *win = &vk->windows.win[w];
       vulkan_output_t *out  = &win->output;
@@ -13844,9 +13848,16 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             && (vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK))
          state = 0;
 #ifdef VULKAN_HDR_SWAPCHAIN
-      if (     state > 0 && vulkan_window_encodes(out, &mode)
-            && !vulkan_views_target_hdr(vk, out->format, &h))
-         state = -1;
+      /* Looked up once a frame: the draw takes these while the format
+       * the acquire leaves is the same */
+      win->hdr_pass_format = VK_FORMAT_UNDEFINED;
+      if (state > 0 && vulkan_window_encodes(out, &mode))
+      {
+         if (vulkan_views_target_hdr(vk, out->format, &win->hdr_pass))
+            win->hdr_pass_format = out->format;
+         else
+            state = -1;
+      }
 #endif
       if (state > 0 && !vulkan_window_acquire(win))
          state = (out->flags & VK_OUTPUT_FLAG_LOST) ? -1 : 0;
@@ -14050,6 +14061,7 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
 #ifdef VULKAN_HDR_SWAPCHAIN
       unsigned mode;
       struct vk_hdr_handles h;
+      const struct vk_hdr_handles *hp;
 #endif
       struct vk_window *win = &vk->windows.win[w];
       vulkan_output_t *out  = &win->output;
@@ -14105,8 +14117,16 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 #ifdef VULKAN_HDR_SWAPCHAIN
-      if (     vulkan_window_encodes(out, &mode)
-            && vulkan_views_target_hdr(vk, out->format, &h))
+      /* The prepare's, unless the acquire made it in another format */
+      hp = NULL;
+      if (vulkan_window_encodes(out, &mode))
+      {
+         if (win->hdr_pass_format == out->format)
+            hp = &win->hdr_pass;
+         else if (vulkan_views_target_hdr(vk, out->format, &h))
+            hp = &h;
+      }
+      if (hp)
       {
          VkFramebuffer fb              = out->framebuffers[out->index];
          const video_hdr_values_t *own = f
@@ -14117,11 +14137,11 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
          float menu_nits               = own ? own->menu_nits
             : vk->hdr.menu_nits;
          if (stock_hdr)
-            vulkan_window_stock_hdr(vk, &d, win, fb, mode, &h,
+            vulkan_window_stock_hdr(vk, &d, win, fb, mode, hp,
                   paper_white);
          else if (screens)
-            vulkan_run_hdr_pipeline(h.hdr_opaque, h.clear, &win->hdr, fb,
-                  out->dims, vk, mode, paper_white, menu_nits, false);
+            vulkan_run_hdr_pipeline(hp->hdr_opaque, hp->clear, &win->hdr,
+                  fb, out->dims, vk, mode, paper_white, menu_nits, false);
          if (vk->windows.ui_window == w)
          {
             if (screens)
@@ -14134,7 +14154,7 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
                      | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-            vulkan_run_hdr_pipeline(h.hdr, screens ? h.keep : h.clear,
+            vulkan_run_hdr_pipeline(hp->hdr, screens ? hp->keep : hp->clear,
                   &vk->windows.ui, fb, out->dims, vk, mode, paper_white,
                   menu_nits, true);
          }
