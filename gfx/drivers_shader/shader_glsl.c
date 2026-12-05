@@ -948,9 +948,11 @@ static void gl_glsl_find_uniforms(glsl_shader_data_t *glsl,
    uni->accelerometer         = gl_glsl_get_uniform(glsl, prog, "Accelerometer");
    uni->accelerometer_rest    = gl_glsl_get_uniform(glsl, prog, "AccelerometerRest");
 
-   if (  uni->gyroscope >= 0
-      || uni->accelerometer >= 0
-      || uni->accelerometer_rest >= 0)
+   /* A screen's own preset leaves the sensors to the main one's */
+   if (     !glsl->lent
+         && (   uni->gyroscope >= 0
+             || uni->accelerometer >= 0
+             || uni->accelerometer_rest >= 0))
       input_driver_set_shader_uses_sensors(true);
 
    for (i = 0; i < glsl->shader->luts; i++)

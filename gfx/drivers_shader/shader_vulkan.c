@@ -4314,9 +4314,11 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
          &pass->reflection.semantics[SLANG_SEMANTIC_ACCELEROMETER];
       const slang_semantic_meta *r =
          &pass->reflection.semantics[SLANG_SEMANTIC_ACCELEROMETER_REST];
-      if (g->uniform || g->push_constant ||
-          a->uniform || a->push_constant ||
-          r->uniform || r->push_constant)
+      /* A screen's own chain leaves the sensors to the main one's */
+      if (     !pass->common->preset_lent
+            && (g->uniform || g->push_constant ||
+                a->uniform || a->push_constant ||
+                r->uniform || r->push_constant))
          input_driver_set_shader_uses_sensors(true);
    }
 
