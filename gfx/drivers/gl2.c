@@ -6401,7 +6401,10 @@ static void gl2_views_free_copies(gl2_t *gl, unsigned mask)
       if (!(mask & (1u << i)))
          continue;
       if (i >= RETRO_VIDEO_VIEWS_MAX)
-         gl->views.image_copied[i - RETRO_VIDEO_VIEWS_MAX] = 0;
+      {
+         gl->views.image_copied[i - RETRO_VIDEO_VIEWS_MAX]     = 0;
+         gl->views.image_copied_tex[i - RETRO_VIDEO_VIEWS_MAX] = 0;
+      }
       for (k = 0; k < GL2_VIEWS_HISTORY; k++)
       {
          if (gl->views.tex[i][k])
@@ -7363,12 +7366,14 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
    depth = gl->shader->get_prev_textures(gl->shader_data) + 1;
    if (depth > 1)
    {
-      bool fresh = gl->views.image_copied[s] != map->image_gen[s];
+      bool fresh = gl->views.image_copied[s] != map->image_gen[s]
+         || gl->views.image_copied_tex[s] != picture;
       ready      = (!fresh && gl2_views_kept(gl, i, &v, depth))
          || gl2_views_copy_into(gl,
                gl2_views_slot(gl, i, &v, depth, fresh, false), &v,
                picture, tex_coords);
-      gl->views.image_copied[s] = ready ? map->image_gen[s] : 0;
+      gl->views.image_copied[s]     = ready ? map->image_gen[s] : 0;
+      gl->views.image_copied_tex[s] = ready ? picture : 0;
       /* Kept for many draws: each copy sampled as this one asks */
       for (j = 0; ready && j < depth; j++)
          if (gl->views.tex[i][j])
@@ -7381,7 +7386,8 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
          | ((unsigned)gl->wrap_mode << 16);
       gl->views.in_place_tex = picture;
       if (     gl->views.image_params[s] != params
-            || gl->views.image_params_gen[s] != map->image_gen[s])
+            || gl->views.image_params_gen[s] != map->image_gen[s]
+            || gl->views.image_params_tex[s] != picture)
       {
          glBindTexture(GL_TEXTURE_2D, picture);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
@@ -7392,6 +7398,7 @@ static void gl2_views_image_draw(gl2_t *gl, struct gl2_views_draw *d,
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl->wrap_mode);
          gl->views.image_params[s]     = params;
          gl->views.image_params_gen[s] = map->image_gen[s];
+         gl->views.image_params_tex[s] = picture;
       }
    }
    if (ready)
