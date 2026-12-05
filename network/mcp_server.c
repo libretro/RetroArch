@@ -601,7 +601,10 @@ static void mcp_schema_rows(rjsonwriter_t *w, const struct cmd_rows *rows,
    "as one answers), " \
    "PRESS ... until, or RUN_UNTIL; RUN_FRAMES runs frames with nothing " \
    "pressed but what INPUT holds. STATE " \
-   "checkpoint before a risky move, and rollback after a mistake. " \
+   "checkpoint before a risky move, and rollback after a mistake; a " \
+   "name keeps several, one before a stretch and one inside it. " \
+   "READ_CORE_MEMORY with file writes a large block to a file rather " \
+   "than the reply. " \
    "GET_FRAME shows the screen where memory cannot say. MENU " \
    "reads and drives RetroArch's own menu - settings, playlists, cores - " \
    "and answers with what it shows. Tools " \
@@ -1242,6 +1245,24 @@ static const char *mcp_record_fields(rjsonwriter_t *w,
       if ((t = mcp_trailer(rows->trailers, ntr, line, p, false, true,
             &num, &num_len)) >= 0)
          mcp_trailer_fields(w, &rows->trailers[t], num, num_len, &wrote);
+      /* a text field's line: the rest of it is the field */
+      else
+         for (t = 0; t < (int)ntr; t++)
+         {
+            const struct cmd_trailer *tr = &rows->trailers[t];
+            size_t wl                    = strlen(tr->word);
+            if (     !tr->text || (size_t)(p - line) <= wl
+                  || strncmp(line, tr->word, wl) || line[wl] != ' ')
+               continue;
+            if (wrote)
+               MCP_RAW(w, ",");
+            wrote = true;
+            rjsonwriter_add_string(w, tr->name);
+            MCP_RAW(w, ":");
+            rjsonwriter_add_string_len(w, line + wl + 1,
+                  (int)(p - line - wl - 1));
+            break;
+         }
    }
    return text_end;
 }
