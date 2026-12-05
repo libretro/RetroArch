@@ -13784,6 +13784,10 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
             video_windows_held_saved(&vk->windows.held, id,
                   events[i].save_pos, events[i].save_dims,
                   events[i].save_moved);
+#ifdef VULKAN_HDR_SWAPCHAIN
+            /* Saved bounds can take it off the display it was made on */
+            vk->windows.win[id].output.flags |= VK_OUTPUT_FLAG_OUTCOME;
+#endif
          }
          else if (     events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_GAIN
                     || events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_LOSS)
@@ -13832,6 +13836,10 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
          video_window_request_t request;
          vulkan_window_request(vk, f, w, &request);
          ctx->update(vk->ctx_data, &vk->windows.win[w].native, &request);
+#ifdef VULKAN_HDR_SWAPCHAIN
+         /* An edit can move it off its display with no remake */
+         vk->windows.win[w].output.flags |= VK_OUTPUT_FLAG_OUTCOME;
+#endif
       }
 
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
