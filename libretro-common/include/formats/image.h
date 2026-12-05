@@ -379,9 +379,11 @@ bool image_texture_scale(struct texture_image *img,
 
 /* image_texture_scale's downscale to @cap of a @w x @h image, fed a
  * source row at a time instead of a whole decoded surface, so the
- * full-size image never exists.  NULL when that downscale would not
- * start with a box reduction (the image is small enough, or the box
- * is out of reach), and the whole decode is the way.  Rows are 4-byte
+ * full-size image never exists: the box stage sums rows as they come,
+ * and for an image given top-down the sinc stage runs as they come
+ * too, straight into the result.  NULL when the downscale would leave
+ * the image as it is, or there is nothing to gain over the whole
+ * decode.  Rows are 4-byte
  * pixels in memory order, each given once, top-down or bottom-up;
  * finish yields what image_texture_scale would have, bit for bit, as
  * a malloc'd surface the caller owns.  8-bit images only.  In

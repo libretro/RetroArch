@@ -208,6 +208,24 @@ bool scaler_ctx_scale_stream_rows(struct scaler_ctx *ctx, uint32_t *scratch,
       size_t scratch_bytes, scaler_row_source_t source, void *source_user,
       scaler_row_callback_t callback, void *user);
 
+/* scale_stream_rows the other way round: the caller pushes input rows,
+ * 0 to in_height - 1 in order, as it makes them, and each output row
+ * goes out the moment its taps are all in - written at out + y *
+ * out_stride pixels (0: every row to @out, as a scratch row), then told
+ * to @callback if one is given.  Pushes past the last output row's taps
+ * do nothing.  @pixels is aligned, in_width pixels, and needed only
+ * during the call.  False for a context not made by
+ * gen_filter_stream or bad arguments, with nothing pushed. */
+struct scaler_stream
+{
+   int next;   /* input rows pushed */
+   int y;      /* output rows made */
+};
+void scaler_stream_init(struct scaler_stream *st);
+bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
+      const uint32_t *pixels, uint32_t *out, size_t out_stride,
+      scaler_row_callback_t callback, void *user);
+
 RETRO_END_DECLS
 
 #endif

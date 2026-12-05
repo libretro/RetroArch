@@ -788,39 +788,77 @@ bool scaler_ctx_scale_rows_from(struct scaler_ctx *ctx, uint32_t *scratch,
    return true;
 }
 
-bool scaler_ctx_scale_stream_rows(struct scaler_ctx *ctx, uint32_t *scratch,
-      size_t scratch_bytes, scaler_row_source_t source, void *source_user,
+void scaler_stream_init(struct scaler_stream *st)
+{
+   st->next = 0;
+   st->y    = 0;
+}
+
+bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
+      const uint32_t *pixels, uint32_t *out, size_t out_stride,
       scaler_row_callback_t callback, void *user)
 {
    const uint64_t *rows[SCALER_STREAM_MAX_ROWS];
    struct scaler_ctx row;
-   int y, next = 0, taps, k;
+   int taps, k;
+   if (!ctx || !st || !ctx->streaming || !pixels || ((uintptr_t)pixels & 3)
+         || !out || ((uintptr_t)out & 3) || !ctx->scaled.frame
+         || !ctx->scaler_horiz || ctx->out_width <= 0
+         || ctx->vert.filter_len <= 0
+         || ctx->vert.filter_len > SCALER_STREAM_MAX_ROWS)
+      return false;
+   /* Every output row is out: the rest of the input is not needed */
+   if (st->y >= ctx->out_height)
+   {
+      st->next++;
+      return true;
+   }
+   taps = ctx->vert.filter_len;
+   row  = *ctx;
+   row.in_height = row.scaled.height = row.out_height = 1;
+   /* Into the slot of the row taps back, which no output row still to
+    * come reads: every row whose taps were all here went out on the
+    * push that completed them */
+   row.scaled.frame = (uint64_t*)((uint8_t*)ctx->scaled.frame
+         + (ptrdiff_t)(st->next % taps) * ctx->scaled.stride);
+   row.scaler_horiz(&row, pixels, ctx->in_width * 4);
+   st->next++;
+   while (     st->y < ctx->out_height
+         &&    ctx->vert.filter_pos[st->y] + taps <= st->next)
+   {
+      int       first = ctx->vert.filter_pos[st->y];
+      uint32_t *dst   = out + (size_t)st->y * out_stride;
+      for (k = 0; k < taps; k++)
+         rows[k] = (const uint64_t*)((const uint8_t*)ctx->scaled.frame
+               + (ptrdiff_t)((first + k) % taps) * ctx->scaled.stride);
+      row.vert.filter = ctx->vert.filter
+         + (size_t)st->y * ctx->vert.filter_stride;
+      scaler_argb8888_vert_row(&row, rows, dst);
+      if (callback)
+         callback(user, dst, ctx->out_width, st->y);
+      st->y++;
+   }
+   return true;
+}
+
+bool scaler_ctx_scale_stream_rows(struct scaler_ctx *ctx, uint32_t *scratch,
+      size_t scratch_bytes, scaler_row_source_t source, void *source_user,
+      scaler_row_callback_t callback, void *user)
+{
+   struct scaler_stream st;
    if (!ctx || !ctx->streaming || !source || !callback || !scratch
          || ((uintptr_t)scratch & 3) || !ctx->scaled.frame || !ctx->scaler_horiz
          || ctx->out_width <= 0 || (size_t)ctx->out_width > scratch_bytes / sizeof(*scratch)
          || ctx->vert.filter_len <= 0 || ctx->vert.filter_len > SCALER_STREAM_MAX_ROWS)
       return false;
-   taps = ctx->vert.filter_len;
-   row = *ctx;
-   row.in_height = row.scaled.height = row.out_height = 1;
-   for (y = 0; y < ctx->out_height; y++)
+   scaler_stream_init(&st);
+   while (st.y < ctx->out_height)
    {
-      int first = ctx->vert.filter_pos[y];
-      while (next < first + taps)
-      {
-         const uint32_t *pixels = source(source_user, next);
-         if (!pixels || ((uintptr_t)pixels & 3)) return false;
-         row.scaled.frame = (uint64_t*)((uint8_t*)ctx->scaled.frame
-               + (ptrdiff_t)(next % taps) * ctx->scaled.stride);
-         row.scaler_horiz(&row, pixels, ctx->in_width * 4);
-         next++;
-      }
-      for (k = 0; k < taps; k++)
-         rows[k] = (const uint64_t*)((const uint8_t*)ctx->scaled.frame
-               + (ptrdiff_t)((first + k) % taps) * ctx->scaled.stride);
-      row.vert.filter = ctx->vert.filter + (size_t)y * ctx->vert.filter_stride;
-      scaler_argb8888_vert_row(&row, rows, scratch);
-      callback(user, scratch, ctx->out_width, y);
+      /* Every output row into the one scratch row, told as it is made */
+      const uint32_t *pixels = source(source_user, (unsigned)st.next);
+      if (     !scaler_ctx_stream_push(ctx, &st, pixels, scratch, 0,
+                  callback, user))
+         return false;
    }
    return true;
 }
