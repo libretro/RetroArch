@@ -1756,11 +1756,6 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
       'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
-    # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
-    # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
-    # times in a burst: chains replaced and retired and loads let go
-    # throughout, none failed. At the end, off, each drawn without its
-    # file in its Filter.
     # Top Sharp on screen_b_linear, Bottom Smooth on screen_b_nearest:
     # a pass's own filter wins over its screen's
     ('screens-shader-own-filter-wins', 'shown',
@@ -1772,6 +1767,11 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_filter = "smooth"\n'},
       'blended': [SCREEN_TOP_CHECKER_B], 'hard': [SCREEN_BOTTOM_CHECKER_B],
       'until': SCREEN_B_SET_BUILT_RE}),
+    # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
+    # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
+    # times in a burst: chains replaced and retired and loads let go
+    # throughout, none failed. At the end, off, each drawn without its
+    # file in its Filter.
     ('screens-shader-own-churn', 'hide_churn', SCREENS_BOTH,
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
