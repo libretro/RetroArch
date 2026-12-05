@@ -7,7 +7,7 @@
   },
   "optimization": "O3; strip reflection/debug for SM4+; DXC HV2016",
   "inputs": {
-    "tools/d3d_shader_sources.c": "7069bb403a9eccc38a192072a2056c167edf351d58bfefa2faab86ad8c471687",
+    "tools/d3d_shader_sources.c": "844a74a1cb23e65740cecacb60495f6d63eb293dae12f81dc29929f304b9e7fd",
     "gfx/common/xmb_plastic.h": "638445cb607857f5e4da478425d5c0183e11f6ae705c592124c8ccfbdcad1785",
     "gfx/drivers/xmb_plastic.h": "9d6f0c283af58766b8db3bdd01a15ff1b0e488eccce461bdc7baa29bbb5b4a48",
     "gfx/common/music_visualizer_shader.h": "83e43f277c56a728f06941d8f37a6156b8b3c110d419250be35a31eaf92a3d87",

@@ -54,7 +54,27 @@ static const char shader_snowflake[] =
 static const char *ribbon_source(void) { static char ribbon[4096]; return
 #include "../gfx/drivers/d3d_sm4_shaders/effects/ribbon_sm4.hlsl.h"
 ;}
-static const char *music_source(void) { return gfx_music_deform_source(music_hlsl_prefix, music_hlsl_suffix); }
+static const char *music_source(void)
+{
+   static const char entry[] = "float4 PSMainHDR(MusicOut i):SV_TARGET { if(any(abs(i.source)>1.0)) discard; return SpriteEncodeHDR(i.color); }\n";
+   const char *begin = strstr(shader_sprite, "cbuffer SpriteHDR");
+   const char *end = begin ? strstr(begin, "float4 PSMainHDR") : NULL;
+   char *base, *source;
+   size_t n, hdr;
+   if (!end) return NULL;
+   base = gfx_music_deform_source(music_hlsl_prefix, music_hlsl_suffix);
+   if (!base) return NULL;
+   n = strlen(base); hdr = (size_t)(end - begin);
+   source = (char*)malloc(n + hdr + sizeof(entry));
+   if (source)
+   {
+      memcpy(source, base, n);
+      memcpy(source + n, begin, hdr);
+      memcpy(source + n + hdr, entry, sizeof(entry));
+   }
+   free(base);
+   return source;
+}
 int main(int argc, char **argv) {
    const char *source = NULL;
    if (argc != 2) return 2;

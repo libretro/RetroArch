@@ -7,7 +7,7 @@
   },
   "optimization": "O3; strip reflection/debug for SM4+; DXC HV2016",
   "inputs": {
-    "tools/d3d_shader_sources.c": "7069bb403a9eccc38a192072a2056c167edf351d58bfefa2faab86ad8c471687",
+    "tools/d3d_shader_sources.c": "844a74a1cb23e65740cecacb60495f6d63eb293dae12f81dc29929f304b9e7fd",
     "gfx/common/xmb_plastic.h": "638445cb607857f5e4da478425d5c0183e11f6ae705c592124c8ccfbdcad1785",
     "gfx/drivers/xmb_plastic.h": "9d6f0c283af58766b8db3bdd01a15ff1b0e488eccce461bdc7baa29bbb5b4a48",
     "gfx/common/music_visualizer_shader.h": "83e43f277c56a728f06941d8f37a6156b8b3c110d419250be35a31eaf92a3d87",
@@ -155,9 +155,21 @@
       "file": "precompiled/music_mesh.PSMain.dxil",
       "bytes": 2004,
       "sha256": "74d7e3acd04707e94cd9419ce260689d1a5d418a43c8f246b6fb0bf62b150e5b",
-      "source_fingerprint": "6667e83e30193827",
-      "source_bytes": 4069,
-      "source_sha256": "e3a14f54801ee1167a584100052b2386c19b4a4ad923bd8695b63defa90e6e2f",
+      "source_fingerprint": "5582d0ad86fe5aea",
+      "source_bytes": 6133,
+      "source_sha256": "0a190e443d99b6bfcc7e561dac2d261772a311f00524afd37ee07e2c8e9556a7",
+      "raster_fallback": false
+    },
+    {
+      "program": "music_mesh",
+      "entry": "PSMainHDR",
+      "profile": "ps_6_0",
+      "file": "precompiled/music_mesh.PSMainHDR.dxil",
+      "bytes": 4052,
+      "sha256": "073e2cd1cfa6a670b9ba0031196ba1a1d8b90a315c7f8b83d2e2bdb85548025b",
+      "source_fingerprint": "5582d0ad86fe5aea",
+      "source_bytes": 6133,
+      "source_sha256": "0a190e443d99b6bfcc7e561dac2d261772a311f00524afd37ee07e2c8e9556a7",
       "raster_fallback": false
     },
     {
@@ -167,9 +179,9 @@
       "file": "precompiled/music_mesh.VSMain.dxil",
       "bytes": 14892,
       "sha256": "f6fca69f86a2e3b116114853fe3fffe3d720488dec1bdce871d00e66904ffdd6",
-      "source_fingerprint": "6667e83e30193827",
-      "source_bytes": 4069,
-      "source_sha256": "e3a14f54801ee1167a584100052b2386c19b4a4ad923bd8695b63defa90e6e2f",
+      "source_fingerprint": "5582d0ad86fe5aea",
+      "source_bytes": 6133,
+      "source_sha256": "0a190e443d99b6bfcc7e561dac2d261772a311f00524afd37ee07e2c8e9556a7",
       "raster_fallback": false
     },
     {

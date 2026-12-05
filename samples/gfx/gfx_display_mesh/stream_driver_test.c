@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include "../../../gfx/gfx_display.h"
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#ifndef NO_MOCK_HDR
+#define HAVE_DXGI_HDR 1
+#endif
 #define HAVE_GL_SYNC 1
 #define GL2_HW_RING_SYNC 1
 #define GL_MAP_WRITE_BIT 1
@@ -72,9 +75,45 @@ struct fence_vtable { UINT64 (*GetCompletedValue)(struct fence *); };
 struct fence { struct fence_vtable *lpVtbl; UINT64 completed; };
 static UINT64 completed(struct fence *f) { return f->completed; }
 static struct fence_vtable fence_vtable = { completed };
+typedef uintptr_t D3D12PipelineState;
+enum { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
+   DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+   D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
 typedef struct
 {
-   struct { struct fence *fence; UINT64 fenceValue; } queue;
+   D3D12Resource pResource;
+   unsigned Type;
+   struct { UINT64 Offset; struct { unsigned Format, Width, Height, Depth, RowPitch; } Footprint; } PlacedFootprint;
+} D3D12_TEXTURE_COPY_LOCATION;
+struct command;
+struct command_vtable { void (*CopyTextureRegion)(struct command*, const D3D12_TEXTURE_COPY_LOCATION*, unsigned, unsigned, unsigned, const D3D12_TEXTURE_COPY_LOCATION*, void*); };
+struct command { struct command_vtable *lpVtbl; unsigned copies; UINT64 offset; };
+static void copy_row(struct command *cmd, const D3D12_TEXTURE_COPY_LOCATION *dst,
+      unsigned x, unsigned y, unsigned z, const D3D12_TEXTURE_COPY_LOCATION *src, void *box)
+{
+   assert(dst->pResource && !x && y < 256 && !z && !box);
+   assert(src->PlacedFootprint.Offset % 512 == 0 && src->PlacedFootprint.Footprint.RowPitch == 2048);
+   assert(src->PlacedFootprint.Footprint.Width == 484 && src->PlacedFootprint.Footprint.Height == 1);
+   cmd->copies++; cmd->offset = src->PlacedFootprint.Offset;
+}
+static struct command_vtable command_vtable = {copy_row};
+typedef struct { struct { unsigned Width, Height, Format; } desc; bool dirty; D3D12Resource handle; } d3d12_texture_t;
+#define D3D12_MESH_CB_SIZE 256
+#define D3D12_MESH_CB_SLOTS 256
+#define D3D12_RESOURCE_TRANSITION(cmd, tex, before, after) do { assert((cmd) && (tex) && (before) != (after)); } while (0)
+typedef struct
+{
+   struct { struct fence *fence; UINT64 fenceValue; struct command *cmd; } queue;
+   struct { unsigned current_rt_format; } chain;
+   D3D12PipelineState music_pipe;
+#ifdef HAVE_DXGI_HDR
+   D3D12PipelineState music_pipe_hdr, music_pipe_f16;
+#endif
+   uint8_t *mesh_cb_mapped;
+   D3D12Resource mesh_cb;
+   UINT64 mesh_cb_fence[D3D12_MESH_CB_SLOTS];
+   unsigned mesh_cb_next;
    void *device;
    unsigned cpu_write_heap;
    struct
@@ -106,7 +145,57 @@ static void release_resource(D3D12Resource r)
    if (r) { free(r->bytes); free(r); releases++; }
 }
 #define Release(r) release_resource(r)
+static void d3d12_upload_texture(struct command *cmd, d3d12_texture_t *texture, d3d12_video_t *video)
+{ assert(cmd == video->queue.cmd && texture->dirty); texture->dirty = false; }
 #include "mesh_stream_sim.h"
+static void music_hdr_upload(void)
+{
+   d3d12_video_t *video = (d3d12_video_t*)calloc(1, sizeof(*video));
+   d3d12_texture_t texture;
+   struct resource arena, image;
+   struct command cmd;
+   struct fence fence;
+   uint8_t row[1936];
+   unsigned format, i, copies;
+   assert(video); memset(&texture, 0, sizeof(texture)); memset(&cmd, 0, sizeof(cmd));
+   arena.bytes = calloc(D3D12_MESH_CB_SLOTS, D3D12_MESH_CB_SIZE); assert(arena.bytes);
+   video->mesh_cb_mapped = (uint8_t*)arena.bytes; video->mesh_cb = &arena;
+   fence.lpVtbl = &fence_vtable; fence.completed = 0;
+   cmd.lpVtbl = &command_vtable; video->queue.cmd = &cmd;
+   video->queue.fence = &fence; video->queue.fenceValue = 7; video->music_pipe = 1;
+#ifdef HAVE_DXGI_HDR
+   video->music_pipe_hdr = 2; video->music_pipe_f16 = 3;
+#endif
+   texture.desc.Width = 484; texture.desc.Height = 256;
+   texture.desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; texture.handle = &image; texture.dirty = true;
+   memset(row, 0x37, sizeof(row));
+   for (format = DXGI_FORMAT_R8G8B8A8_UNORM; format <= DXGI_FORMAT_R16G16B16A16_FLOAT; format++)
+   {
+      video->chain.current_rt_format = format;
+#ifdef HAVE_DXGI_HDR
+      assert(d3d12_music_pipeline(video) == (format == DXGI_FORMAT_R10G10B10A2_UNORM ? 2u
+            : format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 3u : 1u));
+#endif
+      assert(gfx_display_d3d12_music_upload(video, (uintptr_t)&texture, 255, row) == VIDEO_TEXTURE_UPDATE_DONE);
+      assert(!memcmp(video->mesh_cb_mapped + cmd.offset, row, sizeof(row)));
+   }
+   assert(!texture.dirty);
+   copies = cmd.copies;
+   memset(row, 0x59, sizeof(row));
+   for (i = 0; i < D3D12_MESH_CB_SLOTS; i++) video->mesh_cb_fence[i] = 8;
+   assert(gfx_display_d3d12_music_upload(video, (uintptr_t)&texture, 0, row) == VIDEO_TEXTURE_UPDATE_DROPPED);
+   assert(cmd.copies == copies && ((uint8_t*)arena.bytes)[0] == 0x37);
+   fence.completed = 8;
+   assert(gfx_display_d3d12_music_upload(video, (uintptr_t)&texture, 0, row) == VIDEO_TEXTURE_UPDATE_DONE);
+   assert(!memcmp(video->mesh_cb_mapped + cmd.offset, row, sizeof(row)));
+#ifdef HAVE_DXGI_HDR
+   video->music_pipe_hdr = video->music_pipe_f16 = 0;
+   assert(gfx_display_d3d12_music_upload(video, (uintptr_t)&texture, 0, row) == VIDEO_TEXTURE_UPDATE_REFUSED);
+#endif
+   assert(gfx_display_d3d12_music_upload(video, (uintptr_t)&texture, 256, row) == VIDEO_TEXTURE_UPDATE_REFUSED);
+   free(arena.bytes); free(video);
+   puts("PASS: shipping D3D12 SDR/HDR10/FP16 selection and fenced spectrum uploads");
+}
 static unsigned write_vertices(void *user, gfx_display_mesh_vertex_t *out)
 {
    unsigned i;
@@ -120,9 +209,10 @@ int main(void)
    gfx_display_mesh_stream_t stream;
    gfx_display_mesh_vertex_t *old;
    gl2_t gl;
-   d3d12_video_t d3d;
+   static d3d12_video_t d3d;
    struct fence fence;
    unsigned before, i;
+   music_hdr_upload();
    memset(&mesh, 0, sizeof(mesh)); memset(&gl, 0, sizeof(gl)); memset(&d3d, 0, sizeof(d3d));
    stream.write = write_vertices; stream.user = &writes; stream.vertex_count = 3;
    mesh.vertices = (gfx_display_mesh_vertex_t*)&stream; mesh.vertex_count = 3;

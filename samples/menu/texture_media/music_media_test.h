@@ -260,6 +260,24 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_deforms) > 0);
    if (getenv("MEDIA_TEST_GPU_MESH"))
       MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_meshes) + retro_atomic_load_acquire_int(&music_deforms) > 0);
+   if (getenv("MEDIA_TEST_MUSIC_HDR"))
+   {
+      video_driver_state_t *video = video_state_get_ptr();
+      struct video_viewport vp;
+      uint16_t *capture;
+      bool hdr;
+      memset(&vp, 0, sizeof(vp));
+      MUSIC_REQUIRE(video->current_video && video->current_video->read_viewport_hdr);
+      MUSIC_REQUIRE(video_driver_get_viewport_info(&vp) && VIDEO_SCALE_W(vp.dims) && VIDEO_SCALE_H(vp.dims));
+      capture = (uint16_t*)calloc((size_t)VIDEO_SCALE_W(vp.dims) * VIDEO_SCALE_H(vp.dims), 8);
+      MUSIC_REQUIRE(capture);
+      hdr = video->current_video->read_viewport_hdr(video->data, capture, false, NULL);
+      free(capture);
+      MUSIC_REQUIRE(hdr && retro_atomic_load_acquire_int(&music_deforms) > 0);
+      MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_meshes)
+            && !retro_atomic_load_acquire_int(&music_rasters));
+      puts("PASS: active HDR swapchain and GPU deformation without CPU geometry/raster fallback");
+   }
    MUSIC_REQUIRE(i < 4000);
    MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
    /* Auto draws at the menu's size; a picked size applies while playing. */

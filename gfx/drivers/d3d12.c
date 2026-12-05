@@ -987,6 +987,9 @@ typedef struct
     * frame that last used it */
    D3D12PipelineState              mesh_pipe;
    D3D12PipelineState              music_pipe;
+#ifdef HAVE_DXGI_HDR
+   D3D12PipelineState              music_pipe_hdr, music_pipe_f16;
+#endif
    struct
    {
       d3d12_texture_t tex[2];
@@ -2523,6 +2526,16 @@ static D3D12PipelineState d3d12_rt_pipe(const d3d12_video_t *d3d12,
    return sdr;
 }
 
+static D3D12PipelineState d3d12_music_pipeline(const d3d12_video_t *d3d12)
+{
+#ifdef HAVE_DXGI_HDR
+   return d3d12_rt_pipe(d3d12, d3d12->music_pipe,
+         d3d12->music_pipe_hdr, d3d12->music_pipe_f16);
+#else
+   return d3d12->music_pipe;
+#endif
+}
+
 static void gfx_display_d3d12_blend_begin(void *data)
 {
    d3d12_video_t* d3d12         = (d3d12_video_t*)data;
@@ -3089,13 +3102,14 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
    (void)video_dims;
    if (!d3d12 || !mesh || !d3d12->mesh_pipe || !d3d12->mesh_cb_mapped)
       return false;
-   pipeline = mesh->music ? d3d12->music_pipe : d3d12->mesh_pipe;
+   pipeline = mesh->music ? d3d12_music_pipeline(d3d12) : d3d12->mesh_pipe;
    if (!pipeline) return false;
    tex = texture ? (d3d12_texture_t*)texture : &d3d12->sprites.white;
 #ifdef HAVE_DXGI_HDR
-   /* Built for the swapchain's own format: an HDR target streams */
-   if (     (d3d12->chain.current_rt_format == DXGI_FORMAT_R10G10B10A2_UNORM)
-         || (d3d12->chain.current_rt_format == DXGI_FORMAT_R16G16B16A16_FLOAT))
+   /* Only music has target-format HDR pipelines. */
+   if (     !mesh->music
+         && ((d3d12->chain.current_rt_format == DXGI_FORMAT_R10G10B10A2_UNORM)
+         || (d3d12->chain.current_rt_format == DXGI_FORMAT_R16G16B16A16_FLOAT)))
       return false;
 #endif
    if (!d3d12_mesh_cb_slot(d3d12, &cb)) return false;
@@ -6070,7 +6084,37 @@ static bool d3d12_gfx_init_hdr_pipes(d3d12_video_t* d3d12, DXGI_FORMAT format)
       Release(gs_code);
    }
 
+   vs_code = NULL; ps_code = NULL; gs_code = NULL;
    d3d12->chain.hdr_pipe_format = format;
+   {
+      static const D3D12_INPUT_ELEMENT_DESC music_layout[] = {
+         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+         { "TEXCOORD", 0, DXGI_FORMAT_R16G16_UNORM, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+         { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+      };
+      if (d3d12_builtin_shader(d3d12, "music_mesh", "VSMain", "vs_5_0", &vs_code)
+            && d3d12_builtin_shader(d3d12, "music_mesh", "PSMainHDR", "ps_5_0", &ps_code))
+      {
+         desc.RTVFormats[0] = format;
+         desc.BlendState.RenderTarget[0] = d3d12_blend_enable_desc;
+         desc.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+         desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+         desc.InputLayout.pInputElementDescs = music_layout;
+         desc.InputLayout.NumElements = countof(music_layout);
+         Release(d3d12->music_pipe_hdr);
+         Release(d3d12->music_pipe_f16);
+         d3d12->music_pipe_hdr = d3d12->music_pipe_f16 = NULL;
+         d3d12_init_pipeline(d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->music_pipe_hdr);
+         if (format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+         {
+            desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d3d12_init_pipeline(d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->music_pipe_f16);
+         }
+      }
+      Release(vs_code); Release(ps_code);
+      vs_code = NULL; ps_code = NULL;
+   }
+
    return true;
 
 error:
@@ -6389,6 +6433,10 @@ static void d3d12_gfx_free(void* data)
 
    Release(d3d12->sprites.vbo);
    Release(d3d12->music_pipe);
+#ifdef HAVE_DXGI_HDR
+   Release(d3d12->music_pipe_hdr);
+   Release(d3d12->music_pipe_f16);
+#endif
    Release(d3d12->mesh_pipe);
    Release(d3d12->mesh_cb);
    {
@@ -15935,14 +15983,10 @@ static enum video_texture_update gfx_display_d3d12_music_upload(void *data,
    D3D12_TEXTURE_COPY_LOCATION src, dst;
    UINT64 done;
    unsigned slot, i;
-   if (!video || !texture || !pixels || !video->music_pipe || !video->mesh_cb_mapped
+   if (!video || !texture || !pixels || !d3d12_music_pipeline(video) || !video->mesh_cb_mapped
          || texture->desc.Width != 484 || texture->desc.Height != 256 || row >= 256
          || (texture->desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
             && texture->desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return VIDEO_TEXTURE_UPDATE_REFUSED;
-#ifdef HAVE_DXGI_HDR
-   if (video->chain.current_rt_format == DXGI_FORMAT_R10G10B10A2_UNORM
-         || video->chain.current_rt_format == DXGI_FORMAT_R16G16B16A16_FLOAT) return VIDEO_TEXTURE_UPDATE_REFUSED;
-#endif
    slot = (video->mesh_cb_next + 1u) & ~1u;
    if (slot + 8 > D3D12_MESH_CB_SLOTS) slot = 0;
    done = video->queue.fence->lpVtbl->GetCompletedValue(video->queue.fence);
