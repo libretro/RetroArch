@@ -1648,6 +1648,10 @@ def screens_image_sbs(colours):
     return points
 
 
+# Run-ahead two frames on, through its second instance
+RUN_AHEAD_SECOND = {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                    'run_ahead_secondary_instance': 'true'}
+
 # The image modes, on IMAGES_DRIVERS. Entries as SCREENS_DRAW_CASES',
 # with 'opts' added to the core's options, 'blends' pixels that must be
 # neither side's colour, 'handins' how many pictures the core sends,
@@ -1737,8 +1741,7 @@ SCREENS_IMAGE_CASES = [
     ('screens-image-runahead', 'image_null',
      screens_image_beside(IMAGE_MIRRORED),
      {'drivers': ('gl', 'glcore', 'vulkan'),
-      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
-                   'run_ahead_secondary_instance': 'true'},
+      'settings': RUN_AHEAD_SECOND,
       'until': SCREENS_SWITCHED_TWICE_RE}),
 ]
 # Through screen_a each channel is inverted; through screen_b only green
@@ -1850,11 +1853,10 @@ SCREEN_OWN_CASES = [
       'until': SCREEN_A_RESTARTED_RE, 'hard': [SCREEN_BOTTOM_EDGE],
       'logged': 0}),
     # Top's own screen_a under run-ahead's second instance, loaded once,
-    # on drivers without image screens: image_null for its saved state
+    # on the d3d drivers, Top alone read: image_null for its saved state
     ('screens-shader-own-runahead', 'image_null', [(680, 480, MAGENTA)],
-     {'drivers': ('d3d10', 'd3d12'),
-      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
-                   'run_ahead_secondary_instance': 'true'},
+     {'drivers': ('d3d10', 'd3d11', 'd3d12'),
+      'settings': RUN_AHEAD_SECOND,
       'files': {CORE_FILE: SCREEN_A_FILE % 1},
       'until': SCREEN_A_SWITCHED_RE, 'loads': 1, 'logged': 0}),
     # Video Shaders off from the start, or toggled off: Top drawn without
@@ -2082,8 +2084,7 @@ SCREEN_IMAGE_SHADER_CASES = [
      [(680, 480, GREEN)]
      + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A_MIRRORED),
      {'preset': True, 'drivers': ('gl', 'glcore', 'vulkan'),
-      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
-                   'run_ahead_secondary_instance': 'true'},
+      'settings': RUN_AHEAD_SECOND,
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
       'until': SCREEN_HISTORY_SWITCHED_RE}),
     # Top's own screen_a under run-ahead's second instance, loaded once;
@@ -2091,9 +2092,8 @@ SCREEN_IMAGE_SHADER_CASES = [
     ('screens-shader-runahead', 'image_null',
      [(680, 480, MAGENTA)]
      + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_MIRRORED),
-     {'drivers': ('gl', 'glcore', 'vulkan'),
-      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
-                   'run_ahead_secondary_instance': 'true'},
+     {'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
+      'settings': RUN_AHEAD_SECOND,
       'files': {CORE_FILE: SCREEN_A_FILE % 1},
       'until': SCREEN_A_SWITCHED_RE, 'loads': 1, 'logged': 0}),
     # A core that turns itself turns Top, never VMU's picture through its
@@ -4770,8 +4770,9 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
     extra.pop('hw', None)
     opts = dict(extra.pop('opts', {}), video_views_test_screens=mode)
     settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
-    if 'run_ahead_enabled' in settings:
-        # The second instance's copy of the core goes in TMPDIR.
+    if 'run_ahead_enabled' in settings and not WINE:
+        # The second instance's copy of the core goes in TMPDIR. Wine
+        # keeps it in its own and fails to start with this one set.
         extra['env_extra'] = {'TMPDIR': case_dir(root, driver, name, hw)}
     if window:
         extra['window_shots'] = True
