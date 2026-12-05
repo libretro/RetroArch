@@ -14957,6 +14957,37 @@ static bool lane_link_clean(void)
           && !c.misplaced_call;
 }
 
+/* Takes every message off the queue, adding one to seen[i] for each
+ * equal to want[i]: one pass, as taking a message off loses it */
+static void lane_link_queued(const char *const *want, unsigned n,
+      unsigned *seen)
+{
+   msg_queue_t *queue = &runloop_state_get_ptr()->msg_queue;
+   msg_queue_entry_t entry;
+   unsigned i;
+   while (msg_queue_extract(queue, &entry))
+      for (i = 0; i < n; i++)
+         if (!strcmp(entry.msg, want[i]))
+            seen[i]++;
+}
+
+static struct link_bus_sent lane_link_journal[64];
+
+/* Console from sent to console to in the last iteration: the session
+ * starts the journal over each iteration */
+static bool lane_link_sent(unsigned from, unsigned to)
+{
+   size_t n = link_bus_journal(core_session_bus_get(), lane_link_journal,
+         sizeof(lane_link_journal) / sizeof(lane_link_journal[0]));
+   size_t i;
+   for (i = 0; i < n && i < sizeof(lane_link_journal)
+         / sizeof(lane_link_journal[0]); i++)
+      if (     lane_link_journal[i].from_console == from
+            && lane_link_journal[i].to_console == to)
+         return true;
+   return false;
+}
+
 /* Env 109: every console of a session answered, the shadow slot refused
  * inside console 0's own call, and a normal launch refused. A call
  * inside a call gives the outer call's console back to the link. */
@@ -15012,6 +15043,41 @@ static void lane_link_env(void)
             core_session_pending());
 }
 
+#ifdef HARNESS_INSTANCE_LANE
+/* The "video" records of @phase: consoles 0 to count - 1, each once, in
+ * the order the scheduler finished their frames */
+static bool lane_link_video_slots(int phase, unsigned count)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   int n                       = retro_atomic_load_acquire_int(
+         &instance_records_next);
+   unsigned seen               = 0;
+   unsigned k;
+   int i;
+
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+      return false;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     !retro_atomic_load_acquire_int(&rec->written)
+            || rec->phase != phase
+            || strcmp(rec->body, "video"))
+         continue;
+      for (k = 0; k < count; k++)
+         if (rec->given == (k ? &runloop_st->consoles[k].core
+                  : &runloop_st->current_core))
+            break;
+      if (k == count || (seen & (1u << k)))
+         return false;
+      seen |= 1u << k;
+   }
+   return seen == (1u << count) - 1;
+}
+#endif
+
 /* Ten iterations: each console runs one frame on the link scheduler, its
  * frame landing in its own slot, and one present each */
 static void lane_link_iteration(void)
@@ -15059,7 +15125,7 @@ static void lane_link_iteration(void)
    CHECK(lane_link_clean(), "link iteration: a breach");
 #ifdef HARNESS_INSTANCE_LANE
    for (i = 0; i < 10; i++)
-      if (!lane_session_video_order(INSTANCE_PHASE_SESSION_ITERATION + (int)i,
+      if (!lane_link_video_slots(INSTANCE_PHASE_SESSION_ITERATION + (int)i,
                count))
          in_slot = false;
    CHECK(in_slot,
@@ -15075,7 +15141,8 @@ static void lane_link_iteration(void)
 
 /* Link calls made in retro_unserialize and retro_reset are credited to
  * their console: port 0 detaches at frame 20 and attaches again at 40,
- * and a state saved at 30 detaches it at the load */
+ * and a state saved at 30 detaches it at the load; the exchange goes on
+ * after the load and after the reset */
 static void lane_link_marks(void)
 {
    link_sched_t *sched = core_session_bus_sched();
@@ -15109,13 +15176,246 @@ static void lane_link_marks(void)
    CHECK(lane_link_clean(),
          "link marks: a call in retro_unserialize was not credited");
 
+   CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+         "link marks: no exchange after the load or the reset");
+
    command_event(CMD_EVENT_RESET, NULL);
    run_session_iterations(10);
    CHECK(lane_link_clean() && core_session_up(),
          "link marks: reset broke the link");
+   CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+         "link marks: no exchange after the load or the reset");
    if (failures == had)
       printf("[pass] link marks: a load's detach and a reset credited to"
-            " their consoles, no breach\n");
+            " their consoles, the exchange going on after each, no"
+            " breach\n");
+}
+
+enum lane_link_exchange_case
+{
+   LANE_LINK_EXCHANGE_ONE = 0,
+   LANE_LINK_EXCHANGE_THREE,
+   LANE_LINK_EXCHANGE_PAIRS,
+   LANE_LINK_EXCHANGE_LATE,
+   LANE_LINK_EXCHANGE_SPLIT,
+   LANE_LINK_EXCHANGE_UNATTACHED
+};
+
+/* Iterations to frame, the not-linked messages counted after each */
+static void lane_link_told_to(unsigned frame, const char *const *want,
+      unsigned n, unsigned *told)
+{
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      lane_link_queued(want, n, told);
+   }
+}
+
+/* The cables, pairs in console order: max_ports 4 joins four consoles
+ * in one group; 2 joins 1+2 and 3+4 of four, with nobody told for a
+ * port of max_ports 1 beside them, and 1+2 of three with console 3 told
+ * once that it is not linked; a port attached late is cabled then, and
+ * not told; a console alone on one port and linked on another is not
+ * told, one alone on one port and never attached on another is */
+static void lane_link_exchange(enum lane_link_exchange_case c)
+{
+   static const char *const passed[] = {
+      "four consoles in one group",
+      "1+2 cabled, console 3 alone and told once",
+      "1+2 and 3+4 cabled, nothing between the pairs, none told, nor for"
+      " a port of max_ports 1",
+      "a port attached at frame 30 cabled then, not told",
+      "console 3 alone on port 0 and linked on port 1, not told",
+      "console 3 alone on port 0, its port 1 never attached, told once"
+   };
+   char text[CORE_SESSION_MAX][128];
+   const char *want[CORE_SESSION_MAX];
+   unsigned told[CORE_SESSION_MAX];
+   link_sched_t *sched = NULL;
+   const uint8_t *ram;
+   unsigned had        = failures;
+   unsigned n;
+   unsigned j;
+   unsigned k;
+   bool every          = true;
+   bool four           = true;
+   bool apart          = true;
+   bool none_told      = true;
+
+   if (!lane_link_wait_up() || !(sched = core_session_bus_sched()))
+   {
+      CHECK(0, "link exchange: no bus once the consoles were up");
+      return;
+   }
+   n = core_session_pending();
+   for (k = 0; k < n; k++)
+   {
+      snprintf(text[k], sizeof(text[k]),
+            msg_hash_to_str(MSG_SESSION_NOT_LINKED), k + 1);
+      want[k] = text[k];
+      told[k] = 0;
+   }
+   /* anything told before this lane is still queued */
+   lane_link_queued(want, n, told);
+   lane_link_frame = (unsigned)link_sched_frames(sched, 0);
+   if (c == LANE_LINK_EXCHANGE_LATE)
+   {
+      CHECK(lane_link_frame < 30,
+            "link exchange: the consoles came up past frame 30");
+      lane_link_told_to(30, want, n, told);
+      CHECK(told[0] == 0 && told[1] == 0 && !lane_link_sent(0, 1),
+            "link exchange: a port not attached yet was told or cabled");
+      lane_link_told_to(32, want, n, told);
+      CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+            && told[0] == 0 && told[1] == 0,
+            "link exchange: a late port was not cabled, or was told");
+   }
+   else
+      /* past the poll that cables, and one iteration more */
+      lane_link_told_to(lane_link_frame
+            + (     c == LANE_LINK_EXCHANGE_THREE
+                 || c == LANE_LINK_EXCHANGE_SPLIT
+                 || c == LANE_LINK_EXCHANGE_UNATTACHED ? 30 : 2), want, n,
+            told);
+   CHECK(lane_link_clean(), "link exchange: a breach");
+   CHECK(!core_session_linked(),
+         "link exchange: a bus session tripped the netpacket gates");
+
+   switch (c)
+   {
+      case LANE_LINK_EXCHANGE_ONE:
+         for (j = 0; j < n; j++)
+            for (k = 0; k < n; k++)
+               if (j != k && !lane_link_sent(j, k))
+                  every = false;
+         CHECK(every, "link exchange: four are not one group");
+         for (k = 0; k < n; k++)
+            if (!(ram = lane_link_ram(k)) || ram[LANE_LINK_RAM_PEERS] != 4)
+               four = false;
+         CHECK(four, "link exchange: a bus of four is not four");
+         break;
+      case LANE_LINK_EXCHANGE_PAIRS:
+         CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+               && lane_link_sent(2, 3) && lane_link_sent(3, 2),
+               "link exchange: a pair is not cabled");
+         for (j = 0; j < 2; j++)
+            for (k = 2; k < 4; k++)
+               if (lane_link_sent(j, k) || lane_link_sent(k, j))
+                  apart = false;
+         CHECK(apart, "link exchange: something passed between the pairs");
+         for (k = 0; k < n; k++)
+            if (told[k])
+               none_told = false;
+         CHECK(none_told,
+               "link exchange: a paired console was told it is not linked");
+         break;
+      case LANE_LINK_EXCHANGE_THREE:
+         CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+               "link exchange: 1+2 not cabled");
+         for (k = 0; k < n; k++)
+            if (lane_link_sent(2, k) || lane_link_sent(k, 2))
+               apart = false;
+         CHECK(apart, "link exchange: console 3 linked past max_ports");
+         ram = lane_link_ram(2);
+         CHECK(   ram && !(ram[LANE_LINK_RAM_RECEIVED]
+                  | ram[LANE_LINK_RAM_RECEIVED + 1]
+                  | ram[LANE_LINK_RAM_RECEIVED + 2]
+                  | ram[LANE_LINK_RAM_RECEIVED + 3]),
+               "link exchange: console 3 received");
+         CHECK(told[2] == 1 && told[0] == 0 && told[1] == 0,
+               "link exchange: console 3 not told once");
+         break;
+      case LANE_LINK_EXCHANGE_SPLIT:
+         CHECK(lane_link_sent(2, 0) && lane_link_sent(0, 2),
+               "link exchange: console 3 not linked on port 1");
+         CHECK(told[0] == 0 && told[1] == 0 && told[2] == 0,
+               "link exchange: a console linked on port 1 was told");
+         break;
+      case LANE_LINK_EXCHANGE_UNATTACHED:
+         ram = lane_link_ram(2);
+         CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+               && ram && ram[LANE_LINK_RAM_ATTACHED] == 1,
+               "link exchange: 1+2 not cabled, or console 3's port 1"
+               " attached");
+         CHECK(told[2] == 1 && told[0] == 0 && told[1] == 0,
+               "link exchange: console 3, its port 1 never attached, not"
+               " told once");
+         break;
+      case LANE_LINK_EXCHANGE_LATE:
+         break;
+   }
+   if (failures == had)
+      printf("[pass] link exchange: %s, no breach, no netpacket gate\n",
+            passed[c]);
+}
+
+/* A core offering netpacket and the link: the bus links its consoles,
+ * no netpacket session starts beside it and no netpacket gate trips */
+static void lane_link_both(void)
+{
+   unsigned had = failures;
+   unsigned k;
+   bool none    = true;
+
+   if (!lane_link_wait_up())
+   {
+      CHECK(0, "link both: the consoles did not come up");
+      return;
+   }
+   for (k = 0; k < 2; k++)
+   {
+      int *send_to = (int*)lane_session_sym(k, "harness_send_to");
+      if (send_to)
+         *send_to = 1 - (int)k;
+   }
+   run_session_iterations(10);
+   CHECK(core_session_bus_get() != NULL, "link both: no bus");
+   for (k = 0; k < 2; k++)
+   {
+      const uint16_t *id = (const uint16_t*)lane_session_sym(k,
+            "harness_client_id");
+      if (!id || *id != 0xffff)
+         none = false;
+   }
+   CHECK(none, "link both: a netpacket session started beside the bus");
+   CHECK(   !core_session_linked()
+         && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link both: a netpacket gate tripped");
+   task_queue_check();
+   if (failures == had)
+      printf("[pass] link both: a core offering netpacket and the link got"
+            " the bus, no netpacket session, a state saved\n");
+}
+
+/* A core asking for the link with no interface, then with version 0:
+ * both refused, no bus made, and its netpacket session starts */
+static void lane_link_probe(void)
+{
+   unsigned had = failures;
+   unsigned k;
+   bool started = true;
+
+   if (!lane_link_wait_up())
+   {
+      CHECK(0, "link probe: the consoles did not come up");
+      return;
+   }
+   run_session_iterations(10);
+   CHECK(!core_session_bus_get(),
+         "link probe: an ask with no interface or version 0 made a bus");
+   for (k = 0; k < 2; k++)
+   {
+      const uint16_t *id = (const uint16_t*)lane_session_sym(k,
+            "harness_client_id");
+      if (!id || *id == 0xffff)
+         started = false;
+   }
+   CHECK(started, "link probe: the netpacket session did not start");
+   if (failures == had)
+      printf("[pass] link probe: asks with no interface and version 0"
+            " refused, no bus, the netpacket session started\n");
 }
 
 static void lane_link_one(void)
@@ -15123,11 +15423,33 @@ static void lane_link_one(void)
    lane_link_up();
    lane_link_env();
    lane_link_iteration();
+   lane_link_exchange(LANE_LINK_EXCHANGE_ONE);
 }
 
 static void lane_link_three(void)
 {
    lane_link_env();
+   lane_link_exchange(LANE_LINK_EXCHANGE_THREE);
+}
+
+static void lane_link_pairs(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_PAIRS);
+}
+
+static void lane_link_split(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_SPLIT);
+}
+
+static void lane_link_unattached(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_UNATTACHED);
+}
+
+static void lane_link_late(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_LATE);
 }
 
 /* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
@@ -15139,6 +15461,9 @@ struct lane_link_case
    const char *roms;
    const char *options[9];
    void (*lanes)(void);
+   /* the harness core with this HARNESS_CORE_LINK, asking for
+    * netpacket and the link; NULL: the link test core */
+   const char *harness_link;
 };
 
 static const struct lane_link_case lane_link_cases[] = {
@@ -15152,7 +15477,27 @@ static const struct lane_link_case lane_link_cases[] = {
       lane_link_three },
    { "marks", "ab",
       { "detach_0", "20", "reattach_0", "40", "send_0", "broadcast", NULL },
-      lane_link_marks }
+      lane_link_marks },
+   /* port 1 joins no bus: never cabled, nobody told */
+   { "pairs", "abca",
+      { "max_ports_0", "2", "send_0", "broadcast", "ports", "2",
+        "max_ports_1", "1", NULL },
+      lane_link_pairs },
+   /* console 3 alone on port 0, linked on port 1 */
+   { "split", "abc",
+      { "ports", "2", "max_ports_0", "2", "max_ports_1", "4", "send_1",
+        "broadcast", NULL },
+      lane_link_split },
+   /* console 3 alone on port 0, port 1 never attached */
+   { "unattached", "abc",
+      { "ports", "2", "max_ports_0", "2", "late_1", "on", "send_0",
+        "broadcast", NULL },
+      lane_link_unattached },
+   { "late", "ab",
+      { "late_0", "on", "reattach_0", "30", "send_0", "broadcast", NULL },
+      lane_link_late },
+   { "both", "ab", { NULL }, lane_link_both, "1" },
+   { "probe", "ab", { NULL }, lane_link_probe, "probe" }
 };
 #endif
 
@@ -15254,7 +15599,13 @@ int main(int argc, char *argv[])
             fprintf(stderr, "\n");
             return 1;
          }
-         core_name = "link_test_core.so";
+         if (link_case->harness_link)
+         {
+            setenv("HARNESS_CORE_SESSION", "1", 1);
+            setenv("HARNESS_CORE_LINK", link_case->harness_link, 1);
+         }
+         else
+            core_name = "link_test_core.so";
       }
       else
 #endif
@@ -15557,6 +15908,11 @@ int main(int argc, char *argv[])
    /* as rarch_main does: the gpu run's message is queued inside the init */
    if (session_gpu)
       runloop_msg_queue_init();
+#ifdef HARNESS_LINK_RUNS
+   /* a link run's messages, from its start */
+   if (link_case)
+      runloop_msg_queue_init();
+#endif
 
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {

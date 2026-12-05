@@ -17,10 +17,31 @@
 #include <string.h>
 
 #include "core_session_bus.h"
+#include "verbosity.h"
 
 #ifdef CORE_SESSION_BUS
+#define CORE_SESSION_BUS_PROTOCOL 64
 /* Console calls kept nested, as a SET_MEMORY_MAPS reading memory */
 #define CORE_SESSION_BUS_NEST 16
+
+enum core_session_bus_pair
+{
+   CORE_SESSION_BUS_PAIR_UNTRIED = 0,
+   CORE_SESSION_BUS_PAIR_CABLED,
+   CORE_SESSION_BUS_PAIR_REFUSED
+};
+
+/* A port of a console's list; an id too long to keep is never cabled */
+struct core_session_bus_port
+{
+   char protocol[CORE_SESSION_BUS_PROTOCOL];
+   unsigned number;
+   unsigned max_ports;
+   unsigned flags;
+   /* with the next console's port of this number */
+   enum core_session_bus_pair next;
+   bool attached;
+};
 
 static link_bus_t *core_session_bus_link;
 static link_sched_t *core_session_bus_scheduler;
@@ -34,6 +55,93 @@ static unsigned core_session_bus_depth;
 static uint64_t core_session_bus_targets[RUNLOOP_CONSOLES];
 /* the console a run left waiting in its frame, plus one */
 static unsigned core_session_bus_waited;
+static struct core_session_bus_port
+   core_session_bus_ports[RUNLOOP_CONSOLES][CORE_SESSION_BUS_PORTS];
+static unsigned core_session_bus_port_count[RUNLOOP_CONSOLES];
+/* a list or an attach changed since the last cabling */
+static bool core_session_bus_recable;
+/* the consoles told they are not linked */
+static unsigned core_session_bus_told;
+static retro_link_attach_t core_session_bus_sched_attach;
+
+static struct core_session_bus_port *core_session_bus_port_find(
+      unsigned console, unsigned number)
+{
+   unsigned i;
+   for (i = 0; i < core_session_bus_port_count[console]; i++)
+      if (core_session_bus_ports[console][i].number == number)
+         return &core_session_bus_ports[console][i];
+   return NULL;
+}
+
+/* A port attached is noted for the cabling */
+static retro_link_port_t *RETRO_CALLCONV core_session_bus_attach(
+      unsigned port, const char *protocol_id, uint64_t clock_rate)
+{
+   retro_link_port_t *h = core_session_bus_sched_attach(port, protocol_id,
+         clock_rate);
+   int k                = link_sched_console(core_session_bus_scheduler);
+   struct core_session_bus_port *p;
+
+   if (     h && k >= 0
+         && (p = core_session_bus_port_find((unsigned)k, port))
+         && !p->attached)
+   {
+      p->attached              = true;
+      core_session_bus_recable = true;
+   }
+   return h;
+}
+
+/* A repeat ask's list replaces the last; a port keeps its attach and
+ * its pair. The ports never cabled, past those kept or with too long an
+ * id, counted. */
+static unsigned core_session_bus_keep_ports(unsigned console,
+      const struct retro_link_port_info *const *ports)
+{
+   struct core_session_bus_port was[CORE_SESSION_BUS_PORTS];
+   struct core_session_bus_port *kept = core_session_bus_ports[console];
+   unsigned was_count = core_session_bus_port_count[console];
+   unsigned n         = 0;
+   unsigned dropped   = 0;
+   unsigned i;
+   unsigned j;
+
+   memcpy(was, kept, sizeof(was));
+   for (i = 0; ports && ports[i] && ports[i]->protocol_id; i++)
+   {
+      struct core_session_bus_port *p;
+      size_t len;
+      if (n >= CORE_SESSION_BUS_PORTS)
+      {
+         dropped++;
+         continue;
+      }
+      p            = &kept[n++];
+      len          = strlen(ports[i]->protocol_id);
+      p->number    = ports[i]->port;
+      p->max_ports = ports[i]->max_ports;
+      p->flags     = ports[i]->flags;
+      p->next      = CORE_SESSION_BUS_PAIR_UNTRIED;
+      p->attached  = false;
+      if (len < sizeof(p->protocol))
+         memcpy(p->protocol, ports[i]->protocol_id, len + 1);
+      else
+      {
+         p->protocol[0] = '\0';
+         dropped++;
+      }
+      for (j = 0; j < was_count; j++)
+         if (was[j].number == p->number)
+         {
+            p->next     = was[j].next;
+            p->attached = was[j].attached;
+         }
+   }
+   core_session_bus_port_count[console] = n;
+   core_session_bus_recable             = true;
+   return dropped;
+}
 
 bool core_session_bus_create(unsigned consoles, link_sched_run_t run)
 {
@@ -61,6 +169,8 @@ bool core_session_bus_create(unsigned consoles, link_sched_run_t run)
 
 bool core_session_bus_ask(unsigned console, void *data)
 {
+   struct retro_link_interface *link = (struct retro_link_interface*)data;
+   unsigned dropped;
    int caller;
 
    if (!core_session_bus_scheduler)
@@ -73,7 +183,16 @@ bool core_session_bus_ask(unsigned console, void *data)
    }
    else if ((unsigned)caller != console)
       return false;
-   return link_sched_environment(core_session_bus_scheduler, data);
+   if (!link_sched_environment(core_session_bus_scheduler, data))
+      return false;
+   if ((dropped = core_session_bus_keep_ports(console, link->ports)))
+      RARCH_WARN("[Session] Console %u: %u link ports never cabled, past"
+            " the first %d or with a protocol id of %d bytes or more.\n",
+            console + 1, dropped, CORE_SESSION_BUS_PORTS,
+            CORE_SESSION_BUS_PROTOCOL);
+   core_session_bus_sched_attach = link->attach;
+   link->attach                  = core_session_bus_attach;
+   return true;
 }
 
 void core_session_bus_enter(unsigned console)
@@ -143,6 +262,113 @@ void core_session_bus_run(void)
    link_sched_run(core_session_bus_scheduler, core_session_bus_targets);
 }
 
+/* A shared medium joins by protocol, with no cable; a max_ports of 1
+ * joins no bus */
+static bool core_session_bus_cabled_kind(const struct core_session_bus_port *p)
+{
+   return    p->max_ports != 1
+          && !(p->flags & RETRO_LINK_PORT_SHARED_MEDIUM);
+}
+
+/* Neither port missing, one protocol, both of a kind a cable joins */
+static bool core_session_bus_pairable(const struct core_session_bus_port *a,
+      const struct core_session_bus_port *b)
+{
+   return    a && b && a->protocol[0] && !strcmp(a->protocol, b->protocol)
+          && core_session_bus_cabled_kind(a)
+          && core_session_bus_cabled_kind(b);
+}
+
+/* No cable joins console k to k+1 on port number, nor will */
+static bool core_session_bus_unpaired(unsigned k, unsigned number)
+{
+   const struct core_session_bus_port *a;
+   if (k + 1 >= core_session_bus_consoles)
+      return true;
+   a = core_session_bus_port_find(k, number);
+   return    !core_session_bus_pairable(a,
+               core_session_bus_port_find(k + 1, number))
+          || a->next == CORE_SESSION_BUS_PAIR_REFUSED;
+}
+
+/* A pair waiting for an attach holds back the pairs after it, so the
+ * groups are the same whatever order the ports attach in */
+static void core_session_bus_cable_port(unsigned number)
+{
+   unsigned k;
+
+   for (k = 0; k + 1 < core_session_bus_consoles; k++)
+   {
+      struct core_session_bus_port *a =
+         core_session_bus_port_find(k, number);
+      struct core_session_bus_port *b =
+         core_session_bus_port_find(k + 1, number);
+      if (     !core_session_bus_pairable(a, b)
+            || a->next != CORE_SESSION_BUS_PAIR_UNTRIED)
+         continue;
+      if (!a->attached || !b->attached)
+         break;
+      a->next = link_bus_cable(core_session_bus_link, k, number, k + 1,
+            number) ? CORE_SESSION_BUS_PAIR_CABLED
+         : CORE_SESSION_BUS_PAIR_REFUSED;
+   }
+}
+
+/* Attached, with no pair on either side nor one to come */
+static bool core_session_bus_left_out(unsigned k,
+      const struct core_session_bus_port *p)
+{
+   return    p->attached
+          && (!k || core_session_bus_unpaired(k - 1, p->number))
+          && core_session_bus_unpaired(k, p->number);
+}
+
+/* Cabled to the console before or after */
+static bool core_session_bus_has_cable(unsigned k,
+      const struct core_session_bus_port *p)
+{
+   const struct core_session_bus_port *before =
+      k ? core_session_bus_port_find(k - 1, p->number) : NULL;
+   return    p->next == CORE_SESSION_BUS_PAIR_CABLED
+          || (before && before->next == CORE_SESSION_BUS_PAIR_CABLED);
+}
+
+unsigned core_session_bus_cable(void)
+{
+   unsigned left = 0;
+   unsigned k;
+   unsigned i;
+
+   if (!core_session_bus_recable)
+      return 0;
+   core_session_bus_recable = false;
+   /* a number on several lists is cabled again to the same end */
+   for (k = 0; k < core_session_bus_consoles; k++)
+      for (i = 0; i < core_session_bus_port_count[k]; i++)
+         core_session_bus_cable_port(core_session_bus_ports[k][i].number);
+   /* told when left out on a port a cable could join, cabled on none */
+   for (k = 0; k < core_session_bus_consoles; k++)
+   {
+      bool out = false;
+      for (i = 0; i < core_session_bus_port_count[k]; i++)
+      {
+         const struct core_session_bus_port *p =
+            &core_session_bus_ports[k][i];
+         if (!core_session_bus_cabled_kind(p))
+            continue;
+         if (core_session_bus_has_cable(k, p))
+            break;
+         if (core_session_bus_left_out(k, p))
+            out = true;
+      }
+      if (out && i == core_session_bus_port_count[k])
+         left |= 1u << k;
+   }
+   left                  &= ~core_session_bus_told;
+   core_session_bus_told |= left;
+   return left;
+}
+
 void core_session_bus_end(void)
 {
    link_sched_free(core_session_bus_scheduler);
@@ -153,7 +379,11 @@ void core_session_bus_end(void)
    core_session_bus_entered   = -1;
    core_session_bus_depth     = 0;
    core_session_bus_waited    = 0;
+   core_session_bus_recable   = false;
+   core_session_bus_told      = 0;
    memset(core_session_bus_targets, 0, sizeof(core_session_bus_targets));
+   memset(core_session_bus_port_count, 0,
+         sizeof(core_session_bus_port_count));
    runloop_state_get_ptr()->consoles_wrapped &= ~RUNLOOP_CONSOLES_LINK;
 }
 

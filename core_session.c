@@ -633,6 +633,11 @@ static void core_session_link_start(runloop_state_t *runloop_st)
       &runloop_st->consoles[0].netpacket;
    unsigned k;
 
+#ifdef CORE_SESSION_BUS
+   /* the bus links them: no netpacket session beside it */
+   if (core_session_bus_get())
+      return;
+#endif
    if (!runloop_st->consoles[0].has_netpacket || !host->start)
       return;
 #ifdef HAVE_THREADS
@@ -769,6 +774,9 @@ bool core_session_poll(void)
 #ifdef CORE_SESSION_STARTS
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    unsigned k;
+#ifdef CORE_SESSION_BUS
+   unsigned left;
+#endif
 
    if (core_session_hw_render)
       core_session_fail(0, MSG_SESSION_HW_RENDER);
@@ -784,6 +792,14 @@ bool core_session_poll(void)
             core_session_resize(runloop_st);
          if (core_session_is_linked && !core_session_linked_told)
             core_session_link_began();
+#ifdef CORE_SESSION_BUS
+         /* a session with no bus makes no call */
+         if (     (runloop_st->consoles_wrapped & RUNLOOP_CONSOLES_LINK)
+               && (left = core_session_bus_cable()))
+            for (k = 0; k < core_session_count; k++)
+               if (left & (1u << k))
+                  core_session_not_linked(k);
+#endif
          core_session_sound_check();
          return true;
       }
