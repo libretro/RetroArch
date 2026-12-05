@@ -9319,6 +9319,7 @@ static bool d3d11_gfx_frame_body(
    d3d11_vv_own_take(d3d11, &d3d11->views.own, &d3d11->views.chains,
          &video_info->views, views_placed, views_images_placed);
 #endif
+   memset(&view_picks, 0, sizeof(view_picks));
    views = d3d11_views_setup(d3d11, video_info, frame, &views_blend,
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);

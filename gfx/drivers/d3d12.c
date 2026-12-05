@@ -12049,6 +12049,7 @@ recording_resize_deferred:;
    d3d12_vv_own_take(d3d12, &d3d12->views.own, &d3d12->views.chains,
          &video_info->views, views_placed, 0);
 #endif
+   memset(&view_picks, 0, sizeof(view_picks));
    views = d3d12_views_setup(d3d12, video_info, frame, &views_blend,
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);

@@ -9018,6 +9018,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    if (!hw_frame || d3d->hw.tex)
 #endif
    {
+      memset(&view_picks, 0, sizeof(view_picks));
       views = d3d9_hlsl_views_setup(d3d, video_info, msg,
             d3d->menu && d3d->menu->enabled, &views_blend, &views_direct,
             &views_fallback, view_chains, view_rects, &view_picks);
