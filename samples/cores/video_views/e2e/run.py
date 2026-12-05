@@ -1546,7 +1546,7 @@ SCREEN_OWN_CASES = [
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
     # Top's own screen_subframe in three sub-frames: blue only while
-    # each of the later two draws with its own number
+    # the later two draw with their own numbers
     ('screens-shader-own-subframes', 'shown',
      [(400, 480, BLUE), (1200, 480, YELLOW)],
      {'preset': True, 'drivers': ('vulkan',),
