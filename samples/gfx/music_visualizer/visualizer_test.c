@@ -210,7 +210,7 @@ static void coverage(gfx_music_visualizer_t *v, uint32_t *pixels,
       }
 }
 
-/* A stalled consumer resumes within two rows of the audio frontier. */
+/* A stalled consumer resumes within the history cushion of the audio frontier. */
 static void pacing(gfx_music_visualizer_t *v)
 {
    unsigned shown = 0;
@@ -221,9 +221,9 @@ static void pacing(gfx_music_visualizer_t *v)
    while (gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false))
    {
       shown++;
-      assert(v->head >= 18 && v->head <= 20);
+      assert(v->head >= 20 - MUSIC_DELAY && v->head <= 20);
    }
-   assert(shown == 3 && v->head == v->sequence);
+   assert(shown == MUSIC_DELAY + 1 && v->head == v->sequence);
    gfx_music_visualizer_invalidate(v);
    assert(gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
    assert(!gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
@@ -244,7 +244,8 @@ static void cadence(gfx_music_visualizer_t *v)
       unsigned hz = rates[rate_index], frame, fed = 0, changed = 0;
       int64_t now = 1000000;
       gfx_music_visualizer_reset(v);
-      gfx_music_visualizer_feed(v, pcm, 2400, false, 48000);
+      gfx_music_visualizer_feed(v, pcm, 3200, false, 48000);
+      gfx_music_visualizer_feed(v, pcm, 3200, false, 48000);
       assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now, false));
       for (frame = 1; frame <= hz; frame++)
       {
@@ -257,7 +258,7 @@ static void cadence(gfx_music_visualizer_t *v)
          if (memcmp(loan, other, bytes)) changed++;
          assert(!(gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now, false));
       }
-      assert(v->sequence == 63); /* FFT work stays at 60 Hz. */
+      assert(v->sequence == 68); /* FFT work stays at 60 Hz. */
       if (!rate_index)
       {
          saved_head = v->head;
@@ -276,10 +277,85 @@ static void cadence(gfx_music_visualizer_t *v)
       assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 8333, false));
       gfx_music_visualizer_invalidate(v);
       assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 8333, true));
-      assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 2000000, false));
-      assert(v->head == v->sequence && !v->scroll_phase);
+      /* A stalled producer must not rewind the fractional display position. */
+      assert(!(gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 2000000, false));
+      assert(v->head == v->sequence - MUSIC_DELAY && v->scroll_phase == 499980);
+      gfx_music_visualizer_feed(v, pcm, 3200, false, 48000);
+      gfx_music_visualizer_feed(v, pcm, 3200, false, 48000);
+      assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 4000000, false));
+      assert(v->head == v->sequence - MUSIC_DELAY && !v->scroll_phase);
       printf("PASS: %u Hz menu: %u distinct frames, equal audio-time motion, pause and stalls\n", hz, changed);
    }
+}
+
+/* Audio callbacks publish batches, not one row per display frame. */
+static void batched_cadence(gfx_music_visualizer_t *v)
+{
+   static const unsigned intervals[] = {12, 9, 15, 10, 14};
+   unsigned frame, fed = 0, next = 12, interval = 0;
+   uint64_t origin;
+   tone(1);
+   gfx_music_visualizer_reset(v);
+   for (frame = 0; frame < 12; frame++)
+      gfx_music_visualizer_feed(v, pcm, 800, false, 48000);
+   assert((gfx_music_visualizer_render)(v, other, 320 * 4,
+            VIDEO_SCALE_PACK(320, 180), false, 1000000, false));
+   origin = (uint64_t)v->head * 1000000 + v->scroll_phase;
+   for (frame = 1; frame <= 240; frame++)
+   {
+      int64_t elapsed = (int64_t)frame * 1000000 / 120;
+      if (frame == next)
+      {
+         unsigned target = frame * 400;
+         gfx_music_visualizer_feed(v, pcm + (fed % 64) * 2,
+               target - fed, false, 48000);
+         fed = target;
+         next += intervals[++interval % 5];
+      }
+      assert((gfx_music_visualizer_render)(v, other, 320 * 4,
+               VIDEO_SCALE_PACK(320, 180), false, 1000000 + elapsed, false));
+      assert((uint64_t)v->head * 1000000 + v->scroll_phase
+            == origin + (uint64_t)elapsed * 60);
+   }
+   puts("PASS: irregular 75-125 ms audio batches preserve every 120 Hz motion step");
+}
+
+/* SIMD spans must match the scalar gradient, including unaligned tails. */
+static void spans(void)
+{
+   uint32_t expected[136], actual[136], seed = 1;
+   unsigned count, offset, rgba, trial, i, channel;
+   for (count = 0; count <= 129; count++)
+      for (offset = 0; offset < 4; offset++)
+         for (rgba = 0; rgba < 2; rgba++)
+            for (trial = 0; trial < 8; trial++)
+            {
+               int32_t colour[3], step[3];
+               for (channel = 0; channel < 3; channel++)
+               {
+                  int32_t finish;
+                  seed = seed * 1664525u + 1013904223u;
+                  colour[channel] = (int32_t)(seed & 255) * 65536 + 32768;
+                  seed = seed * 1664525u + 1013904223u;
+                  finish = (int32_t)(seed & 255) * 65536 + 32768;
+                  step[channel] = count ? (finish - colour[channel]) / (int32_t)count : 0;
+               }
+               for (i = 0; i < 136; i++) expected[i] = actual[i] = 0x12345678u;
+               gfx_music_span(actual + offset, actual + offset + count,
+                     colour[0], colour[1], colour[2], step[0], step[1], step[2], rgba != 0);
+               for (i = 0; i < count; i++)
+               {
+                  uint32_t a = (uint32_t)colour[rgba ? 2 : 0];
+                  uint32_t b = (uint32_t)colour[rgba ? 0 : 2];
+                  expected[offset + i] = 0xff000000u | (a & 0xff0000u)
+                     | (((uint32_t)colour[1] >> 8) & 0xff00u) | (b >> 16);
+                  for (channel = 0; channel < 3; channel++) colour[channel] += step[channel];
+               }
+               assert(!memcmp(expected, actual, sizeof(actual)));
+            }
+   for (i = 0; i <= MUSIC_ROWS; i++)
+      assert(gfx_music_step(1080.0f, i) == gfx_music_step(180.0f, i));
+   puts("PASS: exact packed gradients, unaligned spans and DPI-bounded geometry");
 }
 
 int main(void)
@@ -287,6 +363,7 @@ int main(void)
    gfx_music_visualizer_t *v;
    unsigned i, row, col, allocated;
    sizes();
+   spans();
    v = gfx_music_visualizer_new();
    assert(v);
    allocated = attempts;
@@ -309,6 +386,7 @@ int main(void)
    coverage(v, big, BIG_WIDTH, BIG_HEIGHT);
    pacing(v);
    cadence(v);
+   batched_cadence(v);
    gfx_music_visualizer_reset(v);
    tone(0);
    for (i = 0; i < sizeof(loan) / sizeof(*loan); i++) loan[i] = 0xabcdef01u;

@@ -4,6 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <retro_spsc.h>
+#if !defined(MUSIC_SPAN_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define MUSIC_SPAN_SSE2
+#elif !defined(MUSIC_SPAN_SCALAR) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+#include <arm_neon.h>
+#define MUSIC_SPAN_NEON
+#endif
 #include "../libretro-common/audio/dsp_filters/fft/fft.h"
 #include "video_defines.h"
 #include "gfx_music_visualizer.h"
@@ -18,13 +25,14 @@
 #define MUSIC_HISTORY 256
 /* Mesh rows: row r lies at depth 2r, fully fogged from row 200 on. */
 #define MUSIC_ROWS 200
-/* Rows a paced display may trail the producer by before it skips. */
-#define MUSIC_LAG 8
+/* Existing history absorbs device callback batches without stopping motion. */
+#define MUSIC_DELAY 8
+#define MUSIC_LAG 32
 #define MUSIC_COLUMNS 513
 #define MUSIC_ROW_BYTES 2048
 #define MUSIC_QUEUE_BYTES (MUSIC_ROW_BYTES * MUSIC_HISTORY * 2)
 #define MUSIC_PALETTE 320
-/* Narrowest mesh column on screen, in pixels. */
+/* Narrowest mesh column at the reference size, in logical pixels. */
 #define MUSIC_MIN_COLUMN_PIXELS 3.0f
 #define MUSIC_PI 3.14159265358979323846
 #define MUSIC_BG_R 25.0f
@@ -75,7 +83,7 @@ struct gfx_music_visualizer
    struct gfx_music_row silence;
    size_t sequence, head, shown_sequence;
    int64_t display_time;
-   unsigned scroll_phase, shown_phase;
+   unsigned scroll_phase, shown_phase, prefill;
    unsigned position, phase, raw_index;
    bool shown, timed;
 };
@@ -120,7 +128,7 @@ void gfx_music_visualizer_reset(gfx_music_visualizer_t *v)
    memset(v->raw, 0, sizeof(v->raw));
    v->sequence = v->head = v->shown_sequence = 0;
    v->position = v->phase = v->raw_index = 0;
-   v->scroll_phase = v->shown_phase = 0;
+   v->scroll_phase = v->shown_phase = v->prefill = 0;
    v->display_time = 0;
    v->timed = v->shown = false;
 }
@@ -317,8 +325,11 @@ static float gfx_music_scale(float focal, unsigned row)
 static unsigned gfx_music_step(float focal, unsigned row)
 {
    float width = (float)(2.0 * MUSIC_PI * 80.0 / 512.0) * gfx_music_scale(focal, row);
+   /* Increasing output DPI must not multiply the mesh geometry work. */
+   float reference = GFX_MUSIC_VISUALIZER_HEIGHT * 0.5f;
+   float minimum = MUSIC_MIN_COLUMN_PIXELS * (focal > reference ? focal / reference : 1.0f);
    unsigned k = 0;
-   while (k < MUSIC_LEVELS - 1 && width * (float)(1u << k) < MUSIC_MIN_COLUMN_PIXELS) k++;
+   while (k < MUSIC_LEVELS - 1 && width * (float)(1u << k) < minimum) k++;
    return k;
 }
 
@@ -407,6 +418,68 @@ static void gfx_music_edge_start(struct gfx_music_edge *e,
    e->end = gfx_music_ceil(lower->y - 0.5f);
 }
 
+/* Four adjacent pixels share the same fixed-point colour gradients.
+ * Stores go straight to the lend, including write-combined driver slots. */
+static void gfx_music_span(uint32_t *out, uint32_t *end,
+      int32_t r, int32_t g, int32_t bl,
+      int32_t step_r, int32_t step_g, int32_t step_b, bool rgba)
+{
+   if (rgba)
+   {
+      int32_t swap = r;
+      r = bl; bl = swap;
+      swap = step_r; step_r = step_b; step_b = swap;
+   }
+#ifdef MUSIC_SPAN_SSE2
+   if (end - out >= 4)
+   {
+      __m128i rv = _mm_set_epi32(r + 3 * step_r, r + 2 * step_r, r + step_r, r);
+      __m128i gv = _mm_set_epi32(g + 3 * step_g, g + 2 * step_g, g + step_g, g);
+      __m128i bv = _mm_set_epi32(bl + 3 * step_b, bl + 2 * step_b, bl + step_b, bl);
+      __m128i dr = _mm_set1_epi32(step_r * 4), dg = _mm_set1_epi32(step_g * 4);
+      __m128i db = _mm_set1_epi32(step_b * 4);
+      __m128i red = _mm_set1_epi32(0xff0000), green = _mm_set1_epi32(0xff00);
+      __m128i alpha = _mm_set1_epi32((int)0xff000000u);
+      do
+      {
+         __m128i packed = _mm_or_si128(alpha, _mm_and_si128(rv, red));
+         packed = _mm_or_si128(packed, _mm_and_si128(_mm_srli_epi32(gv, 8), green));
+         packed = _mm_or_si128(packed, _mm_srli_epi32(bv, 16));
+         _mm_storeu_si128((__m128i*)out, packed);
+         rv = _mm_add_epi32(rv, dr); gv = _mm_add_epi32(gv, dg); bv = _mm_add_epi32(bv, db);
+         out += 4;
+         r += step_r * 4; g += step_g * 4; bl += step_b * 4;
+      } while (end - out >= 4);
+   }
+#elif defined(MUSIC_SPAN_NEON)
+   if (end - out >= 4)
+   {
+      static const int32_t indices[4] = {0, 1, 2, 3};
+      int32x4_t index = vld1q_s32(indices);
+      int32x4_t rv = vmlaq_n_s32(vdupq_n_s32(r), index, step_r);
+      int32x4_t gv = vmlaq_n_s32(vdupq_n_s32(g), index, step_g);
+      int32x4_t bv = vmlaq_n_s32(vdupq_n_s32(bl), index, step_b);
+      int32x4_t dr = vdupq_n_s32(step_r * 4), dg = vdupq_n_s32(step_g * 4);
+      int32x4_t db = vdupq_n_s32(step_b * 4);
+      do
+      {
+         uint32x4_t packed = vorrq_u32(vdupq_n_u32(0xff000000u),
+               vandq_u32(vreinterpretq_u32_s32(rv), vdupq_n_u32(0xff0000u)));
+         packed = vorrq_u32(packed, vandq_u32(vshrq_n_u32(vreinterpretq_u32_s32(gv), 8),
+                  vdupq_n_u32(0xff00u)));
+         packed = vorrq_u32(packed, vshrq_n_u32(vreinterpretq_u32_s32(bv), 16));
+         vst1q_u32(out, packed);
+         rv = vaddq_s32(rv, dr); gv = vaddq_s32(gv, dg); bv = vaddq_s32(bv, db);
+         out += 4;
+         r += step_r * 4; g += step_g * 4; bl += step_b * 4;
+      } while (end - out >= 4);
+   }
+#endif
+   for (; out < end; out++, r += step_r, g += step_g, bl += step_b)
+      *out = 0xff000000u | ((uint32_t)r & 0xff0000u)
+         | (((uint32_t)g >> 8) & 0xff00u) | ((uint32_t)bl >> 16);
+}
+
 /* A convex polygon wound like the front faces, painted over what is
  * behind it. Pixel centres on its left and top edges are inside. */
 static void gfx_music_polygon(const struct gfx_music_target *t,
@@ -470,14 +543,7 @@ static void gfx_music_polygon(const struct gfx_music_target *t,
          r = gfx_music_fixed(left.r) + (int32_t)((float)step_r * offset) + 32768;
          g = gfx_music_fixed(left.g) + (int32_t)((float)step_g * offset) + 32768;
          bl = gfx_music_fixed(left.b) + (int32_t)((float)step_b * offset) + 32768;
-         if (t->rgba)
-            for (; out < end; out++, r += step_r, g += step_g, bl += step_b)
-               *out = 0xff000000u | ((uint32_t)bl & 0xff0000u)
-                  | (((uint32_t)g >> 8) & 0xff00u) | ((uint32_t)r >> 16);
-         else
-            for (; out < end; out++, r += step_r, g += step_g, bl += step_b)
-               *out = 0xff000000u | ((uint32_t)r & 0xff0000u)
-                  | (((uint32_t)g >> 8) & 0xff00u) | ((uint32_t)bl >> 16);
+         gfx_music_span(out, end, r, g, bl, step_r, step_g, step_b, t->rgba);
       }
       left.x += left.slope;
       left.r += left.dr;
@@ -635,11 +701,12 @@ bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
       history.skip = 1;
       latest = gfx_music_row_at(v, &history, 0)->sequence;
    }
-   /* Two rows absorb audio callback batching. The carried frame time
-    * advances at 60 rows/second, independently of display refresh. */
+   /* Keep a device-sized history cushion: callbacks arrive in batches.
+    * Advancing to the newest row would stop between those batches. */
    if (!v->timed || v->head > latest)
    {
-      v->head = latest > 2 ? latest - 2 : 0;
+      v->head = latest > MUSIC_DELAY ? latest - MUSIC_DELAY : 0;
+      v->prefill = latest < MUSIC_DELAY ? (unsigned)(MUSIC_DELAY - latest) * 1000000 : 0;
       v->scroll_phase = 0;
       v->timed = latest != 0;
    }
@@ -648,12 +715,21 @@ bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
       uint64_t delta = (uint64_t)now_us - (uint64_t)v->display_time;
       if (delta > 1000000 || latest - v->head > MUSIC_LAG)
       {
-         v->head = delta > 1000000 ? latest : latest - 2;
-         v->scroll_phase = 0;
+         size_t target = latest > MUSIC_DELAY ? latest - MUSIC_DELAY : 0;
+         if (target > v->head)
+         {
+            v->head = target;
+            v->scroll_phase = 0;
+         }
+         v->prefill = 0;
       }
       else
       {
-         unsigned advance = v->scroll_phase + (unsigned)delta * 60;
+         unsigned advance = (unsigned)delta * 60;
+         unsigned priming = advance < v->prefill ? advance : v->prefill;
+         advance -= priming;
+         v->prefill -= priming;
+         advance += v->scroll_phase;
          v->head += advance / 1000000;
          v->scroll_phase = advance % 1000000;
       }
