@@ -472,6 +472,7 @@ static const struct
    char s_006dbffd[17];
    char s_9d0bdde1[26];
    char s_eded64b9[24];
+   char s_6d77600c[17];
    char s_e22edcd8[9];
    char s_9da5609f[28];
    char s_136eaaf4[58];
@@ -2462,6 +2463,7 @@ static const struct
    "\316\221\316\235\316\225\316\235\316\225\316\241\316\223\316\237",
    "\316\233\316\257\317\203\317\204\316\261 (\316\234\316\265\317\203\316\261\316\257\316\261)",
    "\316\233\316\257\317\203\317\204\316\261 (\316\234\316\271\316\272\317\201\316\254)",
+   "\316\221\317\205\317\204\317\214\316\274\316\261\317\204\316\277",
    "\316\234\316\255\317\203\316\261",
    "\316\232\316\265\316\275\317\204\317\201\316\271\316\272\317\214 \316\234\316\265\316\275\316"
    "\277\317\215",
@@ -4773,7 +4775,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_el_blob_check[
-      (sizeof(msg_hash_el_blob) == (68618u
+      (sizeof(msg_hash_el_blob) == (68635u
 #ifdef HAVE_LAKKA
        + 35u
 #endif
@@ -5332,6 +5334,7 @@ static const msg_hash_id_t msg_hash_el_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,

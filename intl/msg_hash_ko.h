@@ -1245,6 +1245,8 @@ static const struct
    char s_9d0bdde1[16];
    char s_eded64b9[16];
    char s_b429d6df[7];
+   char s_20999a54[17];
+   char s_6d77600c[7];
    char s_e22edcd8[10];
    char s_d86adca1[27];
    char s_a17f6a67[52];
@@ -7327,6 +7329,8 @@ static const struct
    "\353\252\251\353\241\235 (\353\263\264\355\206\265)",
    "\353\252\251\353\241\235 (\354\236\221\352\262\214)",
    "\354\265\234\353\214\200",
+   "\353\202\264\353\266\200 \355\225\264\354\203\201\353\217\204",
+   "\354\236\220\353\217\231",
    "\353\257\270\353\224\224\354\226\264",
    "\353\251\224\353\252\250\353\246\254 \354\202\254\354\232\251\353\237\211 \355\221\234\354\213"
    "\234",
@@ -16789,7 +16793,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ko_blob_check[
-      (sizeof(msg_hash_ko_blob) == (237403u
+      (sizeof(msg_hash_ko_blob) == (237427u
 #ifdef ANDROID
        + 436u
 #endif
@@ -18508,6 +18512,8 @@ static const msg_hash_id_t msg_hash_ko_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MAX_ABBREV,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

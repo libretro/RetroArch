@@ -1265,6 +1265,7 @@ static const struct
    char s_02688604[20];
    char s_aa01ad12[8];
    char s_ea06344d[35];
+   char s_20999a54[24];
    char s_e22edcd8[8];
    char s_d86adca1[28];
    char s_a17f6a67[55];
@@ -6728,6 +6729,7 @@ static const struct
    "Prehr\303\241va\304\215 m\303\251di\303\255",
    "Titulky",
    "Oneskorenie titulkov (milisekundy)",
+   "Vn\303\272torn\303\251 rozl\303\255\305\241enie",
    "M\303\251di\303\241",
    "Zobrazi\305\245 vyu\305\276itie pam\303\244te",
    "Interval aktualiz\303\241cie pou\305\276itia pam\303\244te (v sn\303\255mkach)",
@@ -12427,7 +12429,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (252066u
+      (sizeof(msg_hash_sk_blob) == (252090u
 #ifdef ANDROID
        + 389u
 #endif
@@ -14271,6 +14273,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

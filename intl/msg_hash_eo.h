@@ -1098,6 +1098,8 @@ static const struct
    char s_d3574e33[13];
    char s_9d0bdde1[18];
    char s_eded64b9[18];
+   char s_20999a54[19];
+   char s_6d77600c[10];
    char s_e22edcd8[11];
    char s_d86adca1[19];
    char s_a17f6a67[47];
@@ -5492,6 +5494,8 @@ static const struct
    "Dupiktograma",
    "Listo (mezgranda)",
    "Listo (malgranda)",
+   "Interna distingivo",
+   "A\305\255tomata",
    "Komunikilo",
    "Montri memoruzadon",
    "Intervalo \304\235isdatigi memoruzadon (je filmeroj)",
@@ -9137,7 +9141,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (169472u
+      (sizeof(msg_hash_eo_blob) == (169501u
 #ifdef ANDROID
        + 312u
 #endif
@@ -10661,6 +10665,8 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

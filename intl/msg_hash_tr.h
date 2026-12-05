@@ -1057,6 +1057,8 @@ static const struct
    char s_d3574e33[12];
    char s_9d0bdde1[13];
    char s_eded64b9[17];
+   char s_20999a54[23];
+   char s_6d77600c[9];
    char s_e22edcd8[6];
    char s_d86adca1[30];
    char s_a17f6a67[54];
@@ -5292,6 +5294,8 @@ static const struct
    "\303\207ift Simge",
    "Liste (Orta)",
    "Liste (K\303\274\303\247\303\274k)",
+   "Dahili \303\207\303\266z\303\274n\303\274rl\303\274k",
+   "Otomatik",
    "Medya",
    "Bellek Kullan\304\261m\304\261n\304\261 G\303\266ster",
    "Bellek Kullan\304\261m\304\261 G\303\274ncelleme Aral\304\261\304\237\304\261 (Karelerde)",
@@ -9177,7 +9181,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_tr_blob_check[
-      (sizeof(msg_hash_tr_blob) == (168884u
+      (sizeof(msg_hash_tr_blob) == (168916u
 #ifdef ANDROID
        + 340u
 #endif
@@ -10590,6 +10594,8 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

@@ -1074,6 +1074,8 @@ static const struct
    char s_d3574e33[11];
    char s_9d0bdde1[17];
    char s_eded64b9[14];
+   char s_20999a54[18];
+   char s_6d77600c[12];
    char s_e22edcd8[9];
    char s_d86adca1[35];
    char s_a17f6a67[57];
@@ -5510,6 +5512,8 @@ static const struct
    "Dupla ikon",
    "Lista (k\303\266zepes)",
    "Lista (kicsi)",
+   "Bels\305\221 felbont\303\241s",
+   "Automatikus",
    "Hordoz\303\263",
    "Mem\303\263riahaszn\303\241lat megjelen\303\255t\303\251se",
    "Mem\303\263riahaszn\303\241lat friss\303\255t\303\251si gyakoris\303\241ga (k\303\251pkocka)",
@@ -9774,7 +9778,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_hu_blob_check[
-      (sizeof(msg_hash_hu_blob) == (185689u
+      (sizeof(msg_hash_hu_blob) == (185719u
 #ifdef ANDROID
        + 316u
 #endif
@@ -11274,6 +11278,8 @@ static const msg_hash_id_t msg_hash_hu_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

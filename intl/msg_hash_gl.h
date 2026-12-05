@@ -1290,6 +1290,7 @@ static const struct
    char s_02688604[22];
    char s_aa01ad12[12];
    char s_ea06344d[38];
+   char s_20999a54[20];
    char s_e22edcd8[11];
    char s_d86adca1[25];
    char s_a17f6a67[62];
@@ -6753,6 +6754,7 @@ static const struct
    "Reprodutor multimedia",
    "Subt\303\255tulos",
    "Atraso dos subt\303\255tulos (milisegundos)",
+   "Resoluci\303\263n interna",
    "Multimedia",
    "Mostrar o uso da memoria",
    "Intervalo de actualizaci\303\263n de uso da memoria (en fotogramas)",
@@ -12117,7 +12119,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (281496u
+      (sizeof(msg_hash_gl_blob) == (281516u
 #ifdef ANDROID
        + 365u
 #endif
@@ -13976,6 +13978,7 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

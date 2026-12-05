@@ -1033,6 +1033,7 @@ static const struct
    char s_d3574e33[16];
    char s_9d0bdde1[15];
    char s_eded64b9[14];
+   char s_6d77600c[12];
    char s_d86adca1[26];
    char s_a17f6a67[44];
    char s_9da5609f[10];
@@ -5191,6 +5192,7 @@ static const struct
    "Duaal pictogram",
    "Lijst (Medium)",
    "Lijst (Klein)",
+   "Automatisch",
    "Geheugengebruik weergeven",
    "Update-interval geheugengebruik (in frames)",
    "Hoofdmenu",
@@ -8620,7 +8622,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_nl_blob_check[
-      (sizeof(msg_hash_nl_blob) == (171514u
+      (sizeof(msg_hash_nl_blob) == (171526u
 #ifdef ANDROID
        + 375u
 #endif
@@ -10082,6 +10084,7 @@ static const msg_hash_id_t msg_hash_nl_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,

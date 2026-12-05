@@ -385,6 +385,7 @@ static const struct
    char s_bc514c4d[20];
    char s_906aff13[3];
    char s_006dbffd[3];
+   char s_20999a54[19];
    char s_d86adca1[14];
    char s_9da5609f[10];
    char s_269e5dff[17];
@@ -1662,6 +1663,7 @@ static const struct
    "Vis navigasjonsfelt",
    "AV",
    "AV",
+   "Intern oppl\303\270sning",
    "Vis minnebruk",
    "Hovedmeny",
    "Spilleliste Meny",
@@ -2621,7 +2623,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_no_blob_check[
-      (sizeof(msg_hash_no_blob) == (29036u
+      (sizeof(msg_hash_no_blob) == (29055u
 #ifdef HAVE_LAKKA
        + 178u
 #endif
@@ -3136,6 +3138,7 @@ static const msg_hash_id_t msg_hash_no_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_SHOW_NAV_BAR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB,

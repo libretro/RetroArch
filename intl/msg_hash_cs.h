@@ -1022,6 +1022,7 @@ static const struct
    char s_d3574e33[15];
    char s_9d0bdde1[19];
    char s_eded64b9[15];
+   char s_20999a54[22];
    char s_e22edcd8[7];
    char s_d86adca1[27];
    char s_a17f6a67[55];
@@ -5072,6 +5073,7 @@ static const struct
    "Dvojit\303\241 ikona",
    "Seznam (st\305\231edn\303\255)",
    "Seznam (mal\303\275)",
+   "Vnit\305\231n\303\255 rozli\305\241en\303\255",
    "M\303\251dia",
    "Zobrazit vyu\305\276it\303\255 pam\304\233ti",
    "Interval aktualizace vyu\305\276it\303\255 pam\304\233ti (ve sn\303\255mc\303\255ch)",
@@ -8792,7 +8794,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cs_blob_check[
-      (sizeof(msg_hash_cs_blob) == (161114u
+      (sizeof(msg_hash_cs_blob) == (161136u
 #ifdef ANDROID
        + 390u
 #endif
@@ -10161,6 +10163,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

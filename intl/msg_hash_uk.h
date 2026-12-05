@@ -1207,6 +1207,8 @@ static const struct
    char s_9d0bdde1[32];
    char s_eded64b9[26];
    char s_b429d6df[10];
+   char s_20999a54[38];
+   char s_6d77600c[23];
    char s_e22edcd8[11];
    char s_d86adca1[62];
    char s_a17f6a67[68];
@@ -8290,6 +8292,9 @@ static const struct
    "\275\321\226\320\271)",
    "\320\241\320\277\320\270\321\201\320\276\320\272 (\320\274\320\260\320\273\320\270\320\271)",
    "\320\234\320\260\320\272\321\201.",
+   "\320\240\320\276\320\267\320\264\321\226\320\273\321\214\320\275\320\260 \320\267\320\264\320"
+   "\260\321\202\320\275\321\226\321\201\321\202\321\214",
+   "\320\220\320\262\321\202\320\276\320\274\320\260\321\202\320\270\321\207\320\275\320\276",
    "\320\234\320\265\320\264\321\226\320\260",
    "\320\222\321\226\320\264\320\276\320\261\321\200\320\260\320\266\320\260\321\202\320\270 \320"
    "\262\320\270\320\272\320\276\321\200\320\270\321\201\321\202\320\260\320\275\320\275\321\217 "
@@ -21224,7 +21229,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_uk_blob_check[
-      (sizeof(msg_hash_uk_blob) == (346160u
+      (sizeof(msg_hash_uk_blob) == (346221u
 #ifdef ANDROID
        + 610u
 #endif
@@ -22860,6 +22865,8 @@ static const msg_hash_id_t msg_hash_uk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MAX_ABBREV,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

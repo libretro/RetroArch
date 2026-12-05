@@ -909,6 +909,8 @@ static const struct
    char s_d3574e33[14];
    char s_9d0bdde1[25];
    char s_eded64b9[17];
+   char s_20999a54[21];
+   char s_6d77600c[14];
    char s_d86adca1[25];
    char s_a17f6a67[42];
    char s_9da5609f[13];
@@ -4460,6 +4462,8 @@ static const struct
    "Kaksoiskuvake",
    "Luettelo (keskikokoinen)",
    "Luettelo (pieni)",
+   "Sis\303\244inen resoluutio",
+   "Automaattinen",
    "N\303\244yt\303\244 muistin k\303\244ytt\303\266",
    "Muistin k\303\244yt\303\266n p\303\244ivitysv\303\244li (kuvissa)",
    "P\303\244\303\244valikko",
@@ -7579,7 +7583,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fi_blob_check[
-      (sizeof(msg_hash_fi_blob) == (123186u
+      (sizeof(msg_hash_fi_blob) == (123221u
 #ifdef HAVE_LAKKA
        + 257u
 #endif
@@ -8814,6 +8818,8 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,

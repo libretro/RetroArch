@@ -1292,6 +1292,7 @@ static const struct
    char s_02688604[16];
    char s_aa01ad12[15];
    char s_ea06344d[54];
+   char s_6d77600c[15];
    char s_e22edcd8[9];
    char s_d86adca1[37];
    char s_a17f6a67[69];
@@ -8180,6 +8181,7 @@ static const struct
    "\327\224\327\251\327\224\327\231\327\231\327\252 \327\233\327\252\327\225\327\221\327\231\327"
    "\225\327\252 (\327\220\327\234\327\244\327\231\327\225\327\252 \327\251\327\240\327\231\327\231"
    "\327\224)",
+   "\327\220\327\225\327\230\327\225\327\236\327\230\327\231",
    "\327\236\327\223\327\231\327\224",
    "\327\224\327\246\327\222\327\252 \327\224\327\251\327\231\327\236\327\225\327\251 \327\221\327"
    "\226\327\231\327\233\327\250\327\225\327\237",
@@ -20599,7 +20601,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_he_blob_check[
-      (sizeof(msg_hash_he_blob) == (319121u
+      (sizeof(msg_hash_he_blob) == (319136u
 #ifdef ANDROID
        + 339u
 #endif
@@ -22463,6 +22465,7 @@ static const msg_hash_id_t msg_hash_he_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

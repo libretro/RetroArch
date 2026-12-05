@@ -298,6 +298,7 @@ static const struct
    char s_f4c9faa6[11];
    char s_906aff13[11];
    char s_006dbffd[11];
+   char s_6d77600c[13];
    char s_e22edcd8[11];
    char s_9da5609f[20];
 #ifdef _3DS
@@ -1290,6 +1291,7 @@ static const struct
    "\330\256\330\247\331\205\331\210\330\264",
    "\330\256\330\247\331\205\331\210\330\264",
    "\330\256\330\247\331\205\331\210\330\264",
+   "\330\256\331\210\330\257\332\251\330\247\330\261",
    "\330\261\330\263\330\247\331\206\331\207",
    "\332\257\330\262\333\214\331\206 \331\201\331\207\330\261\330\263\330\252",
 #ifdef _3DS
@@ -2378,7 +2380,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fa_blob_check[
-      (sizeof(msg_hash_fa_blob) == (28011u
+      (sizeof(msg_hash_fa_blob) == (28024u
 #ifdef HAVE_LAKKA
        + 13u
 #endif
@@ -2753,6 +2755,7 @@ static const msg_hash_id_t msg_hash_fa_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
 #ifdef _3DS

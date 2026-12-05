@@ -1242,6 +1242,7 @@ static const struct
    char s_337429c4[12];
    char s_4c78a5a2[20];
    char s_dbd59c7e[29];
+   char s_20999a54[20];
    char s_e22edcd8[7];
    char s_d86adca1[38];
    char s_a17f6a67[66];
@@ -6289,6 +6290,7 @@ static const struct
    "Serveur MCP",
    "Port du serveur MCP",
    "Jeton (token) du serveur MCP",
+   "R\303\251solution interne",
    "M\303\251dia",
    "Afficher l'utilisation de la m\303\251moire",
    "Fr\303\251quence d'actualisation de l'utilisation m\303\251moire (en images) ",
@@ -11139,7 +11141,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fr_blob_check[
-      (sizeof(msg_hash_fr_blob) == (257801u
+      (sizeof(msg_hash_fr_blob) == (257821u
 #ifdef ANDROID
        + 373u
 #endif
@@ -12932,6 +12934,7 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MCP_SERVER_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MCP_SERVER_PORT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MCP_SERVER_TOKEN,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,

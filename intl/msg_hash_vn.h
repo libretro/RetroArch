@@ -1306,6 +1306,8 @@ static const struct
    char s_02688604[33];
    char s_aa01ad12[12];
    char s_ea06344d[37];
+   char s_20999a54[30];
+   char s_6d77600c[13];
    char s_e22edcd8[16];
    char s_d86adca1[42];
    char s_a17f6a67[88];
@@ -3686,6 +3688,7 @@ static const struct
    char s_c4d2bbf2[86];
    char s_b9b2a0c0[108];
    char s_b328a4bb[119];
+   char s_60e78302[203];
    char s_b3c6310f[86];
    char s_b1305e15[134];
    char s_2b2a7762[72];
@@ -7490,6 +7493,8 @@ static const struct
    "Tr\303\254nh ph\303\241t \304\221a ph\306\260\306\241ng ti\341\273\207n",
    "Ph\341\273\245 \304\221\341\273\201",
    "\304\220\341\273\231 tr\341\273\205 ph\341\273\245 \304\221\341\273\201 (mili gi\303\242y)",
+   "\304\220\341\273\231 ph\303\242n gi\341\272\243i n\341\273\231i b\341\273\231",
+   "T\341\273\261 \304\221\341\273\231ng",
    "Ph\306\260\306\241ng ti\341\273\207n",
    "Hi\341\273\203n th\341\273\213 m\341\273\251c s\341\273\255 d\341\273\245ng b\341\273\231 nh\341"
    "\273\233",
@@ -11859,6 +11864,11 @@ static const struct
    "\341\273\203n th\341\273\213 mu\341\273\231n h\306\241n; gi\303\241 tr\341\273\213 \303\242m l"
    "\303\240m ph\341\273\245 \304\221\341\273\201 hi\341\273\203n th\341\273\213 s\341\273\233m h"
    "\306\241n.",
+   "K\303\255ch th\306\260\341\273\233c k\341\272\277t xu\341\272\245t c\341\273\247a tr\303\254nh h"
+   "i\341\273\203n th\341\273\213 nh\341\272\241c. 'T\341\273\261 \304\221\341\273\231ng' s\341\272"
+   "\275 k\341\272\277t xu\341\272\245t theo k\303\255ch th\306\260\341\273\233c hi\341\273\203n th"
+   "\341\273\213 c\341\273\247a menu, sau \304\221\303\263 thu nh\341\273\217 n\341\272\277u v\306"
+   "\260\341\273\243t qu\303\241 3840x2160 \304\221i\341\273\203m \341\272\243nh.",
    "Hi\341\273\203n th\341\273\213 l\306\260\341\273\243ng b\341\273\231 nh\341\273\233 \304\221\303"
    "\243 d\303\271ng v\303\240 t\341\273\225ng b\341\273\231 nh\341\273\233 tr\303\252n h\341\273"
    "\207 th\341\273\221ng.",
@@ -16629,7 +16639,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (337029u
+      (sizeof(msg_hash_vn_blob) == (337275u
 #ifdef ANDROID
        + 373u
 #endif
@@ -18509,6 +18519,8 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_UPDATE_INTERVAL,
@@ -20868,6 +20880,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_ALLOW_TABS_BACK,

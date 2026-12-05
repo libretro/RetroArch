@@ -215,6 +215,7 @@ static const struct
    char s_f4c9faa6[3];
    char s_906aff13[3];
    char s_006dbffd[3];
+   char s_6d77600c[22];
    char s_e22edcd8[7];
    char s_9da5609f[16];
    char s_136eaaf4[22];
@@ -928,6 +929,7 @@ static const struct
    "No",
    "No",
    "No",
+   "Selecci\303\263 autom\303\240tica",
    "Suport",
    "Men\303\272 principal",
    "Desactivar mode Kiosc",
@@ -1536,7 +1538,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_val_blob_check[
-      (sizeof(msg_hash_val_blob) == (25534u
+      (sizeof(msg_hash_val_blob) == (25556u
 #ifdef HAVE_MIST
        + 20u
 #endif
@@ -1834,6 +1836,7 @@ static const msg_hash_id_t msg_hash_val_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_NONE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
