@@ -315,8 +315,8 @@ struct image_row_sink
    void  (*release)(void *state);
 };
 
-/* Before image_loader_start: where the decoder has a row decode (JPEG,
- * TGA) the rows go to @sink with @cap instead of a full-size surface,
+/* Before image_loader_start: where the decoder has a row decode (PNG,
+ * JPEG, TGA) the rows go to @sink with @cap instead of a full-size surface,
  * the decode running in its steps and against the frontier as ever;
  * when @sink declines the image at its size, the ordinary decode runs.
  * 0 or NULL: never. */
@@ -492,8 +492,8 @@ bool image_transfer_start(void *data, enum image_type_enum type);
  * image_transfer_set_rgba said, in byte order) instead of making an
  * image, and its IMAGE_PROCESS_END gives no pixels.  @size is told the
  * size once the header is read; should it decline, the image is made
- * as without this call.  For the decoders that have a row decode (JPEG,
- * TGA); NULL for the others or out of memory.  Otherwise the handle the
+ * as without this call.  For the decoders that have a row decode (PNG,
+ * JPEG, TGA); NULL for the others or out of memory.  Otherwise the handle the
  * decoder reads its hooks through, to free() once the transfer is
  * freed. */
 void *image_transfer_set_rows(void *data, enum image_type_enum type,

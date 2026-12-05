@@ -355,6 +355,16 @@ struct rpng
     * (10-bit) instead of narrowing to 8-bit ARGB, so HDR PNGs can reach a
     * 10-bit display path. Ignored for 8-bit sources. */
    bool want_10bit;
+   /* rpng_set_rows: where the rows go (NULL once declined or done), and
+    * the four rows they are made in - two halves, a step's row or pair
+    * of rows in one while the row before, which direct unfiltering
+    * reads as its prev, lies in the other - with the row reported next
+    * and the half being written */
+   const struct rpng_out_rows *rows;
+   uint32_t *rows_buf;
+   size_t    rows_buf_w;
+   unsigned  rows_next;
+   unsigned  rows_half;
 };
 
 static const struct adam7_pass rpng_passes[] = {
@@ -3366,9 +3376,39 @@ static int rpng_load_image_argb_process_output_init(
       rpng_t *rpng, uint32_t **data)
 {
    struct rpng_process *process = (struct rpng_process*)rpng->process;
+   size_t rows_w                = rpng->ihdr.width;
 
+   /* rpng_set_rows: a plain (not interlaced), 8-bit-output image whose
+    * size the caller takes goes out a row at a time, made in four rows
+    * of rpng's; anything else is made as without the call */
+   if (rpng->rows)
+   {
+      if (     rpng->ihdr.interlace
+            || rpng->out_dst
+            || (rpng->want_10bit && rpng->ihdr.depth == 16)
+            || (     rpng->rows->size
+                 && !rpng->rows->size(rpng->rows->user,
+                    rpng->ihdr.width, rpng->ihdr.height)))
+         rpng->rows = NULL;
+      else if (rpng->rows_buf_w < rows_w)
+      {
+         uint32_t *buf = (uint32_t*)malloc(4 * rows_w * sizeof(uint32_t));
+         if (!buf)
+            return -1;
+         free(rpng->rows_buf);
+         rpng->rows_buf   = buf;
+         rpng->rows_buf_w = rows_w;
+      }
+   }
+
+   if (rpng->rows)
+   {
+      *data           = NULL;
+      rpng->rows_next = 0;
+      rpng->rows_half = 0;
+   }
    /* The caller's own memory (rpng_set_output): nothing to allocate */
-   if (rpng->out_dst)
+   else if (rpng->out_dst)
       *data = rpng->out_dst;
    /* A pool's buffer was allocated here too, so it is aligned alike. */
    else if (!(*data = (uint32_t*)rpng_pool_take(rpng->pool, RPNG_POOL_OUT,
@@ -3383,7 +3423,7 @@ static int rpng_load_image_argb_process_output_init(
    *data = (uint32_t*)malloc((size_t)rpng->ihdr.width *
          (size_t)rpng->ihdr.height * sizeof(uint32_t));
 #endif
-   if (!*data)
+   if (!*data && !rpng->rows)
       return -1;
 
    process->adam7_restore_buf_size = 0;
@@ -3398,7 +3438,7 @@ static int rpng_load_image_argb_process_output_init(
 
    process->image_stride = rpng->out_dst ? rpng->out_dst_stride
                                          : rpng->ihdr.width;
-   process->out_cursor   = *data;
+   process->out_cursor   = rpng->rows ? rpng->rows_buf : *data;
    process->out_stride   = process->image_stride;
 
    process->flags |= RPNG_PROCESS_FLAG_OUTPUT_INITIALIZED;
@@ -3957,6 +3997,45 @@ bool rpng_iterate_image(rpng_t *rpng)
    return true;
 }
 
+/* The rows the last step made, to rpng_set_rows's caller in byte
+ * order, and the next step into the other half of the four rows */
+static void rpng_rows_flush(rpng_t *rpng)
+{
+   struct rpng_process *p = rpng->process;
+   size_t   w             = rpng->ihdr.width;
+   uint32_t *half         = rpng->rows_buf + (size_t)rpng->rows_half * 2 * w;
+   unsigned y;
+
+   if (p->h == rpng->rows_next)
+      return;
+   for (y = rpng->rows_next; y < p->h; y++)
+   {
+      uint32_t *row = half + (size_t)(y - rpng->rows_next) * w;
+#ifdef MSB_FIRST
+      size_t x;
+      for (x = 0; x < w; x++)
+      {
+         uint32_t v = row[x];
+         row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+                | ((v << 8) & 0xFF0000u) | (v << 24);
+      }
+#endif
+      if (rpng->rows->done)
+         rpng->rows->done(rpng->rows->user, y, (const uint8_t*)row);
+   }
+   rpng->rows_next = p->h;
+   rpng->rows_half ^= 1;
+   p->out_cursor   = rpng->rows_buf + (size_t)rpng->rows_half * 2 * w;
+}
+
+bool rpng_set_rows(rpng_t *rpng, const struct rpng_out_rows *rows)
+{
+   if (!rpng || rpng->process)
+      return false;
+   rpng->rows = rows;
+   return true;
+}
+
 int rpng_process_image(rpng_t *rpng,
       void **_data, size_t len, unsigned *width, unsigned *height,
       bool supports_rgba)
@@ -4043,7 +4122,18 @@ int rpng_process_image(rpng_t *rpng,
          return IMAGE_PROCESS_NEXT;
    }
 
-   return rpng_reverse_filter_regular_iterate(&rpng->ihdr, rpng->process);
+   {
+      int ret = rpng_reverse_filter_regular_iterate(&rpng->ihdr,
+            rpng->process);
+      if (rpng->rows)
+      {
+         if (ret == IMAGE_PROCESS_NEXT)
+            rpng_rows_flush(rpng);
+         else
+            rpng->rows = NULL;  /* the image is done, or failed */
+      }
+      return ret;
+   }
 
 error:
    if (rpng->process)
@@ -4065,6 +4155,8 @@ void rpng_free(rpng_t *rpng)
 {
    if (!rpng)
       return;
+
+   free(rpng->rows_buf);
 
    if (rpng->idat_buf.v)
       free(rpng->idat_buf.v);

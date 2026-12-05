@@ -154,6 +154,29 @@ bool rpng_get_info(const rpng_t *rpng, struct rpng_info *info);
  * is short of the width. */
 bool rpng_set_output(rpng_t *rpng, uint32_t *dst, size_t stride);
 
+/* Where a decode's rows go instead of an image (rpng_set_rows):
+ *   size  the image's size, before any row; false: the image is made
+ *         as without rpng_set_rows (NULL: any size)
+ *   done  row y, 0 to height - 1 in order, width 32-bit pixels in the
+ *         format rpng_process_image is asked for, in byte order (as an
+ *         image's words lie on a little-endian host); valid until the
+ *         call returns */
+struct rpng_out_rows
+{
+   bool (*size)(void *user, unsigned width, unsigned height);
+   void (*done)(void *user, unsigned y, const uint8_t *px);
+   void  *user;
+};
+
+/* Before the first rpng_process_image: the decode, in its steps as
+ * ever, hands its rows to @rows, and the IMAGE_PROCESS_END that
+ * finishes it gives no image (*buf NULL), so the image is never made
+ * whole.  An interlaced image, one decoded to 10-bit, one given
+ * rpng_set_output, or one whose size @rows declines is made as without
+ * the call.  For that one image; @rows stays the caller's until then.
+ * Returns false once the decode has begun. */
+bool rpng_set_rows(rpng_t *rpng, const struct rpng_out_rows *rows);
+
 /* Source pixel format for the encoder.  Bytes-per-pixel alone cannot
  * select the 32-bit path: ARGB32 and RGBA32 are both four bytes per
  * pixel and differ only in channel order, so the format is carried

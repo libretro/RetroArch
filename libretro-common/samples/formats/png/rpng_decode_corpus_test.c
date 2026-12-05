@@ -638,6 +638,88 @@ fail:
 
 static int failures;
 
+/* rpng_set_rows: the rows gathered, in order, once each */
+struct rows_got
+{
+   uint8_t *img;
+   unsigned w, h, next;
+   int      bad, sized;
+};
+
+static bool rows_size_cb(void *user, unsigned w, unsigned h)
+{
+   struct rows_got *g = (struct rows_got*)user;
+   g->sized++;
+   g->w   = w;
+   g->h   = h;
+   g->img = (uint8_t*)malloc((size_t)w * h * 4);
+   return g->img != NULL;
+}
+
+static void rows_done_cb(void *user, unsigned y, const uint8_t *px)
+{
+   struct rows_got *g = (struct rows_got*)user;
+   if (y != g->next || y >= g->h)
+   {
+      g->bad = 1;
+      return;
+   }
+   memcpy(g->img + (size_t)y * g->w * 4, px, (size_t)g->w * 4);
+   g->next++;
+}
+
+/* The same decode with rpng_set_rows: the rows when it takes them, else
+ * (interlaced, 10-bit) the image as without it.  Either way what comes
+ * back must be what decode() gave. */
+static void check_rows(const uint8_t *png, size_t len, const uint32_t *want,
+      unsigned width, unsigned height, int interlaced, int ten,
+      const char *name, int ftype)
+{
+   struct rpng_out_rows rows;
+   struct rows_got      g;
+   rpng_t   *rpng = rpng_alloc();
+   uint32_t *data = NULL;
+   unsigned  w = 0, h = 0;
+   int ret = IMAGE_PROCESS_ERROR, declines = interlaced || ten, ok;
+
+   memset(&g, 0, sizeof(g));
+   rows.size = rows_size_cb;
+   rows.done = rows_done_cb;
+   rows.user = &g;
+   if (     rpng && rpng_set_buf_ptr(rpng, (void*)png, len)
+         && rpng_set_rows(rpng, &rows) && rpng_start(rpng))
+   {
+      while (rpng_iterate_image(rpng));
+      rpng_set_want_10bit(rpng, decode_10bit);
+      do
+      {
+         ret = rpng_process_image(rpng, (void**)&data, len, &w, &h,
+               decode_rgba ? true : false);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   rpng_free(rpng);
+   if (declines)
+      ok = ret == IMAGE_PROCESS_END && data && !g.sized
+         && !memcmp(data, want, (size_t)width * height * 4);
+   else
+   {
+      ok = ret == IMAGE_PROCESS_END && !data && g.sized == 1 && !g.bad
+         && g.next == height && g.img;
+#ifndef MSB_FIRST
+      ok = ok && !memcmp(g.img, want, (size_t)width * height * 4);
+#endif
+   }
+   if (!ok)
+   {
+      printf("FAIL %-8s w=%-5u h=%u f=%d i=%d: rpng_set_rows (%s)\n",
+            name, width, height, ftype, interlaced,
+            declines ? "declined" : "rows");
+      failures++;
+   }
+   free(g.img);
+   free(data);
+}
+
 /* expect_pixel in the layout decode_rgba / decode_10bit ask for */
 static uint32_t expect_pixel_mode(const struct fmt *f,
       unsigned x, unsigned y)
@@ -710,6 +792,8 @@ static void check_image_mode(const struct fmt *f, unsigned width,
             return;
          }
       }
+   check_rows(png, len, got, width, height, interlaced,
+         decode_10bit && f->depth == 16, f->name, ftype);
    free(png); free(got);
 }
 
@@ -742,6 +826,16 @@ int main(void)
             cases++;
          }
    printf("%u format/width/filter combinations checked\n", cases);
+
+   /* Taller images, so the paired-row unfilter runs and rows alternate
+    * between the halves rpng_set_rows makes them in many times over */
+   for (fi = 0; fi < nfmt; fi++)
+      for (ft = 0; ft < 5; ft++)
+      {
+         check_image(&formats[fi], 33, 37, ft);
+         check_image(&formats[fi], 64, 16, ft);
+      }
+   printf("taller images checked\n");
 
    /* Scanlines wider than the 32 KB inflate slice: 16384 RGB8 pixels is
     * 49153 bytes with the filter byte.  This is the shape that decoded

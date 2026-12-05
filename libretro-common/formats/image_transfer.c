@@ -300,6 +300,22 @@ void *image_transfer_set_rows(void *data, enum image_type_enum type,
       return NULL;
    switch (type)
    {
+      case IMAGE_TYPE_PNG:
+#ifdef HAVE_RPNG
+         {
+            struct rpng_out_rows *rows = (struct rpng_out_rows*)
+               malloc(sizeof(*rows));
+            if (!rows)
+               return NULL;
+            rows->size = size;
+            rows->done = done;
+            rows->user = user;
+            rpng_set_rows((rpng_t*)data, rows);
+            return rows;
+         }
+#else
+         break;
+#endif
       case IMAGE_TYPE_JPEG:
 #ifdef HAVE_RJPEG
          {
