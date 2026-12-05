@@ -195,7 +195,8 @@ enum rpng_process_flags
    RPNG_PROCESS_FLAG_ADAM7_PASS_INITIALIZED = (1 << 1),
    RPNG_PROCESS_FLAG_PASS_INITIALIZED       = (1 << 2),
    RPNG_PROCESS_FLAG_OUTPUT_INITIALIZED     = (1 << 3),
-   RPNG_PROCESS_FLAG_FILTER_STARVED         = (1 << 4)
+   RPNG_PROCESS_FLAG_FILTER_STARVED         = (1 << 4),
+   RPNG_PROCESS_FLAG_TRNS_KEY               = (1 << 5)
 };
 
 /* Internal signal from the reverse-filter layer: not enough of the
@@ -210,9 +211,14 @@ struct rpng_process
 {
    uint32_t *data;
    uint32_t *palette;
-   /* tRNS colour key of a greyscale or truecolour image */
+   /* tRNS colour key of a greyscale or truecolour image, resolved
+    * in rpng_trns_key_resolve (RPNG_PROCESS_FLAG_TRNS_KEY): the
+    * samples at the image's own depth, the three 8-bit samples of an
+    * RGB8 row packed little-endian into trns_rgb8, and the output
+    * word a matching pixel is stored as - the key colour, alpha 0. */
    uint16_t trns_key[3];
-   bool has_trns_key;
+   uint32_t trns_rgb8;
+   uint32_t trns_px;
 #if defined(RPNG_SSSE3)
    /* the row conversions may use SSSE3; settled in rpng_process_init */
    bool ssse3;
@@ -308,8 +314,9 @@ enum rpng_flags
    RPNG_FLAG_HAS_PLTE = (1 << 3),
    RPNG_FLAG_HAS_TRNS = (1 << 4),
    RPNG_FLAG_HAS_HDR  = (1 << 5),
-   RPNG_FLAG_AVAIL_SET = (1 << 6)  /* rpng_set_avail called: frontier
+   RPNG_FLAG_AVAIL_SET = (1 << 6), /* rpng_set_avail called: frontier
                                       is caller-driven, not whole-buffer */
+   RPNG_FLAG_TRNS_KEY  = (1 << 7)  /* trns_key holds a colour key */
 };
 
 struct rpng
@@ -335,8 +342,7 @@ struct rpng
    struct idat_spans idat_buf; /* ptr alignment */
    struct png_ihdr ihdr; /* uint32 alignment */
    uint32_t palette[256];
-   uint16_t trns_key[3];
-   bool has_trns_key;
+   uint16_t trns_key[3]; /* RPNG_FLAG_TRNS_KEY */
    /* Populated from cICP / cLLI / mDCV when present (RPNG_FLAG_HAS_HDR). */
    struct rpng_hdr_metadata hdr;
    uint8_t flags;
@@ -2632,64 +2638,129 @@ error:
 
 /* ---------------------------------------------------------------------------*/
 
-/* Pixel-format conversion of one unfiltered scanline into the 32-bit
- * output row, factored out of the per-line path so the wavefront pair
- * path below can convert two rows from two buffers. */
-/* Clear the alpha of every pixel matching the tRNS colour key,
- * comparing the samples at the image's own depth. */
+/* Resolve the tRNS colour key once per decode.  A key sample outside
+ * the image's depth can never match (libpng likewise leaves such a key
+ * unmatched), so the key is dropped and rows take no extra pass.
+ * Otherwise the word a matching pixel decodes to is built here, in the
+ * layout the row conversions emit, with its alpha cleared: the pass
+ * then only stores it, and never reads the output back - which may be
+ * caller memory (rpng_set_output, an APNG sink slot). */
+static void rpng_trns_key_resolve(struct rpng_process *pngp,
+      const struct png_ihdr *ihdr, const uint16_t *key)
+{
+   static const unsigned mul_table[] = { 0, 0xff, 0x55, 0, 0x11, 0, 0, 0, 0x01 };
+   unsigned depth = ihdr->depth;
+   unsigned maxv  = (depth == 16) ? 0xffffu : ((1u << depth) - 1);
+   uint32_t r, g, b;
+
+   if (ihdr->color_type == PNG_IHDR_COLOR_GRAY)
+   {
+      if (key[0] > maxv)
+         return;
+      g = key[0];
+      if (depth == 16)
+         g >>= 8;
+      else if (depth < 8)
+         g *= mul_table[depth];
+      pngp->trns_px = g * 0x010101u;
+   }
+   else
+   {
+      if (key[0] > maxv || key[1] > maxv || key[2] > maxv)
+         return;
+      r = key[0];
+      g = key[1];
+      b = key[2];
+      pngp->trns_rgb8 = r | (g << 8) | (b << 16);
+      /* XRGB2101010: the samples scaled 16->10 bit, alpha bits clear */
+      if (depth == 16 && pngp->want_10bit)
+         pngp->trns_px = ((r >> 6) << 20) | ((g >> 6) << 10) | (b >> 6);
+      else
+      {
+         if (depth == 16)
+         {
+            r >>= 8;
+            g >>= 8;
+            b >>= 8;
+         }
+         pngp->trns_px = pngp->supports_rgba
+            ? ((b << 16) | (g << 8) | r)
+            : ((r << 16) | (g << 8) | b);
+      }
+   }
+
+   memcpy(pngp->trns_key, key, sizeof(pngp->trns_key));
+   pngp->flags |= RPNG_PROCESS_FLAG_TRNS_KEY;
+}
+
+/* Store the key colour, alpha 0, over every pixel of the converted row
+ * whose samples, compared at the image's own depth, match the tRNS
+ * colour key.  One loop per layout: no per-pixel depth dispatch. */
 static void rpng_apply_trns_key(uint32_t *data,
       const struct png_ihdr *ihdr,
       const struct rpng_process *pngp, const uint8_t *decoded)
 {
    unsigned i;
-   unsigned depth  = ihdr->depth;
-   /* XRGB2101010 keeps its alpha in the top two bits */
-   uint32_t clear  = (pngp->want_10bit && depth == 16
-         && ihdr->color_type == PNG_IHDR_COLOR_RGB)
-      ? 0x3fffffffu : 0x00ffffffu;
+   unsigned width = ihdr->width;
+   uint32_t px    = pngp->trns_px;
 
    if (ihdr->color_type == PNG_IHDR_COLOR_GRAY)
    {
       unsigned key = pngp->trns_key[0];
-      for (i = 0; i < ihdr->width; i++)
+      switch (ihdr->depth)
       {
-         unsigned val;
-         if (depth == 16)
-            val = (decoded[i * 2] << 8) | decoded[i * 2 + 1];
-         else if (depth == 8)
-            val = decoded[i];
-         else
+         case 16:
          {
-            unsigned bit = i * depth;
-            val = (decoded[bit >> 3] >> (8 - depth - (bit & 7)))
-               & ((1u << depth) - 1);
+            uint8_t hi = (uint8_t)(key >> 8);
+            uint8_t lo = (uint8_t)key;
+            for (i = 0; i < width; i++, decoded += 2)
+               if (decoded[0] == hi && decoded[1] == lo)
+                  data[i] = px;
+            break;
          }
-         if (val == key)
-            data[i] &= clear;
+         case 8:
+            for (i = 0; i < width; i++)
+               if (decoded[i] == key)
+                  data[i] = px;
+            break;
+         default:
+         {
+            /* 1/2/4-bit: walk each byte's samples, MSB first */
+            unsigned depth = ihdr->depth;
+            unsigned mask  = (1u << depth) - 1;
+            unsigned bit   = 0;
+            for (i = 0; i < width; i++, bit += depth)
+               if (((decoded[bit >> 3] >> (8 - depth - (bit & 7)))
+                        & mask) == key)
+                  data[i] = px;
+            break;
+         }
       }
+   }
+   else if (ihdr->depth == 8)
+   {
+      uint32_t key = pngp->trns_rgb8;
+      for (i = 0; i < width; i++, decoded += 3)
+         if ((decoded[0] | ((uint32_t)decoded[1] << 8)
+                  | ((uint32_t)decoded[2] << 16)) == key)
+            data[i] = px;
    }
    else
    {
-      unsigned n = depth / 8;
-      for (i = 0; i < ihdr->width; i++, decoded += 3 * n)
-      {
-         unsigned r = decoded[0];
-         unsigned g = decoded[n];
-         unsigned b = decoded[2 * n];
-         if (n == 2)
-         {
-            r = (r << 8) | decoded[1];
-            g = (g << 8) | decoded[3];
-            b = (b << 8) | decoded[5];
-         }
-         if (     r == pngp->trns_key[0]
-               && g == pngp->trns_key[1]
-               && b == pngp->trns_key[2])
-            data[i] &= clear;
-      }
+      unsigned r = pngp->trns_key[0];
+      unsigned g = pngp->trns_key[1];
+      unsigned b = pngp->trns_key[2];
+      for (i = 0; i < width; i++, decoded += 6)
+         if (     rpng_word_be(decoded)     == r
+               && rpng_word_be(decoded + 2) == g
+               && rpng_word_be(decoded + 4) == b)
+            data[i] = px;
    }
 }
 
+/* Pixel-format conversion of one unfiltered scanline into the 32-bit
+ * output row, factored out of the per-line path so the wavefront pair
+ * path below can convert two rows from two buffers. */
 static void rpng_reverse_filter_convert(uint32_t *data,
       const struct png_ihdr *ihdr,
       struct rpng_process *pngp, const uint8_t *decoded)
@@ -2734,7 +2805,7 @@ static void rpng_reverse_filter_convert(uint32_t *data,
          break;
    }
 
-   if (pngp->has_trns_key)
+   if (pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY)
       rpng_apply_trns_key(data, ihdr, pngp, decoded);
 }
 
@@ -3318,8 +3389,8 @@ static int rpng_load_image_argb_process_output_init(
    process->adam7_restore_buf_size = 0;
    process->restore_buf_size       = 0;
    process->palette                = rpng->palette;
-   process->has_trns_key           = rpng->has_trns_key;
-   memcpy(process->trns_key, rpng->trns_key, sizeof(process->trns_key));
+   if (rpng->flags & RPNG_FLAG_TRNS_KEY)
+      rpng_trns_key_resolve(process, &rpng->ihdr, rpng->trns_key);
 
    if (rpng->ihdr.interlace != 1)
       if (rpng_reverse_filter_init(&rpng->ihdr, process) == -1)
@@ -3774,16 +3845,16 @@ bool rpng_iterate_image(rpng_t *rpng)
          else if (rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY
                && chunk_size == 2)
          {
-            rpng->trns_key[0]   = (uint16_t)((buf[8] << 8) | buf[9]);
-            rpng->has_trns_key  = true;
+            rpng->trns_key[0]   = rpng_word_be(buf + 8);
+            rpng->flags        |= RPNG_FLAG_TRNS_KEY;
          }
          else if (rpng->ihdr.color_type == PNG_IHDR_COLOR_RGB
                && chunk_size == 6)
          {
-            rpng->trns_key[0]   = (uint16_t)((buf[8]  << 8) | buf[9]);
-            rpng->trns_key[1]   = (uint16_t)((buf[10] << 8) | buf[11]);
-            rpng->trns_key[2]   = (uint16_t)((buf[12] << 8) | buf[13]);
-            rpng->has_trns_key  = true;
+            rpng->trns_key[0]   = rpng_word_be(buf + 8);
+            rpng->trns_key[1]   = rpng_word_be(buf + 10);
+            rpng->trns_key[2]   = rpng_word_be(buf + 12);
+            rpng->flags        |= RPNG_FLAG_TRNS_KEY;
          }
 
          rpng->flags         |= RPNG_FLAG_HAS_TRNS;

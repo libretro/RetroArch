@@ -330,8 +330,15 @@ static unsigned pixel_stride(const struct fmt *f)
 }
 
 /* With trns_key set, grey and RGB images carry a tRNS colour key equal
- * to pixel (0,0), and every pixel matching it decodes transparent. */
+ * to pixel (0,0), and every pixel matching it decodes transparent.
+ * With trns_oor also set, the key's first sample is one past the
+ * depth's maximum instead: it can never match, nothing turns
+ * transparent.  decode_rgba and decode_10bit pick the output layout
+ * (the supports_rgba ABGR words; XRGB2101010 for 16-bit RGB). */
 static int trns_key;
+static int trns_oor;
+static int decode_rgba;
+static int decode_10bit;
 
 static int has_key(const struct fmt *f)
 {
@@ -342,6 +349,8 @@ static int matches_key(const struct fmt *f, unsigned x, unsigned y)
 {
    unsigned maxv = (f->depth >= 8) ? 255u : ((1u << f->depth) - 1u);
    unsigned c;
+   if (trns_oor)
+      return 0;
    for (c = 0; c < f->channels; c++)
       if (sample_at(x, y, c, maxv) != sample_at(0, 0, c, maxv))
          return 0;
@@ -359,6 +368,12 @@ static int add_trns(struct buf *b, const struct fmt *f)
       /* 16-bit samples are packed as v, v ^ 0x5a (see pack_row) */
       key[c * 2 + 0] = (uint8_t)(f->depth == 16 ? v : 0);
       key[c * 2 + 1] = (uint8_t)(f->depth == 16 ? (v ^ 0x5a) : v);
+   }
+   if (trns_oor) /* depth < 16: one past the largest sample */
+   {
+      unsigned oor = (f->depth == 8) ? 256u : (1u << f->depth);
+      key[0] = (uint8_t)(oor >> 8);
+      key[1] = (uint8_t)oor;
    }
    return chunk(b, "tRNS", key, (size_t)f->channels * 2);
 }
@@ -605,9 +620,11 @@ static uint32_t *decode(const uint8_t *png, size_t len,
    while (rpng_iterate_image(rpng));
    if (!rpng_is_valid(rpng))
       goto fail;
+   rpng_set_want_10bit(rpng, decode_10bit);
    do
    {
-      ret = rpng_process_image(rpng, (void**)&data, len, w, h, false);
+      ret = rpng_process_image(rpng, (void**)&data, len, w, h,
+            decode_rgba ? true : false);
    } while (ret == IMAGE_PROCESS_NEXT);
    if (ret == IMAGE_PROCESS_ERROR || ret == IMAGE_PROCESS_ERROR_END)
       goto fail;
@@ -620,6 +637,27 @@ fail:
 }
 
 static int failures;
+
+/* expect_pixel in the layout decode_rgba / decode_10bit ask for */
+static uint32_t expect_pixel_mode(const struct fmt *f,
+      unsigned x, unsigned y)
+{
+   uint32_t v = expect_pixel(f, x, y);
+   if (decode_10bit && f->depth == 16 && f->color_type == 2)
+   {
+      /* 16-bit samples are v, v ^ 0x5a (pack_row), scaled to 10 bits */
+      uint32_t r = sample_at(x, y, 0, 255u);
+      uint32_t g = sample_at(x, y, 1, 255u);
+      uint32_t b = sample_at(x, y, 2, 255u);
+      r = ((r << 8) | (r ^ 0x5a)) >> 6;
+      g = ((g << 8) | (g ^ 0x5a)) >> 6;
+      b = ((b << 8) | (b ^ 0x5a)) >> 6;
+      return 0xc0000000u | (r << 20) | (g << 10) | b;
+   }
+   if (decode_rgba)
+      v = (v & 0xff00ff00u) | ((v & 0xffu) << 16) | ((v >> 16) & 0xffu);
+   return v;
+}
 
 static void check_image_mode(const struct fmt *f, unsigned width,
       unsigned height, int ftype, int interlaced)
@@ -657,10 +695,11 @@ static void check_image_mode(const struct fmt *f, unsigned width,
    for (y = 0; y < height; y++)
       for (x = 0; x < width; x++)
       {
-         uint32_t want = expect_pixel(f, x, y);
-         if (has_key(f) && matches_key(f, x, y))
-            want &= 0x00ffffffu;
+         uint32_t want = expect_pixel_mode(f, x, y);
          uint32_t have = got[(size_t)y * width + x];
+         if (has_key(f) && matches_key(f, x, y))
+            want &= (decode_10bit && f->depth == 16 && f->color_type == 2)
+               ? 0x3fffffffu : 0x00ffffffu;
          if (want != have)
          {
             printf("FAIL %-8s w=%-5u f=%d: pixel (%u,%u) want %08x got %08x\n",
@@ -752,6 +791,29 @@ int main(void)
                check_image_mode(&formats[fi], kw[wi], 9, ft, 1);
                n += 2;
             }
+      /* the same keys in the ABGR and XRGB2101010 layouts */
+      for (decode_rgba = 0; decode_rgba < 2; decode_rgba++)
+         for (fi = 0; fi < 7; fi++)
+            for (wi = 0; wi < sizeof(kw) / sizeof(kw[0]); wi++)
+            {
+               decode_10bit = !decode_rgba && formats[fi].depth == 16;
+               check_image_mode(&formats[fi], kw[wi], 9, 4, 0);
+               check_image_mode(&formats[fi], kw[wi], 9, 4, 1);
+               n += 2;
+            }
+      decode_rgba  = 0;
+      decode_10bit = 0;
+      /* a key sample past the depth's range matches nothing */
+      trns_oor = 1;
+      for (fi = 0; fi < 7; fi++)
+         if (formats[fi].depth < 16)
+            for (wi = 0; wi < sizeof(kw) / sizeof(kw[0]); wi++)
+            {
+               check_image_mode(&formats[fi], kw[wi], 9, 0, 0);
+               check_image_mode(&formats[fi], kw[wi], 9, 0, 1);
+               n += 2;
+            }
+      trns_oor = 0;
       trns_key = 0;
       printf("%u colour-key combinations checked\n", n);
    }
