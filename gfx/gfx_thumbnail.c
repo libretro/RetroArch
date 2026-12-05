@@ -44,6 +44,7 @@
 #include "gfx_instrument.h"
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
 #include "gfx_music_player.h"
+#include "gfx_music_gpu.h"
 #include "gfx_music_visualizer.h"
 #endif
 #include "gfx_thumbnail.h"
@@ -2217,6 +2218,13 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
     * thread learn on delivery that this reset happened. */
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_UNKNOWN);
    thumbnail->texture     = 0;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail->music_gpu)
+   {
+      gfx_music_gpu_retire((gfx_music_gpu_t*)thumbnail->music_gpu);
+      thumbnail->music_gpu = NULL;
+   }
+#endif
    thumbnail->file_hash   = 0;
    thumbnail->dims        = 0;
    thumbnail->alpha       = 0.0f;
@@ -2943,6 +2951,10 @@ static void gfx_thumbnail_draw_internal(
       }
       /* The surface owns this texture through the draw, as for a plain quad. */
       else if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+            && !gfx_music_gpu_draw(p_disp, userdata, video_dims, thumb_texture,
+               draw.pos, draw.dims, thumbnail_alpha, shader)
+#endif
             && !(shader && dispctx->media_shader_draw && thumbnail_alpha >= 0.9999f
                && gfx_display_draw_media_shader(dispctx, userdata, thumb_texture,
                   VIDEO_SCALE_PACK(thumb_width, thumb_height), video_dims,

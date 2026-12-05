@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <boolean.h>
 #include <retro_common_api.h>
+#include "gfx_mesh_types.h"
 
 /* The fixed internal resolution choice. */
 #define GFX_MUSIC_VISUALIZER_WIDTH 640
@@ -49,6 +50,13 @@ void gfx_music_visualizer_feed(gfx_music_visualizer_t *visualizer,
 bool gfx_music_visualizer_render(gfx_music_visualizer_t *visualizer,
       uint32_t *pixels, size_t pitch, unsigned dims, bool rgba,
       int64_t now_us, bool paused);
+
+/* One display consumer, as render(): retain the spectrum loan until the
+ * sink has consumed its measured triangle stream. Geometry is clipped to
+ * the packed-size viewport and expressed in clip space. */
+bool gfx_music_visualizer_mesh(gfx_music_visualizer_t *visualizer,
+      unsigned dims, int64_t now_us, bool paused,
+      gfx_display_mesh_sink_t sink, void *user);
 
 RETRO_END_DECLS
 #endif

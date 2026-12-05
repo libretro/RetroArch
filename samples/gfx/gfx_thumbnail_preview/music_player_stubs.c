@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include "../../../gfx/gfx_music_player.h"
+#include "../../../gfx/gfx_music_gpu.h"
 
 /* Preview requests must never create a fullscreen music session. */
 gfx_music_player_t *gfx_music_player_new(const char *path)
@@ -23,3 +24,11 @@ bool gfx_music_player_render(gfx_music_player_t *p, uint32_t *pixels, size_t pit
 unsigned gfx_music_visualizer_pick_dims(unsigned resolution, unsigned menu_dims)
 { (void)resolution; (void)menu_dims; abort(); return 0; }
 void gfx_music_player_invalidate(gfx_music_player_t *p) { if (p) abort(); }
+
+void gfx_music_gpu_retire(gfx_music_gpu_t *scene) { if (scene) abort(); }
+bool gfx_music_gpu_draw(gfx_display_t *display, void *data, unsigned output,
+      uintptr_t texture, unsigned pos, unsigned dims, float alpha, bool shader)
+{
+   (void)display; (void)data; (void)output; (void)texture; (void)pos;
+   (void)dims; (void)alpha; (void)shader; return false;
+}

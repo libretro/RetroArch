@@ -267,6 +267,7 @@ typedef struct
     * the decode, a frame ahead on a worker where there is one. */
    void *anim_player;
    void *music_player; /* explicit fullscreen music only; never a preview */
+   void *music_gpu; /* main-owned hold on the displayed scene */
    void *anim_lifetime;
    /* The GPU surface (gfx_surface_t*) the still goes to, and the
     * animation's frames are decoded into and shown from: one
@@ -332,6 +333,7 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->anim_sess       = NULL;
    t->anim_player     = NULL;
    t->music_player    = NULL;
+   t->music_gpu       = NULL;
    t->anim_lifetime   = NULL;
    t->anim_surface    = NULL;
    t->anim_buf_len    = 0;

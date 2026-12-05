@@ -1627,7 +1627,7 @@ static void gfx_display_gl3_blend_end(void *data)
 }
 
 #ifdef HAVE_SLANG
-static bool gfx_display_gl3_mesh_draw(void *data, unsigned video_dims,
+static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
@@ -1702,6 +1702,14 @@ static bool gfx_display_gl3_mesh_draw(void *data, unsigned video_dims,
       glUseProgram(gl->pipelines.alpha_blend);
    return true;
 }
+static bool gfx_display_gl3_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   if (!mesh || !mesh->id) return false;
+   return gfx_display_gl3_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
+}
+
 #endif
 
 static void gfx_display_gl3_scissor_begin(void *data, unsigned video_dims,

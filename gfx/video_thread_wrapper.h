@@ -1150,6 +1150,9 @@ uintptr_t video_thread_texture_handle(void *data,
  * video thread; the caller then runs the operation synchronously.
  * Main thread only. */
 bool video_thread_async_post(video_thread_async_load_t *n);
+/* Cold JOB, after the next handed-over frame and every older frame.
+ * Completion uses async_poll as above. False takes no ownership. */
+bool video_thread_async_retire(video_thread_async_load_t *n);
 
 /* Whether lent upload memory a node came back with (lent_idx) may be
  * written: false while the GPU may still read the last update from

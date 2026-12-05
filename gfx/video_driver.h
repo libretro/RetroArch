@@ -793,6 +793,7 @@ typedef struct video_frame_info
    bool overlay_behind_menu;
    bool scan_subframes;
    bool shader_active;
+   bool media_shader_active;
    /* Ask the driver to keep a copy of what this frame put on screen,
     * so a later poke->present_last() can show it again without
     * re-rendering. Off unless a presenter is going to repeat frames. */

@@ -29,7 +29,56 @@ static void media_music_silent_sink(void)
 
 static retro_atomic_int_t music_feeds, music_observers, music_frees, music_news, music_bad_owner;
 static uint32_t music_hash;
-static unsigned music_changes, music_dims;
+static retro_atomic_int_t music_changes_value, music_dims_value, music_meshes, music_rasters;
+#define MUSIC_CHANGES() ((unsigned)retro_atomic_load_acquire_int(&music_changes_value))
+#define MUSIC_DIMS() ((unsigned)retro_atomic_load_acquire_int(&music_dims_value))
+struct music_mesh_probe
+{
+   gfx_display_mesh_sink_t sink;
+   void *sink_user;
+   const gfx_display_mesh_stream_t *stream;
+   unsigned dims;
+};
+static void music_record(uint32_t hash, unsigned dims)
+{
+   retro_atomic_store_release_int(&music_dims_value, (int)dims);
+   if (hash != music_hash) retro_atomic_fetch_add_int(&music_changes_value, 1);
+   music_hash = hash;
+}
+static unsigned music_probe_write(void *user, gfx_display_mesh_vertex_t *vertices)
+{
+   struct music_mesh_probe *probe = (struct music_mesh_probe*)user;
+   unsigned count = probe->stream->write(probe->stream->user, vertices), i;
+   uint32_t hash = 2166136261u;
+   if (!vertices) return count;
+   for (i = 0; i < count; i += 29)
+   {
+      uint32_t bits;
+      memcpy(&bits, &vertices[i].x, sizeof(bits)); hash = (hash ^ bits) * 16777619u;
+      memcpy(&bits, &vertices[i].y, sizeof(bits)); hash = (hash ^ bits) * 16777619u;
+      memcpy(&bits, vertices[i].rgba, sizeof(bits)); hash = (hash ^ bits) * 16777619u;
+   }
+   music_record(hash, probe->dims);
+   retro_atomic_fetch_add_int(&music_meshes, 1);
+   return count;
+}
+static bool music_probe_sink(void *user, const gfx_display_mesh_stream_t *stream)
+{
+   struct music_mesh_probe *probe = (struct music_mesh_probe*)user;
+   gfx_display_mesh_stream_t wrapped = *stream;
+   probe->stream = stream;
+   wrapped.write = music_probe_write; wrapped.user = probe;
+   return probe->sink(probe->sink_user, &wrapped);
+}
+bool __real_gfx_music_visualizer_mesh(gfx_music_visualizer_t*, unsigned, int64_t,
+      bool, gfx_display_mesh_sink_t, void*);
+bool __wrap_gfx_music_visualizer_mesh(gfx_music_visualizer_t *v, unsigned dims,
+      int64_t now, bool paused, gfx_display_mesh_sink_t sink, void *user)
+{
+   struct music_mesh_probe probe;
+   probe.sink = sink; probe.sink_user = user; probe.stream = NULL; probe.dims = dims;
+   return __real_gfx_music_visualizer_mesh(v, dims, now, paused, music_probe_sink, &probe);
+}
 
 void __real_gfx_music_visualizer_feed(gfx_music_visualizer_t*,
       const void*, size_t, bool, unsigned);
@@ -46,19 +95,19 @@ bool __wrap_gfx_music_visualizer_render(gfx_music_visualizer_t *v,
       int64_t now_us, bool paused)
 {
    bool result = __real_gfx_music_visualizer_render(v, pixels, pitch, dims, rgba, now_us, paused);
+   retro_atomic_fetch_add_int(&music_rasters, 1);
    if (result)
    {
       unsigned x, y;
       uint32_t hash = 2166136261u;
-      music_dims = dims;
+
       for (y = 0; y < VIDEO_SCALE_H(dims); y += 3)
       {
          const uint32_t *row = (const uint32_t*)((const uint8_t*)pixels + y * pitch);
          for (x = 0; x < VIDEO_SCALE_W(dims); x += 3)
             hash = (hash ^ row[x]) * 16777619u;
       }
-      if (hash != music_hash) music_changes++;
-      music_hash = hash;
+      music_record(hash, dims);
    }
    return result;
 }
@@ -151,37 +200,41 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
       if (target_at(menu_st, &target) && target.state(target.user,
                menu_st->current_time_us, &state) && state.position_us > 0
-            && music_changes > 1) break;
+            && MUSIC_CHANGES() > 1) break;
    }
    printf("music ready: ticks=%u feeds=%d observers=%d changes=%u startup=%d target=%u\n",
          i, retro_atomic_load_acquire_int(&music_feeds),
-         retro_atomic_load_acquire_int(&music_observers), music_changes,
+         retro_atomic_load_acquire_int(&music_observers), MUSIC_CHANGES(),
          menu_driver_media_startup_token(), target_at(menu_st, &target));
    if (target_at(menu_st, &target) && target.state(target.user, menu_st->current_time_us, &state))
       printf("music position=%.0f paused=%u\n", (double)state.position_us, state.paused);
+   printf("music render paths: meshes=%d raster=%d\n",
+         retro_atomic_load_acquire_int(&music_meshes), retro_atomic_load_acquire_int(&music_rasters));
+   if (getenv("MEDIA_TEST_GPU_MESH"))
+      MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_meshes) > 0);
    MUSIC_REQUIRE(i < 4000);
    MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
    /* Auto draws at the menu's size; a picked size applies while playing. */
-   printf("music visualizer %ux%u, menu %ux%u\n", VIDEO_SCALE_W(music_dims),
-         VIDEO_SCALE_H(music_dims), VIDEO_SCALE_W(disp_get_ptr()->framebuf_dims),
+   printf("music visualizer %ux%u, menu %ux%u\n", VIDEO_SCALE_W(MUSIC_DIMS()),
+         VIDEO_SCALE_H(MUSIC_DIMS()), VIDEO_SCALE_W(disp_get_ptr()->framebuf_dims),
          VIDEO_SCALE_H(disp_get_ptr()->framebuf_dims));
    MUSIC_REQUIRE(config_get_ptr()->uints.media_player_visualizer_resolution
          == GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO);
-   MUSIC_REQUIRE(music_dims == gfx_music_visualizer_pick_dims(
+   MUSIC_REQUIRE(MUSIC_DIMS() == gfx_music_visualizer_pick_dims(
             GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO, disp_get_ptr()->framebuf_dims));
-   MUSIC_REQUIRE(state.dims == music_dims);
+   MUSIC_REQUIRE(state.dims == MUSIC_DIMS());
    config_get_ptr()->uints.media_player_visualizer_resolution
       = GFX_MUSIC_VISUALIZER_RESOLUTION_640X360;
-   for (i = 0; i < 400 && music_dims != VIDEO_SCALE_PACK(640, 360); i++)
+   for (i = 0; i < 400 && MUSIC_DIMS() != VIDEO_SCALE_PACK(640, 360); i++)
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
-   MUSIC_REQUIRE(music_dims == VIDEO_SCALE_PACK(640, 360));
+   MUSIC_REQUIRE(MUSIC_DIMS() == VIDEO_SCALE_PACK(640, 360));
    MUSIC_REQUIRE(target.state(target.user, menu_st->current_time_us, &state)
-         && state.dims == music_dims);
+         && state.dims == MUSIC_DIMS());
    config_get_ptr()->uints.media_player_visualizer_resolution
       = GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO;
-   for (i = 0; i < 400 && music_dims == VIDEO_SCALE_PACK(640, 360); i++)
+   for (i = 0; i < 400 && MUSIC_DIMS() == VIDEO_SCALE_PACK(640, 360); i++)
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
-   MUSIC_REQUIRE(music_dims == gfx_music_visualizer_pick_dims(
+   MUSIC_REQUIRE(MUSIC_DIMS() == gfx_music_visualizer_pick_dims(
             GFX_MUSIC_VISUALIZER_RESOLUTION_AUTO, disp_get_ptr()->framebuf_dims));
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_observers) == 1);
    MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_bad_owner));
@@ -189,11 +242,22 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
    MUSIC_REQUIRE(target.state(target.user, menu_st->current_time_us, &paused) && paused.paused);
    feeds = retro_atomic_load_acquire_int(&music_feeds);
-   changed = music_changes;
+   changed = MUSIC_CHANGES();
    for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
    MUSIC_REQUIRE(target.state(target.user, menu_st->current_time_us, &state));
    MUSIC_REQUIRE(state.position_us == paused.position_us);
-   MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) == feeds && music_changes == changed);
+   MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) == feeds && MUSIC_CHANGES() == changed);
+   config_get_ptr()->bools.media_player_visualizer_lod = false;
+   for (i = 0; i < 400 && MUSIC_CHANGES() == changed; i++)
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+   MUSIC_REQUIRE(MUSIC_CHANGES() > changed);
+   changed = MUSIC_CHANGES();
+   config_get_ptr()->bools.media_player_visualizer_lod = true;
+   for (i = 0; i < 400 && MUSIC_CHANGES() == changed; i++)
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+   MUSIC_REQUIRE(MUSIC_CHANGES() > changed);
+   MUSIC_REQUIRE(target.state(target.user, menu_st->current_time_us, &state)
+         && state.position_us == paused.position_us);
    if (string_is_equal_noncase(path_get_extension(path), "flac"))
    {
       int64_t positions[] = {7000000, 1000000, 5000000};

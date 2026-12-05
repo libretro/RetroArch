@@ -412,6 +412,73 @@ static void blur_plans(void)
          "one axis a pass, each reading the last, widening, into image 0");
 }
 
+static unsigned mesh_stream_writes, mesh_stream_lends;
+static bool mesh_stream_decline;
+static unsigned mesh_stream_write(void *user, gfx_display_mesh_vertex_t *vertices)
+{
+   unsigned i;
+   CHECK(user == &mesh_stream_writes, "stream writer keeps its owner");
+   mesh_stream_writes++;
+   for (i = 0; i < 3; i++)
+      vtx(&vertices[i], i == 1 ? 1.0f : -1.0f, i == 2 ? 1.0f : -1.0f,
+            0.0f, 0, 0, 255, 128, 64, 255);
+   return 3;
+}
+static unsigned mesh_stream_many(void *user, gfx_display_mesh_vertex_t *vertices)
+{
+   unsigned i;
+   (void)user;
+   for (i = 0; i < 9600; i++)
+      vtx(&vertices[i], i % 3 == 1 ? 1.0f : -1.0f, i % 3 == 2 ? 1.0f : -1.0f,
+            0.0f, 0, 0, 255, 128, 64, 255);
+   return 9600;
+}
+static bool mesh_stream_native(void *data, unsigned dims, const gfx_display_mesh_t *mesh,
+      const float *mvp, uintptr_t texture, const float *tint)
+{
+   gfx_display_mesh_vertex_t lent[3];
+   const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+   (void)data; (void)texture; (void)tint;
+   CHECK(!mesh->id && mesh->vertex_count == 3 && dims && mvp,
+         "native stream has a distinct synchronous descriptor");
+   if (mesh_stream_decline) return false;
+   mesh_stream_lends++;
+   CHECK(stream->write(stream->user, lent) == 3 && lent[1].x == 1.0f,
+         "producer writes into the native lend");
+   return true;
+}
+static void mesh_streams(gfx_display_t *display)
+{
+   gfx_display_mesh_stream_t stream;
+   gfx_display_mesh_draw_t draw;
+   unsigned old;
+   memset(&draw, 0, sizeof(draw));
+   stream.write = mesh_stream_write;
+   stream.user = &mesh_stream_writes;
+   stream.vertex_count = 3;
+   rec_ctx.mesh_draw = mesh_stream_native;
+   old = rec_draws;
+   gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
+   CHECK(mesh_stream_lends == 1 && mesh_stream_writes == 1 && rec_draws == old,
+         "a native lend avoids fallback materialization and conversion");
+   mesh_stream_decline = true;
+   gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
+   CHECK(mesh_stream_writes == 2 && rec_draws == old + 1 && rec_vertices == 5,
+         "a declined lend uses the ordinary GPU draw fallback");
+   stream.vertex_count = GFX_DISPLAY_MESH_STREAM_MAX_VERTICES + 2;
+   gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
+   stream.vertex_count = 2;
+   gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
+   CHECK(mesh_stream_writes == 2 && rec_draws == old + 1, "invalid stream sizes are refused");
+   rec_ctx.mesh_draw = NULL;
+   stream.vertex_count = 9600;
+   stream.write = mesh_stream_many;
+   old = rec_draws;
+   gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
+   CHECK(rec_draws == old + 2 && rec_vertices == 8000,
+         "large fallback streams fit a bounded native vertex ring");
+}
+
 int main(void)
 {
    gfx_display_t *p_disp = disp_get_ptr();
@@ -436,6 +503,8 @@ int main(void)
    rec_ctx.get_default_tex_coords = rec_def_tex;
    rec_ctx.handles_vertex_strip   = true;
    p_disp->dispctx                = &rec_ctx;
+
+   mesh_streams(p_disp);
 
    /* create */
    vtx(&v[0], -1, -1, 0, 0, 0, 255, 0, 0, 255);

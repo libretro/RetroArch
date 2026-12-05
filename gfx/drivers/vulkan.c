@@ -4023,6 +4023,8 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
    math_matrix_4x4 user;
    struct vk_draw_triangles call;
    VkDeviceSize offset      = 0;
+   VkBuffer buffer;
+   struct vk_buffer_range range;
    vk_t *vk                 = (vk_t*)data;
    struct vk_texture *tex   = (struct vk_texture*)texture;
    bool strip;
@@ -4030,9 +4032,22 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
 
    if (!vk || !mesh || !tex)
       return false;
-   if ((slot = vulkan_mesh_slot(vk, mesh)) < 0)
-      return false;
-   vk->meshes[slot].last_frame = vk->mesh_frame;
+   if (!mesh->id)
+   {
+      const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+      if (!stream || !stream->write || !vulkan_buffer_chain_alloc(vk->context, &vk->chain->vbo,
+               (size_t)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t), &range)) return false;
+      if (stream->write(stream->user, (gfx_display_mesh_vertex_t*)range.data) != mesh->vertex_count)
+         return false;
+      buffer = range.buffer; offset = range.offset;
+      slot = -1;
+   }
+   else
+   {
+      if ((slot = vulkan_mesh_slot(vk, mesh)) < 0) return false;
+      vk->meshes[slot].last_frame = vk->mesh_frame;
+      buffer = vk->meshes[slot].buffer;
+   }
 
    /* The display's 0..1 space is bottom-up, as draw() bakes it: y
     * becomes w - y, the homogeneous 1 - y, before the display's MVP */
@@ -4079,8 +4094,8 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
    if (!vulkan_draw_bind(vk, &call))
       return true;
 
-   vkCmdBindVertexBuffers(vk->cmd, 0, 1, &vk->meshes[slot].buffer, &offset);
-   if (mesh->indices)
+   vkCmdBindVertexBuffers(vk->cmd, 0, 1, &buffer, &offset);
+   if (mesh->id && mesh->indices)
    {
       vkCmdBindIndexBuffer(vk->cmd, vk->meshes[slot].buffer,
             vk->meshes[slot].index_offset, VK_INDEX_TYPE_UINT16);

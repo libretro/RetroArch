@@ -36,6 +36,9 @@
 #include "video_display_server.h"
 #include "video_thread_wrapper.h"
 #include "gfx_instrument.h"
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+#include "gfx_music_gpu.h"
+#endif
 
 /* Float <-> bits for the overlay alpha atomics. */
 static INLINE int video_thread_float_bits(float f)
@@ -1447,6 +1450,9 @@ static bool video_thread_handle_packet(
 #endif
          /* The hardware ring's fences belong to the device. */
          video_thread_hw_free(thr);
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+         gfx_music_gpu_lost();
+#endif
          if (thr->driver_data && thr->driver && thr->driver->free)
             thr->driver->free(thr->driver_data);
          thr->driver_data = NULL;
@@ -2887,6 +2893,7 @@ struct video_thread_tex_retire
 {
    mpsc_stack_node_t node;   /* first: the list link is the node */
    uintptr_t id;
+   video_thread_async_load_t *job;
 #ifdef HAVE_VIDEO_FILTER
    /* Or a software filter and its output buffer, when set */
    void *filter;
@@ -2922,6 +2929,18 @@ static void video_thread_tex_retire_run(thread_video_t *thr,
          continue;
       }
 #endif
+      if (list->job)
+      {
+         video_thread_async_load_t *n = list->job;
+         const video_thread_async_job_t *job = (const video_thread_async_job_t*)n->img;
+         n->handle = job && job->run ? job->run(thr->driver_data, thr->poke, job->user) : 0;
+         if (n->release) n->release(n->img);
+         n->img = NULL;
+         video_thread_async_push(thr, &thr->async.out, n);
+         free(list);
+         list = next;
+         continue;
+      }
       if (thr->lend_used)
          video_thread_lend_forget(thr, list->id);
       if (thr->poke && thr->poke->unload_texture && thr->driver_data)
@@ -2929,6 +2948,21 @@ static void video_thread_tex_retire_run(thread_video_t *thr,
       free(list);
       list = next;
    }
+}
+
+bool video_thread_async_retire(video_thread_async_load_t *n)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   thread_video_t *thr;
+   video_thread_tex_retire_t *node;
+   if (!n || n->kind != VIDEO_THREAD_ASYNC_JOB || !video->thread_wrapper_active
+         || !(thr = (thread_video_t*)video->data) || !thr->thread
+         || !(retro_atomic_load_acquire_int(&thr->win_flags) & VIDEO_THREAD_WIN_ALIVE)) return false;
+   node = (video_thread_tex_retire_t*)calloc(1, sizeof(*node));
+   if (!node) return false;
+   node->job = n;
+   mpsc_stack_push(&thr->tex_retire, &node->node);
+   return true;
 }
 
 #ifdef HAVE_VIDEO_FILTER
@@ -2943,6 +2977,7 @@ bool video_thread_retire_filter(void *filter, void *buffer)
          || !thr->thread
          || !(node = (video_thread_tex_retire_t*)malloc(sizeof(*node))))
       return false;
+   node->job        = NULL;
    node->id         = 0;
    node->filter     = filter;
    node->filter_buf = buffer;
@@ -5259,6 +5294,9 @@ static void video_thread_free(void *data)
          video_thread_movie_discard(&thr->frame.slot[1].movie);
          /* If we don't have a thread,
             we must call the driver's free function ourselves. */
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+         gfx_music_gpu_lost();
+#endif
          if (thr->driver_data && thr->driver && thr->driver->free)
             thr->driver->free(thr->driver_data);
       }
@@ -5287,6 +5325,12 @@ static void video_thread_free(void *data)
             {
                video_thread_tex_retire_t *next =
                   (video_thread_tex_retire_t*)l->node.next;
+               if (l->job)
+               {
+                  if (l->job->release && l->job->img) l->job->release(l->job->img);
+                  l->job->img = NULL;
+                  if (l->job->done) l->job->done(l->job->user, 0);
+               }
                free(l);
                l = next;
             }
@@ -5296,6 +5340,12 @@ static void video_thread_free(void *data)
          {
             video_thread_tex_retire_t *next =
                (video_thread_tex_retire_t*)l->node.next;
+            if (l->job)
+            {
+               if (l->job->release && l->job->img) l->job->release(l->job->img);
+               l->job->img = NULL;
+               if (l->job->done) l->job->done(l->job->user, 0);
+            }
             free(l);
             l = next;
          }
@@ -6341,6 +6391,7 @@ static void thread_unload_texture(void *data,
       }
 
       node->id = id;
+      node->job = NULL;
 #ifdef HAVE_VIDEO_FILTER
       node->filter     = NULL;
       node->filter_buf = NULL;

@@ -10086,6 +10086,56 @@ static void async_release_cb(void *img)
    async_released++;
 }
 
+static retro_atomic_int_t retire_job_runs, retire_job_bad_owner;
+static unsigned retire_job_done;
+static uintptr_t retire_job_main;
+static uintptr_t retire_job_run(void *data, const video_poke_interface_t *poke, void *user)
+{
+   (void)data; (void)poke;
+   if (user != &retire_job_runs || sthread_get_current_thread_id() == retire_job_main)
+      retro_atomic_store_release_int(&retire_job_bad_owner, 1);
+   retro_atomic_fetch_add_int(&retire_job_runs, 1);
+   return 1;
+}
+static void retire_job_completed(void *user, uintptr_t result)
+{
+   (void)result;
+   CHECK(user == &retire_job_runs && sthread_get_current_thread_id() == retire_job_main,
+         "retired job completion returns to the main owner");
+   retire_job_done++;
+}
+static void lane_retire_job(void)
+{
+   video_thread_async_load_t node;
+   video_thread_async_job_t job;
+   unsigned i, had = failures;
+   set_threaded_via_setting(true);
+   run_frames(2);
+   retire_job_main = sthread_get_current_thread_id();
+   retire_job_done = 0;
+   retro_atomic_int_init(&retire_job_runs, 0);
+   retro_atomic_int_init(&retire_job_bad_owner, 0);
+   memset(&node, 0, sizeof(node));
+   job.run = retire_job_run; job.user = &retire_job_runs;
+   node.img = &job; node.user = &retire_job_runs;
+   node.kind = VIDEO_THREAD_ASYNC_JOB; node.done = retire_job_completed;
+   CHECK(video_thread_async_retire(&node), "retirement accepts an owner job");
+   video_thread_async_poll();
+   CHECK(!retro_atomic_load_acquire_int(&retire_job_runs),
+         "retirement cannot run before a handed-over frame carries it");
+   for (i = 0; i < 120 && !retire_job_done; i++) run_frames(1);
+   CHECK(retire_job_done == 1 && retro_atomic_load_acquire_int(&retire_job_runs) == 1,
+         "a handed-over frame retires a job exactly once");
+   node.img = &job;
+   CHECK(video_thread_async_retire(&node), "a second job waits for teardown");
+   set_threaded_via_setting(false);
+   CHECK(retire_job_done == 2 && retro_atomic_load_acquire_int(&retire_job_runs) == 2,
+         "teardown runs retirement with no subsequent frame");
+   CHECK(!video_thread_async_retire(&node), "an absent wrapper declines retirement");
+   CHECK(!retro_atomic_load_acquire_int(&retire_job_bad_owner), "retirement runs on its render owner");
+   if (failures == had) fprintf(stderr, "[pass] frame-carried render-owner job retirement\n");
+}
+
 static void lane_async_texture_load(void)
 {
    unsigned had = failures;
@@ -15833,6 +15883,7 @@ int main(int argc, char *argv[])
    lane_headset_target_rate();
    lane_shader_params();
    lane_async_texture_load();
+   lane_retire_job();
    if (!real_driver())
       lane_present_repeat();
    lane_every_command_replies();

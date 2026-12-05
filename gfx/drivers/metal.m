@@ -5375,7 +5375,7 @@ static void gfx_display_metal_draw(gfx_display_ctx_draw_t *draw,
       [md.display draw:draw];
 }
 
-static bool gfx_display_metal_mesh_draw(void *data, unsigned video_dims,
+static bool gfx_display_metal_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
@@ -5385,6 +5385,14 @@ static bool gfx_display_metal_mesh_draw(void *data, unsigned video_dims,
    return [md.display drawMesh:mesh mvp:mvp texture:texture tint:tint
       dims:video_dims] ? true : false;
 }
+static bool gfx_display_metal_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   if (!mesh || !mesh->id) return false;
+   return gfx_display_metal_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
+}
+
 
 static unsigned gfx_display_metal_bloom_begin(void *data, unsigned dims,
       bool defer)

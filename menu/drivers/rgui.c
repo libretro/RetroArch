@@ -3446,6 +3446,8 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
 #ifdef HAVE_AUDIOMIXER
          if (menu_media_music_supported(rgui->media_path))
          {
+            gfx_display_ctx_driver_t *display = disp_get_ptr()->dispctx;
+            gpu = display && display->handles_vertex_strip;
             session = NULL;
             if (gpu)
                gfx_thumbnail_request_music_file(rgui->media_path, &rgui->media_gpu);

@@ -1987,7 +1987,7 @@ static int d3d10_mesh_slot(d3d10_video_t *d3d10,
    return slot;
 }
 
-static bool gfx_display_d3d10_mesh_draw(void *data, unsigned video_dims,
+static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
@@ -2064,6 +2064,14 @@ static bool gfx_display_d3d10_mesh_draw(void *data, unsigned video_dims,
    dev->lpVtbl->IASetPrimitiveTopology(dev, D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
    return true;
 }
+static bool gfx_display_d3d10_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   if (!mesh || !mesh->id) return false;
+   return gfx_display_d3d10_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
+}
+
 
 static void gfx_display_d3d10_draw_pipeline(gfx_display_ctx_draw_t* draw,
       gfx_display_t *p_disp,

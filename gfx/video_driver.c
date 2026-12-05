@@ -144,6 +144,9 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 
 #include "gfx_animation.h"
 #include "gfx_display.h"
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+#include "gfx_music_gpu.h"
+#endif
 #ifdef HAVE_GFX_WIDGETS
 #include "gfx_widgets.h"
 #endif
@@ -4287,6 +4290,9 @@ void video_driver_free_internal(void)
    if (vid && vid->font_backend)
       font_driver_free_osd_for(video_st->data);
 
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (!video_driver_thread_wrapper_active()) gfx_music_gpu_lost();
+#endif
    if (video_st->data && vid && vid->free)
       vid->free(video_st->data);
 #ifdef HAVE_THREADS
@@ -8619,6 +8625,7 @@ void video_driver_build_info(video_frame_info_t *video_info)
       video_info->scale_dims               = video_st->scale_dims;
 
    video_info->shader_active               = !(menu_shdr_flags & SHDR_FLAG_DISABLED) ? true : false;
+   video_info->media_shader_active         = menu_shader && menu_shader->passes && video_info->shader_active;
    video_info->hdr_mode                    = settings->uints.video_hdr_mode;
    video_info->hdr_menu_nits                = settings->floats.video_hdr_menu_nits;
    video_info->hdr_paper_white_nits         = settings->floats.video_hdr_paper_white_nits;

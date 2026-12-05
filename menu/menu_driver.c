@@ -21,6 +21,7 @@
 #endif
 
 #include <retro_timers.h>
+#include <features/features_cpu.h>
 #include <retro_math.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
@@ -4797,6 +4798,16 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
    if (menu_is_alive && menu_st->driver_ctx->frame)
    {
       gfx_display_t *p_disp = disp_get_ptr();
+      p_disp->frame_time = video_info->frame_time;
+#ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
+      if (video_info->frame_mark)
+      {
+         retro_perf_tick_t mark = CPU_FEATURES_MARK();
+         if (mark > video_info->frame_mark)
+            p_disp->frame_time += CPU_FEATURES_MARK_TO_USEC(mark - video_info->frame_mark);
+      }
+#endif
+      p_disp->media_shader_active = video_info->media_shader_active;
       menu_st->driver_ctx->frame(menu_st->userdata, video_info);
       /* Nothing the menu gathered may still be waiting when the frame
        * it belongs to is over */

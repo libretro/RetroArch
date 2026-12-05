@@ -90,6 +90,15 @@ struct gfx_music_visualizer
    bool shown, timed, lod;
 };
 
+struct gfx_music_mesh_frame
+{
+   gfx_music_visualizer_t *visualizer;
+   const struct gfx_music_history *history;
+   gfx_display_mesh_vertex_t *out;
+   unsigned count;
+   float width, height, sx, sy;
+};
+
 static const unsigned gfx_music_level_offset[MUSIC_LEVELS] = { 0, 257, 386, 451 };
 static const unsigned gfx_music_level_count[MUSIC_LEVELS]  = { 257, 129, 65, 33 };
 
@@ -145,7 +154,9 @@ void gfx_music_visualizer_free(gfx_music_visualizer_t *v)
 
 void gfx_music_visualizer_set_lod(gfx_music_visualizer_t *v, bool enabled)
 {
-   if (v) retro_atomic_store_release_int(&v->lod_requested, enabled ? 1 : 0);
+   int requested = enabled ? 1 : 0;
+   if (v && retro_atomic_load_relaxed_int(&v->lod_requested) != requested)
+      retro_atomic_store_release_int(&v->lod_requested, requested);
 }
 
 void gfx_music_visualizer_invalidate(gfx_music_visualizer_t *v)
@@ -687,35 +698,27 @@ void gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
    }
 }
 
-bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
-      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba,
-      int64_t now_us, bool paused)
+static bool gfx_music_frame_begin(gfx_music_visualizer_t *v,
+      struct gfx_music_history *history, int64_t now_us, bool paused, bool force)
 {
    const void *first, *second;
-   struct gfx_music_history history;
    size_t latest = 0;
    bool requested_lod;
-   unsigned width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
-   if (!v || !pixels || !width || !height
-         || width > GFX_MUSIC_VISUALIZER_MAX_DIM || height > GFX_MUSIC_VISUALIZER_MAX_DIM
-         || pitch < width * sizeof(*pixels)
-         || pitch > INT_MAX || pitch > ((size_t)-1) / height
-         || (pitch & 3) || ((uintptr_t)pixels & 3)) return false;
    requested_lod = retro_atomic_load_acquire_int(&v->lod_requested) != 0;
    if (requested_lod != v->lod)
    {
       v->lod = requested_lod;
       v->shown = false;
    }
-   history.bytes = retro_spsc_read_begin_pair(&v->rows, &first,
-         &history.first_bytes, &second, MUSIC_QUEUE_BYTES);
-   history.first = (const uint8_t*)first;
-   history.second = (const uint8_t*)second;
-   history.skip = 0;
-   if (history.bytes)
+   history->bytes = retro_spsc_read_begin_pair(&v->rows, &first,
+         &history->first_bytes, &second, MUSIC_QUEUE_BYTES);
+   history->first = (const uint8_t*)first;
+   history->second = (const uint8_t*)second;
+   history->skip = 0;
+   if (history->bytes)
    {
-      history.skip = 1;
-      latest = gfx_music_row_at(v, &history, 0)->sequence;
+      history->skip = 1;
+      latest = gfx_music_row_at(v, history, 0)->sequence;
    }
    /* Keep a device-sized history cushion: callbacks arrive in batches.
     * Advancing to the newest row would stop between those batches. */
@@ -756,20 +759,222 @@ bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
       v->head = latest;
       v->scroll_phase = 0;
    }
-   if (v->shown && v->shown_sequence == v->head
+   if (!force && v->shown && v->shown_sequence == v->head
          && v->shown_phase == v->scroll_phase)
    {
-      if (history.bytes) retro_spsc_read_end(&v->rows, 0);
+      if (history->bytes) retro_spsc_read_end(&v->rows, 0);
       return false;
    }
-   history.skip = latest - v->head;
-   history.fraction = v->scroll_phase * (1.0f / 1000000.0f);
-   gfx_music_render(v, pixels, pitch, width, height, rgba, &history);
-   if (history.bytes)
-      retro_spsc_read_end(&v->rows, history.bytes > MUSIC_HISTORY * MUSIC_ROW_BYTES
-            ? history.bytes - MUSIC_HISTORY * MUSIC_ROW_BYTES : 0);
+   history->skip = latest - v->head;
+   history->fraction = v->scroll_phase * (1.0f / 1000000.0f);
+   return true;
+}
+
+static void gfx_music_frame_end(gfx_music_visualizer_t *v,
+      const struct gfx_music_history *history)
+{
+   if (history->bytes)
+      retro_spsc_read_end(&v->rows, history->bytes > MUSIC_HISTORY * MUSIC_ROW_BYTES
+            ? history->bytes - MUSIC_HISTORY * MUSIC_ROW_BYTES : 0);
    v->shown_sequence = v->head;
    v->shown_phase = v->scroll_phase;
    v->shown = true;
+}
+
+bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba,
+      int64_t now_us, bool paused)
+{
+   struct gfx_music_history history;
+   unsigned width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   if (!v || !pixels || !width || !height
+         || width > GFX_MUSIC_VISUALIZER_MAX_DIM || height > GFX_MUSIC_VISUALIZER_MAX_DIM
+         || pitch < width * sizeof(*pixels)
+         || pitch > INT_MAX || pitch > ((size_t)-1) / height
+         || (pitch & 3) || ((uintptr_t)pixels & 3)) return false;
+   if (!gfx_music_frame_begin(v, &history, now_us, paused, false)) return false;
+   gfx_music_render(v, pixels, pitch, width, height, rgba, &history);
+   gfx_music_frame_end(v, &history);
    return true;
+}
+
+static void gfx_music_mesh_append(struct gfx_music_mesh_frame *f,
+      const struct gfx_music_vertex *v)
+{
+   if (f->out)
+   {
+      gfx_display_mesh_vertex_t *p = f->out + f->count;
+      p->x = v->x * f->sx - 1.0f;
+      p->y = 1.0f - v->y * f->sy;
+      p->z = 0.0f;
+      p->u = p->v = 0;
+      p->rgba[0] = (uint8_t)((gfx_music_fixed(v->r) + 32768) >> 16);
+      p->rgba[1] = (uint8_t)((gfx_music_fixed(v->g) + 32768) >> 16);
+      p->rgba[2] = (uint8_t)((gfx_music_fixed(v->b) + 32768) >> 16);
+      p->rgba[3] = 255;
+   }
+   f->count++;
+}
+
+static float gfx_music_mesh_axis(const struct gfx_music_vertex *p, unsigned plane)
+{
+   return plane < 2 ? p->x : p->y;
+}
+
+static void gfx_music_mesh_cut(struct gfx_music_vertex *p,
+      const struct gfx_music_vertex *a, const struct gfx_music_vertex *b,
+      unsigned plane, float bound)
+{
+   float av, bv, t;
+   /* Adjacent triangles intersect their shared edge in the same order. */
+   if (gfx_music_mesh_axis(a, plane) > gfx_music_mesh_axis(b, plane))
+   {
+      const struct gfx_music_vertex *swap = a;
+      a = b; b = swap;
+   }
+   av = gfx_music_mesh_axis(a, plane); bv = gfx_music_mesh_axis(b, plane);
+   t = (bound - av) / (bv - av);
+   p->x = a->x + (b->x - a->x) * t;
+   p->y = a->y + (b->y - a->y) * t;
+   p->r = a->r + (b->r - a->r) * t;
+   p->g = a->g + (b->g - a->g) * t;
+   p->b = a->b + (b->b - a->b) * t;
+   if (plane < 2) p->x = bound; else p->y = bound;
+}
+
+static void gfx_music_mesh_triangle(struct gfx_music_mesh_frame *f,
+      const struct gfx_music_vertex *a, const struct gfx_music_vertex *b,
+      const struct gfx_music_vertex *c)
+{
+   struct gfx_music_vertex polygon[2][8];
+   unsigned count = 3, side = 0, plane, i;
+   if (!(gfx_music_turn(a, b, c) > 0.0f)) return;
+   if (a->x >= 0.0f && a->x <= f->width && a->y >= 0.0f && a->y <= f->height
+         && b->x >= 0.0f && b->x <= f->width && b->y >= 0.0f && b->y <= f->height
+         && c->x >= 0.0f && c->x <= f->width && c->y >= 0.0f && c->y <= f->height)
+   {
+      gfx_music_mesh_append(f, a); gfx_music_mesh_append(f, b); gfx_music_mesh_append(f, c);
+      return;
+   }
+   if ((a->x < 0.0f && b->x < 0.0f && c->x < 0.0f)
+         || (a->x > f->width && b->x > f->width && c->x > f->width)
+         || (a->y < 0.0f && b->y < 0.0f && c->y < 0.0f)
+         || (a->y > f->height && b->y > f->height && c->y > f->height)) return;
+   polygon[0][0] = *a; polygon[0][1] = *b; polygon[0][2] = *c;
+   for (plane = 0; plane < 4 && count; plane++, side ^= 1)
+   {
+      float bound = plane == 1 ? f->width : plane == 3 ? f->height : 0.0f;
+      unsigned written = 0;
+      const struct gfx_music_vertex *previous = &polygon[side][count - 1];
+      float coordinate = gfx_music_mesh_axis(previous, plane);
+      bool inside = (plane & 1) ? coordinate <= bound : coordinate >= bound;
+      for (i = 0; i < count; i++)
+      {
+         const struct gfx_music_vertex *current = &polygon[side][i];
+         float axis = gfx_music_mesh_axis(current, plane);
+         bool next_inside = (plane & 1) ? axis <= bound : axis >= bound;
+         if (inside != next_inside)
+            gfx_music_mesh_cut(&polygon[side ^ 1][written++], previous, current, plane, bound);
+         if (next_inside) polygon[side ^ 1][written++] = *current;
+         previous = current; inside = next_inside;
+      }
+      count = written;
+   }
+   for (i = 1; i + 1 < count; i++)
+      if (gfx_music_turn(&polygon[side][0], &polygon[side][i], &polygon[side][i + 1]) > 0.0f)
+      {
+         gfx_music_mesh_append(f, &polygon[side][0]);
+         gfx_music_mesh_append(f, &polygon[side][i]);
+         gfx_music_mesh_append(f, &polygon[side][i + 1]);
+      }
+}
+
+static void gfx_music_mesh_band(struct gfx_music_mesh_frame *f,
+      const struct gfx_music_vertex *near_row, unsigned near_k,
+      const struct gfx_music_vertex *far_row, unsigned far_k)
+{
+   unsigned i, j, count = 512u >> far_k, corners = far_k == near_k ? 4 : 5;
+   for (i = 0; i < count; i++)
+   {
+      const struct gfx_music_vertex *p[5];
+      bool convex = true;
+      if (corners == 4) { p[0] = &near_row[i]; p[1] = &near_row[i + 1]; }
+      else
+      {
+         p[0] = &near_row[i * 2]; p[1] = &near_row[i * 2 + 1];
+         p[2] = &near_row[i * 2 + 2];
+      }
+      p[corners - 2] = &far_row[i + 1]; p[corners - 1] = &far_row[i];
+      for (j = 0; j < corners && convex; j++)
+         convex = gfx_music_turn(p[j], p[(j + 1) % corners], p[(j + 2) % corners]) > 0.0f;
+      if (convex)
+         for (j = 1; j + 1 < corners; j++) gfx_music_mesh_triangle(f, p[0], p[j], p[j + 1]);
+      else if (corners == 4)
+      {
+         gfx_music_mesh_triangle(f, p[0], p[1], p[3]);
+         gfx_music_mesh_triangle(f, p[1], p[2], p[3]);
+      }
+      else
+      {
+         gfx_music_mesh_triangle(f, p[0], p[1], p[4]);
+         gfx_music_mesh_triangle(f, p[1], p[3], p[4]);
+         gfx_music_mesh_triangle(f, p[1], p[2], p[3]);
+      }
+   }
+}
+
+static unsigned gfx_music_mesh_write(void *user, gfx_display_mesh_vertex_t *out)
+{
+   struct gfx_music_mesh_frame *f = (struct gfx_music_mesh_frame*)user;
+   gfx_music_visualizer_t *v = f->visualizer;
+   float focal = f->height * 0.5f;
+   unsigned row, back = 0, far_k = v->lod ? gfx_music_step(focal, MUSIC_ROWS) : 0;
+   struct gfx_music_vertex background[4];
+   f->count = 0; f->out = out;
+   for (row = 0; row < 4; row++)
+   {
+      background[row].x = row & 1 ? f->width : 0.0f;
+      background[row].y = row & 2 ? f->height : 0.0f;
+      background[row].r = MUSIC_BG_R; background[row].g = MUSIC_BG_G; background[row].b = MUSIC_BG_B;
+   }
+   gfx_music_mesh_triangle(f, &background[0], &background[1], &background[2]);
+   gfx_music_mesh_triangle(f, &background[1], &background[3], &background[2]);
+   gfx_music_vertices(v, f->history, v->vertices[back], MUSIC_ROWS, far_k,
+         focal, f->width * 0.5f, f->height * 0.5f);
+   for (row = MUSIC_ROWS; row-- > 0;)
+   {
+      unsigned near_k = v->lod ? gfx_music_step(focal, row) : 0;
+      gfx_music_vertices(v, f->history, v->vertices[back ^ 1], row, near_k,
+            focal, f->width * 0.5f, f->height * 0.5f);
+      gfx_music_mesh_band(f, v->vertices[back ^ 1], near_k, v->vertices[back], far_k);
+      back ^= 1; far_k = near_k;
+   }
+   return f->count;
+}
+
+bool gfx_music_visualizer_mesh(gfx_music_visualizer_t *v,
+      unsigned dims, int64_t now_us, bool paused,
+      gfx_display_mesh_sink_t sink, void *user)
+{
+   struct gfx_music_history history;
+   struct gfx_music_mesh_frame frame;
+   gfx_display_mesh_stream_t stream;
+   unsigned width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   bool drawn;
+   if (!v || !sink || !width || !height || width > GFX_MUSIC_VISUALIZER_MAX_DIM
+         || height > GFX_MUSIC_VISUALIZER_MAX_DIM) return false;
+   if (!gfx_music_frame_begin(v, &history, now_us, paused, true)) return false;
+   frame.visualizer = v; frame.history = &history;
+   frame.width = (float)width; frame.height = (float)height;
+   frame.sx = 2.0f / width; frame.sy = 2.0f / height;
+   stream.write = gfx_music_mesh_write; stream.user = &frame;
+   stream.vertex_count = gfx_music_mesh_write(&frame, NULL);
+   drawn = sink(user, &stream);
+   if (drawn) gfx_music_frame_end(v, &history);
+   else
+   {
+      retro_spsc_read_end(&v->rows, 0);
+      v->shown = false;
+   }
+   return drawn;
 }

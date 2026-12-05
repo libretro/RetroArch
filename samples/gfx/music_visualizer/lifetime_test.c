@@ -11,6 +11,7 @@
 #include "../../../configuration.h"
 #include "../../../gfx/gfx_music_visualizer.h"
 #include "../../../gfx/gfx_surface.h"
+#include "../../../gfx/gfx_music_gpu.h"
 
 static task_audio_mixer_viewer_t pending;
 static pthread_barrier_t admission;
@@ -20,6 +21,22 @@ static unsigned freed;
 static bool late;
 static settings_t music_lifetime_settings;
 settings_t *config_get_ptr(void) { return &music_lifetime_settings; }
+gfx_music_gpu_t *gfx_music_gpu_create(gfx_music_visualizer_t *v,
+      void *owner, void (*retain)(void*), void (*release)(void*))
+{
+   (void)v; (void)owner; (void)retain; (void)release;
+   assert(0); return NULL;
+}
+void gfx_music_gpu_reap(void) { }
+void gfx_music_gpu_hold(gfx_music_gpu_t *scene) { (void)scene; assert(0); }
+void gfx_music_gpu_retire(gfx_music_gpu_t *scene) { (void)scene; assert(0); }
+int gfx_music_gpu_tick(gfx_music_gpu_t *scene, unsigned dims, bool paused,
+      bool rgba, bool fixed, uintptr_t *texture)
+{
+   (void)scene; (void)dims; (void)paused; (void)rgba; (void)fixed; (void)texture;
+   assert(0); return -1;
+}
+
 
 /* PE linkers retain unused public player methods too. */
 bool audio_mixer_voice_clock(audio_mixer_voice_t *voice,

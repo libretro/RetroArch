@@ -382,6 +382,55 @@ static void lod_toggle(gfx_music_visualizer_t *v)
    puts("PASS: live LOD toggle redraws while paused without moving the audio timeline");
 }
 
+static bool mesh_sink(void *user, const gfx_display_mesh_stream_t *stream)
+{
+   unsigned *count = (unsigned*)user, i;
+   gfx_display_mesh_vertex_t *vertices = (gfx_display_mesh_vertex_t*)malloc(
+         ((size_t)stream->vertex_count + 1) * sizeof(*vertices));
+   assert(vertices && stream->vertex_count >= 6 && !(stream->vertex_count % 3));
+   memset(&vertices[stream->vertex_count], 0x5a, sizeof(*vertices));
+   assert(stream->write(stream->user, vertices) == stream->vertex_count);
+   for (i = 0; i < stream->vertex_count; i++)
+   {
+      assert(vertices[i].x >= -1.00001f && vertices[i].x <= 1.00001f);
+      assert(vertices[i].y >= -1.00001f && vertices[i].y <= 1.00001f);
+      assert(!vertices[i].z && !vertices[i].u && !vertices[i].v && vertices[i].rgba[3] == 255);
+   }
+   for (i = 0; i < sizeof(*vertices); i++)
+      assert(((const unsigned char*)&vertices[stream->vertex_count])[i] == 0x5a);
+   assert(vertices[0].x == -1.0f && vertices[0].y == 1.0f);
+   assert(vertices[0].rgba[0] == 25 && vertices[0].rgba[1] == 38 && vertices[0].rgba[2] == 25);
+   *count = stream->vertex_count;
+   free(vertices);
+   return true;
+}
+
+static bool mesh_decline(void *user, const gfx_display_mesh_stream_t *stream)
+{
+   (void)user; (void)stream;
+   return false;
+}
+
+static void meshes(gfx_music_visualizer_t *v)
+{
+   unsigned i, on = 0, off = 0, retry = 0;
+   gfx_music_visualizer_reset(v);
+   tone(-1);
+   for (i = 0; i < 80; i++) gfx_music_visualizer_feed(v, pcm, 800, false, 48000);
+   assert(gfx_music_visualizer_mesh(v, DIMS, 1000000, true, mesh_sink, &on));
+   gfx_music_visualizer_set_lod(v, false);
+   assert(gfx_music_visualizer_mesh(v, DIMS, 1000000, true, mesh_sink, &off));
+   assert(off > on);
+   assert(!gfx_music_visualizer_mesh(v, DIMS, 1000000, true, mesh_decline, NULL));
+   assert(gfx_music_visualizer_mesh(v, DIMS, 1000000, true, mesh_sink, &retry));
+   assert(retry == off);
+   gfx_music_visualizer_set_lod(v, true);
+   assert(gfx_music_visualizer_mesh(v, VIDEO_SCALE_PACK(3534, 2034), 1000000,
+            true, mesh_sink, &retry));
+   assert(retry > 0);
+   printf("PASS: clipped GPU triangle loans, exact counts, decline/retry and LOD (%u/%u vertices)\n", on, off);
+}
+
 int main(void)
 {
    gfx_music_visualizer_t *v;
@@ -412,6 +461,7 @@ int main(void)
    cadence(v);
    batched_cadence(v);
    lod_toggle(v);
+   meshes(v);
    gfx_music_visualizer_reset(v);
    tone(0);
    for (i = 0; i < sizeof(loan) / sizeof(*loan); i++) loan[i] = 0xabcdef01u;

@@ -1233,7 +1233,7 @@ static void gl2_free_effects(gl2_t *gl)
 
 #ifdef HAVE_GLSL
 
-static bool gfx_display_gl2_mesh_draw(void *data, unsigned video_dims,
+static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
@@ -1270,6 +1270,14 @@ static bool gfx_display_gl2_mesh_draw(void *data, unsigned video_dims,
       glDisable(GL_BLEND);
    return drawn;
 }
+static bool gfx_display_gl2_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   if (!mesh || !mesh->id) return false;
+   return gfx_display_gl2_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
+}
+
 #endif
 
 static void gfx_display_gl2_scissor_begin(void *data, unsigned video_dims,
