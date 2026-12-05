@@ -5661,6 +5661,17 @@ void runloop_set_platform_paused(bool paused)
       runloop_state.flags &= ~(RUNLOOP_FLAG_PAUSED | RUNLOOP_FLAG_IDLE);
 }
 
+void runloop_set_platform_window(bool present)
+{
+   runloop_state.reinit_hold.no_window = !present;
+}
+
+void runloop_reinit_when_present(int flags)
+{
+   if ((flags = runloop_reinit_hold_ask(&runloop_state.reinit_hold, flags)))
+      command_event(CMD_EVENT_REINIT, &flags);
+}
+
 /* Whether the keyboard callback in place is the frontend's own, which
  * is the one a replay feeds its recorded keys to. */
 bool runloop_key_event_is_frontend(void)
@@ -10525,6 +10536,12 @@ int runloop_iterate(void)
 #ifdef HAVE_MICROPHONE
       command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
 #endif
+   }
+
+   {
+      int reinit_flags = runloop_reinit_hold_take(&runloop_st->reinit_hold);
+      if (reinit_flags)
+         command_event(CMD_EVENT_REINIT, &reinit_flags);
    }
 
    /* Away, the audio device is stopped before the runloop waits for the

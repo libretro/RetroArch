@@ -41,6 +41,7 @@
 #include "configuration.h"
 #include "core_option_manager.h"
 #include "performance_counters.h"
+#include "runloop_reinit_hold.h"
 #include "state_manager.h"
 #ifdef HAVE_RUNAHEAD
 #include "runahead.h"
@@ -345,6 +346,7 @@ struct runloop
    unsigned perf_ptr_libretro;
    unsigned subsystem_current_count;
    unsigned video_swap_interval_auto;
+   runloop_reinit_hold_t reinit_hold;
    retro_bits_t has_set_libretro_device;        /* uint32_t alignment */
 
    char runtime_content_path_basename[PATH_MAX_LENGTH];
@@ -1250,6 +1252,13 @@ bool runloop_set_slowmotion(bool enabled);
 /* The platform has taken the application away, or given it back:
  * paused and idle while it is away. */
 void runloop_set_platform_paused(bool paused);
+
+/* Whether the platform has given the application a window */
+void runloop_set_platform_window(bool present);
+
+/* A reinit of the @flags drivers (DRIVER_*_MASK), held while there is
+ * no window */
+void runloop_reinit_when_present(int flags);
 
 /* Whether a core has content loaded. */
 bool runloop_content_loaded(void);
