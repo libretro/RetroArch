@@ -1352,6 +1352,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_CONFIRM_QUIT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CONFIRM_QUIT)
 #define MENU_ENUM_LABEL_CONFIRM_CLOSE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CONFIRM_CLOSE)
 #define MENU_ENUM_LABEL_CONFIRM_RESET_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CONFIRM_RESET)
+#define MENU_ENUM_LABEL_CONFIRM_WINDOW_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CONFIRM_WINDOW)
 #define MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS)
 #define MENU_ENUM_LABEL_ENABLE_DEVICE_VIBRATION_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_ENABLE_DEVICE_VIBRATION)
 #define MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
@@ -3207,6 +3208,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_CONFIRM_QUIT_STR "confirm_quit"
 #define MENU_ENUM_LABEL_CONFIRM_CLOSE_STR "confirm_close"
 #define MENU_ENUM_LABEL_CONFIRM_RESET_STR "confirm_reset"
+#define MENU_ENUM_LABEL_CONFIRM_WINDOW_STR "confirm_window"
 #define MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS_STR "vibrate_on_keypress"
 #define MENU_ENUM_LABEL_ENABLE_DEVICE_VIBRATION_STR "enable_device_vibration"
 #define MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN_STR "input_rumble_gain"

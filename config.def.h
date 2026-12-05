@@ -1231,6 +1231,8 @@
 #define DEFAULT_CONFIRM_QUIT true
 #define DEFAULT_CONFIRM_CLOSE true
 #define DEFAULT_CONFIRM_RESET true
+/* Milliseconds a confirmed hotkey waits for its second press. */
+#define DEFAULT_CONFIRM_WINDOW 3000
 
 #define DEFAULT_LOG_TO_FILE false
 #define DEFAULT_LOG_TO_FILE_TIMESTAMP false
