@@ -1178,19 +1178,117 @@ void video_driver_publish_window_displays_pending(
    video_driver_publish_window_displays_as(displays, count, true);
 }
 
+#ifdef ANDROID
+/* App thread, for each list taken: the list, when it differs from the
+ * one the log last showed, and each display newly refusing */
+static VIDEO_NOINLINE void video_driver_windows_log_list(
+      video_driver_state_t *video_st,
+      const video_window_display_t *list, unsigned count)
+{
+   static const char *const untyped[] =
+   {
+      "type unknown, unknown connection",
+      "type unknown, built-in connection",
+      "type unknown, direct connection",
+      "type unknown, transitive connection"
+   };
+   unsigned i, j;
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char size[24];
+   unsigned refused = 0;
+   uint32_t h       = 2166136261u;
+   h = (h ^ count) * 16777619u;
+   for (i = 0; i < count; i++)
+   {
+      const video_window_display_t *d = &list[i];
+      unsigned f[4];
+      f[0] = (unsigned)d->id;
+      f[1] = d->connection;
+      f[2] = d->type
+         | ((unsigned)d->valid      <<  8)
+         | ((unsigned)d->on         <<  9)
+         | ((unsigned)d->is_private << 10)
+         | ((unsigned)d->physical   << 11)
+         | ((unsigned)d->is_default << 12);
+      f[3] = d->dims;
+      for (j = 0; j < 4; j++)
+         h = (h ^ f[j]) * 16777619u;
+      /* Above any byte, so it ends each string */
+      for (j = 0; j < sizeof(d->name) && d->name[j]; j++)
+         h = (h ^ (unsigned char)d->name[j]) * 16777619u;
+      h = (h ^ 0x100u) * 16777619u;
+      for (j = 0; j < sizeof(d->model) && d->model[j]; j++)
+         h = (h ^ (unsigned char)d->model[j]) * 16777619u;
+      h = (h ^ 0x100u) * 16777619u;
+      if (d->refused)
+         refused |= VIDEO_WINDOWS_ORDINAL_BIT(d->ordinal);
+   }
+   if (!h)
+      h = 1;
+   if (h != video_st->windows_list_logged)
+   {
+      video_st->windows_list_logged = h;
+      RARCH_LOG("[Video] Displays: %u.\n", count);
+      for (i = 0; i < count; i++)
+      {
+         const video_window_display_t *d = &list[i];
+         video_windows_display_key(list, i, key, sizeof(key));
+         if (d->dims)
+            snprintf(size, sizeof(size), "%ux%u",
+                  VIDEO_SCALE_W(d->dims), VIDEO_SCALE_H(d->dims));
+         else
+            strlcpy(size, "size unknown", sizeof(size));
+         RARCH_LOG("[Video] Display %u \"%s\": id %d, %s, %s,%s %s%s%s%s%s%s%s.\n",
+               d->ordinal, key, d->id,
+                 d->type == VIDEO_WINDOW_TYPE_INTERNAL ? "internal"
+               : d->type == VIDEO_WINDOW_TYPE_EXTERNAL ? "external"
+               : untyped[d->connection < ARRAY_SIZE(untyped)
+                  ? d->connection : 0],
+               size,
+               d->is_default ? " default"  : "",
+               d->on         ? "on"        : "off",
+               d->valid      ? " valid"    : "",
+               d->is_private ? " private"  : "",
+               d->physical   ? " physical" : "",
+               d->model[0]   ? ", model \"" : "",
+               d->model,
+               d->model[0]   ? "\""         : "");
+      }
+   }
+   for (i = 0; i < count; i++)
+      if (     list[i].refused
+            && !(video_st->windows_refused_logged
+               & VIDEO_WINDOWS_ORDINAL_BIT(list[i].ordinal)))
+      {
+         video_windows_display_key(list, i, key, sizeof(key));
+         RARCH_LOG("[Video] Display \"%s\" refused a Presentation.\n",
+               key);
+      }
+   video_st->windows_refused_logged = refused;
+}
+#endif
+
 /* App thread: the newest list, or NULL with *count 0. Taking a new one
  * gives the failed screens another try. */
 static const video_window_display_t *video_driver_take_window_displays(
       video_driver_state_t *video_st, unsigned *count)
 {
+   const video_window_display_t *list;
    video_window_displays_t *box = &video_st->window_displays;
-   if (video_window_slot_take(&box->published, &box->held))
+   bool taken = video_window_slot_take(&box->published, &box->held);
+   if (taken)
    {
       video_hdr_poll.displays++;
       video_driver_retry_windows();
    }
    *count = box->held ? box->count[box->held - 1] : 0;
-   return *count ? box->slot[box->held - 1] : NULL;
+   list   = *count ? box->slot[box->held - 1] : NULL;
+#ifdef ANDROID
+   /* Placement's lists, not a desktop's monitors */
+   if (taken && list && !list[0].monitor)
+      video_driver_windows_log_list(video_st, list, *count);
+#endif
+   return list;
 }
 
 /* App thread: whether the newest list is still to come */
@@ -5537,6 +5635,139 @@ void video_driver_window_layout_screens(const video_windows_frame_t *frame,
    video_views_layout(&params, out);
 }
 
+#ifdef ANDROID
+/* Why the main window is on its display, for the log */
+static const char *video_driver_windows_reason_text(unsigned reason)
+{
+   switch (reason)
+   {
+      case VIDEO_WINDOWS_REASON_MAPLESS:
+         return "a game without a view map shows on Game Screen 1's display";
+      case VIDEO_WINDOWS_REASON_SCREEN_REFUSED:
+         return "a screen's display takes no Presentation";
+      case VIDEO_WINDOWS_REASON_MENU_REFUSED:
+         return "the menu's display takes no Presentation";
+      case VIDEO_WINDOWS_REASON_SCREEN:
+         return "the first shown screen's display";
+      case VIDEO_WINDOWS_REASON_MENU:
+         return "the menu's display";
+      case VIDEO_WINDOWS_REASON_UNABLE:
+         return "the display wanted could not take RetroArch";
+      case VIDEO_WINDOWS_REASON_LISTED:
+         return "the display list changed; nothing moves until the next "
+            "game start, close or setting change";
+      default:
+         break;
+   }
+   return "undecided";
+}
+
+/* App thread, on an event: the move Android could not start (@failed,
+ * a move number), the displays given up on (@unable, a bit an ordinal)
+ * and the move asked (@move, an ordinal, numbered @move_seq) */
+static VIDEO_NOINLINE void video_driver_windows_log_move(
+      const video_window_display_t *list, unsigned count,
+      unsigned failed, unsigned unable, unsigned move, unsigned move_seq)
+{
+   unsigned i;
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   if (failed)
+      RARCH_WARN("[Video] Android could not start move %u.\n", failed);
+   for (i = 0; i < count; i++)
+      if (unable & VIDEO_WINDOWS_ORDINAL_BIT(i + 1))
+      {
+         video_windows_display_key(list, i, key, sizeof(key));
+         RARCH_WARN("[Video] Gave up moving RetroArch to display \"%s\".\n",
+               key);
+      }
+   if (move && move <= count)
+   {
+      video_windows_display_key(list, move - 1, key, sizeof(key));
+      RARCH_LOG("[Video] Moving RetroArch to display \"%s\" (move %u).\n",
+            key, move_seq);
+   }
+}
+
+/* App thread, on a route change: where the main window, the
+ * Presentation and the menu go and why, when that differs from what the
+ * log last showed. The UI layers and the logo are left out, so opening
+ * the menu logs nothing unless a display changes. */
+static VIDEO_NOINLINE void video_driver_windows_log_route(
+      video_driver_state_t *video_st,
+      const video_window_display_t *list, unsigned count,
+      unsigned num_screens, const video_windows_route_t *route)
+{
+   static const char *const part[3] =
+      { "RetroArch on ", ", Presentation on ", ", menu on " };
+   unsigned i, s;
+   unsigned on[3];
+   unsigned with[3];
+   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char line[256];
+   uint32_t h = 2166136261u;
+   if (num_screens > RETRO_VIDEO_VIEWS_MAX)
+      num_screens = RETRO_VIDEO_VIEWS_MAX;
+   on[0]   = route->own;
+   /* Left out with only the menu or the overlay in it: it comes and
+    * goes with them */
+   on[1]   = route->screens ? route->display : 0;
+   /* Where the menu shows, not the display it is aimed at */
+   on[2]   = (route->ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
+      ? route->menu : route->own;
+   with[0] = route->main_screens;
+   with[1] = route->screens;
+   with[2] = 0;
+   for (i = 0; i < 3; i++)
+      h = (h ^ on[i]) * 16777619u;
+   h = (h ^ route->main_screens) * 16777619u;
+   h = (h ^ route->screens) * 16777619u;
+   h = (h ^ route->reason) * 16777619u;
+   for (s = 0; s < num_screens; s++)
+      h = (h ^ route->target[s]) * 16777619u;
+   if (!h)
+      h = 1;
+   if (h == video_st->windows_route_logged)
+      return;
+   video_st->windows_route_logged = h;
+   line[0] = '\0';
+   for (i = 0; i < 3; i++)
+   {
+      unsigned n    = 0;
+      unsigned left = 0;
+      /* No Presentation, no part */
+      if (i == 1 && !on[i])
+         continue;
+      strlcat(line, part[i], sizeof(line));
+      if (on[i] && on[i] <= count)
+      {
+         video_windows_display_key(list, on[i] - 1, key, sizeof(key));
+         strlcat(line, "\"", sizeof(line));
+         strlcat(line, key, sizeof(line));
+         strlcat(line, "\"", sizeof(line));
+      }
+      else
+         strlcat(line, "none", sizeof(line));
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+         if (with[i] & (1u << s))
+            left++;
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      {
+         size_t len = strlen(line);
+         if (!(with[i] & (1u << s)))
+            continue;
+         snprintf(line + len, sizeof(line) - len,
+                 n        ? (left == 1 ? " and %u" : ", %u")
+               : left > 1 ? " with Game Screens %u" : " with Game Screen %u",
+               s + 1);
+         n++;
+         left--;
+      }
+   }
+   RARCH_LOG("[Video] Placement: %s (%s).\n", line,
+         video_driver_windows_reason_text(route->reason));
+}
+#endif
+
 /* App thread: placement's inputs from the settings, the content and the
  * menu, and RetroArch's move asked for. @in has the frame's shown, now
  * and menu_open. */
@@ -5550,6 +5781,10 @@ static bool video_driver_windows_place(video_driver_state_t *video_st,
    bool running                =
          (runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
       && runloop_st->current_core_type != CORE_TYPE_DUMMY;
+#ifdef ANDROID
+   /* Those given up on before this frame */
+   unsigned unable             = video_st->windows_host.unable;
+#endif
    in->displays       = list;
    in->count          = count;
    in->screen_display = (const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])
@@ -5591,6 +5826,10 @@ static bool video_driver_windows_place(video_driver_state_t *video_st,
    if (!(placed = video_windows_place(&video_st->windows_host, in, route)))
       return false;
 #ifdef ANDROID
+   unable = video_st->windows_host.unable & ~unable;
+   if (in->failed_move || unable || route->move)
+      video_driver_windows_log_move(list, count, in->failed_move, unable,
+            route->move, route->move_seq);
    /* An ordinal is its display's place in the list, from 1 */
    if (route->move)
       android_activity_move_request(
@@ -5886,6 +6125,9 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
          video_driver_windows_route_publish(video_st);
          video_st->windows_ui_asked = 0;
          video_windows_host_reset(&video_st->windows_host);
+#ifdef ANDROID
+         video_st->windows_route_logged = 0;
+#endif
       }
 #ifdef ANDROID
       if (!redraw)
@@ -6073,6 +6315,15 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
          box->slot[box->next] = *placed;
          video_window_slot_publish(&box->published, &box->next,
                &box->last);
+#ifdef ANDROID
+         /* Not while a display's Presentation is kept or a move is
+          * pending, nor with no own display, when the route is empty */
+         if (     list && !list[0].monitor && placed->own && !placed->keep
+               && !video_st->windows_host.moving
+               && !video_st->windows_host.make)
+            video_driver_windows_log_route(video_st, list, count,
+                  in.num_screens, placed);
+#endif
       }
    }
    out->restore     = video_st->windows_restore;
