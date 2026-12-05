@@ -107,8 +107,9 @@
  *                                   Undefined: never
  *   VV_WINDOWS                      defined, with VV_OWN_RETIRE, where
  *                                   screen windows draw views: the
- *                                   views_placed and windows_wanted calls
- *                                   below
+ *                                   views_placed, windows_wanted,
+ *                                   images_placed and
+ *                                   windows_images_wanted calls below
  *   VV_IMAGE_CREATE(drv, screen, xr)
  *                                   image screen @screen's chain from
  *                                   the main preset, the headset's with
@@ -527,6 +528,35 @@ static unsigned VV_FN(windows_wanted)(const video_views_map_t *map,
                && (window_screens[w] & (1u << map->views[i].screen)))
             found |= 1u << i;
    return found;
+}
+
+/* The image screens with a place: in @layout, blank too, or in a screen
+ * window, @window_screens as views_placed has it */
+static unsigned VV_FN(images_placed)(const video_views_map_t *map,
+      const video_views_layout_t *layout, const unsigned *window_screens)
+{
+   unsigned w;
+   unsigned placed = VV_FN(own_placed)(layout, true);
+   if (!window_screens)
+      return placed;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      placed |= window_screens[w] & map->image;
+   return placed;
+}
+
+/* The image screens the screen windows' last picks wanted chains for,
+ * @wanted[w] window w's, of the screens each still holds that still
+ * want one, @window_screens as views_placed has it */
+static unsigned VV_FN(windows_images_wanted)(const video_views_map_t *map,
+      const unsigned *window_screens, const unsigned *wanted)
+{
+   unsigned w;
+   unsigned found = 0;
+   if (!window_screens)
+      return 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      found |= wanted[w] & window_screens[w];
+   return found & map->image & ~map->unshaded;
 }
 #endif
 
