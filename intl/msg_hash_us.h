@@ -240,6 +240,14 @@ MSG_HASH(
    MENU_ENUM_SUBLABEL_CORE_LIST,
    "Select which core to use."
    )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_STATE_SLOT,
+   "State Slot"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_STATE_SLOT,
+   "Change the currently selected state slot."
+   )
 /* GENERATED REGION: first main menu action group (see settings_def_menu_main_actions_1.h). */
 #define SETTINGS_DEF_STRINGS_PASS
 #define S_BOOL(f, T, n, d, sd, df, c, us, sub) \
@@ -26670,6 +26678,10 @@ MSG_HASH(
    "Random select"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_DELETE,
+   "Delete"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK,
    "Back"
    )
@@ -33753,7 +33765,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_LOADED_STATE_FROM_SLOT,
-   "Loaded state from slot: %d."
+   "Loaded state from slot: #%d."
    )
 MSG_HASH(
    MSG_LOADED_STATE_FROM_SLOT_AUTO,
@@ -34097,11 +34109,27 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVED_STATE_TO_SLOT,
-   "Saved state to slot: %d."
+   "Saved state to slot: #%d."
    )
 MSG_HASH(
    MSG_SAVED_STATE_TO_SLOT_AUTO,
    "Saved state to slot: Auto."
+   )
+MSG_HASH(
+   MSG_CONFIRM_DELETE_STATE,
+   "Confirm to delete the selected state slot."
+   )
+MSG_HASH(
+   MSG_DELETED_STATE,
+   "Deleted save state slot: #%d."
+   )
+MSG_HASH(
+   MSG_DELETED_STATE_AUTO,
+   "Deleted save state slot: Auto."
+   )
+MSG_HASH(
+   MSG_FAILED_TO_DELETE_STATE,
+   "Failed to delete save state."
    )
 MSG_HASH(
    MSG_SAVED_SUCCESSFULLY_TO,

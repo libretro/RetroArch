@@ -6794,6 +6794,13 @@ error:
 #pragma optimize("", on)
 #endif
 
+int action_delete_savestate(const char *path, const char *label, unsigned type, size_t idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_dialog_confirm_set(menu_st, MSG_CONFIRM_DELETE_STATE, CMD_EVENT_DELETE_STATE);
+   return action_ok_dialog_init(menu_st);
+}
+
 int action_ok_quit(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
    settings_t *settings       = config_get_ptr();

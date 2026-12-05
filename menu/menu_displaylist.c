@@ -14578,6 +14578,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE,   PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATE_AUTO_SAVE,                PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATE_AUTO_LOAD,                PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE,                PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE,         PARSE_ONLY_BOOL, true},
 #if defined(HAVE_COMPRESSION)
                {MENU_ENUM_LABEL_SAVESTATE_FILE_COMPRESSION,         PARSE_ONLY_BOOL, true},
@@ -18173,16 +18174,21 @@ static bool menu_displaylist_ctl_internal(
                      && settings->bools.quick_menu_show_save_load_state)
                {
                   int i;
-                  int i_max = count = 1000;
+                  int i_max = count = settings->uints.savestate_slot_size;
 
                   for (i = -1; i < i_max; i++)
                   {
-                     char val[8];
+                     size_t _len;
+                     char val[32];
 
                      if (i < 0)
-                        strlcpy_lit(val, "Auto", sizeof(val));
+                        _len = strlcpy_lit(val, "Auto", sizeof(val));
                      else
-                        snprintf(val, sizeof(val), "%u", i);
+                        _len = snprintf(val, sizeof(val), "#%u", i);
+
+                     runloop_state_slot_append_date(val + _len, sizeof(val) - _len,
+                           runloop_st->name.savestate,
+                           i);
 
                      menu_entries_append(info->list,
                            val,
