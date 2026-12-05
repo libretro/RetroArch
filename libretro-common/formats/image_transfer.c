@@ -316,6 +316,22 @@ void *image_transfer_set_rows(void *data, enum image_type_enum type,
 #else
          break;
 #endif
+      case IMAGE_TYPE_BMP:
+#ifdef HAVE_RBMP
+         {
+            struct rbmp_rows *rows = (struct rbmp_rows*)
+               malloc(sizeof(*rows));
+            if (!rows)
+               return NULL;
+            rows->size = size;
+            rows->done = done;
+            rows->user = user;
+            rbmp_set_rows((rbmp_t*)data, rows);
+            return rows;
+         }
+#else
+         break;
+#endif
       case IMAGE_TYPE_JPEG:
 #ifdef HAVE_RJPEG
          {

@@ -93,6 +93,14 @@ struct rbmp
    size_t         avail_req;    /* frontier asked for, clamped at IDLE */
    bool           avail_set;
    bool           need_more;
+   /* rbmp_set_rows: where the rows go (NULL once declined or done), the
+    * row they are made in, and whether they are made opaque - the
+    * whole-image fixup, decided before the first row from the file */
+   const struct rbmp_rows *rows;
+   uint32_t      *rows_row;
+   size_t         rows_row_w;
+   bool           rows_opaque;
+   bool           rows_wait;    /* begin wants the whole file first */
 };
 
 static INLINE unsigned char rbmp_get8(rbmp_context *s)
@@ -515,11 +523,62 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
          return false;
    }
 
-   output = (uint32_t*)malloc(
-         (size_t)s->img_x * (size_t)s->img_y * sizeof(uint32_t));
-   if (!output)
-      return false;
-   bmp->output_image = output;
+   /* rbmp_set_rows: the rows go to the caller rather than an image,
+    * unless the caller declines the size.  A 32-bit image with an
+    * 8-bit alpha is forced opaque when every alpha is 0 (the fixup
+    * below), which only the whole file can tell: with the whole file
+    * here its alpha bytes are read now, and the rows made opaque or
+    * not from the first; with only a prefix here, begin waits for the
+    * rest (nothing is taken before this point, so it starts again),
+    * the caller not yet asked anything. */
+   bmp->rows_opaque = false;
+   if (bmp->rows)
+   {
+      bool fixup = bpp == 32 && ma == 0xffu << 24;
+      if (fixup && s->img_buffer_end < bmp->true_end)
+      {
+         bmp->rows_wait = true;
+         return false;
+      }
+      if (     bmp->rows->size
+            && !bmp->rows->size(bmp->rows->user, s->img_x, s->img_y))
+         bmp->rows = NULL;
+      else
+      {
+         if (fixup)
+         {
+            /* Past the file's end the pixels decode as 0, as here */
+            const unsigned char *p   = s->img_buffer_original
+                                     + ((offset > 0) ? offset : 0);
+            const unsigned char *end = s->img_buffer_end;
+            unsigned char        any = 0;
+            if ((size_t)(end - p) / 4 > (size_t)s->img_x * s->img_y)
+               end = p + (size_t)s->img_x * s->img_y * 4;
+            for (p += 3; p < end; p += 4)
+               any |= *p;
+            bmp->rows_opaque = !any;
+         }
+         if (bmp->rows_row_w < s->img_x)
+         {
+            uint32_t *row = (uint32_t*)malloc(
+                  (size_t)s->img_x * sizeof(uint32_t));
+            if (!row)
+               return false;
+            free(bmp->rows_row);
+            bmp->rows_row   = row;
+            bmp->rows_row_w = s->img_x;
+         }
+      }
+   }
+
+   if (!bmp->rows)
+   {
+      output = (uint32_t*)malloc(
+            (size_t)s->img_x * (size_t)s->img_y * sizeof(uint32_t));
+      if (!output)
+         return false;
+      bmp->output_image = output;
+   }
 
    bmp->flip_vertically = flip_vertically;
    bmp->bpp             = bpp;
@@ -652,6 +711,27 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
    return true;
 }
 
+/* A row made for rbmp_set_rows's caller: opaque if the whole image is
+ * to be, in byte order, and told */
+static void rbmp_row_out(rbmp_t *bmp, int y, uint32_t *row)
+{
+   size_t n = bmp->s.img_x, x;
+   if (bmp->rows_opaque)
+      for (x = 0; x < n; x++)
+         row[x] |= 0xFF000000u;
+#ifdef MSB_FIRST
+   for (x = 0; x < n; x++)
+   {
+      uint32_t v = row[x];
+      row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+             | ((v << 8) & 0xFF0000u) | (v << 24);
+   }
+#endif
+   (void)x;
+   if (bmp->rows->done)
+      bmp->rows->done(bmp->rows->user, (unsigned)y, (const uint8_t*)row);
+}
+
 /* Palette modes (bpp < 16): whole rows. */
 /* Bytes one source row occupies, padding included.  bmp->width is
  * already the packed row size for the paletted and 16/24bpp cases and
@@ -710,7 +790,8 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
           * 2 GiB BMP (e.g. 46341 x 46341).  Post-patch the
           * pointer math matches the size_t-based allocation. */
          dst_row = flip_vertically ? (int)(s->img_y - 1 - j) : j;
-         dst     = output + (size_t)dst_row * (size_t)s->img_x;
+         dst     = bmp->rows ? bmp->rows_row
+                 : output + (size_t)dst_row * (size_t)s->img_x;
          col     = 0;
 
          /* Whole row resident (always, outside a truncated or
@@ -734,7 +815,7 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
                   dst[i] = pal32[*p >> 4];
             }
             s->img_buffer += row_bytes;
-            continue;
+            goto row_done;
          }
 
          for (i = 0; i < (int)s->img_x; i += 2)
@@ -755,6 +836,10 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
             dst[col++] = pal32[v];
          }
          rbmp_skip(s, pad);
+row_done:
+         /* rbmp_set_rows: the row to its caller */
+         if (bmp->rows)
+            rbmp_row_out(bmp, dst_row, dst);
    }
 
    bmp->row              = j;
@@ -814,7 +899,8 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
          dst_row = flip_vertically ? (int)(s->img_y - 1 - j) : j;
          /* size_t, as in the palette path: dst_row * img_x in 32 bits
           * wraps past 4 Gi pixels, which a 64-bit host can allocate. */
-         dst     = output + (size_t)dst_row * (size_t)s->img_x;
+         dst     = bmp->rows ? bmp->rows_row
+                 : output + (size_t)dst_row * (size_t)s->img_x;
 
          /* Whole row resident (always, outside a truncated or
           * malformed file): read it straight from the source with one
@@ -914,7 +1000,7 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
                }
             }
             s->img_buffer += row_bytes;
-            continue;
+            goto row_done;
          }
 
          if (easy)
@@ -1003,6 +1089,10 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
             }
          }
          rbmp_skip(s, pad);
+row_done:
+         /* rbmp_set_rows: the row to its caller */
+         if (bmp->rows)
+            rbmp_row_out(bmp, dst_row, dst);
    }
 
    bmp->row          = j;
@@ -1047,6 +1137,7 @@ static void rbmp_proc_reset(rbmp_t *rbmp)
    free(rbmp->output_image);
    rbmp->output_image = NULL;
    rbmp->phase        = RBMP_PHASE_IDLE;
+   rbmp->rows         = NULL;
 }
 
 /* A slice that produced no rows while the file still has bytes to
@@ -1178,8 +1269,15 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
          }
       }
 
+      rbmp->rows_wait = false;
       if (!rbmp_begin(rbmp, supports_rgba))
       {
+         if (rbmp->rows_wait)
+         {
+            /* Back to the start, for when the whole file is here */
+            rbmp->need_more = true;
+            return IMAGE_PROCESS_WAIT;
+         }
          rbmp_proc_reset(rbmp);
          return IMAGE_PROCESS_ERROR;
       }
@@ -1213,7 +1311,7 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
          return IMAGE_PROCESS_WAIT;
       if (rbmp->row < (int)rbmp->s.img_y)
          return IMAGE_PROCESS_NEXT;
-      if (rbmp_needs_fixup(rbmp))
+      if (!rbmp->rows && rbmp_needs_fixup(rbmp))
       {
          rbmp->phase = RBMP_PHASE_FIXUP;
          return IMAGE_PROCESS_NEXT;
@@ -1226,10 +1324,20 @@ int rbmp_process_image(rbmp_t *rbmp, void **buf_data,
          return IMAGE_PROCESS_NEXT;
    }
 
+   /* NULL when rbmp_set_rows took the rows: they went to the caller */
    *buf_data          = rbmp->output_image;
    rbmp->output_image = NULL;   /* ownership -> caller */
    rbmp->phase        = RBMP_PHASE_IDLE;
+   rbmp->rows         = NULL;
    return IMAGE_PROCESS_END;
+}
+
+bool rbmp_set_rows(rbmp_t *rbmp, const struct rbmp_rows *rows)
+{
+   if (!rbmp || rbmp->phase != RBMP_PHASE_IDLE)
+      return false;
+   rbmp->rows = rows;
+   return true;
 }
 
 bool rbmp_set_buf_ptr(rbmp_t *rbmp, void *data)
@@ -1253,6 +1361,7 @@ void rbmp_free(rbmp_t *rbmp)
     * one still holds a partial surface. */
    rbmp_proc_reset(rbmp);
 
+   free(rbmp->rows_row);
    free(rbmp);
 }
 
