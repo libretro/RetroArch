@@ -375,6 +375,9 @@ struct rvorbis
    float *channel_buffers[RVORBIS_MAX_CHANNELS];
    float *outputs        [RVORBIS_MAX_CHANNELS];
 
+   /* Two blocks per channel: a packet decodes into the half the last
+    * one's saved tail is not in, so that tail is overlapped in place. */
+   float *channel_store  [RVORBIS_MAX_CHANNELS];
    float *previous_window[RVORBIS_MAX_CHANNELS];
    int previous_length;
 
@@ -4056,6 +4059,13 @@ static int vorbis_decode_packet_rest(vorb *f, int *len, Mode *m, int left_start,
    int *zero_channel        = f->zero_channel;
    int *really_zero_channel = f->really_zero_channel;
 
+   for (i=0; i < f->channels; ++i)
+   {
+      float *half = f->channel_store[i] + f->blocksize_1;
+      f->channel_buffers[i] = (f->previous_window[i] < half)
+         ? half : f->channel_store[i];
+   }
+
 /* WINDOWING */
 
    n = f->blocksize[m->blockflag];
@@ -4452,22 +4462,10 @@ static int vorbis_finish_frame(rvorbis *f, int len, int left, int right)
    /* last half of this data becomes previous window */
    f->previous_length = len - right;
 
-   /* @OPTIMIZE: could avoid this copy by double-buffering the
-    * output (flipping previous_window with channel_buffers), but
-    * then previous_window would have to be 2x as large, and
-    * channel_buffers couldn't be temp mem (although they're NOT
-    * currently temp mem, they could be (unless we want to level
-    * performance by spreading out the computation)) */
-   /* channel_buffers and previous_window are distinct allocations, so
-    * the save is a straight copy.  A truncated short frame can have
-    * len < right (the scalar loop simply ran zero times); guard so the
-    * size below cannot go negative. */
-   if (len > right)
-   {
-      for (i=0; i < f->channels; ++i)
-         memcpy(f->previous_window[i], f->channel_buffers[i] + right,
-               (size_t)(len - right) * sizeof(float));
-   }
+   /* The tail stays where it was decoded; the next packet decodes
+    * into the other half of the channel's store. */
+   for (i=0; i < f->channels; ++i)
+      f->previous_window[i] = f->channel_buffers[i] + right;
 
    /* There was no previous packet, so this data isn't valid...
     * this isn't entirely true, only the would-have-overlapped data
@@ -5125,8 +5123,11 @@ skip:;
    f->previous_length = 0;
 
    for (i=0; i < f->channels; ++i) {
-      f->channel_buffers[i] = (float *) setup_malloc(f, sizeof(float) * f->blocksize_1);
-      f->previous_window[i] = (float *) setup_malloc(f, sizeof(float) * f->blocksize_1/2);
+      f->channel_store[i]   = (float *) setup_malloc(f, sizeof(float) * f->blocksize_1 * 2);
+      if (!f->channel_store[i])
+         return error(f, RVORBIS_outofmem);
+      f->channel_buffers[i] = f->channel_store[i];
+      f->previous_window[i] = f->channel_store[i] + f->blocksize_1;
       f->finalY[i]          = (int16_t *) setup_malloc(f, sizeof(int16_t) * longest_floorlist);
    }
 
@@ -5210,8 +5211,7 @@ static void vorbis_deinit(rvorbis *p)
       if (nch > RVORBIS_MAX_CHANNELS)
          nch = RVORBIS_MAX_CHANNELS;   /* channels may exceed the array */
       for (i=0; i < nch; ++i) {         /* bound on a rejected header    */
-         setup_free(p, p->channel_buffers[i]);
-         setup_free(p, p->previous_window[i]);
+         setup_free(p, p->channel_store[i]);
          setup_free(p, p->finalY[i]);
       }
    }

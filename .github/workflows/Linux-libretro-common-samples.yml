@@ -216,8 +216,9 @@ jobs:
             # a buffer, and land on the playthrough's samples.
             audio_transfer_vorbis_seek_test
             # rvorbis' codebook size bound, a real stream past it, all
-            # 16 submaps of a mapping, a residue classbook's bound, and
-            # Ogg packets decoded in place however the input is cut.
+            # 16 submaps of a mapping, a residue classbook's bound, Ogg
+            # packets decoded in place however the input is cut, and the
+            # overlap taken where it was decoded.
             rvorbis_codebook_test
             rjpeg_test
             # Baseline JPEG encoding, decoded back with rjpeg; a step

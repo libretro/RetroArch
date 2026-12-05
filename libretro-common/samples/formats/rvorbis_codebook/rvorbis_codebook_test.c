@@ -6,7 +6,9 @@
  * the codebooks is refused.  The Ogg stream decodes a packet that is
  * whole in its window where it lies and gathers only one that is not,
  * with the same output however the input is cut, and passes over a
- * comment header larger than any packet it would gather. */
+ * comment header larger than any packet it would gather.  A packet
+ * overlaps the last one's tail where that was decoded, in the other
+ * half of the channel's store. */
 
 #include <stdio.h>
 
@@ -388,6 +390,33 @@ static void test_stream(void)
    free(buf);
 }
 
+static void test_overlap_in_place(void)
+{
+   int     err = 0, frames = 0, k;
+   float **out;
+   float  *last = NULL;
+   rvorbis *v = rvorbis_open_memory(ogg_fixture, OGG_FIXTURE_SIZE, &err,
+         NULL);
+   CHECK(v != NULL);
+   if (!v)
+      return;
+   /* the first packet only primes the overlap */
+   for (k = 0; k < 64 && frames < OGG_FIXTURE_FRAMES; k++)
+   {
+      float *store = v->channel_store[0];
+      frames += rvorbis_get_frame_float(v, NULL, &out);
+      /* the tail is a view of this packet's half, not a copy */
+      CHECK(v->previous_window[0] >= v->channel_buffers[0]);
+      CHECK(v->previous_window[0] <= v->channel_buffers[0] + v->blocksize_1);
+      CHECK(v->channel_buffers[0] == store
+            || v->channel_buffers[0] == store + v->blocksize_1);
+      CHECK(v->channel_buffers[0] != last);
+      last = v->channel_buffers[0];
+   }
+   CHECK(frames >= OGG_FIXTURE_FRAMES);
+   rvorbis_close(v);
+}
+
 int main(void)
 {
    test_bounds();
@@ -396,6 +425,7 @@ int main(void)
    test_sixteen_submaps();
    test_classbook_bound();
    test_stream();
+   test_overlap_in_place();
    printf("rvorbis_codebook: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;
