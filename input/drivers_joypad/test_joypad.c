@@ -221,7 +221,7 @@ static bool input_test_file_read(const char* file_path)
    }
 
    /* Initialise JSON parser */
-   if (!(parser = rjson_open_buffer(file_buf, (size_t)file_len)))
+   if (!(parser = rjson_open_lent(file_buf, (size_t)file_len)))
    {
       RARCH_ERR("[Test joypad] Failed to create JSON parser.\n");
       goto end;

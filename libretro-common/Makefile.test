@@ -23,6 +23,7 @@ GENHTML         = :
 endif
 
 RJSON_OOM_TEST_SRC = test/formats/rjson_oom_test.c string/rstrtod.c -lm
+RJSON_LENT_TEST_SRC = test/formats/rjson_lent_test.c formats/json/rjson.c string/rstrtod.c compat/compat_posix_string.c -lm
 
 TEST_UNIT_CFLAGS = $(CFLAGS) -Iinclude $(LDFLAGS) $(LIBCHECK_CFLAGS) -Werror -Wdeclaration-after-statement -fsanitize=address -fsanitize=undefined $(COVERAGE_CFLAGS) -ggdb
 
@@ -480,6 +481,8 @@ unit-tests:
 	test/formats/rxml_write_test
 	$(CC) $(TEST_UNIT_CFLAGS) $(RJSON_OOM_TEST_SRC) -o test/formats/rjson_oom_test
 	test/formats/rjson_oom_test
+	$(CC) $(TEST_UNIT_CFLAGS) $(RJSON_LENT_TEST_SRC) -o test/formats/rjson_lent_test
+	test/formats/rjson_lent_test
 	# gcc's UBSan does not flag arithmetic on a NULL pointer; clang's does,
 	# and that is the defect this test locks.  Skipped where clang cannot
 	# link a sanitized program; REQUIRE_CLANG_UBSAN=1 makes that an error.

@@ -99,6 +99,11 @@ bool rjson_string_equal(const char *data, size_t length, const char *text);
 /* Create a new parser instance from various sources */
 rjson_t *rjson_open_buffer(const void *buffer, size_t len);
 rjson_t *rjson_open_string(const char *string, size_t len);
+
+/* Parses @buffer in place, copying none of it. It stays lent to the
+ * parser until rjson_free, which writes into it (string terminators),
+ * so it is the caller's to discard afterwards, not to parse again. */
+rjson_t *rjson_open_lent(void *buffer, size_t len);
 rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size);
 
 /* Free the parser instance created with rjson_open_* */

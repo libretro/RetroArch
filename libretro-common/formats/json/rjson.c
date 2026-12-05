@@ -184,6 +184,15 @@ void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data, int input_len)
    json->option_flags        = 0;
 }
 
+/* Reads @data where it lies, with no io; user_data keeps its start. */
+static void _rjson_setup_borrowed(rjson_t *json, const char *data, size_t length)
+{
+   _rjson_setup(json, NULL, (void*)data, 0);
+   json->input_p         = (const unsigned char *)data;
+   json->input_end       = json->input_p + length;
+   json->source_column_p = json->input_p;
+}
+
 rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size)
 {
    rjson_t* json;
@@ -226,6 +235,15 @@ rjson_t *rjson_open_buffer(const void *buffer, size_t len)
 rjson_t *rjson_open_string(const char *string, size_t len)
 {
    return rjson_open_buffer(string, len);
+}
+
+rjson_t *rjson_open_lent(void *buffer, size_t len)
+{
+   /* parsed in place: the handle's input block stays unused */
+   rjson_t *json = (rjson_t *)malloc(sizeof(rjson_t));
+   if (json)
+      _rjson_setup_borrowed(json, (const char *)buffer, len);
+   return json;
 }
 
 void rjson_set_options(rjson_t *json, char rjson_option_flags)
@@ -285,23 +303,38 @@ size_t rjson_get_source_column(rjson_t *json)
          json->input_p - json->source_column_p);
 }
 
+/* Up to 256 bytes either side of the read position, within what is
+ * in memory: the last block read, or all of a lent buffer. */
+static unsigned char *_rjson_context(rjson_t *json,
+      const unsigned char **end)
+{
+   unsigned char *from = (json->io ? json->input_buf
+         : (unsigned char *)json->user_data);
+   const unsigned char *p = json->input_p;
+   *end = ((size_t)(json->input_end - p) > 256 ? p + 256 : json->input_end);
+   return ((size_t)(p - from) > 256 ? (unsigned char *)p - 256 : from);
+}
+
 int rjson_get_source_context_len(rjson_t *json)
 {
-   const unsigned char *from = json->input_buf, *to = json->input_end, *p = json->input_p;
-   return (int)(((p + 256 < to ? p + 256 : to) - (p > from + 256 ? p - 256 : from)));
+   const unsigned char *end;
+   const unsigned char *from = _rjson_context(json, &end);
+   return (int)(end - from);
 }
 
 const char* rjson_get_source_context_buf(rjson_t *json)
 {
-   /* inside the input buffer, some " may have been replaced with \0. */
-   const unsigned char *p = json->input_p, *from = json->input_buf;
-   unsigned char *i = json->input_buf;
-   for (; i != json->input_end; i++)
+   /* a string's closing " may have been replaced with \0 */
+   const unsigned char *end;
+   unsigned char *from = _rjson_context(json, &end), *i;
+   if (json->io)
+      end = json->input_end;
+   for (i = from; i != end; i++)
    {
       if (*i == '\0')
          *i = '"';
    }
-   return (const char*)(p > from + 256 ? p - 256 : from);
+   return (const char*)from;
 }
 
 bool rjson_check_context(rjson_t *json, unsigned int depth, ...)
@@ -360,14 +393,6 @@ void rjson_free(rjson_t *json)
    free(json);
 }
 
-
-static void _rjson_setup_borrowed(rjson_t *json, const char *data, size_t length)
-{
-   _rjson_setup(json, NULL, NULL, 0);
-   json->input_p = (const unsigned char *)data;
-   json->input_end = json->input_p + length;
-   json->source_column_p = json->input_p;
-}
 
 static enum rjson_type _rjson_next_span(rjson_t *json, rjson_span_t *span)
 {

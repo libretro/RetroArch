@@ -63,7 +63,8 @@ static bool _rjson_io_input(rjson_t *json)
 #else
 static bool _rjson_io_input(rjson_t *json)
 {
-   if (json->input_end == json->input_buf)
+   /* a lent buffer is whole from the start */
+   if (!json->io || json->input_end == json->input_buf)
       return false;
    json->source_column_p -= (json->input_end - json->input_buf);
    json->input_p = json->input_buf;

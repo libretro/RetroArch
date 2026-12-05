@@ -174,7 +174,7 @@ static void runtime_log_read_file(runtime_log_t *runtime_log)
    }
 
    /* Initialise JSON parser */
-   if (!(parser = rjson_open_buffer(file_buf, (size_t)file_len)))
+   if (!(parser = rjson_open_lent(file_buf, (size_t)file_len)))
    {
       RARCH_ERR("[Runtime] Failed to create JSON parser.\n");
       goto end;

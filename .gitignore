@@ -296,6 +296,7 @@ libretro-common/test/formats/rxml_oom_test
 libretro-common/test/formats/rxml_write_test
 libretro-common/test/formats/rjson_oom_test
 libretro-common/test/formats/rjson_oom_test_clang
+libretro-common/test/formats/rjson_lent_test
 samples/**/*_test_*
 samples/input/joypad_bridge_checked/rwebpad_checked_test.js
 samples/input/joypad_bridge_checked/mfi_extract.inc

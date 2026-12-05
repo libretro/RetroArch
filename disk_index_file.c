@@ -151,7 +151,7 @@ static bool disk_index_file_read(disk_index_file_t *disk_index_file)
    }
 
    /* Initialise JSON parser */
-   if (!(parser = rjson_open_buffer(file_buf, (size_t)file_len)))
+   if (!(parser = rjson_open_lent(file_buf, (size_t)file_len)))
    {
       RARCH_ERR("[Disk index file] Failed to create JSON parser.\n");
       goto end;
