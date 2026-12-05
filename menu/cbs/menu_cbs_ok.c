@@ -6378,6 +6378,9 @@ static int action_ok_download_generic(const char *path,
    const char *content_subdir   = NULL;
    bool suppress_msg            = false;
    retro_task_callback_t cb     = cb_generic_download;
+   /* Most kinds fetch from '<assets>/frontend'; the ones that build
+    * their own base clear this, so that base is only written once. */
+   bool frontend_base           = true;
    settings_t *settings         = config_get_ptr();
    const char *network_buildbot_assets_url =
       settings->paths.network_buildbot_assets_url;
@@ -6385,22 +6388,24 @@ static int action_ok_download_generic(const char *path,
 
    s3[0] = '\0';
 
-   fill_pathname_join_special(s,
-         network_buildbot_assets_url,
-         "frontend", sizeof(s));
-
    switch (enum_idx)
    {
       case MENU_ENUM_LABEL_CB_DOWNLOAD_URL:
-         suppress_msg = true;
-         fill_pathname_join_special(s, label,
-               path, sizeof(s));
+         /* A Content Downloader category: '<assets>/cores/<path>'.
+          * The base is built here rather than stored in every
+          * entry's label when the list is built. */
+         suppress_msg  = true;
+         frontend_base = false;
+         fill_pathname_join_special(s, network_buildbot_assets_url,
+               "cores", sizeof(s));
+         fill_pathname_join_special(s, s, path, sizeof(s));
          path = s;
          cb   = cb_generic_dir_download;
          break;
       case MENU_ENUM_LABEL_CB_CORE_CONTENT_DOWNLOAD:
          {
             const char *end = strchr(menu_label, ';');
+            frontend_base   = false;
             if (end)
                strlcpy(s, menu_label,
                MIN((size_t)(end - menu_label + 1), sizeof(s)));
@@ -6411,6 +6416,7 @@ static int action_ok_download_generic(const char *path,
          }
          break;
       case MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD:
+         frontend_base = false;
          fill_pathname_join_special(s,
                network_buildbot_assets_url,
                "system", sizeof(s));
@@ -6418,6 +6424,7 @@ static int action_ok_download_generic(const char *path,
       case MENU_ENUM_LABEL_CB_LAKKA_DOWNLOAD:
 #ifdef HAVE_LAKKA
          /* TODO unhardcode this path*/
+         frontend_base = false;
          fill_pathname_join_special(s, FILE_PATH_LAKKA_URL,
                LAKKA_PROJECT, sizeof(s));
 #endif
@@ -6450,9 +6457,14 @@ static int action_ok_download_generic(const char *path,
          path = FILE_PATH_SHADERS_CG_ZIP;
          break;
       default:
+         frontend_base = false;
          strlcpy(s, network_buildbot_url, sizeof(s));
          break;
    }
+
+   if (frontend_base)
+      fill_pathname_join_special(s, network_buildbot_assets_url,
+            "frontend", sizeof(s));
 
    fill_pathname_join_special(s2, s, path, sizeof(s2));
 
@@ -6469,12 +6481,8 @@ static int action_ok_download_generic(const char *path,
     * path with the same category path. Otherwise, just grab
     * the path. */
    if (content_subdir && *content_subdir)
-   {
-      char rel_path[PATH_MAX_LENGTH];
-      fill_pathname_join_special(rel_path, content_subdir, path,
-            sizeof(rel_path));
-      strlcpy(transf->path, rel_path, sizeof(transf->path));
-   }
+      fill_pathname_join_special(transf->path, content_subdir, path,
+            sizeof(transf->path));
    else
       strlcpy(transf->path, path, sizeof(transf->path));
 

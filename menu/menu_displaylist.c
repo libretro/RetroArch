@@ -17429,23 +17429,16 @@ static bool menu_displaylist_ctl_internal(
 
                menu_entries_clear(info->list);
 #ifdef HAVE_NETWORKING
-               {
-                  char new_label[NAME_MAX_LENGTH];
-                  const char *
-                     network_buildbot_assets_url = settings->paths.network_buildbot_assets_url;
-
-                  fill_pathname_join_special(new_label,
-                        network_buildbot_assets_url,
-                        "cores", sizeof(new_label));
-
-                  if ((count = (unsigned)print_buf_lines(info->list, new_label, menu->core_buf,
-                              menu->core_len, FILE_TYPE_DOWNLOAD_URL, true)) == 0)
-                     menu_entries_append(info->list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
-                           MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
-                           MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
-                           FILE_TYPE_NONE, 0, 0, NULL);
-               }
+               /* The entries carry no label: the download action builds
+                * '<assets>/cores/<entry>' itself, so no per-entry copy
+                * of the base URL is made (an empty label is lent). */
+               if ((count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
+                           menu->core_len, FILE_TYPE_DOWNLOAD_URL, true)) == 0)
+                  menu_entries_append(info->list,
+                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                        FILE_TYPE_NONE, 0, 0, NULL);
 
                if (!refresh || menu_st->selection_ptr >= count)
                   info->flags |= MD_FLAG_NEED_CLEAR;
