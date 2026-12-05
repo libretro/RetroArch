@@ -1305,6 +1305,8 @@ typedef struct settings
       bool playlist_thumbnail_other_regions;
 
       bool confirm_quit;
+      bool confirm_quit_dialog;
+      bool quit_menu_top_only;
       bool confirm_close;
       bool confirm_reset;
       bool vibrate_on_keypress;
