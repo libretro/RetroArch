@@ -1747,6 +1747,8 @@ SCREENS_IMAGE_CASES = [
 # checker runs through screen_b.
 CYAN = (0, 255, 255)
 IMAGE_SCREEN_A = (CYAN, YELLOW, BLACK, GREEN)
+# Across the edge of its top quadrants, beside the top screen
+IMAGE_SCREEN_A_EDGE = (1430, 1450, 440, CYAN, YELLOW)
 IMAGE_SCREEN_B = (BLACK, BLACK, GREEN, BLACK)
 SCREEN_TOP_MARKER = (12, 192)
 SCREEN_BOTTOM_MARKER = (812, 192)
@@ -1775,6 +1777,10 @@ SCREEN_B_SCALED_BUILT_RE = re.compile(
     r'shader preset built: screen_b_scaled\.')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
+# Built, then VMU's SHARP on for SCR_GAP_SETTLED frames
+SCREEN_HISTORY_SHARP_RE = re.compile(
+    r'shader preset built: screen_history_unspec\.[\s\S]*'
+    r'VMU SHARP on[\s\S]*VMU SHARP settled')
 # Built, then VMU's SHARP turned on and off again
 SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
                                  r'VMU SHARP on[\s\S]*VMU SHARP off')
@@ -1969,12 +1975,12 @@ SCREEN_IMAGE_SHADER_CASES = [
      {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3},
       'until': SCREEN_A_BUILT_RE}),
     # The same, VMU's SHARP turned over every 45 frames under Bilinear
-    # Filtering: d3d11 sets the filter at the draw, so its chain and the
-    # one load are kept
+    # Filtering: d3d11 and gl set the filter at the draw, so the chain
+    # and the one load are kept
     ('screens-shader-image-own-flip', 'image',
      [(680, 480, GREEN)]
      + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
-     {'preset': True, 'drivers': ('d3d11',), 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': ('d3d11', 'gl'), 'settings': SCREEN_SMOOTH,
       'opts': {'video_views_test_image_sharp': 'flip'},
       'files': {CORE_FILE: SCREEN_A_FILE % 3},
       'until': SCREEN_A_FLIPPED_RE, 'loads': 1}),
@@ -1992,6 +1998,17 @@ SCREEN_IMAGE_SHADER_CASES = [
      {'preset': True,
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
       'until': SCREEN_HISTORY_BUILT_RE}),
+    # The same through gl's screen_history_unspec, whose pass sets no
+    # filter, under Bilinear Filtering until VMU's SHARP comes on: the
+    # kept picture is sampled nearest from then on
+    ('screens-shader-image-own-history-sharp', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True, 'drivers': ('gl',), 'settings': SCREEN_SMOOTH,
+      'opts': {'video_views_test_image_sharp': 'late'},
+      'files': {CORE_FILE:
+                'video_screen3_shader = "{screen_history_unspec}"\n'},
+      'until': SCREEN_HISTORY_SHARP_RE, 'hard': [IMAGE_SCREEN_A_EDGE]}),
     # A core that turns itself turns Top, never VMU's picture through its
     # own screen_a
     ('screens-shader-image-own-turned', 'image_turned',
@@ -4515,7 +4532,8 @@ def screen_own_paths(driver):
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
-    {screen_history}, which keeps history, {screen_aspect}, which shows
+    {screen_history}, which keeps history, {screen_history_unspec}, gl's
+    screen_history with no filter set, {screen_aspect}, which shows
     OriginalAspect, {screen_alias}, whose passes
     share an alias, {hdr10_pass}, a slang file that writes HDR10, and
     the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
@@ -4531,6 +4549,8 @@ def screen_own_paths(driver):
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
             'screen_history': os.path.join(HERE, 'screen_history' + ext),
+            'screen_history_unspec': os.path.join(
+                HERE, 'screen_history_unspec.glslp'),
             'screen_aspect': os.path.join(HERE, 'screen_aspect' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
@@ -4632,12 +4652,14 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
     """An image case: the window's points, IMAGES in every status, each
     picture the core sent taken, through a lend unless it copies, and
     its blends, number of pictures, preset, until line, screen window
-    and left_out where it has them."""
+    and left_out where it has them, and its 'hard' runs as run_errors()
+    has them."""
     name, mode, points, extra = case
     extra = dict(extra)
     until = extra.get('until')
     preset = extra.pop('preset', False)
     blends = extra.pop('blends', ())
+    hard = extra.pop('hard', ())
     handins = extra.pop('handins', None)
     window = extra.pop('window', None)
     window_wait = extra.pop('window_wait', False)
@@ -4704,6 +4726,10 @@ def run_screens_image_case(retroarch, root, driver, case, hw='off'):
                        for c in (ca, cb)):
                     errors.append('(%d,%d) got %s, want a blend of %s and '
                                   '%s' % (x, y, got, ca, cb))
+    if hard and shots:
+        w, h, bpp, rows = read_png(os.path.join(d, 'shots', shots[0]))
+        if (w, h) == (W, H):
+            errors += run_errors(rows, bpp, hard, False)
     if window:
         errors += screen_window_errors(d, window)
     if left_out is not None:
