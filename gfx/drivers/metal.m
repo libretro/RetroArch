@@ -6383,8 +6383,8 @@ static bool metal_views_retire(metal_views_t *vs, metal_views_texture_t *t);
 static void metal_own_unref(metal_views_t *vs, metal_view_chain_t *c);
 static metal_view_chain_t *metal_own_clone(metal_views_t *vs,
       metal_view_chain_t *tpl);
-static void metal_own_held(metal_views_t *vs,
-      video_views_own_tally_t *tally);
+static metal_view_chain_t *metal_own_make(metal_views_t *vs,
+      const struct video_shader *preset, bool *drawable);
 #endif
 
 /* The views compositor, with these calls bound in. The stock chain's
@@ -6412,7 +6412,8 @@ static void metal_own_held(metal_views_t *vs,
 #define VV_OWN_RETIRE(p, c, s, g)       (metal_own_unref(p, c), true)
 #define VV_OWN_FREE(p, c)               metal_own_unref(p, c)
 #define VV_OWN_CLONE(p, t)              metal_own_clone(p, t)
-#define VV_OWN_HELD(p, t)               metal_own_held(p, t)
+#define VV_OWN_HELD(p, t)               metal_vv_own_named_hold((p)->own_named, t)
+#define VV_OWN_MAKE(p, preset, ok)      metal_own_make(p, preset, ok)
 #endif
 #include "../video_views_draw.h"
 
@@ -6937,11 +6938,6 @@ static void metal_views_render(metal_views_t *vs,
    else
       [ctx resetScissorRect];
 }
-
-#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-static void metal_views_own_build(metal_views_t *vs,
-      const video_views_map_t *map, bool views);
-#endif
 
 @interface MetalDriver()
 - (metal_views_t *)views;
@@ -7579,7 +7575,8 @@ static void metal_views_own_build(metal_views_t *vs,
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
          unsigned views_placed = metal_vv_own_placed(
                &video_info->views_layout, false);
-         metal_views_own_build(&_views, &video_info->views,
+         metal_vv_own_build(&_views, &_views.own, &video_info->views,
+               _views.own_named,
                video_info->views.num_views && metal_views_allowed(&_views));
          metal_vv_own_take(&_views, &_views.own, &_views.chains,
                &video_info->views, views_placed, 0);
@@ -8120,51 +8117,14 @@ static bool metal_own_writes_hdr(const metal_view_chain_t *c)
       || format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
 }
 
-/* The generations metal_views_own_build may build from held */
-static void metal_own_held(metal_views_t *vs,
-      video_views_own_tally_t *tally)
+/* Slot's template of lent @preset for own_build (video_views_draw.h):
+ * views draw it unless its last pass writes HDR */
+static metal_view_chain_t *metal_own_make(metal_views_t *vs,
+      const struct video_shader *preset, bool *drawable)
 {
-   unsigned s;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-      if (vs->own_named[s])
-         metal_vv_own_hold(tally, s, vs->own_named[s]);
-}
-
-/* Before the frame's take, as a slot's load does elsewhere: each slot
- * @map names a file of, of a generation neither failed nor released, is
- * held through the frame's settle, so the table frees no preset a frame
- * may build from; and with @views drawn, the first of them without a
- * template that a view wants, or that was never built, is built from its
- * lent preset in this frame, as the main preset is (a known hitch). */
-static void metal_views_own_build(metal_views_t *vs,
-      const video_views_map_t *map, bool views)
-{
-   unsigned s;
-   bool built                                 = false;
-   struct video_screen_shaders_report *report = map->own_report;
-   memset(vs->own_named, 0, sizeof(vs->own_named));
-   if (!report)
-      return;
-   vs->own.report = report;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-   {
-      metal_view_chain_t *tpl;
-      int gen = map->own_gen[s];
-      if (     !map->own_preset[s] || gen <= 0
-            || retro_atomic_load_acquire_int(&report->released[s]) >= gen
-            || retro_atomic_load_acquire_int(&report->failed[s])   >= gen)
-         continue;
-      vs->own_named[s] = gen;
-      if (     built || !views
-            || (vs->own.tpl[s] && vs->own.tpl_gen[s] == gen)
-            || (   retro_atomic_load_acquire_int(&report->built[s]) >= gen
-                && retro_atomic_load_acquire_int(&report->wanted[s]) <= 0))
-         continue;
-      built = true;
-      tpl   = [vs->frameView makeTemplate:map->own_preset[s]];
-      metal_vv_own_finalize(vs, &vs->own, tpl, s, gen,
-            tpl && !metal_own_writes_hdr(tpl));
-   }
+   metal_view_chain_t *tpl = [vs->frameView makeTemplate:preset];
+   *drawable               = tpl && !metal_own_writes_hdr(tpl);
+   return tpl;
 }
 #endif
 

@@ -94,6 +94,21 @@
  *                                   files it may still build from), held
  *                                   in @tally with own_hold. Undefined:
  *                                   none
+ *   VV_OWN_MAKE(drv, preset, drawable)
+ *                                   with VV_OWN_CLONE, where a slot's
+ *                                   template is built in the frame from
+ *                                   its lent @preset: the template, NULL
+ *                                   if it can't be made, *@drawable
+ *                                   whether views can draw it; the
+ *                                   own_build call below
+ *   VV_OWN_REFUSED(drv)             with VV_OWN_MAKE: true while the
+ *                                   driver runs no screen's file, whose
+ *                                   slots own_build then refuses.
+ *                                   Undefined: never
+ *   VV_WINDOWS                      defined, with VV_OWN_RETIRE, where
+ *                                   screen windows draw views: the
+ *                                   views_placed and windows_wanted calls
+ *                                   below
  *   VV_IMAGE_CREATE(drv, screen, xr)
  *                                   image screen @screen's chain from
  *                                   the main preset, the headset's with
@@ -474,6 +489,46 @@ static unsigned VV_FN(own_placed)(const video_views_layout_t *layout,
    }
    return placed;
 }
+
+#ifdef VV_WINDOWS
+/* The views of @map whose screens have a place: in @layout, blank too,
+ * or in a screen window, @window_screens[w] window w's screens from 1;
+ * NULL without windows */
+static unsigned VV_FN(views_placed)(const video_views_map_t *map,
+      const video_views_layout_t *layout, const unsigned *window_screens)
+{
+   unsigned i, w;
+   unsigned screens = 0;
+   unsigned placed  = VV_FN(own_placed)(layout, false);
+   if (!window_screens)
+      return placed;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      screens |= window_screens[w];
+   for (i = 0; i < map->num_views; i++)
+      if (screens & (1u << map->views[i].screen))
+         placed |= 1u << i;
+   return placed;
+}
+
+/* The views the screen windows' last picks wanted own chains for,
+ * @wanted[w] window w's, of the screens each still holds,
+ * @window_screens as views_placed has it: a window that kept its image
+ * picked none */
+static unsigned VV_FN(windows_wanted)(const video_views_map_t *map,
+      const unsigned *window_screens, const unsigned *wanted)
+{
+   unsigned w, i;
+   unsigned found = 0;
+   if (!window_screens)
+      return 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      for (i = 0; i < map->num_views; i++)
+         if (     (wanted[w] & (1u << i))
+               && (window_screens[w] & (1u << map->views[i].screen)))
+            found |= 1u << i;
+   return found;
+}
+#endif
 
 /* The first of @own's pending chains for @slot, @gen and @nearest, of
  * the kind @image and @xr, not in @skip; pending_count when none */
@@ -1049,6 +1104,67 @@ static bool VV_FN(own_finalize)(VV_DRV *drv, video_views_own_t *own,
    return false;
 }
 
+#ifdef VV_OWN_MAKE
+/* The generations own_build named in @named, held in @tally: for the
+ * driver's VV_OWN_HELD */
+static void VV_FN(own_named_hold)(const int *named,
+      video_views_own_tally_t *tally)
+{
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if (named[s])
+         VV_FN(own_hold)(tally, s, named[s]);
+}
+
+/* Before the frame's take: each slot @map names a file of, of a
+ * generation not failed, refused or released, is named in @named (one
+ * a slot), for VV_OWN_HELD to hold through the frame's settle, so the
+ * table frees no preset a frame may build from; refused while
+ * VV_OWN_REFUSED says so; and with @views drawn, the first of them
+ * without a template that a view wants, or that was never built, is
+ * built from its lent preset in this frame, as the main preset is (a
+ * known hitch). True when one was built. */
+static bool VV_FN(own_build)(VV_DRV *drv, video_views_own_t *own,
+      const video_views_map_t *map, int *named, bool views)
+{
+   unsigned s;
+   bool built                                 = false;
+   struct video_screen_shaders_report *report = map->own_report;
+   memset(named, 0, RETRO_VIDEO_SCREENS_MAX * sizeof(*named));
+   if (!report)
+      return false;
+   own->report = report;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+   {
+      VV_CHAIN *tpl;
+      bool drawable = false;
+      int gen       = map->own_gen[s];
+      if (     !map->own_preset[s] || gen <= 0
+            || retro_atomic_load_acquire_int(&report->released[s]) >= gen
+            || retro_atomic_load_acquire_int(&report->failed[s])   >= gen
+            || retro_atomic_load_acquire_int(&report->refused[s])  >= gen)
+         continue;
+#ifdef VV_OWN_REFUSED
+      if (VV_OWN_REFUSED(drv))
+      {
+         retro_atomic_store_release_int(&report->refused[s], gen);
+         continue;
+      }
+#endif
+      named[s] = gen;
+      if (     built || !views
+            || (own->tpl[s] && own->tpl_gen[s] == gen)
+            || (   retro_atomic_load_acquire_int(&report->built[s]) >= gen
+                && retro_atomic_load_acquire_int(&report->wanted[s]) <= 0))
+         continue;
+      built = true;
+      tpl   = VV_OWN_MAKE(drv, map->own_preset[s], &drawable);
+      VV_FN(own_finalize)(drv, own, tpl, s, gen, tpl && drawable);
+   }
+   return built;
+}
+#endif
+
 /* After the frame's picks: own_settle, then the slots' templates kept
  * and cloned as own_templates says, then own_release */
 static void VV_FN(own_settle_templates)(VV_DRV *drv,
@@ -1187,5 +1303,8 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_OWN_FREE
 #undef VV_OWN_CLONE
 #undef VV_OWN_HELD
+#undef VV_OWN_MAKE
+#undef VV_OWN_REFUSED
+#undef VV_WINDOWS
 #undef VV_IMAGE_CREATE
 #undef VV_XR
