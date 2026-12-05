@@ -303,9 +303,8 @@ static bool downscale_plan(unsigned w, unsigned h, unsigned cap,
    /* Stage 1: decimate as far as can be done without undershooting
     * the target, leaving the sinc stage a ratio below 2 - and so its
     * minimum 8-tap kernel.  Stopping earlier (at a ratio of 2 or
-    * more) widens the kernel to 16 taps or beyond and costs another
-    * LSB of DC per step, since the accumulate truncates once per
-    * tap. */
+    * more) widens the kernel to 16 taps or beyond, each doubling the
+    * filter's work on every pixel it sees. */
    for (k = 1; (w / (k * 2)) >= *dw; k *= 2) ;
 
    if (k > 1 && (w / k) && (h / k))
