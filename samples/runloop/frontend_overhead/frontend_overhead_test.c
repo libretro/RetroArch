@@ -5493,7 +5493,7 @@ static void lane_quit_combo(void)
    input_bits_t bits;
    retro_time_t t;
    unsigned had = failures;
-   unsigned saved_combo, i, reports, quits;
+   unsigned saved_combo, saved_window, i, reports, quits;
    bool     saved_confirm;
 
    /* --- the combination itself, with a clock of the lane's own */
@@ -5587,6 +5587,23 @@ static void lane_quit_combo(void)
    syn_buttons = 0;
    run_loop_frames(5);
 
+   /* Past the Confirmation Window, the next press is a first press. */
+   saved_window                   = settings->uints.confirm_window;
+   settings->uints.confirm_window = 250;
+   retro_sleep(300);
+   syn_buttons = (1u << 12) | (1u << 13);
+   quits       = 0;
+   for (i = 0; i < 10; i++)
+   {
+      if (runloop_iterate() == -1)
+         quits++;
+      task_queue_check();
+   }
+   CHECK(quits == 0, "quit combo: L2+R2 pressed again after a 250 ms Confirmation Window quit");
+   syn_buttons = 0;
+   run_loop_frames(5);
+   settings->uints.confirm_window = saved_window;
+
    settings->uints.input_quit_gamepad_combo = saved_combo;
    settings->bools.confirm_quit             = saved_confirm;
    *input_autoconf_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_L2) = saved_l2;
@@ -5596,7 +5613,8 @@ static void lane_quit_combo(void)
    input_st->primary_joypad = joypad_real;
    if (failures == had)
       printf("[pass] quit combo: with Confirm Quit on, L2+R2 held for a second"
-            " does not quit; a button-held combination reports once for a"
+            " does not quit, nor does a second press after the Confirmation"
+            " Window; a button-held combination reports once for a"
             " hold of ten seconds, once more when held again, and not at all"
             " short of its two seconds\n");
 #else
