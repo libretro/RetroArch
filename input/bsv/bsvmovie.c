@@ -336,7 +336,7 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
    }
    else if (vsn >= 2)
    {
-      uint8_t compression, encoding;
+      uint8_t scheme[2];
 #ifdef HAVE_STATESTREAM
       uint32_t commit_settings = swap_if_big32(header[REPLAY_HEADER_CHECKPOINT_CONFIG_INDEX]);
       uint32_t superblock_size = swap_if_big32(header[REPLAY_HEADER_SUPERBLOCK_SIZE_INDEX]);
@@ -373,10 +373,12 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
             return false;
       }
 #endif
-      if (     intfstream_read(handle->file, &(compression), sizeof(uint8_t)) != sizeof(uint8_t)
-            || intfstream_read(handle->file, &(encoding), sizeof(uint8_t)) != sizeof(uint8_t))
+      /* the compression and the encoding */
+      if (intfstream_read(handle->file, scheme, sizeof(scheme))
+            != (int64_t)sizeof(scheme))
          return false;
-      if (!bsv_movie_load_checkpoint(handle, compression, encoding, REPLAY_CPBEHAVIOR_DESERIALIZE))
+      if (!bsv_movie_load_checkpoint(handle, scheme[0], scheme[1],
+               REPLAY_CPBEHAVIOR_DESERIALIZE))
          return false;
    }
    /* A recording halted before its first frame is a header and a
@@ -635,32 +637,21 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       uint8_t encoding,replay_checkpoint_behavior checkpoint_behavior)
 {
    uint32_t compressed_encoded_size, encoded_size, size;
+   uint32_t sizes[3];
    uint8_t *compressed_data = NULL, *encoded_data = NULL;
+   const uint8_t *compressed_lent = NULL;
    bool ret = true;
-   if (intfstream_read(handle->file, &(size),
-               sizeof(uint32_t)) != sizeof(uint32_t))
+   /* The state size, the encoded size and the compressed size */
+   if (intfstream_read(handle->file, sizes, sizeof(sizes))
+         != (int64_t)sizeof(sizes))
    {
-      RARCH_ERR("[Replay] Replay truncated before uncompressed unencoded size\n");
+      RARCH_ERR("[Replay] Replay truncated before the checkpoint's sizes\n");
       ret = false;
       goto exit;
    }
-   if (intfstream_read(handle->file, &(encoded_size),
-               sizeof(uint32_t)) != sizeof(uint32_t))
-   {
-      RARCH_ERR("[Replay] Replay truncated before uncompressed encoded size\n");
-      ret = false;
-      goto exit;
-   }
-   if (intfstream_read(handle->file, &(compressed_encoded_size),
-               sizeof(uint32_t)) != sizeof(uint32_t))
-   {
-      RARCH_ERR("[Replay] Replay truncated before compressed encoded size\n");
-      ret = false;
-      goto exit;
-   }
-   size         = swap_if_big32(size);
-   encoded_size = swap_if_big32(encoded_size);
-   compressed_encoded_size = swap_if_big32(compressed_encoded_size);
+   size         = swap_if_big32(sizes[0]);
+   encoded_size = swap_if_big32(sizes[1]);
+   compressed_encoded_size = swap_if_big32(sizes[2]);
    /* The three sizes come from the file.  Uncompressed data is read
     * straight into its decode buffer, and a raw state is copied into
     * cur_save, which holds 'size' bytes, so both must match what the
@@ -700,24 +691,48 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       handle->cur_save_valid = false;
    }
 
-   if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
-         && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
-      compressed_data = handle->cur_save;
-   else
-      compressed_data = bsv_movie_scratch(handle, 1,
-            compressed_encoded_size ? compressed_encoded_size : 1);
-   if (!handle->cur_save || !compressed_data)
+   if (!handle->cur_save)
    {
       RARCH_ERR("[Replay] Out of memory for checkpoint\n");
       ret = false;
       goto exit;
    }
-   if (intfstream_read(handle->file, compressed_data,
-       compressed_encoded_size) != (int64_t)compressed_encoded_size)
+   if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
+         && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
+      compressed_data = handle->cur_save;
+   else if (compressed_encoded_size)
    {
-      RARCH_ERR("[Replay] Truncated checkpoint\n");
-      ret = false;
-      goto exit;
+      /* Data that is decompressed or decoded from is only read: where
+       * the stream holds all of it (a mapped file, a memory stream,
+       * a read-ahead window) it is lent in place, not copied first.
+       * Nothing below calls on the stream before it is decoded. */
+      const uint8_t *lent = NULL;
+      int64_t        got  = intfstream_view(handle->file,
+            compressed_encoded_size, &lent);
+      if (got == (int64_t)compressed_encoded_size && lent)
+         compressed_lent = lent;
+      else if (got > 0)
+         intfstream_seek(handle->file, -got, SEEK_CUR);
+   }
+   if (compressed_lent)
+      compressed_data = (uint8_t*)compressed_lent;
+   else
+   {
+      if (!compressed_data && !(compressed_data = bsv_movie_scratch(
+                  handle, 1,
+                  compressed_encoded_size ? compressed_encoded_size : 1)))
+      {
+         RARCH_ERR("[Replay] Out of memory for checkpoint\n");
+         ret = false;
+         goto exit;
+      }
+      if (intfstream_read(handle->file, compressed_data,
+          compressed_encoded_size) != (int64_t)compressed_encoded_size)
+      {
+         RARCH_ERR("[Replay] Truncated checkpoint\n");
+         ret = false;
+         goto exit;
+      }
    }
    switch (compression)
    {
@@ -1181,9 +1196,10 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
       }
       else if (next_frame_type == REPLAY_TOKEN_CHECKPOINT2_FRAME)
       {
-         uint8_t compression, encoding;
-         if (   intfstream_read(handle->file, &(compression), sizeof(uint8_t)) != sizeof(uint8_t)
-             || intfstream_read(handle->file, &(encoding), sizeof(uint8_t))    != sizeof(uint8_t))
+         /* the compression and the encoding */
+         uint8_t scheme[2];
+         if (intfstream_read(handle->file, scheme, sizeof(scheme))
+               != (int64_t)sizeof(scheme))
          {
             /* Unexpected EOF */
             RARCH_ERR("[Replay] Replay checkpoint truncated.\n");
@@ -1191,7 +1207,8 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
                bsv_movie_set_end();
             return false;
          }
-         if (!bsv_movie_load_checkpoint(handle, compression, encoding, checkpoint_behavior))
+         if (!bsv_movie_load_checkpoint(handle, scheme[0], scheme[1],
+                  checkpoint_behavior))
          {
             /* A statestream decode that failed has left the indexes
              * out of step with the file; every later checkpoint would
