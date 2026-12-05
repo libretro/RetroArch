@@ -8495,7 +8495,7 @@ static enum runloop_state_enum runloop_check_state(
 
    /* command_event_reinit() declines or defers these; each ends in a
     * reinit of its own */
-   if (     video_driver_hdr_main_update()
+   if (     video_driver_hdr_main_poll()
          && !runloop_is_content_switching()
          && !recording_gpu_reinit_pending())
    {

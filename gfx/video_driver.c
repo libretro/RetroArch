@@ -83,6 +83,36 @@ static retro_atomic_int_t video_window_hdr_seen;
  * video_driver_hdr_main_update() */
 static retro_atomic_int_t video_hdr_main_serves;
 
+/* App thread: what the HDR values were last resolved from, so a frame
+ * where none of it moved builds no display keys and compares no slot
+ * names */
+static struct
+{
+   /* The HDR settings as last looked at, however they were written */
+   video_hdr_values_t globals;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned modes[VIDEO_HDR_DISPLAYS_MAX];
+   float papers[VIDEO_HDR_DISPLAYS_MAX];
+   float menus[VIDEO_HDR_DISPLAYS_MAX];
+   char names[VIDEO_HDR_DISPLAYS_MAX]
+         [sizeof(((settings_t*)0)->arrays.video_hdr_display_name[0])];
+   char main_display[sizeof(((settings_t*)0)->arrays.video_hdr_main_display)];
+   video_windows_hdr_t windows; /* the listed displays' */
+#endif
+   unsigned gen;                /* bumped when they moved */
+   unsigned displays;           /* window display lists taken */
+   unsigned main_gen;           /* gen the main window's were for */
+   unsigned main_displays;      /* displays they were for */
+   unsigned windows_gen;        /* gen the windows' were for */
+   unsigned windows_displays;   /* displays they were for */
+   int found;
+   int serves;
+   int read;
+   bool held;
+   bool valid;
+   bool pending;                /* a reinit asked for and not yet made */
+} video_hdr_poll;
+
 /* Float <-> bits, for the overlay viewport's atomic fields. */
 static INLINE int video_float_bits(float f)
 {
@@ -1147,7 +1177,10 @@ static const video_window_display_t *video_driver_take_window_displays(
 {
    video_window_displays_t *box = &video_st->window_displays;
    if (video_window_slot_take(&box->published, &box->held))
+   {
+      video_hdr_poll.displays++;
       video_driver_retry_windows();
+   }
    *count = box->held ? box->count[box->held - 1] : 0;
    return *count ? box->slot[box->held - 1] : NULL;
 }
@@ -2627,6 +2660,9 @@ void video_driver_hdr_main_adopt(void)
          video_st->pix_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010
       || video_st->pix_fmt == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
    video_st->hdr_main_set  = true;
+   video_hdr_poll.valid    = false;
+   video_hdr_poll.pending  = false;
+   video_hdr_poll.gen++;
 }
 
 void video_driver_set_hdr_main_serves(unsigned serves)
@@ -2634,7 +2670,7 @@ void video_driver_set_hdr_main_serves(unsigned serves)
    retro_atomic_store_release_int(&video_hdr_main_serves, (int)serves);
 }
 
-bool video_driver_hdr_main_update(void)
+static bool video_driver_hdr_main_resolve(void)
 {
    video_driver_state_t *video_st     = &video_driver_st;
    const video_poke_interface_t *poke = video_st->poke;
@@ -2675,6 +2711,98 @@ bool video_driver_hdr_main_update(void)
    return wanted.mode
       && cap != VIDEO_HDR_DISPLAY_UNKNOWN
       && cap != video_st->hdr_main_cap;
+}
+
+/* Bumps video_hdr_poll.gen when an HDR setting moved since the last
+ * look: a compare of a few hundred bytes, no strings built */
+static void video_driver_hdr_settings_look(const settings_t *settings)
+{
+   video_hdr_values_t globals;
+   video_driver_hdr_resolve(settings, NULL, &globals);
+   if (     video_hdr_poll.globals.mode == globals.mode
+         && video_hdr_poll.globals.paper_white_nits
+            == globals.paper_white_nits
+         && video_hdr_poll.globals.menu_nits == globals.menu_nits
+#ifdef HAVE_VIDEO_WINDOWS
+         && !memcmp(video_hdr_poll.modes,
+            settings->uints.video_hdr_display_mode,
+            sizeof(video_hdr_poll.modes))
+         && !memcmp(video_hdr_poll.papers,
+            settings->floats.video_hdr_display_paper_white_nits,
+            sizeof(video_hdr_poll.papers))
+         && !memcmp(video_hdr_poll.menus,
+            settings->floats.video_hdr_display_menu_nits,
+            sizeof(video_hdr_poll.menus))
+         && !memcmp(video_hdr_poll.names,
+            settings->arrays.video_hdr_display_name,
+            sizeof(video_hdr_poll.names))
+         && !memcmp(video_hdr_poll.main_display,
+            settings->arrays.video_hdr_main_display,
+            sizeof(video_hdr_poll.main_display))
+#endif
+         )
+      return;
+   video_hdr_poll.globals = globals;
+#ifdef HAVE_VIDEO_WINDOWS
+   memcpy(video_hdr_poll.modes, settings->uints.video_hdr_display_mode,
+         sizeof(video_hdr_poll.modes));
+   memcpy(video_hdr_poll.papers,
+         settings->floats.video_hdr_display_paper_white_nits,
+         sizeof(video_hdr_poll.papers));
+   memcpy(video_hdr_poll.menus,
+         settings->floats.video_hdr_display_menu_nits,
+         sizeof(video_hdr_poll.menus));
+   memcpy(video_hdr_poll.names, settings->arrays.video_hdr_display_name,
+         sizeof(video_hdr_poll.names));
+   memcpy(video_hdr_poll.main_display,
+         settings->arrays.video_hdr_main_display,
+         sizeof(video_hdr_poll.main_display));
+#endif
+   video_hdr_poll.gen++;
+}
+
+bool video_driver_hdr_main_update(void)
+{
+   /* Asked again each frame by the poll until a reinit is made */
+   video_hdr_poll.pending = video_driver_hdr_main_resolve();
+   return video_hdr_poll.pending;
+}
+
+bool video_driver_hdr_main_poll(void)
+{
+   const video_driver_state_t *video_st = &video_driver_st;
+   const settings_t *settings           = config_get_ptr();
+   int found, serves, read;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned count;
+#endif
+   if (!video_st->data || !video_st->hdr_main_set)
+      return false;
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Counts a new list in */
+   video_driver_take_window_displays(&video_driver_st, &count);
+#endif
+   video_driver_hdr_settings_look(settings);
+   found  = retro_atomic_load_acquire_int(&video_hdr_display_found);
+   serves = retro_atomic_load_acquire_int(&video_hdr_main_serves);
+   read   = retro_atomic_load_acquire_int(&video_st->hdr_main_read);
+   if (     video_hdr_poll.valid
+         && !video_hdr_poll.pending
+         && video_hdr_poll.main_gen      == video_hdr_poll.gen
+         && video_hdr_poll.main_displays == video_hdr_poll.displays
+         && video_hdr_poll.found         == found
+         && video_hdr_poll.serves        == serves
+         && video_hdr_poll.read          == read
+         && video_hdr_poll.held          == video_st->hdr_main_held)
+      return false;
+   video_hdr_poll.main_gen      = video_hdr_poll.gen;
+   video_hdr_poll.main_displays = video_hdr_poll.displays;
+   video_hdr_poll.found         = found;
+   video_hdr_poll.serves        = serves;
+   video_hdr_poll.read          = read;
+   video_hdr_poll.held          = video_st->hdr_main_held;
+   video_hdr_poll.valid         = true;
+   return video_driver_hdr_main_update();
 }
 
 void video_driver_set_window_hdr_seen(bool seen)
@@ -5865,15 +5993,22 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
             placed->edit[i] = video_st->windows_edit[i];
             changed         = true;
          }
+      /* Resolved again only for a new list or an HDR setting moved */
+      video_driver_hdr_settings_look(settings);
+      if (     video_hdr_poll.windows_gen      != video_hdr_poll.gen
+            || video_hdr_poll.windows_displays != video_hdr_poll.displays)
       {
-         video_windows_hdr_t hdr;
-         memset(&hdr, 0, sizeof(hdr));
-         video_driver_windows_hdr(settings, list, count, &hdr);
-         if (memcmp(&hdr, &placed->hdr, sizeof(hdr)))
-         {
-            placed->hdr = hdr;
-            changed     = true;
-         }
+         memset(&video_hdr_poll.windows, 0, sizeof(video_hdr_poll.windows));
+         video_driver_windows_hdr(settings, list, count,
+               &video_hdr_poll.windows);
+         video_hdr_poll.windows_gen      = video_hdr_poll.gen;
+         video_hdr_poll.windows_displays = video_hdr_poll.displays;
+      }
+      if (memcmp(&video_hdr_poll.windows, &placed->hdr,
+               sizeof(placed->hdr)))
+      {
+         placed->hdr = video_hdr_poll.windows;
+         changed     = true;
       }
       /* Published when it differs from the last published */
       if (     changed

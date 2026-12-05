@@ -3362,6 +3362,12 @@ void video_driver_hdr_main_adopt(void);
  * and DRIVER_VIDEO_AND_INPUT_MASK */
 bool video_driver_hdr_main_update(void);
 
+/* App thread, each frame: video_driver_hdr_main_update() when anything
+ * it goes by moved since it last ran (a new display list, an HDR
+ * setting, the driver's findings), or while a reinit it asked for is
+ * still to be made; false at once otherwise */
+bool video_driver_hdr_main_poll(void);
+
 /* Any thread, the driver at each main swapchain it makes: the modes
  * asked (bit n for mode n) that would make it again; 0, as at each
  * driver init, for none known */
