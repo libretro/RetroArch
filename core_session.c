@@ -593,6 +593,20 @@ static void core_session_not_linked(unsigned k)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
+#ifdef CORE_SESSION_BUS
+/* Play goes on unlinked: nothing unloads, rewind keeps its buffer */
+static void core_session_link_released(unsigned k)
+{
+   char msg[384];
+   core_session_keep_name();
+   snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SESSION_LINK_RELEASED),
+         k + 1, core_session_core_name);
+   RARCH_WARN("[Session] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+#endif
+
 /* Told once for each console newly left out of the mix */
 static void core_session_sound_check(void)
 {
@@ -776,6 +790,7 @@ bool core_session_poll(void)
    unsigned k;
 #ifdef CORE_SESSION_BUS
    unsigned left;
+   int released;
 #endif
 
    if (core_session_hw_render)
@@ -794,11 +809,15 @@ bool core_session_poll(void)
             core_session_link_began();
 #ifdef CORE_SESSION_BUS
          /* a session with no bus makes no call */
-         if (     (runloop_st->consoles_wrapped & RUNLOOP_CONSOLES_LINK)
-               && (left = core_session_bus_cable()))
-            for (k = 0; k < core_session_count; k++)
-               if (left & (1u << k))
-                  core_session_not_linked(k);
+         if (runloop_st->consoles_wrapped & RUNLOOP_CONSOLES_LINK)
+         {
+            if ((left = core_session_bus_cable()))
+               for (k = 0; k < core_session_count; k++)
+                  if (left & (1u << k))
+                     core_session_not_linked(k);
+            if ((released = core_session_bus_released_news()) >= 0)
+               core_session_link_released((unsigned)released);
+         }
 #endif
          core_session_sound_check();
          return true;

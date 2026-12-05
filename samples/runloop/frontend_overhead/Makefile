@@ -67,7 +67,7 @@ check: all
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc; \
 	done
-	@for link in normal one three marks pairs split unattached late both probe; do \
+	@for link in normal one three marks pairs split unattached late both probe release; do \
 	   HARNESS_SESSION=link HARNESS_LINK=$$link \
 	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1:detect_stack_use_after_return=0 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

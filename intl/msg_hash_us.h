@@ -34752,6 +34752,10 @@ MSG_HASH(
    "The consoles are linked: save states and rewind are off."
    )
 MSG_HASH(
+   MSG_SESSION_LINK_RELEASED,
+   "Console %u (%s) stopped the link. Play goes on unlinked; load a state to link again."
+   )
+MSG_HASH(
    MSG_SCANNING_OF_FILE_FINISHED,
    "Scanning of file finished."
    )
