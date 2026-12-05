@@ -6244,6 +6244,7 @@ int rvorbis_packet_frames(rvorbis *f, const void *packet, size_t len)
  */
 
 #define RVS_MAX_PACKET  (1u << 20)  /* far above any real setup header */
+#define RVS_ID_LEN      30
 
 enum
 {
@@ -6279,6 +6280,7 @@ struct rvorbis_stream
    uint8_t       *pkt;
    size_t         pkt_len;
    size_t         pkt_cap;
+   int            discard;   /* the packet under way is not wanted      */
 
    uint32_t       serial;
    uint32_t       cur_serial;
@@ -6306,10 +6308,8 @@ struct rvorbis_stream
    int            state;
 
    int            hdr_count;
-   uint8_t       *id;
-   size_t         id_len;
-   uint8_t       *setup;
-   size_t         setup_len;
+   uint8_t        id[RVS_ID_LEN];
+   int            have_id;
    int            opened;
 
    int            channels;
@@ -6364,8 +6364,6 @@ void rvorbis_stream_free(rvorbis_stream_t *s)
    if (s->dec)
       rvorbis_close(s->dec);
    free(s->pkt);
-   free(s->id);
-   free(s->setup);
    free(s);
 }
 
@@ -6479,6 +6477,7 @@ void rvorbis_stream_reset(rvorbis_stream_t *s)
    s->seg_left = 0;
    s->pkt_ends = 0;
    s->pkt_len  = 0;
+   s->discard  = 0;
    s->in       = NULL;
    s->in_size  = 0;
    s->in_pos   = 0;
@@ -6514,6 +6513,7 @@ static void rvs_link_end(rvorbis_stream_t *s)
     * cleared here: the accounting is banked when the next link opens. */
    s->link_end  = 1;
    s->pkt_len   = 0;
+   s->discard   = 0;
    s->page_done = 0;
    s->hdr_have  = 0;
    s->state     = RVS_HDR;
@@ -6539,12 +6539,7 @@ static void rvs_link_begin(rvorbis_stream_t *s, uint32_t serial)
       rvorbis_close(s->dec);
    s->dec       = NULL;
    s->opened    = 0;
-   free(s->id);
-   s->id        = NULL;
-   s->id_len    = 0;
-   free(s->setup);
-   s->setup     = NULL;
-   s->setup_len = 0;
+   s->have_id   = 0;
 
    s->serial      = serial;
    s->have_serial = 0;   /* adopted again when the id header arrives */
@@ -6556,11 +6551,23 @@ static void rvs_link_begin(rvorbis_stream_t *s, uint32_t serial)
    s->link_end    = 0;
 }
 
-/* One assembled packet.  Returns 0 on a hard failure. */
-static int rvs_packet(rvorbis_stream_t *s)
+/* Whether the packet starting with @first is one the stream decodes or
+ * opens from.  The rest - a tail joined mid-packet, the comment header
+ * (cover art can run to megabytes), header packets re-presented by a
+ * rewind - is passed over rather than gathered. */
+static int rvs_wanted(const rvorbis_stream_t *s, uint8_t first)
 {
-   const uint8_t *p   = s->pkt;
-   size_t         n   = s->pkt_len;
+   if (s->drop_pkt)
+      return 0;
+   if (!s->opened)
+      return s->have_id ? first == 0x05 : first == 0x01;
+   return !(first & 1);
+}
+
+/* One packet, read where it lies: the input window when the whole of it
+ * is there, else what was gathered.  Returns 0 on a hard failure. */
+static int rvs_packet(rvorbis_stream_t *s, const uint8_t *p, size_t n)
+{
    int            got;
 
    if (s->drop_pkt)
@@ -6572,27 +6579,22 @@ static int rvs_packet(rvorbis_stream_t *s)
 
    if (!s->opened)
    {
-      if (!s->id && rvs_is_id(p, n))
+      if (!s->have_id && rvs_is_id(p, n))
       {
-         if (!(s->id = (uint8_t *)malloc(n)))
-            return 0;
-         memcpy(s->id, p, n);
-         s->id_len      = n;
+         memcpy(s->id, p, RVS_ID_LEN);
+         s->have_id     = 1;
          s->serial      = s->cur_serial;
          s->have_serial = 1;
          return 1;
       }
-      if (!s->id)
+      if (!s->have_id)
          return 1;              /* not our bitstream's first packet   */
       if (rvs_is_setup(p, n))
       {
          int err = 0;
-         if (!(s->setup = (uint8_t *)malloc(n)))
-            return 0;
-         memcpy(s->setup, p, n);
-         s->setup_len = n;
-         s->dec       = rvorbis_open_packets(s->id, (int)s->id_len,
-               s->setup, (int)s->setup_len, &err, NULL);
+         /* The setup is parsed by the open; nothing keeps it after. */
+         s->dec       = rvorbis_open_packets(s->id, RVS_ID_LEN,
+               p, (int)n, &err, NULL);
          if (!s->dec)
          {
             s->error = RVORBIS_STREAM_ERROR;
@@ -6815,10 +6817,13 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                   }
                   /* A continued flag with nothing carried over means we
                    * joined mid-packet: its leading fragment is a tail. */
-                  if ((s->hdr[5] & 0x01) && !s->pkt_len)
+                  if ((s->hdr[5] & 0x01) && !s->pkt_len && !s->discard)
                      s->drop_pkt = 1;
                   else if (!(s->hdr[5] & 0x01))
+                  {
                      s->pkt_len = 0;
+                     s->discard = 0;
+                  }
                }
             }
             s->seg_idx  = 0;
@@ -6836,6 +6841,32 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                   unsigned lace;
                   if (s->seg_idx >= s->nsegs)
                      break;
+                  /* A packet that begins and ends on this page and is
+                   * all in the window is decoded where it lies. */
+                  if (!s->pkt_len && !s->discard && !s->skip_page)
+                  {
+                     unsigned k = s->seg_idx;
+                     size_t   n = 0;
+                     do
+                     {
+                        lace = s->hdr[27 + k++];
+                        n   += lace;
+                     } while (lace == 255 && k < s->nsegs);
+                     if (lace < 255 && n <= s->in_size - s->in_pos)
+                     {
+                        const uint8_t *p = s->in + s->in_pos;
+                        s->in_pos  += n;
+                        s->seg_idx  = k;
+                        if (!rvs_packet(s, p, n))
+                        {
+                           ret = RVORBIS_STREAM_ERROR;
+                           goto out;
+                        }
+                        if (s->state == RVS_DONE || s->pending > 0)
+                           break;
+                        continue;
+                     }
+                  }
                   lace        = s->hdr[27 + s->seg_idx++];
                   s->seg_left = lace;
                   s->pkt_ends = (lace < 255);
@@ -6849,7 +6880,10 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                      ret = RVORBIS_STREAM_NEED_IN;
                      goto out;
                   }
-                  if (s->skip_page)
+                  if (!s->pkt_len && !s->discard && !s->skip_page
+                        && !rvs_wanted(s, s->in[s->in_pos]))
+                     s->discard = 1;
+                  if (s->skip_page || s->discard)
                      s->in_pos += take;
                   else
                   {
@@ -6873,9 +6907,14 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
                if (s->pkt_ends)
                {
                   s->pkt_ends = 0;
-                  if (!s->skip_page)
+                  if (s->discard)
                   {
-                     if (!rvs_packet(s))
+                     s->discard  = 0;
+                     s->drop_pkt = 0;
+                  }
+                  else if (!s->skip_page)
+                  {
+                     if (!rvs_packet(s, s->pkt, s->pkt_len))
                      {
                         ret = RVORBIS_STREAM_ERROR;
                         goto out;

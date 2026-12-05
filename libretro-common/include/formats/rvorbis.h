@@ -181,9 +181,9 @@ extern void rvorbis_packet_reset(rvorbis *f);
  *    }
  *
  * Input is consumed, not borrowed: @read says how much was taken and
- * the rest must be presented again, so a window may slide freely.  The
- * decoder holds at most one packet across calls, which is what bounds
- * it.
+ * the rest must be presented again, so a window may slide freely.  A
+ * packet whole in the window is decoded where it lies; only one cut by
+ * the window's end is gathered, and held across calls.
  *
  * Seeking is the caller's: Ogg locates a sample by bisecting on page
  * granule positions, and only the caller can read at an arbitrary

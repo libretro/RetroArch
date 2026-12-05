@@ -3,7 +3,10 @@
  * stream still decodes in full.  A sparse codebook with no entry in use
  * and a lookup table frees the table's scratch (LeakSanitizer).  A
  * mapping keeps all 16 submaps apart, and a residue's classbook past
- * the codebooks is refused. */
+ * the codebooks is refused.  The Ogg stream decodes a packet that is
+ * whole in its window where it lies and gathers only one that is not,
+ * with the same output however the input is cut, and passes over a
+ * comment header larger than any packet it would gather. */
 
 #include <stdio.h>
 
@@ -218,6 +221,173 @@ static void test_classbook_bound(void)
       rvorbis_close(v);
 }
 
+/* The fixture's pages: the id header alone, then comment and setup,
+ * then the audio. */
+static size_t fixture_page(size_t off)
+{
+   size_t n = 27 + ogg_fixture[off + 26];
+   int    k;
+   for (k = 0; k < ogg_fixture[off + 26]; k++)
+      n += ogg_fixture[off + 27 + k];
+   return n;
+}
+
+struct oggw { unsigned char *p; size_t len; };
+
+static void ogg_put_page(struct oggw *o, const unsigned char *lace,
+      int nsegs, const unsigned char *body, size_t body_len, int flags)
+{
+   unsigned char *h = o->p + o->len;
+   memset(h, 0, 27);
+   memcpy(h, "OggS", 4);
+   memcpy(h + 14, ogg_fixture + 14, 4);   /* the fixture's serial   */
+   h[5]  = (unsigned char)flags;
+   h[26] = (unsigned char)nsegs;
+   memcpy(h + 27, lace, (size_t)nsegs);
+   memcpy(h + 27 + nsegs, body, body_len);
+   o->len += 27 + (size_t)nsegs + body_len;
+}
+
+/* Header packets laced across as many pages as they take, granule 0 */
+static void ogg_put_packets(struct oggw *o, const unsigned char **pkt,
+      const size_t *len, int count)
+{
+   static unsigned char body[255 * 255];
+   unsigned char lace[255];
+   int    nsegs = 0, cont = 0, i;
+   size_t bl    = 0;
+   for (i = 0; i < count; i++)
+   {
+      size_t pos = 0;
+      size_t seg;
+      do
+      {
+         seg = len[i] - pos < 255 ? len[i] - pos : 255;
+         lace[nsegs++] = (unsigned char)seg;
+         memcpy(body + bl, pkt[i] + pos, seg);
+         bl  += seg;
+         pos += seg;
+         if (nsegs == 255)
+         {
+            ogg_put_page(o, lace, nsegs, body, bl, cont);
+            cont  = (seg == 255);
+            nsegs = 0;
+            bl    = 0;
+         }
+      } while (seg == 255);
+   }
+   if (nsegs)
+      ogg_put_page(o, lace, nsegs, body, bl, cont);
+}
+
+/* Decodes @len bytes presented @window at a time.  Returns the frames,
+ * or -1 on an error. */
+static int stream_decode(rvorbis_stream_t *s, const unsigned char *buf,
+      size_t len, size_t window, int16_t *out, size_t cap)
+{
+   size_t off = 0, frames = 0;
+   for (;;)
+   {
+      size_t rd = 0, wr = 0;
+      size_t n  = len - off < window ? len - off : window;
+      int    r;
+      rvorbis_stream_set_out_s16(s, out + frames, cap - frames);
+      rvorbis_stream_set_in(s, buf + off, n);
+      r       = rvorbis_stream_process(s, &rd, &wr);
+      off    += rd;
+      frames += wr;
+      if (r == RVORBIS_STREAM_ERROR)
+         return -1;
+      if (r == RVORBIS_STREAM_EOS || frames >= cap)
+         break;
+      if (r == RVORBIS_STREAM_NEED_IN && off >= len)
+         break;
+   }
+   return (int)frames;
+}
+
+static void test_stream_windows(const unsigned char *buf, size_t len,
+      int in_place)
+{
+   static const size_t windows[] = { 1, 7, 300, 4096 };
+   int16_t ref[OGG_FIXTURE_FRAMES + 64];
+   int16_t out[OGG_FIXTURE_FRAMES + 64];
+   rvorbis_stream_t *s = rvorbis_stream_new();
+   int    n;
+   size_t w;
+   CHECK(s != NULL);
+   if (!s)
+      return;
+   n = stream_decode(s, buf, len, len, ref, OGG_FIXTURE_FRAMES + 64);
+   CHECK(n == OGG_FIXTURE_FRAMES);
+   /* every packet was whole in the one window: none was gathered */
+   if (in_place)
+      CHECK(s->pkt_cap == 0);
+   rvorbis_stream_free(s);
+   for (w = 0; w < sizeof(windows) / sizeof(windows[0]); w++)
+   {
+      if (!(s = rvorbis_stream_new()))
+         continue;
+      memset(out, 0, sizeof(out));
+      n = stream_decode(s, buf, len, windows[w], out,
+            OGG_FIXTURE_FRAMES + 64);
+      if (n != OGG_FIXTURE_FRAMES
+            || memcmp(out, ref, OGG_FIXTURE_FRAMES * sizeof(int16_t)))
+      {
+         fprintf(stderr, "FAIL window %u: %d frames\n",
+               (unsigned)windows[w], n);
+         failures++;
+      }
+      rvorbis_stream_free(s);
+   }
+}
+
+static void test_stream(void)
+{
+   size_t p0 = fixture_page(0);
+   size_t p1 = fixture_page(p0);
+   const unsigned char *body;
+   const unsigned char *pkt[2];
+   size_t len[2];
+   size_t big = 2u << 20;   /* past the largest packet ever gathered */
+   unsigned char *comment, *buf;
+   struct oggw o;
+   int k, nsegs;
+
+   test_stream_windows(ogg_fixture, OGG_FIXTURE_SIZE, 1);
+
+   /* the second page holds the comment, then the setup */
+   nsegs  = ogg_fixture[p0 + 26];
+   body   = ogg_fixture + p0 + 27 + nsegs;
+   len[0] = 0;
+   for (k = 0; ogg_fixture[p0 + 27 + k] == 255; k++)
+      len[0] += 255;
+   len[0] += ogg_fixture[p0 + 27 + k];
+   len[1]  = p1 - 27 - (size_t)nsegs - len[0];
+
+   comment = (unsigned char *)malloc(big);
+   buf     = (unsigned char *)malloc(big + big / 255 + 65536);
+   CHECK(comment && buf);
+   if (comment && buf)
+   {
+      memcpy(comment, body, len[0]);
+      memset(comment + len[0], 'A', big - len[0]);
+      pkt[0] = comment;
+      pkt[1] = body + len[0];
+      len[0] = big;
+      o.p    = buf;
+      memcpy(buf, ogg_fixture, p0);
+      o.len  = p0;
+      ogg_put_packets(&o, pkt, len, 2);
+      memcpy(buf + o.len, ogg_fixture + p0 + p1,
+            OGG_FIXTURE_SIZE - p0 - p1);
+      o.len += OGG_FIXTURE_SIZE - p0 - p1;
+      test_stream_windows(buf, o.len, 0);
+   }
+   free(comment);
+   free(buf);
+}
+
 int main(void)
 {
    test_bounds();
@@ -225,6 +395,7 @@ int main(void)
    test_sparse_unused_lookup();
    test_sixteen_submaps();
    test_classbook_bound();
+   test_stream();
    printf("rvorbis_codebook: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;
