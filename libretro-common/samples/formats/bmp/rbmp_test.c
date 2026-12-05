@@ -33,6 +33,7 @@
 #include <string.h>
 #include <stdint.h>
 
+#include <boolean.h>
 #include <formats/rbmp.h>
 #include <formats/image.h>
 
@@ -289,6 +290,52 @@ static void test_bi_rgb_v5_header(void)
          file, sizeof(file));
 }
 
+static void test_short_rows_not_left_unwritten(void)
+{
+   /* 32bpp BI_RGB with the pixel offset pointing back inside the
+    * header: the reader is already past it, so every row is short.
+    * The BGRA copy path used to skip such a row without writing it,
+    * handing back whatever the heap held - here the previous decode's
+    * pixels.  Short rows read as zeros, forced opaque. */
+   uint8_t file[14 + 40 + 2 * 4 * 4];
+   unsigned off = make_bmp_hsz(file, 40, 32, 0);
+   int pass;
+   memset(file + off, 0x77, sizeof(file) - off);
+   put32le(file + 18, 4);
+   put32le(file + 22, 2);
+   for (pass = 0; pass < 2; ++pass)
+   {
+      rbmp_t *rbmp  = rbmp_alloc();
+      uint32_t *out = NULL;
+      unsigned w = 0, h = 0, i;
+      int rc;
+      if (pass == 1)
+         put32le(file + 10, 20);
+      rbmp_set_buf_ptr(rbmp, file);
+      do
+      {
+         rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+               &w, &h, false);
+      } while (rc == IMAGE_PROCESS_NEXT);
+      if (pass == 1)
+      {
+         bool ok = (rc == IMAGE_PROCESS_END && out && w == 4 && h == 2);
+         for (i = 0; ok && i < 8; ++i)
+            ok = out[i] == 0xFF000000u;
+         if (!ok)
+         {
+            printf("[ERROR] BMP short rows: rc=%d px0=%08X\n", rc,
+                  out ? (unsigned)out[0] : 0u);
+            failures++;
+         }
+         else
+            printf("[SUCCESS] BMP short rows written, not left stale\n");
+      }
+      free(out);
+      rbmp_free(rbmp);
+   }
+}
+
 int main(void)
 {
    test_img_y_int_min();
@@ -297,6 +344,7 @@ int main(void)
    test_bitfields_40byte_header();
    test_bitfields_v3_header();
    test_bi_rgb_v5_header();
+   test_short_rows_not_left_unwritten();
 
    if (failures)
    {
