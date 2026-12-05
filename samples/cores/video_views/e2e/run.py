@@ -1747,6 +1747,7 @@ SCREENS_IMAGE_CASES = [
 # checker runs through screen_b.
 CYAN = (0, 255, 255)
 IMAGE_SCREEN_A = (CYAN, YELLOW, BLACK, GREEN)
+IMAGE_SCREEN_A_MIRRORED = (YELLOW, CYAN, GREEN, BLACK)
 # Across the edge of its top quadrants, beside the top screen
 IMAGE_SCREEN_A_EDGE = (1430, 1450, 440, CYAN, YELLOW)
 IMAGE_SCREEN_B = (BLACK, BLACK, GREEN, BLACK)
@@ -1777,6 +1778,10 @@ SCREEN_B_SCALED_BUILT_RE = re.compile(
     r'shader preset built: screen_b_scaled\.')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
+# Built, and image_null's switch in each of run-ahead's two instances
+SCREEN_HISTORY_SWITCHED_RE = re.compile(
+    r'\A(?=[\s\S]*shader preset built: screen_history\.)'
+    r'(?=[\s\S]*' + SCREENS_SWITCHED_TWICE_RE.pattern + ')')
 # Built, then VMU's SHARP on for SCR_GAP_SETTLED frames
 SCREEN_HISTORY_SHARP_RE = re.compile(
     r'shader preset built: screen_history_unspec\.[\s\S]*'
@@ -2009,6 +2014,17 @@ SCREEN_IMAGE_SHADER_CASES = [
       'files': {CORE_FILE:
                 'video_screen3_shader = "{screen_history_unspec}"\n'},
       'until': SCREEN_HISTORY_SHARP_RE, 'hard': [IMAGE_SCREEN_A_EDGE]}),
+    # The same history under run-ahead's second instance, shown from a
+    # picture store, and so a texture, of its own: image_null's mirrored
+    # picture a frame back inverted
+    ('screens-shader-image-own-history-runahead', 'image_null',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A_MIRRORED),
+     {'preset': True, 'drivers': ('gl', 'glcore', 'vulkan'),
+      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                   'run_ahead_secondary_instance': 'true'},
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
+      'until': SCREEN_HISTORY_SWITCHED_RE}),
     # A core that turns itself turns Top, never VMU's picture through its
     # own screen_a
     ('screens-shader-image-own-turned', 'image_turned',

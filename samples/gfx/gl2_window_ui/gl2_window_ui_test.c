@@ -518,12 +518,20 @@ static void test_views_image(void)
          "its Filter turned Sharp reaches the kept copy, still no copy");
    CHECK(gl.shader_data == &main_data && gl.tex_min_filter == GL_LINEAR,
          "the main preset's places are its own again");
+   /* Run-ahead's other instance: a texture of its own, the same count */
+   vi.views.image_tex[3] = 901;
+   gl11_draws            = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(gl11_draws == 1,
+         "another instance's picture at the same count is copied");
 
    /* Read where it lies: its filter set once, again after the stock
     * draw sets its own */
-   vi.views.nearest = 0;
-   gl11_draws       = 0;
-   gl11_tex_params  = 0;
+   vi.views.nearest      = 0;
+   vi.views.image_tex[3] = 900;
+   gl11_draws            = 0;
+   gl11_tex_params       = 0;
    gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
          MAIN_DIMS, &picks, false);
    CHECK(!gl11_draws && gl11_tex_params == 4
@@ -541,6 +549,12 @@ static void test_views_image(void)
          MAIN_DIMS, &picks, false);
    CHECK(gl11_tex_params == 4 && gl11_texture_params[900][0] == GL_LINEAR,
          "it is set again after the stock draw's");
+   vi.views.image_tex[3] = 901;
+   gl11_tex_params       = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(gl11_tex_params == 4 && gl11_texture_params[901][0] == GL_LINEAR,
+         "and on another instance's picture at the same count");
    stub_glsl_own_data = NULL;
    free(own);
 }
