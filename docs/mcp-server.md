@@ -407,7 +407,10 @@ so `OPTION show` with no argument is the list: it covers what is on or off
 frontend is doing (the frame count, the state and replay slots, whether
 content is loading), what runs (the `system`, the `core`'s path as
 `LOAD_CONTENT` takes it, and the `content`), and the configured
-directories. Some only report,
+directories, under the names the configuration file gives them:
+`screenshot_directory`, where `SCREENSHOT` and `DUMP_CORE_MEMORY`
+write, `playlist_directory`, `libretro_directory` for the cores and
+`cheat_database_path` among them. Some only report,
 and `OPTION set` says so for them.
 
 Options take effect at once and report the resulting state. Speed changes
