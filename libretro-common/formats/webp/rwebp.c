@@ -568,6 +568,7 @@ typedef struct vlds
 {
    vbr *br;
    uint32_t *pix;
+   uint8_t  *pix8;      /* vlds_begin's bytes8: green only, a byte each */
    uint32_t *huff_img;
    vh_group *groups;
    uint32_t *tables;    /* the arena every group's tables are in */
@@ -588,12 +589,18 @@ static void vlds_abort(vlds *s)
    free(s->tables);
    free(s->groups);
    free(s->pix);
+   free(s->pix8);
    memset(s, 0, sizeof(*s));
 }
 
 /* Parse the stream prologue (colour cache, entropy image, Huffman
- * groups) and allocate the pixel buffer. Returns 0 on success. */
-static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta)
+ * groups) and allocate the pixel buffer. Returns 0 on success.
+ * bytes8: a caller that only wants green (ALPH alpha) and can take it
+ * as a byte a pixel - the stream's pixels then go into a bytes8-byte
+ * buffer (pix8) as their green alone, unless a colour cache needs the
+ * whole ARGB to hash, when it is the words as ever. */
+static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta,
+      size_t bytes8)
 {
    uint32_t *pix = NULL;
    uint32_t *huff_img = NULL;
@@ -655,8 +662,16 @@ static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta)
                (uint16_t*)(cl + 4096), &arena) < 0) goto bfail;
    vh_arena_bind(groups, num_groups, &arena);
 
-   pix = (uint32_t*)malloc((size_t)w * h * sizeof(uint32_t));
-   if (!pix) goto bfail;
+   if (bytes8 && !cc)
+   {
+      if (!(s->pix8 = (uint8_t*)malloc(bytes8)))
+         goto bfail;
+   }
+   else
+   {
+      pix = (uint32_t*)malloc((size_t)w * h * sizeof(uint32_t));
+      if (!pix) goto bfail;
+   }
 
    s->br = br;
    s->pix = pix;
@@ -746,6 +761,60 @@ static int vlds_pixels(vlds *s, int npix)
    return (pi < w * h) ? 1 : 0;
 }
 
+/* vlds_pixels for a pix8 stream: the same symbols read, green kept.
+ * No colour cache here (vlds_begin keeps those on words), so red, blue
+ * and alpha are read past and nothing needs them; an LZ77 copy copies
+ * the green bytes, and one from before the image gives the opaque
+ * black's green, 0. */
+static int vlds_pixels8(vlds *s, int npix)
+{
+   vbr *br = s->br;
+   uint8_t *pix = s->pix8;
+   uint32_t *huff_img = s->huff_img;
+   const int hbits = s->hbits, hxs = s->hxs;
+   const int num_groups = s->num_groups;
+   const int w = s->w, n = s->w * s->h;
+   int pi = s->pi;
+   int stop = pi + npix;
+
+   while (pi < n && pi < stop)
+   {
+      vh_group *g;
+      int sym;
+      if (huff_img)
+      {
+         int x = pi % w, y = pi / w;
+         int mi = huff_img[hxs * (y >> hbits) + (x >> hbits)];
+         if (mi < 0 || mi >= num_groups) mi = 0;
+         g = &s->groups[mi];
+      }
+      else
+         g = &s->groups[0];
+
+      sym = vh_read(&g->t[0], br);
+      if (sym < 256)
+      {
+         vh_read(&g->t[1], br);
+         vh_read(&g->t[2], br);
+         vh_read(&g->t[3], br);
+         pix[pi++] = (uint8_t)sym;
+      }
+      else if (sym < 256 + 24)
+      {
+         int length = vl_prefix(sym - 256, br);
+         int dc     = vh_read(&g->t[4], br);
+         int dist   = vl_plane_to_dist(w, vl_prefix(dc, br));
+         int k;
+         for (k = 0; k < length && pi < n; k++, pi++)
+            pix[pi] = (pi - dist >= 0) ? pix[pi - dist] : 0;
+      }
+      else
+         pix[pi++] = 0;   /* a cache symbol with no cache: opaque black */
+   }
+   s->pi = pi;
+   return (pi < n) ? 1 : 0;
+}
+
 /* Detach the pixel buffer (ownership to caller) and free the rest. */
 static uint32_t *vlds_finish(vlds *s)
 {
@@ -758,7 +827,7 @@ static uint32_t *vlds_finish(vlds *s)
 static uint32_t *vl_decode_stream(vbr *br, int w, int h, int allow_meta)
 {
    vlds s;
-   if (vlds_begin(&s, br, w, h, allow_meta) != 0)
+   if (vlds_begin(&s, br, w, h, allow_meta, 0) != 0)
       return NULL;
    while (vlds_pixels(&s, w * h) > 0)
       ;
@@ -822,8 +891,14 @@ static void vlbd_abort(vlbd *s)
    memset(s, 0, sizeof(*s));
 }
 
-/* Parse the transform table and the pixel-stream prologue. */
-static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height)
+/* Parse the transform table and the pixel-stream prologue.  green8:
+ * the caller wants green alone (ALPH alpha); when no transform but the
+ * colour-indexing and subtract-green ones is used - neither of which
+ * lets red, blue or alpha reach green - the pixels go to st.pix8 as a
+ * byte each, in a buffer of width*height bytes, room for the indices
+ * to be expanded into in place (vlbd_green8). */
+static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
+      int green8)
 {
    int nxf = 0, cw, ch;
    xf_t *xf;
@@ -883,8 +958,24 @@ static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height)
    s->xi = nxf - 1;
    s->xrow = 0;
 
-   if (vlds_begin(&s->st, br2, cw, ch, 1) != 0)
-      goto xfail;
+   {
+      size_t bytes8 = 0;
+      if (green8)
+      {
+         int i, ncidx = 0;
+         for (i = 0; i < nxf; i++)
+         {
+            if (xf[i].type == XF_CIDX)
+               ncidx++;
+            else if (xf[i].type != XF_SUBG)
+               break;
+         }
+         if (i == nxf && ncidx <= 1)
+            bytes8 = (size_t)width * height;
+      }
+      if (vlds_begin(&s->st, br2, cw, ch, 1, bytes8) != 0)
+         goto xfail;
+   }
    return 0;
 
 xfail:
@@ -1125,11 +1216,62 @@ static uint32_t *vlbd_finish(vlbd *s)
    return pix;
 }
 
+/* A pix8 stream's green as the image's: palette indices (packed
+ * 1, 2 or 4 bits to a byte when the palette is small) become their
+ * colour's green.  Expanded in place from the last pixel back: pixel p
+ * reads its byte at q <= p, and the only write over a byte still to be
+ * read is pixel 0's own, made after the pixels that share its byte.
+ * Returns the width*height plane, detached; NULL if not a pix8 one. */
+static uint8_t *vlbd_green8(vlbd *s)
+{
+   uint8_t *g = s->st.pix8;
+   int i;
+   if (!g)
+      return NULL;
+   for (i = 0; i < s->nxf; i++)
+   {
+      const xf_t *x = &s->xf[i];
+      uint8_t lut[256];
+      int     nc, bits, k;
+      size_t  p;
+      if (x->type != XF_CIDX)
+         continue;
+      nc   = x->dw;
+      bits = x->bits;
+      for (k = 0; k < 256; k++)
+         lut[k] = (uint8_t)((x->data[k < nc ? k : 0] >> 8) & 0xFF);
+      if (!bits)
+      {
+         for (p = (size_t)s->width * s->height; p-- > 0; )
+            g[p] = lut[g[p]];
+      }
+      else
+      {
+         const int      per  = 8 >> bits;   /* bits an index takes */
+         const unsigned mask = (1u << per) - 1;
+         const int      cw   = s->cw;
+         uint32_t x0, y0;
+         for (y0 = s->height; y0-- > 0; )
+         {
+            const uint8_t *in  = g + (size_t)y0 * cw;
+            uint8_t       *out = g + (size_t)y0 * s->width;
+            for (x0 = s->width; x0-- > 0; )
+            {
+               unsigned b = in[x0 >> bits];
+               out[x0] = lut[(b >> ((x0 & ((1u << bits) - 1)) * per)) & mask];
+            }
+         }
+      }
+   }
+   s->st.pix8 = NULL;
+   return g;
+}
+
 static uint32_t *vl_decode_body(vbr *brp, uint32_t width, uint32_t height,
       int swap_rb)
 {
    vlbd s;
-   if (vlbd_begin(&s, brp, width, height) != 0)
+   if (vlbd_begin(&s, brp, width, height, 0) != 0)
       return NULL;
    s.swap_rb = swap_rb;
    while (vlds_pixels(&s.st, s.cw * s.ch) > 0)
@@ -1270,11 +1412,30 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
    else
    {
       vbr       br;
+      vlbd      lb;
       uint32_t *src32;
       uint8_t  *b, *shrunk;
       size_t    i, n = (size_t)w * h;
       vbr_init(&br, data + 1, len - 1);
-      if (!(src32 = vl_decode_body(&br, w, h, 0)))
+      if (vlbd_begin(&lb, &br, w, h, 1) != 0)
+         return 0;
+      /* Paletted or plain green with no colour cache - what encoders
+       * make of alpha - decodes a byte a pixel from the start */
+      if (lb.st.pix8)
+      {
+         while (vlds_pixels8(&lb.st, (int)n) > 0)
+            ;
+         a->plane = vlbd_green8(&lb);
+         vlbd_abort(&lb);
+         a->w = w;
+         a->h = h;
+         return 1;
+      }
+      while (vlds_pixels(&lb.st, lb.cw * lb.ch) > 0)
+         ;
+      while (vlbd_xform_rows(&lb, 64) > 0)
+         ;
+      if (!(src32 = vlbd_finish(&lb)))
          return 0;
       /* Byte i lands at or below word i's first byte: in place is safe */
       b = (uint8_t*)src32;
@@ -2420,7 +2581,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             lh  = vbr_read(br, 14) + 1;
             vbr_read(br, 1);                    /* alpha_is_used */
             if (sig == 0x2F && vbr_read(br, 3) == 0
-                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh) == 0)
+                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0) == 0)
             {
                rwebp->phase   = RWEBP_PHASE_L_PIXELS;
                rwebp->cursor  = 0;
