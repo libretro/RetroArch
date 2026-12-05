@@ -9174,16 +9174,17 @@ static void test_screen_shader_refused(void)
    video_screen_shaders_main_changed(store);
    CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
    CHECK(map.own == 0x1 && map.own_gen[slot] == gen);
-   /* Refused at the new generation: posted again */
+   /* Refused at the new generation: not posted again */
    retro_atomic_store_release_int(&store->report.refused[slot], gen);
-   CHECK(screens_shaders_frame(values, 1, glsl, true, &map) == 0x1);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
    /* A build that failed stays failed when the main preset changes */
    video_screen_shaders_main_changed(store);
    CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
    CHECK(map.own == 0x1);
    gen = map.own_gen[slot];
    retro_atomic_store_release_int(&store->report.failed[slot], gen);
-   CHECK(screens_shaders_frame(values, 1, glsl, true, &map) == 0x1);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
    CHECK(map.unshaded == 0x1 && !map.own);
    video_screen_shaders_main_changed(store);
    CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
@@ -9191,6 +9192,71 @@ static void test_screen_shader_refused(void)
    CHECK(store->slot[slot].gen == gen);
    CHECK(video_screen_shaders_state(store, 0)
          == VIDEO_SCREEN_SHADER_STATE_FAILED);
+   screens_shaders_done();
+}
+
+/* One notification a screen's pick of a file: a driver restart or a
+ * change of the main preset posts nothing again for a file that does
+ * not run here, is refused or failed to build; picked again, it posts.
+ * Video Shaders off, it posts all the same, and not again once on. */
+static void test_screen_shader_posted_once(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned glsl           = 1u << RARCH_SHADER_GLSL;
+   video_screen_values_t values[3];
+   video_views_map_t map;
+   unsigned i, slot;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   for (i = 0; i < 3; i++)
+      values[i].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   strlcpy(store->path[1], "a.glslp", sizeof(store->path[1]));
+   strlcpy(store->path[2], "a.slangp", sizeof(store->path[2]));
+   CHECK(screens_shaders_frame(values, 3, glsl, true, &map) == 0x5);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 1);
+   CHECK(map.own == 0x2 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot >= VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      screens_shaders_done();
+      return;
+   }
+   retro_atomic_store_release_int(&store->report.refused[slot],
+         map.own_gen[slot]);
+   CHECK(screens_shaders_frame(values, 3, glsl, true, &map) == 0x2);
+   video_screen_shaders_main_changed(store);
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   CHECK(map.own == 0x2);
+   retro_atomic_store_release_int(&store->report.refused[slot],
+         map.own_gen[slot]);
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   CHECK(map.unshaded == 0x7 && !map.own);
+   /* Two restarts: refused, then failed again */
+   for (i = 0; i < 2; i++)
+   {
+      video_screen_shaders_driver_gone(store);
+      CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+      CHECK(map.own == 0x2);
+      retro_atomic_store_release_int(i ? &store->report.failed[slot]
+            : &store->report.refused[slot], map.own_gen[slot]);
+      CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+      CHECK(map.unshaded == 0x7 && !map.own);
+   }
+   /* The first screen picks None and the file again, the third keeping
+    * it */
+   values[0].shader = VIDEO_SCREEN_SHADER_NONE;
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   CHECK(screens_shaders_frame(values, 3, glsl, true, &map) == 0x1);
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   screens_shaders_done();
+
+   screens_test_core();
+   strlcpy(store->path[0], "missing.slangp", sizeof(store->path[0]));
+   CHECK(screens_shaders_frame(values, 1, glsl, false, &map) == 0x1);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1);
    screens_shaders_done();
 }
 
@@ -18741,6 +18807,7 @@ int main(int argc, char **argv)
       test_screen_shader_retired_gen();
       test_screen_shader_old_chain_kept();
       test_screen_shader_refused();
+      test_screen_shader_posted_once();
       test_screen_shader_pick_churn();
       test_screen_shader_unload();
       test_config_inset_globals();
