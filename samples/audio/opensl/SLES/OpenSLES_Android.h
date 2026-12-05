@@ -38,6 +38,7 @@ void   opensl_mock_reset(void);
 void   opensl_mock_set_float_supported(int on);
 void   opensl_mock_set_queue_limit(unsigned max_buffers);   /* 0: no limit */
 void   opensl_mock_freeze(int on);            /* the device stops consuming */
+void   opensl_mock_trickle(unsigned blocks);   /* a frozen device plays this many more */
 unsigned opensl_mock_num_buffers(void);       /* numBuffers the player was created with */
 unsigned opensl_mock_buffer_bytes(void);      /* the size of the blocks enqueued */
 unsigned opensl_mock_rate_milli(void);
