@@ -209,6 +209,8 @@ void gl_glsl_in_place_begin(void *shader_data, bool flipped,
 }
 void gl_glsl_in_place_end(void *shader_data)
 { (void)shader_data; stub_in_place_ends++; }
+void *gl_glsl_init_lent(const struct video_shader *lent)
+{ (void)lent; return NULL; }
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
 
 struct gl_planar_sample;

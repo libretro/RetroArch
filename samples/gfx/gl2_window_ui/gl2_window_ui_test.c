@@ -243,8 +243,9 @@ static void test_views_written(void)
    memset(main_chains, 0, sizeof(main_chains));
    memset(win_chains, 0, sizeof(win_chains));
    memset(rects, 0, sizeof(rects));
-   main_chains[0] = &chain;
-   win_chains[1]  = &chain;
+   /* The main preset's chain is the driver */
+   main_chains[0] = &gl;
+   win_chains[1]  = &gl;
 
    CHECK(gl2_views_write_wanted(&gl, &chain, &vi, false),
          "a screen in its own window keeps the views written straight in");
@@ -318,7 +319,7 @@ static void test_views_in_place(void)
    layout.num_placements = 2;
    memset(chains, 0, sizeof(chains));
    memset(rects, 0, sizeof(rects));
-   chains[0] = chains[1] = &chain;
+   chains[0] = chains[1] = &gl;
    stub_in_place_ok     = true;
    stub_in_place_begins = stub_in_place_ends = 0;
 
@@ -432,7 +433,7 @@ static void test_views_blank_order(void)
    layout.areas[0].dims  = MAIN_DIMS;
    memset(chains, 0, sizeof(chains));
    memset(rects, 0, sizeof(rects));
-   chains[0] = chains[1] = &chain;
+   chains[0] = chains[1] = &gl;
    __rglgen_glUseProgram = order_use_program;
    __rglgen_glBlendColor = fake_blend_color;
    drawn_len             = 0;
