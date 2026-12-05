@@ -1605,6 +1605,16 @@ int generic_action_ok_displaylist_push(
             dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_FILE;
          }
          break;
+      case ACTION_OK_DL_SAVE_SEARCH_DIR_LIST:
+         filebrowser_set_type(FILEBROWSER_SAVE_SEARCH_DIR);
+         fill_pathname_basedir(tmp, path_get(RARCH_PATH_CONTENT),
+               sizeof(tmp));
+         info.type          = FILE_TYPE_DIRECTORY;
+         info.directory_ptr = idx;
+         info_path          = *tmp ? tmp : dir_menu_content;
+         info_label         = label;
+         dl_type            = DISPLAYLIST_FILE_BROWSER_SELECT_DIR;
+         break;
       case ACTION_OK_DL_DISK_IMAGE_APPEND_LIST:
          {
             const char *a = path_get(RARCH_PATH_CONTENT);
@@ -5082,6 +5092,29 @@ static int action_ok_path_manual_scan_directory(const char *path,
    return 0;
 }
 
+/* Search Another Folder...: the folder shown, then back to the list */
+static int action_ok_path_save_search_directory(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+#if TARGET_OS_IPHONE
+   char dir_path[DIR_MAX_LENGTH];
+#endif
+   const char *menu_path = NULL;
+
+   menu_entries_get_last_stack(&menu_path, NULL, NULL, NULL, NULL);
+#if TARGET_OS_IPHONE
+   if (menu_path)
+   {
+      fill_pathname_expand_special(dir_path, menu_path, sizeof(dir_path));
+      menu_path = dir_path;
+   }
+#endif
+   if (menu_path && *menu_path)
+      runloop_save_find_extra(menu_path);
+   menu_entries_flush_stack(MENU_ENUM_LABEL_DEFERRED_SAVE_BACKUPS_LIST_STR, 0);
+   return 0;
+}
+
 static int action_ok_core_deferred_set(const char *new_core_path,
       const char *content_label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -7616,6 +7649,7 @@ STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_cdrom_info_list, ACTION_OK_DL_CDROM_INFO
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_core_restore_backup_list, ACTION_OK_DL_CORE_RESTORE_BACKUP_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_core_delete_backup_list, ACTION_OK_DL_CORE_DELETE_BACKUP_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_save_backups_list, ACTION_OK_DL_SAVE_BACKUPS_LIST)
+STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_save_search_dir_list, ACTION_OK_DL_SAVE_SEARCH_DIR_LIST)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_shader_preset_manager, ACTION_OK_DL_SHADER_PRESET_MANAGER_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_shader_parameters, ACTION_OK_DL_SHADER_PARAMETERS)
@@ -10908,6 +10942,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_OVERRIDE_UNLOAD,                     action_ok_override_unload},
          {MENU_ENUM_LABEL_PLAYLISTS_TAB,                       action_ok_content_collection_list},
          {MENU_ENUM_LABEL_DISK_IMAGE_APPEND,                   action_ok_disk_image_append_list},
+         {MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,                 action_ok_save_search_dir_list},
          {MENU_ENUM_LABEL_SUBSYSTEM_ADD,                       action_ok_subsystem_add_list},
          {MENU_ENUM_LABEL_SESSION_ADD_ROM,                     action_ok_session_add_rom_list},
          {MENU_ENUM_LABEL_SESSION_CLEAR,                       action_ok_session_clear},
@@ -11347,6 +11382,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_MANUAL_SCAN_DIRECTORY:
             BIND_ACTION_OK(cbs, action_ok_path_manual_scan_directory);
             break;
+         case FILE_TYPE_SAVE_SEARCH_DIRECTORY:
+            BIND_ACTION_OK(cbs, action_ok_path_save_search_directory);
+            break;
          case FILE_TYPE_MANUAL_SCAN_DAT:
             BIND_ACTION_OK(cbs, action_ok_set_manual_content_scan_dat_file);
             break;
@@ -11365,6 +11403,8 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             if (cbs->enum_idx != MSG_UNKNOWN
                   || string_is_equal(menu_label,
                      MENU_ENUM_LABEL_DISK_IMAGE_APPEND_STR)
+                  || string_is_equal(menu_label,
+                     MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR)
                   || string_is_equal(menu_label,
                      MENU_ENUM_LABEL_SUBSYSTEM_ADD_STR)
                   || string_is_equal(menu_label,

@@ -1654,6 +1654,12 @@ void runloop_save_load_hold(uint8_t bit);
  */
 void runloop_save_load_release(uint8_t bit);
 
+/* Tries @dir as an extra root (rows 1-2's layouts, the same names and
+ * matching) for the files missing at this load, even if written since;
+ * results are appended to Found Elsewhere, offer-only. Main thread.
+ * False when nothing is missing or the push failed. */
+bool runloop_save_find_extra(const char *dir);
+
 RETRO_END_DECLS
 
 #endif

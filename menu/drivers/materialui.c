@@ -19074,6 +19074,7 @@ static void materialui_list_insert(void *userdata,
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR)
                   )
             {
                node->layout.icon_texture_index = MUI_TEXTURE_FOLDER;

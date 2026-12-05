@@ -35,8 +35,10 @@ enum save_found_flags
    SAVE_FOUND_LISTED   = (1 << 2), /* rows 7-8 and other discs' names: offered only */
    SAVE_FOUND_FALLBACK = (1 << 3), /* row 9: made under a temporary save folder */
    SAVE_FOUND_COPIED   = (1 << 4), /* the auto-copy's source */
-   SAVE_FOUND_STAND_IN = (1 << 5)  /* elsewhere under a temporary save folder:
+   SAVE_FOUND_STAND_IN = (1 << 5), /* elsewhere under a temporary save folder:
                                     * offered only; its file is not copied */
+   SAVE_FOUND_SEARCHED = (1 << 6)  /* in a folder the user picked:
+                                    * offered only */
 };
 
 /* The places looked in, by row:
@@ -76,6 +78,8 @@ struct save_found_list
 
 /* NULL when nothing was found */
 const struct save_found_list *save_find_found(void);
+/* Session files discovery found missing at this load */
+size_t save_find_missing(void);
 /* Drops the lists and cancels a discovery or listing under way */
 void save_find_clear(void);
 
@@ -233,6 +237,9 @@ struct save_find_input
    /* event_save_find_files(): the paths alone, no image read */
    bool paths_only;
    bool offer_only;     /* the session does not write SRAM */
+   /* A folder the user picked: for the files missing at this load,
+    * rows appended and offered only; no hold, copy, notice or CRC */
+   bool extra;
    /* The folders that stood in for the configured save folder, as
     * save_backups_fallback_notes() lists them; each one's row 9 dir has
     * the current layout */
@@ -303,8 +310,9 @@ void save_find_info_add(struct save_find_input *in, const char *info_dir,
 void save_find_listing_add(struct save_find_input *in, const char *dir,
       unsigned row);
 
-/* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
- * callback. False: @in freed, nothing held. */
+/* Main thread: takes @in; unless @in->extra, holds
+ * SAVE_LOAD_HOLD_DISCOVERY until its callback. False: @in freed,
+ * nothing held. */
 bool task_push_save_find(struct save_find_input *in);
 /* Returns a lend it still holds */
 void save_find_input_free(struct save_find_input *in);

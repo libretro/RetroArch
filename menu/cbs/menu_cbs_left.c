@@ -1255,6 +1255,7 @@ static int menu_cbs_init_bind_left_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_DOWNLOAD_URL:
          case FILE_TYPE_SCAN_DIRECTORY:
          case FILE_TYPE_MANUAL_SCAN_DIRECTORY:
+         case FILE_TYPE_SAVE_SEARCH_DIRECTORY:
          case FILE_TYPE_FONT:
          case FILE_TYPE_VIDEO_FONT:
          case MENU_SETTING_GROUP:
