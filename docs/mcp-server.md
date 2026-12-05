@@ -93,8 +93,9 @@ Over stdin and stdout RetroArch also offers logging: after
 play a game - find it with `LIST_PLAYLISTS` and `GET_PLAYLIST`, load it
 paused, `WATCH` what each step needs, step with `STEPS` - queued, so
 the game plays on while the next stretch is planned - `PRESS ... until`
-or `RUN_UNTIL`, and `STATE checkpoint` before a risky move. A client
-shows this to the model once rather than in every tool.
+or `RUN_UNTIL`, `STATE checkpoint` before a risky move - by name to
+keep several - and `READ_CORE_MEMORY` with `file` for a large block. A
+client shows this to the model once rather than in every tool.
 
 Every tool also has a `title` for people, made from its name: `Run
 frames` for `RUN_FRAMES`.
@@ -111,8 +112,9 @@ having to write the command's own line by hand:
   "arguments": { "core": "/path/to/core.so", "content": "/games/a.rom" } }
 ```
 
-`STATE` takes an `action`, a `slot` number for `save` and `load` and
-the `seconds` for `rewind`, `GET_PLAYLIST` takes
+`STATE` takes an `action`, a `slot` number for `save` and `load`,
+the `seconds` for `rewind` and a `name` for `checkpoint` and
+`rollback`, `GET_PLAYLIST` takes
 `playlist` and an optional `first` and `search`, `OPTION` takes an
 `action`, an `option` and a `state` of `on` or `off` - which the schema
 gives as the only two values it accepts - or, for `volume`, a `value`
@@ -153,6 +155,23 @@ the first range's, and `ranges` gives every one, the first too, as
 `{"address", "bytes"}` with `truncated` and `read` where cut short.
 Where nothing maps one of them, its line alone is the answer, as a
 single range's is.
+
+`READ_CORE_MEMORY 0 65536 file maze.bin` (`file: "maze.bin"` over MCP)
+writes the bytes raw to a file instead of answering with them, for a
+block to be decoded offline: the ranges one after another, up to 1 MiB
+in all where an answer in hexadecimal stops at 16384 bytes. The answer
+is a line for each range with its address alone, `WROTE` and how many
+of its bytes the file holds after it, `TRUNCATED` where memory ended
+before the count did, and `FILE` and the file's path after the first:
+`{"address": "0", "wrote": 65536, "file": "/.../maze.bin"}`, with
+`ranges` for several as above. The file goes in the directory
+`SCREENSHOT` writes to, chosen as it chooses it - the screenshot
+directory, a folder in it for the content's where screenshots are
+sorted so, else the content's own directory - so the name is only a
+name: letters, digits, `_`, `-` and `.`, not starting with `.`, and
+128 at most. A file already there is refused unless `overwrite on`
+(`overwrite: "on"`) is given. Where nothing maps a range, its line
+alone is the answer and nothing is written.
 
 ## Results that are rows
 
@@ -224,6 +243,8 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `STOP 2` | `stop: 2` | which `stop` held, from 1, when `STEPS` stopped |
 | `STEP 3` | `step: 3` | the step it ended on, from 1 |
 | `TRUNCATED 2` | `truncated: true`, `read: 2` | a `READ_CORE_MEMORY` that met unmapped memory |
+| `WROTE 512` | `wrote: 512` | a range `READ_CORE_MEMORY` wrote to its `file` |
+| `FILE /.../maze.bin` | `file: "/.../maze.bin"` | the file `READ_CORE_MEMORY` wrote |
 | `CLOSED` | `closed: true` | `MENU` with the menu closed |
 | `SELECTED 3` | `selected: 3` | the menu entry selected |
 | `COUNT 40` | `count: 40` | the entries in the menu's list |
@@ -526,7 +547,8 @@ hold: one already true when the list starts - `stop becomes 412 == 4`
 while the player is still reeling - waits for it to stop holding and
 hold again, rather than ending the list at its first frame. `checkpoint`
 keeps the state `STATE rollback` returns to, where the list has got to,
-so a stretch can mark its own retry point:
+so a stretch can mark its own retry point; `checkpoint <name>` keeps it
+under that name, as `STATE checkpoint <name>` does:
 
 ```
 STEPS until 6d:86 >= 1500; press 1 a 20; until 1d == 0; stop e == 11
@@ -713,7 +735,18 @@ the reason:
   replaying the level took a dozen. What `INPUT set` holds stays held
   through it; a queued `STEPS` ends, as it does on any load. The
   checkpoint lives as long as the content does; a rollback is refused
-  while a replay records, as a load from a slot is. `STATE rewind
+  while a replay records, as a load from a slot is. With a `name`,
+  `STATE checkpoint entry` keeps a state of its own beside the unnamed
+  one, and `STATE rollback entry` returns to it: a fixed point before a
+  frame-exact stretch and a moving one inside it, each a request away.
+  Up to 8 names are kept; a ninth is refused, naming those kept, rather
+  than one of them dropped for it, and a name taken again replaces its
+  state. A name is a letter, then letters, digits, `_`, `-` or `.`, 16
+  at most. A rollback to a name not kept is refused with the names that
+  are, and `STATE checkpoints` lists them, oldest first, with
+  `, unnamed` after them where the unnamed one is kept too:
+  `STATE checkpoints entry try, unnamed`. All of them go when the
+  content closes, and none touches a slot or a file. `STATE rewind
   <seconds>` goes back through the rewind buffer in one request, where
   the rewind hotkey goes back a state for each frame it is held. It
   needs `OPTION set rewind on`, and the buffer fills as the content
@@ -773,8 +806,7 @@ interfaces carry no image, so there it is refused, pointing to
 Every tool carries hints for the client:
 
 - **read-only**: only reports (`GET_STATUS`, `GET_FRAME`, `GET_LOG`, `LIST_CORES`,
-  `LIST_PLAYLISTS`, `GET_PLAYLIST`, `READ_CORE_MEMORY`,
-  `GET_MEMORY_MAP`);
+  `LIST_PLAYLISTS`, `GET_PLAYLIST`, `GET_MEMORY_MAP`);
 - **destructive**: can lose unsaved progress or data, or loads code
   (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`, `CORE`,
   `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
@@ -785,6 +817,8 @@ nothing there. `openWorldHint` is left at its default.
 
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
+Nor is `READ_CORE_MEMORY`, which with `file` writes one, only in the
+screenshot directory and over another only when asked.
 
 Most clients ask before running a destructive tool. Keep that on.
 

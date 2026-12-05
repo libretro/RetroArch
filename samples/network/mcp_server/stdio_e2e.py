@@ -727,6 +727,67 @@ msg, t, _ = call(398, 'OPTION', {'action': 'set', 'option': 'rewind',
 check('and off: ' + (t or '').strip(),
       msg and not msg['result']['isError'] and 'rewind\toff' in (t or ''))
 
+# Named checkpoints: each comes back to its own frame, the unnamed one
+# is kept apart from them, and a name not kept is refused with those
+# that are. The byte at 1007 follows the frame counter once a frame
+# runs, so each is read a frame after the state is taken or restored.
+call(1001, 'STATE', {'action': 'checkpoint', 'name': 'entry'})
+call(1002, 'RUN_FRAMES', {'count': 1})
+fa = byte_1007(1003)
+call(1004, 'RUN_FRAMES', {'count': 4})
+msg, t, _ = call(1005, 'STATE', {'action': 'checkpoint', 'name': 'try'})
+check('STATE checkpoint try: ' + (t or '').strip(),
+      msg and not msg['result']['isError']
+      and (t or '').strip() == 'STATE checkpoint try')
+call(1006, 'RUN_FRAMES', {'count': 1})
+fb = byte_1007(1007)
+call(1008, 'RUN_FRAMES', {'count': 5})
+call(1009, 'STATE', {'action': 'rollback', 'name': 'entry'})
+call(1010, 'RUN_FRAMES', {'count': 1})
+f1 = byte_1007(1011)
+call(1012, 'STATE', {'action': 'rollback', 'name': 'try'})
+call(1013, 'RUN_FRAMES', {'count': 1})
+f2 = byte_1007(1014)
+check('rollback by name returns to each: %s %s -> %s %s' % (fa, fb, f1, f2),
+      fa is not None and (fa, fb) == (f1, f2) and fa != fb)
+msg, t, _ = call(1015, 'STATE', {'action': 'rollback', 'name': 'nope'})
+check('a name not kept is refused with those kept: ' + (t or '').strip(),
+      msg and msg['result']['isError'] and 'named: entry try' in (t or ''))
+msg, t, _ = call(1016, 'STATE', {'action': 'checkpoints'})
+check('STATE checkpoints lists them: ' + (t or '').strip(),
+      (t or '').strip().startswith('STATE checkpoints entry try'))
+call(1017, 'STATE', {'action': 'rollback', 'name': 'try'})
+call(1018, 'STEPS', {'steps': 'run 2; checkpoint mid; run 3'})
+call(1019, 'STATE', {'action': 'rollback', 'name': 'mid'})
+call(1020, 'RUN_FRAMES', {'count': 1})
+check('a STEPS checkpoint takes a name too',
+      fb is not None and byte_1007(1021) == (fb + 2) % 256)
+
+# READ_CORE_MEMORY with file: the bytes raw in the screenshot directory,
+# the answer where and how many, and no file replaced unless asked.
+msg, t, _ = call(1022, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32,
+                                             'file': 'ram.bin'})
+sc = msg and msg['result'].get('structuredContent') or {}
+dump = os.path.join(shotdir, 'ram.bin')
+check('READ_CORE_MEMORY writes a file: %s' % sc,
+      sc == {'address': '1000', 'wrote': 32, 'file': dump}
+      and os.path.exists(dump))
+msg, t, _ = call(1023, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32})
+sc = msg and msg['result'].get('structuredContent') or {}
+with open(dump, 'rb') as f:
+    check('and the file holds what is read inline',
+          f.read() == bytes.fromhex(sc.get('bytes', '')))
+msg, t, _ = call(1024, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
+                                             'file': 'ram.bin'})
+check('a file already there is refused: ' + (t or '').strip(),
+      msg and msg['result']['isError'])
+msg, t, _ = call(1025, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
+                                             'file': '../ram.bin'})
+check('and a name that is a path: ' + (t or '').strip(),
+      msg and msg['result']['isError']
+      and not os.path.exists(os.path.join(cfgdir, 'ram.bin')))
+os.remove(dump)
+
 # A core with no memory map: its RAM, as it hands it over - system RAM
 # from 0, save RAM straight after - is what every memory tool reads.
 msg, t, _ = call(279, 'LOAD_CONTENT', {'core': nomap_core, 'content': rom,
