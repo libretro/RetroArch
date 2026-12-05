@@ -4208,6 +4208,18 @@ DEFAULT_ACTION_DIALOG_START_TYPE(action_ok_disable_kiosk_mode,
    (unsigned)entry_idx,
    menu_input_st_string_cb_disable_kiosk_mode,
    MENU_INPUT_DIALOG_KB_TYPE_PASSWORD)
+static int action_ok_mark_complete(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   size_t selection = 0;
+   if (playlist_toggle_complete(playlist_get_cached(), entry_idx))
+   {
+      menu_entries_pop_stack(&selection, 0, 1);
+      menu_state_get_ptr()->selection_ptr = selection;
+   }
+   return 0;
+}
+
 static int action_ok_rename_entry(const char *path,
       const char *label_setting, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -10490,6 +10502,7 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_ADD_TO_FAVORITES,                    action_ok_add_to_favorites},
          {MENU_ENUM_LABEL_RESTART_CONTENT,                     action_ok_restart_content},
          {MENU_ENUM_LABEL_TAKE_SCREENSHOT,                     action_ok_screenshot},
+         {MENU_ENUM_LABEL_MARK_COMPLETE,                       action_ok_mark_complete},
          {MENU_ENUM_LABEL_RENAME_ENTRY,                        action_ok_rename_entry},
          {MENU_ENUM_LABEL_DELETE_ENTRY,                        action_ok_delete_entry},
          {MENU_ENUM_LABEL_MENU_DISABLE_KIOSK_MODE,             action_ok_disable_kiosk_mode},

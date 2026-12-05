@@ -25222,6 +25222,18 @@ MSG_HASH(
    "Start the content."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MARK_COMPLETE,
+   "Mark as Complete"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_MARK_INCOMPLETE,
+   "Mark as Incomplete"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_MARK_COMPLETE,
+   "Change the completion status of this playlist entry."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_RENAME_ENTRY,
    "Rename"
    )
