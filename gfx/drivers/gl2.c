@@ -5932,7 +5932,8 @@ static void gl2_views_alpha(unsigned alpha)
 
 static void gl2_views_own_unref(gl2_t *gl, void *data);
 static void *gl2_views_own_ref(void *data);
-static void gl2_views_own_held(gl2_t *gl, video_views_own_tally_t *tally);
+static void *gl2_views_own_template(gl2_t *gl,
+      const struct video_shader *preset, bool *drawable);
 
 /* The views compositor, with these calls bound in. A view's chain is
  * the driver: with a preset its passes are drawn for one view at a
@@ -5961,7 +5962,10 @@ static void gl2_views_own_held(gl2_t *gl, video_views_own_tally_t *tally);
 #define VV_OWN_RETIRE(p, c, s, g)       (gl2_views_own_unref(p, c), true)
 #define VV_OWN_FREE(p, c)               gl2_views_own_unref(p, c)
 #define VV_OWN_CLONE(p, t)              gl2_views_own_ref(t)
-#define VV_OWN_HELD(p, t)               gl2_views_own_held(p, t)
+#define VV_OWN_HELD(p, t)               gl2_vv_own_named_hold((p)->views.own_named, t)
+#define VV_OWN_MAKE(p, preset, ok)      gl2_views_own_template(p, preset, ok)
+#define VV_OWN_REFUSED(p)               ((p)->shader != &gl_glsl_backend)
+#define VV_WINDOWS
 #include "../video_views_draw.h"
 
 /* Views: not with HDR output or an HDR10 source, nor while a headset
@@ -6128,60 +6132,14 @@ static void gl2_views_own_unref(gl2_t *gl, void *data)
    free(own);
 }
 
-/* The generations gl2_views_own_build may build from held */
-static void gl2_views_own_held(gl2_t *gl, video_views_own_tally_t *tally)
+/* A slot's instance of lent @preset for own_build (video_views_draw.h):
+ * views draw it when its passes can draw each view */
+static void *gl2_views_own_template(gl2_t *gl,
+      const struct video_shader *preset, bool *drawable)
 {
-   unsigned s;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-      if (gl->views.own_named[s])
-         gl2_vv_own_hold(tally, s, gl->views.own_named[s]);
-}
-
-/* Before the frame's take, and before it binds what it draws into: each
- * slot @map names a file of, of a generation not failed, refused or
- * released, is held through the frame's settle, so the table frees no
- * preset a frame may build from; refused under a backend other than
- * GLSL; and with @views drawn, the first of them without an instance
- * that a view wants, or that was never built, is built from its lent
- * preset in this frame, as the main preset is (a known hitch). */
-static void gl2_views_own_build(gl2_t *gl, const video_views_map_t *map,
-      bool views)
-{
-   unsigned s;
-   bool built                                 = false;
-   struct video_screen_shaders_report *report = map->own_report;
-   memset(gl->views.own_named, 0, sizeof(gl->views.own_named));
-   if (!report)
-      return;
-   gl->views.own.report = report;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-   {
-      gl2_views_own_t *own;
-      int gen = map->own_gen[s];
-      if (     !map->own_preset[s] || gen <= 0
-            || retro_atomic_load_acquire_int(&report->released[s]) >= gen
-            || retro_atomic_load_acquire_int(&report->failed[s])   >= gen
-            || retro_atomic_load_acquire_int(&report->refused[s])  >= gen)
-         continue;
-      if (gl->shader != &gl_glsl_backend)
-      {
-         retro_atomic_store_release_int(&report->refused[s], gen);
-         continue;
-      }
-      gl->views.own_named[s] = gen;
-      if (     built || !views
-            || (gl->views.own.tpl[s] && gl->views.own.tpl_gen[s] == gen)
-            || (   retro_atomic_load_acquire_int(&report->built[s]) >= gen
-                && retro_atomic_load_acquire_int(&report->wanted[s]) <= 0))
-         continue;
-      built = true;
-      own   = gl2_views_own_make(gl, map->own_preset[s]);
-      gl2_vv_own_finalize(gl, &gl->views.own, own, s, gen,
-            own && gl2_views_own_ok(gl, own));
-   }
-   /* As the frame expects to find it */
-   if (built)
-      gl2_renderchain_bind_backbuffer();
+   gl2_views_own_t *own = gl2_views_own_make(gl, preset);
+   *drawable            = own && gl2_views_own_ok(gl, own);
+   return own;
 }
 
 /* View @v drawn through @own next, at @vp_dims, the passes that set no
@@ -6231,44 +6189,29 @@ static unsigned gl2_views_depth(const gl2_t *gl, unsigned i, unsigned depth)
    return own ? gl->shader->get_prev_textures(own->shader_data) + 1 : depth;
 }
 
-/* The views whose screens have a place this frame: in the main window's
- * layout, blank too, or in a screen window */
+/* The views whose screens have a place this frame, as views_placed
+ * (video_views_draw.h) has it */
 static unsigned gl2_views_placed(const video_frame_info_t *video_info)
 {
-   unsigned placed = gl2_vv_own_placed(&video_info->views_layout, false);
+   return gl2_vv_views_placed(&video_info->views,
+         &video_info->views_layout,
 #ifdef HAVE_VIDEO_WINDOWS
-   if (video_info->windows)
-   {
-      unsigned i, w;
-      unsigned screens = 0;
-      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-         screens |= video_info->windows->window_screens[w];
-      for (i = 0; i < video_info->views.num_views; i++)
-         if (screens & (1u << video_info->views.views[i].screen))
-            placed |= 1u << i;
-   }
+         video_info->windows ? video_info->windows->window_screens :
 #endif
-   return placed;
+         NULL);
 }
 
-/* The views the screen windows' last picks wanted own chains for, of the
- * screens each still holds: a window that kept its image picked none */
+/* The views the screen windows' last picks wanted own chains for, as
+ * windows_wanted (video_views_draw.h) has it */
 static unsigned gl2_views_windows_wanted(const gl2_t *gl,
       const video_frame_info_t *video_info)
 {
-   unsigned wanted = 0;
 #ifdef HAVE_VIDEO_WINDOWS
-   unsigned w, i;
-   if (!video_info->windows)
-      return 0;
-   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      for (i = 0; i < video_info->views.num_views; i++)
-         if (     (gl->windows.wanted[w] & (1u << i))
-               && (video_info->windows->window_screens[w]
-                  & (1u << video_info->views.views[i].screen)))
-            wanted |= 1u << i;
+   if (video_info->windows)
+      return gl2_vv_windows_wanted(&video_info->views,
+            video_info->windows->window_screens, gl->windows.wanted);
 #endif
-   return wanted;
+   return 0;
 }
 
 /* Rect: the part of the texture drawn. Clamp: its first and last texel
@@ -8376,8 +8319,11 @@ static bool gl2_frame(void *data, const void *frame,
 #ifdef GL2_VIEWS
    /* Before the frame binds what it draws into: a build binds its own */
    views_placed = gl2_views_placed(video_info);
-   gl2_views_own_build(gl, &video_info->views,
-         video_info->views.num_views && gl2_views_allowed(gl));
+   /* A build leaves its own bound: the frame's, as it expects */
+   if (gl2_vv_own_build(gl, &gl->views.own, &video_info->views,
+            gl->views.own_named,
+            video_info->views.num_views && gl2_views_allowed(gl)))
+      gl2_renderchain_bind_backbuffer();
    gl2_vv_own_take(gl, &gl->views.own, &gl->views.chains,
          &video_info->views, views_placed, 0);
 #endif
