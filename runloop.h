@@ -104,6 +104,10 @@ enum save_load_hold_flags
 {
    SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
    SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
+   /* Use This Save: no frame and no save write until its relaunch */
+   SAVE_LOAD_HOLD_REPLACED   = (1 << 2),
+   /* A load waiting for a Use This Save job still writing its file */
+   SAVE_LOAD_HOLD_USE_JOB    = (1 << 3),
    /* Set with the first hold; cleared when the saves load or the content
     * unloads, so a close while held loads and writes none of them. */
    SAVE_LOAD_HOLD_PENDING    = (1 << 7)

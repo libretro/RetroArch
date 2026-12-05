@@ -328,6 +328,73 @@ size_t save_backups_recover_mine(char *s, size_t len, const char *path,
 size_t save_backups_find_mine(char *s, size_t len, const char *path,
       int64_t mtime, save_backups_mine_t mine, void *mine_data);
 
+/* A file save_backups_list_at() found */
+struct save_backups_entry
+{
+   char *path;                   /* absolute */
+   int64_t size;
+   int64_t mtime;
+   struct save_backup_name name;
+};
+
+struct save_backups_entries
+{
+   struct save_backups_entry *list;
+   size_t num;
+   size_t cap;
+};
+
+void save_backups_entries_free(struct save_backups_entries *e);
+
+#define SAVE_BACKUPS_PLACES 5
+
+/* The folders save_backups_list_at() lists for a save, read from the
+ * roots, so a task lists them without reading the roots, which change
+ * at a load */
+struct save_backups_places
+{
+   char *dirs[SAVE_BACKUPS_PLACES]; /* NULL where none */
+   char *core;
+};
+
+/* Main thread. False when out of memory; save_backups_places_free()
+ * after, whatever it returns. */
+bool save_backups_places_of(const char *path, struct save_backups_places *p);
+void save_backups_places_free(struct save_backups_places *p);
+/* save_backups_copy_image_at() into @p's folders, named with @p's core;
+ * reads no roots */
+enum save_backup_result save_backups_copy_image_places(const char *path,
+      const struct save_backups_places *p, enum save_backup_reason reason,
+      const void *data, size_t len, bool sync);
+/* As save_backups_recover(), always into a file of its own in @p's
+ * folders, pruning none; reads no roots */
+size_t save_backups_recover_places(char *s, size_t len, const char *path,
+      const struct save_backups_places *p, const void *data,
+      size_t data_len, bool sync);
+/* Appends to @copies every copy of save @path in save_backups_dir() and
+ * in the no-room folders (<config|app data>/recovery/<crc32>/), and to
+ * @unsaved every unsaved recovery file of @path's game and extension
+ * beside it and in the recovery folders, all as @p has them; one listing
+ * per folder, no roots read. False when out of memory. */
+bool save_backups_list_at(const char *path,
+      const struct save_backups_places *p,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved);
+/* As save_backups_list_at(), in @p's folder @i alone (one listing), not
+ * sorted, each entry's size -1 and mtime 0 until
+ * save_backups_entry_stat() */
+bool save_backups_list_place(const char *path,
+      const struct save_backups_places *p, unsigned i,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved);
+/* Reads @e's size and mtime */
+void save_backups_entry_stat(struct save_backups_entry *e);
+
+/* A copy or recovery file was made or removed. Any thread. */
+void save_backups_changed(void);
+/* How often save_backups_changed() ran. Any thread. */
+int save_backups_changes(void);
+
 /* Recovery file @s, as save_backups_recover() leaves one. @sync: it
  * may not have been synced when written, so it is now, and false if
  * that fails. @beside: it is made newer than the save. */

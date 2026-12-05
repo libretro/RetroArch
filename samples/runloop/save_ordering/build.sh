@@ -89,6 +89,7 @@ fi
 
 wraps="-Wl,--wrap=task_cloud_sync_in_progress"
 wraps="$wraps -Wl,--wrap=time"
+wraps="$wraps -Wl,--wrap=runloop_msg_queue_push"
 
 grep -E ' -o retroarch ' "$dry" | tail -1 > "$ld_line"
 if [ ! -s "$ld_line" ]; then

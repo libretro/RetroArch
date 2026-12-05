@@ -2,8 +2,9 @@
  * for the server, threaded tasks on and off: what the sync deletes on
  * the server when a folder under a root can't be read, when a folder
  * is unset, when a root moved, when most of a root's files are
- * missing, when Keep Local resolves a file deleted here, and when a
- * state is only renamed aside for a moment; what the manifests keep
+ * missing, when Keep Local resolves a file deleted here, when a
+ * state is only renamed aside for a moment and when Use This Save
+ * moved it aside for good; what the manifests keep
  * of a delete the server refuses, of one taken from it and of an
  * upload or a download that does not happen; that a save which can't
  * be read or hashed fails the sync; which save folder it walks; and
@@ -2888,6 +2889,32 @@ static void auto_aside_lane(bool threaded, int left)
    remove_tree(aside_states);
 }
 
+/* Use This Save moved "G.state.auto" into backups/ for good: the next
+ * sync deletes it on the server, and no later one brings it back or
+ * uploads the copy. */
+static void auto_used_aside(bool threaded)
+{
+   char saves[256];
+   lane_dirs("used_aside", threaded, saves, sizeof(saves));
+   snprintf(aside_states, sizeof(aside_states), "%s-st", saves);
+   remove_tree(aside_states);
+   put(saves, "a.srm", "a");
+   put(aside_states, "G.state.auto", "1");
+   CHECK(sync_two(threaded, saves, aside_states));
+   drop(aside_states, "G.state.auto");
+   put(aside_states, "backups/G - replaced.state.auto", "1");
+   CHECK(sync_two(threaded, saves, aside_states));
+   CHECK(deletes == 1);
+   CHECK(fetches == 0 && uploads == 0);
+   CHECK(sync_two(threaded, saves, aside_states));
+   CHECK(fetches == 0 && uploads == 0);
+   CHECK(!path_is_valid(srv_key("states/G.state.auto")));
+   CHECK(server_entry("states/G.state.auto") == 1);
+   CHECK(local_entry("states/G.state.auto") == 1);
+   CHECK(!holds(aside_states, "G.state.auto", "1"));
+   remove_tree(aside_states);
+}
+
 static void auto_aside_back(bool threaded) { auto_aside_lane(threaded, 0); }
 static void auto_aside_held(bool threaded) { auto_aside_lane(threaded, 1); }
 static void auto_aside_temp(bool threaded) { auto_aside_lane(threaded, 2); }
@@ -3543,6 +3570,7 @@ static const struct lane lanes[] = {
    { "sync_fetch_state_written",  fetch_state_written },
    { "sync_state_deleted",        state_deleted },
    { "sync_auto_aside_back",      auto_aside_back },
+   { "sync_auto_used_aside",      auto_used_aside },
    { "sync_auto_aside_held",      auto_aside_held },
    { "sync_auto_aside_temp",      auto_aside_temp },
    { "sync_auto_aside_task_temp", auto_aside_task_temp },

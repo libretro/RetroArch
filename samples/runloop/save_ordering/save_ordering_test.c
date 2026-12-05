@@ -5,7 +5,8 @@
  * filled and told before the first retro_run(), and written after
  * retro_unload_game() and before retro_deinit(). Further lanes cover
  * items a later SET moves, changes or drops, states and replays, the
- * search for a missing save and a missing save folder.
+ * search for a missing save, a missing save folder and what Save
+ * Backups lists.
  *
  * Usage: save_ordering_test <run dir>
  * The run dir is created, and emptied again at the end. On Linux
@@ -259,6 +260,26 @@ bool __wrap_task_cloud_sync_in_progress(void)
    return sync_running || __real_task_cloud_sync_in_progress();
 }
 #endif
+
+/* -Wl,--wrap=runloop_msg_queue_push (build.sh): MSG_SAVE_OTHER_CONTENT
+ * notices shown. Not in the log when a frame frees the writer that
+ * raised one. */
+static retro_atomic_int_t other_told = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+void __real_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category);
+void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   /* "%s was written ...", the name first */
+   if (msg && string_ends_with(msg,
+            msg_hash_to_str(MSG_SAVE_OTHER_CONTENT) + 2))
+      retro_atomic_fetch_add_int(&other_told, 1);
+   __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
+         icon, category);
+}
 
 /* typelost_clock: a save clock_arm() names, its recovery folders.
  * Each is written once, before clock_state names it: a worker's time()
@@ -4001,6 +4022,8 @@ static struct retro_vfs_interface stats_iface;
 static char stats_path[PATH_MAX_LENGTH];
 static retro_atomic_int_t stats_seen;
 static retro_atomic_int_t stats_watching;
+/* Every listing, of any folder */
+static retro_atomic_int_t stats_dirs;
 static char stall_prefix[PATH_MAX_LENGTH];
 static retro_atomic_int_t stall_ms;
 /* Storage that ignores case: a stat of "x.SRM" answers for "x.srm" */
@@ -4064,6 +4087,7 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 static struct retro_vfs_dir_handle *RETRO_CALLCONV stats_opendir(
       const char *dir, bool include_hidden)
 {
+   retro_atomic_fetch_add_int(&stats_dirs, 1);
    if (     retro_atomic_load_acquire_int(&stats_watching)
          && string_is_equal(dir, stats_path))
       retro_atomic_fetch_add_int(&stats_seen, 1);
@@ -4595,6 +4619,7 @@ static void lane_replaced_loose_rom(void)
    unsigned char first[SRM_SIZE];
    void *buf       = NULL;
    int64_t len     = 0;
+   int told        = 0;
    unsigned before = failures;
 
    find_setup();
@@ -4610,17 +4635,19 @@ static void lane_replaced_loose_rom(void)
    if (buf && len == SRM_SIZE)
       memcpy(first, buf, SRM_SIZE);
    free(buf);
+   retro_atomic_store_release_int(&other_told, 0);
    find_start("rp", "other game, same name", bin);
    save_changed(9);
    queue_wait();
    find_close();
+   told = retro_atomic_load_acquire_int(&other_told);
    fill_pathname_join(bak, find_saves, "backups", sizeof(bak));
    CHECK(   copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first,
                SRM_SIZE) == 1
-         && log_count("was written by another game") == 2,
-         "replaced_loose_rom: %u copies of the first game's save, %u notices",
+         && told == 2,
+         "replaced_loose_rom: %u copies of the first game's save, %d notices",
          copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first, SRM_SIZE),
-         log_count("was written by another game"));
+         told);
    unsetenv("SAVE_CORE_IN_MEMORY");
    find_done();
    printf("[%s] replaced_loose_rom\n", failures == before ? "ok" : "FAIL");
@@ -5347,6 +5374,17 @@ static void lane_find_size_only(void)
          && !path_is_valid(exp),
          "find_size_only: %u found, likely %d", found_num(),
          l && (l->found[0].flags & SAVE_FOUND_LIKELY));
+   if (l && l->num)
+   {
+      struct tm tm_;
+      char want[20];
+      time_t t = (time_t)l->found[0].mtime;
+      memset(&tm_, 0, sizeof(tm_));
+      rtime_localtime(&t, &tm_);
+      strftime(want, sizeof(want), "%Y-%m-%d %H:%M:%S", &tm_);
+      CHECK(string_is_equal(l->found[0].time, want),
+            "find_size_only: time %s, not %s", l->found[0].time, want);
+   }
    find_close();
 
    /* A record naming another system: not likely */
@@ -5447,6 +5485,8 @@ static void lane_find_expected_appeared(void)
    appear_len  = sizeof(q);
    strlcpy(appear_on, src, sizeof(appear_on));
    find_start("app", "game app", bin);
+   /* The listing's stats read appear_on too */
+   queue_wait();
    CHECK(   !*appear_on && file_holds(exp, q, SRM_SIZE) && found_num() == 1
          && log_count("(copied)") == 0,
          "find_expected_appeared: stat seen %d, expected %s, %u found, "
@@ -7240,6 +7280,46 @@ static void lane_fallback_return_offer(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* The offer names the configured save folder whole, as the fallback
+ * notice did */
+static void lane_fallback_offer_names_folder(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char want[PATH_MAX_LENGTH + 64];
+   unsigned char p1[SRM_SIZE];
+   const struct runloop_notice *e;
+   unsigned shown       = 0;
+   unsigned before      = failures;
+   runloop_state_t *rs  = runloop_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   bool font            = settings->bools.video_font_enable;
+
+   fallback_setup(false);
+   fallback_session("fallback_offer_names_folder", "n", p1);
+   snprintf(want, sizeof(want),
+         "Saves made while %s was missing are in Save Backups.",
+         fallback_saves);
+   /* rarch_main() sets the queue up; no frame takes notices off it. */
+   runloop_msg_queue_init();
+   settings->bools.video_font_enable = false;
+   fallback_card_session("n", pattern, bin);
+   settings->bools.video_font_enable = font;
+   while ((e = runloop_notice_take(&rs->notices, true)))
+   {
+      if (!strstr(e->msg, "Saves made while"))
+         continue;
+      shown++;
+      CHECK(string_is_equal(e->msg, want),
+            "fallback_offer_names_folder: told \"%s\"", e->msg);
+   }
+   runloop_msg_queue_deinit();
+   CHECK(shown == 1, "fallback_offer_names_folder: told %u times", shown);
+   fallback_close();
+   fallback_done();
+   printf("[%s] fallback_offer_names_folder\n",
+         failures == before ? "ok" : "FAIL");
+}
+
 /* The stand-in's save the same as the card's, then the card's
  * compressed with the same bytes: nothing offered */
 static void lane_fallback_offer_same_file(void)
@@ -7281,6 +7361,31 @@ static void lane_fallback_offer_same_file(void)
    }
    fallback_done();
    printf("[%s] fallback_offer_same_file\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Start Fresh with a save in place too: the stand-in folder's is not
+ * offered at the next load */
+static void lane_start_fresh_in_place(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   unsigned before = failures;
+
+   fallback_setup(false);
+   fallback_session("start_fresh_in_place", "a", p1);
+   fallback_card_session("a", pattern, bin);
+   CHECK(found_num() == 1, "start_fresh_in_place: %u found", found_num());
+   CHECK(save_find_start_fresh() && !found_num(),
+         "start_fresh_in_place: not declined, %u left", found_num());
+   fallback_close();
+   fallback_card_session("a", NULL, bin);
+   CHECK(!found_num() && log_count("Saves made while") == 0,
+         "start_fresh_in_place: the next load: %u found, %u told",
+         found_num(), log_count("Saves made while"));
+   fallback_close();
+   fallback_done();
+   printf("[%s] start_fresh_in_place\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -7426,6 +7531,209 @@ static void lane_fallback_beside_content(void)
    fallback_done();
    printf("[%s] fallback_beside_content\n",
          failures == before ? "ok" : "FAIL");
+}
+
+static unsigned listed_num(void)
+{
+   const struct save_listed_list *l = save_find_listed();
+   return l ? (unsigned)l->num : 0;
+}
+
+/* @row's time is its name's, with ':' in the clock */
+static bool listed_time_named(const struct save_listed *row)
+{
+   struct save_backup_name n;
+   char want[sizeof(n.time)];
+   if (!save_backups_parse(path_basename(row->path), &n))
+      return false;
+   memcpy(want, n.time, sizeof(want));
+   want[13] = ':';
+   want[16] = ':';
+   return string_is_equal(row->time, want);
+}
+
+/* <find_saves>/backups/<name> holding the pattern, into @s */
+static void listing_put(char *s, const char *name)
+{
+   char bak[PATH_MAX_LENGTH];
+   fill_pathname_join(bak, find_saves, SAVE_BACKUPS_DIR, sizeof(bak));
+   path_mkdir(bak);
+   fill_pathname_join(s, bak, name, PATH_MAX_LENGTH);
+   filestream_write_file(s, pattern, SRM_SIZE);
+}
+
+/* A copy and a recovery file there before the load: listed once the
+ * saves load, each for the session's .srm, at its name's time */
+static void lane_listing_after_load(void)
+{
+   size_t i;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char copy[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   const struct save_listed_list *l;
+   unsigned before = failures;
+
+   find_setup();
+   find_file(exp, find_saves, "lst", "srm");
+   save_plant(exp, pattern, SRM_SIZE);
+   listing_put(copy,
+         "lst - 2026-11-03 14-00-00 - 0001-kqmz - save_core - core-changed.srm");
+   CHECK(save_backups_place_dir(rec, sizeof(rec), exp,
+         SAVE_BACKUPS_PLACE_CONFIG, false), "listing_after_load: no root");
+   path_mkdir(rec);
+   fill_pathname_join(rec, rec,
+         "lst - 2026-11-03 15-00-00 - 0001-kqmz - save_core - unsaved.srm",
+         sizeof(rec));
+   filestream_write_file(rec, pattern, SRM_SIZE);
+   find_start("lst", "game lst", bin);
+   queue_wait();
+   l = save_find_listed();
+   CHECK(l && l->num == 2 && l->num_backups == 1,
+         "listing_after_load: %u listed", listed_num());
+   for (i = 0; l && i < l->num; i++)
+      CHECK(   save_files_path_equal(l->rows[i].expected, exp)
+            && listed_time_named(&l->rows[i])
+            && l->rows[i].kind == (i ? SAVE_LISTED_UNSAVED
+               : SAVE_LISTED_BACKUP)
+            && l->rows[i].size == SRM_SIZE,
+            "listing_after_load: %s for %s at %s",
+            l->rows[i].path, l->rows[i].expected, l->rows[i].time);
+   CHECK(save_find_count() == 2, "listing_after_load: count %u",
+         (unsigned)save_find_count());
+   filestream_delete(rec);
+   find_done();
+   printf("[%s] listing_after_load\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A copy made while the content runs is listed within frames; with no
+ * copy, nothing is listed again */
+static void lane_listing_refreshed(void)
+{
+   unsigned i, seen;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   find_setup();
+   find_file(exp, find_saves, "ref", "srm");
+   save_plant(exp, pattern, SRM_SIZE);
+   fill_pathname_join(bak, find_saves, SAVE_BACKUPS_DIR, sizeof(bak));
+   find_start("ref", "game ref", bin);
+   queue_wait();
+   CHECK(save_find_count() == 0 && !save_find_listed(),
+         "listing_refreshed: %u listed", listed_num());
+   stats_watch(bak);
+   CHECK(save_backups_copy_file_at(exp, SAVE_BACKUP_CORE_CHANGED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE, "listing_refreshed: no copy");
+   for (i = 0; i < 60 && save_find_count() != 1; i++)
+   {
+      passes(1);
+      queue_wait();
+   }
+   CHECK(save_find_count() == 1 && listed_num() == 1,
+         "listing_refreshed: %u listed after %u frames", listed_num(), i);
+   seen = stats_of(bak);
+   CHECK(seen > 0, "listing_refreshed: the folder not listed");
+   passes(60);
+   queue_wait();
+   CHECK(stats_of(bak) == seen, "listing_refreshed: listed again (%u)",
+         stats_of(bak) - seen);
+   stats_watch("");
+   find_done();
+   printf("[%s] listing_refreshed\n", failures == before ? "ok" : "FAIL");
+}
+
+#if defined(HAVE_THREADS) && defined(HAVE_NETWORKING)
+/* No listing for a netplay client, at the load or once enabled */
+static void lane_listing_off_netplay(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   char server[sizeof(config_get_ptr()->paths.netplay_server)];
+   settings_t *settings = config_get_ptr();
+   unsigned port        = settings->uints.netplay_port;
+   unsigned before      = failures;
+
+   find_setup();
+   find_file(exp, find_saves, "noff", "srm");
+   save_plant(exp, pattern, SRM_SIZE);
+   fill_pathname_join(bak, find_saves, SAVE_BACKUPS_DIR, sizeof(bak));
+   strlcpy(server, settings->paths.netplay_server, sizeof(server));
+   strlcpy(settings->paths.netplay_server, "127.0.0.1",
+         sizeof(settings->paths.netplay_server));
+   settings->uints.netplay_port = 1;
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   stats_watch(bak);
+   find_push("noff", "game noff", bin);
+   queue_wait();
+   CHECK(stats_of(bak) == 0 && save_find_count() == 0 && !save_find_listed(),
+         "listing_off_netplay: %u stats, %u listed", stats_of(bak),
+         listed_num());
+   stats_watch("");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+   find_close();
+
+   find_start("noff", "game noff", bin);
+   queue_wait();
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   CHECK(save_backups_copy_file_at(exp, SAVE_BACKUP_CORE_CHANGED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE, "listing_off_netplay: no copy");
+   stats_watch(bak);
+   passes(60);
+   queue_wait();
+   CHECK(stats_of(bak) == 0 && save_find_count() == 0,
+         "listing_off_netplay: enabled: %u stats, %u listed", stats_of(bak),
+         listed_num());
+   stats_watch("");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   strlcpy(settings->paths.netplay_server, server,
+         sizeof(settings->paths.netplay_server));
+   settings->uints.netplay_port = port;
+   find_done();
+   printf("[%s] listing_off_netplay\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
+/* With no task thread a relist lists one folder a pass, never more */
+static void lane_listing_sliced(void)
+{
+   unsigned frames;
+   unsigned most  = 0;
+   unsigned total = 0;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   bool threaded;
+   unsigned before = failures;
+
+   find_setup();
+   threaded = tasks_threaded(false);
+   find_file(exp, find_saves, "sli", "srm");
+   save_plant(exp, pattern, SRM_SIZE);
+   find_start("sli", "game sli", bin);
+   queue_wait();
+   CHECK(save_backups_copy_file_at(exp, SAVE_BACKUP_CORE_CHANGED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE, "listing_sliced: no copy");
+   for (frames = 0; frames < 300 && save_find_count() != 1; frames++)
+   {
+      unsigned n;
+      int was = retro_atomic_load_acquire_int(&stats_dirs);
+      passes(1);
+      n      = (unsigned)(retro_atomic_load_acquire_int(&stats_dirs) - was);
+      total += n;
+      if (n > most)
+         most = n;
+   }
+   CHECK(save_find_count() == 1 && most == 1 && total >= 2
+         && frames > total,
+         "listing_sliced: %u listed in %u passes, %u listings, %u in one",
+         (unsigned)save_find_count(), frames, total, most);
+   tasks_threaded(threaded);
+   find_done();
+   printf("[%s] listing_sliced\n", failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -7693,11 +8001,19 @@ int main(int argc, char *argv[])
    lane_nosram_repeat();
    lane_unsaved_repeat();
    lane_fallback_return_offer();
+   lane_fallback_offer_names_folder();
    lane_fallback_offer_same_file();
+   lane_start_fresh_in_place();
    lane_fallback_note_dropped();
    lane_fallback_note_unseen();
    lane_fallback_blocks_match();
    lane_fallback_beside_content();
+   lane_listing_after_load();
+   lane_listing_refreshed();
+#if defined(HAVE_THREADS) && defined(HAVE_NETWORKING)
+   lane_listing_off_netplay();
+#endif
+   lane_listing_sliced();
 #endif
    /* Last: it quits. */
    lane_quit();

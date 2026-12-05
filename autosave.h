@@ -61,6 +61,11 @@ void autosave_check(void);
  * no writer is busy. */
 void autosave_restart(unsigned compression, unsigned autosave_interval);
 
+/* Main thread: no writer of @path or of an image of the last kept flush,
+ * item writer or copy job writes or has an image to write; true without
+ * threads */
+bool autosave_quiet(const char *path);
+
 /* CMD_EVENT_AUTOSAVE_INIT's: restarts a running autosave, else starts
  * it; a start from off after the load's own writes each file at its
  * first check. True while it runs. */

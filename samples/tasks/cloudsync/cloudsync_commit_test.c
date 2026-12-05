@@ -52,6 +52,8 @@ static retro_atomic_int_t backup_syncs, syncs_at_delete;
 static retro_atomic_int_t main_syncs, gate, at_gate, max_piece;
 /* deletes of a backup off the main thread */
 static retro_atomic_int_t worker_deletes;
+/* backups deleted, and save_backups_changes() at the last */
+static retro_atomic_int_t backup_deletes, changes_at_delete;
 static unsigned lifetime, writes, polls;
 static bool state_writing;
 /* lane(): 1 the copy is held at its sync; 2 and content loads
@@ -120,6 +122,7 @@ int __wrap_filestream_rename(const char *old_path, const char *new_path)
 int __real_filestream_delete(const char *path);
 int __wrap_filestream_delete(const char *path)
 {
+   int ret;
    if (string_is_equal(path, local_path) && !task_is_on_main_thread())
       retro_atomic_inc_int(&off_main);
    if (strstr(path, " - 0001-wxyz - "))
@@ -148,14 +151,19 @@ int __wrap_filestream_delete(const char *path)
          __real_filestream_delete(path);
       return -1;
    }
+   ret = __real_filestream_delete(path);
+   if (     ret == 0 && strstr(path, SAVE_BACKUPS_CORE_CLOUD_SYNC)
+         && !string_ends_with(path, CS_TEMP_SUFFIX))
    {
-      int ret = __real_filestream_delete(path);
-      /* Once it is gone: the lane then looks for it */
-      if (     strstr(path, SAVE_BACKUPS_CORE_CLOUD_SYNC)
-            && !task_is_on_main_thread())
-         retro_atomic_inc_int(&worker_deletes);
-      return ret;
+      retro_atomic_store_relaxed_int(&changes_at_delete,
+            save_backups_changes());
+      retro_atomic_inc_int(&backup_deletes);
    }
+   /* Once it is gone: the lane then looks for it */
+   if (     strstr(path, SAVE_BACKUPS_CORE_CLOUD_SYNC)
+         && !task_is_on_main_thread())
+      retro_atomic_inc_int(&worker_deletes);
+   return ret;
 }
 int __real_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream);
 int __wrap_retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
@@ -454,15 +462,21 @@ static void prune_check(const struct dir_listing *backups, bool deletion,
 #endif
    if (held)
    {
+      int changes;
       /* the sync ended without waiting on its prune, which goes on */
       for (i = 0; i < 2000
             && !retro_atomic_load_acquire_int(&prune_at_gate); i++)
          retro_sleep(1);
       CHECK(retro_atomic_load_acquire_int(&prune_at_gate) == 1);
+      changes = save_backups_changes();
       retro_atomic_store_release_int(&prune_gate, 0);
       for (i = 0; i < 2000 && path_is_valid(first_path); i++)
          retro_sleep(1);
       CHECK(!path_is_valid(first_path));
+      /* the Save Backups list hears of the delete */
+      for (i = 0; i < 2000 && save_backups_changes() == changes; i++)
+         retro_sleep(1);
+      CHECK(save_backups_changes() != changes);
    }
    retro_atomic_store_relaxed_int(&refuse_prune, 0);
 }
@@ -496,6 +510,7 @@ static void lane(bool threaded, bool deletion, bool owned)
    retro_atomic_store_relaxed_int(&backup_syncs, 0);
    retro_atomic_store_relaxed_int(&syncs_at_delete, -1);
    retro_atomic_store_relaxed_int(&worker_deletes, 0);
+   retro_atomic_store_relaxed_int(&backup_deletes, 0);
    state_writing = false;
    CHECK(filestream_write_file(local_path, "old", 3));
    if (hold_mode == 7 || hold_mode == 9)
@@ -675,6 +690,21 @@ static void lane(bool threaded, bool deletion, bool owned)
       for (i = 0; i < 2000 && path_is_valid(prune_first); i++)
          retro_sleep(1);
 #endif
+   /* the Save Backups list hears of a copy undone, as of a prune */
+   if (mode == 2 || (undone && !vanish))
+   {
+      for (i = 0; i < 2000
+            && !retro_atomic_load_acquire_int(&backup_deletes); i++)
+         retro_sleep(1);
+      CHECK(retro_atomic_load_acquire_int(&backup_deletes) == 1);
+   }
+   if (retro_atomic_load_acquire_int(&backup_deletes))
+   {
+      int changes = retro_atomic_load_relaxed_int(&changes_at_delete);
+      for (i = 0; i < 2000 && save_backups_changes() == changes; i++)
+         retro_sleep(1);
+      CHECK(save_backups_changes() != changes);
+   }
    backups = dir_paths_new(backup_dir, NULL, false, false, true, true);
    if (pruning)
       prune_check(backups, deletion, keep || undone);
@@ -1664,6 +1694,8 @@ int main(void)
    retro_atomic_int_init(&copy_gate, 0);
    retro_atomic_int_init(&refuse_prune, 0);
    retro_atomic_int_init(&prune_warns, 0);
+   retro_atomic_int_init(&backup_deletes, 0);
+   retro_atomic_int_init(&changes_at_delete, 0);
    retro_atomic_int_init(&main_prunes, 0);
    retro_atomic_int_init(&prune_gate, 0);
    retro_atomic_int_init(&prune_at_gate, 0);
@@ -1756,11 +1788,8 @@ int main(void)
          prune_lane(t != 0, true, true, false, false);
          prune_lane(t != 0, false, false, true, false);
 #if defined(TCS_MOVE_WORKER)
-         if (!m)
-         {
-            prune_lane(t != 0, false, false, false, true);
-            prune_lane(t != 0, true, false, false, true);
-         }
+         prune_lane(t != 0, false, false, false, true);
+         prune_lane(t != 0, true, false, false, true);
 #endif
       }
    }

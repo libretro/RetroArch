@@ -133,6 +133,7 @@ void win32_window_release_kept(void);
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../save_find.h"
 #include "../core_session.h"
 #include "../verbosity.h"
 
@@ -4608,7 +4609,9 @@ static bool content_load_session(content_ctx_info_t *info,
    if (!staged || (after & CONTENT_LOAD_AFTER_HISTORY_CLI))
       job->firmware_tell = true;
    else if (     config_get_ptr()->bools.core_firmware_notification_enable
-            && !(after & CONTENT_LOAD_AFTER_FIRMWARE_ASKED))
+            && !(after & CONTENT_LOAD_AFTER_FIRMWARE_ASKED)
+            /* A Cancel would leave the game running with its saves held */
+            && !save_find_use_relaunching())
    {
       if (     !content_firmware_builtin_core(session_core)
             && content_firmware_find_core(session_core ? session_core

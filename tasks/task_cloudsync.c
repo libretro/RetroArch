@@ -2535,6 +2535,8 @@ static void task_cloud_sync_move_copy(tcs_move_t *mv)
       for (i = 0; i < mv->due->size; i++)
          if (filestream_delete(mv->due->elems[i].data) != 0)
             mv->unpruned = true;
+         else
+            save_backups_changed();
       return;
    }
    if (!(mv->ok = save_backups_copy_synced(mv->path, mv->to)))
@@ -2577,7 +2579,10 @@ static void task_cloud_sync_move_worker(void *data)
                mv->path);
       /* nobody deletes the original now */
       if (mv->ok)
+      {
          filestream_delete(mv->to);
+         save_backups_changed();
+      }
       task_cloud_sync_move_free(mv);
    }
 }
@@ -2739,7 +2744,10 @@ static void task_cloud_sync_move_finish(task_cloud_sync_state_t *sync_state,
       RARCH_LOG(CSPFX "Deferring \"%s\", it may have been written during its backup.\n",
             mv->key);
       if (mv->ok && path_is_valid(mv->path))
+      {
          filestream_delete(mv->to);
+         save_backups_changed();
+      }
       if (mv->fetching)
          filestream_delete(mv->fetching);
       task_cloud_sync_carry_manifests_forward(sync_state, mv->key,
@@ -2822,7 +2830,10 @@ static void task_cloud_sync_moves_abandon(task_cloud_sync_state_t *sync_state)
             if (mv->unpruned)
                task_cloud_sync_unpruned(sync_state, mv->path);
             if (mv->ok)
+            {
                filestream_delete(mv->to);
+               save_backups_changed();
+            }
             task_cloud_sync_move_free(mv);
             break;
          default:

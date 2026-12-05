@@ -181,6 +181,8 @@ enum save_backups_place save_backups_place_of(const char *file)
    return SAVE_BACKUPS_PLACE_COPIES;
 }
 
+void save_backups_changed(void) { }
+
 size_t save_backups_place_dir(char *s, size_t len, const char *path,
       enum save_backups_place place, bool own)
 {

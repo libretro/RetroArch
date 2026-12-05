@@ -503,10 +503,15 @@ bool runloop_get_savestate_path(char *path, size_t len, int slot)
    return true;
 }
 
-/* A translation a lane sets, else one short text for all */
+/* A translation a lane sets, else one short text for all; the message
+ * a lane marks reads "marked %s in %s" */
 static const char *msg_text;
+static int msg_marked = MSG_UNKNOWN;
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
+   if (     msg != MSG_UNKNOWN
+         && (int)msg == __atomic_load_n(&msg_marked, __ATOMIC_RELAXED))
+      return "marked %s in %s";
    if (msg == MSG_SAVED_STATE_TO_SLOT)
       return "saved state %d";
    return msg_text ? msg_text : "state message";
@@ -566,15 +571,17 @@ static void msg_push_stub(retro_task_t *task, const char *msg,
    }
 }
 
-/* The frontend's own notices */
+/* The frontend's own notices, and the last one's text */
 static unsigned notices_pushed;
+static char     notice_last[PATH_MAX_LENGTH];
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 {
-   (void)msg; (void)len; (void)prio; (void)duration; (void)flush;
+   (void)len; (void)prio; (void)duration; (void)flush;
    (void)title; (void)icon; (void)category;
    notices_pushed++;
+   strlcpy(notice_last, msg, sizeof(notice_last));
 }
 
 /* Renames refused at the VFS: the .auto's move into its backups, as
@@ -3159,6 +3166,8 @@ static void test_auto_state_close_fail_notice(void)
 {
    const char *dir  = "sst_auto";
    const char *path = "sst_auto/Game.state.auto";
+   char rec_dir[PATH_MAX_LENGTH];
+   char want[PATH_MAX_LENGTH + 32];
    unsigned notices;
 
    frontend_reset();
@@ -3185,10 +3194,20 @@ static void test_auto_state_close_fail_notice(void)
        "close fail: shown once a session");
 
    /* the close, before the session's end resets: its recovery file is
-    * shown all the same */
+    * shown all the same, by its folder, which Save Backups does not
+    * list */
+   save_backups_dir(rec_dir, sizeof(rec_dir), path);
+   snprintf(want, sizeof(want), "marked Game.state.auto in %s", rec_dir);
+   __atomic_store_n(&msg_marked, (int)MSG_STATE_WRITE_RECOVERED,
+         __ATOMIC_RELAXED);
    okf(     !content_auto_save_state(path) && filestream_matches_buf(path, "old", 3)
          && unsaved_states(path) == 1 && notices_pushed == notices + 2,
        "close fail: the close's state goes to a recovery file, shown");
+   if (!string_is_equal(notice_last, want))
+      printf("  told \"%s\", want \"%s\"\n", notice_last, want);
+   okf(string_is_equal(notice_last, want),
+       "close fail: the recovery file's notice names its folder");
+   __atomic_store_n(&msg_marked, (int)MSG_UNKNOWN, __ATOMIC_RELAXED);
    __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
 
    auto_slot_path = NULL;
@@ -3226,6 +3245,8 @@ static void test_ram_state_close_fail(void)
       content_save_state_automatic(11000000);
 
       notices = notices_pushed;
+      __atomic_store_n(&msg_marked, c ? (int)MSG_SAVE_WRITE_FAILED
+            : (int)MSG_STATE_WRITE_RECOVERED, __ATOMIC_RELAXED);
       okf(content_save_state_to_ram()
             && !content_ram_state_to_file(path, true),
           "ram close fail: not written");
@@ -3233,8 +3254,11 @@ static void test_ram_state_close_fail(void)
       okf(filestream_matches_buf(path, "old", 3)
             && unsaved_states(path) == !c,
           "ram close fail: in a recovery file, the old one kept");
-      okf(notices_pushed == notices + 1, "ram close fail: shown");
+      okf(notices_pushed == notices + 1
+            && string_starts_with(notice_last, "marked Game.state1"),
+          "ram close fail: shown");
       okf(!content_ram_state_pending(), "ram close fail: not tried again");
+      __atomic_store_n(&msg_marked, (int)MSG_UNKNOWN, __ATOMIC_RELAXED);
       __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
 
       filestream_delete("sst_auto/backups");

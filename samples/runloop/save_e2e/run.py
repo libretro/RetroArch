@@ -982,8 +982,9 @@ def lane_changed_elsewhere(args, n):
     check(failures, not extra, 'other copies or recovery files %s' % extra)
     check(failures, r.srm.read_bytes() == pattern(74), '.srm not written')
     # The worker's notice is on screen only.
-    told = 'changed outside RetroArch; that version is in %s.' % (
-        copies[0].parent if copies else backups)
+    told = ('%s changed outside RetroArch; that version is in Save Backups.'
+            ' ("%s" -> "%s")' % (r.srm.name, r.srm,
+                                 copies[0].parent if copies else backups))
     check(failures, log.count(told) == 0, 'changed-elsewhere log lines')
     check(failures, 'changed outside RetroArch' not in
           other.log.read_text(errors='replace'), 'the other told')
@@ -1001,7 +1002,8 @@ def lane_recovery_announced(args, n):
     old = time.time() - 120
     os.utime(r.srm, (old, old))
     cfg = r.config()
-    notice = 'Unsaved progress for %s is in %s.' % (r.srm, rec.parent)
+    notice = ('Unsaved progress for %s is in Save Backups. ("%s" -> "%s")'
+              % (r.srm.name, r.srm, rec.parent))
     failures = []
     for i, seed in enumerate((73, 74)):
         env = r.env(SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=seed,
@@ -1059,8 +1061,8 @@ def lane_recovery_announced_after_write(args, n):
     release.write_bytes(b'')
     rc = r.wait(60)
     recs = sorted(r.dir.rglob('game - * - unsaved.srm'))
-    notice = 'Unsaved progress for %s is in %s.' % (
-        r.srm, recs[0].parent if recs else '(no recovery file)')
+    notice = 'Unsaved progress for %s is in Save Backups. ("%s" -> "%s")' % (
+        r.srm.name, r.srm, recs[0].parent if recs else '(no recovery file)')
     check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
     check(failures, len(recs) == 1
           and recs[0].read_bytes() == pattern(102, 2048),
@@ -1159,7 +1161,8 @@ def lane_windows_locked_close(args, n):
               key=lambda t: t.count("Couldn't save"))
     recs = r.copies('unsaved')
     notices = [l for l in log.splitlines() if "Couldn't save" in l
-               and 'your progress is in %s.' % (r.saves / 'backups') in l]
+               and 'your progress is in Save Backups. ("%s" -> "%s")'
+               % (r.srm, r.saves / 'backups') in l]
     failures = []
     check(failures, (r.dir / 'touched').exists(), 'core never touched save RAM')
     check(failures, rc == 0, 'retroarch exit %s' % rc)
@@ -1446,8 +1449,8 @@ def lane_folder_off_recovers(args, n):
     check(failures, not gone.exists(), 'run 1: made %s' % gone)
 
     (gone / 'saves').mkdir(parents=True)
-    notice = 'Unsaved progress for %s is in %s.' % (
-        gone / 'saves' / 'game.srm', rec_dir)
+    notice = ('Unsaved progress for game.srm is in Save Backups.'
+              ' ("%s" -> "%s")' % (gone / 'saves' / 'game.srm', rec_dir))
     for i in (2, 3):
         r.start(args, cfg, 60, r.env())
         rc = r.wait(60)
@@ -1462,7 +1465,8 @@ def lane_folder_off_session(args, n):
     """Saving off in a --session of two: it runs, one notice says so,
     each console's save RAM goes to a recovery file of its own, and
     nothing is made under the missing parent.  With the folder back, the
-    next session announces both."""
+    next session announces both: the first console's in Save Backups,
+    the second's, which is not listed there, by its folder."""
     r = Run(args.run_dir, 'folder_off_session-%d' % n)
     failures = []
     gone = r.dir / 'gone'
@@ -1491,9 +1495,11 @@ def lane_folder_off_session(args, n):
     rc = r.wait(60)
     log = r.log.read_text(errors='replace')
     check(failures, rc == 0, 'run 1: retroarch exit %s' % rc)
-    for name in ('game', 'second'):
-        srm = gone / 'saves' / (name + '.srm')
-        check(failures, log.count('Unsaved progress for %s is in ' % srm) == 1,
+    for name, notice in (
+            ('game', 'Unsaved progress for game.srm is in Save Backups.'),
+            ('second', 'Unsaved progress for %s is in %s.'
+             % (gone / 'saves' / 'second.srm', rec_dir))):
+        check(failures, log.count(notice) == 1,
               'run 1: %s.srm: not announced once' % name)
     return r, failures
 

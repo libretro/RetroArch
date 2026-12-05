@@ -3274,7 +3274,7 @@ static void content_auto_state_failed(const char *path, const void *data,
    }
    auto_state_failure_shown = true;
    snprintf(msg, sizeof(msg), msg_hash_to_str(made
-            ? MSG_SAVE_WRITE_RECOVERED : MSG_SAVE_WRITE_FAILED),
+            ? MSG_STATE_WRITE_RECOVERED : MSG_SAVE_WRITE_FAILED),
          path_basename(path), made ? rec : "");
    free(rec);
    runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,

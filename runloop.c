@@ -7124,6 +7124,8 @@ static void runloop_set_save_backup_roots(runloop_state_t *runloop_st,
    free(app_data);
 }
 
+static bool runloop_save_listing_start(runloop_state_t *runloop_st);
+
 /* The rest of a content load, once nothing holds its saves
  * (save_load_hold): from the frame loop when they were held. */
 static void runloop_content_saves_ready(runloop_state_t *runloop_st)
@@ -7257,6 +7259,7 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
 #endif
 
    command_event(CMD_EVENT_NETPLAY_INIT, NULL);
+   runloop_save_listing_start(runloop_st);
 }
 
 void runloop_save_load_hold(uint8_t bit)
@@ -7706,14 +7709,51 @@ static void runloop_save_find_fallbacks(struct save_find_input *in,
       in->fallback_name = strdup(conf);
 }
 
-/* Discovery for this content's save files: off under netplay, a BSV
- * movie starting, a disabled save load or no save root. It takes the
+/* Discovery and the listing are off under netplay, a BSV movie
+ * starting, a disabled save load or no save root */
+static bool runloop_save_find_off(runloop_state_t *runloop_st)
+{
+   bool off =
+         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
+      || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE;
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      off = true;
+#endif
+#ifdef HAVE_BSV_MOVIE
+   if (input_state_get_ptr()->bsv_movie_state.flags
+         & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK))
+      off = true;
+#endif
+   return off;
+}
+
+/* N, the save file's name, without its player's tag into a new *@rest,
+ * and that tag into a new *@tag; false, *@rest NULL, when out of memory */
+static bool runloop_save_find_stem(runloop_state_t *runloop_st,
+      char **rest, char **tag)
+{
+   char *stem;
+   *rest = NULL;
+   if (!(stem = strdup(path_basename(runloop_st->name.savefile))))
+      return false;
+   path_remove_extension(stem);
+   if ((*rest = (char*)malloc(strlen(stem) + 1)))
+   {
+      save_find_player_tag(stem, *rest, strlen(stem) + 1);
+      *tag = strdup(stem + strlen(*rest));
+   }
+   free(stem);
+   return *rest != NULL;
+}
+
+/* Discovery for this content's save files, unless off. It takes the
  * content's lend; else the CRC task does.
  * True: it holds their load. */
 static bool runloop_save_find_start(runloop_state_t *runloop_st)
 {
    struct save_find_input *in = NULL;
-   char *stem;
+   char *rest;
    char *p;
    struct save_find_platform running;
    const struct save_find_platform *plat = save_find_get_platform();
@@ -7735,18 +7775,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    bool beside                  =
          config_get_ptr()->bools.savefiles_in_content_dir
       || string_is_empty(root);
-   bool off                     =
-         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
-      || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE;
-#ifdef HAVE_NETWORKING
-   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-      off = true;
-#endif
-#ifdef HAVE_BSV_MOVIE
-   if (input_state_get_ptr()->bsv_movie_state.flags
-         & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK))
-      off = true;
-#endif
+   bool off                     = runloop_save_find_off(runloop_st);
    runloop_st->save_find_lend = NULL;
    if (off || !(in = (struct save_find_input*)calloc(1, sizeof(*in))))
    {
@@ -7762,19 +7791,9 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
          && core_info->systemname)
       in->system  = strdup(core_info->systemname);
    /* N without its player's tag, which the task puts back on each name */
-   if ((stem = strdup(path_basename(runloop_st->name.savefile))))
-   {
-      char *rest;
-      path_remove_extension(stem);
-      if ((rest = (char*)malloc(strlen(stem) + 1)))
-      {
-         save_find_player_tag(stem, rest, strlen(stem) + 1);
-         in->player_tag = strdup(stem + strlen(rest));
-         runloop_save_find_names(in, rest, content);
-         free(rest);
-      }
-      free(stem);
-   }
+   if (runloop_save_find_stem(runloop_st, &rest, &in->player_tag))
+      runloop_save_find_names(in, rest, content);
+   free(rest);
    core_info_get_list(&cores);
    if (!plat && (strings = (char*)malloc(4 * DIR_MAX_LENGTH)))
    {
@@ -7923,6 +7942,54 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
          beside ? NULL : dir_get_ptr(RARCH_DIR_SAVEFILE_BASE),
          config_get_ptr()->paths.directory_core_assets);
    return task_push_save_find(in);
+}
+
+/* Lists this content's copies and recovery files for Save Backups;
+ * off as discovery is, and while a movie plays or records */
+static bool runloop_save_listing_start(runloop_state_t *runloop_st)
+{
+   size_t i;
+   char *rest;
+   struct save_find_input *find = NULL;
+   struct save_list_input *in   = NULL;
+   bool off                     = runloop_save_find_off(runloop_st);
+#ifdef HAVE_BSV_MOVIE
+   if (input_state_get_ptr()->bsv_movie_state.flags
+         & (BSV_FLAG_MOVIE_PLAYBACK | BSV_FLAG_MOVIE_RECORDING))
+      off = true;
+#endif
+   if (     off
+         || !(find = (struct save_find_input*)calloc(1, sizeof(*find)))
+         || !(in = (struct save_list_input*)calloc(1, sizeof(*in))))
+   {
+      free(find);
+      return false;
+   }
+   in->gen          = runloop_st->save_load_gen;
+   in->changes      = save_backups_changes();
+   find->paths_only = true;
+   if (runloop_save_find_stem(runloop_st, &rest, &find->player_tag))
+      save_find_name_add(find, rest, false, false);
+   free(rest);
+   if (     find->player_tag && find->num_names
+         && event_save_find_files(find)
+         && (in->files = (char**)calloc(find->num_files, sizeof(char*))))
+   {
+      for (i = 0; i < find->num_files; i++)
+      {
+         in->files[i]        = find->files[i].path;
+         find->files[i].path = NULL;
+      }
+      in->num_files = find->num_files;
+   }
+   save_find_input_free(find);
+   if (!in->num_files)
+   {
+      free(in->files);
+      free(in);
+      return false;
+   }
+   return task_push_save_list(in);
 }
 
 static bool event_init_content(
@@ -8103,6 +8170,9 @@ static bool event_init_content(
          menu->state_slot_run_pending      = false;
       }
 #endif
+      /* Use This Save's relaunch: no state slot over the save it chose */
+      if (save_find_use_reload())
+         runloop_st->entry_state_slot = -1;
 
       /* Set current active state slot */
       if (runloop_st->entry_state_slot > -1)
@@ -8122,8 +8192,15 @@ static bool event_init_content(
    }
 #endif
 
-   /* After the sync, which may bring the missing saves */
-   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC)
+   /* A Use This Save job, closed before it ended, still writes: the
+    * saves load once it has (save_find_use_callback) */
+   if (save_find_use_running())
+      runloop_save_load_hold(SAVE_LOAD_HOLD_USE_JOB);
+
+   /* After the sync, which may bring the missing saves, or the job, so
+    * nothing found is copied over or under the save it writes */
+   if (runloop_st->save_load_hold
+         & (SAVE_LOAD_HOLD_CLOUD_SYNC | SAVE_LOAD_HOLD_USE_JOB))
       runloop_st->save_find_due = true;
    else
       runloop_save_find_start(runloop_st);
@@ -13001,6 +13078,9 @@ int runloop_iterate(void)
    if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
       autosave_check();
 #endif
+   if (save_find_listing_stale())
+      runloop_save_listing_start(runloop_st);
+   save_find_use_check();
 
 #ifdef HAVE_COMMAND
    /* before the frame is decided: a STEPS checkpoint with the core off

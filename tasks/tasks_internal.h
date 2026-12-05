@@ -643,6 +643,14 @@ bool task_push_save_crc(struct content_lend *lend, unsigned gen);
 /* Main thread: the session's content CRC, for load @gen only */
 void event_save_records_crc(uint32_t crc, unsigned gen);
 
+struct save_record_declined;
+/* Main thread: adds @d (each replacing an entry of the same path) to
+ * session file @expected's record, republished and due as
+ * event_save_records_crc() does; false when @expected is no session
+ * file or has no record */
+bool event_save_records_decline(const char *expected,
+      const struct save_record_declined *d, size_t num);
+
 struct save_find_input;
 /* Main thread: @in's files, one per save file this session uses; false
  * when there is none */
@@ -663,6 +671,13 @@ bool event_load_save_files(bool is_sram_load_disabled);
 int64_t event_save_session_start(void);
 
 bool content_savefile_is_live(const char *path);
+
+/* @path (NULL: none) is a Use This Save job's: live until its callback */
+void content_savefile_set_replacing(const char *path);
+
+/* Main thread: a Use This Save write in place failed, so what is at
+ * @path now is no other program's; autosave writes the save again */
+void content_savefile_cut(const char *path);
 
 /* Changes whenever content is loaded or unloaded, so a check made
  * across a gap can tell that ownership may have changed meanwhile. */
@@ -703,6 +718,11 @@ void event_save_items_back_put(bool loaded);
  * newer one replaces it if it has not been taken yet. With no worker it
  * is written here synced, so this can wait on the disk. */
 void event_flush_kept_save_files(bool sram_used, unsigned compression);
+
+/* Main thread, once autosave_quiet() and before the saves are let go:
+ * each file holds what the last event_flush_kept_save_files() found in
+ * memory, so not while the game saves an item its file does not hold */
+bool event_save_files_landed(void);
 
 /* A change of Save File Compression to @compression, an enum
  * retro_save_compression: autosave starts again in it, and the core is
