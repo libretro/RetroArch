@@ -6929,9 +6929,9 @@ bool command_read_memory(command_t *cmd, const char *arg)
  * the regions that follow as READ_CORE_MEMORY reads. Answers the
  * address and the file's path, then WROTE and how many bytes the file
  * holds - short of those asked where memory ended. The name is only a
- * name and a file already there is refused, so nothing is written
- * elsewhere or over anything. A command of its own, so that the one
- * that reads writes nothing. */
+ * name and always ends ".bin", so nothing is written elsewhere, and
+ * the one file it can replace is an earlier dump - never a screenshot.
+ * A command of its own, so that the one that reads writes nothing. */
 bool command_dump_memory(command_t *cmd, const char *arg)
 {
    static const char name[]  = "DUMP_CORE_MEMORY";
@@ -6969,7 +6969,8 @@ bool command_dump_memory(command_t *cmd, const char *arg)
    {
       command_reply_error(cmd, name, "a file name of up to %u letters, "
             "digits, \"_\", \"-\" and \".\", not starting with \".\": it "
-            "goes in the screenshot directory", COMMAND_DUMP_NAME_MAX);
+            "goes in the screenshot directory, as <name>.bin",
+            COMMAND_DUMP_NAME_MAX);
       return false;
    }
    if (!*dir || (!path_is_directory(dir) && !path_mkdir(dir)))
@@ -6978,9 +6979,11 @@ bool command_dump_memory(command_t *cmd, const char *arg)
       return false;
    }
    fill_pathname_join_special(path, dir, arg, sizeof(path));
-   if (path_is_valid(path) || path_is_directory(path))
+   if (!string_ends_with_size(path, ".bin", strlen(path), 4))
+      strlcat(path, ".bin", sizeof(path));
+   if (path_is_directory(path))
    {
-      command_reply_error(cmd, name, "%s is there already", path);
+      command_reply_error(cmd, name, "%s is a directory", path);
       return false;
    }
 
