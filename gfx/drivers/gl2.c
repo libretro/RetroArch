@@ -6104,7 +6104,9 @@ static void *gl2_views_own_template(gl2_t *gl,
 #define VV_OWN_HELD(p, t)               gl2_vv_own_named_hold((p)->views.own_named, t)
 #define VV_OWN_MAKE(p, preset, ok)      gl2_views_own_template(p, preset, ok)
 #define VV_OWN_REFUSED(p)               ((p)->shader != &gl_glsl_backend)
+#ifdef HAVE_VIDEO_WINDOWS
 #define VV_WINDOWS
+#endif
 #include "../video_views_draw.h"
 
 /* Views: not with HDR output or an HDR10 source, nor while a headset
@@ -6292,6 +6294,7 @@ static void gl2_views_own_begin(gl2_t *gl, gl2_views_own_t *own,
    }
 }
 
+#ifdef HAVE_VIDEO_WINDOWS
 /* The copies view i keeps: as its own file's instance reads them, when
  * it has one, else @depth, the main preset's */
 static unsigned gl2_views_depth(const gl2_t *gl, unsigned i, unsigned depth)
@@ -6300,17 +6303,19 @@ static unsigned gl2_views_depth(const gl2_t *gl, unsigned i, unsigned depth)
       gl->views.chains.own[i];
    return own ? gl->shader->get_prev_textures(own->shader_data) + 1 : depth;
 }
+#endif
 
 /* The views whose screens have a place this frame, as views_placed
  * (video_views_draw.h) has it */
 static unsigned gl2_views_placed(const video_frame_info_t *video_info)
 {
+#ifdef HAVE_VIDEO_WINDOWS
    return gl2_vv_views_placed(&video_info->views,
          &video_info->views_layout,
-#ifdef HAVE_VIDEO_WINDOWS
-         video_info->windows ? video_info->windows->window_screens :
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return gl2_vv_own_placed(&video_info->views_layout, false);
 #endif
-         NULL);
 }
 
 /* The views the screen windows' last picks wanted own chains for, as
