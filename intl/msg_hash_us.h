@@ -34256,6 +34256,10 @@ MSG_HASH(
    "Press again to close content..."
    )
 MSG_HASH(
+   MSG_QUIT_CONFIRM,
+   "Quit RetroArch?"
+   )
+MSG_HASH(
    MSG_PRESS_AGAIN_TO_RESET,
    "Press again to reset..."
    )

@@ -217,6 +217,14 @@ jobs:
           # folder of its own starts with User Cheat Files off, once.
           make clean && make check SANITIZER=address,undefined
 
+      - name: Build and run confirm_window_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/settings/confirm_window
+        run: |
+          set -eu
+          # A Confirmation Window outside 250..10000 ms is clamped on load.
+          make clean && make check SANITIZER=address,undefined
+
       - name: ccache statistics
         if: ${{ !cancelled() }}
         continue-on-error: true

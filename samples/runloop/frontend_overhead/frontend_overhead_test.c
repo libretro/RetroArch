@@ -5474,6 +5474,142 @@ static void lane_mapping_changes(void)
 #endif
 }
 
+#if defined(HAVE_TEST_DRIVERS) && !defined(_WIN32) && defined(HAVE_MENU)
+static input_driver_t        qd_input;
+static input_driver_t       *qd_input_real;
+static bool                  qd_escape;
+static uint32_t              qd_pad_bits;
+
+/* The real input driver, with Escape down while qd_escape is set */
+static int16_t qd_input_state(void *data,
+      const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info,
+      const retro_keybind_set *binds,
+      unsigned port, unsigned device, unsigned idx, unsigned id)
+{
+   if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_KEYBOARD)
+      return (port == 0 && qd_escape && id == RETROK_ESCAPE) ? 1 : 0;
+   if (!qd_input_real->input_state)
+      return 0;
+   return qd_input_real->input_state(data, joypad, joypad_info, binds,
+         port, device, idx, id);
+}
+
+static void qd_keys_down(void *data, unsigned port,
+      const uint16_t *keys, const uint8_t *bind, unsigned count,
+      uint32_t *down)
+{
+   unsigned i;
+   if (qd_input_real->keys_down)
+      qd_input_real->keys_down(data, port, keys, bind, count, down);
+   for (i = 0; i < count; i++)
+      if (port == 0 && qd_escape && keys[i] == RETROK_ESCAPE)
+         down[i >> 5] |= (1u << (i & 31));
+}
+
+static void qd_hold_pad(bool down)
+{
+   syn_buttons = down ? qd_pad_bits : 0;
+}
+
+static void qd_hold_escape(bool down)
+{
+   qd_escape = down;
+}
+
+/* Held for five frames and let go for three; returns the quits */
+static unsigned qd_press(void (*hold)(bool))
+{
+   unsigned i, quits = 0;
+   for (i = 0; i < 8; i++)
+   {
+      hold(i < 5);
+      if (runloop_iterate() == -1)
+         quits++;
+      task_queue_check();
+   }
+   return quits;
+}
+
+/* As qd_press, but stops at a quit and undoes it; returns whether it
+ * quit. A quit ends every later frame too, so it is undone at once. */
+static bool qd_press_quits(void (*hold)(bool))
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   uint32_t running            = runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING;
+   unsigned i;
+   for (i = 0; i < 8; i++)
+   {
+      hold(i < 5);
+      if (runloop_iterate() == -1)
+      {
+         runloop_st->flags &= ~RUNLOOP_FLAG_SHUTDOWN_INITIATED;
+         runloop_st->flags |= running;
+         hold(false);
+         run_loop_frames(3);
+         return true;
+      }
+      task_queue_check();
+   }
+   return false;
+}
+
+/* L2+R2 pressed twice; returns the quits */
+static unsigned quit_combo_press_twice(void)
+{
+   qd_pad_bits = (1u << 12) | (1u << 13);
+   return qd_press(qd_hold_pad) + qd_press(qd_hold_pad);
+}
+
+/* The menu open at its top level, no box up, a 1000 ms window passed */
+static void qd_menu_top(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t sel                 = 0;
+   unsigned i;
+
+   if (!menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_loop_frames(2);
+   /* It opens at the Quick Menu with content running */
+   for (i = 0; i < 16 && MENU_LIST_GET_STACK_SIZE(
+            menu_st->entries.list, 0) > 1; i++)
+      menu_entries_pop_stack(&sel, 0, false);
+   menu_dialog_confirm_clear(menu_st);
+   run_loop_frames(2);
+   retro_sleep(1100);
+}
+
+/* Confirm Quit in a Dialog at the top of the menu, a 1000 ms window
+ * passed: the first press only warns, the second asks, the box outlasts
+ * the press that opened it, and the next press cancels it. */
+static void qd_check(const char *how, void (*hold)(bool))
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   unsigned quits;
+   bool asked_early, asked, cancelled;
+
+   qd_menu_top();
+   quits       = qd_press(hold);
+   asked_early = menu_st->dialog_st.confirm_cmd == CMD_EVENT_QUIT;
+   quits      += qd_press(hold);
+   asked       = menu_st->dialog_st.confirm_cmd == CMD_EVENT_QUIT;
+   quits      += qd_press(hold);
+   cancelled   = menu_st->dialog_st.confirm_cmd != CMD_EVENT_QUIT;
+   menu_dialog_confirm_clear(menu_st);
+   run_loop_frames(2);
+
+   if (quits || asked_early || !asked || !cancelled)
+   {
+      fprintf(stderr, "FAIL: quit combo: Confirm Quit in a Dialog, the hotkey %s:"
+            " quits %u, asked after one press %d, asking after the second %d,"
+            " cancelled by the third %d\n",
+            how, quits, asked_early, asked, cancelled);
+      failures++;
+   }
+}
+#endif
+
 /* A controller combination that quits, with "Confirm Quit" on: one
  * press asks for a second, and is not itself the second.
  *
@@ -5493,8 +5629,14 @@ static void lane_quit_combo(void)
    input_bits_t bits;
    retro_time_t t;
    unsigned had = failures;
-   unsigned saved_combo, i, reports, quits;
+   unsigned saved_combo, saved_window, i, reports, quits;
    bool     saved_confirm;
+#ifdef HAVE_MENU
+   struct menu_state *menu_st      = menu_state_get_ptr();
+   struct retro_keybind saved_quit;
+   bool     saved_dialog, saved_top_only, menu_was_up, swap;
+   unsigned cancel_joykey, ok_joykey;
+#endif
 
    /* --- the combination itself, with a clock of the lane's own */
 
@@ -5587,6 +5729,117 @@ static void lane_quit_combo(void)
    syn_buttons = 0;
    run_loop_frames(5);
 
+   /* Past the Confirmation Window, the next press is a first press. */
+   saved_window                   = settings->uints.confirm_window;
+   settings->uints.confirm_window = 250;
+   retro_sleep(300);
+   syn_buttons = (1u << 12) | (1u << 13);
+   quits       = 0;
+   for (i = 0; i < 10; i++)
+   {
+      if (runloop_iterate() == -1)
+         quits++;
+      task_queue_check();
+   }
+   CHECK(quits == 0, "quit combo: L2+R2 pressed again after a 250 ms Confirmation Window quit");
+   syn_buttons = 0;
+   run_loop_frames(5);
+   settings->uints.confirm_window = saved_window;
+
+#ifdef HAVE_MENU
+   /* Quit Only at Top Menu Level: in a game, two presses do nothing */
+   saved_dialog                       = settings->bools.confirm_quit_dialog;
+   saved_top_only                     = settings->bools.quit_menu_top_only;
+   menu_was_up                        = menu_is_up();
+   settings->bools.quit_menu_top_only = true;
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_loop_frames(2);
+   CHECK(!menu_is_up(), "quit combo: the menu did not close");
+   CHECK(quit_combo_press_twice() == 0,
+         "quit combo: with Quit Only at Top Menu Level, L2+R2 pressed twice in a game quit");
+   settings->bools.quit_menu_top_only = saved_top_only;
+
+   /* As shipped, in a game: the first press warns, the second quits */
+   settings->bools.confirm_quit_dialog = false;
+   settings->uints.confirm_window      = 1000;
+   retro_sleep(1100);
+   CHECK(!qd_press_quits(qd_hold_pad),
+         "quit combo: with Confirm Quit on, the first press of L2+R2 quit");
+   CHECK(qd_press_quits(qd_hold_pad),
+         "quit combo: with Confirm Quit on, the second press of L2+R2 did not quit");
+
+   /* The quit hotkey on the menu's Cancel button (a TV remote's Back) */
+   saved_quit    = input_config_binds[0][RARCH_QUIT_KEY];
+   swap          = settings->bools.input_menu_swap_ok_cancel_buttons;
+   cancel_joykey = (unsigned)input_autoconf_binds[0][
+         swap ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B].joykey;
+   ok_joykey     = (unsigned)input_autoconf_binds[0][
+         swap ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A].joykey;
+   settings->uints.input_quit_gamepad_combo = INPUT_COMBO_NONE;
+   qd_pad_bits                              = 1u << (cancel_joykey & 31);
+   RETRO_KEYBIND_SET_KEY(input_config_bind_edit(0, RARCH_QUIT_KEY), RETROK_UNKNOWN);
+   input_config_bind_edit(0, RARCH_QUIT_KEY)->joykey  = cancel_joykey;
+   input_config_bind_edit(0, RARCH_QUIT_KEY)->joyaxis = AXIS_NONE;
+   binds_written_by_a_lane();
+
+   /* Quit Only at Top Menu Level, from the Quick Menu: the first press
+    * climbs to the top, the second warns, the third quits */
+   settings->bools.quit_menu_top_only = true;
+   if (!menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_loop_frames(2);
+   CHECK(MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == 2,
+         "quit combo: the menu did not open at the Quick Menu");
+   retro_sleep(1100);
+   CHECK(!qd_press_quits(qd_hold_pad),
+         "quit combo: with Quit Only at Top Menu Level, Back at the Quick Menu quit");
+   CHECK(MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) == 1,
+         "quit combo: with Quit Only at Top Menu Level, Back at the Quick Menu did not climb to the top");
+   CHECK(!qd_press_quits(qd_hold_pad),
+         "quit combo: with Quit Only at Top Menu Level, the first Back at the top quit");
+   CHECK(qd_press_quits(qd_hold_pad),
+         "quit combo: with Quit Only at Top Menu Level, the second Back at the top did not quit");
+   settings->bools.quit_menu_top_only = saved_top_only;
+
+   /* Confirm Quit in a Dialog, the quit hotkey on the menu's Cancel
+    * button and on Escape */
+   settings->bools.confirm_quit_dialog = true;
+   qd_check("on the menu's Cancel button", qd_hold_pad);
+
+   /* OK on the box quits */
+   qd_menu_top();
+   CHECK(qd_press(qd_hold_pad) + qd_press(qd_hold_pad) == 0,
+         "quit combo: with Confirm Quit in a Dialog, two presses quit");
+   CHECK(menu_st->dialog_st.confirm_cmd == CMD_EVENT_QUIT,
+         "quit combo: with Confirm Quit in a Dialog, two presses did not ask");
+   qd_pad_bits = 1u << (ok_joykey & 31);
+   CHECK(qd_press_quits(qd_hold_pad),
+         "quit combo: OK on the Quit RetroArch? box did not quit");
+   qd_pad_bits = 1u << (cancel_joykey & 31);
+
+   qd_input_real            = input_st->current_driver;
+   qd_input                 = *qd_input_real;
+   qd_input.input_state     = qd_input_state;
+   qd_input.keys_down       = qd_keys_down;
+   input_st->current_driver = &qd_input;
+   RETRO_KEYBIND_SET_KEY(input_config_bind_edit(0, RARCH_QUIT_KEY), RETROK_ESCAPE);
+   RETRO_KEYBIND_SET_VALID(input_config_bind_edit(0, RARCH_QUIT_KEY), true);
+   input_config_bind_edit(0, RARCH_QUIT_KEY)->joykey  = NO_BTN;
+   binds_written_by_a_lane();
+   qd_check("on Escape", qd_hold_escape);
+   qd_escape                = false;
+   input_st->current_driver = qd_input_real;
+
+   *input_config_bind_edit(0, RARCH_QUIT_KEY) = saved_quit;
+   binds_written_by_a_lane();
+   if (menu_is_up() != menu_was_up)
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_loop_frames(3);
+   settings->bools.confirm_quit_dialog = saved_dialog;
+   settings->uints.confirm_window      = saved_window;
+#endif
+
    settings->uints.input_quit_gamepad_combo = saved_combo;
    settings->bools.confirm_quit             = saved_confirm;
    *input_autoconf_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_L2) = saved_l2;
@@ -5596,7 +5849,13 @@ static void lane_quit_combo(void)
    input_st->primary_joypad = joypad_real;
    if (failures == had)
       printf("[pass] quit combo: with Confirm Quit on, L2+R2 held for a second"
-            " does not quit; a button-held combination reports once for a"
+            " does not quit, nor does a second press after the Confirmation"
+            " Window, but a second press inside it does; with Quit Only at"
+            " Top Menu Level two presses in a game do not quit, and from the"
+            " Quick Menu one press climbs, the next warns and the third quits;"
+            " with Confirm Quit in a Dialog, the hotkey on the menu's Cancel"
+            " button or on Escape, one press at the top of the menu warns,"
+            " two ask, a third cancels and OK quits; a button-held combination reports once for a"
             " hold of ten seconds, once more when held again, and not at all"
             " short of its two seconds\n");
 #else
