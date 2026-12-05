@@ -37,7 +37,8 @@ RETRO_BEGIN_DECLS
 #define SAVE_BACKUPS_SYSTEM_DIR      "system"
 /* The core field of cloud sync's own backups. */
 #define SAVE_BACKUPS_CORE_CLOUD_SYNC "cloud-sync"
-/* Copies kept per file for each repeating reason. */
+/* Copies kept per file until save_backups_set_retention() runs, and of
+ * cloud sync's for each reason. */
 #define SAVE_BACKUPS_KEEP            10
 /* Held names a not-loaded automatic state has beside itself. */
 #define SAVE_BACKUPS_HELD_MAX        9
@@ -103,6 +104,20 @@ void save_backups_set_roots(const char *savefile_dir,
  * @config_dir's: copies made before any content load are named with
  * it too. Main thread. */
 void save_backups_device_load(const char *config_dir);
+
+enum save_backups_retention
+{
+   SAVE_BACKUPS_RETAIN_ALL = 0,
+   SAVE_BACKUPS_RETAIN_NEWEST,
+   SAVE_BACKUPS_RETAIN_THIN
+};
+
+/* How each save's timelines are kept from the next file made: every
+ * file, the newest @keep, or thinned with age, none older than
+ * @max_age_days (0: forever). An unknown @mode is ignored. Any thread
+ * may be making a copy. */
+void save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days);
 
 /* The folder copies of the file at @path go to. Returns its length,
  * 0 when there is none. */
@@ -285,18 +300,27 @@ size_t save_backups_recover_new(char *s, size_t len, const char *path,
 /* Whether the caller may take the recovery file @file */
 typedef bool (*save_backups_mine_t)(const char *file, void *data);
 
+/* Recovery file @file was made (@made) or pruned */
+typedef void (*save_backups_told_t)(const char *file, bool made,
+      void *data);
+
 /* As save_backups_recover_away(), where only a file @mine takes (any
  * without) serves; *@existing: the file already held @data, so is not
- * the caller's to replace */
+ * the caller's to replace. A file made in a recovery folder prunes
+ * there the files @prune takes (none without), as the setting says;
+ * @told, if any, hears of that file and of each pruned. */
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool *existing,
-      save_backups_mine_t mine, void *mine_data);
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data);
 
 /* As save_backups_recover(), or without @beside
- * save_backups_recover_away(), where only a file @mine takes serves */
+ * save_backups_recover_away(), where only a file @mine takes serves;
+ * @prune and @told as save_backups_recover_found()'s */
 size_t save_backups_recover_mine(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
-      save_backups_mine_t mine, void *mine_data);
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data);
 
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
  * any) that @mine takes (NULL: any), from where save_backups_recover()

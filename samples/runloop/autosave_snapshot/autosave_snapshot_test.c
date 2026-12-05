@@ -226,10 +226,14 @@ size_t save_backups_recover_away(char *s, size_t len, const char *path,
 
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool *existing,
-      save_backups_mine_t mine, void *mine_data)
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
 {
    (void)mine;
    (void)mine_data;
+   (void)prune;
+   (void)told;
+   (void)prune_data;
    *existing = false;
    return save_backups_recover(s, len, path, data, data_len, sync);
 }
@@ -278,11 +282,15 @@ size_t save_backups_find_mine(char *s, size_t len, const char *path,
 
 size_t save_backups_recover_mine(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
-      save_backups_mine_t mine, void *mine_data)
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
 {
    (void)beside;
    (void)mine;
    (void)mine_data;
+   (void)prune;
+   (void)told;
+   (void)prune_data;
    if (len)
       s[0] = '\0';
    return save_backups_recover(s, len, path, data, data_len, sync);

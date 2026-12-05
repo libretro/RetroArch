@@ -166,6 +166,7 @@ static void io_test_sthread_join(sthread_t *t)
 #define filestream_atomic_in_place test_atomic_in_place
 #define filestream_write_file_atomic_synced test_write_atomic_synced
 #define filestream_write_file_atomic test_write_atomic
+#define save_backups_recover_mine test_recover_mine
 #ifdef HAVE_THREADS
 void test_commit_wait(retro_eventcount_t *ec, int key);
 bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
@@ -213,6 +214,11 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
 #undef filestream_write_file_atomic
 bool filestream_write_file_atomic(const char *path, const void *data,
       int64_t size);
+#undef save_backups_recover_mine
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data);
 #ifdef HAVE_THREADS
 #undef sthread_create
 #endif
@@ -1306,6 +1312,20 @@ bool test_write_atomic(const char *path, const void *data, int64_t size)
       retro_atomic_fetch_add_int(&worker_unsynced, 1);
 #endif
    return filestream_write_file_atomic(path, data, size);
+}
+
+/* Recovery files save.c made unsynced */
+static retro_atomic_int_t recover_unsynced = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+size_t test_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
+{
+   if (!sync)
+      retro_atomic_fetch_add_int(&recover_unsynced, 1);
+   return save_backups_recover_mine(s, len, path, data, data_len, sync,
+         beside, mine, mine_data, prune, told, prune_data);
 }
 
 static int syncs(void)
@@ -17887,7 +17907,7 @@ static void test_found_notice_held_elsewhere(void)
          memset(&worker, 0, sizeof(worker));
          worker.path = srm_path;
          worker.file = f;
-         autosave_recover(&worker, NULL, v3, sizeof(v3), false);
+         autosave_recover(&worker, NULL, v3, sizeof(v3), false, true);
          save_file_check_notices(f, srm_path, false);
       }
       else if (flush)
@@ -33210,7 +33230,10 @@ static void slot_kept(bool rtc, bool linked, unsigned when, bool played,
             "slot_kept: a recovery file or notice before the close");
    }
    memcpy(now, mem, len);
+   retro_atomic_store_release_int(&recover_unsynced, 0);
    close_content(NULL, NULL, 0);
+   CHECK(!retro_atomic_load_acquire_int(&recover_unsynced),
+         "slot_kept: the recovery file not synced");
    CHECK(     unsaved() == (played ? 1 : 0)
          && holding(BACKUPS, now, len)
             + holding("cfg/recovery", now, len) == (played ? 1 : 0),
