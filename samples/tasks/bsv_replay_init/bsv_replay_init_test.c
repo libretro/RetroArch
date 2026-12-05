@@ -1277,6 +1277,67 @@ static void lane_timeline_inputs(void)
    lane_done("timeline_inputs", NULL);
 }
 
+/* Two copies of one replay are the same timeline: the frame count in
+ * the header and the checkpoints' data are not compared, the inputs
+ * are.  The other replay is compared where it lies in memory. */
+static void lane_timeline_same(void)
+{
+   enum { FRAME = 4 + 1 + 2 + sizeof(bsv_input_data_t) + 1,
+          CP2   = 4 + 1 + 2 + 1 + 2 + 12 + 8 };
+   static uint8_t mine[REPLAY_HEADER_LEN_BYTES + 2 * FRAME + CP2];
+   static uint8_t theirs[sizeof(mine)];
+   uint32_t words[3];
+   uint16_t one = swap_if_big16(1);
+   uint8_t *p;
+   bsv_movie_t *h;
+   unsigned i;
+
+   reset_counters();
+   memset(mine, 0, sizeof(mine));
+   p = mine + REPLAY_HEADER_LEN_BYTES;
+   for (i = 0; i < 2; i++)
+   {
+      p += 4 + 1;                           /* backref, no keys */
+      memcpy(p, &one, 2); p += 2;           /* one input */
+      memset(p, 0x30 + i, sizeof(bsv_input_data_t));
+      p += sizeof(bsv_input_data_t);
+      *p++ = REPLAY_TOKEN_REGULAR_FRAME;
+   }
+   p += 4 + 1 + 2;                          /* no keys, no inputs */
+   *p++ = REPLAY_TOKEN_CHECKPOINT2_FRAME;
+   *p++ = REPLAY_CHECKPOINT2_COMPRESSION_NONE;
+   *p++ = REPLAY_CHECKPOINT2_ENCODING_RAW;
+   words[0] = words[1] = words[2] = swap_if_big32(8);
+   memcpy(p, words, sizeof(words)); p += sizeof(words);
+   memset(p, 0x77, 8);
+
+   memcpy(theirs, mine, sizeof(mine));
+   h = mem_handle(mine, sizeof(mine), 2);
+   intfstream_seek(h->file, (int64_t)sizeof(mine), SEEK_SET);
+   CHECK(replay_check_same_timeline(h, theirs, sizeof(theirs)),
+         "a replay and its copy compared as different timelines");
+   CHECK(intfstream_tell(h->file) == (int64_t)sizeof(mine),
+         "the comparison moved the movie's position");
+
+   ((uint32_t*)theirs)[REPLAY_HEADER_FRAME_COUNT_INDEX] = swap_if_big32(99);
+   theirs[sizeof(theirs) - 1] ^= 0xFF;      /* checkpoint data */
+   CHECK(replay_check_same_timeline(h, theirs, sizeof(theirs)),
+         "frame count or checkpoint data made a different timeline");
+
+   theirs[REPLAY_HEADER_LEN_BYTES + FRAME + 7] ^= 0xFF; /* frame 1 input */
+   CHECK(!replay_check_same_timeline(h, theirs, sizeof(theirs)),
+         "different inputs compared as the same timeline");
+
+   /* a savestate taken earlier, two frames in, is the same timeline */
+   memcpy(theirs, mine, sizeof(mine));
+   CHECK(replay_check_same_timeline(h, theirs,
+            REPLAY_HEADER_LEN_BYTES + 2 * FRAME),
+         "an earlier savestate's replay compared as a different timeline");
+
+   bsv_movie_free(h);
+   lane_done("timeline_same", NULL);
+}
+
 /* A savestate's replay block declares its own length; it may not
  * claim more bytes than the block holds. */
 static void lane_state_replay_len(void)
@@ -1686,6 +1747,7 @@ int main(int argc, char **argv)
    lane_config_write_order(path);
 #endif
    lane_timeline_inputs();
+   lane_timeline_same();
    lane_state_replay_len();
    lane_serialize_short(path);
    lane_event_capacity();

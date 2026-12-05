@@ -1484,29 +1484,60 @@ bool replay_get_serialized_data(input_driver_state_t *input_st, void* buffer)
    return true;
 }
 
+/* @len bytes at @f's position, lent in place where the stream holds
+ * them all, otherwise read into *@buf (allocated at @cap bytes on
+ * first use).  NULL when the stream has fewer. */
+static const uint8_t *bsv_movie_take(intfstream_t *f, uint8_t **buf,
+      size_t cap, size_t len)
+{
+   const uint8_t *lent = NULL;
+   int64_t        got;
+   if (!len)
+      return (const uint8_t*)"";
+   got = intfstream_view(f, len, &lent);
+   if (got == (int64_t)len && lent)
+      return lent;
+   if (got > 0)
+      intfstream_seek(f, -got, SEEK_CUR);
+   if (len > cap || (!*buf && !(*buf = (uint8_t*)malloc(cap))))
+      return NULL;
+   return intfstream_read(f, *buf, len) == (int64_t)len ? *buf : NULL;
+}
+
+/* The other replay is a savestate's, already in memory: it is read
+ * where it lies, and this movie's file where its stream lends it, so
+ * comparing copies nothing out of either unless the file must be
+ * read. */
 bool replay_check_same_timeline(bsv_movie_t *movie,
       uint8_t *other_movie, int64_t other_len)
 {
    int64_t check_limit = MIN(other_len, intfstream_tell(movie->file));
-   intfstream_t *check_stream = intfstream_open_memory(other_movie,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE,
-         other_len);
    uint64_t size1, size2;
    uint8_t keycount1, keycount2, frametok1, frametok2;
    uint16_t btncount1, btncount2;
+   const uint8_t *mine, *theirs;
    bool ret          = true;
-   int64_t check_cap = MAX(128 << 10, MAX(128 * sizeof(bsv_key_data_t),
+   size_t check_cap  = MAX(128 << 10, MAX(128 * sizeof(bsv_key_data_t),
             512 * sizeof(bsv_input_data_t)));
-   uint8_t *buf1     = (uint8_t*)calloc(check_cap,1);
-   uint8_t *buf2     = (uint8_t*)calloc(check_cap,1);
+   uint8_t *buf      = NULL;
    size_t movie_pos  = intfstream_tell(movie->file);
+   int64_t opos      = 0;
+   size_t count_at   = REPLAY_HEADER_FRAME_COUNT_INDEX * sizeof(uint32_t);
+/* @n bytes of the other replay at opos, NULL past its end */
+#define OTHER_TAKE(n) (((uint64_t)(n) <= (uint64_t)(other_len - opos)) \
+      ? (opos += (int64_t)(n), other_movie + opos - (int64_t)(n)) : NULL)
+#define MINE_TAKE(n) bsv_movie_take(movie->file, &buf, check_cap, (size_t)(n))
+   if (other_len < 0)
+      return false;
    intfstream_rewind(movie->file);
-   intfstream_read(movie->file, buf1, REPLAY_HEADER_LEN_BYTES);
-   intfstream_read(check_stream, buf2, REPLAY_HEADER_LEN_BYTES);
+   mine   = MINE_TAKE(REPLAY_HEADER_LEN_BYTES);
+   theirs = OTHER_TAKE(REPLAY_HEADER_LEN_BYTES);
    /* Don't want to compare frame counts */
-   ((uint32_t *)buf1)[REPLAY_HEADER_FRAME_COUNT_INDEX] = 0;
-   ((uint32_t *)buf2)[REPLAY_HEADER_FRAME_COUNT_INDEX] = 0;
-   if (memcmp(buf1, buf2, REPLAY_HEADER_LEN_BYTES) != 0)
+   if (     !mine || !theirs
+         || memcmp(mine, theirs, count_at) != 0
+         || memcmp(mine + count_at + sizeof(uint32_t),
+                   theirs + count_at + sizeof(uint32_t),
+                   REPLAY_HEADER_LEN_BYTES - count_at - sizeof(uint32_t)) != 0)
    {
       RARCH_ERR("[Replay] Headers of two movies differ, not same timeline\n");
       ret = false;
@@ -1514,17 +1545,18 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
    }
    intfstream_seek(movie->file, movie->min_file_pos, SEEK_SET);
    /* assumption: both headers have the same state size */
-   intfstream_seek(check_stream, movie->min_file_pos, SEEK_SET);
+   opos = (int64_t)movie->min_file_pos <= other_len
+      ? (int64_t)movie->min_file_pos : other_len;
    if (movie->version == 0)
    {
       int64_t i;
       /* no choice but to memcmp the whole stream against the other */
-      for (i = 0; ret && i < check_limit; i+=check_cap)
+      for (i = 0; ret && i < check_limit; i += check_cap)
       {
-         int64_t read_end = MIN(check_limit - i, check_cap);
-         int64_t read1 = intfstream_read(movie->file, buf1, read_end);
-         int64_t read2 = intfstream_read(check_stream, buf2, read_end);
-         if (read1 != read_end || read2 != read_end || memcmp(buf1, buf2, read_end) != 0)
+         int64_t read_end = MIN(check_limit - i, (int64_t)check_cap);
+         mine   = MINE_TAKE(read_end);
+         theirs = OTHER_TAKE(read_end);
+         if (!mine || !theirs || memcmp(mine, theirs, (size_t)read_end) != 0)
          {
             RARCH_ERR("[Replay] One or the other replay checkpoint has different byte values\n");
             ret = false;
@@ -1534,9 +1566,9 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
       goto exit;
    }
    while (  intfstream_tell(movie->file) < check_limit
-         && intfstream_tell(check_stream) < check_limit)
+         && opos < check_limit)
    {
-      if (intfstream_tell(movie->file) < 0 || intfstream_tell(check_stream) < 0)
+      if (intfstream_tell(movie->file) < 0)
       {
          RARCH_ERR("[Replay] One or the other replay checkpoint has ended prematurely\n");
          ret = false;
@@ -1546,58 +1578,53 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
       if (movie->version > 1)
       {
          intfstream_seek(movie->file, sizeof(uint32_t), SEEK_CUR);
-         intfstream_seek(check_stream, sizeof(uint32_t), SEEK_CUR);
+         opos = MIN(opos + (int64_t)sizeof(uint32_t), other_len);
       }
       keycount1 = UINT8_MAX;
       keycount2 = UINT8_MAX;
-      if (intfstream_read(movie->file, &keycount1, 1) < 1 ||
-            intfstream_read(check_stream, &keycount2, 1) < 1 ||
-            keycount1 != keycount2)
+      if (     !(mine   = MINE_TAKE(1)) || !(theirs = OTHER_TAKE(1))
+            || (keycount1 = *mine) != (keycount2 = *theirs))
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on key count, %d vs %d (255 means read error)\n", keycount1, keycount2);
          ret = false;
          goto exit;
       }
-      if ((uint64_t)intfstream_read(movie->file, buf1, keycount1*sizeof(bsv_key_data_t)) < keycount1 * sizeof(bsv_key_data_t) ||
-            (uint64_t)intfstream_read(check_stream, buf2, keycount2*sizeof(bsv_key_data_t)) < keycount2*sizeof(bsv_key_data_t) ||
-            memcmp(buf1, buf2, keycount1*sizeof(bsv_key_data_t)) != 0)
+      if (     !(mine   = MINE_TAKE(keycount1 * sizeof(bsv_key_data_t)))
+            || !(theirs = OTHER_TAKE(keycount2 * sizeof(bsv_key_data_t)))
+            || memcmp(mine, theirs, keycount1 * sizeof(bsv_key_data_t)) != 0)
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on key data\n");
          ret = false;
          goto exit;
       }
-      if (intfstream_read(movie->file, &btncount1, 2) < 2 ||
-            intfstream_read(check_stream, &btncount2, 2) < 2 ||
-            btncount1 != btncount2)
+      if (     !(mine   = MINE_TAKE(2)) || !(theirs = OTHER_TAKE(2))
+            || memcmp(mine, theirs, 2) != 0)
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on input count\n");
          ret = false;
          goto exit;
       }
+      memcpy(&btncount1, mine, 2);
       btncount1 = swap_if_big16(btncount1);
-      btncount2 = swap_if_big16(btncount2);
-      /* buf1 and buf2 hold one frame's inputs at most, as the reader's
-       * own input_events bound does. */
+      btncount2 = btncount1;
+      /* One frame's inputs at most, as the reader's own input_events
+       * bound does. */
       if (btncount1 > ARRAY_SIZE(movie->input_events))
       {
          RARCH_ERR("[Replay] Replay frame has too many inputs\n");
          ret = false;
          goto exit;
       }
-      if (
-               (uint64_t)intfstream_read(movie->file, buf1, btncount1*sizeof(bsv_input_data_t))
-               < btncount1 * sizeof(bsv_input_data_t)
-            || (uint64_t)intfstream_read(check_stream, buf2, btncount2*sizeof(bsv_input_data_t))
-               < btncount2 * sizeof(bsv_input_data_t)
-            || memcmp(buf1, buf2, btncount1 * sizeof(bsv_input_data_t)) != 0)
+      if (     !(mine   = MINE_TAKE(btncount1 * sizeof(bsv_input_data_t)))
+            || !(theirs = OTHER_TAKE(btncount2 * sizeof(bsv_input_data_t)))
+            || memcmp(mine, theirs, btncount1 * sizeof(bsv_input_data_t)) != 0)
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on input data\n");
          ret = false;
          goto exit;
       }
-      if (intfstream_read(movie->file, &frametok1, 1) < 1 ||
-            intfstream_read(check_stream, &frametok2, 1) < 1 ||
-            frametok1 != frametok2)
+      if (     !(mine   = MINE_TAKE(1)) || !(theirs = OTHER_TAKE(1))
+            || (frametok1 = *mine) != (frametok2 = *theirs))
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on frame token\n");
          ret = false;
@@ -1612,46 +1639,53 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
          case REPLAY_TOKEN_REGULAR_FRAME:
             break;
          case REPLAY_TOKEN_CHECKPOINT_FRAME:
-            if (     (uint64_t)intfstream_read(movie->file,  &size1, sizeof(uint64_t)) < sizeof(uint64_t)
-                  || (uint64_t)intfstream_read(check_stream, &size2, sizeof(uint64_t)) < sizeof(uint64_t)
-                  || size1 != size2)
+            if (     !(mine   = MINE_TAKE(sizeof(uint64_t)))
+                  || !(theirs = OTHER_TAKE(sizeof(uint64_t)))
+                  || memcmp(mine, theirs, sizeof(uint64_t)) != 0)
             {
                RARCH_ERR("[Replay] Replay checkpoints disagree on size or scheme\n");
                ret = false;
                goto exit;
             }
+            memcpy(&size1, mine, sizeof(uint64_t));
             size1 = swap_if_big64(size1);
+            size2 = size1;
             if (     !bsv_movie_skip_forward(movie->file, size1)
-                  || !bsv_movie_skip_forward(check_stream, size1))
+                  || size2 > (uint64_t)(other_len - opos))
             {
                RARCH_ERR("[Replay] Replay checkpoint size past the end\n");
                ret = false;
                goto exit;
             }
+            opos += (int64_t)size2;
             break;
          case REPLAY_TOKEN_CHECKPOINT2_FRAME:
          {
-            uint32_t cpsize1, cpsize2;
+            uint32_t cpsize;
             /* read cp2 header:
                - one byte compression codec, one byte encoding scheme
                - 4 byte uncompressed unencoded size, 4 byte uncompressed encoded size
                - 4 byte compressed, encoded size
                - the data will follow
             */
-            if (intfstream_read(movie->file, buf1, 2 + sizeof(uint32_t)*3) != 2 + sizeof(uint32_t) * 3
-                  || intfstream_read(check_stream, buf2, 2 + sizeof(uint32_t)*3) != 2 + sizeof(uint32_t) * 3
-                  || memcmp(buf1, buf2, 2 + sizeof(uint32_t) * 3) != 0
-                )
+            if (     !(mine   = MINE_TAKE(2 + sizeof(uint32_t) * 3))
+                  || !(theirs = OTHER_TAKE(2 + sizeof(uint32_t) * 3))
+                  || memcmp(mine, theirs, 2 + sizeof(uint32_t) * 3) != 0)
             {
                ret = false;
                goto exit;
             }
-            memcpy(&cpsize1, buf1+10, sizeof(uint32_t));
-            memcpy(&cpsize2, buf2+10, sizeof(uint32_t));
-            cpsize1 = swap_if_big32(cpsize1);
-            cpsize2 = swap_if_big32(cpsize2);
-            intfstream_seek(movie->file, cpsize1, SEEK_CUR);
-            intfstream_seek(check_stream, cpsize2, SEEK_CUR);
+            memcpy(&cpsize, mine + 10, sizeof(uint32_t));
+            cpsize = swap_if_big32(cpsize);
+            /* The data is not compared, only stepped over, in both */
+            if (     !bsv_movie_skip_forward(movie->file, cpsize)
+                  || (uint64_t)cpsize > (uint64_t)(other_len - opos))
+            {
+               RARCH_ERR("[Replay] Replay checkpoint size past the end\n");
+               ret = false;
+               goto exit;
+            }
+            opos += (int64_t)cpsize;
             break;
          }
          default:
@@ -1661,10 +1695,9 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
       }
    }
  exit:
-   free(buf1);
-   free(buf2);
-   intfstream_close(check_stream);
-   free(check_stream);
+#undef OTHER_TAKE
+#undef MINE_TAKE
+   free(buf);
    intfstream_seek(movie->file, movie_pos, SEEK_SET);
    return ret;
 }
