@@ -266,9 +266,8 @@ static bool d3d12_vv_own_settle(d3d12_video_t *drv, video_views_own_t *own,
    return map->own_report != NULL;
 }
 static void d3d12_vv_own_templates(d3d12_video_t *drv, video_views_own_t *own,
-      const video_views_chains_t *set, const video_views_map_t *map,
-      video_views_own_tally_t *tally)
-{ (void)drv; (void)own; (void)set; (void)map; (void)tally; }
+      const video_views_map_t *map, video_views_own_tally_t *tally)
+{ (void)drv; (void)own; (void)map; (void)tally; }
 @@SETTLE@@
 /* A frame: the fence ring ticked at its top, its own chains settled,
  * then the main thread frees what was released */

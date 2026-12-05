@@ -1756,6 +1756,8 @@ SCREEN_OWN_RELOADED_RE = re.compile(
     r'screen 1 shown again\n[\s\S]*Deferred: prepared [^\n]*screen_a'
     r'[\s\S]*screen 1 settled')
 SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
+# hide_back's Bottom back and settled
+SCREEN_OWN_BACK_RE = re.compile(r'screen 1 shown again\n[\s\S]*screen 1 settled')
 # A load of screen_a begun by the driver, and its first chain built
 SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
@@ -1780,7 +1782,8 @@ SCREEN_B_LOADS_RE = re.compile(
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have and
-# 'loads' how many loads of screen_a.
+# 'loads' how many loads of screen_a; 'until_cloned' and 'loads_cloned'
+# those on SCREEN_OWN_CLONE_DRIVERS.
 # On SCREEN_OWN_DRIVERS:
 SCREEN_OWN_CASES = [
     # Top's own screen_a beside Bottom's main preset
@@ -1813,11 +1816,13 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
       'until': SCREEN_FEEDBACK_BUILT_RE}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
-    # goes while it is hidden and is built again for its return
+    # goes while it is hidden and is built again for its return, on
+    # SCREEN_OWN_CLONE_DRIVERS cloned from the one load
     ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
-      'until': SCREEN_OWN_RELOADED_RE, 'loads': 2}),
+      'until': SCREEN_OWN_RELOADED_RE, 'loads': 2,
+      'until_cloned': SCREEN_OWN_BACK_RE, 'loads_cloned': 1}),
     # Blanked a while instead: its place stays, and its chain
     ('screens-shader-own-blank', 'blank_back', [(400, 480, GREEN), (1200, 480, BLUE)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
@@ -4466,7 +4471,10 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     extra = dict(extra)
     logged = extra.pop('logged', None)
     loads = extra.pop('loads', None)
+    loads_cloned = extra.pop('loads_cloned', loads)
     cloned = extra.pop('until_cloned', None)
+    if driver in SCREEN_OWN_CLONE_DRIVERS:
+        loads = loads_cloned
     if cloned and driver in SCREEN_OWN_CLONE_DRIVERS:
         extra['until'] = cloned
     paths = screen_own_paths(driver)
