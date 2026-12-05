@@ -4,6 +4,7 @@
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QColor>
+#include <QContextMenuEvent>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
@@ -155,6 +156,177 @@ static void qt_set_playlist_hidden(const QString &path, bool hidden)
 
 #ifdef HAVE_MENU
 static const QRegularExpression decimalsRegex("%.(\\d)f");
+static int qt_spinbox_shown(const QSpinBox *box, double value);
+
+SettingResetMenu::SettingResetMenu(QWidget *widget, rarch_setting_t *setting,
+      rarch_setting_t *second, rarch_setting_t *third) :
+   QObject(widget)
+   ,m_widget(widget)
+   ,m_setting(setting)
+   ,m_second(second)
+   ,m_third(third)
+   ,m_desktopOption(-1)
+   ,m_action(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT), this))
+{
+   if (setting && setting->name)
+      widget->setProperty("retroarchSetting", setting->name);
+   m_action->setObjectName("resetToDefaultAction");
+   install();
+}
+
+SettingResetMenu::SettingResetMenu(QWidget *widget,
+      enum companion_desktop_option option) :
+   QObject(widget)
+   ,m_widget(widget)
+   ,m_setting(NULL)
+   ,m_second(NULL)
+   ,m_third(NULL)
+   ,m_desktopOption((int)option)
+   ,m_action(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT), this))
+{
+   m_action->setObjectName("resetToDefaultAction");
+   install();
+}
+
+void SettingResetMenu::install()
+{
+   connect(m_action, SIGNAL(triggered()), this, SLOT(reset()));
+   watch(m_widget);
+}
+
+void SettingResetMenu::watch(QWidget *widget)
+{
+   QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox*>(widget);
+   widget->installEventFilter(this);
+   if (spin)
+   {
+      QLineEdit *edit = spin->findChild<QLineEdit*>();
+      if (edit)
+         edit->installEventFilter(this);
+   }
+}
+
+bool SettingResetMenu::eventFilter(QObject *watched, QEvent *event)
+{
+   QContextMenuEvent *context;
+   QLineEdit *edit;
+   QMenu *menu;
+   if (event->type() != QEvent::ContextMenu)
+      return QObject::eventFilter(watched, event);
+   context = static_cast<QContextMenuEvent*>(event);
+   edit = qobject_cast<QLineEdit*>(watched);
+   menu = edit ? edit->createStandardContextMenu() : new QMenu(m_widget);
+   if (!edit)
+      menu->addActions(m_widget->actions());
+   if (!menu->actions().isEmpty())
+      menu->addSeparator();
+   menu->addAction(m_action);
+   menu->exec(context->globalPos());
+   delete menu;
+   return true;
+}
+
+void SettingResetMenu::reset()
+{
+   QLineEdit *edit = qobject_cast<QLineEdit*>(m_widget);
+   QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox*>(m_widget);
+   bool ok;
+   if (m_desktopOption >= 0)
+   {
+      ok = companion_core_desktop_option_reset(
+            (enum companion_desktop_option)m_desktopOption);
+      if (ok)
+         emit desktopReset(m_desktopOption);
+   }
+   else
+   {
+      ok = companion_core_setting_reset(m_setting);
+      if (m_second)
+         ok = companion_core_setting_reset(m_second) && ok;
+      if (m_third)
+         ok = companion_core_setting_reset(m_third) && ok;
+   }
+   if (!ok)
+   {
+      RARCH_WARN("[Companion] Failed to reset setting to default.\n");
+      return;
+   }
+   if (m_desktopOption >= 0)
+      return;
+   if (spin)
+      edit = spin->findChild<QLineEdit*>();
+   if (edit)
+      edit->setModified(false);
+   {
+      bool blocked = m_widget->blockSignals(true);
+      if (QAbstractButton *button = qobject_cast<QAbstractButton*>(m_widget))
+      {
+         if (m_setting->type == ST_BOOL)
+            button->setChecked(*m_setting->value.target.boolean);
+      }
+      if (QGroupBox *group = qobject_cast<QGroupBox*>(m_widget))
+      {
+         if (m_setting->type == ST_BOOL && group->isCheckable())
+            group->setChecked(*m_setting->value.target.boolean);
+      }
+      if (QSpinBox *box = qobject_cast<QSpinBox*>(m_widget))
+      {
+         if (SizeSpinBox *size = qobject_cast<SizeSpinBox*>(box))
+            size->syncValue();
+         else if (m_setting->type == ST_UINT)
+            box->setValue(qt_spinbox_shown(box, setting_uint_get(m_setting)));
+         else if (m_setting->type == ST_INT)
+            box->setValue(qt_spinbox_shown(box, setting_int_get(m_setting)));
+      }
+      if (FloatSpinBox *box = qobject_cast<FloatSpinBox*>(m_widget))
+         box->syncValue();
+      if (FloatSlider *slider = qobject_cast<FloatSlider*>(m_widget))
+         slider->syncValue();
+      if (QComboBox *combo = qobject_cast<QComboBox*>(m_widget))
+      {
+         int index = -1;
+         if (m_setting->type == ST_UINT)
+            index = combo->findData(setting_uint_get(m_setting));
+         else if (m_setting->type == ST_STRING || m_setting->type == ST_STRING_OPTIONS)
+            index = combo->findText(QString::fromUtf8(m_setting->value.target.string));
+         if (index >= 0)
+            combo->setCurrentIndex(index);
+      }
+      m_widget->blockSignals(blocked);
+   }
+   if (m_setting->type == ST_STRING || m_setting->type == ST_STRING_OPTIONS
+         || m_setting->type == ST_PATH || m_setting->type == ST_DIR)
+   {
+      if (edit)
+         edit->setText(QString::fromUtf8(m_setting->value.target.string));
+   }
+   if (BindButton *bind = qobject_cast<BindButton*>(m_widget))
+      bind->refresh();
+   if (RefreshRateControl *rate = qobject_cast<RefreshRateControl*>(m_widget))
+      rate->resetValue();
+   if (UIntRadioButtons *radios = qobject_cast<UIntRadioButtons*>(m_widget))
+   {
+      QButtonGroup *group = radios->findChild<QButtonGroup*>();
+      if (group && group->button((int)setting_uint_get(m_setting)))
+         group->button((int)setting_uint_get(m_setting))->setChecked(true);
+   }
+   if (m_widget->property("packedSettingColor").toBool())
+   {
+      QPushButton *button = qobject_cast<QPushButton*>(m_widget);
+      unsigned color = setting_uint_get(m_setting) & 0xFFFFFF;
+      if (button)
+      {
+         button->setText(QString("#%1").arg(color, 6, 16, QChar('0')).toUpper());
+         button->setStyleSheet(QString("background-color: #%1;").arg(color, 6, 16, QChar('0')));
+      }
+   }
+   if (m_setting->type == ST_UINT)
+      emit integerReset((int)setting_uint_get(m_setting));
+   else if (m_setting->type == ST_INT)
+      emit integerReset(setting_int_get(m_setting));
+   emit settingReset();
+   m_widget->update();
+}
 
 /* Qt shows a plain-text tooltip on one line however long it is - a
  * sublabel paragraph ran the width of a 2560 px desktop. It wraps
@@ -170,6 +342,7 @@ static inline void add_sublabel_and_whats_this(
 {
    char tmp[512];
    tmp[0] = '\0';
+   new SettingResetMenu(widget, setting);
 
    if (menu_cbs_sublabel_for_enum((enum msg_hash_enums)setting->enum_idx,
             (unsigned)setting->type, setting->size, tmp, sizeof(tmp)))
@@ -244,6 +417,29 @@ static inline QString form_label(rarch_setting_t *setting)
 }
 
 FormLayout::FormLayout(QWidget *parent) : QFormLayout(parent) { }
+
+void FormLayout::addRow(const QString &label, QWidget *field)
+{
+   SettingResetMenu *menu = field->findChild<SettingResetMenu*>();
+   QFormLayout::addRow(label, field);
+   if (menu && labelForField(field))
+      menu->watch(labelForField(field));
+}
+
+void FormLayout::addRow(const QString &label, QLayout *field)
+{
+   SettingResetMenu *menu = NULL;
+   int i;
+   for (i = 0; i < field->count() && !menu; i++)
+   {
+      QWidget *widget = field->itemAt(i)->widget();
+      if (widget)
+         menu = widget->findChild<SettingResetMenu*>();
+   }
+   QFormLayout::addRow(label, field);
+   if (menu && labelForField(field))
+      menu->watch(labelForField(field));
+}
 
 void FormLayout::addCheckBox(rarch_setting_t *setting)
 {
@@ -421,9 +617,18 @@ static void qt_settings_group_add_compact_path(SettingsGroup *group,
    textLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
    row->addWidget(textLabel);
    if (isDirectory)
-      row->addLayout(new DirectorySelector(setting));
+   {
+      DirectorySelector *selector = new DirectorySelector(setting);
+      SettingResetMenu *menu = selector->itemAt(0)->widget()->findChild<SettingResetMenu*>();
+      menu->watch(textLabel);
+      row->addLayout(selector);
+   }
    else
-      row->addWidget(new StringLineEdit(setting));
+   {
+      StringLineEdit *edit = new StringLineEdit(setting);
+      edit->findChild<SettingResetMenu*>()->watch(textLabel);
+      row->addWidget(edit);
+   }
    group->addRow(row);
 }
 
@@ -645,6 +850,12 @@ void StringLineEdit::onEditingFinished()
    setModified(false);
 }
 
+void StringLineEdit::syncValue()
+{
+   setText(QString::fromUtf8(m_value));
+   setModified(false);
+}
+
 void StringLineEdit::paintEvent(QPaintEvent *event)
 {
    if (!isModified() && m_value != text())
@@ -838,6 +1049,11 @@ SizeSpinBox::SizeSpinBox(rarch_setting_t *setting, unsigned scale, QWidget *pare
 SizeSpinBox::SizeSpinBox(msg_hash_enums enum_idx, unsigned scale, QWidget *parent) :
    SizeSpinBox(menu_setting_find_enum(enum_idx), scale, parent) { }
 
+void SizeSpinBox::syncValue()
+{
+   setValue(qt_spinbox_shown(this, (double)(*m_value / m_scale)));
+}
+
 void SizeSpinBox::onValueChanged(int value)
 {
    *m_value = value * m_scale;
@@ -880,6 +1096,7 @@ UIntRadioButton::UIntRadioButton(msg_hash_enums enum_idx, unsigned value, QWidge
       setChecked(true);
 
    connect(this, SIGNAL(clicked(bool)), this, SLOT(onClicked(bool)));
+   new SettingResetMenu(this, m_setting);
 }
 
 UIntRadioButton::UIntRadioButton(const QString &text,
@@ -889,6 +1106,7 @@ UIntRadioButton::UIntRadioButton(const QString &text,
    ,m_value(value)
 {
    connect(this, SIGNAL(clicked(bool)), this, SLOT(onClicked(bool)));
+   new SettingResetMenu(this, m_setting);
 }
 
 void UIntRadioButton::onClicked(bool)
@@ -967,6 +1185,13 @@ UIntRadioButtons::UIntRadioButtons(rarch_setting_t *setting, QWidget *parent) :
       setting_uint_set(setting, orig_value);
    }
    add_sublabel_and_whats_this(this, m_setting);
+   {
+      SettingResetMenu *menu = findChild<SettingResetMenu*>();
+      QList<QAbstractButton*> buttons = m_buttonGroup->buttons();
+      int i;
+      for (i = 0; i < buttons.size(); i++)
+         menu->watch(buttons[i]);
+   }
 #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
    connect(m_buttonGroup, &QButtonGroup::idClicked, this, &UIntRadioButtons::onButtonClicked);
 #else
@@ -1091,7 +1316,21 @@ RefreshRateControl::RefreshRateControl(rarch_setting_t *setting, QWidget *parent
          syncValue();
    });
 
-   add_sublabel_and_whats_this(m_spinBox, setting);
+   add_sublabel_and_whats_this(this, setting);
+   m_spinBox->setToolTip(toolTip());
+   m_slider->setToolTip(toolTip());
+   {
+      SettingResetMenu *menu = findChild<SettingResetMenu*>();
+      menu->watch(m_spinBox);
+      menu->watch(m_slider);
+   }
+}
+
+void RefreshRateControl::resetValue()
+{
+   m_dirty = false;
+   m_synced = *m_setting->value.target.fraction;
+   syncValue();
 }
 
 void RefreshRateControl::syncValue()
@@ -1163,6 +1402,14 @@ void FloatSpinBox::onValueChanged(double value)
     * particular, do not invoke the separate display-reported refresh-rate
     * action when editing VIDEO_REFRESH_RATE. */
    setting_generic_handle_change(m_setting);
+}
+
+void FloatSpinBox::syncValue()
+{
+   bool blocked = blockSignals(true);
+   m_synced = *m_value;
+   setValue(*m_value);
+   blockSignals(blocked);
 }
 
 void FloatSpinBox::paintEvent(QPaintEvent *event)
@@ -1248,6 +1495,8 @@ DirectorySelector::DirectorySelector(rarch_setting_t *setting, QWidget *parent) 
    addWidget(m_button);
 
    connect(m_button, SIGNAL(changed()), m_lineEdit, SLOT(update()));
+   connect(m_button->findChild<SettingResetMenu*>(), SIGNAL(settingReset()),
+         m_lineEdit, SLOT(syncValue()));
 }
 
 FileSelector::FileSelector(rarch_setting_t *setting, QWidget *parent) :
@@ -1260,6 +1509,8 @@ FileSelector::FileSelector(rarch_setting_t *setting, QWidget *parent) :
    addWidget(m_button);
 
    connect(m_button, SIGNAL(changed()), m_lineEdit, SLOT(update()));
+   connect(m_button->findChild<SettingResetMenu*>(), SIGNAL(settingReset()),
+         m_lineEdit, SLOT(syncValue()));
 }
 
 FloatSlider::FloatSlider(rarch_setting_t *setting, QWidget *parent) :
@@ -1298,6 +1549,14 @@ void FloatSlider::onValueChanged(int value)
    setting_generic_handle_change(m_setting);
 }
 
+void FloatSlider::syncValue()
+{
+   bool blocked = blockSignals(true);
+   m_synced = *m_value;
+   setValue(*m_value * m_precision);
+   blockSignals(blocked);
+}
+
 void FloatSlider::paintEvent(QPaintEvent *event)
 {
    if (ui_qt_float_resync(&m_synced, *m_value))
@@ -1327,6 +1586,10 @@ FloatSliderAndSpinBox::FloatSliderAndSpinBox(rarch_setting_t *setting, QWidget *
 
    connect(m_slider, SIGNAL(valueChanged(int)), this, SLOT(onSliderValueChanged(int)));
    connect(m_spinBox, SIGNAL(valueChanged(double)), this, SLOT(onSpinBoxValueChanged(double)));
+   connect(m_slider->findChild<SettingResetMenu*>(), SIGNAL(settingReset()),
+         m_spinBox, SLOT(syncValue()));
+   connect(m_spinBox->findChild<SettingResetMenu*>(), SIGNAL(settingReset()),
+         m_slider, SLOT(syncValue()));
 }
 
 void FloatSliderAndSpinBox::onSliderValueChanged(int value)
@@ -1504,7 +1767,7 @@ static unsigned bind_qt_modifier_side(const QKeyEvent *ev)
    return RETROK_UNKNOWN;
 }
 
-static unsigned bind_qt_key_to_retrok(const QKeyEvent *ev)
+unsigned qt_bind_key_to_retrok(const QKeyEvent *ev)
 {
    size_t i;
    int key = ev->key();
@@ -1539,6 +1802,7 @@ BindButton::BindButton(rarch_setting_t *setting, QWidget *parent) :
 {
    refresh();
    setAutoDefault(false);
+   new SettingResetMenu(this, setting);
 
    connect(this, SIGNAL(clicked(bool)), this, SLOT(onClicked(bool)));
 }
@@ -1626,7 +1890,7 @@ bool BindButton::event(QEvent *event)
             {
                QKeyEvent *ev = static_cast<QKeyEvent*>(event);
                if (!ev->isAutoRepeat())
-                  input_driver_companion_key(bind_qt_key_to_retrok(ev),
+                  input_driver_companion_key(qt_bind_key_to_retrok(ev),
                         event->type() == QEvent::KeyPress);
             }
             return true;
@@ -1665,6 +1929,11 @@ ColorButton::ColorButton(rarch_setting_t *red, rarch_setting_t *green, rarch_set
    ,m_dialog(new QColorDialog(this))
 {
    setMinimumSize(64, 0);
+   if (red && green && blue)
+   {
+      SettingResetMenu *reset = new SettingResetMenu(this, red, green, blue);
+      connect(reset, SIGNAL(settingReset()), this, SLOT(syncColor()));
+   }
 
    m_dialog->setOptions(QColorDialog::NoButtons);
 
@@ -1675,6 +1944,13 @@ ColorButton::ColorButton(rarch_setting_t *red, rarch_setting_t *green, rarch_set
 ColorButton::ColorButton(msg_hash_enums red, msg_hash_enums green, msg_hash_enums blue, QWidget *parent) :
    ColorButton(menu_setting_find_enum(red), menu_setting_find_enum(green), menu_setting_find_enum(blue), parent)
 {
+}
+
+void ColorButton::syncColor()
+{
+   bool blocked = m_dialog->blockSignals(true);
+   m_dialog->setCurrentColor(color());
+   m_dialog->blockSignals(blocked);
 }
 
 /* Stolen from Qt Creator's QtColorButton */
@@ -3536,6 +3812,9 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
    ,m_mainwindow(mainwindow)
    ,m_saveGeometryCheckBox(new QCheckBox(this))
    ,m_saveLastTabCheckBox(new QCheckBox(this))
+   ,m_toggleCycleCheckBox(new QCheckBox(this))
+   ,m_quickMenuOpacitySlider(new QSlider(Qt::Horizontal, this))
+   ,m_quickMenuOpacitySpinBox(new QDoubleSpinBox(this))
    ,m_saveDockPositionsCheckBox(new QCheckBox(this))
    ,m_showHiddenFilesCheckBox(new QCheckBox(this))
    ,m_themeComboBox(new QComboBox(this))
@@ -3545,6 +3824,7 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
    ,m_highlightColorPushButton(new QPushButton(
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHOOSE), this))
    ,m_highlightColor()
+   ,m_highlightColorDefault(true)
    ,m_highlightColorLabel(new QLabel(
             msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_HIGHLIGHT_COLOR), this))
@@ -3555,6 +3835,20 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
 {
    QVBoxLayout *layout = new QVBoxLayout;
    QFormLayout *form   = new QFormLayout;
+   QWidget *opacityControl = new QWidget(this);
+   QHBoxLayout *opacityLayout = new QHBoxLayout(opacityControl);
+
+   opacityControl->setObjectName("quickMenuOpacityControl");
+   m_quickMenuOpacitySlider->setObjectName("quickMenuOpacitySlider");
+   m_quickMenuOpacitySpinBox->setObjectName("quickMenuOpacitySpinBox");
+   opacityLayout->setContentsMargins(0, 0, 0, 0);
+   m_quickMenuOpacitySlider->setRange(20, 100);
+   m_quickMenuOpacitySpinBox->setRange(0.2, 1.0);
+   m_quickMenuOpacitySpinBox->setDecimals(2);
+   m_quickMenuOpacitySpinBox->setSingleStep(0.01);
+   m_quickMenuOpacitySpinBox->setKeyboardTracking(false);
+   opacityLayout->addWidget(m_quickMenuOpacitySlider);
+   opacityLayout->addWidget(m_quickMenuOpacitySpinBox);
 
    m_themeComboBox->addItem(msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME_SYSTEM_DEFAULT),
@@ -3586,6 +3880,10 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
          m_saveDockPositionsCheckBox);
    form->addRow(msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB), m_saveLastTabCheckBox);
+   form->addRow(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE), m_toggleCycleCheckBox);
+   form->addRow(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_QUICK_MENU_OPACITY), opacityControl);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES), m_showHiddenFilesCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST), m_suggestLoadedCoreFirstCheckBox);
    form->addRow(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST), m_startupPlaylistComboBox);
@@ -3603,6 +3901,10 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
       struct { QWidget *w; enum msg_hash_enums help; } tips[] = {
          { m_saveGeometryCheckBox,         MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SAVE_GEOMETRY },
          { m_saveLastTabCheckBox,          MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB },
+         { m_toggleCycleCheckBox,           MENU_ENUM_SUBLABEL_DESKTOP_MENU_TOGGLE_CYCLE },
+         { opacityControl,                 MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY },
+         { m_quickMenuOpacitySlider,       MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY },
+         { m_quickMenuOpacitySpinBox,      MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY },
          { m_showHiddenFilesCheckBox,      MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SHOW_HIDDEN_FILES },
          { m_suggestLoadedCoreFirstCheckBox, MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SUGGEST_LOADED_CORE_FIRST },
          { m_startupPlaylistComboBox,      MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_STARTUP_PLAYLIST },
@@ -3620,6 +3922,36 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
             label->setToolTip(tip);
       }
    }
+   {
+      struct { QWidget *widget; enum companion_desktop_option option; } rows[] = {
+         { m_saveGeometryCheckBox, COMPANION_DESKTOP_SAVE_GEOMETRY },
+         { m_saveDockPositionsCheckBox, COMPANION_DESKTOP_SAVE_DOCK_POSITIONS },
+         { m_saveLastTabCheckBox, COMPANION_DESKTOP_SAVE_LAST_TAB },
+         { m_toggleCycleCheckBox, COMPANION_DESKTOP_TOGGLE_CYCLE },
+         { opacityControl, COMPANION_DESKTOP_QUICK_MENU_OPACITY },
+         { m_quickMenuOpacitySlider, COMPANION_DESKTOP_QUICK_MENU_OPACITY },
+         { m_quickMenuOpacitySpinBox, COMPANION_DESKTOP_QUICK_MENU_OPACITY },
+         { m_showHiddenFilesCheckBox, COMPANION_DESKTOP_SHOW_HIDDEN_FILES },
+         { m_suggestLoadedCoreFirstCheckBox, COMPANION_DESKTOP_SUGGEST_CORE },
+         { m_startupPlaylistComboBox, COMPANION_DESKTOP_INITIAL_PLAYLIST },
+         { m_thumbnailCacheSpinBox, COMPANION_DESKTOP_THUMBNAIL_CACHE },
+         { m_thumbnailDropSizeSpinBox, COMPANION_DESKTOP_THUMBNAIL_SIZE },
+         { m_themeComboBox, COMPANION_DESKTOP_THEME },
+         { m_highlightColorPushButton, COMPANION_DESKTOP_HIGHLIGHT_COLOR }
+      };
+      size_t i;
+      for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+      {
+         QWidget *label = form->labelForField(rows[i].widget);
+         SettingResetMenu *menu = new SettingResetMenu(rows[i].widget, rows[i].option);
+         connect(menu, SIGNAL(desktopReset(int)), this, SLOT(onDesktopSettingReset(int)));
+         if (label)
+         {
+            menu = new SettingResetMenu(label, rows[i].option);
+            connect(menu, SIGNAL(desktopReset(int)), this, SLOT(onDesktopSettingReset(int)));
+         }
+      }
+   }
 #endif
 
    layout->addLayout(form);
@@ -3632,7 +3964,86 @@ ViewOptionsWidget::ViewOptionsWidget(MainWindow *mainwindow, QWidget *parent) :
 
    connect(m_themeComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(onThemeComboBoxIndexChanged(int)));
    connect(m_highlightColorPushButton, SIGNAL(clicked()), this, SLOT(onHighlightColorChoose()));
+   connect(m_quickMenuOpacitySlider, SIGNAL(valueChanged(int)), this, SLOT(onQuickMenuOpacitySliderChanged(int)));
+   connect(m_quickMenuOpacitySpinBox, SIGNAL(valueChanged(double)), this, SLOT(onQuickMenuOpacityChanged(double)));
+#ifdef HAVE_MENU
+   connect(m_toggleCycleCheckBox, SIGNAL(clicked(bool)), this, SLOT(onToggleCycleChanged(bool)));
+#endif
 }
+
+void ViewOptionsWidget::onQuickMenuOpacitySliderChanged(int value)
+{
+   m_quickMenuOpacitySpinBox->setValue((double)value / 100.0);
+}
+
+void ViewOptionsWidget::onQuickMenuOpacityChanged(double value)
+{
+   m_quickMenuOpacitySlider->setValue((int)(value * 100.0 + 0.5));
+   config_get_ptr()->floats.desktop_menu_quick_menu_opacity = (float)value;
+   m_mainwindow->updateQuickMenuOpacity();
+}
+
+#ifdef HAVE_MENU
+void ViewOptionsWidget::onDesktopSettingReset(int option)
+{
+   settings_t *settings = config_get_ptr();
+   switch ((enum companion_desktop_option)option)
+   {
+      case COMPANION_DESKTOP_SAVE_GEOMETRY:
+         m_saveGeometryCheckBox->setChecked(settings->bools.desktop_menu_save_geometry);
+         break;
+      case COMPANION_DESKTOP_SAVE_DOCK_POSITIONS:
+         m_saveDockPositionsCheckBox->setChecked(settings->bools.desktop_menu_save_dock_positions);
+         break;
+      case COMPANION_DESKTOP_SAVE_LAST_TAB:
+         m_saveLastTabCheckBox->setChecked(settings->bools.desktop_menu_save_last_tab);
+         break;
+      case COMPANION_DESKTOP_TOGGLE_CYCLE:
+         m_toggleCycleCheckBox->setChecked(settings->bools.desktop_menu_toggle_cycle);
+         break;
+      case COMPANION_DESKTOP_QUICK_MENU_OPACITY:
+         m_quickMenuOpacitySpinBox->setValue(settings->floats.desktop_menu_quick_menu_opacity);
+         m_mainwindow->updateQuickMenuOpacity();
+         break;
+      case COMPANION_DESKTOP_SHOW_HIDDEN_FILES:
+         m_showHiddenFilesCheckBox->setChecked(settings->bools.show_hidden_files);
+         break;
+      case COMPANION_DESKTOP_SUGGEST_CORE:
+         m_suggestLoadedCoreFirstCheckBox->setChecked(settings->bools.desktop_menu_suggest_loaded_core_first);
+         break;
+      case COMPANION_DESKTOP_INITIAL_PLAYLIST:
+         m_startupPlaylistComboBox->setCurrentIndex(
+               m_startupPlaylistComboBox->findData(QString(ALL_PLAYLISTS_TOKEN)));
+         break;
+      case COMPANION_DESKTOP_THUMBNAIL_CACHE:
+         m_thumbnailCacheSpinBox->setValue(settings->uints.desktop_menu_thumbnail_cache_limit);
+         m_mainwindow->setThumbnailCacheLimit(m_thumbnailCacheSpinBox->value());
+         break;
+      case COMPANION_DESKTOP_THUMBNAIL_SIZE:
+         m_thumbnailDropSizeSpinBox->setValue(settings->uints.desktop_menu_thumbnail_max_size);
+         break;
+      case COMPANION_DESKTOP_THEME:
+         m_themeComboBox->setCurrentIndex(
+               m_themeComboBox->findData(settings->uints.desktop_menu_theme));
+         break;
+      case COMPANION_DESKTOP_HIGHLIGHT_COLOR:
+         {
+            QPixmap pixmap(m_highlightColorPushButton->iconSize());
+            m_highlightColorDefault = true;
+            m_highlightColor = QApplication::palette().highlight().color();
+            pixmap.fill(m_highlightColor);
+            m_highlightColorPushButton->setIcon(pixmap);
+            m_mainwindow->setTheme((MainWindow::Theme)m_themeComboBox->currentData().toInt());
+         }
+         break;
+   }
+}
+
+void ViewOptionsWidget::onToggleCycleChanged(bool checked)
+{
+   config_get_ptr()->bools.desktop_menu_toggle_cycle = checked;
+}
+#endif
 
 void ViewOptionsWidget::onThemeComboBoxIndexChanged(int)
 {
@@ -3684,6 +4095,7 @@ void ViewOptionsWidget::onHighlightColorChoose()
             m_themeComboBox->currentData(Qt::UserRole).toInt());
 
       m_highlightColor = newHighlightColor;
+      m_highlightColorDefault = false;
       strlcpy(config_get_ptr()->arrays.desktop_menu_highlight_color,
             m_highlightColor.name().toUtf8().constData(),
             sizeof(config_get_ptr()->arrays.desktop_menu_highlight_color));
@@ -3703,6 +4115,7 @@ void ViewOptionsWidget::loadViewOptions()
       string_is_empty(settings->arrays.desktop_menu_highlight_color)
       ? QApplication::palette().highlight().color()
       : QColor(QString::fromUtf8(settings->arrays.desktop_menu_highlight_color));
+   m_highlightColorDefault = string_is_empty(settings->arrays.desktop_menu_highlight_color);
    QPixmap highlightPixmap(m_highlightColorPushButton->iconSize());
    QVector<QPair<QString, QString> > playlists = m_mainwindow->getPlaylists();
    QString initialPlaylist =
@@ -3712,6 +4125,9 @@ void ViewOptionsWidget::loadViewOptions()
 
    m_saveGeometryCheckBox->setChecked(settings->bools.desktop_menu_save_geometry);
    m_saveLastTabCheckBox->setChecked(settings->bools.desktop_menu_save_last_tab);
+   m_toggleCycleCheckBox->setChecked(settings->bools.desktop_menu_toggle_cycle);
+   m_quickMenuOpacitySpinBox->setValue(companion_core_quick_menu_opacity());
+   m_quickMenuOpacitySlider->setValue((int)(companion_core_quick_menu_opacity() * 100.0f + 0.5f));
    m_saveDockPositionsCheckBox->setChecked(settings->bools.desktop_menu_save_dock_positions);
    m_showHiddenFilesCheckBox->setChecked(settings->bools.show_hidden_files);
    m_suggestLoadedCoreFirstCheckBox->setChecked(settings->bools.desktop_menu_suggest_loaded_core_first);
@@ -3773,14 +4189,17 @@ void ViewOptionsWidget::saveViewOptions()
 
    settings->bools.desktop_menu_save_geometry             = m_saveGeometryCheckBox->isChecked();
    settings->bools.desktop_menu_save_last_tab             = m_saveLastTabCheckBox->isChecked();
+   settings->bools.desktop_menu_toggle_cycle             = m_toggleCycleCheckBox->isChecked();
    settings->bools.desktop_menu_save_dock_positions       = m_saveDockPositionsCheckBox->isChecked();
    settings->uints.desktop_menu_theme                     =
       (unsigned)m_themeComboBox->currentData(Qt::UserRole).toInt();
    settings->bools.show_hidden_files                      = m_showHiddenFilesCheckBox->isChecked();
-   strlcpy(settings->arrays.desktop_menu_highlight_color, color.constData(),
+   strlcpy(settings->arrays.desktop_menu_highlight_color,
+         m_highlightColorDefault ? "" : color.constData(),
          sizeof(settings->arrays.desktop_menu_highlight_color));
    settings->bools.desktop_menu_suggest_loaded_core_first = m_suggestLoadedCoreFirstCheckBox->isChecked();
-   strlcpy(settings->paths.desktop_menu_initial_playlist, initial.constData(),
+   strlcpy(settings->paths.desktop_menu_initial_playlist,
+         initial == ALL_PLAYLISTS_TOKEN ? "" : initial.constData(),
          sizeof(settings->paths.desktop_menu_initial_playlist));
    settings->uints.desktop_menu_thumbnail_cache_limit     = (unsigned)m_thumbnailCacheSpinBox->value();
    settings->uints.desktop_menu_thumbnail_max_size        = (unsigned)m_thumbnailDropSizeSpinBox->value();
@@ -6665,6 +7084,11 @@ QWidget *AudioPage::widget()
          spinBox->setRange((int)midiVolume->min, (int)midiVolume->max);
          slider->setValue((int)*midiVolume->value.target.unsigned_integer);
          spinBox->setValue((int)*midiVolume->value.target.unsigned_integer);
+         {
+            SettingResetMenu *reset = new SettingResetMenu(spinBox, midiVolume);
+            reset->watch(slider);
+            QObject::connect(reset, SIGNAL(integerReset(int)), slider, SLOT(setValue(int)));
+         }
          /* The spin box is the single writer: the slider only feeds
           * it, so each edit runs the change handler once (it ran twice
           * when both widgets wrote the setting and echoed each other). */
@@ -6979,6 +7403,7 @@ QVector<OptionsPage*> NetworkCategory::pages()
 
 NetplayPage::NetplayPage(QObject *parent) :
    OptionsPage(parent)
+   ,m_mitmButtons(NULL)
 {
    setDisplayName("General");
 }
@@ -7069,6 +7494,8 @@ QWidget *NetplayPage::widget()
          if (colorSetting && colorSetting->value.target.unsigned_integer)
          {
             QPushButton *colorButton = new QPushButton;
+            colorButton->setProperty("packedSettingColor", true);
+            new SettingResetMenu(colorButton, colorSetting);
             const auto updateColorButton = [colorSetting, colorButton]()
             {
                const unsigned color = *colorSetting->value.target.unsigned_integer & 0xFFFFFF;
@@ -7206,6 +7633,7 @@ QGroupBox *NetplayPage::createMitmServerGroup()
    if (!setting)
       return nullptr;
 
+   m_mitmButtons = buttonGroup;
    netplay_mitm_server = setting->value.target.string;
 
    for (i = 0; i < ARRAY_SIZE(netplay_mitm_server_list); i++)
@@ -7213,6 +7641,8 @@ QGroupBox *NetplayPage::createMitmServerGroup()
       const mitm_server_t *server      = &netplay_mitm_server_list[i];
       QRadioButton        *radioButton = new QRadioButton(
          msg_hash_to_str(server->description));
+      SettingResetMenu *reset = new SettingResetMenu(radioButton, setting);
+      connect(reset, SIGNAL(settingReset()), this, SLOT(onMitmReset()));
 
       if (string_is_equal(server->name, netplay_mitm_server))
          radioButton->setChecked(true);
@@ -7234,6 +7664,23 @@ QGroupBox *NetplayPage::createMitmServerGroup()
    return groupBox;
 #else
    return nullptr;
+#endif
+}
+
+void NetplayPage::onMitmReset()
+{
+#ifdef HAVE_NETWORKING
+   size_t i;
+   rarch_setting_t *setting = menu_setting_find_enum(MENU_ENUM_LABEL_NETPLAY_MITM_SERVER);
+   if (!setting || !m_mitmButtons)
+      return;
+   for (i = 0; i < ARRAY_SIZE(netplay_mitm_server_list); i++)
+      if (string_is_equal(netplay_mitm_server_list[i].name,
+               setting->value.target.string) && m_mitmButtons->button((int)i))
+      {
+         m_mitmButtons->button((int)i)->setChecked(true);
+         break;
+      }
 #endif
 }
 
@@ -8611,6 +9058,12 @@ QWidget *VideoPage::widget()
       m_crtSuperResolutionCombo->addItem("1920", 1920);
       m_crtSuperResolutionCombo->addItem("2560", 2560);
       m_crtSuperResolutionCombo->addItem("3840", 3840);
+      {
+         rarch_setting_t *superResolution = menu_setting_find_enum(
+               MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_SUPER);
+         if (superResolution)
+            new SettingResetMenu(m_crtSuperResolutionCombo, superResolution);
+      }
       crtSwitchresGroup->addRow(
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CRT_SWITCH_RESOLUTION_SUPER),
             m_crtSuperResolutionCombo);
@@ -8718,6 +9171,7 @@ AspectRatioGroup::AspectRatioGroup(const QString &title, QWidget *parent) :
    addRow(custom);
 
    connect(m_radioButton, SIGNAL(clicked(bool)), this, SLOT(onAspectRadioClicked(bool)));
+   m_comboBox->findChild<SettingResetMenu*>()->watch(m_radioButton);
 }
 
 void AspectRatioGroup::paintEvent(QPaintEvent *event)

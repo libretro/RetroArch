@@ -53,7 +53,13 @@
 #include "../../config.h"
 #endif
 
+#ifdef HAVE_X11
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#endif
+
 #include "../../configuration.h"
+#include "../../config.def.h"
 #include "../../content.h"
 #include "../../core_info.h"
 #include "../../gfx/video_driver.h"
@@ -100,6 +106,7 @@ struct companion_core
 {
    companion_callbacks_t cb;
    void *ud;
+   enum companion_cycle_window cycle_window;
 
    /* Controller shortcuts as last read: each row's number, combinations
     * first; 0 is an empty row's, which adds the lowest number free */
@@ -4553,7 +4560,8 @@ int companion_core_browse_activate(companion_core_t *core, size_t i,
 
 /* --- Window hand-off ---------------------------------------------------- */
 
-void companion_core_prepare_show_window(companion_core_t *core)
+static void companion_core_prepare_show_window_internal(
+      companion_core_t *core, bool toggle_fullscreen)
 {
    settings_t *settings           = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -4565,14 +4573,207 @@ void companion_core_prepare_show_window(companion_core_t *core)
       command_event(CMD_EVENT_GRAB_MOUSE_TOGGLE, NULL);
    if (video_st && video_st->poke && video_st->poke->show_mouse)
       video_st->poke->show_mouse(video_st->data, true);
-   if (settings->bools.video_fullscreen)
+   if (toggle_fullscreen && settings->bools.video_fullscreen)
       command_event(CMD_EVENT_FULLSCREEN_TOGGLE, NULL);
+}
+
+void companion_core_prepare_show_window(companion_core_t *core)
+{
+   companion_core_prepare_show_window_internal(core, true);
+}
+
+void companion_core_prepare_show_window_no_fullscreen(companion_core_t *core)
+{
+   companion_core_prepare_show_window_internal(core, false);
+}
+
+void companion_core_cycle_reset(companion_core_t *core)
+{
+   if (core)
+      core->cycle_window = COMPANION_CYCLE_INACTIVE;
+}
+
+enum companion_cycle_window companion_core_cycle_current(companion_core_t *core)
+{
+   return core ? core->cycle_window : COMPANION_CYCLE_INACTIVE;
+}
+
+enum companion_cycle_window companion_core_cycle_next(companion_core_t *core)
+{
+   if (!core)
+      return COMPANION_CYCLE_INACTIVE;
+   if (core->cycle_window == COMPANION_CYCLE_SHADERS)
+      core->cycle_window = COMPANION_CYCLE_MAIN;
+   else
+      core->cycle_window = (enum companion_cycle_window)(core->cycle_window + 1);
+   return core->cycle_window;
+}
+
+bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core)
+{
+   settings_t *settings           = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   return core && settings && video_st
+      && settings->bools.desktop_menu_toggle_cycle
+      && core->cycle_window == COMPANION_CYCLE_CORE_OPTIONS
+      && (settings->bools.video_fullscreen
+         || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags)
+            & VIDEO_FLAG_FORCE_FULLSCREEN));
+}
+
+bool companion_core_cycle_return_focus_on_close(companion_core_t *core,
+      enum companion_cycle_window window)
+{
+   settings_t *settings = config_get_ptr();
+   return core && settings && settings->bools.desktop_menu_toggle_cycle
+      && window >= COMPANION_CYCLE_CORE_OPTIONS
+      && window <= COMPANION_CYCLE_SHADERS;
+}
+
+void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   if (!video_st || !video_st->window)
+   {
+      RARCH_WARN("[Companion] Cannot return focus: no video window.\n");
+      return;
+   }
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   if (video_st->display_type == RARCH_DISPLAY_WIN32)
+   {
+      HWND foreground = GetForegroundWindow();
+      HWND video      = (HWND)video_st->window;
+      if (foreground != (HWND)main_window && foreground != (HWND)dialog_window
+            && foreground != video)
+         return;
+      if (!SetForegroundWindow(video) && GetForegroundWindow() != video)
+         RARCH_WARN("[Companion] Could not return focus to the video window.\n");
+      return;
+   }
+#endif
+#ifdef HAVE_X11
+   if (video_st->display_type == RARCH_DISPLAY_X11)
+   {
+      Display *display = XOpenDisplay(NULL);
+      if (display)
+      {
+         Atom actual, active = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
+         int format;
+         unsigned long count, remaining;
+         unsigned char *data = NULL;
+         Window foreground = None;
+         int result = XGetWindowProperty(display, DefaultRootWindow(display),
+               active, 0, 1, False, XA_WINDOW, &actual, &format, &count,
+               &remaining, &data);
+         if (result == Success && actual == XA_WINDOW && format == 32 && count == 1)
+            foreground = *(Window*)data;
+         if (data)
+            XFree(data);
+         if (foreground == (Window)main_window
+               || foreground == (Window)dialog_window
+               || foreground == (Window)video_st->window)
+         {
+            XEvent event;
+            Status sent;
+            memset(&event, 0, sizeof(event));
+            event.xclient.type         = ClientMessage;
+            event.xclient.window       = (Window)video_st->window;
+            event.xclient.message_type = active;
+            event.xclient.format       = 32;
+            event.xclient.data.l[0]    = 1;
+            event.xclient.data.l[1]    = CurrentTime;
+            event.xclient.data.l[2]    = (long)foreground;
+            sent = XSendEvent(display, DefaultRootWindow(display), False,
+                  SubstructureRedirectMask | SubstructureNotifyMask, &event);
+            XCloseDisplay(display);
+            if (!sent)
+               RARCH_WARN("[Companion] Could not request video window focus.\n");
+            return;
+         }
+         XCloseDisplay(display);
+         if (result != Success || actual != XA_WINDOW || format != 32 || count != 1)
+            RARCH_WARN("[Companion] Cannot determine the active X11 window for focus handoff.\n");
+         return;
+      }
+      RARCH_WARN("[Companion] Cannot open the X11 display for focus handoff.\n");
+      return;
+   }
+#endif
+   (void)main_window;
+   (void)dialog_window;
+   RARCH_WARN("[Companion] Video focus handoff is not supported by this display driver.\n");
 }
 
 bool companion_core_video_started_fullscreen(companion_core_t *core)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
    return core && video_st && ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_STARTED_FULLSCREEN);
+}
+
+float companion_core_quick_menu_opacity(void)
+{
+   float value = config_get_ptr()->floats.desktop_menu_quick_menu_opacity;
+   if (!(value >= 0.2f))
+      return 0.2f;
+   return value > 1.0f ? 1.0f : value;
+}
+
+bool companion_core_setting_reset(struct rarch_setting *setting)
+{
+#ifdef HAVE_MENU
+   return menu_setting_reset_to_default(setting);
+#else
+   (void)setting;
+   return false;
+#endif
+}
+
+bool companion_core_desktop_option_reset(enum companion_desktop_option option)
+{
+   settings_t *settings = config_get_ptr();
+   switch (option)
+   {
+      case COMPANION_DESKTOP_SAVE_GEOMETRY:
+         settings->bools.desktop_menu_save_geometry = DEFAULT_DESKTOP_MENU_SAVE_GEOMETRY;
+         break;
+      case COMPANION_DESKTOP_SAVE_DOCK_POSITIONS:
+         settings->bools.desktop_menu_save_dock_positions = DEFAULT_DESKTOP_MENU_SAVE_DOCK_POSITIONS;
+         break;
+      case COMPANION_DESKTOP_SAVE_LAST_TAB:
+         settings->bools.desktop_menu_save_last_tab = DEFAULT_DESKTOP_MENU_SAVE_LAST_TAB;
+         break;
+      case COMPANION_DESKTOP_TOGGLE_CYCLE:
+         settings->bools.desktop_menu_toggle_cycle = DEFAULT_DESKTOP_MENU_TOGGLE_CYCLE;
+         break;
+      case COMPANION_DESKTOP_QUICK_MENU_OPACITY:
+         settings->floats.desktop_menu_quick_menu_opacity = DEFAULT_DESKTOP_MENU_QUICK_MENU_OPACITY;
+         break;
+      case COMPANION_DESKTOP_SHOW_HIDDEN_FILES:
+         settings->bools.show_hidden_files = DEFAULT_SHOW_HIDDEN_FILES;
+         break;
+      case COMPANION_DESKTOP_SUGGEST_CORE:
+         settings->bools.desktop_menu_suggest_loaded_core_first = DEFAULT_DESKTOP_MENU_SUGGEST_LOADED_CORE_FIRST;
+         break;
+      case COMPANION_DESKTOP_INITIAL_PLAYLIST:
+         settings->paths.desktop_menu_initial_playlist[0] = '\0';
+         break;
+      case COMPANION_DESKTOP_THUMBNAIL_CACHE:
+         settings->uints.desktop_menu_thumbnail_cache_limit = DEFAULT_DESKTOP_MENU_THUMBNAIL_CACHE_LIMIT;
+         break;
+      case COMPANION_DESKTOP_THUMBNAIL_SIZE:
+         settings->uints.desktop_menu_thumbnail_max_size = DEFAULT_DESKTOP_MENU_THUMBNAIL_MAX_SIZE;
+         break;
+      case COMPANION_DESKTOP_THEME:
+         settings->uints.desktop_menu_theme = DEFAULT_DESKTOP_MENU_THEME;
+         break;
+      case COMPANION_DESKTOP_HIGHLIGHT_COLOR:
+         settings->arrays.desktop_menu_highlight_color[0] = '\0';
+         break;
+      default:
+         return false;
+   }
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   return true;
 }
 
 /* --- Inbound notifications ------------------------------------------- */

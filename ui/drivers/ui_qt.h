@@ -586,6 +586,7 @@ public slots:
    void initContentTableWidget();
    void onViewClosedDocksAboutToShow();
    void onShortcutButtonClicked();
+   void toggleWindowCycle(bool fromRetroArch);
    void refreshShortcutButtons();
    void layoutShortcutButtons();
    void snapShortcutDockHeight();
@@ -621,6 +622,7 @@ public slots:
    void onGotReloadShaderParams();
    void onGotReloadCoreOptions();
    void onCoreOptionsChanged();
+   void updateQuickMenuOpacity();
    void showWelcomeScreen();
    /* Write the window's persistent state (geometry, last tab, view and
     * thumbnail type, zoom) into settings_t. Called from closeEvent and
@@ -661,6 +663,7 @@ public slots:
    void onThumbnailDropped(const QImage &image, ThumbnailType type);
 
 private slots:
+   void onCycleReturnFocus();
    void onLoadCoreClicked(const QString &contentPath = QString());
    void onUnloadCoreMenuAction();
    void onTimeout();
@@ -842,11 +845,17 @@ private:
    unsigned m_failedThumbnails;
    bool m_playlistThumbnailDownloadWasCanceled;
    bool m_hasBeenShown;
+   bool m_windowCycleClosing;
+   bool m_windowCycleHotkeyHeld;
+   float m_quickMenuOpacity;
+   QPointer<QWidget> m_windowCycleActiveQuickWindow;
+   QPointer<QWidget> m_windowCycleClosedWindow;
    bool m_fileBrowserInitialized;
    QString m_pendingDirScrollPath;
 
    QTimer *m_thumbnailTimer;
    QTimer *m_persistTimer;
+   QTimer *m_cycleFocusTimer;
    GridItem m_gridItem;
    BrowserType m_currentBrowser;
    QRegularExpression m_searchRegularExpression;

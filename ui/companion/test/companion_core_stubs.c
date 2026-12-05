@@ -418,6 +418,11 @@ static rarch_setting_t stub_save_game_setting;
  * 16..1080, 320x240 by default */
 static rarch_setting_t stub_sim_w_setting;
 static rarch_setting_t stub_sim_h_setting;
+bool menu_setting_reset_to_default(rarch_setting_t *setting)
+{
+   (void)setting;
+   return false;
+}
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
    stub_watch_setting.type     = ST_BOOL;
