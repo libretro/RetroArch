@@ -4795,7 +4795,7 @@ unsigned menu_display_wallpaper_cap(void)
    return gfx_thumbnail_downscale_cap();
 }
 
-bool menu_display_submit_wallpaper_file(gfx_surface_t *s,
+bool menu_display_submit_wallpaper_file(struct gfx_surface *s,
       const char *path, bool supports_rgba)
 {
    image_texture_request_t req;

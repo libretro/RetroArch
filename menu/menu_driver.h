@@ -27,7 +27,6 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <formats/image.h>
-#include "../gfx/gfx_surface.h"
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
 
@@ -818,7 +817,11 @@ unsigned menu_display_wallpaper_cap(void);
  * menu_display_wallpaper_cap, straight to that size where the decoder
  * can.  Here rather than in gfx_surface.c, which builds without the
  * scaler.  Main thread. */
-bool menu_display_submit_wallpaper_file(gfx_surface_t *s,
+/* The struct by its tag: gfx_surface.h is not included here, as Qt's
+ * 'slots' keyword would meet its fields in every C++ file that includes
+ * this header */
+struct gfx_surface;
+bool menu_display_submit_wallpaper_file(struct gfx_surface *s,
       const char *path, bool supports_rgba);
 
 void menu_display_handle_wallpaper_upload(retro_task_t *task,
