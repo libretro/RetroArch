@@ -139,14 +139,6 @@ bool fill_pathname_application_data(char *s, size_t len);
 
 size_t fill_pathname_application_special(char *s, size_t len, enum application_special_type type);
 
-/* The directory a screenshot of the content at @name_base goes in, and
- * what else is written beside screenshots: @screenshot_dir, in a folder
- * named for the content's where screenshots are sorted so; the
- * content's own directory where none is set or screenshots are kept
- * with the content. It is not made here. */
-void fill_pathname_screenshot_dir(char *s, size_t len,
-      const char *screenshot_dir, const char *name_base);
-
 RETRO_END_DECLS
 
 #endif

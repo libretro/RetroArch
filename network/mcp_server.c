@@ -1245,24 +1245,6 @@ static const char *mcp_record_fields(rjsonwriter_t *w,
       if ((t = mcp_trailer(rows->trailers, ntr, line, p, false, true,
             &num, &num_len)) >= 0)
          mcp_trailer_fields(w, &rows->trailers[t], num, num_len, &wrote);
-      /* a text field's line: the rest of it is the field */
-      else
-         for (t = 0; t < (int)ntr; t++)
-         {
-            const struct cmd_trailer *tr = &rows->trailers[t];
-            size_t wl                    = strlen(tr->word);
-            if (     !tr->text || (size_t)(p - line) <= wl
-                  || strncmp(line, tr->word, wl) || line[wl] != ' ')
-               continue;
-            if (wrote)
-               MCP_RAW(w, ",");
-            wrote = true;
-            rjsonwriter_add_string(w, tr->name);
-            MCP_RAW(w, ":");
-            rjsonwriter_add_string_len(w, line + wl + 1,
-                  (int)(p - line - wl - 1));
-            break;
-         }
    }
    return text_end;
 }

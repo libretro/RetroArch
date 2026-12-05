@@ -2325,9 +2325,6 @@ static bool command_checkpoint_start(struct command_reply *r)
          if (*r->path)
             snprintf(why, sizeof(why), "no checkpoint named %.*s; named: %s",
                   (int)COMMAND_CHECKPOINT_NAME_MAX, r->path, names);
-         else if (command_checkpoints.kept[1].data)
-            snprintf(why, sizeof(why), "no unnamed checkpoint to roll back "
-                  "to; named: %s", names);
          else
             strlcpy(why, "no checkpoint to roll back to; STATE checkpoint "
                   "keeps one", sizeof(why));
@@ -2779,8 +2776,8 @@ bool command_load_savefiles(command_t *cmd, const char* arg)
 #define COMMAND_READ_NBYTES_MAX 16384u
 /* DUMP_CORE_MEMORY: nothing goes back in the reply, so all of a 64K
  * bank, or a megabyte of a core's RAM, in one request */
-#define COMMAND_READ_FILE_NBYTES_MAX 0x100000u
-#define COMMAND_READ_FILE_NAME_MAX   128
+#define COMMAND_DUMP_NBYTES_MAX 0x100000u
+#define COMMAND_DUMP_NAME_MAX   128u
 
 /* A system or achievement address in hexadecimal, range-checked before
  * it is narrowed, so 100001001 is refused rather than read as 1001. */
@@ -6799,276 +6796,11 @@ bool command_get_status(command_t *cmd, const char* arg)
  *
  * Each range a line of its own, in the order asked, so the arrays a
  * step needs - positions, health - are one request rather than one
- * apiece. Where nothing maps one, that line alone is the answer.
- *
- * DUMP_CORE_MEMORY <address> <bytes> [<address> <bytes>]...
- *                  file <name> [overwrite on|off]
- *
- * The same ranges, their bytes to <name> in the directory SCREENSHOT
- * writes to, raw and one range after another, rather than into the
- * reply, which says where each range is and how much of it was
- * written. A command of its own, so that reading stays one that
- * writes nothing. */
+ * apiece. Where nothing maps one, that line alone is the answer. */
 #define COMMAND_READ_RANGES_MAX 16
 
-/* Where "file" or "overwrite" starts after the ranges in @arg, or
- * NULL: neither is a hexadecimal address. */
-static const char *command_read_options(const char *arg)
+bool command_read_memory(command_t *cmd, const char *arg)
 {
-   const char *p = arg;
-   while (p && *p)
-   {
-      while (*p == ' ')
-         p++;
-      if (!strncmp(p, "file ", 5) || !strncmp(p, "overwrite ", 10))
-         return p;
-      while (*p && *p != ' ')
-         p++;
-   }
-   return NULL;
-}
-
-/* "file <name>" and "overwrite on|off", in either order and each once;
- * false where the name is missing or something else is there. */
-static bool command_read_options_parse(const char *s, char *name,
-      size_t name_len, bool *overwrite)
-{
-   bool named = false;
-   bool told  = false;
-   *overwrite = false;
-   for (;;)
-   {
-      const char *v;
-      size_t      n;
-      bool        file;
-      while (*s == ' ')
-         s++;
-      if (!*s)
-         break;
-      if ((file = !strncmp(s, "file ", 5)))
-         v = s + 5;
-      else if (!strncmp(s, "overwrite ", 10))
-         v = s + 10;
-      else
-         return false;
-      while (*v == ' ')
-         v++;
-      for (n = 0; v[n] && v[n] != ' '; n++)
-         ;
-      if (file)
-      {
-         if (named || !n || n >= name_len)
-            return false;
-         memcpy(name, v, n);
-         name[n] = '\0';
-         named   = true;
-      }
-      else
-      {
-         if (told)
-            return false;
-         told = true;
-         if (n == 2 && !strncmp(v, "on", 2))
-            *overwrite = true;
-         else if (n != 3 || strncmp(v, "off", 3))
-            return false;
-      }
-      s = v + n;
-   }
-   return named;
-}
-
-/* A file name and nothing more: letters, digits, "_", "-" and ".",
- * neither starting nor ending with "." - no directory, so nothing
- * outside the one it is written to - and not a device's name. */
-static bool command_read_file_name_valid(const char *s)
-{
-   size_t n;
-   if (*s == '.')
-      return false;
-   for (n = 0; s[n]; n++)
-      if (     !ISALNUM((unsigned char)s[n])
-            && s[n] != '_' && s[n] != '-' && s[n] != '.')
-         return false;
-   if (!n || n > COMMAND_READ_FILE_NAME_MAX || s[n - 1] == '.')
-      return false;
-   /* what Windows opens as a device whatever follows the first ".":
-    * CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 */
-   for (n = 0; s[n] && s[n] != '.'; n++)
-      ;
-   if (n == 3 || (n == 4 && s[3] >= '1' && s[3] <= '9'))
-   {
-      char low[4];
-      low[0] = (char)TOLOWER((unsigned char)s[0]);
-      low[1] = (char)TOLOWER((unsigned char)s[1]);
-      low[2] = (char)TOLOWER((unsigned char)s[2]);
-      low[3] = '\0';
-      if (n == 3)
-         return     strcmp(low, "con") && strcmp(low, "prn")
-                 && strcmp(low, "aux") && strcmp(low, "nul");
-      return strcmp(low, "com") && strcmp(low, "lpt");
-   }
-   return true;
-}
-
-/* @name in the directory SCREENSHOT writes to, which
- * fill_pathname_screenshot_dir() chooses for both; made where it is
- * not there yet. False, with why in @why, where there is none. */
-static bool command_read_file_path(const char *name, char *s, size_t len,
-      char *why, size_t why_len)
-{
-   settings_t *settings = config_get_ptr();
-   const char *shots    = settings->paths.directory_screenshot;
-   const char *content  =
-      runloop_state_get_ptr()->runtime_content_path_basename;
-   char dir[DIR_MAX_LENGTH];
-   *dir = '\0';
-   /* the content's own directory, where there is content */
-   if (     *content
-         || (*shots && !settings->bools.screenshots_in_content_dir))
-      fill_pathname_screenshot_dir(dir, sizeof(dir), shots, content);
-   if (!*dir)
-   {
-      strlcpy(why, "no screenshot directory is set, and no content runs "
-            "to write beside", why_len);
-      return false;
-   }
-   if (!path_is_directory(dir) && !path_mkdir(dir))
-   {
-      snprintf(why, why_len, "could not make %s", dir);
-      return false;
-   }
-   fill_pathname_join_special(s, dir, name, len);
-   return true;
-}
-
-/* The ranges' bytes to the file @opts names, the reply a line for each
- * range - its address, then how many bytes of it the file holds - and
- * the file's path after the first. Nothing is written where nothing
- * maps a range: that line alone is the answer, as without a file. */
-static bool command_read_memory_file(command_t *cmd,
-      const unsigned *addrs, const unsigned *counts, unsigned nranges,
-      unsigned total, const char *opts)
-{
-   char      name[COMMAND_READ_FILE_NAME_MAX + 1];
-   char      path[PATH_MAX_LENGTH];
-   char      why[PATH_MAX_LENGTH + 64];
-   char     *reply;
-   uint8_t  *buf;
-   size_t    _len    = 0;
-   size_t    alloc_size;
-   unsigned  written = 0;
-   unsigned  r;
-   bool      overwrite;
-   bool      lent;
-   struct command_mem mem;
-
-   if (!command_read_options_parse(opts, name, sizeof(name), &overwrite))
-   {
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "file <name> after the "
-            "ranges, and overwrite on to replace a file already there");
-      return false;
-   }
-   if (!command_read_file_name_valid(name))
-   {
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "a file name of up to "
-            "%u letters, digits, \"_\", \"-\" and \".\", neither starting "
-            "nor ending with \".\" nor a device's name: it goes in the "
-            "screenshot directory",
-            (unsigned)COMMAND_READ_FILE_NAME_MAX);
-      return false;
-   }
-   if (!command_read_file_path(name, path, sizeof(path), why, sizeof(why)))
-   {
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "%s", why);
-      return false;
-   }
-   if (path_is_directory(path) || (!overwrite && path_is_valid(path)))
-   {
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "%s is there already; "
-            "overwrite on replaces a file", path);
-      return false;
-   }
-
-   alloc_size = 64 * nranges + strlen(path) + 16;
-   if (!(buf = (uint8_t*)malloc(total)))
-   {
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "out of memory");
-      return false;
-   }
-   if (!(reply = command_reply_alloc(cmd, alloc_size, &lent)))
-   {
-      free(buf);
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "out of memory");
-      return false;
-   }
-
-   COMMAND_MEM_INIT(&mem);
-   for (r = 0; r < nranges; r++)
-   {
-      char          *line      = reply + _len;
-      unsigned int   max_bytes = 0;
-      unsigned int   read      = 0;
-      const uint8_t *data;
-      _len += (size_t)snprintf(line, alloc_size - _len,
-            "DUMP_CORE_MEMORY %x", addrs[r]);
-      if (!(data = command_memory_get_pointer(&mem, addrs[r], &max_bytes,
-                  0, reply + _len, alloc_size - _len)))
-      {
-         /* the reason is on the line, the form line clients read: this
-          * range's line alone */
-         _len = strlen(line);
-         memmove(reply, line, _len + 1);
-         cmd->error = true;
-         break;
-      }
-      /* on into the region that follows, as without a file */
-      while (data)
-      {
-         unsigned int n = counts[r] - read < max_bytes
-            ? counts[r] - read : max_bytes;
-         if (!n)
-            break;
-         memcpy(buf + written + read, data, n);
-         read += n;
-         if (read >= counts[r])
-            break;
-         data  = command_memory_get_pointer(&mem, addrs[r] + read,
-               &max_bytes, 0, why, sizeof(why));
-      }
-      written += read;
-      _len    += (size_t)snprintf(reply + _len, alloc_size - _len,
-            "\nWROTE %u\n", read);
-      if (read < counts[r])
-         _len += (size_t)snprintf(reply + _len, alloc_size - _len,
-               "TRUNCATED %u\n", read);
-      if (!r)
-         _len += (size_t)snprintf(reply + _len, alloc_size - _len,
-               "FILE %s\n", path);
-   }
-
-   if (!cmd->error && !filestream_write_file(path, buf, written))
-   {
-      free(buf);
-      if (!lent)
-         free(reply);
-      command_reply_error(cmd, "DUMP_CORE_MEMORY", "could not write %s",
-            path);
-      return false;
-   }
-   free(buf);
-   cmd->replier(cmd, reply, _len);
-   if (!lent)
-      free(reply);
-   return !cmd->error;
-}
-
-/* READ_CORE_MEMORY, and with @dump DUMP_CORE_MEMORY: the ranges are
- * asked the same way. */
-static bool command_read_ranges(command_t *cmd, const char *arg, bool dump)
-{
-   const char *name                   = dump
-      ? "DUMP_CORE_MEMORY" : "READ_CORE_MEMORY";
    char* reply                        = NULL;
    char* reply_at                     = NULL;
    const uint8_t* data                = NULL;
@@ -7082,38 +6814,33 @@ static bool command_read_ranges(command_t *cmd, const char *arg, bool dump)
    unsigned int address               = -1;
    size_t _len                        = 0;
    unsigned int max_bytes             = 0;
-   /* where "file" starts: the ranges end there */
-   const char *opts                   = dump
-      ? command_read_options(arg) : NULL;
-   unsigned int cap                   = dump
-      ? COMMAND_READ_FILE_NBYTES_MAX : COMMAND_READ_NBYTES_MAX;
    bool lent;
    struct command_mem mem;
 
    COMMAND_MEM_INIT(&mem);
-   while (arg && *arg && arg != opts)
+   while (arg && *arg)
    {
       char *end       = NULL;
       unsigned long num;
       if (nranges >= COMMAND_READ_RANGES_MAX)
       {
-         command_reply_error(cmd, name,
+         command_reply_error(cmd, "READ_CORE_MEMORY",
                "at most %u ranges", (unsigned)COMMAND_READ_RANGES_MAX);
          return false;
       }
       if (!command_parse_address(arg, &address, &end) || *end != ' ')
       {
-         command_reply_error(cmd, name,
+         command_reply_error(cmd, "READ_CORE_MEMORY",
                "a hexadecimal address, a space and a byte count");
          return false;
       }
       num             = strtoul(end + 1, &end, 10);
-      nbytes          = num <= cap ? (unsigned)num : 0;
-      if (nbytes == 0 || total + nbytes > cap)
+      nbytes          = num <= COMMAND_READ_NBYTES_MAX ? (unsigned)num : 0;
+      if (nbytes == 0 || total + nbytes > COMMAND_READ_NBYTES_MAX)
       {
-         command_reply_error(cmd, name, nranges
+         command_reply_error(cmd, "READ_CORE_MEMORY", nranges
                ? "byte counts from 1, %u in all"
-               : "a byte count from 1 to %u", cap);
+               : "a byte count from 1 to %u", COMMAND_READ_NBYTES_MAX);
          return false;
       }
       addrs[nranges]  = address;
@@ -7126,19 +6853,9 @@ static bool command_read_ranges(command_t *cmd, const char *arg, bool dump)
    }
    if (!nranges)
    {
-      command_reply_error(cmd, name,
+      command_reply_error(cmd, "READ_CORE_MEMORY",
             "a hexadecimal address, a space and a byte count");
       return false;
-   }
-   if (dump)
-   {
-      if (!opts)
-      {
-         command_reply_error(cmd, name, "file <name> after the ranges");
-         return false;
-      }
-      return command_read_memory_file(cmd, addrs, counts, nranges, total,
-            opts);
    }
 
    /* Ensure large enough to return all requested bytes or an error message */
@@ -7205,14 +6922,100 @@ static bool command_read_ranges(command_t *cmd, const char *arg, bool dump)
    return !cmd->error;
 }
 
-bool command_read_memory(command_t *cmd, const char *arg)
-{
-   return command_read_ranges(cmd, arg, false);
-}
-
+/* DUMP_CORE_MEMORY <address> <bytes> file <name>
+ *
+ * The bytes raw to <name> in the screenshot directory rather than into
+ * a reply, for a block too large to read: up to a megabyte, on into
+ * the regions that follow as READ_CORE_MEMORY reads. Answers the
+ * address and the file's path, then WROTE and how many bytes the file
+ * holds - short of those asked where memory ended. The name is only a
+ * name and a file already there is refused, so nothing is written
+ * elsewhere or over anything. A command of its own, so that the one
+ * that reads writes nothing. */
 bool command_dump_memory(command_t *cmd, const char *arg)
 {
-   return command_read_ranges(cmd, arg, true);
+   static const char name[]  = "DUMP_CORE_MEMORY";
+   char           path[PATH_MAX_LENGTH];
+   char           reply[PATH_MAX_LENGTH + 64];
+   char           why[128];
+   const char    *dir        = config_get_ptr()->paths.directory_screenshot;
+   char          *end        = NULL;
+   unsigned       address    = 0;
+   unsigned       max_bytes  = 0;
+   unsigned       read       = 0;
+   unsigned long  num        = 0;
+   size_t         n;
+   uint8_t       *buf;
+   const uint8_t *data;
+   struct command_mem mem;
+
+   if (     !command_parse_address(arg, &address, &end) || *end != ' '
+         || !(num = strtoul(end + 1, &end, 10))
+         || num > COMMAND_DUMP_NBYTES_MAX
+         || strncmp(end, " file ", 6))
+   {
+      command_reply_error(cmd, name, "a hexadecimal address, a byte count "
+            "from 1 to %u, and file <name>", COMMAND_DUMP_NBYTES_MAX);
+      return false;
+   }
+   for (arg = end + 6; *arg == ' '; arg++)
+      ;
+   /* a name and nothing more: no directory, so nowhere but this one */
+   for (n = 0; arg[n]; n++)
+      if (     !ISALNUM((unsigned char)arg[n])
+            && arg[n] != '_' && arg[n] != '-' && arg[n] != '.')
+         break;
+   if (!n || arg[n] || n > COMMAND_DUMP_NAME_MAX || *arg == '.')
+   {
+      command_reply_error(cmd, name, "a file name of up to %u letters, "
+            "digits, \"_\", \"-\" and \".\", not starting with \".\": it "
+            "goes in the screenshot directory", COMMAND_DUMP_NAME_MAX);
+      return false;
+   }
+   if (!*dir || (!path_is_directory(dir) && !path_mkdir(dir)))
+   {
+      command_reply_error(cmd, name, "no screenshot directory to write in");
+      return false;
+   }
+   fill_pathname_join_special(path, dir, arg, sizeof(path));
+   if (path_is_valid(path) || path_is_directory(path))
+   {
+      command_reply_error(cmd, name, "%s is there already", path);
+      return false;
+   }
+
+   COMMAND_MEM_INIT(&mem);
+   if (!(data = command_memory_get_pointer(&mem, address, &max_bytes, 0,
+               why, sizeof(why))))
+   {
+      command_reply_error(cmd, name, "%s", command_memory_why(why));
+      return false;
+   }
+   if (!(buf = (uint8_t*)malloc(num)))
+   {
+      command_reply_error(cmd, name, "out of memory");
+      return false;
+   }
+   while (data && read < num && max_bytes)
+   {
+      n     = num - read < max_bytes ? num - read : max_bytes;
+      memcpy(buf + read, data, n);
+      read += (unsigned)n;
+      if (read < num)
+         data = command_memory_get_pointer(&mem, address + read,
+               &max_bytes, 0, why, sizeof(why));
+   }
+   n = filestream_write_file(path, buf, read);
+   free(buf);
+   if (!n)
+   {
+      command_reply_error(cmd, name, "could not write %s", path);
+      return false;
+   }
+   n = (size_t)snprintf(reply, sizeof(reply), "%s %x %s\nWROTE %u\n",
+         name, address, path, read);
+   cmd->replier(cmd, reply, n);
+   return true;
 }
 
 bool command_write_memory(command_t *cmd, const char *arg)
