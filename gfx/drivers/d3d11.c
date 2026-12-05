@@ -3949,7 +3949,9 @@ static bool d3d11_shader_load_begin(void *data,
     * several at once, with the compiler loaded here first. */
    deferred->step_any_thread = d3d_compiler_load();
    ds->frame_rect            = (d3d11->flags & D3D11_ST_FLAG_HW_IFACE_ENABLE) != 0;
-   ds->frame_smooth          = d3d11->chain.frame_rect.smooth;
+   /* A template's clones sample by their views' Filters, which read a
+    * frame rewritten for smooth correctly either way */
+   ds->frame_smooth          = ds->tpl || d3d11->chain.frame_rect.smooth;
    if (ds->tpl)
       ds->tpl->frame_rect.smooth = ds->frame_smooth;
 #if defined(HAVE_RSLC) && defined(HAVE_DXGI_HDR)
