@@ -220,6 +220,22 @@ static void one_case(const unsigned *size, enum scaler_type type, unsigned flip)
             assert(!scaler_ctx_stream_push(&stream, &st, NULL, pushed,
                      (size_t)stream.out_width, NULL, NULL));
             assert(!memcmp(&stream, &before, sizeof(stream)));
+
+            /* Bottom up: the same rows, last first */
+            memset(pushed, 0xa5, sizeof(pushed));
+            scaler_stream_init_reverse(&st, &stream);
+            for (y = stream.in_height - 1; y >= 0; y--)
+               assert(scaler_ctx_stream_push(&stream, &st,
+                     (const uint32_t*)((const uint8_t*)src
+                        + (ptrdiff_t)y * stream.in_stride),
+                     pushed, (size_t)stream.out_width, NULL, NULL));
+            assert(scaler_stream_done(&st, &stream) && st.next == -1);
+            assert(calls == allocations);
+            for (y = 0; y < stream.out_height; y++)
+               assert(!memcmp(pushed + (size_t)y * stream.out_width,
+                     check.reference + (ptrdiff_t)y * check.stride,
+                     (size_t)stream.out_width * 4));
+            assert(!memcmp(&stream, &before, sizeof(stream)));
          }
          scaler_ctx_gen_reset(&stream);
          fail_frame = true;

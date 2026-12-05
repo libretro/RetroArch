@@ -209,7 +209,8 @@ bool scaler_ctx_scale_stream_rows(struct scaler_ctx *ctx, uint32_t *scratch,
       scaler_row_callback_t callback, void *user);
 
 /* scale_stream_rows the other way round: the caller pushes input rows,
- * 0 to in_height - 1 in order, as it makes them, and each output row
+ * 0 to in_height - 1 in order (or the reverse, see below), as it makes
+ * them, and each output row
  * goes out the moment its taps are all in - written at out + y *
  * out_stride pixels (0: every row to @out, as a scratch row), then told
  * to @callback if one is given.  Pushes past the last output row's taps
@@ -218,10 +219,19 @@ bool scaler_ctx_scale_stream_rows(struct scaler_ctx *ctx, uint32_t *scratch,
  * gen_filter_stream or bad arguments, with nothing pushed. */
 struct scaler_stream
 {
-   int next;   /* input rows pushed */
-   int y;      /* output rows made */
+   int next;    /* the input row to be pushed next */
+   int y;       /* the output row to be made next */
+   int reverse; /* bottom up */
 };
 void scaler_stream_init(struct scaler_stream *st);
+/* Rows pushed bottom up instead, in_height - 1 down to 0: each output
+ * row goes out once the rows it reads are in, from the last up, the
+ * same pixels as top down */
+void scaler_stream_init_reverse(struct scaler_stream *st,
+      const struct scaler_ctx *ctx);
+/* Every output row made */
+bool scaler_stream_done(const struct scaler_stream *st,
+      const struct scaler_ctx *ctx);
 bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
       const uint32_t *pixels, uint32_t *out, size_t out_stride,
       scaler_row_callback_t callback, void *user);

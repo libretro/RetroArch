@@ -428,13 +428,13 @@ static bool downscale_image(unsigned cap, struct texture_image *img)
 /* ---- The box stage fed a row at a time ----------------------------- */
 
 /* How the rows become the image: the box alone reaching the target;
- * the sinc stage fed as rows come (the image top-down), or the
- * whole box gathered for it first (bottom-up, or a filter the
- * streaming scaler does not take) */
+ * the sinc stage fed as rows come (top-down or bottom-up), or the
+ * whole box gathered for it first (rows in no such order, or a filter
+ * the streaming scaler does not take) */
 enum
 {
    BOX_ROWS_EXACT = 0,
-   BOX_ROWS_UNDECIDED,     /* streaming, if the first row is row 0 */
+   BOX_ROWS_UNDECIDED,     /* streaming, the way the first row says */
    BOX_ROWS_STREAM,
    BOX_ROWS_BUFFERED
 };
@@ -566,12 +566,19 @@ void image_box_rows_put(image_box_rows_t *b, unsigned y, const uint8_t *px)
    if (b->failed || y >= b->bh * f)
       return;
 
-   /* The order shows at the first row: top-down streams, bottom-up
-    * gathers the box (or, with no box, the image) for the sinc stage */
+   /* The order shows at the first row: the top row streams top-down,
+    * the bottom one (of the rows the box takes) bottom-up; anything
+    * else gathers the box (or, with no box, the image) for the
+    * full-frame sinc stage */
    if (b->mode == BOX_ROWS_UNDECIDED)
    {
       if (y == 0)
          b->mode = BOX_ROWS_STREAM;
+      else if (y == b->bh * f - 1)
+      {
+         scaler_stream_init_reverse(&b->st, &b->sc);
+         b->mode = BOX_ROWS_STREAM;
+      }
       else
       {
          scaler_ctx_gen_reset(&b->sc);
@@ -696,7 +703,7 @@ bool image_box_rows_finish(image_box_rows_t *b, uint32_t **pixels,
          b->box  = NULL;
          break;
       case BOX_ROWS_STREAM:
-         if (b->st.y != (int)b->dh)
+         if (!scaler_stream_done(&b->st, &b->sc))
             return false;
          *pixels = b->out;
          b->out  = NULL;

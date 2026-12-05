@@ -790,8 +790,23 @@ bool scaler_ctx_scale_rows_from(struct scaler_ctx *ctx, uint32_t *scratch,
 
 void scaler_stream_init(struct scaler_stream *st)
 {
-   st->next = 0;
-   st->y    = 0;
+   st->next    = 0;
+   st->y       = 0;
+   st->reverse = 0;
+}
+
+void scaler_stream_init_reverse(struct scaler_stream *st,
+      const struct scaler_ctx *ctx)
+{
+   st->next    = ctx->in_height - 1;
+   st->y       = ctx->out_height - 1;
+   st->reverse = 1;
+}
+
+bool scaler_stream_done(const struct scaler_stream *st,
+      const struct scaler_ctx *ctx)
+{
+   return st->reverse ? st->y < 0 : st->y >= ctx->out_height;
 }
 
 bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
@@ -807,13 +822,16 @@ bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
          || ctx->vert.filter_len <= 0
          || ctx->vert.filter_len > SCALER_STREAM_MAX_ROWS)
       return false;
-   /* Every output row is out: the rest of the input is not needed */
-   if (st->y >= ctx->out_height)
+   taps = ctx->vert.filter_len;
+   /* Every output row is out, or (bottom up) none yet reads this row:
+    * nothing to do with it */
+   if (     scaler_stream_done(st, ctx)
+         || (     st->reverse
+               && st->next >= ctx->vert.filter_pos[st->y] + taps))
    {
-      st->next++;
+      st->next += st->reverse ? -1 : 1;
       return true;
    }
-   taps = ctx->vert.filter_len;
    row  = *ctx;
    row.in_height = row.scaled.height = row.out_height = 1;
    /* Into the slot of the row taps back, which no output row still to
@@ -822,6 +840,29 @@ bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
    row.scaled.frame = (uint64_t*)((uint8_t*)ctx->scaled.frame
          + (ptrdiff_t)(st->next % taps) * ctx->scaled.stride);
    row.scaler_horiz(&row, pixels, ctx->in_width * 4);
+   if (st->reverse)
+   {
+      /* Bottom up: an output row is out once its first row is in, the
+       * rows above it having come before; its taps and their order are
+       * the top-down ones, so it is the same row.  The slot taken was
+       * row next + taps's, past every window still to come. */
+      while (st->y >= 0 && ctx->vert.filter_pos[st->y] >= st->next)
+      {
+         int       first = ctx->vert.filter_pos[st->y];
+         uint32_t *dst   = out + (size_t)st->y * out_stride;
+         for (k = 0; k < taps; k++)
+            rows[k] = (const uint64_t*)((const uint8_t*)ctx->scaled.frame
+                  + (ptrdiff_t)((first + k) % taps) * ctx->scaled.stride);
+         row.vert.filter = ctx->vert.filter
+            + (size_t)st->y * ctx->vert.filter_stride;
+         scaler_argb8888_vert_row(&row, rows, dst);
+         if (callback)
+            callback(user, dst, ctx->out_width, st->y);
+         st->y--;
+      }
+      st->next--;
+      return true;
+   }
    st->next++;
    while (     st->y < ctx->out_height
          &&    ctx->vert.filter_pos[st->y] + taps <= st->next)
