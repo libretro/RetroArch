@@ -850,6 +850,12 @@ os.remove(dump)
 # from 0, save RAM straight after - is what every memory tool reads.
 msg, t, _ = call(279, 'LOAD_CONTENT', {'core': nomap_core, 'content': rom,
                                        'paused': 'on'})
+# which core runs is an option to read: what works on one core, a
+# button's mapping among it, need not on another
+msg, t, _ = call(1061, 'OPTION', {'action': 'show', 'option': 'core'})
+check('OPTION show core is the running core: ' + (t or '').strip(),
+      os.path.realpath((t or '').strip().split('\t')[-1])
+      == os.path.realpath(nomap_core))
 # the content the checkpoints were of closed with that load
 msg, t, _ = call(1060, 'STATE', {'action': 'checkpoints'})
 check('checkpoints go when the content closes: ' + (t or '').strip(),
