@@ -37,6 +37,7 @@
 #include "glsl_planar.h"
 #endif
 #include "../common/xmb_plastic.h"
+#include "../common/music_visualizer_glsl.h"
 #include "../video_shader_parse.h"
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
@@ -215,11 +216,12 @@ typedef struct glsl_shader_data
    size_t   coord_scratch_cap;
    /* gfx_display meshes: made the first time one is drawn, and not
     * tried again once it could not be */
-   GLuint mesh_prg;
-   GLint  mesh_mvp;
-   GLint  mesh_tint;
-   GLint  mesh_attr[3];
-   bool   mesh_failed;
+   struct glsl_mesh_program
+   {
+      GLuint id;
+      GLint mvp, tint, music, view, attr[3];
+      bool failed;
+   } mesh, music_mesh;
    uint8_t plastic_tried;
    struct glsl_in_place in_place;
    /* Private viewer programs, compiled while the preset is loaded. */
@@ -270,6 +272,11 @@ static void gl_glsl_planar_free(glsl_shader_data_t *glsl);
 
 /* A gfx_display mesh vertex: three floats, then texture coordinates and
  * colour as normalised integers the vertex fetch widens */
+static const char *stock_music_fragment_core = "#version 130\n" GLSL(
+   in vec2 tex_coord; in vec4 color; out vec4 FragColor;
+   void main() { if(any(greaterThan(abs(tex_coord),vec2(1.0)))) discard; FragColor=color; }
+);
+
 static const char *stock_vertex_mesh_legacy = GLSL(
    attribute vec3 VertexCoord;
    attribute vec2 TexCoord;
@@ -980,10 +987,10 @@ static void gl_glsl_destroy_resources(glsl_shader_data_t *glsl)
 
    glUseProgram(0);
 
-   if (glsl->mesh_prg)
-      glDeleteProgram(glsl->mesh_prg);
-   glsl->mesh_prg    = 0;
-   glsl->mesh_failed = false;
+   if (glsl->mesh.id) glDeleteProgram(glsl->mesh.id);
+   if (glsl->music_mesh.id) glDeleteProgram(glsl->music_mesh.id);
+   memset(&glsl->mesh, 0, sizeof(glsl->mesh));
+   memset(&glsl->music_mesh, 0, sizeof(glsl->music_mesh));
 
    for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
    {
@@ -2036,8 +2043,8 @@ void gl_glsl_set_viewer_hdr(bool enabled)
    glsl_viewer_hdr = enabled;
 }
 
-bool gl_glsl_draw_mesh(void *shader_data, unsigned vbo, unsigned ibo,
-      unsigned count, bool strip, const float *mvp, const float *tint)
+static bool gl_glsl_draw_mesh_program(void *shader_data, unsigned vbo, unsigned ibo,
+      unsigned count, bool strip, const float *mvp, const float *tint, const float *music)
 {
    static const char *attr_names[3] = { "VertexCoord", "TexCoord", "Color" };
    static const GLint attr_sizes[3] = { 3, 2, 4 };
@@ -2047,52 +2054,75 @@ bool gl_glsl_draw_mesh(void *shader_data, unsigned vbo, unsigned ibo,
    glsl_shader_data_t *glsl = (glsl_shader_data_t*)shader_data;
    GLenum mode              = strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES;
    unsigned i;
+   struct glsl_mesh_program *state;
 
-   if (!glsl || glsl->mesh_failed)
-      return false;
-   if (!glsl->mesh_prg)
+   if (!glsl) return false;
+   state = music ? &glsl->music_mesh : &glsl->mesh;
+   if (state->failed) return false;
+   if (!state->id)
    {
       struct shader_program_glsl_data program;
       struct shader_program_info info;
+      char *source = music ? gfx_music_deform_glsl() : NULL;
+      if (music && !source) return false;
       memset(&program, 0, sizeof(program));
       info.data     = NULL;
       info.vertex   = glsl_core ? stock_vertex_mesh_core   : stock_vertex_mesh_legacy;
       info.fragment = glsl_core ? stock_fragment_mesh_core : stock_fragment_mesh_legacy;
+      if (music)
+      {
+         info.vertex = source;
+         info.fragment = stock_music_fragment_core;
+      }
       info.combined = NULL;
       info.idx      = 0;
       info.is_file  = false;
       if (!gl_glsl_compile_program(glsl, 0, &program, &info) || !program.id)
       {
-         glsl->mesh_failed = true;
+         free(source);
+         state->failed = true;
          return false;
       }
-      glsl->mesh_prg  = program.id;
-      glsl->mesh_mvp  = glGetUniformLocation(program.id, "MVPMatrix");
-      glsl->mesh_tint = glGetUniformLocation(program.id, "Tint");
-      for (i = 0; i < 3; i++)
-         glsl->mesh_attr[i] = glGetAttribLocation(program.id, attr_names[i]);
-      if (glsl->mesh_mvp < 0 || glsl->mesh_attr[0] < 0)
+      free(source);
+      state->id  = program.id;
+      state->mvp  = glGetUniformLocation(program.id, "MVPMatrix");
+      state->tint = glGetUniformLocation(program.id, "Tint");
+      state->music = glGetUniformLocation(program.id, "Music");
+      state->view = glGetUniformLocation(program.id, "MusicView");
+      glUseProgram(program.id);
       {
-         glDeleteProgram(glsl->mesh_prg);
-         glsl->mesh_prg    = 0;
-         glsl->mesh_failed = true;
+         GLint sampler = glGetUniformLocation(program.id, "Texture");
+         if (sampler >= 0) glUniform1i(sampler, 0);
+      }
+      for (i = 0; i < 3; i++)
+         state->attr[i] = glGetAttribLocation(program.id, attr_names[i]);
+      if (state->mvp < 0 || state->attr[0] < 0)
+      {
+         glDeleteProgram(state->id);
+         state->id    = 0;
+         state->failed = true;
          return false;
       }
    }
 
-   glUseProgram(glsl->mesh_prg);
-   glUniformMatrix4fv(glsl->mesh_mvp, 1, GL_FALSE, mvp);
-   if (glsl->mesh_tint >= 0)
-      glUniform4fv(glsl->mesh_tint, 1, tint);
+   glUseProgram(state->id);
+   glUniformMatrix4fv(state->mvp, 1, GL_FALSE, mvp);
+   if (state->tint >= 0)
+      glUniform4fv(state->tint, 1, tint);
 
+   if (music)
+   {
+      if (state->music >= 0) glUniform4fv(state->music, 1, music);
+      if (state->view >= 0) glUniform4fv(state->view, 1, music + 4);
+   }
    /* Read as the mesh stores it, 20 bytes a vertex */
    glBindBuffer(GL_ARRAY_BUFFER, vbo);
    for (i = 0; i < 3; i++)
    {
-      if (glsl->mesh_attr[i] < 0)
+      if (state->attr[i] < 0)
          continue;
-      glEnableVertexAttribArray(glsl->mesh_attr[i]);
-      glVertexAttribPointer(glsl->mesh_attr[i], attr_sizes[i],
+      glEnableVertexAttribArray(state->attr[i]);
+      glVertexAttribPointer(state->attr[i], attr_sizes[i],
             attr_types[i], i ? GL_TRUE : GL_FALSE, 20,
             (const GLvoid*)(uintptr_t)attr_offsets[i]);
    }
@@ -2105,14 +2135,25 @@ bool gl_glsl_draw_mesh(void *shader_data, unsigned vbo, unsigned ibo,
    else
       glDrawArrays(mode, 0, count);
    for (i = 0; i < 3; i++)
-      if (glsl->mesh_attr[i] >= 0)
-         glDisableVertexAttribArray(glsl->mesh_attr[i]);
+      if (state->attr[i] >= 0)
+         glDisableVertexAttribArray(state->attr[i]);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
    /* Whatever the caller draws next draws with its own program */
    glUseProgram(gl_glsl_program(glsl, glsl->active_idx)->id);
    return true;
 }
+bool gl_glsl_draw_mesh(void *data, unsigned vbo, unsigned ibo,
+      unsigned count, bool strip, const float *mvp, const float *tint)
+{
+   return gl_glsl_draw_mesh_program(data, vbo, ibo, count, strip, mvp, tint, NULL);
+}
+bool gl_glsl_draw_music_mesh(void *data, unsigned vbo, unsigned count,
+      const float *mvp, const float *tint, const float *music)
+{
+   return gl_glsl_draw_mesh_program(data, vbo, 0, count, false, mvp, tint, music);
+}
+
 
 #ifndef GL_CLAMP_TO_BORDER
 #define GL_CLAMP_TO_BORDER 0x812D

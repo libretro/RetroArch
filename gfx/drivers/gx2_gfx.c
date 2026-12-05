@@ -3527,5 +3527,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_wiiu = {
    NULL,
    gfx_display_wiiu_effect_install,
    NULL,                                     /* media_shader_draw */
-   gfx_display_wiiu_blur_rect
+   gfx_display_wiiu_blur_rect,
+   NULL /* music_upload_row */,
 };

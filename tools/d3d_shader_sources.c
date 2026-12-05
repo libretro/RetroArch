@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../gfx/common/menu_ribbon_shader.h"
+#include "../gfx/drivers/d3d_sm4_shaders/music_mesh_sm4.hlsl.h"
 static const char shader_opaque[] =
 #include "../gfx/drivers/d3d_sm5_shaders/opaque_sm5.hlsl.h"
 ;
@@ -53,11 +54,13 @@ static const char shader_snowflake[] =
 static const char *ribbon_source(void) { static char ribbon[4096]; return
 #include "../gfx/drivers/d3d_sm4_shaders/effects/ribbon_sm4.hlsl.h"
 ;}
+static const char *music_source(void) { return gfx_music_deform_source(music_hlsl_prefix, music_hlsl_suffix); }
 int main(int argc, char **argv) {
    const char *source = NULL;
    if (argc != 2) return 2;
    if (!strcmp(argv[1], "opaque")) source = shader_opaque;
    if (!strcmp(argv[1], "mesh")) source = shader_mesh;
+   if (!strcmp(argv[1], "music_mesh")) source = music_source();
    if (!strcmp(argv[1], "sprite")) source = shader_sprite;
    if (!strcmp(argv[1], "views")) source = shader_views;
    if (!strcmp(argv[1], "hdr")) source = shader_hdr;

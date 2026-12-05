@@ -986,6 +986,7 @@ typedef struct
     * upload buffer kept mapped, each tagged with the fence value of the
     * frame that last used it */
    D3D12PipelineState              mesh_pipe;
+   D3D12PipelineState              music_pipe;
    struct
    {
       d3d12_texture_t tex[2];
@@ -3068,6 +3069,7 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
    {
       math_matrix_4x4 mvp;
       float tint[4];
+      float music[8];
    } ubo;
    math_matrix_4x4 user;
    D3D12GraphicsCommandList cmd;
@@ -3076,10 +3078,13 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
    unsigned cb;
    int slot;
    D3D12_VERTEX_BUFFER_VIEW *view;
+   D3D12PipelineState pipeline;
 
    (void)video_dims;
    if (!d3d12 || !mesh || !d3d12->mesh_pipe || !d3d12->mesh_cb_mapped)
       return false;
+   pipeline = mesh->music ? d3d12->music_pipe : d3d12->mesh_pipe;
+   if (!pipeline) return false;
    tex = texture ? (d3d12_texture_t*)texture : &d3d12->sprites.white;
 #ifdef HAVE_DXGI_HDR
    /* Built for the swapchain's own format: an HDR target streams */
@@ -3106,12 +3111,21 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
    memcpy(user.data, mvp, sizeof(user.data));
    matrix_4x4_multiply(ubo.mvp, d3d12->ubo_values.mvp, user);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
+   memset(ubo.music, 0, sizeof(ubo.music));
+   if (mesh->music)
+   {
+      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
+      ubo.music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+   }
    memcpy(d3d12->mesh_cb_mapped + (size_t)cb * D3D12_MESH_CB_SIZE,
          &ubo, sizeof(ubo));
 
    if (tex->dirty)
       d3d12_upload_texture(cmd, tex, d3d12);
-   cmd->lpVtbl->SetPipelineState(cmd, (D3D12PipelineState)d3d12->mesh_pipe);
+   if (mesh->music) D3D12_RESOURCE_TRANSITION(cmd, tex->handle,
+         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+   cmd->lpVtbl->SetPipelineState(cmd, pipeline);
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO,
          d3d12->mesh_cb_va + (D3D12_GPU_VIRTUAL_ADDRESS)cb * D3D12_MESH_CB_SIZE);
    d3d12_media_read_texture(d3d12, tex);
@@ -3132,6 +3146,9 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
    else
       cmd->lpVtbl->DrawInstanced(cmd, mesh->vertex_count, 1, 0, 0);
 
+   if (mesh->music) D3D12_RESOURCE_TRANSITION(cmd, tex->handle,
+         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
    /* Back to what the quads after this one draw with */
    cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_UBO,
          d3d12_cb_slot(&d3d12->ubo_view, d3d12->queue.slot));
@@ -6160,6 +6177,10 @@ static bool d3d12_gfx_init_pipelines(d3d12_video_t* d3d12)
       Release(ps_code);
       vs_code = NULL;
       ps_code = NULL;
+      if (d3d12_builtin_shader(d3d12, "music_mesh", "VSMain", "vs_5_0", &vs_code)
+            && d3d12_builtin_shader(d3d12, "music_mesh", "PSMain", "ps_5_0", &ps_code))
+         d3d12_init_pipeline(d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->music_pipe);
+      Release(vs_code); Release(ps_code); vs_code = NULL; ps_code = NULL;
       if (d3d12->mesh_pipe)
       {
          D3D12_RANGE read_range;
@@ -6362,6 +6383,7 @@ static void d3d12_gfx_free(void* data)
    d3d12_free_shader_preset(d3d12);
 
    Release(d3d12->sprites.vbo);
+   Release(d3d12->music_pipe);
    Release(d3d12->mesh_pipe);
    Release(d3d12->mesh_cb);
    {
@@ -6940,12 +6962,12 @@ static void d3d12_init_descriptors(d3d12_video_t* d3d12)
    root_params[ROOT_ID_TEXTURE_T].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
    root_params[ROOT_ID_TEXTURE_T].DescriptorTable.NumDescriptorRanges = countof(srv_tbl);
    root_params[ROOT_ID_TEXTURE_T].DescriptorTable.pDescriptorRanges   = srv_tbl;
-   root_params[ROOT_ID_TEXTURE_T].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+   root_params[ROOT_ID_TEXTURE_T].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
    root_params[ROOT_ID_SAMPLER_T].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
    root_params[ROOT_ID_SAMPLER_T].DescriptorTable.NumDescriptorRanges = countof(sampler_tbl);
    root_params[ROOT_ID_SAMPLER_T].DescriptorTable.pDescriptorRanges   = sampler_tbl;
-   root_params[ROOT_ID_SAMPLER_T].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+   root_params[ROOT_ID_SAMPLER_T].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
    root_params[ROOT_ID_UBO].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_CBV;
    root_params[ROOT_ID_UBO].Descriptor.RegisterSpace  = 0;
@@ -15891,6 +15913,47 @@ static bool gfx_display_d3d12_media_shader_draw(void *data, uintptr_t image,
 }
 #endif
 
+/* One borrowed spectrum row goes into the existing fenced upload arena. */
+static enum video_texture_update gfx_display_d3d12_music_upload(void *data,
+      uintptr_t handle, unsigned row, const void *pixels)
+{
+   d3d12_video_t *video = (d3d12_video_t*)data;
+   d3d12_texture_t *texture = (d3d12_texture_t*)handle;
+   D3D12_TEXTURE_COPY_LOCATION src, dst;
+   UINT64 done;
+   unsigned slot, i;
+   if (!video || !texture || !pixels || !video->music_pipe || !video->mesh_cb_mapped
+         || texture->desc.Width != 484 || texture->desc.Height != 256 || row >= 256
+         || (texture->desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            && texture->desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+#ifdef HAVE_DXGI_HDR
+   if (video->chain.current_rt_format == DXGI_FORMAT_R10G10B10A2_UNORM
+         || video->chain.current_rt_format == DXGI_FORMAT_R16G16B16A16_FLOAT) return VIDEO_TEXTURE_UPDATE_REFUSED;
+#endif
+   slot = (video->mesh_cb_next + 1u) & ~1u;
+   if (slot + 8 > D3D12_MESH_CB_SLOTS) slot = 0;
+   done = video->queue.fence->lpVtbl->GetCompletedValue(video->queue.fence);
+   for (i = 0; i < 8; i++)
+      if (video->mesh_cb_fence[slot + i] > done) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   if (texture->dirty) d3d12_upload_texture(video->queue.cmd, texture, video);
+   memcpy(video->mesh_cb_mapped + (size_t)slot * D3D12_MESH_CB_SIZE, pixels, 484 * 4);
+   for (i = 0; i < 8; i++) video->mesh_cb_fence[slot + i] = video->queue.fenceValue + 1;
+   video->mesh_cb_next = slot + 8 == D3D12_MESH_CB_SLOTS ? 0 : slot + 8;
+   memset(&src, 0, sizeof(src)); memset(&dst, 0, sizeof(dst));
+   src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; src.pResource = video->mesh_cb;
+   src.PlacedFootprint.Offset = (UINT64)slot * D3D12_MESH_CB_SIZE;
+   src.PlacedFootprint.Footprint.Format = texture->desc.Format;
+   src.PlacedFootprint.Footprint.Width = 484; src.PlacedFootprint.Footprint.Height = 1;
+   src.PlacedFootprint.Footprint.Depth = 1; src.PlacedFootprint.Footprint.RowPitch = 2048;
+   dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.pResource = texture->handle;
+   D3D12_RESOURCE_TRANSITION(video->queue.cmd, texture->handle,
+         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+   video->queue.cmd->lpVtbl->CopyTextureRegion(video->queue.cmd, &dst, 0, row, 0, &src, NULL);
+   D3D12_RESOURCE_TRANSITION(video->queue.cmd, texture->handle,
+         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 gfx_display_ctx_driver_t gfx_display_ctx_d3d12 = {
    gfx_display_d3d12_draw,
    gfx_display_d3d12_draw_pipeline,
@@ -15916,5 +15979,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_d3d12 = {
 #else
    NULL,
 #endif
-   gfx_display_d3d12_blur_rect
+   gfx_display_d3d12_blur_rect,
+   gfx_display_d3d12_music_upload,
 };

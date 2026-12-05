@@ -259,6 +259,9 @@ typedef struct gfx_display_ctx_driver
     * drawing nothing. */
    bool (*blur_rect)(void *data, unsigned video_dims,
          int x, int y, unsigned dims, float alpha, float dim);
+   /* Render-owner upload of one borrowed RGBA spectrum row (484 texels). */
+   enum video_texture_update (*music_upload_row)(void *data, uintptr_t texture,
+         unsigned row, const void *pixels);
 } gfx_display_ctx_driver_t;
 
 struct gfx_display_ctx_draw
@@ -550,6 +553,7 @@ struct gfx_display_mesh
    /* x,y of each vertex, for GFX_MESH_FLAG_POSITIONS; else NULL.
     * GFX_DISPLAY_MESH_ALIGN aligned, so a GPU can read it in place. */
    float *positions;
+   const float *music; /* Eight frame constants, NULL for an ordinary mesh. */
 };
 typedef struct gfx_display_mesh gfx_display_mesh_t;
 
@@ -579,6 +583,9 @@ gfx_display_mesh_t *gfx_display_mesh_create(const gfx_display_mesh_desc_t *desc)
 void gfx_display_mesh_free(gfx_display_mesh_t *mesh);
 /* Streamed triangle geometry. Native backends lend mapped vertex memory;
  * the shared display fallback streams transformed coordinates. */
+bool gfx_display_music_mesh_draw(gfx_display_t *p_disp, void *userdata,
+      unsigned video_dims, const gfx_display_mesh_t *mesh,
+      const gfx_display_mesh_draw_t *draw);
 void gfx_display_mesh_stream_draw(gfx_display_t *p_disp, void *userdata,
       unsigned video_dims, const gfx_display_mesh_stream_t *stream,
       const gfx_display_mesh_draw_t *draw);

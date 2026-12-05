@@ -1623,10 +1623,11 @@ gfx_display_ctx_driver_t gfx_display_ctx_deko3d = {
    NULL, /* bloom_end */
    NULL, /* bloom_composite */
 #ifdef HAVE_SHADERPIPELINE
-   gfx_display_dk3d_effect_install
+   gfx_display_dk3d_effect_install,
 #else
-   NULL  /* effect_install */
+   NULL  /* effect_install */,
 #endif
+   NULL /* music_upload_row */,
 };
 
 /* ---- RGUI ------------------------------------------------------------- */

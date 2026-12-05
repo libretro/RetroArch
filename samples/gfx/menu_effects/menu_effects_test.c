@@ -28,6 +28,8 @@
  * (VSMain/PSMain, SM4) and D3D12 (SM5) compile it. */
 
 #include <stdio.h>
+/* Exercise generated shader strings with the host C boolean macros active. */
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -696,6 +698,27 @@ static void check_motion(const gl_glsl_effect_t *fx, const char *n,
    glDeleteRenderbuffers(1, &rb);
 }
 
+/* Compile the shipping vertex-texture program in compatibility contexts too:
+ * stock programs without a version otherwise default to GLSL 1.10. */
+static void check_music_program(const char *ctx)
+{
+   glsl_shader_data_t *state = (glsl_shader_data_t*)calloc(1, sizeof(*state));
+   GLuint vbo;
+   float vertices[15] = {-1,-1,-1,0,0, 1,-1,-1,0,0, -1,-1,1,0,0};
+   float mvp[16] = {0}, tint[4] = {1,1,1,1}, music[8] = {0,0,0,1,1,1,0,0};
+   bool made;
+   if (!state) { check(false, "music, %s: state allocated", ctx); return; }
+   state->shader = (struct video_shader*)calloc(1, sizeof(*state->shader));
+   if (!state->shader) { free(state); check(false, "music shader allocation"); return; }
+   mvp[0] = mvp[5] = mvp[10] = mvp[15] = 1;
+   glGenBuffers(1, &vbo); glBindBuffer(GL_ARRAY_BUFFER, vbo);
+   glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+   made = gl_glsl_draw_music_mesh(state, vbo, 3, mvp, tint, music);
+   check(made, "music, %s: shipping deformation program compiled", ctx);
+   if (state->music_mesh.id) glDeleteProgram(state->music_mesh.id);
+   glBindBuffer(GL_ARRAY_BUFFER, 0); glDeleteBuffers(1, &vbo); free(state->shader); free(state);
+}
+
 static void check_programs(const char *ctx)
 {
    unsigned i;
@@ -787,6 +810,7 @@ static int check_gl(void)
    glsl_minor    = 0;
    gles3_context = true;
    check_programs("GLES 3");
+   check_music_program("GLES 3");
    /* The GLES 2 sources, as a context without GLES 3 takes them */
    gles3_context = false;
    check_programs("GLES 2");
@@ -799,6 +823,7 @@ static int check_gl(void)
    }
    glsl_core = false;
    check_programs("GL legacy");
+   check_music_program("GL legacy");
    drop_context(dpy, ctx, surf);
    if (make_context(dpy, EGL_OPENGL_API, true, &ctx, &surf))
    {
@@ -810,6 +835,7 @@ static int check_gl(void)
       glsl_major = 3;
       glsl_minor = 3;
       check_programs("GL core");
+      check_music_program("GL core");
       glBindVertexArray(0);
       glDeleteVertexArrays(1, &vao);
       drop_context(dpy, ctx, surf);

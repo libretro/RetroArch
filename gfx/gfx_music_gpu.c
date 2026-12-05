@@ -22,7 +22,12 @@ struct gfx_music_gpu
 #endif
    const video_poke_interface_t *poke;
    void *data;
-   uintptr_t texture, raster;
+   uintptr_t texture, raster, spectrum;
+   gfx_display_mesh_t *grid;
+   size_t spectrum_sequence;
+   unsigned grid_key;
+   retro_time_t deform_frame;
+   bool deform_disabled, deformed;
    uint32_t *pixels;
    unsigned raster_dims, references, sent_dims, sent_options;
    retro_atomic_int_t dims, options, lost;
@@ -34,6 +39,7 @@ struct gfx_music_gpu_draw
    gfx_display_t *display;
    void *data;
    unsigned video_dims;
+   gfx_music_gpu_t *scene;
    gfx_display_mesh_draw_t draw;
 };
 
@@ -50,8 +56,12 @@ static void gfx_music_gpu_dispose(gfx_music_gpu_t *scene)
    {
       if (scene->texture) scene->poke->unload_texture(scene->data, false, scene->texture);
       if (scene->raster) scene->poke->unload_texture(scene->data, false, scene->raster);
+      if (scene->spectrum) scene->poke->unload_texture(scene->data, false, scene->spectrum);
    }
-   scene->texture = scene->raster = 0;
+   scene->texture = scene->raster = scene->spectrum = 0;
+   gfx_display_mesh_free(scene->grid);
+   scene->grid = NULL;
+   scene->spectrum_sequence = 0; scene->deformed = scene->deform_disabled = false;
    scene->poke = NULL;
    scene->data = NULL;
    free(scene->pixels);
@@ -220,6 +230,76 @@ void gfx_music_gpu_reap(void)
    }
 }
 
+/* Keep the producer's SPSC loan through every synchronous row upload. */
+static bool gfx_music_gpu_deform(void *user, const gfx_music_spectrum_t *frame)
+{
+   struct gfx_music_gpu_draw *draw = (struct gfx_music_gpu_draw*)user;
+   gfx_music_gpu_t *scene = draw->scene;
+   gfx_display_mesh_t mesh;
+   float params[8];
+   size_t i, oldest, rows = frame->bytes / GFX_MUSIC_SPECTRUM_STRIDE;
+   unsigned h = VIDEO_SCALE_H(frame->dims);
+   unsigned key = frame->lod ? 0x10000u | (h < 360 ? h : 360) : 0;
+   if (scene->deformed && scene->deform_frame == draw->display->frame_time
+         && scene->spectrum_sequence != frame->latest) return false;
+   if (!scene->spectrum)
+   {
+      struct texture_image image;
+      uint32_t *zero = (uint32_t*)calloc(GFX_MUSIC_SPECTRUM_WIDTH * GFX_MUSIC_SPECTRUM_ROWS, 4);
+      if (!zero) { scene->deform_disabled = true; return false; }
+      memset(&image, 0, sizeof(image)); image.pixels = zero;
+      image.width = GFX_MUSIC_SPECTRUM_WIDTH; image.height = GFX_MUSIC_SPECTRUM_ROWS;
+      scene->spectrum = scene->poke->load_texture(scene->data, &image, false, TEXTURE_FILTER_LINEAR);
+      free(zero);
+      if (!scene->spectrum) { scene->deform_disabled = true; return false; }
+   }
+   if (scene->spectrum_sequence > frame->latest) scene->spectrum_sequence = 0;
+   if (rows > GFX_MUSIC_SPECTRUM_ROWS) rows = GFX_MUSIC_SPECTRUM_ROWS;
+   oldest = rows ? frame->latest - rows + 1 : 0;
+   for (i = scene->spectrum_sequence >= oldest ? scene->spectrum_sequence - oldest + 1 : 0; i < rows; i++)
+   {
+      size_t sequence = oldest + i;
+      size_t offset = frame->bytes - (frame->latest - sequence + 1) * GFX_MUSIC_SPECTRUM_STRIDE;
+      const uint8_t *row = offset < frame->first_bytes ? frame->first + offset
+         : frame->second + offset - frame->first_bytes;
+      enum video_texture_update result;
+      if (sequence <= scene->spectrum_sequence) continue;
+      result = draw->display->dispctx->music_upload_row(draw->data, scene->spectrum,
+            (unsigned)(sequence & 255), row);
+      if (result != VIDEO_TEXTURE_UPDATE_DONE)
+      {
+         if (result == VIDEO_TEXTURE_UPDATE_REFUSED) scene->deform_disabled = true;
+         return false;
+      }
+      scene->spectrum_sequence = sequence;
+   }
+   if (!scene->grid || scene->grid_key != key)
+   {
+      gfx_display_mesh_desc_t desc;
+      gfx_display_mesh_t *grid;
+      memset(&desc, 0, sizeof(desc));
+      desc.vertex_count = gfx_music_visualizer_grid(frame->dims, frame->lod, NULL);
+      desc.topology = GFX_MESH_TRIANGLES;
+      grid = gfx_display_mesh_create(&desc);
+      if (!grid) return false;
+      gfx_music_visualizer_grid(frame->dims, frame->lod, grid->vertices);
+      gfx_display_mesh_free(scene->grid); scene->grid = grid; scene->grid_key = key;
+   }
+   params[0] = (float)(frame->head & 255);
+   params[1] = rows && frame->head >= oldest ? (float)(frame->head - oldest + 1) : 0.0f;
+   params[2] = frame->fraction; params[3] = 1.0f;
+   params[4] = (float)VIDEO_SCALE_H(frame->dims) / VIDEO_SCALE_W(frame->dims);
+   params[5] = frame->lod ? 1.0f : 0.0f;
+   params[6] = frame->latest > frame->head ? 1.0f : 0.0f;
+   params[7] = 0.0f; /* Native storage may select BGRA in its uniform copy. */
+   mesh = *scene->grid; mesh.music = params;
+   draw->draw.texture = scene->spectrum;
+   if (!gfx_display_music_mesh_draw(draw->display, draw->data, draw->video_dims,
+            &mesh, &draw->draw)) return false;
+   scene->deformed = true; scene->deform_frame = draw->display->frame_time;
+   return true;
+}
+
 static bool gfx_music_gpu_mesh(void *user, const gfx_display_mesh_stream_t *stream)
 {
    struct gfx_music_gpu_draw *draw = (struct gfx_music_gpu_draw*)user;
@@ -336,9 +416,13 @@ bool gfx_music_gpu_draw(gfx_display_t *display, void *data, unsigned video_dims,
       matrix[12] = (2.0f * VIDEO_POS_X(pos) + VIDEO_SCALE_W(dims)) / VIDEO_SCALE_W(video_dims) - 1.0f;
       matrix[13] = (2.0f * VIDEO_POS_Y(pos) + VIDEO_SCALE_H(dims)) / VIDEO_SCALE_H(video_dims) - 1.0f;
       matrix[15] = 1.0f;
-      draw.display = display; draw.data = data; draw.video_dims = video_dims;
+      draw.display = display; draw.data = data; draw.video_dims = video_dims; draw.scene = scene;
       draw.draw.mvp = matrix; draw.draw.color = tint; draw.draw.texture = texture;
       draw.draw.program = GFX_MESH_PROGRAM_TEXTURED;
+      if (!scene->deform_disabled && display->dispctx->music_upload_row
+            && gfx_music_visualizer_spectrum(scene->visualizer, source, display->frame_time,
+               (options & MUSIC_GPU_PAUSED) != 0, gfx_music_gpu_deform, &draw)) return true;
+      draw.draw.texture = texture;
       gfx_music_visualizer_mesh(scene->visualizer, source, display->frame_time,
             (options & MUSIC_GPU_PAUSED) != 0, gfx_music_gpu_mesh, &draw);
    }

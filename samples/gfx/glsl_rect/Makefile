@@ -22,6 +22,9 @@ glsl_rect_test: glsl_rect_test.c $(CORE_DIR)/gfx/drivers_shader/glsl_rect.h
 	$(CC) $(CFLAGS) -DGLSL_RECT_ORACLE -o $@ glsl_rect_test.c $(LDFLAGS) $(LDLIBS)
 
 glsl_in_place_test: glsl_in_place_test.c \
+        $(CORE_DIR)/gfx/common/music_visualizer_glsl.h \
+        $(CORE_DIR)/gfx/common/music_visualizer_shader.h \
+        $(CORE_DIR)/gfx/drivers/music_visualizer_shader.h \
 		$(CORE_DIR)/gfx/drivers_shader/shader_glsl.c \
 		$(CORE_DIR)/gfx/common/xmb_plastic.h \
 		$(CORE_DIR)/gfx/drivers/xmb_plastic.h \

@@ -978,3 +978,65 @@ bool gfx_music_visualizer_mesh(gfx_music_visualizer_t *v,
    }
    return drawn;
 }
+
+bool gfx_music_visualizer_spectrum(gfx_music_visualizer_t *v,
+      unsigned dims, int64_t now_us, bool paused,
+      gfx_music_spectrum_sink_t sink, void *user)
+{
+   struct gfx_music_history history;
+   gfx_music_spectrum_t frame;
+   bool drawn;
+   if (!v || !sink || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || VIDEO_SCALE_W(dims) > GFX_MUSIC_VISUALIZER_MAX_DIM
+         || VIDEO_SCALE_H(dims) > GFX_MUSIC_VISUALIZER_MAX_DIM) return false;
+   if (!gfx_music_frame_begin(v, &history, now_us, paused, true)) return false;
+   frame.first = history.first; frame.second = history.second;
+   frame.first_bytes = history.first_bytes; frame.bytes = history.bytes;
+   frame.latest = 0;
+   /* The newest row is independent of the displayed head's delay. */
+   if (history.bytes)
+   {
+      size_t offset = history.bytes - MUSIC_ROW_BYTES;
+      const uint8_t *row = offset < history.first_bytes ? history.first + offset
+         : history.second + offset - history.first_bytes;
+      frame.latest = ((const struct gfx_music_row*)row)->sequence;
+   }
+   frame.head = v->head; frame.fraction = history.fraction;
+   frame.dims = dims; frame.lod = v->lod;
+   drawn = sink(user, &frame);
+   if (drawn) gfx_music_frame_end(v, &history);
+   else { retro_spsc_read_end(&v->rows, 0); v->shown = false; }
+   return drawn;
+}
+
+unsigned gfx_music_visualizer_grid(unsigned dims, bool lod,
+      gfx_display_mesh_vertex_t *vertices)
+{
+   unsigned row, column, j, count = 6;
+   float focal = VIDEO_SCALE_H(dims) * 0.5f;
+   if (vertices)
+   {
+      static const signed char quad[6][2] = { {-1,-1}, {1,-1}, {-1,1}, {1,-1}, {1,1}, {-1,1} };
+      for (j = 0; j < 6; j++)
+      {
+         memset(&vertices[j], 0, sizeof(vertices[j]));
+         vertices[j].x = quad[j][0]; vertices[j].y = -1; vertices[j].z = quad[j][1];
+      }
+   }
+   for (row = MUSIC_ROWS; row-- > 0;)
+   {
+      unsigned near_k = lod ? gfx_music_step(focal, row) : 0;
+      unsigned far_k = lod ? gfx_music_step(focal, row + 1) : 0;
+      unsigned n = near_k == far_k ? 6 : 9;
+      for (column = 0; column < 512; column += 1u << far_k)
+         for (j = 0; j < n; j++, count++)
+            if (vertices)
+            {
+               gfx_display_mesh_vertex_t *v = &vertices[count];
+               memset(v, 0, sizeof(*v));
+               v->x = (float)column; v->y = (float)row; v->z = (float)j;
+               v->u = (uint16_t)near_k; v->v = (uint16_t)far_k;
+            }
+   }
+   return count;
+}

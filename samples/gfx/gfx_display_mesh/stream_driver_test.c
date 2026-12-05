@@ -6,6 +6,7 @@
 #include "../../../gfx/gfx_display.h"
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define HAVE_GL_SYNC 1
+#define GL2_HW_RING_SYNC 1
 #define GL_MAP_WRITE_BIT 1
 #define GL_MAP_UNSYNCHRONIZED_BIT 4
 #define GL_ARRAY_BUFFER 1

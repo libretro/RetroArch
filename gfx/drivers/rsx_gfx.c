@@ -3381,5 +3381,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_rsx = {
    true,
    true,
    gfx_display_rsx_scissor_begin,
-   gfx_display_rsx_scissor_end
+   gfx_display_rsx_scissor_end,
+   NULL /* music_upload_row */,
 };

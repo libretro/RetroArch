@@ -120,6 +120,9 @@ def main():
             start = source.index('- (BOOL)drawMesh:', source.index('@implementation MenuDisplay'))
             method = source[start:source.index('- (void)draw:', start)]
             mesh = mesh.replace('/* SHIPPING_MESH_DRAW */', method)
+            upload_start = source.index('- (enum video_texture_update)updateMusicTexture:')
+            upload_method = source[upload_start:source.index('- (int)_meshSlot:', upload_start)]
+            mesh = mesh.replace('/* SHIPPING_MUSIC_UPLOAD */', upload_method)
             mesh = mesh.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / 'gfx/gfx_display.h').as_posix() + '"')
             mesh_unit, mesh_exe = tmp / 'mesh.m', tmp / 'mesh'
             mesh_unit.write_text(mesh, encoding="utf-8")

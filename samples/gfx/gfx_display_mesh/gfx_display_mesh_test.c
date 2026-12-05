@@ -540,6 +540,14 @@ int main(void)
       CHECK(!make(v, 4, bad, 3, GFX_MESH_TRIANGLES, 0), "an index past the vertices is refused");
       CHECK(!make(v, 4, good, 5, GFX_MESH_TRIANGLES, 0), "a part triangle is refused");
       CHECK(!make(v, 0, NULL, 0, GFX_MESH_TRIANGLE_STRIP, 0), "no vertices is refused");
+      mesh = make(NULL, 614406, NULL, 0, GFX_MESH_TRIANGLES, 0);
+      CHECK(mesh && !mesh->music && mesh->vertex_count == 614406,
+            "an unindexed parameter grid may exceed the 16-bit index range");
+      gfx_display_mesh_free(mesh);
+      CHECK(!make(NULL, 614406, good, 6, GFX_MESH_TRIANGLES, 0),
+            "an indexed mesh remains within the 16-bit index range");
+      CHECK(!make(NULL, GFX_DISPLAY_MESH_STREAM_MAX_VERTICES + 1, NULL, 0, GFX_MESH_TRIANGLE_STRIP, 0),
+            "unindexed parameter grids remain bounded");
       mesh = make(NULL, 4, NULL, 0, GFX_MESH_TRIANGLE_STRIP, GFX_MESH_FLAG_POSITIONS);
       CHECK(mesh && mesh->positions, "the owner can fill a mesh in place");
       if (mesh)

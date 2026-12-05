@@ -50,6 +50,15 @@ const uint32_t spirv_mesh_vert[] =
 #include "../drivers/vulkan_shaders/mesh.vert.inc"
       ;
 const size_t spirv_mesh_vert_size = sizeof(spirv_mesh_vert);
+const uint32_t spirv_music_mesh_vert[] =
+#include "../drivers/vulkan_shaders/music_mesh.vert.inc"
+;
+const size_t spirv_music_mesh_vert_size = sizeof(spirv_music_mesh_vert);
+const uint32_t spirv_music_mesh_frag[] =
+#include "../drivers/vulkan_shaders/music_mesh.frag.inc"
+;
+const size_t spirv_music_mesh_frag_size = sizeof(spirv_music_mesh_frag);
+
 
 const uint32_t spirv_font_frag[] =
 #include "../drivers/vulkan_shaders/font.frag.inc"
@@ -155,6 +164,9 @@ static const char ribbon_frag_glsl[] = {
 };
 #endif
 
+static const char music_mesh_vert_glsl[] = {
+#include "../drivers/vulkan_shaders/music_mesh.vert.src.inc"
+};
 static const char xmb_font_glsl[] = {
 #include "../drivers/vulkan_shaders/effects/xmb_font.frag.src.inc"
 };
@@ -181,6 +193,10 @@ static const struct
    },
    { spirv_mesh_vert,
 #include "../drivers/vulkan_shaders/mesh.vert.src.inc"
+   },
+   { spirv_music_mesh_vert, music_mesh_vert_glsl },
+   { spirv_music_mesh_frag,
+#include "../drivers/vulkan_shaders/music_mesh.frag.src.inc"
    },
    { spirv_font_frag,
 #include "../drivers/vulkan_shaders/font.frag.src.inc"

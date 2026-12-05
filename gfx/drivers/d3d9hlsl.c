@@ -10108,8 +10108,9 @@ gfx_display_ctx_driver_t gfx_display_ctx_d3d9_hlsl = {
    gfx_display_d3d9_hlsl_effect_install,
    NULL,                                     /* media_shader_draw */
 #ifdef D3D9_VIEWS
-   d3d9_hlsl_blur_rect
+   d3d9_hlsl_blur_rect,
 #else
-   NULL
+   NULL,
 #endif
+   NULL /* music_upload_row */,
 };

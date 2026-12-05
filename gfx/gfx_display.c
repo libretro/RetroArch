@@ -785,10 +785,10 @@ static float gfx_display_mesh_fs_positions[8] = {
 };
 static gfx_display_mesh_t gfx_display_mesh_fs = {
    gfx_display_mesh_fs_vertices, NULL, 4, 0, GFX_MESH_TRIANGLE_STRIP, 1,
-   gfx_display_mesh_fs_positions
+   gfx_display_mesh_fs_positions, NULL
 };
 /* Mesh ids: 1 is the full-screen quad's, and none is ever reused */
-static uint32_t gfx_display_mesh_next_id = 2;
+static retro_atomic_int_t gfx_display_mesh_next_id = RETRO_ATOMIC_INT_INITIALIZER(2);
 
 /* Where the plain programs are transformed into on drivers that do not
  * draw meshes themselves: positions, texture coordinates and colours,
@@ -805,7 +805,7 @@ gfx_display_mesh_t *gfx_display_mesh_create(const gfx_display_mesh_desc_t *desc)
    unsigned i;
 
    if (     !desc || !desc->vertex_count
-         || desc->vertex_count > 65536
+         || desc->vertex_count > (desc->indices ? 65536u : GFX_DISPLAY_MESH_STREAM_MAX_VERTICES)
          || (desc->indices && !desc->index_count))
       return NULL;
    if (desc->indices)
@@ -834,7 +834,8 @@ gfx_display_mesh_t *gfx_display_mesh_create(const gfx_display_mesh_desc_t *desc)
    mesh->vertex_count = desc->vertex_count;
    mesh->index_count  = desc->indices ? desc->index_count : 0;
    mesh->topology     = desc->topology;
-   mesh->id           = gfx_display_mesh_next_id++;
+   mesh->id           = (uint32_t)retro_atomic_fetch_add_int(&gfx_display_mesh_next_id, 1);
+   mesh->music        = NULL;
    if (desc->vertices)
       memcpy(mesh->vertices, desc->vertices, vbytes);
    else
@@ -1302,20 +1303,10 @@ static void gfx_display_mesh_draw_cpu(gfx_display_t *p_disp,
    }
 }
 
-void gfx_display_mesh_draw(gfx_display_t *p_disp, void *userdata,
-      unsigned video_dims, const gfx_display_mesh_t *mesh,
-      const gfx_display_mesh_draw_t *md)
+static bool gfx_display_mesh_draw_native(gfx_display_t *p_disp,
+      gfx_display_ctx_driver_t *dispctx, void *userdata, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const gfx_display_mesh_draw_t *md)
 {
-   gfx_display_ctx_driver_t *dispctx;
-
-   if (!p_disp || !mesh || !md || !(dispctx = p_disp->dispctx))
-      return;
-   if (md->program == GFX_MESH_PROGRAM_EFFECT)
-   {
-      gfx_display_mesh_draw_effect(p_disp, dispctx, userdata, video_dims,
-            mesh, md);
-      return;
-   }
    if (dispctx->mesh_draw)
    {
       /* Clip space to the display's 0..1, before the perspective
@@ -1348,8 +1339,35 @@ void gfx_display_mesh_draw(gfx_display_t *p_disp, void *userdata,
          memcpy(mvp, to_display, sizeof(mvp));
       gfx_display_flush_as(p_disp, GFX_DISPLAY_FLUSH_DRAW);
       if (dispctx->mesh_draw(userdata, video_dims, mesh, mvp, texture, tint))
-         return;
+         return true;
    }
+   return false;
+}
+
+bool gfx_display_music_mesh_draw(gfx_display_t *p_disp, void *userdata,
+      unsigned video_dims, const gfx_display_mesh_t *mesh,
+      const gfx_display_mesh_draw_t *md)
+{
+   return p_disp && p_disp->dispctx && p_disp->dispctx->music_upload_row
+      && mesh && mesh->music && md && gfx_display_mesh_draw_native(p_disp,
+            p_disp->dispctx, userdata, video_dims, mesh, md);
+}
+
+void gfx_display_mesh_draw(gfx_display_t *p_disp, void *userdata,
+      unsigned video_dims, const gfx_display_mesh_t *mesh,
+      const gfx_display_mesh_draw_t *md)
+{
+   gfx_display_ctx_driver_t *dispctx;
+
+   if (!p_disp || !mesh || !md || !(dispctx = p_disp->dispctx))
+      return;
+   if (md->program == GFX_MESH_PROGRAM_EFFECT)
+   {
+      gfx_display_mesh_draw_effect(p_disp, dispctx, userdata, video_dims,
+            mesh, md);
+      return;
+   }
+   if (gfx_display_mesh_draw_native(p_disp, dispctx, userdata, video_dims, mesh, md)) return;
    gfx_display_mesh_draw_cpu(p_disp, dispctx, userdata, video_dims,
          mesh, md);
 }

@@ -4508,6 +4508,7 @@ gfx_display_ctx_driver_t gfx_display_ctx_d3d8 = {
    NULL,                                     /* bloom_begin */
    NULL,                                     /* bloom_end */
    NULL,                                     /* bloom_composite */
-   gfx_display_d3d8_effect_install
+   gfx_display_d3d8_effect_install,
+   NULL /* music_upload_row */,
 };
 

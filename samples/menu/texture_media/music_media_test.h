@@ -80,6 +80,51 @@ bool __wrap_gfx_music_visualizer_mesh(gfx_music_visualizer_t *v, unsigned dims,
    return __real_gfx_music_visualizer_mesh(v, dims, now, paused, music_probe_sink, &probe);
 }
 
+struct music_spectrum_probe { gfx_music_spectrum_sink_t sink; void *user; };
+static retro_atomic_int_t music_deforms, music_grid_writes, music_uploaded_rows;
+static enum video_texture_update (*music_native_upload)(void*, uintptr_t, unsigned, const void*);
+static enum video_texture_update music_probe_upload(void *data, uintptr_t texture, unsigned row, const void *pixels)
+{
+   enum video_texture_update result = music_native_upload(data, texture, row, pixels);
+   if (result == VIDEO_TEXTURE_UPDATE_DONE) retro_atomic_fetch_add_int(&music_uploaded_rows, 1);
+   return result;
+}
+static bool music_spectrum_probe_sink(void *user, const gfx_music_spectrum_t *frame)
+{
+   struct music_spectrum_probe *probe = (struct music_spectrum_probe*)user;
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *original = display->dispctx, wrapped = *original;
+   bool result;
+   /* This synchronous borrow and its callback run only on the render owner. */
+   music_native_upload = original->music_upload_row;
+   wrapped.music_upload_row = music_probe_upload; display->dispctx = &wrapped;
+   result = probe->sink(probe->user, frame);
+   display->dispctx = original;
+   if (result)
+   {
+      uint32_t bits;
+      memcpy(&bits, &frame->fraction, sizeof(bits));
+      music_record((bits ^ (uint32_t)frame->head ^ (frame->lod ? 0x80000000u : 0)) * 16777619u, frame->dims);
+      retro_atomic_fetch_add_int(&music_deforms, 1);
+   }
+   return result;
+}
+bool __real_gfx_music_visualizer_spectrum(gfx_music_visualizer_t*, unsigned, int64_t,
+      bool, gfx_music_spectrum_sink_t, void*);
+bool __wrap_gfx_music_visualizer_spectrum(gfx_music_visualizer_t *v, unsigned dims,
+      int64_t now, bool paused, gfx_music_spectrum_sink_t sink, void *user)
+{
+   struct music_spectrum_probe probe;
+   probe.sink = sink; probe.user = user;
+   return __real_gfx_music_visualizer_spectrum(v, dims, now, paused, music_spectrum_probe_sink, &probe);
+}
+unsigned __real_gfx_music_visualizer_grid(unsigned, bool, gfx_display_mesh_vertex_t*);
+unsigned __wrap_gfx_music_visualizer_grid(unsigned dims, bool lod, gfx_display_mesh_vertex_t *vertices)
+{
+   if (vertices) retro_atomic_fetch_add_int(&music_grid_writes, 1);
+   return __real_gfx_music_visualizer_grid(dims, lod, vertices);
+}
+
 void __real_gfx_music_visualizer_feed(gfx_music_visualizer_t*,
       const void*, size_t, bool, unsigned);
 void __wrap_gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
@@ -208,10 +253,13 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          menu_driver_media_startup_token(), target_at(menu_st, &target));
    if (target_at(menu_st, &target) && target.state(target.user, menu_st->current_time_us, &state))
       printf("music position=%.0f paused=%u\n", (double)state.position_us, state.paused);
+   printf("music deformation draws=%d grid writes=%d uploaded rows=%d (%d bytes)\n", retro_atomic_load_acquire_int(&music_deforms), retro_atomic_load_acquire_int(&music_grid_writes), retro_atomic_load_acquire_int(&music_uploaded_rows), retro_atomic_load_acquire_int(&music_uploaded_rows) * 1936);
    printf("music render paths: meshes=%d raster=%d\n",
          retro_atomic_load_acquire_int(&music_meshes), retro_atomic_load_acquire_int(&music_rasters));
+   if (getenv("MEDIA_TEST_GPU_DEFORM"))
+      MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_deforms) > 0);
    if (getenv("MEDIA_TEST_GPU_MESH"))
-      MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_meshes) > 0);
+      MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_meshes) + retro_atomic_load_acquire_int(&music_deforms) > 0);
    MUSIC_REQUIRE(i < 4000);
    MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
    /* Auto draws at the menu's size; a picked size applies while playing. */

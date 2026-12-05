@@ -3845,5 +3845,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_ctr = {
    true,
    false,
    NULL,
-   NULL
+   NULL,
+   NULL /* music_upload_row */,
 };

@@ -329,6 +329,7 @@ typedef struct
    } effects[16];
    unsigned              effect_count;
    d3d10_shader_t        mesh_shader;
+   d3d10_shader_t        music_shader;
    D3D10Buffer           mesh_ubo;
    struct
    {
@@ -2029,6 +2030,7 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    {
       math_matrix_4x4 mvp;
       float tint[4];
+      float music[8];
    } ubo;
    math_matrix_4x4 user;
    void *mapped             = NULL;
@@ -2042,11 +2044,12 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    D3D10Device dev;
    int slot = -1;
    D3D10Buffer vbo;
+   d3d10_shader_t *shader;
 
    (void)video_dims;
-   if (     !d3d10 || !mesh || !d3d10->mesh_ubo
-         || !d3d10->mesh_shader.vs || !d3d10->mesh_shader.ps)
-      return false;
+   if (!d3d10 || !mesh || !d3d10->mesh_ubo) return false;
+   shader = mesh->music ? &d3d10->music_shader : &d3d10->mesh_shader;
+   if (!shader->vs || !shader->ps) return false;
    tex = texture ? (d3d10_texture_t*)texture : &d3d10->sprites.white;
    if (!mesh->id)
    {
@@ -2066,6 +2069,12 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    memcpy(user.data, mvp, sizeof(user.data));
    matrix_4x4_multiply(ubo.mvp, d3d10->ubo_values.mvp, user);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
+   memset(ubo.music, 0, sizeof(ubo.music));
+   if (mesh->music)
+   {
+      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
+      ubo.music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+   }
    if (FAILED(d3d10->mesh_ubo->lpVtbl->Map(d3d10->mesh_ubo,
                D3D10_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped)
       return false;
@@ -2077,9 +2086,14 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    dev->lpVtbl->OMSetBlendState(dev, d3d10->blend_enable, NULL,
          D3D10_DEFAULT_SAMPLE_MASK);
 
-   d3d10_set_shader(dev, &d3d10->mesh_shader);
+   d3d10_set_shader(dev, shader);
    dev->lpVtbl->VSSetConstantBuffers(dev, 0, 1, &d3d10->mesh_ubo);
    d3d10_set_texture_and_sampler(dev, 0, tex);
+   if (mesh->music)
+   {
+      dev->lpVtbl->VSSetShaderResources(dev, 0, 1, &tex->view);
+      dev->lpVtbl->VSSetSamplers(dev, 0, 1, (D3D10SamplerState*)&tex->sampler);
+   }
    dev->lpVtbl->IASetVertexBuffers(dev, 0, 1,
          (D3D10Buffer* const)&vbo, &stride, &offset);
    dev->lpVtbl->IASetPrimitiveTopology(dev,
@@ -2095,6 +2109,11 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    else
       dev->lpVtbl->Draw(dev, mesh->vertex_count, 0);
 
+   if (mesh->music)
+   {
+      D3D10ShaderResourceView empty = NULL;
+      dev->lpVtbl->VSSetShaderResources(dev, 0, 1, &empty);
+   }
    /* Back to what the quads after this one draw with */
    dev->lpVtbl->OMSetBlendState(dev, blend, blend_factor, sample_mask);
    Release(blend);
@@ -3600,6 +3619,7 @@ static void d3d10_gfx_free(void* data)
       d3d10_release_shader(&d3d10->effects[i].shader);
    d3d10->effect_count = 0;
 
+   d3d10_release_shader(&d3d10->music_shader);
    d3d10_release_shader(&d3d10->mesh_shader);
    Release(d3d10->mesh_stream);
    Release(d3d10->mesh_ubo);
@@ -3991,8 +4011,13 @@ static void *d3d10_gfx_init(const video_info_t* video)
                d3d10->device, shader, sizeof(shader), NULL, "VSMain", "PSMain", NULL, desc,
                countof(desc), &d3d10->mesh_shader))
          d3d10_release_shader(&d3d10->mesh_shader);
+      if (!d3d10_init_shader(
+               d3d10->device, "music_mesh", sizeof("music_mesh"), NULL, "VSMain", "PSMain", NULL, desc,
+               countof(desc), &d3d10->music_shader))
+         d3d10_release_shader(&d3d10->music_shader);
 
-      buf_desc.ByteWidth      = sizeof(math_matrix_4x4) + 4 * sizeof(float);
+
+      buf_desc.ByteWidth      = sizeof(math_matrix_4x4) + 12 * sizeof(float);
       buf_desc.Usage          = D3D10_USAGE_DYNAMIC;
       buf_desc.BindFlags      = D3D10_BIND_CONSTANT_BUFFER;
       buf_desc.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
@@ -6765,6 +6790,23 @@ video_driver_t video_d3d10 = {
    &d3d10_font
 };
 
+static enum video_texture_update gfx_display_d3d10_music_upload(void *data,
+      uintptr_t handle, unsigned row, const void *pixels)
+{
+   d3d10_video_t *video = (d3d10_video_t*)data;
+   d3d10_texture_t *texture = (d3d10_texture_t*)handle;
+   D3D10_BOX box;
+   if (!video || !texture || !pixels || !video->music_shader.vs
+         || texture->desc.Width != 484 || texture->desc.Height != 256 || row >= 256
+         || (texture->desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            && texture->desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   memset(&box, 0, sizeof(box));
+   box.top = row; box.right = 484; box.bottom = row + 1; box.back = 1;
+   video->device->lpVtbl->UpdateSubresource(video->device,
+         (D3D10Resource)texture->handle, 0, &box, pixels, 484 * 4, 0);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 gfx_display_ctx_driver_t gfx_display_ctx_d3d10 = {
    gfx_display_d3d10_draw,
    gfx_display_d3d10_draw_pipeline,
@@ -6786,5 +6828,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_d3d10 = {
    NULL,                                     /* bloom_composite */
    gfx_display_d3d10_effect_install,
    NULL,                                     /* media_shader_draw */
-   gfx_display_d3d10_blur_rect
+   gfx_display_d3d10_blur_rect,
+   gfx_display_d3d10_music_upload,
 };

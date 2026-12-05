@@ -67,6 +67,7 @@
 
 #include "metal.h"
 #include "../common/rgba16_pack.h"
+#include "../common/music_visualizer_shader.h"
 #include "../gfx_display.h"
 #include "../drivers_shader/slang_process.h"
 
@@ -4647,6 +4648,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    id<MTLRenderPipelineState> _meshState;
    id<MTLRenderPipelineState> _meshStateF16; /* the HDR UI overlay's */
    BOOL _meshStateFailed;
+   id<MTLRenderPipelineState> _musicState, _musicStateF16;
+   BOOL _musicStateFailed;
    id<MTLBuffer> _meshVbo[4];
    id<MTLBuffer> _meshIbo[4];
    uint32_t _meshId[4];
@@ -4680,6 +4683,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       [_meshIbo[i] release];
    }
    [_ribbonVbo release];
+   [_musicState release];
+   [_musicStateF16 release];
    [_meshState release];
    [_meshStateF16 release];
    [_white release];
@@ -4867,6 +4872,81 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
  * the one drawn longest ago gives way when all are taken. A command
  * buffer keeps what it draws from alive, so letting go of a buffer here
  * is safe while a frame still reads it. -1 when none can be had. */
+- (BOOL)_initMusicState
+{
+   NSError *err = nil;
+   char bindings[160];
+   static const char *const prefix_body[] = {
+      "#include <metal_stdlib>\nusing namespace metal;\n#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n#define mod fmod\n",
+      "struct MusicUniforms { float4x4 mvp; float4 tint; float4 music; float4 music_view; };\n",
+      "#define M_PARAMS ,constant MusicUniforms &mu,texture2d<float> mt,sampler ms\n#define M_PASS ,mu,mt,ms\n#define M_FRAME mu.music\n#define M_VIEW mu.music_view\n#define M_SAMPLE(uv) mt.sample(ms,uv,metal::level(0.0))\n",
+      "struct MusicIn { float3 position [[attribute(0)]]; float2 grid [[attribute(1)]]; }; struct MusicOut { float4 position [[position]]; float2 source; float4 color; };\n", NULL };
+   static const char *const suffix[] = {
+      "vertex MusicOut music_vertex(MusicIn in [[stage_in]],constant MusicUniforms &mu [[buffer(MUSIC_UNIFORMS)]],texture2d<float> mt [[texture(MUSIC_TEXTURE)]],sampler ms [[sampler(MUSIC_SAMPLER)]]) { MusicVertex v=music_deform(in.position,in.grid,mu,mt,ms); MusicOut o; o.position=mu.mvp*float4(v.position,0,1); o.source=v.position; o.color=float4(v.color,1)*mu.tint; return o; }\n",
+      "fragment float4 music_fragment(MusicOut in [[stage_in]]) { if(any(abs(in.source)>1.0)) discard_fragment(); return in.color; }\n", NULL };
+   const char *prefix[7];
+   char *code;
+   NSString *src;
+   id<MTLLibrary> lib;
+   MTLVertexDescriptor *vd;
+   MTLRenderPipelineDescriptor *psd;
+   unsigned i;
+   _musicStateFailed = YES;
+   if (!_context.device) return NO;
+   snprintf(bindings, sizeof(bindings), "#define MUSIC_UNIFORMS %u\n#define MUSIC_TEXTURE %u\n#define MUSIC_SAMPLER %u\n",
+         (unsigned)BufferIndexUniforms, (unsigned)TextureIndexColor, (unsigned)SamplerIndexDraw);
+   prefix[0] = bindings;
+   for (i = 0; i < 5; i++) prefix[i + 1] = prefix_body[i];
+   prefix[6] = NULL;
+   code = gfx_music_deform_source(prefix, suffix);
+   if (!code) return NO;
+   src = [NSString stringWithUTF8String:code]; free(code);
+   lib = RARCH_AUTORELEASE_R([_context.device newLibraryWithSource:src options:nil error:&err]);
+   if (!lib) return NO;
+   vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+   vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;
+   vd.attributes[0].bufferIndex = BufferIndexPositions;
+   vd.attributes[1].format = MTLVertexFormatUShort2Normalized; vd.attributes[1].offset = 12;
+   vd.attributes[1].bufferIndex = BufferIndexPositions;
+   vd.layouts[BufferIndexPositions].stride = sizeof(gfx_display_mesh_vertex_t);
+   psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   psd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+   psd.colorAttachments[0].blendingEnabled = YES;
+   psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+   psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
+   psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   psd.vertexDescriptor = vd;
+   psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_vertex"]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_fragment"]);
+   if (!psd.vertexFunction || !psd.fragmentFunction) return NO;
+   _musicState = [_context sdrState:psd error:&err];
+   _musicStateF16 = [_context twinF16:psd];
+   _musicStateFailed = _musicState == nil;
+   return _musicState != nil;
+}
+
+- (enum video_texture_update)updateMusicTexture:(Texture *)texture
+      row:(unsigned)row pixels:(const void *)pixels
+{
+   BufferRange range;
+   id<MTLBlitCommandEncoder> bce;
+   if (!_musicState && !_musicStateFailed) [self _initMusicState];
+   if (!_musicState || !texture || !pixels || row >= 256
+         || texture.texture.width != 484 || texture.texture.height != 256
+         || (texture.texture.pixelFormat != MTLPixelFormatBGRA8Unorm
+            && texture.texture.pixelFormat != MTLPixelFormatRGBA8Unorm)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (![_context allocRange:&range length:2048]) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   memcpy(range.data, pixels, 484 * 4);
+   bce = [_context.blitCommandBuffer blitCommandEncoder];
+   if (!bce) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   [bce copyFromBuffer:range.buffer sourceOffset:range.offset sourceBytesPerRow:2048
+         sourceBytesPerImage:2048 sourceSize:MTLSizeMake(484,1,1) toTexture:texture.texture
+         destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,row,0)];
+   [bce endEncoding];
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 - (int)_meshSlot:(const gfx_display_mesh_t *)mesh
 {
    id<MTLDevice> device = _context.device;
@@ -4926,10 +5006,12 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    {
       matrix_float4x4 mvp;
       vector_float4   tint;
+      vector_float4   music, music_view;
    } u;
    float flipped[16];
    unsigned c;
    int slot = -1;
+   id<MTLRenderPipelineState> state;
    BufferRange range;
    MTLPrimitiveType prim;
    Texture *tex                    = texture
@@ -4938,10 +5020,17 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 
    if (!mesh || tex == nil || !rce)
       return NO;
-   if (!_meshState && !_meshStateFailed)
-      [self _initMeshState];
-   if (!_meshState)
-      return NO;
+   if (mesh->music)
+   {
+      if (!_musicState && !_musicStateFailed) [self _initMusicState];
+      state = (_context.hdrEnabled && _musicStateF16) ? _musicStateF16 : _musicState;
+   }
+   else
+   {
+      if (!_meshState && !_meshStateFailed) [self _initMeshState];
+      state = (_context.hdrEnabled && _meshStateF16) ? _meshStateF16 : _meshState;
+   }
+   if (!state) return NO;
    if (!mesh->id)
    {
       const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
@@ -4962,9 +5051,17 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    memcpy(flipped, mvp, sizeof(flipped));
    for (c = 0; c < 4; c++)
       flipped[c * 4 + 1] = mvp[c * 4 + 3] - mvp[c * 4 + 1];
+   memset(&u, 0, sizeof(u));
    u.mvp  = simd_mul(_uniforms.projectionMatrix, make_matrix_float4x4(flipped));
    u.tint = simd_make_float4(tint[0], tint[1], tint[2], tint[3]);
 
+   if (mesh->music)
+   {
+      memcpy(&u.music, mesh->music, 8 * sizeof(float));
+      ((float*)&u.music_view)[3] = tex.texture.pixelFormat == MTLPixelFormatBGRA8Unorm ? 1.0f : 0.0f;
+      [rce setVertexTexture:tex.texture atIndex:TextureIndexColor];
+      [rce setVertexSamplerState:tex.sampler atIndex:SamplerIndexDraw];
+   }
    if (_clearNextRender)
    {
       [_context resetRenderViewport:kFullscreenViewport];
@@ -4997,8 +5094,7 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
 
    prim = (mesh->topology == GFX_MESH_TRIANGLE_STRIP)
       ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
-   [rce setRenderPipelineState:(_context.hdrEnabled && _meshStateF16)
-      ? _meshStateF16 : _meshState];
+   [rce setRenderPipelineState:state];
    [rce setVertexBytes:&u length:sizeof(u) atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:tex.texture atIndex:TextureIndexColor];
@@ -11638,6 +11734,14 @@ static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
    return true;
 }
 
+static enum video_texture_update gfx_display_metal_music_upload(void *data,
+      uintptr_t texture, unsigned row, const void *pixels)
+{
+   MetalDriver *md = (__bridge MetalDriver*)data;
+   if (!md || !md.display || !texture) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   return [md.display updateMusicTexture:(__bridge Texture*)(void*)texture row:row pixels:pixels];
+}
+
 gfx_display_ctx_driver_t gfx_display_ctx_metal = {
    gfx_display_metal_draw,
    gfx_display_metal_draw_pipeline,
@@ -11667,5 +11771,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_metal = {
    gfx_display_metal_bloom_composite,
    gfx_display_metal_effect_install,
    gfx_display_metal_media_shader_draw,
-   gfx_display_metal_blur_rect
+   gfx_display_metal_blur_rect,
+   gfx_display_metal_music_upload,
 };

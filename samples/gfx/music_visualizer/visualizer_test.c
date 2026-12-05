@@ -431,6 +431,45 @@ static void meshes(gfx_music_visualizer_t *v)
    printf("PASS: clipped GPU triangle loans, exact counts, decline/retry and LOD (%u/%u vertices)\n", on, off);
 }
 
+static bool spectrum_borrow(void *user, const gfx_music_spectrum_t *frame)
+{
+   gfx_music_visualizer_t *v = (gfx_music_visualizer_t*)user;
+   size_t offset;
+   assert(frame->dims == DIMS && frame->lod == v->lod);
+   assert(frame->latest == v->sequence && frame->head <= frame->latest);
+   assert(frame->bytes && frame->bytes % GFX_MUSIC_SPECTRUM_STRIDE == 0);
+   assert(GFX_MUSIC_SPECTRUM_STRIDE == MUSIC_ROW_BYTES);
+   for (offset = 0; offset < frame->bytes; offset += GFX_MUSIC_SPECTRUM_STRIDE)
+   {
+      const uint8_t *p = offset < frame->first_bytes ? frame->first + offset
+         : frame->second + offset - frame->first_bytes;
+      const struct gfx_music_row *row = (const struct gfx_music_row*)p;
+      assert(row->sequence == frame->latest - (frame->bytes - offset) / MUSIC_ROW_BYTES + 1);
+   }
+   return true;
+}
+static void spectrum_grid(gfx_music_visualizer_t *v)
+{
+   unsigned count, i;
+   gfx_display_mesh_vertex_t *grid;
+   gfx_music_visualizer_reset(v); tone(0);
+   gfx_music_visualizer_feed(v, pcm, MUSIC_FFT_SIZE, false, 48000);
+   assert(gfx_music_visualizer_spectrum(v, DIMS, 1000000, false, spectrum_borrow, v));
+   count = gfx_music_visualizer_grid(DIMS, false, NULL);
+   assert(count == 6 + MUSIC_ROWS * 512u * 6u);
+   grid = (gfx_display_mesh_vertex_t*)malloc((count + 1) * sizeof(*grid));
+   assert(grid); memset(&grid[count], 0x7a, sizeof(*grid));
+   assert(gfx_music_visualizer_grid(DIMS, false, grid) == count);
+   for (i = 0; i < sizeof(*grid); i++) assert(((uint8_t*)&grid[count])[i] == 0x7a);
+   for (i = 6; i < count; i++)
+      assert(grid[i].x >= 0 && grid[i].x < 512 && grid[i].y >= 0 && grid[i].y < MUSIC_ROWS
+            && grid[i].z >= 0 && grid[i].z < 6 && !grid[i].u && !grid[i].v);
+   free(grid);
+   assert(gfx_music_visualizer_grid(DIMS, true, NULL) < count);
+   assert(gfx_music_visualizer_grid(VIDEO_SCALE_PACK(1280,720), true, NULL)
+         == gfx_music_visualizer_grid(VIDEO_SCALE_PACK(3840,2160), true, NULL));
+}
+
 int main(void)
 {
    gfx_music_visualizer_t *v;
@@ -453,6 +492,7 @@ int main(void)
    attempts = 0;
    v = gfx_music_visualizer_new();
    assert(v && attempts == allocated);
+   spectrum_grid(v);
    spectrum(v);
    layout(v);
    coverage(v, other, WIDTH, HEIGHT);

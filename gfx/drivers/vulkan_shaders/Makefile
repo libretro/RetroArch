@@ -16,7 +16,7 @@ SPIRV += yuv420_to_rgba16f.comp.inc yuv_image_to_rgba16f.comp.inc
 # The GLSL glcore builds its own pipelines from when there is no
 # SPIRV-Cross to print the SPIR-V: each source as C string literals.
 GLSL_SRC := alpha_blend.vert alpha_blend.frag alpha_blend_linear.frag \
-            mesh.vert font.frag stereo_anaglyph.frag stereo_interlaced.frag \
+            mesh.vert music_mesh.vert music_mesh.frag font.frag stereo_anaglyph.frag stereo_interlaced.frag \
             stock_rect.frag opaque.vert opaque.frag hdr_scrgb.vert \
             hdr_scrgb.frag effects/pipeline_ribbon.vert effects/pipeline_ribbon.frag \
             effects/pipeline_ribbon_simple.vert effects/pipeline_ribbon_simple.frag \
@@ -32,6 +32,8 @@ all: $(SPIRV) $(GLSL_INC)
 $(SPIRV): ../../../tools/spirv_optimize.py
 $(GLSL_INC): ../../../tools/glsl_minify.py
 
+music_mesh.vert.inc music_mesh.vert.src.inc: ../music_visualizer_shader.h
+
 effects/pipeline_ribbon.vert.inc effects/pipeline_ribbon.frag.inc: ../menu_ribbon_shader.h
 
 effects/xmb_plastic.frag.inc effects/xmb_font.frag.inc: ../xmb_plastic.h
@@ -39,7 +41,7 @@ effects/xmb_plastic.frag.inc effects/xmb_font.frag.inc: ../xmb_plastic.h
 effects/pipeline_ribbon.vert.src.inc effects/pipeline_ribbon.frag.src.inc: ../menu_ribbon_shader.h
 effects/xmb_plastic.frag.src.inc effects/xmb_font.frag.src.inc: ../xmb_plastic.h
 
-effects/pipeline_ribbon.vert.src.inc effects/pipeline_ribbon.frag.src.inc effects/xmb_plastic.frag.src.inc effects/xmb_font.frag.src.inc: %.src.inc: %
+music_mesh.vert.src.inc effects/pipeline_ribbon.vert.src.inc effects/pipeline_ribbon.frag.src.inc effects/xmb_plastic.frag.src.inc effects/xmb_font.frag.src.inc: %.src.inc: %
 	$(GLSLANG) -E $< | sed '/^#extension GL_GOOGLE_include_directive/d; /^#line/d' | od -An -v -tu1 | sed 's/ *$$/,/; s/  */,/g; s/^,//' > $@
 	echo 0 >> $@
 	$(PYTHON) ../../../tools/glsl_minify.py --input $@ --output $@

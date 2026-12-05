@@ -1016,7 +1016,7 @@ static void gl2_free_meshes(gl2_t *gl)
    unsigned i;
    for (i = 0; i < (int)ARRAY_SIZE(gl->mesh_stream); i++)
    {
-#ifdef HAVE_GL_SYNC
+#ifdef GL2_HW_RING_SYNC
       if (gl->mesh_stream[i].fence) glDeleteSync((GLsync)gl->mesh_stream[i].fence);
 #endif
       if (gl->mesh_stream[i].vbo) glDeleteBuffers(1, &gl->mesh_stream[i].vbo);
@@ -1244,7 +1244,7 @@ static void gl2_free_effects(gl2_t *gl)
 /* A completed fence lends a store; no orphaning or GPU wait on a draw. */
 static int gl2_mesh_stream_fill(gl2_t *gl, const gfx_display_mesh_t *mesh)
 {
-#if defined(HAVE_GL_SYNC) && defined(GL_MAP_WRITE_BIT) && defined(GL_MAP_UNSYNCHRONIZED_BIT) && defined(GL_SYNC_GPU_COMMANDS_COMPLETE)
+#if defined(GL2_HW_RING_SYNC) && defined(GL_MAP_WRITE_BIT) && defined(GL_MAP_UNSYNCHRONIZED_BIT) && defined(GL_SYNC_GPU_COMMANDS_COMPLETE)
    const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
    unsigned i, capacity = gfx_display_mesh_stream_capacity_for(mesh->vertex_count);
    if (!capacity || !glMapBufferRange || !glUnmapBuffer
@@ -1341,18 +1341,21 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
 
    /* The whole display, as draw() sets it for a strip at the origin */
    glViewport(0, 0, VIDEO_SCALE_W(video_dims), VIDEO_SCALE_H(video_dims));
+   if (mesh->music) glActiveTexture(GL_TEXTURE0);
    glBindTexture(GL_TEXTURE_2D, texture ? gl2_media_resolve(gl, (GLuint)texture) : gl->white_texture);
    /* Meshes are drawn blended, as every driver draws them */
    blend = glIsEnabled(GL_BLEND);
    glEnable(GL_BLEND);
    gl2_blend_alpha(gl);
 
-   drawn = gl_glsl_draw_mesh(gl->shader_data,
+   if (mesh->music)
+      drawn = gl_glsl_draw_music_mesh(gl->shader_data, vbo, mesh->vertex_count, out.data, tint, mesh->music);
+   else drawn = gl_glsl_draw_mesh(gl->shader_data,
          vbo, ibo,
          mesh->id && mesh->indices ? mesh->index_count : mesh->vertex_count,
          mesh->topology == GFX_MESH_TRIANGLE_STRIP, out.data, tint);
 
-#ifdef HAVE_GL_SYNC
+#ifdef GL2_HW_RING_SYNC
    if (stream_slot >= 0 && drawn)
    {
       gl->mesh_stream[stream_slot].busy = true;
@@ -11490,6 +11493,24 @@ static bool gfx_display_gl2_media_shader_draw(void *data, uintptr_t image,
 }
 #endif
 
+#ifdef HAVE_GLSL
+static enum video_texture_update gfx_display_gl2_music_upload(void *data,
+      uintptr_t texture, unsigned row, const void *pixels)
+{
+   gl2_t *gl = (gl2_t*)data;
+   if (!gl || !pixels || !texture || row >= 256 || gl->version_major < 3
+         || !gl->shader || gl->shader->type != RARCH_SHADER_GLSL) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   glActiveTexture(GL_TEXTURE0);
+#ifdef GL_PIXEL_UNPACK_BUFFER
+   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+#endif
+   glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, 484, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+   glBindTexture(GL_TEXTURE_2D, 0);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+#endif
+
 gfx_display_ctx_driver_t gfx_display_ctx_gl = {
    gfx_display_gl2_draw,
    gfx_display_gl2_draw_pipeline,
@@ -11528,8 +11549,13 @@ gfx_display_ctx_driver_t gfx_display_ctx_gl = {
    NULL,
 #endif
 #ifdef HAVE_GL_MENU_BLUR
-   gfx_display_gl2_blur_rect
+   gfx_display_gl2_blur_rect,
 #else
-   NULL
+   NULL,
+#endif
+#ifdef HAVE_GLSL
+   gfx_display_gl2_music_upload,
+#else
+   NULL,
 #endif
 };

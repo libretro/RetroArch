@@ -95,7 +95,7 @@ def main():
         rows = []
         for model, item, data in shaders:
             program = item['program']
-            source = 'NULL' if item['raster_fallback'] else ('ribbon_source()' if program == 'ribbon' else
+            source = 'NULL' if item['raster_fallback'] else ('music_source()' if program == 'music_mesh' else 'ribbon_source()' if program == 'ribbon' else
                      program + '_source' if program.startswith('bloom_') else 'shader_' + program)
             rows.append('   {"%s", "%s", "%s", %s},' %
                         (program, item['entry'], item['profile'], source))

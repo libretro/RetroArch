@@ -117,6 +117,97 @@ void gfx_display_draw_quad(gfx_display_t *d, void *data, unsigned output,
    (void)x; (void)y;
    assert(d == &display && data == &marker && output && dims && ref && color && *texture);
 }
+/* The legacy fixture keeps the new sink disabled unless explicitly exercised. */
+static bool spectrum_enabled;
+static gfx_music_spectrum_t spectrum_frame;
+static unsigned row_uploads, grid_writes, deform_draws;
+static enum video_texture_update row_result = VIDEO_TEXTURE_UPDATE_DONE;
+static uint8_t spectrum_rows[4 * GFX_MUSIC_SPECTRUM_STRIDE];
+bool gfx_music_visualizer_spectrum(gfx_music_visualizer_t *v, unsigned dims,
+      int64_t now, bool paused, gfx_music_spectrum_sink_t sink, void *user)
+{
+   (void)v; (void)now; (void)paused;
+   if (!spectrum_enabled) return false;
+   spectrum_frame.dims = dims;
+   return sink(user, &spectrum_frame);
+}
+unsigned gfx_music_visualizer_grid(unsigned dims, bool lod, gfx_display_mesh_vertex_t *vertices)
+{
+   (void)dims; (void)lod;
+   if (vertices) { memset(vertices, 0, 3 * sizeof(*vertices)); grid_writes++; }
+   return 3;
+}
+gfx_display_mesh_t *gfx_display_mesh_create(const gfx_display_mesh_desc_t *desc)
+{
+   gfx_display_mesh_t *mesh = (gfx_display_mesh_t*)calloc(1, sizeof(*mesh) + desc->vertex_count * sizeof(*mesh->vertices));
+   assert(mesh); mesh->vertices = (gfx_display_mesh_vertex_t*)(mesh + 1);
+   mesh->vertex_count = desc->vertex_count; mesh->id = grid_writes + 1;
+   return mesh;
+}
+void gfx_display_mesh_free(gfx_display_mesh_t *mesh) { free(mesh); }
+bool gfx_display_music_mesh_draw(gfx_display_t *d, void *data, unsigned dims,
+      const gfx_display_mesh_t *mesh, const gfx_display_mesh_draw_t *draw)
+{
+   assert(d == &display && data == &marker && dims && mesh->music && draw->texture);
+   assert(mesh->music[3] == 1.0f); deform_draws++; return true;
+}
+static enum video_texture_update upload_row(void *data, uintptr_t texture,
+      unsigned row, const void *pixels)
+{
+   const uint8_t *p = (const uint8_t*)pixels;
+   assert(data == &marker && texture && row < 256);
+   assert(p >= spectrum_rows && p < spectrum_rows + sizeof(spectrum_rows));
+   if (row_result == VIDEO_TEXTURE_UPDATE_DONE) row_uploads++;
+   return row_result;
+}
+static void deformation(void)
+{
+   gfx_music_gpu_t *scene = gfx_music_gpu_create((gfx_music_visualizer_t*)&marker, &marker, retain, release);
+   uintptr_t texture;
+   unsigned dims = VIDEO_SCALE_PACK(640, 360), old_meshes = meshes;
+   assert(scene);
+   assert(gfx_music_gpu_tick(scene, dims, false, false, false, &texture) == 1);
+   spectrum_enabled = true; driver.music_upload_row = upload_row;
+   memset(&spectrum_frame, 0, sizeof(spectrum_frame));
+   spectrum_frame.first = spectrum_rows; spectrum_frame.second = spectrum_rows + 2 * GFX_MUSIC_SPECTRUM_STRIDE;
+   spectrum_frame.first_bytes = 2 * GFX_MUSIC_SPECTRUM_STRIDE;
+   spectrum_frame.bytes = sizeof(spectrum_rows); spectrum_frame.latest = 4; spectrum_frame.head = 3;
+   spectrum_frame.lod = true;
+   display.frame_time++;
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(row_uploads == 4 && grid_writes == 1 && deform_draws == 1 && meshes == old_meshes);
+   display.frame_time++;
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(row_uploads == 4 && grid_writes == 1 && deform_draws == 2);
+   spectrum_frame.latest++; spectrum_frame.head++;
+   /* Upload batches execute before the render pass: a second draw carrying
+    * the same frame timestamp must not overwrite the first draw's history. */
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(row_uploads == 4 && meshes == old_meshes + 1);
+   row_result = VIDEO_TEXTURE_UPDATE_DROPPED;
+   display.frame_time++;
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(row_uploads == 4 && meshes == old_meshes + 2 && !scene->deform_disabled);
+   row_result = VIDEO_TEXTURE_UPDATE_DONE; spectrum_frame.lod = false;
+   display.frame_time++;
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(row_uploads == 5 && grid_writes == 2 && deform_draws == 3);
+   gfx_music_gpu_lost();
+   assert(!scene->spectrum_sequence && !scene->deformed && !scene->deform_disabled && !scene->grid);
+   assert(gfx_music_gpu_tick(scene, dims, false, false, false, &texture) == -1);
+   gfx_music_gpu_retire(scene); gfx_music_gpu_reap(); assert(!holds);
+   scene = gfx_music_gpu_create((gfx_music_visualizer_t*)&marker, &marker, retain, release);
+   assert(scene && gfx_music_gpu_tick(scene, dims, false, false, false, &texture) == 1);
+   display.frame_time++;
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(row_uploads == 9 && grid_writes == 3);
+   spectrum_frame.latest++; row_result = VIDEO_TEXTURE_UPDATE_REFUSED;
+   display.frame_time++;
+   assert(gfx_music_gpu_draw(&display, &marker, dims, texture, 0, dims, 1, false));
+   assert(scene->deform_disabled && row_uploads == 9);
+   gfx_music_gpu_retire(scene); gfx_music_gpu_reap(); assert(!holds);
+   spectrum_enabled = false; driver.music_upload_row = NULL;
+}
 static gfx_music_gpu_t *create(void)
 {
    return gfx_music_gpu_create((gfx_music_visualizer_t*)&marker, &marker, retain, release);
@@ -138,6 +229,8 @@ int main(void)
    video.data = &marker; video.poke = &poke;
    poke.load_texture = load; poke.unload_texture = unload; poke.update_texture = update;
    poke.texture_lend = lend; poke.texture_lend_ready = lend_ready;
+   deformation();
+   textures = frees = meshes = rasters = updates = 0;
    scene = create(); assert(scene && holds == 1);
    texture = ready(scene);
    assert(!gfx_music_gpu_draw(&display, &textures, dims, texture, 0, dims, 1.0f, true));

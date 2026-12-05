@@ -25,6 +25,22 @@ enum gfx_music_visualizer_resolution
 
 typedef struct gfx_music_visualizer gfx_music_visualizer_t;
 
+#define GFX_MUSIC_SPECTRUM_WIDTH 484u
+#define GFX_MUSIC_SPECTRUM_ROWS 256u
+#define GFX_MUSIC_SPECTRUM_STRIDE 2048u
+/* Display-owner loan, valid only during the synchronous sink call. */
+typedef struct gfx_music_spectrum
+{
+   const uint8_t *first, *second;
+   size_t first_bytes, bytes, head, latest;
+   float fraction;
+   unsigned dims;
+   bool lod;
+} gfx_music_spectrum_t;
+typedef bool (*gfx_music_spectrum_sink_t)(void *user,
+      const gfx_music_spectrum_t *spectrum);
+
+
 RETRO_BEGIN_DECLS
 
 /* The packed size (VIDEO_SCALE_PACK) to render at for @resolution when
@@ -57,6 +73,13 @@ bool gfx_music_visualizer_render(gfx_music_visualizer_t *visualizer,
 bool gfx_music_visualizer_mesh(gfx_music_visualizer_t *visualizer,
       unsigned dims, int64_t now_us, bool paused,
       gfx_display_mesh_sink_t sink, void *user);
+
+bool gfx_music_visualizer_spectrum(gfx_music_visualizer_t *visualizer,
+      unsigned dims, int64_t now_us, bool paused,
+      gfx_music_spectrum_sink_t sink, void *user);
+/* Immutable cell parameters: NULL measures, otherwise writes that count. */
+unsigned gfx_music_visualizer_grid(unsigned dims, bool lod,
+      gfx_display_mesh_vertex_t *vertices);
 
 RETRO_END_DECLS
 #endif

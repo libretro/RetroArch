@@ -7,9 +7,11 @@
   },
   "optimization": "O3; strip reflection/debug for SM4+; DXC HV2016",
   "inputs": {
-    "tools/d3d_shader_sources.c": "fadc24e8eae87ef475a714b38cddf6ecaa094780cebd23af40e58efb7a80230b",
+    "tools/d3d_shader_sources.c": "7069bb403a9eccc38a192072a2056c167edf351d58bfefa2faab86ad8c471687",
     "gfx/common/xmb_plastic.h": "638445cb607857f5e4da478425d5c0183e11f6ae705c592124c8ccfbdcad1785",
     "gfx/drivers/xmb_plastic.h": "9d6f0c283af58766b8db3bdd01a15ff1b0e488eccce461bdc7baa29bbb5b4a48",
+    "gfx/common/music_visualizer_shader.h": "83e43f277c56a728f06941d8f37a6156b8b3c110d419250be35a31eaf92a3d87",
+    "gfx/drivers/music_visualizer_shader.h": "047d95ef50e4de380a4c71e42e07413dd8a4a3a826f8c72bb4a00ee40d152d76",
     "gfx/common/menu_ribbon_shader.h": "bc7ebfadc2748a725f871151ce9db2b63a8ce208d98ab1368f7da10d101e8961",
     "gfx/drivers/menu_ribbon_shader.h": "6f0938e3f6ac911431f915aff806333590b58f3bb583f7f10558359c9dae1038",
     "gfx/drivers_shader/video_hdr.inc": "1df3d1db59bdef70aa0a01deb7c5dcfa736653d84ae655deefbbfaedcb712842",
@@ -55,6 +57,7 @@
     "gfx/drivers/d3d_sm4_shaders/hdr_sm4.hlsl.h": "a2adc07094b413b412e8983c7caace6768acf8add02a584f277ef29a74abc368",
     "gfx/drivers/d3d_sm4_shaders/mesh_sm4.hlsl.h": "8b2650c25ef376a9ea5af885f756b95c4276033fbea393f7d9d583e2ece1a534",
     "gfx/drivers/d3d_sm4_shaders/mipmapgen_sm4.hlsl": "94c35d8d79d6c3b2f79da3b8025384d2915b0ee52ca0ab3bdd57d5aa5c0d2c15",
+    "gfx/drivers/d3d_sm4_shaders/music_mesh_sm4.hlsl.h": "0383b00ef133b8edee37aff5ccffa494310922eb08debc0c51c3404626a7b850",
     "gfx/drivers/d3d_sm4_shaders/opaque_sm4.hlsl.h": "b09dc2c0403068bdbf809e08905e9e5abb122bb264c8bf68153f052e6e2b8542",
     "gfx/drivers/d3d_sm4_shaders/planar_sm4.hlsl": "5ec1dfd968324024318d9be96ad103c1bc7ef00a5fbeb3f4f9195fa80c9086e3",
     "gfx/drivers/d3d_sm4_shaders/sprite_sm4.hlsl.h": "961e1af4448b815d244ab2e1cd5a8ca87459cc8e952e10794cbfd0185442ff6b",
@@ -143,6 +146,30 @@
       "source_fingerprint": "8459503ba9bba178",
       "source_bytes": 583,
       "source_sha256": "fdf69f3eee6d54e8dd5111067acf151c1d2d7daab4395775f2b9d29a6ef93027",
+      "raster_fallback": false
+    },
+    {
+      "program": "music_mesh",
+      "entry": "PSMain",
+      "profile": "ps_6_0",
+      "file": "precompiled/music_mesh.PSMain.dxil",
+      "bytes": 2004,
+      "sha256": "74d7e3acd04707e94cd9419ce260689d1a5d418a43c8f246b6fb0bf62b150e5b",
+      "source_fingerprint": "6667e83e30193827",
+      "source_bytes": 4069,
+      "source_sha256": "e3a14f54801ee1167a584100052b2386c19b4a4ad923bd8695b63defa90e6e2f",
+      "raster_fallback": false
+    },
+    {
+      "program": "music_mesh",
+      "entry": "VSMain",
+      "profile": "vs_6_0",
+      "file": "precompiled/music_mesh.VSMain.dxil",
+      "bytes": 14892,
+      "sha256": "f6fca69f86a2e3b116114853fe3fffe3d720488dec1bdce871d00e66904ffdd6",
+      "source_fingerprint": "6667e83e30193827",
+      "source_bytes": 4069,
+      "source_sha256": "e3a14f54801ee1167a584100052b2386c19b4a4ad923bd8695b63defa90e6e2f",
       "raster_fallback": false
     },
     {

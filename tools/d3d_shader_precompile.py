@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVERS = ROOT / 'gfx/drivers'
-MODERN = ['opaque', 'mesh', 'sprite', 'views', 'hdr', 'mipmapgen',
+MODERN = ['opaque', 'mesh', 'music_mesh', 'sprite', 'views', 'hdr', 'mipmapgen',
           'planar11', 'planar11_array', 'planar12', 'nv12', 'ribbon', 'ribbon_simple',
           'simple_snow', 'snow', 'bokeh', 'snowflake', 'bloom_vs', 'bloom_ps']
 EFFECTS = {'ribbon', 'ribbon_simple', 'simple_snow', 'snow', 'bokeh', 'snowflake', 'bloom', 'bloom_vs', 'bloom_ps'}
@@ -33,7 +33,7 @@ def main():
     p.add_argument('--dxc', required=True)
     a = p.parse_args()
     inputs = {}
-    for path in [ROOT/'tools/d3d_shader_sources.c', ROOT/'gfx/common/xmb_plastic.h', ROOT/'gfx/drivers/xmb_plastic.h', ROOT/'gfx/common/menu_ribbon_shader.h', ROOT/'gfx/drivers/menu_ribbon_shader.h', ROOT/'gfx/drivers_shader/video_hdr.inc'] + [p for directory in DRIVERS.glob('d3d_sm*_shaders') for p in directory.rglob('*') if p.suffix in ('.h','.hlsl')]:
+    for path in [ROOT/'tools/d3d_shader_sources.c', ROOT/'gfx/common/xmb_plastic.h', ROOT/'gfx/drivers/xmb_plastic.h', ROOT/'gfx/common/music_visualizer_shader.h', ROOT/'gfx/drivers/music_visualizer_shader.h', ROOT/'gfx/common/menu_ribbon_shader.h', ROOT/'gfx/drivers/menu_ribbon_shader.h', ROOT/'gfx/drivers_shader/video_hdr.inc'] + [p for directory in DRIVERS.glob('d3d_sm*_shaders') for p in directory.rglob('*') if p.suffix in ('.h','.hlsl')]:
         inputs[path.relative_to(ROOT).as_posix()] = hashlib.sha256(path.read_bytes().replace(b'\r\n',b'\n')).hexdigest()
     compilers = {name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
                  for name, path in [('fxc', a.fxc), ('dxc', a.dxc)]}

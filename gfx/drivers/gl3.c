@@ -411,6 +411,8 @@ typedef struct gl3
       /* gfx_display meshes */
       GLuint mesh;
       struct gl3_buffer_locations mesh_loc;
+      GLuint music_mesh;
+      struct gl3_buffer_locations music_mesh_loc;
       GLuint stereo_anaglyph;
       GLuint stereo_interlaced;
       struct gl3_buffer_locations stereo_anaglyph_loc;
@@ -1703,16 +1705,19 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
       uintptr_t texture, const float *tint)
 {
    /* The vertex stage's UBO, flattened: a mat4, then a vec4 */
-   float ubo[20];
+   float ubo[28];
    math_matrix_4x4 user, out;
    gl3_t *gl = (gl3_t*)data;
    GLboolean blend;
    int slot = -1, stream_slot = -1;
    GLuint vbo, ibo = 0;
+   GLuint program;
+   struct gl3_buffer_locations *loc;
 
-   if (!gl || !mesh || !gl->pipelines.mesh
-         || gl->pipelines.mesh_loc.flat_ubo_vertex < 0)
-      return false;
+   if (!gl || !mesh) return false;
+   program = mesh->music ? gl->pipelines.music_mesh : gl->pipelines.mesh;
+   loc = mesh->music ? &gl->pipelines.music_mesh_loc : &gl->pipelines.mesh_loc;
+   if (!program || loc->flat_ubo_vertex < 0) return false;
    if (!mesh->id)
    {
       if ((stream_slot = gl3_mesh_stream_fill(gl, mesh)) < 0) return false;
@@ -1730,6 +1735,12 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
    matrix_4x4_multiply(out, gl->mvp_no_rot, user);
    memcpy(ubo, out.data, sizeof(out.data));
    memcpy(ubo + 16, tint, 4 * sizeof(float));
+   if (mesh->music)
+   {
+      memcpy(ubo + 20, mesh->music, 8 * sizeof(float));
+      /* Ordinary RGBA8 menu textures expose a BGRA swizzled view. */
+      ubo[27] = 1.0f;
+   }
 
    /* The whole display, as draw() sets it for a strip at the origin */
    glViewport(0, 0, VIDEO_SCALE_W(video_dims), VIDEO_SCALE_H(video_dims));
@@ -1738,9 +1749,10 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
    glEnable(GL_BLEND);
    gl3_blend_alpha(gl);
 
-   glUseProgram(gl->pipelines.mesh);
-   glUniform4fv(gl->pipelines.mesh_loc.flat_ubo_vertex, 5, ubo);
+   glUseProgram(program);
+   glUniform4fv(loc->flat_ubo_vertex, mesh->music ? 7 : 5, ubo);
    glActiveTexture(GL_TEXTURE1);
+   if (mesh->music && glBindSampler) glBindSampler(1, 0);
    glBindTexture(GL_TEXTURE_2D, texture ? gl3_media_resolve(gl, (GLuint)texture) : gl->white_texture);
 
    /* Read as stored: three floats, two 16-bit and four 8-bit
@@ -2826,6 +2838,11 @@ static void gl3_destroy_resources(gl3_t *gl)
       gl->pipelines.alpha_blend_linear = 0;
    }
    gl->pipelines.alpha_blend_linear_tried = false;
+   if (gl->pipelines.music_mesh)
+   {
+      glDeleteProgram(gl->pipelines.music_mesh);
+      gl->pipelines.music_mesh = 0;
+   }
    if (gl->pipelines.mesh)
    {
       glDeleteProgram(gl->pipelines.mesh);
@@ -3320,6 +3337,9 @@ static bool gl3_init_pipelines(gl3_t *gl)
    if (!gl->pipelines.alpha_blend)
       return false;
 
+   if (!gl->pipelines.music_mesh)
+      gl->pipelines.music_mesh = gl3_cross_compile_program(spirv_music_mesh_vert, spirv_music_mesh_vert_size,
+            spirv_music_mesh_frag, spirv_music_mesh_frag_size, &gl->pipelines.music_mesh_loc, true);
    /* Without it meshes are streamed through the alpha-blend program */
    if (!gl->pipelines.mesh)
       gl->pipelines.mesh = gl3_cross_compile_program(spirv_mesh_vert, spirv_mesh_vert_size,
@@ -10801,6 +10821,20 @@ static bool gfx_display_gl3_media_shader_draw(void *data, uintptr_t image,
 }
 #endif
 
+#ifdef HAVE_SLANG
+static enum video_texture_update gfx_display_gl3_music_upload(void *data,
+      uintptr_t texture, unsigned row, const void *pixels)
+{
+   gl3_t *gl = (gl3_t*)data;
+   if (!gl || !pixels || !texture || row >= 256 || !gl->pipelines.music_mesh) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   glActiveTexture(GL_TEXTURE0); glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+   glBindTexture(GL_TEXTURE_2D, (GLuint)texture);
+   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, 484, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+   glBindTexture(GL_TEXTURE_2D, 0);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+#endif
+
 gfx_display_ctx_driver_t gfx_display_ctx_gl3 = {
    gfx_display_gl3_draw,
    gfx_display_gl3_draw_pipeline,
@@ -10839,8 +10873,13 @@ gfx_display_ctx_driver_t gfx_display_ctx_gl3 = {
    NULL,
 #endif
 #ifdef HAVE_GL_MENU_BLUR
-   gfx_display_gl3_blur_rect
+   gfx_display_gl3_blur_rect,
 #else
-   NULL
+   NULL,
+#endif
+#ifdef HAVE_SLANG
+   gfx_display_gl3_music_upload,
+#else
+   NULL,
 #endif
 };

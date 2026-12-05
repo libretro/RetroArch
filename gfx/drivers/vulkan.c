@@ -828,8 +828,10 @@ typedef struct vk
       unsigned effect_count;
       /* gfx_display meshes: [0] triangle list, [1] strip, blended */
       VkPipeline mesh_pipelines[2];
+      VkPipeline music_pipeline;
 #ifdef VULKAN_HDR_SWAPCHAIN
       VkPipeline mesh_pipelines_sdr[2];
+      VkPipeline music_pipeline_sdr;
 #endif
       struct vk_texture blank_texture;
    } display;
@@ -4019,6 +4021,7 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
    {
       math_matrix_4x4 mvp;
       float tint[4];
+      float music[8];
    } ubo;
    math_matrix_4x4 user;
    struct vk_draw_triangles call;
@@ -4070,6 +4073,12 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
    vk->vk_vp.maxDepth = 1.0f;
    vk->tracker.dirty |= VULKAN_DIRTY_DYNAMIC_BIT;
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
+   memset(ubo.music, 0, sizeof(ubo.music));
+   if (mesh->music)
+   {
+      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
+      ubo.music[7] = tex->format == VK_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+   }
 
    strip             = (mesh->topology == GFX_MESH_TRIANGLE_STRIP);
 #ifdef VULKAN_HDR_SWAPCHAIN
@@ -4079,6 +4088,14 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
 #else
    call.pipeline     = vk->display.mesh_pipelines[strip];
 #endif
+   if (mesh->music)
+   {
+#ifdef VULKAN_HDR_SWAPCHAIN
+      call.pipeline = (vk->flags & VK_FLAG_SDR_PIPELINE) ? vk->display.music_pipeline_sdr : vk->display.music_pipeline;
+#else
+      call.pipeline = vk->display.music_pipeline;
+#endif
+   }
    if (call.pipeline == VK_NULL_HANDLE)
       return false;
    call.texture      = tex;
@@ -5667,7 +5684,7 @@ static void vulkan_init_pipeline_layout(
    bindings[1].binding            = 1;
    bindings[1].descriptorType     = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
    bindings[1].descriptorCount    = 1;
-   bindings[1].stageFlags         = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+   bindings[1].stageFlags         = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
    bindings[1].pImmutableSamplers = NULL;
 
    bindings[2].binding            = 2;
@@ -6586,6 +6603,26 @@ static void vulkan_init_pipelines(vk_t *vk)
    }
    vkDestroyShaderModule(vk->context->device, shader_stages[0].module, NULL);
    vkDestroyShaderModule(vk->context->device, shader_stages[1].module, NULL);
+   input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+   module_info.codeSize = spirv_music_mesh_vert_size; module_info.pCode = spirv_music_mesh_vert;
+   shader_stages[0].module = VK_NULL_HANDLE; shader_stages[1].module = VK_NULL_HANDLE;
+   vkCreateShaderModule(vk->context->device, &module_info, NULL, &shader_stages[0].module);
+   module_info.codeSize = spirv_music_mesh_frag_size; module_info.pCode = spirv_music_mesh_frag;
+   vkCreateShaderModule(vk->context->device, &module_info, NULL, &shader_stages[1].module);
+   if (shader_stages[0].module && shader_stages[1].module)
+   {
+      pipe.renderPass = vk->render_pass;
+      vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache, 1, &pipe, NULL, &vk->display.music_pipeline);
+#ifdef VULKAN_HDR_SWAPCHAIN
+      pipe.renderPass = vk->sdr_render_pass;
+      vulkan_sdr_alpha_blend(vk, &blend_attachment, true);
+      vkCreateGraphicsPipelines(vk->context->device, vk->pipelines.cache, 1, &pipe, NULL, &vk->display.music_pipeline_sdr);
+      vulkan_sdr_alpha_blend(vk, &blend_attachment, false);
+#endif
+   }
+   vkDestroyShaderModule(vk->context->device, shader_stages[0].module, NULL);
+   vkDestroyShaderModule(vk->context->device, shader_stages[1].module, NULL);
+
 
    cpipe.layout           = vk->pipelines.layout;
    cpipe.stage.sType      = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -7025,6 +7062,12 @@ if (vk->context->flags & VK_CTX_FLAG_HDR_SUPPORT)
    }
    vk->blur.failed = false;
    vk->bloom.failed = false;
+   vkDestroyPipeline(vk->context->device, vk->display.music_pipeline, NULL);
+   vk->display.music_pipeline = VK_NULL_HANDLE;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   vkDestroyPipeline(vk->context->device, vk->display.music_pipeline_sdr, NULL);
+   vk->display.music_pipeline_sdr = VK_NULL_HANDLE;
+#endif
    for (i = 0; i < (int)ARRAY_SIZE(vk->display.mesh_pipelines); i++)
    {
       vkDestroyPipeline(vk->context->device,
@@ -9097,7 +9140,7 @@ static void vulkan_init_frame_resources(vk_t *vk, unsigned first)
       vk->swapchain[i].vbo       = vulkan_buffer_chain_init(
             VULKAN_BUFFER_BLOCK_SIZE,
             16,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
       vk->swapchain[i].ubo       = vulkan_buffer_chain_init(
             VULKAN_BUFFER_BLOCK_SIZE,
             vk->context->gpu_properties.limits.minUniformBufferOffsetAlignment,
@@ -21414,6 +21457,36 @@ static bool gfx_display_vk_media_shader_draw(void *data, uintptr_t image,
    return true;
 }
 
+static enum video_texture_update gfx_display_vk_music_upload(void *data,
+      uintptr_t handle, unsigned row, const void *pixels)
+{
+   vk_t *vk = (vk_t*)data;
+   struct vk_texture *texture = (struct vk_texture*)handle;
+   struct vk_buffer_range range;
+   VkBufferImageCopy copy;
+   VkCommandBuffer cmd;
+   if (!vk || !vk->chain || !texture || !pixels || !vk->display.music_pipeline
+         || texture->dims != VIDEO_SCALE_PACK(484,256) || row >= 256
+         || (texture->format != VK_FORMAT_B8G8R8A8_UNORM
+            && texture->format != VK_FORMAT_R8G8B8A8_UNORM)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!vulkan_buffer_chain_alloc(vk->context, &vk->chain->vbo, 484 * 4, &range)) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   cmd = vulkan_upload_batch_cmd(vk);
+   if (!cmd) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   memcpy(range.data, pixels, 484 * 4);
+   memset(&copy, 0, sizeof(copy)); copy.bufferOffset = range.offset;
+   copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; copy.imageSubresource.layerCount = 1;
+   copy.imageOffset.y = (int32_t)row; copy.imageExtent.width = 484; copy.imageExtent.height = copy.imageExtent.depth = 1;
+   VULKAN_IMAGE_LAYOUT_TRANSITION(cmd, texture->image, texture->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+   vkCmdCopyBufferToImage(cmd, range.buffer, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+   VULKAN_IMAGE_LAYOUT_TRANSITION(cmd, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+   texture->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 gfx_display_ctx_driver_t gfx_display_ctx_vulkan = {
    gfx_display_vk_draw,
 #ifdef HAVE_SHADERPIPELINE
@@ -21443,5 +21516,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_vulkan = {
    NULL,                                  /* effect_install */
 #endif
    gfx_display_vk_media_shader_draw,
-   gfx_display_vk_blur_rect
+   gfx_display_vk_blur_rect,
+   gfx_display_vk_music_upload,
 };

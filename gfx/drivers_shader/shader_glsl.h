@@ -59,6 +59,8 @@ bool gl_glsl_effect_compile(gl_glsl_effect_t *fx,
  * @mvp and @tint, through a program of its own; the program the
  * caller had stays bound afterwards. False when that program could not
  * be made, and nothing was drawn. */
+bool gl_glsl_draw_music_mesh(void *data, unsigned vbo, unsigned count,
+      const float *mvp, const float *tint, const float *music);
 bool gl_glsl_draw_mesh(void *shader_data, unsigned vbo, unsigned ibo,
       unsigned count, bool strip, const float *mvp, const float *tint);
 

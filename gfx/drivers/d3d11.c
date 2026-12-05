@@ -742,6 +742,7 @@ typedef struct
    } effects[16];
    unsigned              effect_count;
    d3d11_shader_t        mesh_shader;
+   d3d11_shader_t        music_shader;
    D3D11Buffer           mesh_ubo;
    struct
    {
@@ -2230,6 +2231,7 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    {
       math_matrix_4x4 mvp;
       float tint[4];
+      float music[8];
    } ubo;
    math_matrix_4x4 user;
    D3D11_MAPPED_SUBRESOURCE mapped;
@@ -2243,11 +2245,12 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    D3D11DeviceContext ctx;
    int slot = -1;
    D3D11Buffer vbo;
+   d3d11_shader_t *shader;
 
    (void)video_dims;
-   if (     !d3d11 || !mesh || !d3d11->mesh_ubo
-         || !d3d11->mesh_shader.vs || !d3d11->mesh_shader.ps)
-      return false;
+   if (!d3d11 || !mesh || !d3d11->mesh_ubo) return false;
+   shader = mesh->music ? &d3d11->music_shader : &d3d11->mesh_shader;
+   if (!shader->vs || !shader->ps) return false;
    tex = texture ? (d3d11_texture_t*)texture : &d3d11->sprites.white;
    if (!mesh->id)
    {
@@ -2267,6 +2270,12 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    memcpy(user.data, mvp, sizeof(user.data));
    matrix_4x4_multiply(ubo.mvp, d3d11->ubo_values.mvp, user);
    memcpy(ubo.tint, tint, sizeof(ubo.tint));
+   memset(ubo.music, 0, sizeof(ubo.music));
+   if (mesh->music)
+   {
+      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
+      ubo.music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+   }
    if (FAILED(ctx->lpVtbl->Map(ctx, (D3D11Resource)d3d11->mesh_ubo, 0,
                D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
       return false;
@@ -2278,13 +2287,18 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    ctx->lpVtbl->OMSetBlendState(ctx, d3d11->blend_enable, NULL,
          D3D11_DEFAULT_SAMPLE_MASK);
 
-   ctx->lpVtbl->IASetInputLayout(ctx, d3d11->mesh_shader.layout);
-   ctx->lpVtbl->VSSetShader(ctx, d3d11->mesh_shader.vs, NULL, 0);
-   ctx->lpVtbl->PSSetShader(ctx, d3d11->mesh_shader.ps, NULL, 0);
+   ctx->lpVtbl->IASetInputLayout(ctx, shader->layout);
+   ctx->lpVtbl->VSSetShader(ctx, shader->vs, NULL, 0);
+   ctx->lpVtbl->PSSetShader(ctx, shader->ps, NULL, 0);
    ctx->lpVtbl->GSSetShader(ctx, NULL, NULL, 0);
    ctx->lpVtbl->VSSetConstantBuffers(ctx, 0, 1, &d3d11->mesh_ubo);
    ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &tex->view);
    ctx->lpVtbl->PSSetSamplers(ctx, 0, 1, (D3D11SamplerState*)&tex->sampler);
+   if (mesh->music)
+   {
+      ctx->lpVtbl->VSSetShaderResources(ctx, 0, 1, &tex->view);
+      ctx->lpVtbl->VSSetSamplers(ctx, 0, 1, (D3D11SamplerState*)&tex->sampler);
+   }
    ctx->lpVtbl->IASetVertexBuffers(ctx, 0, 1, &vbo,
          &stride, &offset);
    ctx->lpVtbl->IASetPrimitiveTopology(ctx,
@@ -2300,6 +2314,11 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    else
       ctx->lpVtbl->Draw(ctx, mesh->vertex_count, 0);
 
+   if (mesh->music)
+   {
+      D3D11ShaderResourceView empty = NULL;
+      ctx->lpVtbl->VSSetShaderResources(ctx, 0, 1, &empty);
+   }
    /* Back to what the quads after this one draw with */
    ctx->lpVtbl->OMSetBlendState(ctx, blend, blend_factor, sample_mask);
    Release(blend);
@@ -4982,6 +5001,7 @@ static void d3d11_gfx_free(void* data)
       d3d11_release_shader(&d3d11->effects[i].shader);
    d3d11->effect_count = 0;
 
+   d3d11_release_shader(&d3d11->music_shader);
    d3d11_release_shader(&d3d11->mesh_shader);
    Release(d3d11->mesh_stream);
    Release(d3d11->mesh_ubo);
@@ -5884,8 +5904,14 @@ static void *d3d11_gfx_init(const video_info_t* video)
                countof(desc), &d3d11->mesh_shader,
                D3D11_FEATURE_LEVEL_HINT_DONTCARE))
          d3d11_release_shader(&d3d11->mesh_shader);
+      if (!d3d11_init_shader(
+               d3d11->device, "music_mesh", sizeof("music_mesh"), NULL, "VSMain", "PSMain", NULL, desc,
+               countof(desc), &d3d11->music_shader,
+               D3D11_FEATURE_LEVEL_HINT_DONTCARE))
+         d3d11_release_shader(&d3d11->music_shader);
 
-      buf_desc.ByteWidth           = sizeof(math_matrix_4x4) + 4 * sizeof(float);
+
+      buf_desc.ByteWidth           = sizeof(math_matrix_4x4) + 12 * sizeof(float);
       buf_desc.Usage               = D3D11_USAGE_DYNAMIC;
       buf_desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
       buf_desc.CPUAccessFlags      = D3D11_CPU_ACCESS_WRITE;
@@ -12304,6 +12330,23 @@ static bool gfx_display_d3d11_media_shader_draw(void *data, uintptr_t image,
 }
 #endif
 
+static enum video_texture_update gfx_display_d3d11_music_upload(void *data,
+      uintptr_t handle, unsigned row, const void *pixels)
+{
+   d3d11_video_t *video = (d3d11_video_t*)data;
+   d3d11_texture_t *texture = (d3d11_texture_t*)handle;
+   D3D11_BOX box;
+   if (!video || !texture || !pixels || !video->music_shader.vs
+         || texture->desc.Width != 484 || texture->desc.Height != 256 || row >= 256
+         || (texture->desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            && texture->desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   memset(&box, 0, sizeof(box));
+   box.top = row; box.right = 484; box.bottom = row + 1; box.back = 1;
+   video->context->lpVtbl->UpdateSubresource(video->context,
+         (D3D11Resource)texture->handle, 0, &box, pixels, 484 * 4, 0);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 gfx_display_ctx_driver_t gfx_display_ctx_d3d11 = {
    gfx_display_d3d11_draw,
    gfx_display_d3d11_draw_pipeline,
@@ -12329,5 +12372,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_d3d11 = {
 #else
    NULL,
 #endif
-   gfx_display_d3d11_blur_rect
+   gfx_display_d3d11_blur_rect,
+   gfx_display_d3d11_music_upload,
 };
