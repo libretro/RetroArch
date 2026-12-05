@@ -632,7 +632,7 @@ struct slock
 #elif defined(USE_CTR_THREADS)
    LightLock lock;
 #elif defined(USE_PSP_THREADS)
-   SceUID lock;
+   SceLwMutexWorkarea lock;   /* taken in user mode unless contended */
 #elif defined(USE_VITA_THREADS)
    SceKernelLwMutexWork lock;
 #elif defined(USE_WIIU_THREADS)
@@ -801,8 +801,8 @@ struct scond
 #elif defined(USE_CTR_THREADS)
    CondVar cond;
 #elif defined(USE_PSP_THREADS)
-   SceUID gate;   /* binary semaphore guarding waiters */
-   SceUID sema;   /* wait tokens, one credit per wake  */
+   SceLwMutexWorkarea gate;   /* guards waiters */
+   SceUID sema;               /* wait tokens, one credit per wake */
    int waiters;
 #elif defined(USE_VITA_THREADS)
    SceKernelLwCondWork work;
@@ -2476,7 +2476,7 @@ slock_t *slock_new(void)
 #elif defined(USE_CTR_THREADS)
    LightLock_Init(&lock->lock);
 #elif defined(USE_PSP_THREADS)
-   if ((lock->lock = sceKernelCreateSema("rarch_lock", 0, 1, 1, NULL)) < 0)
+   if (sceKernelCreateLwMutex(&lock->lock, "rarch_lock", 0, 0, NULL) < 0)
    {
       free(lock);
       return NULL;
@@ -2524,9 +2524,7 @@ void slock_free(slock_t *lock)
    LWP_MutexDestroy(lock->lock);
 #elif defined(USE_CTR_THREADS)
    /* nothing to destroy */
-#elif defined(USE_PSP_THREADS)
-   sceKernelDeleteSema(lock->lock);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    sceKernelDeleteLwMutex(&lock->lock);
 #elif defined(USE_WIIU_THREADS) || defined(USE_SWITCH_THREADS)
    /* nothing to destroy */
@@ -2551,9 +2549,7 @@ void slock_lock(slock_t *lock)
    LWP_MutexLock(lock->lock);
 #elif defined(USE_CTR_THREADS)
    LightLock_Lock(&lock->lock);
-#elif defined(USE_PSP_THREADS)
-   sceKernelWaitSema(lock->lock, 1, NULL);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    sceKernelLockLwMutex(&lock->lock, 1, NULL);
 #elif defined(USE_WIIU_THREADS)
    OSFastMutex_Lock(&lock->lock);
@@ -2594,9 +2590,7 @@ bool slock_try_lock(slock_t *lock)
    return lock && (LWP_MutexTryLock(lock->lock) == 0);
 #elif defined(USE_CTR_THREADS)
    return lock && (LightLock_TryLock(&lock->lock) == 0);
-#elif defined(USE_PSP_THREADS)
-   return lock && (sceKernelPollSema(lock->lock, 1) == 0);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    return lock && (sceKernelTryLockLwMutex(&lock->lock, 1) == 0);
 #elif defined(USE_WIIU_THREADS)
    return lock && OSFastMutex_TryLock(&lock->lock);
@@ -2636,9 +2630,7 @@ void slock_unlock(slock_t *lock)
    LWP_MutexUnlock(lock->lock);
 #elif defined(USE_CTR_THREADS)
    LightLock_Unlock(&lock->lock);
-#elif defined(USE_PSP_THREADS)
-   sceKernelSignalSema(lock->lock, 1);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    sceKernelUnlockLwMutex(&lock->lock, 1);
 #elif defined(USE_WIIU_THREADS)
    OSFastMutex_Unlock(&lock->lock);
@@ -2721,14 +2713,16 @@ scond_t *scond_new(void)
    CondVar_Init(&cond->cond);
 #elif defined(USE_PSP_THREADS)
    cond->waiters = 0;
-   cond->gate    = sceKernelCreateSema("rarch_cond_gate", 0, 1, 1, NULL);
-   cond->sema    = sceKernelCreateSema("rarch_cond", 0, 0, 0x7FFFFFFF, NULL);
-   if (cond->gate < 0 || cond->sema < 0)
+   if (sceKernelCreateLwMutex(&cond->gate, "rarch_cond_gate", 0, 0,
+            NULL) < 0)
    {
-      if (cond->gate >= 0)
-         sceKernelDeleteSema(cond->gate);
-      if (cond->sema >= 0)
-         sceKernelDeleteSema(cond->sema);
+      free(cond);
+      return NULL;
+   }
+   if ((cond->sema = sceKernelCreateSema("rarch_cond", 0, 0, 0x7FFFFFFF,
+               NULL)) < 0)
+   {
+      sceKernelDeleteLwMutex(&cond->gate);
       free(cond);
       return NULL;
    }
@@ -2771,7 +2765,7 @@ void scond_free(scond_t *cond)
    /* nothing to destroy */
 #elif defined(USE_PSP_THREADS)
    sceKernelDeleteSema(cond->sema);
-   sceKernelDeleteSema(cond->gate);
+   sceKernelDeleteLwMutex(&cond->gate);
 #elif defined(USE_VITA_THREADS)
    if (retro_atomic_load_acquire_int(&cond->bound))
       sceKernelDeleteLwCond(&cond->work);
@@ -3525,9 +3519,9 @@ void scond_wait(scond_t *cond, slock_t *lock)
 #elif defined(USE_CTR_THREADS)
    CondVar_Wait(&cond->cond, &lock->lock);
 #elif defined(USE_PSP_THREADS)
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    cond->waiters++;
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
    slock_unlock(lock);
    sceKernelWaitSema(cond->sema, 1, NULL);
    slock_lock(lock);
@@ -3603,12 +3597,12 @@ int scond_broadcast(scond_t *cond)
    return 0;
 #elif defined(USE_PSP_THREADS)
    int n;
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    n             = cond->waiters;
    cond->waiters = 0;
    if (n > 0)
       sceKernelSignalSema(cond->sema, n);
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
    return 0;
 #elif defined(USE_VITA_THREADS)
    if (retro_atomic_load_acquire_int(&cond->bound))
@@ -3705,13 +3699,13 @@ void scond_signal(scond_t *cond)
 #elif defined(USE_CTR_THREADS)
    CondVar_Signal(&cond->cond);
 #elif defined(USE_PSP_THREADS)
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    if (cond->waiters > 0)
    {
       cond->waiters--;
       sceKernelSignalSema(cond->sema, 1);
    }
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
 #elif defined(USE_VITA_THREADS)
    if (retro_atomic_load_acquire_int(&cond->bound))
       sceKernelSignalLwCond(&cond->work);
@@ -3807,9 +3801,9 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
       return false;
    to = (timeout_us > INT64_C(0xFFFFFFFF))
          ? 0xFFFFFFFFu : (SceUInt)timeout_us;
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    cond->waiters++;
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
    slock_unlock(lock);
    woken = sceKernelWaitSema(cond->sema, 1, &to) == 0;
    if (!woken)
@@ -3817,12 +3811,12 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
       /* Timed out: withdraw the registration, unless a wake credit
        * arrived in the meantime, in which case consume it and report
        * the wake. */
-      sceKernelWaitSema(cond->gate, 1, NULL);
+      sceKernelLockLwMutex(&cond->gate, 1, NULL);
       if (sceKernelPollSema(cond->sema, 1) == 0)
          woken = true;
       else
          cond->waiters--;
-      sceKernelSignalSema(cond->gate, 1);
+      sceKernelUnlockLwMutex(&cond->gate, 1);
    }
    slock_lock(lock);
    return woken;

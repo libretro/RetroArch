@@ -1,7 +1,7 @@
 /* Copyright  (C) 2010-2026 The RetroArch team
  *
  * ---------------------------------------------------------------------------------------
- * The following license statement only applies to this file (ps2_slock_test.c).
+ * The following license statement only applies to this file (slock_runtime_test.c).
  * ---------------------------------------------------------------------------------------
  *
  * Permission is hereby granted, free of charge,
@@ -27,9 +27,9 @@
  * early and report a signal nobody sent.
  *
  * Every critical section yields while it holds the lock, so on the
- * EE, whose kernel never time-slices, the other workers run and queue
- * on it: the contended path is taken on every iteration, not only
- * when a preemption happens to land there. The workers count how
+ * consoles, whose kernels never time-slice a priority level, the other
+ * workers run and queue on it: the contended path is taken on every
+ * iteration, not only when a preemption happens to land there. The workers count how
  * often they found it held, and a run where that never happened
  * fails rather than passing on the uncontended path alone. */
 
@@ -38,6 +38,13 @@
 
 #include <boolean.h>
 #include <rthreads/rthreads.h>
+
+#ifdef PSP
+#include <pspmoduleinfo.h>
+#include <pspthreadman.h>
+PSP_MODULE_INFO("slock_runtime_test", 0, 1, 0);
+PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER);
+#endif
 
 #define WORKERS 4
 #define ITERS   2000
@@ -180,8 +187,8 @@ static void test_priority_handoff(void)
 {
    sthread_t *t;
    slock_lock(lock);
-   /* On the EE the new thread outranks this one, runs at once and
-    * queues on the lock; the unlock below hands it over. */
+   /* On the consoles the new thread outranks this one, runs at once
+    * and queues on the lock; the unlock below hands it over. */
    if (!(t = sthread_create_with_priority(high_prio_waiter, NULL, 100)))
    {
       slock_unlock(lock);
@@ -251,9 +258,9 @@ int main(void)
 
    if (failures)
    {
-      printf("ps2_slock_test: %d failure(s)\n", failures);
+      printf("slock_runtime_test: %d failure(s)\n", failures);
       return 1;
    }
-   printf("ps2_slock_test: PASS\n");
+   printf("slock_runtime_test: PASS\n");
    return 0;
 }
