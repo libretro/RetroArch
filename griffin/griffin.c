@@ -1679,6 +1679,14 @@ RETROARCH
 #include "../runloop.c"
 #include "../core_instance.c"
 #include "../core_session.c"
+#ifdef HAVE_LINK
+/* macOS CarbonCore declares crash; libco's amd64.c defines its own */
+#define crash libco_crash
+#include "../libretro-common/libco/libco.c"
+#undef crash
+#include "../libretro-common/link/link_bus.c"
+#include "../libretro-common/link/link_sched.c"
+#endif
 #include "../calendar_time.c"
 #ifdef HAVE_RUNAHEAD
 #include "../runahead.c"
