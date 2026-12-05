@@ -387,6 +387,55 @@ void core_session_bus_end(void)
    runloop_state_get_ptr()->consoles_wrapped &= ~RUNLOOP_CONSOLES_LINK;
 }
 
+size_t core_session_bus_state_size(bool rewind)
+{
+   (void)rewind;
+   if (!core_session_bus_link)
+      return 0;
+   return 8 + link_bus_save_size(core_session_bus_link);
+}
+
+bool core_session_bus_state_save(void *data, size_t len)
+{
+   unsigned char *out = (unsigned char*)data;
+   size_t blob;
+   unsigned i;
+
+   if (     !core_session_bus_link || len < 8
+         || (blob = link_bus_save_size(core_session_bus_link)) > len - 8
+         || !link_bus_save(core_session_bus_link, out + 8, blob))
+      return false;
+   for (i = 0; i < 8; i++)
+      out[i] = (unsigned char)((uint64_t)blob >> (8 * i));
+   memset(out + 8 + blob, 0, len - 8 - blob);
+   return true;
+}
+
+bool core_session_bus_state_load(const void *data, size_t len)
+{
+   const unsigned char *in = (const unsigned char*)data;
+   uint64_t blob           = 0;
+   unsigned k;
+   unsigned i;
+
+   if (!core_session_bus_link || len < 8)
+      return false;
+   for (i = 8; i-- > 0; )
+      blob = (blob << 8) | in[i];
+   if (     blob > len - 8
+         || !link_bus_load(core_session_bus_link, in + 8, (size_t)blob))
+      return false;
+   /* the blob's cables replace the bus's: the walk asks for each again */
+   for (k = 0; k < core_session_bus_consoles; k++)
+      for (i = 0; i < core_session_bus_port_count[k]; i++)
+         if (core_session_bus_ports[k][i].next
+               == CORE_SESSION_BUS_PAIR_CABLED)
+            core_session_bus_ports[k][i].next =
+               CORE_SESSION_BUS_PAIR_UNTRIED;
+   core_session_bus_recable = true;
+   return true;
+}
+
 link_bus_t *core_session_bus_get(void)
 {
    return core_session_bus_link;

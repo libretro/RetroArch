@@ -43,6 +43,7 @@
 #include "../core.h"
 #include "../core_info.h"
 #include "../core_session.h"
+#include "../core_session_bus.h"
 #include "../file_path_special.h"
 #include "../configuration.h"
 #include "../audio/audio_driver.h"
@@ -111,6 +112,7 @@
 #define RASTATE_VERSION 1
 #define RASTATE_MEM_BLOCK "MEM "
 #define RASTATE_CONSOLE_BLOCK "CONS"
+#define RASTATE_LINK_BLOCK "LINK"
 #define RASTATE_CHEEVOS_BLOCK "ACHV"
 #define RASTATE_REPLAY_BLOCK "RPLY"
 #define RASTATE_END_BLOCK "END "
@@ -450,6 +452,9 @@ typedef struct rastate_size_info
    /* A session's consoles 1..consoles-1 */
    unsigned consoles;
    size_t console_size[CORE_SESSION_MAX];
+#ifdef CORE_SESSION_BUS
+   size_t bus_size;
+#endif
 } rastate_size_info_t;
 
 
@@ -762,6 +767,16 @@ typedef struct rastate_captured
    size_t      cheevos_size;
 } rastate_captured_t;
 
+#ifdef CORE_SESSION_BUS
+/* A session's link alive: no call into the bus without one */
+static bool content_rastate_has_bus(unsigned consoles)
+{
+   return    consoles > 1
+          && (runloop_state_get_ptr()->consoles_wrapped
+             & RUNLOOP_CONSOLES_LINK);
+}
+#endif
+
 static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
 {
    unsigned k;
@@ -779,6 +794,12 @@ static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
       /* 8-byte block header, 8-byte console index, content */
       size->total_size += 8 + CONTENT_ALIGN_SIZE(8 + size->console_size[k]);
    }
+#ifdef CORE_SESSION_BUS
+   size->bus_size = content_rastate_has_bus(size->consoles)
+      ? core_session_bus_state_size(rewind) : 0;
+   if (size->bus_size)
+      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->bus_size);
+#endif
 #ifdef HAVE_CHEEVOS
    /* 8-byte block header + content */
    if ((size->cheevos_size = rcheevos_get_serialize_size()) > 0)
@@ -908,6 +929,17 @@ static bool content_write_serialized_state(void* buffer,
       CONTENT_ZERO_PADDING(output + 8, _len);
       output += 8 + CONTENT_ALIGN_SIZE(_len);
    }
+
+#ifdef CORE_SESSION_BUS
+   if (size->bus_size)
+   {
+      content_write_block_header(output, RASTATE_LINK_BLOCK, size->bus_size);
+      if (!core_session_bus_state_save(output + 8, size->bus_size))
+         return false;
+      CONTENT_ZERO_PADDING(output + 8, size->bus_size);
+      output += 8 + CONTENT_ALIGN_SIZE(size->bus_size);
+   }
+#endif
 
 #ifdef HAVE_CHEEVOS
    if (size->cheevos_size)
@@ -1573,13 +1605,17 @@ static uint32_t content_read_le32(const unsigned char *p)
         | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
 }
 
-/* One block for each console 1..consoles-1, at its console's size,
- * before any console's state is touched */
+/* Console 0's block and one block for each console 1..consoles-1, at
+ * its console's size, before any console's state is touched. With bus,
+ * at most one LINK block, handed back; with bus NULL, LINK blocks are
+ * skipped. */
 static bool content_rastate_consoles_check(const unsigned char *input,
-      const unsigned char *stop, unsigned consoles)
+      const unsigned char *stop, unsigned consoles,
+      const unsigned char **bus, size_t *bus_len)
 {
    unsigned seen   = 0;
    unsigned blocks = 0;
+   bool mem        = false;
 
    while (input + 8 <= stop)
    {
@@ -1610,11 +1646,20 @@ static bool content_rastate_consoles_check(const unsigned char *input,
          seen |= 1u << k;
          blocks++;
       }
+      else if (memcmp(marker, RASTATE_MEM_BLOCK, 4) == 0)
+         mem = true;
+      else if (bus && memcmp(marker, RASTATE_LINK_BLOCK, 4) == 0)
+      {
+         if (*bus)
+            return false;
+         *bus     = input;
+         *bus_len = block_size;
+      }
       if ((advance = CONTENT_ALIGN_SIZE(block_size)) > avail)
          advance = avail;
       input += advance;
    }
-   return blocks == consoles - 1;
+   return mem && blocks == consoles - 1;
 }
 
 static bool content_load_rastate1(unsigned char* input, size_t len)
@@ -1622,6 +1667,9 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
    unsigned char *stop = input + len;
    unsigned consoles   = core_session_pending();
    bool seen_core      = false;
+   const unsigned char *bus = NULL;
+   size_t bus_len           = 0;
+   bool has_bus             = false;
 #ifdef HAVE_CHEEVOS
    bool seen_cheevos   = false;
 #endif
@@ -1636,11 +1684,29 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
 
    input += 8;
 
-   if (consoles && !content_rastate_consoles_check(input, stop, consoles))
+#ifdef CORE_SESSION_BUS
+   has_bus = content_rastate_has_bus(consoles);
+#endif
+   if (consoles && !content_rastate_consoles_check(input, stop, consoles,
+            has_bus ? &bus : NULL, &bus_len))
    {
       RARCH_ERR("[State] The state does not hold this session's consoles.\n");
       return false;
    }
+#ifdef CORE_SESSION_BUS
+   /* saved with no link: by a build without one, or a session without */
+   if (has_bus && !bus)
+   {
+      RARCH_ERR("[State] The state holds no link bus.\n");
+      return false;
+   }
+   /* after every check, before any core */
+   if (bus && !core_session_bus_state_load(bus, bus_len))
+   {
+      RARCH_ERR("[State] The state's link bus was refused.\n");
+      return false;
+   }
+#endif
 
    /* input + 8 <= stop, not input < stop.  The old bound let the loop
     * body run with as little as one byte remaining and then read the

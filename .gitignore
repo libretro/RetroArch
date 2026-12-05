@@ -311,6 +311,7 @@ samples/gfx/slang_blob_reflect/slang_blob_reflect_check
 samples/gfx/rslc_image/pattern_core.so
 samples/gfx/rslc_image/pattern_core.dll
 samples/gfx/rslc_image/out/
+samples/runloop/frontend_overhead/link-hashes.*
 samples/**/*.o
 libretro-common/samples/**/*_test
 libretro-common/samples/**/*_test_*

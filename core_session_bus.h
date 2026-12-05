@@ -74,6 +74,15 @@ unsigned core_session_bus_cable(void);
 /* After console 0's retro_deinit: the link's pointers live until then. */
 void core_session_bus_end(void);
 
+/* A state's bus block: the blob's length, 8 bytes little-endian, then
+ * link_bus_save's blob, zeros to the block's end. Its size, 0 with no
+ * bus. */
+size_t core_session_bus_state_size(bool rewind);
+/* False when the blob does not fit in len */
+bool core_session_bus_state_save(void *data, size_t len);
+/* All or nothing; the cables the state lacks are made again */
+bool core_session_bus_state_load(const void *data, size_t len);
+
 link_bus_t *core_session_bus_get(void);
 link_sched_t *core_session_bus_sched(void);
 
