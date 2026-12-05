@@ -25866,6 +25866,38 @@ MSG_HASH(
    "Disc image management."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS,
+   "Save Backups"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SAVE_BACKUPS,
+   "Backups, unsaved progress and saves found elsewhere for this game."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND,
+   "Found Elsewhere"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS,
+   "Backups"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED,
+   "Unsaved"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_LIKELY,
+   "Likely match"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH,
+   "Start Fresh"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SAVE_BACKUPS_START_FRESH,
+   "Don't offer these saves again."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
    "Shaders"
    )
@@ -35351,7 +35383,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVES_FOUND_ELSEWHERE,
-   "Saves for this game were found elsewhere; the log names them."
+   "Saves for this game were found elsewhere; see Save Backups."
    )
 MSG_HASH(
    MSG_SAVE_FOUND_COPIED,

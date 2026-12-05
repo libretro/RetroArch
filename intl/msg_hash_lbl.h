@@ -492,6 +492,10 @@ MSG_HASH(
    "deferred_core_delete_backup_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_SAVE_BACKUPS_LIST,
+   "deferred_save_backups_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DISC_INFORMATION,
    "disc_information"
    )
@@ -1382,6 +1386,14 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_DISK_OPTIONS,
    "core_disk_options"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SAVE_BACKUPS,
+   "save_backups"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH,
+   "save_backups_start_fresh"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_DISK_INDEX,

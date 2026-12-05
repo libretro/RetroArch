@@ -64,6 +64,7 @@ on:
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/menu/core_warning/**'
       - 'samples/tasks/core_load_paths/**'
@@ -142,6 +143,7 @@ on:
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/menu/core_warning/**'
       - 'samples/tasks/core_load_paths/**'
@@ -898,7 +900,8 @@ jobs:
              --lane find_sibling_core \
              --lane find_archive_member_cap \
              --lane find_archive_member_loose \
-             --lane fallback_return_offer
+             --lane fallback_return_offer --lane use_this_save \
+             --lane rewind_after_late_fill
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
@@ -922,6 +925,16 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
             make -C samples/runloop/save_items SANITIZER=address,undefined check
           make -C samples/runloop/save_items clean
+
+      - name: Build and run save_backups_menu_test
+        shell: bash
+        run: |
+          set -eu
+          # Save Backups: the Quick Menu entry, its list, Use This Save
+          # and Start Fresh.
+          samples/menu/save_backups/build.sh
+          ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
+          make -C samples/menu/save_backups clean
 
       - name: ccache statistics
         if: ${{ !cancelled() }}
