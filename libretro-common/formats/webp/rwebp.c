@@ -568,6 +568,7 @@ typedef struct vlds
 {
    vbr *br;
    uint32_t *pix;
+   uint32_t  ring_mask; /* nonzero: pix is a ring of ring_mask + 1 words */
    uint8_t  *pix8;      /* vlds_begin's bytes8: green only, a byte each */
    uint32_t *huff_img;
    vh_group *groups;
@@ -599,8 +600,12 @@ static void vlds_abort(vlds *s)
  * as a byte a pixel - the stream's pixels then go into a bytes8-byte
  * buffer (pix8) as their green alone, unless a colour cache needs the
  * whole ARGB to hash, when it is the words as ever. */
+/* The farthest back an LZ77 copy can reach: distance prefix 39 gives
+ * at most 3 << 18 + 2^18 = 2^20, less the 120 short plane codes */
+#define VL_RING_BITS 20
+
 static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta,
-      size_t bytes8)
+      size_t bytes8, int ring)
 {
    uint32_t *pix = NULL;
    uint32_t *huff_img = NULL;
@@ -666,6 +671,15 @@ static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta,
    {
       if (!(s->pix8 = (uint8_t*)malloc(bytes8)))
          goto bfail;
+   }
+   else if (ring && (size_t)w * h > ((size_t)1 << VL_RING_BITS))
+   {
+      /* ring: the pixels go to a caller that takes them row by row as
+       * they complete (vlbd_stream_row), so only as many need keeping
+       * as a copy can reach back over */
+      pix = (uint32_t*)malloc(((size_t)1 << VL_RING_BITS) * sizeof(uint32_t));
+      if (!pix) goto bfail;
+      s->ring_mask = ((uint32_t)1 << VL_RING_BITS) - 1;
    }
    else
    {
@@ -761,6 +775,71 @@ static int vlds_pixels(vlds *s, int npix)
    return (pi < w * h) ? 1 : 0;
 }
 
+/* vlds_pixels into a ring (ring_mask): the same decode, positions taken
+ * modulo the ring.  The caller takes each row out of the ring as it
+ * completes and before npix more can come round onto it. */
+static int vlds_pixels_ring(vlds *s, int npix)
+{
+   vbr *br = s->br;
+   uint32_t *pix = s->pix;
+   const uint32_t m = s->ring_mask;
+   uint32_t *huff_img = s->huff_img;
+   uint32_t *cc = s->cc;
+   const int ccb = s->ccb, ccs = s->ccs;
+   const int hbits = s->hbits, hxs = s->hxs;
+   const int num_groups = s->num_groups;
+   const int w = s->w, n = s->w * s->h;
+   int pi = s->pi;
+   int stop = pi + npix;
+
+   while (pi < n && pi < stop)
+   {
+      vh_group *g;
+      int sym;
+      if (huff_img)
+      {
+         int x = pi % w, y = pi / w;
+         int mi = huff_img[hxs * (y >> hbits) + (x >> hbits)];
+         if (mi < 0 || mi >= num_groups) mi = 0;
+         g = &s->groups[mi];
+      }
+      else
+         g = &s->groups[0];
+
+      sym = vh_read(&g->t[0], br);
+      if (sym < 256)
+      {
+         int r = vh_read(&g->t[1], br);
+         int b = vh_read(&g->t[2], br);
+         int a = vh_read(&g->t[3], br);
+         uint32_t argb = ((uint32_t)a<<24)|((uint32_t)r<<16)|((uint32_t)sym<<8)|(uint32_t)b;
+         pix[pi++ & m] = argb;
+         if (cc) cc[(0x1E35A7BDu * argb) >> (32 - ccb)] = argb;
+      }
+      else if (sym < 256 + 24)
+      {
+         int length = vl_prefix(sym - 256, br);
+         int dc     = vh_read(&g->t[4], br);
+         int dist   = vl_plane_to_dist(w, vl_prefix(dc, br));
+         int k;
+         for (k = 0; k < length && pi < n; k++)
+         {
+            int src = pi - dist;
+            uint32_t argb = (src >= 0) ? pix[src & m] : 0xFF000000u;
+            pix[pi++ & m] = argb;
+            if (cc) cc[(0x1E35A7BDu * argb) >> (32 - ccb)] = argb;
+         }
+      }
+      else
+      {
+         int ci = sym - 256 - 24;
+         pix[pi++ & m] = (cc && ci < ccs) ? cc[ci] : 0xFF000000u;
+      }
+   }
+   s->pi = pi;
+   return (pi < n) ? 1 : 0;
+}
+
 /* vlds_pixels for a pix8 stream: the same symbols read, green kept.
  * No colour cache here (vlds_begin keeps those on words), so red, blue
  * and alpha are read past and nothing needs them; an LZ77 copy copies
@@ -827,7 +906,7 @@ static uint32_t *vlds_finish(vlds *s)
 static uint32_t *vl_decode_stream(vbr *br, int w, int h, int allow_meta)
 {
    vlds s;
-   if (vlds_begin(&s, br, w, h, allow_meta, 0) != 0)
+   if (vlds_begin(&s, br, w, h, allow_meta, 0, 0) != 0)
       return NULL;
    while (vlds_pixels(&s, w * h) > 0)
       ;
@@ -867,6 +946,12 @@ typedef struct vlbd
    uint32_t *xout;  /* CIDX expansion target */
    int swap_rb;     /* emit memory R,G,B,A words instead of ARGB */
    int swrow;       /* final-buffer rows already channel-swapped */
+   /* vlbd_stream_row: the row being made and CIDX's expansion target,
+    * each predictor stage's previous output row, and the width each
+    * stage reads and writes */
+   uint32_t *srow[2];
+   uint32_t *sprev[XF_MAX];
+   int sw_in[XF_MAX], sw_out[XF_MAX];
 } vlbd;
 
 /* Swap the R and B channel bytes of n words in place (ARGB <-> the
@@ -885,6 +970,10 @@ static void vlbd_abort(vlbd *s)
 {
    int i;
    vlds_abort(&s->st);
+   free(s->srow[0]);
+   free(s->srow[1]);
+   for (i = 0; i < XF_MAX; i++)
+      free(s->sprev[i]);
    for (i = 0; i < s->nxf; i++)
       free(s->xf[i].data);
    free(s->xout);
@@ -898,7 +987,7 @@ static void vlbd_abort(vlbd *s)
  * byte each, in a buffer of width*height bytes, room for the indices
  * to be expanded into in place (vlbd_green8). */
 static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
-      int green8)
+      int green8, int ring)
 {
    int nxf = 0, cw, ch;
    xf_t *xf;
@@ -973,7 +1062,7 @@ static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
          if (i == nxf && ncidx <= 1)
             bytes8 = (size_t)width * height;
       }
-      if (vlds_begin(&s->st, br2, cw, ch, 1, bytes8) != 0)
+      if (vlds_begin(&s->st, br2, cw, ch, 1, bytes8, ring) != 0)
          goto xfail;
    }
    return 0;
@@ -1216,6 +1305,164 @@ static uint32_t *vlbd_finish(vlbd *s)
    return pix;
 }
 
+/* Row by row (rwebp_set_rows): every inverse transform run over one
+ * row at a time, taken out of the pixel stream (a ring, for a big
+ * image) the moment it completes, so no frame is ever held.  The
+ * stream keeps its raw residuals - later LZ77 copies read those - and
+ * each row is made in a row of its own.  A predictor stage predicts
+ * from the row above as that stage left it, so each keeps its last
+ * output row.  The passes are vlbd_xform_rows's, row for row. */
+static int vlbd_stream_begin(vlbd *s)
+{
+   int i, cur = (int)s->width, maxw = (int)s->width;
+   for (i = 0; i < s->nxf; i++)
+   {
+      const xf_t *x = &s->xf[i];
+      s->sw_out[i] = cur;
+      if (x->type == XF_CIDX && x->bits > 0)
+         cur = (cur + (1 << x->bits) - 1) >> x->bits;
+      s->sw_in[i] = cur;
+   }
+   if (cur != s->cw)
+      return -1;
+   if (     !(s->srow[0] = (uint32_t*)malloc((size_t)maxw * sizeof(uint32_t)))
+         || !(s->srow[1] = (uint32_t*)malloc((size_t)maxw * sizeof(uint32_t))))
+      return -1;
+   for (i = 0; i < s->nxf; i++)
+      if (     s->xf[i].type == XF_PRED
+            && !(s->sprev[i] = (uint32_t*)malloc(
+                  (size_t)s->sw_in[i] * sizeof(uint32_t))))
+         return -1;
+   return 0;
+}
+
+/* Row y, every transform undone, in the caller's channel order */
+static uint32_t *vlbd_stream_row(vlbd *s, int y)
+{
+   const int cw  = s->cw;
+   uint32_t *row = s->srow[0];
+   uint32_t *alt = s->srow[1];
+   int xi;
+   {
+      /* out of the stream, unwrapping the ring */
+      const uint32_t *pix = s->st.pix;
+      size_t at = (size_t)y * cw;
+      if (s->st.ring_mask)
+      {
+         size_t ring = (size_t)s->st.ring_mask + 1;
+         size_t a    = at & s->st.ring_mask;
+         size_t n1   = ring - a < (size_t)cw ? ring - a : (size_t)cw;
+         memcpy(row, pix + a, n1 * sizeof(uint32_t));
+         memcpy(row + n1, pix, ((size_t)cw - n1) * sizeof(uint32_t));
+      }
+      else
+         memcpy(row, pix + at, (size_t)cw * sizeof(uint32_t));
+   }
+   for (xi = s->nxf - 1; xi >= 0; xi--)
+   {
+      xf_t *x = &s->xf[xi];
+      const int sw = s->sw_in[xi];
+      int px2;
+      switch (x->type)
+      {
+         case XF_CIDX:
+         {
+            const uint32_t *pal = x->data;
+            const int nc = x->dw, bits = x->bits, ow = s->sw_out[xi];
+            if (bits == 0)
+            {
+               for (px2 = 0; px2 < sw; px2++)
+               {
+                  int idx = (int)((row[px2] >> 8) & 0xFF);
+                  row[px2] = pal[idx < nc ? idx : 0];
+               }
+            }
+            else
+            {
+               uint32_t *t;
+               for (px2 = 0; px2 < ow; px2++)
+               {
+                  int pi2 = px2 >> bits;
+                  int si  = px2 & ((1 << bits) - 1);
+                  uint32_t raw = (pi2 < sw) ? row[pi2] : 0;
+                  int idx = ((int)((raw >> 8) & 0xFF) >> (si * (8 >> bits)))
+                     & ((1 << (8 >> bits)) - 1);
+                  if (idx >= nc) idx = 0;
+                  alt[px2] = pal[idx];
+               }
+               t = row; row = alt; alt = t;
+            }
+            break;
+         }
+         case XF_SUBG:
+            for (px2 = 0; px2 < sw; px2++)
+            {
+               uint32_t c = row[px2];
+               uint32_t g = (c >> 8) & 0xFF;
+               uint32_t r = (((c >> 16) & 0xFF) + g) & 0xFF;
+               uint32_t b2 = ((c & 0xFF) + g) & 0xFF;
+               row[px2] = (c & 0xFF00FF00u) | (r << 16) | b2;
+            }
+            break;
+         case XF_PRED:
+         {
+            const int bw = x->dw;
+            const uint32_t *td = x->data;
+            uint32_t *prev = s->sprev[xi];
+            for (px2 = 0; px2 < sw; px2++)
+            {
+               uint32_t L  = (px2 > 0)          ? row[px2-1]  : 0xFF000000u;
+               uint32_t T  = (y > 0)            ? prev[px2]   : 0xFF000000u;
+               uint32_t TL = (px2 > 0 && y > 0) ? prev[px2-1] : 0xFF000000u;
+               /* TR at the last column wraps to this row's first pixel,
+                * as in the whole-image pass */
+               uint32_t TR = (y > 0)
+                  ? (px2 + 1 < sw ? prev[px2+1] : row[0]) : 0xFF000000u;
+               int bx = px2 >> x->bits, by = y >> x->bits;
+               int mode;
+               if (bx >= bw) bx = bw - 1;
+               mode = (td[by * bw + bx] >> 8) & 0xF;
+               if (px2 == 0 && y == 0) mode = 0;
+               else if (px2 == 0) mode = 2;
+               else if (y == 0) mode = 1;
+               row[px2] = px_add(row[px2], px_predict(mode, L, T, TL, TR));
+            }
+            memcpy(prev, row, (size_t)sw * sizeof(uint32_t));
+            break;
+         }
+         case XF_CCOL:
+         {
+            const int bw = x->dw;
+            const uint32_t *td = x->data;
+            for (px2 = 0; px2 < sw; px2++)
+            {
+               int bx = px2 >> x->bits, by = y >> x->bits;
+               uint32_t td2, c2;
+               int8_t g2r, g2b, r2b;
+               int r, g, b2;
+               if (bx >= bw) bx = bw - 1;
+               td2 = td[by * bw + bx];
+               g2r = (int8_t)(td2 & 0xFF);
+               g2b = (int8_t)((td2 >>  8) & 0xFF);
+               r2b = (int8_t)((td2 >> 16) & 0xFF);
+               c2 = row[px2];
+               g = (int)(int8_t)((c2 >> 8) & 0xFF);
+               r = (int)((c2 >> 16) & 0xFF);
+               b2 = (int)(c2 & 0xFF);
+               r = (r + ((g2r * g) >> 5)) & 0xFF;
+               b2 = b2 + ((g2b * g) >> 5);
+               b2 = (b2 + ((r2b * (int)(int8_t)r) >> 5)) & 0xFF;
+               row[px2] = (c2 & 0xFF00FF00u) | ((uint32_t)r << 16) | (uint32_t)b2;
+            }
+            break;
+         }
+      }
+   }
+   if (s->swap_rb)
+      vl_swap_px(row, s->width);
+   return row;
+}
+
 /* A pix8 stream's green as the image's: palette indices (packed
  * 1, 2 or 4 bits to a byte when the palette is small) become their
  * colour's green.  Expanded in place from the last pixel back: pixel p
@@ -1271,7 +1518,7 @@ static uint32_t *vl_decode_body(vbr *brp, uint32_t width, uint32_t height,
       int swap_rb)
 {
    vlbd s;
-   if (vlbd_begin(&s, brp, width, height, 0) != 0)
+   if (vlbd_begin(&s, brp, width, height, 0, 0) != 0)
       return NULL;
    s.swap_rb = swap_rb;
    while (vlds_pixels(&s.st, s.cw * s.ch) > 0)
@@ -1417,7 +1664,7 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
       uint8_t  *b, *shrunk;
       size_t    i, n = (size_t)w * h;
       vbr_init(&br, data + 1, len - 1);
-      if (vlbd_begin(&lb, &br, w, h, 1) != 0)
+      if (vlbd_begin(&lb, &br, w, h, 1, 0) != 0)
          return 0;
       /* Paletted or plain green with no colour cache - what encoders
        * make of alpha - decodes a byte a pixel from the start */
@@ -2401,6 +2648,7 @@ afail:
 #define RWEBP_PHASE_L_PIXELS   4
 #define RWEBP_PHASE_L_XFORM    5
 #define RWEBP_PHASE_FUSED      6   /* rwebp_set_rows: rvp8_rows_fused */
+#define RWEBP_PHASE_L_STREAM   7   /* rwebp_set_rows: lossless, by rows */
 
 /* The MB rows a still's planes hold under rwebp_set_rows: four are live
  * at most, the rest let the window move up several rows at a time */
@@ -2462,6 +2710,25 @@ static void rwebp_row_out(void *user, unsigned y, uint32_t *row)
       rwebp->rows->done(rwebp->rows->user, y, (const uint8_t*)row);
 }
 
+/* A lossless row for rwebp_set_rows's caller, in byte order */
+static void rwebp_lrow_out(rwebp_t *rwebp, unsigned y, uint32_t *row,
+      unsigned w)
+{
+#ifdef MSB_FIRST
+   unsigned x;
+   for (x = 0; x < w; x++)
+   {
+      uint32_t v = row[x];
+      row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+             | ((v << 8) & 0xFF0000u) | (v << 24);
+   }
+#else
+   (void)w;
+#endif
+   if (rwebp->rows->done)
+      rwebp->rows->done(rwebp->rows->user, y, (const uint8_t*)row);
+}
+
 /* Tear down an in-flight incremental decode. Frees the pending output
  * buffer as well - callers that hand the buffer out (the END paths)
  * must clear output_image first, transferring ownership. */
@@ -2470,7 +2737,8 @@ static void rwebp_proc_reset(rwebp_t *rwebp)
    if (rwebp->phase != RWEBP_PHASE_IDLE)
    {
       if (rwebp->phase == RWEBP_PHASE_L_PIXELS
-            || rwebp->phase == RWEBP_PHASE_L_XFORM)
+            || rwebp->phase == RWEBP_PHASE_L_XFORM
+            || rwebp->phase == RWEBP_PHASE_L_STREAM)
          vlbd_abort(&rwebp->u.l.b);
       else
          rvp8_abort(&rwebp->u.d);
@@ -2565,8 +2833,6 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             *height = (unsigned)rwebp->u.d.h;
             return IMAGE_PROCESS_NEXT;
          }
-         /* Lossless images are made whole */
-         rwebp->rows = NULL;
          if (rw_parse(rwebp->buff_data, len, &c)
                && c.vp8l && c.vp8ls > 0)
          {
@@ -2580,8 +2846,35 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             lw  = vbr_read(br, 14) + 1;
             lh  = vbr_read(br, 14) + 1;
             vbr_read(br, 1);                    /* alpha_is_used */
-            if (sig == 0x2F && vbr_read(br, 3) == 0
-                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0) == 0)
+            /* rwebp_set_rows: rows instead of the image, each made as
+             * its pixels complete - the pixels kept in a ring as far
+             * back as a copy can reach, not a frame - unless the size
+             * is declined */
+            if (     rwebp->rows
+                  && rwebp->rows->size
+                  && !rwebp->rows->size(rwebp->rows->user, lw, lh))
+               rwebp->rows = NULL;
+            if (sig == 0x2F && vbr_read(br, 3) != 0)
+               sig = 0;                         /* unknown version */
+            if (sig == 0x2F && rwebp->rows
+                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0, 1) == 0)
+            {
+               rwebp->u.l.b.swap_rb = supports_rgba ? 1 : 0;
+               if (vlbd_stream_begin(&rwebp->u.l.b) != 0)
+               {
+                  vlbd_abort(&rwebp->u.l.b);
+                  rwebp->rows = NULL;
+                  return IMAGE_PROCESS_ERROR;
+               }
+               rwebp->phase   = RWEBP_PHASE_L_STREAM;
+               rwebp->cursor  = 0;
+               *width  = lw;
+               *height = lh;
+               return IMAGE_PROCESS_NEXT;
+            }
+            rwebp->rows = NULL;   /* lossless images are made whole */
+            if (sig == 0x2F
+                  && vlbd_begin(&rwebp->u.l.b, br, lw, lh, 0, 0) == 0)
             {
                rwebp->phase   = RWEBP_PHASE_L_PIXELS;
                rwebp->cursor  = 0;
@@ -2601,6 +2894,34 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                width, height, supports_rgba);
          *buf_data = rwebp->output_image;
          return rwebp->output_image ? IMAGE_PROCESS_END : IMAGE_PROCESS_ERROR;
+      }
+
+      case RWEBP_PHASE_L_STREAM:
+      {
+         vlbd    *b  = &rwebp->u.l.b;
+         unsigned lw = b->width, lh = b->height;
+         int y       = rwebp->cursor;
+         int more    = b->st.ring_mask
+            ? vlds_pixels_ring(&b->st, RWEBP_L_PX_PER_CALL)
+            : vlds_pixels(&b->st, RWEBP_L_PX_PER_CALL);
+         /* Each row out the moment its last pixel is in - before the
+          * next batch could come round the ring onto it */
+         while (     y < (int)lh
+               && (  !more
+                  || (size_t)(y + 1) * (size_t)b->cw <= (size_t)b->st.pi))
+         {
+            rwebp_lrow_out(rwebp, (unsigned)y, vlbd_stream_row(b, y), lw);
+            y++;
+         }
+         rwebp->cursor = y;
+         *width  = lw;
+         *height = lh;
+         if (y < (int)lh)
+            return IMAGE_PROCESS_NEXT;
+         *buf_data   = NULL;    /* the rows went to rwebp_set_rows's caller */
+         rwebp->rows = NULL;
+         rwebp_proc_reset(rwebp);
+         return IMAGE_PROCESS_END;
       }
 
       case RWEBP_PHASE_L_PIXELS:

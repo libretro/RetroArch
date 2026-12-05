@@ -68,12 +68,12 @@ struct rwebp_rows
    void  *user;
 };
 
-/* Before the first rwebp_process_image: a lossy still's decode, in its
- * steps as ever, hands its rows to @rows (with their alpha, when it has
- * an ALPH chunk), and the IMAGE_PROCESS_END that finishes it gives no
- * image (*buf NULL).  A lossless image, or one whose size @rows
- * declines, is made as without the call (@rows is not asked for a
- * lossless one).  For that one image; @rows stays the
+/* Before the first rwebp_process_image: a still's decode, in its steps
+ * as ever, hands its rows to @rows (a lossy one's with their alpha,
+ * when it has an ALPH chunk; a lossless one's each as its pixels
+ * complete), and the IMAGE_PROCESS_END that finishes it gives no image
+ * (*buf NULL).  One whose size @rows declines is made as without the
+ * call.  For that one image; @rows stays the
  * caller's until then.  Returns false once a decode has begun. */
 bool rwebp_set_rows(rwebp_t *rwebp, const struct rwebp_rows *rows);
 
