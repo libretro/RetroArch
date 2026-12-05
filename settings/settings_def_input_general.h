@@ -76,6 +76,11 @@ S_BOOL(confirm_reset, CONFIRM_RESET,
       DEFAULT_CONFIRM_RESET, SD_FLAG_NONE, 0, 0,
       "Confirm Reset Content",
       "Require the Reset Content hotkey to be pressed twice.")
+S_UINT_EX(confirm_window, CONFIRM_WINDOW,
+      "confirm_window",
+      DEFAULT_CONFIRM_WINDOW, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 250, 10000, 250, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Confirmation Window (ms)",
+      "How long Confirm Quit, Confirm Close Content and Confirm Reset Content wait for the second press.")
 S_BOOL_NS(vibrate_on_keypress, VIBRATE_ON_KEYPRESS,
       "vibrate_on_keypress",
       DEFAULT_VIBRATE_ON_KEYPRESS, SD_FLAG_NONE, 0, 0,
