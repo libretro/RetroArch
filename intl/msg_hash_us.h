@@ -22683,6 +22683,14 @@ MSG_HASH(
    MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL,
    "URL to assets updater directory on the libretro buildbot."
    )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_THUMBNAILS_SERVER_URL,
+   "Thumbnails Server URL"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_THUMBNAILS_SERVER_URL,
+   "URL of the server playlist thumbnails are downloaded from."
+   )
 /* GENERATED REGION: updater auto-extract setting (see settings_def_updater_extract.h). */
 #define SETTINGS_DEF_STRINGS_PASS
 #define S_BOOL(f, T, n, d, sd, df, c, us, sub) \
