@@ -1845,6 +1845,12 @@
 #define DEFAULT_SAVE_COMPRESSION_CODEC 0
 #endif
 
+/* Save backups: 0 keep everything, 1 the newest _KEEP, 2 thin over
+ * time, deleting those older than _MAX_AGE days (0: never). */
+#define DEFAULT_SAVE_BACKUP_RETENTION 2
+#define DEFAULT_SAVE_BACKUP_RETENTION_KEEP 10
+#define DEFAULT_SAVE_BACKUP_RETENTION_MAX_AGE 0
+
 /* Slowmotion ratio. */
 #define DEFAULT_SLOWMOTION_RATIO 3.0f
 

@@ -872,7 +872,7 @@ jobs:
              --lane explicit_save_held_and_memory \
              --lane cut_copy_old_core --lane recovery_announced \
              --lane recovery_announced_after_write \
-             --lane state_load_copy \
+             --lane state_load_copy --lane retention_setting \
              --lane changed_elsewhere \
              --lane nosave_netplay_disconnect --lane flush_points \
              --lane config_keeps_folder --lane folder_check_each_load \

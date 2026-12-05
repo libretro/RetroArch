@@ -63,7 +63,7 @@ if [ ! -s "$ld_line" ]; then
 fi
 
 sed -e 's#obj-unix/release/retroarch\.o#samples/menu/setting_command/retroarch_nomain.o samples/menu/setting_command/harness_main.o#' \
-    -e 's#-o retroarch #-o samples/menu/setting_command/setting_command_test #' \
+    -e 's#-o retroarch #-o samples/menu/setting_command/setting_command_test -Wl,--wrap=save_backups_set_retention #' \
    "$ld_line" | sh
 
 echo "built samples/menu/setting_command/setting_command_test"

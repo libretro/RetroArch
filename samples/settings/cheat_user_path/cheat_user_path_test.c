@@ -111,6 +111,14 @@ void runloop_save_root_resolve(char *s, size_t len)
    if (strlen(s) + 1 >= len)
       strlcpy(s, dir, len);
 }
+static unsigned test_retention[3];
+void save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days)
+{
+   test_retention[0] = (unsigned)mode;
+   test_retention[1] = keep;
+   test_retention[2] = max_age_days;
+}
 
 static settings_t settings;
 static int failures = 0;
