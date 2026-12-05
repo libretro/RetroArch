@@ -1167,6 +1167,27 @@ static void test_output_outcome(void)
    CHECK(vulkan_output_retire(&out));
    all_gone();
 
+   /* HDR10 listed and asked: made as asked; scRGB asked falls to it */
+   reset();
+   hdr10_owner();
+   ctx.flags |= VK_CTX_FLAG_HDR_SUPPORT;
+   list_pair(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+         VK_COLOR_SPACE_HDR10_ST2084_EXT);
+   list_pair(VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+   CHECK(make(&out));
+   CHECK(out.flags & VK_OUTPUT_FLAG_OUTCOME);
+   CHECK(out.hdr_outcome & VIDEO_HDR_OUTCOME_SET);
+   CHECK(VIDEO_HDR_OUTCOME_MADE(out.hdr_outcome) == 1);
+   CHECK(VIDEO_HDR_OUTCOME_ASKED(out.hdr_outcome) == 1);
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 1) == 1
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 1)
+           == VIDEO_HDR_REASON_NONE);
+   CHECK(     VIDEO_HDR_OUTCOME_MODE(out.hdr_outcome, 2) == 1
+         &&   VIDEO_HDR_OUTCOME_REASON(out.hdr_outcome, 2)
+           == VIDEO_HDR_REASON_NOT_AVAILABLE);
+   CHECK(vulkan_output_retire(&out));
+   all_gone();
+
    /* No HDR pair listed: the display is not in HDR */
    reset();
    hdr10_owner();

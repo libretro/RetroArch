@@ -107,6 +107,12 @@ static void test_surface_outcome(void)
       failures++;
    }
 
+   w = vulkan_hdr_surface_outcome(true, 1, 0, 1, 2);
+   expect_outcome("hdr10 only, scrgb asked", w, 2, 1,
+         VIDEO_HDR_REASON_NOT_AVAILABLE);
+   expect_outcome("hdr10 only, hdr10 asked", w, 1, 1,
+         VIDEO_HDR_REASON_NONE);
+
    w = vulkan_hdr_surface_outcome(true, 0, 0, 0, 1);
    expect_outcome("no hdr pair, hdr10 asked", w, 1, 0,
          VIDEO_HDR_REASON_DISPLAY_SDR);
