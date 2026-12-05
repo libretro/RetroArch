@@ -1315,11 +1315,39 @@ static int rvz_open_groups(rvz_t *z)
    return RVZ_OK;
 }
 
+/* Each group a region reads belongs to that region alone, so that a
+ * group's decode always has the one length and offset. */
+static int rvz_regions_own_groups(const rvz_t *z)
+{
+   uint8_t *seen = (uint8_t*)calloc(1, ((size_t)z->n_groups >> 3) + 1);
+   uint32_t i, g;
+   if (!seen)
+      return RVZ_ERROR_MEM;
+   for (i = 0; i < z->n_regions; i++)
+   {
+      const struct rvz_region *r = &z->regions[i];
+      uint64_t used = (r->end - r->origin + z->chunk - 1) / z->chunk;
+      uint32_t end  = r->group + (used < r->n_groups ? (uint32_t)used : r->n_groups);
+      for (g = r->group; g < end; g++)
+      {
+         if (seen[g >> 3] & (1u << (g & 7)))
+         {
+            free(seen);
+            return RVZ_ERROR_DATA;
+         }
+         seen[g >> 3] |= (uint8_t)(1u << (g & 7));
+      }
+   }
+   free(seen);
+   return RVZ_OK;
+}
+
 /* The regions: each raw data entry, rounded down to its sector, and
  * each partition data segment; then what a read works in */
 static int rvz_open_regions(rvz_t *z)
 {
    uint32_t i, k;
+   int      e;
    if (!(z->regions = (struct rvz_region*)calloc(z->n_raw + 2 * z->n_parts + 1,
                sizeof(*z->regions))))
       return RVZ_ERROR_MEM;
@@ -1367,6 +1395,8 @@ static int rvz_open_regions(rvz_t *z)
             return RVZ_ERROR_DATA;
          z->regions[i].start = z->regions[i - 1].end;
       }
+   if ((e = rvz_regions_own_groups(z)) != RVZ_OK)
+      return e;
 
    /* a hash block's groups at once: one when a group holds a block or
     * more, else as many as it takes, and one more */
