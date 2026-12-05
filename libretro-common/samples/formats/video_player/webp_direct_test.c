@@ -377,6 +377,35 @@ static void progressive(int argb, int dependent, int background)
 #endif
 }
 
+struct rows_seen
+{
+   const uint32_t *want;
+   unsigned w, next;
+   int bad, refuse;
+   int words;   /* rows as the host's words (rvp8), not in byte order */
+};
+
+static void rows_seen_row(void *user, unsigned y, uint32_t *row)
+{
+   struct rows_seen *seen = (struct rows_seen*)user;
+   uint32_t got[5];
+   unsigned x;
+   for (x = 0; x < seen->w && x < 5; x++)
+   {
+      /* Byte order: the image's words as they lie on this host */
+      const uint8_t *b = (const uint8_t*)(row + x);
+      if (seen->words)
+         got[x] = row[x];
+      else
+         got[x] = (uint32_t)b[0] | ((uint32_t)b[1] << 8)
+                | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+   }
+   if (y != seen->next || memcmp(got, seen->want + y * seen->w,
+            seen->w * sizeof(uint32_t)))
+      seen->bad = 1;
+   seen->next++;
+}
+
 static void resumable(void)
 {
    rvp8_dec *s = (rvp8_dec*)calloc(1, sizeof(*s));
@@ -405,7 +434,84 @@ static void resumable(void)
       CHECK(!memcmp(padded + y * STRIDE, packed + y * 5, 5 * sizeof(uint32_t)));
       for (x = 5; x < STRIDE; x++) CHECK(padded[y * STRIDE + x] == 0x55555555u);
    }
+   {
+      /* A row at a time through two rows: every row, in order, the
+       * packed image's */
+      struct rows_seen seen;
+      uint32_t two[10];
+      memset(&seen, 0, sizeof(seen));
+      seen.want  = packed;
+      seen.w     = 5;
+      seen.words = 1;
+      cursor     = 0;
+      while (cursor < s->h)
+      {
+         int next = rvp8_upsample_rows_cb(s, two, cursor, 1, rows_seen_row,
+               &seen);
+         CHECK(next > cursor); cursor = next;
+      }
+      CHECK(seen.next == 7 && !seen.bad);
+   }
    rvp8_abort(s); free(s);
+}
+
+/* rwebp_set_rows on a still made of the same VP8 chunk: the rows are
+ * the image, and END gives none; declined, the image as without */
+static bool still_size(void *user, unsigned w, unsigned h)
+{
+   struct rows_seen *seen = (struct rows_seen*)user;
+   return !seen->refuse && w == 5 && h == 7;
+}
+
+static void still_row(void *user, unsigned y, const uint8_t *px)
+{
+   rows_seen_row(user, y, (uint32_t*)(uintptr_t)px);
+}
+
+static void still_rows(int argb)
+{
+   unsigned char still[512];
+   size_t at, n;
+   int refuse;
+   for (at = 12; at + 18 < sizeof(odd) && memcmp(odd + at, "VP8 ", 4); at++) ;
+   n = 8 + read32(odd + at + 4);
+   CHECK(n + (n & 1) + 12 <= sizeof(still));
+   memcpy(still, "RIFF", 4);
+   memcpy(still + 8, "WEBP", 4);
+   memcpy(still + 12, odd + at, n + (n & 1));
+   write32(still + 4, 4 + n + (n & 1));
+   for (refuse = 0; refuse < 2; refuse++)
+   {
+      struct rwebp_rows rows;
+      struct rows_seen  seen;
+      rwebp_t  *ref = rwebp_alloc(), *r = rwebp_alloc();
+      uint32_t *want = NULL, *got = NULL;
+      unsigned  w = 0, h = 0, rw = 0, rh = 0;
+      int rc;
+      CHECK(ref && r);
+      rwebp_set_buf_ptr(ref, still, 12 + n + (n & 1));
+      do rc = rwebp_process_image(ref, (void**)&want, 0, &w, &h, !argb);
+      while (rc == IMAGE_PROCESS_NEXT);
+      CHECK(rc == IMAGE_PROCESS_END && want && w == 5 && h == 7);
+      memset(&seen, 0, sizeof(seen));
+      seen.want   = want;
+      seen.w      = 5;
+      seen.refuse = refuse;
+      rows.size = still_size;
+      rows.done = still_row;
+      rows.user = &seen;
+      rwebp_set_buf_ptr(r, still, 12 + n + (n & 1));
+      CHECK(rwebp_set_rows(r, &rows));
+      do rc = rwebp_process_image(r, (void**)&got, 0, &rw, &rh, !argb);
+      while (rc == IMAGE_PROCESS_NEXT);
+      CHECK(rc == IMAGE_PROCESS_END && rw == 5 && rh == 7);
+      if (refuse)
+         CHECK(got && !seen.next && !memcmp(got, want, 35 * 4));
+      else
+         CHECK(!got && seen.next == 7 && !seen.bad);
+      free(want); free(got);
+      rwebp_free(ref); rwebp_free(r);
+   }
 }
 #ifdef HAVE_THREADS
 struct state
@@ -500,7 +606,8 @@ int main(void)
       progressive(argb, 0, 0); progressive(argb, 1, 0);
       progressive(argb, 1, 1);
    }
-   resumable(); fallback(alpha, sizeof(alpha), 1);
+   resumable(); still_rows(0); still_rows(1);
+   fallback(alpha, sizeof(alpha), 1);
    fallback(lossless, sizeof(lossless), 1);
    fallback(alpha_over, sizeof(alpha_over), 0);
 #ifdef HAVE_THREADS

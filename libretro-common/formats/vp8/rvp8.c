@@ -3787,6 +3787,47 @@ int rvp8_upsample_rows_stride(rvp8_dec *s, uint32_t *pix,
    return j;
 }
 
+int rvp8_upsample_rows_cb(rvp8_dec *s, uint32_t *rows2, int j0,
+      int max_rows, void (*done)(void *user, unsigned y, uint32_t *row),
+      void *user)
+{
+   const int w = s->w, h = s->h, ys = s->ys, uvs = s->uvs;
+   uint8_t *yb = s->yb, *ub = s->ub, *vb = s->vb;
+   uint32_t *r0 = rows2, *r1 = rows2 + w;
+   int j     = j0;
+   int limit = j0 + max_rows;
+   /* The same pairs, in the same order, as rvp8_upsample_rows_stride:
+    * each made in the two rows and told before the next */
+   if (j0 == 0)
+   {
+      vp8_fancy_pair(yb, NULL, ub, vb, ub, vb, r0, NULL, w,
+            s->fancy_uv, s->swap_rb);
+      done(user, 0, r0);
+   }
+   for (; j + 2 < h && j < limit; j += 2)
+   {
+      const uint8_t *tu = ub + (j >> 1) * uvs, *tv = vb + (j >> 1) * uvs;
+      vp8_fancy_pair(yb + (j+1)*ys, yb + (j+2)*ys,
+            tu, tv, tu + uvs, tv + uvs, r0, r1, w,
+            s->fancy_uv, s->swap_rb);
+      done(user, (unsigned)(j + 1), r0);
+      done(user, (unsigned)(j + 2), r1);
+   }
+   if (j + 2 >= h)
+   {
+      if (!(h & 1) && h >= 2)
+      {
+         const uint8_t *lu = ub + ((h-1) >> 1) * uvs;
+         const uint8_t *lv = vb + ((h-1) >> 1) * uvs;
+         vp8_fancy_pair(yb + (size_t)(h-1)*ys, NULL, lu, lv, lu, lv,
+               r0, NULL, w, s->fancy_uv, s->swap_rb);
+         done(user, (unsigned)(h - 1), r0);
+      }
+      return h;
+   }
+   return j;
+}
+
 int rvp8_upsample_rows(rvp8_dec *s, uint32_t *pix, int j0, int max_rows)
 {
    return rvp8_upsample_rows_stride(s, pix, (unsigned)s->w, j0, max_rows);

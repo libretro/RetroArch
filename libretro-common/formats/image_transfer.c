@@ -316,6 +316,22 @@ void *image_transfer_set_rows(void *data, enum image_type_enum type,
 #else
          break;
 #endif
+      case IMAGE_TYPE_WEBP:
+#ifdef HAVE_RWEBP
+         {
+            struct rwebp_rows *rows = (struct rwebp_rows*)
+               malloc(sizeof(*rows));
+            if (!rows)
+               return NULL;
+            rows->size = size;
+            rows->done = done;
+            rows->user = user;
+            rwebp_set_rows((rwebp_t*)data, rows);
+            return rows;
+         }
+#else
+         break;
+#endif
       case IMAGE_TYPE_BMP:
 #ifdef HAVE_RBMP
          {

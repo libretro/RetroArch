@@ -54,6 +54,28 @@ bool rwebp_is_animated_ex(const uint8_t *buf, size_t len, int *need_more);
 
 bool rwebp_set_buf_ptr(rwebp_t *rwebp, void *data, size_t len);
 
+/* Where a decode's rows go instead of an image (rwebp_set_rows):
+ *   size  the image's size, before any row; false: the image is made
+ *         as without rwebp_set_rows (NULL: any size)
+ *   done  row y, 0 to height - 1 in order, width 32-bit pixels in the
+ *         format rwebp_process_image is asked for, in byte order (as an
+ *         image's words lie on a little-endian host); valid until the
+ *         call returns */
+struct rwebp_rows
+{
+   bool (*size)(void *user, unsigned width, unsigned height);
+   void (*done)(void *user, unsigned y, const uint8_t *px);
+   void  *user;
+};
+
+/* Before the first rwebp_process_image: a lossy still's decode, in its
+ * steps as ever, hands its rows to @rows, and the IMAGE_PROCESS_END
+ * that finishes it gives no image (*buf NULL).  A lossless image, one
+ * with alpha, or one whose size @rows declines is made as without the
+ * call (@rows is not asked).  For that one image; @rows stays the
+ * caller's until then.  Returns false once a decode has begun. */
+bool rwebp_set_rows(rwebp_t *rwebp, const struct rwebp_rows *rows);
+
 void rwebp_free(rwebp_t *rwebp);
 
 rwebp_t *rwebp_alloc(void);

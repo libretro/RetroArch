@@ -114,6 +114,12 @@ int       rvp8_upsample_rows(rvp8_dec *s, uint32_t *pix, int j0, int max_rows);
  * Returns -1 without writing when stride is smaller than the image width. */
 int       rvp8_upsample_rows_stride(rvp8_dec *s, uint32_t *pix,
       unsigned stride, int j0, int max_rows);
+/* As upsample_rows, a row at a time: each row made in @rows2 (two rows
+ * of the image's width) and handed to @done, 0 to h - 1 in order,
+ * before the next is made; valid only during the call.  Same cursor. */
+int       rvp8_upsample_rows_cb(rvp8_dec *s, uint32_t *rows2, int j0,
+      int max_rows, void (*done)(void *user, unsigned y, uint32_t *row),
+      void *user);
 void      rvp8_abort(rvp8_dec *s);
 
 /* Persistent VP8 video decoder: decodes a sequence of frames (key and

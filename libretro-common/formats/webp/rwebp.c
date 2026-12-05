@@ -2217,7 +2217,29 @@ struct rwebp
    } u;
    int phase;
    int cursor;       /* row / pixel progress within the current phase */
+   /* rwebp_set_rows: where a lossy still's rows go (NULL once declined
+    * or done), and the two rows they are made in */
+   const struct rwebp_rows *rows;
+   uint32_t *rows_buf;
+   size_t    rows_buf_w;
 };
+
+/* A row made for rwebp_set_rows's caller, in byte order */
+static void rwebp_row_out(void *user, unsigned y, uint32_t *row)
+{
+   rwebp_t *rwebp = (rwebp_t*)user;
+#ifdef MSB_FIRST
+   int x;
+   for (x = 0; x < rwebp->u.d.w; x++)
+   {
+      uint32_t v = row[x];
+      row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+             | ((v << 8) & 0xFF0000u) | (v << 24);
+   }
+#endif
+   if (rwebp->rows->done)
+      rwebp->rows->done(rwebp->rows->user, y, (const uint8_t*)row);
+}
 
 /* Tear down an in-flight incremental decode. Frees the pending output
  * buffer as well - callers that hand the buffer out (the END paths)
@@ -2259,8 +2281,29 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             /* Sliced lossy path */
             if (rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d) != 0)
                return IMAGE_PROCESS_ERROR;
-            rwebp->output_image = rvp8_output(&rwebp->u.d);
-            if (!rwebp->output_image)
+            /* rwebp_set_rows: rows instead of the image, unless the
+             * size is declined */
+            if (     rwebp->rows
+                  && rwebp->rows->size
+                  && !rwebp->rows->size(rwebp->rows->user,
+                     (unsigned)rwebp->u.d.w, (unsigned)rwebp->u.d.h))
+               rwebp->rows = NULL;
+            if (     rwebp->rows
+                  && rwebp->rows_buf_w < (size_t)rwebp->u.d.w)
+            {
+               uint32_t *buf = (uint32_t*)malloc(
+                     (size_t)rwebp->u.d.w * 2 * sizeof(uint32_t));
+               if (!buf)
+               {
+                  rvp8_abort(&rwebp->u.d);
+                  return IMAGE_PROCESS_ERROR;
+               }
+               free(rwebp->rows_buf);
+               rwebp->rows_buf   = buf;
+               rwebp->rows_buf_w = (size_t)rwebp->u.d.w;
+            }
+            if (     !rwebp->rows
+                  && !(rwebp->output_image = rvp8_output(&rwebp->u.d)))
             {
                rvp8_abort(&rwebp->u.d);
                return IMAGE_PROCESS_ERROR;
@@ -2274,6 +2317,8 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             *height = (unsigned)rwebp->u.d.h;
             return IMAGE_PROCESS_NEXT;
          }
+         /* Lossless and alpha images are made whole */
+         rwebp->rows = NULL;
          if (rw_parse(rwebp->buff_data, len, &c)
                && c.vp8l && c.vp8ls > 0)
          {
@@ -2376,15 +2421,22 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          return IMAGE_PROCESS_NEXT;
 
       case RWEBP_PHASE_UPSAMPLE:
-         rwebp->cursor = rvp8_upsample_rows(&rwebp->u.d,
-               rwebp->output_image, rwebp->cursor,
-               RWEBP_UPS_ROWS_PER_CALL);
+         if (rwebp->rows)
+            rwebp->cursor = rvp8_upsample_rows_cb(&rwebp->u.d,
+                  rwebp->rows_buf, rwebp->cursor,
+                  RWEBP_UPS_ROWS_PER_CALL, rwebp_row_out, rwebp);
+         else
+            rwebp->cursor = rvp8_upsample_rows(&rwebp->u.d,
+                  rwebp->output_image, rwebp->cursor,
+                  RWEBP_UPS_ROWS_PER_CALL);
          *width  = (unsigned)rwebp->u.d.w;
          *height = (unsigned)rwebp->u.d.h;
          if (rwebp->cursor >= rwebp->u.d.h)
          {
+            /* NULL when rwebp_set_rows took the rows */
             *buf_data = rwebp->output_image;
             rwebp->output_image = NULL; /* ownership -> caller */
+            rwebp->rows         = NULL;
             rwebp_proc_reset(rwebp);
             return IMAGE_PROCESS_END;
          }
@@ -2439,6 +2491,15 @@ void rwebp_free(rwebp_t *rwebp)
    if (!rwebp)
       return;
    rwebp_proc_reset(rwebp);
+   free(rwebp->rows_buf);
    free(rwebp);
+}
+
+bool rwebp_set_rows(rwebp_t *rwebp, const struct rwebp_rows *rows)
+{
+   if (!rwebp || rwebp->phase != RWEBP_PHASE_IDLE)
+      return false;
+   rwebp->rows = rows;
+   return true;
 }
 rwebp_t *rwebp_alloc(void) { return (rwebp_t*)calloc(1, sizeof(rwebp_t)); }
