@@ -173,14 +173,40 @@ struct image_loader
    enum image_loader_state state;
    void *keep_source;     /* the data_transfer holding buf, or NULL */
    bool  source_kept;     /* the image took it */
-   const struct image_row_sink *sink; /* image_loader_set_row_sink */
+   /* image_loader_set_row_sink: the sink, its cap and, once the
+    * decoder has told it the size and it took the image, its state;
+    * rows_hook is what the decoder reads the hooks through */
+   const struct image_row_sink *sink;
+   void *sink_state;
+   void *rows_hook;
    unsigned sink_cap;
    uint8_t phase;  /* 0: the transfer, 1: the pixels */
    bool pix10;
    bool fp16;
-   bool rows_pending;      /* the transfer waits on a row decode */
    image_texture_request_t req;
 };
+
+static bool image_loader_rows_size(void *user, unsigned w, unsigned h)
+{
+   image_loader_t *l = (image_loader_t*)user;
+   return (l->sink_state = l->sink->begin(w, h, l->sink_cap)) != NULL;
+}
+
+static void image_loader_rows_done(void *user, unsigned y,
+      const uint8_t *px)
+{
+   image_loader_t *l = (image_loader_t*)user;
+   l->sink->put(l->sink_state, y, px);
+}
+
+static void image_loader_rows_end(image_loader_t *l)
+{
+   if (l->sink_state)
+      l->sink->release(l->sink_state);
+   free(l->rows_hook);
+   l->sink_state = NULL;
+   l->rows_hook  = NULL;
+}
 
 bool image_loader_ready(enum image_type_enum type,
       const void *buf, size_t avail)
@@ -237,26 +263,24 @@ image_loader_t *image_loader_new(enum image_type_enum type,
    return l;
 }
 
-bool image_loader_start(image_loader_t *l, const void *buf, size_t len,
-      size_t avail)
+/* The transfer over l->buf, made and started; with the row sink
+ * when @rows (the sink rides the decode, which still runs in its
+ * steps against the frontier). */
+static bool image_loader_open(image_loader_t *l, bool rows)
 {
-   if (!l || l->xfer || !buf || !len)
-      return false;
    if (!(l->xfer = image_transfer_new(l->type)))
       return false;
-   l->buf   = (const uint8_t*)buf;
-   l->len   = len;
-   l->avail = avail < len ? avail : len;
    /* WEBP has no avail wall: it sees the bytes read so far and no
     * more, and its start gate above admits it only once the still's
     * chunk lies within them. The others wall at the frontier. */
    if (l->type == IMAGE_TYPE_WEBP)
       image_transfer_set_buffer_ptr(l->xfer, l->type,
-            (uint8_t*)buf, l->avail);
+            (uint8_t*)l->buf, l->avail);
    else
    {
-      image_transfer_set_buffer_ptr(l->xfer, l->type, (uint8_t*)buf, len);
-      if (l->avail < len)
+      image_transfer_set_buffer_ptr(l->xfer, l->type,
+            (uint8_t*)l->buf, l->len);
+      if (l->avail < l->len)
          image_transfer_set_avail(l->xfer, l->type, l->avail);
    }
    if (l->req.want_10bit)
@@ -266,22 +290,32 @@ bool image_loader_start(image_loader_t *l, const void *buf, size_t len,
    /* The channel order now: the JPEG decoder emits final pixels
     * during the transfer, before the process call could name it. */
    image_transfer_set_rgba(l->xfer, l->type, l->req.rgba);
-   /* A whole file that is to be capped anyway is first offered to
-    * the row decode (image_loader_rows); a started transfer would
-    * refuse it, so the start waits for the first step. */
-   if (     l->sink
-         && l->avail == len
-         && !l->req.want_10bit
-         && !l->req.want_fp16
-         && (l->type == IMAGE_TYPE_JPEG || l->type == IMAGE_TYPE_TGA))
-   {
-      l->rows_pending = true;
-      return true;
-   }
+   /* An image headed for a cap goes there a row at a time where the
+    * decoder can, never made at full size (8-bit only: the sink sums
+    * 8-bit lanes) */
+   if (rows && l->sink && !l->req.want_10bit && !l->req.want_fp16)
+      l->rows_hook = image_transfer_set_rows(l->xfer, l->type,
+            image_loader_rows_size, image_loader_rows_done, l);
    if (!image_transfer_start(l->xfer, l->type))
    {
       image_transfer_free(l->xfer, l->type);
-      l->xfer  = NULL;
+      l->xfer = NULL;
+      image_loader_rows_end(l);
+      return false;
+   }
+   return true;
+}
+
+bool image_loader_start(image_loader_t *l, const void *buf, size_t len,
+      size_t avail)
+{
+   if (!l || l->xfer || !buf || !len)
+      return false;
+   l->buf   = (const uint8_t*)buf;
+   l->len   = len;
+   l->avail = avail < len ? avail : len;
+   if (!image_loader_open(l, true))
+   {
       l->state = IMAGE_LOADER_ERROR;
       return false;
    }
@@ -306,52 +340,27 @@ void image_loader_set_row_sink(image_loader_t *l, unsigned cap,
    }
 }
 
-typedef struct
+/* The decode finished with its rows in the sink: the image is the
+ * sink's.  Should the sink not make it (its last stage refused), the
+ * whole decode runs again without it, as when there was no sink, so
+ * the caller gets what it always did. */
+static enum image_loader_state image_loader_rows_finish(image_loader_t *l)
 {
-   const struct image_row_sink *sink;
-   void *state;
-   unsigned cap;
-} image_loader_rows_t;
-
-static bool image_loader_rows_size(void *user, unsigned w, unsigned h)
-{
-   image_loader_rows_t *r = (image_loader_rows_t*)user;
-   return (r->state = r->sink->begin(w, h, r->cap)) != NULL;
-}
-
-static void image_loader_rows_done(void *user, unsigned y,
-      const uint8_t *px)
-{
-   image_loader_rows_t *r = (image_loader_rows_t*)user;
-   r->sink->put(r->state, y, px);
-}
-
-/* The image straight to its capped size: each decoded row folded
- * into the box stage of image_texture_scale's downscale as it comes,
- * so the full-size surface is never made.  False, having changed
- * nothing, when the image is not one whose downscale starts with a
- * box, or the decode failed; the ordinary decode then runs. */
-static bool image_loader_rows(image_loader_t *l)
-{
-   image_loader_rows_t r;
-   unsigned w, h;
-   bool ok;
-
-   r.sink  = l->sink;
-   r.state = NULL;
-   r.cap   = l->sink_cap;
-   ok    = image_transfer_decode_rows(l->xfer, l->type, l->buf, l->len,
-         l->req.rgba, image_loader_rows_size, image_loader_rows_done,
-         &r, &w, &h)
-      && r.sink->finish(r.state, &l->pixels, &l->width, &l->height);
-   if (r.state)
-      r.sink->release(r.state);
-   if (!ok)
-      return false;
-   l->phase = 1;
-   l->pix10 = false;
-   l->fp16  = false;
-   return true;
+   bool ok = l->sink->finish(l->sink_state, &l->pixels, &l->width,
+         &l->height);
+   image_loader_rows_end(l);
+   if (ok)
+   {
+      l->pix10 = false;
+      l->fp16  = false;
+      return IMAGE_LOADER_DONE;
+   }
+   image_transfer_free(l->xfer, l->type);
+   l->xfer  = NULL;
+   l->phase = 0;
+   if (!image_loader_open(l, false))
+      return IMAGE_LOADER_ERROR;
+   return IMAGE_LOADER_RUNNING;
 }
 
 void image_loader_set_abort(image_loader_t *l,
@@ -451,28 +460,6 @@ enum image_loader_state image_loader_step(image_loader_t *l,
       return l->state;
    l->state = IMAGE_LOADER_RUNNING;
 
-   /* The row decode is one call, so only a caller that takes the
-    * whole decode in one step is given it; otherwise, or when it
-    * declines, the transfer starts as it would have, on the buffer the
-    * row decode let go of. */
-   if (l->rows_pending)
-   {
-      l->rows_pending = false;
-      if (     !now
-            && !(l->should_abort && l->should_abort(l->abort_ud))
-            && image_loader_rows(l))
-         return (l->state = IMAGE_LOADER_DONE);
-      image_transfer_set_buffer_ptr(l->xfer, l->type,
-            (uint8_t*)l->buf, l->len);
-      image_transfer_set_rgba(l->xfer, l->type, l->req.rgba);
-      if (!image_transfer_start(l->xfer, l->type))
-         return (l->state = IMAGE_LOADER_ERROR);
-   }
-
-   /* Each loop runs its first iteration whatever the budget, so a
-    * caller whose window is spent still progresses; a timed step ends
-    * at a phase change rather than beginning the next phase's first
-    * pass on top of the time it already took. */
    if (l->phase == 0)
    {
       do
@@ -511,6 +498,14 @@ enum image_loader_state image_loader_step(image_loader_t *l,
             /* A video still at the frontier: nothing was consumed */
             return (l->state = IMAGE_LOADER_WAIT);
          case IMAGE_PROCESS_END:
+            if (l->sink_state)
+            {
+               if ((l->state = image_loader_rows_finish(l))
+                     != IMAGE_LOADER_RUNNING)
+                  return l->state;
+               /* Decoding again, whole: back to the transfer */
+               return image_loader_step(l, now, deadline);
+            }
             l->pix10 = image_transfer_is_10bit(l->xfer, l->type);
             l->fp16  = image_transfer_is_fp16(l->xfer, l->type);
             return (l->state = IMAGE_LOADER_DONE);
@@ -568,6 +563,8 @@ void image_loader_free(image_loader_t *l)
       return;
    if (l->xfer)
       image_transfer_free(l->xfer, l->type);
+   /* After the transfer: the decoder reads the hooks until it goes */
+   image_loader_rows_end(l);
    if (l->compressed)
       texture_compressed_free(l->compressed);
    free(l->pixels);

@@ -315,11 +315,11 @@ struct image_row_sink
    void  (*release)(void *state);
 };
 
-/* Before image_loader_start: when the whole file is there, the step
- * takes the decode in one go (image_loader_step with no clock) and
- * the decoder has a row decode (JPEG, TGA), the rows go to @sink with
- * @cap instead of a full-size surface; when @sink declines, the
- * ordinary decode runs.  0 or NULL: never. */
+/* Before image_loader_start: where the decoder has a row decode (JPEG,
+ * TGA) the rows go to @sink with @cap instead of a full-size surface,
+ * the decode running in its steps and against the frontier as ever;
+ * when @sink declines the image at its size, the ordinary decode runs.
+ * 0 or NULL: never. */
 void image_loader_set_row_sink(image_loader_t *l, unsigned cap,
       const struct image_row_sink *sink);
 
@@ -487,17 +487,19 @@ void *image_transfer_new(enum image_type_enum type);
 
 bool image_transfer_start(void *data, enum image_type_enum type);
 
-/* The whole image at @buf, @len, decoded in one call a row at a time:
- * @size is told the size first and may refuse it, @done is shown each
- * row (BGRA, or RGBA with @rgba, in byte order) once.  For the decoders
- * that have a row decode (JPEG, TGA), on a handle image_transfer_new
- * made and nothing has started; false for the others, for a file they
- * refuse, or when @size said no. */
-bool image_transfer_decode_rows(void *data, enum image_type_enum type,
-      const void *buf, size_t len, bool rgba,
+/* Before image_transfer_start: the decode, sliced and against the
+ * frontier as ever, hands its rows to @done (BGRA, or RGBA as
+ * image_transfer_set_rgba said, in byte order) instead of making an
+ * image, and its IMAGE_PROCESS_END gives no pixels.  @size is told the
+ * size once the header is read; should it decline, the image is made
+ * as without this call.  For the decoders that have a row decode (JPEG,
+ * TGA); NULL for the others or out of memory.  Otherwise the handle the
+ * decoder reads its hooks through, to free() once the transfer is
+ * freed. */
+void *image_transfer_set_rows(void *data, enum image_type_enum type,
       bool (*size)(void *user, unsigned width, unsigned height),
       void (*done)(void *user, unsigned y, const uint8_t *px),
-      void *user, unsigned *width, unsigned *height);
+      void *user);
 
 void image_transfer_set_buffer_ptr(
       void *data,

@@ -288,34 +288,31 @@ void *image_transfer_new(enum image_type_enum type)
    return NULL;
 }
 
-bool image_transfer_decode_rows(void *data, enum image_type_enum type,
-      const void *buf, size_t len, bool rgba,
+void *image_transfer_set_rows(void *data, enum image_type_enum type,
       bool (*size)(void *user, unsigned width, unsigned height),
       void (*done)(void *user, unsigned y, const uint8_t *px),
-      void *user, unsigned *width, unsigned *height)
+      void *user)
 {
-   (void)rgba;
    (void)size;
    (void)done;
    (void)user;
-   if (width)
-      *width  = 0;
-   if (height)
-      *height = 0;
-   if (!data || !buf || !len)
-      return false;
+   if (!data)
+      return NULL;
    switch (type)
    {
       case IMAGE_TYPE_JPEG:
 #ifdef HAVE_RJPEG
          {
-            struct rjpeg_rows rows;
-            rows.size = size;
-            rows.row  = NULL;
-            rows.done = done;
-            rows.user = user;
-            return rjpeg_decode_rows((rjpeg_t*)data, (const uint8_t*)buf,
-                  len, rgba, &rows, width, height);
+            struct rjpeg_rows *rows = (struct rjpeg_rows*)
+               malloc(sizeof(*rows));
+            if (!rows)
+               return NULL;
+            rows->size = size;
+            rows->row  = NULL;
+            rows->done = done;
+            rows->user = user;
+            rjpeg_set_rows((rjpeg_t*)data, rows);
+            return rows;
          }
 #else
          break;
@@ -323,13 +320,16 @@ bool image_transfer_decode_rows(void *data, enum image_type_enum type,
       case IMAGE_TYPE_TGA:
 #ifdef HAVE_RTGA
          {
-            struct rtga_rows rows;
-            rows.size = size;
-            rows.row  = NULL;
-            rows.done = done;
-            rows.user = user;
-            return rtga_decode_rows((rtga_t*)data, (const uint8_t*)buf,
-                  len, rgba, &rows, width, height);
+            struct rtga_rows *rows = (struct rtga_rows*)
+               malloc(sizeof(*rows));
+            if (!rows)
+               return NULL;
+            rows->size = size;
+            rows->row  = NULL;
+            rows->done = done;
+            rows->user = user;
+            rtga_set_rows((rtga_t*)data, rows);
+            return rows;
          }
 #else
          break;
@@ -337,7 +337,7 @@ bool image_transfer_decode_rows(void *data, enum image_type_enum type,
       default:
          break;
    }
-   return false;
+   return NULL;
 }
 
 bool image_transfer_start(void *data, enum image_type_enum type)

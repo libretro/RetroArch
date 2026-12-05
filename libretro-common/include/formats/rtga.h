@@ -103,6 +103,19 @@ bool rtga_decode_rows(rtga_t *rtga, const uint8_t *data, size_t len,
       bool rgba, const struct rtga_rows *rows,
       unsigned *width, unsigned *height);
 
+/**
+ * rtga_set_rows:
+ * @rows : where the rows go, or NULL
+ *
+ * Before the first rtga_process_image() of an image: the decode, in
+ * its slices and against rtga_set_avail()'s frontier as ever, hands
+ * its rows to @rows as rtga_decode_rows() does, and the
+ * IMAGE_PROCESS_END that finishes it gives no image (*buf NULL).
+ * Should @rows->size decline the image, the image is made as without
+ * this call.  For that one image; @rows stays the caller's until then.
+ */
+void rtga_set_rows(rtga_t *rtga, const struct rtga_rows *rows);
+
 void rtga_free(rtga_t *rtga);
 
 rtga_t *rtga_alloc(void);

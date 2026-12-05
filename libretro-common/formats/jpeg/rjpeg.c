@@ -188,6 +188,12 @@ struct rjpeg
    uint8_t                *row_buf;
    size_t                  row_buf_size;
    struct rjpeg_jpeg_s    *kept_j;
+   /* rows was set by rjpeg_set_rows (a declined size makes the image
+    * instead of failing); its size() has been asked, and the answer
+    * the rows got, kept for every later ask */
+   bool                    rows_soft;
+   bool                    rows_sized;
+   bool                    rows_ok;
 };
 
 /* Entropy bit-buffer width.
@@ -4871,6 +4877,42 @@ static int rjpeg_plane_ring_undo(rjpeg_jpeg *z)
    return 1;
 }
 
+/* The rows are about to begin: their size() is asked once, and the
+ * row the caller may leave to rjpeg is made.  A size declined under
+ * rjpeg_set_rows drops the rows, and the image is made instead. */
+static bool rjpeg_rows_begin(rjpeg_t *rjpeg, const rjpeg_jpeg *j)
+{
+   const struct rjpeg_rows *rows = rjpeg->rows;
+   size_t need;
+
+   if (!rows)
+      return true;
+   if (rjpeg->rows_sized)
+      return rjpeg->rows_ok;
+   rjpeg->rows_sized = true;
+   rjpeg->rows_ok    = false;
+   if (rows->size && !rows->size(rows->user, j->img_x, j->img_y))
+   {
+      if (!rjpeg->rows_soft)
+         return false;
+      rjpeg->rows      = NULL;
+      rjpeg->rows_soft = false;
+      return true;
+   }
+   need = (size_t)4 * j->img_x;
+   if (rjpeg->row_buf_size < need)
+   {
+      uint8_t *buf = (uint8_t*)malloc(need);
+      if (!buf)
+         return false;
+      free(rjpeg->row_buf);
+      rjpeg->row_buf      = buf;
+      rjpeg->row_buf_size = need;
+   }
+   rjpeg->rows_ok = true;
+   return true;
+}
+
 /* Initialize the fused iterate+resample state after the header is parsed.
  * Sets up resample contexts and allocates the output buffer. */
 static int rjpeg_iterate_init_resample(rjpeg_t *rjpeg)
@@ -4879,8 +4921,10 @@ static int rjpeg_iterate_init_resample(rjpeg_t *rjpeg)
 
    if (!rjpeg_resample_setup(j, rjpeg->iter_res))
       return 0;
+   if (!rjpeg_rows_begin(rjpeg, j))
+      return 0;
 
-   /* rjpeg_decode_rows: the rows go to the caller, there is no image */
+   /* Rows to the caller: there is no image */
    if (!rjpeg->rows)
    {
       /* (size_t) casts: img_x and img_y are uint32_t.  Even with the
@@ -5507,6 +5551,22 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
          j             = rjpeg->iter_j;
          rjpeg->iter_j = NULL;
 
+         /* rjpeg_set_rows, and the fusion emitted every row: done,
+          * with no image to hand over. */
+         if (     rjpeg->iter_resample_ready && rjpeg->rows
+               && rjpeg->iter_out_row >= j->img_y)
+         {
+            *buf_data = NULL;
+            *width    = j->img_x;
+            *height   = j->img_y;
+            rjpeg->rows       = NULL;
+            rjpeg->rows_soft  = false;
+            rjpeg_cleanup_jpeg(j);
+            free(j);
+            free(proc);
+            return IMAGE_PROCESS_END;
+         }
+
          /* If the fused iterate+resample already produced the BGRA
           * output, skip the entire resample phase. */
          if (rjpeg->iter_resample_ready && rjpeg->iter_output
@@ -5620,13 +5680,23 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
          return IMAGE_PROCESS_ERROR;
       }
 
-      /* Allocate output buffer (always 4 bytes per pixel) */
-      proc->output = (uint8_t *) malloc(
-            (size_t)4 * (size_t)j->img_x * (size_t)j->img_y);
-      if (!proc->output)
+      if (!rjpeg_rows_begin(rjpeg, j))
       {
          rjpeg_process_free(proc);
          return IMAGE_PROCESS_ERROR;
+      }
+
+      /* Allocate output buffer (always 4 bytes per pixel), unless the
+       * rows go to rjpeg_set_rows's caller */
+      if (!rjpeg->rows)
+      {
+         proc->output = (uint8_t *) malloc(
+               (size_t)4 * (size_t)j->img_x * (size_t)j->img_y);
+         if (!proc->output)
+         {
+            rjpeg_process_free(proc);
+            return IMAGE_PROCESS_ERROR;
+         }
       }
 
       proc->cur_row     = 0;
@@ -5660,7 +5730,7 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
        * for 1080p images. */
       rjpeg_output_rows(z, proc->res_comp, proc->output,
             &proc->cur_row, proc->cur_row + RJPEG_ROWS_PER_CALL,
-            rjpeg->supports_rgba, NULL, NULL);
+            rjpeg->supports_rgba, rjpeg->rows, rjpeg->row_buf);
 
       if (proc->cur_row < z->img_y)
          return IMAGE_PROCESS_NEXT;
@@ -5670,9 +5740,12 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
        * Free decode buffers and hand off the pixel buffer. */
       rjpeg_cleanup_jpeg(z);
 
-      /* Transfer ownership of the pixel buffer to the caller */
+      /* Transfer ownership of the pixel buffer to the caller (NULL
+       * when the rows went to rjpeg_set_rows's caller) */
       *buf_data     = proc->output;
       proc->output  = NULL; /* prevent rjpeg_process_free from freeing it */
+      rjpeg->rows      = NULL;
+      rjpeg->rows_soft = false;
 
       /* Clean up the process state */
       rjpeg_process_free(rjpeg->process);
@@ -5691,6 +5764,15 @@ int rjpeg_process_image(rjpeg_t *rjpeg, void **buf_data,
  * caller wanting RGBA pays a full cold repair pass over the output.
  * The task pipeline knows the video driver's preference at setup, so
  * it can hand it over here. */
+void rjpeg_set_rows(rjpeg_t *rjpeg, const struct rjpeg_rows *rows)
+{
+   if (!rjpeg || rjpeg->process || rjpeg->iter_j)
+      return;
+   rjpeg->rows       = rows;
+   rjpeg->rows_soft  = rows != NULL;
+   rjpeg->rows_sized = false;
+}
+
 void rjpeg_set_out_rgba(rjpeg_t *rjpeg, bool rgba)
 {
    if (rjpeg)
@@ -5861,8 +5943,6 @@ static void rjpeg_keep_arena(rjpeg_jpeg *j)
 static bool rjpeg_rows_run(rjpeg_t *rjpeg, rjpeg_jpeg *j,
       const struct rjpeg_rows *rows, unsigned *width, unsigned *height)
 {
-   size_t need;
-
    /* The header, and with it the size */
    rjpeg_iterate_image(rjpeg);
    if (rjpeg->iter_state == RJPEG_ITER_ERROR
@@ -5871,19 +5951,8 @@ static bool rjpeg_rows_run(rjpeg_t *rjpeg, rjpeg_jpeg *j,
 
    *width  = j->img_x;
    *height = j->img_y;
-   if (rows->size && !rows->size(rows->user, j->img_x, j->img_y))
+   if (!rjpeg_rows_begin(rjpeg, j))
       return false;
-
-   need = (size_t)4 * j->img_x;
-   if (rjpeg->row_buf_size < need)
-   {
-      uint8_t *buf = (uint8_t*)malloc(need);
-      if (!buf)
-         return false;
-      free(rjpeg->row_buf);
-      rjpeg->row_buf      = buf;
-      rjpeg->row_buf_size = need;
-   }
 
    while (rjpeg_iterate_image(rjpeg))
       ;
@@ -5940,6 +6009,8 @@ bool rjpeg_decode_rows(rjpeg_t *rjpeg, const uint8_t *data, size_t len,
    rjpeg->row_bytes_est  = 0;
    rjpeg->supports_rgba  = rgba;
    rjpeg->rows           = rows;
+   rjpeg->rows_soft      = false;
+   rjpeg->rows_sized     = false;
    rjpeg_iter_init(rjpeg, j);
    rjpeg->iter_finish_comp = 0;
    rjpeg->iter_finish_row  = 0;

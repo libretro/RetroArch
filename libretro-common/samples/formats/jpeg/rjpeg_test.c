@@ -797,6 +797,133 @@ static void test_rows_match_image(void)
    rjpeg_free(r);
 }
 
+/* rjpeg_set_rows: the stepped decode, over a whole file and over a
+ * prefix that grows, gives every row in order and no image; refused by
+ * size(), it makes the image as it would have, and gives no row */
+static int set_rows_decode(const unsigned char *jpg, size_t len, bool rgba,
+      size_t chunk, const struct rjpeg_rows *rows, uint8_t **image,
+      unsigned *w, unsigned *h)
+{
+   rjpeg_t *r     = rjpeg_alloc();
+   size_t   avail = chunk && chunk < len ? chunk : len;
+   int      ret   = IMAGE_PROCESS_ERROR;
+   void    *data  = NULL;
+
+   *image = NULL;
+   if (!r || !rjpeg_set_buf_ptr(r, (void*)jpg, len))
+   {
+      rjpeg_free(r);
+      return ret;
+   }
+   rjpeg_set_out_rgba(r, rgba);
+   if (chunk)
+   {
+      rjpeg_set_avail(r, avail);
+      while (!rjpeg_header_ready(jpg, avail) && avail < len)
+      {
+         avail = avail + chunk < len ? avail + chunk : len;
+         rjpeg_set_avail(r, avail);
+      }
+   }
+   rjpeg_set_rows(r, rows);
+   if (rjpeg_start(r))
+   {
+      for (;;)
+      {
+         while (rjpeg_iterate_image(r)) { }
+         if (!rjpeg_need_more(r) || avail >= len)
+            break;
+         avail = avail + chunk < len ? avail + chunk : len;
+         rjpeg_set_avail(r, avail);
+      }
+      do
+      {
+         ret = rjpeg_process_image(r, &data, len, w, h, rgba);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   *image = (uint8_t*)data;
+   rjpeg_free(r);
+   return ret;
+}
+
+static void test_set_rows(void)
+{
+   static const struct
+   {
+      const unsigned char *jpg;
+      size_t               len;
+      const char          *name;
+   } files[] = {
+      { rows_420,  sizeof(rows_420),  "4:2:0" },
+      { rows_422,  sizeof(rows_422),  "4:2:2" },
+      { rows_444,  sizeof(rows_444),  "4:4:4" },
+      { rows_gray, sizeof(rows_gray), "grayscale" },
+      { rows_prog, sizeof(rows_prog), "progressive" },
+      { rows_cmyk, sizeof(rows_cmyk), "CMYK" },
+      { rjpeg_valid, sizeof(rjpeg_valid), "reference" },
+      { rjpeg_tiny_progressive, sizeof(rjpeg_tiny_progressive), "tiny progressive" }
+   };
+   static const size_t chunks[] = { 0, 23 };
+   unsigned f, k;
+   int rgba, refuse;
+
+   printf("set_rows\n");
+
+   for (f = 0; f < sizeof(files) / sizeof(files[0]); f++)
+      for (rgba = 0; rgba < 2; rgba++)
+         for (k = 0; k < 2; k++)
+            for (refuse = 0; refuse < 2; refuse++)
+            {
+               unsigned w = 0, h = 0, rw = 0, rh = 0, y;
+               uint8_t *want = image_of(files[f].jpg, files[f].len,
+                     rgba != 0, &w, &h);
+               uint8_t *got  = NULL;
+               struct rows_ctx   c;
+               struct rjpeg_rows rows;
+               char msg[160];
+               int  ret;
+
+               if (!want)
+                  continue;
+               memset(&c, 0, sizeof(c));
+               c.w      = w;
+               c.h      = h;
+               c.mode   = 2;
+               c.refuse = refuse;
+               c.img    = (uint8_t*)calloc((size_t)4 * w, h);
+               c.dst    = (uint8_t**)calloc(h, sizeof(*c.dst));
+               for (y = 0; y < h; y++)
+                  c.dst[y] = (uint8_t*)malloc((size_t)4 * w);
+               rows.size = rows_size;
+               rows.row  = rows_row;
+               rows.done = rows_done;
+               rows.user = &c;
+
+               ret = set_rows_decode(files[f].jpg, files[f].len, rgba != 0,
+                     chunks[k], &rows, &got, &rw, &rh);
+               sprintf(msg, "%s, %s, %s, set_rows%s", files[f].name,
+                     rgba ? "RGBA" : "BGRA",
+                     chunks[k] ? "prefix" : "whole",
+                     refuse ? " refused: the image, no row"
+                            : ": every row, no image");
+               if (refuse)
+                  check(ret == IMAGE_PROCESS_END && got && c.next == 0
+                        && rw == w && rh == h
+                        && !memcmp(got, want, (size_t)4 * w * h), msg);
+               else
+                  check(ret == IMAGE_PROCESS_END && !got && !c.bad
+                        && c.next == h
+                        && !memcmp(c.img, want, (size_t)4 * w * h), msg);
+
+               free(got);
+               for (y = 0; y < h; y++)
+                  free(c.dst[y]);
+               free(c.dst);
+               free(c.img);
+               free(want);
+            }
+}
+
 int main(void)
 {
    test_sync_matches_iterative();
@@ -809,6 +936,7 @@ int main(void)
    test_undefined_tables();
    test_unscanned_coefficients();
    test_rows_match_image();
+   test_set_rows();
 
    if (failures)
       printf("\n%d check(s) failed\n", failures);

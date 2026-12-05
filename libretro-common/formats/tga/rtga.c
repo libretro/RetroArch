@@ -92,6 +92,8 @@ struct rtga
    unsigned  own_row_width;
    bool     avail_set;
    bool     need_more;           /* last slice stopped at the wall */
+   bool     rows_soft;           /* rtga_set_rows: a declined size decodes
+                                  * to the surface instead of failing */
 };
 
 /* Row y of the image: the surface's, or with rtga_decode_rows the
@@ -418,12 +420,18 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
 #endif
    tga->width          = tga_width;
    tga->height         = tga_height;
+   if (     tga->rows
+         && tga->rows->size
+         && !tga->rows->size(tga->rows->user,
+            (unsigned)tga_width, (unsigned)tga_height))
+   {
+      if (!tga->rows_soft)
+         return false;
+      /* rtga_set_rows: the rows were declined, the image is made */
+      tga->rows = NULL;
+   }
    if (tga->rows)
    {
-      if (     tga->rows->size
-            && !tga->rows->size(tga->rows->user,
-               (unsigned)tga_width, (unsigned)tga_height))
-         return false;
       if ((unsigned)tga_width > tga->own_row_width)
       {
          uint32_t *row = (uint32_t*)realloc(tga->own_row,
@@ -833,6 +841,9 @@ static void rtga_proc_reset(rtga_t *rtga)
    free(rtga->output_image);
    rtga->output_image = NULL;
    rtga->phase        = RTGA_PHASE_IDLE;
+   rtga->rows         = NULL;
+   rtga->rows_soft    = false;
+   rtga->dst          = NULL;
 }
 
 /* Smallest prefix that rtga_begin can parse: the 18-byte header plus
@@ -1015,10 +1026,22 @@ int rtga_process_image(rtga_t *rtga, void **buf_data,
          return IMAGE_PROCESS_NEXT;
    }
 
+   /* NULL when rtga_set_rows took the rows: they went to the caller */
    *buf_data          = rtga->output_image;
    rtga->output_image = NULL;   /* ownership -> caller */
    rtga->phase        = RTGA_PHASE_IDLE;
+   rtga->rows         = NULL;
+   rtga->rows_soft    = false;
+   rtga->dst          = NULL;
    return IMAGE_PROCESS_END;
+}
+
+void rtga_set_rows(rtga_t *rtga, const struct rtga_rows *rows)
+{
+   if (!rtga || rtga->phase != RTGA_PHASE_IDLE)
+      return;
+   rtga->rows      = rows;
+   rtga->rows_soft = rows != NULL;
 }
 
 bool rtga_decode_rows(rtga_t *rtga, const uint8_t *data, size_t len,
@@ -1043,6 +1066,7 @@ bool rtga_decode_rows(rtga_t *rtga, const uint8_t *data, size_t len,
    rtga->avail_req             = 0;
    rtga->need_more             = false;
    rtga->rows                  = rows;
+   rtga->rows_soft             = false;
    rtga->width                 = 0;
    rtga->height                = 0;
 

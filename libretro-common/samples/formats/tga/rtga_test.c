@@ -715,6 +715,134 @@ static void test_rows_lent_from_file(void)
    rtga_free(dec);
 }
 
+/* rtga_set_rows: the sliced decode, over a whole file and over a
+ * frontier that grows, gives every row and no image; refused by
+ * size(), it makes the image as it would have, and gives no row */
+static int set_rows_decode(uint8_t *file, size_t len, bool rgba,
+      size_t chunk, const struct rtga_rows *rows, uint32_t **image,
+      unsigned *w, unsigned *h)
+{
+   rtga_t *dec   = rtga_alloc();
+   size_t  avail = chunk && chunk < len ? chunk : len;
+   int     rc, guard = 0;
+
+   *image = NULL;
+   rtga_set_buf_ptr(dec, file);
+   if (chunk)
+      rtga_set_avail(dec, avail);
+   rtga_set_rows(dec, rows);
+   for (;;)
+   {
+      rc = rtga_process_image(dec, (void**)image, len, w, h, rgba);
+      if (rc == IMAGE_PROCESS_WAIT && avail < len)
+      {
+         avail = avail + chunk < len ? avail + chunk : len;
+         rtga_set_avail(dec, avail);
+      }
+      else if (rc != IMAGE_PROCESS_NEXT)
+         break;
+      if (++guard > 10000000)
+         break;
+   }
+   rtga_free(dec);
+   return rc;
+}
+
+static void test_set_rows(void)
+{
+   static const int types[] = { 1, 2, 3, 9, 10, 11 };
+   static const int sizes[][2] = { {1, 1}, {7, 3}, {64, 5}, {300, 17} };
+   uint8_t *file = (uint8_t*)malloc(1 << 20);
+   int t, b, z, o, rgba, k, refuse, cases = 0, bad = 0;
+
+   for (t = 0; t < 6; t++)
+      for (b = 8; b <= 32; b += 8)
+         for (z = 0; z < 4; z++)
+            for (o = 0; o < 2; o++)
+               for (rgba = 0; rgba < 2; rgba++)
+                  for (k = 0; k < 2; k++)
+                     for (refuse = 0; refuse < 2; refuse++)
+                     {
+                        int    indexed = ((types[t] & 7) == 1);
+                        int    pal_bits;
+                        size_t len;
+                        uint32_t *want = NULL, *got = NULL;
+                        unsigned  w = 0, h = 0, rw = 0, rh = 0, y;
+                        struct rtga_rows rows;
+                        struct rows_dst  d;
+                        int rc;
+
+                        if (types[t] == 3 || types[t] == 11)
+                        {
+                           if (b > 16)
+                              continue;
+                        }
+                        else if (!indexed && b < 16)
+                           continue;
+                        pal_bits  = (b == 8) ? 15 : (b == 16 ? 16 : b);
+                        rng_state = (uint32_t)(t * 1000 + b * 100 + z * 10 + o);
+                        len = make_tga(file, types[t], b, sizes[z][0],
+                              sizes[z][1], o, pal_bits);
+
+                        if (set_rows_decode(file, len, rgba != 0, 0, NULL,
+                                 &want, &w, &h) != IMAGE_PROCESS_END)
+                        {
+                           free(want);
+                           continue;
+                        }
+
+                        memset(&d, 0, sizeof(d));
+                        d.refuse  = refuse;
+                        rows.size = rows_size;
+                        rows.row  = rows_row;
+                        rows.done = rows_done;
+                        rows.user = &d;
+                        rc = set_rows_decode(file, len, rgba != 0,
+                              k ? 37 : 0, &rows, &got, &rw, &rh);
+                        cases++;
+                        if (refuse)
+                        {
+                           if (     rc != IMAGE_PROCESS_END || !got
+                                 || d.told || rw != w || rh != h
+                                 || memcmp(got, want, (size_t)w * h * 4))
+                              bad++;
+                        }
+                        else
+                        {
+                           if (     rc != IMAGE_PROCESS_END || got
+                                 || d.asked != (int)h || d.told != (int)h
+                                 || d.bad_order)
+                              bad++;
+                           else
+                              for (y = 0; y < h; y++)
+                              {
+                                 const uint8_t *p = ((y & 1) ? d.copy : d.pic)
+                                    + (size_t)y * w * 4;
+                                 if (memcmp(p, (const uint8_t*)(want
+                                             + (size_t)y * w), (size_t)w * 4))
+                                 {
+                                    bad++;
+                                    break;
+                                 }
+                              }
+                        }
+                        free(d.pic);
+                        free(d.copy);
+                        free(got);
+                        free(want);
+                     }
+
+   if (bad)
+   {
+      printf("[ERROR] rtga_set_rows: %d of %d decodes wrong\n", bad, cases);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] rtga_set_rows: rows sliced and over a growing "
+            "frontier, or the image when refused (%d decodes)\n", cases);
+   free(file);
+}
+
 int main(void)
 {
    test_malicious_palette_bits();
@@ -726,6 +854,7 @@ int main(void)
    test_16bit_colour();
    test_header_layouts();
    test_rows_lent_from_file();
+   test_set_rows();
 
    if (failures)
    {

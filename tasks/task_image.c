@@ -183,6 +183,11 @@ static int task_image_thumbnail_setup(nbio_handle_t *nbio, bool partial)
 
    if (!(image->loader = image_loader_new(image->type, &req)))
       return -1;
+   /* Headed for image_texture_scale's cap: where the decoder can, the
+    * rows go straight to that size and the full-size image is never
+    * made (the scale then leaves the result as it is) */
+   image_loader_set_row_sink(image->loader, image->downscale_cap,
+         &image_texture_downscale_sink);
 
    ptr   = (void*)nbio_xfer_ptr(nbio, &len);
    avail = len;

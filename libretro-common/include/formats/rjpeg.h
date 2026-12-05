@@ -103,6 +103,20 @@ bool rjpeg_decode_rows(rjpeg_t *rjpeg, const uint8_t *data, size_t len,
       bool rgba, const struct rjpeg_rows *rows,
       unsigned *width, unsigned *height);
 
+/**
+ * rjpeg_set_rows:
+ * @rows : where the rows go, or NULL
+ *
+ * Before rjpeg_start(): the decode, in its steps and against
+ * rjpeg_set_avail()'s frontier as ever, hands its rows to @rows as
+ * rjpeg_decode_rows() does, in the order rjpeg_set_out_rgba() named,
+ * and the IMAGE_PROCESS_END that finishes it gives no image (*buf
+ * NULL).  Should @rows->size decline the image, the image is made as
+ * without this call.  For that one image; @rows stays the caller's
+ * until then.
+ */
+void rjpeg_set_rows(rjpeg_t *rjpeg, const struct rjpeg_rows *rows);
+
 void rjpeg_free(rjpeg_t *rjpeg);
 
 rjpeg_t *rjpeg_alloc(void);
