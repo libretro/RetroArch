@@ -8040,7 +8040,9 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 #define VV_OWN_RETIRE(p, c, s, g)       vulkan_views_own_retire(p, c, s, g)
 #define VV_OWN_FREE(drv, c)             vulkan_filter_chain_free_retired(c)
 #define VV_IMAGE_CREATE(p, s, xr)       vulkan_views_image_create(p, s, xr)
+#ifdef HAVE_VIDEO_WINDOWS
 #define VV_WINDOWS
+#endif
 #ifdef HAVE_OPENXR
 #define VV_XR
 #endif
@@ -8068,12 +8070,13 @@ static unsigned vulkan_views_images_placed(
  * as views_placed (video_views_draw.h) has it */
 static unsigned vulkan_views_placed(const video_frame_info_t *video_info)
 {
+#ifdef HAVE_VIDEO_WINDOWS
    return vulkan_vv_views_placed(&video_info->views,
          &video_info->views_layout,
-#ifdef HAVE_VIDEO_WINDOWS
-         video_info->windows ? video_info->windows->window_screens :
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return vulkan_vv_own_placed(&video_info->views_layout, false);
 #endif
-         NULL);
 }
 
 /* The views the screen windows' last picks wanted own chains for, as
