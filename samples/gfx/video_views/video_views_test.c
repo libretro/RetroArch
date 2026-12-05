@@ -8124,6 +8124,20 @@ static void test_views_windows(void)
    screens[1] = 0x2;
    wanted[1]  = 0x2;
    CHECK(fake_vv_windows_wanted(&map, screens, wanted) == 0x6);
+   /* Image screens 2 and 3; window 1 holds screen 1, window 2 screen 2 */
+   memset(wanted, 0, sizeof(wanted));
+   map.image                    = 0xc;
+   layout.placements[0].flags  |= VIDEO_VIEWS_PLACEMENT_IMAGE;
+   layout.placements[0].view    = 3;
+   CHECK(fake_vv_images_placed(&map, &layout, NULL) == 0x8);
+   CHECK(fake_vv_images_placed(&map, &layout, screens) == 0xc);
+   wanted[0] = 0x8;
+   wanted[1] = 0x6;
+   wanted[2] = 0x4;
+   CHECK(fake_vv_windows_images_wanted(&map, NULL, wanted) == 0);
+   CHECK(fake_vv_windows_images_wanted(&map, screens, wanted) == 0x4);
+   map.unshaded                 = 0x4;
+   CHECK(fake_vv_windows_images_wanted(&map, screens, wanted) == 0);
    if (failures != before)
       printf("  (views placed and windows' wants)\n");
 }

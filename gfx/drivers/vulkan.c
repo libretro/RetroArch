@@ -8053,17 +8053,13 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 static unsigned vulkan_views_images_placed(
       const video_frame_info_t *video_info)
 {
-   unsigned placed = vulkan_vv_own_placed(&video_info->views_layout, true);
 #ifdef HAVE_VIDEO_WINDOWS
-   if (video_info->windows)
-   {
-      unsigned w;
-      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-         placed |= video_info->windows->window_screens[w]
-            & video_info->views.image;
-   }
+   return vulkan_vv_images_placed(&video_info->views,
+         &video_info->views_layout,
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return vulkan_vv_own_placed(&video_info->views_layout, true);
 #endif
-   return placed;
 }
 
 /* The views of @video_info's map whose screens have a place this frame,
@@ -8103,17 +8099,18 @@ static unsigned vulkan_views_windows_wanted(const vk_t *vk,
 static unsigned vulkan_views_windows_images_wanted(const vk_t *vk,
       const video_frame_info_t *video_info)
 {
-   unsigned wanted = 0;
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
    if (!video_info->windows)
       return 0;
-   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      wanted |= vk->windows.win[w].picks.images_wanted
-         & video_info->windows->window_screens[w];
-   wanted &= video_info->views.image & ~video_info->views.unshaded;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = vk->windows.win[w].picks.images_wanted;
+   return vulkan_vv_windows_images_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
 #endif
-   return wanted;
 }
 
 #ifdef HAVE_OPENXR
