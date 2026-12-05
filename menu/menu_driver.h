@@ -27,6 +27,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <formats/image.h>
+#include "../gfx/gfx_surface.h"
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
 
@@ -812,6 +813,13 @@ size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate, char *s
  * GPU minifying it every frame.  0 under RGUI, which crops the image
  * as it is. */
 unsigned menu_display_wallpaper_cap(void);
+
+/* gfx_surface_submit_file for a wallpaper: decoded at
+ * menu_display_wallpaper_cap, straight to that size where the decoder
+ * can.  Here rather than in gfx_surface.c, which builds without the
+ * scaler.  Main thread. */
+bool menu_display_submit_wallpaper_file(gfx_surface_t *s,
+      const char *path, bool supports_rgba);
 
 void menu_display_handle_wallpaper_upload(retro_task_t *task,
       void *task_data,

@@ -2145,10 +2145,9 @@ static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
          {
             xmb_context_bg_destroy(xmb);
 
-            if (!gfx_surface_submit_file_capped(gfx_surface_still(
+            if (!menu_display_submit_wallpaper_file(gfx_surface_still(
                   &xmb->textures.bg, gfx_display_texture_filter()),
-                  path, gfx_surface_wants_rgba(),
-                  menu_display_wallpaper_cap()))
+                  path, gfx_surface_wants_rgba()))
                task_push_image_load(path,
                      gfx_surface_wants_rgba(), 0,
                      menu_display_wallpaper_cap(),

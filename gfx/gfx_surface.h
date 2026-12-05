@@ -377,13 +377,6 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
 bool gfx_surface_submit_file(gfx_surface_t *s, const char *path,
       bool supports_rgba);
 
-/* gfx_surface_submit_file for an image drawn no larger than @cap
- * pixels on its longest side: reduced to that as image_texture_scale
- * does, and where the decoder can, decoded straight to that size,
- * never whole.  0: as gfx_surface_submit_file. Main thread. */
-bool gfx_surface_submit_file_capped(gfx_surface_t *s, const char *path,
-      bool supports_rgba, unsigned cap);
-
 /* Decode the image files at @paths, @n of them, across the cores at
  * once, then upload each as gfx_surface_submit_image does, to the
  * still of the same index in @slots (a NULL slot takes nothing). A

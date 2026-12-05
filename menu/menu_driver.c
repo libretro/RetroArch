@@ -89,6 +89,8 @@
 #include "../gfx/gfx_animation.h"
 #include "../gfx/gfx_thumbnail_results.h"
 #include "../gfx/gfx_thumbnail.h"
+#include <streams/image_texture_file.h>
+#include "../gfx/gfx_surface.h"
 #include "../input/input_driver.h"
 #include "../input/input_osk.h"
 #include "../input/input_remapping.h"
@@ -4791,6 +4793,31 @@ unsigned menu_display_wallpaper_cap(void)
    if (drv && drv->ident && string_is_equal(drv->ident, "rgui"))
       return 0;
    return gfx_thumbnail_downscale_cap();
+}
+
+bool menu_display_submit_wallpaper_file(gfx_surface_t *s,
+      const char *path, bool supports_rgba)
+{
+   image_texture_request_t req;
+   struct texture_image *img;
+   unsigned cap = menu_display_wallpaper_cap();
+   if (!cap)
+      return gfx_surface_submit_file(s, path, supports_rgba);
+   if (!s || !path || !*path)
+      return false;
+   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
+      return false;
+   gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
+   if (!image_texture_load_request_sink(img, path, &req, cap,
+            &image_texture_downscale_sink))
+   {
+      free(img);
+      return false;
+   }
+   /* The formats no decoder streams, reduced the ordinary way; one
+    * already at its size is left as it is */
+   image_texture_scale(img, 0, cap);
+   return gfx_surface_submit_image(s, img);
 }
 
 void menu_display_handle_wallpaper_upload(

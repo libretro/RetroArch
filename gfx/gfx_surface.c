@@ -1528,30 +1528,6 @@ bool gfx_surface_submit_file(gfx_surface_t *s, const char *path,
    return gfx_surface_submit_image(s, img);
 }
 
-bool gfx_surface_submit_file_capped(gfx_surface_t *s, const char *path,
-      bool supports_rgba, unsigned cap)
-{
-   image_texture_request_t req;
-   struct texture_image *img;
-   if (!cap)
-      return gfx_surface_submit_file(s, path, supports_rgba);
-   if (!s || !path || !*path)
-      return false;
-   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
-      return false;
-   gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
-   if (!image_texture_load_request_sink(img, path, &req, cap,
-            &image_texture_downscale_sink))
-   {
-      free(img);
-      return false;
-   }
-   /* The formats no decoder streams, reduced the ordinary way; one
-    * already at its size is left as it is */
-   image_texture_scale(img, 0, cap);
-   return gfx_surface_submit_image(s, img);
-}
-
 /* At most this many decodes in hand before they go up, whatever
  * the set's size: a theme's icons are small, but there are many */
 #define GFX_SURFACE_DECODE_BATCH 32
