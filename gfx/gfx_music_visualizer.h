@@ -41,11 +41,12 @@ void gfx_music_visualizer_invalidate(gfx_music_visualizer_t *visualizer);
 void gfx_music_visualizer_feed(gfx_music_visualizer_t *visualizer,
       const void *samples, size_t frames, bool floating, unsigned rate);
 /* One display consumer: write a lent surface slot of packed size @dims,
- * honouring its pitch. Each call shows at most one spectrum row more
- * than the last, so the history scrolls one row per shown frame.
- * False means no new row, or invalid destination; pixels stay untouched. */
+ * honouring its pitch. Interpolate the 60 Hz audio spectra at the carried
+ * frame time; pause freezes motion. No clock reads or history copies.
+ * False means unchanged output or invalid destination; pixels stay untouched. */
 bool gfx_music_visualizer_render(gfx_music_visualizer_t *visualizer,
-      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba);
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba,
+      int64_t now_us, bool paused);
 
 RETRO_END_DECLS
 #endif

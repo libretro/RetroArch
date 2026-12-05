@@ -843,7 +843,7 @@ enum video_player_state gfx_media_cpu_poll(gfx_media_cpu_t *p, int64_t wall_us)
          p->music_capacity = bytes;
       }
       if (gfx_music_player_render(p->music, p->slots[0],
-               width * sizeof(uint32_t), p->music_dims, false))
+               width * sizeof(uint32_t), p->music_dims, false, wall_us))
       {
          video_player_frame_t frame;
          memset(&frame, 0, sizeof(frame));

@@ -294,16 +294,16 @@ static void gfx_music_player_shown(void *user, gfx_surface_t *surface, unsigned 
 }
 
 bool gfx_music_player_render(gfx_music_player_t *p,
-      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba)
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba, int64_t now_us)
 {
-   if (p && p->current) return gfx_music_player_render(p->current, pixels, pitch, dims, rgba);
+   if (p && p->current) return gfx_music_player_render(p->current, pixels, pitch, dims, rgba, now_us);
    if (!p) return false;
    if (p->dims != dims)
    {
       p->dims = dims;
       gfx_music_visualizer_invalidate(p->visualizer);
    }
-   return gfx_music_visualizer_render(p->visualizer, pixels, pitch, dims, rgba);
+   return gfx_music_visualizer_render(p->visualizer, pixels, pitch, dims, rgba, now_us, p->paused);
 }
 
 void gfx_music_player_invalidate(gfx_music_player_t *p)
@@ -313,7 +313,7 @@ void gfx_music_player_invalidate(gfx_music_player_t *p)
 }
 
 void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
-      unsigned dims)
+      unsigned dims, int64_t now_us)
 {
    gfx_surface_t *surface;
    uint32_t *pixels;
@@ -321,7 +321,7 @@ void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
    enum gfx_surface_submit_result result;
    if (!p || !thumbnail) return;
    gfx_music_player_adopt(p);
-   if (p->current) { gfx_music_player_poll(p->current, thumbnail, dims); return; }
+   if (p->current) { gfx_music_player_poll(p->current, thumbnail, dims, now_us); return; }
    surface = (gfx_surface_t*)thumbnail->anim_surface;
    if (surface && surface->dims != dims)
    {
@@ -349,7 +349,7 @@ void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
       gfx_music_visualizer_invalidate(p->visualizer);
    }
    changed = gfx_music_visualizer_render(p->visualizer, pixels,
-         surface->pitch[0], dims, p->rgba);
+         surface->pitch[0], dims, p->rgba, now_us, p->paused);
    gfx_surface_slot_end(surface, 0);
    if (!changed) return;
    result = gfx_surface_submit(surface, 0, p->rgba);

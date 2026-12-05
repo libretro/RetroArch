@@ -40,11 +40,12 @@ void __wrap_gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
    __real_gfx_music_visualizer_feed(v, pcm, frames, floating, rate);
 }
 bool __real_gfx_music_visualizer_render(gfx_music_visualizer_t*, uint32_t*, size_t,
-      unsigned, bool);
+      unsigned, bool, int64_t, bool);
 bool __wrap_gfx_music_visualizer_render(gfx_music_visualizer_t *v,
-      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba)
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba,
+      int64_t now_us, bool paused)
 {
-   bool result = __real_gfx_music_visualizer_render(v, pixels, pitch, dims, rgba);
+   bool result = __real_gfx_music_visualizer_render(v, pixels, pitch, dims, rgba, now_us, paused);
    if (result)
    {
       unsigned x, y;

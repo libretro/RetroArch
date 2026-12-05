@@ -55,6 +55,7 @@ struct gfx_music_history
 {
    const uint8_t *first, *second;
    size_t first_bytes, bytes, skip;
+   float fraction;
 };
 
 struct gfx_music_visualizer
@@ -73,8 +74,10 @@ struct gfx_music_visualizer
    struct gfx_music_vertex vertices[2][MUSIC_COLUMNS];
    struct gfx_music_row silence;
    size_t sequence, head, shown_sequence;
+   int64_t display_time;
+   unsigned scroll_phase, shown_phase;
    unsigned position, phase, raw_index;
-   bool shown;
+   bool shown, timed;
 };
 
 static const unsigned gfx_music_level_offset[MUSIC_LEVELS] = { 0, 257, 386, 451 };
@@ -117,7 +120,9 @@ void gfx_music_visualizer_reset(gfx_music_visualizer_t *v)
    memset(v->raw, 0, sizeof(v->raw));
    v->sequence = v->head = v->shown_sequence = 0;
    v->position = v->phase = v->raw_index = 0;
-   v->shown = false;
+   v->scroll_phase = v->shown_phase = 0;
+   v->display_time = 0;
+   v->timed = v->shown = false;
 }
 
 void gfx_music_visualizer_free(gfx_music_visualizer_t *v)
@@ -279,6 +284,22 @@ static void gfx_music_sample(const struct gfx_music_row *row, unsigned level,
    }
 }
 
+/* Interpolate borrowed spectra without materialising another history row. */
+static void gfx_music_sample_between(const struct gfx_music_row *a,
+      const struct gfx_music_row *b, unsigned level, unsigned bin,
+      float fraction, float *out)
+{
+   gfx_music_sample(a, level, bin, out);
+   if (fraction > 0.0f)
+   {
+      float next[4];
+      unsigned channel;
+      gfx_music_sample(b, level, bin, next);
+      for (channel = 0; channel < 4; channel++)
+         out[channel] += (next[channel] - out[channel]) * fraction;
+   }
+}
+
 static float gfx_music_colour(const gfx_music_visualizer_t *v, float height)
 {
    int index = (int)((height + 40.0f) * 4.0f + 0.5f);
@@ -305,7 +326,10 @@ static void gfx_music_vertices(const gfx_music_visualizer_t *v,
       const struct gfx_music_history *history, struct gfx_music_vertex *out,
       unsigned row, unsigned k, float focal, float cx, float cy)
 {
-   const struct gfx_music_row *source = gfx_music_row_at(v, history, row ? row : 1);
+   unsigned age = row ? row : 1;
+   const struct gfx_music_row *source = gfx_music_row_at(v, history, age);
+   const struct gfx_music_row *after = history->fraction > 0.0f
+      ? gfx_music_row_at(v, history, age - 1) : source;
    float z = 2.0f * row, scale = gfx_music_scale(focal, row);
    float fog = row ? (z >= 400.0f ? 1.0f : z * (1.0f / 400.0f)) : 1.0f;
    float lod = (float)(log(z + 1.0) / log(2.0)) - 6.0f;
@@ -319,11 +343,11 @@ static void gfx_music_vertices(const gfx_music_visualizer_t *v,
    {
       unsigned bin = column > 256 ? column - 256 : 256 - column;
       float h[4], height, radius;
-      gfx_music_sample(source, level, bin, h);
+      gfx_music_sample_between(source, after, level, bin, history->fraction, h);
       if (t > 0.0f)
       {
          float next[4];
-         gfx_music_sample(source, level + 1, bin, next);
+         gfx_music_sample_between(source, after, level + 1, bin, history->fraction, next);
          h[0] += (next[0] - h[0]) * t;
          h[1] += (next[1] - h[1]) * t;
          h[2] += (next[2] - h[2]) * t;
@@ -589,7 +613,8 @@ void gfx_music_visualizer_feed(gfx_music_visualizer_t *v,
 }
 
 bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
-      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba)
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba,
+      int64_t now_us, bool paused)
 {
    const void *first, *second;
    struct gfx_music_history history;
@@ -610,21 +635,49 @@ bool gfx_music_visualizer_render(gfx_music_visualizer_t *v,
       history.skip = 1;
       latest = gfx_music_row_at(v, &history, 0)->sequence;
    }
-   /* One row per shown frame; a display far behind skips ahead. */
-   if (v->head > latest) v->head = latest;
-   if (v->head < latest)
-      v->head = latest - v->head > MUSIC_LAG ? latest - MUSIC_LAG : v->head + 1;
-   if (v->shown && v->shown_sequence == v->head)
+   /* Two rows absorb audio callback batching. The carried frame time
+    * advances at 60 rows/second, independently of display refresh. */
+   if (!v->timed || v->head > latest)
+   {
+      v->head = latest > 2 ? latest - 2 : 0;
+      v->scroll_phase = 0;
+      v->timed = latest != 0;
+   }
+   else if (!paused && now_us > v->display_time)
+   {
+      uint64_t delta = (uint64_t)now_us - (uint64_t)v->display_time;
+      if (delta > 1000000 || latest - v->head > MUSIC_LAG)
+      {
+         v->head = delta > 1000000 ? latest : latest - 2;
+         v->scroll_phase = 0;
+      }
+      else
+      {
+         unsigned advance = v->scroll_phase + (unsigned)delta * 60;
+         v->head += advance / 1000000;
+         v->scroll_phase = advance % 1000000;
+      }
+   }
+   v->display_time = now_us;
+   if (v->head >= latest)
+   {
+      v->head = latest;
+      v->scroll_phase = 0;
+   }
+   if (v->shown && v->shown_sequence == v->head
+         && v->shown_phase == v->scroll_phase)
    {
       if (history.bytes) retro_spsc_read_end(&v->rows, 0);
       return false;
    }
    history.skip = latest - v->head;
+   history.fraction = v->scroll_phase * (1.0f / 1000000.0f);
    gfx_music_render(v, pixels, pitch, width, height, rgba, &history);
    if (history.bytes)
       retro_spsc_read_end(&v->rows, history.bytes > MUSIC_HISTORY * MUSIC_ROW_BYTES
             ? history.bytes - MUSIC_HISTORY * MUSIC_ROW_BYTES : 0);
    v->shown_sequence = v->head;
+   v->shown_phase = v->scroll_phase;
    v->shown = true;
    return true;
 }

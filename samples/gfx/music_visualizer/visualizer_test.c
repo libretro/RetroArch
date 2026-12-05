@@ -36,6 +36,15 @@ static void test_free(void *p)
 #undef calloc
 #undef free
 
+static int64_t test_time;
+static bool test_render(gfx_music_visualizer_t *v, uint32_t *pixels,
+      size_t pitch, unsigned dims, bool rgba)
+{
+   test_time += 16667;
+   return gfx_music_visualizer_render(v, pixels, pitch, dims, rgba, test_time, false);
+}
+#define gfx_music_visualizer_render(v,p,pitch,dims,rgba) test_render(v,p,pitch,dims,rgba)
+
 #define WIDTH GFX_MUSIC_VISUALIZER_WIDTH
 #define HEIGHT GFX_MUSIC_VISUALIZER_HEIGHT
 #define DIMS VIDEO_SCALE_PACK(WIDTH, HEIGHT)
@@ -201,7 +210,7 @@ static void coverage(gfx_music_visualizer_t *v, uint32_t *pixels,
       }
 }
 
-/* A burst of rows is shown one per frame, skipping only past the lag. */
+/* A stalled consumer resumes within two rows of the audio frontier. */
 static void pacing(gfx_music_visualizer_t *v)
 {
    unsigned shown = 0;
@@ -212,12 +221,65 @@ static void pacing(gfx_music_visualizer_t *v)
    while (gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false))
    {
       shown++;
-      assert(v->head == 20 - MUSIC_LAG - 1 + shown);
+      assert(v->head >= 18 && v->head <= 20);
    }
-   assert(shown == MUSIC_LAG + 1 && v->head == v->sequence);
+   assert(shown == 3 && v->head == v->sequence);
    gfx_music_visualizer_invalidate(v);
    assert(gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
    assert(!gfx_music_visualizer_render(v, other, WIDTH * 4, DIMS, false));
+}
+
+/* The same audio second must cover the same distance at every refresh. */
+static void cadence(gfx_music_visualizer_t *v)
+{
+   static const unsigned rates[] = {30, 60, 120, 144, 240};
+   unsigned rate_index;
+   size_t saved_head = 0;
+   unsigned saved_phase = 0;
+   const unsigned dims = VIDEO_SCALE_PACK(320, 180);
+   const size_t bytes = 320 * 180 * sizeof(uint32_t);
+   tone(1);
+   for (rate_index = 0; rate_index < sizeof(rates) / sizeof(*rates); rate_index++)
+   {
+      unsigned hz = rates[rate_index], frame, fed = 0, changed = 0;
+      int64_t now = 1000000;
+      gfx_music_visualizer_reset(v);
+      gfx_music_visualizer_feed(v, pcm, 2400, false, 48000);
+      assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now, false));
+      for (frame = 1; frame <= hz; frame++)
+      {
+         unsigned target = frame * 48000 / hz;
+         memcpy(loan, other, bytes);
+         gfx_music_visualizer_feed(v, pcm + (fed % 64) * 2, target - fed, false, 48000);
+         fed = target;
+         now = 1000000 + (int64_t)frame * 1000000 / hz;
+         assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now, false));
+         if (memcmp(loan, other, bytes)) changed++;
+         assert(!(gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now, false));
+      }
+      assert(v->sequence == 63); /* FFT work stays at 60 Hz. */
+      if (!rate_index)
+      {
+         saved_head = v->head;
+         saved_phase = v->scroll_phase;
+         memcpy(big, other, bytes);
+      }
+      else
+      {
+         assert(v->head == saved_head && v->scroll_phase == saved_phase);
+         assert(!memcmp(big, other, bytes));
+      }
+      if (hz >= 120) assert(changed > 60);
+      assert(!(gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 100000, true));
+      assert(v->head == saved_head && v->scroll_phase == saved_phase);
+      assert(!(gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now, false));
+      assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 8333, false));
+      gfx_music_visualizer_invalidate(v);
+      assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 8333, true));
+      assert((gfx_music_visualizer_render)(v, other, 320 * 4, dims, false, now + 2000000, false));
+      assert(v->head == v->sequence && !v->scroll_phase);
+      printf("PASS: %u Hz menu: %u distinct frames, equal audio-time motion, pause and stalls\n", hz, changed);
+   }
 }
 
 int main(void)
@@ -246,6 +308,7 @@ int main(void)
    coverage(v, other, WIDTH, HEIGHT);
    coverage(v, big, BIG_WIDTH, BIG_HEIGHT);
    pacing(v);
+   cadence(v);
    gfx_music_visualizer_reset(v);
    tone(0);
    for (i = 0; i < sizeof(loan) / sizeof(*loan); i++) loan[i] = 0xabcdef01u;
@@ -259,8 +322,8 @@ int main(void)
       for (col = WIDTH; col < STRIDE; col++)
          assert(loan[1 + row * STRIDE + col] == 0xabcdef01u);
    }
-   /* The second row is the next frame's; then nothing is new. */
-   assert(gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), DIMS, false));
+   /* Finish the buffered rows, then leave the lent destination untouched. */
+   while (gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), DIMS, false)) { }
    assert(!gfx_music_visualizer_render(v, loan + 1, STRIDE * sizeof(uint32_t), DIMS, false));
    gfx_music_visualizer_invalidate(v);
    assert(!gfx_music_visualizer_render(v, loan + 1, 1, DIMS, false));
@@ -297,6 +360,6 @@ int main(void)
    assert(attempts == allocated);
    gfx_music_visualizer_free(v);
    assert(!live);
-   puts("PASS: sizes, stereo spectrum, causal blur and bin pyramid, fused FFT, channel layout, crack-free coverage, one-row pacing, lent rows/pitched output, float PCM, bounded stalls and allocation failures");
+   puts("PASS: sizes, stereo spectrum, causal blur and bin pyramid, fused FFT, channel layout, crack-free coverage, frame-time interpolation, lent rows/pitched output, float PCM, bounded stalls and allocation failures");
    return 0;
 }

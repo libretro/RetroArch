@@ -1319,7 +1319,7 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    if (thumbnail && thumbnail->music_player)
    {
       gfx_music_player_poll((gfx_music_player_t*)thumbnail->music_player,
-            thumbnail, gfx_thumbnail_music_dims());
+            thumbnail, gfx_thumbnail_music_dims(), now);
       return;
    }
 #endif
@@ -2068,7 +2068,7 @@ bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbna
    thumbnail->file_hash = gfx_thumbnail_file_hash(path);
    thumbnail->dims = gfx_thumbnail_music_dims();
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
-   gfx_music_player_poll(player, thumbnail, thumbnail->dims);
+   gfx_music_player_poll(player, thumbnail, thumbnail->dims, 0);
    return true;
 }
 #endif

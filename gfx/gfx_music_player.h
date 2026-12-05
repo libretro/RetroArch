@@ -7,11 +7,11 @@ typedef struct gfx_music_player gfx_music_player_t;
 gfx_music_player_t *gfx_music_player_new(const char *path);
 void gfx_music_player_close(gfx_music_player_t *player);
 void gfx_music_player_reap(void);
-/* Render at packed size @dims; another size replaces the surface. */
+/* Render at packed size @dims and the carried frame time @now_us. */
 void gfx_music_player_poll(gfx_music_player_t *player, gfx_thumbnail_t *thumbnail,
-      unsigned dims);
+      unsigned dims, int64_t now_us);
 bool gfx_music_player_render(gfx_music_player_t *player,
-      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba);
+      uint32_t *pixels, size_t pitch, unsigned dims, bool rgba, int64_t now_us);
 void gfx_music_player_invalidate(gfx_music_player_t *player);
 bool gfx_music_player_pause(gfx_music_player_t *player, bool paused);
 bool gfx_music_player_seek(gfx_music_player_t *player, int64_t target_us);

@@ -38,12 +38,12 @@ int main(void)
    for (i = 0; i < 2000; i++)
    {
       gfx_music_visualizer_render(visualizer, pixels,
-            GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), DIMS, false);
+            GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), DIMS, false, (int64_t)i * 8333, false);
       if (retro_atomic_load_acquire_int(&finished)) break;
    }
    assert(!pthread_join(producer, NULL));
    gfx_music_visualizer_render(visualizer, pixels,
-         GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), DIMS, false);
+         GFX_MUSIC_VISUALIZER_WIDTH * sizeof(uint32_t), DIMS, false, (int64_t)i * 8333, false);
    for (i = 0; i < sizeof(pixels) / sizeof(*pixels); i++) assert((pixels[i] >> 24) == 255);
    gfx_music_visualizer_free(visualizer);
    puts("PASS: audio producer and display consumer share bounded spectrum loans without races");
