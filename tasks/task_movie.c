@@ -78,9 +78,15 @@ static bool bsv_movie_init_playback(bsv_movie_t *handle, const char *path)
    uint32_t header[REPLAY_HEADER_LEN] = {0};
    uint64_t header_size = REPLAY_HEADER_LEN_BYTES;
    uint32_t vsn                = 0;
+   /* Playback only reads the replay, so it is mapped where the platform
+    * maps files: frame reads copy from the mapping instead of going
+    * through stdio's buffer, and a checkpoint is decoded where the
+    * mapping holds it (bsv_movie_load_checkpoint).  smb:// and nfs://
+    * replays are read as before; a file whose mapping fails is read
+    * through its descriptor. */
    intfstream_t *file          = intfstream_open_file(path,
          RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
 
    if (!file)
    {
