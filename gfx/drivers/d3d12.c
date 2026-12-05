@@ -403,14 +403,12 @@ struct d3d12_media_version
 };
 
 
-/* A texture is released and freed; anything else is a COM object
- * released once */
 /* The sampler heap: the passes' tables and the driver's samplers, the
  * rest the tables screens' own passes share (d3d12_own_sampler_table) */
 #define D3D12_SAMPLER_HEAP_SIZE 2048
 
 /* A sampler table own passes share: the sampler each binding takes, as
- * d3d12_own_sampler_key() writes it, and the passes holding it */
+ * d3d12_own_samplers() keys it, and the passes holding it */
 struct d3d12_own_sampler_table
 {
    D3D12_CPU_DESCRIPTOR_HANDLE table;
@@ -418,6 +416,8 @@ struct d3d12_own_sampler_table
    uint8_t                     key[SLANG_NUM_BINDINGS];
 };
 
+/* A texture is released and freed; anything else is a COM object
+ * released once */
 struct d3d12_retired
 {
    d3d12_texture_t           *texture;
@@ -5132,7 +5132,8 @@ static void d3d12_frame_rect_semantics(d3d12_filter_chain_t *c,
    map->uniforms[SLANG_SEMANTIC_ORIGINAL_RECT]   = c->frame_rect.values;
    map->uniforms[SLANG_SEMANTIC_ORIGINAL_CLAMP]  = c->frame_rect.values + 4;
    map->uniforms[SLANG_SEMANTIC_ORIGINAL_TEXELS] = c->frame_rect.values + 8;
-   /* The passes' samplers filter an unspecified filter linearly. */
+   /* Rewritten for smooth, which an own chain's nearest samplers read
+    * correctly too */
    map->frame_smooth                             = true;
 }
 #endif

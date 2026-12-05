@@ -412,7 +412,6 @@ static void VV_FN(target_drop)(VV_DRV *drv, video_views_target_t *t,
    t->made = false;
 }
 
-
 #ifdef VV_OWN_RETIRE
 /* Whether view @i of @map is drawn through its screen's own file, and
  * then that file's slot, generation and filter */

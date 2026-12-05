@@ -8030,7 +8030,8 @@ static void vulkan_views_own_fail(vk_t *vk, unsigned slot, int gen)
 /* Own, files' image and pending chains target @info as stock ones do.
  * One that writes HDR under HDR output fails its generation, as at its
  * finalize, and is drawn no more: pending, it is freed; own or image, it
- * goes once it can. */
+ * is retired as a failed chain is. The generation stays failed when HDR
+ * goes off, until its file is picked again or the driver restarts. */
 static void vulkan_views_own_retarget(vk_t *vk,
       const struct vulkan_filter_chain_swapchain_info *info)
 {
@@ -8158,7 +8159,6 @@ static void vulkan_xr_retarget(vk_t *vk)
                vk->views.own.pending[v].chain, &info.swapchain);
 }
 #endif
-
 
 /* Preset chains for views [0, count). Never called from frame():
  * parsing a preset reads settings and replaces the file-watch list, so
