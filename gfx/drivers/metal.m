@@ -1397,6 +1397,15 @@ static CFStringRef metal_colorspace_name_pq(void)
    return name;
 }
 
+/* The main window's outcome: mode @made for ask @asked, a
+ * video_hdr_reason @why */
+static void metal_hdr_outcome_publish(unsigned made, unsigned asked,
+      unsigned why)
+{
+   video_driver_set_hdr_main_outcome(video_hdr_outcome_table(made, asked,
+         metal_colorspace_name_pq() ? 1 : 0, 2, why));
+}
+
 static void metal_layer_set_wants_edr(CAMetalLayer *layer, BOOL v)
 {
    apple_rt_send_bool(layer, sel_registerName(
@@ -2769,6 +2778,8 @@ static void buffer_chain_discard(buffer_chain_t *chain);
             {
                if (newCS) CGColorSpaceRelease(newCS);
                RARCH_ERR("[Metal] HDR enable failed: pipelines did not compile.\n");
+               metal_hdr_outcome_publish(0, mode,
+                     VIDEO_HDR_REASON_NOT_SUPPORTED);
                return;
             }
          }
@@ -2777,6 +2788,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
       {
          /* HDR requested but OS too old.  Refuse quietly. */
          RARCH_WARN("[Metal] HDR requested but the OS does not expose the required APIs.\n");
+         metal_hdr_outcome_publish(0, mode, VIDEO_HDR_REASON_NOT_SUPPORTED);
          return;
       }
    }
@@ -2814,6 +2826,7 @@ static void buffer_chain_discard(buffer_chain_t *chain);
    _hdrOutputMode     = mode;
    _hdrEnabled        = wantEnable;
    video_driver_set_hdr_output_mode(output_mode);
+   metal_hdr_outcome_publish(output_mode, mode, VIDEO_HDR_REASON_NONE);
 
    if (wantEnable)
    {
@@ -7069,6 +7082,11 @@ static void metal_views_render(metal_views_t *vs,
          RARCH_LOG("[Metal] HDR capability: display EDR %s, advertising HDR support %s.\n",
                edr_supported ? "detected" : "not detected",
                edr_supported ? "YES (HDR10 + scRGB)" : "NO");
+         /* An HDR ask publishes from setHDROutputMode below */
+         if (_initial_hdr_mode == METAL_HDR_MODE_OFF)
+            metal_hdr_outcome_publish(0, video_driver_hdr_main()->mode,
+                  video_hdr_outcome_why(edr_supported,
+                     video_driver_hdr_display()));
       }
 #else
       RARCH_LOG("[Metal] HDR support: compiled out (SDK too old for EDR APIs).\n");
