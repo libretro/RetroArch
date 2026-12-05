@@ -866,6 +866,9 @@ static unsigned pictures;
 static uintptr_t last_picture;
 static video_views_rect_t last_picture_rect;
 static bool picture_whole = true;
+static bool picture_nearest;
+/* The map's nearest for the headset's draws */
+static unsigned xr_nearest;
 /* Pictures drawn with views.target set, and views.stock_pipeline at
  * each */
 static unsigned pictures_targeted;
@@ -902,8 +905,9 @@ static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
    pictures++;
    last_picture      = image_tex;
    last_picture_rect = *dst;
-   /* Whole in its rect, nearest */
-   if (!nearest || cut->pos != dst->pos || cut->dims != dst->dims)
+   picture_nearest   = nearest;
+   /* Whole in its rect */
+   if (cut->pos != dst->pos || cut->dims != dst->dims)
       picture_whole = false;
 }
 
@@ -1041,6 +1045,8 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    input_chain    = NULL;
    input_image    = VK_NULL_HANDLE;
    picture_whole = true;
+   picture_nearest = false;
+   xr_nearest      = 0;
    pictures_targeted = 0;
    memset(picture_stock, 0, sizeof(picture_stock));
    picture_alpha = 0;
@@ -1340,6 +1346,7 @@ static void xr_draw_views(vk_t *vk, unsigned src_dims, bool new_frame,
 {
    video_frame_info_t info;
    memset(&info, 0, sizeof(info));
+   info.views.nearest = xr_nearest;
    vulkan_xr_draw(vk, &info, new_frame, true, false, chains, XR_FRAME_CHAIN,
          NULL, src_dims, src_dims, src_dims, true);
 }
@@ -2462,7 +2469,16 @@ static void test_xr_draw_image(void)
    CHECK(offscreen_passes == 0 && viewport_passes == 0 && frames_ended == 0);
    CHECK(pictures == 1 && picture_whole && last_picture == 77);
    CHECK(last_picture_rect.pos == 0 && last_picture_rect.dims == dims);
-   CHECK(vk.tracker.pipeline == VK_NULL_HANDLE);
+   CHECK(vk.tracker.pipeline == VK_NULL_HANDLE && !picture_nearest);
+
+   /* Sampled as its screen's Filter says */
+   init(&vk, &context, &chain);
+   xr_plan(dims, 1);
+   planned.slots[0].image     = true;
+   planned.slots[0].image_tex = 77;
+   xr_nearest                 = 0x1;
+   xr_draw(&vk, dims);
+   CHECK(pictures == 1 && picture_nearest);
 
    init(&vk, &context, &chain);
    xr_plan(dims, 1);
@@ -2507,6 +2523,16 @@ static void test_xr_draw_image_inset(void)
    CHECK(last_picture == 77);
    CHECK(last_picture_rect.pos == VIDEO_POS_PACK(48, 24));
    CHECK(last_picture_rect.dims == VIDEO_SCALE_PACK(16, 8));
+   CHECK(!picture_nearest);
+
+   init(&vk, &context, &chain);
+   xr_plan(dims, 1);
+   xr_plan_inset(-1);
+   planned.insets[0].image     = true;
+   planned.insets[0].image_tex = 77;
+   xr_nearest                  = 1u << planned.insets[0].screen;
+   xr_draw(&vk, dims);
+   CHECK(pictures == 1 && picture_nearest);
 }
 
 /* Under HDR output the headset's image screens and insets draw with
