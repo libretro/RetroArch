@@ -640,7 +640,12 @@ struct slock
 #elif defined(USE_SWITCH_THREADS)
    Mutex lock;
 #elif defined(USE_PS2_THREADS)
-   s32 lock;   /* binary semaphore */
+   /* A lock word and a FIFO of sleeping waiters, all moved with
+    * interrupts masked: the uncontended paths make no syscall, and an
+    * unlock hands the lock straight to the first waiter */
+   struct ps2_cond_waiter *head;
+   struct ps2_cond_waiter *tail;
+   int locked;
 #elif defined(USE_PS3_THREADS)
    sys_lwmutex_t lock;
 #else
@@ -928,6 +933,73 @@ static bool ps2_cond_withdraw(scond_t *cond, struct ps2_cond_waiter *w)
    }
    EIntr();
    return cur != NULL;
+}
+
+/* Queues w behind the holder; false if the lock came free first and
+ * was taken instead. */
+static bool ps2_slock_enqueue(slock_t *lock, struct ps2_cond_waiter *w)
+{
+   int ie;
+   w->next  = NULL;
+   w->fired = 0;
+   w->tid   = GetThreadId();
+   ie       = DIntr();
+   if (!lock->locked)
+   {
+      lock->locked = 1;
+      if (ie)
+         EIntr();
+      return false;
+   }
+   if (lock->tail)
+      lock->tail->next = w;
+   else
+      lock->head       = w;
+   lock->tail          = w;
+   if (ie)
+      EIntr();
+   return true;
+}
+
+/* Sleeps until an unlock has handed the caller the lock. Every
+ * handoff issues exactly one wakeup, so at least one sleep is always
+ * taken even with the flag already set: that wakeup is never left
+ * banked to end a later sleep early. The fired flag, not the wakeup,
+ * is the handoff, so a stray banked by anything else costs one more
+ * sleep. */
+static void ps2_slock_lock_slow(slock_t *lock)
+{
+   struct ps2_cond_waiter w;
+   if (ps2_slock_enqueue(lock, &w))
+      do
+      {
+         SleepThread();
+      } while (!w.fired);
+}
+
+/* The lock stays held across a handoff: the first waiter is unlinked,
+ * marked and woken as its new owner. */
+static void ps2_slock_unlock(slock_t *lock)
+{
+   struct ps2_cond_waiter *w;
+   s32 tid = -1;
+   int ie  = DIntr();
+   if ((w = lock->head))
+   {
+      tid        = w->tid;
+      lock->head = w->next;
+      if (!lock->head)
+         lock->tail = NULL;
+      /* The node vanishes with its waiter once marked; the id was
+       * taken first. */
+      w->fired   = 1;
+   }
+   else
+      lock->locked = 0;
+   if (ie)
+      EIntr();
+   if (tid >= 0)
+      WakeupThread(tid);
 }
 #endif
 
@@ -2341,7 +2413,13 @@ void sthread_yield(void)
 #elif defined(USE_SWITCH_THREADS)
    svcSleepThread(0);
 #elif defined(USE_PS2_THREADS)
-   RotateThreadReadyQueue(0);
+   {
+      /* The rotation names a priority level, and only the caller's
+       * own level puts it behind its peers */
+      ee_thread_status_t st;
+      if (ReferThreadStatus(TH_SELF, &st) >= 0)
+         RotateThreadReadyQueue(st.current_priority);
+   }
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_thread_yield();
 #elif defined(USE_GEKKO_THREADS)
@@ -2424,17 +2502,7 @@ slock_t *slock_new(void)
 #elif defined(USE_SWITCH_THREADS)
    mutexInit(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   {
-      ee_sema_t sema;
-      memset(&sema, 0, sizeof(sema));
-      sema.init_count = 1;
-      sema.max_count  = 1;
-      if ((lock->lock = CreateSema(&sema)) < 0)
-      {
-         free(lock);
-         return NULL;
-      }
-   }
+   /* head, tail and locked start zeroed from calloc */
 #else
    if (pthread_mutex_init(&lock->lock, NULL) != 0)
    {
@@ -2463,7 +2531,7 @@ void slock_free(slock_t *lock)
 #elif defined(USE_WIIU_THREADS) || defined(USE_SWITCH_THREADS)
    /* nothing to destroy */
 #elif defined(USE_PS2_THREADS)
-   DeleteSema(lock->lock);
+   /* nothing to destroy: waiter nodes live on their threads' stacks */
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_lwmutex_destroy(&lock->lock);
 #else
@@ -2492,7 +2560,19 @@ void slock_lock(slock_t *lock)
 #elif defined(USE_SWITCH_THREADS)
    mutexLock(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   WaitSema(lock->lock);
+   {
+      int ie = DIntr();
+      if (!lock->locked)
+      {
+         lock->locked = 1;
+         if (ie)
+            EIntr();
+         return;
+      }
+      if (ie)
+         EIntr();
+      ps2_slock_lock_slow(lock);
+   }
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_lwmutex_lock(&lock->lock, RTHREADS_PS3_NO_TIMEOUT);
 #else
@@ -2523,7 +2603,21 @@ bool slock_try_lock(slock_t *lock)
 #elif defined(USE_SWITCH_THREADS)
    return lock && mutexTryLock(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   return lock && (PollSema(lock->lock) >= 0);
+   {
+      int ie;
+      bool taken = false;
+      if (!lock)
+         return false;
+      ie = DIntr();
+      if (!lock->locked)
+      {
+         lock->locked = 1;
+         taken        = true;
+      }
+      if (ie)
+         EIntr();
+      return taken;
+   }
 #elif defined(USE_PS3_THREADS)
    return lock && (rthreads_ps3_lwmutex_trylock(&lock->lock) == 0);
 #else
@@ -2551,7 +2645,7 @@ void slock_unlock(slock_t *lock)
 #elif defined(USE_SWITCH_THREADS)
    mutexUnlock(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   SignalSema(lock->lock);
+   ps2_slock_unlock(lock);
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_lwmutex_unlock(&lock->lock);
 #else
