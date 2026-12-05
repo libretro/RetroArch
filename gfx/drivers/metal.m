@@ -6238,6 +6238,8 @@ static void metal_views_draw_direct(metal_views_t *vs,
 static void metal_views_draw_pass(metal_views_t *vs,
       const struct metal_views_draw *d, metal_view_chain_t *c,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
+static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,
+      const struct metal_views_draw *d, const metal_view_chain_t *c);
 static void metal_views_alpha(metal_views_t *vs,
       const struct metal_views_draw *d, unsigned alpha);
 static void metal_views_fill(metal_views_t *vs,
@@ -6564,7 +6566,8 @@ static void metal_views_draw_pass(metal_views_t *vs,
       float th = (float)final.height;
       [d->rce setRenderPipelineState:vs->alpha ? vs->rect_blend : vs->rect];
       [d->rce setFragmentTexture:final atIndex:0];
-      [d->rce setFragmentSamplerState:d->sampler atIndex:0];
+      [d->rce setFragmentSamplerState:metal_views_final_sampler(vs, d, c)
+                              atIndex:0];
       metal_views_ubo(d->rce, &vs->context.uniforms->projectionMatrix,
             simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f),
             simd_make_float4(0.5f / tw, 0.5f / th,
@@ -7931,6 +7934,16 @@ struct metal_view_chain
    struct metal_view_chain *tpl;
    unsigned refs;
 };
+
+/* The sampler chain @c's last render target is placed with: an own
+ * chain's in its view's filter, the others in @d's */
+static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,
+      const struct metal_views_draw *d, const metal_view_chain_t *c)
+{
+   if (!c->engine.lent)
+      return d->sampler;
+   return c->engine.unspec == RARCH_FILTER_NEAREST ? vs->nearest : vs->linear;
+}
 
 /* What slang_process_lent kept for a template freed */
 static void metal_lent_free(slang_lent_t *lent)

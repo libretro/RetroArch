@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the shipping Metal clone with Objective-C object operations stood in for."""
+"""Run the shipping Metal clone and the sampler an own chain's last render
+target is placed with, Objective-C object operations stood in for."""
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,12 @@ clone, n = re.subn(r'RARCH_AUTORELEASE_R\(\[_context.device\s+newBufferWithLengt
 assert n == 1
 release = method("- (void)freeViewChain:(metal_view_chain_t *)c\n{")
 release = release.replace("- (void)freeViewChain:(metal_view_chain_t *)c", "static void free_chain(metal_view_chain_t *c)")
+draw_pass = method("static void metal_views_draw_pass(metal_views_t *vs,\n      const struct metal_views_draw *d, metal_view_chain_t *c,\n      const video_views_rect_t *dst, const video_views_rect_t *cut)\n{")
+placed = draw_pass[draw_pass.index("   if (final)"):draw_pass.index("   else if (")]
+assert "setFragmentSamplerState:metal_views_final_sampler(vs, d, c)" in placed, \
+    "a chain's last render target is placed without metal_views_final_sampler"
+final_sampler = method("static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,\n      const struct metal_views_draw *d, const metal_view_chain_t *c)\n{")
+final_sampler = final_sampler.replace("id<MTLSamplerState>", "object *")
 fixture = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -36,6 +43,8 @@ fixture = r'''
 #define GFX_MAX_SHADERS 1
 #define GFX_MAX_TEXTURES 1
 #define GFX_MAX_FRAME_HISTORY 1
+#define RARCH_FILTER_LINEAR 1
+#define RARCH_FILTER_NEAREST 2
 typedef struct object { unsigned refs,length; bool owned; } object;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
@@ -57,9 +66,12 @@ typedef struct {
    texture_t luts[1];
    const preset *shader;
    slang_lent_t *lent;
+   unsigned unspec;
 } engine_t;
 typedef struct { engine_t engine;texture_t src16;gfx_media_history_ring_t history_ring; } metal_view_chain_t;
 typedef struct { engine_t engine; } FrameView;
+typedef struct { object *nearest,*linear; } metal_views_t;
+struct metal_views_draw { object *sampler; };
 static unsigned buffers,creates,fail_create;
 static void drop(object *o) { if(o && !--o->refs && o->owned) { buffers--;free(o); } }
 static void assign(object **dst,object *src)
@@ -74,6 +86,7 @@ static object *new_buffer(unsigned length)
 ENGINE_HISTORY
 RELEASE
 CLONE
+FINAL_SAMPLER
 int main(void)
 {
    FrameView self;
@@ -141,17 +154,35 @@ int main(void)
       free_chain(c);assert(!buffers);
       for(i=0;i<4;i++) assert(objects[i].refs==1);
    }
-   puts("PASS Metal viewer: borrowed pipeline, rebased uniforms/LUTs, failed buffer allocations released, template clones");
+   {
+      /* A last render target placed: an own chain's in its view's
+       * filter, the others in the draw's */
+      metal_views_t vs;
+      struct metal_views_draw d;
+      metal_view_chain_t c;
+      slang_lent_t lent;
+      object nearest,linear,sampler;
+      memset(&c,0,sizeof(c));
+      vs.nearest=&nearest;vs.linear=&linear;d.sampler=&sampler;
+      c.engine.unspec=RARCH_FILTER_NEAREST;
+      assert(metal_views_final_sampler(&vs,&d,&c)==&sampler);
+      c.engine.lent=&lent;
+      assert(metal_views_final_sampler(&vs,&d,&c)==&nearest);
+      c.engine.unspec=RARCH_FILTER_LINEAR;
+      assert(metal_views_final_sampler(&vs,&d,&c)==&linear);
+   }
+   puts("PASS Metal viewer: borrowed pipeline, rebased uniforms/LUTs, failed buffer allocations released, template clones, last target's sampler");
    return 0;
 }
-'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone)
+'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone).replace("FINAL_SAMPLER", final_sampler)
 cc = shlex.split(os.environ.get("CC", "cc"))
 with tempfile.TemporaryDirectory(prefix="metal-viewer-colour-") as directory:
-    unit = Path(directory) / "test.c"
-    exe = Path(directory) / ("test.exe" if os.name == "nt" or "mingw" in " ".join(cc) else "test")
-    unit.write_bytes(fixture.encode("utf-8"))
-    subprocess.run(cc + shlex.split(os.environ.get("CFLAGS", "")) + [
-        "-I"+str(root), "-I"+str(root / "libretro-common/include"),
-        "-std=gnu89", "-Wall", "-Wextra", "-Werror", "-Werror=declaration-after-statement",
-        str(unit), "-o", str(exe)], check=True)
-    subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)
+    for name, code in (("test", fixture),):
+        unit = Path(directory) / (name + ".c")
+        exe = Path(directory) / (name + ".exe" if os.name == "nt" or "mingw" in " ".join(cc) else name)
+        unit.write_bytes(code.encode("utf-8"))
+        subprocess.run(cc + shlex.split(os.environ.get("CFLAGS", "")) + [
+            "-I"+str(root), "-I"+str(root / "libretro-common/include"),
+            "-std=gnu89", "-Wall", "-Wextra", "-Werror", "-Werror=declaration-after-statement",
+            str(unit), "-o", str(exe)], check=True)
+        subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)], check=True)
