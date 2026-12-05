@@ -1656,6 +1656,12 @@ static void gfx_surface_decoded(retro_task_t *task, void *task_data,
 bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
       bool supports_rgba)
 {
+   return gfx_surface_submit_path_capped(s, path, supports_rgba, 0);
+}
+
+bool gfx_surface_submit_path_capped(gfx_surface_t *s, const char *path,
+      bool supports_rgba, unsigned cap)
+{
    gfx_surface_decode_t *d;
 
    if (!s || !path || !*path || s->decoding == 0xff)
@@ -1665,7 +1671,7 @@ bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
    d->s   = s;
    d->gen = ++s->decode_gen;
    s->decoding++;
-   if (!task_push_image_load(path, supports_rgba, 0, 0,
+   if (!task_push_image_load(path, supports_rgba, 0, cap,
             gfx_surface_decoded, d))
    {
       s->decoding--;

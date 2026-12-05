@@ -49,6 +49,9 @@ struct gfx_widget_screenshot_state
    char filename[256];
    bool loaded;
    bool state_slot;
+   /* The image is decoding on the task queue: the widget comes up when
+    * it has landed (or failed) */
+   bool pending;
 
    /* The flash-speed and duration settings, latched here on the main
     * thread at the widget's two entry points. The fadeout and end
@@ -75,7 +78,8 @@ static gfx_widget_screenshot_state_t p_w_screenshot_st = {
    {0},           /* shotname */
    {0},           /* filename */
    false,         /* loaded */
-   false          /* state_slot */
+   false,         /* state_slot */
+   false          /* pending */
 };
 
 /* Animation callback: the draw thread. Settings come from the latch,
@@ -112,6 +116,7 @@ static void gfx_widget_screenshot_dispose(void *userdata)
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
 
    state->loaded  = false;
+   state->pending = false;
    gfx_surface_free(state->texture);
    state->texture = NULL;
 }
@@ -441,19 +446,47 @@ static void gfx_widget_screenshot_iterate(
       free(cmd);
    }
 
-   /* Load screenshot and start its animation */
+   /* Load the screenshot: on the task queue, not here on the main
+    * thread, where a whole screenshot's decode was a hitch just after
+    * it was taken; and to the size it is shown at, not the frame's.
+    * The image fits a box four lines tall (eight for a state slot), so
+    * four times that on the longer edge is all a landscape shot as wide
+    * as 4:1 (or any portrait one) is drawn at - the rest of a 4K frame
+    * would only have been decoded, uploaded and minified away. */
    if (state->filename[0] != '\0')
+   {
+      unsigned box_h = font_regular->line_height * 4
+         * (state->state_slot ? 2 : 1);
+      uintptr_t tag  = (uintptr_t)&state->timer;
+
+      /* The last one's timer must not end this one (and dispose of its
+       * texture) while it decodes: the new timer starts once it lands,
+       * as starting it used to kill the old one here */
+      gfx_animation_kill_widget_by_tag(&tag);
+      gfx_surface_free(state->texture);
+      state->texture = gfx_surface_new_still(
+            gfx_display_texture_filter_latched());
+      state->loaded  = false;
+      state->pending = true;
+      /* Nothing queued leaves no decode in hand: the widget comes up
+       * below without the image, as a failed decode always has */
+      gfx_surface_submit_path_capped(state->texture, state->filename,
+            gfx_surface_wants_rgba(), 4 * box_h);
+      state->filename[0] = '\0';
+   }
+
+   /* Start its animation once the decode has landed (dims) or failed
+    * (no decode in hand, no dims) */
+   if (     state->pending
+         && (   !state->texture
+             ||  state->texture->dims
+             || !state->texture->decoding))
    {
       video_driver_state_t *video_st = video_state_get_ptr();
       gfx_timer_ctx_entry_t timer;
 
-      gfx_surface_free(state->texture);
-      state->texture = gfx_surface_new_still(
-            gfx_display_texture_filter_latched());
-      state->y       = 0.0f;
-
-      gfx_surface_submit_file(state->texture, state->filename,
-            gfx_surface_wants_rgba());
+      state->pending      = false;
+      state->y            = 0.0f;
       state->texture_dims = state->texture ? state->texture->dims : 0;
 
       state->dims   = VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims),
@@ -515,7 +548,6 @@ static void gfx_widget_screenshot_iterate(
       gfx_animation_timer_start_widget(&state->timer, &timer);
 
       state->loaded       = true;
-      state->filename[0]  = '\0';
    }
 }
 

@@ -404,6 +404,14 @@ unsigned gfx_surface_submit_named(gfx_surface_t **slots, unsigned n,
 bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
       bool supports_rgba);
 
+/* gfx_surface_submit_path for an image shown no larger than @cap on
+ * its longer edge: one larger is decoded straight to that size where
+ * its decoder streams rows, and reduced where not (the thumbnails'
+ * task_push_image_load cap), so the full-size image is never made or
+ * uploaded. 0: the image whole. */
+bool gfx_surface_submit_path_capped(gfx_surface_t *s, const char *path,
+      bool supports_rgba, unsigned cap);
+
 /* Upload @src. For a surface made by gfx_surface_new_static. The
  * pixels must stay valid until the call has returned (DONE, FAILED,
  * BUSY) or, for QUEUED, until the completion: hand them over through
