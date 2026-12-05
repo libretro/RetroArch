@@ -1778,9 +1778,16 @@ SCREEN_B_SCALED_BUILT_RE = re.compile(
     r'shader preset built: screen_b_scaled\.')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
-# Built, and image_null's switch in each of run-ahead's two instances
+# noshader_restart's restart, then screen_a built by the new driver
+SCREEN_A_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern + r'[\s\S]*'
+                                   + SCREEN_A_BUILT_RE.pattern)
+# screen_history, or screen_a, built, and image_null's switch in each of
+# run-ahead's two instances
 SCREEN_HISTORY_SWITCHED_RE = re.compile(
     r'\A(?=[\s\S]*shader preset built: screen_history\.)'
+    r'(?=[\s\S]*' + SCREENS_SWITCHED_TWICE_RE.pattern + ')')
+SCREEN_A_SWITCHED_RE = re.compile(
+    r'\A(?=[\s\S]*shader preset built: screen_a\.)'
     r'(?=[\s\S]*' + SCREENS_SWITCHED_TWICE_RE.pattern + ')')
 # Built, then VMU's SHARP on for SCR_GAP_SETTLED frames
 SCREEN_HISTORY_SHARP_RE = re.compile(
@@ -1819,12 +1826,22 @@ SCREEN_OWN_CASES = [
     # Top's own screen_a beside Bottom's main preset, also threaded
     ('screens-shader-own', 'shown', [(400, 480, MAGENTA), (1200, 480, YELLOW)],
      {'preset': True, 'settings': SCREEN_SMOOTH,
-      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE}),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE,
+      'hard': [SCREEN_BOTTOM_EDGE]}),
     ('screens-shader-own-threaded', 'shown',
      [(400, 480, MAGENTA), (1200, 480, YELLOW)],
      {'preset': True, 'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
       'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE,
       'hard': [SCREEN_BOTTOM_EDGE], 'most': (THREADED_VIDEO_RE, 1),
+      'logged': 0}),
+    # The same past noshader_restart's restart, Bottom's Same as Game
+    # beating NO_SHADER: screen_a built again by the new driver
+    ('screens-shader-own-restart', 'noshader_restart',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1
+                + 'video_screen2_shader = "game"\n'},
+      'until': SCREEN_A_RESTARTED_RE, 'hard': [SCREEN_BOTTOM_EDGE],
       'logged': 0}),
     # Video Shaders off from the start, or toggled off: Top drawn without
     # its file, in its Filter. The toggle is never skipped on
@@ -1912,12 +1929,19 @@ SCREEN_OWN_CASES = [
                            + SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
     # Bottom's own screen_a in its own window, Top's main preset in the
-    # main window; then kept through the sub-frame calls that leave the
-    # window's image as it was
+    # main window, also threaded; then kept through the sub-frame calls
+    # that leave the window's image as it was
     ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE],
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_BUILT_RE, 'logged': 0}),
+    ('screens-shader-own-window-threaded', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl'),
+      'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
@@ -2040,6 +2064,16 @@ SCREEN_IMAGE_SHADER_CASES = [
                    'run_ahead_secondary_instance': 'true'},
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
       'until': SCREEN_HISTORY_SWITCHED_RE}),
+    # Top's own screen_a under run-ahead's second instance, loaded once;
+    # VMU as the shown instance's store has it
+    ('screens-shader-runahead', 'image_null',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_MIRRORED),
+     {'drivers': ('gl', 'glcore', 'vulkan'),
+      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                   'run_ahead_secondary_instance': 'true'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'until': SCREEN_A_SWITCHED_RE, 'loads': 1, 'logged': 0}),
     # A core that turns itself turns Top, never VMU's picture through its
     # own screen_a
     ('screens-shader-image-own-turned', 'image_turned',
