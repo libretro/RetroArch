@@ -805,6 +805,14 @@ const char *menu_display_timedate(unsigned style, unsigned separator,
 
 size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate, char *s, size_t len);
 
+/* The cap for a menu wallpaper, which is drawn over the whole window:
+ * the display's size (gfx_thumbnail_downscale_cap), so a wallpaper
+ * larger than the display is decoded straight to it - less memory to
+ * decode, a smaller texture, and one good reduction rather than the
+ * GPU minifying it every frame.  0 under RGUI, which crops the image
+ * as it is. */
+unsigned menu_display_wallpaper_cap(void);
+
 void menu_display_handle_wallpaper_upload(retro_task_t *task,
       void *task_data,
       void *user_data, const char *err);

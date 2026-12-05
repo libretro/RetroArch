@@ -2145,18 +2145,19 @@ static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
          {
             xmb_context_bg_destroy(xmb);
 
-            if (!gfx_surface_submit_file(gfx_surface_still(&xmb->textures.bg,
-                  gfx_display_texture_filter()),
-                  path, gfx_surface_wants_rgba()))
+            if (!gfx_surface_submit_file_capped(gfx_surface_still(
+                  &xmb->textures.bg, gfx_display_texture_filter()),
+                  path, gfx_surface_wants_rgba(),
+                  menu_display_wallpaper_cap()))
                task_push_image_load(path,
                      gfx_surface_wants_rgba(), 0,
-                     0,
+                     menu_display_wallpaper_cap(),
                      menu_display_handle_wallpaper_upload, NULL);
          }
          else
             task_push_image_load(path,
                   gfx_surface_wants_rgba(), 0,
-                  0,
+                  menu_display_wallpaper_cap(),
                   menu_display_handle_wallpaper_upload, NULL);
 
          free(xmb->bg_file_path);

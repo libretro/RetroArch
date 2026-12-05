@@ -88,6 +88,7 @@
 
 #include "../gfx/gfx_animation.h"
 #include "../gfx/gfx_thumbnail_results.h"
+#include "../gfx/gfx_thumbnail.h"
 #include "../input/input_driver.h"
 #include "../input/input_osk.h"
 #include "../input/input_remapping.h"
@@ -4782,6 +4783,16 @@ bool menu_entries_clear(file_list_t *list)
 /* Function that gets called when we want to load in a
  * new menu wallpaper.
  */
+unsigned menu_display_wallpaper_cap(void)
+{
+   const menu_ctx_driver_t *drv = menu_driver_state.driver_ctx;
+   /* RGUI crops its wallpaper to its framebuffer from the image as it
+    * is: it takes the image whole */
+   if (drv && drv->ident && string_is_equal(drv->ident, "rgui"))
+      return 0;
+   return gfx_thumbnail_downscale_cap();
+}
+
 void menu_display_handle_wallpaper_upload(
       retro_task_t *task,
       void *task_data,

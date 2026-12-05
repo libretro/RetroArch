@@ -583,11 +583,12 @@ static void image_texture_clear(struct texture_image *img)
    img->fp16          = false;
 }
 
-bool image_texture_load_buffer_probe(data_transfer_t *keep,
+static bool image_texture_load_buffer_x(data_transfer_t *keep,
       bool *kept, struct texture_image *out_img,
       enum image_type_enum type, const void *ptr, size_t len,
       const image_texture_request_t *req,
-      bool (*should_abort)(void *ud), void *abort_ud, int *png_probe)
+      bool (*should_abort)(void *ud), void *abort_ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink)
 {
    image_loader_t *l;
    enum image_loader_state st;
@@ -602,6 +603,7 @@ bool image_texture_load_buffer_probe(data_transfer_t *keep,
       return false;
    }
    image_loader_set_abort(l, should_abort, abort_ud);
+   image_loader_set_row_sink(l, cap, sink);
    image_loader_keep_source(l, keep);
    if (!image_loader_start(l, ptr, len, len))
    {
@@ -621,6 +623,26 @@ bool image_texture_load_buffer_probe(data_transfer_t *keep,
    image_loader_free(l);
    image_texture_clear(out_img);
    return false;
+}
+
+bool image_texture_load_buffer_probe(data_transfer_t *keep,
+      bool *kept, struct texture_image *out_img,
+      enum image_type_enum type, const void *ptr, size_t len,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *abort_ud, int *png_probe)
+{
+   return image_texture_load_buffer_x(keep, kept, out_img, type, ptr, len,
+         req, should_abort, abort_ud, png_probe, 0, NULL);
+}
+
+bool image_texture_load_buffer_sink(data_transfer_t *keep,
+      bool *kept, struct texture_image *out_img,
+      enum image_type_enum type, const void *ptr, size_t len,
+      const image_texture_request_t *req, unsigned cap,
+      const struct image_row_sink *sink)
+{
+   return image_texture_load_buffer_x(keep, kept, out_img, type, ptr, len,
+         req, NULL, NULL, NULL, cap, sink);
 }
 
 bool image_texture_load_buffer_request(struct texture_image *out_img,

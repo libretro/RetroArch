@@ -40,9 +40,10 @@ bool image_texture_load_request(struct texture_image *out_img,
          should_abort, ud, NULL);
 }
 
-bool image_texture_load_request_ex(struct texture_image *out_img,
+static bool image_texture_load_request_x(struct texture_image *out_img,
       const char *path, const image_texture_request_t *req,
-      bool (*should_abort)(void *ud), void *ud, int *png_probe)
+      bool (*should_abort)(void *ud), void *ud, int *png_probe,
+      unsigned cap, const struct image_row_sink *sink)
 {
    enum image_type_enum type = image_texture_get_type(path);
 
@@ -64,8 +65,11 @@ bool image_texture_load_request_ex(struct texture_image *out_img,
          data_transfer_iterate(dt, 0);
          ptr = data_transfer_ptr(dt, &file_len);
          loaded = data_transfer_complete(dt) && ptr && file_len
-            && image_texture_load_buffer_probe(dt, &kept, out_img, type,
-                  ptr, file_len, req, should_abort, ud, png_probe);
+            && (sink
+               ? image_texture_load_buffer_sink(dt, &kept, out_img, type,
+                  ptr, file_len, req, cap, sink)
+               : image_texture_load_buffer_probe(dt, &kept, out_img, type,
+                  ptr, file_len, req, should_abort, ud, png_probe));
          if (!kept)
             data_transfer_free(dt);
          if (loaded)
@@ -79,6 +83,22 @@ bool image_texture_load_request_ex(struct texture_image *out_img,
    return false;
 }
 
+
+bool image_texture_load_request_ex(struct texture_image *out_img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe)
+{
+   return image_texture_load_request_x(out_img, path, req, should_abort,
+         ud, png_probe, 0, NULL);
+}
+
+bool image_texture_load_request_sink(struct texture_image *out_img,
+      const char *path, const image_texture_request_t *req,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   return image_texture_load_request_x(out_img, path, req, NULL, NULL,
+         NULL, cap, sink);
+}
 
 bool image_texture_load_ex(struct texture_image *out_img,
       const char *path, bool (*should_abort)(void *ud), void *ud)

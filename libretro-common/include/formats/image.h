@@ -420,6 +420,16 @@ bool image_texture_load_buffer_probe(struct data_transfer *keep,
       const image_texture_request_t *req,
       bool (*should_abort)(void *ud), void *ud, int *png_probe);
 
+/* image_texture_load_buffer_probe with the rows going to @sink with
+ * @cap (image_loader_set_row_sink) where the decoder can: with
+ * image_texture_downscale_sink, the image headed for
+ * image_texture_scale(..., @cap) made at that size, never whole. */
+bool image_texture_load_buffer_sink(struct data_transfer *keep,
+      bool *kept, struct texture_image *img,
+      enum image_type_enum type, const void *buf, size_t len,
+      const image_texture_request_t *req, unsigned cap,
+      const struct image_row_sink *sink);
+
 /* Run @fn for every index below @n, across the cores at once where
  * there are threads: on Apple over the dispatch pool, elsewhere on
  * threads of its own with the caller working alongside, and in order

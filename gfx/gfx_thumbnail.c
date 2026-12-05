@@ -176,7 +176,6 @@ typedef struct
 static gfx_thumbnail_tag_t *gfx_thumb_pending[GFX_THUMB_PENDING_MAX];
 static unsigned             gfx_thumb_pending_n;
 
-static unsigned gfx_thumbnail_downscale_cap(void);
 
 static gfx_thumbnail_state_t gfx_thumb_st = {0}; /* uint64_t alignment */
 
@@ -1867,7 +1866,8 @@ static bool gfx_thumbnail_get_path(
  * NOTE 2: 'playlist' and 'idx' are only required here for
  *         on-demand thumbnail download support
  *         (an annoyance...) */
-/* The cap to hand task_push_image_load for a thumbnail: the display's
+/* The cap to hand task_push_image_load for a thumbnail, or any image
+ * drawn no larger than the display (a menu wallpaper): the display's
  * longest side.
  *
  * The sidebar thumbnail and the fullscreen view share one texture -
@@ -1880,7 +1880,7 @@ static bool gfx_thumbnail_get_path(
  * Falls back to 0 (no cap, previous behaviour) when the viewport is
  * not known yet, rather than guessing a size the display might
  * exceed and softening the fullscreen view. */
-static unsigned gfx_thumbnail_downscale_cap(void)
+unsigned gfx_thumbnail_downscale_cap(void)
 {
    struct video_viewport vp;
    unsigned cap  = 0;

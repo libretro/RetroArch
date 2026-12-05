@@ -464,6 +464,12 @@ bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail);
  * NOTE 2: 'playlist' and 'idx' are only required here for
  *         on-demand thumbnail download support
  *         (an annoyance...) */ 
+/* The size, longest side, to cap an image to that is drawn no larger
+ * than the display (a thumbnail, a menu wallpaper): the display's
+ * longest side, or the viewport's where that is larger; 0 (no cap)
+ * while neither is known. */
+unsigned gfx_thumbnail_downscale_cap(void);
+
 void gfx_thumbnail_request(
       gfx_thumbnail_path_data_t *path_data, enum gfx_thumbnail_id thumbnail_id,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,

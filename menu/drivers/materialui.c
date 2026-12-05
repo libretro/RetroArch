@@ -11035,7 +11035,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
    if (path_is_valid(path_menu_wallpaper))
       task_push_image_load(path_menu_wallpaper,
             gfx_surface_wants_rgba(), 0,
-            0,
+            menu_display_wallpaper_cap(),
             menu_display_handle_wallpaper_upload, NULL);
 
    if (mui->textures.playlist.size >= 1)

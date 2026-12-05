@@ -2633,7 +2633,7 @@ static int generic_action_ok(const char *path,
 
             task_push_image_load(action_path,
                   gfx_surface_wants_rgba(), 0,
-                  0,
+                  menu_display_wallpaper_cap(),
                   menu_display_handle_wallpaper_upload, NULL);
          }
          break;
