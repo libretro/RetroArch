@@ -3003,6 +3003,7 @@ enum cmd_option_id
    CMD_OPT_REPLAY_SLOT,
    CMD_OPT_ACTIVE_REPLAY,
    CMD_OPT_SYSTEM,
+   CMD_OPT_CORE,
    CMD_OPT_CONTENT,
    CMD_OPT_DIR_SAVEFILE,
    CMD_OPT_DIR_SAVESTATE,
@@ -3179,6 +3180,11 @@ static bool command_option_read(const struct cmd_option_map *o,
                text = runloop_st->system.info.library_name;
          }
          break;
+      case CMD_OPT_CORE:
+         /* nothing a client loaded, where only the dummy core runs */
+         if (runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY)
+            text = path_get(RARCH_PATH_CORE);
+         break;
       case CMD_OPT_CONTENT:
          text = path_get(RARCH_PATH_BASENAME);
          break;
@@ -3340,6 +3346,9 @@ static const struct cmd_option_map option_map[] = {
       "The open replay: its identifier, state flags and frame, or zeroes." },
    { "system", NULL, CMD_OPT_SYSTEM, false, CMD_EVENT_NONE,
       "The running core's system, or empty when none is loaded." },
+   { "core", NULL, CMD_OPT_CORE, false, CMD_EVENT_NONE,
+      "The running core's path, as LOAD_CONTENT takes it, or empty when "
+      "none is loaded." },
    { "content", NULL, CMD_OPT_CONTENT, false, CMD_EVENT_NONE,
       "The running content's path, or empty when none is loaded." },
    { "savefile_directory", "savefile_directory", CMD_OPT_DIR_SAVEFILE,
