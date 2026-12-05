@@ -500,6 +500,18 @@ static void purge(struct out *o, const uint8_t *lists, size_t lists_len,
       emit(o, d + at, end - at);
       at = end;
    }
+   /* now and then a range again, behind the segments before it and over
+    * them: segments apply in order */
+   if (len > 16 && (rnd() & 1))
+   {
+      uint8_t h[8];
+      size_t  a = rnd() % (len - 8), n = len - a < 0x1000 ? len - a : 0x1000;
+      n = 1 + rnd() % n;
+      put32(h, (uint32_t)a);
+      put32(h + 4, (uint32_t)n);
+      emit(o, h, 8);
+      emit(o, d + a, n);
+   }
    {
       uint8_t hash[20];
       SHA1Digest(o->d + from, o->len - from, hash);
@@ -1119,6 +1131,15 @@ static void check_decrypted(const struct config *cfg, const struct image *img)
    /* the disc image reads as before after decrypted reads */
    if (read_mem(z, img, 0, buf, 0x40000) != 0x40000 || memcmp(buf, img->iso, 0x40000))
       fail("reading the image after decrypted reads", cfg->name);
+   /* a hash block held, then its groups' slots taken by decrypted reads */
+   if (     read_mem(z, img, img->pdata_at, buf, 0x10000) != 0x10000
+         || memcmp(buf, img->iso + img->pdata_at, 0x10000))
+      fail("reading a hash block before decrypted reads", cfg->name);
+   for (i = 0; i < 4; i++)
+      read_dec(z, img, img->pdata_len - 1 - (uint64_t)i * 0x40000, buf, 1);
+   if (     read_mem(z, img, img->pdata_at, buf, 0x10000) != 0x10000
+         || memcmp(buf, img->iso + img->pdata_at, 0x10000))
+      fail("reading a hash block after decrypted reads", cfg->name);
    /* past the partition's data */
    if (read_dec(z, img, img->pdata_len, buf, 16) != -1)
       fail("a decrypted read past the partition's data", cfg->name);

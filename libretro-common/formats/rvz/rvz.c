@@ -408,7 +408,7 @@ static int rvz_table(rvz_t *z, uint64_t off, uint32_t stored, size_t len)
 static size_t rvz_purge(uint8_t *dst, size_t data_len, unsigned n_lists,
       const uint8_t *src, size_t src_len)
 {
-   size_t   pos = 0, lists;
+   size_t   pos = 0, lists, done = 0; /* zeros or segments through here */
    unsigned l;
    if (src_len < 20)
       return 0;
@@ -429,7 +429,8 @@ static size_t rvz_purge(uint8_t *dst, size_t data_len, unsigned n_lists,
       return 0;
    lists = pos;
    memcpy(dst, src, lists);
-   memset(dst + lists, 0, data_len);
+   dst  += lists;
+   /* zeros only where no segment goes */
    while (pos < src_len)
    {
       uint32_t at, size;
@@ -440,9 +441,14 @@ static size_t rvz_purge(uint8_t *dst, size_t data_len, unsigned n_lists,
       pos += 8;
       if (size > src_len - pos || at > data_len || size > data_len - at)
          return 0;
-      memcpy(dst + lists + at, src + pos, size);
+      if (at > done)
+         memset(dst + done, 0, at - done);
+      memcpy(dst + at, src + pos, size);
+      if (at + size > done)
+         done = at + size;
       pos += size;
    }
+   memset(dst + done, 0, data_len - done);
    return lists + data_len;
 }
 
@@ -565,6 +571,9 @@ static int rvz_group_load(rvz_t *z, struct rvz_slot *s, uint32_t g,
    if (s->group == g && !into)
       return RVZ_OK;
    s->group = UINT32_MAX;
+   /* an unencrypted block held reads the slots' data where it lies */
+   if (s != &z->raw && !z->encrypted)
+      z->block_part = z->block_index = UINT32_MAX;
    if (g >= z->n_groups || data_len > z->data_max)
       return RVZ_ERROR_DATA;
    grp = &z->groups[g];
@@ -583,8 +592,17 @@ static int rvz_group_load(rvz_t *z, struct rvz_slot *s, uint32_t g,
       s->group   = g;
       return RVZ_OK;
    }
-   if (into && !n_lists && !grp->packed && z->compression != RVZ_COMP_PURGE)
+   if (into && !n_lists && !grp->packed)
    {
+      if (z->compression == RVZ_COMP_PURGE)
+      {
+         if (!rvz_grow(&z->zbuf, &z->zbuf_cap, grp->size))
+            return RVZ_ERROR_MEM;
+         if ((e = rvz_need(z, grp->off, z->zbuf, grp->size)) != RVZ_OK)
+            return e;
+         return rvz_purge(into, data_len, 0, z->zbuf, grp->size)
+               ? RVZ_OK : RVZ_ERROR_DATA;
+      }
       if (!grp->compressed)
       {
          if (grp->size < data_len)
@@ -754,7 +772,9 @@ static void rvz_exceptions(rvz_t *z, const struct rvz_slot *s,
    }
 }
 
-/* Reassembles hash block @b of partition @pi into z->block. */
+/* Reassembles hash block @b of partition @pi: encrypted into z->block;
+ * unencrypted, it is read where it lies, in z->hashes and the sectors'
+ * groups (rvz_block_copy). */
 static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
 {
    const struct rvz_part *pt = &z->parts[pi];
@@ -880,17 +900,35 @@ static int rvz_block_load(rvz_t *z, uint32_t pi, uint32_t b)
          aes_cbc_encrypt_lanes(&pt->aes, m, iv, in, out, RVZ_SECTOR_DATA);
       }
    }
-   else
-      for (s = 0; s < n; s++)
-      {
-         memcpy(z->block + (size_t)s * RVZ_SECTOR,
-               z->hashes + (size_t)s * RVZ_SECTOR_HASHES, RVZ_SECTOR_HASHES);
-         memcpy(z->block + (size_t)s * RVZ_SECTOR + RVZ_SECTOR_HASHES,
-               data[s], RVZ_SECTOR_DATA);
-      }
    z->block_part  = pi;
    z->block_index = b;
    return RVZ_OK;
+}
+
+/* @len octets of the unencrypted block held, from @at, into @dst */
+static void rvz_block_copy(const rvz_t *z, uint8_t *dst, size_t at, size_t len)
+{
+   while (len)
+   {
+      size_t         s  = at / RVZ_SECTOR, in = at % RVZ_SECTOR, take;
+      const uint8_t *src;
+      if (in < RVZ_SECTOR_HASHES)
+      {
+         src  = z->hashes + s * RVZ_SECTOR_HASHES + in;
+         take = RVZ_SECTOR_HASHES - in;
+      }
+      else
+      {
+         src  = z->sec_data[s] + (in - RVZ_SECTOR_HASHES);
+         take = RVZ_SECTOR - in;
+      }
+      if (take > len)
+         take = len;
+      memcpy(dst, src, take);
+      dst += take;
+      at  += take;
+      len -= take;
+   }
 }
 
 /* ---- the disc ---- */
@@ -1041,7 +1079,10 @@ static int rvz_read_run(rvz_t *z)
             return e;
          if (take > b_end - pos)
             take = (size_t)(b_end - pos);
-         memcpy(at, z->block + in_b, take);
+         if (z->encrypted)
+            memcpy(at, z->block + in_b, take);
+         else
+            rvz_block_copy(z, at, (size_t)in_b, take);
       }
       z->rd_done += take;
    }
@@ -1406,7 +1447,7 @@ static int rvz_open_regions(rvz_t *z)
    if (z->n_parts)
    {
       if (     !(z->slots  = (struct rvz_slot*)calloc(z->n_slots, sizeof(*z->slots)))
-            || !(z->block  = (uint8_t*)malloc(RVZ_BLOCK))
+            || (z->encrypted && !(z->block = (uint8_t*)malloc(RVZ_BLOCK)))
             || !(z->hashes = (uint8_t*)malloc(RVZ_BLOCK_SECTORS * RVZ_SECTOR_HASHES))
             || !(z->h0     = (uint8_t*)malloc(RVZ_BLOCK_SECTORS * 31 * 20)))
          return RVZ_ERROR_MEM;
