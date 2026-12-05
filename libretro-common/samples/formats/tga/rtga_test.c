@@ -435,7 +435,7 @@ static void test_decode_rows(void)
                         if (b > 16)
                            continue;
                      }
-                     else if (!indexed && b < 24)
+                     else if (!indexed && b < 16)
                         continue;
                      pal_bits = (b == 8) ? 15 : (b == 16 ? 16 : b);
                      rng_state = (uint32_t)(t * 1000 + b * 100 + z * 10 + o);
