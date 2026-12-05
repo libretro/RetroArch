@@ -146,7 +146,10 @@ bool video_windows_usable(const gfx_ctx_window_driver_t *windows)
 static void stub_glsl_use(void *data, void *shader_data, unsigned index,
       bool set_active)
 { (void)data; (void)shader_data; (void)index; (void)set_active; }
-static unsigned stub_glsl_prev_textures(void *data) { (void)data; return 0; }
+/* An own instance's: one earlier frame read */
+void *stub_glsl_own_data;
+static unsigned stub_glsl_prev_textures(void *data)
+{ return (data && data == stub_glsl_own_data) ? 1 : 0; }
 const shader_backend_t gl_glsl_backend = {
    .use               = stub_glsl_use,
    .get_prev_textures = stub_glsl_prev_textures };
