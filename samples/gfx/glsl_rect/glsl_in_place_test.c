@@ -46,6 +46,9 @@ static unsigned uniform_lookups;
 #include <EGL/egl.h>
 #endif
 
+/* What a pass's file reads as, for a preset of files; NULL none */
+static const char *file_source;
+
 /* The frontend shader_glsl.c refers to */
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
@@ -83,7 +86,14 @@ enum rarch_shader_type video_shader_get_type_from_ext(const char *ext,
 bool video_shader_load_preset_into_shader(const char *path,
       struct video_shader *shader) { (void)path; (void)shader; return false; }
 bool video_shader_source_read(const char *path, char **buf, int64_t *len)
-{ (void)path; (void)buf; (void)len; return false; }
+{
+   (void)path;
+   if (!file_source || !(*buf = strdup(file_source)))
+      return false;
+   if (len)
+      *len = (int64_t)strlen(file_source);
+   return true;
+}
 
 static int fails;
 
@@ -700,6 +710,36 @@ static void test_parameters(void)
    free_glsl(glsl);
 }
 
+/* A screen's own instance of a lent preset, built, its first pass
+ * rewritten and freed, leaves the preset as it was, byte for byte */
+static void test_lent_preset(void)
+{
+   void *inst;
+   struct video_shader *preset = (struct video_shader*)
+      calloc(1, sizeof(*preset));
+   struct video_shader *before = (struct video_shader*)
+      malloc(sizeof(*preset));
+   printf("[glsl_in_place] a lent preset\n");
+   preset->passes = 1;
+   snprintf(preset->pass[0].source.path,
+         sizeof(preset->pass[0].source.path), "%s", "lent.glsl");
+   memcpy(before, preset, sizeof(*preset));
+   file_source = shader_orig;
+   inst        = gl_glsl_init_lent(preset);
+   CHECK(inst != NULL, "an instance is built from it");
+   if (inst)
+   {
+      CHECK(gl_glsl_in_place(inst, GL_NEAREST, GL_CLAMP_TO_EDGE),
+            "its first pass is rewritten from the instance's own text");
+      gl_glsl_deinit(inst);
+   }
+   file_source = NULL;
+   CHECK(!memcmp(before, preset, sizeof(*preset)),
+         "the preset is unchanged");
+   free(before);
+   free(preset);
+}
+
 int main(int argc,char **argv)
 {
    bool planar_only=argc==2 && !strcmp(argv[1],"--planar-only");
@@ -777,6 +817,7 @@ int main(int argc,char **argv)
    test_parameters();
    test_kept(shader_prev, "a preset reading earlier frames keeps its copy");
    test_kept(shader_fetch, "one fetching the frame's texels keeps its copy");
+   test_lent_preset();
    }
 
 #ifdef _WIN32

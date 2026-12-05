@@ -1258,11 +1258,13 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # A screen's own preset file: drivers that run one for a screen, that
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
-SCREEN_OWN_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_SLANG_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_DRIVERS = SCREEN_OWN_SLANG_DRIVERS + ('gl',)
 SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
-SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
-# Own drivers that clone every chain of a file from its one load
-SCREEN_OWN_CLONE_DRIVERS = ('d3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_FILTER_DRIVERS = SCREEN_OWN_DRIVERS
+# Own drivers that make every chain of a file from its one load, or on
+# gl its one build in the frame
+SCREEN_OWN_CLONE_DRIVERS = ('d3d10', 'd3d11', 'd3d12', 'gl')
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1758,8 +1760,10 @@ SCREEN_OWN_RELOADED_RE = re.compile(
 SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
 # hide_back's Bottom back and settled
 SCREEN_OWN_BACK_RE = re.compile(r'screen 1 shown again\n[\s\S]*screen 1 settled')
-# A load of screen_a begun by the driver, and its first chain built
-SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
+# A load of screen_a begun by the driver, or gl's build of it in the
+# frame, and its first chain built
+SCREEN_A_LOAD_RE = re.compile(
+    r'(?:Deferred: prepared|\[GL\] Screen preset made:) [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
@@ -1775,6 +1779,18 @@ SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
                                  r'VMU SHARP on[\s\S]*VMU SHARP off')
 SCREEN_FEEDBACK_BUILT_RE = re.compile(
     r'shader preset built: screen_feedback\.')
+# gl's views of a hardware frame read where they lie, through the main
+# preset or a screen's own
+GL_VIEWS_IN_PLACE_RE = re.compile(
+    r"\[GL\] Views' presets read the hardware frame where it lies\.")
+GL_OWN_IN_PLACE_RE = re.compile(
+    r'\[GL\] Screen presets read the hardware frame where it lies\.')
+# A rewrite of a preset's passes for that made
+GLSL_IN_PLACE_RE = re.compile(r'passes read a hardware frame\'s views where')
+# Built, then sharp_late's screens SHARP for 120 frames
+SCREEN_FEEDBACK_SHARP_RE = re.compile(
+    r'shader preset built: screen_feedback\.[\s\S]*screens SHARP'
+    r'[\s\S]*screen 1 settled')
 # Two loads of screen_b begun by the driver
 SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
@@ -1815,6 +1831,46 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
       'until': SCREEN_FEEDBACK_BUILT_RE}),
+    # Both on screen_feedback, then both SHARP: every target its pass
+    # draws into, which take turns as the views' feedback, sampled
+    # nearest from then on
+    ('screens-shader-own-feedback-sharp', 'sharp_late', [],
+     {'preset': True, 'drivers': ('gl', 'vulkan', 'glcore'),
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'
+                           'video_screen2_shader = "{screen_feedback}"\n'},
+      'hard': [SCREEN_TOP_CHECKER, SCREEN_BOTTOM_CHECKER],
+      'until': SCREEN_FEEDBACK_SHARP_RE, 'logged': 0}),
+    # Both on screen_a over the core's own GL frame, beside a main preset
+    # no view draws through: each read where it lies, and no rewrite
+    # asked of the main preset
+    ('screens-shader-own-hw', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, BLUE)],
+     {'preset': True, 'drivers': ('gl',), 'hw': 'gl_compat',
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
+      'until': GL_OWN_IN_PLACE_RE, 'unlogged': GL_VIEWS_IN_PLACE_RE}),
+    # screen_b clamped to its edge on both over the core's own GL frame,
+    # Top Sharp, Bottom Smooth: a rewrite for whichever screen is drawn
+    # first, the other copied, not a rewrite each view
+    ('screens-shader-own-hw-filters', 'shown',
+     [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'drivers': ('gl',), 'hw': 'gl_compat',
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b_edge}"\n'
+                           'video_screen1_filter = "sharp"\n'
+                           'video_screen2_shader = "{screen_b_edge}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
+      'until': GL_OWN_IN_PLACE_RE, 'most': (GLSL_IN_PLACE_RE, 2)}),
+    # Both on screen_a without a main preset: each view of a software
+    # frame written straight in, the frame not uploaded whole
+    ('screens-shader-own-written', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, BLUE)],
+     {'drivers': ('gl',),
+      'settings': dict(SCREEN_SMOOTH, video_shader_enable='true'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
+      'until': SCREEN_A_BUILT_RE, 'direct': WRITE_SW_RE}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
     # goes while it is hidden and is built again for its return, on
     # SCREEN_OWN_CLONE_DRIVERS cloned from the one load
@@ -1847,12 +1903,14 @@ SCREEN_OWN_CASES = [
     # screen, sampled two ways, at once
     ('screens-shader-own-long', 'shown',
      [(400, 480, MAGENTA), (1200, 480, YELLOW)],
-     {'preset': True, 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_long}"\n'},
       'until': SCREEN_LONG_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-long-two', 'shown',
      [(400, 480, MAGENTA), (1200, 480, BLUE)],
-     {'preset': True, 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_long_a}"\n'
                            'video_screen2_shader = "{screen_long_b}"\n'},
       'until': SCREEN_LONG_TWO_BUILT_RE, 'logged': 0}),
@@ -2016,7 +2074,7 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_filter = "sharp"\n'},
       'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)],
                  'wait': True},
-      'until': SCREEN_B_LOADS_RE}),
+      'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
 ]
 SCREEN_PRESET_FAILED_RE = re.compile(
     r'\[Video\] Screen \d+ shader preset could not be loaded: ')
@@ -4291,7 +4349,7 @@ def run_screens_show_case(retroarch, root, driver, case, screens=None):
     errors = run_case(retroarch, root, driver,
                       (name, mapopt, settings, points), opts=opts,
                       screens=screens, **extra)
-    d = case_dir(root, driver, name)
+    d = case_dir(root, driver, name, extra.get('hw', 'off'))
     for path in sorted(extra.get('files', {})):
         try:
             with open(os.path.join(d, path), newline='') as f:
@@ -4384,9 +4442,11 @@ def run_screen_shader_case(retroarch, root, driver, case):
     rects = extra.pop('rects', ())
     window = extra.pop('window', None)
     direct = extra.pop('direct', None)
+    unlogged = extra.pop('unlogged', None)
+    most = extra.pop('most', None)
     until = extra.get('until')
     extra.pop('drivers', None)
-    d = case_dir(root, driver, name)
+    d = case_dir(root, driver, name, extra.get('hw', 'off'))
     settings = dict(extra.get('settings', {}))
     if preset:
         path = os.path.join(HERE, SCREENS_PRESETS[driver])
@@ -4411,6 +4471,12 @@ def run_screen_shader_case(retroarch, root, driver, case):
                                    (name, mode, points, extra))
     if direct and not direct_drawn(d, direct):
         errors.append('never logged /%s/' % direct.pattern)
+    if unlogged and direct_drawn(d, unlogged):
+        errors.append('logged /%s/' % unlogged.pattern)
+    if most and not 0 < len(most[0].findall(log_text(d))) <= most[1]:
+        errors.append('%d lines /%s/, want 1 to %d'
+                      % (len(most[0].findall(log_text(d))), most[0].pattern,
+                         most[1]))
     if until and not direct_drawn(d, until):
         errors.append('never logged /%s/' % until.pattern)
     if name in SCREEN_MIXED_CASES and driver in WRITE_SW_VIEWS \
@@ -4445,11 +4511,13 @@ def screen_own_paths(driver):
     share an alias, {hdr10_pass}, a slang file that writes HDR10, and
     the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
     and {screen_long_b}, 17 each, sampled two ways, and {screen_b_scaled},
-    screen_b drawn at the game's size."""
+    screen_b drawn at the game's size, and {screen_b_edge}, gl's screen_b
+    clamped to its edge."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
+            'screen_b_edge': os.path.join(HERE, 'screen_b_edge.glslp'),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
@@ -4489,19 +4557,18 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
         extra['args'] = tuple(a.format(**paths) for a in extra['args'])
     run = run_screens_image_case if image else run_screen_shader_case
     errors = run(retroarch, root, driver, (name, mode, points, extra))
-    found = len(SCREEN_PRESET_FAILED_RE.findall(
-        log_text(case_dir(root, driver, name))))
+    d = case_dir(root, driver, name, extra.get('hw', 'off'))
+    found = len(SCREEN_PRESET_FAILED_RE.findall(log_text(d)))
     if logged is not None and found != logged:
         errors.append('%d lines /%s/, want %d'
                       % (found, SCREEN_PRESET_FAILED_RE.pattern, logged))
-    found = len(SCREEN_A_LOAD_RE.findall(
-        log_text(case_dir(root, driver, name))))
+    found = len(SCREEN_A_LOAD_RE.findall(log_text(d)))
     if loads is not None and found != loads:
         errors.append('%d lines /%s/, want %d'
                       % (found, SCREEN_A_LOAD_RE.pattern, loads))
     if image:
         vuids = {}
-        for line in log_text(case_dir(root, driver, name)).splitlines():
+        for line in log_text(d).splitlines():
             m = VALIDATION_ID_RE.search(line)
             if m and not VALIDATION_INFO_RE.search(line):
                 vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1

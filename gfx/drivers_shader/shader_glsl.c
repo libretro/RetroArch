@@ -248,6 +248,10 @@ typedef struct glsl_shader_data
    bool quiet;
    /* Counted once in the input driver's shader sensor readers */
    bool reads_sensors;
+   /* shader is a screen's own preset, lent: only read. Its passes' text
+    * is kept in lent_source. */
+   bool lent;
+   char *lent_source[GFX_MAX_SHADERS];
 } glsl_shader_data_t;
 
 /* Select immutable program metadata by borrow, without swapping its arrays
@@ -274,6 +278,27 @@ static const struct shader_uniforms *gl_glsl_uniforms(
       return &glsl->planar->pass[index - 1].uni;
 #endif
    return glsl->viewer_active && pass ? &pass->uni : &glsl->uniforms[index];
+}
+
+/* Pass @i's vertex and fragment text: a lent preset's are kept here */
+static const char *gl_glsl_pass_vertex(const glsl_shader_data_t *glsl,
+      unsigned i)
+{
+   return glsl->lent ? glsl->lent_source[i]
+      : glsl->shader->pass[i].source.string.vertex;
+}
+
+static const char *gl_glsl_pass_fragment(const glsl_shader_data_t *glsl,
+      unsigned i)
+{
+   return glsl->lent ? glsl->lent_source[i]
+      : glsl->shader->pass[i].source.string.fragment;
+}
+
+/* A lent preset's passes are modern, as a preset this loads is made */
+static bool gl_glsl_modern(const glsl_shader_data_t *glsl)
+{
+   return glsl->lent || (glsl->shader->flags & SHDR_FLAG_MODERN);
 }
 
 static void gl_glsl_in_place_free(glsl_shader_data_t *glsl);
@@ -748,7 +773,21 @@ static bool gl_glsl_compile_programs(
       /* If we load from GLSLP (preset),
        * load the file here.
        */
-      if (     *pass->source.path
+      if (glsl->lent)
+      {
+         int64_t len = 0;
+         if (     !video_shader_source_read(pass->source.path,
+                  &glsl->lent_source[i], &len)
+               || len <= 0)
+         {
+            RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
+                  pass->source.path);
+            return false;
+         }
+         gl_glsl_strip_parameter_pragmas(glsl->lent_source[i],
+               "#pragma parameter");
+      }
+      else if (     *pass->source.path
             && !gl_glsl_load_source_path(pass, pass->source.path))
       {
          RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
@@ -756,8 +795,8 @@ static bool gl_glsl_compile_programs(
          return false;
       }
 
-      vertex                    = pass->source.string.vertex;
-      fragment                  = pass->source.string.fragment;
+      vertex                    = gl_glsl_pass_vertex(glsl, i);
+      fragment                  = gl_glsl_pass_fragment(glsl, i);
 
       shader_prog_info.vertex   = vertex;
       shader_prog_info.fragment = fragment;
@@ -1046,6 +1085,17 @@ static void gl_glsl_deinit_shader(glsl_shader_data_t *glsl)
    if (!glsl || !glsl->shader)
       return;
 
+   if (glsl->lent)
+   {
+      for (i = 0; i < GFX_MAX_SHADERS; i++)
+      {
+         free(glsl->lent_source[i]);
+         glsl->lent_source[i] = NULL;
+      }
+      glsl->shader = NULL;
+      return;
+   }
+
    for (i = 0; i < glsl->shader->passes; i++)
    {
       free(glsl->shader->pass[i].source.string.vertex);
@@ -1137,16 +1187,166 @@ static void gl_glsl_deinit(void *data)
 }
 
 
-static void *gl_glsl_init(void *data, const char *path)
+/* @glsl's programs, LUTs and buffers from its preset, parsed already:
+ * false when they can't be made */
+static bool gl_glsl_build(glsl_shader_data_t *glsl)
 {
    unsigned i;
    struct shader_program_info shader_prog_info;
-   bool shader_support        = false;
 #ifdef GLSL_DEBUG
    char *err_string           = NULL;
 #endif
    const char *stock_vertex   = NULL;
    const char *stock_fragment = NULL;
+
+#if defined(VITA)
+    stock_vertex = stock_vertex_modern;
+    stock_fragment = stock_fragment_modern;
+#else
+   stock_vertex = gl_glsl_modern(glsl) ?
+      stock_vertex_modern : stock_vertex_legacy;
+   stock_fragment = gl_glsl_modern(glsl) ?
+      stock_fragment_modern : stock_fragment_legacy;
+
+   if (glsl_core)
+   {
+      stock_vertex = stock_vertex_core;
+      stock_fragment = stock_fragment_core;
+   }
+#endif
+
+#ifdef HAVE_OPENGLES
+   if (!gl_glsl_modern(glsl))
+   {
+      RARCH_ERR("[GLSL] GLES context is used, but shader is not modern. Cannot use it.\n");
+      return false;
+   }
+#else
+   if (      glsl_core
+         && (!gl_glsl_modern(glsl)))
+   {
+      RARCH_ERR("[GLSL] GL core context is used, but shader is not core compatible. Cannot use it.\n");
+      return false;
+   }
+#endif
+
+   /* Find all aliases we use in our GLSLP and add #defines for them so
+    * that a shader can choose a fallback if we are not using a preset.
+    *
+    * Track a running offset into alias_define and let snprintf write
+    * directly at that offset; the prior strlcat-in-loop form scanned
+    * the buffer from the start on every iteration to find its end,
+    * giving O(passes^2) total cost. */
+   {
+      size_t alias_len   = 0;
+      size_t alias_avail = sizeof(glsl->alias_define);
+      glsl->alias_define[0] = '\0';
+      for (i = 0; i < glsl->shader->passes; i++)
+      {
+         int n;
+         if (!*glsl->shader->pass[i].alias)
+            continue;
+         if (alias_len + 1 >= alias_avail)
+            break;
+         n = snprintf(glsl->alias_define + alias_len,
+               alias_avail - alias_len,
+               "#define %s_ALIAS\n",
+               glsl->shader->pass[i].alias);
+         if (n < 0 || (size_t)n >= alias_avail - alias_len)
+            break;
+         alias_len += (size_t)n;
+      }
+   }
+
+   shader_prog_info.vertex   = stock_vertex;
+   shader_prog_info.fragment = stock_fragment;
+   shader_prog_info.is_file  = false;
+
+   if (!gl_glsl_compile_program(glsl, 0, &glsl->prg[0], &shader_prog_info))
+   {
+      RARCH_ERR("[GLSL] GLSL stock programs failed to compile.\n");
+      return false;
+   }
+
+   if (!gl_glsl_compile_programs(glsl, &glsl->prg[1]))
+      return false;
+
+   if (!gl2_load_luts(glsl->shader, glsl->lut_textures))
+   {
+      RARCH_ERR("[GLSL] Failed to load LUTs.\n");
+      return false;
+   }
+
+   for (i = 0; i <= glsl->shader->passes; i++)
+      gl_glsl_find_uniforms(glsl, i, glsl->prg[i].id, &glsl->uniforms[i]);
+
+#ifdef GLSL_DEBUG
+   if (!gl_check_error(&err_string))
+   {
+      RARCH_ERR("%s\n", err_string);
+      free(err_string);
+      RARCH_WARN("[GLSL] Detected GL error in GLSL.\n");
+   }
+#endif
+
+   /* A screen's own preset draws views only: no viewer or media
+    * variants */
+   if (!glsl->lent)
+   {
+      if (glsl_viewer_hdr) gl_glsl_viewer_prepare(glsl);
+#ifdef HAVE_GL_PLANAR
+      gl_glsl_planar_prepare(glsl);
+#endif
+   }
+
+   glsl->prg[glsl->shader->passes  + 1]     = glsl->prg[0];
+   glsl->uniforms[glsl->shader->passes + 1] = glsl->uniforms[0];
+
+   if (gl_glsl_modern(glsl))
+   {
+#if defined(VITA)
+      shader_prog_info.vertex   = stock_vertex_modern_blend;
+      shader_prog_info.fragment = stock_fragment_modern_blend;
+#else
+      shader_prog_info.vertex   =
+            glsl_core ?
+            stock_vertex_core_blend : stock_vertex_modern_blend;
+      shader_prog_info.fragment =
+            glsl_core ?
+            stock_fragment_core_blend : stock_fragment_modern_blend;
+#endif
+      shader_prog_info.is_file  = false;
+
+      gl_glsl_compile_program(
+            glsl,
+            VIDEO_SHADER_STOCK_BLEND,
+            &glsl->prg[VIDEO_SHADER_STOCK_BLEND],
+            &shader_prog_info
+            );
+
+      gl_glsl_find_uniforms(glsl, 0, glsl->prg[VIDEO_SHADER_STOCK_BLEND].id,
+            &glsl->uniforms[VIDEO_SHADER_STOCK_BLEND]);
+   }
+   else
+   {
+      glsl->prg[VIDEO_SHADER_STOCK_BLEND] = glsl->prg[0];
+      glsl->uniforms[VIDEO_SHADER_STOCK_BLEND] = glsl->uniforms[0];
+   }
+
+   gl_glsl_reset_attrib(glsl);
+
+   for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
+   {
+      glGenBuffers(1, &glsl->vbo[i].vbo_primary);
+      glGenBuffers(1, &glsl->vbo[i].vbo_secondary);
+   }
+
+   return true;
+}
+
+static void *gl_glsl_init(void *data, const char *path)
+{
+   bool shader_support        = false;
    glsl_shader_data_t   *glsl = (glsl_shader_data_t*)
       calloc(1, sizeof(glsl_shader_data_t));
 
@@ -1233,142 +1433,8 @@ static void *gl_glsl_init(void *data, const char *path)
       }
    }
 
-#if defined(VITA)
-    stock_vertex = stock_vertex_modern;
-    stock_fragment = stock_fragment_modern;
-#else
-   stock_vertex = (glsl->shader->flags & SHDR_FLAG_MODERN) ?
-      stock_vertex_modern : stock_vertex_legacy;
-   stock_fragment = (glsl->shader->flags & SHDR_FLAG_MODERN) ?
-      stock_fragment_modern : stock_fragment_legacy;
-
-   if (glsl_core)
-   {
-      stock_vertex = stock_vertex_core;
-      stock_fragment = stock_fragment_core;
-   }
-#endif
-
-#ifdef HAVE_OPENGLES
-   if (!(glsl->shader->flags & SHDR_FLAG_MODERN))
-   {
-      RARCH_ERR("[GLSL] GLES context is used, but shader is not modern. Cannot use it.\n");
+   if (!gl_glsl_build(glsl))
       goto error;
-   }
-#else
-   if (      glsl_core
-         && (!(glsl->shader->flags & SHDR_FLAG_MODERN)))
-   {
-      RARCH_ERR("[GLSL] GL core context is used, but shader is not core compatible. Cannot use it.\n");
-      goto error;
-   }
-#endif
-
-   /* Find all aliases we use in our GLSLP and add #defines for them so
-    * that a shader can choose a fallback if we are not using a preset.
-    *
-    * Track a running offset into alias_define and let snprintf write
-    * directly at that offset; the prior strlcat-in-loop form scanned
-    * the buffer from the start on every iteration to find its end,
-    * giving O(passes^2) total cost. */
-   {
-      size_t alias_len   = 0;
-      size_t alias_avail = sizeof(glsl->alias_define);
-      glsl->alias_define[0] = '\0';
-      for (i = 0; i < glsl->shader->passes; i++)
-      {
-         int n;
-         if (!*glsl->shader->pass[i].alias)
-            continue;
-         if (alias_len + 1 >= alias_avail)
-            break;
-         n = snprintf(glsl->alias_define + alias_len,
-               alias_avail - alias_len,
-               "#define %s_ALIAS\n",
-               glsl->shader->pass[i].alias);
-         if (n < 0 || (size_t)n >= alias_avail - alias_len)
-            break;
-         alias_len += (size_t)n;
-      }
-   }
-
-   shader_prog_info.vertex   = stock_vertex;
-   shader_prog_info.fragment = stock_fragment;
-   shader_prog_info.is_file  = false;
-
-   if (!gl_glsl_compile_program(glsl, 0, &glsl->prg[0], &shader_prog_info))
-   {
-      RARCH_ERR("[GLSL] GLSL stock programs failed to compile.\n");
-      goto error;
-   }
-
-   if (!gl_glsl_compile_programs(glsl, &glsl->prg[1]))
-      goto error;
-
-   if (!gl2_load_luts(glsl->shader, glsl->lut_textures))
-   {
-      RARCH_ERR("[GLSL] Failed to load LUTs.\n");
-      goto error;
-   }
-
-   for (i = 0; i <= glsl->shader->passes; i++)
-      gl_glsl_find_uniforms(glsl, i, glsl->prg[i].id, &glsl->uniforms[i]);
-
-#ifdef GLSL_DEBUG
-   if (!gl_check_error(&err_string))
-   {
-      RARCH_ERR("%s\n", err_string);
-      free(err_string);
-      RARCH_WARN("[GLSL] Detected GL error in GLSL.\n");
-   }
-#endif
-
-   if (glsl_viewer_hdr) gl_glsl_viewer_prepare(glsl);
-#ifdef HAVE_GL_PLANAR
-   gl_glsl_planar_prepare(glsl);
-#endif
-
-   glsl->prg[glsl->shader->passes  + 1]     = glsl->prg[0];
-   glsl->uniforms[glsl->shader->passes + 1] = glsl->uniforms[0];
-
-   if (glsl->shader->flags & SHDR_FLAG_MODERN)
-   {
-#if defined(VITA)
-      shader_prog_info.vertex   = stock_vertex_modern_blend;
-      shader_prog_info.fragment = stock_fragment_modern_blend;
-#else
-      shader_prog_info.vertex   =
-            glsl_core ?
-            stock_vertex_core_blend : stock_vertex_modern_blend;
-      shader_prog_info.fragment =
-            glsl_core ?
-            stock_fragment_core_blend : stock_fragment_modern_blend;
-#endif
-      shader_prog_info.is_file  = false;
-
-      gl_glsl_compile_program(
-            glsl,
-            VIDEO_SHADER_STOCK_BLEND,
-            &glsl->prg[VIDEO_SHADER_STOCK_BLEND],
-            &shader_prog_info
-            );
-
-      gl_glsl_find_uniforms(glsl, 0, glsl->prg[VIDEO_SHADER_STOCK_BLEND].id,
-            &glsl->uniforms[VIDEO_SHADER_STOCK_BLEND]);
-   }
-   else
-   {
-      glsl->prg[VIDEO_SHADER_STOCK_BLEND] = glsl->prg[0];
-      glsl->uniforms[VIDEO_SHADER_STOCK_BLEND] = glsl->uniforms[0];
-   }
-
-   gl_glsl_reset_attrib(glsl);
-
-   for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
-   {
-      glGenBuffers(1, &glsl->vbo[i].vbo_primary);
-      glGenBuffers(1, &glsl->vbo[i].vbo_secondary);
-   }
 
    return glsl;
 
@@ -1389,6 +1455,22 @@ error:
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 
+   return NULL;
+}
+
+void *gl_glsl_init_lent(const struct video_shader *lent)
+{
+   glsl_shader_data_t *glsl = (glsl_shader_data_t*)
+      calloc(1, sizeof(glsl_shader_data_t));
+   if (!glsl)
+      return NULL;
+   /* Only read, through the field the main preset's instance writes */
+   glsl->shader = (struct video_shader*)lent;
+   glsl->lent   = true;
+   if (gl_glsl_build(glsl))
+      return glsl;
+   gl_glsl_destroy_resources(glsl);
+   free(glsl);
    return NULL;
 }
 
@@ -1760,7 +1842,7 @@ static bool gl_glsl_set_mvp(void *shader_data, const void *mat_data)
    glsl_shader_data_t *glsl   = (glsl_shader_data_t*)shader_data;
 
    if (      !glsl
-         || (!(glsl->shader->flags & SHDR_FLAG_MODERN)))
+         || !gl_glsl_modern(glsl))
       return false;
 
    loc = gl_glsl_uniforms(glsl, glsl->active_idx)->mvp;
@@ -1804,7 +1886,7 @@ static bool gl_glsl_set_coords(void *shader_data,
       ? gl_glsl_uniforms(glsl, glsl->active_idx) : NULL;
 
    if (     !glsl
-         || (!(glsl->shader->flags & SHDR_FLAG_MODERN))
+         || !gl_glsl_modern(glsl)
          || !coords)
    {
       if (coords)
@@ -2399,11 +2481,9 @@ bool gl_glsl_in_place(void *shader_data, unsigned filter, unsigned wrap)
          list[i] = names[i];
       ipp      = &ip->pass[ip->count];
       vertex   = glsl_rect_rewrite(
-            glsl->shader->pass[p - 1].source.string.vertex, list,
-            (unsigned)num, mode);
+            gl_glsl_pass_vertex(glsl, p - 1), list, (unsigned)num, mode);
       fragment = glsl_rect_rewrite(
-            glsl->shader->pass[p - 1].source.string.fragment, list,
-            (unsigned)num, mode);
+            gl_glsl_pass_fragment(glsl, p - 1), list, (unsigned)num, mode);
       if (vertex && fragment)
       {
          info.vertex   = vertex;
@@ -2583,9 +2663,9 @@ static void gl_glsl_viewer_prepare(glsl_shader_data_t *glsl)
       for (i = 0; i < num; i++) list[i] = names[i];
       if (num > 0)
       {
-         vertex = glsl_colour_rewrite(glsl->shader->pass[p - 1].source.string.vertex,
+         vertex = glsl_colour_rewrite(gl_glsl_pass_vertex(glsl, p - 1),
                list, (unsigned)num, &vertex_changed);
-         fragment = glsl_colour_rewrite(glsl->shader->pass[p - 1].source.string.fragment,
+         fragment = glsl_colour_rewrite(gl_glsl_pass_fragment(glsl, p - 1),
                list, (unsigned)num, &fragment_changed);
       }
       free(names);
