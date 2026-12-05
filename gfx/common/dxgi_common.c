@@ -2900,6 +2900,17 @@ void dxgi_swapchain_color_space(
          ? 2 : 0));
 }
 
+void dxgi_hdr_outcome_publish(bool hdr_on, DXGI_COLOR_SPACE_TYPE wanted,
+      DXGI_COLOR_SPACE_TYPE made, unsigned asked)
+{
+   unsigned made_mode =
+        (made == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) ? 1
+      : (made == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)    ? 2 : 0;
+   video_driver_set_hdr_main_outcome(video_hdr_outcome_table(made_mode,
+         asked, 1, 2, video_hdr_outcome_why(hdr_on && made == wanted,
+            video_driver_hdr_display())));
+}
+
 void dxgi_set_hdr_metadata(
       DXGISwapChain                 handle,
       bool                          hdr_supported,

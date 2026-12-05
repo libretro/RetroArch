@@ -124,7 +124,21 @@ static int submit(DXGISwapChain chain, unsigned type, unsigned size, const void 
       CHECK(!size && !data);
    return 0;
 }
+static unsigned main_outcome;
+static void video_driver_set_hdr_main_outcome(unsigned word)
+{
+   main_outcome = word;
+}
 #include "dxgi.inc"
+
+/* The word dxgi_hdr_outcome_publish() gives the main window */
+static unsigned outcome_of(bool hdr_on, int wanted, int made,
+      unsigned asked)
+{
+   main_outcome = 0;
+   dxgi_hdr_outcome_publish(hdr_on, wanted, made, asked);
+   return main_outcome;
+}
 
 static void publish(void *unused)
 {
@@ -302,6 +316,43 @@ int main(void)
    CHECK(b.type == DXGI_HDR_METADATA_TYPE_HDR10);
    CHECK(b.metadata.MaxContentLightLevel == 600);
    CHECK(b.metadata.MaxFrameAverageLightLevel == 400);
+
+   /* Windows HDR off on the window's display */
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
+   CHECK(outcome_of(false, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, 1)
+         == video_hdr_outcome_table(0, 1, 1, 2,
+            VIDEO_HDR_REASON_DISPLAY_SDR));
+   CHECK(outcome_of(false, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, 0)
+         == video_hdr_outcome_table(0, 0, 1, 2,
+            VIDEO_HDR_REASON_DISPLAY_SDR));
+   /* No IDXGIOutput6 to ask */
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
+   CHECK(outcome_of(false, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, 1)
+         == video_hdr_outcome_table(0, 1, 1, 2,
+            VIDEO_HDR_REASON_NOT_SUPPORTED));
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
+   /* A colour space the chain did not take */
+   CHECK(outcome_of(true, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, 1)
+         == video_hdr_outcome_table(0, 1, 1, 2,
+            VIDEO_HDR_REASON_NOT_SUPPORTED));
+   CHECK(outcome_of(true, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, 2)
+         == video_hdr_outcome_table(1, 2, 1, 2,
+            VIDEO_HDR_REASON_NOT_SUPPORTED));
+   CHECK(outcome_of(true, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, 1)
+         == video_hdr_outcome_table(1, 1, 1, 2, VIDEO_HDR_REASON_NONE));
+   CHECK(outcome_of(true, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, 2)
+         == video_hdr_outcome_table(2, 2, 1, 2, VIDEO_HDR_REASON_NONE));
+   CHECK(outcome_of(true, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, 0)
+         == video_hdr_outcome_table(0, 0, 1, 2, VIDEO_HDR_REASON_NONE));
+   video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_UNKNOWN);
    puts("PASS: shipping provider publication and independent DXGI metadata ownership");
    return 0;
 }

@@ -5426,6 +5426,9 @@ static bool d3d11_init_swapchain(d3d11_video_t* d3d11,
          d3d11->swapChain,
          &d3d11->chain_color_space,
          color_space);
+   dxgi_hdr_outcome_publish(
+         (d3d11->flags & D3D11_ST_FLAG_HDR_SUPPORT) ? true : false,
+         color_space, d3d11->chain_color_space, d3d11->hdr_mode_latched);
    dxgi_set_hdr_metadata(
          d3d11->swapChain,
          (d3d11->flags & D3D11_ST_FLAG_HDR_SUPPORT) ? true : false,
@@ -9116,6 +9119,11 @@ static bool d3d11_gfx_frame_body(
 
       if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
       {
+         DXGI_COLOR_SPACE_TYPE color_space =
+              (d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
+            ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709      /* scRGB */
+            : DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;  /* HDR10 */
+
          if (     !d3d11->back_buffer.handle
                || d3d11->back_buffer.desc.Width  != video_width
                || d3d11->back_buffer.desc.Height != video_height
@@ -9134,9 +9142,10 @@ static bool d3d11_gfx_frame_body(
          dxgi_swapchain_color_space(
                d3d11->swapChain,
                &d3d11->chain_color_space,
-               (d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
-               ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709      /* scRGB */
-               : DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020); /* HDR10 */
+               color_space);
+         dxgi_hdr_outcome_publish(
+               (d3d11->flags & D3D11_ST_FLAG_HDR_SUPPORT) ? true : false,
+               color_space, d3d11->chain_color_space, d3d11->hdr_mode_latched);
       }
       else
       {
@@ -9144,6 +9153,10 @@ static bool d3d11_gfx_frame_body(
                d3d11->swapChain,
                &d3d11->chain_color_space,
                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+         dxgi_hdr_outcome_publish(
+               (d3d11->flags & D3D11_ST_FLAG_HDR_SUPPORT) ? true : false,
+               DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+               d3d11->chain_color_space, d3d11->hdr_mode_latched);
       }
 
       dxgi_set_hdr_metadata(
