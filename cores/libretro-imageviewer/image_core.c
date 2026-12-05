@@ -39,6 +39,7 @@
 #include "internal_cores.h"
 #include "../../gfx/video_driver.h"
 #include "../../gfx/gfx_surface.h"
+#include "../../gfx/gfx_thumbnail.h"
 #define IMAGE_CORE_PREFIX(s) libretro_imageviewer_##s
 #else
 #define IMAGE_CORE_PREFIX(s) s
@@ -59,12 +60,9 @@ static struct texture_image image_texture;
 static int       image_width;
 static int       image_height;
 static bool      image_uploaded;
+static bool      can_dupe;
 static bool      slideshow_enable;
 static struct string_list *image_file_list;
-
-#if 0
-#define DUPE_TEST
-#endif
 
 #ifdef STB_IMAGE_IMPLEMENTATION
 static const char* IMAGE_CORE_PREFIX(valid_extensions) = "jpg|jpeg|png|bmp|psd|tga|gif|hdr|pic|ppm|pgm";
@@ -278,19 +276,42 @@ static bool imageviewer_load(const char *path, int image_index)
          &comp, 4);
    free(buf);
 #else
-#ifdef RARCH_INTERNAL
    {
-      gfx_surface_requirements_t req;
-      if (gfx_surface_query_requirements(0, &req))
-         image_texture.supports_rgba = req.rgba;
-   }
+      /* This core hands the frontend XRGB8888 frames: never 10-bit,
+       * half floats or a compressed payload, which it could not pass
+       * on (a DDS file is decoded, not left compressed with no
+       * pixels) */
+      image_texture_request_t req;
+      unsigned cap = 0;
+      req.rgba            = false;
+      req.want_10bit      = false;
+      req.want_fp16       = false;
+      req.want_compressed = false;
+#ifdef RARCH_INTERNAL
+      {
+         gfx_surface_requirements_t want;
+         if (gfx_surface_query_requirements(0, &want))
+            req.rgba = want.rgba;
+      }
+      /* No more of an image than the display can show: one larger is
+       * decoded straight to the display's size where its decoder can
+       * (the full-size image never made), and reduced the ordinary way
+       * where not - a sinc reduction the GPU's bilinear minification,
+       * past 2:1, cannot match, and a frame the size of the display,
+       * not of the photo, to upload. 0 (no display size known) takes
+       * the image whole. */
+      cap = gfx_thumbnail_downscale_cap();
 #endif
-   /* An ask, answered by the load: this core hands the frontend
-    * XRGB8888, so it never asks for 10-bit, whatever the last image
-    * answered. */
-   image_texture.pix10 = false;
-   if (!image_texture_load(&image_texture, path))
-      return false;
+      image_texture.supports_rgba = req.rgba;
+      if (!(cap
+               ? image_texture_load_request_sink(&image_texture, path, &req,
+                  cap, &image_texture_downscale_sink)
+               : image_texture_load_request(&image_texture, path, &req,
+                  NULL, NULL)))
+         return false;
+      if (cap)
+         image_texture_scale(&image_texture, 0, cap);
+   }
    image_buffer = (uint32_t*)image_texture.pixels;
    image_width  = image_texture.width;
    image_height = image_texture.height;
@@ -323,6 +344,13 @@ bool IMAGE_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
          IMAGE_CORE_PREFIX(log_cb)(RETRO_LOG_INFO, "XRGB8888 is not supported.\n");
       goto error;
    }
+
+   /* The image goes to the frontend once; the frames after it are
+    * dupes, rather than the whole image uploaded again every frame */
+   can_dupe = false;
+   if (!IMAGE_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_GET_CAN_DUPE,
+            &can_dupe))
+      can_dupe = false;
 
    if (!imageviewer_load(info->path, 0))
       goto error;
@@ -495,19 +523,18 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
       IMAGE_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
 
       process_new_image = false;
+      image_uploaded    = false;   /* a new image goes up */
    }
 
-#ifdef DUPE_TEST
-   if (!image_uploaded)
+   if (can_dupe && image_uploaded)
+      IMAGE_CORE_PREFIX(video_cb)(NULL, image_width, image_height,
+            image_width * sizeof(uint32_t));
+   else
    {
-      IMAGE_CORE_PREFIX(video_cb)(image_buffer, image_width, image_height, image_width * sizeof(uint32_t));
+      IMAGE_CORE_PREFIX(video_cb)(image_buffer, image_width, image_height,
+            image_width * sizeof(uint32_t));
       image_uploaded = true;
    }
-   else
-      IMAGE_CORE_PREFIX(video_cb)(NULL, image_width, image_height, image_width * sizeof(uint32_t));
-#else
-   IMAGE_CORE_PREFIX(video_cb)(image_buffer, image_width, image_height, image_width * sizeof(uint32_t));
-#endif
    frames++;
 }
 
