@@ -4978,6 +4978,11 @@ static int rjpeg_iterate_init_resample(rjpeg_t *rjpeg)
    return 1;
 }
 
+/* One component, not subsampled: its blocks and its MCUs coincide */
+#define RJPEG_GREY_1X1(j) (    (j)->img_n == 1 \
+                            && (j)->img_comp[0].h == 1 \
+                            && (j)->img_comp[0].v == 1)
+
 bool rjpeg_iterate_image(rjpeg_t *rjpeg)
 {
    rjpeg_jpeg *j;
@@ -5059,13 +5064,16 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
          rjpeg->iter_mcu_row = 0;
 
          /* For non-interleaved single-component scans, fall back
-          * to the monolithic path (same rationale as progressive).
-          * Grayscale lands here too: a single-component scan uses the
-          * non-interleaved MCU geometry (one block per MCU) that the
-          * per-MCU-row driver does not speak.  The monolithic parser
-          * writes whole-plane addresses, so the fusion must stand
-          * down and any plane ring must be reverted first. */
-         if (j->scan_n == 1)
+          * to the monolithic path (same rationale as progressive): a
+          * single-component scan uses the non-interleaved MCU geometry
+          * (one block per MCU) that the per-MCU-row driver does not
+          * speak.  The monolithic parser writes whole-plane addresses,
+          * so the fusion must stand down and any plane ring must be
+          * reverted first.  A grayscale image of 1x1 sampling is the
+          * exception: its one component's blocks are its MCUs either
+          * way, in the same order, so the per-MCU-row driver decodes it
+          * as it is, and the fusion emits it a row at a time. */
+         if (j->scan_n == 1 && !RJPEG_GREY_1X1(j))
          {
             rjpeg->iter_resample_ready = 0;
             if (j->plane_ring && !rjpeg_plane_ring_undo(j))
@@ -5134,7 +5142,7 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
           * emitter nor a three-span ring can serve. */
          if (      !rjpeg->iter_resample_ready
                &&  !j->progressive
-               &&   j->img_n > 1
+               &&  (j->img_n > 1 || RJPEG_GREY_1X1(j))
                &&   j->scan_n == j->img_n)
             rjpeg_iterate_init_resample(rjpeg);
          if (!rjpeg->iter_resample_ready && j->plane_ring)
