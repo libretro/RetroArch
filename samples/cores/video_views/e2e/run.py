@@ -851,11 +851,13 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # A screen's own preset file: drivers that run one for a screen, that
 # draw an image screen through a preset, and that give an own preset's
 # passes that set no filter the screen's Filter.
-SCREEN_OWN_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_SLANG_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_DRIVERS = SCREEN_OWN_SLANG_DRIVERS + ('gl',)
 SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
-SCREEN_OWN_FILTER_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
-# Own drivers that clone every chain of a file from its one load
-SCREEN_OWN_CLONE_DRIVERS = ('d3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_FILTER_DRIVERS = SCREEN_OWN_DRIVERS
+# Own drivers that make every chain of a file from its one load, or on
+# gl its one build in the frame
+SCREEN_OWN_CLONE_DRIVERS = ('d3d10', 'd3d11', 'd3d12', 'gl')
 # HISTORY_PRESET in the languages of the drivers that take no slang
 SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
 # Runs of pixels, (first x, last x + 1, y, colour, colour): across the
@@ -1351,8 +1353,10 @@ SCREEN_OWN_RELOADED_RE = re.compile(
 SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
 # hide_back's Bottom back and settled
 SCREEN_OWN_BACK_RE = re.compile(r'screen 1 shown again\n[\s\S]*screen 1 settled')
-# A load of screen_a begun by the driver, and its first chain built
-SCREEN_A_LOAD_RE = re.compile(r'Deferred: prepared [^\n]*screen_a\.')
+# A load of screen_a begun by the driver, or gl's build of it in the
+# frame, and its first chain built
+SCREEN_A_LOAD_RE = re.compile(
+    r'(?:Deferred: prepared|\[GL\] Screen preset made:) [^\n]*screen_a\.')
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
@@ -1440,12 +1444,14 @@ SCREEN_OWN_CASES = [
     # screen, sampled two ways, at once
     ('screens-shader-own-long', 'shown',
      [(400, 480, MAGENTA), (1200, 480, YELLOW)],
-     {'preset': True, 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_long}"\n'},
       'until': SCREEN_LONG_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-long-two', 'shown',
      [(400, 480, MAGENTA), (1200, 480, BLUE)],
-     {'preset': True, 'settings': SCREEN_SMOOTH,
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_long_a}"\n'
                            'video_screen2_shader = "{screen_long_b}"\n'},
       'until': SCREEN_LONG_TWO_BUILT_RE, 'logged': 0}),
@@ -1609,7 +1615,7 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_filter = "sharp"\n'},
       'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)],
                  'wait': True},
-      'until': SCREEN_B_LOADS_RE}),
+      'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
 ]
 SCREEN_PRESET_FAILED_RE = re.compile(
     r'\[Video\] Screen \d+ shader preset could not be loaded: ')

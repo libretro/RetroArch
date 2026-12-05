@@ -5930,10 +5930,15 @@ static void gl2_views_alpha(unsigned alpha)
    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
+static void gl2_views_own_unref(gl2_t *gl, void *data);
+static void *gl2_views_own_ref(void *data);
+static void gl2_views_own_held(gl2_t *gl, video_views_own_tally_t *tally);
+
 /* The views compositor, with these calls bound in. A view's chain is
  * the driver: with a preset its passes are drawn for one view at a
  * time, from that view's copy; without one, straight from the frame in
- * its screen's filter. */
+ * its screen's filter. A screen's own file's chain is its slot's
+ * instance (gl2_views_own_t), shared by its views. */
 #define VV_FN(name)                     gl2_vv_##name
 #define VV_DRV                          gl2_t
 #define VV_CHAIN                        void
@@ -5953,6 +5958,10 @@ static void gl2_views_alpha(unsigned alpha)
 #define VV_TARGET_MAKE(drv, t, dims)    gl2_views_target_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        gl2_views_target_retire(drv, t)
 #define VV_ROWS_UP
+#define VV_OWN_RETIRE(p, c, s, g)       (gl2_views_own_unref(p, c), true)
+#define VV_OWN_FREE(p, c)               gl2_views_own_unref(p, c)
+#define VV_OWN_CLONE(p, t)              gl2_views_own_ref(t)
+#define VV_OWN_HELD(p, t)               gl2_views_own_held(p, t)
 #include "../video_views_draw.h"
 
 /* Views: not with HDR output or an HDR10 source, nor while a headset
@@ -5974,6 +5983,287 @@ static void gl2_views_publish(gl2_t *gl)
 {
    retro_atomic_store_release_int(&gl->views.allowed,
          gl2_views_allowed(gl) ? 1 : 0);
+}
+
+/* What a screen's own preset swaps in for the main one's in gl2_t */
+#define GL2_VIEWS_OWN_FLAGS (GL2_FLAG_FBO_INITED \
+      | GL2_FLAG_FBO_FEEDBACK_ENABLE | GL2_FLAG_FBO_SMOOTH)
+/* The frame's, which writing a view into its copy reads from the chain */
+#define GL2_VIEWS_FRAME_FLAGS (GL2_CHAIN_FLAG_EGL_IMAGES \
+      | GL2_CHAIN_FLAG_FRAME_SWIZZLE)
+
+/* A screen's own GLSL preset: a second instance of the backend, built
+ * from the slot's lent preset, and the targets its passes draw into.
+ * They take the main preset's place in gl2_t while a view of its
+ * screens is drawn, so its passes run as the main preset's do. One a
+ * slot: its views take references. */
+typedef struct gl2_views_own
+{
+   void *shader_data;
+   void *renderchain;       /* &chain, the main one's while swapped in */
+   gl2_renderchain_data_t chain;
+   struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
+   GLuint fbo_feedback;
+   GLuint fbo_feedback_texture;
+   GLuint tex_min_filter;
+   GLuint tex_mag_filter;
+   GLenum wrap_mode;
+   unsigned fbo_feedback_pass;
+   unsigned refs;
+   uint32_t flags;          /* of GL2_VIEWS_OWN_FLAGS */
+   bool first_filtered;     /* its first pass sets a filter */
+   /* The filter its passes that set none sample their input targets
+    * with: 0 not yet set, 1 nearest, 2 bilinear */
+   uint8_t fbo_nearest;
+} gl2_views_own_t;
+
+/* @own and the main preset exchange their places in @gl */
+static void gl2_views_own_swap(gl2_t *gl, gl2_views_own_t *own)
+{
+   unsigned i;
+   void *p;
+   GLuint t;
+   GLenum e;
+   uint32_t f;
+   p                         = gl->shader_data;
+   gl->shader_data           = own->shader_data;
+   own->shader_data          = p;
+   p                         = gl->renderchain_data;
+   gl->renderchain_data      = own->renderchain;
+   own->renderchain          = p;
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+   {
+      struct video_fbo_rect r = gl->fbo_rect[i];
+      gl->fbo_rect[i]         = own->fbo_rect[i];
+      own->fbo_rect[i]        = r;
+   }
+   t                         = gl->fbo_feedback;
+   gl->fbo_feedback          = own->fbo_feedback;
+   own->fbo_feedback         = t;
+   t                         = gl->fbo_feedback_texture;
+   gl->fbo_feedback_texture  = own->fbo_feedback_texture;
+   own->fbo_feedback_texture = t;
+   t                         = gl->tex_min_filter;
+   gl->tex_min_filter        = own->tex_min_filter;
+   own->tex_min_filter       = t;
+   t                         = gl->tex_mag_filter;
+   gl->tex_mag_filter        = own->tex_mag_filter;
+   own->tex_mag_filter       = t;
+   e                         = gl->wrap_mode;
+   gl->wrap_mode             = own->wrap_mode;
+   own->wrap_mode            = e;
+   i                         = gl->fbo_feedback_pass;
+   gl->fbo_feedback_pass     = own->fbo_feedback_pass;
+   own->fbo_feedback_pass    = i;
+   f                         = gl->flags & GL2_VIEWS_OWN_FLAGS;
+   gl->flags                 = (gl->flags & ~GL2_VIEWS_OWN_FLAGS) | own->flags;
+   own->flags                = f;
+}
+
+/* An instance of @preset, lent, its passes' targets made as the main
+ * preset's are; NULL if it can't be made. gl->shader is GLSL. */
+static gl2_views_own_t *gl2_views_own_make(gl2_t *gl,
+      const struct video_shader *preset)
+{
+   bool smooth;
+   gl2_views_own_t *own = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   if (!own)
+      return NULL;
+   if (!(own->shader_data = gl_glsl_init_lent(preset)))
+   {
+      free(own);
+      return NULL;
+   }
+   own->refs        = 1;
+   own->renderchain = &own->chain;
+   own->chain.flags = ((gl2_renderchain_data_t*)gl->renderchain_data)->flags
+      & (GL2_CHAIN_FLAG_HAS_FP_FBO | GL2_CHAIN_FLAG_HAS_SRGB_FBO);
+   own->flags       = gl->flags & GL2_FLAG_FBO_SMOOTH;
+   own->wrap_mode   = gl2_wrap_type_to_enum(
+         gl->shader->wrap_type(own->shader_data, 1));
+   if ((own->first_filtered = gl->shader->filter_type(own->shader_data, 1,
+               &smooth)))
+      own->tex_min_filter = own->tex_mag_filter =
+         smooth ? GL_LINEAR : GL_NEAREST;
+   gl2_views_own_swap(gl, own);
+   gl2_renderchain_init(gl, (gl2_renderchain_data_t*)gl->renderchain_data);
+   gl2_views_own_swap(gl, own);
+   RARCH_LOG("[GL] Screen preset made: %u passes of \"%s\".\n",
+         preset->passes, preset->path);
+   return own;
+}
+
+/* Whether @own's passes can draw each view, as gl2_views_preset_ok asks
+ * of the main preset */
+static bool gl2_views_own_ok(const gl2_t *gl, const gl2_views_own_t *own)
+{
+   return (gl->flags & GL2_FLAG_HAVE_FBO)
+      && !gl->shader->mipmap_input(own->shader_data, 1)
+      && gl->shader->get_prev_textures(own->shader_data) < GL2_VIEWS_HISTORY;
+}
+
+static void *gl2_views_own_ref(void *data)
+{
+   ((gl2_views_own_t*)data)->refs++;
+   return data;
+}
+
+/* A reference to instance @data let go; the last frees it */
+static void gl2_views_own_unref(gl2_t *gl, void *data)
+{
+   gl2_views_own_t *own = (gl2_views_own_t*)data;
+   if (!own || --own->refs)
+      return;
+   gl2_views_own_swap(gl, own);
+   gl2_renderchain_deinit_fbo(gl,
+         (gl2_renderchain_data_t*)gl->renderchain_data);
+   gl2_views_own_swap(gl, own);
+   gl_glsl_backend.deinit(own->shader_data);
+   free(own);
+}
+
+/* The generations gl2_views_own_build may build from held */
+static void gl2_views_own_held(gl2_t *gl, video_views_own_tally_t *tally)
+{
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+      if (gl->views.own_named[s])
+         gl2_vv_own_hold(tally, s, gl->views.own_named[s]);
+}
+
+/* Before the frame's take, and before it binds what it draws into: each
+ * slot @map names a file of, of a generation not failed, refused or
+ * released, is held through the frame's settle, so the table frees no
+ * preset a frame may build from; refused under a backend other than
+ * GLSL; and with @views drawn, the first of them without an instance
+ * that a view wants, or that was never built, is built from its lent
+ * preset in this frame, as the main preset is (a known hitch). */
+static void gl2_views_own_build(gl2_t *gl, const video_views_map_t *map,
+      bool views)
+{
+   unsigned s;
+   bool built                                 = false;
+   struct video_screen_shaders_report *report = map->own_report;
+   memset(gl->views.own_named, 0, sizeof(gl->views.own_named));
+   if (!report)
+      return;
+   gl->views.own.report = report;
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+   {
+      gl2_views_own_t *own;
+      int gen = map->own_gen[s];
+      if (     !map->own_preset[s] || gen <= 0
+            || retro_atomic_load_acquire_int(&report->released[s]) >= gen
+            || retro_atomic_load_acquire_int(&report->failed[s])   >= gen
+            || retro_atomic_load_acquire_int(&report->refused[s])  >= gen)
+         continue;
+      if (gl->shader != &gl_glsl_backend)
+      {
+         retro_atomic_store_release_int(&report->refused[s], gen);
+         continue;
+      }
+      gl->views.own_named[s] = gen;
+      if (     built || !views
+            || (gl->views.own.tpl[s] && gl->views.own.tpl_gen[s] == gen)
+            || (   retro_atomic_load_acquire_int(&report->built[s]) >= gen
+                && retro_atomic_load_acquire_int(&report->wanted[s]) <= 0))
+         continue;
+      built = true;
+      own   = gl2_views_own_make(gl, map->own_preset[s]);
+      gl2_vv_own_finalize(gl, &gl->views.own, own, s, gen,
+            own && gl2_views_own_ok(gl, own));
+   }
+   /* As the frame expects to find it */
+   if (built)
+      gl2_renderchain_bind_backbuffer();
+}
+
+/* View @v drawn through @own next, at @vp_dims, the passes that set no
+ * filter sampling nearest with @nearest: @own swapped in, its targets
+ * fit to the view. gl2_views_own_swap() puts the main preset back. */
+static void gl2_views_own_begin(gl2_t *gl, gl2_views_own_t *own,
+      const struct retro_video_view *v, unsigned vp_dims, bool nearest)
+{
+   unsigned i;
+   bool smooth;
+   gl2_renderchain_data_t *chain;
+   GLuint filter = nearest ? GL_NEAREST : GL_LINEAR;
+   own->chain.flags = (own->chain.flags & ~GL2_VIEWS_FRAME_FLAGS)
+      | (((gl2_renderchain_data_t*)gl->renderchain_data)->flags
+         & GL2_VIEWS_FRAME_FLAGS);
+   if (!own->first_filtered)
+      own->tex_min_filter = own->tex_mag_filter = filter;
+   own->flags = nearest ? own->flags & ~GL2_FLAG_FBO_SMOOTH
+      : own->flags | GL2_FLAG_FBO_SMOOTH;
+   gl2_views_own_swap(gl, own);
+   if (!(gl->flags & GL2_FLAG_FBO_INITED))
+      return;
+   chain = (gl2_renderchain_data_t*)gl->renderchain_data;
+   gl2_renderchain_recompute_pass_sizes(gl, chain,
+         VIDEO_SCALE_PACK(v->width, v->height), vp_dims);
+   /* Remade larger in the view's filter */
+   gl2_renderchain_grow_fbos(gl, chain);
+   if (own->fbo_nearest == (nearest ? 1 : 2))
+      return;
+   own->fbo_nearest = nearest ? 1 : 2;
+   for (i = 0; i < (unsigned)chain->fbo_pass; i++)
+   {
+      if (     gl->shader->filter_type(gl->shader_data, i + 2, &smooth)
+            || gl->shader->mipmap_input(gl->shader_data, i + 2))
+         continue;
+      glBindTexture(GL_TEXTURE_2D, chain->fbo_texture[i]);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+   }
+}
+
+/* The copies view i keeps: as its own file's instance reads them, when
+ * it has one, else @depth, the main preset's */
+static unsigned gl2_views_depth(const gl2_t *gl, unsigned i, unsigned depth)
+{
+   const gl2_views_own_t *own = (const gl2_views_own_t*)
+      gl->views.chains.own[i];
+   return own ? gl->shader->get_prev_textures(own->shader_data) + 1 : depth;
+}
+
+/* The views whose screens have a place this frame: in the main window's
+ * layout, blank too, or in a screen window */
+static unsigned gl2_views_placed(const video_frame_info_t *video_info)
+{
+   unsigned placed = gl2_vv_own_placed(&video_info->views_layout, false);
+#ifdef HAVE_VIDEO_WINDOWS
+   if (video_info->windows)
+   {
+      unsigned i, w;
+      unsigned screens = 0;
+      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+         screens |= video_info->windows->window_screens[w];
+      for (i = 0; i < video_info->views.num_views; i++)
+         if (screens & (1u << video_info->views.views[i].screen))
+            placed |= 1u << i;
+   }
+#endif
+   return placed;
+}
+
+/* The views the screen windows' last picks wanted own chains for, of the
+ * screens each still holds: a window that kept its image picked none */
+static unsigned gl2_views_windows_wanted(const gl2_t *gl,
+      const video_frame_info_t *video_info)
+{
+   unsigned wanted = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned w, i;
+   if (!video_info->windows)
+      return 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      for (i = 0; i < video_info->views.num_views; i++)
+         if (     (gl->windows.wanted[w] & (1u << i))
+               && (video_info->windows->window_screens[w]
+                  & (1u << video_info->views.views[i].screen)))
+            wanted |= 1u << i;
+#endif
+   return wanted;
 }
 
 /* Rect: the part of the texture drawn. Clamp: its first and last texel
@@ -6923,7 +7213,8 @@ static bool gl2_views_setup(gl2_t *gl, const video_frame_info_t *video_info,
       RARCH_LOG("[GL] Views drawn through the preset, each from a "
             "copy.\n");
    }
-   if (!views || stock)
+   /* Kept while a view draws through a screen's own file */
+   if (!views || (stock && !(drawn & ~*direct)))
       gl2_views_free_copies(gl);
    return views;
 }
@@ -7003,7 +7294,9 @@ static void gl2_views_render(gl2_t *gl,
             blend || !layout->offscreen, target_dims, picks, direct, blend);
    else
    {
-      unsigned j, k;
+      unsigned j, k, vdepth;
+      bool ready;
+      gl2_views_own_t *own;
       void *one[RETRO_VIDEO_VIEWS_MAX];
       unsigned n                  = layout->num_placements;
       unsigned started            = 0;
@@ -7012,8 +7305,6 @@ static void gl2_views_render(gl2_t *gl,
       /* The copies a preset reading earlier frames keeps: the newest
        * and as many as it reads before it */
       unsigned depth = gl->shader->get_prev_textures(gl->shader_data) + 1;
-      bool feedback  = (gl->flags & GL2_FLAG_FBO_INITED)
-         && (gl->flags & GL2_FLAG_FBO_FEEDBACK_ENABLE);
       bool in_place  = gl2_views_in_place(gl, depth, sw);
       (void)in_place;
       /* The bases, then the insets in placement order, as one eye's
@@ -7067,18 +7358,24 @@ static void gl2_views_render(gl2_t *gl,
                   blend);
             continue;
          }
+         /* A screen's own file: its instance in the main preset's place,
+          * reading copies */
+         own = chains[i] != (void*)gl ? (gl2_views_own_t*)chains[i] : NULL;
+         if (own)
+            gl2_views_own_begin(gl, own, &video_info->views.views[i],
+                  rects[i].dims, (picks->nearest & (1u << i)) != 0);
+         vdepth = gl->shader->get_prev_textures(gl->shader_data) + 1;
+         ready  = true;
          if (sw)
-            gl2_views_write(gl, i, &video_info->views.views[i], depth,
+            gl2_views_write(gl, i, &video_info->views.views[i], vdepth,
                   sw, pitch, use_rgba);
          /* Written for this window by the main window's draw */
          else if (gl->views.written & (1u << i))
-         {
-            if (!gl2_views_kept(gl, i, &video_info->views.views[i], depth))
-               continue;
-         }
+            ready = gl2_views_kept(gl, i, &video_info->views.views[i],
+                  vdepth);
 #ifdef HAVE_GLSL
          /* Read where it lies in the hardware frame: no copy */
-         else if (in_place)
+         else if (in_place && !own)
          {
             const struct retro_video_view *v = &video_info->views.views[i];
             gl->views.in_place_tex = frame.tex;
@@ -7091,27 +7388,33 @@ static void gl2_views_render(gl2_t *gl,
                      (unsigned)frame.tex_size[1]));
          }
 #endif
-         else if (     !(!fresh && gl2_views_kept(gl, i,
-                        &video_info->views.views[i], depth))
-               && !gl2_views_copy(gl, i, &video_info->views.views[i],
-                  depth, fresh))
-            continue;
-         gl2_views_preset_view(gl, video_info, i, rects[i].dims,
-               frame_count);
-         gl2_vv_draw_placements(gl, &d, layout, one,
-               blend || !layout->offscreen, target_dims, picks, 0, blend);
-#ifdef HAVE_GLSL
-         if (gl->views.in_place_tex)
+         else
+            ready = (!fresh && gl2_views_kept(gl, i,
+                     &video_info->views.views[i], vdepth))
+               || gl2_views_copy(gl, i, &video_info->views.views[i],
+                     vdepth, fresh);
+         if (ready)
          {
-            gl_glsl_in_place_end(gl->shader_data);
-            gl->views.in_place_tex = 0;
-         }
+            gl2_views_preset_view(gl, video_info, i, rects[i].dims,
+                  frame_count);
+            gl2_vv_draw_placements(gl, &d, layout, one,
+                  blend || !layout->offscreen, target_dims, picks, 0, blend);
+#ifdef HAVE_GLSL
+            if (gl->views.in_place_tex)
+            {
+               gl_glsl_in_place_end(gl->shader_data);
+               gl->views.in_place_tex = 0;
+            }
 #endif
-         if (depth > 1)
-            gl2_views_push_prev(gl, i);
-         if (feedback)
-            gl2_views_swap_feedback(gl, i);
-         gl->tex_info = frame;
+            if (vdepth > 1)
+               gl2_views_push_prev(gl, i);
+            if (     (gl->flags & GL2_FLAG_FBO_INITED)
+                  && (gl->flags & GL2_FLAG_FBO_FEEDBACK_ENABLE))
+               gl2_views_swap_feedback(gl, i);
+            gl->tex_info = frame;
+         }
+         if (own)
+            gl2_views_own_swap(gl, own);
       }
 #ifdef HAVE_VIDEO_WINDOWS
       /* The screens' own windows' views too, as the frame was not */
@@ -7125,7 +7428,8 @@ static void gl2_views_render(gl2_t *gl,
             const struct retro_video_view *v = &video_info->views.views[i];
             if (     !chains[i] && v->screen < RETRO_VIDEO_VIEWS_MAX
                   && (windowed & (1u << v->screen)))
-               gl2_views_write(gl, i, v, depth, sw, pitch, use_rgba);
+               gl2_views_write(gl, i, v, gl2_views_depth(gl, i, depth),
+                     sw, pitch, use_rgba);
          }
       }
 #endif
@@ -7586,7 +7890,8 @@ static void gl2_windows_fit_chain(gl2_t *gl,
    for (i = 0; i < video_info->views.num_views; i++)
    {
       const struct retro_video_view *v = &video_info->views.views[i];
-      if (!chains[i] || (direct & (1u << i)))
+      /* An own file's are fit as its view is drawn */
+      if (chains[i] != (void*)gl || (direct & (1u << i)))
          continue;
       gl2_renderchain_recompute_pass_sizes(gl, chain,
             VIDEO_SCALE_PACK(v->width, v->height), rects[i].dims);
@@ -7642,6 +7947,7 @@ static bool gl2_window_draw(gl2_t *gl,
       screens = gl2_vv_pick_chains(gl, &gl->views.chains,
             &video_info->views, layout, stock, blend || !layout->offscreen,
             blend ? layout->canvas_dims : dims, chains, rects, &picks);
+      gl->windows.wanted[w] = screens ? picks.wanted : 0;
    }
    if (!screens)
    {
@@ -7933,6 +8239,7 @@ static bool gl2_frame(void *data, const void *frame,
    bool views_fallback                 = false;
    /* A software frame put off until the views are known */
    const void *views_sw                = NULL;
+   unsigned views_placed               = 0;
    bool views_ui                       = false;
 #endif
 #if (defined(HAVE_OPENXR) && defined(ANDROID) && defined(HAVE_OPENGLES3)) \
@@ -8011,6 +8318,14 @@ static bool gl2_frame(void *data, const void *frame,
    /* Before the frame draws into any framebuffer of its own */
    if (gl->flags & GL2_FLAG_HAVE_FBO)
       gfx_display_bloom_prepass(gl, video_info->frame_time);
+#endif
+#ifdef GL2_VIEWS
+   /* Before the frame binds what it draws into: a build binds its own */
+   views_placed = gl2_views_placed(video_info);
+   gl2_views_own_build(gl, &video_info->views,
+         video_info->views.num_views && gl2_views_allowed(gl));
+   gl2_vv_own_take(gl, &gl->views.own, &gl->views.chains,
+         &video_info->views, views_placed, 0);
 #endif
 
    gl->shader->use(gl, gl->shader_data, 1, true);
@@ -8199,6 +8514,10 @@ static bool gl2_frame(void *data, const void *frame,
       retro_atomic_store_release_int(&gl->views.fallback,
             views_fallback ? 1 : 0);
    gl2_views_publish(gl);
+   gl2_vv_own_settle_templates(gl, &gl->views.own, &gl->views.chains,
+         &video_info->views,
+         (views ? view_picks.wanted : 0)
+         | gl2_views_windows_wanted(gl, video_info), views_placed, 0, 0);
    if (views)
       gl2_views_render(gl, video_info, &video_info->views_layout,
             video_info->dims, &gl->views.canvas, view_chains, &view_picks,
@@ -8767,6 +9086,7 @@ static void gl2_free(void *data)
    /* Before the context, which sweeps what is left */
    gl2_windows_retire_all(gl);
 #endif
+   gl2_vv_own_clear(gl, &gl->views.own, &gl->views.chains);
    gl2_views_release(gl);
 #endif
 #ifdef HAVE_GL_PLANAR
@@ -10054,6 +10374,9 @@ static bool gl2_set_shader(void *data,
 #ifdef GL2_VIEWS
    /* The views' earlier frames and feedback were the last preset's */
    gl2_views_free_copies(gl);
+   /* Screens' own GLSL presets run only through the GLSL backend */
+   if (gl->shader != &gl_glsl_backend)
+      gl2_vv_own_clear(gl, &gl->views.own, &gl->views.chains);
 #endif
 
    gl2_update_tex_filter_frame(gl, video_smooth);
@@ -11544,7 +11867,12 @@ video_driver_t video_gl2 = {
 #endif
    gl2_read_viewport_bgrx,
    true, /* max_geometry_in_place */
-   true  /* views_images */
+   true, /* views_images */
+#ifdef GL2_VIEWS
+   1u << RARCH_SHADER_GLSL /* screen_presets */
+#else
+   0    /* screen_presets */
+#endif
 };
 
 #ifdef HAVE_GL_MENU_BLOOM

@@ -359,12 +359,16 @@ struct gl2
 
    /* Views, drawn straight from the frame as the stock shader draws
     * it, or with a preset through its passes, one view after another.
-    * A view's chain is the driver itself. The canvas holds both eyes
-    * for anaglyph and interlaced, the UI layer the UI drawn once for
-    * both eyes. */
+    * A view's chain is the driver itself, or its screen's own file's
+    * instance. The canvas holds both eyes for anaglyph and interlaced,
+    * the UI layer the UI drawn once for both eyes. */
    struct
    {
       video_views_chains_t  chains;
+      /* Screens' own presets: built and not yet taken, and each slot's */
+      video_views_own_t     own;
+      /* Each slot's generation a frame may build from, held */
+      int                   own_named[RETRO_VIDEO_SCREENS_MAX];
       struct gl2_views_fbo  canvas;
       struct gl2_views_fbo  ui;
       video_views_target_t  canvas_target;
@@ -442,6 +446,8 @@ struct gl2
       unsigned              ui_direct;
       unsigned              ui_dims;
       const char           *ui_msg;
+      /* Each window's last picks: the views wanting own chains */
+      unsigned              wanted[RETRO_VIDEO_VIEWS_MAX];
       /* Logged once: a window drew a view straight from the frame */
       bool                  direct_seen;
    } windows;
