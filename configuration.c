@@ -112,17 +112,11 @@ void android_app_set_window_settings(bool notch_write_over,
 #endif
 #endif
 
-#if defined(HAVE_CONFIGFILE) && defined(HAVE_VIDEO_WINDOWS)
-/* Off the stack; app thread only */
-static struct
-{
-   float paper_white_nits[VIDEO_HDR_DISPLAYS_MAX];
-   float menu_nits[VIDEO_HDR_DISPLAYS_MAX];
-   unsigned mode[VIDEO_HDR_DISPLAYS_MAX];
-   char name[VIDEO_HDR_DISPLAYS_MAX]
-         [sizeof(((settings_t*)0)->arrays.video_hdr_display_name[0])];
-   char main_display[sizeof(((settings_t*)0)->arrays.video_hdr_main_display)];
-} config_hdr_displays_kept;
+#ifdef HAVE_VIDEO_WINDOWS
+/* While an override loads or unloads, the per-display HDR slots are
+ * left as they are: neither the defaults nor a file's keys touch them,
+ * so an edit made while one is active is kept. App thread only. */
+static bool config_hdr_displays_held;
 #endif
 
 /* Compile-time upper bounds for setting array sizes.
@@ -6424,14 +6418,17 @@ void config_set_defaults(settings_t *target)
       settings->arrays.video_screen_display[i][0] = '\0';
    }
    settings->arrays.video_menu_display[0] = '\0';
-   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   if (!config_hdr_displays_held)
    {
-      settings->uints.video_hdr_display_mode[i] = VIDEO_HDR_DISPLAY_MODE_DEFAULT;
-      settings->floats.video_hdr_display_paper_white_nits[i] = 0.0f;
-      settings->floats.video_hdr_display_menu_nits[i] = 0.0f;
-      settings->arrays.video_hdr_display_name[i][0] = '\0';
+      for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+      {
+         settings->uints.video_hdr_display_mode[i] = VIDEO_HDR_DISPLAY_MODE_DEFAULT;
+         settings->floats.video_hdr_display_paper_white_nits[i] = 0.0f;
+         settings->floats.video_hdr_display_menu_nits[i] = 0.0f;
+         settings->arrays.video_hdr_display_name[i][0] = '\0';
+      }
+      settings->arrays.video_hdr_main_display[0] = '\0';
    }
-   settings->arrays.video_hdr_main_display[0] = '\0';
 #endif
 
    custom_vp->dims   = 0;
@@ -7235,6 +7232,8 @@ CONFIG_NOINLINE static void config_load_video_windows(settings_t *settings, conf
 CONFIG_NOINLINE static void config_load_hdr_displays(settings_t *settings, config_file_t *conf)
 {
    unsigned i, j;
+   if (config_hdr_displays_held)
+      return;
    for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
    {
       char cfg[64];
@@ -8421,51 +8420,6 @@ static bool config_load_file(const char *path, settings_t *settings)
    return true;
 }
 
-#ifdef HAVE_VIDEO_WINDOWS
-/* The per-display HDR slots stay as they are across an override's load
- * and unload: an override file's slot keys are not read, and an edit
- * made while one is active is kept */
-static void config_hdr_displays_carry(settings_t *settings, bool put_back)
-{
-   if (put_back)
-   {
-      memcpy(settings->uints.video_hdr_display_mode,
-            config_hdr_displays_kept.mode,
-            sizeof(settings->uints.video_hdr_display_mode));
-      memcpy(settings->floats.video_hdr_display_paper_white_nits,
-            config_hdr_displays_kept.paper_white_nits,
-            sizeof(settings->floats.video_hdr_display_paper_white_nits));
-      memcpy(settings->floats.video_hdr_display_menu_nits,
-            config_hdr_displays_kept.menu_nits,
-            sizeof(settings->floats.video_hdr_display_menu_nits));
-      memcpy(settings->arrays.video_hdr_display_name,
-            config_hdr_displays_kept.name,
-            sizeof(settings->arrays.video_hdr_display_name));
-      memcpy(settings->arrays.video_hdr_main_display,
-            config_hdr_displays_kept.main_display,
-            sizeof(settings->arrays.video_hdr_main_display));
-   }
-   else
-   {
-      memcpy(config_hdr_displays_kept.mode,
-            settings->uints.video_hdr_display_mode,
-            sizeof(settings->uints.video_hdr_display_mode));
-      memcpy(config_hdr_displays_kept.paper_white_nits,
-            settings->floats.video_hdr_display_paper_white_nits,
-            sizeof(settings->floats.video_hdr_display_paper_white_nits));
-      memcpy(config_hdr_displays_kept.menu_nits,
-            settings->floats.video_hdr_display_menu_nits,
-            sizeof(settings->floats.video_hdr_display_menu_nits));
-      memcpy(config_hdr_displays_kept.name,
-            settings->arrays.video_hdr_display_name,
-            sizeof(settings->arrays.video_hdr_display_name));
-      memcpy(config_hdr_displays_kept.main_display,
-            settings->arrays.video_hdr_main_display,
-            sizeof(settings->arrays.video_hdr_main_display));
-   }
-}
-#endif
-
 /**
  * config_load_override:
  *
@@ -8487,6 +8441,7 @@ static void config_hdr_displays_carry(settings_t *settings, bool put_back)
  */
 bool config_load_override(void *data)
 {
+   bool loaded;
    const char *a = NULL;
    char core_path[PATH_MAX_LENGTH];
    char game_path[PATH_MAX_LENGTH];
@@ -8634,13 +8589,16 @@ bool config_load_override(void *data)
    retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
 #ifdef HAVE_VIDEO_WINDOWS
-   config_hdr_displays_carry(settings, false);
+   config_hdr_displays_held = true;
+   loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
+         settings);
+   config_hdr_displays_held = false;
+#else
+   loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
+         settings);
 #endif
-   if (!config_load_file(path_get(RARCH_PATH_CONFIG), settings))
+   if (!loaded)
       return false;
-#ifdef HAVE_VIDEO_WINDOWS
-   config_hdr_displays_carry(settings, true);
-#endif
 
    a = path_get(RARCH_PATH_CONFIG_OVERRIDE);
    if (     settings->bools.notification_show_config_override_load
@@ -8669,6 +8627,7 @@ bool config_load_override(void *data)
 
 bool config_load_override_file(const char *config_path)
 {
+   bool loaded;
    const char *a        = NULL;
    settings_t *settings = config_st;
 
@@ -8687,13 +8646,16 @@ bool config_load_override_file(const char *config_path)
    retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
 #ifdef HAVE_VIDEO_WINDOWS
-   config_hdr_displays_carry(settings, false);
+   config_hdr_displays_held = true;
+   loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
+         settings);
+   config_hdr_displays_held = false;
+#else
+   loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
+         settings);
 #endif
-   if (!config_load_file(path_get(RARCH_PATH_CONFIG), settings))
+   if (!loaded)
       return false;
-#ifdef HAVE_VIDEO_WINDOWS
-   config_hdr_displays_carry(settings, true);
-#endif
 
    if (settings->bools.notification_show_config_override_load)
    {
@@ -8728,6 +8690,7 @@ bool config_load_override_file(const char *config_path)
  */
 bool config_unload_override(void)
 {
+   bool loaded;
    settings_t *settings        = config_st;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    bool fullscreen_prev        = settings->bools.video_fullscreen;
@@ -8740,7 +8703,7 @@ bool config_unload_override(void)
    retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
 #ifdef HAVE_VIDEO_WINDOWS
-   config_hdr_displays_carry(settings, false);
+   config_hdr_displays_held = true;
 #endif
    /* When using minimal config, reset to defaults first.
     * This ensures settings not present in the config file
@@ -8751,12 +8714,12 @@ bool config_unload_override(void)
    if (settings->bools.config_save_minimal)
       config_set_defaults(config_st);
 
-   if (!config_load_file(
-            path_get(RARCH_PATH_CONFIG), config_st))
-      return false;
+   loaded = config_load_file(path_get(RARCH_PATH_CONFIG), config_st);
 #ifdef HAVE_VIDEO_WINDOWS
-   config_hdr_displays_carry(settings, true);
+   config_hdr_displays_held = false;
 #endif
+   if (!loaded)
+      return false;
 
    if (settings->bools.video_fullscreen != fullscreen_prev)
    {

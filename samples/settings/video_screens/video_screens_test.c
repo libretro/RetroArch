@@ -2242,6 +2242,34 @@ static void test_hdr_display_override(void)
    CHECK(hdr_resolves_to("Built-in Screen", 1,
             DEFAULT_VIDEO_HDR_PAPER_WHITE_NITS,
             settings->floats.video_hdr_menu_nits));
+
+   /* The slots are left as they are across a load and a minimal unload:
+    * an edit made in the session stays, an override's slot keys are not
+    * read, and neither the defaults nor the file put the saved ones back */
+   settings->uints.video_hdr_display_mode[0]             =
+      VIDEO_HDR_DISPLAY_MODE_HDR10;
+   settings->floats.video_hdr_display_paper_white_nits[0] = 300.0f;
+   write_config(override_path, "video_hdr_paper_white_nits = \"250\"\n"
+         "video_hdr_display1_name = \"HDMI-1\"\n"
+         "video_hdr_display1_mode = \"0\"\n");
+   CHECK(config_load_override_file(override_path));
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[0], "DP-2"));
+   CHECK(hdr_resolves_to("DP-2", 1, 300.0f,
+            settings->floats.video_hdr_menu_nits));
+   CHECK(hdr_resolves_to("HDMI-1", 1, 250.0f,
+            settings->floats.video_hdr_menu_nits));
+   CHECK(config_unload_override());
+   CHECK(hdr_resolves_to("DP-2", 1, 300.0f,
+            settings->floats.video_hdr_menu_nits));
+   /* An ordinary load reads the slots again */
+   load_fixture(
+         "config_save_minimal = \"true\"\n"
+         "video_hdr_display1_name = \"HDMI-1\"\n"
+         "video_hdr_display1_mode = \"2\"\n");
+   CHECK(string_is_equal(settings->arrays.video_hdr_display_name[0],
+            "HDMI-1"));
+   CHECK(hdr_resolves_to("HDMI-1", 2, DEFAULT_VIDEO_HDR_PAPER_WHITE_NITS,
+            settings->floats.video_hdr_menu_nits));
 }
 
 /* Whether @type's list has the row @name; NULL: any row */
