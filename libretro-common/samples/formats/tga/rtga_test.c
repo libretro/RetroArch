@@ -550,6 +550,94 @@ static void test_16bit_colour(void)
    }
 }
 
+static void test_header_layouts(void)
+{
+   /* Red, green, blue as A1R5G5B5. */
+   static const uint16_t px[3] = { 0x7C00, 0x03E0, 0x001F };
+   static const uint32_t want[3] =
+      { 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u };
+   uint8_t  file[64];
+   uint32_t *out;
+   unsigned w, h;
+   int      rc, i, n, ok;
+
+   /* 15-bit truecolour, plain and RLE (one raw packet). */
+   for (i = 0; i < 2; i++)
+   {
+      int k;
+      memset(file, 0, sizeof(file));
+      n = make_tga_header(file, 0, 0, (uint8_t)(i ? 10 : 2), 0, 0, 0,
+            3, 1, 15, 0x20);
+      if (i)
+         file[n++] = 0x02;
+      for (k = 0; k < 3; k++)
+      {
+         file[n++] = (uint8_t)(px[k] & 0xFF);
+         file[n++] = (uint8_t)(px[k] >> 8);
+      }
+      out = NULL;
+      rc  = decode_tga(file, (size_t)n, &out, &w, &h);
+      ok  = (rc == IMAGE_PROCESS_END && w == 3 && h == 1 && out
+            && out[0] == want[0] && out[1] == want[1] && out[2] == want[2]);
+      if (!ok)
+      {
+         printf("[ERROR] TGA %s 15-bit truecolour not decoded\n",
+               i ? "RLE" : "plain");
+         failures++;
+      }
+      else
+         printf("[SUCCESS] TGA %s 15-bit truecolour\n", i ? "RLE" : "plain");
+      free(out);
+   }
+
+   /* A truecolour image carrying an unused colour map: the map is
+    * skipped and the pixels are read as colour, not as indices. */
+   memset(file, 0, sizeof(file));
+   n = make_tga_header(file, 0, 1, 2, 0, 2, 24, 3, 1, 16, 0x20);
+   for (i = 0; i < 6; i++)
+      file[n++] = 0xAA;
+   for (i = 0; i < 3; i++)
+   {
+      file[n++] = (uint8_t)(px[i] & 0xFF);
+      file[n++] = (uint8_t)(px[i] >> 8);
+   }
+   out = NULL;
+   rc  = decode_tga(file, (size_t)n, &out, &w, &h);
+   ok  = (rc == IMAGE_PROCESS_END && w == 3 && h == 1 && out
+         && out[0] == want[0] && out[1] == want[1] && out[2] == want[2]);
+   if (!ok)
+   {
+      printf("[ERROR] TGA truecolour with a colour map misdecoded\n");
+      failures++;
+   }
+   else
+      printf("[SUCCESS] TGA truecolour with a colour map\n");
+   free(out);
+
+   /* Indexed with a 16-bit index, and indexed with no colour map:
+    * both refused rather than decoded as noise. */
+   for (i = 0; i < 2; i++)
+   {
+      memset(file, 0, sizeof(file));
+      n = make_tga_header(file, 0, (uint8_t)(i ? 0 : 1), 1, 0,
+            (uint16_t)(i ? 0 : 2), (uint8_t)(i ? 0 : 24), 2, 1,
+            (uint8_t)(i ? 8 : 16), 0x20);
+      n += 16;
+      out = NULL;
+      rc  = decode_tga(file, (size_t)n, &out, &w, &h);
+      if (rc != IMAGE_PROCESS_ERROR)
+      {
+         printf("[ERROR] TGA indexed %s accepted\n",
+               i ? "without a colour map" : "with a 16-bit index");
+         failures++;
+      }
+      else
+         printf("[SUCCESS] TGA indexed %s refused\n",
+               i ? "without a colour map" : "with a 16-bit index");
+      free(out);
+   }
+}
+
 int main(void)
 {
    test_malicious_palette_bits();
@@ -559,6 +647,7 @@ int main(void)
    test_cut_palette();
    test_decode_rows();
    test_16bit_colour();
+   test_header_layouts();
 
    if (failures)
    {

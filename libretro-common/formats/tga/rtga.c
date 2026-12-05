@@ -330,6 +330,7 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    int tga_bits_per_pixel  = rtga_get8(s);
    int tga_comp            = tga_bits_per_pixel / 8;
    int tga_inverted        = rtga_get8(s);
+   int tga_map_skip        = 0;
 
    /* Output buffer — always 32bpp ARGB or ABGR */
    uint32_t *output        = NULL;
@@ -348,16 +349,33 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    /* int tga_alpha_bits = tga_inverted & 15; */
    tga_inverted = 1 - ((tga_inverted >> 5) & 1);
 
-   /*   error check */
+   /*   error check.  15 bits per pixel is a truecolour-only depth
+    *   (A1R5G5B5 with the attribute bit unused).  An indexed image
+    *   needs its colour map, and its pixel is the palette index,
+    *   which this decoder reads as one byte: a wider index would be
+    *   read a byte at a time and decode as noise, so it is refused
+    *   rather than misread. */
    if (
          (tga_width < 1) || (tga_height < 1) ||
          (tga_image_type < 1) || (tga_image_type > 3) ||
          (
           (tga_bits_per_pixel != 8)  && (tga_bits_per_pixel != 16) &&
-          (tga_bits_per_pixel != 24) && (tga_bits_per_pixel != 32)
-         )
+          (tga_bits_per_pixel != 24) && (tga_bits_per_pixel != 32) &&
+          (tga_bits_per_pixel != 15 || tga_image_type != 2)
+         ) ||
+         (tga_image_type == 1 && (!tga_indexed || tga_bits_per_pixel != 8))
       )
       return false;
+
+   /*   A colour map on a truecolour or grayscale image is legal and
+    *   unused: the pixels carry their own colour.  Step over it and
+    *   decode the image as what its type says it is, rather than
+    *   reading truecolour pixels as palette indices. */
+   if (tga_indexed && tga_image_type != 1)
+   {
+      tga_map_skip = tga_palette_len * ((tga_palette_bits + 7) / 8);
+      tga_indexed  = 0;
+   }
 
    /*   If paletted, then we will use the number of bits from the palette.
     *
@@ -433,6 +451,7 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
 
    /* skip to the data's starting position (offset usually = 0) */
    rtga_skip(s, tga_offset);
+   rtga_skip(s, tga_map_skip);
 
    tga->width          = tga_width;
    tga->height         = tga_height;
@@ -445,7 +464,8 @@ static bool rtga_begin(rtga_t *tga, bool supports_rgba)
    tga->palette_start  = tga_palette_start;
    tga->palette_bits   = tga_palette_bits;
    tga->rgb16          = tga_indexed ? (tga_palette_bits <= 16)
-                       : (tga_image_type == 2 && tga_bits_per_pixel == 16);
+                       : (tga_image_type == 2 && tga_bits_per_pixel <= 16
+                                              && tga_bits_per_pixel >= 15);
    tga->swap_rb        = supports_rgba ? 1 : 0;
    tga->row            = 0;
 
@@ -778,6 +798,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
                   case 24:
                      raw_data[j++] = rtga_get8(s); /* fallthrough */
                   case 16:
+                  case 15:
                      raw_data[j++] = rtga_get8(s); /* fallthrough */
                   case  8:
                      raw_data[j++] = rtga_get8(s);
