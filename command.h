@@ -228,6 +228,8 @@ enum event_command
    /* The codec compressed saves are written with, from the setting. */
    CMD_EVENT_SAVE_COMPRESSION_CODEC_APPLY,
    CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY,
+   /* How save backups are kept, from the settings. */
+   CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY,
    /* Cheat hotkeys. */
    CMD_EVENT_CHEAT_TOGGLE,
    CMD_EVENT_CHEAT_INDEX_PLUS,

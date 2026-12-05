@@ -36358,6 +36358,18 @@ MSG_HASH(
    "Zstandard"
    )
 MSG_HASH(
+   MSG_SAVE_BACKUP_RETENTION_ALL,
+   "Keep Everything"
+   )
+MSG_HASH(
+   MSG_SAVE_BACKUP_RETENTION_NEWEST,
+   "Keep Newest"
+   )
+MSG_HASH(
+   MSG_SAVE_BACKUP_RETENTION_THIN,
+   "Thin Over Time"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SAVE_FILE_COMPRESSION_OFF,
    "Off"
    )

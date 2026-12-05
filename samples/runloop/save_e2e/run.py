@@ -783,6 +783,99 @@ def lane_state_load_copy(args, n):
           '.srm is not the loaded state')
     return r, failures
 
+def copy_holding(r, image):
+    """The before-state-load copy of game.srm holding @image, or None."""
+    for c in r.copies('before-state-load'):
+        try:
+            if c.read_bytes() == image:
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def copy_stamp(copy):
+    """A copy's time, as its name has it: local, in whole seconds."""
+    return copy.name.split(' - ')[1]
+
+
+def half_minute(copy):
+    """Thin Over Time's bucket of a copy under an hour old: its half
+    minute."""
+    stamp = copy_stamp(copy)
+    return stamp[:-2] + str(int(stamp[-2:]) // 30)
+
+
+def lane_retention_setting(args, n):
+    """Save Backup Retention over four state loads, each backed up as in
+    state_load_copy.  Each touch comes once the copy of the load before
+    it is made and the clock has passed that copy's second: the worker
+    then holds no image of an earlier load, and no two copies share a
+    second, which would stop Thin Over Time.  The session's first
+    before-state-load copy is held in every mode."""
+    failures = []
+    seeds = (62, 63, 64, 65)
+    touches = ','.join('30:%d' % s for s in seeds)
+    passes = (('default', {}),
+              ('keep everything', {'save_backup_retention': '0'}),
+              ('keep newest 2', {'save_backup_retention': '1',
+                                 'save_backup_retention_keep': '2'}))
+    for name, extra in passes:
+        r = Run(args.run_dir, 'retention_setting-%d-%s'
+                % (n, name.replace(' ', '_')))
+        port = free_port()
+        cfg = r.config(autosave_interval='60', network_cmd_enable='true',
+                       network_cmd_port=str(port),
+                       sort_savestates_enable='false',
+                       sort_savestates_by_content_enable='false', **extra)
+        go = r.dir / 'go'
+        Path('%s-61' % go).write_bytes(b'')
+        env = r.env(SAVE_E2E_TOUCHES='30:61,' + touches,
+                    SAVE_E2E_TOUCH_GO=go, SAVE_E2E_FRAME_MS=10)
+        # Ended by QUIT; the frames are a watchdog.
+        r.start(args, cfg, 6000, env)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        state = r.dir / 'states' / 'game.state'
+        mark = r.dir / 'touched'
+        check(failures, r.wait_for(Path('%s-61' % mark)),
+              '%s: no first touch' % name)
+        sock.sendto(b'SAVE_STATE', ('127.0.0.1', port))
+        check(failures, r.wait_for(state), '%s: state not saved' % name)
+        made = {}
+        for seed in seeds:
+            Path('%s-%d' % (go, seed)).write_bytes(b'')
+            check(failures, r.wait_for(Path('%s-%d' % (mark, seed))),
+                  '%s: no touch %d' % (name, seed))
+            sock.sendto(b'LOAD_STATE', ('127.0.0.1', port))
+            image = pattern(seed)
+            if not r.wait_until(lambda: copy_holding(r, image)):
+                failures.append('%s: no copy of %d' % (name, seed))
+                break
+            made[seed] = copy_holding(r, image)
+            stamp = copy_stamp(made[seed])
+            r.wait_until(lambda: time.strftime('%Y-%m-%d %H-%M-%S') > stamp)
+        sock.sendto(b'QUIT', ('127.0.0.1', port))
+        sock.close()
+        rc = r.wait(60)
+        check(failures, rc == 0, '%s: retroarch exit %s' % (name, rc))
+        check(failures, not r.copies('unsaved'),
+              '%s: a recovery file' % name)
+        if len(made) < len(seeds):
+            continue
+        if name == 'default':
+            # Thin Over Time keeps each half minute's oldest and newest;
+            # the held copy is outside it.
+            kept = [s for s in seeds if s != 64
+                    or half_minute(made[63]) != half_minute(made[65])]
+        elif name == 'keep everything':
+            kept = list(seeds)
+        else:
+            kept = [seeds[0]] + list(seeds[-2:])
+        got = [c.read_bytes() for c in r.copies('before-state-load')]
+        check(failures, got == [pattern(s) for s in kept],
+              '%s: %d copies, not those of %s' % (name, len(got), kept))
+    return r, failures
+
 
 def lane_flush_points(args, n):
     """Pausing and opening the menu write a changed save at once
@@ -2113,7 +2206,9 @@ def lane_auto_load_ignored(args, n):
     copied once a session, not when a copy already holds it."""
     r = Run(args.run_dir, 'auto_load_ignored-%d' % n)
     auto = r.dir / 'states' / 'game.state.auto'
-    cfg = r.config(savestate_automatic_interval='1', **AUTO_STATE_CFG)
+    # Its copies are seconds apart: thinning would keep one
+    cfg = r.config(savestate_automatic_interval='1',
+                   save_backup_retention='1', **AUTO_STATE_CFG)
     failures = []
 
     def session(seed, copies):
@@ -2156,7 +2251,9 @@ def lane_auto_state_policy(args, n):
     states = r.dir / 'states'
     auto = states / 'game.state.auto'
     replay = r.dir / 'game.replay'
-    cfg = r.config(savestate_automatic_interval='1', **AUTO_STATE_CFG)
+    # Its copies are seconds apart: thinning would keep one
+    cfg = r.config(savestate_automatic_interval='1',
+                   save_backup_retention='1', **AUTO_STATE_CFG)
     failures = []
     r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCHES='30:71'))
     rc = r.wait(60)
@@ -2636,6 +2733,7 @@ LANES = {
     'recovery_announced': lane_recovery_announced,
     'recovery_announced_after_write': lane_recovery_announced_after_write,
     'state_load_copy': lane_state_load_copy,
+    'retention_setting': lane_retention_setting,
     'changed_elsewhere': lane_changed_elsewhere,
     'flush_points': lane_flush_points,
     'nosave_netplay_disconnect': lane_nosave_netplay_disconnect,

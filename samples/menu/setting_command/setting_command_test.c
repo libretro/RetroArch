@@ -17,6 +17,10 @@
  * configuration has - the bundled preset on mobile, none elsewhere -
  * not the directory their file browser opens in.
  *
+ * And the save backup retention rows reach save_backups_set_retention()
+ * (wrapped at link time) when picked from their lists, not when an
+ * override is saved, with no config file read, and on Reset to Defaults.
+ *
  * Requires a completed non-Qt build:
  *
  *   ./configure --disable-qt && make
@@ -48,9 +52,11 @@
 #include "../../../audio/audio_driver.h"
 #include "../../../configuration.h"
 #include "../../../file_path_special.h"
+#include "../../../paths.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include "../../../retroarch.h"
 #include "../../../list_special.h"
+#include "../../../save_backups.h"
 #include "../../../setting_list.h"
 #include "../../../menu/menu_defines.h"
 #include "../../../menu/menu_setting.h"
@@ -1649,6 +1655,184 @@ static void lane_font_fallback(void)
    CHECK(before_core == after_core, "font path reset must retain core metadata");
 }
 
+/* save_backups_set_retention(), through -Wl,--wrap */
+static unsigned retention_calls;
+static unsigned retention_set[3];
+
+void __real_save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days);
+
+void __wrap_save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days)
+{
+   retention_calls++;
+   retention_set[0] = (unsigned)mode;
+   retention_set[1] = keep;
+   retention_set[2] = max_age_days;
+   __real_save_backups_set_retention(mode, keep, max_age_days);
+}
+
+/* A value picked from a retention row's list applies the policy once;
+ * so does a press on the row. */
+static void lane_retention_dropdown(void)
+{
+   static const enum msg_hash_enums rows[3] = {
+      MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION,
+      MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_KEEP,
+      MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_MAX_AGE
+   };
+   static const unsigned picks[3] = { SAVE_BACKUPS_RETAIN_ALL, 3, 7 };
+   unsigned i, before;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   rarch_setting_t *s         = NULL;
+
+   for (i = 0; i < 3; i++)
+   {
+      menu_file_list_cbs_t cbs;
+      char enum_s[16];
+
+      s = menu_setting_find_enum(rows[i]);
+      CHECK(s && s->type == ST_UINT,
+            "fixture: retention row %u is not an unsigned setting", i);
+      if (!s || !menu_stack)
+         return;
+      memset(&cbs, 0, sizeof(cbs));
+      menu_cbs_init_bind_ok(&cbs, NULL, "",
+            MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM, 0, "", 0);
+      CHECK(cbs.action_ok != NULL, "fixture: no list item OK bound");
+      if (!cbs.action_ok)
+         return;
+      snprintf(enum_s, sizeof(enum_s), "%d", (int)rows[i]);
+      /* The list the pick closes */
+      menu_entries_append(menu_stack, enum_s, "", MSG_UNKNOWN,
+            MENU_SETTING_ACTION, 0, 0, NULL);
+      before = retention_calls;
+      cbs.action_ok("", enum_s, MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM,
+            0, picks[i]);
+      CHECK(*s->value.target.unsigned_integer == picks[i],
+            "retention row %u: the pick did not set %u", i, picks[i]);
+      CHECK(retention_calls - before == 1,
+            "retention row %u: a pick set the policy %u times, want 1",
+            i, retention_calls - before);
+      CHECK(retention_set[i] == picks[i],
+            "retention row %u: the policy has %u, want the picked %u",
+            i, retention_set[i], picks[i]);
+   }
+
+   s      = menu_setting_find_enum(MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION);
+   before = retention_calls;
+   menu_action_handle_setting(s, 0, MENU_ACTION_RIGHT, false);
+   CHECK(retention_calls - before == 1
+         && retention_set[0] == SAVE_BACKUPS_RETAIN_NEWEST,
+         "retention right press: %u calls, mode %u; want 1, Keep Newest",
+         retention_calls - before, retention_set[0]);
+}
+
+/* Saving an override reads the base config into a struct of its own;
+ * the live policy stays. */
+static void lane_retention_override_save(const char *dir)
+{
+   rarch_system_info_t sys;
+   char path[1024];
+   unsigned before = retention_calls;
+
+   memset(&sys, 0, sizeof(sys));
+   sys.info.library_name = "setting_command_core";
+   CHECK(config_save_overrides(OVERRIDE_CORE, &sys, false, NULL) == 1,
+         "fixture: the core override was not saved");
+   CHECK(retention_calls == before,
+         "saving an override set the policy %u times, want 0",
+         retention_calls - before);
+
+   snprintf(path, sizeof(path), "%s/setting_command_core/"
+         "setting_command_core.cfg", dir);
+   filestream_delete(path);
+   snprintf(path, sizeof(path), "%s/setting_command_core", dir);
+   rmdir(path);
+}
+
+/* Reset to Defaults applies the defaults' policy, as the menu then
+ * shows it. */
+static void lane_retention_reset_defaults(void)
+{
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *s   = menu_setting_find_enum(
+         MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG);
+   unsigned before;
+
+   CHECK(s != NULL, "fixture: no Reset to Defaults row");
+   if (!s)
+      return;
+   settings->uints.save_backup_retention = SAVE_BACKUPS_RETAIN_ALL;
+   command_event(CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, NULL);
+   before = retention_calls;
+   menu_action_handle_setting(s, 0, MENU_ACTION_OK, false);
+   CHECK(settings->uints.save_backup_retention != SAVE_BACKUPS_RETAIN_ALL,
+         "fixture: Reset to Defaults left the retention row");
+   CHECK(retention_calls > before
+         && retention_set[0] == settings->uints.save_backup_retention
+         && retention_set[1] == settings->uints.save_backup_retention_keep
+         && retention_set[2] == settings->uints.save_backup_retention_max_age,
+         "reset to defaults: %u calls, policy %u/%u/%u; want the settings'"
+         " %u/%u/%u", retention_calls - before, retention_set[0],
+         retention_set[1], retention_set[2],
+         settings->uints.save_backup_retention,
+         settings->uints.save_backup_retention_keep,
+         settings->uints.save_backup_retention_max_age);
+}
+
+/* A mode past Thin Over Time in a config file loads as Thin Over
+ * Time, the default, in the menu's row and the policy alike */
+static void lane_retention_out_of_range(const char *dir)
+{
+   char cfg[1024];
+   FILE *fp;
+   settings_t *settings = config_get_ptr();
+   unsigned before      = retention_calls;
+
+   snprintf(cfg, sizeof(cfg), "%s/retention.cfg", dir);
+   if (!(fp = fopen(cfg, "w")))
+   {
+      CHECK(false, "fixture: cannot write %s", cfg);
+      return;
+   }
+   fputs("save_backup_retention = \"4\"\n", fp);
+   fclose(fp);
+   path_set(RARCH_PATH_CONFIG, cfg);
+   config_load();
+   CHECK(   settings->uints.save_backup_retention == SAVE_BACKUPS_RETAIN_THIN
+         && retention_calls > before
+         && retention_set[0] == SAVE_BACKUPS_RETAIN_THIN,
+         "out of range mode: row %u, policy %u; want %u",
+         settings->uints.save_backup_retention, retention_set[0],
+         (unsigned)SAVE_BACKUPS_RETAIN_THIN);
+   remove(cfg);
+}
+
+/* With no config file read, the defaults' policy is applied. Leaves
+ * the settings at their defaults: the last lane. */
+static void lane_retention_no_config(const char *dir)
+{
+   char missing[1024];
+   settings_t *settings = config_get_ptr();
+   unsigned before      = retention_calls;
+
+   snprintf(missing, sizeof(missing), "%s/missing.cfg", dir);
+   path_set(RARCH_PATH_CONFIG, missing);
+   config_load();
+   CHECK(retention_calls > before
+         && retention_set[0] == settings->uints.save_backup_retention
+         && retention_set[1] == settings->uints.save_backup_retention_keep
+         && retention_set[2] == settings->uints.save_backup_retention_max_age,
+         "no config file: %u calls, policy %u/%u/%u; want the settings'"
+         " %u/%u/%u", retention_calls - before, retention_set[0],
+         retention_set[1], retention_set[2],
+         settings->uints.save_backup_retention,
+         settings->uints.save_backup_retention_keep,
+         settings->uints.save_backup_retention_max_age);
+}
+
 static void lane_minimum_audio_latency(void)
 {
    settings_t *settings = config_get_ptr();
@@ -3007,6 +3191,7 @@ int main(int argc, char *argv[])
       fprintf(cfg, "input_overlay_enable = \"false\"\n");
       fprintf(cfg, "overlay_directory = \"%s\"\n", dir);
       fprintf(cfg, "osk_overlay_directory = \"%s\"\n", dir);
+      fprintf(cfg, "rgui_config_directory = \"%s\"\n", dir);
       fclose(cfg);
    }
 
@@ -3083,10 +3268,16 @@ int main(int argc, char *argv[])
    lane_font_fallback();
    lane_minimum_audio_latency();
    lane_disc_insert(dir);
-   /* Last: each starts the core again, which changes the core metadata
+   /* Each starts the core again, which changes the core metadata
     * other lanes compare */
    lane_hdr_hold_core_init();
    lane_hdr_source_next_core();
+   /* Last: they leave the settings at their defaults */
+   lane_retention_dropdown();
+   lane_retention_override_save(dir);
+   lane_retention_reset_defaults();
+   lane_retention_out_of_range(dir);
+   lane_retention_no_config(dir);
 
    scratch_remove(dir);
 

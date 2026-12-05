@@ -138,6 +138,7 @@ void android_app_set_window_settings(bool notch_write_over,
 #include "../os/lakka/lakka-switch.h"
 #endif
 #include "../retroarch.h"
+#include "../save_backups.h"
 #include "../gfx/video_display_server.h"
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "../gfx/video_upscaler.h"
@@ -10208,6 +10209,27 @@ static size_t setting_get_string_representation_uint_save_file_compression(
          case SAVE_FILE_COMPRESSION_CORE:
             return strlcpy(s, msg_hash_to_str(
                   MENU_ENUM_LABEL_VALUE_SAVE_FILE_COMPRESSION_CORE), len);
+      }
+   }
+   return 0;
+}
+
+static size_t setting_get_string_representation_uint_save_backup_retention(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case SAVE_BACKUPS_RETAIN_ALL:
+            return strlcpy(s, msg_hash_to_str(
+                  MSG_SAVE_BACKUP_RETENTION_ALL), len);
+         case SAVE_BACKUPS_RETAIN_NEWEST:
+            return strlcpy(s, msg_hash_to_str(
+                  MSG_SAVE_BACKUP_RETENTION_NEWEST), len);
+         case SAVE_BACKUPS_RETAIN_THIN:
+            return strlcpy(s, msg_hash_to_str(
+                  MSG_SAVE_BACKUP_RETENTION_THIN), len);
       }
    }
    return 0;
