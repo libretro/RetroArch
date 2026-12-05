@@ -405,7 +405,9 @@ configured. Which options a build has depends on what it was built with,
 so `OPTION show` with no argument is the list: it covers what is on or off
 (pausing, fast-forward, mute, the shader, recording), what the
 frontend is doing (the frame count, the state and replay slots, whether
-content is loading), and the configured directories. Some only report,
+content is loading), what runs (the `system`, the `core`'s path as
+`LOAD_CONTENT` takes it, and the `content`), and the configured
+directories. Some only report,
 and `OPTION set` says so for them.
 
 Options take effect at once and report the resulting state. Speed changes
