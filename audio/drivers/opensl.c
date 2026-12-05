@@ -76,6 +76,7 @@ typedef struct sl
    bool nonblock;
    bool is_paused;
    bool was_stopped;
+   bool restarted;
    bool lost;
    size_t consumed_at_start;
 } sl_t;
@@ -470,6 +471,8 @@ static bool sl_start(void *data, bool is_shutdown)
    sl_t      *sl = (sl_t*)data;
    sl->is_paused = (SLPlayItf_SetPlayState(sl->player, SL_PLAYSTATE_PLAYING)
          == SL_RESULT_SUCCESS) ? false : true;
+   sl->restarted         = sl->was_stopped;
+   sl->was_stopped       = false;
    sl->consumed_at_start = retro_atomic_load_acquire_size(&sl_shared.consumed);
    return sl->is_paused ? false : true;
 }
@@ -497,18 +500,14 @@ static bool sl_enqueue(sl_t *sl)
  * frontend is asked once to open one, as for an AAudio disconnect. */
 static void sl_stalled(sl_t *sl)
 {
-   size_t played;
-   if (sl->is_paused || !sl->was_stopped || sl->lost)
+   if (sl->is_paused || !sl->restarted)
       return;
    /* A whole queue played since the restart: the track came back, and
     * blocks still in flight at the stop cannot add up to that much. */
-   played = retro_atomic_load_acquire_size(&sl_shared.consumed)
-      - sl->consumed_at_start;
-   if (played >= (size_t)sl->buf_count * sl_shared.frames_per_block)
-   {
-      sl->was_stopped = false;
+   if (     retro_atomic_load_acquire_size(&sl_shared.consumed)
+          - sl->consumed_at_start
+         >= (size_t)sl->buf_count * sl_shared.frames_per_block)
       return;
-   }
    sl->lost = true;
    retro_atomic_store_release_int(sl->reinit_request, 1);
 }

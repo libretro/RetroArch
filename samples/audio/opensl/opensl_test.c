@@ -235,6 +235,25 @@ static void reopen_case(void)
          "a restarted player that played again was reopened on a later stall");
    opensl_mock_freeze(0);
 
+   /* A start with no stop before it is not a restart. */
+   audio_opensl.stop(h);
+   audio_opensl.start(h, false);
+   audio_opensl.start(h, false);
+   opensl_mock_freeze(1);
+   audio_opensl.write(h, pcm, total);
+   CHECK(!take_reinit_request(),
+         "a start with no stop before it was taken for a restart");
+   opensl_mock_freeze(0);
+
+   /* Nor is a restarted player that is stopped again. */
+   audio_opensl.stop(h);
+   audio_opensl.start(h, false);
+   audio_opensl.stop(h);
+   opensl_mock_freeze(1);
+   audio_opensl.write(h, pcm, total);
+   CHECK(!take_reinit_request(), "a restarted player stopped again was reopened");
+   opensl_mock_freeze(0);
+
    /* The next sleep and wake is recovered the same way, here through
     * the write rather than wait_writable. */
    audio_opensl.stop(h);
