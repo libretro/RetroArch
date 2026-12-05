@@ -466,7 +466,10 @@ enum video_windows_reason
    /* No screen shown: the menu's display */
    VIDEO_WINDOWS_REASON_MENU,
    /* The display wanted could not take RetroArch */
-   VIDEO_WINDOWS_REASON_UNABLE
+   VIDEO_WINDOWS_REASON_UNABLE,
+   /* A list change moves nothing until the next start, close or
+    * setting change; never when RetroArch's window is fixed (the 3DS) */
+   VIDEO_WINDOWS_REASON_LISTED
 };
 
 /* Where the screens, the menu and the notifications go, by display
@@ -533,6 +536,9 @@ typedef struct video_windows_host
    retro_time_t asked;
    /* The list's names and on/valid flags, hashed */
    unsigned names;
+   /* The menu's display, by platform id, which a list change holds it
+    * on; -1 for none */
+   int menu_id;
    /* The screens' and the menu's display settings, hashed */
    unsigned settings;
    /* A bit an ordinal, bit 0 for 1: refusals since the names last
@@ -560,6 +566,9 @@ typedef struct video_windows_host
    unsigned num_screens;
    bool switching;
    bool mapless;
+   /* The list changed since the last start, close or setting change;
+    * never set when RetroArch's window is fixed (the 3DS) */
+   bool listed;
    /* What the last settled route was placed from: a frame with all of
     * it again keeps that route (video_windows_place()) */
    struct
