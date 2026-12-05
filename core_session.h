@@ -81,6 +81,47 @@ bool core_session_unserialize(unsigned console, const void *data,
 /* After console 0's retro_reset: consoles 1..N-1's, in order. */
 void core_session_reset(void);
 
+/* Around each call into a console but retro_run, the callback setters,
+ * retro_get_system_info and retro_api_version, console 0's unload and
+ * deinit included: its mark, and its entry on the link. */
+void core_session_console_enter(unsigned console);
+void core_session_console_leave(unsigned console);
+/* After the console's retro_unserialize or retro_reset */
+void core_session_console_moved(unsigned console);
+/* After the console's retro_unload_game */
+void core_session_console_gone(unsigned console);
+
+/* The same, given the runloop state: a normal launch tests it once and
+ * calls nothing. */
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define CORE_SESSION_CONSOLE_ENTER(st, k) do { \
+   if ((st)->consoles_wrapped) \
+      core_session_console_enter(k); \
+} while (0)
+#define CORE_SESSION_CONSOLE_LEAVE(st, k) do { \
+   if ((st)->consoles_wrapped) \
+      core_session_console_leave(k); \
+} while (0)
+#define CORE_SESSION_CONSOLE_MOVED(st, k) do { \
+   if ((st)->consoles_wrapped & RUNLOOP_CONSOLES_LINK) \
+      core_session_console_moved(k); \
+} while (0)
+#define CORE_SESSION_CONSOLE_GONE(st, k) do { \
+   if ((st)->consoles_wrapped & RUNLOOP_CONSOLES_LINK) \
+      core_session_console_gone(k); \
+} while (0)
+#else
+#define CORE_SESSION_CONSOLE_ENTER(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_LEAVE(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_MOVED(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_GONE(st, k)  ((void)0)
+#endif
+
+/* RETRO_ENVIRONMENT_GET_LINK_INTERFACE from a console of a session of
+ * 2+, inside its own call. The first ask makes the link, before the
+ * session is up; with no link by then, every ask is refused. */
+bool core_session_link_interface(unsigned console, void *data);
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */
 extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];

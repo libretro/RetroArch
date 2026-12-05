@@ -538,7 +538,8 @@ ifeq ($(HAVE_LINK), 1)
    DEFINES += -DHAVE_LINK
    OBJ     += $(LIBRETRO_COMM_DIR)/libco/libco.o \
               $(LIBRETRO_COMM_DIR)/link/link_bus.o \
-              $(LIBRETRO_COMM_DIR)/link/link_sched.o
+              $(LIBRETRO_COMM_DIR)/link/link_sched.o \
+              core_session_bus.o
    # libco's aarch64.c falls back to memalign(), which macOS lacks
    ifeq ($(findstring Win32,$(OS)),)
       $(OBJDIR)/$(LIBRETRO_COMM_DIR)/libco/libco.o: DEFINES += -DHAVE_POSIX_MEMALIGN=1

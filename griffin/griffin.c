@@ -1685,6 +1685,7 @@ RETROARCH
 #undef crash
 #include "../libretro-common/link/link_bus.c"
 #include "../libretro-common/link/link_sched.c"
+#include "../core_session_bus.c"
 #endif
 #include "../calendar_time.c"
 #ifdef HAVE_RUNAHEAD

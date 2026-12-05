@@ -26,6 +26,7 @@
 #endif
 
 #include "core_session.h"
+#include "core_session_bus.h"
 #include "autosave.h"
 #include "command.h"
 #include "content.h"
@@ -100,6 +101,7 @@ bool core_session_request(const char *const *roms, unsigned count,
                sizeof(core_session_roms[i]));
       core_session_count     = count;
       core_session_hw_render = false;
+      runloop_state_get_ptr()->consoles_wrapped |= RUNLOOP_CONSOLES_SESSION;
       return true;
    }
 #else
@@ -203,6 +205,7 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    struct retro_core_t *core = &rec->core;
    unsigned slot             = CORE_INSTANCE_CONSOLE_SLOT(k);
    unsigned j;
+   bool loaded;
 
    /* no save path: its save folder could not be made */
    if (     rec->failed || !rec->content
@@ -225,14 +228,21 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
          return false;
 
    core->retro_set_environment(core_session_environment[k]);
+   core_session_console_enter(k);
    core->retro_init();
+   core_session_console_leave(k);
    core->flags |= RETRO_CORE_FLAG_INITED;
-   if (!core->retro_load_game(rec->content->game_info))
+   core_session_console_enter(k);
+   loaded = core->retro_load_game(rec->content->game_info);
+   core_session_console_leave(k);
+   if (!loaded)
       return false;
    core->flags |= RETRO_CORE_FLAG_GAME_LOADED;
    if (rec->failed)
       return false;
+   core_session_console_enter(k);
    core->retro_get_system_av_info(&rec->av_info);
+   core_session_console_leave(k);
    core_session_av_changed(k);
 
    core_set_default_callbacks(&rec->callbacks);
@@ -347,9 +357,18 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    char *library_path        = rec->library_path;
 
    if (core->flags & RETRO_CORE_FLAG_GAME_LOADED)
+   {
+      core_session_console_enter(k);
       core->retro_unload_game();
+      core_session_console_gone(k);
+      core_session_console_leave(k);
+   }
    if (core->flags & RETRO_CORE_FLAG_INITED)
+   {
+      core_session_console_enter(k);
       core->retro_deinit();
+      core_session_console_leave(k);
+   }
    runloop_instance_release(CORE_INSTANCE_CONSOLE_SLOT(k));
    /* console 0's files are written by console 0 alone */
    if (rec->core_options)
@@ -874,6 +893,7 @@ void core_session_unload(void)
 
    memset(core_session_landed, 0, sizeof(core_session_landed));
    core_session_count     = 0;
+   runloop_st->consoles_wrapped &= ~RUNLOOP_CONSOLES_SESSION;
    core_session_hw_render = false;
    core_session_failed    = false;
    core_session_closing   = false;
@@ -902,9 +922,9 @@ size_t core_session_serialize_size(unsigned console)
 
    if (!core)
       return 0;
-   core_session_enter(console);
+   core_session_console_enter(console);
    size = core->retro_serialize_size();
-   core_session_leave(console);
+   core_session_console_leave(console);
    return size;
 #else
    return 0;
@@ -919,9 +939,9 @@ bool core_session_serialize(unsigned console, void *data, size_t len)
 
    if (!core)
       return false;
-   core_session_enter(console);
+   core_session_console_enter(console);
    ok = core->retro_serialize(data, len);
-   core_session_leave(console);
+   core_session_console_leave(console);
    return ok;
 #else
    return false;
@@ -937,9 +957,10 @@ bool core_session_unserialize(unsigned console, const void *data,
 
    if (!core || len != core_session_serialize_size(console))
       return false;
-   core_session_enter(console);
+   core_session_console_enter(console);
    ok = core->retro_unserialize(data, len);
-   core_session_leave(console);
+   core_session_console_moved(console);
+   core_session_console_leave(console);
    return ok;
 #else
    return false;
@@ -956,11 +977,72 @@ void core_session_reset(void)
       return;
    for (k = 1; k < core_session_count; k++)
    {
-      core_session_enter(k);
+      core_session_console_enter(k);
       video_driver_session_retire(k);
       runloop_st->consoles[k].core.retro_reset();
-      core_session_leave(k);
+      core_session_console_moved(k);
+      core_session_console_leave(k);
    }
+#endif
+}
+
+#ifdef CORE_SESSION_STARTS
+/* Console 0 unloads after the count is zeroed, while the link lives */
+static bool core_session_console_wrapped(void)
+{
+#ifdef CORE_SESSION_BUS
+   if (core_session_bus_get())
+      return true;
+#endif
+   return core_session_count != 0;
+}
+#endif
+
+void core_session_console_enter(unsigned console)
+{
+#ifdef CORE_SESSION_STARTS
+   if (!core_session_console_wrapped())
+      return;
+   core_session_enter(console);
+#ifdef CORE_SESSION_BUS
+   core_session_bus_enter(console);
+#endif
+#else
+   (void)console;
+#endif
+}
+
+/* The link's first ask entered its console inside a call begun with no
+ * link: left here all the same. */
+void core_session_console_leave(unsigned console)
+{
+#ifdef CORE_SESSION_STARTS
+   if (!core_session_console_wrapped())
+      return;
+#ifdef CORE_SESSION_BUS
+   core_session_bus_leave();
+#endif
+   core_session_leave(console);
+#else
+   (void)console;
+#endif
+}
+
+void core_session_console_moved(unsigned console)
+{
+#ifdef CORE_SESSION_BUS
+   core_session_bus_moved(console);
+#else
+   (void)console;
+#endif
+}
+
+void core_session_console_gone(unsigned console)
+{
+#ifdef CORE_SESSION_BUS
+   core_session_bus_gone(console);
+#else
+   (void)console;
 #endif
 }
 
@@ -1011,6 +1093,8 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
             memset(&rec->netpacket, 0, sizeof(rec->netpacket));
          rec->has_netpacket = data != NULL;
          return true;
+      case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_GET_LINK_INTERFACE):
+         return core_session_link_interface(console, data);
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_GEOMETRY):
       {
          const struct retro_game_geometry *geom =
@@ -1189,43 +1273,68 @@ void core_session_options_sync(void)
    }
 }
 
+#ifdef CORE_SESSION_STARTS
+/* The iteration's frame time and buffer status, given to consoles 1+ */
+static bool core_session_console_timed;
+static bool core_session_console_status;
+
+static void core_session_run_console(unsigned k)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   runloop_console_t *rec      = &runloop_st->consoles[k];
+
+   core_session_enter(k);
+   if (core_session_started[k])
+   {
+      core_session_drain(runloop_st, k);
+      if (rec->netpacket.poll)
+         rec->netpacket.poll();
+   }
+   if (k && core_session_console_status && rec->audio_buffer_status.callback)
+      rec->audio_buffer_status.callback(core_session_status_active,
+            core_session_status_occupancy, core_session_status_underrun);
+   if (k && core_session_console_timed && rec->frame_time.callback)
+      rec->frame_time.callback(runloop_st->consoles_frame_time);
+   if (k)
+   {
+      rec->core.flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
+      rec->core.retro_run();
+   }
+   else
+      runloop_st->current_core.retro_run();
+   core_session_leave(k);
+}
+
+#ifdef CORE_SESSION_BUS
+static void core_session_cothread(void *user)
+{
+   core_session_run_console((unsigned)(uintptr_t)user);
+}
+#endif
+#endif
+
 /* Console 0 first: it is the session's clock, its input read nearest
  * the iteration's start. */
 void core_session_run(void)
 {
 #ifdef CORE_SESSION_STARTS
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   bool timed                  = runloop_st->consoles_frame_timed;
-   bool status                 = core_session_status_given;
    unsigned k;
 
    core_session_options_sync();
+   core_session_console_timed       = runloop_st->consoles_frame_timed;
+   core_session_console_status      = core_session_status_given;
    runloop_st->consoles_frame_timed = false;
    core_session_status_given        = false;
-   for (k = 0; k < core_session_count; k++)
+#ifdef CORE_SESSION_BUS
+   if (core_session_bus_get())
    {
-      runloop_console_t *rec = &runloop_st->consoles[k];
-      core_session_enter(k);
-      if (core_session_started[k])
-      {
-         core_session_drain(runloop_st, k);
-         if (rec->netpacket.poll)
-            rec->netpacket.poll();
-      }
-      if (k && status && rec->audio_buffer_status.callback)
-         rec->audio_buffer_status.callback(core_session_status_active,
-               core_session_status_occupancy, core_session_status_underrun);
-      if (k && timed && rec->frame_time.callback)
-         rec->frame_time.callback(runloop_st->consoles_frame_time);
-      if (k)
-      {
-         rec->core.flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
-         rec->core.retro_run();
-      }
-      else
-         runloop_st->current_core.retro_run();
-      core_session_leave(k);
+      core_session_bus_run();
+      return;
    }
+#endif
+   for (k = 0; k < core_session_count; k++)
+      core_session_run_console(k);
 #endif
 }
 
@@ -1255,3 +1364,27 @@ void core_session_buffer_status(bool active, unsigned occupancy,
 #endif
 }
 #endif
+
+/* Running consoles cannot move onto cothreads: no link made once up */
+bool core_session_link_interface(unsigned console, void *data)
+{
+#ifdef CORE_SESSION_BUS
+   /* outside its own call, an ask has no console to credit; one with
+    * no interface or of version 0 makes no bus */
+   if (     !data
+         || !((const struct retro_link_interface*)data)->interface_version
+         || core_session_count < 2 || console >= core_session_count
+         || !retro_atomic_load_acquire_int(&core_session_inside_count[console]))
+      return false;
+   if (     !core_session_bus_get()
+         && (   core_session_is_up
+             || !core_session_bus_create(core_session_count,
+                  core_session_cothread)))
+      return false;
+   return core_session_bus_ask(console, data);
+#else
+   (void)console;
+   (void)data;
+   return false;
+#endif
+}

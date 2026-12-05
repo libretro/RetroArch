@@ -33,8 +33,9 @@ all:
 # load-nosave, shutdown on a.bin b.bin a.bin with console 2's SHUTDOWN,
 # savedir on a.bin b.bin where console 2's save folder cannot be made.
 # The session runs' lanes check for leaks after a close, not at exit.
-# Then the link runs, a session of the link test core for each case of
-# lane_link_cases; ASan's fake stacks do not follow libco's switches.
+# Then the link runs, the link test core for each case of
+# lane_link_cases, normal without a session; ASan's fake stacks do not
+# follow libco's switches.
 check: all
 	@for load in "" normal early; do \
 	   HARNESS_LOAD_POLL=$$load; \
@@ -62,7 +63,7 @@ check: all
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc; \
 	done
-	@for link in one; do \
+	@for link in normal one three marks; do \
 	   HARNESS_SESSION=link HARNESS_LINK=$$link \
 	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1:detect_stack_use_after_return=0 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

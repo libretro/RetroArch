@@ -118,6 +118,9 @@ bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
 { (void)data; CHECK(state == RARCH_NETPLAY_CTL_ALLOW_TIMESKIP); return allow_timeskip; }
 unsigned core_session_pending(void) { return 0; }
 bool core_session_linked(void) { return false; }
+/* no session: no link */
+bool core_session_link_interface(unsigned console, void *data)
+{ (void)console; (void)data; return false; }
 
 bool command_event(enum event_command event, void *data)
 {

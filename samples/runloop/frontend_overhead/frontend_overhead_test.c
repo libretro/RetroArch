@@ -122,6 +122,7 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../core_instance.h"
 #include "../../../core_session.h"
+#include "../../../core_session_bus.h"
 #include "../../../led/led_driver.h"
 #include <retro_atomic.h>
 
@@ -12727,18 +12728,14 @@ static void *lane_session_sym(unsigned k, const char *name)
 #endif
 
 #if defined(HARNESS_INSTANCE_LANE) && defined(CORE_INSTANCE_HAVE_CONSOLES)
-/* The "video" records of @phase: consoles 0, 1 and 2, in that order */
-static bool lane_session_video_order(int phase)
+/* The "video" records of @phase: consoles 0 to count - 1, in that order */
+static bool lane_session_video_order(int phase, unsigned count)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   const struct retro_core_t *want[3];
    int n = retro_atomic_load_acquire_int(&instance_records_next);
    int i;
    unsigned seen = 0;
 
-   want[0] = &runloop_st->current_core;
-   want[1] = &runloop_st->consoles[1].core;
-   want[2] = &runloop_st->consoles[2].core;
    if (retro_atomic_load_acquire_int(&instance_records_full))
       return false;
    if (n > INSTANCE_RECORDS)
@@ -12750,11 +12747,13 @@ static bool lane_session_video_order(int phase)
             || rec->phase != phase
             || strcmp(rec->body, "video"))
          continue;
-      if (seen >= 3 || rec->given != want[seen])
+      if (     seen >= count
+            || rec->given != (seen ? &runloop_st->consoles[seen].core
+               : &runloop_st->current_core))
          return false;
       seen++;
    }
-   return seen == 3;
+   return seen == count;
 }
 #endif
 
@@ -12831,7 +12830,8 @@ static void lane_session_iteration(void)
          "session iteration: console 1's frame not staged");
 #ifdef HARNESS_INSTANCE_LANE
    for (i = 0; i < 10; i++)
-      if (!lane_session_video_order(INSTANCE_PHASE_SESSION_ITERATION + (int)i))
+      if (!lane_session_video_order(INSTANCE_PHASE_SESSION_ITERATION + (int)i,
+               3))
          in_order = false;
    CHECK(in_order, "session iteration: console order");
 #else
@@ -12936,6 +12936,21 @@ static void lane_session_start(void)
             "session start: console 0 was given the audio callback, the"
             " fast-forward override or the frame lend");
    }
+#ifdef CORE_SESSION_BUS
+   {
+      struct retro_link_interface li;
+      memset(&li, 0, sizeof(li));
+      li.interface_version = RETRO_LINK_INTERFACE_VERSION;
+      CHECK(!core_session_bus_get(),
+            "link env: a session whose cores never asked made a bus");
+      core_session_console_enter(1);
+      CHECK(   !core_session_environment[1](
+                  RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li)
+            && !core_session_bus_get(),
+            "link env: an ask after up made a bus");
+      core_session_console_leave(1);
+   }
+#endif
 
 #ifdef HAVE_NETWORKING
    /* each way netplay starts: refused, with the message only when it
@@ -14849,8 +14864,7 @@ static void lane_session_guard(void)
 #endif
 }
 
-#if defined(HAVE_LINK) && defined(CORE_INSTANCE_HAVE_CONSOLES) \
-      && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+#if defined(CORE_SESSION_BUS) && !defined(_WIN32)
 #define HARNESS_LINK_RUNS 1
 #endif
 
@@ -14892,9 +14906,228 @@ static void lane_link_up(void)
       printf("[pass] link up: four consoles up, no test core error\n");
 }
 
+/* The test core's frame, which every console of a link run is at: a
+ * load sets it back to the frame saved */
+static unsigned lane_link_frame;
+
+static bool lane_link_wait_up(void)
+{
+   unsigned i;
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   return core_session_up();
+}
+
+/* Iterations until lane_link_frame reaches frame */
+static void lane_link_run_to(unsigned frame)
+{
+   link_sched_t *sched = core_session_bus_sched();
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+   {
+      uint64_t was = link_sched_frames(sched, 0);
+      runloop_iterate();
+      task_queue_check();
+      lane_link_frame += (unsigned)(link_sched_frames(sched, 0) - was);
+   }
+}
+
+/* Port 0 attached on every console, or on none */
+static bool lane_link_attached(bool attached)
+{
+   unsigned k;
+   for (k = 0; k < core_session_pending(); k++)
+   {
+      const uint8_t *ram = lane_link_ram(k);
+      if (!ram || (bool)(ram[LANE_LINK_RAM_ATTACHED] & 1) != attached)
+         return false;
+   }
+   return true;
+}
+
+static bool lane_link_clean(void)
+{
+   struct link_bus_counts c;
+   memset(&c, 0, sizeof(c));
+   link_bus_get_counts(core_session_bus_get(), &c);
+   return    core_session_bus_get() && !c.skipped_publish && !c.left_out
+          && !c.misplaced_call;
+}
+
+/* Env 109: every console of a session answered, the shadow slot refused
+ * inside console 0's own call, and a normal launch refused. A call
+ * inside a call gives the outer call's console back to the link. */
+static void lane_link_env(void)
+{
+   struct retro_link_interface li;
+   link_sched_t *sched;
+   unsigned had = failures;
+   unsigned k;
+   int inner;
+   int outer;
+
+   if (!core_session_pending())
+   {
+      const uint8_t *ram = lane_link_ram(0);
+      CHECK(   !core_session_bus_get() && ram
+            && !(ram[LANE_LINK_RAM_ATTACHED] & 1),
+            "link env: a normal launch got the link");
+      if (failures == had)
+         printf("[pass] link env: a normal launch got no link\n");
+      return;
+   }
+   CHECK(lane_link_wait_up(), "link env: the consoles did not come up");
+   CHECK(core_session_bus_get() && core_session_bus_sched(),
+         "link env: no bus after the asks");
+   for (k = 0; k < core_session_pending(); k++)
+      CHECK(   lane_link_ram(k)
+            && (lane_link_ram(k)[LANE_LINK_RAM_ATTACHED] & 1),
+            "link env: a console got no link interface");
+   memset(&li, 0, sizeof(li));
+   li.interface_version = RETRO_LINK_INTERFACE_VERSION;
+   /* inside console 0's call, so only the slot can refuse it */
+   core_session_console_enter(0);
+   CHECK(!runloop_environment_inst(CORE_INSTANCE_SHADOW_SLOT,
+            RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li),
+         "link env: the shadow slot got the link");
+   core_session_console_leave(0);
+   /* as a SET_MEMORY_MAPS reads memory inside console 0's reset */
+   sched = core_session_bus_sched();
+   core_session_console_enter(0);
+   core_session_console_enter(0);
+   core_session_console_leave(0);
+   inner = link_sched_console(sched);
+   core_session_console_enter(1);
+   core_session_console_leave(1);
+   outer = link_sched_console(sched);
+   core_session_console_leave(0);
+   CHECK(inner == 0 && outer == 0 && link_sched_console(sched) == -1,
+         "link env: a call inside console 0's lost console 0's link");
+   if (failures == had)
+      printf("[pass] link env: each of %u consoles got the link, the shadow"
+            " slot none, a nested call kept its console\n",
+            core_session_pending());
+}
+
+/* Ten iterations: each console runs one frame on the link scheduler, its
+ * frame landing in its own slot, and one present each */
+static void lane_link_iteration(void)
+{
+   link_sched_t *sched = core_session_bus_sched();
+   uint64_t presents   = video_state_get_ptr()->frame_count;
+   uint64_t f0[CORE_SESSION_MAX];
+   unsigned count      = core_session_pending();
+   unsigned had        = failures;
+   bool every          = true;
+   bool clean          = true;
+   unsigned i;
+   unsigned k;
+#ifdef HARNESS_INSTANCE_LANE
+   bool in_slot        = true;
+#endif
+
+   for (k = 0; k < count; k++)
+      f0[k] = link_sched_frames(sched, k);
+   for (i = 0; i < 10; i++)
+   {
+#ifdef HARNESS_INSTANCE_LANE
+      retro_atomic_store_release_int(&instance_phase,
+            INSTANCE_PHASE_SESSION_ITERATION + (int)i);
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#endif
+
+   for (k = 0; k < count; k++)
+   {
+      if (link_sched_frames(sched, k) - f0[k] != 10)
+         every = false;
+      if (!lane_link_ram(k) || lane_link_ram(k)[LANE_LINK_RAM_ERRORS])
+         clean = false;
+   }
+   CHECK(every,
+         "link iteration: a console did not run one frame per iteration");
+   CHECK(video_state_get_ptr()->frame_count - presents == 10,
+         "link iteration: not one present per iteration");
+   CHECK(clean, "link iteration: the test core reported an error");
+   CHECK(lane_link_clean(), "link iteration: a breach");
+#ifdef HARNESS_INSTANCE_LANE
+   for (i = 0; i < 10; i++)
+      if (!lane_session_video_order(INSTANCE_PHASE_SESSION_ITERATION + (int)i,
+               count))
+         in_slot = false;
+   CHECK(in_slot,
+         "link iteration: a console's frame landed in another slot");
+#else
+   printf("[skip] link iteration: the slot check needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] link iteration: ten iterations, each of %u consoles one"
+            " frame on the scheduler in its own slot, one present each, no"
+            " breach\n", count);
+}
+
+/* Link calls made in retro_unserialize and retro_reset are credited to
+ * their console: port 0 detaches at frame 20 and attaches again at 40,
+ * and a state saved at 30 detaches it at the load */
+static void lane_link_marks(void)
+{
+   link_sched_t *sched = core_session_bus_sched();
+   unsigned had        = failures;
+   unsigned saved;
+
+   if (!lane_link_wait_up() || !sched)
+   {
+      CHECK(0, "link marks: no bus once the consoles were up");
+      return;
+   }
+   lane_link_frame = (unsigned)link_sched_frames(sched, 0);
+   CHECK(lane_link_frame < 20,
+         "link marks: the consoles came up past frame 20");
+   lane_link_run_to(30);
+   saved = lane_link_frame;
+   CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link marks: the state was not saved");
+   task_queue_check();
+   CHECK(saved == 30 && lane_link_attached(false),
+         "link marks: port 0 not detached at frame 30");
+   lane_link_run_to(50);
+   CHECK(lane_link_frame == 50 && lane_link_attached(true),
+         "link marks: port 0 not attached again at frame 50");
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link marks: the state was not loaded");
+   task_queue_check();
+   CHECK(lane_link_attached(false), "link marks: the load did not detach");
+   lane_link_frame = saved;
+   lane_link_run_to(50);
+   CHECK(lane_link_clean(),
+         "link marks: a call in retro_unserialize was not credited");
+
+   command_event(CMD_EVENT_RESET, NULL);
+   run_session_iterations(10);
+   CHECK(lane_link_clean() && core_session_up(),
+         "link marks: reset broke the link");
+   if (failures == had)
+      printf("[pass] link marks: a load's detach and a reset credited to"
+            " their consoles, no breach\n");
+}
+
 static void lane_link_one(void)
 {
    lane_link_up();
+   lane_link_env();
+   lane_link_iteration();
+}
+
+static void lane_link_three(void)
+{
+   lane_link_env();
 }
 
 /* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
@@ -14909,10 +15142,17 @@ struct lane_link_case
 };
 
 static const struct lane_link_case lane_link_cases[] = {
+   /* One ROM: a normal launch, no --session */
+   { "normal", "a", { "send_0", "broadcast", NULL }, lane_link_env },
    { "one", "abca",
       { "max_ports_0", "4", "send_0", "broadcast", "payload_len", "1514",
         "send_frames", "0-499,520-999999", NULL },
-      lane_link_one }
+      lane_link_one },
+   { "three", "abc", { "max_ports_0", "2", "send_0", "broadcast", NULL },
+      lane_link_three },
+   { "marks", "ab",
+      { "detach_0", "20", "reattach_0", "40", "send_0", "broadcast", NULL },
+      lane_link_marks }
 };
 #endif
 
@@ -15286,7 +15526,8 @@ int main(int argc, char *argv[])
    if (link_case)
    {
       const char *r;
-      rarch_argv[rarch_argc++] = (char*)"--session";
+      if (link_case->roms[1])
+         rarch_argv[rarch_argc++] = (char*)"--session";
       for (r = link_case->roms; *r; r++)
          rarch_argv[rarch_argc++] = rom_path[*r - 'a'];
    }
