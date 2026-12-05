@@ -762,6 +762,31 @@ static INLINE unsigned runloop_sync_plan_for(float display_hz,
    return plan;
 }
 
+/* Whether audio takes the core's own sample rate, unskewed: the content
+ * runs at its own rate rather than the display's.
+ *
+ * Under the threaded video wrapper with Display Pacing (@hold) the core
+ * is released on the clock at the content's own period, whatever the
+ * display's rate, so it keeps that rate wherever the display does not
+ * hold it back: under what the display presents, or with @vsync off,
+ * where a frame too many replaces the one before it and nothing waits. A
+ * rate skewed to the display there is a rate the core never runs at,
+ * and the difference - a part in a thousand for 119.88 fps content on
+ * a 120 Hz panel - comes out of the audio as gaps. */
+static INLINE bool runloop_sync_audio_exact(float display_hz,
+      float input_fps, float multiple, float max_timing_skew, bool vrr,
+      bool hold, bool vsync)
+{
+   if (runloop_sync_plan_for(display_hz, input_fps, multiple,
+            max_timing_skew, vrr) & RUNLOOP_SYNC_EXACT_RATE)
+      return true;
+   if (!hold)
+      return false;
+   return   !vsync
+         || (runloop_sync_plan_for(display_hz, input_fps, multiple,
+                  max_timing_skew, true) & RUNLOOP_SYNC_EXACT_RATE) != 0;
+}
+
 /* Everything the pace decision reads, gathered once per iteration into
  * one word. Each bit is one fact about this iteration, named for what
  * it means rather than where it lives: fast-forward is NONBLOCKING

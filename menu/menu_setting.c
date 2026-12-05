@@ -11834,6 +11834,14 @@ static void general_write_handler(rarch_setting_t *setting)
             driver_ctl(RARCH_DRIVER_CTL_SET_REFRESH_RATE,
                   &settings->floats.video_refresh_rate);
          break;
+      case MENU_ENUM_LABEL_VIDEO_VSYNC:
+      case MENU_ENUM_LABEL_VIDEO_THREADED_DISPLAY_PACING:
+         /* Either decides whether the core keeps the content's rate or
+          * the display's, and so whether audio is skewed: the rates
+          * are adjusted in place */
+         driver_ctl(RARCH_DRIVER_CTL_SET_REFRESH_RATE,
+               &settings->floats.video_refresh_rate);
+         break;
 
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO:
          driver_ctl(RARCH_DRIVER_CTL_SET_REFRESH_RATE, setting->value.target.fraction);
