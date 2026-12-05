@@ -2326,6 +2326,11 @@ typedef struct fake_drv
    int image_made, image_last_xr, image_fails;
    /* A retired chain's slot and generation (0: none) still held */
    int held_slot, held_gen;
+   /* Templates built in the frame, whether they fail or can't be
+    * drawn, whether the driver runs no file, and the generations
+    * named */
+   int own_made, own_make_fails, undrawable, refuses_own;
+   int own_named[RETRO_VIDEO_SCREENS_MAX];
 } fake_drv_t;
 
 typedef struct fake_ctx
@@ -2530,6 +2535,17 @@ static fake_chain_t *fake_own_clone(fake_drv_t *d, fake_chain_t *tpl)
    return &clone_objs[d->own_cloned++ % RETRO_VIDEO_SCREENS_MAX];
 }
 
+static fake_chain_t t_made_obj;
+
+static fake_chain_t *fake_own_make(fake_drv_t *d,
+      const struct video_shader *preset, bool *drawable)
+{
+   (void)preset;
+   d->own_made++;
+   *drawable = !d->undrawable;
+   return d->own_make_fails ? NULL : &t_made_obj;
+}
+
 static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
       bool xr)
 {
@@ -2562,6 +2578,9 @@ static const video_views_picks_t t_no_picks = { 0, 0 };
 #define VV_OWN_FREE(drv, c)             fake_own_free(drv, c)
 #define VV_OWN_CLONE(drv, t)            fake_own_clone(drv, t)
 #define VV_OWN_HELD(drv, t)             fake_own_held(drv, t)
+#define VV_OWN_MAKE(drv, p, ok)         fake_own_make(drv, p, ok)
+#define VV_OWN_REFUSED(drv)             ((drv)->refuses_own != 0)
+#define VV_WINDOWS
 #define VV_IMAGE_CREATE(drv, s, xr)     fake_image_create(drv, s, xr)
 #define VV_ROWS_UP
 static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally);
@@ -2571,6 +2590,7 @@ static void fake_own_held(fake_drv_t *d, video_views_own_tally_t *tally)
 {
    if (d->held_gen)
       fake_vv_own_hold(tally, (unsigned)d->held_slot, d->held_gen);
+   fake_vv_own_named_hold(d->own_named, tally);
 }
 
 /* The same driver without the alpha, fill, image and own-chain hooks,
@@ -7400,6 +7420,115 @@ static void t_own_clear(const t_own_fns_t *f)
       CHECK(!set.image[i] && !own.tpl[i]);
 }
 
+/* A frame's own build: nothing without a report; one template a frame,
+ * for a slot without one that a view wants or that was never built;
+ * every named generation held, none failed, released or refused, and
+ * none built while views are not drawn; each refused while the driver
+ * runs no file; a template views can't draw, or none, fails it */
+static void test_own_build(void)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   video_views_own_tally_t tally;
+   fake_drv_t d;
+   int before = failures;
+   t_own_setup(&map, &set, &own, &report, &d);
+   map.own_report = NULL;
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(!d.own_made && !d.own_named[0] && !d.own_named[1]);
+   map.own_report = &report;
+   CHECK(fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 1 && own.tpl[0] == &t_made_obj && own.tpl_gen[0] == 3);
+   CHECK(d.own_named[0] == 3 && d.own_named[1] == 2 && own.report == &report);
+   memset(&tally, 0, sizeof(tally));
+   fake_own_held(&d, &tally);
+   CHECK(tally.held[0] == 3 && tally.held[1] == 2);
+   CHECK(fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 2 && own.tpl[1] == &t_made_obj && own.tpl_gen[1] == 2);
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   own.pending_count = 0;
+   own.tpl[0]        = NULL;
+   retro_atomic_store_release_int(&report.built[0], 3);
+   retro_atomic_store_release_int(&report.wanted[0], 0);
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   retro_atomic_store_release_int(&report.wanted[0], 1);
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, false));
+   CHECK(d.own_made == 2 && d.own_named[0] == 3);
+   CHECK(fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 3 && own.tpl[0] == &t_made_obj);
+   own.pending_count = 0;
+   own.tpl[0]        = NULL;
+   retro_atomic_store_release_int(&report.failed[0], 3);
+   retro_atomic_store_release_int(&report.released[1], 2);
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 3 && !d.own_named[0] && !d.own_named[1]);
+   retro_atomic_store_release_int(&report.failed[0], 0);
+   retro_atomic_store_release_int(&report.released[1], 0);
+   retro_atomic_store_release_int(&report.refused[0], 3);
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(!d.own_named[0] && d.own_named[1] == 2);
+   retro_atomic_store_release_int(&report.refused[0], 0);
+   map.own_preset[0] = NULL;
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 3 && !d.own_named[0] && d.own_named[1] == 2);
+   t_own(&map, 0, 0, 3);
+   d.refuses_own = 1;
+   CHECK(!fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 3 && !d.own_named[0] && !d.own_named[1]);
+   CHECK(t_atomic(&report.refused[0]) == 3 && t_atomic(&report.refused[1]) == 2);
+   d.refuses_own = 0;
+   retro_atomic_store_release_int(&report.refused[0], 0);
+   retro_atomic_store_release_int(&report.refused[1], 0);
+   retro_atomic_store_release_int(&report.wanted[0], 1);
+   d.undrawable  = 1;
+   CHECK(fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 4 && !own.tpl[0] && d.own_last == &t_made_obj);
+   CHECK(t_atomic(&report.failed[0]) == 3);
+   retro_atomic_store_release_int(&report.failed[0], 0);
+   d.undrawable     = 0;
+   d.own_make_fails = 1;
+   CHECK(fake_vv_own_build(&d, &own, &map, d.own_named, true));
+   CHECK(d.own_made == 5 && !own.tpl[0] && t_atomic(&report.failed[0]) == 3);
+   if (failures != before)
+      printf("  (own build)\n");
+}
+
+/* A view placed in the layout, blank too, or with its screen in a screen
+ * window from the first; windows' wants of the screens each holds */
+static void test_views_windows(void)
+{
+   video_views_map_t map;
+   video_views_layout_t layout;
+   unsigned screens[RETRO_VIDEO_VIEWS_MAX];
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
+   int before = failures;
+   memset(&map, 0, sizeof(map));
+   memset(&layout, 0, sizeof(layout));
+   memset(screens, 0, sizeof(screens));
+   memset(wanted, 0, sizeof(wanted));
+   map.num_views                = 3;
+   map.views[1].screen          = 1;
+   map.views[2].screen          = 2;
+   layout.num_placements        = 1;
+   layout.placements[0].flags   = VIDEO_VIEWS_PLACEMENT_BLANK;
+   CHECK(fake_vv_views_placed(&map, &layout, NULL) == 0x1);
+   screens[0] = 0x4;
+   CHECK(fake_vv_views_placed(&map, &layout, screens) == 0x1);
+   screens[2] = 0x4;
+   CHECK(fake_vv_views_placed(&map, &layout, screens) == 0x5);
+   wanted[0] = 0x7;
+   wanted[2] = 0x6;
+   CHECK(fake_vv_windows_wanted(&map, NULL, wanted) == 0);
+   CHECK(fake_vv_windows_wanted(&map, screens, wanted) == 0x4);
+   screens[1] = 0x2;
+   wanted[1]  = 0x2;
+   CHECK(fake_vv_windows_wanted(&map, screens, wanted) == 0x6);
+   if (failures != before)
+      printf("  (views placed and windows' wants)\n");
+}
+
 static void test_own_bookkeeping(void)
 {
    unsigned i;
@@ -7562,6 +7691,8 @@ int main(void)
    test_layout_integer_window();
    test_layout_integer_no_screens();
    test_own_bookkeeping();
+   test_own_build();
+   test_views_windows();
 
    if (failures)
    {

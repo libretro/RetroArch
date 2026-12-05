@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the shipping Metal clone, the sampler an own chain's last render
-target is placed with, and the own-preset build trigger and hold, with
-Objective-C object operations stood in for."""
+target is placed with, and the own-preset template hook, with
+Objective-C object operations stood in for; the build and hold are
+video_views_draw.h's, bound in."""
 import os
 from pathlib import Path
 import re
@@ -31,10 +32,14 @@ assert "setFragmentSamplerState:metal_views_final_sampler(vs, d, c)" in placed, 
     "a chain's last render target is placed without metal_views_final_sampler"
 final_sampler = method("static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,\n      const struct metal_views_draw *d, const metal_view_chain_t *c)\n{")
 final_sampler = final_sampler.replace("id<MTLSamplerState>", "object *")
-own_held = method("static void metal_own_held(metal_views_t *vs,\n      video_views_own_tally_t *tally)\n{")
-own_build = method("static void metal_views_own_build(metal_views_t *vs,\n      const video_views_map_t *map, bool views)\n{")
-own_build, n = re.subn(r"\[vs->frameView makeTemplate:map->own_preset\[s\]\]", "make_template(map->own_preset[s])", own_build)
+own_make = method("static metal_view_chain_t *metal_own_make(metal_views_t *vs,\n      const struct video_shader *preset, bool *drawable)\n{")
+own_make, n = re.subn(r"\[vs->frameView makeTemplate:preset\]", "make_template(vs, preset)", own_make)
 assert n == 1
+for binding in ("#define VV_OWN_MAKE(p, preset, ok)      metal_own_make(p, preset, ok)",
+                "#define VV_OWN_HELD(p, t)               metal_vv_own_named_hold((p)->own_named, t)"):
+    assert binding in source, "metal.m binds no " + binding.split()[1]
+assert re.search(r"metal_vv_own_build\(&_views, &_views\.own, &video_info->views,\s+_views\.own_named,", source), \
+    "the frame builds its own presets without video_views_draw.h's own_build"
 fixture = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -182,85 +187,32 @@ int main(void)
 '''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone).replace("FINAL_SAMPLER", final_sampler)
 trigger = r'''
 #include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
-#include <string.h>
-#include "gfx/video_views.h"
-#include "gfx/video_screen_shaders.h"
+struct video_shader;
 typedef struct metal_view_chain { int unused; } metal_view_chain_t;
-typedef struct { video_views_own_t own; int own_named[RETRO_VIDEO_SCREENS_MAX]; } metal_views_t;
+typedef struct { int unused; } metal_views_t;
 static metal_view_chain_t tpl;
-static unsigned makes,finalized,last_slot;
-static int last_gen;
-static bool last_drawable,make_fails,writes_hdr;
-static metal_view_chain_t *make_template(const struct video_shader *preset)
-{ (void)preset;makes++;return make_fails?NULL:&tpl; }
+static unsigned makes;
+static bool make_fails,writes_hdr;
+static metal_view_chain_t *make_template(metal_views_t *vs,const struct video_shader *preset)
+{ (void)vs;(void)preset;makes++;return make_fails?NULL:&tpl; }
 static bool metal_own_writes_hdr(const metal_view_chain_t *c) { (void)c;return writes_hdr; }
-static bool metal_vv_own_finalize(metal_views_t *vs,video_views_own_t *own,
-      metal_view_chain_t *t,unsigned slot,int gen,bool drawable)
-{ (void)vs;(void)own;(void)t;finalized++;last_slot=slot;last_gen=gen;last_drawable=drawable;return drawable; }
-static void metal_vv_own_hold(video_views_own_tally_t *tally,unsigned slot,int gen)
-{ int *low=&tally->held[slot];if(!*low||gen<*low)*low=gen; }
-OWN_HELD
-OWN_BUILD
+OWN_MAKE
 int main(void)
 {
-   static metal_views_t vs;
-   static video_views_map_t map;
-   static video_screen_shaders_report_t report;
-   static const char lent=0;
-   const struct video_shader *preset=(const struct video_shader*)&lent;
-   video_views_own_tally_t tally;
-   map.own_preset[0]=map.own_preset[1]=preset;
-   map.own_gen[0]=3;map.own_gen[1]=2;
-   /* no report: nothing named or built */
-   metal_views_own_build(&vs,&map,true);
-   assert(!makes&&!vs.own_named[0]&&!vs.own_named[1]);
-   /* two files never built: one built a frame, both held */
-   map.own_report=&report;
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==1&&finalized==1&&last_slot==0&&last_gen==3&&last_drawable);
-   assert(vs.own_named[0]==3&&vs.own_named[1]==2&&vs.own.report==&report);
-   memset(&tally,0,sizeof(tally));
-   metal_own_held(&vs,&tally);
-   assert(tally.held[0]==3&&tally.held[1]==2);
-   /* slot 0's template kept: slot 1's built the next frame */
-   vs.own.tpl[0]=&tpl;vs.own.tpl_gen[0]=3;
-   retro_atomic_store_release_int(&report.built[0],3);
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==2&&last_slot==1&&last_gen==2);
-   /* built and not wanted: not again, though no template; wanted: again */
-   vs.own.tpl[0]=NULL;
-   retro_atomic_store_release_int(&report.built[1],2);
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==2);
-   retro_atomic_store_release_int(&report.wanted[0],1);
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==3&&last_slot==0);
-   /* views not drawn: held, not built */
-   metal_views_own_build(&vs,&map,false);
-   assert(makes==3&&vs.own_named[0]==3);
-   /* failed or released, or named without a preset: neither */
-   retro_atomic_store_release_int(&report.failed[0],3);
-   retro_atomic_store_release_int(&report.released[1],2);
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==3&&!vs.own_named[0]&&!vs.own_named[1]);
-   retro_atomic_store_release_int(&report.failed[0],0);
-   retro_atomic_store_release_int(&report.released[1],0);
-   map.own_preset[0]=NULL;
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==3&&!vs.own_named[0]&&vs.own_named[1]==2);
-   /* a last pass writing HDR, or no template: the load fails */
-   map.own_preset[0]=preset;
+   metal_views_t vs;
+   bool drawable=false;
+   assert(metal_own_make(&vs,NULL,&drawable)==&tpl&&drawable&&makes==1);
    writes_hdr=true;
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==4&&last_slot==0&&!last_drawable);
-   writes_hdr=false;make_fails=true;
-   metal_views_own_build(&vs,&map,true);
-   assert(makes==5&&!last_drawable);
-   puts("PASS Metal own presets: one build a frame, never at a failed or released generation, every named one held");
+   assert(metal_own_make(&vs,NULL,&drawable)==&tpl&&!drawable);
+   writes_hdr=false;make_fails=true;drawable=true;
+   assert(!metal_own_make(&vs,NULL,&drawable)&&!drawable&&makes==3);
+   puts("PASS Metal own presets: a template drawn unless its last pass writes HDR, built and held through video_views_draw.h");
    return 0;
 }
-'''.replace("OWN_HELD", own_held).replace("OWN_BUILD", own_build)
+'''.replace("OWN_MAKE", own_make)
 cc = shlex.split(os.environ.get("CC", "cc"))
 with tempfile.TemporaryDirectory(prefix="metal-viewer-colour-") as directory:
     for name, code in (("test", fixture), ("own_build", trigger)):
