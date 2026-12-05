@@ -39,6 +39,9 @@ SRCS="ui/companion/companion_thumbs.c \
       $LC/memory/mem_stats.c \
       ui/companion/test/companion_thumbs_test.c \
       $LC/formats/image_texture.c $LC/streams/image_texture_file.c \
+      $LC/formats/image_texture_scale.c \
+      $LC/gfx/scaler/scaler.c $LC/gfx/scaler/scaler_filter.c \
+      $LC/gfx/scaler/scaler_int.c $LC/gfx/scaler/pixconv.c \
       $LC/formats/image_transfer.c \
       $LC/formats/video_player.c \
       $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c \

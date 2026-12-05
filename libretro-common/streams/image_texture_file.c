@@ -66,8 +66,8 @@ static bool image_texture_load_request_x(struct texture_image *out_img,
          ptr = data_transfer_ptr(dt, &file_len);
          loaded = data_transfer_complete(dt) && ptr && file_len
             && (sink
-               ? image_texture_load_buffer_sink(dt, &kept, out_img, type,
-                  ptr, file_len, req, cap, sink)
+               ? image_texture_load_buffer_sink_ex(dt, &kept, out_img, type,
+                  ptr, file_len, req, should_abort, ud, cap, sink)
                : image_texture_load_buffer_probe(dt, &kept, out_img, type,
                   ptr, file_len, req, should_abort, ud, png_probe));
          if (!kept)
@@ -98,6 +98,15 @@ bool image_texture_load_request_sink(struct texture_image *out_img,
 {
    return image_texture_load_request_x(out_img, path, req, NULL, NULL,
          NULL, cap, sink);
+}
+
+bool image_texture_load_request_sink_ex(struct texture_image *out_img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   return image_texture_load_request_x(out_img, path, req, should_abort,
+         ud, NULL, cap, sink);
 }
 
 bool image_texture_load_ex(struct texture_image *out_img,

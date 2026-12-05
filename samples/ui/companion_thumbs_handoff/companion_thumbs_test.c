@@ -1,6 +1,6 @@
 /* ui/companion/companion_thumbs.c - the companion UI's thumbnail cache,
  * its decode workers and its animation thread - against fake decoders:
- * image_texture_load_ex() paints a still in a colour derived from its
+ * image_texture_load_request_sink_ex() paints a still in a colour derived from its
  * path, and a fake gfx_anim_preview plays frames whose colour says which
  * animation and which frame they are. Nothing here touches a file.
  *
@@ -112,8 +112,21 @@ static void wait_flag(retro_atomic_int_t *flag)
       usleep(200);
 }
 
-bool image_texture_load_ex(struct texture_image *img, const char *path,
-      bool (*should_abort)(void *ud), void *ud)
+/* The engine's still decode: the request and the cap it is decoded to
+ * are not this fake's concern (the scale below is a no-op) */
+const struct image_row_sink image_texture_downscale_sink = { 0, 0, 0, 0 };
+
+bool image_texture_scale(struct texture_image *img,
+      unsigned upscale_threshold, unsigned downscale_cap)
+{
+   (void)img; (void)upscale_threshold; (void)downscale_cap;
+   return true;
+}
+
+bool image_texture_load_request_sink_ex(struct texture_image *img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud,
+      unsigned cap, const struct image_row_sink *sink)
 {
    unsigned i;
    uint32_t c = path_colour(path);

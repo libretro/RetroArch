@@ -72,6 +72,13 @@ bool image_texture_load_request_sink(struct texture_image *img,
       const char *path, const image_texture_request_t *req,
       unsigned cap, const struct image_row_sink *sink);
 
+/* image_texture_load_request_sink with an abort hook, asked between
+ * decode steps (image_texture_load_request's; may be NULL) */
+bool image_texture_load_request_sink_ex(struct texture_image *img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud,
+      unsigned cap, const struct image_row_sink *sink);
+
 RETRO_END_DECLS
 
 #endif

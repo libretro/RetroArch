@@ -645,6 +645,17 @@ bool image_texture_load_buffer_sink(data_transfer_t *keep,
          req, NULL, NULL, NULL, cap, sink);
 }
 
+bool image_texture_load_buffer_sink_ex(data_transfer_t *keep,
+      bool *kept, struct texture_image *out_img,
+      enum image_type_enum type, const void *ptr, size_t len,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *abort_ud,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   return image_texture_load_buffer_x(keep, kept, out_img, type, ptr, len,
+         req, should_abort, abort_ud, NULL, cap, sink);
+}
+
 bool image_texture_load_buffer_request(struct texture_image *out_img,
       enum image_type_enum type, const void *ptr, size_t len,
       const image_texture_request_t *req,

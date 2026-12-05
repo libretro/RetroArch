@@ -430,6 +430,15 @@ bool image_texture_load_buffer_sink(struct data_transfer *keep,
       const image_texture_request_t *req, unsigned cap,
       const struct image_row_sink *sink);
 
+/* image_texture_load_buffer_sink with an abort hook, asked between
+ * steps as image_texture_load_buffer_request's is (may be NULL) */
+bool image_texture_load_buffer_sink_ex(struct data_transfer *keep,
+      bool *kept, struct texture_image *img,
+      enum image_type_enum type, const void *buf, size_t len,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud,
+      unsigned cap, const struct image_row_sink *sink);
+
 /* Run @fn for every index below @n, across the cores at once where
  * there are threads: on Apple over the dispatch pool, elsewhere on
  * threads of its own with the caller working alongside, and in order

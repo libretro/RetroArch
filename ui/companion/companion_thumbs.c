@@ -673,7 +673,26 @@ static uint32_t *ct_decode(companion_thumbs_t *t, struct ct_job *job,
          return b;
    }
    memset(&img, 0, sizeof(img));
-   if (image_texture_load_ex(&img, path, should_abort, ud))
+   /* A still larger than the cell is decoded straight to the cell's
+    * longer edge through the row sink, where its decoder streams rows,
+    * and reduced the ordinary way where not: a cell is a few hundred
+    * pixels, and a photo's full-size decode - on every worker at once
+    * as a grid fills - was only ever scaled down to it.  The 8-bit
+    * ARGB image the scale below reads; a DDS is decoded, not left as
+    * a compressed payload with no pixels. */
+   {
+      image_texture_request_t req;
+      unsigned cap = VIDEO_SCALE_W(dims) > VIDEO_SCALE_H(dims)
+         ? VIDEO_SCALE_W(dims) : VIDEO_SCALE_H(dims);
+      req.rgba            = false;
+      req.want_10bit      = false;
+      req.want_fp16       = false;
+      req.want_compressed = false;
+      if (!image_texture_load_request_sink_ex(&img, path, &req,
+               should_abort, ud, cap, &image_texture_downscale_sink))
+         return NULL;
+      image_texture_scale(&img, 0, cap);
+   }
    {
       if (img.pixels && VIDEO_SCALE_FITS(img.width, img.height))
          bits = companion_thumbs_scale(img.pixels,
