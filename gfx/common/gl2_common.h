@@ -75,6 +75,9 @@ typedef struct gl2 gl2_t;
 /* How many of each view's copies a preset can read: the newest and
  * up to seven before it */
 #define GL2_VIEWS_HISTORY 8
+/* A view's copies, earlier frames and feedback by its index; an image
+ * screen's drawn through a chain after the views' */
+#define GL2_VIEWS_SLOTS (RETRO_VIDEO_VIEWS_MAX + RETRO_VIDEO_SCREENS_MAX)
 
 /* A render target views draw into: a texture and its framebuffer */
 struct gl2_views_fbo
@@ -394,24 +397,27 @@ struct gl2
       /* With a preset each view is drawn from a copy of its own, the
        * last few kept for a preset that reads earlier frames: head is
        * the newest, prev what the preset reads as earlier ones. */
-      GLuint                tex[RETRO_VIDEO_VIEWS_MAX][GL2_VIEWS_HISTORY];
-      unsigned              tex_dims[RETRO_VIDEO_VIEWS_MAX][GL2_VIEWS_HISTORY];
+      GLuint                tex[GL2_VIEWS_SLOTS][GL2_VIEWS_HISTORY];
+      unsigned              tex_dims[GL2_VIEWS_SLOTS][GL2_VIEWS_HISTORY];
       /* Made for a software frame's view written straight in, as the
        * frame's textures are, not for a copy drawn into it */
-      bool                  tex_written[RETRO_VIDEO_VIEWS_MAX][GL2_VIEWS_HISTORY];
+      bool                  tex_written[GL2_VIEWS_SLOTS][GL2_VIEWS_HISTORY];
       /* Its min filter and wrap as last set, wrap in the high half; 0
        * none yet */
-      unsigned              tex_params[RETRO_VIDEO_VIEWS_MAX][GL2_VIEWS_HISTORY];
-      unsigned              head[RETRO_VIDEO_VIEWS_MAX];
+      unsigned              tex_params[GL2_VIEWS_SLOTS][GL2_VIEWS_HISTORY];
+      unsigned              head[GL2_VIEWS_SLOTS];
+      /* An image screen's picture is copied only for a preset reading
+       * earlier ones, when new: the one its newest copy holds */
+      uint8_t               image_copied[RETRO_VIDEO_SCREENS_MAX];
       /* A bit a view: written straight in this frame, which the screens'
        * own windows then draw as they are */
       unsigned              written;
-      struct video_tex_info prev[RETRO_VIDEO_VIEWS_MAX][GL2_VIEWS_HISTORY];
+      struct video_tex_info prev[GL2_VIEWS_SLOTS][GL2_VIEWS_HISTORY];
       /* What a feedback pass drew for each view the frame before */
-      struct gl2_views_fbo  feedback[RETRO_VIDEO_VIEWS_MAX];
-      unsigned              feedback_dims[RETRO_VIDEO_VIEWS_MAX];
+      struct gl2_views_fbo  feedback[GL2_VIEWS_SLOTS];
+      unsigned              feedback_dims[GL2_VIEWS_SLOTS];
       /* The chain each was made for, as chain_serial counts it */
-      unsigned              feedback_chain[RETRO_VIDEO_VIEWS_MAX];
+      unsigned              feedback_chain[GL2_VIEWS_SLOTS];
       /* The chain being drawn: 0 the main preset's, else its own
        * instance's serial, the last of which own_serial holds */
       unsigned              chain_serial;
@@ -437,13 +443,13 @@ struct gl2
       bool                  written_seen;
       bool                  in_place_seen;
       bool                  own_in_place_seen;
-      /* This view: the preset reads the frame where it lies, in this
-       * texture, not a copy; 0 for a copy */
+      /* This view: the preset reads the frame where it lies, or an
+       * image's picture, in this texture, not a copy; 0 for a copy */
       GLuint                in_place_tex;
       /* Some copy or feedback target is held */
       bool                  copies;
       /* Each view's prev is filled */
-      bool                  prev_live[RETRO_VIDEO_VIEWS_MAX];
+      bool                  prev_live[GL2_VIEWS_SLOTS];
    } views;
 
 #ifdef HAVE_VIDEO_WINDOWS
@@ -466,8 +472,10 @@ struct gl2
       unsigned              ui_direct;
       unsigned              ui_dims;
       const char           *ui_msg;
-      /* Each window's last picks: the views wanting own chains */
+      /* Each window's last picks: the views wanting own chains, and
+       * the image screens wanting chains */
       unsigned              wanted[RETRO_VIDEO_VIEWS_MAX];
+      unsigned              images_wanted[RETRO_VIDEO_VIEWS_MAX];
       /* Logged once: a window drew a view straight from the frame */
       bool                  direct_seen;
    } windows;
