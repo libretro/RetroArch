@@ -291,8 +291,8 @@ typedef struct
    uint16_t coupling_steps;
    MappingChannel *chan;
    uint8_t  submaps;
-   uint8_t  submap_floor[15];   /* varies */
-   uint8_t  submap_residue[15]; /* varies */
+   uint8_t  submap_floor[16];   /* varies */
+   uint8_t  submap_residue[16]; /* varies */
 } Mapping;
 
 typedef struct
@@ -5018,6 +5018,8 @@ skip:;
          return error(f, RVORBIS_invalid_setup);
       r->classifications = get_bits(f,6)+1;
       r->classbook = get_bits(f,8);
+      if (r->classbook >= f->codebook_count)
+         return error(f, RVORBIS_invalid_setup);
       for (j=0; j < r->classifications; ++j) {
          uint8_t high_bits=0;
          uint8_t low_bits=get_bits(f,3);

@@ -1,7 +1,9 @@
 /* rvorbis' codebook size bound: libvorbis' limit, so every table
  * sized from an accepted codebook stays under 2^24 entries, and a real
  * stream still decodes in full.  A sparse codebook with no entry in use
- * and a lookup table frees the table's scratch (LeakSanitizer). */
+ * and a lookup table frees the table's scratch (LeakSanitizer).  A
+ * mapping keeps all 16 submaps apart, and a residue's classbook past
+ * the codebooks is refused. */
 
 #include <stdio.h>
 
@@ -115,11 +117,114 @@ static void test_sparse_unused_lookup(void)
       rvorbis_close(v);
 }
 
+static const unsigned char mono_id[30] = {
+   1, 'v', 'o', 'r', 'b', 'i', 's', 0, 0, 0, 0,   /* version 0       */
+   1, 0x44, 0xAC, 0, 0,                         /* mono, 44100 Hz  */
+   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+   0xB8, 1                                      /* blocks 256/2048 */
+};
+
+/* One codebook, two floors, one residue, one mapping with the given
+ * submaps (the last one on floor 1, the rest on floor 0, all on
+ * residue 0) and one mode. */
+static rvorbis *open_setup(int submaps, int classbook)
+{
+   unsigned char setup[256];
+   struct bitw w;
+   int i, err = 0;
+
+   memset(setup, 0, sizeof(setup));
+   memcpy(setup, "\005vorbis", 7);
+   w.p   = setup;
+   w.bit = 7 * 8;
+   put_bits(&w, 0, 8);                  /* one codebook             */
+   put_bits(&w, 0x564342, 24);
+   put_bits(&w, 1, 16);                 /* 1 dimension              */
+   put_bits(&w, 2, 24);                 /* 2 entries                */
+   put_bits(&w, 0, 1);                  /* not ordered              */
+   put_bits(&w, 0, 1);                  /* not sparse               */
+   put_bits(&w, 0, 5);                  /* both 1 bit long          */
+   put_bits(&w, 0, 5);
+   put_bits(&w, 0, 4);                  /* no lookup                */
+   put_bits(&w, 0, 6);                  /* one time domain entry    */
+   put_bits(&w, 0, 16);
+   put_bits(&w, 1, 6);                  /* two floors               */
+   for (i = 0; i < 2; i++)
+   {
+      put_bits(&w, 1, 16);              /* floor 1                  */
+      put_bits(&w, 0, 5);               /* no partitions            */
+      put_bits(&w, 0, 2);               /* multiplier 1             */
+      put_bits(&w, 4, 4);               /* range bits               */
+   }
+   put_bits(&w, 0, 6);                  /* one residue              */
+   put_bits(&w, 0, 16);                 /* type 0                   */
+   put_bits(&w, 0, 24);                 /* begin                    */
+   put_bits(&w, 0, 24);                 /* end                      */
+   put_bits(&w, 0, 24);                 /* partition size 1         */
+   put_bits(&w, 0, 6);                  /* one classification       */
+   put_bits(&w, (uint32_t)classbook, 8);
+   put_bits(&w, 0, 3);                  /* no cascade               */
+   put_bits(&w, 0, 1);
+   put_bits(&w, 0, 6);                  /* one mapping              */
+   put_bits(&w, 0, 16);
+   put_bits(&w, 1, 1);                  /* submaps follow           */
+   put_bits(&w, (uint32_t)(submaps - 1), 4);
+   put_bits(&w, 0, 1);                  /* no coupling              */
+   put_bits(&w, 0, 2);                  /* reserved                 */
+   if (submaps > 1)
+      put_bits(&w, 0, 4);               /* the channel's submap     */
+   for (i = 0; i < submaps; i++)
+   {
+      put_bits(&w, 0, 8);               /* unused                   */
+      put_bits(&w, i == submaps - 1 ? 1 : 0, 8);
+      put_bits(&w, 0, 8);               /* residue 0                */
+   }
+   put_bits(&w, 0, 6);                  /* one mode                 */
+   put_bits(&w, 0, 1);
+   put_bits(&w, 0, 16);
+   put_bits(&w, 0, 16);
+   put_bits(&w, 0, 8);                  /* mapping 0                */
+   put_bits(&w, 1, 1);                  /* framing                  */
+
+   return rvorbis_open_packets(mono_id, (int)sizeof(mono_id), setup,
+         (w.bit + 7) >> 3, &err, NULL);
+}
+
+static void test_sixteen_submaps(void)
+{
+   int i;
+   rvorbis *v = open_setup(16, 0);
+   CHECK(v != NULL);
+   if (!v)
+      return;
+   CHECK(v->mapping[0].submaps == 16);
+   for (i = 0; i < 16; i++)
+   {
+      CHECK(v->mapping[0].submap_floor[i]   == (i == 15 ? 1 : 0));
+      CHECK(v->mapping[0].submap_residue[i] == 0);
+   }
+   rvorbis_close(v);
+}
+
+static void test_classbook_bound(void)
+{
+   rvorbis *v = open_setup(1, 0);
+   CHECK(v != NULL);
+   if (v)
+      rvorbis_close(v);
+   v = open_setup(1, 1);
+   CHECK(v == NULL);
+   if (v)
+      rvorbis_close(v);
+}
+
 int main(void)
 {
    test_bounds();
    test_fixture_decodes();
    test_sparse_unused_lookup();
+   test_sixteen_submaps();
+   test_classbook_bound();
    printf("rvorbis_codebook: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;
