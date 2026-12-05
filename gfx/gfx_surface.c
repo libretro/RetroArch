@@ -875,6 +875,7 @@ static void gfx_surface_planes_of(const gfx_surface_t *s,
    }
 }
 
+#ifdef HAVE_THREADS
 /* @p copied into @dst, laid out as a planar slot is */
 static void gfx_surface_planes_copy(const gfx_surface_t *s,
       const gfx_surface_planes_t *p, void *dst)
@@ -909,6 +910,7 @@ static void gfx_surface_planes_copy(const gfx_surface_t *s,
          }
    }
 }
+#endif
 
 static void gfx_surface_count(enum gfx_surface_submit_result r)
 {
