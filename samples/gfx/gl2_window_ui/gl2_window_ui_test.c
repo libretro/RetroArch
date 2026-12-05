@@ -12,7 +12,10 @@
  *
  * And the overlay as a window's UI layer (Overlay on Touch Screen): it
  * leaves the main window and is drawn in the window, once, with the
- * window bound. */
+ * window bound.
+ *
+ * A view through its screen's own instance takes the instance's depth,
+ * and the main preset's places are its own again after it. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,11 +34,18 @@ extern unsigned stub_in_place_pos[8];
 extern unsigned stub_in_place_dims[8];
 extern unsigned stub_in_place_frame_h;
 extern unsigned stub_in_place_tex_dims;
+extern void    *stub_glsl_main_data;
+extern void   (*stub_glsl_own_read)(void);
+extern void    *stub_glsl_own_data;
 
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
 
 static video_views_picks_t   picks;
+
+/* The menu's current shader, as the main thread reads it, at each read
+ * while an own instance is swapped in */
+static unsigned own_reads, own_reads_main;
 
 static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
 {
@@ -348,6 +358,96 @@ static void test_views_in_place(void)
          "a pass that can't read in place has its views copied");
 }
 
+static void own_read_current(void)
+{
+   if (gl.shader_data != stub_glsl_own_data)
+      return;
+   own_reads++;
+   if (gl2_get_current_shader(&gl) == stub_glsl_main_data)
+      own_reads_main++;
+}
+
+/* View 0 through its screen's own instance, which reads an earlier
+ * frame, view 1 through the main preset, over a hardware frame */
+static void test_views_own(void)
+{
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   static struct video_shader    main_data, own_data;
+   static struct retro_hw_render_callback hwr;
+   void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   gl2_views_own_t *own;
+   unsigned i;
+
+   printf("[gl2_window_ui] a view through its screen's own instance\n");
+   setup(WIN_DIMS, false);
+   own                       = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   own->shader_data          = &own_data;
+   own->renderchain          = &own->chain;
+   own->refs                 = 1;
+   own->serial               = 5;
+   stub_glsl_own_data        = &own_data;
+   stub_glsl_main_data       = &main_data;
+   gl2_shader_init(&gl, gl.ctx_driver, &hwr);
+   gl.renderchain_data       = &chain;
+   gl.views.preset           = true;
+   gl.base_size              = 4;
+   gl.flags                 |= GL2_FLAG_HW_RENDER_FBO_INIT;
+   gl.vertex_ptr             = vertexes;
+   gl.tex_info.tex           = 77;
+   gl.tex_info.input_size[0] = 32;
+   gl.tex_info.input_size[1] = 32;
+   gl.tex_info.tex_size[0]   = 64;
+   gl.tex_info.tex_size[1]   = 64;
+   vi.shader_active          = true;
+   vi.views.num_views        = 2;
+   for (i = 0; i < 2; i++)
+   {
+      vi.views.views[i].y      = i * 16;
+      vi.views.views[i].width  = 32;
+      vi.views.views[i].height = 16;
+      vi.views.views[i].screen = i;
+      layout.placements[i].view = i;
+   }
+   layout.num_placements = 2;
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   chains[0]            = own;
+   chains[1]            = &gl;
+   stub_in_place_ok     = true;
+   stub_in_place_begins = stub_in_place_ends = 0;
+   stub_glsl_own_read   = own_read_current;
+   own_reads            = own_reads_main = 0;
+
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, false, true, NULL, 0, false, 1);
+   CHECK(stub_in_place_begins == 1 && stub_in_place_ends == 1,
+         "only the main preset's view reads in place");
+   CHECK(own_reads && own_reads_main == own_reads,
+         "the menu reads the main preset while the own instance draws");
+   CHECK(gl.views.copies && gl.views.head[0] == 1
+         && gl.views.tex[0][1],
+         "the own view, reading an earlier frame, is copied, moved on");
+   CHECK(gl.shader_data == &main_data && gl.renderchain_data == &chain
+         && !gl.views.chain_serial,
+         "the main preset's places are its own again");
+   CHECK(own->shader_data == &own_data && own->renderchain == &own->chain
+         && own->serial == 5,
+         "and the instance's its own");
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, false, true, NULL, 0, false, 2);
+   CHECK(gl.views.head[0] == 0 && gl.views.tex[0][0] && gl.views.tex[0][1]
+         && gl.views.prev_live[0],
+         "two copies kept, as deep as its instance reads");
+   CHECK(stub_in_place_begins == 2 && gl.tex_info.tex == 77,
+         "the main view still reads in place, the frame's texture after");
+   stub_glsl_own_read  = NULL;
+   stub_glsl_own_data  = NULL;
+   stub_glsl_main_data = NULL;
+   free(own);
+}
+
 /* What a preset's views draw, in order: P a view's pass (or the
  * preset's first pass given back at the end), F a translucent blank
  * inset's fill */
@@ -524,6 +624,7 @@ int main(void)
    gl2_vv_target_drop(&gl, &gl.windows.ui_target, &gl.windows.ui);
    test_views_written();
    test_views_in_place();
+   test_views_own();
    test_views_blank_order();
    if (fails)
    {
