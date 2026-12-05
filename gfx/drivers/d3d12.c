@@ -6819,6 +6819,9 @@ static bool d3d12_init_swapchain(d3d12_video_t* d3d12,
 
    dxgi_swapchain_color_space(d3d12->chain.handle,
          &d3d12->chain.color_space, color_space);
+   dxgi_hdr_outcome_publish(
+         (d3d12->flags & D3D12_ST_FLAG_HDR_SUPPORT) ? true : false,
+         color_space, d3d12->chain.color_space, d3d12->hdr_mode_latched);
    dxgi_set_hdr_metadata(
          d3d12->chain.handle,
          (d3d12->flags & D3D12_ST_FLAG_HDR_SUPPORT) ? true : false,
@@ -11819,17 +11822,26 @@ static bool d3d12_gfx_frame_body(
 #ifdef HAVE_DXGI_HDR
             if (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
             {
+               DXGI_COLOR_SPACE_TYPE color_space =
+                    (d3d12->chain.bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
+                  ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                  : DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+
                dxgi_swapchain_color_space(d3d12->chain.handle,
-                     &d3d12->chain.color_space,
-                     (d3d12->chain.bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16)
-                     ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
-                     : DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                     &d3d12->chain.color_space, color_space);
+               dxgi_hdr_outcome_publish(
+                     (d3d12->flags & D3D12_ST_FLAG_HDR_SUPPORT) ? true : false,
+                     color_space, d3d12->chain.color_space, d3d12->hdr_mode_latched);
             }
             else
             {
                dxgi_swapchain_color_space(d3d12->chain.handle,
                      &d3d12->chain.color_space,
                      DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+               dxgi_hdr_outcome_publish(
+                     (d3d12->flags & D3D12_ST_FLAG_HDR_SUPPORT) ? true : false,
+                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                     d3d12->chain.color_space, d3d12->hdr_mode_latched);
             }
 
             dxgi_set_hdr_metadata(

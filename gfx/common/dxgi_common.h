@@ -537,6 +537,11 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd);
 #endif
 void dxgi_swapchain_color_space(DXGISwapChain handle, DXGI_COLOR_SPACE_TYPE
 *chain_color_space, DXGI_COLOR_SPACE_TYPE color_space);
+/* Publishes the main window's HDR outcome: @made, the colour space the
+ * chain took for @wanted in HDR mode @asked; @hdr_on, Windows HDR on
+ * for the window's display */
+void dxgi_hdr_outcome_publish(bool hdr_on, DXGI_COLOR_SPACE_TYPE wanted,
+      DXGI_COLOR_SPACE_TYPE made, unsigned asked);
 void dxgi_set_hdr_metadata(
       DXGISwapChain                 handle,
       bool                          hdr_supported,
