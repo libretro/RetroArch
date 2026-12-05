@@ -6352,14 +6352,16 @@ static bool gl2_views_target_retire(gl2_t *gl, struct gl2_views_fbo *t)
    return true;
 }
 
-/* The views' copies and feedback let go */
-static void gl2_views_free_copies(gl2_t *gl)
+/* The copies and feedback of the views in @mask let go */
+static void gl2_views_free_copies(gl2_t *gl, unsigned mask)
 {
    unsigned i, k;
    if (!gl->views.copies)
       return;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
+      if (!(mask & (1u << i)))
+         continue;
       for (k = 0; k < GL2_VIEWS_HISTORY; k++)
       {
          if (gl->views.tex[i][k])
@@ -6374,6 +6376,9 @@ static void gl2_views_free_copies(gl2_t *gl)
       gl->views.head[i]          = 0;
       gl->views.prev_live[i]     = false;
    }
+   /* Kept with the copies the others hold */
+   if (mask != ~0u)
+      return;
    if (gl->views.copy_fbo)
       gl2_delete_fb(1, &gl->views.copy_fbo);
    gl->views.copy_fbo = 0;
@@ -6392,7 +6397,7 @@ static void gl2_views_release(gl2_t *gl)
       glDeleteProgram(gl->views.interlaced.prog);
    if (gl->views.vbo)
       glDeleteBuffers(1, &gl->views.vbo);
-   gl2_views_free_copies(gl);
+   gl2_views_free_copies(gl, ~0u);
    gl->views.rect.prog       = 0;
    gl->views.layer.prog      = 0;
    gl->views.anaglyph.prog   = 0;
@@ -7176,7 +7181,7 @@ static bool gl2_views_setup(gl2_t *gl, const video_frame_info_t *video_info,
    }
    /* Kept while a view draws through a screen's own file */
    if (!views || (stock && !(drawn & ~*direct)))
-      gl2_views_free_copies(gl);
+      gl2_views_free_copies(gl, ~0u);
    return views;
 }
 
@@ -10372,11 +10377,19 @@ static bool gl2_set_shader(void *data,
    gl->shader_data  = init_data.shader_data;
    gl->views.preset = path && *path;
 #ifdef GL2_VIEWS
-   /* The views' earlier frames and feedback were the last preset's */
-   gl2_views_free_copies(gl);
    /* Screens' own GLSL presets run only through the GLSL backend */
    if (gl->shader != &gl_glsl_backend)
       gl2_vv_own_clear(gl, &gl->views.own, &gl->views.chains);
+   /* The earlier frames and feedback of the views the last preset drew,
+    * not of screens' own */
+   {
+      unsigned i;
+      unsigned own = 0;
+      for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+         if (gl->views.chains.own[i])
+            own |= 1u << i;
+      gl2_views_free_copies(gl, ~own);
+   }
 #endif
 
    gl2_update_tex_filter_frame(gl, video_smooth);
