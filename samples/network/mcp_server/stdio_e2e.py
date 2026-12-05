@@ -850,6 +850,19 @@ os.remove(dump)
 # from 0, save RAM straight after - is what every memory tool reads.
 msg, t, _ = call(279, 'LOAD_CONTENT', {'core': nomap_core, 'content': rom,
                                        'paused': 'on'})
+# where a dump was written, and where playlists and cores are, are
+# options to read too, under the names the configuration gives them
+for i, (opt, want) in enumerate((('screenshot_directory', shotdir),
+                                 ('playlist_directory', listdir),
+                                 ('libretro_directory', coredir))):
+    msg, t, _ = call(1062 + i, 'OPTION', {'action': 'show', 'option': opt})
+    check('OPTION show %s: %s' % (opt, (t or '').strip()),
+          (t or '').strip().split('\t')[-1] == want)
+msg, t, _ = call(1066, 'OPTION', {'action': 'show',
+                                  'option': 'cheat_database_path'})
+check('OPTION show cheat_database_path: ' + (t or '').strip(),
+      msg and not msg['result']['isError']
+      and (t or '').startswith('cheat_database_path'))
 # which core runs is an option to read: what works on one core, a
 # button's mapping among it, need not on another
 msg, t, _ = call(1061, 'OPTION', {'action': 'show', 'option': 'core'})

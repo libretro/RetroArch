@@ -3011,6 +3011,10 @@ enum cmd_option_id
    CMD_OPT_DIR_LOG,
    CMD_OPT_DIR_CACHE,
    CMD_OPT_DIR_SYSTEM,
+   CMD_OPT_DIR_SCREENSHOT,
+   CMD_OPT_DIR_PLAYLIST,
+   CMD_OPT_DIR_LIBRETRO,
+   CMD_OPT_PATH_CHEATS,
    CMD_OPT_NICKNAME,
    /* a number they take */
    CMD_OPT_VOLUME
@@ -3206,6 +3210,18 @@ static bool command_option_read(const struct cmd_option_map *o,
       case CMD_OPT_DIR_SYSTEM:
          text = settings->paths.directory_system;
          break;
+      case CMD_OPT_DIR_SCREENSHOT:
+         text = settings->paths.directory_screenshot;
+         break;
+      case CMD_OPT_DIR_PLAYLIST:
+         text = settings->paths.directory_playlist;
+         break;
+      case CMD_OPT_DIR_LIBRETRO:
+         text = settings->paths.directory_libretro;
+         break;
+      case CMD_OPT_PATH_CHEATS:
+         text = settings->paths.path_cheat_database;
+         break;
       case CMD_OPT_NICKNAME:
          text = settings->paths.username;
          break;
@@ -3364,6 +3380,15 @@ static const struct cmd_option_map option_map[] = {
       CMD_EVENT_NONE, "Where extracted content is cached." },
    { "system_directory", "system_directory", CMD_OPT_DIR_SYSTEM, false,
       CMD_EVENT_NONE, "Where cores look for system files." },
+   { "screenshot_directory", "screenshot_directory",
+      CMD_OPT_DIR_SCREENSHOT, false, CMD_EVENT_NONE,
+      "Where screenshots and DUMP_CORE_MEMORY's files are written." },
+   { "playlist_directory", "playlist_directory", CMD_OPT_DIR_PLAYLIST,
+      false, CMD_EVENT_NONE, "Where playlists are kept." },
+   { "libretro_directory", "libretro_directory", CMD_OPT_DIR_LIBRETRO,
+      false, CMD_EVENT_NONE, "Where cores are installed." },
+   { "cheat_database_path", "cheat_database_path", CMD_OPT_PATH_CHEATS,
+      false, CMD_EVENT_NONE, "Where cheat files are kept, by system." },
    { "netplay_nickname", "netplay_nickname", CMD_OPT_NICKNAME, false,
       CMD_EVENT_NONE, "The name shown to netplay peers." }
 };
