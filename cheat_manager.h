@@ -168,6 +168,8 @@ struct cheat_manager
    struct item_cheat working_cheat; /* retro_time_t alignment */
    struct item_cheat *cheats;
    uint8_t *curr_memory_buf;
+   /* total_memory_size bytes each, one allocation owned by
+    * prev_memory_buf */
    uint8_t *prev_memory_buf;
    uint8_t *matches;
    /* num_memory_buffers regions: memory_region_one when there is one,

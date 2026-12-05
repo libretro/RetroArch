@@ -404,11 +404,8 @@ static void cheat_manager_free(void)
       free(cheat_st->cheats);
    }
 
-   if (cheat_st->prev_memory_buf)
-      free(cheat_st->prev_memory_buf);
-
-   if (cheat_st->matches)
-      free(cheat_st->matches);
+   /* matches lives in the same block */
+   free(cheat_st->prev_memory_buf);
 
    CHEAT_MEMORY_REGIONS_FREE(cheat_st);
 
@@ -1101,15 +1098,16 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
 
    if (is_search_initialization)
    {
-      if (cheat_st->prev_memory_buf)
-      {
-         free(cheat_st->prev_memory_buf);
-         cheat_st->prev_memory_buf = NULL;
-      }
+      free(cheat_st->prev_memory_buf);
+      cheat_st->matches = NULL;
 
-      /* filled from the core's memory below */
-      cheat_st->prev_memory_buf = (uint8_t*)malloc(
-            cheat_st->total_memory_size);
+      /* One block: the snapshot, filled from the core's memory below,
+       * then the match bytes, set to 0xFF below */
+      if (cheat_st->total_memory_size > (size_t)-1 / 2)
+         cheat_st->prev_memory_buf = NULL;
+      else
+         cheat_st->prev_memory_buf = (uint8_t*)malloc(
+               (size_t)cheat_st->total_memory_size * 2);
 
       if (!cheat_st->prev_memory_buf)
       {
@@ -1120,25 +1118,8 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
          return 0;
       }
 
-      if (cheat_st->matches)
-      {
-         free(cheat_st->matches);
-         cheat_st->matches = NULL;
-      }
-
-      /* set to 0xFF below */
-      cheat_st->matches = (uint8_t*)malloc(cheat_st->total_memory_size);
-
-      if (!cheat_st->matches)
-      {
-         char msg[128];
-         size_t _len = strlcpy(msg, msg_hash_to_str(MSG_CHEAT_INIT_FAIL), sizeof(msg));
-         free(cheat_st->prev_memory_buf);
-         cheat_st->prev_memory_buf = NULL;
-         runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-         return 0;
-      }
+      cheat_st->matches = cheat_st->prev_memory_buf
+         + cheat_st->total_memory_size;
 
       memset(cheat_st->matches, 0xFF, cheat_st->total_memory_size);
 

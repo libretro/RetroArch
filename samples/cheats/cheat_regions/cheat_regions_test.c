@@ -188,6 +188,14 @@ static void test_search(void)
    /* 32-bit items at 0, 8 and 12 are whole; 4 crosses A's end and 16
     * runs past C's */
    CHECK(cheat_manager_state.num_matches == 3);
+   /* the snapshot and the match bytes are one block, the snapshot's;
+    * a search started again gives it back and takes a new one */
+   CHECK(cheat_manager_state.matches == cheat_manager_state.prev_memory_buf
+         + cheat_manager_state.total_memory_size);
+   cheat_manager_initialize_memory(&setting, 0, false);
+   CHECK(cheat_manager_state.matches == cheat_manager_state.prev_memory_buf
+         + cheat_manager_state.total_memory_size);
+   CHECK(cheat_manager_state.num_matches == 3);
    cheat_manager_search_eq(&setting, 0, false);
    CHECK(cheat_manager_state.num_matches == 3);
    cheat_manager_add_matches(NULL, NULL, 0, 0, 0);
@@ -267,6 +275,7 @@ int main(void)
    test_search();
    test_map_shapes();
    cheat_manager_state_free();
+   CHECK(!cheat_manager_state.prev_memory_buf && !cheat_manager_state.matches);
    printf("cheat_regions: %s (%d failures)\n",
          failures ? "FAIL" : "PASS", failures);
    return failures ? 1 : 0;
