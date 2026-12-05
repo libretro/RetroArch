@@ -234,6 +234,8 @@ enum event_command
    CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY,
    /* How save backups are kept, from the settings. */
    CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY,
+   /* Use This Save on the row save_find_use_select() chose. */
+   CMD_EVENT_SAVE_USE,
    /* Cheat hotkeys. */
    CMD_EVENT_CHEAT_TOGGLE,
    CMD_EVENT_CHEAT_INDEX_PLUS,

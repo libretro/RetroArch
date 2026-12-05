@@ -41,6 +41,10 @@
  *            to wait (runloop_msg_queue_push is wrapped for its text).
  *  replays held  replay record and playback are refused while held.
  *  host held  netplay hosting is refused while held.
+ *  use this save  a sync pushed after Use This Save, and one a close
+ *            pushes while its job's write waits, land no server copy
+ *            over the save and find its old auto state already gone;
+ *            the reload loads the chosen save.
  */
 
 #include <stdio.h>
@@ -65,7 +69,12 @@
 #include "../../../verbosity.h"
 
 #include <time/rtime.h>
+#include <retro_atomic.h>
 #include <retro_timers.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
+#endif
 #include <string/stdstring.h>
 #include <file/file_path.h>
 #include <file/config_file.h>
@@ -78,6 +87,8 @@
 #endif
 #include "../../../tasks/task_content.h"
 #include "../../../msg_hash.h"
+#include "../../../save_backups.h"
+#include "../../../save_find.h"
 
 static unsigned failures = 0;
 
@@ -103,16 +114,21 @@ static bool     last_on_disk;
 static bool     last_live;
 static bool     last_auto_live;
 
-static bool file_holds_pattern_of(const uint8_t *data)
+static bool path_holds(const char *path, const uint8_t *data)
 {
    uint8_t buf[512];
    size_t  n;
-   FILE   *f = fopen(srm_path, "rb");
+   FILE   *f = fopen(path, "rb");
    if (!f)
       return false;
    n = fread(buf, 1, sizeof(buf), f);
    fclose(f);
    return n == pattern_size && !memcmp(buf, data, pattern_size);
+}
+
+static bool file_holds_pattern_of(const uint8_t *data)
+{
+   return path_holds(srm_path, data);
 }
 
 static bool file_holds_pattern(void)
@@ -128,6 +144,24 @@ static unsigned blocking_pushes;
 static cloud_sync_complete_handler_t begin_cb[MAX_BEGINS];
 static void    *begin_ud[MAX_BEGINS];
 static unsigned n_begins;
+
+/* While server_on, each sync stands in for one that finds the server's
+ * copy of the save newer: at its begin (the diff) the save file, when
+ * no core owns it and it holds what the last sync saw (server_base), is
+ * to be fetched; at its end (the commit) the server's copy lands there,
+ * unless a core owns it by then. */
+static bool     server_on;
+static bool     server_fetch[MAX_BEGINS];
+static uint8_t  server_base[256];
+static uint8_t  server_copy[256];
+static unsigned server_begins;
+static unsigned server_lands;
+/* While server_on: the session's .state.auto, and the syncs that began
+ * with it on the disk */
+static char     server_auto[PATH_MAX_LENGTH];
+static unsigned server_auto_seen;
+
+static void write_save(const uint8_t *data);
 
 bool __real_task_push_cloud_sync(retro_task_callback_t cb, void *cb_data);
 
@@ -157,6 +191,13 @@ bool __wrap_cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
    if (n_begins >= MAX_BEGINS)
       return false;
+   server_fetch[n_begins] =    server_on
+                            && !content_savefile_is_live(srm_path)
+                            && file_holds_pattern_of(server_base);
+   if (server_on)
+      server_begins++;
+   if (server_on && path_is_valid(server_auto))
+      server_auto_seen++;
    begin_cb[n_begins]   = cb;
    begin_ud[n_begins++] = user_data;
    return true;
@@ -168,16 +209,25 @@ static void end_sync(void)
    unsigned i;
    cloud_sync_complete_handler_t cb;
    void *ud;
+   bool fetch;
    if (!n_begins)
       return;
-   cb = begin_cb[0];
-   ud = begin_ud[0];
+   cb    = begin_cb[0];
+   ud    = begin_ud[0];
+   fetch = server_fetch[0];
    for (i = 1; i < n_begins; i++)
    {
-      begin_cb[i - 1] = begin_cb[i];
-      begin_ud[i - 1] = begin_ud[i];
+      begin_cb[i - 1]     = begin_cb[i];
+      begin_ud[i - 1]     = begin_ud[i];
+      server_fetch[i - 1] = server_fetch[i];
    }
    n_begins--;
+   if (fetch && !content_savefile_is_live(srm_path))
+   {
+      write_save(server_copy);
+      memcpy(server_base, server_copy, pattern_size);
+      server_lands++;
+   }
    cb(ud, NULL, false, NULL);
 }
 
@@ -196,6 +246,39 @@ void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
       strlcpy(last_msg, msg, sizeof(last_msg));
    __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
          icon, category);
+}
+
+#ifdef HAVE_THREADS
+static uintptr_t main_tid;
+static retro_eventcount_t use_hold_ec;
+#endif
+/* While use_hold_on, a write of the save file off the main thread (a
+ * Use This Save job's) sets use_hold_entered, notifies use_hold_ec and
+ * waits, 10 s at most, for use_hold_release. */
+static retro_atomic_int_t use_hold_on      = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t use_hold_entered = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t use_hold_release = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+bool __real_filestream_write_file_atomic_synced(const char *path,
+      const void *data, int64_t size);
+
+bool __wrap_filestream_write_file_atomic_synced(const char *path,
+      const void *data, int64_t size)
+{
+#ifdef HAVE_THREADS
+   if (     sthread_get_current_thread_id() != main_tid
+         && string_is_equal(path, srm_path)
+         && retro_atomic_cas_int(&use_hold_on, 1, 0))
+   {
+      unsigned i;
+      retro_atomic_store_release_int(&use_hold_entered, 1);
+      retro_eventcount_notify(&use_hold_ec);
+      for (i = 0; i < 10000
+            && !retro_atomic_load_acquire_int(&use_hold_release); i++)
+         retro_sleep(1);
+   }
+#endif
+   return __real_filestream_write_file_atomic_synced(path, data, size);
 }
 
 /* ---- helpers ------------------------------------------------------- */
@@ -1025,6 +1108,150 @@ static void lane_no_content(void)
    printf("[%s] no content\n", failures == before ? "ok" : "FAIL");
 }
 
+/* Use This Save while syncs find the server's copy newer: the save (E)
+ * holds A, a copy holds B. A sync pushed after the command, and the one
+ * a close pushes while the job's write waits, land nothing over E; the
+ * reload loads B. Without a task thread the job may write before the
+ * close's sync begins. */
+static uint8_t use_b[256];
+
+static void lane_use_this_save(const char *core_path, const char *content_path)
+{
+   unsigned i, before = failures;
+   char chosen[PATH_MAX_LENGTH];
+   const struct save_listed_list *l;
+   retro_time_t end;
+   bool threaded;
+
+   chosen[0]  = '\0';
+   real_syncs = false;
+   write_save(use_b);
+   CHECK(launch_from_menu(core_path, content_path), "the content did not load");
+   CHECK(save_backups_copy_file_at(srm_path, SAVE_BACKUP_CORE_CHANGED, true,
+            NULL, NULL) == SAVE_BACKUP_MADE, "no copy of %s", srm_path);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until_closed();
+   write_save(pre_sync);
+   CHECK(launch_from_menu(core_path, content_path),
+         "the content did not load again");
+   end = cpu_features_get_time_usec() + 10000000;
+   while (!*chosen && cpu_features_get_time_usec() < end)
+   {
+      l = save_find_listed();
+      for (i = 0; l && i < l->num && !*chosen; i++)
+         if (     l->rows[i].kind == SAVE_LISTED_BACKUP
+               && path_holds(l->rows[i].path, use_b))
+            strlcpy(chosen, l->rows[i].path, sizeof(chosen));
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(*chosen, "no copy holding B is listed");
+   CHECK(sram_holds(core_path, pre_sync), "the session did not load A");
+   if (!*chosen)
+      goto done;
+
+   memcpy(server_base, pre_sync, pattern_size);
+   /* An old auto state the job sets aside before its write */
+   snprintf(server_auto, sizeof(server_auto), "%s.auto",
+         runloop_state_get_ptr()->name.savestate);
+   CHECK(filestream_write_file(server_auto, "old", 3),
+         "no %s", server_auto);
+   server_auto_seen = 0;
+   server_on     = true;
+   server_begins = 0;
+   server_lands  = 0;
+   threaded      = task_queue_is_threaded();
+   retro_atomic_store_release_int(&use_hold_entered, 0);
+   retro_atomic_store_release_int(&use_hold_release, 0);
+   retro_atomic_store_release_int(&use_hold_on, 1);
+   real_syncs    = true;
+   save_find_use_select(chosen);
+   command_event(CMD_EVENT_SAVE_USE, NULL);
+   CHECK(save_find_use_running(), "Use This Save pushed no job");
+#ifdef HAVE_THREADS
+   end = cpu_features_get_time_usec() + 10000000;
+   while (threaded && !retro_atomic_load_acquire_int(&use_hold_entered))
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      int key;
+      if (now >= end)
+         break;
+      key = retro_eventcount_prepare_wait(&use_hold_ec);
+      if (retro_atomic_load_acquire_int(&use_hold_entered))
+         retro_eventcount_cancel_wait(&use_hold_ec);
+      else
+         retro_eventcount_commit_wait_timeout(&use_hold_ec, key, end - now);
+   }
+#endif
+   CHECK(!threaded || retro_atomic_load_acquire_int(&use_hold_entered),
+         "the job's write was not held");
+
+   task_push_cloud_sync(NULL, NULL);
+   for (i = 0; i < 10 && server_begins < 1; i++)
+      task_queue_check();
+   /* the close's sync follows the first */
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until_closed();
+   CHECK(!content_running(), "the content did not close");
+   end_sync();
+   for (i = 0; i < 10 && server_begins < 2; i++)
+      task_queue_check();
+   CHECK(server_begins == 2, "%u syncs began, expected 2", server_begins);
+
+   /* the job writes B before the close's sync commits */
+   retro_atomic_store_release_int(&use_hold_release, 1);
+   end = cpu_features_get_time_usec() + 10000000;
+   while (!file_holds_pattern_of(use_b) && cpu_features_get_time_usec() < end)
+   {
+      if (threaded)
+         retro_sleep(1);
+      else
+         task_queue_check();
+   }
+   for (i = 0; i < 10; i++)
+   {
+      end_sync();
+      task_queue_check();
+   }
+   end = cpu_features_get_time_usec() + 10000000;
+   while (   (save_find_use_running() || task_cloud_sync_in_progress())
+          && cpu_features_get_time_usec() < end)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(!save_find_use_running(), "the Use This Save job did not end");
+   CHECK(!content_savefile_is_live(srm_path),
+         "the save is still the job's after its callback");
+   CHECK(server_lands == 0, "the server's copy landed over the save %u times",
+         server_lands);
+   /* Threaded, both began while the job's write waited: after the
+    * set-aside; it stays gone */
+   CHECK(   (!threaded || !server_auto_seen)
+         && !path_is_valid(server_auto),
+         "%u syncs began with the old auto state there, %s now",
+         server_auto_seen, path_is_valid(server_auto) ? "there" : "gone");
+
+   server_on  = false;
+   real_syncs = false;
+   CHECK(launch_from_menu(core_path, content_path),
+         "the content did not reload");
+   CHECK(file_holds_pattern_of(use_b),
+         "the save does not hold the chosen save after the reload");
+   CHECK(sram_holds(core_path, use_b), "the reload did not load the chosen save");
+done:
+   server_on  = false;
+   real_syncs = false;
+   retro_atomic_store_release_int(&use_hold_on, 0);
+   retro_atomic_store_release_int(&use_hold_release, 1);
+   if (content_running())
+   {
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      run_until_closed();
+   }
+   printf("[%s] use this save\n", failures == before ? "ok" : "FAIL");
+}
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -1072,6 +1299,8 @@ int main(int argc, char *argv[])
       pre_sync[i] = (uint8_t)(0x11 + i);
       synced[i]   = (uint8_t)(0x77 ^ i);
       state_x[i]  = (uint8_t)(0x3C + 3 * i);
+      use_b[i]       = (uint8_t)(0xC3 ^ (5 * i));
+      server_copy[i] = (uint8_t)(0x5A + 7 * i);
    }
    write_save(pre_sync);
    if ((f = fopen(content_path, "wb")))
@@ -1107,6 +1336,11 @@ int main(int argc, char *argv[])
       fclose(f);
    }
 
+#ifdef HAVE_THREADS
+   main_tid = sthread_get_current_thread_id();
+   if (!retro_eventcount_init(&use_hold_ec))
+      return 1;
+#endif
    config_file_set_io_default(config_file_io_filestream());
    rtime_init();
    retroarch_config_init();
@@ -1152,6 +1386,7 @@ int main(int argc, char *argv[])
 #ifdef HAVE_NETWORKING
    lane_host_held(core_path, content_path);
 #endif
+   lane_use_this_save(core_path, content_path);
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
    if (system(cmd) != 0) { }

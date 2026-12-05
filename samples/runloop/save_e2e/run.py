@@ -2716,6 +2716,186 @@ def lane_fallback_return_offer(args, n):
     return r, failures
 
 
+def lane_use_this_save(args, n):
+    """Use This Save from the Quick Menu's Save Backups, through MENU."""
+    r = Run(args.run_dir, 'use_this_save-%d' % n)
+    failures = []
+    port = free_port()
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
+                   menu_show_confirm='true',
+                   **AUTO_STATE_CFG)
+    auto = r.dir / 'states' / 'game.state.auto'
+    calls = r.dir / 'calls'
+    chosen, current = pattern(141), pattern(142)
+    r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=141))
+    rc = r.wait(60)
+    check(failures, rc == 0 and r.srm.exists()
+          and r.srm.read_bytes() == chosen and auto.exists(),
+          'session 1: exit %s, no save or .state.auto' % rc)
+    if failures:
+        return r, failures
+    kept = auto.read_bytes()
+    target = r.dir / 'save-target'
+    r.srm.rename(target)
+    try:
+        r.srm.symlink_to(os.path.relpath(target, r.srm.parent))
+    except OSError as exc:
+        # Some Windows runners lack symlink support or privileges.
+        if not WINDOWS or getattr(exc, 'winerror', None) not in (1, 5, 50, 1314):
+            raise
+        target.rename(r.srm)
+        target = None
+    # The relaunch runs in this process: its core touches nothing
+    r.start(args, cfg, 1000000, r.env(
+        SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=142, SAVE_E2E_TOUCH_ONCE=1,
+        SAVE_E2E_MARK=r.dir / 'touched-2', SAVE_E2E_CALLS=calls,
+        SAVE_E2E_FRAME_MS=10))
+    c = Commands(r, port)
+
+    def count(what):
+        if not calls.exists():
+            return 0
+        return calls.read_text().split().count(what)
+
+    def until(cond, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline and r.proc.poll() is None:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return cond()
+
+    def menu(cmd):
+        """@cmd's reply: a MENU listing, '' when none came."""
+        c.send(cmd)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                reply = c.sock.recv(65536).decode(errors='replace')
+            except socket.timeout:
+                continue
+            if reply.startswith('MENU'):
+                return reply
+        return ''
+
+    def entry(listing, label):
+        """@listing's entry number whose label ends in @label, or None."""
+        for line in listing.splitlines():
+            parts = line.split('\t')
+            if len(parts) == 3 and parts[0].isdigit() \
+                    and parts[1].endswith(label):
+                return parts[0].encode()
+        return None
+
+    def walk():
+        """The failed step, or None once the dialog was confirmed."""
+        if not c.ready():
+            return 'commands not read'
+        # The auto state load makes it a before-state-load copy
+        if not until(lambda: r.srm.read_bytes() == current
+                     and any(p.read_bytes() == chosen
+                             for p in r.copies('before-state-load'))):
+            return 'session 2: no copy of the first save'
+        # The entry shows once the copy is listed
+        deadline = time.time() + 30
+        rows = None
+        while rows is None and time.time() < deadline:
+            listing = menu(b'MENU open')
+            quick = entry(listing, 'Quick Menu')
+            if quick:
+                listing = menu(b'MENU a ' + quick)
+            backups = entry(listing, 'Save Backups')
+            if backups:
+                rows = menu(b'MENU a ' + backups)
+            else:
+                menu(b'MENU close')
+                time.sleep(0.2)
+        if rows is None:
+            return 'no Save Backups in the Quick Menu'
+        row = entry(rows, ' - before-state-load')
+        if not row:
+            return 'no before-state-load row:\n' + rows
+        menu(b'MENU a ' + row)
+        if not until(lambda: 'Press again to use this save'
+                     in menu(b'MENU show'), 5):
+            return 'no confirm dialog after a on the row'
+        menu(b'MENU a')
+        if not until(lambda: count('load') >= 2):
+            return 'no relaunch after a in the dialog'
+        return None
+
+    try:
+        step = walk()
+        check(failures, step is None, step or '')
+        if step is None:
+            check(failures, c.ready(), 'no commands after the relaunch')
+            check(failures, r.srm.read_bytes() == chosen,
+                  'the .srm does not hold the chosen save')
+            if target is not None:
+                check(failures, r.srm.is_symlink()
+                      and target.read_bytes() == chosen,
+                      'restore did not update the target in place')
+            replaced = r.copies('replaced')
+            check(failures, len(replaced) == 1
+                  and replaced[0].read_bytes() == current,
+                  '%d replaced copies, want 1 holding the current save'
+                  % len(replaced))
+            got = [count(w) for w in ('load', 'unload', 'reset',
+                                      'unserialize')]
+            check(failures, got == [2, 1, 0, 1],
+                  'load, unload, reset, unserialize: %s, want [2, 1, 0, 1]'
+                  % got)
+            # Set aside, kept, so no old state loads over the chosen save
+            aside = sorted((r.dir / 'states' / 'backups').glob(
+                'game - * - replaced.state.auto'))
+            check(failures, not auto.exists() and len(aside) == 1
+                  and aside[0].read_bytes() == kept,
+                  '.state.auto %s, %d replaced copies of it, want 1 '
+                  'holding it' % ('still there' if auto.exists()
+                                  else 'gone', len(aside)))
+    finally:
+        c.sock.close()
+        r.kill()
+        r.drain.join()
+    return r, failures
+
+
+def lane_rewind_after_late_fill(args, n):
+    """A blob registered in play is filled from its file at the next
+    frame start. A rewind after that fill does not take the core back to
+    the blob it held before, and the close leaves the file as it was."""
+    r = Run(args.run_dir, 'rewind_after_late_fill-%d' % n)
+    failures = []
+    blob_path = r.saves / 'game.blob'
+    calls = r.dir / 'calls'
+    blob_path.write_bytes(pattern(41, 80))
+    port = free_port()
+    # One state at the load, the next only 32768 frames on: the rewind
+    # takes the core back to the load's state, before the fill
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
+                   rewind_enable='true', rewind_granularity='32768',
+                   core_info_savestate_bypass='true')
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_SRAM=0, SAVE_E2E_BLOB=80,
+                                    SAVE_E2E_BLOB_FRAME=30, SAVE_E2E_SEED=40,
+                                    SAVE_E2E_FRAME_MS=10,
+                                    SAVE_E2E_CALLS=calls))
+    c = Commands(r, port)
+    check(failures, c.ready(), 'no network commands')
+    check(failures, r.wait_for(r.dir / 'touched-filled'), 'no fill')
+    c.send(b'REWIND')
+    check(failures, r.wait_until(lambda: calls.exists()
+                                 and 'unserialize' in calls.read_text()),
+          'no rewind')
+    rc = c.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    data = blob_path.read_bytes() if blob_path.exists() else b''
+    check(failures, data == pattern(41, 80),
+          'the save holds %s' % ('the formatted blob'
+                                 if data == pattern(42, 80) else
+                                 '%d other bytes' % len(data)))
+    return r, failures
+
+
 LANES = {
     'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'auto_load_ignored': lane_auto_load_ignored,
@@ -2774,6 +2954,8 @@ LANES = {
     'find_archive_member_cap': lane_find_archive_member_cap,
     'find_archive_member_loose': lane_find_archive_member_loose,
     'fallback_return_offer': lane_fallback_return_offer,
+    'use_this_save': lane_use_this_save,
+    'rewind_after_late_fill': lane_rewind_after_late_fill,
 }
 HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'unload_after_held_state', 'load_after_held_state',
@@ -2793,7 +2975,7 @@ THREAD_LANES = {'find_hold_main_loop', 'find_hold_max_frames',
                 'quit_during_unload_override', 'relative_default_config',
                 'relative_paths', 'symlink_save_kept',
                 'unload_after_held_state', 'unload_bypass_after_held',
-                'unload_override_after_held'}
+                'unload_override_after_held', 'use_this_save'}
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
