@@ -43,6 +43,11 @@
 /* The ports kept of a console's port list */
 #define CORE_SESSION_BUS_PORTS 8
 
+/* Rewind's room per port: messages of the largest payload */
+#define CORE_SESSION_BUS_ALLOWANCE 4
+/* A queued message's bytes in link_bus_save's blob beside its payload */
+#define CORE_SESSION_BUS_QUEUED 59
+
 RETRO_BEGIN_DECLS
 
 /* The link bus of a session's consoles and its scheduler, console k's
@@ -74,9 +79,17 @@ unsigned core_session_bus_cable(void);
 /* After console 0's retro_deinit: the link's pointers live until then. */
 void core_session_bus_end(void);
 
+/* As the session comes up, nothing in flight: rewind's ceiling on the
+ * blob, the empty bus plus an allowance per port that joins a bus */
+void core_session_bus_up(void);
+size_t core_session_bus_ceiling(void);
+#ifdef DEBUG
+void core_session_bus_set_ceiling(size_t bytes);
+#endif
+
 /* A state's bus block: the blob's length, 8 bytes little-endian, then
  * link_bus_save's blob, zeros to the block's end. Its size, 0 with no
- * bus. */
+ * bus; for rewind, the ceiling's. */
 size_t core_session_bus_state_size(bool rewind);
 /* False when the blob does not fit in len */
 bool core_session_bus_state_save(void *data, size_t len);

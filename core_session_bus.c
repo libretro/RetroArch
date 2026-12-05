@@ -63,6 +63,7 @@ static bool core_session_bus_recable;
 /* the consoles told they are not linked */
 static unsigned core_session_bus_told;
 static retro_link_attach_t core_session_bus_sched_attach;
+static size_t core_session_bus_ceiling_bytes;
 
 static struct core_session_bus_port *core_session_bus_port_find(
       unsigned console, unsigned number)
@@ -381,18 +382,47 @@ void core_session_bus_end(void)
    core_session_bus_waited    = 0;
    core_session_bus_recable   = false;
    core_session_bus_told      = 0;
+   core_session_bus_ceiling_bytes = 0;
    memset(core_session_bus_targets, 0, sizeof(core_session_bus_targets));
    memset(core_session_bus_port_count, 0,
          sizeof(core_session_bus_port_count));
    runloop_state_get_ptr()->consoles_wrapped &= ~RUNLOOP_CONSOLES_LINK;
 }
 
+void core_session_bus_up(void)
+{
+   size_t ports = 0;
+   unsigned k;
+   unsigned i;
+
+   for (k = 0; k < core_session_bus_consoles; k++)
+      for (i = 0; i < core_session_bus_port_count[k]; i++)
+         if (core_session_bus_ports[k][i].max_ports != 1)
+            ports++;
+   core_session_bus_ceiling_bytes = link_bus_save_size(core_session_bus_link)
+      + ports * CORE_SESSION_BUS_ALLOWANCE
+      * (CORE_SESSION_BUS_QUEUED + RETRO_LINK_MAX_PAYLOAD);
+}
+
+size_t core_session_bus_ceiling(void)
+{
+   return core_session_bus_ceiling_bytes;
+}
+
+#ifdef DEBUG
+void core_session_bus_set_ceiling(size_t bytes)
+{
+   core_session_bus_ceiling_bytes = bytes;
+}
+#endif
+
+/* Rewind sizes its blocks once, so its blob is padded to the ceiling */
 size_t core_session_bus_state_size(bool rewind)
 {
-   (void)rewind;
    if (!core_session_bus_link)
       return 0;
-   return 8 + link_bus_save_size(core_session_bus_link);
+   return 8 + (rewind ? core_session_bus_ceiling_bytes
+         : link_bus_save_size(core_session_bus_link));
 }
 
 bool core_session_bus_state_save(void *data, size_t len)

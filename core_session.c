@@ -859,6 +859,11 @@ bool core_session_poll(void)
       core_session_fail(0, MSG_SESSION_SCREENS);
       return false;
    }
+#ifdef CORE_SESSION_BUS
+   /* before rewind sizes its buffer, nothing yet in flight */
+   if (runloop_st->consoles_wrapped & RUNLOOP_CONSOLES_LINK)
+      core_session_bus_up();
+#endif
    core_session_is_up = true;
    /* autosave over every console, as content init starts console 0's */
    if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
