@@ -10,7 +10,10 @@
  * the window draws what was written, with no copy out of the frame,
  * and a view's texture takes its filter and wrap only when they move.
  * A view through its screen's own instance takes the instance's depth,
- * and the main preset's places are its own again after it. */
+ * and the main preset's places are its own again after it. A picture
+ * is copied for a preset reading earlier ones only when new, its
+ * copies follow the screen's Filter, and read where it lies it takes
+ * its filter only when that moves. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +33,7 @@ extern unsigned stub_in_place_dims[8];
 extern unsigned stub_in_place_frame_h;
 extern unsigned stub_in_place_tex_dims;
 extern void    *stub_glsl_own_data;
+extern float    stub_media_aspect;
 
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
@@ -359,6 +363,93 @@ static void test_views_own(void)
    free(own);
 }
 
+/* Screen 3's picture through its screen's own instance, which reads
+ * an earlier picture, then through the main preset, which reads none */
+static void test_views_image(void)
+{
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   static int                    main_data, own_data;
+   video_views_rect_t box;
+   struct gl2_views_draw d;
+   gl2_views_own_t *own;
+   GLuint head;
+   unsigned i       = RETRO_VIDEO_VIEWS_MAX + 3;
+   unsigned vp_dims = VIDEO_SCALE_PACK(240, 160);
+
+   printf("[gl2_window_ui] a picture through its screen's own instance\n");
+   setup(WIN_DIMS, false);
+   own                    = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   own->shader_data       = &own_data;
+   own->renderchain       = &own->chain;
+   own->wrap_mode         = GL_CLAMP_TO_EDGE;
+   own->refs              = 1;
+   stub_glsl_own_data     = &own_data;
+   stub_media_aspect      = 0.0f;
+   gl.shader              = &gl_glsl_backend;
+   gl.shader_data         = &main_data;
+   gl.renderchain_data    = &chain;
+   gl.tex_min_filter      = GL_LINEAR;
+   gl.tex_mag_filter      = GL_LINEAR;
+   gl.wrap_mode           = GL_CLAMP_TO_EDGE;
+   vi.views.image_tex[3]    = 900;
+   vi.views.image_dims[3]   = VIDEO_SCALE_PACK(48, 32);
+   vi.views.image_gen[3]    = 1;
+   vi.views.image_aspect[3] = 2.0f;
+   memset(&d, 0, sizeof(d));
+   d.video_info           = &vi;
+   box.pos                = 0;
+   box.dims               = vp_dims;
+
+   gl11_draws = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   head = gl.views.tex[i][gl.views.head[i]];
+   CHECK(gl11_draws == 1 && head && gl.views.image_copied[3] == 1,
+         "a new picture is copied");
+   CHECK(stub_media_aspect == 2.0f, "its OriginalAspect is the screen's");
+   gl11_draws      = 0;
+   gl11_tex_params = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_draws && gl.views.tex[i][gl.views.head[i]] == head,
+         "the same picture is not copied again");
+   CHECK(!gl11_tex_params, "nor its copy's filter set again unchanged");
+   vi.views.nearest = 1u << 3;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_draws && gl11_texture_params[head][0] == GL_NEAREST
+         && gl11_texture_params[head][1] == GL_NEAREST,
+         "its Filter turned Sharp reaches the kept copy, still no copy");
+   CHECK(gl.shader_data == &main_data && gl.tex_min_filter == GL_LINEAR,
+         "the main preset's places are its own again");
+
+   /* Read where it lies: its filter set once, again after the stock
+    * draw sets its own */
+   vi.views.nearest = 0;
+   gl11_draws       = 0;
+   gl11_tex_params  = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_draws && gl11_tex_params == 4
+         && gl11_texture_params[900][0] == GL_LINEAR,
+         "the main preset reads the picture where it lies");
+   gl11_tex_params = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_tex_params, "its filter is not set again unchanged");
+   d.images = 1u << 3;
+   gl2_views_draw_image(&gl, &d, 3, &box, &box, true, NULL);
+   d.images = 0;
+   gl11_tex_params = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(gl11_tex_params == 4 && gl11_texture_params[900][0] == GL_LINEAR,
+         "it is set again after the stock draw's");
+   stub_glsl_own_data = NULL;
+   free(own);
+}
+
 /* What a preset's views draw, in order: P a view's pass (or the
  * preset's first pass given back at the end), F a translucent blank
  * inset's fill */
@@ -535,6 +626,7 @@ int main(void)
    test_views_written();
    test_views_in_place();
    test_views_own();
+   test_views_image();
    test_views_blank_order();
    if (fails)
    {
