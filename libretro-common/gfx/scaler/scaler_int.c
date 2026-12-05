@@ -586,121 +586,39 @@ static INLINE uint16_t clamp_10bit(int val)
    return (uint16_t)val;
 }
 
-/* Vectorised across taps, not across output pixels.
- *
- * Going across pixels needs a per-pixel _mm_set_epi16 of three
- * shifted-and-masked fields, and that lane assembly costs more than the
- * multiply it feeds - measured, it loses.  Going across taps needs no
- * lane assembly at all: eight consecutive taps are eight consecutive
- * input pixels, so the three 10-bit fields fall out of shifts and masks
- * on packed dwords, and (r * coeff) >> 16 is exactly _mm_mulhi_epi16.
- *
- * The per-pixel reduction has to stay in registers.  Spilling the
- * accumulators to a scratch array and summing them scalar-side gives
- * back more than the vector loop wins, because sinc runs only 8 or 16
- * taps and the reduction is then most of the work. */
+/* XRGB2101010, as the ARGB8888 passes: exact sums, rounded once.  The
+ * horizontal pass keeps (sum + 512) >> 10 - the channel times 16, 14
+ * bits - plus 8; the vertical pass takes sum >> 18, its unity taps
+ * turning the 8 every intermediate channel carries into the half that
+ * rounds the shift.  These were truncated pmulhw products too, and
+ * every 10-bit scale came out darker. */
+#define SCALER10_H_ROUND ((1 << 9) + (8 << 10))
+#define SCALER10_H_SHIFT 10
+#define SCALER10_V_SHIFT 18
+
+static INLINE uint64_t scaler10_pack_h(int32_t r, int32_t g, int32_t b)
+{
+   r = (r + SCALER10_H_ROUND) >> SCALER10_H_SHIFT;
+   g = (g + SCALER10_H_ROUND) >> SCALER10_H_SHIFT;
+   b = (b + SCALER10_H_ROUND) >> SCALER10_H_SHIFT;
+#define SCALER10_SAT(v) ((v) > 32767 ? 32767 : (v) < -32768 ? -32768 : (v))
+   return ((uint64_t)(uint16_t)(int16_t)SCALER10_SAT(r) << 32)
+        | ((uint64_t)(uint16_t)(int16_t)SCALER10_SAT(g) << 16)
+        |  (uint64_t)(uint16_t)(int16_t)SCALER10_SAT(b);
+#undef SCALER10_SAT
+}
+
+/* Vectorised across taps, not across output pixels: eight consecutive
+ * taps are eight consecutive input pixels, so each 10-bit field falls
+ * out of shifts and masks on packed dwords, and pmaddwd sums its
+ * products with the taps in 32 bits, exactly. */
 void scaler_xrgb2101010_horiz(const struct scaler_ctx *ctx,
       const void *input_, int stride)
 {
    int h, w, x;
    const uint32_t *input = (const uint32_t*)input_;
    uint64_t *output      = ctx->scaled.frame;
-
-#if defined(__SSE2__)
-   /* Sinc runs 8 or 16 taps; bilinear runs 2 and point runs 1.  The
-    * choice is made out here rather than inside the pixel loop so the
-    * short-filter path keeps exactly the code it had - a per-pixel
-    * branch on filter_len costs bilinear about 7%. */
-   if (ctx->horiz.filter_len >= 8)
-   {
-      const int filter_len = ctx->horiz.filter_len;
-      const __m128i mask10 = _mm_set1_epi32(0x3ff);
-      const __m128i ones   = _mm_set1_epi16(1);
-
-      for (h = 0; h < ctx->scaled.height; h++, input += stride >> 2,
-            output += ctx->scaled.stride >> 3)
-      {
-         const int16_t *filter_horiz = ctx->horiz.filter;
-
-         for (w = 0; w < ctx->scaled.width; w++,
-               filter_horiz += ctx->horiz.filter_stride)
-         {
-            const uint32_t *input_base_x = input + ctx->horiz.filter_pos[w];
-            __m128i acc_r = _mm_setzero_si128();
-            __m128i acc_g = _mm_setzero_si128();
-            __m128i acc_b = _mm_setzero_si128();
-            __m128i sum;
-            int16_t res_r, res_g, res_b;
-
-            for (x = 0; x + 8 <= filter_len; x += 8)
-            {
-               __m128i p0 = _mm_loadu_si128(
-                     (const __m128i*)(const void*)(input_base_x + x));
-               __m128i p1 = _mm_loadu_si128(
-                     (const __m128i*)(const void*)(input_base_x + x + 4));
-               __m128i c  = _mm_loadu_si128(
-                     (const __m128i*)(const void*)(filter_horiz + x));
-               /* every field is below 1024 << 5, so packs_epi32 never
-                * saturates and the int16 view is exact */
-               __m128i r  = _mm_packs_epi32(
-                     _mm_slli_epi32(_mm_and_si128(
-                           _mm_srli_epi32(p0, 20), mask10), 5),
-                     _mm_slli_epi32(_mm_and_si128(
-                           _mm_srli_epi32(p1, 20), mask10), 5));
-               __m128i g  = _mm_packs_epi32(
-                     _mm_slli_epi32(_mm_and_si128(
-                           _mm_srli_epi32(p0, 10), mask10), 5),
-                     _mm_slli_epi32(_mm_and_si128(
-                           _mm_srli_epi32(p1, 10), mask10), 5));
-               __m128i b  = _mm_packs_epi32(
-                     _mm_slli_epi32(_mm_and_si128(p0, mask10), 5),
-                     _mm_slli_epi32(_mm_and_si128(p1, mask10), 5));
-
-               /* mulhi_epi16 is exactly (a * b) >> 16 for signed 16-bit */
-               acc_r = _mm_add_epi16(acc_r, _mm_mulhi_epi16(r, c));
-               acc_g = _mm_add_epi16(acc_g, _mm_mulhi_epi16(g, c));
-               acc_b = _mm_add_epi16(acc_b, _mm_mulhi_epi16(b, c));
-            }
-
-            /* summing the lanes in 32-bit and truncating leaves the same
-             * low 16 bits as the scalar accumulator's wrapping adds */
-            sum   = _mm_madd_epi16(acc_r, ones);
-            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0x4e));
-            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
-            res_r = (int16_t)_mm_cvtsi128_si32(sum);
-
-            sum   = _mm_madd_epi16(acc_g, ones);
-            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0x4e));
-            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
-            res_g = (int16_t)_mm_cvtsi128_si32(sum);
-
-            sum   = _mm_madd_epi16(acc_b, ones);
-            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0x4e));
-            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
-            res_b = (int16_t)_mm_cvtsi128_si32(sum);
-
-            for (; x < filter_len; x++)
-            {
-               uint32_t col   = input_base_x[x];
-               int16_t r      = (int16_t)(((col >> 20) & 0x3ff) << 5);
-               int16_t g      = (int16_t)(((col >> 10) & 0x3ff) << 5);
-               int16_t b      = (int16_t)(( col        & 0x3ff) << 5);
-               int16_t coeff  = filter_horiz[x];
-               res_r         += (r * coeff) >> 16;
-               res_g         += (g * coeff) >> 16;
-               res_b         += (b * coeff) >> 16;
-            }
-
-            output[w]         = (
-                  (uint64_t)0     << 48)  |
-                  ((uint64_t)(uint16_t)res_r << 32)  |
-                  ((uint64_t)(uint16_t)res_g << 16)  |
-                  ((uint64_t)(uint16_t)res_b << 0);
-         }
-      }
-      return;
-   }
-#endif
+   const int filter_len  = ctx->horiz.filter_len;
 
    for (h = 0; h < ctx->scaled.height; h++, input += stride >> 2,
          output += ctx->scaled.stride >> 3)
@@ -711,31 +629,82 @@ void scaler_xrgb2101010_horiz(const struct scaler_ctx *ctx,
             filter_horiz += ctx->horiz.filter_stride)
       {
          const uint32_t *input_base_x = input + ctx->horiz.filter_pos[w];
-         int16_t res_r = 0;
-         int16_t res_g = 0;
-         int16_t res_b = 0;
+         int32_t res_r = 0, res_g = 0, res_b = 0;
 
-         for (x = 0; x < ctx->horiz.filter_len; x++)
+         x = 0;
+#if defined(__SSE2__)
+         if (filter_len == 2)
          {
-            uint32_t col   = input_base_x[x];
+            /* Bilinear: the pixel pair's fields as [b0 b1 g0 g1 r0 r1],
+             * one pmaddwd with the tap pair */
+            const __m128i mask10 = _mm_set1_epi32(0x3ff);
+            __m128i p   = _mm_loadl_epi64((const __m128i*)input_base_x);
+            __m128i bg  = _mm_unpacklo_epi64(_mm_and_si128(p, mask10),
+                  _mm_and_si128(_mm_srli_epi32(p, 10), mask10));
+            __m128i r   = _mm_and_si128(_mm_srli_epi32(p, 20), mask10);
+            __m128i acc = _mm_madd_epi16(_mm_packs_epi32(bg, r),
+                  scaler_coeff_pair(filter_horiz));
+            acc = _mm_srai_epi32(_mm_add_epi32(acc,
+                     _mm_set1_epi32(SCALER10_H_ROUND)), SCALER10_H_SHIFT);
+            /* [b g r 0]: the intermediate's channel order, alpha 0 */
+            _mm_storel_epi64((__m128i*)(output + w),
+                  _mm_packs_epi32(acc, acc));
+            continue;
+         }
+         if (filter_len >= 8)
+         {
+            const __m128i mask10 = _mm_set1_epi32(0x3ff);
+            __m128i acc_r = _mm_setzero_si128();
+            __m128i acc_g = _mm_setzero_si128();
+            __m128i acc_b = _mm_setzero_si128();
+            __m128i sum;
 
-            int16_t r      = (int16_t)(((col >> 20) & 0x3ff) << 5);
-            int16_t g      = (int16_t)(((col >> 10) & 0x3ff) << 5);
-            int16_t b      = (int16_t)(( col        & 0x3ff) << 5);
+            for (; x + 8 <= filter_len; x += 8)
+            {
+               __m128i p0 = _mm_loadu_si128(
+                     (const __m128i*)(const void*)(input_base_x + x));
+               __m128i p1 = _mm_loadu_si128(
+                     (const __m128i*)(const void*)(input_base_x + x + 4));
+               __m128i c  = _mm_loadu_si128(
+                     (const __m128i*)(const void*)(filter_horiz + x));
+               /* fields are below 1024: packs_epi32 is exact */
+               __m128i r  = _mm_packs_epi32(
+                     _mm_and_si128(_mm_srli_epi32(p0, 20), mask10),
+                     _mm_and_si128(_mm_srli_epi32(p1, 20), mask10));
+               __m128i g  = _mm_packs_epi32(
+                     _mm_and_si128(_mm_srli_epi32(p0, 10), mask10),
+                     _mm_and_si128(_mm_srli_epi32(p1, 10), mask10));
+               __m128i b  = _mm_packs_epi32(
+                     _mm_and_si128(p0, mask10),
+                     _mm_and_si128(p1, mask10));
 
-            int16_t coeff  = filter_horiz[x];
+               acc_r = _mm_add_epi32(acc_r, _mm_madd_epi16(r, c));
+               acc_g = _mm_add_epi32(acc_g, _mm_madd_epi16(g, c));
+               acc_b = _mm_add_epi32(acc_b, _mm_madd_epi16(b, c));
+            }
 
-            res_r         += (r * coeff) >> 16;
-            res_g         += (g * coeff) >> 16;
-            res_b         += (b * coeff) >> 16;
+            sum   = _mm_add_epi32(acc_r, _mm_shuffle_epi32(acc_r, 0x4e));
+            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
+            res_r = _mm_cvtsi128_si32(sum);
+            sum   = _mm_add_epi32(acc_g, _mm_shuffle_epi32(acc_g, 0x4e));
+            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
+            res_g = _mm_cvtsi128_si32(sum);
+            sum   = _mm_add_epi32(acc_b, _mm_shuffle_epi32(acc_b, 0x4e));
+            sum   = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
+            res_b = _mm_cvtsi128_si32(sum);
+         }
+#endif
+
+         for (; x < filter_len; x++)
+         {
+            uint32_t col  = input_base_x[x];
+            int32_t coeff = filter_horiz[x];
+            res_r        += (int32_t)((col >> 20) & 0x3ff) * coeff;
+            res_g        += (int32_t)((col >> 10) & 0x3ff) * coeff;
+            res_b        += (int32_t)( col        & 0x3ff) * coeff;
          }
 
-         output[w]         = (
-               (uint64_t)0     << 48)  |
-               ((uint64_t)(uint16_t)res_r << 32)  |
-               ((uint64_t)(uint16_t)res_g << 16)  |
-               ((uint64_t)(uint16_t)res_b << 0);
-
+         output[w] = scaler10_pack_h(res_r, res_g, res_b);
       }
    }
 }
@@ -746,84 +715,67 @@ void scaler_xrgb2101010_vert(const struct scaler_ctx *ctx,
    int h, w, y;
    const uint64_t      *input = ctx->scaled.frame;
    uint32_t           *output = (uint32_t*)output_;
-
    const int16_t *filter_vert = ctx->vert.filter;
+   const int       row_stride = ctx->scaled.stride >> 3;
 
    for (h = 0; h < ctx->out_height; h++,
          filter_vert += ctx->vert.filter_stride, output += stride >> 2)
    {
       const uint64_t *input_base = input + ctx->vert.filter_pos[h]
-         * (ctx->scaled.stride >> 3);
+         * row_stride;
 
       for (w = 0; w < ctx->out_width; w++)
       {
          const uint64_t *input_base_y = input_base + w;
+         int32_t res_r, res_g, res_b;
 #if defined(__SSE2__)
-         int16_t res_r, res_g, res_b;
-         __m128i res = _mm_setzero_si128();
+         __m128i acc = _mm_setzero_si128();
 
-         /* Two source rows per iteration, as the 8-bit path does.
-          * The result cannot go through _mm_packus_epi16 - that
-          * saturates to 8 bits - so the channels are extracted and
-          * clamped to 10 bits individually below. */
          for (y = 0; (y + 1) < ctx->vert.filter_len; y += 2,
-               input_base_y += (ctx->scaled.stride >> 2))
+               input_base_y += 2 * row_stride)
          {
-            __m128i coeff = _mm_unpacklo_epi64(
-                  _mm_set1_epi16(filter_vert[y + 0]),
-                  _mm_set1_epi16(filter_vert[y + 1]));
-            __m128i col   = _mm_set_epi64x(
-                  input_base_y[ctx->scaled.stride >> 3], input_base_y[0]);
-
-            res           = _mm_adds_epi16(_mm_mulhi_epi16(col, coeff), res);
+            __m128i col = _mm_set_epi64x(
+                  (long long)input_base_y[row_stride],
+                  (long long)input_base_y[0]);
+            acc         = _mm_add_epi32(acc, _mm_madd_epi16(
+                     SCALER_PAIR(col), scaler_coeff_pair(filter_vert + y)));
          }
 
-         for (; y < ctx->vert.filter_len; y++,
-               input_base_y += (ctx->scaled.stride >> 3))
+         for (; y < ctx->vert.filter_len; y++, input_base_y += row_stride)
          {
-            __m128i coeff = _mm_set1_epi16(filter_vert[y]);
-            __m128i col   = _mm_set_epi64x(0, input_base_y[0]);
-
-            res           = _mm_adds_epi16(_mm_mulhi_epi16(col, coeff), res);
+            __m128i col = _mm_loadl_epi64((const __m128i*)input_base_y);
+            acc         = _mm_add_epi32(acc, _mm_madd_epi16(
+                     _mm_unpacklo_epi16(col, _mm_setzero_si128()),
+                     scaler_coeff_one(filter_vert[y])));
          }
 
-         res   = _mm_adds_epi16(_mm_srli_si128(res, 8), res);
-         res   = _mm_srai_epi16(res, (5 - 2 - 2));
-
-         res_b = (int16_t)_mm_extract_epi16(res, 0);
-         res_g = (int16_t)_mm_extract_epi16(res, 1);
-         res_r = (int16_t)_mm_extract_epi16(res, 2);
+         acc   = _mm_srai_epi32(acc, SCALER10_V_SHIFT);
+         res_b = _mm_cvtsi128_si32(acc);
+         res_g = _mm_cvtsi128_si32(_mm_shuffle_epi32(acc, 0x55));
+         res_r = _mm_cvtsi128_si32(_mm_shuffle_epi32(acc, 0xaa));
 #else
-         int16_t res_r = 0;
-         int16_t res_g = 0;
-         int16_t res_b = 0;
+         res_r = res_g = res_b = 0;
 
          for (y = 0; y < ctx->vert.filter_len; y++,
-               input_base_y += (ctx->scaled.stride >> 3))
+               input_base_y += row_stride)
          {
-            uint64_t col   = *input_base_y;
-
-            int16_t r      = (int16_t)((col >> 32) & 0xffff);
-            int16_t g      = (int16_t)((col >> 16) & 0xffff);
-            int16_t b      = (int16_t)((col >>  0) & 0xffff);
-
-            int16_t coeff  = filter_vert[y];
-
-            res_r         += (r * coeff) >> 16;
-            res_g         += (g * coeff) >> 16;
-            res_b         += (b * coeff) >> 16;
+            uint64_t col  = *input_base_y;
+            int32_t coeff = filter_vert[y];
+            res_r        += scaler_ch(col, 32) * coeff;
+            res_g        += scaler_ch(col, 16) * coeff;
+            res_b        += scaler_ch(col,  0) * coeff;
          }
 
-         res_r           >>= (5 - 2 - 2);
-         res_g           >>= (5 - 2 - 2);
-         res_b           >>= (5 - 2 - 2);
+         res_r >>= SCALER10_V_SHIFT;
+         res_g >>= SCALER10_V_SHIFT;
+         res_b >>= SCALER10_V_SHIFT;
 #endif
 
-         output[w]         =
-            (0x3u                  << 30) |
-            (clamp_10bit(res_r)    << 20) |
-            (clamp_10bit(res_g)    << 10) |
-            (clamp_10bit(res_b)    <<  0);
+         output[w] =
+              (0x3u << 30)
+            | ((uint32_t)clamp_10bit(res_r) << 20)
+            | ((uint32_t)clamp_10bit(res_g) << 10)
+            |  (uint32_t)clamp_10bit(res_b);
       }
    }
 }

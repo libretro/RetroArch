@@ -256,8 +256,9 @@ static void one_case(const unsigned *size, enum scaler_type type, unsigned flip)
  * the passes' sums are exact and rounded once.  Truncated mulhi
  * products made every reduction darker - 255 as 254, an opaque alpha
  * included, and lower the more taps the filter had. */
-static void flat_case(unsigned iw, unsigned ih, unsigned ow, unsigned oh,
-      enum scaler_type type, uint32_t colour)
+static void flat_case_fmt(unsigned iw, unsigned ih, unsigned ow,
+      unsigned oh, enum scaler_type type, uint32_t colour,
+      enum scaler_pix_fmt fmt)
 {
    static uint32_t in[256 * 256], out[256 * 256];
    struct scaler_ctx ctx;
@@ -271,14 +272,26 @@ static void flat_case(unsigned iw, unsigned ih, unsigned ow, unsigned oh,
    ctx.out_width   = ow;
    ctx.out_height  = oh;
    ctx.out_stride  = ow * 4;
-   ctx.in_fmt      = SCALER_FMT_ARGB8888;
-   ctx.out_fmt     = SCALER_FMT_ARGB8888;
+   ctx.in_fmt      = fmt;
+   ctx.out_fmt     = fmt;
    ctx.scaler_type = type;
    assert(scaler_ctx_gen_filter(&ctx));
    scaler_ctx_scale(&ctx, out, in);
    for (i = 0; i < ow * oh; i++)
       assert(out[i] == colour);
    scaler_ctx_gen_reset(&ctx);
+}
+
+static void flat_case(unsigned iw, unsigned ih, unsigned ow, unsigned oh,
+      enum scaler_type type, uint32_t colour)
+{
+   flat_case_fmt(iw, ih, ow, oh, type, colour, SCALER_FMT_ARGB8888);
+   /* XRGB2101010, its two top bits set as the pass writes them */
+   flat_case_fmt(iw, ih, ow, oh, type, 0xc0000000u
+         | (((colour >> 16) & 0xff) * 4 + 3) << 20
+         | (((colour >>  8) & 0xff) * 4 + 1) << 10
+         |  ((colour        & 0xff) * 4),
+         SCALER_FMT_XRGB2101010);
 }
 
 int main(void)
@@ -326,6 +339,6 @@ int main(void)
    assert(!scaler_ctx_gen_filter_stream(&point));
    assert(!point.streaming && !point.frame_arena && !point.filter_arena);
    scaler_ctx_gen_reset(&point);
-   puts("PASS: flat fields scale exactly, bounded streaming and source/output row loans match whole-frame scaling, preserve context, borrow unscaled rows, reject invalid lends and allocate nothing");
+   puts("PASS: flat fields scale exactly (8 and 10 bit), bounded streaming and source/output row loans match whole-frame scaling, preserve context, borrow unscaled rows, reject invalid lends and allocate nothing");
    return 0;
 }
