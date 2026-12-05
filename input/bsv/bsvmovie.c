@@ -678,7 +678,13 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          || ((checkpoint_behavior == REPLAY_CPBEHAVIOR_UPDATE)
          &&    encoding == REPLAY_CHECKPOINT2_ENCODING_RAW))
    {
-      intfstream_seek(handle->file, compressed_encoded_size, SEEK_CUR);
+      /* A skip that would run past the end is a cut-short
+       * checkpoint, as a short read is below. */
+      if (!bsv_movie_skip_forward(handle->file, compressed_encoded_size))
+      {
+         RARCH_ERR("[Replay] Truncated checkpoint\n");
+         ret = false;
+      }
       goto exit;
    }
 

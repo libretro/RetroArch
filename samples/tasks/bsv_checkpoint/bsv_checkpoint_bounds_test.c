@@ -35,8 +35,9 @@
  *
  * The function below is a verbatim copy, built against the stand-ins
  * that follow; only the uncompressed path is compiled (no zlib, no
- * zstd, no statestream).  If bsv_movie_load_checkpoint or
- * bsv_movie_scratch changes, the copy must follow. */
+ * zstd, no statestream).  If bsv_movie_load_checkpoint,
+ * bsv_movie_scratch or bsv_movie_skip_forward changes, the copy must
+ * follow. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,7 +79,7 @@ typedef struct
 
 static int64_t intfstream_read(intfstream_t *f, void *dst, size_t len)
 {
-   size_t left = f->len - f->pos;
+   size_t left = f->pos < f->len ? f->len - f->pos : 0;
    if (left > len)
       left = len;
    memcpy(dst, f->data + f->pos, left);
@@ -86,12 +87,16 @@ static int64_t intfstream_read(intfstream_t *f, void *dst, size_t len)
    return (int64_t)left;
 }
 
+/* Like a file, a seek may land past the end; only reads stop there. */
 static int64_t intfstream_seek(intfstream_t *f, int64_t off, int whence)
 {
    (void)whence;
-   f->pos = (f->pos + (size_t)off > f->len) ? f->len : f->pos + (size_t)off;
+   f->pos += (size_t)off;
    return 0;
 }
+
+static int64_t intfstream_tell(intfstream_t *f) { return (int64_t)f->pos; }
+static int64_t intfstream_get_size(intfstream_t *f) { return (int64_t)f->len; }
 
 typedef struct
 {
@@ -114,6 +119,18 @@ typedef struct
 static input_driver_state_t g_input_st;
 
 /* === verbatim copy: input/bsv/bsvmovie.c === */
+/* Skip @n bytes the file says follow.  @n is unsigned and comes from
+ * the file: refuse anything past the end of the stream, which also
+ * stops a value of 2^63 or more turning into a backwards seek. */
+static bool bsv_movie_skip_forward(intfstream_t *file, uint64_t n)
+{
+   int64_t pos  = intfstream_tell(file);
+   int64_t size = intfstream_get_size(file);
+   if (pos < 0 || size < pos || n > (uint64_t)(size - pos))
+      return false;
+   return intfstream_seek(file, (int64_t)n, SEEK_CUR) >= 0;
+}
+
 /* A checkpoint's scratch buffer @i of at least @need bytes, kept for
  * the next one. A replay records or plays back a checkpoint every few
  * seconds, and a fresh state-sized allocation each time - zeroed, for
@@ -183,7 +200,13 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          || ((checkpoint_behavior == REPLAY_CPBEHAVIOR_UPDATE)
          &&    encoding == REPLAY_CHECKPOINT2_ENCODING_RAW))
    {
-      intfstream_seek(handle->file, compressed_encoded_size, SEEK_CUR);
+      /* A skip that would run past the end is a cut-short
+       * checkpoint, as a short read is below. */
+      if (!bsv_movie_skip_forward(handle->file, compressed_encoded_size))
+      {
+         RARCH_ERR("[Replay] Truncated checkpoint\n");
+         ret = false;
+      }
       goto exit;
    }
 
@@ -405,6 +428,23 @@ int main(void)
    CHECK(h.cur_save_size == 16, "skip keeps size");
    CHECK(load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "after skip");
    CHECK(h.cur_save_size == 256 && h.cur_save[255] == 0x5A, "after skip");
+   free(data);
+
+   /* A skipped or updated checkpoint cut short is refused as a short
+    * read is, not stepped over to past the end; the movie plays on
+    * or ends as the caller says. */
+   data = make_checkpoint(64, 64, 64, 10, &len);
+   CHECK(!load(&h, &f, data, len, REPLAY_CPBEHAVIOR_SKIP), "cut-short skip");
+   CHECK(f.pos <= f.len, "cut-short skip went past the end");
+   CHECK(!load(&h, &f, data, len, REPLAY_CPBEHAVIOR_UPDATE), "cut-short update");
+   CHECK(f.pos <= f.len, "cut-short update went past the end");
+   CHECK(!(g_input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_END),
+         "cut-short skip ended the movie; that is the caller's call");
+   /* A whole one is still stepped over, to its end exactly. */
+   free(data);
+   data = make_checkpoint(64, 64, 64, 64, &len);
+   CHECK(load(&h, &f, data, len, REPLAY_CPBEHAVIOR_SKIP) && f.pos == len,
+         "whole skip");
    free(data);
 
    /* A smaller checkpoint reuses the buffer and records its size. */
