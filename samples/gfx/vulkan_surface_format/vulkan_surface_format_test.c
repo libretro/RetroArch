@@ -92,7 +92,7 @@ static void expect_outcome(const char *name, unsigned w, unsigned ask,
 /* The outcome word, each ask against the pairs the surface lists */
 static void test_surface_outcome(void)
 {
-   unsigned w = vulkan_hdr_surface_outcome(true, 0, 1, 2, 1);
+   unsigned w = vulkan_hdr_surface_outcome(true, 0, 1, 2, 1, true);
    expect_outcome("scrgb only, hdr10 asked", w, 1, 2,
          VIDEO_HDR_REASON_NOT_AVAILABLE);
    expect_outcome("scrgb only, scrgb asked", w, 2, 2,
@@ -107,25 +107,37 @@ static void test_surface_outcome(void)
       failures++;
    }
 
-   w = vulkan_hdr_surface_outcome(true, 1, 0, 1, 2);
+   w = vulkan_hdr_surface_outcome(true, 1, 0, 1, 2, true);
    expect_outcome("hdr10 only, scrgb asked", w, 2, 1,
          VIDEO_HDR_REASON_NOT_AVAILABLE);
    expect_outcome("hdr10 only, hdr10 asked", w, 1, 1,
          VIDEO_HDR_REASON_NONE);
 
-   w = vulkan_hdr_surface_outcome(true, 0, 0, 0, 1);
+   w = vulkan_hdr_surface_outcome(true, 0, 0, 0, 1, true);
    expect_outcome("no hdr pair, hdr10 asked", w, 1, 0,
          VIDEO_HDR_REASON_DISPLAY_SDR);
    expect_outcome("no hdr pair, scrgb asked", w, 2, 0,
          VIDEO_HDR_REASON_DISPLAY_SDR);
 
-   w = vulkan_hdr_surface_outcome(false, 1, 1, 0, 2);
+   /* A WSI that cannot tell an SDR display (X11) */
+   w = vulkan_hdr_surface_outcome(true, 0, 0, 0, 1, false);
+   expect_outcome("no hdr pair, sdr unknown, hdr10 asked", w, 1, 0,
+         VIDEO_HDR_REASON_NOT_SUPPORTED);
+   expect_outcome("no hdr pair, sdr unknown, scrgb asked", w, 2, 0,
+         VIDEO_HDR_REASON_NOT_SUPPORTED);
+   expect_outcome("no hdr pair, sdr unknown, off asked",   w, 0, 0,
+         VIDEO_HDR_REASON_NONE);
+   w = vulkan_hdr_surface_outcome(true, 0, 1, 2, 1, false);
+   expect_outcome("scrgb only, sdr unknown, hdr10 asked", w, 1, 2,
+         VIDEO_HDR_REASON_NOT_AVAILABLE);
+
+   w = vulkan_hdr_surface_outcome(false, 1, 1, 0, 2, true);
    expect_outcome("no colour space, scrgb asked", w, 2, 0,
          VIDEO_HDR_REASON_NOT_SUPPORTED);
    expect_outcome("no colour space, hdr10 asked", w, 1, 0,
          VIDEO_HDR_REASON_NOT_SUPPORTED);
 
-   w = vulkan_hdr_surface_outcome(true, 1, 1, 1, 1);
+   w = vulkan_hdr_surface_outcome(true, 1, 1, 1, 1, true);
    expect_outcome("both, hdr10 asked", w, 1, 1, VIDEO_HDR_REASON_NONE);
    expect_outcome("both, scrgb asked", w, 2, 2, VIDEO_HDR_REASON_NONE);
 }

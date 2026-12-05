@@ -4127,6 +4127,15 @@ bool vulkan_surface_create(gfx_ctx_vulkan_data_t *vk,
 #endif
 }
 
+#ifdef VULKAN_HDR_SWAPCHAIN
+/* False on X11, which lists no HDR pair for an SDR display and for a
+ * missing HDR path alike */
+static bool vulkan_wsi_tells_sdr(enum vulkan_wsi_type type)
+{
+   return type != VULKAN_WSI_XLIB && type != VULKAN_WSI_XCB;
+}
+#endif
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* How long a teardown waits for the presentation engine to give back an
  * image it was asked for: it may never, for a surface going away. */
@@ -4564,7 +4573,7 @@ bool vulkan_output_resize(vulkan_output_t *output, unsigned dims)
            picked.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 1
          : picked.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
          ? 2 : 0,
-         output->hdr_mode_wanted);
+         output->hdr_mode_wanted, output->sdr_known);
    output->flags       |= VK_OUTPUT_FLAG_OUTCOME;
 #endif
    return true;
@@ -4579,6 +4588,9 @@ bool vulkan_output_create(vulkan_output_t *output,
    VkBool32 supported = VK_FALSE;
 
    output->owner      = owner;
+#ifdef VULKAN_HDR_SWAPCHAIN
+   output->sdr_known  = vulkan_wsi_tells_sdr(type);
+#endif
    if (     !vulkan_wsi_surface_create(owner->instance, type, display,
             surface, &output->surface)
          || output->surface == VK_NULL_HANDLE)
@@ -5617,7 +5629,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
 #ifdef VULKAN_HDR_SWAPCHAIN
    vk->hdr_serves  = 0;
    vk->hdr_outcome = vulkan_hdr_surface_outcome(false, 0, 0, 0,
-         ss->hdr_mode);
+         ss->hdr_mode, vulkan_wsi_tells_sdr(vk->wsi_type));
 #endif
    if (     format_count == 1
          && (formats[0].format == VK_FORMAT_UNDEFINED))
@@ -5730,7 +5742,7 @@ bool vulkan_create_swapchain(gfx_ctx_vulkan_data_t *vk,
          vk->hdr_outcome = vulkan_hdr_surface_outcome(true,
                (hdr_flags & VIDEO_FLAG_HDR10_SUPPORT) != 0,
                (hdr_flags & VIDEO_FLAG_SCRGB_SUPPORT) != 0,
-               made, ss->hdr_mode);
+               made, ss->hdr_mode, vulkan_wsi_tells_sdr(vk->wsi_type));
       }
       else
       {

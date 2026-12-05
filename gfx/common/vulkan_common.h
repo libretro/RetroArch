@@ -887,6 +887,9 @@ typedef struct vulkan_output
    /* VULKAN_OUTPUT_LISTS_*: the HDR pairs the surface listed when the
     * swapchain was last made */
    uint8_t hdr_listed;
+   /* Set by create: the WSI tells an SDR display from a missing HDR
+    * path */
+   bool sdr_known;
 #endif
    /* The main window's 10-bit SDR option, set by the caller */
    bool sdr_10bit;

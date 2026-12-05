@@ -89,15 +89,17 @@ static INLINE unsigned vulkan_hdr_surface_serves(unsigned made,
 /* The video_hdr_outcome_table() word of the swapchain made in mode @made
  * for @asked on a surface that lists HDR10 (@hdr10) and scRGB (@scrgb)
  * as it does; @supported false where the context has no HDR colour
- * spaces */
+ * spaces, @sdr_known false where the WSI cannot tell an SDR display
+ * from a missing HDR path */
 static INLINE unsigned vulkan_hdr_surface_outcome(bool supported,
-      int hdr10, int scrgb, unsigned made, unsigned asked)
+      int hdr10, int scrgb, unsigned made, unsigned asked, bool sdr_known)
 {
    unsigned why = VIDEO_HDR_REASON_NONE;
    if (!supported)
       why = VIDEO_HDR_REASON_NOT_SUPPORTED;
    else if (!hdr10 && !scrgb)
-      why = VIDEO_HDR_REASON_DISPLAY_SDR;
+      why = sdr_known ? VIDEO_HDR_REASON_DISPLAY_SDR
+            : VIDEO_HDR_REASON_NOT_SUPPORTED;
    return video_hdr_outcome_table(made, asked,
          supported ? vulkan_hdr_surface_mode(1, hdr10, scrgb) : 0,
          supported ? vulkan_hdr_surface_mode(2, hdr10, scrgb) : 0,
