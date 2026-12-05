@@ -62,6 +62,8 @@
 #include "menu_timedate.h"
 #include "menu_cbs.h"
 #include "../driver.h"
+#include "../retroarch.h"
+#include "../runloop.h"
 #include "../file_path_special.h"
 #include "../list_special.h"
 #include "../msg_hash_lbl_str.h"
@@ -3773,7 +3775,7 @@ static void bundle_decompressed(retro_task_t *task,
    if (dec)
    {
       if (!err)
-         command_event(CMD_EVENT_REINIT, NULL);
+         runloop_reinit_when_present(DRIVERS_CMD_ALL);
 
       /* delete bundle? */
       free(dec->source_file);
