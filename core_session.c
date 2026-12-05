@@ -946,6 +946,24 @@ bool core_session_unserialize(unsigned console, const void *data,
 #endif
 }
 
+void core_session_reset(void)
+{
+#ifdef CORE_SESSION_STARTS
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned k;
+
+   if (!core_session_is_up)
+      return;
+   for (k = 1; k < core_session_count; k++)
+   {
+      core_session_enter(k);
+      video_driver_session_retire(k);
+      runloop_st->consoles[k].core.retro_reset();
+      core_session_leave(k);
+   }
+#endif
+}
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 #define CORE_SESSION_ENV_BASE(cmd) ((cmd) & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
 

@@ -78,6 +78,9 @@ bool core_session_serialize(unsigned console, void *data, size_t len);
 bool core_session_unserialize(unsigned console, const void *data,
       size_t len);
 
+/* After console 0's retro_reset: consoles 1..N-1's, in order. */
+void core_session_reset(void);
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* By console; console 0 keeps runloop_environment_cb. */
 extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];
