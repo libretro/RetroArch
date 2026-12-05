@@ -8382,7 +8382,8 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
       }
       else if (plan->image && !plan->blank && plan->image_tex)
          gl3_picture_draw(gl, gl->xr.fbo, plan->image_tex,
-               map->image_dims[s], &vp, &vp, false, true);
+               map->image_dims[s], &vp, &vp, false,
+               (gl->xr.nearest & (1u << s)) != 0);
       for (i = 0; i < set->num_insets; i++)
       {
          video_views_rect_t cut;
@@ -8409,7 +8410,7 @@ static void gl3_xr_draw_screen(gl3_t *gl, unsigned s, const uint32_t *tex,
                if (e->image_tex)
                   gl3_picture_draw(gl, gl->xr.fbo, e->image_tex,
                         map->image_dims[e->screen], &ivp, &ivp, false,
-                        true);
+                        (gl->xr.nearest & (1u << e->screen)) != 0);
                continue;
             }
             if (!again)
