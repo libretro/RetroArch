@@ -115,6 +115,16 @@ def main():
         else:
             flags += ["-fobjc-arc", "-mmacosx-version-min=10.14"]
             libs = ["-framework", "Foundation", "-framework", "Metal", "-framework", "CoreFoundation", "-framework", "CoreVideo"]
+        if args.mock:
+            mesh = (HERE / "mesh_stream_mock.m").read_text(encoding="utf-8")
+            start = source.index('- (BOOL)drawMesh:', source.index('@implementation MenuDisplay'))
+            method = source[start:source.index('- (void)draw:', start)]
+            mesh = mesh.replace('/* SHIPPING_MESH_DRAW */', method)
+            mesh = mesh.replace('/* DISPLAY_HEADER */', '#include "' + (ROOT / 'gfx/gfx_display.h').as_posix() + '"')
+            mesh_unit, mesh_exe = tmp / 'mesh.m', tmp / 'mesh'
+            mesh_unit.write_text(mesh, encoding="utf-8")
+            run([os.environ.get("OBJC", "clang")] + flags + ["-std=gnu99", str(mesh_unit), "-o", str(mesh_exe)] + libs)
+            run([str(mesh_exe)])
         # Compile the shipping selector and Texture teardown as Objective-C,
         # checking actual retained references in MRC (--mock) and ARC (--native).
         pool = (HERE / "history_pool.m").read_text(encoding="utf-8")

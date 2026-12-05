@@ -177,6 +177,13 @@ struct gl2
       uint32_t id;
    } meshes[8];
    uint64_t mesh_draws;
+   struct
+   {
+      GLuint vbo;
+      void *fence;
+      unsigned capacity;
+      bool busy;
+   } mesh_stream[3];
 #ifdef GL2_EFFECTS
    /* The menu effects' programs, as installed: GLSL, or Cg when cg */
    struct gl2_effect

@@ -1014,6 +1014,14 @@ static void gfx_display_gl2_draw_pipeline(
 static void gl2_free_meshes(gl2_t *gl)
 {
    unsigned i;
+   for (i = 0; i < (int)ARRAY_SIZE(gl->mesh_stream); i++)
+   {
+#ifdef HAVE_GL_SYNC
+      if (gl->mesh_stream[i].fence) glDeleteSync((GLsync)gl->mesh_stream[i].fence);
+#endif
+      if (gl->mesh_stream[i].vbo) glDeleteBuffers(1, &gl->mesh_stream[i].vbo);
+      memset(&gl->mesh_stream[i], 0, sizeof(gl->mesh_stream[i]));
+   }
    for (i = 0; i < ARRAY_SIZE(gl->meshes); i++)
    {
       if (gl->meshes[i].vbo)
@@ -1233,6 +1241,74 @@ static void gl2_free_effects(gl2_t *gl)
 
 #ifdef HAVE_GLSL
 
+/* A completed fence lends a store; no orphaning or GPU wait on a draw. */
+static int gl2_mesh_stream_fill(gl2_t *gl, const gfx_display_mesh_t *mesh)
+{
+#if defined(HAVE_GL_SYNC) && defined(GL_MAP_WRITE_BIT) && defined(GL_MAP_UNSYNCHRONIZED_BIT) && defined(GL_SYNC_GPU_COMMANDS_COMPLETE)
+   const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+   unsigned i, capacity = gfx_display_mesh_stream_capacity_for(mesh->vertex_count);
+   if (!capacity || !glMapBufferRange || !glUnmapBuffer
+         || !glFenceSync || !glClientWaitSync || !glDeleteSync) return -1;
+   if (gl->version_major < 3) return -1;
+#ifndef HAVE_OPENGLES
+   if (gl->version_major == 3 && gl->version_minor < 2) return -1;
+#endif
+   for (i = 0; i < ARRAY_SIZE(gl->mesh_stream); i++)
+   {
+      GLuint vbo = gl->mesh_stream[i].vbo;
+      bool grown = gl->mesh_stream[i].capacity < mesh->vertex_count;
+      bool written;
+      void *mapped;
+      if (gl->mesh_stream[i].busy)
+      {
+         GLenum ready;
+         if (!gl->mesh_stream[i].fence) continue;
+         ready = glClientWaitSync((GLsync)gl->mesh_stream[i].fence, 0, 0);
+         if (ready != GL_ALREADY_SIGNALED && ready != GL_CONDITION_SATISFIED) continue;
+         glDeleteSync((GLsync)gl->mesh_stream[i].fence);
+         gl->mesh_stream[i].fence = NULL;
+         gl->mesh_stream[i].busy = false;
+      }
+      if (grown)
+      {
+         glGenBuffers(1, &vbo);
+         if (!vbo) return -1;
+      }
+      glBindBuffer(GL_ARRAY_BUFFER, vbo);
+      if (grown) glBufferData(GL_ARRAY_BUFFER,
+            (GLsizeiptr)capacity * sizeof(gfx_display_mesh_vertex_t), NULL, GL_STREAM_DRAW);
+      mapped = glMapBufferRange(GL_ARRAY_BUFFER, 0,
+            (GLsizeiptr)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t),
+            GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+      if (!mapped)
+      {
+         glBindBuffer(GL_ARRAY_BUFFER, 0);
+         if (grown) glDeleteBuffers(1, &vbo);
+         return -1;
+      }
+      written = gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
+            (gfx_display_mesh_vertex_t*)mapped);
+      if (!glUnmapBuffer(GL_ARRAY_BUFFER)) written = false;
+      glBindBuffer(GL_ARRAY_BUFFER, 0);
+      if (!written)
+      {
+         if (grown) glDeleteBuffers(1, &vbo);
+         return -1;
+      }
+      if (grown)
+      {
+         if (gl->mesh_stream[i].vbo) glDeleteBuffers(1, &gl->mesh_stream[i].vbo);
+         gl->mesh_stream[i].vbo = vbo;
+         gl->mesh_stream[i].capacity = capacity;
+      }
+      return (int)i;
+   }
+#else
+   (void)gl; (void)mesh;
+#endif
+   return -1;
+}
+
 static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
@@ -1241,14 +1317,24 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
    gl2_t *gl = (gl2_t*)data;
    GLboolean blend;
    bool drawn;
-   int slot;
+   int slot = -1, stream_slot = -1;
+   GLuint vbo, ibo = 0;
 
    if (     !gl || !mesh || !gl->shader
          || gl->shader->type != RARCH_SHADER_GLSL)
       return false;
-   if ((slot = gl2_mesh_slot(gl, mesh)) < 0)
-      return false;
-   gl->meshes[slot].last_draw = ++gl->mesh_draws;
+   if (!mesh->id)
+   {
+      if ((stream_slot = gl2_mesh_stream_fill(gl, mesh)) < 0) return false;
+      vbo = gl->mesh_stream[stream_slot].vbo;
+   }
+   else
+   {
+      if ((slot = gl2_mesh_slot(gl, mesh)) < 0) return false;
+      gl->meshes[slot].last_draw = ++gl->mesh_draws;
+      vbo = gl->meshes[slot].vbo;
+      ibo = gl->meshes[slot].ibo;
+   }
 
    memcpy(user.data, mvp, sizeof(user.data));
    matrix_4x4_multiply(out, gl->mvp_no_rot, user);
@@ -1262,9 +1348,17 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
    gl2_blend_alpha(gl);
 
    drawn = gl_glsl_draw_mesh(gl->shader_data,
-         gl->meshes[slot].vbo, gl->meshes[slot].ibo,
-         mesh->indices ? mesh->index_count : mesh->vertex_count,
+         vbo, ibo,
+         mesh->id && mesh->indices ? mesh->index_count : mesh->vertex_count,
          mesh->topology == GFX_MESH_TRIANGLE_STRIP, out.data, tint);
+
+#ifdef HAVE_GL_SYNC
+   if (stream_slot >= 0 && drawn)
+   {
+      gl->mesh_stream[stream_slot].busy = true;
+      gl->mesh_stream[stream_slot].fence = (void*)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+   }
+#endif
 
    if (!blend)
       glDisable(GL_BLEND);
@@ -1274,7 +1368,7 @@ static bool gfx_display_gl2_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   if (!mesh || !mesh->id) return false;
+   if (!mesh) return false;
    return gfx_display_gl2_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
 }
 

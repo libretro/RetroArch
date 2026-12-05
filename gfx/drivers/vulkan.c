@@ -4037,7 +4037,7 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
       if (!stream || !stream->write || !vulkan_buffer_chain_alloc(vk->context, &vk->chain->vbo,
                (size_t)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t), &range)) return false;
-      if (stream->write(stream->user, (gfx_display_mesh_vertex_t*)range.data) != mesh->vertex_count)
+      if (!gfx_display_mesh_stream_fill(stream, mesh->vertex_count, (gfx_display_mesh_vertex_t*)range.data))
          return false;
       buffer = range.buffer; offset = range.offset;
       slot = -1;

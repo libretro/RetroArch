@@ -4929,7 +4929,8 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    } u;
    float flipped[16];
    unsigned c;
-   int slot;
+   int slot = -1;
+   BufferRange range;
    MTLPrimitiveType prim;
    Texture *tex                    = texture
       ? (__bridge Texture *)(void *)texture : [self _whiteTexture];
@@ -4941,9 +4942,20 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
       [self _initMeshState];
    if (!_meshState)
       return NO;
-   if ((slot = [self _meshSlot:mesh]) < 0)
-      return NO;
-   _meshLast[slot] = ++_meshDraws;
+   if (!mesh->id)
+   {
+      const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+      if (![_context allocRange:&range length:(NSUInteger)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)]
+            || !gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
+               (gfx_display_mesh_vertex_t*)range.data)) return NO;
+   }
+   else
+   {
+      if ((slot = [self _meshSlot:mesh]) < 0) return NO;
+      _meshLast[slot] = ++_meshDraws;
+      range.buffer = _meshVbo[slot];
+      range.offset = 0;
+   }
 
    /* The display's 0..1 space is bottom-up, as draw: bakes it: y
     * becomes w - y, the homogeneous 1 - y, before the projection */
@@ -4988,10 +5000,10 @@ static bool buffer_chain_alloc_range(buffer_chain_t *chain,
    [rce setRenderPipelineState:(_context.hdrEnabled && _meshStateF16)
       ? _meshStateF16 : _meshState];
    [rce setVertexBytes:&u length:sizeof(u) atIndex:BufferIndexUniforms];
-   [rce setVertexBuffer:_meshVbo[slot] offset:0 atIndex:BufferIndexPositions];
+   [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:tex.texture atIndex:TextureIndexColor];
    [rce setFragmentSamplerState:tex.sampler atIndex:SamplerIndexDraw];
-   if (mesh->indices)
+   if (mesh->id && mesh->indices)
       [rce drawIndexedPrimitives:prim indexCount:mesh->index_count
          indexType:MTLIndexTypeUInt16 indexBuffer:_meshIbo[slot]
          indexBufferOffset:0];
@@ -5389,7 +5401,7 @@ static bool gfx_display_metal_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   if (!mesh || !mesh->id) return false;
+   if (!mesh) return false;
    return gfx_display_metal_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
 }
 

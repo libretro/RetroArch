@@ -338,6 +338,8 @@ typedef struct
       uint32_t    id;
    } meshes[8];
    uint64_t              mesh_draws;
+   D3D10Buffer           mesh_stream;
+   unsigned              mesh_stream_capacity;
    math_matrix_4x4       mvp, mvp_no_rot;
    struct video_viewport vp;
    D3D10_VIEWPORT        viewport;
@@ -1987,6 +1989,37 @@ static int d3d10_mesh_slot(d3d10_video_t *d3d10,
    return slot;
 }
 
+/* Discard renames the upload store; no vertex expansion or staging copy. */
+static bool d3d10_mesh_stream_fill(d3d10_video_t *d3d10,
+      const gfx_display_mesh_t *mesh)
+{
+   const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+   D3D10_BUFFER_DESC desc;
+   unsigned capacity = gfx_display_mesh_stream_capacity_for(mesh->vertex_count);
+   bool written;
+   void *mapped = NULL;
+   if (!capacity) return false;
+   if (d3d10->mesh_stream_capacity < mesh->vertex_count)
+   {
+      D3D10Buffer buffer = NULL;
+      memset(&desc, 0, sizeof(desc));
+      desc.Usage = D3D10_USAGE_DYNAMIC;
+      desc.ByteWidth = capacity * sizeof(gfx_display_mesh_vertex_t);
+      desc.BindFlags = D3D10_BIND_VERTEX_BUFFER;
+      desc.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
+      if (FAILED(d3d10->device->lpVtbl->CreateBuffer(d3d10->device, &desc, NULL, &buffer))) return false;
+      Release(d3d10->mesh_stream);
+      d3d10->mesh_stream = buffer;
+      d3d10->mesh_stream_capacity = capacity;
+   }
+   if (FAILED(d3d10->mesh_stream->lpVtbl->Map(d3d10->mesh_stream,
+               D3D10_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped) return false;
+   written = gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
+         (gfx_display_mesh_vertex_t*)mapped);
+   d3d10->mesh_stream->lpVtbl->Unmap(d3d10->mesh_stream);
+   return written;
+}
+
 static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
@@ -2007,16 +2040,25 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    d3d10_video_t *d3d10     = (d3d10_video_t*)data;
    d3d10_texture_t *tex;
    D3D10Device dev;
-   int slot;
+   int slot = -1;
+   D3D10Buffer vbo;
 
    (void)video_dims;
    if (     !d3d10 || !mesh || !d3d10->mesh_ubo
          || !d3d10->mesh_shader.vs || !d3d10->mesh_shader.ps)
       return false;
    tex = texture ? (d3d10_texture_t*)texture : &d3d10->sprites.white;
-   if ((slot = d3d10_mesh_slot(d3d10, mesh)) < 0)
-      return false;
-   d3d10->meshes[slot].last_draw = ++d3d10->mesh_draws;
+   if (!mesh->id)
+   {
+      if (!d3d10_mesh_stream_fill(d3d10, mesh)) return false;
+      vbo = d3d10->mesh_stream;
+   }
+   else
+   {
+      if ((slot = d3d10_mesh_slot(d3d10, mesh)) < 0) return false;
+      d3d10->meshes[slot].last_draw = ++d3d10->mesh_draws;
+      vbo = d3d10->meshes[slot].vbo;
+   }
    dev = d3d10->device;
 
    /* Through the same MVP the quads go through, so the display's 0..1
@@ -2039,12 +2081,12 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
    dev->lpVtbl->VSSetConstantBuffers(dev, 0, 1, &d3d10->mesh_ubo);
    d3d10_set_texture_and_sampler(dev, 0, tex);
    dev->lpVtbl->IASetVertexBuffers(dev, 0, 1,
-         (D3D10Buffer* const)&d3d10->meshes[slot].vbo, &stride, &offset);
+         (D3D10Buffer* const)&vbo, &stride, &offset);
    dev->lpVtbl->IASetPrimitiveTopology(dev,
          mesh->topology == GFX_MESH_TRIANGLE_STRIP
          ? D3D10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP
          : D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-   if (mesh->indices)
+   if (mesh->id && mesh->indices)
    {
       dev->lpVtbl->IASetIndexBuffer(dev, d3d10->meshes[slot].ibo,
             DXGI_FORMAT_R16_UINT, 0);
@@ -2068,7 +2110,7 @@ static bool gfx_display_d3d10_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   if (!mesh || !mesh->id) return false;
+   if (!mesh) return false;
    return gfx_display_d3d10_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
 }
 
@@ -3559,6 +3601,7 @@ static void d3d10_gfx_free(void* data)
    d3d10->effect_count = 0;
 
    d3d10_release_shader(&d3d10->mesh_shader);
+   Release(d3d10->mesh_stream);
    Release(d3d10->mesh_ubo);
    {
       unsigned m;

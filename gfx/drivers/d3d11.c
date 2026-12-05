@@ -751,6 +751,8 @@ typedef struct
       uint32_t    id;
    } meshes[8];
    uint64_t              mesh_draws;
+   D3D11Buffer           mesh_stream;
+   unsigned              mesh_stream_capacity;
    math_matrix_4x4       mvp, mvp_no_rot, identity;
    struct video_viewport vp;
    D3D11_VIEWPORT        viewport;
@@ -2188,6 +2190,37 @@ static int d3d11_mesh_slot(d3d11_video_t *d3d11,
    return slot;
 }
 
+/* Discard renames the upload store; no vertex expansion or staging copy. */
+static bool d3d11_mesh_stream_fill(d3d11_video_t *d3d11,
+      const gfx_display_mesh_t *mesh)
+{
+   const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+   D3D11_BUFFER_DESC desc;
+   unsigned capacity = gfx_display_mesh_stream_capacity_for(mesh->vertex_count);
+   bool written;
+   D3D11_MAPPED_SUBRESOURCE mapped;
+   if (!capacity) return false;
+   if (d3d11->mesh_stream_capacity < mesh->vertex_count)
+   {
+      D3D11Buffer buffer = NULL;
+      memset(&desc, 0, sizeof(desc));
+      desc.Usage = D3D11_USAGE_DYNAMIC;
+      desc.ByteWidth = capacity * sizeof(gfx_display_mesh_vertex_t);
+      desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      if (FAILED(d3d11->device->lpVtbl->CreateBuffer(d3d11->device, &desc, NULL, &buffer))) return false;
+      Release(d3d11->mesh_stream);
+      d3d11->mesh_stream = buffer;
+      d3d11->mesh_stream_capacity = capacity;
+   }
+   if (FAILED(d3d11->context->lpVtbl->Map(d3d11->context,
+               (D3D11Resource)d3d11->mesh_stream, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+   written = gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
+         (gfx_display_mesh_vertex_t*)mapped.pData);
+   d3d11->context->lpVtbl->Unmap(d3d11->context, (D3D11Resource)d3d11->mesh_stream, 0);
+   return written;
+}
+
 static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
@@ -2208,16 +2241,25 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    d3d11_video_t *d3d11     = (d3d11_video_t*)data;
    d3d11_texture_t *tex;
    D3D11DeviceContext ctx;
-   int slot;
+   int slot = -1;
+   D3D11Buffer vbo;
 
    (void)video_dims;
    if (     !d3d11 || !mesh || !d3d11->mesh_ubo
          || !d3d11->mesh_shader.vs || !d3d11->mesh_shader.ps)
       return false;
    tex = texture ? (d3d11_texture_t*)texture : &d3d11->sprites.white;
-   if ((slot = d3d11_mesh_slot(d3d11, mesh)) < 0)
-      return false;
-   d3d11->meshes[slot].last_draw = ++d3d11->mesh_draws;
+   if (!mesh->id)
+   {
+      if (!d3d11_mesh_stream_fill(d3d11, mesh)) return false;
+      vbo = d3d11->mesh_stream;
+   }
+   else
+   {
+      if ((slot = d3d11_mesh_slot(d3d11, mesh)) < 0) return false;
+      d3d11->meshes[slot].last_draw = ++d3d11->mesh_draws;
+      vbo = d3d11->meshes[slot].vbo;
+   }
    ctx = d3d11->context;
 
    /* Through the same MVP the quads go through, so the display's 0..1
@@ -2243,13 +2285,13 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
    ctx->lpVtbl->VSSetConstantBuffers(ctx, 0, 1, &d3d11->mesh_ubo);
    ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &tex->view);
    ctx->lpVtbl->PSSetSamplers(ctx, 0, 1, (D3D11SamplerState*)&tex->sampler);
-   ctx->lpVtbl->IASetVertexBuffers(ctx, 0, 1, &d3d11->meshes[slot].vbo,
+   ctx->lpVtbl->IASetVertexBuffers(ctx, 0, 1, &vbo,
          &stride, &offset);
    ctx->lpVtbl->IASetPrimitiveTopology(ctx,
          mesh->topology == GFX_MESH_TRIANGLE_STRIP
          ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP
          : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-   if (mesh->indices)
+   if (mesh->id && mesh->indices)
    {
       ctx->lpVtbl->IASetIndexBuffer(ctx, d3d11->meshes[slot].ibo,
             DXGI_FORMAT_R16_UINT, 0);
@@ -2279,7 +2321,7 @@ static bool gfx_display_d3d11_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   if (!mesh || !mesh->id) return false;
+   if (!mesh) return false;
    return gfx_display_d3d11_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
 }
 
@@ -4941,6 +4983,7 @@ static void d3d11_gfx_free(void* data)
    d3d11->effect_count = 0;
 
    d3d11_release_shader(&d3d11->mesh_shader);
+   Release(d3d11->mesh_stream);
    Release(d3d11->mesh_ubo);
    for (i = 0; i < (int)ARRAY_SIZE(d3d11->meshes); i++)
    {

@@ -1051,6 +1051,14 @@ typedef struct
    unsigned                        mesh_cb_next;
    struct
    {
+      D3D12Resource buffer;
+      gfx_display_mesh_vertex_t *mapped;
+      D3D12_VERTEX_BUFFER_VIEW view;
+      UINT64 fence;
+      unsigned capacity;
+   } mesh_stream[3];
+   struct
+   {
       D3D12Resource vbo;
       UINT64        fence;
    } meshes_retired[4];
@@ -3010,6 +3018,47 @@ static bool d3d12_mesh_cb_slot(d3d12_video_t *d3d12, unsigned *slot)
    return true;
 }
 
+/* Only completed upload stores may be rewritten or grown. Busy stores
+ * decline the lend; the ordinary display streamer remains the fallback. */
+static int d3d12_mesh_stream_fill(d3d12_video_t *d3d12,
+      const gfx_display_mesh_t *mesh)
+{
+   const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+   UINT64 done = d3d12->queue.fence->lpVtbl->GetCompletedValue(d3d12->queue.fence);
+   unsigned i, capacity = gfx_display_mesh_stream_capacity_for(mesh->vertex_count);
+   if (!capacity) return -1;
+   for (i = 0; i < ARRAY_SIZE(d3d12->mesh_stream); i++)
+   {
+      if (d3d12->mesh_stream[i].fence > done) continue;
+      if (d3d12->mesh_stream[i].capacity < mesh->vertex_count)
+      {
+         D3D12Resource buffer = NULL;
+         D3D12_RANGE read_range = { 0, 0 };
+         void *mapped = NULL;
+         D3D12_GPU_VIRTUAL_ADDRESS address = d3d12_create_buffer(d3d12->device,
+               d3d12->cpu_write_heap, (UINT64)capacity * sizeof(gfx_display_mesh_vertex_t), &buffer);
+         if (!buffer) return -1;
+         if (FAILED(D3D12Map(buffer, 0, &read_range, &mapped)) || !mapped)
+         {
+            Release(buffer);
+            return -1;
+         }
+         Release(d3d12->mesh_stream[i].buffer);
+         d3d12->mesh_stream[i].buffer = buffer;
+         d3d12->mesh_stream[i].mapped = (gfx_display_mesh_vertex_t*)mapped;
+         d3d12->mesh_stream[i].capacity = capacity;
+         d3d12->mesh_stream[i].view.BufferLocation = address;
+         d3d12->mesh_stream[i].view.StrideInBytes = sizeof(gfx_display_mesh_vertex_t);
+      }
+      if (!gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
+               d3d12->mesh_stream[i].mapped)) return -1;
+      d3d12->mesh_stream[i].view.SizeInBytes = mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t);
+      d3d12->mesh_stream[i].fence = d3d12->queue.fenceValue + 1;
+      return (int)i;
+   }
+   return -1;
+}
+
 static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
@@ -3026,6 +3075,7 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
    d3d12_texture_t *tex;
    unsigned cb;
    int slot;
+   D3D12_VERTEX_BUFFER_VIEW *view;
 
    (void)video_dims;
    if (!d3d12 || !mesh || !d3d12->mesh_pipe || !d3d12->mesh_cb_mapped)
@@ -3037,11 +3087,18 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
          || (d3d12->chain.current_rt_format == DXGI_FORMAT_R16G16B16A16_FLOAT))
       return false;
 #endif
-   if ((slot = d3d12_mesh_slot(d3d12, mesh)) < 0)
-      return false;
-   if (!d3d12_mesh_cb_slot(d3d12, &cb))
-      return false;
-   d3d12->meshes[slot].last_draw = ++d3d12->mesh_draws;
+   if (!d3d12_mesh_cb_slot(d3d12, &cb)) return false;
+   if (!mesh->id)
+   {
+      if ((slot = d3d12_mesh_stream_fill(d3d12, mesh)) < 0) return false;
+      view = &d3d12->mesh_stream[slot].view;
+   }
+   else
+   {
+      if ((slot = d3d12_mesh_slot(d3d12, mesh)) < 0) return false;
+      d3d12->meshes[slot].last_draw = ++d3d12->mesh_draws;
+      view = &d3d12->meshes[slot].view;
+   }
    cmd = d3d12->queue.cmd;
 
    /* Through the same MVP the quads go through, so the display's 0..1
@@ -3066,8 +3123,8 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
          mesh->topology == GFX_MESH_TRIANGLE_STRIP
          ? D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP
          : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-   cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->meshes[slot].view);
-   if (mesh->indices)
+   cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, view);
+   if (mesh->id && mesh->indices)
    {
       cmd->lpVtbl->IASetIndexBuffer(cmd, &d3d12->meshes[slot].ibo_view);
       cmd->lpVtbl->DrawIndexedInstanced(cmd, mesh->index_count, 1, 0, 0, 0);
@@ -3087,7 +3144,7 @@ static bool gfx_display_d3d12_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   if (!mesh || !mesh->id) return false;
+   if (!mesh) return false;
    return gfx_display_d3d12_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
 }
 
@@ -6307,6 +6364,11 @@ static void d3d12_gfx_free(void* data)
    Release(d3d12->sprites.vbo);
    Release(d3d12->mesh_pipe);
    Release(d3d12->mesh_cb);
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(d3d12->mesh_stream); i++)
+         Release(d3d12->mesh_stream[i].buffer);
+   }
    d3d12->mesh_cb_mapped = NULL;
    {
       unsigned m;

@@ -443,7 +443,7 @@ static bool mesh_stream_native(void *data, unsigned dims, const gfx_display_mesh
          "native stream has a distinct synchronous descriptor");
    if (mesh_stream_decline) return false;
    mesh_stream_lends++;
-   CHECK(stream->write(stream->user, lent) == 3 && lent[1].x == 1.0f,
+   CHECK(gfx_display_mesh_stream_fill(stream, mesh->vertex_count, lent) && lent[1].x == 1.0f,
          "producer writes into the native lend");
    return true;
 }
@@ -470,6 +470,29 @@ static void mesh_streams(gfx_display_t *display)
    stream.vertex_count = 2;
    gfx_display_mesh_stream_draw(display, NULL, VIDEO_SCALE_PACK(640, 480), &stream, &draw);
    CHECK(mesh_stream_writes == 2 && rec_draws == old + 1, "invalid stream sizes are refused");
+   {
+      gfx_display_mesh_vertex_t lent[3];
+      unsigned writes = mesh_stream_writes;
+      stream.vertex_count = 3;
+      CHECK(!gfx_display_mesh_stream_fill(NULL, 3, lent)
+            && !gfx_display_mesh_stream_fill(&stream, 3, NULL)
+            && !gfx_display_mesh_stream_fill(&stream, 0, lent)
+            && !gfx_display_mesh_stream_fill(&stream, 2, lent)
+            && !gfx_display_mesh_stream_fill(&stream, 6, lent),
+            "invalid native lends never invoke the producer");
+      CHECK(mesh_stream_writes == writes, "refused lends leave producer state alone");
+      CHECK(gfx_display_mesh_stream_capacity_for(1) == 4096
+            && gfx_display_mesh_stream_capacity_for(4096) == 4096
+            && gfx_display_mesh_stream_capacity_for(4097) == 8192
+            && gfx_display_mesh_stream_capacity_for(GFX_DISPLAY_MESH_STREAM_MAX_VERTICES)
+               == GFX_DISPLAY_MESH_STREAM_MAX_VERTICES
+            && !gfx_display_mesh_stream_capacity_for(0)
+            && !gfx_display_mesh_stream_capacity_for(GFX_DISPLAY_MESH_STREAM_MAX_VERTICES + 1),
+            "native upload growth is bounded and does not chase each changing triangle");
+      stream.write = mesh_stream_many;
+      CHECK(!gfx_display_mesh_stream_fill(&stream, 3, NULL),
+            "missing destination declines before a large writer is invoked");
+   }
    rec_ctx.mesh_draw = NULL;
    stream.vertex_count = 9600;
    stream.write = mesh_stream_many;
