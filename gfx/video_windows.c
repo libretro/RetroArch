@@ -135,13 +135,14 @@ static unsigned video_windows_named(const video_window_display_t *displays,
    return 0;
 }
 
+/* Android's default display never takes a Presentation */
 static bool video_windows_refused(const video_window_display_t *displays,
       unsigned count, unsigned ordinal)
 {
    unsigned i;
    for (i = 0; i < count; i++)
       if (displays[i].ordinal == ordinal)
-         return displays[i].refused;
+         return displays[i].refused || displays[i].is_default;
    return false;
 }
 
@@ -627,7 +628,7 @@ static unsigned video_windows_refusals(const video_windows_place_in_t *in)
    unsigned i;
    unsigned bits = 0;
    for (i = 0; i < in->count; i++)
-      if (in->displays[i].refused)
+      if (in->displays[i].refused || in->displays[i].is_default)
          bits |= VIDEO_WINDOWS_ORDINAL_BIT(in->displays[i].ordinal);
    return bits;
 }
