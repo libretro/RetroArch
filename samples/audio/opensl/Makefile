@@ -18,9 +18,9 @@ SOURCES_C := \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
 	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c
 
-# Shorter stall bounds than the driver ships: the mock's blocks are at
-# most 24 ms, and the frozen-device cases wait them out.
-CFLAGS  += -std=gnu99 -Wall $(INCDIRS) -DOPENSL_STALL_TIMEOUT_US=60000 -DOPENSL_LOST_STALLS=2 -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_OPENSL -DANDROID -D__ANDROID_API__=21 -DHAVE_CONFIGFILE -DHAVE_MENU -D_GNU_SOURCE
+# A shorter watchdog than the driver ships: the mock's blocks are at
+# most 24 ms, and the frozen-device cases wait it out.
+CFLAGS  += -std=gnu99 -Wall $(INCDIRS) -DOPENSL_STALL_TIMEOUT_US=60000 -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_OPENSL -DANDROID -D__ANDROID_API__=21 -DHAVE_CONFIGFILE -DHAVE_MENU -D_GNU_SOURCE
 LDFLAGS += -lm -lpthread
 
 ifneq ($(SANITIZER),)
