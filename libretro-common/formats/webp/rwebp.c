@@ -2189,6 +2189,11 @@ afail:
 #define RWEBP_PHASE_UPSAMPLE   3
 #define RWEBP_PHASE_L_PIXELS   4
 #define RWEBP_PHASE_L_XFORM    5
+#define RWEBP_PHASE_FUSED      6   /* rwebp_set_rows: rvp8_rows_fused */
+
+/* The MB rows a still's planes hold under rwebp_set_rows: four are live
+ * at most, the rest let the window move up several rows at a time */
+#define RWEBP_WINDOW_MB_ROWS   8
 
 /* MB rows decoded per call (~0.5-3 ms depending on content and host),
  * loop-filter MB rows per call, upsampled luma rows per call, VP8L
@@ -2278,16 +2283,24 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                && !(c.vp8l && c.vp8ls > 0)
                && !(c.alph && c.alphs > 0))
          {
-            /* Sliced lossy path */
-            if (rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d) != 0)
+            /* Sliced lossy path.  rwebp_set_rows: rows instead of the
+             * image, decoded, filtered and converted together in planes a
+             * few MB rows tall - unless the size is declined, when the
+             * decode begins again over the whole frame's planes */
+            if ((rwebp->rows
+                     ? rvp8_begin_window(c.vp8, c.vp8s, &rwebp->u.d,
+                        RWEBP_WINDOW_MB_ROWS)
+                     : rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d)) != 0)
                return IMAGE_PROCESS_ERROR;
-            /* rwebp_set_rows: rows instead of the image, unless the
-             * size is declined */
             if (     rwebp->rows
                   && rwebp->rows->size
                   && !rwebp->rows->size(rwebp->rows->user,
                      (unsigned)rwebp->u.d.w, (unsigned)rwebp->u.d.h))
+            {
                rwebp->rows = NULL;
+               if (rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d) != 0)
+                  return IMAGE_PROCESS_ERROR;
+            }
             if (     rwebp->rows
                   && rwebp->rows_buf_w < (size_t)rwebp->u.d.w)
             {
@@ -2308,7 +2321,8 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                rvp8_abort(&rwebp->u.d);
                return IMAGE_PROCESS_ERROR;
             }
-            rwebp->phase   = RWEBP_PHASE_ROWS;
+            rwebp->phase   = rwebp->rows ? RWEBP_PHASE_FUSED
+                                         : RWEBP_PHASE_ROWS;
             rwebp->cursor  = 0;
             /* Channel order is selected at the YUV->RGB store inside
              * rvp8_upsample_rows. */
@@ -2420,23 +2434,36 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          *height = (unsigned)rwebp->u.d.h;
          return IMAGE_PROCESS_NEXT;
 
+      case RWEBP_PHASE_FUSED:
+      {
+         int rc = rvp8_rows_fused(&rwebp->u.d, rwebp->rows_buf,
+               RWEBP_ROWS_PER_CALL, rwebp_row_out, rwebp);
+         *width  = (unsigned)rwebp->u.d.w;
+         *height = (unsigned)rwebp->u.d.h;
+         if (rc < 0)
+         {
+            rwebp->rows = NULL;
+            rwebp_proc_reset(rwebp);
+            return IMAGE_PROCESS_ERROR;
+         }
+         if (rc > 0)
+            return IMAGE_PROCESS_NEXT;
+         *buf_data   = NULL;    /* the rows went to rwebp_set_rows's caller */
+         rwebp->rows = NULL;
+         rwebp_proc_reset(rwebp);
+         return IMAGE_PROCESS_END;
+      }
+
       case RWEBP_PHASE_UPSAMPLE:
-         if (rwebp->rows)
-            rwebp->cursor = rvp8_upsample_rows_cb(&rwebp->u.d,
-                  rwebp->rows_buf, rwebp->cursor,
-                  RWEBP_UPS_ROWS_PER_CALL, rwebp_row_out, rwebp);
-         else
-            rwebp->cursor = rvp8_upsample_rows(&rwebp->u.d,
-                  rwebp->output_image, rwebp->cursor,
-                  RWEBP_UPS_ROWS_PER_CALL);
+         rwebp->cursor = rvp8_upsample_rows(&rwebp->u.d,
+               rwebp->output_image, rwebp->cursor,
+               RWEBP_UPS_ROWS_PER_CALL);
          *width  = (unsigned)rwebp->u.d.w;
          *height = (unsigned)rwebp->u.d.h;
          if (rwebp->cursor >= rwebp->u.d.h)
          {
-            /* NULL when rwebp_set_rows took the rows */
             *buf_data = rwebp->output_image;
             rwebp->output_image = NULL; /* ownership -> caller */
-            rwebp->rows         = NULL;
             rwebp_proc_reset(rwebp);
             return IMAGE_PROCESS_END;
          }

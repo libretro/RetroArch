@@ -66,6 +66,11 @@ typedef struct rvp8_dec
    int       ref_lf_delta[4], mode_lf_delta[4];
    int       seg_enabled, seg_abs, seg_qp[4], seg_lf[4], seg_prob[3];
    int       my;                     /* next MB row to decode               */
+   /* rvp8_begin_window: the planes hold win_rows MB rows, the first of
+    * them MB row win_my (0 and 0: the whole frame); rvp8_rows_fused's
+    * MB rows filtered, upsample cursor, and whether row 0 is out */
+   int       win_rows, win_my;
+   int       fmy, uj, u0;
    /* Inter-frame state (0/unused for key frames). */
    int       is_inter;               /* this frame is an inter frame        */
    int       use_bilinear;           /* version 1-3: 2-tap MC filter        */
@@ -121,6 +126,19 @@ int       rvp8_upsample_rows_cb(rvp8_dec *s, uint32_t *rows2, int j0,
       int max_rows, void (*done)(void *user, unsigned y, uint32_t *row),
       void *user);
 void      rvp8_abort(rvp8_dec *s);
+
+/* A key frame decoded, filtered and converted together, a row at a
+ * time, in planes only @win_rows MB rows tall (5 is the least; more
+ * moves the rows up less often): what
+ * rvp8_begin, rvp8_rows, rvp8_filter_rows and rvp8_upsample_rows_cb
+ * make, the same pixels, never the whole frame's planes.  Begin with
+ * rvp8_begin_window, then call rvp8_rows_fused until it returns 0 (every
+ * row out) or -1 (the frame is broken, or not one the window takes).
+ * Each call works through at most @nrows MB rows. */
+int       rvp8_begin_window(const uint8_t *data, size_t len, rvp8_dec *s,
+      int win_rows);
+int       rvp8_rows_fused(rvp8_dec *s, uint32_t *rows2, int nrows,
+      void (*done)(void *user, unsigned y, uint32_t *row), void *user);
 
 /* Persistent VP8 video decoder: decodes a sequence of frames (key and
  * inter), maintaining the last/golden/altref reference frames and the
