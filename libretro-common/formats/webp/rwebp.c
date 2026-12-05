@@ -669,6 +669,11 @@ static int vlds_begin(vlds *s, vbr *br, int w, int h, int allow_meta,
 
    if (bytes8 && !cc)
    {
+      if (ring && bytes8 > ((size_t)1 << VL_RING_BITS))
+      {
+         bytes8       = (size_t)1 << VL_RING_BITS;
+         s->ring_mask = ((uint32_t)1 << VL_RING_BITS) - 1;
+      }
       if (!(s->pix8 = (uint8_t*)malloc(bytes8)))
          goto bfail;
    }
@@ -849,6 +854,7 @@ static int vlds_pixels8(vlds *s, int npix)
 {
    vbr *br = s->br;
    uint8_t *pix = s->pix8;
+   const uint32_t m = s->ring_mask ? s->ring_mask : 0xFFFFFFFFu;
    uint32_t *huff_img = s->huff_img;
    const int hbits = s->hbits, hxs = s->hxs;
    const int num_groups = s->num_groups;
@@ -876,7 +882,7 @@ static int vlds_pixels8(vlds *s, int npix)
          vh_read(&g->t[1], br);
          vh_read(&g->t[2], br);
          vh_read(&g->t[3], br);
-         pix[pi++] = (uint8_t)sym;
+         pix[pi++ & m] = (uint8_t)sym;
       }
       else if (sym < 256 + 24)
       {
@@ -885,10 +891,10 @@ static int vlds_pixels8(vlds *s, int npix)
          int dist   = vl_plane_to_dist(w, vl_prefix(dc, br));
          int k;
          for (k = 0; k < length && pi < n; k++, pi++)
-            pix[pi] = (pi - dist >= 0) ? pix[pi - dist] : 0;
+            pix[pi & m] = (pi - dist >= 0) ? pix[(pi - dist) & m] : 0;
       }
       else
-         pix[pi++] = 0;   /* a cache symbol with no cache: opaque black */
+         pix[pi++ & m] = 0;   /* a cache symbol with no cache: opaque black */
    }
    s->pi = pi;
    return (pi < n) ? 1 : 0;
@@ -984,8 +990,8 @@ static void vlbd_abort(vlbd *s)
  * the caller wants green alone (ALPH alpha); when no transform but the
  * colour-indexing and subtract-green ones is used - neither of which
  * lets red, blue or alpha reach green - the pixels go to st.pix8 as a
- * byte each, in a buffer of width*height bytes, room for the indices
- * to be expanded into in place (vlbd_green8). */
+ * byte each.  ring: the caller takes rows as they complete (a ring past
+ * 2^20 pixels, vlds_begin). */
 static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
       int green8, int ring)
 {
@@ -1060,7 +1066,7 @@ static int vlbd_begin(vlbd *s, vbr *br2, uint32_t width, uint32_t height,
                break;
          }
          if (i == nxf && ncidx <= 1)
-            bytes8 = (size_t)width * height;
+            bytes8 = (size_t)cw * ch;
       }
       if (vlds_begin(&s->st, br2, cw, ch, 1, bytes8, ring) != 0)
          goto xfail;
@@ -1463,57 +1469,6 @@ static uint32_t *vlbd_stream_row(vlbd *s, int y)
    return row;
 }
 
-/* A pix8 stream's green as the image's: palette indices (packed
- * 1, 2 or 4 bits to a byte when the palette is small) become their
- * colour's green.  Expanded in place from the last pixel back: pixel p
- * reads its byte at q <= p, and the only write over a byte still to be
- * read is pixel 0's own, made after the pixels that share its byte.
- * Returns the width*height plane, detached; NULL if not a pix8 one. */
-static uint8_t *vlbd_green8(vlbd *s)
-{
-   uint8_t *g = s->st.pix8;
-   int i;
-   if (!g)
-      return NULL;
-   for (i = 0; i < s->nxf; i++)
-   {
-      const xf_t *x = &s->xf[i];
-      uint8_t lut[256];
-      int     nc, bits, k;
-      size_t  p;
-      if (x->type != XF_CIDX)
-         continue;
-      nc   = x->dw;
-      bits = x->bits;
-      for (k = 0; k < 256; k++)
-         lut[k] = (uint8_t)((x->data[k < nc ? k : 0] >> 8) & 0xFF);
-      if (!bits)
-      {
-         for (p = (size_t)s->width * s->height; p-- > 0; )
-            g[p] = lut[g[p]];
-      }
-      else
-      {
-         const int      per  = 8 >> bits;   /* bits an index takes */
-         const unsigned mask = (1u << per) - 1;
-         const int      cw   = s->cw;
-         uint32_t x0, y0;
-         for (y0 = s->height; y0-- > 0; )
-         {
-            const uint8_t *in  = g + (size_t)y0 * cw;
-            uint8_t       *out = g + (size_t)y0 * s->width;
-            for (x0 = s->width; x0-- > 0; )
-            {
-               unsigned b = in[x0 >> bits];
-               out[x0] = lut[(b >> ((x0 & ((1u << bits) - 1)) * per)) & mask];
-            }
-         }
-      }
-   }
-   s->st.pix8 = NULL;
-   return g;
-}
-
 static uint32_t *vl_decode_body(vbr *brp, uint32_t width, uint32_t height,
       int swap_rb)
 {
@@ -1605,40 +1560,52 @@ static void alph_unfilter_row(int filter, const uint8_t *prev,
 
 /* An ALPH chunk's plane, handed out a row at a time in order, so the
  * lossy frame can take its alpha as each of its rows is made - by the
- * sliced decode, the rpng-style row sink, or the one-shot path alike -
- * and no frame-sized ARGB buffer has to exist just to carry it.
+ * sliced decode, the row sink, or the one-shot path alike - and no
+ * frame-sized buffer has to exist just to carry it.
  *
- * Raw alpha (method 0) is the chunk's own bytes, borrowed: each row is
- * unfiltered in a two-row buffer (the row, and the one above that the
- * vertical and gradient filters predict from).  VP8L alpha (method 1)
- * decodes to ARGB words with the value in green; the words are packed
- * down to a byte each in place, where every row is then unfiltered in
- * place against the already-unfiltered row above it - a byte a pixel
- * held instead of four, and no row buffers. */
+ * Raw alpha (method 0) is the chunk's own bytes, borrowed.  VP8L alpha
+ * (method 1) decodes as the rows are asked for, no further: a byte a
+ * pixel when only green can reach the alpha (a palette and subtract-
+ * green at most, no colour cache - what encoders make of alpha), with
+ * palette indices expanded a row at a time; otherwise the words, every
+ * transform run a row at a time (vlbd_stream_row).  Either way the
+ * stream is held as far back as an LZ77 copy reaches (2^20 pixels) at
+ * most, not as a frame.  Each row is unfiltered against the one above
+ * it, in a row of its own. */
 typedef struct
 {
    const uint8_t *raw;     /* method 0: the chunk's rows, borrowed     */
-   uint8_t       *plane;   /* method 1: one byte a pixel, owned        */
-   uint8_t       *lines;   /* method 0: the row and the one above      */
+   vlbd          *lb;      /* method 1: the VP8L stream                */
+   vbr            br;      /* its bit reader (lb points at it)         */
+   uint8_t       *lines;   /* the row, the one above, a packed row     */
+   uint8_t       *plane;   /* alph_materialize: every row, final       */
    unsigned       w;       /* 0: no alpha (none, or it failed: opaque) */
    unsigned       h;
    unsigned       next;    /* the row the next alph_row must be        */
    int            filter;
+   int            bits;    /* palette indices packed 2^bits to a byte  */
+   uint8_t        lut[256];/* palette index (or green) -> alpha        */
 } alph_st;
 
 static void alph_end(alph_st *a)
 {
-   free(a->plane);
+   if (a->lb)
+   {
+      vlbd_abort(a->lb);
+      free(a->lb);
+   }
    free(a->lines);
+   free(a->plane);
    memset(a, 0, sizeof(*a));
 }
 
-/* Returns 0, leaving no alpha (opaque kept), on any failure: every
- * check that can fail is made here, before the first row */
+/* Returns 0, leaving no alpha (opaque kept), on any failure the header
+ * can show: anything past it fails as the stream's own decode does.
+ * a must not move once begun (the stream points at a->br). */
 static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
       unsigned w, unsigned h)
 {
-   int method, rsrv;
+   int method, rsrv, k;
 
    memset(a, 0, sizeof(*a));
    if (len < 1 || w == 0 || h == 0)
@@ -1648,52 +1615,98 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
    rsrv      = (data[0] >> 6) & 3;
    if (method > 1 || rsrv != 0)
       return 0;
+   if (method == 0 && len - 1 < (size_t)w * h)
+      return 0;
+   if (!(a->lines = (uint8_t*)malloc((size_t)w * 3)))
+      return 0;
+   for (k = 0; k < 256; k++)
+      a->lut[k] = (uint8_t)k;
    if (method == 0)
-   {
-      if (len - 1 < (size_t)w * h)
-         return 0;
-      if (!(a->lines = (uint8_t*)malloc((size_t)w * 2)))
-         return 0;
       a->raw = data + 1;
-   }
    else
    {
-      vbr       br;
-      vlbd      lb;
-      uint32_t *src32;
-      uint8_t  *b, *shrunk;
-      size_t    i, n = (size_t)w * h;
-      vbr_init(&br, data + 1, len - 1);
-      if (vlbd_begin(&lb, &br, w, h, 1, 0) != 0)
-         return 0;
-      /* Paletted or plain green with no colour cache - what encoders
-       * make of alpha - decodes a byte a pixel from the start */
-      if (lb.st.pix8)
+      vlbd *lb = (vlbd*)malloc(sizeof(*lb));
+      int   i;
+      vbr_init(&a->br, data + 1, len - 1);
+      if (!lb || vlbd_begin(lb, &a->br, w, h, 1, 1) != 0)
       {
-         while (vlds_pixels8(&lb.st, (int)n) > 0)
-            ;
-         a->plane = vlbd_green8(&lb);
-         vlbd_abort(&lb);
-         a->w = w;
-         a->h = h;
-         return 1;
-      }
-      while (vlds_pixels(&lb.st, lb.cw * lb.ch) > 0)
-         ;
-      while (vlbd_xform_rows(&lb, 64) > 0)
-         ;
-      if (!(src32 = vlbd_finish(&lb)))
+         free(lb);
+         free(a->lines);
+         a->lines = NULL;
          return 0;
-      /* Byte i lands at or below word i's first byte: in place is safe */
-      b = (uint8_t*)src32;
-      for (i = 0; i < n; i++)
-         b[i] = (uint8_t)((src32[i] >> 8) & 0xFF);   /* green */
-      shrunk   = (uint8_t*)realloc(b, n);
-      a->plane = shrunk ? shrunk : b;
+      }
+      a->lb = lb;
+      if (!lb->st.pix8 && vlbd_stream_begin(lb) != 0)
+      {
+         alph_end(a);
+         return 0;
+      }
+      for (i = 0; lb->st.pix8 && i < lb->nxf; i++)
+         if (lb->xf[i].type == XF_CIDX)
+         {
+            const uint32_t *pal = lb->xf[i].data;
+            int nc = lb->xf[i].dw;
+            a->bits = lb->xf[i].bits;
+            for (k = 0; k < 256; k++)
+               a->lut[k] = (uint8_t)((pal[k < nc ? k : 0] >> 8) & 0xFF);
+         }
    }
    a->w = w;
    a->h = h;
    return 1;
+}
+
+/* Row y of a method-1 stream's green, into row: the stream decoded
+ * through that row and no further */
+static void alph_stream_row(alph_st *a, unsigned y, uint8_t *row)
+{
+   vlbd    *lb   = a->lb;
+   const int cw  = lb->cw;
+   size_t   need = (size_t)(y + 1) * cw;
+   unsigned x;
+   while ((size_t)lb->st.pi < need)
+   {
+      int more = lb->st.pix8   ? vlds_pixels8(&lb->st, 65536)
+         : lb->st.ring_mask    ? vlds_pixels_ring(&lb->st, 65536)
+         :                       vlds_pixels(&lb->st, 65536);
+      if (!more)
+         break;
+   }
+   if (lb->st.pix8)
+   {
+      /* the packed (or plain) row out of the ring, then through the
+       * palette - which, packed, reads it from the spare row */
+      const uint8_t *pix = lb->st.pix8;
+      uint8_t *in  = a->bits ? a->lines + (size_t)2 * a->w : row;
+      size_t   at  = (size_t)y * cw;
+      if (lb->st.ring_mask)
+      {
+         size_t ring = (size_t)lb->st.ring_mask + 1;
+         size_t o    = at & lb->st.ring_mask;
+         size_t n1   = ring - o < (size_t)cw ? ring - o : (size_t)cw;
+         memcpy(in, pix + o, n1);
+         memcpy(in + n1, pix, (size_t)cw - n1);
+      }
+      else
+         memcpy(in, pix + at, (size_t)cw);
+      if (!a->bits)
+         for (x = 0; x < a->w; x++)
+            row[x] = a->lut[row[x]];
+      else
+      {
+         const int      per  = 8 >> a->bits;
+         const unsigned mask = (1u << per) - 1;
+         for (x = 0; x < a->w; x++)
+            row[x] = a->lut[(in[x >> a->bits]
+                  >> ((x & ((1u << a->bits) - 1)) * per)) & mask];
+      }
+   }
+   else
+   {
+      const uint32_t *argb = vlbd_stream_row(lb, (int)y);
+      for (x = 0; x < a->w; x++)
+         row[x] = (uint8_t)((argb[x] >> 8) & 0xFF);   /* green */
+   }
 }
 
 /* Row y's alpha into the top byte of each word of out (either channel
@@ -1701,28 +1714,55 @@ static int alph_begin(alph_st *a, const uint8_t *data, size_t len,
  * no alpha at all, leaves the row opaque. */
 static void alph_row(alph_st *a, unsigned y, uint32_t *out)
 {
-   const uint8_t *r;
-   unsigned       x;
+   uint8_t *row, *prev;
+   unsigned x;
 
    if (!a->w || y != a->next || y >= a->h)
       return;
    if (a->plane)
    {
-      uint8_t *row = a->plane + (size_t)y * a->w;
-      alph_unfilter_row(a->filter, y ? row - a->w : NULL, row, (int)a->w);
-      r = row;
+      const uint8_t *r = a->plane + (size_t)y * a->w;
+      for (x = 0; x < a->w; x++)
+         out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)r[x] << 24);
+      a->next = y + 1;
+      return;
    }
+   row  = a->lines + (size_t)(y & 1) * a->w;
+   prev = a->lines + (size_t)((y & 1) ^ 1) * a->w;
+   if (a->lb)
+      alph_stream_row(a, y, row);
    else
-   {
-      uint8_t *row  = a->lines + (size_t)(y & 1) * a->w;
-      uint8_t *prev = a->lines + (size_t)((y & 1) ^ 1) * a->w;
       memcpy(row, a->raw + (size_t)y * a->w, a->w);
-      alph_unfilter_row(a->filter, y ? prev : NULL, row, (int)a->w);
-      r = row;
-   }
+   alph_unfilter_row(a->filter, y ? prev : NULL, row, (int)a->w);
    for (x = 0; x < a->w; x++)
-      out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)r[x] << 24);
+      out[x] = (out[x] & 0x00FFFFFFu) | ((uint32_t)row[x] << 24);
    a->next = y + 1;
+}
+
+/* A words-path VP8L stream's rows (a predictor or colour cache), all
+ * now, unfiltered into a byte plane, and the stream freed: for a frame
+ * made whole, where the plane costs less than the stream held to the
+ * end.  Raw and byte-path alpha stay as they are - they hold less. */
+static void alph_materialize(alph_st *a)
+{
+   uint8_t *plane;
+   unsigned y;
+   if (!a->w || !a->lb || a->lb->st.pix8 || a->next)
+      return;
+   if (!(plane = (uint8_t*)malloc((size_t)a->w * a->h)))
+      return;   /* streamed as it is, then */
+   for (y = 0; y < a->h; y++)
+   {
+      uint8_t *row = plane + (size_t)y * a->w;
+      alph_stream_row(a, y, row);
+      alph_unfilter_row(a->filter, y ? row - a->w : NULL, row, (int)a->w);
+   }
+   vlbd_abort(a->lb);
+   free(a->lb);
+   a->lb = NULL;
+   free(a->lines);
+   a->lines = NULL;
+   a->plane = plane;
 }
 
 /* A whole w*h frame's alpha at once (the one-shot and animation paths) */
@@ -2767,37 +2807,44 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                && c.vp8 && c.vp8s > 0
                && !(c.vp8l && c.vp8ls > 0))
          {
-            /* The alpha plane first: VP8L alpha decodes through a
-             * frame of ARGB words before it packs to a byte a pixel, and
-             * that peak is better spent before the colour planes and any
-             * output exist than on top of them.  Its size is the key
-             * frame's (bytes 6-9 of the VP8 chunk, which rvp8_begin reads
-             * too); one that turns out not to match is dropped below.
-             * A failed ALPH leaves the image opaque, as the one-shot path
+            /* The key frame's size (bytes 6-9 of the VP8 chunk, which
+             * rvp8_begin reads too; a chunk too short for them fails
+             * there) */
+            unsigned fw = c.vp8s >= 10
+               ? (unsigned)((c.vp8[6] | (c.vp8[7] << 8)) & 0x3FFF) : 0;
+            unsigned fh = c.vp8s >= 10
+               ? (unsigned)((c.vp8[8] | (c.vp8[9] << 8)) & 0x3FFF) : 0;
+            /* rwebp_set_rows: asked first, so the alpha and the colour
+             * planes are set up the one way that is taken */
+            if (     rwebp->rows
+                  && rwebp->rows->size
+                  && !rwebp->rows->size(rwebp->rows->user, fw, fh))
+               rwebp->rows = NULL;
+            /* The alpha stream, which then decodes a row at a time as
+             * the colour rows ask for it - streamed, the frame is never
+             * held.  Made whole instead, words-path VP8L alpha (a
+             * predictor or a colour cache) is unpacked to a byte plane
+             * now, while its stream is the only thing held: kept to the
+             * end, the stream and its row buffers would outweigh the
+             * plane on top of the colour planes and the image.  One
+             * whose size turns out not to match is dropped below.  A
+             * failed ALPH leaves the image opaque, as the one-shot path
              * always has. */
             alph_end(&rwebp->alph);   /* one a failed step left */
-            if (c.alph && c.alphs > 0 && c.vp8s >= 10)
-               alph_begin(&rwebp->alph, c.alph, c.alphs,
-                     (unsigned)((c.vp8[6] | (c.vp8[7] << 8)) & 0x3FFF),
-                     (unsigned)((c.vp8[8] | (c.vp8[9] << 8)) & 0x3FFF));
+            if (c.alph && c.alphs > 0 && fw && fh)
+            {
+               alph_begin(&rwebp->alph, c.alph, c.alphs, fw, fh);
+               if (!rwebp->rows)
+                  alph_materialize(&rwebp->alph);
+            }
             /* Sliced lossy path.  rwebp_set_rows: rows instead of the
              * image, decoded, filtered and converted together in planes a
-             * few MB rows tall - unless the size is declined, when the
-             * decode begins again over the whole frame's planes */
+             * few MB rows tall */
             if ((rwebp->rows
                      ? rvp8_begin_window(c.vp8, c.vp8s, &rwebp->u.d,
                         RWEBP_WINDOW_MB_ROWS)
                      : rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d)) != 0)
                return IMAGE_PROCESS_ERROR;
-            if (     rwebp->rows
-                  && rwebp->rows->size
-                  && !rwebp->rows->size(rwebp->rows->user,
-                     (unsigned)rwebp->u.d.w, (unsigned)rwebp->u.d.h))
-            {
-               rwebp->rows = NULL;
-               if (rvp8_begin(c.vp8, c.vp8s, &rwebp->u.d) != 0)
-                  return IMAGE_PROCESS_ERROR;
-            }
             if (     rwebp->rows
                   && rwebp->rows_buf_w < (size_t)rwebp->u.d.w)
             {
