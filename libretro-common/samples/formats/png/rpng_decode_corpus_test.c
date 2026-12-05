@@ -872,6 +872,24 @@ int main(void)
       printf("%u interlaced combinations checked\n", n);
    }
 
+   /* Adam7 streams past a slice beyond their largest pass: the decode
+    * then holds one pass at a time, sliding what the inflate made past
+    * each one down before the next.  Every pass's data has to come out
+    * right after the slides, the last pass's partly slid-in start
+    * included. */
+   {
+      static const unsigned big_fmts[] = { 5, 13 }; /* rgb8, rgba8 */
+      unsigned i, n = 0;
+      for (i = 0; i < 2; i++)
+         for (ft = 0; ft < 5; ft++)
+         {
+            check_image_mode(&formats[big_fmts[i]], 1024, 257, ft, 1);
+            check_image_mode(&formats[big_fmts[i]],  701, 300, ft, 1);
+            n += 2;
+         }
+      printf("%u large interlaced images checked\n", n);
+   }
+
    /* tRNS colour keys on grey and RGB images, plain and interlaced */
    {
       static const unsigned kw[] = { 1, 3, 7, 16, 17, 33 };

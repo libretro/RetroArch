@@ -300,6 +300,7 @@ struct rpng_process
    size_t span_idx;          /* current IDAT span being fed             */
    uint32_t span_pos;        /* bytes of it already consumed            */
    size_t inflated_total;    /* monotone bytes produced by the stream   */
+   size_t adam7_slid;        /* of those, the consumed passes slid off  */
    size_t total_out;
    size_t pass_size;
    struct png_ihdr ihdr; /* uint32_t alignment */
@@ -2359,7 +2360,8 @@ static void rpng_pass_geom(const struct png_ihdr *ihdr,
  * round their 2-to-8 pixel scanlines up to one byte apiece.  The
  * undersized buffer failed the decode outright, so 1- and 2-bit
  * interlaced images at a range of sizes did not load at all. */
-static size_t rpng_adam7_buf_size(const struct png_ihdr *ihdr)
+static size_t rpng_adam7_buf_size(const struct png_ihdr *ihdr,
+      size_t *largest)
 {
    size_t total = 0;
    unsigned i;
@@ -2377,6 +2379,8 @@ static size_t rpng_adam7_buf_size(const struct png_ihdr *ihdr)
             + rpng_passes[i].stride_y - 1) / rpng_passes[i].stride_y;
       rpng_pass_geom(&sub, sub.width, sub.height, NULL, NULL, &pass_size);
       total += pass_size;
+      if (largest && pass_size > *largest)
+         *largest = pass_size;
    }
    return total;
 }
@@ -3161,6 +3165,20 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
 
    pngp->total_out              -= pngp->pass_size;
 
+   /* The pass is done with: what the inflate made past it (a slice at
+    * most, the next pass's start) slides down to the base, so the
+    * next pass lies where this one did and the buffer never holds
+    * more than one */
+   if (pngp->ring_size < pngp->inflate_buf_size)
+   {
+      size_t used = (size_t)(pngp->inflate_buf - pngp->inflate_base);
+      if (pngp->total_out)
+         memmove(pngp->inflate_base, pngp->inflate_buf, pngp->total_out);
+      pngp->adam7_slid             += used;
+      pngp->inflate_buf             = pngp->inflate_base;
+      pngp->adam7_restore_buf_size  = 0;
+   }
+
    if (pngp->data && pngp->half)
    {
       /* Every pass but 7 starts on an even row and steps by an even
@@ -3293,7 +3311,10 @@ static int rpng_load_image_argb_process_inflate_init(
    }
 
    {
-      size_t wpos    = process->inflated_total % process->ring_size;
+      /* Adam7: written after what is there, its slid-off passes gone */
+      size_t wpos    = rpng->ihdr.interlace == 1
+         ? process->inflated_total - process->adam7_slid
+         : process->inflated_total % process->ring_size;
       size_t contig  = process->ring_size - wpos;
       /* Free ring space: what has been produced but not yet consumed
        * by the filters stays untouchable.  restore_buf_size counts
@@ -3301,7 +3322,8 @@ static int rpng_load_image_argb_process_inflate_init(
        * path the ring equals the full buffer, where this bound is
        * provably never the minimum, whatever the pass-local counter
        * holds. */
-      size_t free_sp = process->ring_size
+      size_t free_sp = rpng->ihdr.interlace == 1 ? contig
+         : process->ring_size
             - (process->inflated_total - process->restore_buf_size);
       size_t bound   = process->avail_out;
       if (bound > RPNG_INFLATE_SLICE)
@@ -3620,6 +3642,7 @@ static void rpng_process_give_back(struct rpng_process *p)
 static struct rpng_process *rpng_process_init(rpng_t *rpng)
 {
    uint8_t *inflate_buf            = NULL;
+   size_t   largest_pass           = 0;
    /* calloc zeroes all fields (pointers, integers, flags) in one call */
    struct rpng_process *process    = (struct rpng_process*)calloc(1, sizeof(*process));
 
@@ -3646,7 +3669,8 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
    }
 
    if (rpng->ihdr.interlace == 1)
-      process->inflate_buf_size = rpng_adam7_buf_size(&rpng->ihdr);
+      process->inflate_buf_size = rpng_adam7_buf_size(&rpng->ihdr,
+            &largest_pass);
    else
       rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width,
             rpng->ihdr.height, NULL, NULL, &process->inflate_buf_size);
@@ -3658,11 +3682,18 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
     * least two inflate slices deep keeps lines contiguous across the
     * wrap and guarantees progress (if no whole line is available, at
     * least a line's worth of ring is free).  Adam7 consumes whole
-    * passes and rewinds across them, so interlaced images keep the
-    * full-size buffer, which makes every ring expression below an
-    * identity. */
+    * passes, each contiguous: its buffer holds the largest pass and the
+    * one slice an inflate can run past a pass's end, and what is left
+    * after a pass slides down to the base before the next one
+    * (rpng_reverse_filter_adam7_iterate) - not the seven passes at
+    * once.  A pass starts at the base every time, which the regular
+    * path's ring expressions then leave alone. */
    if (rpng->ihdr.interlace == 1)
-      process->ring_size = process->inflate_buf_size;
+   {
+      process->ring_size = largest_pass + RPNG_INFLATE_SLICE;
+      if (process->ring_size > process->inflate_buf_size)
+         process->ring_size = process->inflate_buf_size;
+   }
    else
    {
       unsigned pitch_l = 0;
@@ -3912,7 +3943,7 @@ bool rpng_iterate_image(rpng_t *rpng)
          {
             size_t pass_size = 0;
             if (rpng->ihdr.interlace == 1)
-               pass_size = rpng_adam7_buf_size(&rpng->ihdr);
+               pass_size = rpng_adam7_buf_size(&rpng->ihdr, NULL);
             else
                rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width,
                               rpng->ihdr.height, NULL, NULL, &pass_size);
