@@ -302,6 +302,35 @@ image_loader_t *image_loader_new(enum image_type_enum type,
 bool image_loader_start(image_loader_t *l, const void *buf, size_t len,
       size_t avail);
 
+/* Where a row decode's rows go: begin is told the size and returns
+ * the sink's state, or NULL to decline the image; put is shown each
+ * row (4-byte pixels in memory order) once; finish yields the image,
+ * a malloc'd surface, or false; release ends the state either way. */
+struct image_row_sink
+{
+   void *(*begin)(unsigned width, unsigned height, unsigned cap);
+   void  (*put)(void *state, unsigned y, const uint8_t *px);
+   bool  (*finish)(void *state, uint32_t **pixels, unsigned *width,
+         unsigned *height);
+   void  (*release)(void *state);
+};
+
+/* Before image_loader_start: when the whole file is there, the step
+ * takes the decode in one go (image_loader_step with no clock) and
+ * the decoder has a row decode (JPEG, TGA), the rows go to @sink with
+ * @cap instead of a full-size surface; when @sink declines, the
+ * ordinary decode runs.  0 or NULL: never. */
+void image_loader_set_row_sink(image_loader_t *l, unsigned cap,
+      const struct image_row_sink *sink);
+
+/* image_texture_scale's downscale as a row sink, for
+ * image_loader_set_row_sink with the cap the image is headed for: an
+ * image that scale would box-reduce goes straight to its capped size,
+ * bit for bit what the scale makes of the whole decode (which then
+ * leaves it as it is), and the full-size surface is never made.
+ * In formats/image_texture_scale.c. */
+extern const struct image_row_sink image_texture_downscale_sink;
+
 /* @dt holds the bytes given to image_loader_start, and may be kept
  * instead of copied should the image be a compressed payload. Afterwards
  * image_loader_source_kept() says whether the image now owns @dt. */
@@ -347,6 +376,23 @@ void image_loader_free(image_loader_t *l);
  * which brings the scaler with it. */
 bool image_texture_scale(struct texture_image *img,
       unsigned upscale_threshold, unsigned downscale_cap);
+
+/* image_texture_scale's downscale to @cap of a @w x @h image, fed a
+ * source row at a time instead of a whole decoded surface, so the
+ * full-size image never exists.  NULL when that downscale would not
+ * start with a box reduction (the image is small enough, or the box
+ * is out of reach), and the whole decode is the way.  Rows are 4-byte
+ * pixels in memory order, each given once, top-down or bottom-up;
+ * finish yields what image_texture_scale would have, bit for bit, as
+ * a malloc'd surface the caller owns.  8-bit images only.  In
+ * formats/image_texture_scale.c. */
+typedef struct image_box_rows image_box_rows_t;
+image_box_rows_t *image_box_rows_new(unsigned w, unsigned h, unsigned cap);
+void image_box_rows_put(image_box_rows_t *b, unsigned y,
+      const uint8_t *px);
+bool image_box_rows_finish(image_box_rows_t *b, uint32_t **pixels,
+      unsigned *width, unsigned *height);
+void image_box_rows_free(image_box_rows_t *b);
 
 bool image_texture_load_buffer(struct texture_image *img,
    enum image_type_enum type, void *s, size_t len);
@@ -440,6 +486,18 @@ void image_transfer_free(void *data, enum image_type_enum type);
 void *image_transfer_new(enum image_type_enum type);
 
 bool image_transfer_start(void *data, enum image_type_enum type);
+
+/* The whole image at @buf, @len, decoded in one call a row at a time:
+ * @size is told the size first and may refuse it, @done is shown each
+ * row (BGRA, or RGBA with @rgba, in byte order) once.  For the decoders
+ * that have a row decode (JPEG, TGA), on a handle image_transfer_new
+ * made and nothing has started; false for the others, for a file they
+ * refuse, or when @size said no. */
+bool image_transfer_decode_rows(void *data, enum image_type_enum type,
+      const void *buf, size_t len, bool rgba,
+      bool (*size)(void *user, unsigned width, unsigned height),
+      void (*done)(void *user, unsigned y, const uint8_t *px),
+      void *user, unsigned *width, unsigned *height);
 
 void image_transfer_set_buffer_ptr(
       void *data,

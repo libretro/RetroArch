@@ -261,6 +261,85 @@ static void large_box(unsigned factor, int pix10, uint32_t pixel)
    assert(!live);
 }
 
+/* image_texture_downscale_sink fed a row at a time, in either order,
+ * gives what image_texture_scale gives the whole surface, bit for bit;
+ * it declines what the scale would not box; a row short and it fails. */
+static void rows_one(unsigned w, unsigned h, unsigned cap, int bottom_up)
+{
+   struct texture_image img, ref;
+   void     *b;
+   uint32_t *out = NULL;
+   unsigned  ow = 0, oh = 0, y;
+   bool      ok;
+
+   init(&img, w, h, 0);
+   ref        = img;
+   ref.pixels = (uint32_t*)image_malloc((size_t)w * h * 4);
+   memcpy(ref.pixels, img.pixels, (size_t)w * h * 4);
+   source_pixels = NULL;
+   image_texture_scale(&ref, 0, cap);
+
+   b = image_texture_downscale_sink.begin(w, h, cap);
+   if (b)
+   {
+      for (y = 0; y < h; y++)
+      {
+         unsigned row = bottom_up ? h - 1 - y : y;
+         image_texture_downscale_sink.put(b, row,
+               (const uint8_t*)(img.pixels + (size_t)row * w));
+      }
+      ok = image_texture_downscale_sink.finish(b, &out, &ow, &oh);
+      image_texture_downscale_sink.release(b);
+      if (!ok)
+      {
+         /* The sinc stage refused: the scale left the image whole,
+          * and so does the loader, by decoding it whole */
+         assert(ref.width == w && ref.height == h);
+         goto done;
+      }
+      assert(ow == ref.width && oh == ref.height);
+      assert(!memcmp(out, ref.pixels, (size_t)ow * oh * 4));
+      image_free(out);
+
+      /* One row missing: no image */
+      b = image_texture_downscale_sink.begin(w, h, cap);
+      assert(b);
+      for (y = 1; y < h; y++)
+         image_texture_downscale_sink.put(b, y,
+               (const uint8_t*)(img.pixels + (size_t)y * w));
+      out = NULL;
+      assert(!image_texture_downscale_sink.finish(b, &out, &ow, &oh));
+      assert(!out);
+      image_texture_downscale_sink.release(b);
+   }
+   else
+      /* Declined: the scale left it whole or did not box it */
+      assert(ref.width * 2 > w || ref.width == w);
+done:
+   image_free(ref.pixels);
+   image_free(img.pixels);
+   /* The box-only path hands its tail back with realloc, which these
+    * hooks do not see, so the bookkeeping is reset rather than
+    * checked; leaks are the sanitizer's to find. */
+   memset(buffers, 0, sizeof(buffers));
+   live = 0;
+}
+
+static void rows(void)
+{
+   static const unsigned sizes[][2] = {
+      { 64, 64 }, { 1000, 700 }, { 1023, 1025 }, { 2049, 517 },
+      { 333, 2900 }, { 4100, 31 }, { 640, 480 }, { 2000, 2000 } };
+   static const unsigned caps[] = { 7, 32, 100, 256, 333, 600, 1000 };
+   unsigned s, c;
+   for (s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++)
+      for (c = 0; c < sizeof(caps) / sizeof(caps[0]); c++)
+      {
+         rows_one(sizes[s][0], sizes[s][1], caps[c], 0);
+         rows_one(sizes[s][0], sizes[s][1], caps[c], 1);
+      }
+}
+
 int main(int argc, char **argv)
 {
    int pix10;
@@ -297,6 +376,7 @@ int main(int argc, char **argv)
    large_box(4096, 1, 0xc0000000u | (1000u << 20) | (511u << 10) | 777u);
    large_box(4096, 0, 0xffffffffu);
    large_box(8192, 0, 0xf1e2d3c4u);
-   puts("PASS: 8/10-bit box and upscale pixels, ownership, bounds, failure/retry, large-factor sums");
+   rows();
+   puts("PASS: 8/10-bit box and upscale pixels, ownership, bounds, failure/retry, large-factor sums, row-fed downscale");
    return 0;
 }
