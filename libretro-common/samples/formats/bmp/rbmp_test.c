@@ -216,12 +216,87 @@ static void test_bitfields_40byte_header(void)
    rbmp_free(rbmp);
 }
 
+static void decode_two_px(const char *name, uint8_t *file, unsigned size)
+{
+   rbmp_t *rbmp     = rbmp_alloc();
+   uint32_t *out    = NULL;
+   unsigned w = 0, h = 0;
+   int rc;
+   rbmp_set_buf_ptr(rbmp, file);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, size, &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+
+   if (rc != IMAGE_PROCESS_END || w != 2 || h != 1 || !out
+         || out[0] != 0xFF0000FFu || out[1] != 0xFFFF0000u)
+   {
+      printf("[ERROR] %s: rc=%d w=%u h=%u px=%08X %08X\n", name,
+            rc, w, h, out ? (unsigned)out[0] : 0u,
+            out ? (unsigned)out[1] : 0u);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] %s\n", name);
+   free(out);
+   rbmp_free(rbmp);
+}
+
+/* Header of 'hsz' bytes, pixels straight after it. */
+static unsigned make_bmp_hsz(uint8_t *file, uint32_t hsz, uint16_t bpp,
+      uint32_t compression)
+{
+   unsigned off = 14 + hsz;
+   memset(file, 0, off);
+   file[0] = 'B';
+   file[1] = 'M';
+   put32le(file + 10, off);
+   put32le(file + 14, hsz);
+   put32le(file + 18, 2);
+   put32le(file + 22, 1);
+   put16le(file + 26, 1);
+   put16le(file + 28, bpp);
+   put32le(file + 30, compression);
+   return off;
+}
+
+static void test_bitfields_v3_header(void)
+{
+   /* BITMAPV3INFOHEADER (56 bytes, Photoshop): the masks are inside
+    * the header, nothing follows it.  Was: masks read 12 bytes past
+    * the header, i.e. out of the pixel data. */
+   uint8_t file[14 + 56 + 4 + 12];
+   unsigned off = make_bmp_hsz(file, 56, 16, 3);
+   put32le(file + 54, 0xF800);
+   put32le(file + 58, 0x07E0);
+   put32le(file + 62, 0x001F);
+   put16le(file + off,     0xF800);
+   put16le(file + off + 2, 0x001F);
+   memset(file + off + 4, 0xAA, 12);
+   decode_two_px("BMP 565 bitfields with a 56-byte header",
+         file, sizeof(file));
+}
+
+static void test_bi_rgb_v5_header(void)
+{
+   /* BITMAPV5HEADER with BI_RGB: the zeroed mask fields must be
+    * ignored in favour of the BI_RGB layout, not rejected. */
+   uint8_t file[14 + 124 + 8];
+   unsigned off = make_bmp_hsz(file, 124, 32, 0);
+   put32le(file + off,     0x00FF0000);
+   put32le(file + off + 4, 0x000000FF);
+   decode_two_px("BMP 32bpp BI_RGB with a 124-byte header",
+         file, sizeof(file));
+}
+
 int main(void)
 {
    test_img_y_int_min();
    test_dimension_overflow();
    test_happy_1x1_24bpp();
    test_bitfields_40byte_header();
+   test_bitfields_v3_header();
+   test_bi_rgb_v5_header();
 
    if (failures)
    {
