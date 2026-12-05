@@ -9749,11 +9749,13 @@ error:
 /* @shader's passes and LUTs built into @e, which their semantics point
  * into. A lent preset (@lent) is only read: slang_process_lent keeps
  * what it makes in @lent, and the HDR flags stay as they are. */
-- (BOOL)_buildShader:(struct video_shader *)shader lent:(slang_lent_t *)lent
-              engine:(engine_t *)e
+- (BOOL)_buildShader:(const struct video_shader *)shader
+                lent:(slang_lent_t *)lent engine:(engine_t *)e
 {
    unsigned i;
    uint8_t lut_read[GFX_MAX_TEXTURES];
+   /* the main preset, which slang_process writes; never a lent one */
+   struct video_shader *owned   = lent ? NULL : (struct video_shader *)shader;
    texture_t *source            = &e->frame.texture[0];
    settings_t        *settings  = config_get_ptr();
    const char *dir_video_shader = settings->paths.directory_video_shader;
@@ -9848,7 +9850,7 @@ error:
          if (!(lent
                ? slang_process_lent(shader, lent, i, RARCH_SHADER_METAL,
                   20000, &semantics_map, sem)
-               : slang_process(shader, i, RARCH_SHADER_METAL, 20000,
+               : slang_process(owned, i, RARCH_SHADER_METAL, 20000,
                   &semantics_map, sem)))
             return NO;
 
@@ -9858,9 +9860,9 @@ error:
          bool save_msl    = false;
 #endif
          char **vs_text   = lent ? &lent->vertex[i]
-            : &shader->pass[i].source.string.vertex;
+            : &owned->pass[i].source.string.vertex;
          char **fs_text   = lent ? &lent->fragment[i]
-            : &shader->pass[i].source.string.fragment;
+            : &owned->pass[i].source.string.fragment;
          NSString *vs_src = [NSString stringWithUTF8String:*vs_text];
          NSString *fs_src = [NSString stringWithUTF8String:*fs_text];
 
@@ -10156,10 +10158,8 @@ error:
    c->refs          = 1;
    c->engine.mvp    = _engine.mvp;
    c->engine.shader = preset;
-   /* lent: never written */
    if (     (c->engine.lent = (slang_lent_t *)calloc(1, sizeof(*c->engine.lent)))
-         && [self _buildShader:(struct video_shader *)preset
-                          lent:c->engine.lent engine:&c->engine])
+         && [self _buildShader:preset lent:c->engine.lent engine:&c->engine])
       return c;
    slang_lent_free(c->engine.lent);
    [self freeViewChain:c];
