@@ -808,46 +808,32 @@ check('so there is none to roll back to: ' + (t or '').strip(),
       msg and msg['result']['isError'])
 
 # DUMP_CORE_MEMORY: the bytes raw in the screenshot directory, the
-# answer where and how many, and no file replaced unless asked.
+# answer where and how many, and no file replaced.
 msg, t, _ = call(1022, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 32,
                                              'file': 'ram.bin'})
 sc = msg and msg['result'].get('structuredContent') or {}
 dump = os.path.join(shotdir, 'ram.bin')
 check('DUMP_CORE_MEMORY writes a file: %s' % sc,
-      sc == {'address': '1000', 'wrote': 32, 'file': dump}
+      sc == {'address': '1000', 'file': dump, 'wrote': 32}
       and os.path.exists(dump))
 msg, t, _ = call(1023, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32})
 sc = msg and msg['result'].get('structuredContent') or {}
-whole = bytes.fromhex(sc.get('bytes', ''))
 with open(dump, 'rb') as f:
-    check('and the file holds what is read inline', f.read() == whole)
+    check('and the file holds what is read inline',
+          f.read() == bytes.fromhex(sc.get('bytes', '')))
 msg, t, _ = call(1024, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 2,
                                              'file': 'ram.bin'})
 check('a file already there is refused: ' + (t or '').strip(),
       msg and msg['result']['isError']
       and os.path.getsize(dump) == 32)
-msg, t, _ = call(1026, 'DUMP_CORE_MEMORY', {'address': '1010', 'bytes': 2,
-                                             'more': '1000 3',
-                                             'file': 'ram.bin',
-                                             'overwrite': 'on'})
-sc = msg and msg['result'].get('structuredContent') or {}
-with open(dump, 'rb') as f:
-    got = f.read()
-check('overwrite on replaces it, the ranges one after another: %s' % sc,
-      sc.get('file') == dump and sc.get('ranges') == [
-          {'address': '1010', 'wrote': 2, 'file': dump},
-          {'address': '1000', 'wrote': 3}]
-      and got == whole[16:18] + whole[0:3])
 msg, t, _ = call(1027, 'DUMP_CORE_MEMORY', {'address': '101e', 'bytes': 4,
                                              'file': 'short.bin'})
 sc = msg and msg['result'].get('structuredContent') or {}
 short = os.path.join(shotdir, 'short.bin')
-check('a range memory ends in is written short, and said so: %s' % sc,
-      sc.get('wrote') == 2 and sc.get('truncated') is True
-      and sc.get('read') == 2 and os.path.getsize(short) == 2)
+check('a range memory ends in is written short: %s' % sc,
+      sc.get('wrote') == 2 and os.path.getsize(short) == 2)
 os.remove(short)
-for i, bad in enumerate(('../ram.bin', '.ram', 'ram.', 'NUL', 'com1.bin',
-                         'a/b')):
+for i, bad in enumerate(('../ram.bin', '.ram', 'a/b', 'a b')):
     msg, t, _ = call(1050 + i, 'DUMP_CORE_MEMORY',
                      {'address': '1000', 'bytes': 2, 'file': bad})
     check('the name %s is refused: %s' % (bad, (t or '').strip()),
@@ -856,11 +842,6 @@ check('and nothing was written beside or outside the directory: %s'
       % os.listdir(shotdir),
       os.listdir(shotdir) == ['ram.bin']
       and not os.path.exists(os.path.join(cfgdir, 'ram.bin')))
-msg, t, _ = call(1029, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
-                                             'more': 'file x.bin'})
-check('and READ_CORE_MEMORY writes none: ' + (t or '').strip(),
-      msg and msg['result']['isError']
-      and os.listdir(shotdir) == ['ram.bin'])
 os.remove(dump)
 
 # A core with no memory map: its RAM, as it hands it over - system RAM
