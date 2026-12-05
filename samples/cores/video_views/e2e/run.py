@@ -1776,6 +1776,10 @@ SCREEN_LONG_TWO_BUILT_RE = re.compile(
     r'shader preset built: screen_long_[ab]\.')
 SCREEN_B_SCALED_BUILT_RE = re.compile(
     r'shader preset built: screen_b_scaled\.')
+# screen_b_linear and screen_b_nearest both built
+SCREEN_B_SET_BUILT_RE = re.compile(
+    r'\A(?=[\s\S]*shader preset built: screen_b_linear\.)'
+    r'(?=[\s\S]*shader preset built: screen_b_nearest\.)')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
 # noshader_restart's restart, then screen_a built by the new driver
@@ -1845,6 +1849,14 @@ SCREEN_OWN_CASES = [
                 + 'video_screen2_shader = "game"\n'},
       'until': SCREEN_A_RESTARTED_RE, 'hard': [SCREEN_BOTTOM_EDGE],
       'logged': 0}),
+    # Top's own screen_a under run-ahead's second instance, loaded once,
+    # on drivers without image screens: image_null for its saved state
+    ('screens-shader-own-runahead', 'image_null', [(680, 480, MAGENTA)],
+     {'drivers': ('d3d10', 'd3d12'),
+      'settings': {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                   'run_ahead_secondary_instance': 'true'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'until': SCREEN_A_SWITCHED_RE, 'loads': 1, 'logged': 0}),
     # Video Shaders off from the start, or toggled off: Top drawn without
     # its file, in its Filter. The toggle is never skipped on
     # SCREEN_NO_TOGGLE_DRIVERS.
@@ -1991,7 +2003,7 @@ SCREEN_OWN_CASES = [
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
       'logged': 1}),
 ]
-# On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_DRIVERS:
+# On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_SLANG_DRIVERS:
 # Bottom's file drawn as None beside Top's main preset, never through
 # the main preset: screen_a.slangp on a driver that runs no slang for a
 # screen, and a file that is not there.
@@ -2151,6 +2163,17 @@ SCREEN_OWN_FILTER_CASES = [
                            'video_screen2_filter = "smooth"\n'},
       'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
       'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
+    # Top Sharp on screen_b_linear, Bottom Smooth on screen_b_nearest:
+    # a pass's own filter wins over its screen's
+    ('screens-shader-own-filter-wins', 'shown',
+     [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b_linear}"\n'
+                           'video_screen1_filter = "sharp"\n'
+                           'video_screen2_shader = "{screen_b_nearest}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'blended': [SCREEN_TOP_CHECKER_B], 'hard': [SCREEN_BOTTOM_CHECKER_B],
+      'until': SCREEN_B_SET_BUILT_RE}),
     # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
     # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
     # times in a burst: chains replaced and retired and loads let go
@@ -4613,13 +4636,16 @@ def screen_own_paths(driver):
     share an alias, {hdr10_pass}, a slang file that writes HDR10, and
     the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
     and {screen_long_b}, 17 each, sampled two ways, and {screen_b_scaled},
-    screen_b drawn at the game's size, and {screen_b_edge}, gl's screen_b
-    clamped to its edge."""
+    screen_b drawn at the game's size, {screen_b_edge}, gl's screen_b
+    clamped to its edge, and {screen_b_linear} and {screen_b_nearest},
+    screen_b with its pass's filter set."""
     ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
     return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
             'screen_a': os.path.join(HERE, 'screen_a' + ext),
             'screen_b': os.path.join(HERE, 'screen_b' + ext),
             'screen_b_edge': os.path.join(HERE, 'screen_b_edge.glslp'),
+            'screen_b_linear': os.path.join(HERE, 'screen_b_linear' + ext),
+            'screen_b_nearest': os.path.join(HERE, 'screen_b_nearest' + ext),
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
@@ -5262,7 +5288,7 @@ def driver_jobs(retroarch, root, driver):
                 if driver in SCREEN_NONE_DRIVERS else [])
              + (SCREEN_OWN_FILTER_CASES
                 if driver in SCREEN_OWN_FILTER_DRIVERS else [])
-             if wanted(c[0]) and not (driver in SCREEN_OWN_DRIVERS
+             if wanted(c[0]) and not (driver in SCREEN_OWN_SLANG_DRIVERS
                                       and c[0] in SCREEN_UNRUN_CASES)
              and driver in c[3].get('drivers', (driver,))
              and (XVFB and not WINE or 'window' not in c[3])]
