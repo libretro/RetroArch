@@ -748,6 +748,20 @@ handle_ff:
                /* Need more bytes — loop back to top */
                continue;
             }
+            else if (s->img_buffer_end < s->img_buffer_true_end)
+            {
+               /* The 0xFF is the last resident byte and the one that
+                * says what it is has not arrived.  Calling it the end
+                * would set nomore and pad zeros - irreversible, and
+                * the row would then complete on fabricated bits and be
+                * kept.  Give the 0xFF back and stall like any other
+                * refill at the frontier; the row is retried once fed. */
+               s->img_buffer--;
+               j->hit_wall = 1;
+               while (j->code_bits <= fill)
+                  j->code_bits += 8;
+               return;
+            }
             else
             {
                /* EOF right after 0xFF — treat as end */
@@ -781,7 +795,20 @@ handle_ff:
          b = RJPEG_GET8(s);
          if (b == 0xFF)
          {
-            int c = RJPEG_GET8(s);
+            int c;
+            /* Same as above: an 0xFF as the last resident byte must not
+             * be read as stuffing (GET8 gives 0 at the frontier, which
+             * would leave the real 0x00 to be read as data next time). */
+            if (     s->img_buffer     >= s->img_buffer_end
+                  && s->img_buffer_end <  s->img_buffer_true_end)
+            {
+               s->img_buffer--;
+               j->hit_wall = 1;
+               while (j->code_bits <= fill)
+                  j->code_bits += 8;
+               return;
+            }
+            c = RJPEG_GET8(s);
             if (c != 0)
             {
                j->marker = (unsigned char)c;
@@ -5255,11 +5282,20 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
                return false;
             }
          }
-         else if (!rjpeg_parse_entropy_one_mcu_row_interleaved(
-                  j, rjpeg->iter_mcu_row))
+         else
          {
-            rjpeg->iter_state = RJPEG_ITER_ERROR;
-            return false;
+            /* The whole file is here now, but the row may be the retry
+             * of one that stalled at the frontier: hit_wall is still set
+             * from that attempt, and every block decode reads it as a
+             * stall, failing the row - and with it the image - for good.
+             * Nothing can stall any more, so it is clear. */
+            j->hit_wall = 0;
+            if (!rjpeg_parse_entropy_one_mcu_row_interleaved(
+                     j, rjpeg->iter_mcu_row))
+            {
+               rjpeg->iter_state = RJPEG_ITER_ERROR;
+               return false;
+            }
          }
 
          rjpeg->need_more   = false;

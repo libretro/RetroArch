@@ -477,6 +477,95 @@ static void test_prefix_matches_whole(void)
    }
 }
 
+/* Decode with the file resident up to `frontier`, then all of it: the
+ * two-step feed a reader makes when one read stops anywhere in the
+ * entropy data.  The first step stalls at the frontier, the second
+ * retries the stalled row with the whole file in. */
+static uint64_t decode_two_step(const unsigned char *jpg, size_t len,
+      size_t frontier, unsigned *w, unsigned *h, int *ok)
+{
+   rjpeg_t  *r    = rjpeg_alloc();
+   uint32_t *data = NULL;
+   uint64_t  sum  = 0;
+   int       ret  = IMAGE_PROCESS_ERROR;
+
+   *ok = 0;
+   if (!r)
+      return 0;
+   rjpeg_set_buf_ptr(r, (void*)jpg, len);
+   rjpeg_set_out_rgba(r, true);
+   rjpeg_set_avail(r, frontier);
+   if (rjpeg_start(r))
+   {
+      while (rjpeg_iterate_image(r)) { }
+      rjpeg_set_avail(r, len);
+      while (rjpeg_iterate_image(r)) { }
+      /* The loader gives up on an image the iteration failed, so a
+       * failure must not be hidden by process_image's own decode. */
+      if (rjpeg_is_valid(r))
+      do
+      {
+         ret = rjpeg_process_image(r, (void**)&data, len, w, h, true);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   if (ret == IMAGE_PROCESS_END && data)
+   {
+      sum = fnv((const unsigned char*)data, (size_t)*w * (size_t)*h * 4);
+      *ok = 1;
+   }
+   free(data);
+   rjpeg_free(r);
+   return sum;
+}
+
+/* Every frontier from the end of the header to the end of the file,
+ * on every fixture.  Two bugs lived here: the retry of a stalled row
+ * kept the stall flag once the whole file was in and failed the
+ * image; and an 0xFF as the last resident byte was taken for the end
+ * of data (or for stuffing), so the row completed on zero bits and
+ * was kept, and everything after it decoded wrong. */
+static void test_frontier_sweep(void)
+{
+   static const struct { const unsigned char *jpg; size_t len; const char *name; }
+   fx[] = {
+      { rjpeg_valid, sizeof(rjpeg_valid), "valid" },
+      { rows_420,    sizeof(rows_420),    "420"   },
+      { rows_422,    sizeof(rows_422),    "422"   },
+      { rows_444,    sizeof(rows_444),    "444"   },
+      { rows_gray,   sizeof(rows_gray),   "gray"  },
+      { rows_prog,   sizeof(rows_prog),   "prog"  },
+      { rows_cmyk,   sizeof(rows_cmyk),   "cmyk"  },
+      { rows_ff_edge, sizeof(rows_ff_edge), "ff_edge" },
+   };
+   size_t i;
+
+   printf("frontier_sweep\n");
+   for (i = 0; i < sizeof(fx) / sizeof(fx[0]); i++)
+   {
+      unsigned w = 0, h = 0;
+      int      ok = 0;
+      unsigned bad = 0;
+      size_t   f;
+      uint64_t ref = decode_whole(fx[i].jpg, fx[i].len, 1, &w, &h, &ok);
+      char     msg[96];
+
+      for (f = 1; f < fx[i].len; f++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         uint64_t got;
+         if (!rjpeg_header_ready(fx[i].jpg, f))
+            continue;
+         got = decode_two_step(fx[i].jpg, fx[i].len, f, &pw, &ph, &pok);
+         if (!(pok && got == ref && pw == w && ph == h))
+            bad++;
+      }
+      sprintf(msg, "%s: every frontier reproduces the whole-buffer output",
+            fx[i].name);
+      check(ok && !bad, msg);
+   }
+}
+
 static void test_bad_dc_category(const unsigned char *jpg, size_t len,
       const char *label)
 {
@@ -928,6 +1017,7 @@ int main(void)
 {
    test_sync_matches_iterative();
    test_prefix_matches_whole();
+   test_frontier_sweep();
    test_bad_dc_category(rjpeg_bad_dc_baseline,
          sizeof(rjpeg_bad_dc_baseline), "bad_dc_category_baseline");
    test_bad_dc_category(rjpeg_bad_dc_progressive,
