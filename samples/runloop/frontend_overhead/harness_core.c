@@ -585,6 +585,18 @@ void retro_init(void)
       link.connected = entry_netpacket_connected;
       environ_cb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &link);
    }
+   /* HARNESS_CORE_LINK: the link asked for too, no port declared;
+    * "probe": asked with no interface, then with version 0 */
+   if (environ_cb && getenv("HARNESS_CORE_LINK"))
+   {
+      struct retro_link_interface li;
+      memset(&li, 0, sizeof(li));
+      if (!strcmp(getenv("HARNESS_CORE_LINK"), "probe"))
+         environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, NULL);
+      else
+         li.interface_version = RETRO_LINK_INTERFACE_VERSION;
+      environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li);
+   }
    if (environ_cb && entry_log)
    {
       struct retro_perf_callback perf;

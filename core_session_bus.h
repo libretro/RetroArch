@@ -40,6 +40,9 @@
 #define CORE_SESSION_BUS_STACK LINK_SCHED_DEFAULT_STACK
 #endif
 
+/* The ports kept of a console's port list */
+#define CORE_SESSION_BUS_PORTS 8
+
 RETRO_BEGIN_DECLS
 
 /* The link bus of a session's consoles and its scheduler, console k's
@@ -62,6 +65,11 @@ void core_session_bus_gone(unsigned console);
 
 /* Each console one frame on */
 void core_session_bus_run(void);
+
+/* Between iterations: cables console k's port to console k+1's of the
+ * same number, in console order. A bit per console newly left with no
+ * partner on an attached port. */
+unsigned core_session_bus_cable(void);
 
 /* After console 0's retro_deinit: the link's pointers live until then. */
 void core_session_bus_end(void);

@@ -214,7 +214,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          SAN=none make -C samples/runloop/frontend_overhead check
+          # The link runs skip without HAVE_LINK, which checks nothing:
+          # that is a failure here.
+          SAN=none make -C samples/runloop/frontend_overhead check | tee frontend-overhead.log
+          grep -qF '[pass] link exchange' frontend-overhead.log
+          rm -f frontend-overhead.log
           make -C samples/runloop/frontend_overhead clean
 
       - name: Music formats release playback before the quit task drain
@@ -279,8 +283,9 @@ jobs:
       - name: Run the frontend-overhead harness
         shell: bash
         run: |
-          # The instance lane skips without DEBUG, which checks nothing:
-          # that is a failure here.
+          # The instance lane skips without DEBUG, and the link runs
+          # without HAVE_LINK, which checks nothing: that is a failure here.
           SAN=${{ matrix.san }} make -C samples/runloop/frontend_overhead check | tee frontend-overhead.log
           grep -qF '[pass] core instances' frontend-overhead.log
+          grep -qF '[pass] link exchange' frontend-overhead.log
           rm -f frontend-overhead.log
