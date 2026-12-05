@@ -1260,7 +1260,7 @@ SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 # passes that set no filter the screen's Filter.
 SCREEN_OWN_SLANG_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
 SCREEN_OWN_DRIVERS = SCREEN_OWN_SLANG_DRIVERS + ('gl',)
-SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore', 'd3d11')
+SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore', 'd3d11', 'gl')
 SCREEN_OWN_FILTER_DRIVERS = SCREEN_OWN_DRIVERS
 # Own drivers that make every chain of a file from its one load, or on
 # gl its one build in the frame
