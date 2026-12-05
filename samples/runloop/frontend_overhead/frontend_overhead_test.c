@@ -15610,6 +15610,142 @@ static void lane_link_states(void)
             " on\n", saved);
 }
 
+/* Rewind holds every frame of the run at K = 4: 30 frames rewound are
+ * the frames recorded, and the 30 played on after them the same again.
+ * Under DEBUG, with the ceiling shrunk to the largest blob of the quiet
+ * frames (the case sends nothing in 500-519), rewind steps back over
+ * the frames within it alone, newest first. */
+static void lane_link_rewind(void)
+{
+   link_bus_t *bus     = core_session_bus_get();
+   link_sched_t *sched = core_session_bus_sched();
+   /* 60 frames on from here, then frames 470-540 */
+   uint64_t h[71];
+   const char *shrunk  = "";
+   unsigned had        = failures;
+   unsigned base       = lane_link_frame;
+   unsigned top        = 58;
+   unsigned i;
+   unsigned j;
+   bool within         = true;
+   bool same           = true;
+   bool after          = true;
+
+   if (!bus || !sched || !core_session_up())
+   {
+      CHECK(0, "link rewind: no bus");
+      return;
+   }
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      h[i] = lane_link_hash();
+      if (link_bus_save_size(bus) > core_session_bus_ceiling())
+         within = false;
+   }
+   CHECK(within, "link rewind: a frame passed the ceiling at K = 4");
+   /* the first step shows the last frame or the one before, as a step
+    * runs a frame after its load; each after it one frame back */
+   for (j = 0; j < 30; j++)
+   {
+      if (!run_session_iteration_rewinding())
+      {
+         printf("[skip] link rewind: stepping back needs the test pad\n");
+         return;
+      }
+      if (!j && lane_link_hash() == h[59])
+         top = 59;
+      if (lane_link_hash() != h[top - j])
+         same = false;
+   }
+   CHECK(same, "link rewind: a rewound frame differs");
+   lane_link_frame = base + 1 + top - 29;
+   for (i = top - 28; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      if (lane_link_hash() != h[i])
+         after = false;
+   }
+   CHECK(after, "link rewind: a frame after rewinding differs");
+
+#ifdef DEBUG
+   {
+      bool fit[71];
+      size_t ceiling = 0;
+      /* a step shows the frame after the one it loads, or that one */
+      unsigned ahead = top - 58;
+      unsigned last  = 71;
+      unsigned fits  = 0;
+      bool over      = false;
+      bool stale     = false;
+      bool end       = false;
+
+      lane_link_run_to(470);
+      CHECK(   lane_link_frame == 470
+            && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+            "link rewind: no state at frame 470");
+      task_queue_check();
+      while (lane_link_frame < 519)
+      {
+         lane_link_run_to(lane_link_frame + 1);
+         if (     lane_link_frame >= 505
+               && link_bus_save_size(bus) > ceiling)
+            ceiling = link_bus_save_size(bus);
+      }
+      CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+            "link rewind: the state at frame 470 was not loaded");
+      task_queue_check();
+      lane_link_frame = 470;
+      core_session_bus_set_ceiling(ceiling);
+      command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+      command_event(CMD_EVENT_REWIND_INIT, NULL);
+      for (i = 0; i <= 70; i++)
+      {
+         if (i)
+            lane_link_run_to(470 + i);
+         h[i]   = lane_link_hash();
+         fit[i] = link_bus_save_size(bus) <= ceiling;
+         if (fit[i])
+            fits++;
+      }
+      CHECK(fits && fits < 71,
+            "link rewind: the shrunk ceiling left out no frame or every one");
+      /* past the oldest frame stored, each step loads it again */
+      for (j = 0; j < 70; j++)
+      {
+         uint64_t now;
+         unsigned f;
+         run_session_iteration_rewinding();
+         now = lane_link_hash();
+         f   = 0;
+         while (f <= 70 && h[f] != now)
+            f++;
+         if (f > 70 || f < ahead || !fit[f - ahead])
+         {
+            over = true;
+            continue;
+         }
+         f -= ahead;
+         if (f == last)
+            end = true;
+         else if (end || f > last)
+            stale = true;
+         last = f;
+      }
+      CHECK(!over, "link rewind: a frame over the ceiling was stored");
+      CHECK(!stale, "link rewind: a stale state was stored");
+      shrunk = "; shrunk to the quiet frames' largest blob, rewind stepped"
+         " back over the frames within it alone, newest first";
+   }
+#else
+   printf("[skip] link rewind: shrunk ceiling needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] link rewind: 60 frames within the ceiling at K = 4,"
+            " 30 rewound and played on again, each the frame recorded%s\n",
+            shrunk);
+}
+
 static void lane_link_one(void)
 {
    lane_link_up();
@@ -15617,6 +15753,7 @@ static void lane_link_one(void)
    lane_link_iteration();
    lane_link_exchange(LANE_LINK_EXCHANGE_ONE);
    lane_link_states();
+   lane_link_rewind();
 }
 
 static void lane_link_three(void)
