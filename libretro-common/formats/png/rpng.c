@@ -210,6 +210,15 @@ enum rpng_process_flags
 struct rpng_process
 {
    uint32_t *data;
+   /* rpng_set_rows on an Adam7 image: passes 1-6 fill only even rows,
+    * so they go to half, the even rows alone (its row r is the image's
+    * 2r); pass 7's rows - the odd ones, whole - are unfiltered into
+    * rows_out instead, and after each step p7_flush hands the new ones
+    * out, each after the even row above it */
+   uint32_t *half;
+   uint32_t *rows_out;
+   void    (*p7_flush)(void *user);
+   void     *p7_user;
    uint32_t *palette;
    /* tRNS colour key of a greyscale or truecolour image, resolved
     * in rpng_trns_key_resolve (RPNG_PROCESS_FLAG_TRNS_KEY): the
@@ -365,6 +374,7 @@ struct rpng
    size_t    rows_buf_w;
    unsigned  rows_next;
    unsigned  rows_half;
+   uint32_t *rows_even;   /* an Adam7 image's even rows (process->half) */
 };
 
 static const struct adam7_pass rpng_passes[] = {
@@ -3122,6 +3132,13 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
       pngp->out_cursor = pngp->data;
       pngp->out_stride = pngp->pass_width;
    }
+   else if (pngp->half)
+   {
+      /* Pass 7, rows: made in rpng_set_rows's four rows, handed out
+       * step by step, each after the even row above it */
+      pngp->out_cursor = pngp->rows_out;
+      pngp->out_stride = pngp->image_stride;
+   }
    else
    {
       /* Pass 7: its rows are the image's odd rows, whole */
@@ -3132,6 +3149,8 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    do
    {
       ret = rpng_reverse_filter_regular_iterate(&pngp->ihdr, pngp);
+      if (pngp->half && !pngp->data && ret == IMAGE_PROCESS_NEXT)
+         pngp->p7_flush(pngp->p7_user);
    } while (ret == IMAGE_PROCESS_NEXT);
 
    if (ret == IMAGE_PROCESS_ERROR || ret == IMAGE_PROCESS_ERROR_END)
@@ -3142,7 +3161,18 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
 
    pngp->total_out              -= pngp->pass_size;
 
-   if (pngp->data)
+   if (pngp->data && pngp->half)
+   {
+      /* Every pass but 7 starts on an even row and steps by an even
+       * number of them: in the even rows alone, half of each */
+      struct adam7_pass even = rpng_passes[pngp->pass_pos];
+      even.y        /= 2;
+      even.stride_y /= 2;
+      rpng_reverse_filter_adam7_deinterlace_pass(pngp->half,
+            pngp->image_stride, pngp->data, pngp->pass_width,
+            pngp->pass_height, &even);
+   }
+   else if (pngp->data)
       rpng_reverse_filter_adam7_deinterlace_pass(data,
             pngp->image_stride, pngp->data, pngp->pass_width,
             pngp->pass_height,
@@ -3372,19 +3402,73 @@ error:
  * still being inflated, so each slice is unfiltered while it is still
  * cache-warm instead of being re-read cold after a full-image inflate
  * pass). */
+/* An Adam7 image's even row r (the image's row 2r), to rpng_set_rows's
+ * caller in byte order */
+static void rpng_rows_even_out(rpng_t *rpng, unsigned r)
+{
+   size_t    w   = rpng->ihdr.width;
+   uint32_t *row = rpng->rows_even + (size_t)r * w;
+#ifdef MSB_FIRST
+   size_t x;
+   for (x = 0; x < w; x++)
+   {
+      uint32_t v = row[x];
+      row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+             | ((v << 8) & 0xFF0000u) | (v << 24);
+   }
+#endif
+   if (rpng->rows->done)
+      rpng->rows->done(rpng->rows->user, 2 * r, (const uint8_t*)row);
+}
+
+/* rpng_rows_flush for Adam7 pass 7: its row r is the image's 2r + 1,
+ * and goes out after the even row above it */
+static void rpng_rows_flush_adam7(void *user)
+{
+   rpng_t *rpng           = (rpng_t*)user;
+   struct rpng_process *p = rpng->process;
+   size_t   w             = rpng->ihdr.width;
+   uint32_t *half         = rpng->rows_buf + (size_t)rpng->rows_half * 2 * w;
+   unsigned r;
+
+   if (p->h == rpng->rows_next)
+      return;
+   for (r = rpng->rows_next; r < p->h; r++)
+   {
+      uint32_t *row = half + (size_t)(r - rpng->rows_next) * w;
+#ifdef MSB_FIRST
+      size_t x;
+      for (x = 0; x < w; x++)
+      {
+         uint32_t v = row[x];
+         row[x] = (v >> 24) | ((v >> 8) & 0xFF00u)
+                | ((v << 8) & 0xFF0000u) | (v << 24);
+      }
+#endif
+      rpng_rows_even_out(rpng, r);
+      if (rpng->rows->done)
+         rpng->rows->done(rpng->rows->user, 2 * r + 1, (const uint8_t*)row);
+   }
+   rpng->rows_next = p->h;
+   rpng->rows_half ^= 1;
+   p->out_cursor   = rpng->rows_buf + (size_t)rpng->rows_half * 2 * w;
+   p->rows_out     = p->out_cursor;
+}
+
 static int rpng_load_image_argb_process_output_init(
       rpng_t *rpng, uint32_t **data)
 {
    struct rpng_process *process = (struct rpng_process*)rpng->process;
    size_t rows_w                = rpng->ihdr.width;
 
-   /* rpng_set_rows: a plain (not interlaced), 8-bit-output image whose
-    * size the caller takes goes out a row at a time, made in four rows
-    * of rpng's; anything else is made as without the call */
+   /* rpng_set_rows: an 8-bit-output image whose size the caller takes
+    * goes out a row at a time, made in four rows of rpng's (an Adam7
+    * one's odd rows; its even rows, which its first six passes build
+    * up, are kept until then); anything else is made as without the
+    * call */
    if (rpng->rows)
    {
-      if (     rpng->ihdr.interlace
-            || rpng->out_dst
+      if (     rpng->out_dst
             || (rpng->want_10bit && rpng->ihdr.depth == 16)
             || (     rpng->rows->size
                  && !rpng->rows->size(rpng->rows->user,
@@ -3401,6 +3485,18 @@ static int rpng_load_image_argb_process_output_init(
       }
    }
 
+   if (rpng->rows && rpng->ihdr.interlace)
+   {
+      size_t n = (size_t)rpng->ihdr.width
+               * (((size_t)rpng->ihdr.height + 1) / 2);
+      free(rpng->rows_even);
+      if (!(rpng->rows_even = (uint32_t*)malloc(n * sizeof(uint32_t))))
+         return -1;
+      process->half     = rpng->rows_even;
+      process->rows_out = rpng->rows_buf;
+      process->p7_flush = rpng_rows_flush_adam7;
+      process->p7_user  = rpng;
+   }
    if (rpng->rows)
    {
       *data           = NULL;
@@ -4095,6 +4191,24 @@ int rpng_process_image(rpng_t *rpng,
       int ret;
       rpng->process->flags &= ~RPNG_PROCESS_FLAG_FILTER_STARVED;
       ret = rpng_reverse_filter_adam7(data, &rpng->ihdr, rpng->process);
+      if (rpng->rows && rpng->process->half)
+      {
+         if (ret == IMAGE_PROCESS_END)
+         {
+            /* the even rows no odd row followed: the last, of an odd
+             * height (all of a one-row image, with no pass 7) */
+            unsigned r;
+            for (r = rpng->rows_next; r < (rpng->ihdr.height + 1) / 2; r++)
+               rpng_rows_even_out(rpng, r);
+         }
+         if (ret != IMAGE_PROCESS_NEXT)
+         {
+            rpng->process->half = NULL;
+            free(rpng->rows_even);
+            rpng->rows_even = NULL;
+            rpng->rows      = NULL;  /* the image is done, or failed */
+         }
+      }
       if (   (rpng->process->flags & RPNG_PROCESS_FLAG_FILTER_STARVED)
           && !(rpng->process->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED))
       {
@@ -4157,6 +4271,7 @@ void rpng_free(rpng_t *rpng)
       return;
 
    free(rpng->rows_buf);
+   free(rpng->rows_even);
 
    if (rpng->idat_buf.v)
       free(rpng->idat_buf.v);

@@ -171,7 +171,8 @@ struct rpng_out_rows
 /* Before the first rpng_process_image: the decode, in its steps as
  * ever, hands its rows to @rows, and the IMAGE_PROCESS_END that
  * finishes it gives no image (*buf NULL), so the image is never made
- * whole.  An interlaced image, one decoded to 10-bit, one given
+ * whole (an interlaced one keeps its even rows until its last pass
+ * brings the odd ones between them).  One decoded to 10-bit, one given
  * rpng_set_output, or one whose size @rows declines is made as without
  * the call.  For that one image; @rows stays the caller's until then.
  * Returns false once the decode has begun. */

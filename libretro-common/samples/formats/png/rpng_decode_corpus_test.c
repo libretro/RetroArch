@@ -669,8 +669,8 @@ static void rows_done_cb(void *user, unsigned y, const uint8_t *px)
 }
 
 /* The same decode with rpng_set_rows: the rows when it takes them, else
- * (interlaced, 10-bit) the image as without it.  Either way what comes
- * back must be what decode() gave. */
+ * (10-bit) the image as without it.  Either way what comes back must be
+ * what decode() gave - an interlaced image's rows too, in order. */
 static void check_rows(const uint8_t *png, size_t len, const uint32_t *want,
       unsigned width, unsigned height, int interlaced, int ten,
       const char *name, int ftype)
@@ -680,7 +680,7 @@ static void check_rows(const uint8_t *png, size_t len, const uint32_t *want,
    rpng_t   *rpng = rpng_alloc();
    uint32_t *data = NULL;
    unsigned  w = 0, h = 0;
-   int ret = IMAGE_PROCESS_ERROR, declines = interlaced || ten, ok;
+   int ret = IMAGE_PROCESS_ERROR, declines = ten, ok;
 
    memset(&g, 0, sizeof(g));
    rows.size = rows_size_cb;
