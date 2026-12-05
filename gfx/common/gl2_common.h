@@ -407,13 +407,16 @@ struct gl2
       unsigned              tex_params[GL2_VIEWS_SLOTS][GL2_VIEWS_HISTORY];
       unsigned              head[GL2_VIEWS_SLOTS];
       /* An image screen's picture is copied only for a preset reading
-       * earlier ones, when new: the one its newest copy holds */
+       * earlier ones, when new: the one its newest copy holds, by count
+       * and texture (each run-ahead instance counts its own) */
       uint8_t               image_copied[RETRO_VIDEO_SCREENS_MAX];
+      GLuint                image_copied_tex[RETRO_VIDEO_SCREENS_MAX];
       /* A picture read where it lies: its min filter and wrap as that
        * last set them, as tex_params, on the picture image_params_gen
-       * names; 0 once another draw set its filter */
+       * and image_params_tex name; 0 once another draw set its filter */
       unsigned              image_params[RETRO_VIDEO_SCREENS_MAX];
       uint8_t               image_params_gen[RETRO_VIDEO_SCREENS_MAX];
+      GLuint                image_params_tex[RETRO_VIDEO_SCREENS_MAX];
       /* A bit a view: written straight in this frame, which the screens'
        * own windows then draw as they are */
       unsigned              written;
