@@ -16,6 +16,14 @@
 #include <streams/image_texture_file.h>
 #include <glsym/glsym.h>
 
+/* The main preset's instance, as gl2_shader_init makes it */
+void *stub_glsl_main_data;
+
+/* An own instance's: one earlier frame read, stub_glsl_own_read called
+ * at each read */
+void *stub_glsl_own_data;
+void (*stub_glsl_own_read)(void);
+
 void RARCH_LOG(const char *fmt, ...)  { va_list ap; va_start(ap, fmt); printf("      [log] "); vprintf(fmt, ap); va_end(ap); }
 void RARCH_WARN(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("      [warn] "); vprintf(fmt, ap); va_end(ap); }
 void RARCH_ERR(const char *fmt, ...)  { va_list ap; va_start(ap, fmt); printf("      [err] "); vprintf(fmt, ap); va_end(ap); }
@@ -64,7 +72,9 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 void rglgen_resolve_symbols(rglgen_proc_address_t proc) { (void)proc; }
 
 void video_context_driver_free(void) { }
-bool video_context_driver_get_flags(gfx_ctx_flags_t *flags) { (void)flags; return false; }
+/* A context that runs GLSL, for gl2_shader_init */
+bool video_context_driver_get_flags(gfx_ctx_flags_t *flags)
+{ BIT32_SET(flags->flags, GFX_CTX_FLAGS_SHADERS_GLSL); return true; }
 const gfx_ctx_driver_t *video_context_driver_init_first(void *data,
       const char *ident, enum gfx_ctx_api api, unsigned major, unsigned minor,
       bool hw_render_ctx, void **ctx_data)
@@ -168,10 +178,24 @@ bool video_windows_usable(const gfx_ctx_window_driver_t *windows)
 static void stub_glsl_use(void *data, void *shader_data, unsigned index,
       bool set_active)
 { (void)data; (void)shader_data; (void)index; (void)set_active; }
-static unsigned stub_glsl_prev_textures(void *data) { (void)data; return 0; }
+static void *stub_glsl_init(void *data, const char *path)
+{ (void)data; (void)path; return stub_glsl_main_data; }
+static unsigned stub_glsl_prev_textures(void *data)
+{
+   if (!data || data != stub_glsl_own_data)
+      return 0;
+   if (stub_glsl_own_read)
+      stub_glsl_own_read();
+   return 1;
+}
+/* An instance is its preset */
+static struct video_shader *stub_glsl_current_shader(void *data)
+{ return (struct video_shader*)data; }
 const shader_backend_t gl_glsl_backend = {
-   .use               = stub_glsl_use,
-   .get_prev_textures = stub_glsl_prev_textures };
+   .init               = stub_glsl_init,
+   .use                = stub_glsl_use,
+   .get_prev_textures  = stub_glsl_prev_textures,
+   .get_current_shader = stub_glsl_current_shader };
 bool gl_glsl_draw_mesh(void *shader_data, unsigned vbo, unsigned ibo,
       unsigned count, bool strip, const float *mvp, const float *tint)
 { (void)shader_data; (void)vbo; (void)ibo; (void)count; (void)strip; (void)mvp; (void)tint; return false; }
