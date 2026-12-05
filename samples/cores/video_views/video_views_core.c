@@ -102,7 +102,8 @@
  * padded rows of the core's own;
  * SHARP unless video_views_test_image_sharp is off, or with flip every
  * other SCR_IMAGE_FLIP frames, logging each change: image, SHOWN;
- * image_noshader, the same with NO_SHADER; image_over, OVER as over
+ * image_noshader, the same with NO_SHADER; image_aspect, image with the
+ * picture's aspect_ratio 2:1; image_over, OVER as over
  * does, at opacity 1; image_over_half, the same at half opacity;
  * image_over_blank, the same BLANK.
  * image_over_bottom_half sends the bottom one SHOWN and the picture
@@ -1229,7 +1230,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
         "|noshader_inset|noshader_restart|sharp_view|integer|hide_back"
-        "|blank_back|hide_churn|sharp_late" },
+        "|blank_back|hide_churn|sharp_late|image_aspect" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2655,7 +2656,8 @@ static const struct
  * sent, in the core's own drawing when it is not. @turn, a TURN_ value,
  * turns the core. @upright_base sends an image mode's screen 1 SHOWN
  * with UPRIGHT, as the picture's base; @shown_base, SHOWN without it.
- * @gap hides or blanks screen 1 for a while, as SCR_GAP_FROM says. */
+ * @gap hides or blanks screen 1 for a while, as SCR_GAP_FROM says.
+ * @aspect is the picture's aspect_ratio. */
 static const struct
 {
    const char *name;
@@ -2677,6 +2679,7 @@ static const struct
    bool upright_base;
    bool shown_base;
    unsigned gap;
+   float aspect;
 } scr_modes[] = {
    { "no_input",     RETRO_VIDEO_SCREEN_FLAG_NO_INPUT,
       RETRO_VIDEO_SCREEN_SHOW_SHOWN,
@@ -2762,6 +2765,10 @@ static const struct
       RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f, false, 0, 0, 0.0f, true },
+   { "image_aspect", 0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, true, false, false, 0, 0, false,
+      false, 0, 2.0f },
    { "image_over",   0, RETRO_VIDEO_SCREEN_SHOW_OVER,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 1.0f, false, 0, 0, 0.0f, true },
@@ -2935,7 +2942,7 @@ static const struct retro_video_screen_image *vmu_picture(void)
    vmu_image.height       = VMU_H;
    vmu_image.pitch        = buf.pitch;
    vmu_image.format       = RETRO_PIXEL_FORMAT_XRGB8888;
-   vmu_image.aspect_ratio = 0.0f;
+   vmu_image.aspect_ratio = scr_modes[screens_mode].aspect;
    vmu_image.serial       = serial;
    return &vmu_image;
 }
