@@ -128,7 +128,9 @@
  * picture OVER it. hide_back and blank_back send it SHOWN, from frame
  * 181 to 300 HIDDEN or BLANK, logging when it goes, comes back and has
  * been back 120 frames; hide_churn likewise, hiding it every other 10
- * frames from 181 to 540, and sending Top SHARP every other 45. The modes besides rules log their map's
+ * frames from 181 to 540, and sending Top SHARP every other 45;
+ * sharp_late sends it SHOWN and both screens SHARP from frame 301,
+ * logging then and 120 frames later. The modes besides rules log their map's
  * screens_left_out each time it changes.
  *
  * VIDEO_VIEWS_TEST_LIBRARY_NAME in the environment replaces the library
@@ -1227,7 +1229,7 @@ void retro_set_environment(retro_environment_t cb)
         "|image_restart|image_lend_open|layer|layer_sent|image_turned"
         "|image_upright_turned|upright_turned|upright_over|noshader"
         "|noshader_inset|noshader_restart|sharp_view|integer|hide_back"
-        "|blank_back|hide_churn" },
+        "|blank_back|hide_churn|sharp_late" },
       { "video_views_test_image",
         "Image screen pixels; lend|copy" },
       { "video_views_test_image_sharp",
@@ -2621,6 +2623,9 @@ static const struct
  * SCR_GAP_FROM until SCR_CHURN_TO, and sends screen 0 SHARP every other
  * SCR_CHURN_SHARP */
 #define SCR_GAP_CHURN   3
+/* SCR_GAP_SHARP hides nothing, and sends both screens SHARP after
+ * SCR_GAP_TO */
+#define SCR_GAP_SHARP   4
 #define SCR_CHURN_PERIOD 10
 #define SCR_CHURN_SHARP 45
 #define SCR_CHURN_TO    540
@@ -2815,7 +2820,11 @@ static const struct
    { "hide_churn",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
       RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
       false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
-      false, SCR_GAP_CHURN }
+      false, SCR_GAP_CHURN },
+   { "sharp_late",   0, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ACTIVE,
+      false, 0.0f, false, 0, 0, 0.0f, false, false, false, 0, 0, false,
+      false, SCR_GAP_SHARP }
 };
 
 /* A null mode from its switch on: each refresh repeats the last frame */
@@ -3013,13 +3022,26 @@ static const char *screens_add(struct retro_video_views *in,
             "[video_views] screen 1 gone\n",
             "[video_views] screen 1 shown again\n",
             "[video_views] screen 1 settled\n" };
+         static const char *const sharp_lines[] = { NULL,
+            "[video_views] screens SHARP\n",
+            "[video_views] screen 1 settled\n" };
          unsigned steps[3];
          unsigned i;
-         unsigned gap = scr_modes[screens_mode].gap;
+         unsigned gap             = scr_modes[screens_mode].gap;
+         const char *const *say   = (gap == SCR_GAP_SHARP)
+            ? sharp_lines : lines;
          steps[0] = SCR_GAP_FROM;
          steps[1] = (gap == SCR_GAP_CHURN) ? SCR_CHURN_TO : SCR_GAP_TO;
          steps[2] = steps[1] + SCR_GAP_SETTLED;
-         if (frames_run > SCR_GAP_FROM && frames_run <= steps[1])
+         if (gap == SCR_GAP_SHARP)
+         {
+            if (frames_run > SCR_GAP_TO)
+            {
+               top    = RETRO_VIDEO_SCREEN_FLAG_SHARP;
+               flags |= RETRO_VIDEO_SCREEN_FLAG_SHARP;
+            }
+         }
+         else if (frames_run > SCR_GAP_FROM && frames_run <= steps[1])
          {
             if (gap == SCR_GAP_BLANK)
                state = RETRO_VIDEO_SCREEN_STATE_BLANK;
@@ -3035,7 +3057,8 @@ static const char *screens_add(struct retro_video_views *in,
          for (i = 0; i < 3; i++)
             if (frames_run > steps[i] && !(screens_gap_logged & (1u << i)))
             {
-               log_cb(RETRO_LOG_INFO, "%s", lines[i]);
+               if (say[i])
+                  log_cb(RETRO_LOG_INFO, "%s", say[i]);
                screens_gap_logged |= 1u << i;
             }
       }

@@ -6010,11 +6010,9 @@ typedef struct gl2_views_own
    GLenum wrap_mode;
    unsigned fbo_feedback_pass;
    unsigned refs;
+   unsigned serial;         /* as views.chain_serial counts it */
    uint32_t flags;          /* of GL2_VIEWS_OWN_FLAGS */
    bool first_filtered;     /* its first pass sets a filter */
-   /* The filter its passes that set none sample their input targets
-    * with: 0 not yet set, 1 nearest, 2 bilinear */
-   uint8_t fbo_nearest;
 } gl2_views_own_t;
 
 /* @own and the main preset exchange their places in @gl */
@@ -6055,6 +6053,9 @@ static void gl2_views_own_swap(gl2_t *gl, gl2_views_own_t *own)
    i                         = gl->fbo_feedback_pass;
    gl->fbo_feedback_pass     = own->fbo_feedback_pass;
    own->fbo_feedback_pass    = i;
+   i                         = gl->views.chain_serial;
+   gl->views.chain_serial    = own->serial;
+   own->serial               = i;
    f                         = gl->flags & GL2_VIEWS_OWN_FLAGS;
    gl->flags                 = (gl->flags & ~GL2_VIEWS_OWN_FLAGS) | own->flags;
    own->flags                = f;
@@ -6075,6 +6076,7 @@ static gl2_views_own_t *gl2_views_own_make(gl2_t *gl,
       return NULL;
    }
    own->refs        = 1;
+   own->serial      = ++gl->views.own_serial;
    own->renderchain = &own->chain;
    own->chain.flags = ((gl2_renderchain_data_t*)gl->renderchain_data)->flags
       & (GL2_CHAIN_FLAG_HAS_FP_FBO | GL2_CHAIN_FLAG_HAS_SRGB_FBO);
@@ -6203,9 +6205,8 @@ static void gl2_views_own_begin(gl2_t *gl, gl2_views_own_t *own,
          VIDEO_SCALE_PACK(v->width, v->height), vp_dims);
    /* Remade larger in the view's filter */
    gl2_renderchain_grow_fbos(gl, chain);
-   if (own->fbo_nearest == (nearest ? 1 : 2))
-      return;
-   own->fbo_nearest = nearest ? 1 : 2;
+   /* At every begin: a feedback pass's targets take turns in its place
+    * with the views' feedback */
    for (i = 0; i < (unsigned)chain->fbo_pass; i++)
    {
       if (     gl->shader->filter_type(gl->shader_data, i + 2, &smooth)
@@ -6920,7 +6921,8 @@ static void gl2_views_feedback(gl2_t *gl, unsigned i)
    const struct video_fbo_rect *r = &gl->fbo_rect[gl->fbo_feedback_pass];
    struct video_tex_info *info    = &gl->views.feedback_cur;
 
-   if (!f->fbo || gl->views.feedback_dims[i] != r->dims)
+   if (     !f->fbo || gl->views.feedback_dims[i] != r->dims
+         || gl->views.feedback_chain[i] != gl->views.chain_serial)
    {
       /* Made as the chain's own target for that pass is, whose place it
        * takes every draw */
@@ -6937,7 +6939,8 @@ static void gl2_views_feedback(gl2_t *gl, unsigned i)
             GL_TEXTURE_2D, f->tex, 0);
       glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
       glClear(GL_COLOR_BUFFER_BIT);
-      gl->views.feedback_dims[i] = r->dims;
+      gl->views.feedback_dims[i]  = r->dims;
+      gl->views.feedback_chain[i] = gl->views.chain_serial;
    }
    info->tex           = f->tex;
    info->input_size[0] = VIDEO_SCALE_W(r->img_dims);

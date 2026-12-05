@@ -1372,6 +1372,10 @@ SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
                                  r'VMU SHARP on[\s\S]*VMU SHARP off')
 SCREEN_FEEDBACK_BUILT_RE = re.compile(
     r'shader preset built: screen_feedback\.')
+# Built, then sharp_late's screens SHARP for 120 frames
+SCREEN_FEEDBACK_SHARP_RE = re.compile(
+    r'shader preset built: screen_feedback\.[\s\S]*screens SHARP'
+    r'[\s\S]*screen 1 settled')
 # Two loads of screen_b begun by the driver
 SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
@@ -1412,6 +1416,16 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
       'until': SCREEN_FEEDBACK_BUILT_RE}),
+    # Both on screen_feedback, then both SHARP: every target its pass
+    # draws into, which take turns as the views' feedback, sampled
+    # nearest from then on
+    ('screens-shader-own-feedback-sharp', 'sharp_late', [],
+     {'preset': True, 'drivers': ('gl', 'vulkan', 'glcore'),
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'
+                           'video_screen2_shader = "{screen_feedback}"\n'},
+      'hard': [SCREEN_TOP_CHECKER, SCREEN_BOTTOM_CHECKER],
+      'until': SCREEN_FEEDBACK_SHARP_RE, 'logged': 0}),
     # Bottom's own screen_a, hidden a while and shown again: its chain
     # goes while it is hidden and is built again for its return, on
     # SCREEN_OWN_CLONE_DRIVERS cloned from the one load

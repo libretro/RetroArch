@@ -397,6 +397,12 @@ struct gl2
       /* What a feedback pass drew for each view the frame before */
       struct gl2_views_fbo  feedback[RETRO_VIDEO_VIEWS_MAX];
       unsigned              feedback_dims[RETRO_VIDEO_VIEWS_MAX];
+      /* The chain each was made for, as chain_serial counts it */
+      unsigned              feedback_chain[RETRO_VIDEO_VIEWS_MAX];
+      /* The chain being drawn: 0 the main preset's, else its own
+       * instance's serial, the last of which own_serial holds */
+      unsigned              chain_serial;
+      unsigned              own_serial;
       /* For the view being drawn: its earlier frames and feedback */
       const struct video_tex_info *prev_cur;
       struct video_tex_info feedback_cur;
