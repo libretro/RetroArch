@@ -474,9 +474,17 @@ static void *make_block_array(void *mem, int count, int size)
    return p;
 }
 
+/* Blocks carved from a caller's buffer hold pointers and 64-bit
+ * fields, so each starts on an 8-byte boundary (the buffer itself is
+ * taken to be malloc-aligned).  Its length rounds down, never up:
+ * temp memory is carved from the end, and rounding up would put the
+ * first temp block past what the caller gave. */
+#define RVORBIS_ALIGN(n)      (((n) + 7) & ~7)
+#define RVORBIS_ALIGN_DOWN(n) ((n) & ~7)
+
 static void *setup_malloc(vorb *f, int sz)
 {
-   sz = (sz+3) & ~3;
+   sz = RVORBIS_ALIGN(sz);
    f->setup_memory_required += sz;
    if (f->alloc.alloc_buffer)
    {
@@ -496,7 +504,7 @@ static void setup_free(vorb *f, void *p)
 
 static void *setup_temp_malloc(vorb *f, int sz)
 {
-   sz = (sz+3) & ~3;
+   sz = RVORBIS_ALIGN(sz);
    if (f->alloc.alloc_buffer)
    {
       if (f->temp_offset - sz < f->setup_offset)
@@ -511,7 +519,7 @@ static void setup_temp_free(vorb *f, void *p, int sz)
 {
    if (f->alloc.alloc_buffer)
    {
-      f->temp_offset += (sz+3)&~3;
+      f->temp_offset += RVORBIS_ALIGN(sz);
       return;
    }
    free(p);
@@ -5243,7 +5251,7 @@ static void vorbis_init(rvorbis *p, rvorbis_alloc *z)
    if (z)
    {
       p->alloc = *z;
-      p->alloc.alloc_buffer_length_in_bytes = (p->alloc.alloc_buffer_length_in_bytes+3) & ~3;
+      p->alloc.alloc_buffer_length_in_bytes = RVORBIS_ALIGN_DOWN(p->alloc.alloc_buffer_length_in_bytes);
       p->temp_offset = p->alloc.alloc_buffer_length_in_bytes;
    }
    p->eof            = 0;
@@ -5278,10 +5286,10 @@ int rvorbis_get_error(rvorbis *f)
 static rvorbis *vorbis_new(rvorbis_alloc *z)
 {
    rvorbis *f;
-   int      sz = ((int)sizeof(*f) + 3) & ~3;
+   int      sz = RVORBIS_ALIGN((int)sizeof(*f));
    if (z && z->alloc_buffer)
    {
-      if (sz > ((z->alloc_buffer_length_in_bytes + 3) & ~3))
+      if (sz > RVORBIS_ALIGN_DOWN(z->alloc_buffer_length_in_bytes))
          return NULL;
       f = (rvorbis *)z->alloc_buffer;
    }
