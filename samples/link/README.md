@@ -788,6 +788,7 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 | `link_test_payload_len` | `seeded`, or a payload length 0-4096 for every message | seeded |
 | `link_test_dupe_frames` | `A-B[,A-B]...`, the frames that pass no picture (dupes); set, the core needs `GET_CAN_DUPE` | empty |
 | `link_test_detach_P`, `link_test_reattach_P` | the frame in whose `retro_run` it happens, or -1 | -1 |
+| `link_test_late_P` | off, on: the port is not attached at load, and first attaches at its `link_test_reattach_P` frame | off |
 | `link_test_restart_ticks` | off, on | off |
 | `link_test_extra_flags` | off, on: every undefined bit set in its port and core flags | off |
 | `link_test_save_in_advance` | off, on | off |

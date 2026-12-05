@@ -88,6 +88,7 @@ struct lt_config
    unsigned max_ports[LT_MAX_PORTS];
    unsigned send[LT_MAX_PORTS];
    bool shared[LT_MAX_PORTS];
+   bool late[LT_MAX_PORTS];   /* first attached at its reattach frame */
    char protocol[LT_MAX_PORTS][LT_PROTOCOL_MAX];
    struct lt_range sending[LT_RANGES_MAX];
    struct lt_range dupes[LT_RANGES_MAX];
@@ -169,7 +170,7 @@ static const struct retro_variable lt_variables[] = {
    { "link_test_protocol_1",  "Port 1 protocol; test-cable|test-radio" },
    { "link_test_protocol_2",  "Port 2 protocol; test-cable|test-radio" },
    { "link_test_max_ports_0", "Port 0 most ports on its bus; 2|0|3|4|255" },
-   { "link_test_max_ports_1", "Port 1 most ports on its bus; 2|0|3|4|255" },
+   { "link_test_max_ports_1", "Port 1 most ports on its bus; 2|0|1|3|4|255" },
    { "link_test_max_ports_2", "Port 2 most ports on its bus; 2|0|3|4|255" },
    { "link_test_shared_0",    "Port 0 on a shared medium; off|on" },
    { "link_test_shared_1",    "Port 1 on a shared medium; off|on" },
@@ -177,22 +178,25 @@ static const struct retro_variable lt_variables[] = {
    { "link_test_send_0",      "Port 0 sends to; broadcast|none|0|1|2|3" },
    { "link_test_send_1",      "Port 1 sends to; broadcast|none|0|1|2|3" },
    { "link_test_send_2",      "Port 2 sends to; broadcast|none|0|1|2|3" },
-   { "link_test_send_frames", "Frames that may send, A-B[,A-B]...; 0-999999" },
+   { "link_test_send_frames", "Frames that may send, A-B[,A-B]...; 0-999999|0-499,520-999999" },
    { "link_test_payload_len", "Payload bytes; seeded|0|1514|4096" },
    { "link_test_dupe_frames", "Frames that pass no picture, A-B[,A-B]...; " },
-   { "link_test_detach_0",    "Frame port 0 detaches in; -1" },
+   { "link_test_detach_0",    "Frame port 0 detaches in; -1|20" },
    { "link_test_detach_1",    "Frame port 1 detaches in; -1" },
    { "link_test_detach_2",    "Frame port 2 detaches in; -1" },
-   { "link_test_reattach_0",  "Frame port 0 attaches again in; -1" },
+   { "link_test_reattach_0",  "Frame port 0 attaches again in; -1|30|40" },
    { "link_test_reattach_1",  "Frame port 1 attaches again in; -1" },
    { "link_test_reattach_2",  "Frame port 2 attaches again in; -1" },
+   { "link_test_late_0",      "Port 0 first attaches at its reattach frame; off|on" },
+   { "link_test_late_1",      "Port 1 first attaches at its reattach frame; off|on" },
+   { "link_test_late_2",      "Port 2 first attaches at its reattach frame; off|on" },
    { "link_test_restart_ticks", "Ticks restart at a load and move at a reset; off|on" },
    { "link_test_extra_flags", "Every undefined port and core flag bit set; off|on" },
    { "link_test_save_in_advance", "Saves inside an advance; off|on" },
    { "link_test_mode",        "Mode; conform|nonconform|never_advance|no_progress|stale_load|"
                               "stale_save|stale_send|stale_release|release_error|"
                               "unload_error|cold_load|host_stamp" },
-   { "link_test_bad_frame",   "First frame of the mode; 0" },
+   { "link_test_bad_frame",   "First frame of the mode; 0|20" },
    { "link_test_render",      "Picture in two parts, around the frame's advances; off|soft|gl|vulkan" },
    { "link_test_grow",        "Frame the picture grows in, told:N or untold:N; off" },
    { "link_test_gl_context",  "OpenGL context asked for; "
@@ -491,6 +495,14 @@ static void lt_read_port(unsigned p)
    lt_option_frame(key, &lt_cfg.detach[p]);
    sprintf(key, "link_test_reattach_%u", p);
    lt_option_frame(key, &lt_cfg.reattach[p]);
+   sprintf(key, "link_test_late_%u", p);
+   if ((s = lt_option(key)))
+   {
+      if (!strcmp(s, "on") || !strcmp(s, "off"))
+         lt_cfg.late[p] = !strcmp(s, "on");
+      else
+         lt_fail_option(key, s);
+   }
 }
 
 static void lt_read_mode(void)
@@ -1772,7 +1784,8 @@ bool retro_load_game(const struct retro_game_info *game)
    if (!lt_linked)
       return true;
    for (p = 0; p < lt_cfg.ports; p++)
-      lt_attach(p);
+      if (!lt_cfg.late[p])
+         lt_attach(p);
    return true;
 }
 
