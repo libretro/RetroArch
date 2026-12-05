@@ -53,6 +53,7 @@
 #include "../defaults.h"
 #include "../command.h"
 #include "../configuration.h"
+#include "../file_path_special.h"
 #include "../core.h"
 #include "../gfx/video_driver.h"
 #include "../paths.h"
@@ -773,31 +774,8 @@ static bool screenshot_dump(
       {
          char new_screenshot_dir[DIR_MAX_LENGTH];
 
-         /* Read below whether or not screenshot_dir was set. */
-         new_screenshot_dir[0] = '\0';
-
-         if (screenshot_dir && *screenshot_dir)
-         {
-            const char *content_dir = path_get(RARCH_PATH_BASENAME);
-
-            /* Append content directory name to screenshot
-             * path, if required */
-            if (    settings->bools.sort_screenshots_by_content_enable
-                && content_dir && *content_dir)
-            {
-               char content_dir_name[DIR_MAX_LENGTH];
-               fill_pathname_parent_dir_name(content_dir_name,
-                     content_dir, sizeof(content_dir_name));
-               fill_pathname_join_special(
-                     new_screenshot_dir,
-                     screenshot_dir,
-                     content_dir_name,
-                     sizeof(new_screenshot_dir));
-            }
-            else
-               strlcpy(new_screenshot_dir, screenshot_dir,
-                     sizeof(new_screenshot_dir));
-         }
+         fill_pathname_screenshot_dir(new_screenshot_dir,
+               sizeof(new_screenshot_dir), screenshot_dir, name_base);
 
          if (settings->bools.auto_screenshot_filename)
          {
@@ -832,11 +810,6 @@ static bool screenshot_dump(
                   ".png",
                   sizeof(state->shotname) - _len);
          }
-
-         if (     !*new_screenshot_dir
-               || settings->bools.screenshots_in_content_dir)
-            fill_pathname_basedir(new_screenshot_dir, name_base,
-                  sizeof(new_screenshot_dir));
 
          fill_pathname_join_special(state->filename, new_screenshot_dir,
                state->shotname, sizeof(state->filename));

@@ -603,8 +603,8 @@ static void mcp_schema_rows(rjsonwriter_t *w, const struct cmd_rows *rows,
    "pressed but what INPUT holds. STATE " \
    "checkpoint before a risky move, and rollback after a mistake; a " \
    "name keeps several, one before a stretch and one inside it. " \
-   "READ_CORE_MEMORY with file writes a large block to a file rather " \
-   "than the reply. " \
+   "DUMP_CORE_MEMORY writes a large block to a file rather than a " \
+   "reply. " \
    "GET_FRAME shows the screen where memory cannot say. MENU " \
    "reads and drives RetroArch's own menu - settings, playlists, cores - " \
    "and answers with what it shows. Tools " \

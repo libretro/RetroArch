@@ -72,6 +72,37 @@
 #include "paths.h"
 #include "verbosity.h"
 
+void fill_pathname_screenshot_dir(char *s, size_t len,
+      const char *screenshot_dir, const char *name_base)
+{
+   settings_t *settings = config_get_ptr();
+
+   /* Read below whether or not screenshot_dir was set. */
+   *s = '\0';
+
+   if (screenshot_dir && *screenshot_dir)
+   {
+      const char *content_dir = path_get(RARCH_PATH_BASENAME);
+
+      /* Append content directory name to screenshot
+       * path, if required */
+      if (    settings->bools.sort_screenshots_by_content_enable
+          && content_dir && *content_dir)
+      {
+         char content_dir_name[DIR_MAX_LENGTH];
+         fill_pathname_parent_dir_name(content_dir_name,
+               content_dir, sizeof(content_dir_name));
+         fill_pathname_join_special(s, screenshot_dir,
+               content_dir_name, len);
+      }
+      else
+         strlcpy(s, screenshot_dir, len);
+   }
+
+   if (!*s || settings->bools.screenshots_in_content_dir)
+      fill_pathname_basedir(s, name_base, len);
+}
+
 bool fill_pathname_application_data(char *s, size_t len)
 {
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)

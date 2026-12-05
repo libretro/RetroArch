@@ -1844,6 +1844,7 @@ bool command_state(command_t *cmd, const char *arg)
       { "checkpoint", "CHECKPOINT_STATE", true  },
       { "rollback",   "ROLLBACK_STATE",   true  },
       { "checkpoints", "LIST_CHECKPOINTS", false },
+      { "forget",     "FORGET_CHECKPOINT", true },
       { "rewind",     "REWIND_SECONDS",   true  }
    };
    return command_run_choice(cmd, "STATE", choices, ARRAY_SIZE(choices),
@@ -2416,6 +2417,54 @@ bool command_checkpoint_list(command_t *cmd, const char *arg)
    return true;
 }
 
+/* FORGET_CHECKPOINT [name]: frees the state kept under that name, or
+ * the unnamed one, where a core's states are too large to keep nine of
+ * until the content closes. The names after it move up, so those kept
+ * stay in the order they were first taken. */
+bool command_checkpoint_forget(command_t *cmd, const char *arg)
+{
+   char   reply[64];
+   size_t _len;
+   size_t i;
+   struct command_checkpoint *c;
+   while (arg && *arg == ' ')
+      arg++;
+   if (!arg)
+      arg = "";
+   if (*arg && !command_checkpoint_name_valid(arg))
+   {
+      command_reply_error(cmd, "FORGET_CHECKPOINT", "a name of up to %u "
+            "letters, digits, \"_\", \"-\" and \".\", starting with a "
+            "letter, or none", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+      return false;
+   }
+   if (!(c = command_checkpoint_find(arg, false)) || !c->data)
+   {
+      char names[COMMAND_CHECKPOINT_NAMES_LEN];
+      command_checkpoint_names(names, sizeof(names));
+      if (*arg)
+         command_reply_error(cmd, "FORGET_CHECKPOINT", "no checkpoint "
+               "named %s; named: %s", arg, names);
+      else
+         command_reply_error(cmd, "FORGET_CHECKPOINT", "no unnamed "
+               "checkpoint; named: %s", names);
+      return false;
+   }
+   free(c->data);
+   i = (size_t)(c - command_checkpoints.kept);
+   if (i)
+   {
+      size_t last = ARRAY_SIZE(command_checkpoints.kept) - 1;
+      memmove(c, c + 1, (last - i) * sizeof(*c));
+      c = &command_checkpoints.kept[last];
+   }
+   memset(c, 0, sizeof(*c));
+   _len = (size_t)snprintf(reply, sizeof(reply), "FORGET_CHECKPOINT%s%s\n",
+         *arg ? " " : "", arg);
+   cmd->replier(cmd, reply, _len);
+   return true;
+}
+
 bool command_checkpoint_save(command_t *cmd, const char *arg)
 {
    return command_checkpoint_state(cmd, arg, false);
@@ -2728,8 +2777,8 @@ bool command_load_savefiles(command_t *cmd, const char* arg)
  * keeps `nbytes * 3` far from wrapping in unsigned int, which a request
  * of ~1431655766 bytes did, allocating a few bytes and writing 4 GiB. */
 #define COMMAND_READ_NBYTES_MAX 16384u
-/* READ_CORE_MEMORY ... file: nothing goes back in the reply, so all of
- * a 64K bank, or a megabyte of a core's RAM, in one request */
+/* DUMP_CORE_MEMORY: nothing goes back in the reply, so all of a 64K
+ * bank, or a megabyte of a core's RAM, in one request */
 #define COMMAND_READ_FILE_NBYTES_MAX 0x100000u
 #define COMMAND_READ_FILE_NAME_MAX   128
 
@@ -4034,7 +4083,7 @@ static struct
     * line, until the next call that runs frames carries it */
    char                prev[256];
    /* the PREVIOUS line this job's answer carries */
-   char                carry[192];
+   char                carry[256];
    /* queued: when it ran dry, and the content paused waiting for more */
    retro_time_t        dry_since;
 } command_run_frames_st;
@@ -6747,15 +6796,19 @@ bool command_get_status(command_t *cmd, const char* arg)
 }
 
 /* READ_CORE_MEMORY <address> <bytes> [<address> <bytes>]...
- *                  [file <name> [overwrite on|off]]
  *
  * Each range a line of its own, in the order asked, so the arrays a
  * step needs - positions, health - are one request rather than one
  * apiece. Where nothing maps one, that line alone is the answer.
  *
- * With file, the bytes go to <name> in the directory SCREENSHOT writes
- * to, raw and one range after another, rather than into the reply,
- * which says where each range is and how much of it was written. */
+ * DUMP_CORE_MEMORY <address> <bytes> [<address> <bytes>]...
+ *                  file <name> [overwrite on|off]
+ *
+ * The same ranges, their bytes to <name> in the directory SCREENSHOT
+ * writes to, raw and one range after another, rather than into the
+ * reply, which says where each range is and how much of it was
+ * written. A command of its own, so that reading stays one that
+ * writes nothing. */
 #define COMMAND_READ_RANGES_MAX 16
 
 /* Where "file" or "overwrite" starts after the ranges in @arg, or
@@ -6826,8 +6879,8 @@ static bool command_read_options_parse(const char *s, char *name,
 }
 
 /* A file name and nothing more: letters, digits, "_", "-" and ".",
- * not starting with "." - no directory, so nothing outside the one it
- * is written to. */
+ * neither starting nor ending with "." - no directory, so nothing
+ * outside the one it is written to - and not a device's name. */
 static bool command_read_file_name_valid(const char *s)
 {
    size_t n;
@@ -6837,37 +6890,43 @@ static bool command_read_file_name_valid(const char *s)
       if (     !ISALNUM((unsigned char)s[n])
             && s[n] != '_' && s[n] != '-' && s[n] != '.')
          return false;
-   return n && n <= COMMAND_READ_FILE_NAME_MAX;
+   if (!n || n > COMMAND_READ_FILE_NAME_MAX || s[n - 1] == '.')
+      return false;
+   /* what Windows opens as a device whatever follows the first ".":
+    * CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 */
+   for (n = 0; s[n] && s[n] != '.'; n++)
+      ;
+   if (n == 3 || (n == 4 && s[3] >= '1' && s[3] <= '9'))
+   {
+      char low[4];
+      low[0] = (char)TOLOWER((unsigned char)s[0]);
+      low[1] = (char)TOLOWER((unsigned char)s[1]);
+      low[2] = (char)TOLOWER((unsigned char)s[2]);
+      low[3] = '\0';
+      if (n == 3)
+         return     strcmp(low, "con") && strcmp(low, "prn")
+                 && strcmp(low, "aux") && strcmp(low, "nul");
+      return strcmp(low, "com") && strcmp(low, "lpt");
+   }
+   return true;
 }
 
-/* @name in the directory SCREENSHOT writes to, chosen as it chooses
- * it: the screenshot directory, in a folder for the content's where
- * screenshots are sorted so, else the content's own; made where it is
+/* @name in the directory SCREENSHOT writes to, which
+ * fill_pathname_screenshot_dir() chooses for both; made where it is
  * not there yet. False, with why in @why, where there is none. */
 static bool command_read_file_path(const char *name, char *s, size_t len,
       char *why, size_t why_len)
 {
-   settings_t      *settings   = config_get_ptr();
-   runloop_state_t *runloop_st = runloop_state_get_ptr();
-   const char      *shots      = settings->paths.directory_screenshot;
-   const char      *content    = path_get(RARCH_PATH_BASENAME);
-   char             dir[DIR_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   const char *shots    = settings->paths.directory_screenshot;
+   const char *content  =
+      runloop_state_get_ptr()->runtime_content_path_basename;
+   char dir[DIR_MAX_LENGTH];
    *dir = '\0';
-   if (*shots && !settings->bools.screenshots_in_content_dir)
-   {
-      if (     settings->bools.sort_screenshots_by_content_enable
-            && content && *content)
-      {
-         char sub[DIR_MAX_LENGTH];
-         fill_pathname_parent_dir_name(sub, content, sizeof(sub));
-         fill_pathname_join_special(dir, shots, sub, sizeof(dir));
-      }
-      else
-         strlcpy(dir, shots, sizeof(dir));
-   }
-   else if (*runloop_st->runtime_content_path_basename)
-      fill_pathname_basedir(dir, runloop_st->runtime_content_path_basename,
-            sizeof(dir));
+   /* the content's own directory, where there is content */
+   if (     *content
+         || (*shots && !settings->bools.screenshots_in_content_dir))
+      fill_pathname_screenshot_dir(dir, sizeof(dir), shots, content);
    if (!*dir)
    {
       strlcpy(why, "no screenshot directory is set, and no content runs "
@@ -6906,26 +6965,27 @@ static bool command_read_memory_file(command_t *cmd,
 
    if (!command_read_options_parse(opts, name, sizeof(name), &overwrite))
    {
-      command_reply_error(cmd, "READ_CORE_MEMORY", "file <name> after the "
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "file <name> after the "
             "ranges, and overwrite on to replace a file already there");
       return false;
    }
    if (!command_read_file_name_valid(name))
    {
-      command_reply_error(cmd, "READ_CORE_MEMORY", "a file name of up to "
-            "%u letters, digits, \"_\", \"-\" and \".\", not starting with "
-            "\".\": it goes in the screenshot directory",
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "a file name of up to "
+            "%u letters, digits, \"_\", \"-\" and \".\", neither starting "
+            "nor ending with \".\" nor a device's name: it goes in the "
+            "screenshot directory",
             (unsigned)COMMAND_READ_FILE_NAME_MAX);
       return false;
    }
    if (!command_read_file_path(name, path, sizeof(path), why, sizeof(why)))
    {
-      command_reply_error(cmd, "READ_CORE_MEMORY", "%s", why);
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "%s", why);
       return false;
    }
    if (path_is_directory(path) || (!overwrite && path_is_valid(path)))
    {
-      command_reply_error(cmd, "READ_CORE_MEMORY", "%s is there already; "
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "%s is there already; "
             "overwrite on replaces a file", path);
       return false;
    }
@@ -6933,13 +6993,13 @@ static bool command_read_memory_file(command_t *cmd,
    alloc_size = 64 * nranges + strlen(path) + 16;
    if (!(buf = (uint8_t*)malloc(total)))
    {
-      command_reply_error(cmd, "READ_CORE_MEMORY", "out of memory");
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "out of memory");
       return false;
    }
    if (!(reply = command_reply_alloc(cmd, alloc_size, &lent)))
    {
       free(buf);
-      command_reply_error(cmd, "READ_CORE_MEMORY", "out of memory");
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "out of memory");
       return false;
    }
 
@@ -6951,7 +7011,7 @@ static bool command_read_memory_file(command_t *cmd,
       unsigned int   read      = 0;
       const uint8_t *data;
       _len += (size_t)snprintf(line, alloc_size - _len,
-            "READ_CORE_MEMORY %x", addrs[r]);
+            "DUMP_CORE_MEMORY %x", addrs[r]);
       if (!(data = command_memory_get_pointer(&mem, addrs[r], &max_bytes,
                   0, reply + _len, alloc_size - _len)))
       {
@@ -6992,7 +7052,7 @@ static bool command_read_memory_file(command_t *cmd,
       free(buf);
       if (!lent)
          free(reply);
-      command_reply_error(cmd, "READ_CORE_MEMORY", "could not write %s",
+      command_reply_error(cmd, "DUMP_CORE_MEMORY", "could not write %s",
             path);
       return false;
    }
@@ -7003,8 +7063,12 @@ static bool command_read_memory_file(command_t *cmd,
    return !cmd->error;
 }
 
-bool command_read_memory(command_t *cmd, const char *arg)
+/* READ_CORE_MEMORY, and with @dump DUMP_CORE_MEMORY: the ranges are
+ * asked the same way. */
+static bool command_read_ranges(command_t *cmd, const char *arg, bool dump)
 {
+   const char *name                   = dump
+      ? "DUMP_CORE_MEMORY" : "READ_CORE_MEMORY";
    char* reply                        = NULL;
    char* reply_at                     = NULL;
    const uint8_t* data                = NULL;
@@ -7018,9 +7082,10 @@ bool command_read_memory(command_t *cmd, const char *arg)
    unsigned int address               = -1;
    size_t _len                        = 0;
    unsigned int max_bytes             = 0;
-   /* where "file" starts, which raises the cap */
-   const char *opts                   = command_read_options(arg);
-   unsigned int cap                   = opts
+   /* where "file" starts: the ranges end there */
+   const char *opts                   = dump
+      ? command_read_options(arg) : NULL;
+   unsigned int cap                   = dump
       ? COMMAND_READ_FILE_NBYTES_MAX : COMMAND_READ_NBYTES_MAX;
    bool lent;
    struct command_mem mem;
@@ -7032,13 +7097,13 @@ bool command_read_memory(command_t *cmd, const char *arg)
       unsigned long num;
       if (nranges >= COMMAND_READ_RANGES_MAX)
       {
-         command_reply_error(cmd, "READ_CORE_MEMORY",
+         command_reply_error(cmd, name,
                "at most %u ranges", (unsigned)COMMAND_READ_RANGES_MAX);
          return false;
       }
       if (!command_parse_address(arg, &address, &end) || *end != ' ')
       {
-         command_reply_error(cmd, "READ_CORE_MEMORY",
+         command_reply_error(cmd, name,
                "a hexadecimal address, a space and a byte count");
          return false;
       }
@@ -7046,7 +7111,7 @@ bool command_read_memory(command_t *cmd, const char *arg)
       nbytes          = num <= cap ? (unsigned)num : 0;
       if (nbytes == 0 || total + nbytes > cap)
       {
-         command_reply_error(cmd, "READ_CORE_MEMORY", nranges
+         command_reply_error(cmd, name, nranges
                ? "byte counts from 1, %u in all"
                : "a byte count from 1 to %u", cap);
          return false;
@@ -7061,13 +7126,20 @@ bool command_read_memory(command_t *cmd, const char *arg)
    }
    if (!nranges)
    {
-      command_reply_error(cmd, "READ_CORE_MEMORY",
+      command_reply_error(cmd, name,
             "a hexadecimal address, a space and a byte count");
       return false;
    }
-   if (opts)
+   if (dump)
+   {
+      if (!opts)
+      {
+         command_reply_error(cmd, name, "file <name> after the ranges");
+         return false;
+      }
       return command_read_memory_file(cmd, addrs, counts, nranges, total,
             opts);
+   }
 
    /* Ensure large enough to return all requested bytes or an error message */
    alloc_size = 96 * nranges + total * 3;
@@ -7131,6 +7203,16 @@ bool command_read_memory(command_t *cmd, const char *arg)
    if (!lent)
       free(reply);
    return !cmd->error;
+}
+
+bool command_read_memory(command_t *cmd, const char *arg)
+{
+   return command_read_ranges(cmd, arg, false);
+}
+
+bool command_dump_memory(command_t *cmd, const char *arg)
+{
+   return command_read_ranges(cmd, arg, true);
 }
 
 bool command_write_memory(command_t *cmd, const char *arg)
