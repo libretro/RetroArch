@@ -156,7 +156,7 @@ the first range's, and `ranges` gives every one, the first too, as
 Where nothing maps one of them, its line alone is the answer, as a
 single range's is.
 
-`DUMP_CORE_MEMORY 0 65536 file maze.bin` (`file: "maze.bin"` over MCP)
+`DUMP_CORE_MEMORY 0 65536 file maze` (`file: "maze"` over MCP)
 writes a range's bytes raw to a file instead of answering with them,
 for a block to be decoded offline: up to 1 MiB, where
 `READ_CORE_MEMORY`'s answer in hexadecimal stops at 16384 bytes. It is
@@ -165,8 +165,10 @@ answer is the address and the file's path, then `WROTE` and how many
 bytes the file holds, fewer than asked where memory ended:
 `{"address": "0", "file": "/.../maze.bin", "wrote": 65536}`. The file
 goes in the screenshot directory, so the name is only a name - letters,
-digits, `_`, `-` and `.`, not starting with `.`, 128 at most - and one
-already there is refused rather than replaced.
+digits, `_`, `-` and `.`, not starting with `.`, 128 at most. It
+always ends `.bin`, added where the name leaves it off, and a dump
+replaces an earlier one of the same name: one name can be used again
+and again, and nothing but a dump is ever written over.
 
 ## Results that are rows
 
@@ -816,7 +818,7 @@ nothing there. `openWorldHint` is left at its default.
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
 Nor is `DUMP_CORE_MEMORY`, which writes a file, only in the
-screenshot directory and never over another.
+screenshot directory and only over an earlier dump.
 
 Most clients ask before running a destructive tool. Keep that on.
 
