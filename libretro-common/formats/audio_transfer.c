@@ -2346,11 +2346,11 @@ static int audio_transfer_vorbis_pull(struct audio_transfer_vorbis *v,
  * The frames before the target are decoded and dropped rather than
  * skipped: a Vorbis packet's output depends on its predecessor's
  * overlap, so arriving with no history would resume converging on the
- * playthrough rather than matching it. */
+ * playthrough rather than matching it.  Dropped, they are never
+ * written anywhere. */
 static bool audio_transfer_vorbis_stream_seek(
       struct audio_transfer_vorbis *v, uint64_t frame)
 {
-   int16_t  scratch[64 * 8];
    size_t   lo  = 0;
    size_t   hi  = v->size;
    unsigned ch  = (unsigned)((v->channels > 0 && v->channels <= 8)
@@ -2381,7 +2381,7 @@ static bool audio_transfer_vorbis_stream_seek(
       {
          size_t rd = 0, wr = 0;
          int    r;
-         rvorbis_stream_set_out_s16(v->stream, scratch, cap);
+         rvorbis_stream_set_out_skip(v->stream, cap);
          rvorbis_stream_set_in(v->stream, (const uint8_t*)v->data + off,
                v->size - off);
          r = rvorbis_stream_process(v->stream, &rd, &wr);
@@ -2418,7 +2418,7 @@ static bool audio_transfer_vorbis_stream_seek(
          size_t rd = 0, wr = 0, want = cap;
          int    r;
          /* Once the position is known, ask for exactly the distance
-          * left.  Asking for a full scratch instead would step past
+          * left.  Asking for a full slice instead would step past
           * the target and land wherever the packet happened to end. */
          if (rvorbis_stream_pos_known(v->stream))
          {
@@ -2434,7 +2434,7 @@ static bool audio_transfer_vorbis_stream_seek(
             if (frame - at < (uint64_t)want)
                want = (size_t)(frame - at);
          }
-         rvorbis_stream_set_out_s16(v->stream, scratch, want);
+         rvorbis_stream_set_out_skip(v->stream, want);
          rvorbis_stream_set_in(v->stream, (const uint8_t*)v->data + off,
                v->size - off);
          r = rvorbis_stream_process(v->stream, &rd, &wr);
@@ -2632,17 +2632,18 @@ static int audio_transfer_vorbis_movie_read(struct audio_transfer_vorbis *v,
       }
       if (!r) break;
       skip = audio_transfer_time_overlap(&v->time, v->time_pending);
-      /* Use the caller's still-unwritten output as discard scratch;
-       * no extra PCM allocation or large stack buffer is needed. */
       take = skip ? skip : v->time_pending;
       if (take > frames - done) take = frames - done;
       if (take > 256) take = 256;
       if (!skip && v->time.total >= 0 && (uint64_t)(v->time.total - v->time.position) < take)
          take = (size_t)(v->time.total - v->time.position);
-      count = s16 ? rvorbis_packet_read_s16(v->handle, v->channels,
-            out16 + done * v->channels, (int)take * v->channels)
-         : rvorbis_packet_read_float(v->handle, v->channels,
-               outf + done * v->channels, (int)take * v->channels);
+      if (skip)
+         count = rvorbis_packet_skip(v->handle, (int)take);
+      else
+         count = s16 ? rvorbis_packet_read_s16(v->handle, v->channels,
+               out16 + done * v->channels, (int)take * v->channels)
+            : rvorbis_packet_read_float(v->handle, v->channels,
+                  outf + done * v->channels, (int)take * v->channels);
       if (count <= 0 || count != (int)take) return AUDIO_PROCESS_ERROR;
       v->time_pending -= take;
       if (skip)
@@ -7171,16 +7172,13 @@ flac_failed:
       if (ret < 0) goto vorbis_failed;
       if (ret)
       {
-         union { int16_t s16[256]; float f32[256]; } scratch;
          size_t skip = audio_transfer_time_overlap(&v->time, v->time_pending);
          if (skip)
          {
             size_t take = skip;
             if (v->channels <= 0 || v->channels > 8) goto vorbis_failed;
             if (take > 256 / (unsigned)v->channels) take = 256 / (unsigned)v->channels;
-            ret = v->seek_s16
-               ? rvorbis_packet_read_s16(v->handle, v->channels, scratch.s16, (int)take * v->channels)
-               : rvorbis_packet_read_float(v->handle, v->channels, scratch.f32, (int)take * v->channels);
+            ret = rvorbis_packet_skip(v->handle, (int)take);
             if (ret != (int)take) goto vorbis_failed;
             v->time.pending -= (int64_t)(skip - take);
             v->time_pending -= take;

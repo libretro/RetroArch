@@ -130,6 +130,10 @@ extern int rvorbis_packet_read_s16(rvorbis *f, int channels,
  * Returns the frames copied; short of the ask means the packet is
  * spent, not that the stream is. */
 
+extern int rvorbis_packet_skip(rvorbis *f, int frames);
+/* drop up to @frames of what is pending without writing them anywhere,
+ * as a read would drop them.  Returns the frames dropped. */
+
 extern int rvorbis_packet_frames(rvorbis *f, const void *packet,
       size_t len);
 /* how many frames the packet contributes, read off its header without
@@ -225,6 +229,15 @@ void rvorbis_stream_set_out_s16(rvorbis_stream_t *s, int16_t *out,
       size_t out_frames);
 void rvorbis_stream_set_out_f32(rvorbis_stream_t *s, float *out,
       size_t out_frames);
+
+/**
+ * rvorbis_stream_set_out_skip:
+ *
+ * As the setters above, but the frames are dropped rather than written:
+ * what decoding forward to a seek target wants.  The pipeline the last
+ * setter chose is kept.
+ */
+void rvorbis_stream_set_out_skip(rvorbis_stream_t *s, size_t out_frames);
 
 /**
  * rvorbis_stream_process:

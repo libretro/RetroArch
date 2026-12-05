@@ -2,6 +2,7 @@ include ../../sample_objdir.mk
 
 TARGET := audio_transfer_window_test
 EMPTY_TARGET := audio_transfer_empty_test
+TARGET_TEST := audio_transfer_vorbis_seek_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -35,6 +36,7 @@ COMMON_SOURCES := \
 COMMON_OBJS := $(call sample_objs,$(COMMON_SOURCES:.c=.o))
 OBJS        := $(SAMPLE_OBJDIR)/audio_transfer_window_test.o $(COMMON_OBJS)
 EMPTY_OBJ   := $(SAMPLE_OBJDIR)/audio_transfer_empty_test.o
+SEEK_OBJ    := $(SAMPLE_OBJDIR)/audio_transfer_vorbis_seek_test.o
 
 CFLAGS  += -Wall -pedantic -std=gnu99 -g1 -O0 -I$(LIBRETRO_COMM_DIR)/include \
 	$(DEFINES) $(WINDOW_TEST_FLAGS)
@@ -45,7 +47,7 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET) $(EMPTY_TARGET)
+all: $(TARGET) $(EMPTY_TARGET) $(TARGET_TEST)
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
@@ -60,11 +62,14 @@ $(TARGET): $(OBJS)
 $(EMPTY_TARGET): $(EMPTY_OBJ) $(COMMON_OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+$(TARGET_TEST): $(SEEK_OBJ) $(COMMON_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
 check-empty: $(EMPTY_TARGET)
 	./$(EMPTY_TARGET)
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
-	rm -f $(TARGET) $(EMPTY_TARGET) $(EMPTY_OBJ) $(OBJS)
+	rm -f $(TARGET) $(EMPTY_TARGET) $(TARGET_TEST) $(EMPTY_OBJ) $(SEEK_OBJ) $(OBJS)
 
 .PHONY: all clean check-empty

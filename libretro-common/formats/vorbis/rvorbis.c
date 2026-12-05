@@ -6133,6 +6133,20 @@ int rvorbis_packet_read_float(rvorbis *f, int channels, float *buffer,
    return rvorbis_drain_float(f, channels, &buffer, num_floats / channels);
 }
 
+int rvorbis_packet_skip(rvorbis *f, int frames)
+{
+   int k;
+   if (!f || frames <= 0)
+      return 0;
+   k = f->channel_buffer_end - f->channel_buffer_start;
+   if (k > frames)
+      k = frames;
+   if (k <= 0)
+      return 0;
+   f->channel_buffer_start += k;
+   return k;
+}
+
 int rvorbis_packet_read_s16(rvorbis *f, int channels, int16_t *buffer,
       int num_shorts)
 {
@@ -6252,6 +6266,7 @@ struct rvorbis_stream
    size_t         out_frames;
    size_t         out_pos;
    int            s16;
+   int            out_skip;  /* frames are dropped, not written         */
 
    uint8_t        hdr[27 + 255];
    unsigned       hdr_have;
@@ -6372,6 +6387,7 @@ void rvorbis_stream_set_out_s16(rvorbis_stream_t *s, int16_t *out,
    s->outf       = NULL;
    s->out_frames = out ? out_frames : 0;
    s->out_pos    = 0;
+   s->out_skip   = 0;
    s->s16        = 1;
 }
 
@@ -6384,7 +6400,19 @@ void rvorbis_stream_set_out_f32(rvorbis_stream_t *s, float *out,
    s->out16      = NULL;
    s->out_frames = out ? out_frames : 0;
    s->out_pos    = 0;
+   s->out_skip   = 0;
    s->s16        = 0;
+}
+
+void rvorbis_stream_set_out_skip(rvorbis_stream_t *s, size_t out_frames)
+{
+   if (!s)
+      return;
+   s->out16      = NULL;
+   s->outf       = NULL;
+   s->out_frames = out_frames;
+   s->out_pos    = 0;
+   s->out_skip   = 1;
 }
 
 int rvorbis_stream_info(const rvorbis_stream_t *s, rvorbis_info *out)
@@ -6631,7 +6659,10 @@ int rvorbis_stream_process(rvorbis_stream_t *s, size_t *read, size_t *wrote)
       {
          size_t want = s->out_frames - s->out_pos;
          int    got;
-         if (s->s16)
+         if (s->out_skip)
+            got = rvorbis_packet_skip(s->dec,
+                  want > 0x7FFFFFFF ? 0x7FFFFFFF : (int)want);
+         else if (s->s16)
             got = rvorbis_packet_read_s16(s->dec, s->channels,
                   s->out16 + s->out_pos * (size_t)s->channels,
                   (int)(want * (size_t)s->channels));
