@@ -1702,6 +1702,55 @@ static void test_place_no_ordinal(void)
    CHECK(place_r.menu == 2);
 }
 
+/* Why placement put the main window where it is */
+static void test_place_reason(void)
+{
+   /* No list: nothing decided */
+   place_reset(1, 3);
+   place_in.displays = NULL;
+   place_at(0);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_NONE);
+   /* No game: the menu's display, still the reason while the move runs */
+   place_reset(1, 3);
+   place_in.menu_follows = 1;
+   place_at(0);
+   CHECK(place_r.move == 2 && place_r.reason == VIDEO_WINDOWS_REASON_MENU);
+   place_at(100000);
+   CHECK(!place_r.move && place_r.reason == VIDEO_WINDOWS_REASON_MENU);
+   /* A game without a map: Game Screen 1's display */
+   place_reset(1, 3);
+   strcpy(place_screen[0], "Screen-2");
+   place_game(1, true);
+   place_at(0);
+   CHECK(place_r.move == 2 && place_r.reason == VIDEO_WINDOWS_REASON_MAPLESS);
+   /* The lowest shown screen's display, then a screen's refusing one */
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
+   strcpy(place_screen[1], "DP Screen");
+   place_game(2, false);
+   place_at(0);
+   CHECK(placed(3, 2u, 1u, 0u, 0));
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_SCREEN);
+   place_d[2].refused = true;
+   place_at(100000);
+   CHECK(place_host.make == 2 && place_host.host == 3);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_SCREEN_REFUSED);
+   /* The menu's refusing display */
+   place_reset(1, 3);
+   place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
+   strcpy(place_menu, "Screen-2");
+   place_d[1].refused = true;
+   place_at(0);
+   CHECK(place_r.move == 2);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_MENU_REFUSED);
+   /* A move given up on: RetroArch stays */
+   place_reset(2, 3);
+   place_at(0);
+   place_at(VIDEO_WINDOWS_MOVE_USEC);
+   CHECK(place_host.unable == 1u);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_UNABLE);
+}
+
 /* The Thor as Android 12 and later types it, with its display ids */
 static void blank_thor(video_window_display_t *d, unsigned own)
 {
@@ -3196,6 +3245,7 @@ int main(void)
    test_place_overlay();
    test_place_kept();
    test_place_no_ordinal();
+   test_place_reason();
    test_blank_wanted();
    test_blank_ids();
    test_blank_state();
