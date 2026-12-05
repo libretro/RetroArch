@@ -566,6 +566,69 @@ static void test_frontier_sweep(void)
    }
 }
 
+/* A grayscale image's sampling factors say nothing (one component, its
+ * scans one block an MCU): 2x2, 2x1, 1x2 or 4x4, rows_gray must decode
+ * as its own 1x1 self - whole, fed in pieces, and from every frontier -
+ * which is what lets the decoder read them all as 1x1 and stream them */
+static void test_gray_sampling(void)
+{
+   static const unsigned char factors[] = { 0x22, 0x21, 0x12, 0x44 };
+   static const size_t        chunks[]  = { 1, 7, 97 };
+   unsigned char jpg[sizeof(rows_gray)];
+   unsigned  w = 0, h = 0;
+   int       ok = 0;
+   uint64_t  ref = decode_whole(rows_gray, sizeof(rows_gray), 1, &w, &h, &ok);
+   size_t    at, i, k, f;
+
+   printf("gray_sampling\n");
+   check(ok, "reference decode succeeds");
+   /* SOF: marker, length, precision, height, width, count, id, factors */
+   for (at = 2; at + 12 < sizeof(rows_gray); at++)
+      if (rows_gray[at] == 0xFF && (rows_gray[at + 1] & 0xFC) == 0xC0)
+         break;
+   check(at + 12 < sizeof(rows_gray) && rows_gray[at + 9] == 1
+         && rows_gray[at + 11] == 0x11, "rows_gray is one 1x1 component");
+
+   for (i = 0; i < sizeof(factors); i++)
+   {
+      unsigned bad = 0;
+      char     msg[96];
+      memcpy(jpg, rows_gray, sizeof(jpg));
+      jpg[at + 11] = factors[i];
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (     decode_whole(jpg, sizeof(jpg), 0, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+         if (     decode_whole(jpg, sizeof(jpg), 1, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+      }
+      for (k = 0; k < sizeof(chunks) / sizeof(chunks[0]); k++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (     decode_prefix(jpg, sizeof(jpg), chunks[k], &pw, &ph, &pok)
+                     != ref || !pok || pw != w || ph != h)
+            bad++;
+      }
+      for (f = 1; f < sizeof(jpg); f++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (!rjpeg_header_ready(jpg, f))
+            continue;
+         if (     decode_two_step(jpg, sizeof(jpg), f, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+      }
+      sprintf(msg, "factors %02x decode as 1x1, whole, in pieces and "
+            "from every frontier", factors[i]);
+      check(!bad, msg);
+   }
+}
+
 static void test_bad_dc_category(const unsigned char *jpg, size_t len,
       const char *label)
 {
@@ -1018,6 +1081,7 @@ int main(void)
    test_sync_matches_iterative();
    test_prefix_matches_whole();
    test_frontier_sweep();
+   test_gray_sampling();
    test_bad_dc_category(rjpeg_bad_dc_baseline,
          sizeof(rjpeg_bad_dc_baseline), "bad_dc_category_baseline");
    test_bad_dc_category(rjpeg_bad_dc_progressive,

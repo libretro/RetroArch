@@ -3018,6 +3018,16 @@ static int rjpeg_process_frame_header(rjpeg_jpeg *z, int scan)
          return 0;
    }
 
+   /* One component: its scans are non-interleaved whatever it says,
+    * one block an MCU in the component's own raster of blocks, and
+    * there is nothing for its sampling to be relative to - a 2x2
+    * grayscale plane is the same plane as a 1x1 one, block for block.
+    * Read it as 1x1 (as libjpeg does), so it takes the 1x1 grayscale
+    * paths: the row driver and the row-at-a-time emitter instead of a
+    * whole plane, and no MCU padding to twice its blocks. */
+   if (s->img_n == 1)
+      z->img_comp[0].h = z->img_comp[0].v = 1;
+
    for (i = 0; i < s->img_n; ++i)
    {
       if (z->img_comp[i].h > h_max)
