@@ -141,6 +141,7 @@ bool android_get_vfs_authorized_locations(
 #include "runloop.h"
 #include "core_instance.h"
 #include "core_session.h"
+#include "core_session_bus.h"
 #include "calendar_time.h"
 #include "camera/camera_driver.h"
 #include "location_driver.h"
@@ -5306,6 +5307,11 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          }
          break;
 #endif
+      case RETRO_ENVIRONMENT_GET_LINK_INTERFACE:
+         /* run-ahead's shadow gets none */
+         if (slot == CORE_INSTANCE_MAIN_SLOT && core_session_pending())
+            return core_session_link_interface(0, data);
+         /* fall through */
       default:
          RARCH_LOG("[Environ] UNSUPPORTED (#%u).\n", cmd);
          return false;
@@ -6152,7 +6158,10 @@ static bool core_unload_game(void)
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
 #endif
+      CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
       runloop_st->current_core.retro_unload_game();
+      CORE_SESSION_CONSOLE_GONE(runloop_st, 0);
+      CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -6435,7 +6444,9 @@ void runloop_event_deinit_core(void)
       /* The core may still free its GL objects in retro_deinit() */
       video_thread_core_context_take();
 #endif
+      CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
       runloop_st->current_core.retro_deinit();
+      CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif
@@ -6443,6 +6454,10 @@ void runloop_event_deinit_core(void)
       exec_mem_ledger_free_all();
 #endif
    }
+#ifdef CORE_SESSION_BUS
+   if (runloop_st->consoles_wrapped & RUNLOOP_CONSOLES_LINK)
+      core_session_bus_end();
+#endif
 
    /* A core may turn its LEDs or motors off as it unloads; no frame
     * follows to write that. */
@@ -7432,7 +7447,9 @@ static bool runloop_event_load_core(runloop_state_t *runloop_st,
       return false;
    core_init_libretro_cbs(runloop_st, &runloop_st->retro_ctx);
 
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    runloop_st->current_core.retro_get_system_av_info(&video_st->av_info);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    /* the driver is sized for the session frame; timing stays console 0's */
    if (core_session_pending() >= 2)
@@ -7692,7 +7709,9 @@ bool runloop_event_init_core(
 
    video_driver_cached_frame_invalidate();
 
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    runloop_st->current_core.retro_init();
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    runloop_st->current_core.flags         |= RETRO_CORE_FLAG_INITED;
 
    /* Attempt to set initial disk index */
@@ -11920,7 +11939,9 @@ bool core_set_cheat(retro_ctx_cheat_info_t *info)
    }
 #endif
 
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    runloop_st->current_core.retro_cheat_set(info->index, info->enabled, info->code);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
    if (     (want_runahead)
@@ -11962,7 +11983,9 @@ bool core_reset_cheat(void)
    }
 #endif
 
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    runloop_st->current_core.retro_cheat_reset();
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
    if (   (want_runahead)
@@ -12022,18 +12045,22 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
          if (     pad->port < rec->port_base
                || pad->port - rec->port_base >= rec->port_count)
             continue;
+         CORE_SESSION_CONSOLE_ENTER(runloop_st, k);
          if (k)
             rec->core.retro_set_controller_port_device(
                   pad->port - rec->port_base, pad->device);
          else
             runloop_st->current_core.retro_set_controller_port_device(
                   pad->port, pad->device);
+         CORE_SESSION_CONSOLE_LEAVE(runloop_st, k);
          break;
       }
       return true;
    }
 #endif
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    runloop_st->current_core.retro_set_controller_port_device(pad->port, pad->device);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    return true;
 }
 
@@ -12042,8 +12069,10 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
    runloop_state_t *runloop_st    = &runloop_state;
    if (!info)
       return false;
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    info->size  = runloop_st->current_core.retro_get_memory_size(info->id);
    info->data  = runloop_st->current_core.retro_get_memory_data(info->id);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    return true;
 }
 
@@ -12054,8 +12083,10 @@ bool core_get_memory_console(unsigned console,
    if (console && info)
    {
       struct retro_core_t *core = &runloop_state.consoles[console].core;
+      CORE_SESSION_CONSOLE_ENTER(&runloop_state, console);
       info->size  = core->retro_get_memory_size(info->id);
       info->data  = core->retro_get_memory_data(info->id);
+      CORE_SESSION_CONSOLE_LEAVE(&runloop_state, console);
       return true;
    }
 #else
@@ -12091,6 +12122,7 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
    calendar_time_set_held(runloop_calendar_held());
    calendar_time_capture();
 
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    if (load_info && load_info->special)
       game_loaded = runloop_st->current_core.retro_load_game_special(
             load_info->special->id, load_info->info, load_info->content->size);
@@ -12098,6 +12130,7 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
       game_loaded = runloop_st->current_core.retro_load_game(load_info->info);
    else if (content_get_flags() & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
       game_loaded = runloop_st->current_core.retro_load_game(NULL);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 
    /* Whatever the core set while loading: its first frame may be some
     * way off, behind the menu or a pause. */
@@ -12118,8 +12151,13 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
 #endif
 
 #ifdef HAVE_GAME_AI
-      /* load models */
-      game_ai_load(load_info->info->path, runloop_st->current_core.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM), runloop_st->current_core.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), libretro_log_cb);
+      {
+         retro_ctx_memory_info_t ram;
+         ram.id = RETRO_MEMORY_SYSTEM_RAM;
+         core_get_memory(&ram);
+         /* load models */
+         game_ai_load(load_info->info->path, ram.data, ram.size, libretro_log_cb);
+      }
 #endif
       return true;
    }
@@ -12146,7 +12184,10 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    ok = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
+   CORE_SESSION_CONSOLE_MOVED(runloop_st, 0);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif
@@ -12175,7 +12216,10 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
       return false;
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    ret = runloop_st->current_core.retro_unserialize(info->data_const, info->size);
+   CORE_SESSION_CONSOLE_MOVED(runloop_st, 0);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
 #ifdef HAVE_NETWORKING
@@ -12189,9 +12233,13 @@ bool core_unserialize_special(retro_ctx_serialize_info_t *info)
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
    runloop_state_t *runloop_st  = &runloop_state;
-   if (!info || !runloop_st->current_core.retro_serialize(info->data, info->size))
+   bool ok;
+   if (!info)
       return false;
-   return true;
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   ok = runloop_st->current_core.retro_serialize(info->data, info->size);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
+   return ok;
 }
 
 bool core_serialize_special(retro_ctx_serialize_info_t *info)
@@ -12203,8 +12251,10 @@ bool core_serialize_special(retro_ctx_serialize_info_t *info)
       return false;
 
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    ret                = runloop_st->current_core.retro_serialize(
                         info->data, info->size);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
    return ret;
@@ -12213,7 +12263,11 @@ bool core_serialize_special(retro_ctx_serialize_info_t *info)
 size_t core_serialize_size(void)
 {
    runloop_state_t *runloop_st  = &runloop_state;
-   return runloop_st->current_core.retro_serialize_size();
+   size_t val;
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+   val = runloop_st->current_core.retro_serialize_size();
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
+   return val;
 }
 
 size_t core_serialize_size_special(void)
@@ -12221,7 +12275,9 @@ size_t core_serialize_size_special(void)
    size_t val;
    runloop_state_t *runloop_st = &runloop_state;
    runloop_st->flags |=  RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    val                = runloop_st->current_core.retro_serialize_size();
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    runloop_st->flags &= ~RUNLOOP_FLAG_REQUEST_SPECIAL_SAVESTATE;
 
    return val;
@@ -12251,7 +12307,10 @@ void core_reset(void)
 #ifdef HAVE_THREADS
    video_thread_core_context_take();
 #endif
+   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
    runloop_st->current_core.retro_reset();
+   CORE_SESSION_CONSOLE_MOVED(runloop_st, 0);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
 #ifdef HAVE_THREADS
    video_thread_core_context_release();
 #endif

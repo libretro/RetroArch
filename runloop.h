@@ -138,6 +138,14 @@ enum runloop_flags
     * writes of this word would race that read.  Bit left reserved. */
 };
 
+/* runloop_state_t::consoles_wrapped: why calls into a console go through
+ * core_session_console_enter and leave; none on a normal launch */
+enum runloop_consoles_wrapped
+{
+   RUNLOOP_CONSOLES_SESSION = (1 << 0), /* a session pending */
+   RUNLOOP_CONSOLES_LINK    = (1 << 1)  /* its link alive */
+};
+
 /* Whether retroarch_main_init() has completed.  Written on the main
  * thread, readable from any thread. */
 void runloop_is_inited_set(void);
@@ -437,6 +445,7 @@ struct runloop
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    /* consoles_frame_time is this iteration's */
    bool consoles_frame_timed;
+   uint8_t consoles_wrapped;
 #endif
 #endif
 

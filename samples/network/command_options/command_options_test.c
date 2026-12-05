@@ -120,6 +120,9 @@ bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
 unsigned core_session_count;
 #endif
 bool core_session_linked(void) { return false; }
+/* no session: no link */
+bool core_session_link_interface(unsigned console, void *data)
+{ (void)console; (void)data; return false; }
 
 bool command_event(enum event_command event, void *data)
 {

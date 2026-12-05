@@ -269,6 +269,17 @@ const char *core_session_rom(unsigned console)
 /* no console comes up here */
 bool core_session_poll(void) { return false; }
 void core_session_run(void) {}
+/* a build without HAVE_LINK: the marks no lane reads, no link */
+void core_session_console_enter(unsigned console) { (void)console; }
+void core_session_console_leave(unsigned console) { (void)console; }
+void core_session_console_moved(unsigned console) { (void)console; }
+void core_session_console_gone(unsigned console) { (void)console; }
+bool core_session_link_interface(unsigned console, void *data)
+{
+   (void)console;
+   (void)data;
+   return false;
+}
 void video_driver_session_present(void) {}
 
 char *dir_get_ptr(enum rarch_dir_type type)
