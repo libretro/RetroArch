@@ -482,9 +482,12 @@ DRIVER_INIT = '[Vulkan] Source is '
 VIDEO_HDR_MODE = (('Settings', 'Video', 'HDR'), 'HDR')
 RA_B_HDR_MODE = (('Settings', 'Video', 'HDR', 'RA-B'), 'HDR Mode')
 RA_B_BRIGHTNESS = (('Settings', 'Video', 'HDR', 'RA-B'), 'Brightness')
-# Screen 2's Display on its page.
+# Screen 2's Display on its page, and its window's X, listed once the
+# window has a size.
 SCREEN2_DISPLAY = (('Settings', 'Video', 'Game Screens', 'Screen 2'),
                    'Display')
+SCREEN2_WINDOW_X = (('Settings', 'Video', 'Game Screens', 'Screen 2'),
+                    'Window X')
 # A change that leaves the main window's scRGB swapchain as it is, and
 # one that leaves a screen window's output as it is, its swapchain
 # included.
@@ -517,7 +520,9 @@ MAIN_ROWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
 # offers scRGB only, so its swapchain is the fake layer's scRGB one)
 # and monitors (the Xvfb screen split into (name, x) monitors; the case
 # runs on Xvfb only), flips (menu presses and the log lines each must
-# add, as flip_errors() takes them; Xvfb only), chained (the fake
+# add, as flip_errors() takes them; Xvfb only), moves (screen 2's
+# window moved as a drag is and the log lines each must add, as
+# move_errors() takes them, before flips; Xvfb only), chained (the fake
 # layer's number of a surface whose swapchains must each hand over the
 # one before it, across a change of format: see chain_errors(); Xvfb
 # only), shown ((path, label, value) menu entries, read after after and
@@ -910,6 +915,28 @@ HDR_CASES = [
       'after': SECOND_OUTPUT_HDR10,
       'flips': [(SCREEN2_DISPLAY, 'right', 'Main Window', {DRIVER_INIT: 0})],
       'shown': [(HDR_PAGE, 'RA-B', '...')]}),
+    # Screen 2's window, put on RA-B by Auto, dragged onto RA-A with no
+    # remake: its saved bounds name no display, so RA-B's row no longer
+    # shows its output and no other row does (RA-A's is the main
+    # window's).
+    ('hdr-shown-window-moved', 'ds', MAIN_ROWS, [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_HDR10],
+      'after': SECOND_OUTPUT_HDR10,
+      'moves': [((100, 100), WINDOW_KEPT)],
+      'shown': [(HDR_PAGE, 'RA-A', 'HDR10'), (HDR_PAGE, 'RA-B', '...')]}),
+    # The same from the menu: a position given to the window, which has a
+    # size, moves it off RA-B with no remake.
+    ('hdr-shown-window-bounds', 'ds',
+     dict(MAIN_ROWS, video_screen2_window_width='640',
+          video_screen2_window_height='480'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_HDR10],
+      'after': SECOND_OUTPUT_HDR10,
+      'flips': [(SCREEN2_WINDOW_X, 'right', '10', WINDOW_KEPT)],
+      'shown': [(HDR_PAGE, 'RA-A', 'HDR10'), (HDR_PAGE, 'RA-B', '...')]}),
     # A guard: screen 2's window on RA-A, the main window's display, gets
     # HDR10 on its own surface; RA-A's row keeps the main window's.
     ('hdr-shown-window-same-display', 'ds',
@@ -1818,6 +1845,8 @@ def x11_lib():
                                 ctypes.c_int]
     x11.XFree.argtypes = [ctypes.c_void_p]
     x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x11.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
+                                ctypes.c_int]
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XSetErrorHandler(ctypes.cast(X_IGNORE_ERRORS, ctypes.c_void_p))
     return x11
@@ -1881,6 +1910,45 @@ def window_errors(display, points, paper_white=203.0):
     finally:
         x11.XCloseDisplay(dpy)
     return errors
+
+
+def move_errors(p, d, display, moves):
+    """Each of moves, ((x, y), counts): screen 2's window, once it has
+    presented and settled, moved to (x, y) on the root window, as a drag
+    is with no window manager. The logs must gain each line of counts
+    that many times before the next, and the window must stay where the
+    last one put it."""
+    wait_logged(p, d, WINDOW_PRESENTED)
+    if WINDOW_PRESENTED not in log_text(d):
+        return ["screen 2's window not moved: '%s' not logged within 20 s"
+                % WINDOW_PRESENTED]
+    # A move before the window has settled is where it was put, no drag
+    time.sleep(max(SETTLE, 2.0))
+    x11 = x11_lib()
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        return ["can't open %s for screen 2's window" % display]
+    errors = []
+    try:
+        for (x, y), counts in moves:
+            win = screen2_window(x11, dpy)
+            if win is None:
+                return errors + ['no window named "%s"'
+                                 % SCREEN2_WINDOW.decode()]
+            sizes = log_sizes(d)
+            x11.XMoveWindow(dpy, win, x, y)
+            x11.XSync(dpy, 0)
+            time.sleep(max(SETTLE, 2.0))
+            text = log_since(d, sizes)
+            for line in sorted(counts):
+                if text.count(line) != counts[line]:
+                    errors.append('move to (%d,%d): "%s" logged %d times, '
+                                  'not %d' % (x, y, line, text.count(line),
+                                              counts[line]))
+    finally:
+        x11.XCloseDisplay(dpy)
+    x = moves[-1][0][0]
+    return errors + window_on_errors(display, (x, x + 1))
 
 
 def window_on_errors(display, span):
@@ -2106,7 +2174,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
              window=(), surface=None, window_white=203.0, monitors=None,
-             flips=(), shown=()):
+             flips=(), shown=(), moves=()):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -2122,8 +2190,9 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     RetroArch still up, once the window has presented. On Xvfb,
     monitors, (name, x) each, split the screen into those RandR monitors
     before RetroArch starts, and screen 2's window must be on the one
-    its video_screen2_display names. flips are pressed in the menu as
-    flip_errors() has them, after the line after, and then shown read as
+    its video_screen2_display names. moves are made on Xvfb as
+    move_errors() has them, after the line after; flips are pressed in
+    the menu as flip_errors() has them, and then shown read as
     shown_errors() has them."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
@@ -2217,8 +2286,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             wait_settled(p, d, expected_status(driver, settings))
         if after:
             wait_logged(p, d, after)
+        if moves and XVFB:
+            flipped = move_errors(p, d, env['DISPLAY'], moves)
         if flips:
-            flipped = flip_errors(port, d, flips)
+            flipped += flip_errors(port, d, flips)
         if shown:
             flipped += shown_errors(port, d, shown)
         settle = time.time() + 5
@@ -2572,6 +2643,9 @@ def run_hdr_case(retroarch, root, driver, case):
         print('[e2e] %s: its values need the fake layer; not run'
               % name, flush=True)
         return []
+    if 'moves' in extra and not XVFB:
+        print('[e2e] %s: its moves need Xvfb; not run' % name, flush=True)
+        return []
     menu = extra.get('menu', False)
     args = ('--set-shader=' + extra['preset'],) if 'preset' in extra else ()
     knobs = any(k.startswith('FAKE_HDR_') for k in extra.get('env', {}))
@@ -2596,7 +2670,8 @@ def run_hdr_case(retroarch, root, driver, case):
                       window_white=extra.get('window_white', 203.0),
                       monitors=extra.get('monitors'),
                       flips=extra.get('flips', ()),
-                      shown=extra.get('shown', ()))
+                      shown=extra.get('shown', ()),
+                      moves=extra.get('moves', ()))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
