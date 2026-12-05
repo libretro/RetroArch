@@ -14878,6 +14878,9 @@ static void lane_session_guard(void)
 #define LANE_LINK_RAM_RECEIVED 0x10
 #define LANE_LINK_RAM_SENT     0x14
 
+#define LANE_LINK_FNV_BASIS ((((uint64_t)0xCBF29CE4UL) << 32) | 0x84222325UL)
+#define LANE_LINK_FNV_PRIME ((((uint64_t)0x100UL) << 32) | 0x1B3UL)
+
 /* Console k's system RAM */
 static const uint8_t *lane_link_ram(unsigned k)
 {
@@ -14986,6 +14989,26 @@ static bool lane_link_sent(unsigned from, unsigned to)
             && lane_link_journal[i].to_console == to)
          return true;
    return false;
+}
+
+/* FNV-1a over the bus's hash and each console's running hash */
+static uint64_t lane_link_hash(void)
+{
+   uint64_t h   = LANE_LINK_FNV_BASIS;
+   uint64_t bus = link_bus_hash(core_session_bus_get());
+   unsigned i;
+   unsigned k;
+
+   for (i = 0; i < 8; i++)
+      h = (h ^ (uint8_t)(bus >> (8 * i))) * LANE_LINK_FNV_PRIME;
+   for (k = 0; k < core_session_pending(); k++)
+   {
+      const uint8_t *ram = lane_link_ram(k);
+      for (i = 0; i < 8; i++)
+         h = (h ^ (ram ? ram[LANE_LINK_RAM_HASH + i] : 0))
+            * LANE_LINK_FNV_PRIME;
+   }
+   return h;
 }
 
 /* Env 109: every console of a session answered, the shadow slot refused
@@ -15267,6 +15290,10 @@ static void lane_link_exchange(enum lane_link_exchange_case c)
       lane_link_told_to(30, want, n, told);
       CHECK(told[0] == 0 && told[1] == 0 && !lane_link_sent(0, 1),
             "link exchange: a port not attached yet was told or cabled");
+      /* attached, not cabled yet: lane_link_recable loads it */
+      CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+            "link exchange: the state at frame 30 was not saved");
+      task_queue_check();
       lane_link_told_to(32, want, n, told);
       CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
             && told[0] == 0 && told[1] == 0,
@@ -15418,12 +15445,178 @@ static void lane_link_probe(void)
             " refused, no bus, the netpacket session started\n");
 }
 
+/* A state's block of this tag: where it starts and its bytes, header
+ * and padding included */
+static bool lane_link_block(const unsigned char *s, size_t len,
+      const char *tag, size_t *at, size_t *bytes)
+{
+   size_t p = 8;
+   while (p + 8 <= len && memcmp(s + p, "END ", 4))
+   {
+      size_t size = (size_t)s[p + 4] | ((size_t)s[p + 5] << 8)
+         | ((size_t)s[p + 6] << 16) | ((size_t)s[p + 7] << 24);
+      size_t whole = 8 + ((size + 7) & ~(size_t)7);
+      if (!memcmp(s + p, tag, 4))
+      {
+         *at    = p;
+         *bytes = whole;
+         return true;
+      }
+      p += whole;
+   }
+   return false;
+}
+
+/* A state saved at the first frame from 300 with messages in flight:
+ * the 60 frames after its load are the 60 after its save. A state whose
+ * bus block is removed, doubled, cut short or corrupt, or which lacks
+ * console 0's block, is refused with nothing applied, and play goes on.
+ * HARNESS_LINK_HASHES names a file for the frames' hashes, which two
+ * runs must agree on. */
+static void lane_link_states(void)
+{
+   link_bus_t *bus      = core_session_bus_get();
+   link_sched_t *sched  = core_session_bus_sched();
+   const char *hashes   = getenv("HARNESS_LINK_HASHES");
+   unsigned char *state = NULL;
+   unsigned char *bad   = NULL;
+   uint64_t h[60];
+   size_t len           = 0;
+   size_t at            = 0;
+   size_t bytes         = 0;
+   size_t mem_at        = 0;
+   size_t mem_bytes     = 0;
+   unsigned had         = failures;
+   unsigned saved;
+   unsigned i;
+   bool same            = true;
+   bool found;
+
+   if (!lane_link_wait_up() || !bus || !sched)
+   {
+      CHECK(0, "link states: no bus once the consoles were up");
+      return;
+   }
+   lane_link_frame = (unsigned)link_sched_frames(sched, 0);
+   lane_link_run_to(300);
+   /* not every frame ends with a message in flight */
+   for (i = 0; i < 20 && link_bus_save_size(bus) <= 1514; i++)
+      lane_link_run_to(lane_link_frame + 1);
+   saved = lane_link_frame;
+   CHECK(link_bus_save_size(bus) > 1514,
+         "link states: nothing in flight at the save");
+   CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link states: save refused while linked");
+   task_queue_check();
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      h[i] = lane_link_hash();
+   }
+   if (hashes)
+   {
+      FILE *f = fopen(hashes, "w");
+      CHECK(f, "link states: the hash file was not written");
+      if (f)
+      {
+         for (i = 0; i < 60; i++)
+            fprintf(f, "%u %08lx%08lx\n", saved + 1 + i,
+                  (unsigned long)(h[i] >> 32),
+                  (unsigned long)(h[i] & 0xFFFFFFFFUL));
+         fclose(f);
+      }
+   }
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link states: load refused");
+   task_queue_check();
+   lane_link_frame = saved;
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      if (lane_link_hash() != h[i])
+         same = false;
+   }
+   CHECK(same, "link states: a frame after the load differs");
+
+   len   = content_get_serialized_size_rewind();
+   state = (unsigned char*)malloc(len);
+   bad   = (unsigned char*)malloc(2 * len);
+   found =    state && bad
+           && content_serialize_state_rewind(state, len)
+           && lane_link_block(state, len, "MEM ", &mem_at, &mem_bytes)
+           && lane_link_block(state, len, "LINK", &at, &bytes);
+   CHECK(found, "link states: no MEM or no LINK block in a rewind state");
+   for (i = 0; found && i < 5; i++)
+   {
+      size_t bad_len = len;
+      uint64_t before;
+      bool sent;
+      switch (i)
+      {
+         case 0: /* removed */
+            memcpy(bad, state, at);
+            memcpy(bad + at, state + at + bytes, len - at - bytes);
+            bad_len = len - bytes;
+            break;
+         case 1: /* doubled */
+            memcpy(bad, state, at + bytes);
+            memcpy(bad + at + bytes, state + at, len - at);
+            bad_len = len + bytes;
+            break;
+         case 2: /* the blob's length one past the block */
+            {
+               size_t past = (size_t)state[at + 4]
+                  | ((size_t)state[at + 5] << 8)
+                  | ((size_t)state[at + 6] << 16)
+                  | ((size_t)state[at + 7] << 24);
+               unsigned b;
+               memcpy(bad, state, len);
+               past -= 7;
+               for (b = 0; b < 8; b++)
+                  bad[at + 8 + b] =
+                     (unsigned char)((uint64_t)past >> (8 * b));
+            }
+            break;
+         case 3: /* the blob's first byte */
+            memcpy(bad, state, len);
+            bad[at + 16] ^= 0xFF;
+            break;
+         default: /* console 0's block removed */
+            memcpy(bad, state, mem_at);
+            memcpy(bad + mem_at, state + mem_at + mem_bytes,
+                  len - mem_at - mem_bytes);
+            bad_len = len - mem_bytes;
+            break;
+      }
+      before = lane_link_hash();
+      CHECK(!content_deserialize_state(bad, bad_len),
+            "link states: a bad bus block loaded");
+      CHECK(lane_link_hash() == before,
+            "link states: a refused load applied something");
+      /* a frame can pass with nothing sent */
+      lane_link_run_to(lane_link_frame + 1);
+      sent = lane_link_sent(0, 1);
+      lane_link_run_to(lane_link_frame + 1);
+      CHECK((sent || lane_link_sent(0, 1)) && core_session_up(),
+            "link states: play stopped after a refused load");
+   }
+   free(state);
+   free(bad);
+   if (failures == had)
+      printf("[pass] link states: a state saved at frame %u with messages"
+            " in flight loads back to the same 60 frames; a bus block"
+            " removed, doubled, cut short or corrupt, or console 0's"
+            " block missing, refused with nothing applied, play going"
+            " on\n", saved);
+}
+
 static void lane_link_one(void)
 {
    lane_link_up();
    lane_link_env();
    lane_link_iteration();
    lane_link_exchange(LANE_LINK_EXCHANGE_ONE);
+   lane_link_states();
 }
 
 static void lane_link_three(void)
@@ -15447,9 +15640,29 @@ static void lane_link_unattached(void)
    lane_link_exchange(LANE_LINK_EXCHANGE_UNATTACHED);
 }
 
+/* The late case's state from frame 30, saved before the session cabled
+ * its ports: after its load they are cabled again */
+static void lane_link_recable(void)
+{
+   unsigned had = failures;
+
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link recable: the state at frame 30 was not loaded");
+   task_queue_check();
+   lane_link_frame = 30;
+   lane_link_run_to(32);
+   CHECK(   lane_link_clean() && lane_link_sent(0, 1)
+         && lane_link_sent(1, 0),
+         "link recable: a cable the loaded state lacked was not made again");
+   if (failures == had)
+      printf("[pass] link recable: a state saved before the cabling"
+            " loaded, its ports cabled again, no breach\n");
+}
+
 static void lane_link_late(void)
 {
    lane_link_exchange(LANE_LINK_EXCHANGE_LATE);
+   lane_link_recable();
 }
 
 /* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
