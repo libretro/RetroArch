@@ -578,16 +578,17 @@ typedef struct vk
        * held; whose chain's final pass ran this frame */
       unsigned image_stock;
       unsigned image_drawn;
-      /* vulkan_frame()'s, off its stack: image screens' chains and their
-       * first drawn placements; the window's chains, then the headset's,
-       * and the view each draws, -1 for the whole frame, or -2 - s for
-       * image screen s's picture */
-      vulkan_filter_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
-      video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
-      vulkan_filter_chain_t *setup_chains[RETRO_VIDEO_VIEWS_MAX * 2
+      /* vulkan_frame()'s, off its stack, [1] in the calls it makes to
+       * itself: image screens' chains and their first drawn placements;
+       * the window's chains, then the headset's, and the view each
+       * draws, -1 for the whole frame, or -2 - s for image screen s's
+       * picture */
+      vulkan_filter_chain_t *image_chains[2][RETRO_VIDEO_SCREENS_MAX];
+      video_views_rect_t image_rects[2][RETRO_VIDEO_SCREENS_MAX];
+      vulkan_filter_chain_t *setup_chains[2][RETRO_VIDEO_VIEWS_MAX * 2
          + RETRO_VIDEO_SCREENS_MAX * 2 + 1];
-      int setup_views[RETRO_VIDEO_VIEWS_MAX * 2 + RETRO_VIDEO_SCREENS_MAX * 2
-         + 1];
+      int setup_views[2][RETRO_VIDEO_VIEWS_MAX * 2
+         + RETRO_VIDEO_SCREENS_MAX * 2 + 1];
    } views;
 #ifdef HAVE_VIDEO_WINDOWS
    /* The screens' own windows (video_windows.h), by window id; [0],
@@ -16323,11 +16324,17 @@ static bool vulkan_frame(void *data, const void *frame,
    struct vk_buffer_chain *buff_chain_ubo;
    vulkan_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
-   vulkan_filter_chain_t **image_chains          = vk->views.image_chains;
-   video_views_rect_t *image_rects               = vk->views.image_rects;
+   unsigned nested                               =
+      (vk->context->flags & VK_CTX_FLAG_SWAP_INTERVAL_EMULATION_LOCK) ? 1 : 0;
+   vulkan_filter_chain_t **image_chains          =
+      vk->views.image_chains[nested];
+   video_views_rect_t *image_rects               =
+      vk->views.image_rects[nested];
    video_views_picks_t view_picks;
-   vulkan_filter_chain_t **setup_chains          = vk->views.setup_chains;
-   int *setup_views                              = vk->views.setup_views;
+   vulkan_filter_chain_t **setup_chains          =
+      vk->views.setup_chains[nested];
+   int *setup_views                              =
+      vk->views.setup_views[nested];
    unsigned num_setup_chains, num_setup, c;
    /* The views copied out of the frame. */
    unsigned copy_views                           = 0;
