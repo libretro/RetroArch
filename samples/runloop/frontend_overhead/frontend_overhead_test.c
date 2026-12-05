@@ -14849,6 +14849,73 @@ static void lane_session_guard(void)
 #endif
 }
 
+#if defined(HAVE_LINK) && defined(CORE_INSTANCE_HAVE_CONSOLES) \
+      && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+#define HARNESS_LINK_RUNS 1
+#endif
+
+#ifdef HARNESS_LINK_RUNS
+/* The link test core's system RAM (link_test_core.c, LT_RAM_*) */
+#define LANE_LINK_RAM_HASH     0x00
+#define LANE_LINK_RAM_ATTACHED 0x08
+#define LANE_LINK_RAM_PEERS    0x09
+#define LANE_LINK_RAM_INDEX    0x0C
+#define LANE_LINK_RAM_ERRORS   0x0F
+#define LANE_LINK_RAM_RECEIVED 0x10
+#define LANE_LINK_RAM_SENT     0x14
+
+/* Console k's system RAM */
+static const uint8_t *lane_link_ram(unsigned k)
+{
+   runloop_state_t *runloop_st     = runloop_state_get_ptr();
+   const struct retro_core_t *core = k
+         ? &runloop_st->consoles[k].core : &runloop_st->current_core;
+   if (!core->retro_get_memory_data)
+      return NULL;
+   return (const uint8_t*)core->retro_get_memory_data(
+         RETRO_MEMORY_SYSTEM_RAM);
+}
+
+/* The one run's four consoles come up, and no test core finds an error */
+static void lane_link_up(void)
+{
+   unsigned had = failures;
+   unsigned k;
+
+   run_session_iterations(10);
+   CHECK(core_session_up() && core_session_pending() == 4,
+         "link up: four consoles not up");
+   for (k = 0; k < 4; k++)
+      CHECK(lane_link_ram(k) && lane_link_ram(k)[LANE_LINK_RAM_ERRORS] == 0,
+            "link up: the test core reported an error");
+   if (failures == had)
+      printf("[pass] link up: four consoles up, no test core error\n");
+}
+
+static void lane_link_one(void)
+{
+   lane_link_up();
+}
+
+/* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
+ * ROMs, a letter each, the test core's options as key and value
+ * without "link_test_", and its lanes */
+struct lane_link_case
+{
+   const char *name;
+   const char *roms;
+   const char *options[9];
+   void (*lanes)(void);
+};
+
+static const struct lane_link_case lane_link_cases[] = {
+   { "one", "abca",
+      { "max_ports_0", "4", "send_0", "broadcast", "payload_len", "1514",
+        "send_frames", "0-499,520-999999", NULL },
+      lane_link_one }
+};
+#endif
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
@@ -14865,7 +14932,8 @@ int main(int argc, char *argv[])
     * b.bin's max past a.bin's, a link packet sent from another thread;
     * nosave: a.bin b.bin with --sram-mode load-nosave; shutdown: a.bin
     * b.bin a.bin, console 2 asks for SHUTDOWN; savedir: a.bin b.bin,
-    * console 2's save folder cannot be made */
+    * console 2's save folder cannot be made; link: the link test core,
+    * the case HARNESS_LINK names (lane_link_cases) */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -14886,6 +14954,12 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "shutdown");
    bool        session_savedir = session_mode
          && !strcmp(session_env, "savedir");
+   bool        session_link  = session_mode
+         && !strcmp(session_env, "link");
+   const char *core_name     = "harness_core.so";
+#ifdef HARNESS_LINK_RUNS
+   const struct lane_link_case *link_case = NULL;
+#endif
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -14904,17 +14978,46 @@ int main(int argc, char *argv[])
    {
       if (     !session_run && !session_fail && !session_early
             && !session_gpu && !session_guard && !session_nosave
-            && !session_shutdown && !session_savedir)
+            && !session_shutdown && !session_savedir && !session_link)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, shutdown or savedir\n");
+               " nosave, shutdown, savedir or link\n");
          return 1;
       }
+#ifndef HARNESS_LINK_RUNS
+      if (session_link)
+      {
+         printf("[skip] link: no sessions in this build\n");
+         return 0;
+      }
+#endif
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
       printf("[skip] session: no sessions in this build\n");
       return 0;
 #else
       instance_probe_start();
+#ifdef HARNESS_LINK_RUNS
+      if (session_link)
+      {
+         const char *name = getenv("HARNESS_LINK");
+         unsigned c;
+         for (c = 0; c < sizeof(lane_link_cases)
+               / sizeof(lane_link_cases[0]); c++)
+            if (name && !strcmp(name, lane_link_cases[c].name))
+               link_case = &lane_link_cases[c];
+         if (!link_case)
+         {
+            fprintf(stderr, "HARNESS_LINK:");
+            for (c = 0; c < sizeof(lane_link_cases)
+                  / sizeof(lane_link_cases[0]); c++)
+               fprintf(stderr, " %s", lane_link_cases[c].name);
+            fprintf(stderr, "\n");
+            return 1;
+         }
+         core_name = "link_test_core.so";
+      }
+      else
+#endif
       setenv("HARNESS_CORE_SESSION", "1", 1);
       if (session_fail || session_savedir)
          setenv("HARNESS_CORE_SRAM", "1", 1);
@@ -14982,6 +15085,22 @@ int main(int argc, char *argv[])
             fclose(f);
          }
       }
+#ifdef HARNESS_LINK_RUNS
+      if (link_case)
+      {
+         char path[512];
+         FILE *f;
+         unsigned i;
+         snprintf(path, sizeof(path), "%s/link-options.cfg", dir);
+         if ((f = fopen(path, "wb")))
+         {
+            for (i = 0; link_case->options[i]; i += 2)
+               fprintf(f, "link_test_%s = \"%s\"\n", link_case->options[i],
+                     link_case->options[i + 1]);
+            fclose(f);
+         }
+      }
+#endif
       if (session_fail || session_run || session_nosave || session_savedir)
       {
          char saves[512];
@@ -15052,6 +15171,14 @@ int main(int argc, char *argv[])
       /* a SHUTDOWN ends the run rather than loading the dummy core */
       if (session_shutdown)
          fprintf(cfg, "load_dummy_on_core_shutdown = \"false\"\n");
+#ifdef HARNESS_LINK_RUNS
+      if (link_case)
+      {
+         /* consoles 1+ read console 0's */
+         fprintf(cfg, "core_options_path = \"%s/link-options.cfg\"\n", dir);
+         fprintf(cfg, "global_core_options = \"true\"\n");
+      }
+#endif
       fprintf(cfg, "input_poll_type_behavior = \"%u\"\n", load_poll);
       fclose(cfg);
    }
@@ -15138,8 +15265,8 @@ int main(int argc, char *argv[])
 #endif
       {
          int dirlen = slash ? (int)(slash - argv[0]) : 1;
-         snprintf(core_path, sizeof(core_path), "%.*s/harness_core.so",
-               dirlen, slash ? argv[0] : ".");
+         snprintf(core_path, sizeof(core_path), "%.*s/%s",
+               dirlen, slash ? argv[0] : ".", core_name);
       }
    }
    rarch_argv[rarch_argc++] = (char*)"-L";
@@ -15155,6 +15282,16 @@ int main(int argc, char *argv[])
       rarch_argv[rarch_argc++] = (char*)"--sram-mode";
       rarch_argv[rarch_argc++] = sram_mode;
    }
+#ifdef HARNESS_LINK_RUNS
+   if (link_case)
+   {
+      const char *r;
+      rarch_argv[rarch_argc++] = (char*)"--session";
+      for (r = link_case->roms; *r; r++)
+         rarch_argv[rarch_argc++] = rom_path[*r - 'a'];
+   }
+   else
+#endif
    if (session_mode)
    {
       if (session_run)
@@ -15228,6 +15365,10 @@ int main(int argc, char *argv[])
    }
    else if (session_mode)
    {
+#ifdef HARNESS_LINK_RUNS
+      if (link_case)
+         link_case->lanes();
+#endif
       /* the other session runs' lanes have run */
       if (session_run)
       {
