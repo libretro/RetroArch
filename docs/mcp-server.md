@@ -157,26 +157,16 @@ Where nothing maps one of them, its line alone is the answer, as a
 single range's is.
 
 `DUMP_CORE_MEMORY 0 65536 file maze.bin` (`file: "maze.bin"` over MCP)
-takes the same ranges and writes their bytes raw to a file instead of
-answering with them, for a block to be decoded offline: the ranges one
-after another, up to 1 MiB in all where `READ_CORE_MEMORY`'s answer in
-hexadecimal stops at 16384 bytes. It is a tool of its own so that
-`READ_CORE_MEMORY` stays read-only, and a client that asks before a
-tool writes need not ask before every read. The answer
-is a line for each range with its address alone, `WROTE` and how many
-of its bytes the file holds after it, `TRUNCATED` where memory ended
-before the count did, and `FILE` and the file's path after the first:
-`{"address": "0", "wrote": 65536, "file": "/.../maze.bin"}`, with
-`ranges` for several as above. The file goes in the directory
-`SCREENSHOT` writes to, chosen as it chooses it - the screenshot
-directory, a folder in it for the content's where screenshots are
-sorted so, else the content's own directory - so the name is only a
-name: letters, digits, `_`, `-` and `.`, neither starting nor ending
-with `.`, 128 at most, and not a name Windows keeps for a device
-(`CON`, `NUL`, `COM1`). A file already there is refused unless
-`overwrite on` (`overwrite: "on"`) is given; the check and the write
-are two steps, so a file made between them is replaced. Where nothing
-maps a range, its line alone is the answer and nothing is written.
+writes a range's bytes raw to a file instead of answering with them,
+for a block to be decoded offline: up to 1 MiB, where
+`READ_CORE_MEMORY`'s answer in hexadecimal stops at 16384 bytes. It is
+a tool of its own so that `READ_CORE_MEMORY` stays read-only. The
+answer is the address and the file's path, then `WROTE` and how many
+bytes the file holds, fewer than asked where memory ended:
+`{"address": "0", "file": "/.../maze.bin", "wrote": 65536}`. The file
+goes in the screenshot directory, so the name is only a name - letters,
+digits, `_`, `-` and `.`, not starting with `.`, 128 at most - and one
+already there is refused rather than replaced.
 
 ## Results that are rows
 
@@ -248,8 +238,7 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `STOP 2` | `stop: 2` | which `stop` held, from 1, when `STEPS` stopped |
 | `STEP 3` | `step: 3` | the step it ended on, from 1 |
 | `TRUNCATED 2` | `truncated: true`, `read: 2` | a `READ_CORE_MEMORY` that met unmapped memory |
-| `WROTE 512` | `wrote: 512` | a range `DUMP_CORE_MEMORY` wrote to its file |
-| `FILE /.../maze.bin` | `file: "/.../maze.bin"` | the file `DUMP_CORE_MEMORY` wrote |
+| `WROTE 512` | `wrote: 512` | the bytes `DUMP_CORE_MEMORY` wrote to its file |
 | `CLOSED` | `closed: true` | `MENU` with the menu closed |
 | `SELECTED 3` | `selected: 3` | the menu entry selected |
 | `COUNT 40` | `count: 40` | the entries in the menu's list |
@@ -827,7 +816,7 @@ nothing there. `openWorldHint` is left at its default.
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
 Nor is `DUMP_CORE_MEMORY`, which writes a file, only in the
-screenshot directory and over another only when asked.
+screenshot directory and never over another.
 
 Most clients ask before running a destructive tool. Keep that on.
 
