@@ -173,6 +173,15 @@ for n in ('RUN_FRAMES', 'INPUT', 'OPTION', 'GET_LOG',
           'WATCH', 'MENU', 'DISK', 'REINIT', 'STATE', 'GET_FRAME',
           'REPLAY', 'STEPS', 'CORE'):
     check('tool %s listed' % n, n in names)
+# Reading memory writes nothing, so it stays read-only; the tool that
+# writes a file of it is another, and is not.
+hints = dict((t['name'], t.get('annotations', {}).get('readOnlyHint'))
+             for t in msg['result']['tools']) if msg else {}
+check('READ_CORE_MEMORY is read-only and DUMP_CORE_MEMORY is not: %s %s'
+      % (hints.get('READ_CORE_MEMORY'), hints.get('DUMP_CORE_MEMORY')),
+      hints.get('READ_CORE_MEMORY') is True
+      and 'DUMP_CORE_MEMORY' in names
+      and hints.get('DUMP_CORE_MEMORY') is not True)
 # A family of hotkeys is one tool with a choice, not a tool apiece.
 for n in ('MENU_UP', 'DISK_NEXT', 'VIDEO_REINIT', 'SAVE_STATE_SLOT',
           'SET_INPUT', 'RELEASE_INPUT', 'GET_INPUT', 'GET_OPTION',
@@ -763,35 +772,105 @@ call(1020, 'RUN_FRAMES', {'count': 1})
 check('a STEPS checkpoint takes a name too',
       fb is not None and byte_1007(1021) == (fb + 2) % 256)
 
-# READ_CORE_MEMORY with file: the bytes raw in the screenshot directory,
-# the answer where and how many, and no file replaced unless asked.
-msg, t, _ = call(1022, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32,
+# Eight names are kept and a ninth refused, naming them, rather than
+# one dropped for it; forgetting one frees its place, and the rest keep
+# their order.
+for k in range(5):
+    call(1030 + k, 'STATE', {'action': 'checkpoint', 'name': 'c%d' % k})
+msg, t, _ = call(1036, 'STATE', {'action': 'checkpoint', 'name': 'ninth'})
+check('a ninth name is refused with those kept: ' + (t or '').strip(),
+      msg and msg['result']['isError']
+      and 'entry try mid c0 c1 c2 c3 c4' in (t or ''))
+msg, t, _ = call(1037, 'STATE', {'action': 'forget', 'name': 'entry'})
+check('STATE forget frees one: ' + (t or '').strip(),
+      msg and not msg['result']['isError']
+      and (t or '').strip() == 'STATE forget entry')
+msg, t, _ = call(1038, 'STATE', {'action': 'rollback', 'name': 'entry'})
+check('and it is gone, the rest in order: ' + (t or '').strip(),
+      msg and msg['result']['isError']
+      and 'named: try mid c0 c1 c2 c3 c4' in (t or ''))
+msg, t, _ = call(1039, 'STATE', {'action': 'forget', 'name': 'entry'})
+check('forgetting a name not kept is refused: ' + (t or '').strip(),
+      msg and msg['result']['isError'])
+msg, t, _ = call(1040, 'STATE', {'action': 'checkpoint', 'name': 'ninth'})
+check('and its place takes another name: ' + (t or '').strip(),
+      msg and not msg['result']['isError'])
+call(1041, 'STATE', {'action': 'rollback', 'name': 'mid'})
+call(1042, 'RUN_FRAMES', {'count': 1})
+check('a name kept through a forget still returns to its frame',
+      fb is not None and byte_1007(1043) == (fb + 2) % 256)
+call(1044, 'STATE', {'action': 'checkpoint'})
+msg, t, _ = call(1045, 'STATE', {'action': 'forget'})
+check('STATE forget with no name frees the unnamed one: '
+      + (t or '').strip(), msg and not msg['result']['isError'])
+msg, t, _ = call(1046, 'STATE', {'action': 'rollback'})
+check('so there is none to roll back to: ' + (t or '').strip(),
+      msg and msg['result']['isError'])
+
+# DUMP_CORE_MEMORY: the bytes raw in the screenshot directory, the
+# answer where and how many, and no file replaced unless asked.
+msg, t, _ = call(1022, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 32,
                                              'file': 'ram.bin'})
 sc = msg and msg['result'].get('structuredContent') or {}
 dump = os.path.join(shotdir, 'ram.bin')
-check('READ_CORE_MEMORY writes a file: %s' % sc,
+check('DUMP_CORE_MEMORY writes a file: %s' % sc,
       sc == {'address': '1000', 'wrote': 32, 'file': dump}
       and os.path.exists(dump))
 msg, t, _ = call(1023, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32})
 sc = msg and msg['result'].get('structuredContent') or {}
+whole = bytes.fromhex(sc.get('bytes', ''))
 with open(dump, 'rb') as f:
-    check('and the file holds what is read inline',
-          f.read() == bytes.fromhex(sc.get('bytes', '')))
-msg, t, _ = call(1024, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
+    check('and the file holds what is read inline', f.read() == whole)
+msg, t, _ = call(1024, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 2,
                                              'file': 'ram.bin'})
 check('a file already there is refused: ' + (t or '').strip(),
-      msg and msg['result']['isError'])
-msg, t, _ = call(1025, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
-                                             'file': '../ram.bin'})
-check('and a name that is a path: ' + (t or '').strip(),
       msg and msg['result']['isError']
+      and os.path.getsize(dump) == 32)
+msg, t, _ = call(1026, 'DUMP_CORE_MEMORY', {'address': '1010', 'bytes': 2,
+                                             'more': '1000 3',
+                                             'file': 'ram.bin',
+                                             'overwrite': 'on'})
+sc = msg and msg['result'].get('structuredContent') or {}
+with open(dump, 'rb') as f:
+    got = f.read()
+check('overwrite on replaces it, the ranges one after another: %s' % sc,
+      sc.get('file') == dump and sc.get('ranges') == [
+          {'address': '1010', 'wrote': 2, 'file': dump},
+          {'address': '1000', 'wrote': 3}]
+      and got == whole[16:18] + whole[0:3])
+msg, t, _ = call(1027, 'DUMP_CORE_MEMORY', {'address': '101e', 'bytes': 4,
+                                             'file': 'short.bin'})
+sc = msg and msg['result'].get('structuredContent') or {}
+short = os.path.join(shotdir, 'short.bin')
+check('a range memory ends in is written short, and said so: %s' % sc,
+      sc.get('wrote') == 2 and sc.get('truncated') is True
+      and sc.get('read') == 2 and os.path.getsize(short) == 2)
+os.remove(short)
+for i, bad in enumerate(('../ram.bin', '.ram', 'ram.', 'NUL', 'com1.bin',
+                         'a/b')):
+    msg, t, _ = call(1050 + i, 'DUMP_CORE_MEMORY',
+                     {'address': '1000', 'bytes': 2, 'file': bad})
+    check('the name %s is refused: %s' % (bad, (t or '').strip()),
+          msg and msg['result']['isError'])
+check('and nothing was written beside or outside the directory: %s'
+      % os.listdir(shotdir),
+      os.listdir(shotdir) == ['ram.bin']
       and not os.path.exists(os.path.join(cfgdir, 'ram.bin')))
+msg, t, _ = call(1029, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
+                                             'more': 'file x.bin'})
+check('and READ_CORE_MEMORY writes none: ' + (t or '').strip(),
+      msg and msg['result']['isError']
+      and os.listdir(shotdir) == ['ram.bin'])
 os.remove(dump)
 
 # A core with no memory map: its RAM, as it hands it over - system RAM
 # from 0, save RAM straight after - is what every memory tool reads.
 msg, t, _ = call(279, 'LOAD_CONTENT', {'core': nomap_core, 'content': rom,
                                        'paused': 'on'})
+# the content the checkpoints were of closed with that load
+msg, t, _ = call(1060, 'STATE', {'action': 'checkpoints'})
+check('checkpoints go when the content closes: ' + (t or '').strip(),
+      (t or '').strip() == 'STATE checkpoints none')
 msg, t, _ = call(280, 'GET_MEMORY_MAP', {})
 rows = (msg and msg['result'].get('structuredContent') or {}).get('rows', [])
 check('a core with no map lists the RAM it hands over: %s'
