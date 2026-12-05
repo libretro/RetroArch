@@ -2961,13 +2961,11 @@ static bool slang_chain_compile_full_pass(struct vulkan_filter_chain *chain,
 
       if (itr)
       {
-         /* a lent list was parsed from the sources: it stands */
-         if (   !chain->common.preset_lent
-             && (   strcmp(meta_param->desc, itr->desc)
-                 || meta_param->initial != itr->initial
-                 || meta_param->minimum != itr->minimum
-                 || meta_param->maximum != itr->maximum
-                 || meta_param->step    != itr->step))
+         if (   strcmp(meta_param->desc, itr->desc)
+             || meta_param->initial != itr->initial
+             || meta_param->minimum != itr->minimum
+             || meta_param->maximum != itr->maximum
+             || meta_param->step    != itr->step)
          {
             RARCH_ERR("[Vulkan] Duplicate parameters found for \"%s\","
                   " but arguments do not match.\n", itr->id);

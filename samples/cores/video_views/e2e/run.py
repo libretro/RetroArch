@@ -1997,6 +1997,14 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
       'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
       'logged': 1}),
+    # A file whose passes declare one parameter two ways, which the
+    # driver's main path refuses: Bottom drawn as None
+    ('screens-shader-own-dup-mismatch', 'shown', SCREENS_BOTH,
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_dup}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
     # A file that writes HDR10: drawn as None, without HDR10 output and,
     # since a screen's own passes draw SDR, with it
     ('screens-shader-own-hdr10', 'shown', SCREENS_BOTH,
@@ -4654,7 +4662,8 @@ def screen_own_paths(driver):
     {screen_subframe}, which reads its sub-frames, {screen_history}, which keeps history, {screen_history_unspec}, gl's
     screen_history with no filter set, {screen_aspect}, which shows
     OriginalAspect, {screen_alias}, whose passes
-    share an alias, {hdr10_pass}, a slang file that writes HDR10, and
+    share an alias, {screen_dup}, whose passes declare a parameter two
+    ways, {hdr10_pass}, a slang file that writes HDR10, and
     the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
     and {screen_long_b}, 17 each, sampled two ways, and {screen_b_scaled},
     screen_b drawn at the game's size, {screen_b_edge}, gl's screen_b
@@ -4676,6 +4685,7 @@ def screen_own_paths(driver):
                 HERE, 'screen_history_unspec.glslp'),
             'screen_aspect': os.path.join(HERE, 'screen_aspect' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
+            'screen_dup': os.path.join(HERE, 'screen_dup.slangp'),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
             'screen_long': os.path.join(HERE, 'screen_long.slangp'),
             'screen_long_a': os.path.join(HERE, 'screen_long_a.slangp'),
