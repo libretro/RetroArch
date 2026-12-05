@@ -5105,7 +5105,6 @@ bool companion_core_playlist_push(companion_core_t *core,
 /* Sent as a request header: the download keeps its own User-Agent */
 #define COMPANION_DL_USER_AGENT   "User-Agent: RetroArch-WIMP/" \
    PACKAGE_VERSION "\r\n"
-#define COMPANION_DL_THUMB_URL    FILE_PATH_CORE_THUMBNAILS_URL "/"
 #define COMPANION_DL_THUMB_EXT    ".png"
 
 /* Task user data. Owned by the task chain; the core only points at it
@@ -5217,7 +5216,11 @@ bool companion_core_thumbnail_download(companion_core_t *core,
 
    /* <thumbnail server>/<db>/<subdir>/<name>.png, each path
     * component percent-encoded. */
-   _len  = strlcpy(url, COMPANION_DL_THUMB_URL, sizeof(url));
+   _len  = strlcpy(url, (settings && *settings->paths.network_thumbnails_url)
+         ? settings->paths.network_thumbnails_url
+         : FILE_PATH_CORE_THUMBNAILS_URL, sizeof(url));
+   if (!_len || url[_len - 1] != '/')
+      _len += strlcpy(url + _len, "/", sizeof(url) - _len);
    net_http_urlencode(&encoded, db_name);
    _len += strlcpy(url + _len, encoded ? encoded : db_name, sizeof(url) - _len);
    free(encoded); encoded = NULL;
@@ -5241,7 +5244,6 @@ bool companion_core_thumbnail_download(companion_core_t *core,
       return false;
    }
    core->download = d;
-   (void)settings;
    return true;
 }
 

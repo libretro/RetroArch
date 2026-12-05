@@ -2211,6 +2211,7 @@ static struct config_path_setting *populate_settings_path(
 #endif
    SETTING_PATH("core_updater_buildbot_cores_url",  settings->paths.network_buildbot_url, false, NULL, true);
    SETTING_PATH("core_updater_buildbot_assets_url", settings->paths.network_buildbot_assets_url, false, NULL, true);
+   SETTING_PATH("thumbnails_server_url",          settings->paths.network_thumbnails_url, false, NULL, true);
    SETTING_PATH("libretro_directory",            settings->paths.directory_libretro, false, NULL, false);
 #ifdef HAVE_PYROWAVE
    SETTING_PATH("pyrowave_shader_directory", settings->paths.directory_pyrowave_shaders, false, NULL, true);
@@ -6386,6 +6387,9 @@ void config_set_defaults(settings_t *target)
    configuration_set_string(settings,
          settings->paths.network_buildbot_assets_url,
          DEFAULT_BUILDBOT_ASSETS_SERVER_URL);
+   configuration_set_string(settings,
+         settings->paths.network_thumbnails_url,
+         FILE_PATH_CORE_THUMBNAILS_URL);
 
    *settings->arrays.input_keyboard_layout                = '\0';
 

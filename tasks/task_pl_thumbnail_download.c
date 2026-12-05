@@ -68,6 +68,7 @@ typedef struct pl_thumb_handle
    char *system;
    char *playlist_path;
    char *dir_thumbnails;
+   char *thumbnails_url;
    playlist_t *playlist;
    gfx_thumbnail_path_data_t *thumbnail_path_data;
    retro_task_t *http_task;
@@ -208,6 +209,14 @@ static const char *pl_thumb_system_name(
    return system;
 }
 
+static const char *pl_thumb_server_url(void)
+{
+   settings_t *settings = config_get_ptr();
+   if (settings && *settings->paths.network_thumbnails_url)
+      return settings->paths.network_thumbnails_url;
+   return FILE_PATH_CORE_THUMBNAILS_URL;
+}
+
 /* Fetches local and remote paths for current thumbnail
  * of current type */
 static bool task_pl_thumbnail_get_thumbnail_paths(
@@ -227,6 +236,9 @@ static bool task_pl_thumbnail_get_thumbnail_paths(
       return false;
 
    if (!pl_thumb->dir_thumbnails || !*pl_thumb->dir_thumbnails)
+      return false;
+
+   if (!pl_thumb->thumbnails_url)
       return false;
 
    /* Extract required strings */
@@ -250,8 +262,9 @@ static bool task_pl_thumbnail_get_thumbnail_paths(
    /* Generate remote path, in tmp_buf, which the local one is done
     * with; one longer than that is not encoded, as the encoding of it
     * would not fit in @s either */
-   if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf), "%s/%s/%s/%s",
-            FILE_PATH_CORE_THUMBNAILS_URL,
+   if ((size_t)snprintf(tmp_buf, sizeof(tmp_buf), "%s%s%s/%s/%s",
+            pl_thumb->thumbnails_url,
+            string_ends_with(pl_thumb->thumbnails_url, "/") ? "" : "/",
             system_name, sub_dir, img_name) >= sizeof(tmp_buf))
       return false;
 
@@ -384,6 +397,12 @@ static void free_pl_thumb_handle(pl_thumb_handle_t *pl_thumb)
    {
       free(pl_thumb->dir_thumbnails);
       pl_thumb->dir_thumbnails = NULL;
+   }
+
+   if (pl_thumb->thumbnails_url)
+   {
+      free(pl_thumb->thumbnails_url);
+      pl_thumb->thumbnails_url = NULL;
    }
 
    if (pl_thumb->playlist)
@@ -616,6 +635,7 @@ bool task_push_pl_thumbnail_download(
    pl_thumb->system              = strdup(system);
    pl_thumb->playlist_path       = NULL;
    pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
+   pl_thumb->thumbnails_url      = strdup(pl_thumb_server_url());
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = NULL;
    pl_thumb->http_task           = NULL;
@@ -991,6 +1011,7 @@ bool task_push_pl_entry_thumbnail_download(
    pl_thumb->system              = NULL;
    pl_thumb->playlist_path       = playlist_path;
    pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
+   pl_thumb->thumbnails_url      = strdup(pl_thumb_server_url());
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = thumbnail_path_data;
    pl_thumb->http_task           = NULL;

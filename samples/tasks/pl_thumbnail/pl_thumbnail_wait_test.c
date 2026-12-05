@@ -173,6 +173,7 @@ static retro_task_t *push_entry(void)
    pl_thumb->thumbnail_path_data = pd;
    pl_thumb->system              = strdup("Lane System");
    pl_thumb->dir_thumbnails      = strdup("/tmp/pl_thumbnail_wait_test");
+   pl_thumb->thumbnails_url      = strdup(FILE_PATH_CORE_THUMBNAILS_URL);
    pl_thumb->type_idx            = 1;
    pl_thumb->name_flags          = PLAYLIST_THUMBNAIL_FLAG_FULL_NAME;
    pl_thumb->status              = PL_THUMB_ITERATE_TYPE;

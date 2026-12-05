@@ -19963,6 +19963,22 @@ static void settings_build_core_updater(
       (*list)[list_info->index - 1].ui_type       = ST_UI_TYPE_STRING_LINE_EDIT;
       SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
 
+      CONFIG_STRING(
+            list, list_info,
+            settings->paths.network_thumbnails_url,
+            sizeof(settings->paths.network_thumbnails_url),
+            MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL,
+            MENU_ENUM_LABEL_VALUE_THUMBNAILS_SERVER_URL,
+            FILE_PATH_CORE_THUMBNAILS_URL,
+            &group_info,
+            &subgroup_info,
+            parent_group,
+            general_write_handler,
+            general_read_handler);
+      SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
+      (*list)[list_info->index - 1].ui_type       = ST_UI_TYPE_STRING_LINE_EDIT;
+      SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_generic_action_start_default)
+
             ADD_DESC(core_updater_desc_0);
 
 #ifdef HAVE_UPDATE_CORES
