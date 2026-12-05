@@ -229,6 +229,12 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       ret = false;
       goto exit;
    }
+   /* From here cur_save is this checkpoint's, and the statestream
+    * decoder reads cur_save_size as its length; the buffer may be
+    * larger, left by an earlier state.  last_save_size stays: it
+    * describes last_save, which loading does not touch and the
+    * recorder later swaps back in. */
+   handle->cur_save_size = size;
    if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
          && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
       compressed_data = handle->cur_save;
@@ -332,6 +338,9 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
             memcpy(handle->cur_save, encoded_data, size);
          else
             encoded_data = NULL;
+         /* The whole state is replaced, so cur_save no longer matches
+          * the statestream superblock sequence. */
+         handle->cur_save_valid = false;
          break;
 #ifdef HAVE_STATESTREAM
       case REPLAY_CHECKPOINT2_ENCODING_STATESTREAM:
@@ -351,10 +360,6 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          ret = false;
          goto exit;
    }
-   /* cur_save now holds this checkpoint's state.  last_save_size stays:
-    * it describes last_save, which loading does not touch and the
-    * recorder later swaps back in. */
-   handle->cur_save_size  = size;
    if (checkpoint_behavior != REPLAY_CPBEHAVIOR_DESERIALIZE)
       goto exit;
    handle->checkpoint_ready = true;
