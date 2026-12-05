@@ -6874,6 +6874,14 @@ static void config_normalize_speed_scalars(settings_t *settings)
       configuration_set_float(settings, settings->floats.fastforward_ratio, 0.0f);
 }
 
+static void config_normalize_confirm_window(settings_t *settings)
+{
+   if (settings->uints.confirm_window < MINIMUM_CONFIRM_WINDOW)
+      settings->uints.confirm_window = MINIMUM_CONFIRM_WINDOW;
+   else if (settings->uints.confirm_window > MAXIMUM_CONFIRM_WINDOW)
+      settings->uints.confirm_window = MAXIMUM_CONFIRM_WINDOW;
+}
+
 static void config_set_message_color(settings_t *settings, unsigned color)
 {
    settings->floats.video_msg_color_r = ((color >> 16) & 0xff) / 255.0f;
@@ -7476,6 +7484,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
 
    config_normalize_video_scalars(scratch);
    config_normalize_speed_scalars(scratch);
+   config_normalize_confirm_window(scratch);
    config_migrate_favorites_size(conf, scratch);
    config_migrate_confirm_quit(conf, scratch);
 #ifdef HAVE_CHEEVOS
@@ -8873,6 +8882,7 @@ static bool config_load_file(const char *path, settings_t *settings)
    }
 
    config_normalize_video_scalars(settings);
+   config_normalize_confirm_window(settings);
 
    audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
 #ifdef HAVE_AUDIOMIXER
