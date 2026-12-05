@@ -481,13 +481,18 @@ unit-tests:
 	$(CC) $(TEST_UNIT_CFLAGS) $(RJSON_OOM_TEST_SRC) -o test/formats/rjson_oom_test
 	test/formats/rjson_oom_test
 	# gcc's UBSan does not flag arithmetic on a NULL pointer; clang's does,
-	# and that is the defect this test locks.
-	@if command -v clang >/dev/null 2>&1; then \
-	   clang -Iinclude -fsanitize=address,undefined -fno-sanitize-recover=undefined -ggdb \
+	# and that is the defect this test locks.  Skipped where clang cannot
+	# link a sanitized program; REQUIRE_CLANG_UBSAN=1 makes that an error.
+	@if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=address,undefined \
+	      - -o test/formats/rjson_oom_test_clang >/dev/null 2>&1; then \
+	   clang -Iinclude -Werror -Wdeclaration-after-statement \
+	      -fsanitize=address,undefined -fno-sanitize-recover=undefined -ggdb \
 	      $(RJSON_OOM_TEST_SRC) -o test/formats/rjson_oom_test_clang && \
 	   test/formats/rjson_oom_test_clang || exit 1; \
+	 elif [ "$(REQUIRE_CLANG_UBSAN)" = 1 ]; then \
+	   echo "rjson_oom_test: clang cannot link -fsanitize=address,undefined"; exit 1; \
 	 else \
-	   echo "skipping rjson_oom_test under clang: no clang, so NULL arithmetic goes unchecked"; \
+	   echo "skipping rjson_oom_test under clang: no clang with sanitizer runtimes"; \
 	 fi
 	# string
 	$(CC) $(TEST_UNIT_CFLAGS) $(TEST_STDSTRING_SRC) $(LIBCHECK_LIBS) -o $(TEST_STDSTRING)
