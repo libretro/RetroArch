@@ -286,6 +286,9 @@ int main(int argc,char **argv)
    bool folder = getenv("MEDIA_TEST_CONTINUOUS") != NULL;
    setvbuf(stdout, NULL, _IONBF, 0);
    if(argc!=3)return 2;
+#ifdef MEDIA_TEST_MUSIC
+   if (getenv("MEDIA_TEST_SILENT_AUDIO")) media_music_silent_sink();
+#endif
    native_gpu=getenv("MEDIA_TEST_GPU")!=NULL;
    config_file_set_io_default(config_file_io_filestream());rtime_init();retroarch_config_init();
    retroarch_ctl(RARCH_CTL_STATE_FREE,NULL);frontend_driver_init_first(NULL);

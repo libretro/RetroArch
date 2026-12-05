@@ -11523,6 +11523,14 @@ bool audio_driver_mixer_add_stream_observed(audio_mixer_stream_params_t *params,
 bool audio_driver_mixer_add_prepared_stream(audio_mixer_stream_params_t *params,
       audio_mixer_sound_t *sound, audio_mixer_voice_t **voice, size_t *serial)
 {
+   return audio_driver_mixer_add_prepared_stream_observed(params, sound, voice,
+         serial, NULL);
+}
+
+bool audio_driver_mixer_add_prepared_stream_observed(audio_mixer_stream_params_t *params,
+      audio_mixer_sound_t *sound, audio_mixer_voice_t **voice, size_t *serial,
+      const audio_mixer_observer_t *observer)
+{
    if (!sound)
    {
       if (voice) *voice = NULL;
@@ -11540,7 +11548,7 @@ bool audio_driver_mixer_add_prepared_stream(audio_mixer_stream_params_t *params,
       audio_mixer_destroy(sound);
       return false;
    }
-   return audio_driver_mixer_add_stream_internal(params, voice, serial, sound, NULL);
+   return audio_driver_mixer_add_stream_internal(params, voice, serial, sound, observer);
 }
 
 int64_t audio_driver_mixer_stream_byte_tell(unsigned i)

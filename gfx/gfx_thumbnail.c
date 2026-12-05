@@ -1266,6 +1266,10 @@ bool gfx_thumbnail_seek(gfx_thumbnail_t *thumbnail, int64_t target_us,
    unsigned rate = 0;
    bool s16 = false;
    bool result;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail && thumbnail->music_player)
+      return gfx_music_player_seek((gfx_music_player_t*)thumbnail->music_player, target_us);
+#endif
    if (!thumbnail || thumbnail->anim_read_pending
          || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
          || !(player = (gfx_surface_player_t*)thumbnail->anim_player)

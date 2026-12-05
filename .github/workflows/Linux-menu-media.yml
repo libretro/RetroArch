@@ -348,6 +348,8 @@ jobs:
         run: |
           set -eu
           ffmpeg -v error -y -f lavfi -i sine=frequency=750:sample_rate=48000 -t 30 -ac 2 -c:a pcm_s16le "$RUNNER_TEMP/music.wav"
+          ffmpeg -v error -y -f lavfi -i sine=frequency=750:sample_rate=96000 -t 12 -ac 2 -c:a flac -sample_fmt s32 "$RUNNER_TEMP/music.flac"
           for driver in rgui ozone materialui xmb; do
             MEDIA_TEST_MUSIC=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music.wav"
+            MEDIA_TEST_MUSIC=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music.flac"
           done

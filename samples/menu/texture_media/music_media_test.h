@@ -3,7 +3,31 @@
 #include "../../../gfx/gfx_music_visualizer.h"
 #include "../../../tasks/task_audio_mixer.h"
 
-static retro_atomic_int_t music_feeds, music_observers, music_frees, music_bad_owner;
+/* Optional sink for hosts whose real endpoint is held exclusively. The
+ * decoder, mixer, observer, resampler and menu transport remain real. */
+extern audio_driver_t audio_null;
+static unsigned music_sink;
+static void *music_sink_init(const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{ (void)device; (void)latency; *new_rate = rate; return &music_sink; }
+static ssize_t music_sink_write(void *data, const void *pcm, size_t bytes)
+{ (void)data; (void)pcm; return (ssize_t)bytes; }
+static bool music_sink_alive(void *data) { (void)data; return true; }
+static bool music_sink_start(void *data, bool shutdown)
+{ (void)data; (void)shutdown; return true; }
+static void music_sink_free(void *data) { (void)data; }
+static void music_sink_nonblock(void *data, bool toggle) { (void)data; (void)toggle; }
+static void media_music_silent_sink(void)
+{
+   audio_null.init = music_sink_init;
+   audio_null.write = music_sink_write;
+   audio_null.alive = audio_null.stop = audio_null.use_float = music_sink_alive;
+   audio_null.start = music_sink_start;
+   audio_null.free = music_sink_free;
+   audio_null.set_nonblock_state = music_sink_nonblock;
+}
+
+static retro_atomic_int_t music_feeds, music_observers, music_frees, music_news, music_bad_owner;
 static uint32_t music_hash;
 static unsigned music_changes, music_dims;
 
@@ -37,6 +61,13 @@ bool __wrap_gfx_music_visualizer_render(gfx_music_visualizer_t *v,
    }
    return result;
 }
+gfx_music_visualizer_t *__real_gfx_music_visualizer_new(void);
+gfx_music_visualizer_t *__wrap_gfx_music_visualizer_new(void)
+{
+   gfx_music_visualizer_t *v = __real_gfx_music_visualizer_new();
+   if (v) retro_atomic_fetch_add_int(&music_news, 1);
+   return v;
+}
 void __real_gfx_music_visualizer_free(gfx_music_visualizer_t*);
 void __wrap_gfx_music_visualizer_free(gfx_music_visualizer_t *v)
 {
@@ -51,10 +82,24 @@ bool __wrap_audio_driver_mixer_add_stream_observed(audio_mixer_stream_params_t *
    retro_atomic_fetch_add_int(&music_observers, 1);
    /* A borrowed WAV must publish its resident wall before the voice starts;
     * the audio thread may consume it before the first feeder tick. */
-   if (!params->buf_owner || params->type != AUDIO_MIXER_TYPE_WAV_STREAM
-         || !params->avail || params->avail > params->bufsize)
+   if (!params->buf_owner || (params->type != AUDIO_MIXER_TYPE_WAV_STREAM
+               && params->type != AUDIO_MIXER_TYPE_FLAC)
+         || (params->type == AUDIO_MIXER_TYPE_WAV_STREAM && !params->avail)
+         || params->avail > params->bufsize)
       retro_atomic_store_release_int(&music_bad_owner, 1);
    return __real_audio_driver_mixer_add_stream_observed(params, voice, serial, observer);
+}
+
+bool __real_audio_driver_mixer_add_prepared_stream_observed(audio_mixer_stream_params_t*,
+      audio_mixer_sound_t*, audio_mixer_voice_t**, size_t*, const audio_mixer_observer_t*);
+bool __wrap_audio_driver_mixer_add_prepared_stream_observed(audio_mixer_stream_params_t *params,
+      audio_mixer_sound_t *sound, audio_mixer_voice_t **voice, size_t *serial,
+      const audio_mixer_observer_t *observer)
+{
+   retro_atomic_fetch_add_int(&music_observers, 1);
+   if (!params->buf_owner || params->type != AUDIO_MIXER_TYPE_FLAC || !params->avail)
+      retro_atomic_store_release_int(&music_bad_owner, 1);
+   return __real_audio_driver_mixer_add_prepared_stream_observed(params, sound, voice, serial, observer);
 }
 
 static void media_music_pump(struct menu_state *menu_st,
@@ -91,6 +136,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    retro_atomic_int_init(&music_feeds, 0);
    retro_atomic_int_init(&music_observers, 0);
    retro_atomic_int_init(&music_frees, 0);
+   retro_atomic_int_init(&music_news, 0);
    retro_atomic_int_init(&music_bad_owner, 0);
    MUSIC_REQUIRE(task_push_audio_mixer_load_and_play(path, NULL, NULL, false,
             AUDIO_MIXER_SLOT_SELECTION_MANUAL, 0));
@@ -147,14 +193,69 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    MUSIC_REQUIRE(target.state(target.user, menu_st->current_time_us, &state));
    MUSIC_REQUIRE(state.position_us == paused.position_us);
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) == feeds && music_changes == changed);
+   if (string_is_equal_noncase(path_get_extension(path), "flac"))
+   {
+      int64_t positions[] = {7000000, 1000000, 5000000};
+      unsigned seek;
+      MUSIC_REQUIRE(state.seekable);
+      if (state.duration_us > 130000000)
+      {
+         positions[0] = 127000000;
+         positions[2] = 65000000;
+      }
+      for (seek = 0; seek < 3; seek++)
+      {
+         MUSIC_REQUIRE(target.seek(target.user, positions[seek], menu_st->current_time_us));
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (target.state(target.user, menu_st->current_time_us, &state)
+                  && !state.seeking) break;
+         }
+         printf("FLAC seek target=%lld ticks=%u position=%lld seeking=%u failed=%u paused=%u\n",
+               (long long)positions[seek],i,(long long)state.position_us,state.seeking,state.seek_failed,state.paused);
+         MUSIC_REQUIRE(i < 4000 && !state.seek_failed && state.paused
+               && state.position_us >= positions[seek] - 100
+               && state.position_us <= positions[seek] + 100);
+         MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) == feeds);
+      }
+      /* Every superseded preparation must retire without ever playing. */
+      for (seek = 0; seek < 8; seek++)
+         MUSIC_REQUIRE(target.seek(target.user, seek & 1 ? 3000000 : 6000000,
+                  menu_st->current_time_us));
+      for (i = 0; i < 4000; i++)
+      {
+         media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         if (target.state(target.user, menu_st->current_time_us, &state) && !state.seeking) break;
+      }
+      MUSIC_REQUIRE(i < 4000 && !state.seek_failed && state.paused
+            && state.position_us >= 2999900 && state.position_us <= 3000100);
+      MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) == feeds);
+      puts("PASS: FLAC paused forward/backward seeks and latest-request-wins without mixed PCM");
+   }
    MUSIC_REQUIRE(target.pause(target.user, false, menu_st->current_time_us));
    for (i = 0; i < 100 && retro_atomic_load_acquire_int(&music_feeds) == feeds; i++)
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) > feeds);
+   if (state.seekable)
+   {
+      MUSIC_REQUIRE(target.seek(target.user, 2000000, menu_st->current_time_us));
+      for (i = 0; i < 4000; i++)
+      {
+         media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         if (target.state(target.user, menu_st->current_time_us, &state) && !state.seeking) break;
+      }
+      MUSIC_REQUIRE(i < 4000 && !state.seek_failed && !state.paused
+            && state.position_us >= 1999900 && state.position_us < 2500000);
+      puts("PASS: FLAC playing seek resumes at requested time");
+   }
+   /* Closing during preparation must retire both transports. */
+   if (state.seekable)
+      MUSIC_REQUIRE(target.seek(target.user, 4000000, menu_st->current_time_us));
    media_music_pump(menu_st, draw, MENU_ACTION_CANCEL);
-   for (i = 0; i < 1000 && !retro_atomic_load_acquire_int(&music_frees); i++)
+   for (i = 0; i < 4000 && retro_atomic_load_acquire_int(&music_frees) != retro_atomic_load_acquire_int(&music_news); i++)
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
-   MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_frees) == 1);
+   MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_frees) == retro_atomic_load_acquire_int(&music_news));
    feeds = retro_atomic_load_acquire_int(&music_feeds);
    frees = (size_t)retro_atomic_load_acquire_int(&music_frees);
    canceled = gfx_music_player_new(path);

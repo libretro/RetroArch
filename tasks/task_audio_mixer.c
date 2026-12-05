@@ -70,8 +70,8 @@ static void task_audio_mixer_user_viewer(struct audio_mixer_userdata *user,
    if (viewer->observer.retain) viewer->observer.retain(viewer->observer.user);
 }
 
-static bool task_audio_mixer_add_stream(audio_mixer_stream_params_t *params,
-      struct audio_mixer_userdata *user)
+static bool task_audio_mixer_add_prepared(audio_mixer_stream_params_t *params,
+      struct audio_mixer_userdata *user, audio_mixer_sound_t *prepared)
 {
    audio_mixer_voice_t *voice = NULL;
    size_t serial = 0;
@@ -81,15 +81,25 @@ static bool task_audio_mixer_add_stream(audio_mixer_stream_params_t *params,
    if (!viewer->observer.samples) return audio_driver_mixer_add_stream(params);
    if (viewer->active && !viewer->active(viewer->observer.user))
    {
-      if (params->buf_owner) params->buf_owner_free(params->buf_owner);
+      if (prepared) audio_mixer_destroy(prepared);
+      else if (params->buf_owner) params->buf_owner_free(params->buf_owner);
       return false;
    }
    if (!params->out_slot) params->out_slot = &slot;
-   result = audio_driver_mixer_add_stream_observed(params, &voice, &serial,
-         &viewer->observer);
+   result = prepared
+      ? audio_driver_mixer_add_prepared_stream_observed(params, prepared,
+            &voice, &serial, &viewer->observer)
+      : audio_driver_mixer_add_stream_observed(params, &voice, &serial,
+            &viewer->observer);
    if (result && viewer->started && *params->out_slot >= 0)
       viewer->started(viewer->observer.user, (unsigned)*params->out_slot, voice, serial);
    return result;
+}
+
+static bool task_audio_mixer_add_stream(audio_mixer_stream_params_t *params,
+      struct audio_mixer_userdata *user)
+{
+   return task_audio_mixer_add_prepared(params, user, NULL);
 }
 
 /* task_data handed to the upload callbacks: the classic buffer view
@@ -1167,6 +1177,8 @@ struct audio_mixer_wfeed
    char *path;
    struct data_transfer *dt;
    struct audio_mixer_userdata *user;
+   void *seek_transfer;
+   audio_mixer_sound_t *prepared;
    int   slot;
    enum audio_mixer_type mtype;
    bool  play;
@@ -1306,6 +1318,7 @@ static void task_audio_mixer_wfeed_free(retro_task_t *task)
          (struct audio_mixer_wfeed*)task->state;
    if (!w)
       return;
+   if (w->seek_transfer) audio_transfer_free(w->seek_transfer, AUDIO_TYPE_FLAC);
    if (!w->added && w->dt)
       data_transfer_free(w->dt);   /* never handed over */
    if (w->path)
@@ -1313,6 +1326,66 @@ static void task_audio_mixer_wfeed_free(retro_task_t *task)
    if (w->user)
       task_audio_mixer_user_free(NULL, w->user);
    free(w);
+}
+
+/* Exclusive preparation: the voice is not visible until seek is complete.
+ * Encoded bytes remain borrowed from this task's own bounded window. */
+static int task_audio_mixer_prepare_seek(struct audio_mixer_wfeed *w,
+      const uint8_t *base, size_t length)
+{
+#ifdef HAVE_RFLAC
+   task_audio_mixer_viewer_t *v = &w->user->viewer;
+   size_t anchor, hi;
+   unsigned rate;
+   int result;
+   if (w->mtype != AUDIO_MIXER_TYPE_FLAC || !v->seek_rate) return -1;
+   if (!w->seek_transfer)
+   {
+      uint64_t frame;
+      if (!data_transfer_window_feed_budget(w->dt, 0, AMIX_WINDOW_LOOKAHEAD,
+               0, 256 * 1024, &w->avail)) return -1;
+      w->seek_transfer = audio_transfer_new(AUDIO_TYPE_FLAC);
+      if (!w->seek_transfer) return -1;
+      audio_transfer_set_buffer_ptr(w->seek_transfer, AUDIO_TYPE_FLAC, (void*)base, length);
+      audio_transfer_set_avail(w->seek_transfer, AUDIO_TYPE_FLAC, w->avail);
+      audio_transfer_set_output_rate(w->seek_transfer, AUDIO_TYPE_FLAC, v->seek_rate);
+      if (!audio_transfer_start(w->seek_transfer, AUDIO_TYPE_FLAC)
+            || !audio_transfer_info(w->seek_transfer, AUDIO_TYPE_FLAC, NULL, &rate, NULL)
+            || !rate) return -1;
+      frame = (uint64_t)(v->seek_us / 1000000) * rate
+         + (uint64_t)(v->seek_us % 1000000) * rate / 1000000;
+      if (!audio_transfer_seek_begin_format(w->seek_transfer, AUDIO_TYPE_FLAC,
+               frame, v->seek_s16)) return -1;
+   }
+   anchor = audio_transfer_buffer_tell(w->seek_transfer, AUDIO_TYPE_FLAC);
+   if (anchor > length) return -1;
+   if (anchor > w->avail) data_transfer_window_rewind(w->dt);
+   data_transfer_window_rebase(w->dt, anchor);
+   hi = length - anchor < 256 * 1024 ? length : anchor + 256 * 1024;
+   if (!data_transfer_window_extend(w->dt, hi)
+         || !data_transfer_window_feed_budget(w->dt, anchor, AMIX_WINDOW_LOOKAHEAD,
+               AMIX_WINDOW_MARGIN, 256 * 1024, &w->avail)) return -1;
+   audio_transfer_set_avail(w->seek_transfer, AUDIO_TYPE_FLAC, w->avail);
+   result = audio_transfer_seek_step(w->seek_transfer, AUDIO_TYPE_FLAC);
+   if (result != 1) return result;
+   w->prepared = audio_mixer_load_flac((void*)base, length);
+   if (!w->prepared) return -1;
+   audio_mixer_sound_set_avail(w->prepared, w->avail);
+   if (!audio_mixer_sound_set_prepared_transfer(w->prepared, w->seek_transfer,
+            v->seek_rate, v->seek_s16))
+   {
+      audio_mixer_destroy(w->prepared);
+      w->prepared = NULL;
+      return -1;
+   }
+   w->seek_transfer = NULL;
+   audio_mixer_sound_set_initial_paused(w->prepared, true);
+   audio_mixer_sound_set_data_owner(w->prepared, w, task_audio_mixer_wfeed_release);
+   return 1;
+#else
+   (void)w; (void)base; (void)length;
+   return -1;
+#endif
 }
 
 /* Note on cancellation: this handler deliberately does not check
@@ -1355,6 +1428,10 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
       size_t flen           = 0;
       const uint8_t *base   = NULL;
 
+      if (w->user->viewer.active && !w->user->viewer.active(w->user->viewer.observer.user))
+      { task_set_flags(task, RETRO_TASK_FLG_FINISHED, true); return; }
+      if (!w->dt)
+      {
       if (!(w->dt = data_transfer_open_window(w->path,
             w->mtype == AUDIO_MIXER_TYPE_WMA ? 64*1024 : AMIX_WINDOW_KEEP)))
          goto bail;
@@ -1515,6 +1592,17 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
       }
 #endif
 
+      }
+      base = data_transfer_window_base(w->dt, &flen);
+      if (w->user->viewer.seek)
+      {
+         unsigned budget = 16;
+         int ready;
+         do { ready = task_audio_mixer_prepare_seek(w, base, flen); }
+         while (!ready && --budget);
+         if (!ready) return;
+         if (ready < 0) goto bail;
+      }
       memset(&params, 0, sizeof(params));
       params.volume               = 1.0f;
       params.slot_selection_type  = w->user->slot_selection_type;
@@ -1536,7 +1624,7 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
 
       w->added = true;   /* ownership transfers on the call in every
                           * outcome: from here the release runs */
-      if (!task_audio_mixer_add_stream(&params, w->user))
+      if (!task_audio_mixer_add_prepared(&params, w->user, w->prepared))
       {
          /* release already ran synchronously: dead is set and the
           * next tick frees the window */
@@ -1635,6 +1723,9 @@ bail:
       return;
    }
 #endif
+   /* A failed seek must never restart the song from its beginning. */
+   if (w->user->viewer.seek)
+   { task_set_flags(task, RETRO_TASK_FLG_FINISHED, true); return; }
    /* fall back to the classic full-load path */
    if (w->play)
       task_push_audio_mixer_load_and_play(w->path, NULL, NULL,

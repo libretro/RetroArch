@@ -28,7 +28,10 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET) $(TARGET_TEST)
+all: $(TARGET) $(TARGET_TEST) audio_transfer_seek_test
+
+audio_transfer_seek_test: audio_transfer_seek_test.c $(LIBRETRO_COMM_DIR)/formats/audio_transfer.c $(SAMPLE_OBJDIR)/rflac_simd.o $(OBJS) fixtures/s24_seek.flac
+	$(CC) $(CFLAGS) -DHAVE_RFLAC -o $@ $(filter %.c %.o,$^) $(LDFLAGS)
 
 $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	@mkdir -p $(@D)
@@ -55,9 +58,11 @@ rflac_s16_test.o: rflac_s16_test.c
 check: all
 	./$(TARGET)
 	./$(TARGET_TEST)
+	./audio_transfer_seek_test
 
 clean:
 	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(TARGET_TEST) rflac_s16_test.o
+	rm -f audio_transfer_seek_test audio_transfer_seek_test.exe
 
 .PHONY: all check clean

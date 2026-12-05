@@ -11,6 +11,8 @@ void gfx_music_player_poll(gfx_music_player_t *p, gfx_thumbnail_t *thumbnail,
 { (void)thumbnail; (void)dims; if (p) abort(); }
 bool gfx_music_player_pause(gfx_music_player_t *p, bool paused)
 { (void)paused; if (p) abort(); return false; }
+bool gfx_music_player_seek(gfx_music_player_t *p, int64_t target)
+{ (void)target; if (p) abort(); return false; }
 bool gfx_music_player_state(gfx_music_player_t *p, gfx_media_playback_state_t *state)
 { (void)state; if (p) abort(); return false; }
 const char *gfx_music_player_path(const gfx_music_player_t *p)

@@ -27,6 +27,15 @@ void   data_transfer_window_punch(void *dt, size_t lo, size_t hi) { (void)dt; (v
 
 /* The mixer side of the borrow. */
 bool   audio_driver_mixer_add_stream(void *params) { (void)params; return false; }
+void audio_transfer_free(void *data, int type) { (void)data; (void)type; }
+void audio_mixer_destroy(void *sound) { (void)sound; }
+bool audio_driver_mixer_add_prepared_stream_observed(void *params, void *sound,
+      void **voice, size_t *serial, const void *observer)
+{
+   (void)sound; (void)observer;
+   *voice = NULL; *serial = 0;
+   return audio_driver_mixer_add_stream(params);
+}
 bool audio_driver_mixer_add_stream_observed(void *params, void **voice,
       size_t *serial, const void *observer)
 {

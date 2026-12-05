@@ -285,6 +285,9 @@ int main(int argc, char **argv)
    frontend_driver_init_first(NULL);
    rarch_argv[0] = (char*)"retroarch"; rarch_argv[1] = getenv("MEDIA_TEST_EXTERNAL") ? argv[1] : (char*)"--menu";
    rarch_argv[2] = (char*)"--config"; rarch_argv[3] = argv[2];
+#ifdef MEDIA_TEST_MUSIC
+   if (getenv("MEDIA_TEST_SILENT_AUDIO")) media_music_silent_sink();
+#endif
    if (!retroarch_main_init(4, rarch_argv)) return 1;
    if (!media_native_video_driver_ready())
    {

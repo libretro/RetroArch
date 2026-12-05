@@ -351,7 +351,8 @@ size_t audio_transfer_buffer_read_end(void *data, enum audio_type_enum type);
 bool  audio_transfer_seek(void *data, enum audio_type_enum type,
       uint64_t frame);
 
-/* Exclusive-owner bounded seek preparation, MP4 AAC and Matroska/WebM
+/* Exclusive-owner bounded seek preparation, native FLAC (using its seek
+ * table when present), MP4 AAC and Matroska/WebM
  * AAC, Opus and Vorbis.
  * Targets use container movie frames, including gaps and the declared tail.
  * AAC maps <=256 sample-table timestamps per metadata slice, then selects

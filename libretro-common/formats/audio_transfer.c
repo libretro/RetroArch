@@ -6904,6 +6904,30 @@ bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
          return true;
       }
       total = rflac_total_frames(fl->handle);
+      if (!fl->ogg && !fl->packets && fl->data
+#ifdef HAVE_RWEBM
+            && !fl->demux
+#endif
+            && (!total || frame <= total))
+      {
+         uint64_t offset = 0, point = 0;
+         if (rflac_seek_point(fl->handle, frame, &offset, &point)
+                  == RFLAC_PROCESS_NEXT && offset < fl->size && point <= frame)
+         {
+            /* As for native playback, the owner feeds the new byte
+             * frontier before process() reads the borrowed span. */
+            rflac_seek_resumed(fl->handle, point);
+            rflac_set_in(fl->handle, (const uint8_t*)fl->data + (size_t)offset,
+                  fl->size - (size_t)offset);
+            rflac_set_eof(fl->handle);
+            fl->cursor = (size_t)offset;
+            fl->fed_hdr = 1;
+            fl->wall = 0;
+            fl->seek_remaining = frame - point;
+            fl->seek_pending = 1;
+            return true;
+         }
+      }
       if ((total && frame > total) || !audio_transfer_flac_seek_to(fl, 0))
          return false;
 #ifdef HAVE_RWEBM

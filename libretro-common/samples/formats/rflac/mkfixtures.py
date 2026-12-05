@@ -90,6 +90,11 @@ for name, kind, bps, ch in FIXTURES:
                            "--channels=" + str(ch), "--bps=" + str(bps),
                            "--sample-rate=48000", "-8", "-b", "1024",
                            "-o", out, raw])
+    if name == "s24_stereo.flac":
+        subprocess.check_call(["flac", "--silent", "--force", "--force-raw-format",
+                               "--endian=little", "--sign=signed", "--channels=2",
+                               "--bps=24", "--sample-rate=48000", "-8", "-b", "1024",
+                               "--seekpoint=4096", "-o", os.path.join(fix, "s24_seek.flac"), raw])
     os.remove(raw)
     if ch == 2:
         a = subprocess.run(["flac", "--analyze", "--stdout", out],

@@ -44,7 +44,7 @@ if os.environ.get('MEDIA_TEST_IMPORT_REFUSAL'):c.append('-Wl,--wrap=gfx_surface_
 if os.environ.get('MEDIA_TEST_COLD_CANCEL') or os.environ.get('MEDIA_TEST_COLD_RESET'):c.append('-Wl,--wrap=image_transfer_anim_stream_set_hw')
 if os.environ.get('MEDIA_TEST_COLD_RESET'):c.extend(['-Wl,--wrap=gfx_thumbnail_anim_worker_deinit','-Wl,--wrap=video_driver_free_internal'])
 if os.environ.get('MEDIA_TEST_MUSIC'):
- c.extend('-Wl,--wrap='+name for name in ('gfx_music_visualizer_feed','gfx_music_visualizer_render','gfx_music_visualizer_free','audio_driver_mixer_add_stream_observed'))
+ c.extend('-Wl,--wrap='+name for name in ('gfx_music_visualizer_feed','gfx_music_visualizer_render','gfx_music_visualizer_new','gfx_music_visualizer_free','audio_driver_mixer_add_stream_observed','audio_driver_mixer_add_prepared_stream_observed'))
 # A job builds the same harness for step after step: nothing to do when
 # the commands are the ones it was built with and nothing it was made
 # from - sources, headers (from the compiler's .d files), the

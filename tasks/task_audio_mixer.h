@@ -42,6 +42,10 @@ typedef struct task_audio_mixer_viewer
    bool (*active)(void *user);
    void (*started)(void *user, unsigned slot,
          audio_mixer_voice_t *voice, size_t serial);
+   /* Prepare a paused FLAC voice at this movie time before publication. */
+   int64_t seek_us;
+   unsigned seek_rate;
+   bool seek, seek_s16;
 } task_audio_mixer_viewer_t;
 
 bool task_push_audio_mixer_viewer(const char *fullpath,

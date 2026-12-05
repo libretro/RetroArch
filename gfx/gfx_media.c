@@ -896,6 +896,9 @@ bool gfx_media_cpu_pause(gfx_media_cpu_t *p, bool paused, int64_t wall_us)
 bool gfx_media_cpu_seek(gfx_media_cpu_t *p, int64_t target_us,
       unsigned mix_rate, bool s16, int64_t wall_us)
 {
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (p && p->music) return gfx_music_player_seek(p->music, target_us);
+#endif
    bool result = p && gfx_media_player_seek(p->session, p->player, target_us,
          mix_rate, s16, wall_us);
    if (result) p->ended = p->completed_pending = false;

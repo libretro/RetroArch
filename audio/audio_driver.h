@@ -1509,6 +1509,9 @@ bool audio_driver_mixer_add_stream_clocked(audio_mixer_stream_params_t *params,
  * on the main thread, as for add_stream_clocked. */
 bool audio_driver_mixer_add_prepared_stream(audio_mixer_stream_params_t *params,
       audio_mixer_sound_t *sound, audio_mixer_voice_t **voice, size_t *serial);
+bool audio_driver_mixer_add_prepared_stream_observed(audio_mixer_stream_params_t *params,
+      audio_mixer_sound_t *sound, audio_mixer_voice_t **voice, size_t *serial,
+      const audio_mixer_observer_t *observer);
 
 /* Session teardown: remove only the play captured at add_stream_clocked.
  * Uses the existing stream-removal state lock, on the main thread. */
