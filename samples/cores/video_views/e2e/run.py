@@ -1798,6 +1798,8 @@ SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
                                  r'VMU SHARP on[\s\S]*VMU SHARP off')
 SCREEN_FEEDBACK_BUILT_RE = re.compile(
     r'shader preset built: screen_feedback\.')
+SCREEN_SUBFRAME_BUILT_RE = re.compile(
+    r'shader preset built: screen_subframe\.')
 # gl's views of a hardware frame read where they lie, through the main
 # preset or a screen's own
 GL_VIEWS_IN_PLACE_RE = re.compile(
@@ -1950,6 +1952,14 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Top's own screen_subframe in three sub-frames: blue only while
+    # the later two draw with their own numbers
+    ('screens-shader-own-subframes', 'shown',
+     [(400, 480, BLUE), (1200, 480, YELLOW)],
+     {'preset': True, 'drivers': ('vulkan',),
+      'settings': dict(SCREEN_SMOOTH, video_shader_subframes='3'),
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_subframe}"\n'},
+      'until': SCREEN_SUBFRAME_BUILT_RE}),
     # Top's own screen_long, 33 passes; then a file of 17 passes a
     # screen, sampled two ways, at once
     ('screens-shader-own-long', 'shown',
@@ -4597,7 +4607,7 @@ def screen_own_paths(driver):
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
-    {screen_history}, which keeps history, {screen_history_unspec}, gl's
+    {screen_subframe}, which reads its sub-frames, {screen_history}, which keeps history, {screen_history_unspec}, gl's
     screen_history with no filter set, {screen_aspect}, which shows
     OriginalAspect, {screen_alias}, whose passes
     share an alias, {hdr10_pass}, a slang file that writes HDR10, and
@@ -4613,6 +4623,7 @@ def screen_own_paths(driver):
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
+            'screen_subframe': os.path.join(HERE, 'screen_subframe.slangp'),
             'screen_history': os.path.join(HERE, 'screen_history' + ext),
             'screen_history_unspec': os.path.join(
                 HERE, 'screen_history_unspec.glslp'),
