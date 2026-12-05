@@ -34,7 +34,24 @@
  * block finishes - so the value only decides how long a device that
  * has stopped consuming takes to be noticed.  Matches the flat
  * bail-out timeouts in sdl2_audio.c and wasapi.c. */
+#ifndef OPENSL_STALL_TIMEOUT_US
 #define OPENSL_STALL_TIMEOUT_US 256000
+#endif
+
+/* Bounds in a row without one block played before a restarted player
+ * is taken for lost: a slow output coming back (Bluetooth, an HDMI
+ * resync) plays within them. */
+#ifndef OPENSL_LOST_STALLS
+#define OPENSL_LOST_STALLS 4
+#endif
+/* Players opened in turn for one lost track before the driver gives
+ * up until the next stop and start. */
+#define OPENSL_REOPEN_MAX  3
+
+#define SL_FLAG_WAS_STOPPED (1u << 0)
+#define SL_FLAG_RESTARTED   (1u << 1)
+#define SL_FLAG_REOPENED    (1u << 2)
+#define SL_FLAG_LOST        (1u << 3)
 
 /* Helper macros, COM-style. */
 #define SLObjectItf_Realize(a, ...) ((*(a))->Realize(a, __VA_ARGS__))
@@ -75,10 +92,10 @@ typedef struct sl
    unsigned channels;
    bool nonblock;
    bool is_paused;
-   bool was_stopped;
-   bool restarted;
-   bool lost;
+   unsigned flags;
+   unsigned stalls;
    size_t consumed_at_start;
+   size_t stall_mark;
 } sl_t;
 
 /* What the callback reaches.  Android dispatches into a player after
@@ -116,6 +133,9 @@ typedef struct sl_shared
     * play next and goes quiet until the writer enqueues again. */
    retro_atomic_size_t underruns;
    unsigned frames_per_block;
+   /* Players opened for a lost track since one last played; kept
+    * across the free and init that open them. */
+   unsigned reopens;
    bool park_ready;
 } sl_shared_t;
 
@@ -235,6 +255,8 @@ static void *sl_init(const char *device, unsigned rate, unsigned latency,
       goto error;
 
    sl->reinit_request = &audio_state_get_ptr()->reinit_request;
+   if (sl_shared.reopens)
+      sl->flags |= SL_FLAG_REOPENED;
 
    /* calloc zero-fill is not a portable initializer for an atomic -
     * initialize it explicitly before anything can touch it. */
@@ -446,7 +468,7 @@ static bool sl_stop(void *data)
    sl->is_paused = (SLPlayItf_SetPlayState(sl->player, SL_PLAYSTATE_STOPPED)
          == SL_RESULT_SUCCESS) ? true : false;
    if (sl->is_paused)
-      sl->was_stopped = true;
+      sl->flags |= SL_FLAG_WAS_STOPPED;
 
    return sl->is_paused ? true : false;
 }
@@ -471,8 +493,15 @@ static bool sl_start(void *data, bool is_shutdown)
    sl_t      *sl = (sl_t*)data;
    sl->is_paused = (SLPlayItf_SetPlayState(sl->player, SL_PLAYSTATE_PLAYING)
          == SL_RESULT_SUCCESS) ? false : true;
-   sl->restarted         = sl->was_stopped;
-   sl->was_stopped       = false;
+   if (sl->flags & SL_FLAG_WAS_STOPPED)
+   {
+      sl->flags        |= SL_FLAG_RESTARTED;
+      sl_shared.reopens = 0;
+   }
+   else
+      sl->flags        &= ~SL_FLAG_RESTARTED;
+   sl->flags            &= ~SL_FLAG_WAS_STOPPED;
+   sl->stalls            = 0;
    sl->consumed_at_start = retro_atomic_load_acquire_size(&sl_shared.consumed);
    return sl->is_paused ? false : true;
 }
@@ -494,21 +523,38 @@ static bool sl_enqueue(sl_t *sl)
    return true;
 }
 
+/* A whole queue played: the track came back, as blocks still in
+ * flight at the stop cannot add up to that much. */
+static bool sl_disarm_if_played(sl_t *sl, size_t played)
+{
+   size_t base = (sl->flags & SL_FLAG_RESTARTED) ? sl->consumed_at_start : 0;
+   if (played - base < (size_t)sl->buf_count * sl_shared.frames_per_block)
+      return false;
+   sl->flags        &= ~(SL_FLAG_RESTARTED | SL_FLAG_REOPENED);
+   sl_shared.reopens = 0;
+   return true;
+}
+
 /* Restarted after a stop and still taking nothing: Android can bring
  * the track back paused behind the player (sleep and wake over HDMI),
  * where no play state reaches it. Only a new player plays, so the
- * frontend is asked once to open one, as for an AAudio disconnect. */
+ * frontend is asked to open one, as for an AAudio disconnect. */
 static void sl_stalled(sl_t *sl)
 {
-   if (sl->is_paused || !sl->restarted)
+   size_t played = retro_atomic_load_acquire_size(&sl_shared.consumed);
+
+   if (     sl->is_paused
+         || !(sl->flags & (SL_FLAG_RESTARTED | SL_FLAG_REOPENED))
+         || sl_disarm_if_played(sl, played))
       return;
-   /* A whole queue played since the restart: the track came back, and
-    * blocks still in flight at the stop cannot add up to that much. */
-   if (     retro_atomic_load_acquire_size(&sl_shared.consumed)
-          - sl->consumed_at_start
-         >= (size_t)sl->buf_count * sl_shared.frames_per_block)
+   if (sl->stalls && played != sl->stall_mark)
+      sl->stalls = 0;
+   sl->stall_mark = played;
+   if (     ++sl->stalls < OPENSL_LOST_STALLS
+         || sl_shared.reopens >= OPENSL_REOPEN_MAX)
       return;
-   sl->lost = true;
+   sl_shared.reopens++;
+   sl->flags |= SL_FLAG_LOST;
    retro_atomic_store_release_int(sl->reinit_request, 1);
 }
 
@@ -519,8 +565,11 @@ static ssize_t sl_write(void *data, const void *s, size_t len)
    const uint8_t *buf = (const uint8_t*)s;
 
    /* A lost player takes everything until the frontend replaces it. */
-   if (sl->lost)
+   if (sl->flags & SL_FLAG_LOST)
       return (ssize_t)len;
+   if (sl->flags & (SL_FLAG_RESTARTED | SL_FLAG_REOPENED))
+      sl_disarm_if_played(sl,
+            retro_atomic_load_acquire_size(&sl_shared.consumed));
 
    while (len)
    {
@@ -600,8 +649,11 @@ static size_t sl_write_begin(void *data, size_t len, void **region)
    sl_t  *sl = (sl_t*)data;
    size_t free_blocks, span;
    *region = NULL;
-   if (!sl || !sl->buffer_chunk || sl->lost)
+   if (!sl || !sl->buffer_chunk || (sl->flags & SL_FLAG_LOST))
       return 0;
+   if (sl->flags & (SL_FLAG_RESTARTED | SL_FLAG_REOPENED))
+      sl_disarm_if_played(sl,
+            retro_atomic_load_acquire_size(&sl_shared.consumed));
    free_blocks = sl->buf_count
       - (size_t)retro_atomic_load_acquire_int(&sl_shared.buffered_blocks);
    if (!free_blocks)
@@ -644,7 +696,7 @@ static size_t sl_wait_writable(void *data, size_t len)
 
    if (len > total / 2)
       len = total / 2;
-   if (sl->lost)
+   if (sl->flags & SL_FLAG_LOST)
       return len;
 
    for (;;)

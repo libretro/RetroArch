@@ -60,6 +60,8 @@ static pthread_cond_t mock_dispatch_cond = PTHREAD_COND_INITIALIZER;
 static int      mock_float_ok = 1, mock_frozen, mock_playing, mock_objects, mock_is_float;
 static unsigned mock_num_buffers, mock_buffer_bytes, mock_rate_milli, mock_queue_limit;
 static unsigned mock_enq_fail;
+/* Blocks a frozen device still plays: a slow output coming back. */
+static unsigned mock_trickle;
 static size_t   mock_consumed;
 static pthread_t pump;
 static int      pump_run;
@@ -69,7 +71,14 @@ void opensl_mock_set_queue_limit(unsigned n) { mock_queue_limit = n; }
 void opensl_mock_freeze(int on)
 {
    pthread_mutex_lock(&q_lock);
-   mock_frozen = on;
+   mock_frozen  = on;
+   mock_trickle = 0;
+   pthread_mutex_unlock(&q_lock);
+}
+void opensl_mock_trickle(unsigned blocks)
+{
+   pthread_mutex_lock(&q_lock);
+   mock_trickle = blocks;
    pthread_mutex_unlock(&q_lock);
 }
 void opensl_mock_set_racy_teardown(int on)
@@ -138,8 +147,10 @@ static void *pump_thread(void *arg)
       pthread_mutex_lock(&q_lock);
       is_float   = (unsigned)mock_is_float;
       rate_milli = mock_rate_milli;
-      if (mock_playing && !mock_frozen && q.count)
+      if (mock_playing && (!mock_frozen || mock_trickle) && q.count)
       {
+         if (mock_frozen)
+            mock_trickle--;
          bytes    = q.bytes[q.head];
          played   = q.bufs[q.head];
          q.head   = (q.head + 1) % MOCK_QUEUE_MAX;
