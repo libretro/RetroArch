@@ -442,6 +442,7 @@ typedef struct ozone_node
 #define OZONE_NODE_SUBLABEL_SHIFT      16
 #define OZONE_NODE_SUBLABEL_MASK       0x00ff0000u
 #define OZONE_NODE_WRAP_BIT            0x01000000u
+#define OZONE_NODE_DEFAULT_CONTENT_BIT 0x02000000u
 
 #define OZONE_NODE_HEIGHT(n)           ((n)->attr & OZONE_NODE_HEIGHT_MASK)
 #define OZONE_NODE_SUBLABEL_LINES(n) \
@@ -478,6 +479,7 @@ typedef struct
    menu_entry_t entry;
    ozone_node_t node;
    size_t       entry_idx;
+   char         db_name[NAME_MAX_LENGTH];
    /* The source entry may have had no node at all, which the draw
     * path distinguishes from a zeroed one: a NULL node makes it skip
     * the entry, a zero-height node would draw it. */
@@ -557,6 +559,7 @@ struct ozone_handle
    file_list_t horizontal_list; /* console tabs */ /* ptr alignment */
    /* Maps console tabs to playlist database names */
    ozone_node_t **playlist_db_node_map;
+   gfx_surface_t **extra_content_icons;
    menu_screensaver_t *screensaver;
 
    struct
@@ -2544,6 +2547,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
       case MENU_ENUM_LABEL_PLAYLIST_MANAGER_DEFAULT_CORE:
       case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS:
       case MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE:
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_SUBSETTING];
       case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE:
@@ -5282,6 +5286,18 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
+
+      /* The cached playlist may change before the outgoing rows fade. */
+      if (e->entry.type == FILE_TYPE_RPL_ENTRY
+            && ozone->categories_selection_ptr > ozone->system_tab_end
+            && playlist_get_use_database_icons(playlist_get_cached()))
+      {
+         const char *db = NULL;
+         playlist_get_db_name(playlist_get_cached(), e->entry_idx, &db);
+         if (db && strlcpy(e->db_name, db, sizeof(e->db_name))
+               >= sizeof(e->db_name))
+            *e->db_name = '\0';
+      }
    }
 
    ozone->entries_old_size = j;
@@ -5731,11 +5747,62 @@ static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settin
       file_list_sort_on_alt(&ozone->horizontal_list);
 }
 
+static void ozone_free_extra_content_icons(ozone_handle_t *ozone)
+{
+   size_t i;
+   for (i = 0; i < RHMAP_CAP(ozone->extra_content_icons); i++)
+      if (RHMAP_KEY(ozone->extra_content_icons, i))
+         gfx_surface_free(ozone->extra_content_icons[i]);
+   RHMAP_FREE(ozone->extra_content_icons);
+}
+
+/* A database need not have a sidebar playlist. Load its artwork
+ * once on demand, caching misses until the next icon refresh. */
+static gfx_surface_t *ozone_db_content_icon(ozone_handle_t *ozone,
+      const char *db)
+{
+   ozone_node_t *node;
+   gfx_surface_t *icon = NULL;
+   ptrdiff_t idx;
+   size_t len, size;
+   char *path;
+
+   if (string_is_empty(db))
+      return NULL;
+   if ((node = RHMAP_GET_STR(ozone->playlist_db_node_map, db)))
+      return (node->attr & OZONE_NODE_DEFAULT_CONTENT_BIT)
+            ? NULL : node->content_icon;
+
+   idx = RHMAP_IDX_STR(ozone->extra_content_icons, db);
+   if (idx >= 0)
+      return ozone->extra_content_icons[idx];
+
+   len = strlen(db);
+   if (len <= 4 || len >= NAME_MAX_LENGTH || strpbrk(db, "/\\:#")
+         || !string_ends_with_size(db, ".lpl", len, 4)
+         || !RHMAP_TRYFIT(ozone->extra_content_icons,
+               RHMAP_LEN(ozone->extra_content_icons) + 1))
+      return NULL;
+
+   size = strlen(ozone->icons_path) + 1 + len + sizeof("-content.png");
+   if (!(path = (char*)malloc(size)))
+      return NULL;
+   fill_pathname_join_special(path, ozone->icons_path, db, size);
+   path_remove_extension(path);
+   strlcat(path, "-content.png", size);
+   gfx_surface_submit_path(gfx_surface_still(&icon,
+         gfx_display_texture_filter()), path, gfx_surface_wants_rgba());
+   free(path);
+   RHMAP_SET_STR(ozone->extra_content_icons, db, icon);
+   return icon;
+}
+
 static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
 {
    unsigned i;
    size_t list_size = ozone_list_get_size(ozone, MENU_LIST_HORIZONTAL);
 
+   ozone_free_extra_content_icons(ozone);
    for (i = 0; i < list_size; i++)
    {
       const char *path   = NULL;
@@ -5831,9 +5898,13 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
                texturepath, ozone->icons_path, sysname,
                sizeof(texturepath));
 
+         node->attr &= ~OZONE_NODE_DEFAULT_CONTENT_BIT;
          if (!path_is_valid(texturepath))
+         {
+            node->attr |= OZONE_NODE_DEFAULT_CONTENT_BIT;
             fill_pathname_join_delim(texturepath, ozone->icons_path_default,
                   "content.png", '-', sizeof(texturepath));
+         }
 
          gfx_surface_submit_path(gfx_surface_still(&node->content_icon,
                gfx_display_texture_filter()),
@@ -6870,8 +6941,19 @@ border_iterate:
                               ozone->categories_selection_ptr - ozone->system_tab_end - 1)
                   : NULL;
 
-            if (sidebar_node && GFX_SURFACE_HANDLE(sidebar_node->content_icon))
-               texture = GFX_SURFACE_HANDLE(sidebar_node->content_icon);
+            const char *db = NULL;
+            gfx_surface_t *icon;
+
+            if (old_list)
+               db = ozone->entries_old[i].db_name;
+            else if (playlist_get_use_database_icons(playlist_get_cached()))
+               playlist_get_db_name(playlist_get_cached(), e->entry_idx, &db);
+
+            icon = ozone_db_content_icon(ozone, db);
+            if (!GFX_SURFACE_HANDLE(icon) && sidebar_node)
+               icon = sidebar_node->content_icon;
+            if (GFX_SURFACE_HANDLE(icon))
+               texture = GFX_SURFACE_HANDLE(icon);
          }
          /* Playlist manager icons */
          else if (ozone->depth == 3 && e->enum_idx == MENU_ENUM_LABEL_PLAYLIST_MANAGER_SETTINGS)
@@ -10846,6 +10928,7 @@ static void ozone_free(void *data)
    if (ozone)
    {
       menu_media_controls_cancel(&ozone->media);
+      ozone_free_extra_content_icons(ozone);
       ozone_free_context_textures(ozone);
 
       video_coord_array_free(&ozone->fonts.footer.raster_block.carr);

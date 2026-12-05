@@ -543,6 +543,8 @@ void playlist_set_default_core_name(playlist_t *playlist, const char *core_name)
 void playlist_set_label_display_mode(playlist_t *playlist, enum playlist_label_display_mode label_display_mode);
 void playlist_set_thumbnail_mode(
       playlist_t *playlist, enum playlist_thumbnail_id thumbnail_id, enum playlist_thumbnail_mode thumbnail_mode);
+bool playlist_get_use_database_icons(const playlist_t *playlist);
+void playlist_set_use_database_icons(playlist_t *playlist, bool enabled);
 void playlist_set_sort_mode(playlist_t *playlist, enum playlist_sort_mode sort_mode);
 void playlist_set_scan_content_dir(playlist_t *playlist, const char *content_dir);
 void playlist_set_scan_file_exts(playlist_t *playlist, const char *file_exts);
