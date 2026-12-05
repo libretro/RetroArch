@@ -7507,10 +7507,10 @@ static void runloop_save_find_layouts(struct save_find_input *in,
 /* Rows 1-3 under @root, the content's folder when @beside, as saves or
  * @states: this system's other cores' folders and history's, @root's
  * layouts and those of its configured folder @conf when that is
- * relative, the content's folder; @p and @rel are scratch */
+ * relative, the content's folder with @row3; @p and @rel are scratch */
 static void runloop_save_find_rows(struct save_find_input *in, size_t room,
       char *p, char *rel, const char *root, bool beside, const char *conf,
-      const char *name, bool states)
+      const char *name, bool states, bool row3)
 {
    size_t i;
    core_info_list_t *cores = NULL;
@@ -7589,7 +7589,7 @@ static void runloop_save_find_rows(struct save_find_input *in, size_t room,
             states);
    /* Row 3: the content's folder; an archive member's is the
     * archive's */
-   if (!string_is_empty(content))
+   if (row3 && !string_is_empty(content))
    {
       strlcpy(p, content, PATH_MAX_LENGTH);
       path_basedir_wrapper(p);
@@ -7937,7 +7937,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
             runloop_save_find_fallbacks(in, room, p, rel, name, core);
       }
       runloop_save_find_rows(in, room, p, rel, save_root, beside,
-            dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), name, false);
+            dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), name, false, true);
       /* None loaded (a launch with content, a build without a menu):
        * the task reads its file as CMD_EVENT_HISTORY_INIT would */
       if (     !history && *save_root && !string_is_empty(content)
@@ -7980,7 +7980,8 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       if (*state_root)
          runloop_save_find_rows(in, room, p, rel, state_root,
                states_beside,
-               dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED), name, true);
+               dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED), name, true,
+               true);
       if (in->num_info || in->history)
       {
          in->save_root  = strdup(save_root);
@@ -8005,6 +8006,58 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    runloop_save_find_listings(in, beside ? NULL : root,
          beside ? NULL : dir_get_ptr(RARCH_DIR_SAVEFILE_BASE),
          config_get_ptr()->paths.directory_core_assets);
+   return task_push_save_find(in);
+}
+
+bool runloop_save_find_extra(const char *dir)
+{
+   char *rest;
+   char *p;
+   char name[NAME_MAX_LENGTH];
+   struct save_find_input *in  = NULL;
+   core_info_t *core_info      = NULL;
+   core_info_list_t *cores     = NULL;
+   playlist_t *history         = g_defaults.content_history;
+   runloop_state_t *runloop_st = &runloop_state;
+   size_t room                 = 0;
+   if (     string_is_empty(dir) || !save_find_missing()
+         || runloop_save_find_off(runloop_st)
+         || !(in = (struct save_find_input*)calloc(1, sizeof(*in))))
+      return false;
+   in->gen        = runloop_st->save_load_gen;
+   in->extra      = true;
+   in->paths_only = true;
+   if (     core_info_get_current_core(&core_info) && core_info
+         && core_info->systemname)
+      in->system  = strdup(core_info->systemname);
+   if (runloop_save_find_stem(runloop_st, &rest, &in->player_tag))
+      runloop_save_find_names(in, rest, path_get(RARCH_PATH_CONTENT));
+   free(rest);
+   core_info_get_list(&cores);
+   name[0] = '\0';
+   if (*runloop_st->runtime_content_path_basename)
+      fill_pathname_parent_dir_name(name,
+            runloop_st->runtime_content_path_basename, sizeof(name));
+   /* Rows 1 and 2 with @dir as their root: this system's cores and
+    * history's, the four layouts, the six old ones and a kept name's
+    * two */
+   room = (cores ? cores->count : 0)
+      + (history ? playlist_size(history) : 0) + 4 + 6 + 2;
+   if (     (p = (char*)malloc(2 * PATH_MAX_LENGTH))
+         && (in->dirs = (struct save_find_dir*)calloc(room,
+               sizeof(*in->dirs))))
+      runloop_save_find_rows(in, room, p, p + PATH_MAX_LENGTH, dir, false,
+            NULL, name, false, false);
+   free(p);
+   if (in->num_info)
+      in->save_root = strdup(dir);
+   if (     !in->player_tag || !in->num_names || !in->num_dirs
+         || string_is_empty(in->names[0].stem)
+         || !event_save_find_files(in))
+   {
+      save_find_input_free(in);
+      return false;
+   }
    return task_push_save_find(in);
 }
 

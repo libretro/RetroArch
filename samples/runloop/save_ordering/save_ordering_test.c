@@ -8166,6 +8166,113 @@ static void lane_listing_sliced(void)
    find_done();
    printf("[%s] listing_sliced\n", failures == before ? "ok" : "FAIL");
 }
+
+/* Search Another Folder finds a save item's file of the item's size:
+ * likely, as at the load */
+static void lane_search_item_likely(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char picked[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   find_setup();
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   fill_pathname_join(picked, find_root, "picked", sizeof(picked));
+   path_mkdir(picked);
+   find_file(src, picked, "lk", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   find_start("lk", "game lk", bin);
+   CHECK(!found_num(), "search_item_likely: %u at the load", found_num());
+   CHECK(runloop_save_find_extra(picked), "search_item_likely: no search");
+   queue_wait();
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && l->found[0].size == SRM_SIZE
+         && string_is_equal(l->found[0].path, src),
+         "search_item_likely: %u found", found_num());
+   CHECK(l && l->num && (l->found[0].flags & SAVE_FOUND_LIKELY),
+         "search_item_likely: not marked likely (flags %u)",
+         l && l->num ? l->found[0].flags : 0);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   find_done();
+   printf("[%s] search_item_likely\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Search Another Folder that finds no other save of this game says so:
+ * in a folder with none, or with only one already listed; a save it
+ * lists is not told */
+static void lane_search_nothing(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char picked[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   find_setup();
+   fill_pathname_join(picked, find_root, "picked", sizeof(picked));
+   path_mkdir(picked);
+   find_start("sn", "game sn", bin);
+   CHECK(runloop_save_find_extra(picked), "search_nothing: no search");
+   queue_wait();
+   CHECK(!found_num() && log_count("No other save for this game") == 1,
+         "search_nothing: %u found, %u told", found_num(),
+         log_count("No other save for this game"));
+   find_file(src, picked, "sn", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   CHECK(runloop_save_find_extra(picked), "search_nothing: no search");
+   queue_wait();
+   CHECK(found_num() == 1 && log_count("No other save for this game") == 1,
+         "search_nothing: a save there: %u found, %u told", found_num(),
+         log_count("No other save for this game"));
+   CHECK(runloop_save_find_extra(picked), "search_nothing: no search");
+   queue_wait();
+   CHECK(found_num() == 1 && log_count("No other save for this game") == 2,
+         "search_nothing: only a listed save there: %u found, %u told",
+         found_num(), log_count("No other save for this game"));
+   find_done();
+   printf("[%s] search_nothing\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A save declined in an earlier session is listed when the player
+ * picks its folder: it is not told there is none */
+static void lane_search_declined(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char picked[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   find_setup();
+   fill_pathname_join(picked, find_root, "picked", sizeof(picked));
+   path_mkdir(picked);
+   find_file(src, picked, "sd", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   find_start("sd", "game sd", bin);
+   CHECK(runloop_save_find_extra(picked), "search_declined: no search");
+   queue_wait();
+   l      = save_find_found();
+   *exp   = '\0';
+   if (l && l->num)
+      strlcpy(exp, l->found[0].expected, sizeof(exp));
+   CHECK(found_num() == 1 && save_find_start_fresh() && !found_num(),
+         "search_declined: not declined, %u left", found_num());
+   find_close();
+
+   filestream_delete(exp);
+   ra_log_start();
+   find_start("sd", "game sd", bin);
+   CHECK(!found_num(), "search_declined: %u at the load", found_num());
+   CHECK(runloop_save_find_extra(picked), "search_declined: no search");
+   queue_wait();
+   CHECK(found_num() == 1 && !log_count("No other save for this game"),
+         "search_declined: %u found, %u told there is none", found_num(),
+         log_count("No other save for this game"));
+   find_done();
+   printf("[%s] search_declined\n", failures == before ? "ok" : "FAIL");
+}
 #endif
 
 #if defined(HAVE_THREADS) && defined(HAVE_NETWORKING)
@@ -8886,6 +8993,9 @@ int main(int argc, char *argv[])
    lane_listing_off_netplay();
 #endif
    lane_listing_sliced();
+   lane_search_item_likely();
+   lane_search_nothing();
+   lane_search_declined();
 #endif
    /* Last: it quits. */
    lane_quit();

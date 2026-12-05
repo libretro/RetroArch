@@ -933,8 +933,8 @@ jobs:
         shell: bash
         run: |
           set -eu
-          # Save Backups: the Quick Menu entry, its list, Use This Save
-          # and Start Fresh.
+          # Save Backups: the Quick Menu entry, its list, Use This Save,
+          # Start Fresh and the searched folder.
           samples/menu/save_backups/build.sh
           ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
           make -C samples/menu/save_backups clean

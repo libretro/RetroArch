@@ -1220,6 +1220,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
        * list, and should be excluded from the search */
       if (   (type == FILE_TYPE_SCAN_DIRECTORY)
           || (type == FILE_TYPE_MANUAL_SCAN_DIRECTORY)
+          || (type == FILE_TYPE_SAVE_SEARCH_DIRECTORY)
           || (type == FILE_TYPE_USE_DIRECTORY)
           || (type == FILE_TYPE_VULKAN_DRIVER_SYSTEM)
           || (type == FILE_TYPE_PARENT_DIRECTORY))

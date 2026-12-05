@@ -87,6 +87,8 @@
 
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
+/* The session files missing at that load */
+static struct string_list *save_find_lost;
 /* The last listing's, moved here by its callback */
 static struct save_listed_list save_find_listed_rows;
 /* save_find_count() */
@@ -359,6 +361,11 @@ const struct save_found_list *save_find_found(void)
    return save_find_list.num ? &save_find_list : NULL;
 }
 
+size_t save_find_missing(void)
+{
+   return save_find_lost ? save_find_lost->size : 0;
+}
+
 static void save_find_listed_free(struct save_listed_list *l)
 {
    size_t i;
@@ -419,6 +426,8 @@ void save_find_clear(void)
    retro_atomic_fetch_add_int(&save_find_clears, 1);
    save_find_rows_free(&save_find_list);
    save_find_listed_free(&save_find_listed_rows);
+   string_list_free(save_find_lost);
+   save_find_lost          = NULL;
    save_find_num_rows      = 0;
    save_find_listing_armed = false;
    free(save_find_use_path);
@@ -936,7 +945,8 @@ static bool save_find_declined(const struct save_record *r,
 }
 
 /* st->path, the file @at in @d, a row for @file; dropped when @file's
- * record declines it. Its own record is read when @d has a root. */
+ * record declines it, unless the user picked its folder, or a save that
+ * holds none. Its own record is read when @d has a root. */
 static void save_find_add(struct save_find_state *st, size_t file,
       const struct save_find_dir *d, unsigned flags,
       const struct save_find_stat *at)
@@ -965,8 +975,9 @@ static void save_find_add(struct save_find_state *st, size_t file,
    cand          = &st->cands[st->list.num];
    memset(row, 0, sizeof(*row));
    memset(cand, 0, sizeof(*cand));
-   if (     save_find_declined(&st->records[file], st->path, at->size,
-               at->mtime)
+   if (     (   !in->extra
+             && save_find_declined(&st->records[file], st->path, at->size,
+                at->mtime))
          || (   !(flags & SAVE_FOUND_STATE)
              && save_find_fresh(&in->files[file], st->path, at->size)))
       return;
@@ -1405,6 +1416,16 @@ static bool save_find_step(struct save_find_state *st)
                 && !in->num_fallbacks;
       }
       f = &in->files[st->file];
+      /* A picked folder: missing as the push marked it; what is there
+       * now, so that no spelling of it is a candidate */
+      if (in->extra)
+      {
+         struct save_find_stat *at = &st->there[st->file];
+         if ((at->size = path_get_size(f->path)) >= 0)
+            path_get_mtime(f->path, &at->mtime);
+         save_find_file_next(st);
+         return false;
+      }
       if (!st->legacy)
       {
          struct save_find_stat *at = &st->there[st->file];
@@ -1521,6 +1542,9 @@ static bool save_find_step(struct save_find_state *st)
       }
       if (save_find_exact(st) || save_find_listing(st))
          return false;
+      /* Nothing from a picked folder is copied */
+      if (in->extra)
+         return true;
       st->phase = SAVE_FIND_MATCH;
       st->file  = 0;
    }
@@ -1646,6 +1670,15 @@ static void save_find_notice(enum msg_hash_enums msg, const char *name,
    }
 }
 
+/* @msg as it is, on screen and in the log */
+static void save_find_tell(enum msg_hash_enums msg)
+{
+   const char *_msg = msg_hash_to_str(msg);
+   RARCH_LOG("[SRAM] %s\n", _msg);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
 /* The source's folder */
 static void save_find_copied_notice(const char *path)
 {
@@ -1662,6 +1695,63 @@ static void save_find_fallback_notice(const char *dir)
    save_find_notice(MSG_SAVE_FALLBACK_OFFER, dir, dir);
 }
 
+/* The files @st found missing, for a search of a picked folder */
+static void save_find_lost_keep(const struct save_find_state *st)
+{
+   size_t i;
+   union string_list_elem_attr attr;
+   attr.i = 0;
+   string_list_free(save_find_lost);
+   save_find_lost = NULL;
+   for (i = 0; i < st->in->num_files; i++)
+      if (     st->missing[i]
+            && (save_find_lost || (save_find_lost = string_list_new())))
+         string_list_append(save_find_lost, st->in->files[i].path, attr);
+}
+
+/* A picked folder's rows after those listed, offered only, each path
+ * once, or a notice that it has none; for the load it was pushed for
+ * only */
+static void save_find_append(struct save_find_state *st, unsigned gen)
+{
+   size_t i, j, had;
+   struct save_found *found;
+   struct save_found_list *l = &save_find_list;
+   if (!st->done || st->in->gen != gen)
+      return;
+   if (!st->list.num)
+   {
+      save_find_tell(MSG_SAVE_SEARCH_NONE);
+      return;
+   }
+   if (     (l->num && l->gen != gen)
+         || !(found = (struct save_found*)realloc(l->found,
+               (l->num + st->list.num) * sizeof(*found))))
+      return;
+   l->found = found;
+   l->gen   = gen;
+   had      = l->num;
+   for (i = 0; i < st->list.num; i++)
+   {
+      struct save_found *row = &st->list.found[i];
+      for (j = 0; j < l->num; j++)
+         if (save_files_path_equal(row->path, found[j].path))
+            break;
+      if (j < l->num)
+         continue;
+      RARCH_LOG("[SRAM] Found \"%s\" for \"%s\".\n", row->path,
+            row->expected);
+      found[l->num]        = *row;
+      found[l->num].flags |= SAVE_FOUND_SEARCHED;
+      l->num++;
+      memset(row, 0, sizeof(*row));
+   }
+   if (l->num == had)
+      save_find_tell(MSG_SAVE_SEARCH_NONE);
+   save_find_recount();
+   save_find_menu_refresh();
+}
+
 /* Main thread. A load other than the one it was pushed for, or none,
  * gets nothing. */
 static void save_find_callback(retro_task_t *task, void *task_data,
@@ -1675,6 +1765,11 @@ static void save_find_callback(retro_task_t *task, void *task_data,
    struct save_find_input *in  = st->in;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    (void)task_data; (void)user_data; (void)err;
+   if (in->extra)
+   {
+      save_find_append(st, runloop_st->save_load_gen);
+      return;
+   }
    if (     in->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING))
       return;
@@ -1694,6 +1789,7 @@ static void save_find_callback(retro_task_t *task, void *task_data,
       save_find_list     = st->list;
       save_find_list.gen = st->in->gen;
       memset(&st->list, 0, sizeof(st->list));
+      save_find_lost_keep(st);
    }
    save_find_recount();
    save_find_menu_refresh();
@@ -1723,12 +1819,7 @@ static void save_find_callback(retro_task_t *task, void *task_data,
    if (fallback)
       save_find_fallback_notice(in->fallback_name);
    if (offered)
-   {
-      const char *_msg = msg_hash_to_str(MSG_SAVES_FOUND_ELSEWHERE);
-      RARCH_LOG("[SRAM] %s\n", _msg);
-      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, false, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-   }
+      save_find_tell(MSG_SAVES_FOUND_ELSEWHERE);
    runloop_save_load_release(SAVE_LOAD_HOLD_DISCOVERY);
 }
 
@@ -1790,7 +1881,18 @@ bool task_push_save_find(struct save_find_input *in)
    task->state     = st;
    task->flags    |= RETRO_TASK_FLG_MUTE;
    st->clears      = retro_atomic_load_acquire_int(&save_find_clears);
-   runloop_save_load_hold(SAVE_LOAD_HOLD_DISCOVERY);
+   if (in->extra)
+   {
+      size_t i, j;
+      /* The files missing at the load, as discovery found them */
+      for (i = 0; save_find_lost && i < in->num_files; i++)
+         for (j = 0; j < save_find_lost->size; j++)
+            if (save_files_path_equal(in->files[i].path,
+                     save_find_lost->elems[j].data))
+               st->missing[i] = true;
+   }
+   else
+      runloop_save_load_hold(SAVE_LOAD_HOLD_DISCOVERY);
    task_queue_push(task);
    return true;
 }
