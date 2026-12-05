@@ -196,7 +196,11 @@ enum rpng_process_flags
    RPNG_PROCESS_FLAG_PASS_INITIALIZED       = (1 << 2),
    RPNG_PROCESS_FLAG_OUTPUT_INITIALIZED     = (1 << 3),
    RPNG_PROCESS_FLAG_FILTER_STARVED         = (1 << 4),
-   RPNG_PROCESS_FLAG_TRNS_KEY               = (1 << 5)
+   RPNG_PROCESS_FLAG_TRNS_KEY               = (1 << 5),
+   /* Adam7's pass 7, unfiltered as it inflates: begun, and (with the
+    * passes sliding) its data in a ring of its own scanlines */
+   RPNG_PROCESS_FLAG_P7_STARTED             = (1 << 6),
+   RPNG_PROCESS_FLAG_P7_RING                = (1 << 7)
 };
 
 /* Internal signal from the reverse-filter layer: not enough of the
@@ -299,6 +303,8 @@ struct rpng_process
    size_t avail_out;
    size_t span_idx;          /* current IDAT span being fed             */
    uint32_t span_pos;        /* bytes of it already consumed            */
+   size_t inflate_alloc;     /* inflate_base's allocation (ring_size may
+                              * narrow to whole pass-7 lines within it) */
    size_t inflated_total;    /* monotone bytes produced by the stream   */
    size_t adam7_slid;        /* of those, the consumed passes slid off  */
    size_t total_out;
@@ -2379,7 +2385,9 @@ static size_t rpng_adam7_buf_size(const struct png_ihdr *ihdr,
             + rpng_passes[i].stride_y - 1) / rpng_passes[i].stride_y;
       rpng_pass_geom(&sub, sub.width, sub.height, NULL, NULL, &pass_size);
       total += pass_size;
-      if (largest && pass_size > *largest)
+      /* the largest of passes 1-6: pass 7 streams (it is the image's
+       * odd rows, whole, and unfilters as it inflates) */
+      if (largest && i + 1 < ARRAY_SIZE(rpng_passes) && pass_size > *largest)
          *largest = pass_size;
    }
    return total;
@@ -2601,8 +2609,26 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
       pngp->ihdr.width  = pngp->pass_width;
       pngp->ihdr.height = pngp->pass_height;
 
-      rpng_pass_geom(&pngp->ihdr, pngp->pass_width,
-            pngp->pass_height, NULL, NULL, &pngp->pass_size);
+      {
+         unsigned pass_pitch = 0;
+         rpng_pass_geom(&pngp->ihdr, pngp->pass_width,
+               pngp->pass_height, NULL, &pass_pitch, &pngp->pass_size);
+         /* Pass 7 unfilters as it inflates (adam7_iterate), a line at a
+          * time like a plain image - with the passes sliding, in a ring
+          * of its whole scanlines, from the base where the last slide
+          * left its start */
+         if (pngp->pass_pos == ARRAY_SIZE(rpng_passes) - 1)
+         {
+            if (pngp->ring_size < pngp->inflate_buf_size)
+            {
+               size_t line = (size_t)pass_pitch + 1;
+               pngp->ring_size = (pngp->inflate_alloc / line) * line;
+               pngp->flags    |= RPNG_PROCESS_FLAG_P7_RING;
+            }
+            pngp->flags |= RPNG_PROCESS_FLAG_ADAM7_PASS_INITIALIZED;
+            return 0;
+         }
+      }
 
       if (pngp->pass_size > pngp->total_out)
       {
@@ -3136,26 +3162,55 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
       pngp->out_cursor = pngp->data;
       pngp->out_stride = pngp->pass_width;
    }
-   else if (pngp->half)
+   else if (!(pngp->flags & RPNG_PROCESS_FLAG_P7_STARTED))
    {
-      /* Pass 7, rows: made in rpng_set_rows's four rows, handed out
-       * step by step, each after the even row above it */
-      pngp->out_cursor = pngp->rows_out;
-      pngp->out_stride = pngp->image_stride;
+      pngp->flags |= RPNG_PROCESS_FLAG_P7_STARTED;
+      if (pngp->half)
+      {
+         /* Pass 7, rows: made in rpng_set_rows's four rows, handed out
+          * step by step, each after the even row above it */
+         pngp->out_cursor = pngp->rows_out;
+         pngp->out_stride = pngp->image_stride;
+      }
+      else
+      {
+         /* Pass 7: its rows are the image's odd rows, whole */
+         pngp->out_cursor = data + pngp->image_stride;
+         pngp->out_stride = 2 * pngp->image_stride;
+      }
+   }
+
+   if (pngp->data)
+   {
+      do
+      {
+         ret = rpng_reverse_filter_regular_iterate(&pngp->ihdr, pngp);
+      } while (ret == IMAGE_PROCESS_NEXT);
    }
    else
    {
-      /* Pass 7: its rows are the image's odd rows, whole */
-      pngp->out_cursor = data + pngp->image_stride;
-      pngp->out_stride = 2 * pngp->image_stride;
+      /* Pass 7: each line as soon as it has inflated, then back for
+       * more (the pass stays begun, and resumes here) */
+      const size_t line = (size_t)pngp->pitch + 1;
+      for (;;)
+      {
+         if (     pngp->h < pngp->ihdr.height
+               &&   pngp->total_out - pngp->restore_buf_size - pngp->held
+                  < line)
+         {
+            if (pngp->flags & RPNG_PROCESS_FLAG_INFLATE_INITIALIZED)
+               return IMAGE_PROCESS_ERROR;   /* the stream ended short */
+            return RPNG_FILTER_WAIT;
+         }
+         ret = rpng_reverse_filter_regular_iterate(&pngp->ihdr, pngp);
+         if (ret != IMAGE_PROCESS_NEXT)
+            break;
+         if (pngp->half)
+            pngp->p7_flush(pngp->p7_user);
+      }
+      pngp->flags &= ~(RPNG_PROCESS_FLAG_P7_STARTED
+                     | RPNG_PROCESS_FLAG_P7_RING);
    }
-
-   do
-   {
-      ret = rpng_reverse_filter_regular_iterate(&pngp->ihdr, pngp);
-      if (pngp->half && !pngp->data && ret == IMAGE_PROCESS_NEXT)
-         pngp->p7_flush(pngp->p7_user);
-   } while (ret == IMAGE_PROCESS_NEXT);
 
    if (ret == IMAGE_PROCESS_ERROR || ret == IMAGE_PROCESS_ERROR_END)
       return IMAGE_PROCESS_ERROR;
@@ -3169,7 +3224,8 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
     * most, the next pass's start) slides down to the base, so the
     * next pass lies where this one did and the buffer never holds
     * more than one */
-   if (pngp->ring_size < pngp->inflate_buf_size)
+   if (     pngp->ring_size < pngp->inflate_buf_size
+         && pngp->data)   /* nothing follows pass 7 */
    {
       size_t used = (size_t)(pngp->inflate_buf - pngp->inflate_base);
       if (pngp->total_out)
@@ -3311,10 +3367,12 @@ static int rpng_load_image_argb_process_inflate_init(
    }
 
    {
-      /* Adam7: written after what is there, its slid-off passes gone */
-      size_t wpos    = rpng->ihdr.interlace == 1
-         ? process->inflated_total - process->adam7_slid
-         : process->inflated_total % process->ring_size;
+      /* Adam7: written after what is there, its slid-off passes gone
+       * (pass 7's ring: as a plain image's, from its start) */
+      size_t rel     = process->inflated_total - process->adam7_slid;
+      int    flat    = rpng->ihdr.interlace == 1
+         && !(process->flags & RPNG_PROCESS_FLAG_P7_RING);
+      size_t wpos    = flat ? rel : rel % process->ring_size;
       size_t contig  = process->ring_size - wpos;
       /* Free ring space: what has been produced but not yet consumed
        * by the filters stays untouchable.  restore_buf_size counts
@@ -3322,9 +3380,8 @@ static int rpng_load_image_argb_process_inflate_init(
        * path the ring equals the full buffer, where this bound is
        * provably never the minimum, whatever the pass-local counter
        * holds. */
-      size_t free_sp = rpng->ihdr.interlace == 1 ? contig
-         : process->ring_size
-            - (process->inflated_total - process->restore_buf_size);
+      size_t free_sp = flat ? contig
+         : process->ring_size - (rel - process->restore_buf_size);
       size_t bound   = process->avail_out;
       if (bound > RPNG_INFLATE_SLICE)
          bound = RPNG_INFLATE_SLICE;
@@ -3629,7 +3686,7 @@ static void rpng_process_give_back(struct rpng_process *p)
    rpng_pool_give(p->pool, RPNG_POOL_PASS, p->pass_buf,
          p->pass_cap * sizeof(uint32_t));
    rpng_pool_give(p->pool, RPNG_POOL_LINES, p->lines, 3 * p->lines_cap);
-   rpng_pool_give(p->pool, RPNG_POOL_RING, p->inflate_base, p->ring_size);
+   rpng_pool_give(p->pool, RPNG_POOL_RING, p->inflate_base, p->inflate_alloc);
    p->data       = NULL;   /* a view of pass_buf */
    p->pass_buf   = NULL;
    p->pass_cap   = 0;
@@ -3690,7 +3747,20 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
     * path's ring expressions then leave alone. */
    if (rpng->ihdr.interlace == 1)
    {
+      /* and pass 7, which unfilters as it inflates, a ring of its own
+       * scanlines as deep as a plain image's (below) */
+      unsigned pitch_l = 0;
+      size_t   line, k, ring7;
+      rpng_pass_geom(&rpng->ihdr, rpng->ihdr.width,
+            rpng->ihdr.height, NULL, &pitch_l, NULL);
+      line  = (size_t)pitch_l + 1;
+      k     = ((size_t)(2 * RPNG_INFLATE_SLICE) + line - 1) / line;
+      if (k < 2)
+         k = 2;
+      ring7 = k * line;
       process->ring_size = largest_pass + RPNG_INFLATE_SLICE;
+      if (process->ring_size < ring7)
+         process->ring_size = ring7;
       if (process->ring_size > process->inflate_buf_size)
          process->ring_size = process->inflate_buf_size;
    }
@@ -3724,6 +3794,7 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
                RPNG_POOL_RING, process->ring_size))
        && !(inflate_buf = (uint8_t*)malloc(process->ring_size)))
       goto error;
+   process->inflate_alloc = process->ring_size;
 
    process->inflate_buf  = inflate_buf;
    process->inflate_base = inflate_buf;
