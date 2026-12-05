@@ -3,7 +3,7 @@
 #
 # Like cloudsync_unload, this links the SHIPPING objects of a built
 # RetroArch with only main() replaced, and task_cloud_sync_in_progress
-# wrapped. The core it loads (save_core.so) is built here too. With
+# and time wrapped. The core it loads (save_core.so) is built here. With
 # SANITIZER set (as for make), save.c, runloop.c and save_items.c, which
 # hold the close, the save writers and the core's SETs, save_find.c,
 # whose task looks for missing saves, task_queue.c,
@@ -87,6 +87,9 @@ if [ -n "${SANITIZER:-}" ]; then
    crc32_o=$out/encoding_crc32.o
 fi
 
+wraps="-Wl,--wrap=task_cloud_sync_in_progress"
+wraps="$wraps -Wl,--wrap=time"
+
 grep -E ' -o retroarch ' "$dry" | tail -1 > "$ld_line"
 if [ ! -s "$ld_line" ]; then
    echo "could not determine the link command" >&2
@@ -101,7 +104,7 @@ sed -e "s#obj-unix/release/retroarch\.o#$out/retroarch_nomain.o $out/harness_mai
     -e "s# obj-unix/release/\./libretro-common/queues/task_queue\.o # $task_queue_o #" \
     -e "s# obj-unix/release/tasks/task_content\.o # $task_content_o #" \
     -e "s# obj-unix/release/\./libretro-common/encodings/encoding_crc32\.o # $crc32_o #" \
-    -e "s#-o retroarch #-o $out/save_ordering_test -Wl,--wrap=task_cloud_sync_in_progress #" \
+    -e "s#-o retroarch #-o $out/save_ordering_test $wraps #" \
    "$ld_line" | sh
 
 core_cc=$(sed 's/ .*//' "$cc_line")

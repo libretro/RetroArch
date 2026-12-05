@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -258,6 +259,99 @@ bool __wrap_task_cloud_sync_in_progress(void)
    return sync_running || __real_task_cloud_sync_in_progress();
 }
 #endif
+
+/* typelost_clock: a save clock_arm() names, its recovery folders.
+ * Each is written once, before clock_state names it: a worker's time()
+ * may still read an older one. */
+struct clock_lane
+{
+   char dirs[2][PATH_MAX_LENGTH];
+   char base[64];
+   unsigned step;
+   time_t t0;
+};
+static struct clock_lane clock_lanes[8];
+static unsigned clock_used;
+/* 0: the real clock; 1 + 2 * lane: its t0; one more: a second later */
+static retro_atomic_int_t clock_state;
+
+/* @l's recovery files holding the @len bytes of @data (any, when
+ * NULL); with @del, deleted. No time(): its wrap calls this. */
+static unsigned clock_files(const struct clock_lane *l,
+      const unsigned char *data, size_t len, bool del)
+{
+   unsigned i;
+   unsigned n = 0;
+   for (i = 0; i < 2; i++)
+   {
+      size_t k;
+      struct dir_listing *list = *l->dirs[i]
+         ? dir_paths_new(l->dirs[i], NULL, false, true, false, false)
+         : NULL;
+      for (k = 0; list && k < list->size; k++)
+      {
+         const char *p    = list->entries[k].name;
+         const char *name = path_basename(p);
+         if (     strncmp(name, l->base, strlen(l->base))
+               || !strstr(name, " - unsaved.")
+               || string_ends_with(name, ".tmp")
+               || (data && !file_holds(p, data, len)))
+            continue;
+         n++;
+         if (del)
+            filestream_delete(p);
+      }
+      if (list)
+         dir_listing_free(list);
+   }
+   return n;
+}
+
+/* With @step, time() stands 10 s into a 30 s bucket, then a second on
+ * once @step recovery files of @path (content @name) exist; else the
+ * real clock. The lane, or NULL. */
+static const struct clock_lane *clock_arm(const char *path,
+      const char *name, unsigned step)
+{
+   time_t now;
+   struct clock_lane *l;
+   retro_atomic_store_release_int(&clock_state, 0);
+   if (     !step
+         || clock_used >= sizeof(clock_lanes) / sizeof(clock_lanes[0]))
+      return NULL;
+   l   = &clock_lanes[clock_used];
+   now = time(NULL);
+   if (!save_backups_place_dir(l->dirs[0], PATH_MAX_LENGTH, path,
+            SAVE_BACKUPS_PLACE_CONFIG, false))
+      *l->dirs[0] = '\0';
+   if (!save_backups_place_dir(l->dirs[1], PATH_MAX_LENGTH, path,
+            SAVE_BACKUPS_PLACE_APP_DATA, false))
+      *l->dirs[1] = '\0';
+   snprintf(l->base, sizeof(l->base), "%s - ", name);
+   l->step = step;
+   l->t0   = now - now % 30 + 10;
+   retro_atomic_store_release_int(&clock_state, 1 + 2 * (int)clock_used++);
+   return l;
+}
+
+time_t __real_time(time_t *t);
+time_t __wrap_time(time_t *t)
+{
+   time_t v;
+   const struct clock_lane *l;
+   int state = retro_atomic_load_acquire_int(&clock_state);
+   if (!state)
+      return __real_time(t);
+   l = &clock_lanes[(state - 1) / 2];
+   if (     (state - 1) % 2 == 0
+         && clock_files(l, NULL, 0, false) >= l->step
+         && retro_atomic_cas_int(&clock_state, state, state + 1))
+      state++;
+   v = l->t0 + (state - 1) % 2;
+   if (t)
+      *t = v;
+   return v;
+}
 
 static bool mode_ran(void)
 {
@@ -1295,38 +1389,198 @@ static void lane_snapleave(void)
 /* typewait whose copy can never be made: the file is never written
  * over, the failed copy sends the taken image to a recovery file of
  * its own, and each later write of the item's image goes to another;
- * each is named once. */
-static void lane_typelost(void)
+ * each is named once. With @step, clock_arm()'s: the three in one
+ * thinning bucket, a second apart after the @step-th. */
+static void typelost_in(const char *name, unsigned step)
 {
    static char b[PATH_MAX_LENGTH];
    unsigned char want[SRM_SIZE];
    unsigned char conv[SRM_SIZE];
+   const struct clock_lane *l;
    unsigned before = failures;
    size_t at;
 
-   lane_file(b, "typelost", "srm");
+   lane_file(b, name, "srm");
    filestream_write_file(b, pattern, SRM_SIZE);
    backups_block(true);
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
-   mode_lane_after("typelost", "run\nloaded 0 ");
+   l = clock_arm(b, name, step);
+   CHECK(!step || l, "%s: the clock not armed", name);
+   mode_lane_after(name, "run\nloaded 0 ");
+   clock_arm(b, name, 0);
    backups_block(false);
-   CHECK(file_holds(b, pattern, SRM_SIZE), "typelost: written over");
-   CHECK(lane_files(b, SAVE_BACKUP_REASON_LAST, 0, 3), "typelost: files");
+   CHECK(file_holds(b, pattern, SRM_SIZE), "%s: written over", name);
+   CHECK(lane_files(b, SAVE_BACKUP_REASON_LAST, 0, 3), "%s: files", name);
    /* The taken image's file first; then the item's at the switch's save
     * of the files, and at the final write. */
    at = ra_log_mark;
    after_close(want, conv);
    want[0] = conv[0];
-   CHECK(recovered(&at, conv, SRM_SIZE), "typelost: the taken image");
-   CHECK(recovered(&at, want, SRM_SIZE), "typelost: the item's image");
+   CHECK(recovered(&at, conv, SRM_SIZE), "%s: the taken image", name);
+   CHECK(recovered(&at, want, SRM_SIZE), "%s: the item's image", name);
    want[0] = 0x5a;
-   CHECK(recovered(&at, want, SRM_SIZE), "typelost: the final image");
+   CHECK(recovered(&at, want, SRM_SIZE), "%s: the final image", name);
    CHECK(log_count("Unsaved progress: \"") == 3,
-         "typelost: not named three times");
-   CHECK(log_count("The save type of") == 0, "typelost: not silent");
+         "%s: not named three times", name);
+   CHECK(log_count("The save type of") == 0, "%s: not silent", name);
    filestream_delete(b);
-   printf("[%s] typelost\n", failures == before ? "ok" : "FAIL");
+   printf("[%s] %s\n", failures == before ? "ok" : "FAIL", name);
+}
+
+static void lane_typelost(void)
+{
+   typelost_in("typelost", 0);
+   typelost_in("typelost_clock", 1);
+   typelost_in("typelost_clock2", 2);
+}
+
+/* typelost_clock with the taken image's copy left to a copy job by a
+ * SAVE_FILES before the close (without threads, made there): its
+ * recovery file stands in for the copy too. The clock steps at the
+ * second recovery file: the one lent for the item's image, beside the
+ * job's (without threads, the close's). */
+static void lane_typelost_job(void)
+{
+   static char b[PATH_MAX_LENGTH];
+   static char bin[PATH_MAX_LENGTH];
+   unsigned char conv[SRM_SIZE];
+   const struct clock_lane *l;
+   unsigned before = failures;
+#ifdef HAVE_THREADS
+   unsigned i;
+#endif
+
+   lane_file(b, "typelost_job", "srm");
+   filestream_write_file(b, pattern, SRM_SIZE);
+   backups_block(true);
+   memcpy(conv, pattern, SRM_SIZE);
+   conv[1] = 0x44;
+   l = clock_arm(b, "typelost_job", 2);
+   mode_start("typelost_job", bin);
+   settle_word = "run\nloaded 0 ";
+   run_until(settled);
+   CHECK(settled(), "typelost_job: no \"%s\"", settle_word);
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+#ifdef HAVE_THREADS
+   for (i = 0; i < 10000 && l
+         && (retro_atomic_load_acquire_int(&clock_state) - 1) % 2 == 0;
+         i++)
+      retro_sleep(1);
+   CHECK(l && (retro_atomic_load_acquire_int(&clock_state) - 1) % 2,
+         "typelost_job: the copy job made no recovery file");
+#endif
+   core_wram()[2] = 0x77;
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   backups_block(false);
+   CHECK(file_holds(b, pattern, SRM_SIZE), "typelost_job: written over");
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelost_job: the taken image is gone");
+   CHECK(lane_files(b, SAVE_BACKUP_REASON_LAST, 0, 3),
+         "typelost_job: files");
+   clock_arm(b, "typelost_job", 0);
+   if (l)
+      clock_files(l, NULL, 0, true);
+   filestream_delete(b);
+   printf("[%s] typelost_job\n", failures == before ? "ok" : "FAIL");
+}
+
+/* typelost with saves off (no save folder): a SAVE_FILES sends the
+ * taken image to a recovery file standing in for its copy, then the
+ * item's later images to others, a second later. */
+static void lane_typelost_off(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char off[PATH_MAX_LENGTH];
+   char b[PATH_MAX_LENGTH];
+   char conf[DIR_MAX_LENGTH];
+   unsigned char conv[SRM_SIZE];
+   const struct clock_lane *l;
+   char *dir_conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   unsigned before = failures;
+
+   /* A file: no folder can be made under it. */
+   lane_file(off, "typelost_off", "dir");
+   filestream_write_file(off, "x", 1);
+   strlcpy(conf, dir_conf, sizeof(conf));
+   fill_pathname_join(dir_conf, off, "saves", DIR_MAX_LENGTH);
+   fill_pathname_join(b, dir_conf, "typelost_off.srm", sizeof(b));
+   l = clock_arm(b, "typelost_off", 1);
+   mode_start("typelost_off", bin);
+   settle_word = "run\nloaded 0 ";
+   run_until(settled);
+   CHECK(settled(), "typelost_off: no \"%s\"", settle_word);
+   memcpy(conv, core_wram(), SRM_SIZE);
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelost_off: the taken image not recovered");
+   core_wram()[2] = 0x77;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   core_wram()[3] = 0x66;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(l && clock_files(l, NULL, 0, false) == 3, "typelost_off: files");
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelost_off: the taken image is gone");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   strlcpy(dir_conf, conf, DIR_MAX_LENGTH);
+   clock_arm(b, "typelost_off", 0);
+   if (l)
+      clock_files(l, NULL, 0, true);
+   filestream_delete(bin);
+   filestream_delete(off);
+   printf("[%s] typelost_off\n", failures == before ? "ok" : "FAIL");
+}
+
+/* typelost_off with the type changed after a synced recovery of the
+ * old item's image, the image unchanged: the copy-only image adopts
+ * that file, which then stands in for its copy too. */
+static void lane_typelate(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char off[PATH_MAX_LENGTH];
+   char b[PATH_MAX_LENGTH];
+   char conf[DIR_MAX_LENGTH];
+   unsigned char conv[SRM_SIZE];
+   const struct clock_lane *l;
+   char *dir_conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   bool sync       = true;
+   unsigned before = failures;
+
+   /* A file: no folder can be made under it. */
+   lane_file(off, "typelate", "dir");
+   filestream_write_file(off, "x", 1);
+   strlcpy(conf, dir_conf, sizeof(conf));
+   fill_pathname_join(dir_conf, off, "saves", DIR_MAX_LENGTH);
+   fill_pathname_join(b, dir_conf, "typelate.srm", sizeof(b));
+   l = clock_arm(b, "typelate", 1);
+   mode_start("typelate", bin);
+   core_wram()[1] = 0x44;
+   memcpy(conv, core_wram(), SRM_SIZE);
+   command_event(CMD_EVENT_SAVE_FILES, &sync);
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelate: the old item's image not recovered");
+   core_again();
+   settle_word = "moved\nloaded 0 ";
+   run_until(settled);
+   CHECK(settled(), "typelate: no \"%s\"", settle_word);
+   core_wram()[2] = 0x77;
+   command_event(CMD_EVENT_SAVE_FILES, &sync);
+   core_wram()[3] = 0x66;
+   command_event(CMD_EVENT_SAVE_FILES, &sync);
+   CHECK(l && clock_files(l, NULL, 0, false) == 3, "typelate: files");
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelate: the taken image is gone");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   strlcpy(dir_conf, conf, DIR_MAX_LENGTH);
+   clock_arm(b, "typelate", 0);
+   if (l)
+      clock_files(l, NULL, 0, true);
+   filestream_delete(bin);
+   filestream_delete(off);
+   printf("[%s] typelate\n", failures == before ? "ok" : "FAIL");
 }
 
 /* typeretire waits for the old item's last image in its file, then for
@@ -7348,6 +7602,9 @@ int main(int argc, char *argv[])
    lane_quiet();
    lane_layout2();
    lane_typelost();
+   lane_typelost_job();
+   lane_typelost_off();
+   lane_typelate();
    lane_typeretire();
    lane_snapshot();
    lane_cap();

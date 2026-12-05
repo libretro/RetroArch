@@ -290,9 +290,9 @@ static void register_items(unsigned n)
       items[1].id           = "srm";
    /* Another id at item 0's file: another tag, or a cart moving port. */
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
-         || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
+         || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire")
          || !strcmp(mode, "roots") || !strcmp(mode, "initname")
-         || !strcmp(mode, "typeboot"))
+         || !strcmp(mode, "typeboot") || !strcmp(mode, "typelate"))
    {
       items[0].format       = moved ? "save_core:b" : "save_core:a";
       items[0].id           = moved ? "srm2" : "srm";
@@ -461,13 +461,13 @@ void retro_run(void)
       conflicting = 0;
    }
    if (!ran && (!strcmp(mode, "typechange") || !strcmp(mode, "typewait")
-            || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
+            || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire")
             || !strcmp(mode, "tpakmove") || !strcmp(mode, "grow")))
    {
       /* tpakmove, typewait, typelost, typeretire: a change the move
        * must not read over. */
       if (     !strcmp(mode, "tpakmove") || !strcmp(mode, "typewait")
-            || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire"))
+            || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire"))
          wram[1] = 0x44;
       moved = 1;
       register_items(2);
@@ -498,6 +498,14 @@ void retro_run(void)
       register_items(2);
       no_version  = 0;
       log_line("dropped");
+   }
+   /* typelate, once asked: the move, the image as it is */
+   if (again && !strcmp(mode, "typelate"))
+   {
+      again = 0;
+      moved = 1;
+      register_items(2);
+      log_line("moved");
    }
    if (again)
    {

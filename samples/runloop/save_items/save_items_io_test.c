@@ -16877,7 +16877,7 @@ static void test_found_notice_held_elsewhere(void)
          memset(&worker, 0, sizeof(worker));
          worker.path = srm_path;
          worker.file = f;
-         autosave_recover(&worker, NULL, v3, sizeof(v3), false);
+         autosave_recover(&worker, NULL, v3, sizeof(v3), false, true);
          save_file_check_notices(f, srm_path, false);
       }
       else if (flush)

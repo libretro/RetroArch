@@ -60,6 +60,8 @@
 /* Most a cut steps back from the limit, to a UTF-8 boundary. */
 #define SAVE_BACKUPS_CUT_ROOM    3
 #define SAVE_BACKUPS_TIME_LEN    19
+/* Names dated before it are from a clock never set */
+#define SAVE_BACKUPS_TIME_FLOOR  "2026-01-01 00-00-00"
 /* A copy is written through "<path>.tmp" */
 #define SAVE_BACKUPS_TEMP_LEN    4
 #define SAVE_BACKUPS_RECORD_EXT  ".json"
@@ -115,6 +117,11 @@ static const char save_backups_tag_letters[] = "abcdefghjkmnpqrstvwxyz";
 static retro_atomic_int_t save_backups_device;
 /* That tag is save_folders.json's */
 static bool save_backups_device_kept;
+/* save_backups_set_retention()'s values in one word, read whole by a
+ * copy made meanwhile: mode, keep from bit 2, maximum age from bit 12
+ * and SAVE_BACKUPS_RETENTION_SET. 0 until set. */
+static retro_atomic_int_t save_backups_policy;
+#define SAVE_BACKUPS_RETENTION_SET (1 << 24)
 /* Set for each name being written, by its hash. A writer passes over a
  * name another holds, and never waits for it. */
 #define SAVE_BACKUPS_CLAIMS 64
@@ -404,6 +411,22 @@ void save_backups_set_roots(const char *savefile_dir,
       save_backups_roots[i] = string_is_empty(in[i]) ? NULL : strdup(in[i]);
    }
    save_backups_device_load(config_dir);
+}
+
+void save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days)
+{
+   if ((unsigned)mode > SAVE_BACKUPS_RETAIN_THIN)
+      return;
+   if (keep < 1)
+      keep = 1;
+   else if (keep > 0x3FF)
+      keep = 0x3FF;
+   if (max_age_days > 0xFFF)
+      max_age_days = 0xFFF;
+   retro_atomic_store_release_int(&save_backups_policy,
+         SAVE_BACKUPS_RETENTION_SET | ((int)mode & 3) | (int)keep << 2
+         | (int)max_age_days << 12);
 }
 
 /* The part of @path below @root, or NULL when it is not under it. */
@@ -913,6 +936,30 @@ size_t save_backups_record_path_in(char *s, size_t len, const char *root,
    return save_backups_record_at(s, len, root, false, rest, path);
 }
 
+/* Seconds from 1970-01-01 00-00-00 to the name time @time, counted
+ * as on a calendar: no time zone, no leap seconds */
+static int64_t save_backups_secs(const char *time)
+{
+   unsigned i, n  = 0;
+   int64_t f[6]   = {0};
+   int64_t y, era, yoe, doy, doe;
+   for (i = 0; i < SAVE_BACKUPS_TIME_LEN && n < 6; i++)
+   {
+      if (time[i] >= '0' && time[i] <= '9')
+         f[n] = f[n] * 10 + (time[i] - '0');
+      else
+         n++;
+   }
+   /* Days from the date, in years that start in March */
+   y   = f[0] - (f[1] <= 2);
+   era = y / 400;
+   yoe = y - era * 400;
+   doy = (153 * (f[1] + (f[1] > 2 ? -3 : 9)) + 2) / 5 + f[2] - 1;
+   doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+   return (era * 146097 + doe - 719468) * 86400
+      + f[3] * 3600 + f[4] * 60 + f[5];
+}
+
 /* A name with no number (a renamed copy's) sorts before every numbered
  * one. On one device by number, so a clock set back keeps the order;
  * between devices by time, each device's held at its latest (eff), so
@@ -945,65 +992,6 @@ static unsigned save_backups_record(unsigned seq, const char *time)
       h = h * 31 + (unsigned char)time[i];
    /* Up to INT_MAX, as callers keep it in an int */
    return SAVE_BACKUPS_SEQ_MAX + 1 + h % (0x7FFFFFFFu - SAVE_BACKUPS_SEQ_MAX);
-}
-
-/* Deletes the oldest copies of one file for @reason in @list, all but
- * SAVE_BACKUPS_KEEP counting the one just made, which is not in it.
- * The copy held by @keep, @device's, is neither counted nor deleted.
- * With @due, adds them to *@due (a new list when NULL) instead, and
- * deletes only those it can't add. False when a delete failed. */
-static bool save_backups_retain(struct dir_listing *list,
-      struct save_backup_name *names, const bool *mine,
-      enum save_backup_reason reason, size_t ext_len, unsigned keep,
-      const char *device, struct string_list **due)
-{
-   size_t i;
-   union string_list_elem_attr attr;
-   size_t count = 0;
-   bool ok      = true;
-   attr.i       = 0;
-   for (i = 0; i < list->size; i++)
-   {
-      const char *name;
-      if (!mine[i] || names[i].reason != reason)
-         continue;
-      name = path_basename_nocompression(list->entries[i].name);
-      if (     keep
-            && save_backups_record(names[i].seq, names[i].time) == keep
-            && string_is_equal(names[i].device, device))
-         names[i].reason = SAVE_BACKUP_REASON_LAST;
-      /* Cloud sync's with no number: never pruned */
-      else if (!names[i].seq
-            && (   reason == SAVE_BACKUP_REPLACED
-                || reason == SAVE_BACKUP_DELETED))
-         names[i].reason = SAVE_BACKUP_REASON_LAST;
-      else if (names[i].game_len + SAVE_BACKUPS_CUT_ROOM
-               < save_backups_game_max(names[i].core_len, ext_len)
-            && (  !names[i].game_len
-               || name[names[i].game_len - 1] != SAVE_BACKUPS_CUT_MARK))
-         count++;
-      /* Near its limit or marked, the game may be a longer name's cut:
-       * never pruned */
-      else
-         names[i].reason = SAVE_BACKUP_REASON_LAST;
-   }
-   while (count + 1 > SAVE_BACKUPS_KEEP)
-   {
-      size_t oldest = list->size;
-      for (i = 0; i < list->size; i++)
-         if (     mine[i] && names[i].reason == reason
-               && (oldest == list->size
-                  || save_backups_cmp(&names[i], &names[oldest]) < 0))
-            oldest = i;
-      if (     (   !due
-               || (!*due && !(*due = string_list_new()))
-               || !string_list_append(*due, list->entries[oldest].name, attr))
-            && filestream_delete(list->entries[oldest].name) != 0)
-         ok = false;
-      names[oldest].reason = SAVE_BACKUP_REASON_LAST;
-      count--;
-   }
-   return ok;
 }
 
 /* @name (a basename) is a copy of the file named @base, whose game
@@ -1197,21 +1185,228 @@ static bool save_backups_free_name(char *s, size_t len, const char *dir,
    return false;
 }
 
-/* Whether @reason's copies are pruned to SAVE_BACKUPS_KEEP. A cut name
- * may be another file's too. */
+/* Whether @reason's copies are in a backups folder's timeline. A cut
+ * name may be another file's too. */
 static bool save_backups_retained(const struct save_backups_copies *c,
       enum save_backup_reason reason)
 {
    return c->names
       && c->game_len == c->base_len
       && (  reason == SAVE_BACKUP_BEFORE_STATE_LOAD
-         || reason == SAVE_BACKUP_CHANGED_ELSEWHERE
          || reason == SAVE_BACKUP_REPLACED
          || reason == SAVE_BACKUP_DELETED
          || reason == SAVE_BACKUP_PREVIOUS_SESSION
          || reason == SAVE_BACKUP_MID_SAVE
          || (  reason == SAVE_BACKUP_NOT_LOADED
             && string_is_equal(c->ext, ".state.auto")));
+}
+
+/* A replaced copy kept for good of the save or auto state (named with
+ * @core): never pruned, outside every timeline */
+static bool save_backups_kept_replaced(enum save_backup_reason reason,
+      const char *core, size_t core_len)
+{
+   return reason == SAVE_BACKUP_REPLACED
+      && !(  core_len == STRLEN_CONST(SAVE_BACKUPS_CORE_CLOUD_SYNC)
+          && !memcmp(core, SAVE_BACKUPS_CORE_CLOUD_SYNC, core_len));
+}
+
+/* Deletes copy @i of @c, or with @due adds it to *@due (a new list when
+ * NULL) instead, deleting it only when it can't. False when a delete
+ * failed. */
+static bool save_backups_prune(struct save_backups_copies *c, size_t i,
+      struct string_list **due)
+{
+   union string_list_elem_attr attr;
+   attr.i     = 0;
+   c->mine[i] = false;
+   if (     (   !due
+            || (!*due && !(*due = string_list_new()))
+            || !string_list_append(*due, c->list->entries[i].name, attr))
+         && filestream_delete(c->list->entries[i].name) != 0)
+      return false;
+   return true;
+}
+
+/* Thin Over Time over @c's timeline: per bucket the newest stays, the
+ * made file, at @now, holding its own; under an hour the oldest too,
+ * what was there before a burst; past @max_age days (0: never) none
+ * stays. @guarded, an index, never goes. A name at or past @now
+ * (the clock went back or stands still) stops it; names before
+ * SAVE_BACKUPS_TIME_FLOOR take no part. */
+static bool save_backups_thin(struct save_backups_copies *c,
+      const char *now, unsigned max_age, size_t guarded,
+      struct string_list **due)
+{
+   static const int64_t width[] = { 30, 3600, 86400, 7 * 86400 };
+   size_t i, j;
+   int prev_band;
+   int64_t secs, prev_bucket;
+   struct save_backup_name *names = c->names;
+   size_t n                       = 0;
+   size_t *order                  = NULL;
+   int64_t *t                     = NULL;
+   bool ok                        = true;
+
+   for (i = 0; i < c->list->size; i++)
+   {
+      if (!c->mine[i])
+         continue;
+      if (memcmp(names[i].time, SAVE_BACKUPS_TIME_FLOOR,
+               SAVE_BACKUPS_TIME_LEN) < 0)
+         c->mine[i] = false;
+      else if (memcmp(names[i].time, now, SAVE_BACKUPS_TIME_LEN) >= 0)
+         return true;
+      else
+         n++;
+   }
+   if (!n)
+      return true;
+   if (     !(order = (size_t*)malloc(n * sizeof(*order)))
+         || !(t = (int64_t*)malloc(n * sizeof(*t))))
+   {
+      free(order);
+      return false;
+   }
+   /* Newest first: by time, then as save_backups_cmp() orders */
+   for (i = 0, n = 0; i < c->list->size; i++)
+   {
+      int64_t at;
+      if (!c->mine[i])
+         continue;
+      at = save_backups_secs(names[i].time);
+      for (j = n++; j > 0 && (t[j - 1] < at || (t[j - 1] == at
+               && save_backups_cmp(&names[order[j - 1]], &names[i]) < 0));
+            j--)
+      {
+         t[j]     = t[j - 1];
+         order[j] = order[j - 1];
+      }
+      t[j]     = at;
+      order[j] = i;
+   }
+   secs        = save_backups_secs(now);
+   prev_band   = 0;
+   prev_bucket = secs / width[0];
+   for (j = 0; j < n; j++)
+   {
+      int64_t age  = secs - t[j];
+      int band     = age < 3600 ? 0 : age < 86400 ? 1
+         : age < 30 * 86400 ? 2 : 3;
+      /* Kept unless too old or a newer one holds its bucket */
+      if (     (!max_age || age <= (int64_t)max_age * 86400)
+            && (band != prev_band || t[j] / width[band] != prev_bucket))
+      {
+         prev_band   = band;
+         prev_bucket = t[j] / width[band];
+      }
+      else if (!band && (j + 1 == n || secs - t[j + 1] >= 3600
+               || t[j + 1] / width[0] != prev_bucket))
+         continue;
+      else if (order[j] != guarded && !save_backups_prune(c, order[j], due))
+         ok = false;
+   }
+   free(order);
+   free(t);
+   return ok;
+}
+
+/* Prunes @c's timeline: cloud sync's copies of @reason; with UNSAVED,
+ * the recovery files; else the reasons save_backups_retained() names.
+ * The copy held by @keep, this device's, and those whose game may be a
+ * longer name's cut are outside it, as is the made file. Keep
+ * Everything prunes nothing; Keep Newest leaves the setting's newest N,
+ * the made file counted (cloud sync: SAVE_BACKUPS_KEEP); Thin Over Time
+ * thins by age from @now. Never @guard; @due as in
+ * save_backups_prune(). False when a delete failed. */
+static bool save_backups_retain(struct save_backups_copies *c,
+      enum save_backup_reason reason, unsigned keep, const char *now,
+      const char *guard, struct string_list **due)
+{
+   size_t i;
+   struct dir_listing *list       = c->list;
+   struct save_backup_name *names = c->names;
+   size_t ext_len                 = strlen(c->ext);
+   size_t count                   = 0;
+   size_t guarded                 = list->size;
+   bool cloud                     = string_is_equal(c->field,
+         SAVE_BACKUPS_CORE_CLOUD_SYNC);
+   /* Loaded once, so mode, N and age are one setter call's */
+   int policy                     = cloud ? 0
+      : retro_atomic_load_acquire_int(&save_backups_policy);
+   int mode                       = policy ? (policy & 3)
+      : SAVE_BACKUPS_RETAIN_NEWEST;
+   unsigned most                  = policy
+      ? (unsigned)(policy >> 2 & 0x3FF) : SAVE_BACKUPS_KEEP;
+   bool ok                        = true;
+
+   if (mode == SAVE_BACKUPS_RETAIN_ALL)
+      return true;
+   for (i = 0; i < list->size; i++)
+   {
+      bool in;
+      const char *name;
+      if (!c->mine[i])
+         continue;
+      name = path_basename_nocompression(list->entries[i].name);
+      if (save_backups_kept_replaced(names[i].reason,
+               name + names[i].core_off, names[i].core_len))
+         in = false;
+      else if (cloud)
+         in = names[i].reason == reason;
+      else if (reason == SAVE_BACKUP_UNSAVED)
+         in = names[i].reason == SAVE_BACKUP_UNSAVED;
+      else
+         in = save_backups_retained(c, names[i].reason);
+      if (!in)
+      {
+         c->mine[i] = false;
+         continue;
+      }
+      if (     keep
+            && save_backups_record(names[i].seq, names[i].time) == keep
+            && string_is_equal(names[i].device, c->device))
+         c->mine[i] = false;
+      /* Cloud sync's with no number: never pruned */
+      else if (!names[i].seq
+            && (   names[i].reason == SAVE_BACKUP_REPLACED
+                || names[i].reason == SAVE_BACKUP_DELETED))
+         c->mine[i] = false;
+      else if (names[i].game_len + SAVE_BACKUPS_CUT_ROOM
+               < save_backups_game_max(names[i].core_len, ext_len)
+            && (  !names[i].game_len
+               || name[names[i].game_len - 1] != SAVE_BACKUPS_CUT_MARK))
+      {
+         count++;
+         /* Counted, never deleted */
+         if (guard && string_is_equal(name,
+                  path_basename_nocompression(guard)))
+            guarded = i;
+      }
+      /* Near its limit or marked, the game may be a longer name's cut:
+       * never pruned */
+      else
+         c->mine[i] = false;
+   }
+   if (mode == SAVE_BACKUPS_RETAIN_THIN)
+      return save_backups_thin(c, now, (unsigned)(policy >> 12 & 0xFFF),
+            guarded, due);
+   while (count + 1 > most)
+   {
+      size_t oldest = list->size;
+      for (i = 0; i < list->size; i++)
+         if (     c->mine[i]
+               && i != guarded
+               && (oldest == list->size
+                  || save_backups_cmp(&names[i], &names[oldest]) < 0))
+            oldest = i;
+      if (oldest == list->size)
+         break;
+      if (!save_backups_prune(c, oldest, due))
+         ok = false;
+      count--;
+   }
+   return ok;
 }
 
 /* Whether copy @i in @c's list is named for @c's core */
@@ -1319,8 +1514,9 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
    result = SAVE_BACKUP_MADE;
 
    if (     save_backups_retained(&c, reason)
-         && !save_backups_retain(c.list, c.names, c.mine, reason,
-               strlen(c.ext), keep, c.device, due)
+         && !save_backups_kept_replaced(reason, c.field,
+               c.field ? strlen(c.field) : 0)
+         && !save_backups_retain(&c, reason, keep, c.stamp, NULL, due)
          && unpruned)
       *unpruned = true;
 
@@ -1467,15 +1663,19 @@ bool save_backups_retain_made(const char *dir, const char *path,
    size_t i;
    struct save_backups_copies c;
    bool ok = save_backups_list_copies(&c, dir, path, core);
-   if (ok && save_backups_retained(&c, reason))
+   if (     ok && save_backups_retained(&c, reason)
+         && !save_backups_kept_replaced(reason, c.field,
+               c.field ? strlen(c.field) : 0))
    {
+      struct save_backup_name made_name;
       const char *name = path_basename_nocompression(made);
       for (i = 0; i < c.list->size; i++)
          if (string_is_equal(
                   path_basename_nocompression(c.list->entries[i].name), name))
             c.mine[i] = false;
-      ok = save_backups_retain(c.list, c.names, c.mine, reason,
-            strlen(c.ext), 0, c.device, due);
+      ok = save_backups_retain(&c, reason, 0,
+            save_backups_parse(name, &made_name) ? made_name.time : c.stamp,
+            NULL, due);
    }
    save_backups_free_copies(&c);
    return ok;
@@ -1792,9 +1992,80 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
    return save_backups_recovery_settle(s, sync, beside);
 }
 
+/* Prunes the timeline of recovery file @made in @dir of the files
+ * @prune takes, asked once a file after the listing: never the
+ * newest @mine takes (a write may take it again) nor the guard, the
+ * newest there @prune takes newer than the save, as
+ * save_file_check_recovery_at() tells of one. @told hears of each
+ * file pruned. */
+static void save_backups_retain_recovery(const char *dir, const char *path,
+      const char *made, save_backups_mine_t mine, void *mine_data,
+      save_backups_mine_t prune, save_backups_told_t told, void *prune_data)
+{
+   size_t i, guard;
+   struct save_backups_copies c;
+   struct string_list *due = NULL;
+   struct save_backup_name made_name;
+   int64_t newest   = INT64_MIN;
+   const char *name = path_basename_nocompression(made);
+   char *found      = prune ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   if (!found)
+      return;
+   if (save_backups_list_copies(&c, dir, path, NULL) && c.names)
+   {
+      /* An empty save is as old as a missing one */
+      if (!path_get_mtime(path, &newest) || !path_get_size(path))
+         newest = INT64_MIN;
+      guard = c.list->size;
+      /* One reading decides both what may go and the guard */
+      for (i = 0; i < c.list->size; i++)
+      {
+         int64_t t;
+         const char *file = c.list->entries[i].name;
+         bool is_made     = c.mine[i]
+            && string_is_equal(name, path_basename_nocompression(file));
+         if (!c.mine[i] || (!is_made && !prune(file, prune_data)))
+         {
+            c.mine[i] = false;
+            continue;
+         }
+         /* Times may be whole seconds: on a tie, the later name */
+         if (     c.names[i].reason == SAVE_BACKUP_UNSAVED
+               && path_get_mtime(file, &t)
+               && (   t > newest
+                   || (  t == newest && guard < c.list->size
+                      && save_backups_cmp(&c.names[i], &c.names[guard])
+                         > 0)))
+         {
+            newest = t;
+            guard  = i;
+         }
+         if (is_made)
+            c.mine[i] = false;
+      }
+      if (save_backups_find_mine(found, PATH_MAX_LENGTH, path, INT64_MIN,
+               mine, mine_data))
+         for (i = 0; i < c.list->size; i++)
+            if (string_is_equal(path_basename_nocompression(found),
+                     path_basename_nocompression(c.list->entries[i].name)))
+               c.mine[i] = false;
+      save_backups_retain(&c, SAVE_BACKUP_UNSAVED, 0,
+            save_backups_parse(name, &made_name) ? made_name.time : c.stamp,
+            guard < c.list->size ? c.list->entries[guard].name : NULL, &due);
+   }
+   for (i = 0; due && i < due->size; i++)
+      if (filestream_delete(due->elems[i].data) == 0 && told)
+         told(due->elems[i].data, false, prune_data);
+   if (due)
+      string_list_free(due);
+   save_backups_free_copies(&c);
+   free(found);
+}
+
 static size_t save_backups_recover_in(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside, bool fresh,
-      bool *existing, save_backups_mine_t mine, void *mine_data)
+      bool *existing, save_backups_mine_t mine, void *mine_data,
+      save_backups_mine_t prune, save_backups_told_t told, void *prune_data)
 {
    unsigned i;
    char *dir;
@@ -1822,10 +2093,16 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
          continue;
       fill_pathname_join(dir, save_backups_roots[i],
             SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
-      made = save_backups_write_copy(s, len, dir, path, NULL,
+      if ((made = save_backups_write_copy(s, len, dir, path, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
             NULL, NULL, NULL, NULL, NULL)
-         == SAVE_BACKUP_MADE;
+         == SAVE_BACKUP_MADE))
+      {
+         if (told)
+            told(s, true, prune_data);
+         save_backups_retain_recovery(dir, path, s, mine, mine_data, prune,
+               told, prune_data);
+      }
    }
    free(dir);
    return made ? strlen(s) : 0;
@@ -1835,38 +2112,40 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, true,
-         false, NULL, NULL, NULL);
+         false, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, NULL, NULL, NULL);
+         false, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool *existing,
-      save_backups_mine_t mine, void *mine_data)
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
 {
    *existing = false;
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, existing, mine, mine_data);
+         false, existing, mine, mine_data, prune, told, prune_data);
 }
 
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         true, NULL, NULL, NULL);
+         true, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_mine(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
-      save_backups_mine_t mine, void *mine_data)
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      save_backups_told_t told, void *prune_data)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, beside,
-         false, NULL, mine, mine_data);
+         false, NULL, mine, mine_data, prune, told, prune_data);
 }
 
 /* The newest recovery file of @base in @dir changed after *@newest.
