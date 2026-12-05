@@ -1400,6 +1400,8 @@ SCREEN_FEEDBACK_SHARP_RE = re.compile(
 SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
     r'Deferred: prepared [^\n]*screen_b\.')
+# video_driver_init_internal's line when the wrapper starts
+THREADED_VIDEO_RE = re.compile(r'\[Video\] Starting threaded video driver')
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have and
@@ -1415,6 +1417,7 @@ SCREEN_OWN_CASES = [
      [(400, 480, MAGENTA), (1200, 480, YELLOW)],
      {'preset': True, 'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
       'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE,
+      'hard': [SCREEN_BOTTOM_EDGE], 'most': (THREADED_VIDEO_RE, 1),
       'logged': 0}),
     # Video Shaders off from the start, or toggled off: Top drawn without
     # its file, in its Filter. The toggle is never skipped on
@@ -1507,8 +1510,8 @@ SCREEN_OWN_CASES = [
     ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
-      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)],
-                 'wait': True},
+      'hard': [SCREEN_TOP_ALONE_EDGE],
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl'),
