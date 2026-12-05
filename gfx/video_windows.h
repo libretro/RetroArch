@@ -451,6 +451,24 @@ typedef struct video_windows_hdr
    unsigned listed;
 } video_windows_hdr_t;
 
+/* Why the main window is on its display, as placement last decided */
+enum video_windows_reason
+{
+   VIDEO_WINDOWS_REASON_NONE = 0,
+   /* A game without a view map: Game Screen 1's display */
+   VIDEO_WINDOWS_REASON_MAPLESS,
+   /* A screen's display takes no Presentation */
+   VIDEO_WINDOWS_REASON_SCREEN_REFUSED,
+   /* The menu's display takes no Presentation */
+   VIDEO_WINDOWS_REASON_MENU_REFUSED,
+   /* The lowest shown screen's display */
+   VIDEO_WINDOWS_REASON_SCREEN,
+   /* No screen shown: the menu's display */
+   VIDEO_WINDOWS_REASON_MENU,
+   /* The display wanted could not take RetroArch */
+   VIDEO_WINDOWS_REASON_UNABLE
+};
+
 /* Where the screens, the menu and the notifications go, by display
  * ordinal */
 typedef struct video_windows_route
@@ -463,6 +481,8 @@ typedef struct video_windows_route
    unsigned menu;
    /* RetroArch's display, the list's own; 0 when nothing is routed */
    unsigned own;
+   /* A video_windows_reason: why the main window is on its display */
+   unsigned reason;
    /* The Presentation's display, 0 for none */
    unsigned display;
    /* A bit a screen: those on the Presentation */
@@ -523,6 +543,8 @@ typedef struct video_windows_host
    unsigned unable;
    /* The main window's display as last decided, 0 undecided */
    unsigned host;
+   /* Why, a video_windows_reason */
+   unsigned reason;
    /* The display a move was asked onto, 0 for none */
    unsigned moving;
    /* The last move's number, 1 to INT_MAX: Android carries it as an

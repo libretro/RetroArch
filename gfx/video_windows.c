@@ -637,23 +637,36 @@ static unsigned video_windows_refusals(const video_windows_place_in_t *in)
  * menu's; else the lowest shown screen's; else the menu's */
 static unsigned video_windows_place_decide(
       const video_windows_place_in_t *in, const video_windows_route_t *r,
-      unsigned refused)
+      unsigned refused, unsigned *reason)
 {
    unsigned s;
    if (in->num_screens && in->mapless)
+   {
+      *reason = VIDEO_WINDOWS_REASON_MAPLESS;
       return (r->both & 1u)
          ? video_windows_place_auto(in, r->own, 0, 0) : r->target[0];
+   }
    /* A Both screen's target is the Presentation's; the main window
     * shows it wherever it is */
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
       if (     !(r->both & (1u << s))
             && (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->target[s])))
+      {
+         *reason = VIDEO_WINDOWS_REASON_SCREEN_REFUSED;
          return r->target[s];
+      }
    if (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->menu))
+   {
+      *reason = VIDEO_WINDOWS_REASON_MENU_REFUSED;
       return r->menu;
+   }
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
       if (r->target[s] && !(r->both & (1u << s)))
+      {
+         *reason = VIDEO_WINDOWS_REASON_SCREEN;
          return r->target[s];
+      }
+   *reason = VIDEO_WINDOWS_REASON_MENU;
    return r->menu;
 }
 
@@ -806,9 +819,14 @@ bool video_windows_place(video_windows_host_t *host,
    /* A move under way finishes first */
    if (event && !host->moving)
    {
-      unsigned d = video_windows_place_decide(in, out, host->refused);
-      if (in->fixed || (host->unable & VIDEO_WINDOWS_ORDINAL_BIT(d)))
-         d = out->own;
+      unsigned d = video_windows_place_decide(in, out, host->refused,
+            &host->reason);
+      if (     (in->fixed || (host->unable & VIDEO_WINDOWS_ORDINAL_BIT(d)))
+            && d != out->own)
+      {
+         d            = out->own;
+         host->reason = VIDEO_WINDOWS_REASON_UNABLE;
+      }
       host->host = d;
       host->make = 0;
       if (d != out->own)
@@ -875,6 +893,7 @@ bool video_windows_place(video_windows_host_t *host,
    }
    out->move     = move;
    out->move_seq = move ? host->move_seq : 0;
+   out->reason   = host->reason;
    /* Settled: the same inputs place the same route */
    if (!move && !host->moving && !host->make && !host->keep)
       video_windows_placed_keep(host, in);
