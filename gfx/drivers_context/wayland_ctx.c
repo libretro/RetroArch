@@ -674,6 +674,17 @@ static bool gfx_ctx_wl_set_video_mode(void *data,
       goto error;
 
    video_driver_set_hdr_output_mode((wl->color.flags & WL_COLOR_FP16) ? 2 : 0);
+   {
+      /* scRGB only; nothing here says whether the output is in HDR */
+      unsigned made  = (wl->color.flags & WL_COLOR_FP16) ? 2 : 0;
+      unsigned asked = video_driver_hdr_main()->mode;
+      video_driver_set_hdr_main_outcome(video_hdr_outcome_table(made,
+            asked, 2, 2, video_hdr_outcome_why(asked
+               ? made == 2
+               : (video_driver_get_disp_flags()
+                  & VIDEO_FLAG_HDR_SUPPORT) != 0,
+               VIDEO_HDR_DISPLAY_UNKNOWN)));
+   }
    return true;
 
 error:
