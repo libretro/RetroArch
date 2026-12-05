@@ -2697,12 +2697,16 @@ static void t_three_set(video_views_map_t *map, video_views_layout_t *l,
 }
 
 /* Screen @s takes the file in @slot at @gen. */
+/* The preset a map lends for a file; never read */
+static const char t_own_preset = 0;
+
 static void t_own(video_views_map_t *map, unsigned s, unsigned slot, int gen)
 {
-   map->own           |= 1u << s;
-   map->own_slot      &= ~(0xfu << (s * 4));
-   map->own_slot      |= slot << (s * 4);
-   map->own_gen[slot]  = gen;
+   map->own              |= 1u << s;
+   map->own_slot         &= ~(0xfu << (s * 4));
+   map->own_slot         |= slot << (s * 4);
+   map->own_gen[slot]     = gen;
+   map->own_preset[slot]  = (const struct video_shader*)&t_own_preset;
 }
 
 /* View @i's own chain @c, as built from @slot at @gen. */
@@ -6630,8 +6634,7 @@ typedef struct t_own_fns
          fake_chain_t **chains, video_views_rect_t *rects,
          video_views_picks_t *picks);
    void (*templates)(fake_drv_t *d, video_views_own_t *own,
-         const video_views_chains_t *set, const video_views_map_t *map,
-         video_views_own_tally_t *tally);
+         const video_views_map_t *map, video_views_own_tally_t *tally);
    bool (*template_built)(fake_drv_t *d, video_views_own_t *own,
          fake_chain_t *tpl, unsigned slot, int gen);
    bool (*finalize)(fake_drv_t *d, video_views_own_t *own,
@@ -7153,15 +7156,16 @@ static void t_own_frame(const t_own_fns_t *f, fake_drv_t *d,
       video_views_own_tally_t *tally)
 {
    CHECK(f->settle(d, own, set, map, wanted, placed, 0, 0, tally));
-   f->templates(d, own, set, map, tally);
+   f->templates(d, own, map, tally);
    f->release(d, own, map, tally);
 }
 
 /* Slots 0 and 1's templates, as views 0 and 1 want and hold chains:
  * the oldest want cloned, one clone a frame for every slot, the wants
- * spent; a template held, never cloned, while the map names an older
- * generation or none; dropped once nothing of its generation is wanted,
- * held or pending, or the map names a newer one. */
+ * spent; a template kept while the map names its generation, wanted or
+ * not, held, never cloned, while it names an older generation or none;
+ * dropped once it names its generation without a preset, or a newer
+ * one. */
 static void t_own_templates(const t_own_fns_t *f)
 {
    video_views_map_t map;
@@ -7193,12 +7197,17 @@ static void t_own_templates(const t_own_fns_t *f)
          && own.pending[1].nearest);
    CHECK(!t_atomic(&report.wanted[1]) && t_atomic(&report.built[1]) == 2);
 
-   /* kept while a chain of its generation is held, else dropped */
+   /* kept while named, a chain of its generation held or not; dropped
+    * once named without a preset */
    own.pending_count = 0;
    t_own_built(&set, 0, &o[0], 0, 3);
    t_own_frame(f, &d, &own, &set, &map, 0, 0x1, &tally);
+   CHECK(own.tpl[0] == &t[0] && own.tpl[1] == &t[1] && !d.own_freed);
+   CHECK(tally.held[1] == 2 && d.own_cloned == 2);
+   map.own_preset[1] = NULL;
+   t_own_frame(f, &d, &own, &set, &map, 0, 0x1, &tally);
    CHECK(own.tpl[0] == &t[0] && !own.tpl[1] && d.own_freed == 1);
-   CHECK(d.own_last == &t[1] && d.own_cloned == 2);
+   CHECK(d.own_last == &t[1] && !tally.held[1]);
 
    /* held, not cloned, on an older map or one naming none */
    map.own_gen[0] = 2;
@@ -7215,6 +7224,37 @@ static void t_own_templates(const t_own_fns_t *f)
    t_own_frame(f, &d, &own, &set, &map, 0x1, 0x1, &tally);
    CHECK(!own.tpl[0] && d.own_freed == 2 && d.own_last == &t[0]);
    CHECK(!tally.held[0] && t_atomic(&report.wanted[0]) == 1);
+}
+
+/* A file first named while its screen is placed nowhere, then shown,
+ * hidden and shown again: the template of its one load is kept, each
+ * showing is cloned from it and no second load is asked for */
+static void t_own_template_shown(const t_own_fns_t *f)
+{
+   video_views_map_t map;
+   video_views_chains_t set;
+   video_views_own_t own;
+   video_screen_shaders_report_t report;
+   video_views_own_tally_t tally;
+   fake_drv_t d;
+   unsigned round;
+   fake_chain_t *t = t_tpl_objs;
+   t_own_setup(&map, &set, &own, &report, &d);
+   own.report = &report;
+   CHECK(f->finalize(&d, &own, &t[1], 1, 2, true));
+   t_own_frame(f, &d, &own, &set, &map, 0, 0, &tally);
+   CHECK(own.tpl[1] == &t[1] && !own.pending_count && d.own_freed == 1);
+   for (round = 0; round < 2; round++)
+   {
+      t_own_frame(f, &d, &own, &set, &map, 0x2, 0x2, &tally);
+      CHECK(d.own_cloned == 2 + round && d.clone_tpl == &t[1]);
+      CHECK(own.pending_count == 1 && !t_atomic(&report.wanted[1]));
+      f->take(&d, &own, &set, &map, 0x2, 0);
+      CHECK(set.own[1] && !own.pending_count);
+      t_own_frame(f, &d, &own, &set, &map, 0, 0, &tally);
+      CHECK(!set.own[1] && own.tpl[1] == &t[1] && tally.held[1] == 2);
+      CHECK(!t_atomic(&report.wanted[1]) && d.own_freed == 1);
+   }
 }
 
 /* A clone that can't be made fails its generation, once: its views
@@ -7375,6 +7415,7 @@ static void test_own_bookkeeping(void)
       t_own_image_filter(&t_own_fns[i]);
       t_own_templates(&t_own_fns[i]);
       t_own_template_built(&t_own_fns[i]);
+      t_own_template_shown(&t_own_fns[i]);
       t_own_template_clone_fail(&t_own_fns[i]);
       t_own_finalize(&t_own_fns[i]);
       t_own_settle_templates(&t_own_fns[i]);
