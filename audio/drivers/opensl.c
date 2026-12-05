@@ -53,6 +53,8 @@
 #define SL_FLAG_LOST        (1u << 3)
 #define SL_FLAG_STALLED     (1u << 4)
 
+#define SL_BLOCK(sl, i) ((sl)->buffer_chunk + (size_t)(i) * (sl)->buf_size)
+
 /* Helper macros, COM-style. */
 #define SLObjectItf_Realize(a, ...) ((*(a))->Realize(a, __VA_ARGS__))
 #define SLObjectItf_GetInterface(a, ...) ((*(a))->GetInterface(a, __VA_ARGS__))
@@ -66,7 +68,7 @@
 
 typedef struct sl
 {
-   uint8_t **buffer;
+   /* The blocks, one arena: block i at i * buf_size. */
    uint8_t *buffer_chunk;
    retro_atomic_int_t *reinit_request;
 
@@ -226,7 +228,6 @@ static void sl_free(void *data)
 
    /* sl_shared.park is not freed here: the callback that outlives the
     * player notifies it. It is initialized once and reused. */
-   free(sl->buffer);
    free(sl->buffer_chunk);
    free(sl);
 }
@@ -420,16 +421,9 @@ static void *sl_init(const char *device, unsigned rate, unsigned latency,
    sl->lost_bytes             = (size_t)rate * OPENSL_LOST_MS / 1000 * frame_size;
    sl_shared.frames_per_block = frames_per_block;
 
-   sl->buffer       = (uint8_t**)calloc(sizeof(uint8_t*), sl->buf_count);
-   if (!sl->buffer)
-      goto error;
-
    sl->buffer_chunk = (uint8_t*)calloc(sl->buf_count, sl->buf_size);
    if (!sl->buffer_chunk)
       goto error;
-
-   for (i = 0; i < sl->buf_count; i++)
-      sl->buffer[i] = sl->buffer_chunk + i * sl->buf_size;
 
    RARCH_LOG("[OpenSL] Setting audio latency: Block size = %u, Blocks = %u, Total = %u...\n",
          sl->buf_size, sl->buf_count, sl->buf_size * sl->buf_count);
@@ -451,7 +445,7 @@ static void *sl_init(const char *device, unsigned rate, unsigned latency,
    sl->buffer_index       = 0;
 
    for (i = 0; i < sl->buf_count; i++)
-      (*sl->buffer_queue)->Enqueue(sl->buffer_queue, sl->buffer[i], sl->buf_size);
+      (*sl->buffer_queue)->Enqueue(sl->buffer_queue, SL_BLOCK(sl, i), sl->buf_size);
 
    GOTO_IF_FAIL(SLObjectItf_GetInterface(sl->buffer_queue_object, SL_IID_PLAY, &sl->player));
    GOTO_IF_FAIL(SLPlayItf_SetPlayState(sl->player, SL_PLAYSTATE_PLAYING));
@@ -513,7 +507,7 @@ static bool sl_start(void *data, bool is_shutdown)
 static bool sl_enqueue(sl_t *sl)
 {
    SLresult res = (*sl->buffer_queue)->Enqueue(sl->buffer_queue,
-         sl->buffer[sl->buffer_index], sl->buf_size);
+         SL_BLOCK(sl, sl->buffer_index), sl->buf_size);
    if (res != SL_RESULT_SUCCESS)
    {
       RARCH_ERR("[OpenSL] Failed to write. Error: 0x%x.\n", (unsigned)res);
@@ -644,7 +638,7 @@ static ssize_t sl_write(void *data, const void *s, size_t len)
 
       if (avail_write)
       {
-         memcpy(sl->buffer[sl->buffer_index] + sl->buffer_ptr, buf, avail_write);
+         memcpy(SL_BLOCK(sl, sl->buffer_index) + sl->buffer_ptr, buf, avail_write);
          sl->buffer_ptr += avail_write;
          buf            += avail_write;
          len            -= avail_write;
@@ -690,7 +684,7 @@ static size_t sl_write_begin(void *data, size_t len, void **region)
       span = len;
    if (!span)
       return 0;
-   *region = sl->buffer[sl->buffer_index] + sl->buffer_ptr;
+   *region = SL_BLOCK(sl, sl->buffer_index) + sl->buffer_ptr;
    return span;
 }
 
