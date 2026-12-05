@@ -1,0 +1,7 @@
+shaders = 2
+shader0 = screen_lut.slang
+filter_linear0 = false
+shader1 = screen_dup.slang
+textures = ScreenLut
+ScreenLut = screen_lut.png
+ScreenLut_linear = false

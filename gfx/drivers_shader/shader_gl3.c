@@ -4154,13 +4154,11 @@ static bool gl3_chain_compile_full_pass(struct gl3_filter_chain *chain, unsigned
 
       if (itr)
       {
-         /* a lent list was parsed from the sources: it stands */
-         if (   !chain->common.preset_lent
-             && (   strcmp(meta_param->desc, itr->desc)
-                 || meta_param->initial != itr->initial
-                 || meta_param->minimum != itr->minimum
-                 || meta_param->maximum != itr->maximum
-                 || meta_param->step    != itr->step))
+         if (   strcmp(meta_param->desc, itr->desc)
+             || meta_param->initial != itr->initial
+             || meta_param->minimum != itr->minimum
+             || meta_param->maximum != itr->maximum
+             || meta_param->step    != itr->step)
          {
             RARCH_ERR("[GLCore] Duplicate parameters found for \"%s\","
                   " but arguments do not match.\n", itr->id);
