@@ -482,6 +482,9 @@ DRIVER_INIT = '[Vulkan] Source is '
 VIDEO_HDR_MODE = (('Settings', 'Video', 'HDR'), 'HDR')
 RA_B_HDR_MODE = (('Settings', 'Video', 'HDR', 'RA-B'), 'HDR Mode')
 RA_B_BRIGHTNESS = (('Settings', 'Video', 'HDR', 'RA-B'), 'Brightness')
+# Screen 2's Display on its page.
+SCREEN2_DISPLAY = (('Settings', 'Video', 'Game Screens', 'Screen 2'),
+                   'Display')
 # A change that leaves the main window's scRGB swapchain as it is, and
 # one that leaves a screen window's output as it is, its swapchain
 # included.
@@ -800,11 +803,13 @@ HDR_CASES = [
                  dict(WINDOW_REBUILT,
                       **{'[Vulkan] Second output: scRGB': 1}))]}),
     # HDR10 asked where the main window's surface offers scRGB only: its
-    # display's row says so, and RA-B's for screen 2's window there.
+    # display's row says so, and RA-B's for screen 2's window there, read
+    # once that window is made.
     ('hdr-shown-main', 'ds', MAIN_ROWS, [],
      {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SCRGB_ONLY': '1'},
       'surface': 'scrgb', 'game': None, 'composite': None,
-      'after': 'fake-hdr: scRGB swapchain',
+      'log': ['[Vulkan] Second output: scRGB'],
+      'after': '[Vulkan] Second output: scRGB',
       'shown': [(HDR_PAGE, 'RA-A', 'scRGB (HDR10 not available)'),
                 (HDR_PAGE, 'RA-B', 'scRGB (HDR10 not available)')]}),
     # The same through the threaded video wrapper, whose menu draws on
@@ -896,6 +901,15 @@ HDR_CASES = [
       'after': '[Vulkan] Second output: scRGB',
       'flips': [(RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT)],
       'shown': [(HDR_PAGE, 'RA-B', 'scRGB')]}),
+    # Screen 2's window, put on RA-B by Auto, sent back to the main
+    # window without a driver init: RA-B's row no longer shows its output.
+    ('hdr-shown-window-retired', 'ds', MAIN_ROWS, [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'game': None, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_HDR10],
+      'after': SECOND_OUTPUT_HDR10,
+      'flips': [(SCREEN2_DISPLAY, 'right', 'Main Window', {DRIVER_INIT: 0})],
+      'shown': [(HDR_PAGE, 'RA-B', '...')]}),
     # A guard: screen 2's window on RA-A, the main window's display, gets
     # HDR10 on its own surface; RA-A's row keeps the main window's.
     ('hdr-shown-window-same-display', 'ds',
