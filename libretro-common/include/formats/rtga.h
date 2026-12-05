@@ -70,8 +70,10 @@ bool rtga_set_buf_ptr(rtga_t *rtga, void *data);
  *   row   where row y's width * 4 bytes are to be written: 4-byte
  *         aligned memory of the caller's, or NULL for rtga's own row
  *         (NULL: always rtga's)
- *   done  row y is written, at px - where row() said, or rtga's own
- *         row, valid until the next row is begun (NULL: not told)
+ *   done  row y is written, at px - where row() said, or else rtga's
+ *         own row or, when the file already holds the row as asked
+ *         for, the file's bytes; valid until the next row is begun
+ *         (NULL: not told)
  *
  * Each row is asked for once and told done once, in the file's order:
  * bottom to top for a TGA stored bottom-up.  y counts from the top.

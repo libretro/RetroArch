@@ -46,15 +46,11 @@
 #include <formats/image.h>
 #include <formats/rtga.h>
 
+/* The read cursor and its hard stop: all the stream state there is. */
 typedef struct
 {
    uint8_t *img_buffer;
    uint8_t *img_buffer_end;
-   uint8_t *img_buffer_original;
-   int buflen;
-   int img_n, img_out_n;
-   uint32_t img_x, img_y;
-   uint8_t buffer_start[128];
 } rtga_context;
 
 struct rtga
@@ -277,7 +273,6 @@ static void rtga_indexed_pixels(rtga_t *tga, int npix)
 
    ctx.img_buffer          = tga->s.img_buffer;
    ctx.img_buffer_end      = tga->s.img_buffer_end;
-   ctx.img_buffer_original = tga->s.img_buffer_original;
 
    if (last > tga->pixel_count)
       last = tga->pixel_count;
@@ -517,9 +512,7 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
     * 's' pointing into the handle, the compiler cannot prove a store
     * through 'output' misses the handle's own fields and reloads the
     * cursor on every pixel.  Aliasing it out and back measured a large
-    * fraction of the decode.  Only the three pointers are copied -
-    * rtga_context's 128-byte buffer_start tail is unused by this
-    * decoder. */
+    * fraction of the decode. */
    rtga_context ctx;
    rtga_context *s    = &ctx;
    int tga_width      = tga->width;
@@ -536,7 +529,6 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
 
    ctx.img_buffer          = tga->s.img_buffer;
    ctx.img_buffer_end      = tga->s.img_buffer_end;
-   ctx.img_buffer_original = tga->s.img_buffer_original;
 
    if (last > tga_height)
       last = tga_height;
@@ -551,6 +543,23 @@ static void rtga_fast_rows(rtga_t *tga, int nrows)
          if (s->img_buffer + bytes_needed > s->img_buffer_end)
             break;
          dst = rtga_row(tga, dst_row);
+
+#ifndef MSB_FIRST
+         /* A caller that lends no row of its own, for BGRA from a
+          * 32-bit file: the file's bytes are already the row, so they
+          * are what done() is shown - nothing is copied. */
+         if (     dst == tga->own_row
+               && tga_comp == 4
+               && !rgb16
+               && !supports_rgba)
+         {
+            if (tga->rows->done)
+               tga->rows->done(tga->rows->user, (unsigned)dst_row,
+                     s->img_buffer);
+            s->img_buffer += bytes_needed;
+            continue;
+         }
+#endif
 
          if (rgb16)
          {
@@ -696,9 +705,7 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
     * 's' pointing into the handle, the compiler cannot prove a store
     * through 'output' misses the handle's own fields and reloads the
     * cursor on every pixel.  Aliasing it out and back measured a large
-    * fraction of the decode.  Only the three pointers are copied -
-    * rtga_context's 128-byte buffer_start tail is unused by this
-    * decoder. */
+    * fraction of the decode. */
    rtga_context ctx;
    rtga_context *s            = &ctx;
    uint32_t *dst              = tga->dst;
@@ -723,7 +730,6 @@ static void rtga_generic_pixels(rtga_t *tga, int npix)
 
    ctx.img_buffer          = tga->s.img_buffer;
    ctx.img_buffer_end      = tga->s.img_buffer_end;
-   ctx.img_buffer_original = tga->s.img_buffer_original;
    if (last > tga->pixel_count)
       last = tga->pixel_count;
 
@@ -936,7 +942,6 @@ int rtga_process_image(rtga_t *rtga, void **buf_data,
          return IMAGE_PROCESS_ERROR;
 
       rtga->s.img_buffer          = rtga->buff_data;
-      rtga->s.img_buffer_original = rtga->buff_data;
       rtga->true_end              = rtga->buff_data + (int)size;
       rtga->s.img_buffer_end      = !rtga->avail_set ? rtga->true_end
                                   : ((rtga->avail_req >= size)
@@ -1032,7 +1037,6 @@ bool rtga_decode_rows(rtga_t *rtga, const uint8_t *data, size_t len,
    rtga_proc_reset(rtga);
    rtga->buff_data             = (uint8_t*)data;
    rtga->s.img_buffer          = (uint8_t*)data;
-   rtga->s.img_buffer_original = (uint8_t*)data;
    rtga->s.img_buffer_end      = (uint8_t*)data + len;
    rtga->true_end              = rtga->s.img_buffer_end;
    rtga->avail_set             = false;

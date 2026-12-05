@@ -638,6 +638,83 @@ static void test_header_layouts(void)
    }
 }
 
+struct lend_dst
+{
+   const uint8_t *lo, *hi;
+   unsigned       w;
+   int            told, inside, bad;
+   uint8_t        copy[4 * 8 * 3];
+};
+
+static void lend_done(void *user, unsigned y, const uint8_t *px)
+{
+   struct lend_dst *d = (struct lend_dst*)user;
+   d->told++;
+   if (px >= d->lo && px + d->w * 4 <= d->hi)
+      d->inside++;
+   if (y < 3)
+      memcpy(d->copy + (size_t)y * d->w * 4, px, (size_t)d->w * 4);
+   else
+      d->bad++;
+}
+
+static void test_rows_lent_from_file(void)
+{
+   /* 32-bit BGRA asked as BGRA, the caller lending no row: on a
+    * little-endian host done() is shown the file's own bytes, and
+    * they are still the pixels rtga_process_image gives. */
+   static uint8_t file[18 + 8 * 3 * 4];
+   struct rtga_rows rows;
+   struct lend_dst  d;
+   rtga_t  *dec = rtga_alloc();
+   uint32_t *out = NULL;
+   unsigned w, h;
+   int      n, i, ok;
+
+   n = make_tga_header(file, 0, 0, 2, 0, 0, 0, 8, 3, 32, 0x20);
+   for (i = 0; i < 8 * 3 * 4; i++)
+      file[n++] = (uint8_t)(i * 37 + 11);
+
+   memset(&d, 0, sizeof(d));
+   d.lo   = file;
+   d.hi   = file + n;
+   d.w    = 8;
+   rows.size = NULL;
+   rows.row  = NULL;
+   rows.done = lend_done;
+   rows.user = &d;
+   ok = rtga_decode_rows(dec, file, (size_t)n, false, &rows, &w, &h)
+      && w == 8 && h == 3 && d.told == 3 && !d.bad
+      && !memcmp(file + 18, d.copy, sizeof(d.copy));
+   if (ok)
+   {
+      rtga_t *ref = rtga_alloc();
+      int     rc;
+      rtga_set_buf_ptr(ref, file);
+      do
+      {
+         rc = rtga_process_image(ref, (void**)&out, (size_t)n, &w, &h,
+               false);
+      } while (rc == IMAGE_PROCESS_NEXT);
+      rtga_free(ref);
+      ok = rc == IMAGE_PROCESS_END && out
+         && !memcmp(out, d.copy, sizeof(d.copy));
+   }
+#ifndef MSB_FIRST
+   ok = ok && d.inside == 3;
+#endif
+   if (!ok)
+   {
+      printf("[ERROR] decode_rows 32-bit BGRA rows not lent from the file "
+            "(told %d, inside %d)\n", d.told, d.inside);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] decode_rows lends 32-bit BGRA rows from the file\n");
+   free(out);
+   rtga_free(dec);
+}
+
 int main(void)
 {
    test_malicious_palette_bits();
@@ -648,6 +725,7 @@ int main(void)
    test_decode_rows();
    test_16bit_colour();
    test_header_layouts();
+   test_rows_lent_from_file();
 
    if (failures)
    {
