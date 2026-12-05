@@ -1774,6 +1774,7 @@ SCREEN_LONG_TWO_BUILT_RE = re.compile(
 SCREEN_B_SCALED_BUILT_RE = re.compile(
     r'shader preset built: screen_b_scaled\.')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
+SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
 # Built, then VMU's SHARP turned on and off again
 SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
                                  r'VMU SHARP on[\s\S]*VMU SHARP off')
@@ -1977,6 +1978,13 @@ SCREEN_IMAGE_SHADER_CASES = [
       'opts': {'video_views_test_image_sharp': 'flip'},
       'files': {CORE_FILE: SCREEN_A_FILE % 3},
       'until': SCREEN_A_FLIPPED_RE, 'loads': 1}),
+    # VMU's own screen_aspect, the picture's aspect_ratio 2:1 against its
+    # pixels' 3:2: green where OriginalAspect is the screen's
+    ('screens-shader-image-own-aspect', 'image_aspect',
+     [(680, 480, GREEN), (1440, 480, GREEN)],
+     {'preset': True,
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_aspect}"\n'},
+      'until': SCREEN_ASPECT_BUILT_RE}),
     # VMU's own screen_history, the picture a frame back inverted
     ('screens-shader-image-own-history', 'image',
      [(680, 480, GREEN)]
@@ -4507,7 +4515,8 @@ def screen_own_paths(driver):
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
-    {screen_history}, which keeps history, {screen_alias}, whose passes
+    {screen_history}, which keeps history, {screen_aspect}, which shows
+    OriginalAspect, {screen_alias}, whose passes
     share an alias, {hdr10_pass}, a slang file that writes HDR10, and
     the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
     and {screen_long_b}, 17 each, sampled two ways, and {screen_b_scaled},
@@ -4522,6 +4531,7 @@ def screen_own_paths(driver):
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
             'screen_history': os.path.join(HERE, 'screen_history' + ext),
+            'screen_aspect': os.path.join(HERE, 'screen_aspect' + ext),
             'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
             'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
             'screen_long': os.path.join(HERE, 'screen_long.slangp'),
