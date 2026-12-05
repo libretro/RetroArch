@@ -3467,6 +3467,9 @@ bool video_driver_session_set_views(unsigned console,
 bool video_driver_session_maps_fit(void);
 /* Before @console's image closes: nothing of it is read again. */
 void video_driver_session_drop(unsigned console);
+/* Before @console's retro_reset, which may free its frame: its last
+ * frame is not read again; its cell is empty until its next frame. */
+void video_driver_session_retire(unsigned console);
 /* Packs @consoles cells of @cell_dims into the session frame; the driver
  * takes it through av_info. */
 void video_driver_session_size(unsigned consoles, unsigned cell_dims);

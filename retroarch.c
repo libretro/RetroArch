@@ -4493,7 +4493,9 @@ bool command_event(enum event_command cmd, void *data)
              * on the way. See audio_driver_jump_fade_begin(). */
             {
                bool ramped = audio_driver_jump_fade_begin();
+               video_driver_session_retire(0);
                core_reset();
+               core_session_reset();
                audio_driver_jump_fade_end(ramped);
             }
 #ifdef HAVE_CHEEVOS

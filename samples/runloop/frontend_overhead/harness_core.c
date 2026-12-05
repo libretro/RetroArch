@@ -15,6 +15,7 @@
 #include <time.h>
 #ifndef _WIN32
 #include <pthread.h>
+#include <sys/mman.h>
 #endif
 #include <libretro.h>
 
@@ -44,6 +45,19 @@ uint16_t harness_frame[SESSION_W * SESSION_H];
 unsigned harness_frame_time_calls;
 retro_usec_t harness_frame_time_last;
 unsigned harness_buffer_status_calls;
+/* retro_reset's calls, each sending as retro_run does; set by the
+ * harness: the run on which retro_run asks for SHUTDOWN (0: none) */
+unsigned harness_resets;
+unsigned harness_shutdown_at;
+/* set by the harness: retro_run sends its frame from a mapping that
+ * retro_reset replaces and makes unreadable, as a core may free its
+ * frame buffer there, and the run after a reset sends a dupe; the dupes
+ * sent */
+int harness_reset_unmaps;
+unsigned harness_reset_dupes;
+static uint16_t *harness_mapped_frame;
+static uint16_t *harness_retired_frame;
+static int harness_dupe_next;
 /* HARNESS_CORE_SESSION: retro_unserialize's calls. A state holds "HSTA",
  * the client id and harness_runs; only the console that saved it takes
  * it back. */
@@ -658,7 +672,36 @@ void harness_core_port_device(unsigned port, unsigned *device,
    *calls        = port_device_calls;
    *calls_in_run = port_device_calls_in_run;
 }
-void retro_reset(void) { log_entry(HARNESS_ENTRY_reset); }
+#ifndef _WIN32
+/* The old frame made unreadable, as freed, and kept mapped until the
+ * next remap so no console's new frame takes its address */
+static int harness_remap_frame(void)
+{
+   void *next = mmap(NULL, sizeof(harness_frame), PROT_READ | PROT_WRITE,
+         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+   if (next == MAP_FAILED)
+      return 0;
+   if (harness_retired_frame)
+      munmap(harness_retired_frame, sizeof(harness_frame));
+   if (harness_mapped_frame)
+      mprotect(harness_mapped_frame, sizeof(harness_frame), PROT_NONE);
+   harness_retired_frame = harness_mapped_frame;
+   harness_mapped_frame  = (uint16_t*)next;
+   return 1;
+}
+#endif
+
+void retro_reset(void)
+{
+   log_entry(HARNESS_ENTRY_reset);
+   harness_resets++;
+   if (session_mode && harness_send_fn && harness_send_to >= 0)
+      harness_send_seq_to((uint16_t)harness_send_to);
+#ifndef _WIN32
+   if (session_mode && harness_reset_unmaps && harness_remap_frame())
+      harness_dupe_next = 1;
+#endif
+}
 
 #ifndef _WIN32
 /* A thread of the core's own, calling back as its retro_run would */
@@ -698,6 +741,8 @@ void retro_run(void)
          memcpy(harness_sram_loaded, session_sram, sizeof(session_sram));
       memcpy(session_sram, &id, sizeof(id));
       memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
+      if (harness_shutdown_at && harness_runs == harness_shutdown_at)
+         environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
    }
    frame_number++;
    in_run = 1;
@@ -883,6 +928,19 @@ void retro_run(void)
       in_run = 0;
       return;
    }
+   if (session_mode && harness_reset_unmaps && harness_dupe_next)
+   {
+      harness_dupe_next = 0;
+      harness_reset_dupes++;
+      video_cb(NULL, SESSION_W, SESSION_H, SESSION_W * 2);
+   }
+   else if (   session_mode && harness_reset_unmaps
+            && (harness_mapped_frame || harness_remap_frame()))
+   {
+      memcpy(harness_mapped_frame, harness_frame, sizeof(harness_frame));
+      video_cb(harness_mapped_frame, SESSION_W, SESSION_H, SESSION_W * 2);
+   }
+   else
 #endif
    if (session_mode)
       video_cb(harness_frame, SESSION_W, SESSION_H, SESSION_W * 2);

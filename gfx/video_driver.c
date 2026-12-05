@@ -12369,6 +12369,19 @@ void video_driver_session_drop(unsigned console)
    video_st->session_map_dirty = true;
 }
 
+void video_driver_session_retire(unsigned console)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+
+   if (     console >= VIDEO_SESSION_CONSOLES
+         || !video_st->session_frames[console].data)
+      return;
+   memset(&video_st->session_frames[console], 0,
+         sizeof(video_st->session_frames[console]));
+   video_st->session_fresh    &= ~(1u << console);
+   video_st->session_map_dirty = true;
+}
+
 void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
