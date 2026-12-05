@@ -8040,6 +8040,7 @@ static void vulkan_draw_menu(vk_t *vk, video_frame_info_t *video_info,
 #define VV_OWN_RETIRE(p, c, s, g)       vulkan_views_own_retire(p, c, s, g)
 #define VV_OWN_FREE(drv, c)             vulkan_filter_chain_free_retired(c)
 #define VV_IMAGE_CREATE(p, s, xr)       vulkan_views_image_create(p, s, xr)
+#define VV_WINDOWS
 #ifdef HAVE_OPENXR
 #define VV_XR
 #endif
@@ -8063,44 +8064,35 @@ static unsigned vulkan_views_images_placed(
    return placed;
 }
 
-/* The views of @video_info's map whose screens have a place this frame:
- * in the main window's layout, blank too, or in a screen window */
+/* The views of @video_info's map whose screens have a place this frame,
+ * as views_placed (video_views_draw.h) has it */
 static unsigned vulkan_views_placed(const video_frame_info_t *video_info)
 {
-   unsigned placed = vulkan_vv_own_placed(&video_info->views_layout, false);
+   return vulkan_vv_views_placed(&video_info->views,
+         &video_info->views_layout,
 #ifdef HAVE_VIDEO_WINDOWS
-   if (video_info->windows)
-   {
-      unsigned i, w;
-      unsigned screens = 0;
-      for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-         screens |= video_info->windows->window_screens[w];
-      for (i = 0; i < video_info->views.num_views; i++)
-         if (screens & (1u << video_info->views.views[i].screen))
-            placed |= 1u << i;
-   }
+         video_info->windows ? video_info->windows->window_screens :
 #endif
-   return placed;
+         NULL);
 }
 
-/* The views the screen windows' last picks wanted own chains for, of the
- * screens each still holds: a window that kept its image picked none */
+/* The views the screen windows' last picks wanted own chains for, as
+ * windows_wanted (video_views_draw.h) has it */
 static unsigned vulkan_views_windows_wanted(const vk_t *vk,
       const video_frame_info_t *video_info)
 {
-   unsigned wanted = 0;
 #ifdef HAVE_VIDEO_WINDOWS
-   unsigned w, i;
+   unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
    if (!video_info->windows)
       return 0;
-   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      for (i = 0; i < video_info->views.num_views; i++)
-         if (     (vk->windows.win[w].picks.wanted & (1u << i))
-               && (video_info->windows->window_screens[w]
-                  & (1u << video_info->views.views[i].screen)))
-            wanted |= 1u << i;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = vk->windows.win[w].picks.wanted;
+   return vulkan_vv_windows_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
 #endif
-   return wanted;
 }
 
 /* The image screens the screen windows' last picks wanted chains for,
