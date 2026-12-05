@@ -2765,7 +2765,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
    double   offered  = audio_st->sink_offered - at->offered
          - (pipe_now - at->pipe) - (dev_now - at->device);
    double   taken    = consumed >= at->consumed ? (double)(consumed - at->consumed) : 0.0;
-   bool     kept, device_ok;
+   bool     kept, device_ok, window_ok;
 
    /* What the driver's own approximation would have said over the
     * same window, where it has one. Nothing is decided from it; it is
@@ -2794,6 +2794,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
     * cancelled over them. */
    device_ok = fabs(taken / nominal - 1.0) <= AUDIO_SINK_DEVICE_BAND;
    kept      = device_ok && fabs(offered / nominal - 1.0) <= AUDIO_SINK_WINDOW_BAND;
+   window_ok = kept;
    if (kept)
    {
       /* The last few windows within their own bands, kept or not by
@@ -2900,6 +2901,43 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
       }
    }
 
+   /* The pipe's fill over this window, for the line the bias is
+    * steered by. A window outside its own bands - a pause, a stall - or
+    * one the device ran dry in, after which the pipe primes again,
+    * starts the line over. The sums' test of the ratio is not asked:
+    * that ratio is the bias itself here, at its bound included. */
+   if (audio_st->sink_fill.n)
+   {
+      audio_sink_fill_t *fill = &audio_st->sink_fill;
+      const audio_driver_t *audio = audio_st->current_audio;
+      size_t underruns = (audio && audio->underruns && audio_st->context_audio_data)
+            ? audio->underruns(audio_st->context_audio_data) : 0;
+      double held      = fill->sum / (double)fill->n;
+      if (!window_ok || underruns != fill->underruns)
+         fill->points  = 0;
+      else
+      {
+         double t;
+         if (!fill->points)
+         {
+            fill->t0 = now_usec;
+            fill->st = fill->sy = fill->stt = fill->sty = 0.0;
+         }
+         t          = (double)(now_usec - fill->t0) / 1e6;
+         fill->st  += t;
+         fill->sy  += held;
+         fill->stt += t * t;
+         fill->sty += t * held;
+         fill->last = held;
+         fill->points++;
+         if (!(fill->ref > 0.0))
+            fill->ref = held;
+      }
+      fill->underruns = underruns;
+      fill->sum       = 0.0;
+      fill->n         = 0;
+   }
+
    /* The rates shown: the sums where they stand, the windows left out
     * meanwhile where they do not, so the overlay has them from the
     * first window and shows a source off the band while it is. */
@@ -2927,14 +2965,78 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
    }
 }
 
+#ifdef HAVE_THREADS
+/* The bias on the threaded pipeline with rate control off, from what
+ * the pipe holds.
+ *
+ * The pipe takes up whatever the two clocks differ by: frames the core
+ * published and the device has not yet asked for stay in it, so over
+ * any window what leaves it is what the device consumed, and the two
+ * counts agree whatever the clocks do. The difference is the fill's
+ * slope. With rate control on, that slope is rate control's to remove
+ * and its adjustment is what the counts show; with it off nothing
+ * removes it, the pipe runs down to an underrun or up to a full ring,
+ * and the counts never say so.
+ *
+ * So the bias is moved by the slope of the line through the fills of
+ * the windows since it was last set, which is the clocks' difference
+ * as the present bias leaves it, and by half of what the newest fill
+ * is off the fill the pipe started with, over a baseline, so that what
+ * ran down before the slope was known is put back. A difference past
+ * AUDIO_SINK_BIAS_PLAUSIBLE is not a crystal's and is refused, as the
+ * sums' is; the pull on top stays inside it.
+ *
+ * False for too short a line: three windows at least. */
+static bool audio_driver_sink_steer(audio_driver_state_t *audio_st,
+      unsigned rate, double *bias)
+{
+   audio_sink_fill_t *fill = &audio_st->sink_fill;
+   double n, d, slope, r;
+
+   if (fill->points < 3 || !(fill->ref > 0.0))
+      return false;
+   n     = (double)fill->points;
+   d     = n * fill->stt - fill->st * fill->st;
+   if (!(d > 0.0))
+      return false;
+   slope = (n * fill->sty - fill->st * fill->sy) / d;
+   r     = audio_st->sink_bias * (1.0 - slope / (double)rate);
+   if (fabs(r - 1.0) > AUDIO_SINK_BIAS_PLAUSIBLE)
+   {
+      *bias = r;
+      return true;
+   }
+   r    *= 1.0 - 0.5 * (fill->last - fill->ref)
+         / ((double)rate * (double)AUDIO_SINK_BASELINE_USEC / 1e6);
+   if (r > 1.0 + AUDIO_SINK_BIAS_PLAUSIBLE)
+      r  = 1.0 + AUDIO_SINK_BIAS_PLAUSIBLE;
+   else if (r < 1.0 - AUDIO_SINK_BIAS_PLAUSIBLE)
+      r  = 1.0 - AUDIO_SINK_BIAS_PLAUSIBLE;
+   *bias = r;
+   return true;
+}
+#endif
+
 /* Sets the bias from the sums, every baseline's worth of summed time. */
 static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
       int64_t now_usec, unsigned rate)
 {
    double r;
-
-   if (     audio_st->sink_kept.usec < AUDIO_SINK_BASELINE_USEC
-         || now_usec < audio_st->sink_apply_at)
+   bool steered = false;
+#ifdef HAVE_THREADS
+   /* With the pipe between the clocks and nothing else steering it,
+    * the bias follows the pipe's fill. The first setting does not wait
+    * out a baseline: what the pipe holds is what there is to lose
+    * before it, and four windows already say which way it is going. */
+   steered =   audio_st->pipe_threaded
+            && (AUDIO_FLAGS_GET(audio_st)
+               & (AUDIO_FLAG_CONTROL | AUDIO_FLAG_NONBLOCK)) == AUDIO_FLAG_NONBLOCK;
+   if (steered && !audio_st->sink_applied && audio_st->sink_fill.points >= 4)
+      audio_st->sink_apply_at = now_usec;
+#endif
+   if (!steered && audio_st->sink_kept.usec < AUDIO_SINK_BASELINE_USEC)
+      return;
+   if (now_usec < audio_st->sink_apply_at)
       return;
    audio_st->sink_apply_at = now_usec + AUDIO_SINK_BASELINE_USEC;
 
@@ -2950,6 +3052,19 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
    r = audio_st->sink_kept.offered > 0.0
          ? audio_st->sink_kept.consumed / audio_st->sink_kept.offered
          : audio_st->sink_bias;
+#ifdef HAVE_THREADS
+   /* The line starts again from each setting, and a line too short
+    * yet is asked for a window on. */
+   if (steered)
+   {
+      if (!audio_driver_sink_steer(audio_st, rate, &r))
+      {
+         audio_st->sink_apply_at = now_usec + AUDIO_SINK_WINDOW_USEC;
+         return;
+      }
+      audio_st->sink_fill.points = 0;
+   }
+#endif
    if (fabs(r - 1.0) > AUDIO_SINK_BIAS_PLAUSIBLE)
    {
       audio_driver_sink_log_refused(audio_st, rate,
@@ -2959,8 +3074,10 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
       return;
    }
    /* A correction every thirty seconds holds only a buffer that lasts
-    * thirty seconds of the mismatch it corrects. */
-   if (     !(audio_st->sink_warned & AUDIO_SINK_WARNED_TOO_SLOW)
+    * thirty seconds of the mismatch it corrects. Steered by the pipe,
+    * the pipe is that buffer. */
+   if (     !steered
+         && !(audio_st->sink_warned & AUDIO_SINK_WARNED_TOO_SLOW)
          && audio_st->buffer_size > 0 && fabs(r - 1.0) > 0.0)
    {
       size_t frame_bytes = audio_driver_dev_frame_bytes(audio_st);
@@ -3067,6 +3184,7 @@ static void audio_driver_sink_update(audio_driver_state_t *audio_st,
       audio_st->sink_discarded = 0;
       memset(&audio_st->sink_kept,    0, sizeof(audio_st->sink_kept));
       memset(&audio_st->sink_pending, 0, sizeof(audio_st->sink_pending));
+      memset(&audio_st->sink_fill,    0, sizeof(audio_st->sink_fill));
       audio_st->sink_pending_broken = false;
       memset(audio_st->sink_recent_usec,     0, sizeof(audio_st->sink_recent_usec));
       memset(audio_st->sink_recent_offered,  0, sizeof(audio_st->sink_recent_offered));
@@ -3102,6 +3220,15 @@ static void audio_driver_sink_poll(audio_driver_state_t *audio_st)
        * and the clock decides */
       int64_t since = CPU_FEATURES_MARK_TO_USEC(
             CPU_FEATURES_MARK() - audio_st->sink_poll_mark);
+#ifdef HAVE_THREADS
+      /* What the pipe holds after this publish: the same point of every
+       * frame, so the window's mean moves only as the clocks move it */
+      if (audio_st->pipe_threaded)
+      {
+         audio_st->sink_fill.sum += audio_driver_sink_pipe_frames(audio_st);
+         audio_st->sink_fill.n++;
+      }
+#endif
       if (since > 0 && since < audio_st->sink_poll_span)
          return;
    }

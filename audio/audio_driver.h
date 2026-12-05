@@ -559,6 +559,21 @@ typedef struct
    double   consumed;
 } audio_sink_sum_t;
 
+/* What the pipe holds after each publish, a window at a time, and the
+ * line through the windows since the bias was last set or the audio
+ * last broke off: audio_driver_sink_steer(). */
+typedef struct
+{
+   double   sum;                       /* this window's fills */
+   double   st, sy, stt, sty;          /* the fit: seconds, frames */
+   double   last;                      /* the newest window's fill */
+   double   ref;                       /* the fill to hold; 0 = not taken */
+   int64_t  t0;                        /* usec; the fit's origin */
+   size_t   underruns;                 /* the driver's count, last window */
+   unsigned n;                         /* fills in this window */
+   unsigned points;                    /* windows in the fit */
+} audio_sink_fill_t;
+
 typedef struct
 {
    double src_ratio_orig;
@@ -1025,6 +1040,7 @@ typedef struct
    double   sink_recent_offered[4];
    double   sink_recent_consumed[4];
    unsigned sink_recent_head;
+   audio_sink_fill_t sink_fill;        /* the pipe's fill, with rate control off */
    audio_sink_sum_t  sink_kept;        /* the windows summed for the bias */
    audio_sink_sum_t  sink_pending;     /* windows since the last kept one, for the rates shown meanwhile */
    bool              sink_pending_broken; /* a dry spell is in it: shown, never merged into the kept sums */
