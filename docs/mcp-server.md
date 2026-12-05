@@ -94,7 +94,7 @@ play a game - find it with `LIST_PLAYLISTS` and `GET_PLAYLIST`, load it
 paused, `WATCH` what each step needs, step with `STEPS` - queued, so
 the game plays on while the next stretch is planned - `PRESS ... until`
 or `RUN_UNTIL`, `STATE checkpoint` before a risky move - by name to
-keep several - and `READ_CORE_MEMORY` with `file` for a large block. A
+keep several - and `DUMP_CORE_MEMORY` for a large block. A
 client shows this to the model once rather than in every tool.
 
 Every tool also has a `title` for people, made from its name: `Run
@@ -113,8 +113,8 @@ having to write the command's own line by hand:
 ```
 
 `STATE` takes an `action`, a `slot` number for `save` and `load`,
-the `seconds` for `rewind` and a `name` for `checkpoint` and
-`rollback`, `GET_PLAYLIST` takes
+the `seconds` for `rewind` and a `name` for `checkpoint`,
+`rollback` and `forget`, `GET_PLAYLIST` takes
 `playlist` and an optional `first` and `search`, `OPTION` takes an
 `action`, an `option` and a `state` of `on` or `off` - which the schema
 gives as the only two values it accepts - or, for `volume`, a `value`
@@ -156,10 +156,13 @@ the first range's, and `ranges` gives every one, the first too, as
 Where nothing maps one of them, its line alone is the answer, as a
 single range's is.
 
-`READ_CORE_MEMORY 0 65536 file maze.bin` (`file: "maze.bin"` over MCP)
-writes the bytes raw to a file instead of answering with them, for a
-block to be decoded offline: the ranges one after another, up to 1 MiB
-in all where an answer in hexadecimal stops at 16384 bytes. The answer
+`DUMP_CORE_MEMORY 0 65536 file maze.bin` (`file: "maze.bin"` over MCP)
+takes the same ranges and writes their bytes raw to a file instead of
+answering with them, for a block to be decoded offline: the ranges one
+after another, up to 1 MiB in all where `READ_CORE_MEMORY`'s answer in
+hexadecimal stops at 16384 bytes. It is a tool of its own so that
+`READ_CORE_MEMORY` stays read-only, and a client that asks before a
+tool writes need not ask before every read. The answer
 is a line for each range with its address alone, `WROTE` and how many
 of its bytes the file holds after it, `TRUNCATED` where memory ended
 before the count did, and `FILE` and the file's path after the first:
@@ -168,10 +171,12 @@ before the count did, and `FILE` and the file's path after the first:
 `SCREENSHOT` writes to, chosen as it chooses it - the screenshot
 directory, a folder in it for the content's where screenshots are
 sorted so, else the content's own directory - so the name is only a
-name: letters, digits, `_`, `-` and `.`, not starting with `.`, and
-128 at most. A file already there is refused unless `overwrite on`
-(`overwrite: "on"`) is given. Where nothing maps a range, its line
-alone is the answer and nothing is written.
+name: letters, digits, `_`, `-` and `.`, neither starting nor ending
+with `.`, 128 at most, and not a name Windows keeps for a device
+(`CON`, `NUL`, `COM1`). A file already there is refused unless
+`overwrite on` (`overwrite: "on"`) is given; the check and the write
+are two steps, so a file made between them is replaced. Where nothing
+maps a range, its line alone is the answer and nothing is written.
 
 ## Results that are rows
 
@@ -243,8 +248,8 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `STOP 2` | `stop: 2` | which `stop` held, from 1, when `STEPS` stopped |
 | `STEP 3` | `step: 3` | the step it ended on, from 1 |
 | `TRUNCATED 2` | `truncated: true`, `read: 2` | a `READ_CORE_MEMORY` that met unmapped memory |
-| `WROTE 512` | `wrote: 512` | a range `READ_CORE_MEMORY` wrote to its `file` |
-| `FILE /.../maze.bin` | `file: "/.../maze.bin"` | the file `READ_CORE_MEMORY` wrote |
+| `WROTE 512` | `wrote: 512` | a range `DUMP_CORE_MEMORY` wrote to its file |
+| `FILE /.../maze.bin` | `file: "/.../maze.bin"` | the file `DUMP_CORE_MEMORY` wrote |
 | `CLOSED` | `closed: true` | `MENU` with the menu closed |
 | `SELECTED 3` | `selected: 3` | the menu entry selected |
 | `COUNT 40` | `count: 40` | the entries in the menu's list |
@@ -745,8 +750,11 @@ the reason:
   at most. A rollback to a name not kept is refused with the names that
   are, and `STATE checkpoints` lists them, oldest first, with
   `, unnamed` after them where the unnamed one is kept too:
-  `STATE checkpoints entry try, unnamed`. All of them go when the
-  content closes, and none touches a slot or a file. `STATE rewind
+  `STATE checkpoints entry try, unnamed`. `STATE forget entry` frees
+  one before then, and `STATE forget` the unnamed one: each is a whole
+  state in memory, which for a core whose states are large is worth
+  giving back. All of them go when the content closes, and none
+  touches a slot or a file. `STATE rewind
   <seconds>` goes back through the rewind buffer in one request, where
   the rewind hotkey goes back a state for each frame it is held. It
   needs `OPTION set rewind on`, and the buffer fills as the content
@@ -806,7 +814,8 @@ interfaces carry no image, so there it is refused, pointing to
 Every tool carries hints for the client:
 
 - **read-only**: only reports (`GET_STATUS`, `GET_FRAME`, `GET_LOG`, `LIST_CORES`,
-  `LIST_PLAYLISTS`, `GET_PLAYLIST`, `GET_MEMORY_MAP`);
+  `LIST_PLAYLISTS`, `GET_PLAYLIST`, `READ_CORE_MEMORY`,
+  `GET_MEMORY_MAP`);
 - **destructive**: can lose unsaved progress or data, or loads code
   (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`, `CORE`,
   `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
@@ -817,7 +826,7 @@ nothing there. `openWorldHint` is left at its default.
 
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
-Nor is `READ_CORE_MEMORY`, which with `file` writes one, only in the
+Nor is `DUMP_CORE_MEMORY`, which writes a file, only in the
 screenshot directory and over another only when asked.
 
 Most clients ask before running a destructive tool. Keep that on.
