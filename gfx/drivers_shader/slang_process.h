@@ -18,6 +18,7 @@
 #define __GLSLANG_PROCESS_H__
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_inline.h>
@@ -647,6 +648,20 @@ bool slang_process_lent(
       unsigned               version,
       const semantics_map_t* semantics_map,
       pass_semantics_t*      out);
+
+/* @lent, which may be NULL, freed with the text kept in it */
+static INLINE void slang_lent_free(slang_lent_t *lent)
+{
+   unsigned i;
+   if (!lent)
+      return;
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+   {
+      free(lent->vertex[i]);
+      free(lent->fragment[i]);
+   }
+   free(lent);
+}
 
 RETRO_END_DECLS
 

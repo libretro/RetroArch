@@ -3094,15 +3094,7 @@ static void d3d10_own_unref(d3d10_chain_t *c)
    d3d10_chain_free(c, true);
    d3d10_release_texture(&c->history[0]);
    if (!tpl)
-   {
-      unsigned i;
-      for (i = 0; i < GFX_MAX_SHADERS; i++)
-      {
-         free(c->lent->vertex[i]);
-         free(c->lent->fragment[i]);
-      }
-      free(c->lent);
-   }
+      slang_lent_free(c->lent);
    free(c);
    d3d10_own_unref(tpl);
 }
