@@ -9510,6 +9510,92 @@ static void refuse_rename(const char *path)
    rename_vfs();
 }
 
+/* With no worker, a kept flush of an item landed when its file holds the
+ * image or the game never touched it, not when the write was refused */
+static void test_item_use_landed_sync(void)
+{
+   struct retro_save_item items[1];
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_flush_kept_save_files(true, false);
+   CHECK(event_save_files_landed() && !exists(srm_path),
+         "use_landed_sync: an untouched item did not land");
+   wram[0] = 1;
+   refuse_rename(srm_path);
+   event_flush_kept_save_files(true, false);
+   CHECK(!event_save_files_landed() && !exists(srm_path),
+         "use_landed_sync: a refused write landed");
+   refuse_rename(NULL);
+   event_flush_kept_save_files(true, false);
+   CHECK(event_save_files_landed() && holds(srm_path, image(), 12),
+         "use_landed_sync: not landed once it can be written");
+}
+
+/* A kept flush while the game saves: an item kept at its last finished
+ * image has landed only if its file holds the image now too. One with
+ * no finished image yet is written, so a game that is never ready can
+ * use a save. */
+static void test_item_use_landed_saving(void)
+{
+   struct retro_save_item items[2];
+   unsigned char disk[12];
+   unsigned i, before;
+   bool landed;
+   start();
+   use_can_snapshot = true;
+   items[0]         = buffer_item("srm", srm_path);
+   fill_bytes(disk, sizeof(disk), 0x10);
+   put(srm_path, disk, sizeof(disk));
+   register_items(items, 1);
+   event_load_save_files(false);
+   snapshot_ready   = false;
+   event_flush_kept_save_files(true, false);
+   CHECK(event_save_files_landed(),
+         "use_landed_saving: the image its file holds did not land");
+   wram[0] = 0x77;
+   event_flush_kept_save_files(true, false);
+   CHECK(!event_save_files_landed() && holds(srm_path, disk, sizeof(disk)),
+         "use_landed_saving: an image in no file landed");
+   snapshot_ready   = true;
+   event_flush_kept_save_files(true, false);
+   CHECK(event_save_files_landed() && holds(srm_path, image(), 12),
+         "use_landed_saving: not landed once the game finished");
+   /* No memory for the check: not landed, and no save failed */
+   snapshot_ready   = false;
+   before           = notices(MSG_SAVE_WRITE_FAILED);
+   fail_malloc_size = 12;
+   landed           = event_save_files_landed();
+   fail_malloc_size = 0;
+   CHECK(!landed && notices(MSG_SAVE_WRITE_FAILED) == before
+         && !save_item_files.files[0].aside_told,
+         "use_landed_saving: no memory for the check told a failed save");
+   CHECK(event_save_files_landed(),
+         "use_landed_saving: not landed with memory again");
+   snapshot_ready   = true;
+
+   start();
+   use_can_snapshot = true;
+   snapshot_ready   = false;
+   items[1]         = blob_item("flash", flash_path);
+   blob_len         = 4;
+   register_items(items, 2);
+   event_load_save_files(false);
+   event_flush_kept_save_files(true, false);
+   CHECK(event_save_files_landed() && !exists(srm_path)
+         && !exists(flash_path),
+         "use_landed_saving: never ready: untouched items did not land");
+   for (i = 1; i < 3; i++)
+   {
+      wram[0] = (unsigned char)i;
+      event_flush_kept_save_files(true, false);
+      CHECK(event_save_files_landed() && holds(srm_path, image(), 12),
+            i == 1 ? "use_landed_saving: never ready: image 1 did not land"
+                   : "use_landed_saving: never ready: image 2 did not land");
+   }
+}
+
 #ifdef HAVE_THREADS
 /* @path's worker temporary: its rename refused (@mode 1), or held
  * until the mode changes, before it (2, or 5 and then refused) or after
@@ -10196,6 +10282,41 @@ static void test_ownership(void)
          && holding(BACKUPS, image(), 12) == 1,
          "ownership: owned after its last image was recovered");
 }
+
+#ifdef _WIN32
+/* The .srm and .rtc of a save folder set with '/', asked about with '\\'
+ * alone, as cloud sync does */
+static void test_ownership_separators(void)
+{
+   char given[PATH_MAX_LENGTH];
+   char asked[PATH_MAX_LENGTH];
+   char *c;
+
+   start();
+   strlcpy(given, srm_path, sizeof(given));
+   strlcpy(asked, srm_path, sizeof(asked));
+   for (c = given; *c; c++)
+      if (*c == '\\')
+         *c = '/';
+   pathname_conform_slashes_to_os(asked);
+   path_init_savefile_rtc(given);
+   CHECK(content_savefile_is_live(asked), "ownership_separators: the .srm");
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_DISCOVERY;
+   CHECK(content_savefile_is_live(asked),
+         "ownership_separators: the .srm, held");
+   runloop_st.save_load_hold = 0;
+   path_remove_extension(asked);
+   strlcat(asked, ".rtc", sizeof(asked));
+   CHECK(content_savefile_is_live(asked), "ownership_separators: the .rtc");
+   relaunch();
+   CHECK(!content_savefile_is_live(asked),
+         "ownership_separators: owned when gone");
+   content_savefile_set_replacing(given);
+   CHECK(content_savefile_is_live(srm_path),
+         "ownership_separators: the file being replaced");
+   content_savefile_set_replacing(NULL);
+}
+#endif
 
 /* A blob the core refuses at load is kept until copied (unreadable);
  * with no copy possible it is never written over, and each new image
@@ -14472,6 +14593,257 @@ static void test_item_writer_retired_at_set(void)
    autosave_deinit();
 }
 
+/* Use This Save holds the saves while the core's SET_SAVE_INTERFACE
+ * closes an item: its last image waits with the held saves, and its
+ * retired writer writes nothing over the save put back. Pass 1: the
+ * game is saving then, and the worker holds a settled copy it has not
+ * written, as a settling wait leaves it. */
+static void test_item_closed_while_replaced(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char chosen[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = pass == 1;
+      items[0]         = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (pass)
+      {
+         h->snapshot_last = true;
+         h->snapshot_put  = false;
+         h->settled       = true;
+         h->snapshot_gen  = retro_atomic_load_relaxed_int(&h->main_gen);
+         snapshot_ready   = false;
+      }
+      wram[0] = 1;
+      runloop_st.save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+      fill_bytes(chosen, sizeof(chosen), 0x40);
+      put(srm_path, chosen, sizeof(chosen));
+      register_items(NULL, 0);
+      CHECK(save_item_files.num_orphans == 1,
+            "closed_replaced: the last image not held back");
+      retired_gone();
+      CHECK(!event_save_files_landed(),
+            "closed_replaced: the image held back landed");
+      CHECK(holds(srm_path, chosen, sizeof(chosen)),
+            pass ? "closed_replaced: the settled copy written over the save"
+                 : "closed_replaced: the last image written over the save");
+      runloop_st.save_load_hold &= ~SAVE_LOAD_HOLD_REPLACED;
+      autosave_deinit();
+   }
+}
+
+/* Use This Save's kept flush and its wait: once every writer is idle,
+ * whether the flush landed */
+static bool use_landed(void)
+{
+   unsigned i;
+   bool landed;
+   runloop_st.save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+   for (i = 0; i < 5000 && !autosave_quiet(srm_path); i++)
+   {
+      autosave_check();
+      retro_sleep(1);
+   }
+   CHECK(autosave_quiet(srm_path), "use_landed: a writer is not idle");
+   landed = event_save_files_landed();
+   runloop_st.save_load_hold &= ~SAVE_LOAD_HOLD_REPLACED;
+   return landed;
+}
+
+static bool use_flush(void)
+{
+   event_flush_kept_save_files(true, false);
+   return use_landed();
+}
+
+/* With a worker, a kept flush of an item landed once its file holds the
+ * image, or nothing changed; not when the write was refused, until the
+ * worker wrote it after all, nor when both slots were full, nor while
+ * the worker keeps a finished copy of a game that saves again */
+static void test_item_use_landed(void)
+{
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   worker_rename(srm_path, 0);
+   if (!(h = start_autosave(false)))
+      return;
+   CHECK(use_flush() && !exists(srm_path),
+         "use_landed: an untouched item did not land");
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   CHECK(!use_flush() && !exists(srm_path),
+         "use_landed: a refused write landed");
+   worker_rename(srm_path, 0);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12) && event_save_files_landed(),
+         "use_landed: not landed once the worker wrote it");
+   wram[0] = 2;
+   CHECK(use_flush() && holds(srm_path, image(), 12),
+         "use_landed: a changed item did not land");
+
+   worker_rename(srm_path, 2);
+   wram[0] = 3;
+   event_flush_save_files(true, false, bsl);
+   wait_rename_held();
+   wram[0] = 4;
+   memcpy(want, image(), sizeof(want));
+   event_flush_save_files(true, false, bsl);
+   wram[0] = 5;
+   event_flush_kept_save_files(true, false);
+   CHECK(!autosave_quiet(srm_path), "use_landed: idle with a write held");
+   worker_rename(NULL, 0);
+   CHECK(!use_landed() && holds(srm_path, want, sizeof(want)),
+         "use_landed: a kept image refused outright landed");
+
+   CHECK(use_flush(), "use_landed: not landed with a slot free again");
+   snapshot_ready   = false;
+   CHECK(use_flush(), "use_landed: the finished save in the file did not "
+         "land");
+   h->snapshot_last = true;
+   h->pending       = true;
+   CHECK(!use_flush(),
+         "use_landed: a finished copy its worker has not written landed");
+   h->pending       = false;
+   autosave_deinit();
+}
+
+/* As test_item_use_landed_saving(), with a worker: a finished save made
+ * since its last check (pass 0), or its copy not written as the disk
+ * filled (pass 1), is in no file when the game saves again */
+static void test_item_use_landed_saving_worker(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char disk[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = true;
+      items[0]         = buffer_item("srm", srm_path);
+      fill_bytes(disk, sizeof(disk), 0x10);
+      put(srm_path, disk, sizeof(disk));
+      register_items(items, 1);
+      event_load_save_files(false);
+      stat_hooked = true;
+      worker_rename(srm_path, 0);
+      if (!(h = start_autosave(false)))
+         return;
+      if (pass)
+      {
+         stat_hold_worker(h);
+         wram[0] = 0x77;
+         autosave_lock();
+         autosave_unlock();
+         wait_stat_held();
+      }
+      else
+      {
+         capture(h);
+         wram[0] = 0x77;
+      }
+      snapshot_ready = false;
+      wram[1]        = 0x78;
+      event_flush_kept_save_files(true, false);
+      if (pass)
+      {
+         retro_atomic_store_release_int(&worker_rename_mode, 1);
+         retro_atomic_store_release_int(&stat_hold_mode, 0);
+      }
+      CHECK(!use_landed() && holds(srm_path, disk, sizeof(disk)),
+            pass ? "use_landed_saving: a finished copy not written landed"
+                 : "use_landed_saving: a save since the last check landed");
+      worker_rename(NULL, 0);
+      autosave_deinit();
+   }
+}
+
+/* As test_item_use_landed(), its worker joined in the wait, as netplay
+ * does: the write that was refused still counts */
+static void test_item_use_landed_joined(void)
+{
+   bool landed;
+   struct retro_save_item items[1];
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   worker_rename(srm_path, 0);
+   if (!start_autosave(false))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   event_flush_kept_save_files(true, false);
+   runloop_st.save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+   autosave_deinit();
+   landed  = event_save_files_landed();
+   runloop_st.save_load_hold &= ~SAVE_LOAD_HOLD_REPLACED;
+   CHECK(!landed && !exists(srm_path),
+         "use_landed_joined: a refused write landed");
+   worker_rename(NULL, 0);
+   event_flush_kept_save_files(true, false);
+   CHECK(event_save_files_landed() && holds(srm_path, image(), 12),
+         "use_landed_joined: not landed once it can be written");
+}
+
+/* As test_item_use_landed(), an item at its file's retired writer, held
+ * in an earlier image's write: that writes it after (pass 0), can't
+ * (pass 1), or has begun its last image and takes none (pass 2) */
+static void test_item_use_landed_retired(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char held[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(srm_path, 2);
+      wram[0] = 1;
+      memcpy(held, image(), sizeof(held));
+      if (pass < 2)
+      {
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         wait_rename_held();
+      }
+      register_items(NULL, 0);
+      wait_rename_held();
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[0] = 7;
+      event_flush_kept_save_files(true, false);
+      CHECK(!autosave_quiet(srm_path),
+            "use_landed_retired: idle with a retired writer");
+      retro_atomic_store_release_int(&worker_rename_mode, pass == 1);
+      CHECK(use_landed() == !pass
+            && holds(srm_path, pass ? held : image(), 12),
+            pass ? "use_landed_retired: an image not written landed"
+                 : "use_landed_retired: the image written did not land");
+      worker_rename(NULL, 0);
+      autosave_deinit();
+   }
+}
+
 /* A menu or pause flush hands an item to its worker. */
 static void test_item_worker_flush(void)
 {
@@ -18106,9 +18478,9 @@ static void test_held_file_read_outside_hold(void)
             save_file_era(f)), "held_read: not held");
    strlcpy(rec, f->held_path, sizeof(rec));
    f->held_path[0] = '\0';
-   save_file_backup_notice(f, blk_srm, true, false);
+   save_file_backup_notice(f, blk_srm, true, true);
    CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 1
-         && strstr(notice_last, "recovery"),
+         && logged('W', SAVE_BACKUPS_RECOVERY_DIR "\")") == 1,
          "held_read: the notice's folder taken from held_path");
    /* As a Windows folder listing may spell it */
    for (i = 0; rec[i]; i++)
@@ -20448,6 +20820,38 @@ static void test_item_in_place_worker(void)
    in_place_srm = false;
 }
 
+/* Use This Save's write in place cut the item's file: the worker writes
+ * the item again at its next check, though its memory is as it was. */
+static void test_item_use_cut(void)
+{
+   unsigned i;
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   put(srm_path, image(), 12);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   in_place_srm = true;
+   if ((h = start_autosave(false)))
+   {
+      capture(h);
+      wram[0] = 1;
+      for (i = 0; i < 10 && !holds(srm_path, image(), 12); i++)
+         capture(h);
+      CHECK(holds(srm_path, image(), 12), "use_cut: not written before");
+      capture(h);
+      put(srm_path, image(), 6);
+      content_savefile_cut(srm_path);
+      for (i = 0; i < 10 && !holds(srm_path, image(), 12); i++)
+         capture(h);
+      CHECK(holds(srm_path, image(), 12), "use_cut: the file left cut");
+      CHECK(!notice_num && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+            "use_cut: taken for another program's");
+   }
+   autosave_deinit();
+   in_place_srm = false;
+}
 
 /* The frame loop's checks until @h asks again. It asks before it takes
  * a flush: until that is written too. */
@@ -22407,11 +22811,13 @@ static void deep_item_remove(const char *path)
 /* An item so deep that no copy name fits beside its file: a change
  * from outside is copied into its folder in <config>/recovery, by the
  * main thread and by its worker, as save RAM's is; none is made beside
- * it, and the one notice names that folder. */
+ * it, and the one notice's log line, where it has one, names that
+ * folder. */
 static void test_item_no_room(void)
 {
    static char path[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH];
    char newest[PATH_MAX_LENGTH];
+   char line[PATH_MAX_LENGTH + 16];
    unsigned char file[12], other[16];
    struct retro_save_item items[1];
    unsigned pass;
@@ -22422,7 +22828,6 @@ static void test_item_no_room(void)
 #endif
    for (pass = 0; pass < passes; pass++)
    {
-      const char *named;
 #ifdef HAVE_THREADS
       autosave_t *h = NULL;
 #endif
@@ -22461,13 +22866,14 @@ static void test_item_no_room(void)
       CHECK(holds(path, image(), 12), "no_room: not written after the copy");
       save_backups_place_dir(dir, sizeof(dir), path,
             SAVE_BACKUPS_PLACE_CONFIG, true);
-      named = strchr(notice_last, '|');
+      snprintf(line, sizeof(line), "-> \"%s\")", dir);
       CHECK(     copies(dir, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
                   sizeof(newest)) == 1
             && holds(newest, other, sizeof(other)),
             "no_room: no copy in its recovery folder");
+      /* The worker's is told from the check, which logs nothing */
       CHECK(     notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1
-            && named && string_is_equal(named + 1, dir),
+            && logged('W', line) == (pass ? 0u : 1u),
             "no_room: not one notice naming its recovery folder");
       save_backups_dir(dir, sizeof(dir), path);
       CHECK(!copies(dir, SAVE_BACKUP_REASON_LAST, NULL, 0),
@@ -29489,8 +29895,8 @@ static void test_compression_restart_locked(void)
    event_save_items_deinit();
 }
 
-/* A mode change that comes due while the saves are held: autosave
- * starts again once the hold ends. */
+/* A mode change that comes due while Use This Save holds the saves:
+ * autosave starts again once the hold ends, as when that Use fails. */
 static void test_compression_restart_held(void)
 {
    struct retro_save_item items[1];
@@ -29504,7 +29910,7 @@ static void test_compression_restart_held(void)
       return;
    autosave_lock();
    autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD, autosave_state.interval);
-   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_REPLACED;
    autosave_unlock();
    CHECK(     autosave_state.restart && autosave_state.list
          && save_item_files.files[0].autosave == h,
@@ -33916,6 +34322,8 @@ int main(void)
 
    test_write_on_difference();
    test_untouched_buffer_no_file();
+   test_item_use_landed_sync();
+   test_item_use_landed_saving();
    test_raw_by_default();
    test_compression_changed_called();
    test_frontend_event_newest();
@@ -34092,6 +34500,9 @@ int main(void)
 #endif
    test_live_while_leaving();
    test_ownership();
+#ifdef _WIN32
+   test_ownership_separators();
+#endif
    test_refused();
    test_noload_item_copied_first();
    test_unreadable_file();
@@ -34185,6 +34596,11 @@ int main(void)
    test_item_back_beside_writer();
    test_core_takes_in_final_load();
    test_writer_item_moves();
+   test_item_closed_while_replaced();
+   test_item_use_landed();
+   test_item_use_landed_saving_worker();
+   test_item_use_landed_joined();
+   test_item_use_landed_retired();
    test_item_worker_flush();
    test_fill_beside_flush();
    test_refused_final_progress();
@@ -34284,6 +34700,7 @@ int main(void)
    test_type_change_uncopied();
 #ifdef HAVE_THREADS
    test_item_in_place_worker();
+   test_item_use_cut();
    test_item_long_name();
    test_item_worker_failed_rename();
    test_item_changed_elsewhere_worker();

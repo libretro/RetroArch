@@ -3315,7 +3315,7 @@ static void content_auto_state_failed(const char *path, const void *data,
    }
    auto_state_failure_shown = true;
    snprintf(msg, sizeof(msg), msg_hash_to_str(made
-            ? MSG_SAVE_WRITE_RECOVERED : MSG_SAVE_WRITE_FAILED),
+            ? MSG_STATE_WRITE_RECOVERED : MSG_SAVE_WRITE_FAILED),
          path_basename(path), made ? rec : "");
    free(rec);
    /* As save_file_notice_in() */

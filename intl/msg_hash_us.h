@@ -34416,11 +34416,15 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_WRITE_RECOVERED,
-   "Couldn't save %s; your progress is in %s."
+   "Couldn't save %s; your progress is in Save Backups."
    )
 MSG_HASH(
    MSG_SAVES_WRITE_RECOVERED,
-   "Couldn't save %s and other saves; your progress is in %s."
+   "Couldn't save %s and other saves; your progress is in Save Backups."
+   )
+MSG_HASH(
+   MSG_STATE_WRITE_RECOVERED,
+   "Couldn't save %s; your progress is in %s."
    )
 MSG_HASH(
    MSG_SAVE_WRITE_FAILED,
@@ -34428,10 +34432,18 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_RECOVERY_NEWER,
+   "Unsaved progress for %s is in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_RECOVERY_NEWER_IN,
    "Unsaved progress for %s is in %s."
    )
 MSG_HASH(
    MSG_SAVE_CHANGED_ELSEWHERE,
+   "%s changed outside RetroArch; that version is in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_CHANGED_ELSEWHERE_IN,
    "%s changed outside RetroArch; that version is in %s."
    )
 MSG_HASH(
@@ -35368,7 +35380,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_OTHER_CONTENT,
-   "%s was written by another game; a copy is in %s."
+   "%s was written by another game; a copy is in Save Backups."
    )
 MSG_HASH(
    MSG_SAVES_FOUND_ELSEWHERE,
@@ -35381,6 +35393,18 @@ MSG_HASH(
 MSG_HASH(
    MSG_SAVE_FALLBACK_OFFER,
    "Saves made while %s was missing are in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_USE_FAILED,
+   "Couldn't use that save; nothing was changed."
+   )
+MSG_HASH(
+   MSG_SAVE_USE_FAILED_STATE_MOVED,
+   "Couldn't use that save; the auto state was moved to %s."
+   )
+MSG_HASH(
+   MSG_SAVE_USE_CUT,
+   "Couldn't put that save in place; the old one is in Save Backups."
    )
 MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
@@ -35489,6 +35513,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_PRESS_AGAIN_TO_DELETE_MISSING,
    "Press again to delete the kept files from the server..."
+   )
+MSG_HASH(
+   MSG_PRESS_AGAIN_TO_USE_SAVE,
+   "Press again to use this save..."
    )
 MSG_HASH(
    MSG_FIRST_RUN_DOWNLOAD_PROMPT,

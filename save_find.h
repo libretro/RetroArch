@@ -62,6 +62,7 @@ struct save_found
    int64_t mtime;   /* what declined stores */
    unsigned row;    /* 1-9, above */
    unsigned flags;  /* enum save_found_flags */
+   char time[20];   /* its mtime, "YYYY-MM-DD HH:MM:SS" local */
 };
 
 /* What discovery found for a content load. Main thread only; valid
@@ -75,8 +76,88 @@ struct save_found_list
 
 /* NULL when nothing was found */
 const struct save_found_list *save_find_found(void);
-/* Drops the list and cancels a discovery under way */
+/* Drops the lists and cancels a discovery or listing under way */
 void save_find_clear(void);
+
+enum save_listed_kind
+{
+   SAVE_LISTED_BACKUP = 0, /* a copy */
+   SAVE_LISTED_UNSAVED     /* a recovery file */
+};
+
+struct save_listed
+{
+   char *path;      /* absolute */
+   char *expected;  /* the session file it is a copy of */
+   char *core;      /* from its name; may be NULL */
+   int64_t size;
+   int64_t mtime;
+   char time[20];   /* its name's, "YYYY-MM-DD HH:MM:SS" */
+   int reason;      /* enum save_backup_reason */
+   unsigned kind;   /* enum save_listed_kind */
+};
+
+/* This content's copies and recovery files: written by the listing
+ * task on its own heap, moved here by its callback. Main thread only;
+ * valid until the next listing's callback or save_find_clear(). */
+struct save_listed_list
+{
+   struct save_listed *rows; /* backups newest first, then unsaved newest first */
+   size_t num;
+   size_t num_backups;
+   unsigned gen;    /* the content load it belongs to */
+};
+
+/* Built on the main thread; every string owned by the input */
+struct save_list_input
+{
+   unsigned gen;
+   int changes;     /* save_backups_changes() read before the push */
+   char **files;    /* the session's save files, absolute */
+   size_t num_files;
+};
+
+/* NULL when nothing is listed */
+const struct save_listed_list *save_find_listed(void);
+/* Rows Save Backups shows: discovery's offered rows (not SAVE_FOUND_COPIED)
+ * plus the listing's. Main thread; no I/O. */
+size_t save_find_count(void);
+/* Takes @in, also when it fails */
+bool task_push_save_list(struct save_list_input *in);
+/* Main thread: a listing was pushed for this load, none is in flight,
+ * and save_backups_changes() moved since the last push. True once a
+ * move. */
+bool save_find_listing_stale(void);
+
+/* Use This Save (main thread). The row of @path: its expected file
+ * into @expected and its save_found flags (0 for a listed row) into
+ * *@flags; false when no current row has that path */
+bool save_find_row_of(const char *path, char *expected, size_t len,
+      unsigned *flags);
+/* The file a Use This Save takes: the row's first OK */
+void save_find_use_select(const char *path);
+/* CMD_EVENT_SAVE_USE. False, with one notice, when refused */
+bool save_find_use(void);
+/* Use This Save could relaunch the content: there is some, and it is
+ * no subsystem's and no session's, which a relaunch does not start */
+bool save_find_use_relaunches(void);
+/* Once a frame: the job, once the flush before it is written; refused
+ * when that did not land */
+void save_find_use_check(void);
+/* The close, before its saves: a Use This Save whose job is not pushed
+ * is dropped, and the close saves what the game holds */
+void save_find_use_close(void);
+/* A Use This Save job is pushed and its callback has not run */
+bool save_find_use_running(void);
+/* The content load being started is the relaunch a Use This Save pushed */
+bool save_find_use_relaunching(void);
+/* Each content load's (event_init_content()): it is that relaunch;
+ * once, whatever it returns */
+bool save_find_use_reload(void);
+/* Start Fresh (main thread): the found rows offered (not
+ * SAVE_FOUND_COPIED) declined in their expected files' records and
+ * dropped; false when none was stored */
+bool save_find_start_fresh(void);
 
 struct save_find_file
 {
@@ -149,6 +230,8 @@ struct save_find_input
    uint32_t got_crc;    /* the task's CRC of lend, when hashed */
    bool has_crc;
    bool hashed;
+   /* event_save_find_files(): the paths alone, no image read */
+   bool paths_only;
    bool offer_only;     /* the session does not write SRAM */
    /* The folders that stood in for the configured save folder, as
     * save_backups_fallback_notes() lists them; each one's row 9 dir has

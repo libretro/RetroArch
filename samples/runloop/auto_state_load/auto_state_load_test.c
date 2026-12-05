@@ -369,15 +369,7 @@ void content_sweep_state_temps(const char *state_path, int64_t before)
 }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 uint8_t content_get_flags(void) { return 0; }
-/* A content load held as the startup sync holds it (load_held()) */
-#define HOLD_STAND_IN (1 << 6)
-static bool hold_load;
-bool content_init(void)
-{
-   if (hold_load)
-      runloop_save_load_hold(HOLD_STAND_IN);
-   return true;
-}
+bool content_init(void) { return true; }
 void content_set_subsystem_info(void) {}
 /* The folders a lane sets; "" for none */
 static char test_dir_savefile[64];
@@ -487,7 +479,23 @@ void save_find_input_free(struct save_find_input *in)
 }
 bool task_push_save_find(struct save_find_input *in)
 { save_find_input_free(in); return false; }
+bool task_push_save_list(struct save_list_input *in)
+{
+   size_t i;
+   if (!in)
+      return false;
+   for (i = 0; i < in->num_files; i++)
+      free(in->files[i]);
+   free(in->files);
+   free(in);
+   return false;
+}
+int save_backups_changes(void) { return 0; }
 void save_find_clear(void) { }
+bool save_find_use_reload(void) { return false; }
+/* A content load held as the startup sync holds it (load_held()) */
+static bool use_job_running;
+bool save_find_use_running(void) { return use_job_running; }
 unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
 { strlcpy(rest, stem, len); return 0; }
 bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
@@ -1602,17 +1610,17 @@ static void test_suspend_slot(void)
    runtime_open_fail = false;
 }
 
-/* Loaded with its saves held by @hold: the test's own hold stands in at
- * event_init_content(), as no sync is built here, and gives way to
- * @hold */
+/* Loaded with its saves held by @hold: the use job's hold stands in at
+ * event_init_content(), as no sync or discovery is built here, and
+ * gives way to @hold */
 static void load_held_by(uint8_t hold)
 {
    test_settings.bools.savestate_auto_load = false;
-   hold_load = true;
+   use_job_running = true;
    CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
-   hold_load = false;
+   use_job_running = false;
    runloop_save_load_hold(hold);
-   runloop_save_load_release(HOLD_STAND_IN);
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
    /* Discovery starts with the load, not after the hold */
    if (hold == SAVE_LOAD_HOLD_DISCOVERY)
       runloop_state.save_find_due = false;
@@ -1865,6 +1873,25 @@ static void test_slots_after_hold(void)
    runloop_state.core_runtime_usec = 1000000;
    runloop_runtime_log_deinit(&runloop_state, true, false, "", "");
    CHECK_ROLLING(runtime_slot == 3);
+   runloop_state.save_load_hold = 0;
+
+   /* Use This Save mid-session holds the saves again: the session's
+    * slot is still remembered */
+   rolling_reset();
+   test_settings.bools.savestate_auto_load = false;
+   runtime_slot = 1;
+   add_slot(0);
+   add_slot(1);
+   CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
+   runloop_runtime_log_init(&runloop_state);
+   test_settings.ints.state_slot = 5;
+   runloop_state.save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+   runloop_runtime_log_save_state_slot(&runloop_state, &test_settings);
+   CHECK_ROLLING(runtime_slot == 5);
+   runtime_slot = 1;
+   runloop_state.core_runtime_usec = 1000000;
+   runloop_runtime_log_deinit(&runloop_state, true, false, "", "");
+   CHECK_ROLLING(runtime_slot == 5);
    runloop_state.save_load_hold = 0;
 
    /* Nothing held: set by the content load, as without a sync */

@@ -45,7 +45,7 @@ static uint32_t frame[16 * 16];
 /* quad: retro_run() sends four channels through it. */
 static retro_audio_sample_batch_multi_int16_t multi_cb;
 static int16_t quad[16 * 4];
-static char log_buf[32768];
+static char log_buf[65536];
 static char card_path[512];
 /* initname: the file retro_init() names, from SAVE_CORE_INIT_ITEM. */
 static char init_path[512];
