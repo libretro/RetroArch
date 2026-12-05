@@ -44,7 +44,7 @@ jobs:
     # need 24.04's gcc-mipsel-linux-gnu.
     runs-on: ubuntu-24.04
     env:
-      APT_PKGS: build-essential check pkg-config zlib1g-dev gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 wine wine64 ffmpeg gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf gcc-mipsel-linux-gnu qemu-user ccache
+      APT_PKGS: build-essential check pkg-config zlib1g-dev clang libclang-rt-18-dev gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 wine wine64 ffmpeg gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf gcc-mipsel-linux-gnu qemu-user ccache
     # The suites and the stack check have grown with the tree; the
     # companion harnesses are a job of their own, run beside this one.
     timeout-minutes: 30
@@ -116,7 +116,7 @@ jobs:
           # runtime depends on how many processors the runner has.
           # COVERAGE=0: nothing here reads the coverage, and collecting
           # it instruments every compile and runs lcov once a suite
-          make -f Makefile.test unit-tests COVERAGE=0 \
+          make -f Makefile.test unit-tests COVERAGE=0 REQUIRE_CLANG_UBSAN=1 \
              LIBCHECK_CFLAGS="$(pkg-config --cflags check)" \
              CFLAGS="$(pkg-config --cflags check)"
           echo "[pass] libretro-common unit test suites"
