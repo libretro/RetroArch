@@ -706,6 +706,21 @@ static void test_video_hover(void)
    CHECK(ngot >= 1 && gots[0].tag == 3 && gots[0].centre == ref[0],
          "cached still: animation starts at frame 0: 0x%08x vs 0x%08x",
          gots[0].centre, ref[0]);
+   companion_thumbs_animate_stop(t);
+
+   /* A wide cell: the square clip, made from its planes (it is larger
+    * than the cell), stands in the middle with the background either
+    * side, its colours those of the whole-frame scale */
+   ngot = 0;
+   companion_thumbs_animate(t, mp4, VIDEO_SCALE_PACK(32, 16), 4,
+         0xff102030u);
+   CHECK(drain(t, 1, 4000) >= 1, "wide cell: animation plays (got %u)",
+         (unsigned)ngot);
+   CHECK(ngot >= 1 && gots[0].tag == 4 && gots[0].edge == 32
+         && gots[0].corner == 0xff102030u && gots[0].centre == ref[0],
+         "wide cell: background beside, frame 0 in the middle: corner "
+         "0x%08x centre 0x%08x vs 0x%08x", gots[0].corner, gots[0].centre,
+         ref[0]);
    companion_thumbs_free(t);
 }
 

@@ -35,6 +35,7 @@ SRCS="ui/companion/companion_thumbs.c \
       $LC/formats/h265/rh265.c \
       $LC/formats/vp8/rvp8.c \
       $LC/formats/image/image_hdr_blit.c \
+      $LC/formats/image/image_yuv_blit.c \
       $LC/formats/image/image_blit_bands.c \
       $LC/memory/mem_stats.c \
       ui/companion/test/companion_thumbs_test.c \
