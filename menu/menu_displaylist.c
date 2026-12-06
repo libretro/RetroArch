@@ -6646,6 +6646,18 @@ static bool menu_displaylist_parse_playlist_manager_settings(
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,
             MENU_SETTING_PLAYLIST_MANAGER_SORT_MODE, 0, 0, NULL);
 
+#ifdef HAVE_OZONE
+   if (   !is_content_history
+       && !string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES)
+       && !strcmp(menu_driver, "ozone")
+       && !playlist_get_config(playlist)->old_format)
+      menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_USE_DATABASE_ICONS),
+            MENU_ENUM_LABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS_STR,
+            MENU_ENUM_LABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS,
+            MENU_SETTING_PLAYLIST_MANAGER_USE_DATABASE_ICONS, 0, 0, NULL);
+#endif
+
    /* Default core association
     * > This is only shown for collection playlists
     *   (i.e. it is not relevant for history/favourites) */

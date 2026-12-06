@@ -112,6 +112,7 @@ struct content_playlist
     * the cache explicitly. */
    int64_t file_size;
 
+   bool use_database_icons;
    uint8_t flags;
 };
 
@@ -2498,6 +2499,13 @@ void playlist_write_file(playlist_t *playlist)
       rjsonwriter_rawf(writer, "%d", (int)playlist->sort_mode);
       rjsonwriter_raw(writer, ",\n", 2);
 
+      if (playlist->use_database_icons)
+      {
+         rjsonwriter_add_spaces(writer, 2);
+         rjsonwriter_add_string(writer, "use_database_icons");
+         rjsonwriter_raw(writer, ": true,\n", 8);
+      }
+
       if (playlist->scan_record.content_dir && *playlist->scan_record.content_dir)
       {
          rjsonwriter_add_spaces(writer, 2);
@@ -3277,6 +3285,10 @@ static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t le
             if (!strcmp(pValue, "thumbnail_match_mode"))
                pCtx->current_meta_thumbnail_match_mode_val     = &pCtx->playlist->thumbnail_match_mode;
             break;
+         case 'u':
+            if (!strcmp(pValue, "use_database_icons"))
+               pCtx->current_meta_bool_val = &pCtx->playlist->use_database_icons;
+            break;
       }
    }
 
@@ -3901,6 +3913,7 @@ static playlist_parse_t *playlist_parse_begin_ex(
    playlist->right_thumbnail_mode           = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    playlist->left_thumbnail_mode            = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    playlist->thumbnail_match_mode           = PLAYLIST_THUMBNAIL_MATCH_MODE_DEFAULT;
+   playlist->use_database_icons             = false;
    playlist->sort_mode                      = PLAYLIST_SORT_MODE_DEFAULT;
 
    playlist->scan_record.search_recursively = false;
@@ -4781,6 +4794,20 @@ void playlist_set_thumbnail_mode(
          /* should never be reached.  Do Nothing */
          break;
 
+   }
+}
+
+bool playlist_get_use_database_icons(const playlist_t *playlist)
+{
+   return playlist && playlist->use_database_icons;
+}
+
+void playlist_set_use_database_icons(playlist_t *playlist, bool enabled)
+{
+   if (playlist && playlist->use_database_icons != enabled)
+   {
+      playlist->use_database_icons = enabled;
+      playlist->flags |= CNT_PLAYLIST_FLG_MOD;
    }
 }
 
