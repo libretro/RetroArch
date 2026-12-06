@@ -4935,8 +4935,18 @@ static void slang_pass_build_commands(struct slang_pass *pass,
 
    /* Drawn again this frame, the pass keeps its first draw's set and
     * uniforms: updating a set the command buffer has bound invalidates
-    * the command buffer. */
-   if (!again)
+    * the command buffer. Push constants are recorded with the draw, so
+    * the sizes there take this target's. */
+   if (again)
+   {
+      slang_pass_build_semantic_vec4(pass, NULL, SLANG_SEMANTIC_OUTPUT,
+            VIDEO_SCALE_W(size_dims), VIDEO_SCALE_H(size_dims));
+      slang_pass_build_semantic_vec4(pass, NULL,
+            SLANG_SEMANTIC_FINAL_VIEWPORT,
+            (unsigned)(pass->curr_vp.width),
+            (unsigned)(pass->curr_vp.height));
+   }
+   else
    {
       if (pass->reflection.ubo_stage_mask && pass->common->ubo_mapped)
          u = pass->common->ubo_mapped + pass->ubo_offset +
