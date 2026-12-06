@@ -2390,6 +2390,8 @@ static const char *command_rewind_refusal(void)
       return "a replay is open, which a rewind would break";
    if (core_session_linked())
       return msg_hash_to_str(MSG_SESSION_LINKED);
+   if (event_save_items_fill_pending())
+      return "the game's saves are being loaded";
    if (!runloop_state_get_ptr()->rewind_st.state)
       return "rewind is off: OPTION set rewind on turns it on, and the "
              "buffer fills as the content runs";

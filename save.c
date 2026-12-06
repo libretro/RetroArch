@@ -659,6 +659,8 @@ static struct save_item_files
    bool loading;                /* inside content_load_items() */
    /* An item to fill or grow at the next frame start */
    bool fill_pending;
+   /* A save filled a grow since the last frame start */
+   bool grow_filled;
    /* Saves off: the first frame's seed ran */
    bool rec_seeded;
 } save_item_files;
@@ -5664,16 +5666,21 @@ static size_t save_file_take_given_up(struct save_file *f,
 }
 
 /* Fills the bytes a re-registration added to item @i from its tail's
- * front. Between core calls. */
-static void save_item_fill_grow(unsigned i)
+ * front: true when it wrote any. Between core calls. */
+static bool save_item_fill_grow(unsigned i)
 {
+   bool wrote               = false;
    struct save_item_file *r = &save_item_files.files[i];
    /* Another type's bytes: in the copy owed, never in this memory */
    if (r->file && r->file->type_owed)
       save_items_drop_tail(i);
    else if (save_items_grow_from_tail(i, r->grow_from))
+   {
       r->tell = true;
+      wrote   = true;
+   }
    r->grow_from = 0;
+   return wrote;
 }
 
 /* A buffer replacing a legacy memory keeps its bytes in that memory
@@ -5780,7 +5787,8 @@ static bool content_fill_items(bool is_sram_load_disabled)
       bool appends;
       if (r->grow_from)
       {
-         save_item_fill_grow(i);
+         if (save_item_fill_grow(i))
+            ret = true;
          continue;
       }
       if (r->taken_up || !save_items_frontend_owned(it))
@@ -5878,21 +5886,28 @@ static bool content_load_items(bool is_sram_load_disabled)
    return ret;
 }
 
-void event_save_items_fill(bool is_sram_load_disabled)
+bool event_save_items_fill(bool is_sram_load_disabled)
 {
+   bool ret = false;
 #ifdef HAVE_THREADS
    /* With autosave off, no check frees the copy jobs. */
    if (!autosave_state.interval)
       autosave_retired_reap(false);
 #endif
    if (runloop_state_get_ptr()->save_load_hold)
-      return;
+      return false;
    if (save_item_files.fill_pending)
-      content_fill_items_all(is_sram_load_disabled);
+      ret = content_fill_items_all(is_sram_load_disabled);
+   if (save_item_files.grow_filled)
+   {
+      save_item_files.grow_filled = false;
+      ret                         = true;
+   }
 #ifdef HAVE_THREADS
    /* Also an item empty when filled, or changed since its start failed */
    autosave_items_start(false);
 #endif
+   return ret;
 }
 
 bool event_save_items_fill_pending(void)
@@ -6042,8 +6057,8 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
    bool blob                =
       it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB;
 
-   if (r->grow_from)
-      save_item_fill_grow(i);
+   if (r->grow_from && save_item_fill_grow(i))
+      save_item_files.grow_filled = true;
    if (!r->file)
       r->file = save_file_at(it->path);
    *len  = blob ? save_items_blob_size(set, i) : save_items_size(set, i);

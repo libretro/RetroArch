@@ -142,6 +142,22 @@ void serialization_clear_history(void)
    preempt->replay_ptr = 0;
 }
 
+/* serialization_clear_history() keeps a core's own states as they are
+ * when it has registered no lifetime */
+void runahead_drop_history(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   preempt_t *preempt          = runloop_st->preempt_data;
+   serialization_clear_history();
+   /* A second instance takes the state again at its next frame */
+   runloop_st->flags          |= RUNLOOP_FLAG_RUNAHEAD_FORCE_INPUT_DIRTY;
+   if (!preempt)
+      return;
+   preempt->frame_count        = 0;
+   preempt->start_ptr          = 0;
+   preempt->replay_ptr         = 0;
+}
+
 void serialization_close(void)
 {
    serialization_clear_history();

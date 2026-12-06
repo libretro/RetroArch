@@ -180,6 +180,11 @@ static int wants_legacy(void)
       || !strcmp(mode, "fork");
 }
 
+static int cardswap(void)
+{
+   return !strcmp(mode, "cardswap");
+}
+
 static int net_mode(void)
 {
    return !strncmp(mode, "net", 3);
@@ -383,6 +388,8 @@ static void register_items(unsigned n)
    items[2].path          = card_path;
    items[2].root          = RETRO_SAVE_ROOT_ABSOLUTE;
    items[2].segments      = &card_seg;
+   if (cardswap())
+      items[2].state_relation = RETRO_SAVE_STATE_LOAD_OVERWRITES;
    memset(&iface, 0, sizeof(iface));
    if (net_mode())
    {
@@ -563,6 +570,9 @@ void retro_run(void)
       late_run    = 1;
       log_line("register card");
       register_items(3);
+      /* The new card's memory starts blank */
+      if (cardswap())
+         memset(card, 0, sizeof(card));
    }
    else if (late_run && (!late_after_rollback || late_rolled))
    {
@@ -577,10 +587,12 @@ static int steep(void) { return !strncmp(mode, "steep", 5); }
 
 uint8_t *save_core_eep(void) { return eep; }
 
-/* A state without the save items, for run-ahead; steep keeps eep. */
+/* A state without the save items, for run-ahead; steep keeps eep, and
+ * cardswap the card. */
 size_t retro_serialize_size(void)
 {
-   return state_pad ? STATE_PAD : sizeof(state) + (steep() ? EEP_SIZE : 0);
+   return state_pad ? STATE_PAD : sizeof(state) + (steep() ? EEP_SIZE : 0)
+      + (cardswap() ? CARD_SIZE : 0);
 }
 
 bool retro_serialize(void *data, size_t size)
@@ -591,6 +603,8 @@ bool retro_serialize(void *data, size_t size)
    memcpy(data, state, sizeof(state));
    if (steep() && size >= sizeof(state) + EEP_SIZE)
       memcpy((uint8_t*)data + sizeof(state), eep, EEP_SIZE);
+   if (cardswap() && size >= sizeof(state) + CARD_SIZE)
+      memcpy((uint8_t*)data + sizeof(state), card, CARD_SIZE);
    return true;
 }
 
@@ -602,6 +616,8 @@ bool retro_unserialize(const void *data, size_t size)
    memcpy(state, data, sizeof(state));
    if (steep() && size >= sizeof(state) + EEP_SIZE)
       memcpy(eep, (const uint8_t*)data + sizeof(state), EEP_SIZE);
+   if (cardswap() && size >= sizeof(state) + CARD_SIZE)
+      memcpy(card, (const uint8_t*)data + sizeof(state), CARD_SIZE);
    if (!strcmp(mode, "steepsr"))
       register_items(2);
    if (late_run)
