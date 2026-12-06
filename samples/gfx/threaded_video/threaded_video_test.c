@@ -9816,10 +9816,10 @@ static uint8_t *frame_mem_lane_read(unsigned *dims)
 /* Lane: a paused redraw is drawn from the texture that holds it        */
 /*   Without the wrapper, each paused pass hands the driver the cached  */
 /*   frame again, out of the core's own buffer. The texture the frame   */
-/*   went to still holds it: Vulkan, glcore and D3D11 draw redraws from */
+/*   went to still holds it: Vulkan, glcore and D3D draw redraws from   */
 /*   there, no copy, no upload, and they look as the frame did while    */
-/*   it ran. The other textures hold earlier frames, so drawn from the  */
-/*   wrong one they would not.                                          */
+/*   it ran. Vulkan's and glcore's other textures hold earlier frames,  */
+/*   so drawn from the wrong one they would not.                        */
 /* ------------------------------------------------------------------ */
 
 static void lane_paused_kept_frame(void)
@@ -16352,7 +16352,8 @@ int main(int argc, char *argv[])
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "glcore")
-            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")))
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d11")
+            || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")))
       lane_paused_kept_frame();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")

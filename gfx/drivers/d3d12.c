@@ -1148,6 +1148,17 @@ typedef struct
     * thread read this. */
    unsigned            hdr_mode_latched;
 #endif
+   /* The software frame filter.history[0] holds: a redraw of it is
+    * drawn from there, not uploaded again. Without the threaded
+    * wrapper only, whose buffers a frame the driver never drew can
+    * refill. src NULL for none. */
+   struct
+   {
+      const void  *src;
+      unsigned     pitch;
+      unsigned     dims;
+      DXGI_FORMAT  format;
+   } upload;
 } d3d12_video_t;
 
 /* Every present of the swapchain, with Driver Pacing's markers
@@ -5484,6 +5495,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       d3d12_queue_drain(d3d12);
    }
    d3d12_free_shader_preset(d3d12);
+   d3d12->upload.src = NULL;
 
    if (!path || !*path)
    {
@@ -11555,6 +11567,7 @@ static bool d3d12_gfx_frame_body(
    /* A software frame put off until the views are known */
    struct d3d12_sw_src sw_src;
    bool sw_pending                = false;
+   bool sw_kept                   = false;
    bool views_per_eye             = false;
 #ifdef HAVE_OVERLAY
    /* Across a screen's own window (VIDEO_WINDOW_UI_OVERLAY), not here */
@@ -11974,6 +11987,7 @@ recording_resize_deferred:;
                      frame != RETRO_HW_FRAME_BUFFER_VALID);
                d3d12_chain_init_history(d3d12, &d3d12->filter, width, height);
                d3d12->flags &= ~D3D12_ST_FLAG_INIT_HISTORY;
+               d3d12->upload.src = NULL;
             }
             else
             {
@@ -11985,6 +11999,7 @@ recording_resize_deferred:;
                for (k = d3d12->filter.shader_preset->history_size; k > 0; k--)
                   d3d12->filter.history[k] = d3d12->filter.history[k - 1];
                d3d12->filter.history[0] = tmp;
+               d3d12->upload.src        = NULL;
             }
 
             /* History rotation moves texture[0] to a history slot,
@@ -12003,6 +12018,7 @@ recording_resize_deferred:;
          d3d12->filter.history[0].desc.Width  = width;
          d3d12->filter.history[0].desc.Height = height;
          d3d12->filter.history[0].srv_heap    = &d3d12->desc.srv_heap;
+         d3d12->upload.src                    = NULL;
          GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
          d3d12_release_texture(d3d12, &d3d12->filter.history[0]);
          d3d12_init_texture(d3d12->device, &d3d12->filter.history[0]);
@@ -12129,7 +12145,19 @@ recording_resize_deferred:;
          sw_src.buffer = NULL;
          sw_src.frame  = frame;
          sw_src.pitch  = pitch;
-         if (d3d12_frame_mem_window(d3d12, frame, width, height, pitch,
+         /* The cached frame redrawn: already in history[0], drawn from
+          * there again. Not while views take the frame. */
+         if (     video_info->frame_repeat
+               && !video_info->views.num_views
+               && frame  == d3d12->upload.src
+               && pitch  == d3d12->upload.pitch
+               && VIDEO_SCALE_PACK(width, height) == d3d12->upload.dims
+               && d3d12->format == d3d12->upload.format)
+         {
+            GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+            sw_kept = true;
+         }
+         else if (d3d12_frame_mem_window(d3d12, frame, width, height, pitch,
                   &slot, &layout, &window))
          {
             /* In one of the threaded wrapper's frame buffers: copied
@@ -12156,7 +12184,9 @@ recording_resize_deferred:;
             GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
          /* Copied into history[0] once the views are known: through a
           * preset they may have each view written straight in */
-         sw_pending = true;
+         sw_pending = !sw_kept;
+         if (!sw_kept)
+            d3d12->upload.src = NULL;
       }
    }
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
@@ -12177,6 +12207,15 @@ recording_resize_deferred:;
       sw_pending = false;
       d3d12_sw_upload(d3d12, &d3d12->filter.history[0], &sw_src, 0, 0,
             width, height);
+      if (     !video_driver_thread_wrapper_active()
+            && !(  d3d12->filter.shader_preset
+                && d3d12->filter.shader_preset->history_size))
+      {
+         d3d12->upload.src    = frame;
+         d3d12->upload.pitch  = pitch;
+         d3d12->upload.dims   = VIDEO_SCALE_PACK(width, height);
+         d3d12->upload.format = d3d12->format;
+      }
    }
    /* d3d12->vp is the whole window while views draw. */
    if (views != d3d12->views.active)
