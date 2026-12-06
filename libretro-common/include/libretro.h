@@ -4225,6 +4225,26 @@ struct retro_memory_status
 #define RETRO_LINK_SAVE_IN_ADVANCE (1u << 0)
 
 /**
+ * The protocol ids in use, named as \c retro_link_attach_t says. The first
+ * core to ship an id defines its payloads, and every later core matches them.
+ */
+#define RETRO_LINK_PROTOCOL_ETHERNET       "ethernet"
+#define RETRO_LINK_PROTOCOL_GB_SIO         "gb-sio"
+#define RETRO_LINK_PROTOCOL_GBA_JOY        "gba-joy"
+#define RETRO_LINK_PROTOCOL_GBA_SIO        "gba-sio"
+#define RETRO_LINK_PROTOCOL_GBC_IR         "gbc-ir"
+#define RETRO_LINK_PROTOCOL_GG_EXT         "gg-ext"
+#define RETRO_LINK_PROTOCOL_JAG_UART       "jag-uart"
+#define RETRO_LINK_PROTOCOL_LYNX_COMLYNX   "lynx-comlynx"
+#define RETRO_LINK_PROTOCOL_NGP_SIO        "ngp-sio"
+#define RETRO_LINK_PROTOCOL_PS2_ILINK_1394 "ps2-ilink-1394"
+#define RETRO_LINK_PROTOCOL_PSX_SIO        "psx-sio"
+#define RETRO_LINK_PROTOCOL_SATURN_SCI     "saturn-sci"
+#define RETRO_LINK_PROTOCOL_VB_COMM        "vb-comm"
+#define RETRO_LINK_PROTOCOL_VMU_SIO        "vmu-sio"
+#define RETRO_LINK_PROTOCOL_WS_SIO         "ws-sio"
+
+/**
  * An attached port. Returned by \c retro_link_attach_t and passed to every
  * other call. Opaque to the core. There is one handle for each port number of a
  * core instance, from the port's first attach until \c retro_deinit returns, so
@@ -4249,8 +4269,15 @@ typedef struct retro_link_port retro_link_port_t;
  *
  * @param port The core's port number. A console with more than one socket
  * distinguishes them here.
- * @param protocol_id Names the emulated wire protocol, e.g. "gba-sio-1". Ports
- * whose ids differ are never joined to each other.
+ * @param protocol_id Names the emulated wire protocol. Ports whose ids differ
+ * are never joined to each other. An id is lowercase, the system, a hyphen and
+ * the port, such as "gb-sio", "gbc-ir" or "gba-sio" (see the
+ * \c RETRO_LINK_PROTOCOL_* macros). A cable is named after the system whose
+ * port defines it. A standard medium that several systems share is named
+ * after the standard alone, such as "ethernet", and its ports set
+ * #RETRO_LINK_PORT_SHARED_MEDIUM where they share one hub. A change to a
+ * payload format takes a new id, so builds that disagree on the format never
+ * join. RetroArch's libretro-common/link/PROTOCOLS.md gives the payloads.
  * @param clock_rate Ticks of this port's clock per second of emulated time,
  * e.g. 16777216 for a Game Boy Advance. Must not be zero.
  * @return A handle for every other call on this port, or \c NULL if the port
@@ -4522,8 +4549,8 @@ struct retro_link_port_info
    /** The core's port number, as passed to \c retro_link_attach_t. */
    unsigned    port;
    /**
-    * Names the emulated wire protocol, as passed to \c retro_link_attach_t.
-    * Must not be \c NULL.
+    * Names the emulated wire protocol, as passed to \c retro_link_attach_t,
+    * which says how ids are named. Must not be \c NULL.
     */
    const char *protocol_id;
    /** A name for the port, for the frontend's menus. */
