@@ -15,7 +15,24 @@
 #include <boolean.h>
 #include "../../../gfx/common/hdr_viewer_colour.h"
 
+#ifndef _WIN32
+/* Each name looked up in a program, counted */
+#include <glsym/glsym.h>
+GLint test_get_uniform_location(GLuint prog, const GLchar *name);
+#define glGetUniformLocation test_get_uniform_location
+#endif
 #include "../../../gfx/drivers_shader/shader_glsl.c"
+#ifndef _WIN32
+#undef glGetUniformLocation
+static unsigned uniform_lookups;
+GLint test_get_uniform_location(GLuint prog, const GLchar *name)
+{
+   uniform_lookups++;
+   return glGetUniformLocation(prog, name);
+}
+#else
+static unsigned uniform_lookups;
+#endif
 #ifndef GL_RGBA32F
 #define GL_RGBA32F 0x8814
 #endif
@@ -178,6 +195,10 @@ static uint8_t frame_px[TEX_H][TEX_W][4];
 
 /* A preset of @passes passes from @src, each compiled as the backend
  * does */
+/* The #pragma parameters the next preset made has */
+static const struct video_shader_parameter *make_params;
+static unsigned make_num_params;
+
 static glsl_shader_data_t *make_glsl(const char *const *src, unsigned passes)
 {
    unsigned p;
@@ -185,6 +206,9 @@ static glsl_shader_data_t *make_glsl(const char *const *src, unsigned passes)
    glsl->shader             = (struct video_shader*)
       calloc(1, sizeof(*glsl->shader));
    glsl->shader->passes     = passes;
+   for (p = 0; p < make_num_params; p++)
+      glsl->shader->parameters[p] = make_params[p];
+   glsl->shader->num_parameters = make_num_params;
    for (p = 1; p <= passes; p++)
    {
       struct shader_program_info info;
@@ -212,6 +236,7 @@ static void free_glsl(glsl_shader_data_t *glsl)
    }
    gl_glsl_in_place_free(glsl);
    gl_glsl_viewer_free(glsl);
+   gl_glsl_uniforms_free(glsl);
 #ifdef HAVE_GL_PLANAR
    gl_glsl_planar_free(glsl);
 #endif
@@ -600,6 +625,81 @@ static rglgen_func_t resolve_gl(const char *name)
    memcpy(&result,&proc,sizeof(result));return result;
 }
 #endif
+static const char *shader_params =
+   SHADER_HEAD
+   "uniform float Strength;\n"
+   "uniform float Bias;\n"
+   "void main()\n"
+   "{\n"
+   "   FragColor = COMPAT_TEXTURE(Texture, vTex) * Strength + Bias;\n"
+   "}\n"
+   "#endif\n";
+
+static bool param_is(GLuint prog, const char *name, float want)
+{
+   GLfloat v = -1.0f;
+   GLint loc = glGetUniformLocation(prog, name);
+   if (loc < 0)
+      return false;
+   glGetUniformfv(prog, loc, &v);
+   return v == want;
+}
+
+/* A pass's #pragma parameters are looked up once, those it does not
+ * read left out, and set each frame by location alone, to the value
+ * they hold then; a rewritten pass swapped in gets them too */
+static void test_parameters(void)
+{
+   static struct video_shader_parameter params[3];
+   const struct shader_uniforms *uni;
+   glsl_shader_data_t *glsl;
+   GLuint prog;
+
+   printf("[glsl_in_place] parameters set by their kept locations\n");
+   memset(params, 0, sizeof(params));
+   strlcpy(params[0].id, "Unused",   sizeof(params[0].id));
+   strlcpy(params[1].id, "Strength", sizeof(params[1].id));
+   strlcpy(params[2].id, "Bias",     sizeof(params[2].id));
+   video_shader_param_set(&params[0], 9.0f);
+   video_shader_param_set(&params[1], 0.5f);
+   video_shader_param_set(&params[2], 0.25f);
+   make_params     = params;
+   make_num_params = 3;
+   glsl            = make_glsl(&shader_params, 1);
+   make_params     = NULL;
+   make_num_params = 0;
+
+   uni = &glsl->uniforms[1];
+   CHECK(uni->params && uni->num_params == 2
+         && uni->params[0].idx == 1 && uni->params[1].idx == 2,
+         "the two parameters the pass reads are kept, the other not");
+
+   prog            = glsl->prg[1].id;
+   uniform_lookups = 0;
+   glUseProgram(prog);
+   gl_glsl_set_parameters(glsl, prog, gl_glsl_uniforms(glsl, 1));
+   video_shader_param_set(&glsl->shader->parameters[1], 0.75f);
+   gl_glsl_set_parameters(glsl, prog, gl_glsl_uniforms(glsl, 1));
+   CHECK(!uniform_lookups, "no name is looked up setting parameters");
+   CHECK(param_is(prog, "Strength", 0.75f) && param_is(prog, "Bias", 0.25f),
+         "the parameters hold their values");
+
+   CHECK(gl_glsl_in_place(glsl, GL_LINEAR, GL_CLAMP_TO_EDGE)
+         && glsl->in_place.count == 1, "the pass is rewritten");
+   begin(glsl);
+   prog = gl_glsl_program(glsl, 1)->id;
+   CHECK(prog != glsl->in_place.pass[0].prg.id, "the rewrite is swapped in");
+   uniform_lookups = 0;
+   glUseProgram(prog);
+   gl_glsl_set_parameters(glsl, prog, gl_glsl_uniforms(glsl, 1));
+   CHECK(!uniform_lookups && param_is(prog, "Strength", 0.75f)
+         && param_is(prog, "Bias", 0.25f),
+         "the rewritten pass is set by its own locations");
+   gl_glsl_in_place_end(glsl);
+   glUseProgram(0);
+   free_glsl(glsl);
+}
+
 int main(int argc,char **argv)
 {
    bool planar_only=argc==2 && !strcmp(argv[1],"--planar-only");
@@ -674,6 +774,7 @@ int main(int argc,char **argv)
    test_blur();
    test_orig();
    test_unbound();
+   test_parameters();
    test_kept(shader_prev, "a preset reading earlier frames keeps its copy");
    test_kept(shader_fetch, "one fetching the frame's texels keeps its copy");
    }

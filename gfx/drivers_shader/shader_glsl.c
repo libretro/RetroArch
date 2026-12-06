@@ -92,6 +92,13 @@ struct shader_uniforms_frame
    int tex_coord;
 };
 
+/* A #pragma parameter a program reads */
+struct glsl_param_loc
+{
+   GLint loc;
+   unsigned idx;
+};
+
 struct shader_uniforms
 {
 #if defined(VITA)
@@ -130,6 +137,11 @@ struct shader_uniforms
    struct shader_uniforms_frame feedback;
    struct shader_uniforms_frame pass[GFX_MAX_SHADERS];
    struct shader_uniforms_frame prev[PREV_TEXTURES];
+
+   /* The parameters this program reads, looked up once; NULL with a
+    * count when they could not be kept and are looked up each frame */
+   struct glsl_param_loc *params;
+   unsigned num_params;
 };
 
 static const char *glsl_prefixes[] = {
@@ -879,6 +891,66 @@ static void gl_glsl_find_uniforms_frame(glsl_shader_data_t *glsl,
 
 }
 
+static void gl_glsl_find_params(const glsl_shader_data_t *glsl,
+      GLuint prog, struct shader_uniforms *uni)
+{
+   unsigned i, n = 0;
+   const struct video_shader_parameter *param = glsl->shader->parameters;
+   for (i = 0; i < glsl->shader->num_parameters; i++)
+      if (glGetUniformLocation(prog, param[i].id) >= 0)
+         n++;
+   uni->params     = NULL;
+   uni->num_params = n;
+   if (!n || !(uni->params = (struct glsl_param_loc*)
+            malloc(n * sizeof(*uni->params))))
+      return;
+   for (i = 0, n = 0; i < glsl->shader->num_parameters
+         && n < uni->num_params; i++)
+   {
+      GLint loc = glGetUniformLocation(prog, param[i].id);
+      if (loc >= 0)
+      {
+         uni->params[n].loc = loc;
+         uni->params[n].idx = i;
+         n++;
+      }
+   }
+   uni->num_params = n;
+}
+
+static void gl_glsl_params_free(struct shader_uniforms *uni)
+{
+   free(uni->params);
+   uni->params     = NULL;
+   uni->num_params = 0;
+}
+
+/* Programs past the first that share its uniforms are aliases of it */
+static void gl_glsl_uniforms_free(glsl_shader_data_t *glsl)
+{
+   unsigned i;
+   for (i = 1; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
+      if (glsl->uniforms[i].params != glsl->uniforms[0].params)
+         gl_glsl_params_free(&glsl->uniforms[i]);
+   gl_glsl_params_free(&glsl->uniforms[0]);
+}
+
+/* The bound program @prog's parameters */
+static void gl_glsl_set_parameters(const glsl_shader_data_t *glsl,
+      GLuint prog, const struct shader_uniforms *uni)
+{
+   unsigned i;
+   const struct video_shader_parameter *param = glsl->shader->parameters;
+   if (uni->params)
+      for (i = 0; i < uni->num_params; i++)
+         glUniform1f(uni->params[i].loc,
+               video_shader_param_get(&param[uni->params[i].idx]));
+   else if (uni->num_params)
+      for (i = 0; i < glsl->shader->num_parameters; i++)
+         glUniform1f(glGetUniformLocation(prog, param[i].id),
+               video_shader_param_get(&param[i]));
+}
+
 static void gl_glsl_find_uniforms(glsl_shader_data_t *glsl,
       unsigned pass, GLuint prog,
       struct shader_uniforms *uni)
@@ -962,6 +1034,8 @@ static void gl_glsl_find_uniforms(glsl_shader_data_t *glsl,
       gl_glsl_find_uniforms_frame(glsl, prog, &uni->prev[i], frame_base);
    }
 
+   gl_glsl_find_params(glsl, prog, uni);
+
    glUseProgram(0);
 }
 
@@ -1026,6 +1100,7 @@ static void gl_glsl_destroy_resources(glsl_shader_data_t *glsl)
    gl_glsl_planar_free(glsl);
 #endif
 
+   gl_glsl_uniforms_free(glsl);
    memset(glsl->prg, 0, sizeof(glsl->prg));
    memset(glsl->uniforms, 0, sizeof(glsl->uniforms));
    glsl->active_idx         = 0;
@@ -1657,16 +1732,9 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
 
    glActiveTexture(GL_TEXTURE0);
 
-   /* #pragma parameters. */
-   for (i = 0; i < glsl->shader->num_parameters; i++)
-   {
-
-      int location = glGetUniformLocation(
-            gl_glsl_program(glsl, glsl->active_idx)->id,
-            glsl->shader->parameters[i].id);
-      glUniform1f(location,
-            video_shader_param_get(&glsl->shader->parameters[i]));
-   }
+   gl_glsl_set_parameters(glsl,
+         gl_glsl_program(glsl, glsl->active_idx)->id,
+         gl_glsl_uniforms(glsl, glsl->active_idx));
 
    {
       const struct shader_uniforms *uni = gl_glsl_uniforms(glsl, glsl->active_idx);
@@ -2176,8 +2244,11 @@ static void gl_glsl_in_place_free(glsl_shader_data_t *glsl)
    unsigned i;
    struct glsl_in_place *ip = &glsl->in_place;
    for (i = 0; i < ip->count; i++)
+   {
       if (ip->pass[i].prg.id)
          glDeleteProgram(ip->pass[i].prg.id);
+      gl_glsl_params_free(&ip->pass[i].uni);
+   }
    free(ip->pass);
    memset(ip, 0, sizeof(*ip));
 }
@@ -2435,8 +2506,11 @@ static void gl_glsl_viewer_free(glsl_shader_data_t *glsl)
 {
    unsigned i;
    for (i = 0; i < glsl->viewer.count; i++)
+   {
       if (glsl->viewer.pass[i].prg.id)
          glDeleteProgram(glsl->viewer.pass[i].prg.id);
+      gl_glsl_params_free(&glsl->viewer.pass[i].uni);
+   }
    free(glsl->viewer.pass);
    memset(&glsl->viewer, 0, sizeof(glsl->viewer));
    memset(glsl->viewer_pass, 0, sizeof(glsl->viewer_pass));
@@ -2556,7 +2630,10 @@ static void gl_glsl_planar_dispose(struct glsl_planar_state *state)
    if (!state) return;
    if (state->pass)
       for (i = 0; i < state->count; i++)
+      {
          if (state->pass[i].prg.id) glDeleteProgram(state->pass[i].prg.id);
+         gl_glsl_params_free(&state->pass[i].uni);
+      }
    free(state->pass); free(state->loc); free(state);
 }
 
