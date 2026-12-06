@@ -2210,18 +2210,27 @@ void command_checkpoint_clear(void)
    memset(&command_checkpoints, 0, sizeof(command_checkpoints));
 }
 
-/* A checkpoint name: a letter, then letters, digits, "_", "-" and "."
- * - nothing a slot number, a STEPS list or a "|" could be read as. */
-static bool command_checkpoint_name_valid(const char *s)
+/* The length of @s where it is all letters, digits, "_", "-" and ".",
+ * else 0: a checkpoint's name, or a file's with no directory in it. */
+static size_t command_name_len(const char *s)
 {
    size_t n;
-   if (!ISALPHA((unsigned char)*s))
-      return false;
    for (n = 0; s[n]; n++)
       if (     !ISALNUM((unsigned char)s[n])
             && s[n] != '_' && s[n] != '-' && s[n] != '.')
-         return false;
-   return n <= COMMAND_CHECKPOINT_NAME_MAX;
+         return 0;
+   return n;
+}
+
+/* A checkpoint name: a letter, then letters, digits, "_", "-" and "."
+ * - nothing a slot number, a STEPS list or a "|" could be read as. */
+#define COMMAND_CHECKPOINT_NAME_RULE "a name of up to %u letters, " \
+   "digits, \"_\", \"-\" and \".\", starting with a letter"
+static bool command_checkpoint_name_valid(const char *s)
+{
+   size_t n = command_name_len(s);
+   return n && n <= COMMAND_CHECKPOINT_NAME_MAX
+         && ISALPHA((unsigned char)*s);
 }
 
 /* The checkpoint kept as @name, "" being the unnamed one, or NULL; with
@@ -2259,6 +2268,20 @@ static void command_checkpoint_names(char *s, size_t len)
    }
    if (!_len)
       strlcpy(s, "none", len);
+}
+
+/* Why @name, "" being the unnamed one, cannot be rolled back to or
+ * forgotten: it is not kept, and these are. */
+static void command_checkpoint_missing(const char *name, char *s,
+      size_t len)
+{
+   char names[COMMAND_CHECKPOINT_NAMES_LEN];
+   command_checkpoint_names(names, sizeof(names));
+   if (*name)
+      snprintf(s, len, "no checkpoint named %.*s; named: %s",
+            (int)COMMAND_CHECKPOINT_NAME_MAX, name, names);
+   else
+      snprintf(s, len, "no checkpoint without a name; named: %s", names);
 }
 
 /* Keeps the core's state as the checkpoint @name, "" for the unnamed
@@ -2320,14 +2343,7 @@ static bool command_checkpoint_start(struct command_reply *r)
       bool ramped;
       if (!c || !c->data)
       {
-         char names[COMMAND_CHECKPOINT_NAMES_LEN];
-         command_checkpoint_names(names, sizeof(names));
-         if (*r->path)
-            snprintf(why, sizeof(why), "no checkpoint named %.*s; named: %s",
-                  (int)COMMAND_CHECKPOINT_NAME_MAX, r->path, names);
-         else
-            strlcpy(why, "no checkpoint to roll back to; STATE checkpoint "
-                  "keeps one", sizeof(why));
+         command_checkpoint_missing(r->path, why, sizeof(why));
          error = why;
       }
       /* as a load from a slot is refused: the recording would go on
@@ -2363,9 +2379,8 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       arg++;
    if (arg && *arg && !command_checkpoint_name_valid(arg))
    {
-      command_reply_error(cmd, name, "a name of up to %u letters, digits, "
-            "\"_\", \"-\" and \".\", starting with a letter, or none",
-            (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+      command_reply_error(cmd, name, COMMAND_CHECKPOINT_NAME_RULE
+            ", or none", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
       return false;
    }
    if (!core_info_current_supports_savestate())
@@ -2435,8 +2450,7 @@ bool command_checkpoint_list(command_t *cmd, const char *arg)
 
 /* Frees the state kept under the name in @path, or the unnamed one.
  * The names after it move up, so those kept stay in the order they
- * were first taken. Its buffer becomes the spare where larger, for the
- * next checkpoint to serialize into. */
+ * were first taken. */
 static bool command_checkpoint_forget_start(struct command_reply *r)
 {
    char   why[COMMAND_CHECKPOINT_NAMES_LEN + 64];
@@ -2444,25 +2458,11 @@ static bool command_checkpoint_forget_start(struct command_reply *r)
    struct command_checkpoint *c = command_checkpoint_find(r->path, false);
    if (!c || !c->data)
    {
-      char names[COMMAND_CHECKPOINT_NAMES_LEN];
-      command_checkpoint_names(names, sizeof(names));
-      if (*r->path)
-         snprintf(why, sizeof(why), "no checkpoint named %.*s; named: %s",
-               (int)COMMAND_CHECKPOINT_NAME_MAX, r->path, names);
-      else
-         snprintf(why, sizeof(why), "no unnamed checkpoint; named: %s",
-               names);
+      command_checkpoint_missing(r->path, why, sizeof(why));
       command_reply_done(NULL, NULL, r, why);
       return true;
    }
-   if (c->cap > command_checkpoints.spare_cap)
-   {
-      free(command_checkpoints.spare);
-      command_checkpoints.spare     = c->data;
-      command_checkpoints.spare_cap = c->cap;
-   }
-   else
-      free(c->data);
+   free(c->data);
    i = (size_t)(c - command_checkpoints.kept);
    if (i)
    {
@@ -2487,9 +2487,9 @@ bool command_checkpoint_forget(command_t *cmd, const char *arg)
       arg++;
    if (arg && *arg && !command_checkpoint_name_valid(arg))
    {
-      command_reply_error(cmd, "FORGET_CHECKPOINT", "a name of up to %u "
-            "letters, digits, \"_\", \"-\" and \".\", starting with a "
-            "letter, or none", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+      command_reply_error(cmd, "FORGET_CHECKPOINT",
+            COMMAND_CHECKPOINT_NAME_RULE ", or none",
+            (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
       return false;
    }
    if (!(r = command_reply_new("FORGET_CHECKPOINT")))
@@ -5386,8 +5386,7 @@ bool command_steps(command_t *cmd, const char *arg)
             if (*entry && !command_checkpoint_name_valid(entry))
             {
                command_reply_error(cmd, "STEPS", "step %u: checkpoint "
-                     "takes a name of up to %u letters, digits, \"_\", "
-                     "\"-\" and \".\", starting with a letter", count,
+                     "takes " COMMAND_CHECKPOINT_NAME_RULE, count,
                      (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
                return false;
             }
@@ -7038,13 +7037,8 @@ bool command_dump_memory(command_t *cmd, const char *arg)
    for (arg = end + 6; *arg == ' '; arg++)
       ;
    /* a name and nothing more: no directory, so nowhere but this one */
-   for (name_len = 0; arg[name_len]; name_len++)
-      if (     !ISALNUM((unsigned char)arg[name_len])
-            && arg[name_len] != '_' && arg[name_len] != '-'
-            && arg[name_len] != '.')
-         break;
-   if (     !name_len || arg[name_len]
-         || name_len > COMMAND_DUMP_NAME_MAX || *arg == '.')
+   name_len = command_name_len(arg);
+   if (!name_len || name_len > COMMAND_DUMP_NAME_MAX || *arg == '.')
    {
       command_reply_error(cmd, name, "a file name of up to %u letters, "
             "digits, \"_\", \"-\" and \".\", not starting with \".\": it "
@@ -7060,11 +7054,6 @@ bool command_dump_memory(command_t *cmd, const char *arg)
    fill_pathname_join_special(path, dir, arg, sizeof(path));
    if (!string_ends_with_size(path, ".bin", strlen(path), 4))
       strlcat(path, ".bin", sizeof(path));
-   if (path_is_directory(path))
-   {
-      command_reply_error(cmd, name, "%s is a directory", path);
-      return false;
-   }
 
    COMMAND_MEM_INIT(&mem);
    if (!(data = command_memory_get_pointer(&mem, address, &max_bytes, 0,
