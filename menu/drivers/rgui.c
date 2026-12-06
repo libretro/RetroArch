@@ -43,6 +43,7 @@
 #include "../../frontend/frontend_driver.h"
 
 #include "../menu_driver.h"
+#include "../menu_value_color.h"
 #include "../../camera/camera_driver.h"
 #include <formats/image_yuv_blit.h>
 #include "../menu_media_controls.h"
@@ -218,6 +219,8 @@ typedef struct
    uint16_t ss_particle_color;
    /* Null color */
    uint16_t disabled_color;
+   uint16_t changed_color;
+   uint16_t changed_disabled_color;
 } rgui_colors_t;
 
 typedef struct
@@ -4379,6 +4382,8 @@ static void rgui_prepare_colors(
    rgui_theme_t theme_colors;
    uint32_t ss_particle_color_argb32  = 0;
    uint32_t disabled_color_argb32     = 0;
+   uint32_t changed_color_rgba;
+   uint32_t changed_color_argb;
 
    rgui->color_theme                  =  menu_rgui_color_theme;
    rgui->flags                       &= ~RGUI_FLAG_SHOW_WALLPAPER;
@@ -4447,6 +4452,14 @@ static void rgui_prepare_colors(
                ((theme_colors.normal_color ^ theme_colors.shadow_color) & 0x1010101)) >> 1;
    rgui->colors.disabled_color          = argb32_to_pixel_platform_format(
          disabled_color_argb32 | 0xFF000000);
+   changed_color_rgba = menu_value_changed_color(
+         (theme_colors.normal_color << 8) | 0xff);
+   changed_color_argb = (changed_color_rgba >> 8) | 0xff000000;
+   rgui->colors.changed_color = argb32_to_pixel_platform_format(changed_color_argb);
+   disabled_color_argb32 = (changed_color_argb + theme_colors.shadow_color
+         + ((changed_color_argb ^ theme_colors.shadow_color) & 0x1010101)) >> 1;
+   rgui->colors.changed_disabled_color = argb32_to_pixel_platform_format(
+         disabled_color_argb32 | 0xff000000);
 
    rgui->flags                         |= RGUI_FLAG_BG_MODIFIED
                                         | RGUI_FLAG_FORCE_REDRAW;
@@ -7362,7 +7375,8 @@ static void rgui_render(void *data, unsigned dims,
          /* Get current entry */
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags        |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                             | MENU_ENTRY_FLAG_VALUE_ENABLED;
+                             | MENU_ENTRY_FLAG_VALUE_ENABLED
+                             | MENU_ENTRY_FLAG_BASELINE_ENABLED;
          menu_entry_get(entry, 0, (unsigned)i, NULL, true);
 
          if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
@@ -7525,6 +7539,13 @@ static void rgui_render(void *data, unsigned dims,
                            || string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF))
                            || string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE))))
                      entry_value_color = rgui->colors.disabled_color;
+                  if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+                     entry_value_color = (!entry_selected &&
+                           (     string_is_equal(entry_value, "null")
+                              || string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF))
+                              || string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE))))
+                           ? rgui->colors.changed_disabled_color
+                           : rgui->colors.changed_color;
 
                   /* Print entry value */
                   rgui_blit_line(rgui,
@@ -7542,7 +7563,8 @@ static void rgui_render(void *data, unsigned dims,
                            : (term_end_x - ((entry_value_len + 1) * rgui->font_width_stride)),
                      y,
                      true,
-                     entry_color,
+                     (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+                           ? rgui->colors.changed_color : entry_color,
                      rgui->colors.shadow_color);
                break;
             case RGUI_ENTRY_VALUE_SWITCH_OFF:
@@ -7553,7 +7575,10 @@ static void rgui_render(void *data, unsigned dims,
                            : (term_end_x - ((entry_value_len + 1) * rgui->font_width_stride)),
                      y,
                      false,
-                     (entry_selected) ? entry_color : rgui->colors.disabled_color,
+                     (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+                           ? (entry_selected ? rgui->colors.changed_color
+                                 : rgui->colors.changed_disabled_color)
+                           : (entry_selected ? entry_color : rgui->colors.disabled_color),
                      rgui->colors.shadow_color);
                break;
             case RGUI_ENTRY_VALUE_CHECKMARK:
@@ -7563,7 +7588,8 @@ static void rgui_render(void *data, unsigned dims,
                      x + rgui->font_width_stride,
                      y,
                      RGUI_SYMBOL_CHECKMARK,
-                     entry_color,
+                     (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+                           ? rgui->colors.changed_color : entry_color,
                      rgui->colors.shadow_color);
                break;
             default:

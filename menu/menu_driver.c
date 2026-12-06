@@ -50,6 +50,7 @@
 #endif
 
 #include "../audio/audio_driver.h"
+#include "../configuration_baseline.h"
 #ifdef HAVE_AUDIOMIXER
 #include "../gfx/gfx_music_player.h"
 #endif
@@ -561,6 +562,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    entry->type                = list->list[i].type;
    entry->entry_idx           = list->list[i].entry_idx;
    entry->setting_type        = 0;
+   entry->flags              &= ~MENU_ENTRY_FLAG_BASELINE_DIFFERS;
 
    cbs                        = (menu_file_list_cbs_t*)list->list[i].actiondata;
    entry->idx                 = (unsigned)i;
@@ -653,6 +655,16 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                   entry->sublabel,
                   sizeof(entry->sublabel));
    }
+
+#ifdef HAVE_CONFIGFILE
+   if ((entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED) && cbs && cbs->setting)
+   {
+      bool differs = false;
+      if (config_baseline_compare_setting(config_baseline_get(),
+               config_get_ptr(), cbs->setting, &differs) && differs)
+         entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
+   }
+#endif
 
    /* Inspect core options and set entries with only 2 options as
     * boolean for accurate graphical switch icons */
@@ -7466,6 +7478,10 @@ void menu_driver_toggle(
 #else
       menu_pause_libretro             = settings->bools.menu_pause_libretro;
 #endif
+#endif
+#ifdef HAVE_CONFIGFILE
+      if (settings)
+         config_baseline_menu_open();
 #endif
 #ifdef HAVE_OVERLAY
       input_overlay_hide_in_menu      = settings->bools.input_overlay_hide_in_menu;

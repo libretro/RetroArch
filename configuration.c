@@ -40,6 +40,9 @@
 #include "file_path_special.h"
 #include "command.h"
 #include "configuration.h"
+#include "configuration_baseline.h"
+#include "configuration_compare.h"
+#include "configuration_value_read.h"
 #include "gfx/video_views.h"
 #include "gfx/video_windows.h"
 #include "content.h"
@@ -48,6 +51,10 @@
 #include "input/input_keymaps.h"
 #include "input/input_remapping.h"
 #include "input/input_driver.h"
+#ifdef HAVE_MENU
+#include "setting_list.h"
+#include "menu/menu_driver.h"
+#endif
 #include "led/led_defines.h"
 #include "msg_hash_lbl_str.h"
 #include "defaults.h"
@@ -1159,6 +1166,11 @@ static unsigned config_##kind##_rows_add( \
 /* Forward declarations */
 #ifdef HAVE_CONFIGFILE
 static void config_parse_file(void);
+#ifdef HAVE_MENU
+static void config_baseline_capture_defaults(void);
+static void config_baseline_invalidate(void);
+static void config_baseline_deinit(void);
+#endif
 static size_t config_get_credentials_path(char *s, size_t len);
 static bool config_save_credentials(
       config_file_t *main_conf,
@@ -6815,6 +6827,9 @@ void config_set_defaults(settings_t *target)
 void config_load(void)
 {
    config_set_defaults(config_st);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
+   config_baseline_capture_defaults();
+#endif
    /* a load is followed by the drivers starting: the controllers are
     * found again then, and start from nothing here, as they did when
     * the defaults forgot them */
@@ -6825,6 +6840,832 @@ void config_load(void)
 }
 
 #ifdef HAVE_CONFIGFILE
+static void config_normalize_video_scalars(settings_t *settings)
+{
+   if (settings->uints.video_hard_sync_frames > MAXIMUM_HARD_SYNC_FRAMES)
+      settings->uints.video_hard_sync_frames = MAXIMUM_HARD_SYNC_FRAMES;
+   if (settings->uints.video_max_swapchain_images < MINIMUM_MAX_SWAPCHAIN_IMAGES)
+      settings->uints.video_max_swapchain_images = MINIMUM_MAX_SWAPCHAIN_IMAGES;
+   if (settings->uints.video_max_swapchain_images > MAXIMUM_MAX_SWAPCHAIN_IMAGES)
+      settings->uints.video_max_swapchain_images = MAXIMUM_MAX_SWAPCHAIN_IMAGES;
+   if (settings->uints.video_frame_delay > MAXIMUM_FRAME_DELAY)
+      settings->uints.video_frame_delay = MAXIMUM_FRAME_DELAY;
+   settings->uints.video_swap_interval = MAX(settings->uints.video_swap_interval, 0);
+   settings->uints.video_swap_interval = MIN(settings->uints.video_swap_interval, 4);
+}
+
+static void config_normalize_speed_scalars(settings_t *settings)
+{
+   if (settings->floats.slowmotion_ratio < 1.0f)
+      configuration_set_float(settings, settings->floats.slowmotion_ratio, 1.0f);
+   if (settings->floats.fastforward_ratio < 0.0f)
+      configuration_set_float(settings, settings->floats.fastforward_ratio, 0.0f);
+}
+
+static void config_set_message_color(settings_t *settings, unsigned color)
+{
+   settings->floats.video_msg_color_r = ((color >> 16) & 0xff) / 255.0f;
+   settings->floats.video_msg_color_g = ((color >>  8) & 0xff) / 255.0f;
+   settings->floats.video_msg_color_b = ((color >>  0) & 0xff) / 255.0f;
+}
+
+static void config_migrate_favorites_size(config_file_t *conf, settings_t *settings)
+{
+   if (config_get_entry(conf, "content_history_size")
+         && !config_get_entry(conf, "content_favorites_size"))
+   {
+      if (settings->uints.content_history_size > 999)
+         settings->ints.content_favorites_size = -1;
+      else
+         settings->ints.content_favorites_size =
+               (int)settings->uints.content_history_size;
+   }
+}
+
+static struct config_entry_list *config_migrate_confirm_quit(
+      config_file_t *conf, settings_t *settings)
+{
+   struct config_entry_list *entry = config_get_entry(conf, "quit_press_twice");
+   if (entry)
+      configuration_set_bool(settings, settings->bools.confirm_quit,
+            string_is_equal(entry->value, "true") ? true : false);
+   return entry;
+}
+
+#ifdef HAVE_CHEEVOS
+static void config_migrate_leaderboards(settings_t *settings, const char *value)
+{
+   if (!*value)
+      return;
+   settings->bools.cheevos_visibility_lboard_start =
+         string_is_equal(value, "true") || string_is_equal(value, "notifications");
+   settings->bools.cheevos_visibility_lboard_submit =
+         string_is_equal(value, "true") || string_is_equal(value, "trackers")
+         || string_is_equal(value, "notifications");
+   settings->bools.cheevos_visibility_lboard_cancel =
+         string_is_equal(value, "true") || string_is_equal(value, "notifications");
+   settings->bools.cheevos_visibility_lboard_trackers =
+         string_is_equal(value, "true") || string_is_equal(value, "trackers");
+}
+#endif
+
+
+struct config_baseline_entry
+{
+   size_t offset;
+   const char *key;
+   enum config_baseline_type type;
+};
+
+struct config_baseline_external_entry
+{
+   const void *ptr;
+   enum config_baseline_type type;
+   union
+   {
+      bool boolean;
+      unsigned integer;
+      float fraction;
+   } value;
+};
+
+struct config_baseline
+{
+   settings_t values;
+   struct config_baseline_entry entries[
+      SETTINGS_BOOL_COUNT_MAX + SETTINGS_INT_COUNT_MAX
+      + SETTINGS_UINT_COUNT_MAX + SETTINGS_SIZE_COUNT_MAX
+      + SETTINGS_FLOAT_COUNT_MAX + SETTINGS_ARRAY_COUNT_MAX
+      + SETTINGS_PATH_COUNT_MAX + 5 * MAX_USERS + MAX_LEDS + 3];
+   config_file_t *conf;
+   size_t count;
+   struct config_baseline_external_entry external[5];
+   size_t external_count;
+   bool screenshot_directory_invalid;
+   retro_keybind_set binds[MAX_USERS];
+   bool binds_loaded;
+};
+
+static bool config_baseline_add(config_baseline_t *baseline,
+      const void *value, size_t size, enum config_baseline_type type,
+      const char *key)
+{
+   uintptr_t start = (uintptr_t)&baseline->values;
+   uintptr_t ptr   = (uintptr_t)value;
+   size_t offset;
+
+   if (!value || ptr < start || ptr - start > sizeof(baseline->values))
+      return false;
+   offset = (size_t)(ptr - start);
+   if (size > sizeof(baseline->values) - offset
+         || baseline->count >= ARRAY_SIZE(baseline->entries))
+      return false;
+
+   baseline->entries[baseline->count].offset = offset;
+   baseline->entries[baseline->count].type  = type;
+   baseline->entries[baseline->count].key   = key;
+   baseline->count++;
+   return true;
+}
+
+static struct config_baseline_external_entry *config_baseline_add_external(
+      config_baseline_t *baseline, const void *ptr,
+      enum config_baseline_type type)
+{
+   struct config_baseline_external_entry *entry;
+   if (!ptr || baseline->external_count >= ARRAY_SIZE(baseline->external))
+   {
+      RARCH_ERR("[Config] Failed to register external baseline setting.\n");
+      return NULL;
+   }
+   entry       = &baseline->external[baseline->external_count++];
+   entry->ptr  = ptr;
+   entry->type = type;
+   return entry;
+}
+
+static int config_baseline_entry_compare(const void *a, const void *b)
+{
+   const struct config_baseline_entry *left  = (const struct config_baseline_entry*)a;
+   const struct config_baseline_entry *right = (const struct config_baseline_entry*)b;
+   if (left->offset != right->offset)
+      return left->offset < right->offset ? -1 : 1;
+   if (left->type != right->type)
+      return left->type < right->type ? -1 : 1;
+   return 0;
+}
+
+static const struct config_baseline_entry *config_baseline_find(
+      const config_baseline_t *baseline, size_t offset,
+      enum config_baseline_type type)
+{
+   struct config_baseline_entry key;
+   key.offset = offset;
+   key.type   = type;
+   key.key    = NULL;
+   return (const struct config_baseline_entry*)bsearch(&key,
+         baseline->entries, baseline->count, sizeof(baseline->entries[0]),
+         config_baseline_entry_compare);
+}
+
+config_baseline_t *config_baseline_new(
+      const char *path, const struct settings *defaults)
+{
+   unsigned i;
+   config_file_t *conf;
+   config_baseline_t *baseline;
+   int bool_count  = SETTINGS_BOOL_COUNT_MAX;
+   int int_count   = SETTINGS_INT_COUNT_MAX;
+   int uint_count  = SETTINGS_UINT_COUNT_MAX;
+   int size_count  = SETTINGS_SIZE_COUNT_MAX;
+   int float_count = SETTINGS_FLOAT_COUNT_MAX;
+   int array_count = SETTINGS_ARRAY_COUNT_MAX;
+   int path_count  = SETTINGS_PATH_COUNT_MAX;
+   struct config_bool_setting *bools;
+   struct config_int_setting *ints;
+   struct config_uint_setting *uints;
+   struct config_size_setting *sizes;
+   struct config_float_setting *floats;
+   struct config_array_setting *arrays;
+   struct config_path_setting *paths;
+
+   if (string_is_empty(path) || !defaults)
+   {
+      RARCH_ERR("[Config] Cannot construct a baseline without a path and defaults.\n");
+      return NULL;
+   }
+   conf = config_file_new_from_path_to_string(path);
+   if (!conf)
+   {
+      RARCH_ERR("[Config] Failed to read baseline config: \"%s\".\n", path);
+      return NULL;
+   }
+   baseline = (config_baseline_t*)calloc(1, sizeof(*baseline));
+   if (!baseline)
+   {
+      RARCH_ERR("[Config] Failed to allocate configuration baseline.\n");
+      config_file_free(conf);
+      return NULL;
+   }
+   memcpy(&baseline->values, defaults, sizeof(baseline->values));
+   bools  = populate_settings_bool(&baseline->values, &bool_count);
+   ints   = populate_settings_int(&baseline->values, &int_count);
+   uints  = populate_settings_uint(&baseline->values, &uint_count);
+   sizes  = populate_settings_size(&baseline->values, &size_count);
+   floats = populate_settings_float(&baseline->values, &float_count);
+   arrays = populate_settings_array(&baseline->values, &array_count);
+   paths  = populate_settings_path(&baseline->values, &path_count);
+   if (!bools || !ints || !uints || !sizes || !floats || !arrays || !paths)
+   {
+      RARCH_ERR("[Config] Failed to allocate baseline setting lists.\n");
+      free(bools);
+      free(ints);
+      free(uints);
+      free(sizes);
+      free(floats);
+      free(arrays);
+      free(paths);
+      config_file_free(conf);
+      free(baseline);
+      return NULL;
+   }
+
+   for (i = 0; i < (unsigned)bool_count; i++)
+      if (config_baseline_add(baseline, bools[i].ptr,
+               sizeof(*bools[i].ptr), CONFIG_BASELINE_BOOL, bools[i].ident))
+         config_read_bool_value(conf, bools[i].ident, bools[i].ptr);
+      else if (bools[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+      {
+         struct config_baseline_external_entry *entry =
+               config_baseline_add_external(baseline, bools[i].ptr, CONFIG_BASELINE_BOOL);
+         if (!entry)
+            goto error;
+         entry->value.boolean = bools[i].def;
+         config_read_bool_value(conf, bools[i].ident, &entry->value.boolean);
+      }
+   for (i = 0; i < (unsigned)int_count; i++)
+   {
+      enum config_baseline_type type = CONFIG_BASELINE_INT;
+      int value = cfg_int_get(&ints[i]);
+      if (ints[i].half == CFG_HALF_HI)
+         type = CONFIG_BASELINE_INT_HI;
+      else if (ints[i].half == CFG_HALF_LO)
+         type = CONFIG_BASELINE_INT_LO;
+      if (config_baseline_add(baseline, ints[i].ptr,
+               sizeof(*ints[i].ptr), type, ints[i].ident)
+            && config_get_int(conf, ints[i].ident, &value))
+         cfg_int_set(&ints[i], value);
+   }
+   for (i = 0; i < (unsigned)uint_count; i++)
+   {
+      enum config_baseline_type type = CONFIG_BASELINE_UINT;
+      int value = (int)cfg_uint_get(&uints[i]);
+      if (uints[i].half == CFG_HALF_HI)
+         type = CONFIG_BASELINE_UINT_HI;
+      else if (uints[i].half == CFG_HALF_LO)
+         type = CONFIG_BASELINE_UINT_LO;
+      if (config_baseline_add(baseline, uints[i].ptr,
+               sizeof(*uints[i].ptr), type, uints[i].ident))
+      {
+         if (config_get_int(conf, uints[i].ident, &value))
+         {
+            if (value < 0 && string_is_equal(uints[i].ident,
+                     "audio_wasapi_sh_buffer_length"))
+               cfg_uint_set(&uints[i], 0);
+            else
+               cfg_uint_set(&uints[i], (unsigned)value);
+         }
+      }
+      else if (uints[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+      {
+         struct config_baseline_external_entry *entry =
+               config_baseline_add_external(baseline, uints[i].ptr, CONFIG_BASELINE_UINT);
+         if (!entry)
+            goto error;
+         entry->value.integer = uints[i].def;
+         config_read_uint_value(conf, uints[i].ident, &entry->value.integer);
+      }
+   }
+   for (i = 0; i < (unsigned)size_count; i++)
+      if (config_baseline_add(baseline, sizes[i].ptr,
+               sizeof(*sizes[i].ptr), CONFIG_BASELINE_SIZE, sizes[i].ident))
+         config_read_size_value(conf, sizes[i].ident, sizes[i].ptr);
+   for (i = 0; i < (unsigned)float_count; i++)
+      if (config_baseline_add(baseline, floats[i].ptr,
+               sizeof(*floats[i].ptr), CONFIG_BASELINE_FLOAT, floats[i].ident))
+         config_read_float_value(conf, floats[i].ident, floats[i].ptr);
+      else if (floats[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+      {
+         struct config_baseline_external_entry *entry =
+               config_baseline_add_external(baseline, floats[i].ptr, CONFIG_BASELINE_FLOAT);
+         if (!entry)
+            goto error;
+         entry->value.fraction = floats[i].def;
+         config_read_float_value(conf, floats[i].ident, &entry->value.fraction);
+      }
+   for (i = 0; i < (unsigned)array_count; i++)
+      if (arrays[i].flags & CFG_BOOL_FLG_HANDLE)
+         config_baseline_add(baseline, arrays[i].ptr,
+               1, CONFIG_BASELINE_STRING, arrays[i].ident);
+   for (i = 0; i < (unsigned)path_count; i++)
+      if (   (paths[i].flags & CFG_BOOL_FLG_HANDLE)
+#if !IOS
+          || string_is_equal(paths[i].ident, "libretro_directory")
+#endif
+         )
+         config_baseline_add(baseline, paths[i].ptr,
+               1, CONFIG_BASELINE_PATH, paths[i].ident);
+   for (i = 0; i < MAX_USERS; i++)
+   {
+      char key[64];
+      unsigned *values[4];
+      const char *suffixes[4] = {
+         "mouse_index", "joypad_index", "analog_dpad_mode",
+         "device_reservation_type"
+      };
+      unsigned j;
+      values[0] = &baseline->values.uints.input_mouse_index[i];
+      values[1] = &baseline->values.uints.input_joypad_index[i];
+      values[2] = &baseline->values.uints.input_analog_dpad_mode[i];
+      values[3] = &baseline->values.uints.input_device_reservation_type[i];
+      for (j = 0; j < ARRAY_SIZE(values); j++)
+      {
+         snprintf(key, sizeof(key), "input_player%u_%s", i + 1, suffixes[j]);
+         if (config_baseline_add(baseline, values[j], sizeof(*values[j]),
+                  CONFIG_BASELINE_UINT, NULL))
+            config_read_uint_value(conf, key, values[j]);
+      }
+   }
+#ifdef HAVE_NETWORKGAMEPAD
+   for (i = 0; i < MAX_USERS; i++)
+   {
+      char key[64];
+      bool *value = &baseline->values.bools.network_remote_enable_user[i];
+      snprintf(key, sizeof(key), "network_remote_enable_user_p%u", i + 1);
+      if (config_baseline_add(baseline, value, sizeof(*value),
+               CONFIG_BASELINE_BOOL, NULL))
+         config_read_bool_value(conf, key, value);
+   }
+#endif
+   for (i = 0; i < MAX_LEDS; i++)
+   {
+      char key[64];
+      unsigned *value = &baseline->values.uints.led_map[i];
+      snprintf(key, sizeof(key), "led%u_map", i + 1);
+      *value = (unsigned)-1;
+      if (config_baseline_add(baseline, value, sizeof(*value),
+               CONFIG_BASELINE_UINT, NULL))
+         config_read_uint_value(conf, key, value);
+   }
+   {
+      unsigned msg_color;
+      float *colors[3];
+      colors[0] = &baseline->values.floats.video_msg_color_r;
+      colors[1] = &baseline->values.floats.video_msg_color_g;
+      colors[2] = &baseline->values.floats.video_msg_color_b;
+      for (i = 0; i < ARRAY_SIZE(colors); i++)
+         config_baseline_add(baseline, colors[i], sizeof(*colors[i]),
+               CONFIG_BASELINE_FLOAT, NULL);
+      if (config_get_hex(conf, "video_message_color", &msg_color))
+         config_set_message_color(&baseline->values, msg_color);
+   }
+
+   config_normalize_video_scalars(&baseline->values);
+   config_normalize_speed_scalars(&baseline->values);
+   config_migrate_favorites_size(conf, &baseline->values);
+   config_migrate_confirm_quit(conf, &baseline->values);
+   {
+      char screenshot_dir[PATH_MAX_LENGTH];
+      strlcpy(screenshot_dir, baseline->values.paths.directory_screenshot,
+            sizeof(screenshot_dir));
+      config_get_path(conf, "screenshot_directory", screenshot_dir,
+            sizeof(screenshot_dir));
+      baseline->screenshot_directory_invalid = *screenshot_dir
+            && (string_is_equal(screenshot_dir, "default")
+               || !path_is_directory(screenshot_dir));
+   }
+#ifdef HAVE_CHEEVOS
+   {
+      char value[PATH_MAX_LENGTH];
+      strlcpy(value, baseline->values.arrays.cheevos_leaderboards_enable,
+            sizeof(value));
+      config_get_array(conf, "cheevos_leaderboards_enable", value, sizeof(value));
+      config_migrate_leaderboards(&baseline->values, value);
+   }
+#endif
+
+   qsort(baseline->entries, baseline->count, sizeof(baseline->entries[0]),
+         config_baseline_entry_compare);
+   free(bools);
+   free(ints);
+   free(uints);
+   free(sizes);
+   free(floats);
+   free(arrays);
+   free(paths);
+   baseline->conf = conf;
+   return baseline;
+
+error:
+   free(bools);
+   free(ints);
+   free(uints);
+   free(sizes);
+   free(floats);
+   free(arrays);
+   free(paths);
+   config_file_free(conf);
+   free(baseline);
+   return NULL;
+}
+
+void config_baseline_free(config_baseline_t *baseline)
+{
+   if (baseline && baseline->conf)
+      config_file_free(baseline->conf);
+   free(baseline);
+}
+
+bool config_baseline_compare_raw(const config_baseline_t *baseline,
+      const struct settings *current, const void *value,
+      enum config_baseline_type type, bool *differs)
+{
+   size_t i;
+   size_t offset;
+   uintptr_t start;
+   uintptr_t ptr;
+   const char *saved;
+
+   if (!baseline || !current || !value || !differs)
+      return false;
+   start = (uintptr_t)current;
+   ptr   = (uintptr_t)value;
+   if (ptr < start || ptr - start >= sizeof(*current))
+   {
+      for (i = 0; i < baseline->external_count; i++)
+      {
+         const struct config_baseline_external_entry *entry = &baseline->external[i];
+         if (entry->ptr != value || entry->type != type)
+            continue;
+         switch (type)
+         {
+            case CONFIG_BASELINE_BOOL:
+               *differs = config_bool_differs(*(const bool*)value, entry->value.boolean);
+               return true;
+            case CONFIG_BASELINE_UINT:
+               *differs = config_uint_differs(*(const unsigned*)value, entry->value.integer);
+               return true;
+            case CONFIG_BASELINE_FLOAT:
+               *differs = config_float_differs(*(const float*)value, entry->value.fraction);
+               return true;
+            default:
+               return false;
+         }
+      }
+      return false;
+   }
+   offset = (size_t)(ptr - start);
+   if (!config_baseline_find(baseline, offset, type))
+      return false;
+   saved = (const char*)&baseline->values + offset;
+   switch (type)
+   {
+      case CONFIG_BASELINE_BOOL:
+         *differs = config_bool_differs(*(const bool*)value, *(const bool*)saved);
+         break;
+      case CONFIG_BASELINE_INT:
+         *differs = config_int_differs(*(const int*)value, *(const int*)saved);
+         break;
+      case CONFIG_BASELINE_UINT:
+         *differs = config_uint_differs(*(const unsigned*)value, *(const unsigned*)saved);
+         break;
+      case CONFIG_BASELINE_INT_HI:
+         *differs = config_int_differs(VIDEO_POS_X(*(const int*)value), VIDEO_POS_X(*(const int*)saved));
+         break;
+      case CONFIG_BASELINE_INT_LO:
+         *differs = config_int_differs(VIDEO_POS_Y(*(const int*)value), VIDEO_POS_Y(*(const int*)saved));
+         break;
+      case CONFIG_BASELINE_UINT_HI:
+         *differs = config_uint_differs(VIDEO_SCALE_W(*(const unsigned*)value), VIDEO_SCALE_W(*(const unsigned*)saved));
+         break;
+      case CONFIG_BASELINE_UINT_LO:
+         *differs = config_uint_differs(VIDEO_SCALE_H(*(const unsigned*)value), VIDEO_SCALE_H(*(const unsigned*)saved));
+         break;
+      case CONFIG_BASELINE_SIZE:
+         *differs = config_size_differs(*(const size_t*)value, *(const size_t*)saved);
+         break;
+      case CONFIG_BASELINE_FLOAT:
+         *differs = config_float_differs(*(const float*)value, *(const float*)saved);
+         break;
+      default:
+         return false;
+   }
+   return true;
+}
+
+static bool config_baseline_compare_string_internal(const config_baseline_t *baseline,
+      const struct settings *current, const char *value,
+      size_t capacity, bool *differs, bool normalize)
+{
+   size_t offset;
+   uintptr_t start;
+   uintptr_t ptr;
+   const char *saved;
+   const struct config_baseline_entry *entry;
+   char parsed[PATH_MAX_LENGTH];
+   char truncated[PATH_MAX_LENGTH];
+
+   if (!baseline || !current || !value || !differs
+         || capacity == 0 || capacity > sizeof(truncated))
+      return false;
+   start = (uintptr_t)current;
+   ptr   = (uintptr_t)value;
+   if (ptr < start || ptr - start >= sizeof(*current))
+      return false;
+   offset = (size_t)(ptr - start);
+   if (capacity > sizeof(*current) - offset)
+      return false;
+   entry = config_baseline_find(baseline, offset, CONFIG_BASELINE_STRING);
+   if (!entry)
+      entry = config_baseline_find(baseline, offset, CONFIG_BASELINE_PATH);
+   if (!entry)
+      return false;
+
+   saved = (const char*)&baseline->values + offset;
+   if (entry->type == CONFIG_BASELINE_PATH)
+   {
+      if (config_get_path(baseline->conf, entry->key,
+               parsed, sizeof(parsed)))
+         saved = parsed;
+   }
+   else if (config_get_array(baseline->conf, entry->key,
+            parsed, sizeof(parsed)))
+      saved = parsed;
+   if (normalize)
+   {
+      const char *key = entry->key;
+      if (   string_starts_with(key, "content_favorites_")
+          || string_starts_with(key, "content_history_")
+          || string_starts_with(key, "content_image_history_")
+          || string_starts_with(key, "content_music_history_")
+          || string_starts_with(key, "content_video_"))
+         return false;
+      if (string_is_equal(key, "midi_input") && string_is_equal(saved, "Off"))
+         saved = DEFAULT_MIDI_INPUT;
+      else if (string_is_equal(key, "midi_output") && string_is_equal(saved, "Off"))
+         saved = DEFAULT_MIDI_OUTPUT;
+      else if (string_is_equal(key, "screenshot_directory")
+            && baseline->screenshot_directory_invalid)
+         saved = "";
+      else if (string_is_equal(key, "log_dir") && string_is_equal(saved, "default"))
+         saved = g_defaults.dirs[DEFAULT_DIR_LOGS];
+#ifdef _3DS
+      else if (string_is_equal(key, "bottom_assets_directory")
+            && string_is_equal(saved, "default"))
+         saved = g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS];
+#endif
+      else if (string_is_equal(saved, "default")
+            && (   string_is_equal(key, "menu_wallpaper")
+                || string_is_equal(key, "rgui_menu_theme_preset")
+                || string_is_equal(key, "video_shader_dir")
+                || string_is_equal(key, "video_filter_dir")
+                || string_is_equal(key, "audio_filter_dir")
+                || string_is_equal(key, "core_assets_directory")
+                || string_is_equal(key, "assets_directory")
+                || string_is_equal(key, "dynamic_wallpapers_directory")
+                || string_is_equal(key, "thumbnails_directory")
+                || string_is_equal(key, "playlist_directory")
+                || string_is_equal(key, "runtime_log_directory")
+                || string_is_equal(key, "rgui_browser_directory")
+                || string_is_equal(key, "rgui_config_directory")
+                || string_is_equal(key, "overlay_directory")
+                || string_is_equal(key, "osk_overlay_directory")
+                || string_is_equal(key, "system_directory")))
+         saved = "";
+   }
+   strlcpy(truncated, saved, capacity);
+   *differs = config_string_differs(value, truncated);
+   return true;
+}
+
+bool config_baseline_compare_string_raw(const config_baseline_t *baseline,
+      const struct settings *current, const char *value,
+      size_t capacity, bool *differs)
+{
+   return config_baseline_compare_string_internal(
+         baseline, current, value, capacity, differs, false);
+}
+
+bool config_baseline_compare_string(const config_baseline_t *baseline,
+      const struct settings *current, const char *value,
+      size_t capacity, bool *differs)
+{
+   return config_baseline_compare_string_internal(
+         baseline, current, value, capacity, differs, true);
+}
+
+bool config_baseline_read_binds(config_baseline_t *baseline,
+      const struct retro_keybind *defaults)
+{
+   unsigned user;
+   if (!baseline || !baseline->conf || !defaults)
+   {
+      RARCH_ERR("[Config] Cannot construct baseline key bindings without defaults.\n");
+      return false;
+   }
+   baseline->binds_loaded = false;
+   for (user = 0; user < MAX_USERS; user++)
+   {
+      unsigned i;
+      for (i = 0; i < RARCH_BIND_LIST_END; i++)
+      {
+         const struct input_bind_map *map;
+         struct config_entry_list *entry;
+         struct retro_keybind *bind = &baseline->binds[user][i];
+         struct input_bind_label label = { NULL, NULL };
+         char prefix[16];
+         char key[NAME_MAX_LENGTH];
+
+         *bind = defaults[user * RARCH_BIND_LIST_END + i];
+         if (!RETRO_KEYBIND_VALID(bind) || !input_config_bind_map_get_valid(i))
+            continue;
+         map = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
+         if (!map->base)
+            continue;
+         prefix[0] = '\0';
+         input_config_get_prefix(prefix, sizeof(prefix), user, map->meta);
+         if (!*prefix)
+            continue;
+         fill_pathname_join_delim(key, prefix, map->base, '_', sizeof(key));
+         entry = config_get_entry(baseline->conf, key);
+         if (entry && entry->value && *entry->value)
+            RETRO_KEYBIND_SET_KEY(bind, input_config_translate_str_to_rk(
+                  entry->value, strlen(entry->value)));
+         input_config_parse_joy_button(key, baseline->conf, prefix, map->base,
+               bind, &label);
+         input_config_parse_joy_axis(key, baseline->conf, prefix, map->base,
+               bind, &label);
+         input_config_parse_mouse_button(key, baseline->conf, prefix,
+               map->base, bind);
+         if (label.joykey)
+            free(label.joykey);
+         if (label.joyaxis)
+            free(label.joyaxis);
+      }
+   }
+   baseline->binds_loaded = true;
+   return true;
+}
+
+bool config_baseline_compare_bind(const config_baseline_t *baseline,
+      unsigned user, unsigned bind, const struct retro_keybind *current,
+      bool *differs)
+{
+   if (!baseline || !baseline->binds_loaded || !current || !differs
+         || user >= MAX_USERS || bind >= RARCH_BIND_LIST_END
+         || !RETRO_KEYBIND_VALID(&baseline->binds[user][bind])
+         || !input_config_bind_map_get_valid(bind))
+      return false;
+   if (user && input_config_bind_map_get_meta(bind))
+      return false;
+   *differs = config_bind_differs(current, &baseline->binds[user][bind]);
+   return true;
+}
+
+#ifdef HAVE_MENU
+bool config_baseline_compare_setting(const config_baseline_t *baseline,
+      const struct settings *current, const struct rarch_setting *setting,
+      bool *differs)
+{
+   enum config_baseline_type type;
+   const void *value;
+
+   if (!baseline || !current || !setting || !differs)
+      return false;
+   switch (setting->type)
+   {
+      case ST_BOOL:
+         type = CONFIG_BASELINE_BOOL;
+         value = setting->value.target.boolean;
+         break;
+      case ST_INT:
+         if (setting->free_flags & SD_FREE_FLAG_PACKED_HI)
+            type = CONFIG_BASELINE_INT_HI;
+         else if (setting->free_flags & SD_FREE_FLAG_PACKED_LO)
+            type = CONFIG_BASELINE_INT_LO;
+         else
+            type = CONFIG_BASELINE_INT;
+         value = setting->value.target.integer;
+         break;
+      case ST_UINT:
+         if (setting->free_flags & SD_FREE_FLAG_PACKED_HI)
+            type = CONFIG_BASELINE_UINT_HI;
+         else if (setting->free_flags & SD_FREE_FLAG_PACKED_LO)
+            type = CONFIG_BASELINE_UINT_LO;
+         else
+            type = CONFIG_BASELINE_UINT;
+         value = setting->value.target.unsigned_integer;
+         break;
+      case ST_SIZE:
+         type = CONFIG_BASELINE_SIZE;
+         value = setting->value.target.sizet;
+         break;
+      case ST_FLOAT:
+         type = CONFIG_BASELINE_FLOAT;
+         value = setting->value.target.fraction;
+         break;
+      case ST_PATH:
+      case ST_DIR:
+      case ST_STRING:
+      case ST_STRING_OPTIONS:
+         return config_baseline_compare_string(baseline, current,
+               setting->value.target.string, setting->size, differs);
+      case ST_BIND:
+         {
+            unsigned user = setting->index_offset;
+            unsigned bind;
+            const struct retro_keybind *current_bind;
+            if (user >= MAX_USERS || setting->bind_type < MENU_SETTINGS_BIND_BEGIN)
+               return false;
+            bind = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+            if (bind >= RARCH_BIND_LIST_END)
+               return false;
+            current_bind = input_config_bind(user, bind);
+            return config_baseline_compare_bind(baseline, user, bind,
+                  current_bind, differs);
+         }
+      default:
+         return false;
+   }
+   return config_baseline_compare_raw(baseline, current, value, type, differs);
+}
+
+static settings_t *config_baseline_defaults;
+static retro_keybind_set *config_baseline_default_binds;
+static config_baseline_t *config_baseline_cache;
+static bool config_baseline_attempted;
+static bool config_baseline_reported;
+
+static void config_baseline_invalidate(void)
+{
+   config_baseline_free(config_baseline_cache);
+   config_baseline_cache = NULL;
+   config_baseline_attempted = false;
+}
+
+static void config_baseline_deinit(void)
+{
+   config_baseline_invalidate();
+   free(config_baseline_defaults);
+   free(config_baseline_default_binds);
+   config_baseline_defaults      = NULL;
+   config_baseline_default_binds = NULL;
+   config_baseline_reported      = false;
+}
+
+static void config_baseline_capture_defaults(void)
+{
+   unsigned user;
+   settings_t *defaults = (settings_t*)malloc(sizeof(*defaults));
+   retro_keybind_set *binds =
+         (retro_keybind_set*)malloc(sizeof(retro_keybind_set) * MAX_USERS);
+
+   config_baseline_deinit();
+   if (!defaults || !binds)
+   {
+      RARCH_ERR("[Config] Failed to capture baseline defaults.\n");
+      free(defaults);
+      free(binds);
+      return;
+   }
+   memcpy(defaults, config_st, sizeof(*defaults));
+   for (user = 0; user < MAX_USERS; user++)
+      memcpy(binds[user], input_config_binds[user], sizeof(retro_keybind_set));
+   config_baseline_defaults      = defaults;
+   config_baseline_default_binds = binds;
+}
+
+bool config_baseline_refresh(void)
+{
+   const char *path = path_get(RARCH_PATH_CONFIG);
+   config_baseline_t *baseline;
+   config_baseline_invalidate();
+   config_baseline_attempted = true;
+   if (!config_baseline_defaults || !config_baseline_default_binds)
+   {
+      RARCH_ERR("[Config] Configuration baseline defaults are unavailable.\n");
+      return false;
+   }
+   baseline = config_baseline_new(path, config_baseline_defaults);
+   if (!baseline)
+      return false;
+   if (!config_baseline_read_binds(baseline, &config_baseline_default_binds[0][0]))
+   {
+      config_baseline_free(baseline);
+      return false;
+   }
+   config_baseline_cache = baseline;
+   if (!config_baseline_reported)
+   {
+      RARCH_LOG("[Config] Global settings comparison baseline ready: \"%s\".\n", path);
+      config_baseline_reported = true;
+   }
+   return true;
+}
+
+void config_baseline_menu_open(void)
+{
+   if (config_baseline_attempted)
+      config_baseline_refresh();
+}
+
+const config_baseline_t *config_baseline_get(void)
+{
+   if (!config_baseline_attempted)
+      config_baseline_refresh();
+   return config_baseline_cache;
+}
+#endif
 #if defined(HAVE_MENU) && defined(HAVE_RGUI)
 static bool check_menu_driver_compatibility(settings_t *settings)
 {
@@ -7606,7 +8447,13 @@ static bool config_load_file(const char *path, settings_t *settings)
    {
       int tmp = 0;
       if (config_get_int(conf, uint_settings[i].ident, &tmp))
-         cfg_uint_set(&uint_settings[i], (unsigned)tmp);
+      {
+         if (tmp < 0 && string_is_equal(uint_settings[i].ident,
+                  "audio_wasapi_sh_buffer_length"))
+            cfg_uint_set(&uint_settings[i], 0);
+         else
+            cfg_uint_set(&uint_settings[i], (unsigned)tmp);
+      }
    }
 
    for (i = 0; i < (unsigned)size_settings_size; i++)
@@ -7859,14 +8706,6 @@ static bool config_load_file(const char *path, settings_t *settings)
 #endif
    audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
 
-#ifdef HAVE_WASAPI
-   {
-      /* Migrate from old deprecated negative value */
-      int wasapi_sh_buffer_length = settings->uints.audio_wasapi_sh_buffer_length;
-      if (wasapi_sh_buffer_length < 0)
-         settings->uints.audio_wasapi_sh_buffer_length = 0;
-   }
-#endif
 
 #if defined(HAVE_BLUETOOTH) && defined(_WIN32)
    /* "null" was the only Bluetooth driver a Windows build had, so a
@@ -8713,6 +9552,9 @@ bool config_unload_override(void)
     * of theirs to copy aside and put back around it. */
    if (settings->bools.config_save_minimal)
       config_set_defaults(config_st);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
+   config_baseline_capture_defaults();
+#endif
 
    loaded = config_load_file(path_get(RARCH_PATH_CONFIG), config_st);
 #ifdef HAVE_VIDEO_WINDOWS
@@ -10632,6 +11474,11 @@ bool config_save_file(const char *path)
 
    ret = config_file_write(conf, path, true);
    config_file_free(conf);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
+   if (ret && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
+      config_baseline_invalidate();
+#endif
+
 
    /* the session's Plays As entries as the main config now has them */
    if (ret && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
@@ -11404,6 +12251,9 @@ bool config_replace(bool config_replace_save_on_exit, char *path)
       config_save_file(rarch_path_config);
 
    path_set(RARCH_PATH_CONFIG, path);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
+   config_baseline_invalidate();
+#endif
 
    retroarch_ctl(RARCH_CTL_UNSET_BLOCK_CONFIG_READ, NULL);
 
@@ -12197,6 +13047,9 @@ void input_config_parse_joy_button(
 
 void retroarch_config_deinit(void)
 {
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
+   config_baseline_deinit();
+#endif
    if (config_st)
       free(config_st);
    config_st = NULL;
