@@ -606,6 +606,155 @@ static void test_row_sample(unsigned w, unsigned flags)
    free(yp); free(up); free(vp); free(uv); free(row); free(out);
 }
 
+/* A plane made @dw x @dh, the definition spelled out: cell
+ * [i * w / dw, (i + 1) * w / dw), taps a third in from its edges */
+static void ref_scale_plane(uint8_t *d, unsigned dw, unsigned dh,
+      const uint8_t *s, size_t stride, unsigned step, unsigned w, unsigned h)
+{
+   unsigned x, y;
+   for (y = 0; y < dh; y++)
+   {
+      unsigned y0 = (unsigned)((uint64_t)y * h / dh);
+      unsigned y1 = (unsigned)((uint64_t)(y + 1) * h / dh);
+      unsigned ya = y0 + (y1 - y0 - 1) / 3, yb = y1 - 1 - (y1 - y0 - 1) / 3;
+      for (x = 0; x < dw; x++)
+      {
+         unsigned x0 = (unsigned)((uint64_t)x * w / dw);
+         unsigned x1 = (unsigned)((uint64_t)(x + 1) * w / dw);
+         unsigned xa = (x0 + (x1 - x0 - 1) / 3) * step;
+         unsigned xb = (x1 - 1 - (x1 - x0 - 1) / 3) * step;
+         d[(size_t)y * dw + x] = (uint8_t)((s[ya * stride + xa]
+               + s[ya * stride + xb] + s[yb * stride + xa]
+               + s[yb * stride + xb] + 2) >> 2);
+      }
+   }
+}
+
+/* image_yuv_420_scale_rgb32: at its own size the frame's conversion;
+ * smaller, the planes made that size by the definition and converted
+ * as a frame of that size; a flat frame flat at any size; a 1-pixel
+ * checkerboard grey; nothing written past @dw or @dh. */
+static void test_scale(unsigned w, unsigned h, unsigned step, unsigned flags)
+{
+   static const unsigned sizes[][2] = { { 1, 1 }, { 3, 2 }, { 7, 5 },
+      { 16, 9 }, { 40, 30 }, { 160, 90 }, { 320, 180 } };
+   unsigned cw = (w + 1) / 2, ch = (h + 1) / 2;
+   size_t   cs = (size_t)cw * step;
+   uint8_t  *yp   = (uint8_t*)malloc((size_t)w * h);
+   uint8_t  *cb   = (uint8_t*)malloc(cs * ch + 1);
+   uint8_t  *cr   = (uint8_t*)malloc(cs * ch + 1);
+   uint8_t  *scr  = (uint8_t*)malloc(IMAGE_YUV_SCALE_SCRATCH(w, h));
+   uint8_t  *ry   = (uint8_t*)malloc((size_t)w * h);
+   uint8_t  *ru   = (uint8_t*)malloc((size_t)cw * ch);
+   uint8_t  *rv   = (uint8_t*)malloc((size_t)cw * ch);
+   uint32_t *full = (uint32_t*)malloc((size_t)w * h * 4);
+   uint32_t *out  = (uint32_t*)malloc(((size_t)w + 1) * (h + 1) * 4);
+   unsigned i, k, rgba;
+   char what[160];
+
+   for (i = 0; i < w * h; i++)
+      yp[i] = (uint8_t)rnd();
+   for (i = 0; i < cs * ch; i++)
+   {
+      cb[i] = (uint8_t)rnd();
+      cr[i] = (uint8_t)rnd();
+   }
+   for (rgba = 0; rgba < 2; rgba++)
+   {
+      unsigned f = flags | (rgba ? IMAGE_YUV_FLAG_RGBA : 0);
+      int same = 1;
+      image_yuv_420_to_rgb32(full, w, yp, w, cb, (unsigned)cs, cr,
+            (unsigned)cs, step, w, h, f);
+      image_yuv_420_scale_rgb32(out, w, w, h, yp, w, cb, (unsigned)cs, cr,
+            (unsigned)cs, step, w, h, f, scr);
+      for (i = 0; i < w * h && same; i++)
+         same = out[i] == full[i];
+      sprintf(what, "scale %ux%u step %u flags %u: at its own size the "
+            "frame's conversion", w, h, step, f);
+      CHECK(same, what);
+
+      for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++)
+      {
+         unsigned dw = sizes[k][0], dh = sizes[k][1], x, yy;
+         unsigned dcw = (dw + 1) / 2, dch = (dh + 1) / 2;
+         unsigned stride = dw + 1;
+         int ok = 1;
+         if (dw > w || dh > h)
+            continue;
+         ref_scale_plane(ry, dw, dh, yp, w, 1, w, h);
+         ref_scale_plane(ru, dcw, dch, cb, cs, step, cw, ch);
+         ref_scale_plane(rv, dcw, dch, cr, cs, step, cw, ch);
+         image_yuv_420_to_rgb32(full, dw, ry, dw, ru, dcw, rv, dcw, 1,
+               dw, dh, f);
+         memset(out, 0x5a, (size_t)stride * (dh + 1) * 4);
+         image_yuv_420_scale_rgb32(out, stride, dw, dh, yp, w, cb,
+               (unsigned)cs, cr, (unsigned)cs, step, w, h, f, scr);
+         for (yy = 0; yy < dh && ok; yy++)
+         {
+            for (x = 0; x < dw && ok; x++)
+               if (out[(size_t)yy * stride + x] != full[(size_t)yy * dw + x])
+                  ok = 0;
+            if (out[(size_t)yy * stride + dw] != 0x5a5a5a5au)
+               ok = 0;
+         }
+         for (x = 0; x < stride && ok; x++)
+            if (out[(size_t)dh * stride + x] != 0x5a5a5a5au)
+               ok = 0;
+         sprintf(what, "scale %ux%u to %ux%u step %u flags %u: the planes "
+               "by the definition, nothing past the frame", w, h, dw, dh,
+               step, f);
+         CHECK(ok, what);
+      }
+   }
+   /* flat: every size the same pixel */
+   memset(yp, 140, (size_t)w * h);
+   memset(cb, 90, cs * ch);
+   memset(cr, 170, cs * ch);
+   {
+      uint8_t fy = 140, fu = 90, fv = 170;
+      image_yuv_420_to_rgb32(full, 1, &fy, 1, &fu, 1, &fv, 1, 1, 1, 1,
+            flags);
+   }
+   for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++)
+   {
+      unsigned dw = sizes[k][0], dh = sizes[k][1];
+      int ok = 1;
+      if (dw > w || dh > h)
+         continue;
+      image_yuv_420_scale_rgb32(out, dw, dw, dh, yp, w, cb, (unsigned)cs,
+            cr, (unsigned)cs, step, w, h, flags, scr);
+      for (i = 0; i < dw * dh && ok; i++)
+         ok = out[i] == full[0];
+      sprintf(what, "scale %ux%u to %ux%u: a flat frame stays flat",
+            w, h, dw, dh);
+      CHECK(ok, what);
+   }
+   /* a 1-pixel checkerboard of black and white, shrunk: grey */
+   if (w >= 32 && h >= 32)
+   {
+      unsigned x, yy;
+      uint32_t p;
+      for (yy = 0; yy < h; yy++)
+         for (x = 0; x < w; x++)
+            yp[(size_t)yy * w + x] = ((x + yy) & 1) ? 235 : 16;
+      memset(cb, 128, cs * ch);
+      memset(cr, 128, cs * ch);
+      for (k = 0; k < 2; k++)
+      {
+         unsigned dw = k ? 16 : w / 2, dh = k ? 16 : h / 2;
+         image_yuv_420_scale_rgb32(out, dw, dw, dh, yp, w, cb,
+               (unsigned)cs, cr, (unsigned)cs, step, w, h, 0, scr);
+         p = out[(size_t)(dh / 2) * dw + dw / 2];
+         sprintf(what, "scale %ux%u checkerboard to %ux%u: grey, not black "
+               "or white (0x%08x)", w, h, dw, dh, (unsigned)p);
+         CHECK(((p >> 16) & 0xff) > 0x60 && ((p >> 16) & 0xff) < 0xa0,
+               what);
+      }
+   }
+   free(yp); free(cb); free(cr); free(scr); free(ry); free(ru); free(rv);
+   free(full); free(out);
+}
+
 int main(int argc, char **argv)
 {
    static const unsigned sizes[][2] = { { 1, 1 }, { 2, 2 }, { 7, 5 }, { 64, 48 }, { 321, 241 } };
@@ -648,6 +797,17 @@ int main(int argc, char **argv)
             test_row_sample(widths[s],
                   ((flags & 2) ? IMAGE_YUV_FLAG_FULL_RANGE : 0)
                   | ((flags & 4) ? IMAGE_YUV_FLAG_BT709 : 0));
+   }
+
+   {
+      static const unsigned ss[][2] = { { 1, 1 }, { 7, 5 }, { 64, 48 },
+         { 321, 241 }, { 640, 360 } };
+      for (s = 0; s < sizeof(ss) / sizeof(ss[0]); s++)
+         for (step = 1; step <= 2; step++)
+            for (flags = 0; flags < 8; flags += 2)
+               test_scale(ss[s][0], ss[s][1], step,
+                     ((flags & 2) ? IMAGE_YUV_FLAG_FULL_RANGE : 0)
+                     | ((flags & 4) ? IMAGE_YUV_FLAG_BT709 : 0));
    }
 
    if (failures)

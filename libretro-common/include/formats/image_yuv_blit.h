@@ -65,6 +65,28 @@ void image_yuv_420_row_sample_rgb32(uint32_t *dst, unsigned n,
       const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
       unsigned chroma_step, unsigned w, unsigned reverse, unsigned flags);
 
+/* Any 4:2:0 layout of @w x @h, as image_yuv_420_to_rgb32 takes it,
+ * made into @dw x @dh pixels no larger.  Each plane is made that size
+ * first (chroma half of it, as 4:2:0 is), every sample the cell of
+ * the plane it covers sampled at four taps a third in from the cell's
+ * edges (two distinct rows and columns once the cell is two or more
+ * across) and averaged - a 1-pixel pattern averages rather than
+ * shimmering - and the planes are then converted as
+ * image_yuv_420_to_rgb32 converts, SIMD and all, at the smaller size.
+ * @scratch holds the scaled planes: IMAGE_YUV_SCALE_SCRATCH(dw, dh)
+ * bytes, the caller's.  At @dw == @w and @dh == @h, the same pixels as
+ * image_yuv_420_to_rgb32. */
+#define IMAGE_YUV_SCALE_SCRATCH(dw, dh) \
+   ((size_t)(dw) * (dh) + 2 * (((size_t)(dw) + 1) >> 1) \
+    * (((size_t)(dh) + 1) >> 1))
+void image_yuv_420_scale_rgb32(uint32_t *dst, unsigned dst_stride,
+      unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned y_stride,
+      const uint8_t *cb, unsigned cb_stride,
+      const uint8_t *cr, unsigned cr_stride,
+      unsigned chroma_step, unsigned w, unsigned h, unsigned flags,
+      uint8_t *scratch);
+
 /* Y plane and one interleaved chroma plane (NV12; NV21 with FLAG_VU). */
 void image_yuv_nv12_to_rgb32(uint32_t *dst, unsigned dst_stride,
       const uint8_t *y, unsigned y_stride,

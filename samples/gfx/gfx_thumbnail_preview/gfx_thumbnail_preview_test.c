@@ -32,6 +32,7 @@
 #include "../../../gfx/gfx_media_cpu.h"
 #include "../../../gfx/video_defines.h"
 #include "../../../libretro-common/include/formats/data_transfer.h"
+#include "../../../gfx/gfx_surface.h"
 
 static double rss_mib(void)
 {
@@ -225,6 +226,34 @@ static void run(const char *path, const char *label, int expect_video)
       check(label, "R2 status AVAILABLE",  th.status == GFX_THUMBNAIL_STATUS_AVAILABLE);
       check(label, "R3 drawable (alpha>0 or fade pushed)",
             (th.alpha > 0.0f) || (hp.fade_pushes > 0));
+      /* OUTPUT_LONG_SIDE: frames larger than the display, on this
+       * driver that takes no planes, are made into pixels at the
+       * display's size - converted and uploaded there, not whole */
+      if (getenv("OUTPUT_LONG_SIDE") && th.anim_player)
+      {
+         const gfx_surface_player_t *gp =
+               (const gfx_surface_player_t*)th.anim_player;
+         unsigned cap = (unsigned)atoi(getenv("OUTPUT_LONG_SIDE"));
+         size_t   pl  = strlen(path);
+         /* capped exactly when the frame is larger than the cap: an
+          * uncapped video's frames are the texture's size */
+         if (pl > 4 && !strcmp(path + pl - 4, ".mp4"))
+            check(label, "C1 a video is capped when, and only when, "
+                  "it is larger than the display",
+                  gp->src_dims
+                  ? (VIDEO_SCALE_W(gp->src_dims) > cap
+                        || VIDEO_SCALE_H(gp->src_dims) > cap)
+                  : (hp.last_tex_w <= cap && hp.last_tex_h <= cap));
+         if (gp->src_dims)
+         {
+            check(label, "C2 its frames are uploaded at the display's size",
+                  hp.last_tex_w <= cap && hp.last_tex_h <= cap
+                  && (hp.last_tex_w == cap || hp.last_tex_h == cap));
+            printf("      [capped] %ux%u frames made %ux%u\n",
+                  VIDEO_SCALE_W(gp->src_dims), VIDEO_SCALE_H(gp->src_dims),
+                  hp.last_tex_w, hp.last_tex_h);
+         }
+      }
       /* the still comes from the session's first frame - for a video
        * since anim-first, for an animated WEBP since the head probe
        * routes it the same way (its still decode read and parsed the

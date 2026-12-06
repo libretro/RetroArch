@@ -486,6 +486,75 @@ static void image_yuv_frame(uint32_t *dst, unsigned dst_stride,
    }
 }
 
+/* One plane of @w x @h (@step bytes between samples) made @dw x @dh,
+ * tightly packed: each sample the four taps of its cell, a third in
+ * from the cell's edges, averaged.  Cells come from the exact
+ * fractions i * w / dw, kept by an accumulator. */
+static void image_yuv_scale_plane(uint8_t *d, unsigned dw, unsigned dh,
+      const uint8_t *src, unsigned stride, unsigned step,
+      unsigned w, unsigned h)
+{
+   unsigned xq = w / dw, xr = w % dw;
+   unsigned yq = h / dh, yr = h % dh;
+   unsigned row, y0 = 0, ay = 0;
+   for (row = 0; row < dh; row++, d += dw)
+   {
+      unsigned y1 = y0 + yq + (ay + yr >= dh ? 1 : 0);
+      unsigned ya = y0 + (y1 - y0 - 1) / 3;
+      unsigned yb = y1 - 1 - (y1 - y0 - 1) / 3;
+      const uint8_t *ra = src + (size_t)ya * stride;
+      const uint8_t *rb = src + (size_t)yb * stride;
+      unsigned i;
+      if (step == 1 && w == 2 * dw)
+      {
+         /* halved across: the cell is a pair, its taps both of it */
+         for (i = 0; i < dw; i++)
+            d[i] = (uint8_t)((ra[2 * i] + ra[2 * i + 1]
+                     + rb[2 * i] + rb[2 * i + 1] + 2) >> 2);
+      }
+      else
+      {
+         unsigned x0 = 0, ax = 0;
+         for (i = 0; i < dw; i++)
+         {
+            unsigned x1 = x0 + xq + (ax + xr >= dw ? 1 : 0);
+            unsigned xa = (x0 + (x1 - x0 - 1) / 3) * step;
+            unsigned xb = (x1 - 1 - (x1 - x0 - 1) / 3) * step;
+            d[i] = (uint8_t)((ra[xa] + ra[xb] + rb[xa] + rb[xb] + 2) >> 2);
+            ax   = (ax + xr >= dw) ? ax + xr - dw : ax + xr;
+            x0   = x1;
+         }
+      }
+      ay = (ay + yr >= dh) ? ay + yr - dh : ay + yr;
+      y0 = y1;
+   }
+}
+
+void image_yuv_420_scale_rgb32(uint32_t *dst, unsigned dst_stride,
+      unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned y_stride,
+      const uint8_t *cb, unsigned cb_stride,
+      const uint8_t *cr, unsigned cr_stride,
+      unsigned chroma_step, unsigned w, unsigned h, unsigned flags,
+      uint8_t *scratch)
+{
+   unsigned cw  = (w + 1) >> 1,  ch  = (h + 1) >> 1;
+   unsigned dcw = (dw + 1) >> 1, dch = (dh + 1) >> 1;
+   uint8_t *sy, *su, *sv;
+   if (!dw || !dh || dw > w || dh > h || !scratch)
+      return;
+   /* the planes made the drawn size, then the frame's own SIMD
+    * conversion over them: the conversion runs on the pixels shown */
+   sy = scratch;
+   su = sy + (size_t)dw * dh;
+   sv = su + (size_t)dcw * dch;
+   image_yuv_scale_plane(sy, dw, dh, y, y_stride, 1, w, h);
+   image_yuv_scale_plane(su, dcw, dch, cb, cb_stride, chroma_step, cw, ch);
+   image_yuv_scale_plane(sv, dcw, dch, cr, cr_stride, chroma_step, cw, ch);
+   image_yuv_frame(dst, dst_stride, sy, dw, su, dcw, 1, sv, dcw, 1,
+         dw, dh, flags);
+}
+
 void image_yuv_420_to_rgb32(uint32_t *dst, unsigned dst_stride,
       const uint8_t *y, unsigned y_stride,
       const uint8_t *cb, unsigned cb_stride,

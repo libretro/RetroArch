@@ -1785,6 +1785,54 @@ static int gfx_surface_player_start(void *user, unsigned width,
    else if (have_req && (req.formats & IMAGE_PIXFMT_I420)
          && image_transfer_anim_stream_can_planar(gsp->stream, gsp->type))
       pixfmt = IMAGE_PIXFMT_I420;
+   /* Drawn no larger than the cap, on a driver that takes no planes:
+    * the frame's planes into the player's own buffers, made into
+    * pixels at the drawn size in present - the conversion, the slot
+    * and the upload all that size, not the frame's */
+   if (     pixfmt == IMAGE_PIXFMT_8888 && gsp->cap
+         && num_slots && num_slots <= 2
+         && (width > gsp->cap || height > gsp->cap)
+         && image_transfer_anim_stream_can_planar(gsp->stream, gsp->type))
+   {
+      unsigned dw = gsp->cap, dh = gsp->cap, i;
+      size_t   sz = IMAGE_PIXFMT_FRAME_SIZE(IMAGE_PIXFMT_I420, width,
+            height);
+      if (width >= height)
+         dh = (unsigned)(((uint64_t)height * gsp->cap + width / 2) / width);
+      else
+         dw = (unsigned)(((uint64_t)width * gsp->cap + height / 2) / height);
+      if (!dw)
+         dw = 1;
+      if (!dh)
+         dh = 1;
+      for (i = 0; i < num_slots; i++)
+      {
+         free(gsp->yuv[i]);
+         if (!(gsp->yuv[i] = (uint8_t*)malloc(sz)))
+            break;
+      }
+      free(gsp->yuv_small);
+      gsp->yuv_small = (uint8_t*)malloc(IMAGE_YUV_SCALE_SCRATCH(dw, dh));
+      if (i == num_slots && gsp->yuv_small && (s = gsp->cb.surface(gsp->cb.user,
+                  VIDEO_SCALE_PACK(dw, dh), num_slots,
+                  IMAGE_PIXFMT_8888)))
+      {
+         s->padded     = 1;
+         gsp->rgba     = have_req && req.rgba;
+         gsp->threaded = num_slots > 1;
+         gsp->src_dims = VIDEO_SCALE_PACK(width, height);
+         return (gsp->rgba ? VIDEO_PLAYER_RGBA : 0) | VIDEO_PLAYER_I420;
+      }
+      for (i = 0; i < 2; i++)
+      {
+         free(gsp->yuv[i]);
+         gsp->yuv[i] = NULL;
+      }
+      free(gsp->yuv_small);
+      gsp->yuv_small = NULL;
+      /* at its own size, as without the cap */
+   }
+   gsp->src_dims = 0;
    if (!(s = gsp->cb.surface(gsp->cb.user,
          VIDEO_SCALE_PACK(width, height), num_slots, pixfmt)))
       return -1;
@@ -1891,6 +1939,10 @@ static uint32_t *gfx_surface_player_slot_begin(void *user, unsigned slot)
 {
    gfx_surface_player_t *gsp = (gfx_surface_player_t*)user;
    gfx_surface_t *s          = (gfx_surface_t*)*gsp->surface;
+   /* capped: the planes into the player's own buffer, the slot
+    * written in present */
+   if (gsp->src_dims)
+      return slot < 2 ? (uint32_t*)gsp->yuv[slot] : NULL;
    if (!s || !gfx_surface_slot_writable(s, slot))
       return NULL;
    if (gsp->threaded)
@@ -1906,6 +1958,8 @@ static unsigned gfx_surface_player_slot_stride(void *user, unsigned slot)
    gfx_surface_t *s = (gfx_surface_t*)*gsp->surface;
    size_t stride;
    unsigned bpp;
+   if (gsp->src_dims)
+      return VIDEO_SCALE_W(gsp->src_dims);   /* tight planes */
    if (!s || slot >= s->num_slots)
       return 0;
    bpp = IMAGE_PIXFMT_BPP(s->pixfmt);
@@ -1919,8 +1973,51 @@ static void gfx_surface_player_slot_end(void *user, unsigned slot)
 {
    gfx_surface_player_t *gsp = (gfx_surface_player_t*)user;
    gfx_surface_t *s          = (gfx_surface_t*)*gsp->surface;
-   if (s)
+   if (s && !gsp->src_dims)
       gfx_surface_slot_end(s, slot);
+}
+
+/* A capped frame's planes made into pixels in the surface's slot at
+ * its size.  Main thread; false while the slot is not to be written. */
+static bool gfx_surface_player_scale(gfx_surface_player_t *gsp,
+      gfx_surface_t *s, const video_player_frame_t *fr)
+{
+   unsigned sw = VIDEO_SCALE_W(gsp->src_dims);
+   unsigned sh = VIDEO_SCALE_H(gsp->src_dims);
+   unsigned cw = (sw + 1) >> 1;
+   unsigned flags = fr->yuv | (gsp->rgba ? IMAGE_YUV_FLAG_RGBA : 0);
+   const uint8_t *y, *cb, *cr;
+   unsigned ys, cbs, crs, step = 1;
+   uint32_t *dst;
+   if (     fr->slot >= s->num_slots || fr->slot >= 2
+         || (!gsp->threaded && s->inflight)
+         || !gfx_surface_slot_writable(s, fr->slot))
+      return false;
+   if (fr->planar)
+   {
+      y    = fr->planar->planes[0];
+      cb   = fr->planar->planes[1];
+      cr   = fr->planar->planes[2];
+      ys   = fr->planar->strides[0];
+      cbs  = fr->planar->strides[1];
+      crs  = fr->planar->strides[2];
+      step = fr->planar->chroma_step;
+   }
+   else
+   {
+      y   = gsp->yuv[fr->slot];
+      cb  = y + (size_t)sw * sh;
+      cr  = cb + (size_t)cw * ((sh + 1) >> 1);
+      ys  = sw;
+      cbs = crs = cw;
+   }
+   if (!(dst = gfx_surface_slot_begin(s, fr->slot)))
+      return false;
+   image_yuv_420_scale_rgb32(dst, (unsigned)(s->pitch[fr->slot] / 4),
+         VIDEO_SCALE_W(s->dims), VIDEO_SCALE_H(s->dims),
+         y, ys, cb, cbs, cr, crs, step, sw, sh, flags, gsp->yuv_small);
+   gfx_surface_slot_end(s, fr->slot);
+   return true;
 }
 
 static enum video_player_present gfx_surface_player_present(void *user,
@@ -1939,30 +2036,39 @@ static enum video_player_present gfx_surface_player_present(void *user,
    }
    if (fr->hw)
       return gfx_surface_player_present_hw(gsp, s, fr);
-   /* the frame's colour space, read by the submit that takes it; one
-    * still in flight answers BUSY and keeps its own */
-   if (GFX_SURFACE_IS_PLANAR(s) && !s->inflight)
-      gfx_surface_set_yuv(s, fr->yuv);
-   if (fr->planar)
+   if (gsp->src_dims)
    {
-      gfx_surface_planes_t planes;
-      unsigned i;
-      for (i = 0; i < 3; i++)
-      {
-         planes.planes[i] = fr->planar->planes[i];
-         planes.strides[i] = fr->planar->strides[i];
-      }
-      planes.chroma_step = fr->planar->chroma_step;
-      res = gsp->hold_canvas
-         ? gfx_surface_submit_planes_held(s, fr->slot, &planes, gsp->rgba)
-         : gfx_surface_submit_planes(s, &planes, gsp->rgba);
+      if (!gfx_surface_player_scale(gsp, s, fr))
+         return VIDEO_PLAYER_PRESENT_BUSY;
+      res = gfx_surface_submit(s, fr->slot, gsp->rgba);
    }
    else
-      res = fr->pixels
-         ? (gsp->hold_canvas
-               ? gfx_surface_submit_pixels_held(s, fr->slot, fr->pixels, gsp->rgba)
-               : gfx_surface_submit_pixels(s, fr->pixels, gsp->rgba))
-         : gfx_surface_submit(s, fr->slot, gsp->rgba);
+   {
+      /* the frame's colour space, read by the submit that takes it; one
+       * still in flight answers BUSY and keeps its own */
+      if (GFX_SURFACE_IS_PLANAR(s) && !s->inflight)
+         gfx_surface_set_yuv(s, fr->yuv);
+      if (fr->planar)
+      {
+         gfx_surface_planes_t planes;
+         unsigned i;
+         for (i = 0; i < 3; i++)
+         {
+            planes.planes[i] = fr->planar->planes[i];
+            planes.strides[i] = fr->planar->strides[i];
+         }
+         planes.chroma_step = fr->planar->chroma_step;
+         res = gsp->hold_canvas
+            ? gfx_surface_submit_planes_held(s, fr->slot, &planes, gsp->rgba)
+            : gfx_surface_submit_planes(s, &planes, gsp->rgba);
+      }
+      else
+         res = fr->pixels
+            ? (gsp->hold_canvas
+                  ? gfx_surface_submit_pixels_held(s, fr->slot, fr->pixels, gsp->rgba)
+                  : gfx_surface_submit_pixels(s, fr->pixels, gsp->rgba))
+            : gfx_surface_submit(s, fr->slot, gsp->rgba);
+   }
    switch (res)
    {
       case GFX_SURFACE_SUBMIT_DONE:
@@ -2062,7 +2168,16 @@ void gfx_surface_player_free(gfx_surface_player_t *gsp)
    if (!gsp)
       return;
    video_player_free(gsp->vp);
+   free(gsp->yuv[0]);
+   free(gsp->yuv[1]);
+   free(gsp->yuv_small);
    free(gsp);
+}
+
+void gfx_surface_player_set_cap(gfx_surface_player_t *gsp, unsigned cap)
+{
+   if (gsp)
+      gsp->cap = cap;
 }
 
 bool gfx_surface_player_release(gfx_surface_player_t *gsp,

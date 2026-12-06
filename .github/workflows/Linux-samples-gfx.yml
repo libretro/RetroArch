@@ -4011,6 +4011,13 @@ jobs:
           AUDIO_BYTES_PER_TICK=65536 FRAMES=120 timeout 300 \
              ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
           echo "[pass] gfx_thumbnail_preview_test (ASan)"
+          # A display smaller than the videos, on this driver that takes
+          # no planes: their frames are made into pixels at its size.
+          ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+          UBSAN_OPTIONS=print_stacktrace=1 OUTPUT_LONG_SIDE=96 \
+          AUDIO_BYTES_PER_TICK=65536 FRAMES=60 timeout 300 \
+             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
+          echo "[pass] gfx_thumbnail_preview_test capped (ASan)"
           mkdir -p fixtures/packet_span
           ffmpeg -v error -y -f lavfi \
              -i 'testsrc2=size=1280x720:rate=1,noise=alls=100:allf=t+u:all_seed=10' \

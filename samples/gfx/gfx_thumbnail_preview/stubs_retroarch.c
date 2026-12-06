@@ -54,8 +54,17 @@ bool video_driver_texture_can_update(void) { return false; }
 int video_driver_texture_update(uintptr_t id, void *data)
 { (void)id; (void)data; return 0; }
 unsigned video_driver_get_disp_flags(void) { return 0; }
+/* OUTPUT_LONG_SIDE: a display that small, so a preview's frames are
+ * larger than the cap gfx_thumbnail_downscale_cap takes from it */
 bool video_driver_get_video_output_size(unsigned *dims, char *d, size_t l)
-{ *dims = VIDEO_SCALE_PACK(1920, 1080); (void)d; (void)l; return true; }
+{
+   const char *e = getenv("OUTPUT_LONG_SIDE");
+   unsigned  n   = e ? (unsigned)atoi(e) : 0;
+   *dims = n ? VIDEO_SCALE_PACK(n, (n + 1) / 2)
+             : VIDEO_SCALE_PACK(1920, 1080);
+   (void)d; (void)l;
+   return true;
+}
 bool video_driver_get_viewport_info(void *vp) { (void)vp; return false; }
 void *video_state_get_ptr(void) { static char b[4096]; return b; }
 unsigned gfx_display_texture_filter(void) { return 0; }
