@@ -17086,6 +17086,14 @@ void input_driver_shader_sensors_unref(void)
    retro_atomic_dec_int(&input_driver_st.shader_sensor_readers);
 }
 
+void input_driver_shader_sensors_sync(unsigned *counted, unsigned n)
+{
+   if (*counted != n)
+      (void)retro_atomic_fetch_add_int(&input_driver_st.shader_sensor_readers,
+            (int)n - (int)*counted);
+   *counted = n;
+}
+
 /* What the poll has published, one per frame. Never waits. One reader. */
 const float *input_driver_sensor_snapshot_borrow(uint64_t frame)
 {

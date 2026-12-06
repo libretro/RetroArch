@@ -652,6 +652,7 @@ typedef struct metal_view_chain metal_view_chain_t;
 #include "../../configuration.h"
 
 #include "../../retroarch.h"
+#include "../../input/input_driver.h"
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
 #endif
@@ -7803,6 +7804,16 @@ typedef struct MTLALIGN(16)
 
 } engine_t;
 
+/* @e's passes reading sensors, counted as readers in *@counted */
+static void metal_sensor_readers_sync(const engine_t *e, unsigned *counted)
+{
+   unsigned i, n = 0;
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+      if (e->pass[i].semantics.reads_sensors)
+         n++;
+   input_driver_shader_sensors_sync(counted, n);
+}
+
 static const void *metal_history_data(engine_t *e, const void *data)
 {
    return gfx_media_history_ring_data(e->history_ring, e->frame.texture,
@@ -7912,6 +7923,7 @@ struct metal_view_chain
    struct video_shader *_shader;
 
    engine_t _engine;
+   unsigned _sensorReaders;
    texture_t _moviePrevious[GFX_MAX_FRAME_HISTORY + 1];
 
    bool resize_render_targets;
@@ -8856,6 +8868,8 @@ struct metal_view_chain
       e->pass[i].core_aspect_rot = e->pass[i].core_aspect;
    }
 
+   const float *sensors = e->pass[i].semantics.reads_sensors
+      ? input_driver_sensor_snapshot_borrow(_frameCount) : NULL;
    for (j = 0; j < SLANG_CBUFFER_MAX; j++)
    {
       id<MTLBuffer> buffer      = e->pass[i].buffers[j];
@@ -8875,6 +8889,9 @@ struct metal_view_chain
                float v = video_shader_param_get(uniform->param);
                memcpy((uint8_t *)data + uniform->offset, &v, sizeof(v));
             }
+            else if (uniform->sensor)
+               memcpy((uint8_t *)data + uniform->offset,
+                     sensors + uniform->sensor - 1, uniform->size);
             else if (uniform->data)
                memcpy((uint8_t *)data + uniform->offset, metal_history_data(e, uniform->data), uniform->size);
             uniform++;
@@ -9538,6 +9555,7 @@ error:
    {
       RARCH_STRUCT_ASSIGN(_engine.luts[i].view, nil);
    }
+   metal_sensor_readers_sync(&_engine, &_sensorReaders);
 
    free(shader);
 }
@@ -9922,6 +9940,7 @@ error:
    {
       if (shader)
          [self _freeVideoShader:shader];
+      metal_sensor_readers_sync(&_engine, &_sensorReaders);
    }
 
    /* Tell Context what the shader chain's final output looks like.

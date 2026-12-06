@@ -47,6 +47,7 @@
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
 #endif
+#include "../../input/input_driver.h"
 
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
@@ -259,6 +260,8 @@ typedef struct d3d10_chain
    /* The format a view's history was made for, which the textures may
     * hold as another */
    DXGI_FORMAT          frame_format;
+   /* The frame its passes read sensors for */
+   uint64_t             sensor_frame;
 } d3d10_chain_t;
 
 typedef struct
@@ -495,6 +498,8 @@ typedef struct
    struct string_list *gpu_list;
    IDXGIAdapter1 *adapters[D3D10_MAX_GPU_COUNT];
    IDXGIAdapter1 *current_adapter;
+   /* The chain's passes reading sensors, counted */
+   unsigned sensor_readers;
    uint16_t flags;
 } d3d10_video_t;
 
@@ -3054,12 +3059,24 @@ static void d3d10_views_publish(d3d10_video_t *d3d10);
 static void d3d10_record_free(d3d10_video_t *d3d10);
 static void d3d10_record_capture(d3d10_video_t *d3d10);
 
+/* The chain's passes reading sensors, counted as readers */
+static void d3d10_sensor_readers_sync(d3d10_video_t *d3d10)
+{
+   unsigned i, n = 0;
+   if (d3d10->chain.shader_preset)
+      for (i = 0; i < d3d10->chain.shader_preset->passes; i++)
+         if (d3d10->chain.pass[i].semantics.reads_sensors)
+            n++;
+   input_driver_shader_sensors_sync(&d3d10->sensor_readers, n);
+}
+
 static void d3d10_free_shader_preset(d3d10_video_t* d3d10)
 {
    /* The views' chains read its preset */
    d3d10_views_free_chains(d3d10, 0);
    d3d10_chain_free(&d3d10->chain, false);
    d3d10->flags &= ~(D3D10_ST_FLAG_INIT_HISTORY | D3D10_ST_FLAG_RESIZE_RTS);
+   d3d10_sensor_readers_sync(d3d10);
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D10 ---- */
@@ -3397,6 +3414,7 @@ static bool d3d10_shader_load_step(void *data,
          memset(ds->passes[i].buffers, 0,
                sizeof(ds->passes[i].buffers));
       }
+      d3d10_sensor_readers_sync(d3d10);
    }
 
    /* The LUTs the installed passes read */
@@ -3565,6 +3583,7 @@ static bool d3d10_gfx_set_shader(void* data,
 
    d3d10->flags                |=  (D3D10_ST_FLAG_INIT_HISTORY
                                 |   D3D10_ST_FLAG_RESIZE_RTS);
+   d3d10_sensor_readers_sync(d3d10);
 
    return true;
 
@@ -4367,6 +4386,7 @@ static void d3d10_chain_frame(d3d10_video_t *d3d10, d3d10_chain_t *c,
    /* OriginalAspectRotated: 1 / aspect for 90 and 270 rotated content */
    if (rotation == 1 || rotation == 3)
       core_aspect_rot = 1 / core_aspect_rot;
+   c->sensor_frame = frame_count;
 
    for (i = 0; i < c->shader_preset->passes; i++)
    {
@@ -4410,6 +4430,9 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
    D3D10SamplerState       samplers[SLANG_NUM_BINDINGS] = { NULL };
    D3D10Device context                                  = d3d10->device;
    d3d10_pass_t *pass                                   = &c->pass[i];
+   const float *sensors                                 =
+      pass->semantics.reads_sensors
+      ? input_driver_sensor_snapshot_borrow(c->sensor_frame) : NULL;
    texture_sem_t *texture_sem;
 
    d3d10_set_shader(context, &pass->shader);
@@ -4435,6 +4458,9 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
                   memcpy((uint8_t*)uniform_data + uniform->offset,
                         &v, sizeof(v));
                }
+               else if (uniform->sensor)
+                  memcpy((uint8_t*)uniform_data + uniform->offset,
+                        sensors + uniform->sensor - 1, uniform->size);
                else if (uniform->data)
                   memcpy((uint8_t*)uniform_data + uniform->offset,
                         uniform->data, uniform->size);

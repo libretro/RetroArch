@@ -9505,6 +9505,20 @@ static void lane_sensor_snapshot_idle(void)
    CHECK(v == input_driver_sensor_snapshot_borrow(2001),
          "sensor snapshot: with nothing new a borrow moved slot");
 
+   /* A driver's count of its chain's readers, brought to each size */
+   {
+      unsigned counted = 0, k;
+      static const unsigned want[4] = { 2, 3, 1, 0 };
+      for (k = 0; k < 4; k++)
+      {
+         input_driver_shader_sensors_sync(&counted, want[k]);
+         CHECK(   counted == want[k]
+               && retro_atomic_load_acquire_int(
+                  &input_st->shader_sensor_readers) == (int)want[k],
+               "sensor snapshot: a driver's count was not brought to its chain's");
+      }
+   }
+
    if (failures == had)
       printf("[pass] sensor snapshot: published every poll while a shader"
             " reads sensors, once with noughts when it stops, and not at"

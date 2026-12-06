@@ -71,6 +71,7 @@
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
 #endif
+#include "../../input/input_driver.h"
 
 #include "../common/d3d_common.h"
 #include "../common/dxgi_common.h"
@@ -472,6 +473,8 @@ typedef struct d3d11_chain
       bool  smooth;
       bool  rebuild;
    } frame_rect;
+   /* The frame its passes read sensors for */
+   uint64_t             sensor_frame;
 } d3d11_chain_t;
 
 
@@ -917,6 +920,8 @@ typedef struct
       bool          direct;
       bool          shader_active;
    } upload;
+   /* The chain's passes reading sensors, counted */
+   unsigned              sensor_readers;
 } d3d11_video_t;
 
 #ifdef D3D11_FRAME_IMPORT
@@ -3828,6 +3833,17 @@ static void d3d11_chain_free(d3d11_chain_t *c, bool shared)
 
 static void d3d11_views_free_chains(d3d11_video_t *d3d11, unsigned first);
 
+/* The chain's passes reading sensors, counted as readers */
+static void d3d11_sensor_readers_sync(d3d11_video_t *d3d11)
+{
+   unsigned i, n = 0;
+   if (d3d11->chain.shader_preset)
+      for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
+         if (d3d11->chain.pass[i].semantics.reads_sensors)
+            n++;
+   input_driver_shader_sensors_sync(&d3d11->sensor_readers, n);
+}
+
 static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
 {
    /* The views' chains read its preset */
@@ -3842,6 +3858,7 @@ static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
    d3d11->media_shader_attempted = false;
    d3d11_chain_free(&d3d11->chain, false);
    d3d11->flags &= ~(D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS);
+   d3d11_sensor_readers_sync(d3d11);
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D11 ---- */
@@ -4413,6 +4430,7 @@ static bool d3d11_shader_load_step(void *data,
          memset(ds->passes[i].buffers, 0,
                sizeof(ds->passes[i].buffers));
       }
+      d3d11_sensor_readers_sync(d3d11);
    }
 
    /* The LUTs the installed passes read */
@@ -4839,6 +4857,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
       if (!d3d11_pass_build(d3d11, i, shader_model, feat_level_hint))
          goto error;
+   d3d11_sensor_readers_sync(d3d11);
 
 #ifdef HAVE_DXGI_HDR
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
@@ -7323,6 +7342,7 @@ static void d3d11_chain_frame(d3d11_video_t *d3d11, d3d11_chain_t *c,
    if (     rotation == VIDEO_ROTATION_90_DEG
          || rotation == VIDEO_ROTATION_270_DEG)
       core_aspect_rot = 1 / core_aspect_rot;
+   c->sensor_frame = frame_count;
 
    for (i = 0; i < c->shader_preset->passes; i++)
    {
@@ -7397,6 +7417,9 @@ static void d3d11_chain_bind_pass(d3d11_video_t *d3d11, d3d11_chain_t *c,
    D3D11SamplerState       samplers[SLANG_NUM_BINDINGS]  = { NULL };
    D3D11DeviceContext context                            = d3d11->context;
    d3d11_pass_t *pass                                    = &c->pass[i];
+   const float *sensors                                  =
+      pass->semantics.reads_sensors
+      ? input_driver_sensor_snapshot_borrow(c->sensor_frame) : NULL;
    texture_sem_t *texture_sem;
 
    context->lpVtbl->IASetInputLayout(context, pass->shader.layout);
@@ -7425,6 +7448,9 @@ static void d3d11_chain_bind_pass(d3d11_video_t *d3d11, d3d11_chain_t *c,
                   memcpy((uint8_t*)res.pData + uniform->offset,
                         &v, sizeof(v));
                }
+               else if (uniform->sensor)
+                  memcpy((uint8_t*)res.pData + uniform->offset,
+                        sensors + uniform->sensor - 1, uniform->size);
                else if (uniform->data)
                   memcpy((uint8_t*)res.pData + uniform->offset,
                         uniform->data, uniform->size);

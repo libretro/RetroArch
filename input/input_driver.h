@@ -1125,6 +1125,8 @@ bool input_driver_set_rumble_gain(
 /* A shader reader of sensors comes and goes; from the video thread. */
 void input_driver_shader_sensors_ref(void);
 void input_driver_shader_sensors_unref(void);
+/* *@counted readers, counted by the caller, brought to @n */
+void input_driver_shader_sensors_sync(unsigned *counted, unsigned n);
 
 /* The sensor snapshot for video frame @frame, nine floats at the
  * INPUT_SENSOR_SNAP_* offsets: the newest at the frame's first borrow,

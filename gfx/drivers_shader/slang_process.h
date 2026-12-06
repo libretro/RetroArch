@@ -166,6 +166,9 @@ typedef struct
    /* Or a shader parameter, whose value is read through
     * video_shader_param_get() at the upload */
    const struct video_shader_parameter *param;
+   /* Or a sensor: 1 + its INPUT_SENSOR_SNAP_* offset in the frame's
+    * borrowed snapshot (input_driver_sensor_snapshot_borrow()) */
+   unsigned sensor;
    unsigned size;
    unsigned offset;
    char     id[64];
@@ -207,6 +210,8 @@ typedef struct
     * then: built again when that changes. */
    bool                frame_unspec;
    bool                frame_smooth;
+   /* A uniform's source is a sensor: one reader of them while live */
+   bool                reads_sensors;
 } pass_semantics_t;
 
 

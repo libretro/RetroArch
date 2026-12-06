@@ -26,6 +26,7 @@
 #include "slang_process.h"
 #if defined(HAVE_GLSLANG) || defined(HAVE_RSLC)
 #include "slang_cache.h"
+#include "../../input/input_sensor_snap.h"
 #endif
 #if defined(HAVE_RSLC)
 #include <gfx/shaders/rslc.h>
@@ -645,10 +646,30 @@ static bool slang_process_reflection(
             uniform.data = (void*)&non_pq_source_hdr;
          if (_semantic == SLANG_SEMANTIC_PASSTHROUGH && !uniform.data)
             uniform.data = (void*)&no_hdr_ownership;
+         uniform.sensor = 0;
+         switch (_semantic)
+         {
+            case SLANG_SEMANTIC_GYROSCOPE:
+               uniform.sensor = 1 + INPUT_SENSOR_SNAP_GYRO;
+               break;
+            case SLANG_SEMANTIC_ACCELEROMETER:
+               uniform.sensor = 1 + INPUT_SENSOR_SNAP_ACCEL;
+               break;
+            case SLANG_SEMANTIC_ACCELEROMETER_REST:
+               uniform.sensor = 1 + INPUT_SENSOR_SNAP_REST;
+               break;
+            default:
+               break;
+         }
+         if (uniform.sensor)
+         {
+            uniform.data       = NULL;
+            out->reads_sensors = true;
+         }
          /* A backend that has not wired a source for this semantic leaves
           * the slot NULL; the shader then reads its zero-initialised
           * default rather than the upload copying from NULL. */
-         if (!uniform.data)
+         if (!uniform.data && !uniform.sensor)
             continue;
          uniform.size = src->num_components * (unsigned)sizeof(float);
          if (semantic < (int)(sizeof(semantic_uniform_names) / sizeof(*semantic_uniform_names)))
@@ -683,8 +704,9 @@ static bool slang_process_reflection(
       {
          uniform_sem_t uniform;
 
-         uniform.data  = NULL;
-         uniform.param = &shader_info->parameters[i];
+         uniform.data   = NULL;
+         uniform.param  = &shader_info->parameters[i];
+         uniform.sensor = 0;
          uniform.size = sizeof(float);
          strlcpy(uniform.id, slang_map_semantic_name(sl_reflection.semantic_map, SLANG_SEMANTIC_FLOAT_PARAMETER, i), sizeof(uniform.id));
 
@@ -817,7 +839,8 @@ static bool slang_process_reflection(
             else
                uniform.data  = (void*)((uintptr_t)map->textures[semantic].size
                      + index * map->textures[semantic].size_stride);
-            uniform.param = NULL;
+            uniform.param  = NULL;
+            uniform.sensor = 0;
             uniform.size = 4 * sizeof(float);
             if (semantic < (int)SLANG_TEXTURE_SEMANTIC_ORIGINAL_HISTORY)
                strlcpy(uniform.id, names[_semantic], sizeof(uniform.id));
@@ -2561,6 +2584,7 @@ bool slang_process(
     * filter unspecified as the smooth setting the driver gives. */
    out->frame_in_place = false;
    out->frame_unspec   = false;
+   out->reads_sensors  = false;
    out->frame_smooth   = semantics_map->frame_smooth;
    if (!semantics_map->viewer_colour
          && semantics_map->uniforms[SLANG_SEMANTIC_ORIGINAL_RECT])

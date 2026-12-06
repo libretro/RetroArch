@@ -79,6 +79,7 @@
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
 #endif
+#include "../../input/input_driver.h"
 
 #include "../common/d3d_common.h"
 #include "../common/dxgi_common.h"
@@ -530,6 +531,8 @@ typedef struct d3d12_filter_chain
    bool                        history_made;
    D3D12Resource               frame_res;
    d3d12_texture_t            *final;
+   /* The frame its passes read sensors for */
+   uint64_t                    sensor_frame;
 } d3d12_filter_chain_t;
 
 
@@ -1159,6 +1162,8 @@ typedef struct
       unsigned     dims;
       DXGI_FORMAT  format;
    } upload;
+   /* The filter chain's passes reading sensors, counted */
+   unsigned            sensor_readers;
 } d3d12_video_t;
 
 /* Every present of the swapchain, with Driver Pacing's markers
@@ -4648,6 +4653,17 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
    c->shader_preset = NULL;
 }
 
+/* The filter chain's passes reading sensors, counted as readers */
+static void d3d12_sensor_readers_sync(d3d12_video_t *d3d12)
+{
+   unsigned i, n = 0;
+   if (d3d12->filter.shader_preset)
+      for (i = 0; i < d3d12->filter.shader_preset->passes; i++)
+         if (d3d12->filter.pass[i].semantics.reads_sensors)
+            n++;
+   input_driver_shader_sensors_sync(&d3d12->sensor_readers, n);
+}
+
 static void d3d12_free_shader_preset(d3d12_video_t* d3d12)
 {
    unsigned i;
@@ -4670,6 +4686,7 @@ static void d3d12_free_shader_preset(d3d12_video_t* d3d12)
    d3d12->media_shader_attempted = false;
    d3d12_chain_free(&d3d12->filter, false);
    d3d12->flags &= ~(D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS);
+   d3d12_sensor_readers_sync(d3d12);
 }
 
 static void d3d12_init_pipeline(
@@ -5374,6 +5391,7 @@ static bool d3d12_shader_load_step(void *data,
                + i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride
             : 0;
       }
+      d3d12_sensor_readers_sync(d3d12);
    }
 
    /* The LUTs the installed passes read */
@@ -5809,6 +5827,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       goto error;
 
    d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS;
+   d3d12_sensor_readers_sync(d3d12);
 
    return true;
 
@@ -9001,6 +9020,7 @@ static void d3d12_chain_frame(d3d12_video_t *d3d12, d3d12_filter_chain_t *c,
    if (     rotation == VIDEO_ROTATION_90_DEG
          || rotation == VIDEO_ROTATION_270_DEG)
       core_aspect_rot = 1.0f / core_aspect_rot;
+   c->sensor_frame = frame_count;
 
    for (i = 0; i < c->shader_preset->passes; i++)
    {
@@ -9079,6 +9099,8 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
    unsigned j;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    d3d12_pass_t *pass           = &c->pass[i];
+   const float *sensors         = pass->semantics.reads_sensors
+      ? input_driver_sensor_snapshot_borrow(c->sensor_frame) : NULL;
 
    cmd->lpVtbl->SetPipelineState(cmd, pass->pipe);
 
@@ -9114,6 +9136,9 @@ static void d3d12_chain_bind_pass(d3d12_video_t *d3d12,
                float v = video_shader_param_get(uniform->param);
                memcpy(mapped_data + uniform->offset, &v, sizeof(v));
             }
+            else if (uniform->sensor)
+               memcpy(mapped_data + uniform->offset,
+                     sensors + uniform->sensor - 1, uniform->size);
             else if (uniform->data)
                memcpy(mapped_data + uniform->offset,
                      d3d12_chain_history_data(c, uniform->data), uniform->size);

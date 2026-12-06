@@ -42,6 +42,7 @@
 #include "gfx/video_shader_parse.h"
 #include "gfx/drivers_shader/slang_process.h"
 #include "gfx/drivers_shader/slang_blob.h"
+#include "input/input_sensor_snap.h"
 
 #include "gfx/video_defines.h"
 
@@ -208,6 +209,39 @@ static const char unread_slang[] =
       "   FragColor = texture(Source, vTexCoord);\n"
       "}\n";
 
+/* A pass that reads every sensor: two in the UBO, one pushed. */
+static const char sensor_slang[] =
+      "#version 450\n"
+      "layout(set = 0, binding = 0, std140) uniform UBO\n"
+      "{\n"
+      "   mat4 MVP;\n"
+      "   vec3 Gyroscope;\n"
+      "   vec3 Accelerometer;\n"
+      "} global;\n"
+      "layout(push_constant) uniform Push\n"
+      "{\n"
+      "   vec3 AccelerometerRest;\n"
+      "} params;\n"
+      "#pragma stage vertex\n"
+      "layout(location = 0) in vec4 Position;\n"
+      "layout(location = 1) in vec2 TexCoord;\n"
+      "layout(location = 0) out vec2 vTexCoord;\n"
+      "void main()\n"
+      "{\n"
+      "   gl_Position = global.MVP * Position;\n"
+      "   vTexCoord   = TexCoord;\n"
+      "}\n"
+      "#pragma stage fragment\n"
+      "layout(location = 0) in vec2 vTexCoord;\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "void main()\n"
+      "{\n"
+      "   FragColor = texture(Source, vTexCoord)\n"
+      "      + vec4(global.Gyroscope + global.Accelerometer\n"
+      "            - params.AccelerometerRest, 0.0);\n"
+      "}\n";
+
 static const char full_push_slang[] =
       "#version 450\n"
       "layout(push_constant) uniform Push { mat4 MVP; vec4 OutputSize;"
@@ -252,6 +286,8 @@ bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
       src = sized_slang;
    else if (!strcmp(ident, "unread.slang"))
       src = unread_slang;
+   else if (!strcmp(ident, "sensor.slang"))
+      src = sensor_slang;
    else
       return false;
    n = strlen(src);
@@ -320,6 +356,76 @@ static void free_pass(struct video_shader *shader, unsigned n,
    for (i = 0; i < SLANG_CBUFFER_MAX; i++)
       free(sem->cbuffers[i].uniforms);
    memset(sem, 0, sizeof(*sem));
+}
+
+/* A pass reading sensors is marked so, its sensor uniforms sourced from
+ * the frame's snapshot whatever the driver's map holds; written as the
+ * D3D and Metal uploads write them, each lands where it is read. A pass
+ * reading none is not marked. */
+static void check_sensors(void)
+{
+   static struct video_shader shader;
+   static const char *const names[3] = {
+      "Gyroscope", "Accelerometer", "AccelerometerRest" };
+   static const unsigned at[3] = {
+      INPUT_SENSOR_SNAP_GYRO, INPUT_SENSOR_SNAP_ACCEL, INPUT_SENSOR_SNAP_REST };
+   semantics_map_t map;
+   pass_semantics_t sem;
+   float mvp[16], decoy[3], snap[9];
+   uint8_t buffers[SLANG_CBUFFER_MAX][256];
+   void *source_view = NULL;
+   float source_size[4];
+   unsigned i, j;
+
+   memset(&map, 0, sizeof(map));
+   memset(&sem, 0, sizeof(sem));
+   map.textures[SLANG_TEXTURE_SEMANTIC_SOURCE].image = &source_view;
+   map.textures[SLANG_TEXTURE_SEMANTIC_SOURCE].size  = source_size;
+   map.uniforms[SLANG_SEMANTIC_MVP]                  = mvp;
+   map.uniforms[SLANG_SEMANTIC_GYROSCOPE]            = decoy;
+   shader.passes = 1;
+   strcpy(shader.pass[0].source.path, "sensor.slang");
+
+   CHECK(slang_process(&shader, 0, RARCH_SHADER_HLSL, 50, &map, &sem),
+         "the sensor pass did not translate");
+   CHECK(sem.reads_sensors, "a pass reading sensors is not marked so");
+   for (i = 0; i < 3; i++)
+   {
+      const uniform_sem_t *u = find_uniform(&sem, names[i]);
+      CHECK(u && u->sensor == 1 + at[i] && !u->data && !u->param
+            && u->size == 3 * sizeof(float),
+            "a sensor uniform is not sourced from the snapshot");
+   }
+
+   for (i = 0; i < 9; i++)
+      snap[i] = 1.0f + (float)i;
+   memset(buffers, 0, sizeof(buffers));
+   for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+   {
+      const uniform_sem_t *u = sem.cbuffers[j].uniforms;
+      for (; u && u->size; u++)
+         if (u->sensor && u->offset + u->size <= sizeof(buffers[j]))
+            memcpy(buffers[j] + u->offset, snap + u->sensor - 1, u->size);
+   }
+   for (i = 0; i < 3; i++)
+   {
+      const uniform_sem_t *u = find_uniform(&sem, names[i]);
+      unsigned cb = u && u >= sem.cbuffers[SLANG_CBUFFER_PC].uniforms
+         && sem.cbuffers[SLANG_CBUFFER_PC].uniforms
+         && u < sem.cbuffers[SLANG_CBUFFER_PC].uniforms
+            + sem.cbuffers[SLANG_CBUFFER_PC].uniform_count
+         ? SLANG_CBUFFER_PC : SLANG_CBUFFER_UBO;
+      CHECK(u && !memcmp(buffers[cb] + u->offset, snap + at[i],
+               3 * sizeof(float)),
+            "a sensor's snapshot values are not where it is read");
+   }
+   free_pass(&shader, 0, &sem);
+
+   strcpy(shader.pass[0].source.path, "stock.slang");
+   CHECK(slang_process(&shader, 0, RARCH_SHADER_HLSL, 50, &map, &sem)
+         && !sem.reads_sensors,
+         "a pass reading no sensors is marked as reading them");
+   free_pass(&shader, 0, &sem);
 }
 
 /* A preset's simulated size reaches the first pass's SourceSize, and
@@ -574,6 +680,7 @@ int main(void)
    }
 
    check_simulated_source_size();
+   check_sensors();
    check_unread_samplers();
    check_viewer_colour();
    check_viewer_process(RARCH_SHADER_HLSL, 50);
