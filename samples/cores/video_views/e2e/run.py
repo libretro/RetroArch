@@ -1300,8 +1300,9 @@ SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
 # 'linear' through it sampling linear; 'opts' added to the core's
 # options; 'hard' and 'blended' runs as above; 'window' those runs on
 # the one screen window's shot, read on Xvfb in SDR only, with 'points'
-# in place of SCREEN_WINDOW_POINTS where given and with 'wait' shot
-# again until they pass, for at most 20 s; 'direct' a
+# in place of SCREEN_WINDOW_POINTS where given, 'title' the window's
+# title where given, and with 'wait' shot again until they pass, for at
+# most 20 s; 'direct' a
 # regex for the driver's line saying a view was drawn straight from the
 # frame; 'until' as run_case() has it, which the logs must have; and
 # 'toggle' how many times to toggle the shader before the screenshot,
@@ -1947,15 +1948,16 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: 'video_screen1_display = "off"\n'
                            + SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
-    # Bottom's own screen_a in its own window, Top's main preset in the
-    # main window, also threaded; then kept through the sub-frame calls
-    # that leave the window's image as it was
+    # Bottom's own screen_a in its own window, titled with its name, Top's
+    # main preset in the main window, also threaded; then kept through the
+    # sub-frame calls that leave the window's image as it was
     ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE],
-      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)],
+                 'title': 'RetroArch - Bottom'},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-threaded', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
@@ -4771,6 +4773,11 @@ def window_run_errors(d, runs):
               if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
     errors += run_errors(rows, bpp, runs.get('hard', ()), False)
     errors += run_errors(rows, bpp, runs.get('blended', ()), True)
+    title = runs.get('title')
+    if title:
+        with open(os.path.join(d, 'xwininfo.txt')) as f:
+            if '"%s"' % title not in f.read():
+                errors.append('not titled "%s"' % title)
     return ['window ' + e for e in errors]
 
 
