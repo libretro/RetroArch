@@ -14,6 +14,7 @@ typedef struct
 {
    retro_spsc_t ring;
    size_t ring_size;
+   size_t ring_pass_room;
    unsigned channels;
    retro_atomic_int_t shutdown;
    unsigned latency_picks;
@@ -49,6 +50,12 @@ int main(void)
    got = ra_asio_write_begin(&ad, 100000, &span);
    CHECK(got && got + retro_spsc_read_avail(&ad.ring) <= 3000);
    CHECK(ra_asio_write_end(&ad, 0) == 0);
+
+   /* A whole pass taken (set_pass_bytes) is room on top of the size */
+   got = asio_ring_room(&ad);
+   ad.ring_pass_room = 512;
+   CHECK(asio_ring_room(&ad) == got + 512);
+   ad.ring_pass_room = 0;
 
    retro_atomic_store_release_int(&ad.shutdown, 1);
    CHECK(ra_asio_write_begin(&ad, 100, &span) == 0 && !span);
