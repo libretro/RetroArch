@@ -797,7 +797,8 @@ bool command_drivers_reinit(command_t *cmd, const char* arg);
 #define COMMAND_MENU_PAGE      50
 #define COMMAND_DISK_ACTIONS   "eject|next|prev"
 #define COMMAND_REINIT_DRIVERS "video|audio|all"
-#define COMMAND_STATE_ACTIONS  "save|load|checkpoint|rollback|checkpoints|forget|rewind"
+#define COMMAND_STATE_ACTIONS \
+   "save|load|checkpoint|rollback|checkpoints|forget|rewind"
 #define COMMAND_REPLAY_ACTIONS "play|seek|record|halt|checkpoint"
 #define COMMAND_CORE_ACTIONS   "load|start|unload"
 #define COMMAND_INPUT_ACTIONS  "set|release|show"
@@ -1044,8 +1045,8 @@ static const struct cmd_param cmd_params_dump_memory[] = {
    { "bytes", "How many: 1048576 at most.",
       CMD_PARAM_INT, true, NULL, NULL, NULL },
    { "file", "The file's name, in the screenshot directory: it ends "
-      ".bin, added where left off, and replaces an earlier dump of that "
-      "name. A name only: letters, digits, _ - and ., not starting "
+      ".bin, added where left off, and replaces any .bin file there of "
+      "that name. A name only: letters, digits, _ - and ., not starting "
       "with one.",
       CMD_PARAM_STRING, true, " file ", NULL, NULL },
    { NULL }
@@ -1096,8 +1097,9 @@ static const struct cmd_param cmd_params_reinit[] = {
 static const struct cmd_param cmd_params_state[] = {
    { "action", "checkpoint keeps a state in memory until the content "
       "closes; rollback returns to it, the quick retry after a mistake; "
-      "checkpoints lists the names kept and forget frees one. rewind goes back some seconds "
-      "through the rewind buffer, which OPTION rewind turns on.",
+      "checkpoints lists the names kept and forget frees one. rewind "
+      "goes back some seconds through the rewind buffer, which OPTION "
+      "rewind turns on.",
       CMD_PARAM_STRING, true, NULL,
       COMMAND_STATE_ACTIONS, NULL },
    { "slot", "For save and load.", CMD_PARAM_INT, false,

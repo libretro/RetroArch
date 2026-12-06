@@ -2393,13 +2393,30 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
    return command_reply_push(cmd, r);
 }
 
-/* LIST_CHECKPOINTS: the names kept, oldest first, then whether the
- * unnamed one is. */
+/* LIST_CHECKPOINTS and FORGET_CHECKPOINT run from the reply's main
+ * thread task as a checkpoint does, so each answers after the
+ * checkpoints asked before it are kept rather than ahead of them. */
+
+/* The names kept, oldest first, then whether the unnamed one is. */
+static bool command_checkpoint_list_start(struct command_reply *r)
+{
+   char names[COMMAND_CHECKPOINT_NAMES_LEN + 16];
+   bool unnamed = command_checkpoints.kept[0].data != NULL;
+   if (unnamed && !command_checkpoints.kept[1].data)
+      strlcpy(names, "unnamed", sizeof(names));
+   else
+   {
+      command_checkpoint_names(names, sizeof(names));
+      if (unnamed)
+         strlcat(names, ", unnamed", sizeof(names));
+   }
+   command_reply_done(NULL, names, r, NULL);
+   return true;
+}
+
 bool command_checkpoint_list(command_t *cmd, const char *arg)
 {
-   char   names[COMMAND_CHECKPOINT_NAMES_LEN];
-   char   reply[sizeof(names) + 64];
-   size_t _len;
+   struct command_reply *r;
    while (arg && *arg == ' ')
       arg++;
    if (arg && *arg)
@@ -2407,47 +2424,45 @@ bool command_checkpoint_list(command_t *cmd, const char *arg)
       command_reply_error(cmd, "LIST_CHECKPOINTS", "nothing after it");
       return false;
    }
-   command_checkpoint_names(names, sizeof(names));
-   _len = (size_t)snprintf(reply, sizeof(reply), "LIST_CHECKPOINTS %s%s\n",
-         names, command_checkpoints.kept[0].data ? ", unnamed" : "");
-   cmd->replier(cmd, reply, _len);
-   return true;
-}
-
-/* FORGET_CHECKPOINT [name]: frees the state kept under that name, or
- * the unnamed one, where a core's states are too large to keep nine of
- * until the content closes. The names after it move up, so those kept
- * stay in the order they were first taken. */
-bool command_checkpoint_forget(command_t *cmd, const char *arg)
-{
-   char   reply[64];
-   size_t _len;
-   size_t i;
-   struct command_checkpoint *c;
-   while (arg && *arg == ' ')
-      arg++;
-   if (!arg)
-      arg = "";
-   if (*arg && !command_checkpoint_name_valid(arg))
+   if (!(r = command_reply_new("LIST_CHECKPOINTS")))
    {
-      command_reply_error(cmd, "FORGET_CHECKPOINT", "a name of up to %u "
-            "letters, digits, \"_\", \"-\" and \".\", starting with a "
-            "letter, or none", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+      command_reply_error(cmd, "LIST_CHECKPOINTS", "out of memory");
       return false;
    }
-   if (!(c = command_checkpoint_find(arg, false)) || !c->data)
+   r->start = command_checkpoint_list_start;
+   return command_reply_push(cmd, r);
+}
+
+/* Frees the state kept under the name in @path, or the unnamed one.
+ * The names after it move up, so those kept stay in the order they
+ * were first taken. Its buffer becomes the spare where larger, for the
+ * next checkpoint to serialize into. */
+static bool command_checkpoint_forget_start(struct command_reply *r)
+{
+   char   why[COMMAND_CHECKPOINT_NAMES_LEN + 64];
+   size_t i;
+   struct command_checkpoint *c = command_checkpoint_find(r->path, false);
+   if (!c || !c->data)
    {
       char names[COMMAND_CHECKPOINT_NAMES_LEN];
       command_checkpoint_names(names, sizeof(names));
-      if (*arg)
-         command_reply_error(cmd, "FORGET_CHECKPOINT", "no checkpoint "
-               "named %s; named: %s", arg, names);
+      if (*r->path)
+         snprintf(why, sizeof(why), "no checkpoint named %.*s; named: %s",
+               (int)COMMAND_CHECKPOINT_NAME_MAX, r->path, names);
       else
-         command_reply_error(cmd, "FORGET_CHECKPOINT", "no unnamed "
-               "checkpoint; named: %s", names);
-      return false;
+         snprintf(why, sizeof(why), "no unnamed checkpoint; named: %s",
+               names);
+      command_reply_done(NULL, NULL, r, why);
+      return true;
    }
-   free(c->data);
+   if (c->cap > command_checkpoints.spare_cap)
+   {
+      free(command_checkpoints.spare);
+      command_checkpoints.spare     = c->data;
+      command_checkpoints.spare_cap = c->cap;
+   }
+   else
+      free(c->data);
    i = (size_t)(c - command_checkpoints.kept);
    if (i)
    {
@@ -2456,10 +2471,36 @@ bool command_checkpoint_forget(command_t *cmd, const char *arg)
       c = &command_checkpoints.kept[last];
    }
    memset(c, 0, sizeof(*c));
-   _len = (size_t)snprintf(reply, sizeof(reply), "FORGET_CHECKPOINT%s%s\n",
-         *arg ? " " : "", arg);
-   cmd->replier(cmd, reply, _len);
+   if (*r->path)
+      snprintf(r->ok, sizeof(r->ok), "%s %.*s", r->name,
+            (int)COMMAND_CHECKPOINT_NAME_MAX, r->path);
+   command_reply_done(NULL, NULL, r, NULL);
    return true;
+}
+
+/* FORGET_CHECKPOINT [name]: for a core whose states are too large to
+ * keep nine of until the content closes. */
+bool command_checkpoint_forget(command_t *cmd, const char *arg)
+{
+   struct command_reply *r;
+   while (arg && *arg == ' ')
+      arg++;
+   if (arg && *arg && !command_checkpoint_name_valid(arg))
+   {
+      command_reply_error(cmd, "FORGET_CHECKPOINT", "a name of up to %u "
+            "letters, digits, \"_\", \"-\" and \".\", starting with a "
+            "letter, or none", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+      return false;
+   }
+   if (!(r = command_reply_new("FORGET_CHECKPOINT")))
+   {
+      command_reply_error(cmd, "FORGET_CHECKPOINT", "out of memory");
+      return false;
+   }
+   if (arg)
+      strlcpy(r->path, arg, sizeof(r->path));
+   r->start = command_checkpoint_forget_start;
+   return command_reply_push(cmd, r);
 }
 
 bool command_checkpoint_save(command_t *cmd, const char *arg)
@@ -6963,8 +7004,9 @@ bool command_read_memory(command_t *cmd, const char *arg)
  * the regions that follow as READ_CORE_MEMORY reads. Answers the
  * address and the file's path, then WROTE and how many bytes the file
  * holds - short of those asked where memory ended. The name is only a
- * name and always ends ".bin", so nothing is written elsewhere, and
- * the one file it can replace is an earlier dump - never a screenshot.
+ * name and always ends ".bin", so nothing is written elsewhere; a
+ * ".bin" file already there of that name is replaced, whatever wrote
+ * it, but a screenshot never is.
  * A command of its own, so that the one that reads writes nothing. */
 bool command_dump_memory(command_t *cmd, const char *arg)
 {
@@ -6976,9 +7018,10 @@ bool command_dump_memory(command_t *cmd, const char *arg)
    char          *end        = NULL;
    unsigned       address    = 0;
    unsigned       max_bytes  = 0;
-   unsigned       read       = 0;
+   unsigned       copied     = 0;
    unsigned long  num        = 0;
-   size_t         n;
+   size_t         name_len;
+   size_t         _len;
    uint8_t       *buf;
    const uint8_t *data;
    struct command_mem mem;
@@ -6995,11 +7038,13 @@ bool command_dump_memory(command_t *cmd, const char *arg)
    for (arg = end + 6; *arg == ' '; arg++)
       ;
    /* a name and nothing more: no directory, so nowhere but this one */
-   for (n = 0; arg[n]; n++)
-      if (     !ISALNUM((unsigned char)arg[n])
-            && arg[n] != '_' && arg[n] != '-' && arg[n] != '.')
+   for (name_len = 0; arg[name_len]; name_len++)
+      if (     !ISALNUM((unsigned char)arg[name_len])
+            && arg[name_len] != '_' && arg[name_len] != '-'
+            && arg[name_len] != '.')
          break;
-   if (!n || arg[n] || n > COMMAND_DUMP_NAME_MAX || *arg == '.')
+   if (     !name_len || arg[name_len]
+         || name_len > COMMAND_DUMP_NAME_MAX || *arg == '.')
    {
       command_reply_error(cmd, name, "a file name of up to %u letters, "
             "digits, \"_\", \"-\" and \".\", not starting with \".\": it "
@@ -7033,25 +7078,26 @@ bool command_dump_memory(command_t *cmd, const char *arg)
       command_reply_error(cmd, name, "out of memory");
       return false;
    }
-   while (data && read < num && max_bytes)
+   while (data && copied < num && max_bytes)
    {
-      n     = num - read < max_bytes ? num - read : max_bytes;
-      memcpy(buf + read, data, n);
-      read += (unsigned)n;
-      if (read < num)
-         data = command_memory_get_pointer(&mem, address + read,
+      unsigned chunk = num - copied < max_bytes
+         ? (unsigned)(num - copied) : max_bytes;
+      memcpy(buf + copied, data, chunk);
+      copied += chunk;
+      if (copied < num)
+         data = command_memory_get_pointer(&mem, address + copied,
                &max_bytes, 0, why, sizeof(why));
    }
-   n = filestream_write_file(path, buf, read);
-   free(buf);
-   if (!n)
+   if (!filestream_write_file(path, buf, copied))
    {
+      free(buf);
       command_reply_error(cmd, name, "could not write %s", path);
       return false;
    }
-   n = (size_t)snprintf(reply, sizeof(reply), "%s %x %s\nWROTE %u\n",
-         name, address, path, read);
-   cmd->replier(cmd, reply, n);
+   free(buf);
+   _len = (size_t)snprintf(reply, sizeof(reply), "%s %x %s\nWROTE %u\n",
+         name, address, path, copied);
+   cmd->replier(cmd, reply, _len);
    return true;
 }
 
