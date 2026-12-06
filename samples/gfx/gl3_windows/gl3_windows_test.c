@@ -8,7 +8,8 @@
  * whose chain the main window runs is drawn through it there only,
  * though straight from the frame anywhere; a window that can't be
  * bound puts its screens back in the main window; the layout drawn is
- * the slot it is published from. The UI layers sent to a window (the
+ * the slot it is published from; a window is titled with its screen's
+ * name and asks for no inset over it. The UI layers sent to a window (the
  * menu, the notifications, the overlay) are drawn there: on its back
  * buffer where laid out at its size, else through an image; in a
  * window of no screens after the main window's UI; over the main
@@ -188,11 +189,13 @@ static struct
    bool create_ok;
    unsigned kept, destroyed, presents;
    unsigned generation;
+   video_window_request_t request;
 } cx;
 
 static bool ctx_create(void *owner, const video_window_request_t *request,
       video_window_native_t *window)
 {
+   cx.request = *request;
    if (!cx.create_ok)
       return false;
    window->state      = &cx;
@@ -493,6 +496,35 @@ static GLint gl3_views_src_y(const struct gl3_filter_chain_texture *src,
 {
    return (GLint)v->y;
 }
+/* The core's names, and the screen a title names as video_windows.c
+ * picks it */
+int video_driver_get_screen_names(video_views_names_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   strcpy(out->name[0], "Top");
+   strcpy(out->name[1], "Bottom");
+   return 1;
+}
+unsigned video_window_title_screen(const video_window_request_t *request)
+{
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      if (request->screens & (1u << s))
+         return s;
+   return request->screen;
+}
+static size_t test_strlcpy(char *dst, const char *src, size_t size)
+{
+   size_t len = strlen(src);
+   if (size)
+   {
+      size_t n = (len < size) ? len : size - 1;
+      memcpy(dst, src, n);
+      dst[n] = '\0';
+   }
+   return len;
+}
+#define strlcpy test_strlcpy
 
 #include "windows.inc"
 
@@ -818,6 +850,15 @@ int main(void)
    gl.windows.ui_target.made = true;
    run_frame(false);
    CHECK(!away && !gl.windows.ui_target.made);
+
+   /* Titled with its screen's name; an inset over that screen goes with
+    * the window, but neither names it nor is asked for */
+   reset();
+   frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.core.over         = 1u << 0;
+   run_frame(false);
+   CHECK(!strcmp(cx.request.name, "Bottom"));
+   CHECK(cx.request.screens == (1u << 1));
 
    /* At teardown: kept as last drawn */
    reset();
