@@ -153,6 +153,13 @@ uint32_t *companion_thumbs_scale(const uint32_t *src,
 uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
       unsigned src_dims, unsigned dst_dims, uint32_t bg,
       bool src_rgba_order);
+/* companion_thumbs_scale_ex into @dst, the caller's @dst_dims buffer,
+ * with @col (3 x the width of @dst_dims) the scratch for its column
+ * taps: an animation scales every frame into the buffers it keeps,
+ * with no allocation per frame. False on bad arguments. */
+bool companion_thumbs_scale_into(uint32_t *dst, unsigned *col,
+      const uint32_t *src, unsigned src_dims, unsigned dst_dims,
+      uint32_t bg, bool src_rgba_order);
 
 RETRO_END_DECLS
 

@@ -417,28 +417,20 @@ static void ct_row_bilinear(uint32_t *row, const uint32_t *ra,
    }
 }
 
-uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
-      unsigned src_dims, unsigned dst_dims, uint32_t bg,
-      bool src_rgba_order)
+bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
+      const uint32_t *src, unsigned src_dims, unsigned dst_dims,
+      uint32_t bg, bool src_rgba_order)
 {
-   uint32_t *buf;
    int fw, fh, ox, oy, x, y;
    bool taps4;
    bool opaque = false;
-   /* Bilinear column taps (xa, xb, fx per output column), built once:
-    * they depend only on x, and a 64-bit divide per output pixel was
-    * the bulk of the scale time. */
-   unsigned *col = NULL;
    unsigned sw = VIDEO_SCALE_W(src_dims);
    unsigned sh = VIDEO_SCALE_H(src_dims);
    int dw      = (int)VIDEO_SCALE_W(dst_dims);
    int dh      = (int)VIDEO_SCALE_H(dst_dims);
 
-   if (!src || !sw || !sh || !dw || !dh)
-      return NULL;
-   buf = (uint32_t*)malloc((size_t)dw * dh * sizeof(uint32_t));
-   if (!buf)
-      return NULL;
+   if (!buf || !col || !src || !sw || !sh || !dw || !dh)
+      return false;
 
    /* Fit: the relatively larger dimension fills the box. */
    if ((uint64_t)sw * (unsigned)dh >= (uint64_t)sh * (unsigned)dw)
@@ -460,13 +452,10 @@ uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
    taps4 = (sw >= 2u * (unsigned)fw) && (sh >= 2u * (unsigned)fh);
    if (!taps4)
    {
+      /* Bilinear column taps (xa, xb, fx per output column), built
+       * once a frame: they depend only on x, and a 64-bit divide per
+       * output pixel was the bulk of the scale time. */
       int i;
-      col = (unsigned*)malloc((size_t)fw * 3 * sizeof(unsigned));
-      if (!col)
-      {
-         free(buf);
-         return NULL;
-      }
       for (i = 0; i < fw; i++)
       {
          /* This column's centre in the source, in 1/256 px. */
@@ -561,6 +550,24 @@ uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
             }
          }
       }
+   }
+   return true;
+}
+
+uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
+      unsigned src_dims, unsigned dst_dims, uint32_t bg,
+      bool src_rgba_order)
+{
+   size_t    dw  = VIDEO_SCALE_W(dst_dims);
+   uint32_t *buf = (uint32_t*)malloc(dw * VIDEO_SCALE_H(dst_dims)
+         * sizeof(uint32_t));
+   unsigned *col = (unsigned*)malloc(dw * 3 * sizeof(unsigned));
+   if (     !buf || !col
+         || !companion_thumbs_scale_into(buf, col, src, src_dims,
+               dst_dims, bg, src_rgba_order))
+   {
+      free(buf);
+      buf = NULL;
    }
    free(col);
    return buf;
@@ -1124,6 +1131,7 @@ struct ct_play
    gfx_anim_preview_t *sess;
    const char *path;
    uintptr_t tag;
+   unsigned *col;         /* the scale's column taps, made once a clip */
    unsigned dims;
    unsigned gen;
    uint32_t bg;
@@ -1149,19 +1157,28 @@ static enum video_player_present ct_play_present(void *user,
       const video_player_frame_t *frame)
 {
    struct ct_play *pl = (struct ct_play*)user;
-   struct ct_anim_frame *fr;
-   uint32_t *bits;
-
-   if (     !pl->sess->dims || !frame->pixels
-         || !(bits = companion_thumbs_scale_ex(frame->pixels,
-               pl->sess->dims, pl->dims, pl->bg, !frame->native)))
-      return VIDEO_PLAYER_PRESENT_FAILED;
    /* The back slot is this thread's until it is published. */
-   fr       = (struct ct_anim_frame*)retro_triple_buffer_back(
-         &pl->t->anim_tb);
-   free(fr->bits);
-   fr->bits = bits;
+   struct ct_anim_frame *fr = (struct ct_anim_frame*)
+      retro_triple_buffer_back(&pl->t->anim_tb);
+
+   if (!pl->sess->dims || !frame->pixels || !pl->col)
+      return VIDEO_PLAYER_PRESENT_FAILED;
+   /* Scaled into the slot's own buffer: a slot keeps its buffer from
+    * frame to frame and clip to clip, and gets a new one only when the
+    * cell's size changes - three allocations in all, not one a frame. */
+   if (fr->bits && fr->dims != pl->dims)
+   {
+      free(fr->bits);
+      fr->bits = NULL;
+   }
+   if (     !fr->bits
+         && !(fr->bits = (uint32_t*)malloc((size_t)VIDEO_SCALE_W(pl->dims)
+               * VIDEO_SCALE_H(pl->dims) * sizeof(uint32_t))))
+      return VIDEO_PLAYER_PRESENT_FAILED;
    fr->dims = pl->dims;
+   if (!companion_thumbs_scale_into(fr->bits, pl->col, frame->pixels,
+            pl->sess->dims, pl->dims, pl->bg, !frame->native))
+      return VIDEO_PLAYER_PRESENT_FAILED;
    fr->gen  = pl->gen;
    fr->tag  = pl->tag;
    strlcpy(fr->path, pl->path, sizeof(fr->path));
@@ -1310,6 +1327,8 @@ static void ct_anim_thread(void *ud)
       pl.dims         = dims;
       pl.gen          = gen;
       pl.bg           = bg;
+      pl.col          = (unsigned*)malloc((size_t)VIDEO_SCALE_W(dims)
+            * 3 * sizeof(unsigned));
       sink.user       = &pl;
       sink.start      = ct_play_start;
       sink.slot_begin = NULL;
@@ -1348,6 +1367,7 @@ static void ct_anim_thread(void *ud)
          }
       }
       video_player_free(vp);
+      free(pl.col);
 
       /* Unpublish, and wait out a UI-thread call inside it, before
        * closing. */

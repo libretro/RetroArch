@@ -798,6 +798,34 @@ static void test_scaler(void)
    out = companion_thumbs_scale_ex(src, VIDEO_SCALE_PACK(2, 2), VIDEO_SCALE_PACK(8, 8), 0, false);
    CHECK(out && (out[3] & 0x00ffffffu) == 0x00ffffffu && (out[3] >> 24) > 0 && (out[3] >> 24) < 0xff,
          "transparent edge keeps its colour and ramps alpha (got 0x%08x)", out ? out[3] : 0);
+   /* Into a kept buffer (an animation's slot): the same pixels as a
+    * fresh one, over whatever the buffer held, enlarging and shrinking
+    * alike, through one column scratch */
+   {
+      uint32_t kept[16 * 16];
+      unsigned col[16 * 3];
+      unsigned i;
+      bool same = true;
+      memset(kept, 0x5a, sizeof(kept));
+      same = companion_thumbs_scale_into(kept, col, src,
+            VIDEO_SCALE_PACK(2, 2), VIDEO_SCALE_PACK(8, 8), 0, false);
+      for (i = 0; same && out && i < 64; i++)
+         same = kept[i] == out[i];
+      CHECK(same, "scaling into a kept buffer matches a fresh one (enlarging)");
+      free(out);
+      for (y = 0; y < sh; y++)
+         for (x = 0; x < sw; x++)
+            src[y * sw + x] = 0xff000000u | (x * 4 << 16) | (y * 4 << 8) | ((x ^ y) & 0xff);
+      out = companion_thumbs_scale_ex(src, VIDEO_SCALE_PACK(sw, sh),
+            VIDEO_SCALE_PACK(16, 12), 0xff102030u, true);
+      memset(kept, 0xa5, sizeof(kept));
+      same = companion_thumbs_scale_into(kept, col, src,
+            VIDEO_SCALE_PACK(sw, sh), VIDEO_SCALE_PACK(16, 12),
+            0xff102030u, true);
+      for (i = 0; same && out && i < 16 * 12; i++)
+         same = kept[i] == out[i];
+      CHECK(out && same, "scaling into a kept buffer matches a fresh one (shrinking, letterboxed)");
+   }
    free(out);
    free(src);
 }
