@@ -4143,6 +4143,12 @@ jobs:
           CPU_GAP=1 CPU_GROUP=1 CPU_GAP_FRAMES=48 ./gfx_thumbnail_preview_test_threaded fixtures/video_group.webm
           GROUP_SEEK=1 ./gfx_thumbnail_preview_test fixtures/video_group.webm
           GROUP_SEEK=1 ./gfx_thumbnail_preview_test_threaded fixtures/video_group.webm
+          # The CPU media player with RGUI's cap: frames larger than the
+          # box come made into pixels fitting it, lined up with the
+          # whole frame and in its colours; others as they were.
+          cap_fixtures="$(ls fixtures/*.mp4 | grep -v huge) fixtures/video_group.webm fixtures/anim_lossless.webp"
+          CPU_CAP=1 ./gfx_thumbnail_preview_test $cap_fixtures
+          CPU_CAP=1 ./gfx_thumbnail_preview_test_threaded $cap_fixtures
           for codec in opus vorbis; do
             python3 webm_audio_padding.py --audio-group-void fixtures/audio_group_"$codec".webm fixtures/audio_refill_"$codec".webm
           done

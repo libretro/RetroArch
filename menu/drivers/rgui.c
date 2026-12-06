@@ -3464,6 +3464,14 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          {
             rgui->media_player = gfx_media_cpu_new(session, rgui_media_present, rgui, 0);
             if (!rgui->media_player) gfx_anim_preview_close(session);
+            /* Twice the framebuffer: frames come no larger, so a 4K
+             * clip is not converted whole every frame to be sampled
+             * down to the framebuffer; the chosen thumbnail downscaler
+             * still makes the last step */
+            else
+               gfx_media_cpu_set_cap(rgui->media_player, VIDEO_SCALE_PACK(
+                     2 * VIDEO_SCALE_W(rgui->fs_thumbnail.max_dims),
+                     2 * VIDEO_SCALE_H(rgui->fs_thumbnail.max_dims)));
          }
          if (rgui->media_player && gpu)
          {

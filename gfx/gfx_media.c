@@ -32,6 +32,7 @@
 #include "gfx_media_controls.h"
 #endif
 #if !defined(GFX_MEDIA_ONLY) || defined(GFX_MEDIA_WITH_CPU)
+#include <formats/image_yuv_blit.h>
 #include "gfx_media_cpu.h"
 #endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER) \
@@ -56,6 +57,15 @@ struct gfx_media_cpu
    void *user;
    uint32_t *slots[2];
    unsigned num_slots;
+   /* gfx_media_cpu_set_cap: the box the frames are wanted within, 0
+    * none.  A larger 8-bit 4:2:0 frame comes as its planes into the
+    * slots (src_dims its size) and is made into small (small_dims) as
+    * it is presented, through small_planes. */
+   unsigned cap_dims;
+   unsigned src_dims;
+   unsigned small_dims;
+   uint32_t *small;
+   uint8_t  *small_planes;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    size_t music_capacity;
    unsigned music_dims;
@@ -736,10 +746,51 @@ static int gfx_media_cpu_start(void *user, unsigned width,
    gfx_media_cpu_t *p = (gfx_media_cpu_t*)user;
    uint64_t pixels = (uint64_t)width * height;
    unsigned i;
+   unsigned cw = VIDEO_SCALE_W(p->cap_dims), chh = VIDEO_SCALE_H(p->cap_dims);
    if (!width || !height || !num_slots || num_slots > 2
          || pixels > (size_t)-1 / sizeof(uint32_t)
          || !gfx_anim_preview_mem_ok(p->session, pixels))
       return -1;
+   /* Wanted within a box smaller than the frame, from a source that
+    * gives its planes: those into the slots, made into pixels at the
+    * box's size when presented - the decode converts no pixel the
+    * caller does not keep */
+   if (     cw && chh && (width > cw || height > chh)
+         && image_transfer_anim_stream_can_planar(p->session->stream,
+               p->session->type))
+   {
+      size_t   sz = IMAGE_PIXFMT_FRAME_SIZE(IMAGE_PIXFMT_I420, width,
+            height);
+      unsigned dw = cw, dh = chh;
+      if ((uint64_t)width * chh >= (uint64_t)height * cw)
+         dh = (unsigned)(((uint64_t)height * cw + width / 2) / width);
+      else
+         dw = (unsigned)(((uint64_t)width * chh + height / 2) / height);
+      if (!dw)
+         dw = 1;
+      if (!dh)
+         dh = 1;
+      for (i = 0; i < 2; i++)
+      {
+         free(p->slots[i]);
+         p->slots[i] = NULL;
+      }
+      for (i = 0; i < num_slots; i++)
+         if (!(p->slots[i] = (uint32_t*)malloc(sz)))
+            return -1;
+      free(p->small);
+      free(p->small_planes);
+      if (     !(p->small = (uint32_t*)malloc((size_t)dw * dh
+                  * sizeof(uint32_t)))
+            || !(p->small_planes = (uint8_t*)malloc(
+                  IMAGE_YUV_SCALE_SCRATCH(dw, dh))))
+         return -1;
+      p->src_dims   = VIDEO_SCALE_PACK(width, height);
+      p->small_dims = VIDEO_SCALE_PACK(dw, dh);
+      p->num_slots  = num_slots;
+      return VIDEO_PLAYER_I420;
+   }
+   p->src_dims = 0;
    for (i = 0; i < num_slots; i++)
       if (!p->slots[i] && !(p->slots[i] = (uint32_t*)malloc(
                   (size_t)pixels * sizeof(uint32_t))))
@@ -761,7 +812,38 @@ static enum video_player_present gfx_media_cpu_present(void *user,
    video_player_frame_t view = *frame;
    if (view.hw || view.slot >= p->num_slots)
       return VIDEO_PLAYER_PRESENT_FAILED;
-   if (!view.pixels) view.pixels = p->slots[view.slot];
+   if (p->src_dims)
+   {
+      /* the frame's planes made into the box's pixels: what the
+       * caller is handed, ARGB words */
+      unsigned sw = VIDEO_SCALE_W(p->src_dims);
+      unsigned sh = VIDEO_SCALE_H(p->src_dims);
+      unsigned dw = VIDEO_SCALE_W(p->small_dims);
+      unsigned dh = VIDEO_SCALE_H(p->small_dims);
+      if (view.planar)
+         image_yuv_420_scale_rgb32(p->small, dw, dw, dh,
+               view.planar->planes[0], view.planar->strides[0],
+               view.planar->planes[1], view.planar->strides[1],
+               view.planar->planes[2], view.planar->strides[2],
+               view.planar->chroma_step, sw, sh, view.yuv,
+               p->small_planes);
+      else
+      {
+         const uint8_t *y  = (const uint8_t*)p->slots[view.slot];
+         unsigned       cw = (sw + 1) >> 1;
+         const uint8_t *cb = y + (size_t)sw * sh;
+         const uint8_t *cr = cb + (size_t)cw * ((sh + 1) >> 1);
+         image_yuv_420_scale_rgb32(p->small, dw, dw, dh, y, sw, cb, cw,
+               cr, cw, 1, sw, sh, view.yuv, p->small_planes);
+      }
+      view.pixels = p->small;
+      view.width  = dw;
+      view.height = dh;
+      view.native = true;
+      view.planar = NULL;
+      view.yuv    = 0;
+   }
+   else if (!view.pixels) view.pixels = p->slots[view.slot];
    return view.pixels && p->present && p->present(p->user, &view)
       ? VIDEO_PLAYER_PRESENT_DONE : VIDEO_PLAYER_PRESENT_FAILED;
 }
@@ -953,8 +1035,16 @@ bool gfx_media_cpu_free(gfx_media_cpu_t *p)
    video_player_free(p->player);
    gfx_anim_preview_close(p->session);
    for (i = 0; i < 2; i++) free(p->slots[i]);
+   free(p->small);
+   free(p->small_planes);
    free(p);
    return true;
+}
+
+void gfx_media_cpu_set_cap(gfx_media_cpu_t *p, unsigned dims)
+{
+   if (p)
+      p->cap_dims = dims;
 }
 
 void gfx_media_cpu_reap(void)

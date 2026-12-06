@@ -824,6 +824,167 @@ static void lane_group_seek(const char *path)
    }
 }
 
+/* CPU_CAP: the CPU media player with a cap (RGUI's).  A frame larger
+ * than the box comes made into pixels fitting it, keeping its shape;
+ * its first frame lines up with the uncapped first frame at the same
+ * taps - closer there than a pixel off either way, so the planes are
+ * where the scale reads them - in the same colours (no bias, so the
+ * matrix and range are the stream's); one within the box is
+ * unchanged. */
+typedef struct cpu_cap_capture
+{
+   unsigned frames, w, h;
+   uint32_t *first;
+} cpu_cap_capture_t;
+
+static bool cpu_cap_capture(void *user, const video_player_frame_t *frame)
+{
+   cpu_cap_capture_t *c = (cpu_cap_capture_t*)user;
+   if (!frame->pixels || frame->hw || !frame->native) return false;
+   if (!c->frames)
+   {
+      size_t n = (size_t)frame->width * frame->height;
+      c->w = frame->width; c->h = frame->height;
+      if ((c->first = (uint32_t*)malloc(n * 4)))
+         memcpy(c->first, frame->pixels, n * 4);
+   }
+   c->frames++;
+   return true;
+}
+
+/* Mean absolute difference in brightness between @c and @w sampled at
+ * each cell's four taps, the taps moved by (@dx, @dy); @bias the
+ * signed mean difference per channel.  The planes in the right place give the least difference
+ * at no shift (what is left is 4:2:0 chroma and rounding); a plane or
+ * row out of place is far off at every shift. */
+static double cpu_cap_err(const cpu_cap_capture_t *w,
+      const cpu_cap_capture_t *c, int dx, int dy, double bias[3])
+{
+   unsigned x, y, k;
+   double err = 0.0;
+   bias[0] = bias[1] = bias[2] = 0.0;
+   for (y = 0; y < c->h; y++)
+      for (x = 0; x < c->w; x++)
+      {
+         unsigned x0 = x * w->w / c->w, x1 = (x + 1) * w->w / c->w;
+         unsigned y0 = y * w->h / c->h, y1 = (y + 1) * w->h / c->h;
+         int tx[2], ty[2];
+         unsigned i, j;
+         double sum[3] = { 0, 0, 0 };
+         tx[0] = (int)(x0 + (x1 - x0 - 1) / 3) + dx;
+         tx[1] = (int)(x1 - 1 - (x1 - x0 - 1) / 3) + dx;
+         ty[0] = (int)(y0 + (y1 - y0 - 1) / 3) + dy;
+         ty[1] = (int)(y1 - 1 - (y1 - y0 - 1) / 3) + dy;
+         for (i = 0; i < 2; i++)
+         {
+            if (tx[i] < 0) tx[i] = 0;
+            if (tx[i] >= (int)w->w) tx[i] = (int)w->w - 1;
+            if (ty[i] < 0) ty[i] = 0;
+            if (ty[i] >= (int)w->h) ty[i] = (int)w->h - 1;
+         }
+         for (j = 0; j < 2; j++)
+            for (i = 0; i < 2; i++)
+               for (k = 0; k < 3; k++)
+                  sum[k] += (w->first[(size_t)ty[j] * w->w + tx[i]] >> (8 * k)) & 0xff;
+         {
+            /* the lining up read off brightness: 4:2:0 chroma, taken
+             * over two pixels, would drown it otherwise */
+            uint32_t p  = c->first[(size_t)y * c->w + x];
+            double   lw = (sum[0] + 2 * sum[1] + sum[2]) / 16.0;
+            double   lc = ((p & 0xff) + 2 * ((p >> 8) & 0xff)
+                  + ((p >> 16) & 0xff)) / 4.0;
+            err += lw > lc ? lw - lc : lc - lw;
+         }
+         for (k = 0; k < 3; k++)
+            bias[k] += sum[k] / 4.0
+               - (double)((c->first[(size_t)y * c->w + x] >> (8 * k)) & 0xff);
+      }
+   for (k = 0; k < 3; k++)
+      bias[k] /= (double)c->w * c->h;
+   return err / ((double)c->w * c->h);
+}
+
+static void cpu_cap_run(const char *path, unsigned cap, cpu_cap_capture_t *c)
+{
+   gfx_anim_preview_t *session = gfx_anim_preview_open(path, -1);
+   gfx_media_cpu_t *player;
+   int tick;
+   memset(c, 0, sizeof(*c));
+   if (!session) return;
+   if (!(player = gfx_media_cpu_new(session, cpu_cap_capture, c, 0)))
+   {
+      gfx_anim_preview_close(session);
+      return;
+   }
+   if (cap)
+      gfx_media_cpu_set_cap(player, cap);
+   for (tick = 0; tick < 4000 && c->frames < 4; tick++)
+   {
+      gfx_media_cpu_poll(player, 1000000 + tick * 2000);
+      retro_sleep(1);
+   }
+   gfx_media_cpu_retire(player);
+   gfx_thumbnail_anim_worker_deinit();
+   gfx_media_cpu_reap();
+}
+
+static void lane_cpu_cap(const char *path)
+{
+   cpu_cap_capture_t whole, capped;
+   const unsigned bw = 64, bh = 48;
+   cpu_cap_run(path, 0, &whole);
+   cpu_cap_run(path, VIDEO_SCALE_PACK(bw, bh), &capped);
+   printf("      [cpu cap] frames %u uncapped, %u capped (%s)\n",
+         whole.frames, capped.frames, path);
+   check(path, "CAP1 plays uncapped and capped",
+         whole.frames >= 4 && capped.frames >= 4
+         && whole.first && capped.first);
+   if (whole.first && capped.first)
+   {
+      size_t pl = strlen(path);
+      bool   video = (pl > 4 && !strcmp(path + pl - 4, ".mp4"))
+                  || (pl > 5 && !strcmp(path + pl - 5, ".webm"));
+      /* a frame within the box, or a source with no planes to hand
+       * out (a WEBP), is handed over as it was */
+      if ((whole.w <= bw && whole.h <= bh) || !video)
+         check(path, "CAP2 a frame within the box, or with no planes, is unchanged",
+               capped.w == whole.w && capped.h == whole.h
+               && !memcmp(capped.first, whole.first,
+                  (size_t)whole.w * whole.h * 4));
+      else
+      {
+         static const int shifts[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+         double bias[3], err0, worst = 1e30;
+         unsigned i;
+         check(path, "CAP2 a larger frame fits the box, keeping its shape",
+               capped.w <= bw && capped.h <= bh
+               && (capped.w == bw || capped.h == bh)
+               && (double)capped.w / capped.h > 0.9 * whole.w / whole.h
+               && (double)capped.w / capped.h < 1.1 * whole.w / whole.h);
+         err0 = cpu_cap_err(&whole, &capped, 0, 0, bias);
+         for (i = 0; i < 4; i++)
+         {
+            double b2[3];
+            double e = cpu_cap_err(&whole, &capped, shifts[i][0],
+                  shifts[i][1], b2);
+            if (e < worst)
+               worst = e;
+         }
+         printf("      [cpu cap] %ux%u made %ux%u: error %.2f at its taps, "
+                "%.2f a pixel off; bias %.2f %.2f %.2f (%s)\n", whole.w,
+                whole.h, capped.w, capped.h, err0, worst, bias[0], bias[1],
+                bias[2], path);
+         check(path, "CAP3 the capped frame lines up with the whole one",
+               err0 <= worst && err0 < 8.0);
+         check(path, "CAP4 in the whole one's colours",
+               bias[0] > -3 && bias[0] < 3 && bias[1] > -3 && bias[1] < 3
+               && bias[2] > -3 && bias[2] < 3);
+      }
+   }
+   free(whole.first);
+   free(capped.first);
+}
+
 static void lane_cpu_gap(const char *path)
 {
    gfx_anim_preview_t *session = gfx_anim_preview_open(path, -1);
@@ -1401,6 +1562,13 @@ int main(int argc, char **argv)
    if (getenv("GROUP_SEEK"))
    {
       lane_group_seek(argv[1]);
+      return fails ? 1 : 0;
+   }
+   if (getenv("CPU_CAP"))
+   {
+      int i;
+      for (i = 1; i < argc; i++)
+         lane_cpu_cap(argv[i]);
       return fails ? 1 : 0;
    }
    if (getenv("CPU_GAP"))
