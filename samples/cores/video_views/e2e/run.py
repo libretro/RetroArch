@@ -1284,6 +1284,9 @@ SCREEN_TOP_ALONE_EDGE = (185, 215, 17, WHITE, GREEN)
 SCREEN_WINDOW_EDGE = (185, 215, 17, WHITE, YELLOW)
 SCREEN_WINDOW_POINTS = [(800, 480, YELLOW), (100, 480, BLACK)]
 SCREEN_WINDOWS = dict(SCREEN_SMOOTH, video_windows_enable='true')
+# Bottom's Display row
+SCREEN2_DISPLAY = (('Settings', 'Video', 'Game Screens', 'Bottom'),
+                   'Display')
 # video_driver_init_internal's line, once per init: after the switch,
 # image_restart's or noshader_restart's restart.
 SCREENS_RESTARTED_RE = re.compile(r'\[video_views\] screens switched'
@@ -1948,22 +1951,38 @@ SCREEN_OWN_CASES = [
     # main window, also threaded; then kept through the sub-frame calls
     # that leave the window's image as it was
     ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+      'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE],
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-threaded', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
       'settings': dict(SCREEN_WINDOWS, video_shader_subframes='2'),
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Bottom's own screen_a on Both, then in its window alone: the chain
+    # the window draws stays
+    ('screens-shader-own-window-from-both', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+      'settings': dict(SCREEN_WINDOWS, menu_driver='rgui'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 2
+                + 'video_screen2_display = "both"\n'},
+      'after': 'shader preset built: screen_a.',
+      'flips': [(SCREEN2_DISPLAY, 'left',
+                 'Display: screen (%dx%d)' % (W, H), {})],
+      'files_after': {CORE_FILE: 'video_screen2_display = "screen"\n'
+                                 + SCREEN_A_FILE % 2},
+      'cmds': ('MENU close',),
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'loads': 1}),
     # Top's own screen_subframe in three sub-frames: blue only while
@@ -2127,11 +2146,11 @@ SCREEN_IMAGE_SHADER_CASES = [
     ('screens-shader-image-window', 'image',
      [(800, 480, MAGENTA), (1200, 480, MAGENTA), (100, 480, BLACK)],
      {'preset': '{screen_a}', 'window': IMAGE_SCREEN_A, 'window_wait': True,
-      'drivers': ('gl', 'vulkan'),
+      'drivers': ('gl', 'glcore', 'vulkan'),
       'settings': {'video_windows_enable': 'true'}}),
     ('screens-shader-image-own-window', 'image', SCREENS_TOP_ALONE,
      {'preset': True, 'window': IMAGE_SCREEN_A, 'window_wait': True,
-      'drivers': ('gl', 'vulkan'),
+      'drivers': ('gl', 'glcore', 'vulkan'),
       'settings': {'video_windows_enable': 'true'},
       'files': {CORE_FILE: SCREEN_A_FILE % 3}, 'until': SCREEN_A_BUILT_RE}),
 ]
@@ -2208,7 +2227,7 @@ SCREEN_OWN_FILTER_CASES = [
     # Bottom Sharp in its own window beside Top's Smooth: the window asks
     # for the second chain, and is shot once it draws it
     ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
                            'video_screen2_shader = "{screen_b}"\n'
@@ -4488,10 +4507,11 @@ def run_screens_aim_case(retroarch, root, driver, case):
 
 def run_screens_show_case(retroarch, root, driver, case, screens=None):
     """A screens draw or state case: the window's points, each file the
-    case started with left as it was, and screens as run_case() has
-    it."""
+    case started with left as it was, or as 'files_after' has it, and
+    screens as run_case() has it."""
     name, mode, points, extra = case
     extra = dict(extra)
+    files_after = extra.pop('files_after', {})
     solid = extra.pop('solid', points)
     if driver not in OPACITY_DRIVERS:
         points = solid
@@ -4503,14 +4523,15 @@ def run_screens_show_case(retroarch, root, driver, case, screens=None):
                       screens=screens, **extra)
     d = case_dir(root, driver, name, extra.get('hw', 'off'))
     for path in sorted(extra.get('files', {})):
+        want = files_after.get(path, extra['files'][path])
         try:
             with open(os.path.join(d, path), newline='') as f:
                 found = f.read()
         except OSError:
             found = None
-        if found != extra['files'][path]:
+        if found != want:
             errors.append('%s is %r after the run, want %r'
-                          % (path, found, extra['files'][path]))
+                          % (path, found, want))
     return errors
 
 
@@ -4714,6 +4735,9 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
         extra['preset'] = extra['preset'].format(**paths)
     extra['files'] = {path: text.format(**named)
                       for path, text in extra.get('files', {}).items()}
+    if 'files_after' in extra:
+        extra['files_after'] = {path: text.format(**named) for path, text
+                                in extra['files_after'].items()}
     if 'cmds' in extra:
         extra['cmds'] = tuple(c.format(**named) for c in extra['cmds'])
     if 'args' in extra:
