@@ -1126,9 +1126,11 @@ bool input_driver_set_rumble_gain(
 void input_driver_shader_sensors_ref(void);
 void input_driver_shader_sensors_unref(void);
 
-/* The newest sensor snapshot, nine floats at the INPUT_SENSOR_SNAP_*
- * offsets, lent until the next borrow. One reader: the video thread. */
-const float *input_driver_sensor_snapshot_borrow(void);
+/* The sensor snapshot for video frame @frame, nine floats at the
+ * INPUT_SENSOR_SNAP_* offsets: the newest at the frame's first borrow,
+ * the same for the rest of it, lent until a borrow for another frame.
+ * One reader: the video thread. */
+const float *input_driver_sensor_snapshot_borrow(uint64_t frame);
 
 /**
  * Sets the sensor state.

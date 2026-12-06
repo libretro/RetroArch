@@ -2836,7 +2836,7 @@ static void gl3_pass_build_semantics(struct gl3_pass *pass, uint8_t *buffer,
 
    if (pass->reads_sensors)
    {
-      const float *v = input_driver_sensor_snapshot_borrow();
+      const float *v = input_driver_sensor_snapshot_borrow(pass->frame_count);
       gl3_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_GYROSCOPE,
             v + INPUT_SENSOR_SNAP_GYRO);
       gl3_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_ACCELEROMETER,

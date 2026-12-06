@@ -17086,10 +17086,11 @@ void input_driver_shader_sensors_unref(void)
    retro_atomic_dec_int(&input_driver_st.shader_sensor_readers);
 }
 
-/* The newest the poll has published. Never waits. One reader. */
-const float *input_driver_sensor_snapshot_borrow(void)
+/* What the poll has published, one per frame. Never waits. One reader. */
+const float *input_driver_sensor_snapshot_borrow(uint64_t frame)
 {
-   return input_sensor_snap_borrow(&input_driver_st.sensor_snap);
+   return input_sensor_snap_borrow_frame(&input_driver_st.sensor_snap,
+         frame);
 }
 
 #ifdef HAVE_THREADS

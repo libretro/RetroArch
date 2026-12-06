@@ -73,6 +73,24 @@ int main(void)
    v = input_sensor_snap_borrow(&snap);
    CHECK(v[0] == 12.0f && v[8] == 12.0f, "the newest was not borrowed");
 
+   /* within a frame every borrow is the frame's first, whatever is
+    * published meanwhile; the next frame takes the newest */
+   {
+      const float *f;
+      publish(20.0f, 20.0f, 20.0f);
+      f = input_sensor_snap_borrow_frame(&snap, 0);
+      publish(21.0f, 21.0f, 21.0f);
+      CHECK(f == input_sensor_snap_borrow_frame(&snap, 0) && f[0] == 20.0f,
+            "a second borrow in frame 0 moved on");
+      for (i = 0; i < 4; i++)
+         publish(22.0f + i, 22.0f + i, 22.0f + i);
+      for (i = 0; i < 9 && f[i] == 20.0f; i++);
+      CHECK(i == 9, "the writer wrote into the frame's slot");
+      f = input_sensor_snap_borrow_frame(&snap, 1);
+      CHECK(f[0] == 25.0f && f[8] == 25.0f,
+            "the next frame did not take the newest");
+   }
+
    /* a writer publishing as fast as it can, a reader reading where it
     * lies; from a publication of noughts */
    publish(0.0f, 0.0f, 0.0f);
@@ -106,7 +124,7 @@ int main(void)
    CHECK(   v[INPUT_SENSOR_SNAP_GYRO] == (float)PUBLICATIONS
          && v[INPUT_SENSOR_SNAP_REST + 2] == (float)PUBLICATIONS,
          "the newest was not read once the writer stopped");
-   CHECK(snap.published == PUBLICATIONS + 11, "publications not counted");
+   CHECK(snap.published == PUBLICATIONS + 17, "publications not counted");
    printf("%u reads during %u publications\n", reads, PUBLICATIONS);
    puts(failures ? "FAIL sensor_snap_test" : "PASS sensor_snap_test");
    return failures ? 1 : 0;

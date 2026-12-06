@@ -99,8 +99,8 @@ static bool gles3_context;
 bool gl_check_capability(enum gl_capability_enum cap)
 { return cap == GL_CAPS_GLES3_SUPPORTED && gles3_context; }
 static const float test_sensor_noughts[9];
-const float *input_driver_sensor_snapshot_borrow(void)
-{ return test_sensor_noughts; }
+const float *input_driver_sensor_snapshot_borrow(uint64_t frame)
+{ (void)frame; return test_sensor_noughts; }
 void input_driver_shader_sensors_ref(void) { }
 void input_driver_shader_sensors_unref(void) { }
 const char *path_basename(const char *p) { return p; }

@@ -1742,7 +1742,8 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
             || uni->accelerometer      >= 0
             || uni->accelerometer_rest >= 0)
       {
-         const float *v = input_driver_sensor_snapshot_borrow();
+         const float *v = input_driver_sensor_snapshot_borrow(
+               params->frame_counter);
          if (uni->gyroscope >= 0)
             glUniform3fv(uni->gyroscope, 1, v + INPUT_SENSOR_SNAP_GYRO);
          if (uni->accelerometer >= 0)

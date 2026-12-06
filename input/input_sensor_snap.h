@@ -42,6 +42,7 @@ typedef struct input_sensor_snap
 {
    float slot[3][9];
    retro_atomic_int_t middle;
+   uint64_t read_frame;  /* the reader's: frame + 1 it last took for */
    uint8_t write;        /* the writer's */
    uint8_t read;         /* the reader's */
    unsigned published;   /* the writer's: how many */
@@ -74,6 +75,17 @@ static INLINE const float *input_sensor_snap_borrow(input_sensor_snap_t *s)
       s->read = (uint8_t)(r ^ 2u);
    }
    return s->slot[r];
+}
+
+/* As input_sensor_snap_borrow(), but every borrow within @frame gives
+ * the slot its first took, lent until a borrow for another frame. */
+static INLINE const float *input_sensor_snap_borrow_frame(
+      input_sensor_snap_t *s, uint64_t frame)
+{
+   if (s->read_frame == frame + 1)
+      return s->slot[s->read ^ 2u];
+   s->read_frame = frame + 1;
+   return input_sensor_snap_borrow(s);
 }
 
 #endif

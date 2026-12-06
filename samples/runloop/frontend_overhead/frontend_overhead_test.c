@@ -9476,6 +9476,16 @@ static void lane_sensor_snapshot_idle(void)
    /* A shader swap builds the new chain before it frees the old one. */
    input_driver_shader_sensors_ref();
    input_driver_shader_sensors_unref();
+
+   /* A frame's borrows are of one publication, the next frame's of the
+    * newest, the poll publishing in between. */
+   v = input_driver_sensor_snapshot_borrow(1000);
+   run_loop_frames(3);
+   CHECK(v == input_driver_sensor_snapshot_borrow(1000),
+         "sensor snapshot: a second borrow within a frame moved on");
+   CHECK(v != input_driver_sensor_snapshot_borrow(1001),
+         "sensor snapshot: the next frame did not take the newest");
+
    run_loop_frames(10);
    n3 = input_st->sensor_snap.published;
    CHECK(n3 >= n2 + 10,
@@ -9488,11 +9498,11 @@ static void lane_sensor_snapshot_idle(void)
    n5 = input_st->sensor_snap.published;
    CHECK(n4 == n3 + 1 && n5 == n4,
          "sensor snapshot: after the shader went, noughts were not published once and then nothing");
-   v = input_driver_sensor_snapshot_borrow();
+   v = input_driver_sensor_snapshot_borrow(2000);
    for (i = INPUT_SENSOR_SNAP_GYRO; i < INPUT_SENSOR_SNAP_REST && v[i] == 0.0f; i++);
    CHECK(i == INPUT_SENSOR_SNAP_REST,
          "sensor snapshot: what is left published is not noughts");
-   CHECK(v == input_driver_sensor_snapshot_borrow(),
+   CHECK(v == input_driver_sensor_snapshot_borrow(2001),
          "sensor snapshot: with nothing new a borrow moved slot");
 
    if (failures == had)

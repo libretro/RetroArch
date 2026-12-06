@@ -557,6 +557,8 @@ static void replay_frame(struct gl3_filter_chain *chain, GLuint in,
  * before freeing the old; only those passes borrow the snapshot. */
 extern int      test_sensor_readers;
 extern unsigned test_sensor_borrows;
+extern uint64_t test_sensor_frame;
+extern unsigned test_sensor_frame_changes;
 static void test_sensor_readers_counted(void)
 {
    struct gl3_filter_chain *chain, *next;
@@ -578,12 +580,20 @@ static void test_sensor_readers_counted(void)
    CHECK(next && test_sensor_readers == 2,
          "sensors: %d readers once the chain swapped out was freed",
          test_sensor_readers);
-   test_sensor_borrows = 0;
+   test_sensor_borrows       = 0;
+   test_sensor_frame_changes = 0;
    if (next)
-      replay_frame(next, 0x2001, 1);
-   CHECK(test_sensor_borrows == 2,
-         "sensors: %u borrows in a frame of two passes reading them",
-         test_sensor_borrows);
+      replay_frame(next, 0x2001, 7);
+   CHECK(   test_sensor_borrows == 2 && test_sensor_frame == 7
+         && !test_sensor_frame_changes,
+         "sensors: %u borrows in a frame of two passes reading them, "
+         "for frame %u, %u for another",
+         test_sensor_borrows, (unsigned)test_sensor_frame,
+         test_sensor_frame_changes);
+   if (next)
+      replay_frame(next, 0x2003, 8);
+   CHECK(test_sensor_frame == 8, "sensors: the next frame borrowed for %u",
+         (unsigned)test_sensor_frame);
    gl3_chain_free(next);
    CHECK(!test_sensor_readers, "sensors: %d readers with no chain",
          test_sensor_readers);

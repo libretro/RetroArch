@@ -4585,7 +4585,7 @@ static void slang_pass_build_semantics(struct slang_pass *pass,
 
    if (pass->reads_sensors)
    {
-      const float *v = input_driver_sensor_snapshot_borrow();
+      const float *v = input_driver_sensor_snapshot_borrow(pass->frame_count);
       slang_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_GYROSCOPE,
             v + INPUT_SENSOR_SNAP_GYRO);
       slang_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_ACCELEROMETER,
