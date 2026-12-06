@@ -47,6 +47,7 @@
 #include "content.h"
 #include "core.h"
 #include "core_instance.h"
+#include "core_session.h"
 #include "dynamic.h"
 #include "driver.h"
 #include "audio/audio_driver.h"
@@ -683,20 +684,23 @@ static bool runahead_tmp_dir_private(const char *dir)
 #define RUNAHEAD_INSTANCE_LOAD 1
 #endif
 
-/* Result slot, published by the task callback (main thread) */
-static char *runahead_copy_slot_path     = NULL;
-static char *runahead_copy_slot_src      = NULL; /* identity of the copy */
-static dylib_t runahead_copy_slot_lib    = NULL; /* the copy, opened      */
-static bool  runahead_copy_slot_done     = false;
-static bool  runahead_copy_slot_failed   = false;
-/* Bumped by runahead_copy_reset(); a task publishes its result only
+/* A result per target slot: the shadow's, and a session console's at
+ * its own. Published by the task callback (main thread) */
+static char *runahead_copy_slot_path[CORE_INSTANCE_SLOTS];
+static char *runahead_copy_slot_src[CORE_INSTANCE_SLOTS]; /* identity of the copy */
+static dylib_t runahead_copy_slot_lib[CORE_INSTANCE_SLOTS]; /* the copy, opened */
+static bool  runahead_copy_slot_done[CORE_INSTANCE_SLOTS];
+static bool  runahead_copy_slot_failed[CORE_INSTANCE_SLOTS];
+/* Failed on a GNU-unique symbol */
+static bool  runahead_console_unique[CORE_INSTANCE_SLOTS];
+/* Bumped by a reset of its slot; a task publishes its result only
  * if its recorded generation still matches, otherwise it discards
  * it (deleting the temp file). This covers every teardown window,
  * including the race where the worker has already finished but the
  * main-thread callback has not yet run - a plain 'in flight?' check
  * misses that window. All reads/writes happen on the main thread
  * (the handler never touches it). */
-static unsigned runahead_copy_generation = 0;
+static unsigned runahead_copy_generation[CORE_INSTANCE_SLOTS];
 /* True from a successful task push until that task's main-thread
  * callback has run. This must NOT be derived from
  * task_queue_find(): the threaded queue has a window where the
@@ -706,7 +710,7 @@ static unsigned runahead_copy_generation = 0;
  * task racing the first onto the same destination path. The flag
  * transitions strictly on the main thread (push / callback), so no
  * such window exists. */
-static bool runahead_copy_task_pending   = false;
+static bool runahead_copy_task_pending[CORE_INSTANCE_SLOTS];
 
 typedef struct runahead_copy_handle
 {
@@ -734,8 +738,11 @@ typedef struct runahead_copy_handle
    bool check;                /* the copy loads only once it matches */
    bool mismatch;
 #endif
+   unsigned slot;    /* the result it publishes */
    bool  started;    /* the open was attempted (once, on pass one) */
    bool  failed;
+   bool  unique_check; /* refuse a core with a GNU-unique symbol */
+   bool  gnu_unique;   /* refused for one */
    unsigned generation;
 } runahead_copy_handle_t;
 
@@ -852,6 +859,123 @@ static struct retro_vfs_copy_handle *copy_begin_with_random_name(
    return copy;
 }
 
+#ifdef __ELF__
+/* A field of an ELF image, in host byte order */
+static uint64_t runahead_console_elf_uint(const uint8_t *p, unsigned len)
+{
+   uint16_t v16;
+   uint32_t v32;
+   uint64_t v64;
+   if (len == 2)
+   {
+      memcpy(&v16, p, 2);
+      return v16;
+   }
+   if (len == 4)
+   {
+      memcpy(&v32, p, 4);
+      return v32;
+   }
+   memcpy(&v64, p, 8);
+   return v64;
+}
+
+/* 1 when the image's dynamic symbols include a GNU-unique one, 0 when
+ * not, -1 when it can't be read. The loader binds such a symbol once
+ * for every image defining it and never unloads them, so consoles
+ * would share it. Read, never mapped: the header, the section headers
+ * and the dynamic symbols, of either class, in host byte order. */
+static int runahead_elf_gnu_unique(const char *path)
+{
+   uint8_t buf[32 * 24]; /* whole symbols of either class */
+   const uint16_t host = 1;
+   uint64_t shoff, sym_off = 0, sym_size = 0, sym_ent = 0;
+   unsigned shentsize, shnum, i, info;
+   int64_t n;
+   bool wide;
+   int ret  = -1;
+   RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+
+   if (!f)
+      return -1;
+   n = filestream_read(f, buf, 64);
+   if (     n < 52
+         || memcmp(buf, "\177ELF", 4)
+         || (buf[4] != 1 && buf[4] != 2)
+         || buf[5] != (*(const uint8_t*)&host ? 1 : 2)
+         || (buf[4] == 2 && n < 64))
+      goto end;
+   wide      = (buf[4] == 2);
+   shoff     = runahead_console_elf_uint(buf + (wide ? 40 : 32), wide ? 8 : 4);
+   shentsize = (unsigned)runahead_console_elf_uint(buf + (wide ? 58 : 46), 2);
+   shnum     = (unsigned)runahead_console_elf_uint(buf + (wide ? 60 : 48), 2);
+   if (!shoff || !shnum || shentsize != (wide ? 64u : 40u))
+      goto end;
+
+   for (i = 0; i < shnum && !sym_ent; i++)
+   {
+      if (     filestream_seek(f, (int64_t)(shoff + (uint64_t)i * shentsize),
+                  RETRO_VFS_SEEK_POSITION_START) != 0
+            || filestream_read(f, buf, shentsize) != (int64_t)shentsize)
+         goto end;
+      if (runahead_console_elf_uint(buf + 4, 4) == 11) /* SHT_DYNSYM */
+      {
+         sym_off  = runahead_console_elf_uint(buf + (wide ? 24 : 16), wide ? 8 : 4);
+         sym_size = runahead_console_elf_uint(buf + (wide ? 32 : 20), wide ? 8 : 4);
+         sym_ent  = runahead_console_elf_uint(buf + (wide ? 56 : 36), wide ? 8 : 4);
+         if (sym_ent != (wide ? 24u : 16u))
+            goto end;
+      }
+   }
+
+   ret  = 0;
+   info = wide ? 4 : 12; /* st_info: the binding in its high nibble */
+   if (     sym_ent
+         && filestream_seek(f, (int64_t)sym_off,
+               RETRO_VFS_SEEK_POSITION_START) != 0)
+      ret = -1;
+   while (ret == 0 && sym_ent && sym_size >= sym_ent)
+   {
+      n = (int64_t)(sym_size < sizeof(buf)
+            ? sym_size - sym_size % sym_ent : sizeof(buf));
+      if (filestream_read(f, buf, n) != n)
+         ret = -1;
+      for (i = 0; ret == 0 && i < (unsigned)n; i += (unsigned)sym_ent)
+         if ((buf[i + info] >> 4) == 10) /* STB_GNU_UNIQUE */
+            ret = 1;
+      sym_size -= (uint64_t)n;
+   }
+
+end:
+   filestream_close(f);
+   return ret;
+}
+#endif
+
+/* A console's copy is named for its slot: copies made side by side
+ * never share a path, which the loader would hand back as one
+ * instance, nor take the shadow's */
+static bool runahead_console_copy_name(char **path, unsigned slot)
+{
+   char tag[16];
+   char *tmp;
+   size_t len, ext_len, tag_len;
+   const char *dot;
+   if (!*path)
+      return false;
+   dot     = strrchr(path_basename_nocompression(*path), '.');
+   len     = strlen(*path);
+   ext_len = dot ? strlen(dot) : 0;
+   tag_len = (size_t)snprintf(tag, sizeof(tag), "_p%u", slot);
+   if (!(tmp = (char*)realloc(*path, len + tag_len + 1)))
+      return false;
+   memmove(tmp + len - ext_len + tag_len, tmp + len - ext_len, ext_len + 1);
+   memcpy(tmp + len - ext_len, tag, tag_len);
+   *path = tmp;
+   return true;
+}
+
 /* Worker: builds the temp path and performs the chunked copy into
  * the task's own state. No shared state is touched here. */
 /* Pass one: pick the destination and open the copy (no bytes move).
@@ -881,6 +1005,14 @@ static void runahead_copy_task_begin(runahead_copy_handle_t *h)
    src = h->read_path;
 #endif
 
+#ifdef __ELF__
+   if (h->unique_check && runahead_elf_gnu_unique(src) == 1)
+   {
+      h->gnu_unique = true;
+      return;
+   }
+#endif
+
    if (     !core_base || !*core_base
          || !(tmpdir = get_tmpdir_alloc(h->dir_libretro)))
       return;
@@ -893,6 +1025,14 @@ static void runahead_copy_task_begin(runahead_copy_handle_t *h)
       strcat_alloc(&dst, tmp_path);
       strcat_alloc(&dst, PATH_DEFAULT_SLASH());
       strcat_alloc(&dst, core_base);
+
+      if (     h->slot != CORE_INSTANCE_SHADOW_SLOT
+            && !runahead_console_copy_name(&dst, h->slot))
+      {
+         free(dst);
+         free(tmpdir);
+         return;
+      }
 
       if ((h->copy = filestream_copy_begin(src, dst,
                   RETRO_VFS_COPY_OVERWRITE)))
@@ -967,6 +1107,17 @@ static void runahead_copy_task_handler(retro_task_t *task)
    if (!h->started)
    {
 #ifdef RUNAHEAD_INSTANCE_LOAD
+#if defined(ANDROID) && defined(__ELF__)
+      /* A forced load maps the core's own file */
+      if (     h->instance && h->unique_check
+            && runahead_elf_gnu_unique(h->instance_path) == 1)
+      {
+         h->gnu_unique = true;
+         h->failed     = true;
+         task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+         return;
+      }
+#endif
       if (h->instance && runahead_instance_load(h))
       {
          task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
@@ -1068,15 +1219,17 @@ static void runahead_copy_task_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
    runahead_copy_handle_t *h = NULL;
+   unsigned slot;
 
    if (!task)
       return;
    if (!(h = (runahead_copy_handle_t*)task->state))
       return;
+   slot = h->slot;
 
    /* The pipeline is free again in every case below - including
     * the discard path: that task is done. */
-   runahead_copy_task_pending = false;
+   runahead_copy_task_pending[slot] = false;
 
 #ifdef HAVE_CORE_LOAD_CHECK
    if (h->failed && h->out_path)
@@ -1091,7 +1244,7 @@ static void runahead_copy_task_cb(retro_task_t *task,
    }
 #endif
 
-   if (h->generation != runahead_copy_generation)
+   if (h->generation != runahead_copy_generation[slot])
    {
       /* Teardown happened while this copy was running (or after it
        * finished but before this callback ran): discard.  Closed
@@ -1106,14 +1259,15 @@ static void runahead_copy_task_cb(retro_task_t *task,
       return;
    }
 
-   runahead_copy_slot_path   = h->out_path;
-   h->out_path               = NULL;
-   runahead_copy_slot_lib    = h->lib;
-   h->lib                    = NULL;
-   runahead_copy_slot_src    = h->src_path;
-   h->src_path               = NULL;
-   runahead_copy_slot_failed = h->failed;
-   runahead_copy_slot_done   = true;
+   runahead_copy_slot_path[slot]   = h->out_path;
+   h->out_path                     = NULL;
+   runahead_copy_slot_lib[slot]    = h->lib;
+   h->lib                          = NULL;
+   runahead_copy_slot_src[slot]    = h->src_path;
+   h->src_path                     = NULL;
+   runahead_copy_slot_failed[slot] = h->failed;
+   runahead_console_unique[slot]   = h->gnu_unique;
+   runahead_copy_slot_done[slot]   = true;
 }
 
 static void runahead_copy_task_free(retro_task_t *task)
@@ -1153,42 +1307,49 @@ static void runahead_copy_task_free(retro_task_t *task)
    task->state = NULL;
 }
 
-static bool runahead_copy_in_flight(void)
+static bool runahead_copy_in_flight(unsigned slot)
 {
-   return runahead_copy_task_pending;
+   return runahead_copy_task_pending[slot];
 }
 
-/* Main thread. Resets the result slot; if a copy is in flight, the
+/* Main thread. Resets slot's result; if a copy is in flight, the
  * callback is told to discard its result. delete_file also removes
  * an already-published (but unconsumed) temp file. */
-static void runahead_copy_reset(bool delete_file)
+static void runahead_console_copy_reset(unsigned slot, bool delete_file)
 {
-   if (runahead_copy_slot_lib)
+   if (runahead_copy_slot_lib[slot])
    {
-      dylib_close(runahead_copy_slot_lib);
-      runahead_copy_slot_lib = NULL;
+      dylib_close(runahead_copy_slot_lib[slot]);
+      runahead_copy_slot_lib[slot] = NULL;
    }
-   if (runahead_copy_slot_path)
+   if (runahead_copy_slot_path[slot])
    {
       if (delete_file)
-         filestream_delete(runahead_copy_slot_path);
-      free(runahead_copy_slot_path);
-      runahead_copy_slot_path = NULL;
+         filestream_delete(runahead_copy_slot_path[slot]);
+      free(runahead_copy_slot_path[slot]);
+      runahead_copy_slot_path[slot] = NULL;
    }
-   if (runahead_copy_slot_src)
+   if (runahead_copy_slot_src[slot])
    {
-      free(runahead_copy_slot_src);
-      runahead_copy_slot_src = NULL;
+      free(runahead_copy_slot_src[slot]);
+      runahead_copy_slot_src[slot] = NULL;
    }
-   runahead_copy_slot_done   = false;
-   runahead_copy_slot_failed = false;
+   runahead_copy_slot_done[slot]   = false;
+   runahead_copy_slot_failed[slot] = false;
+   runahead_console_unique[slot]   = false;
    /* Invalidate any copy that is in flight or awaiting its
     * callback; see runahead_copy_generation. Note that
     * runahead_copy_task_pending is deliberately NOT cleared here:
     * a superseded task still occupies the pipeline until its
     * callback runs, which keeps poll from starting an overlapping
     * copy to the same destination path. */
-   runahead_copy_generation++;
+   runahead_copy_generation[slot]++;
+}
+
+/* The shadow's */
+static void runahead_copy_reset(bool delete_file)
+{
+   runahead_console_copy_reset(CORE_INSTANCE_SHADOW_SLOT, delete_file);
 }
 
 /* Main thread. Polls / advances the async copy:
@@ -1201,22 +1362,26 @@ static void runahead_copy_reset(bool delete_file)
  *                            open handle (NULL if the task could not
  *                            open it) to *out_lib; *out_path is NULL
  *                            for an instance of the core's own file
- * primary_run is the running instance's retro_run. */
-static enum runahead_copy_status runahead_copy_poll(
+ * primary_run is the running instance's retro_run. slot is the
+ * result's; gnu_unique, when given, is set on a refusal for a
+ * GNU-unique symbol, which only a console's load checks. */
+static enum runahead_copy_status runahead_console_copy_poll(unsigned slot,
       const char *core_path, const char *dir_libretro,
-      function_t primary_run, char **out_path, dylib_t *out_lib)
+      function_t primary_run, char **out_path, dylib_t *out_lib,
+      bool *gnu_unique)
 {
    /* A published result for a different core binary is stale
     * (e.g. core switched without an intervening teardown, or any
     * path we have not anticipated): drop it and start over. */
-   if (     runahead_copy_slot_done
-         && !string_is_equal(runahead_copy_slot_src ? runahead_copy_slot_src : "",
+   if (     runahead_copy_slot_done[slot]
+         && !string_is_equal(runahead_copy_slot_src[slot]
+               ? runahead_copy_slot_src[slot] : "",
                core_path ? core_path : ""))
-      runahead_copy_reset(true);
+      runahead_console_copy_reset(slot, true);
 
-   if (!runahead_copy_slot_done)
+   if (!runahead_copy_slot_done[slot])
    {
-      if (!runahead_copy_in_flight())
+      if (!runahead_copy_in_flight(slot))
       {
          retro_task_t *task        = NULL;
          runahead_copy_handle_t *h = NULL;
@@ -1235,7 +1400,9 @@ static enum runahead_copy_status runahead_copy_poll(
 
          h->src_path     = strdup(core_path);
          h->dir_libretro = dir_libretro ? strdup(dir_libretro) : NULL;
-         h->generation   = runahead_copy_generation;
+         h->slot         = slot;
+         h->unique_check = (slot != CORE_INSTANCE_SHADOW_SLOT);
+         h->generation   = runahead_copy_generation[slot];
 #ifdef HAVE_CORE_LOAD_CHECK
          switch (core_load_check_copy_source(core_path, &h->src))
          {
@@ -1267,28 +1434,60 @@ static enum runahead_copy_status runahead_copy_poll(
          task->cleanup   = runahead_copy_task_free;
          task->flags    |= RETRO_TASK_FLG_MUTE;
 
-         runahead_copy_task_pending = true;
+         runahead_copy_task_pending[slot] = true;
          task_queue_push(task);
       }
       return RUNAHEAD_COPY_PENDING;
    }
 
-   if (runahead_copy_slot_failed)
+   if (runahead_copy_slot_failed[slot])
    {
-      runahead_copy_reset(false);
+      if (gnu_unique)
+         *gnu_unique = runahead_console_unique[slot];
+      runahead_console_copy_reset(slot, false);
       return RUNAHEAD_COPY_UNAVAILABLE;
    }
 
-   *out_path               = runahead_copy_slot_path;
-   runahead_copy_slot_path = NULL;
-   *out_lib                = runahead_copy_slot_lib;
-   runahead_copy_slot_lib  = NULL;
-   runahead_copy_reset(false);
+   *out_path                     = runahead_copy_slot_path[slot];
+   runahead_copy_slot_path[slot] = NULL;
+   *out_lib                      = runahead_copy_slot_lib[slot];
+   runahead_copy_slot_lib[slot]  = NULL;
+   runahead_console_copy_reset(slot, false);
    return RUNAHEAD_COPY_READY;
    /* note: the generation bump in the reset above also invalidates
     * any concurrent task, which cannot exist here (poll is the only
     * pusher and the slot was occupied) - harmless */
 }
+
+/* The shadow's */
+static enum runahead_copy_status runahead_copy_poll(
+      const char *core_path, const char *dir_libretro,
+      function_t primary_run, char **out_path, dylib_t *out_lib)
+{
+   return runahead_console_copy_poll(CORE_INSTANCE_SHADOW_SLOT, core_path,
+         dir_libretro, primary_run, out_path, out_lib, NULL);
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+enum runahead_copy_status runahead_console_load(unsigned slot,
+      const char *core_path, const char *dir_libretro,
+      function_t primary_run, char **out_path, dylib_t *out_lib,
+      bool *gnu_unique)
+{
+   if (gnu_unique)
+      *gnu_unique = false;
+   if (slot <= CORE_INSTANCE_SHADOW_SLOT || slot >= CORE_INSTANCE_SLOTS)
+      return RUNAHEAD_COPY_UNAVAILABLE;
+   return runahead_console_copy_poll(slot, core_path, dir_libretro,
+         primary_run, out_path, out_lib, gnu_unique);
+}
+
+void runahead_console_load_cancel(unsigned slot)
+{
+   if (slot > CORE_INSTANCE_SHADOW_SLOT && slot < CORE_INSTANCE_SLOTS)
+      runahead_console_copy_reset(slot, true);
+}
+#endif
 /* ===== END runahead core-copy fragment ===== */
 
 /* What run-ahead's second instance may not register.  The frontend
@@ -1620,6 +1819,20 @@ void runahead_remember_controller_port_device(void *data,
 {
    (void)data; (void)port; (void)device;
 }
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+enum runahead_copy_status runahead_console_load(unsigned slot,
+      const char *core_path, const char *dir_libretro,
+      function_t primary_run, char **out_path, dylib_t *out_lib,
+      bool *gnu_unique)
+{
+   (void)slot; (void)core_path; (void)dir_libretro; (void)primary_run;
+   (void)out_path; (void)out_lib;
+   if (gnu_unique)
+      *gnu_unique = false;
+   return RUNAHEAD_COPY_UNAVAILABLE;
+}
+void runahead_console_load_cancel(unsigned slot) { (void)slot; }
+#endif
 #endif
 
 static int16_t runahead_input_state_with_logging(unsigned port,
@@ -2347,6 +2560,10 @@ bool preempt_init(void *data)
          || !run_ahead_frames
          || !(runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED))
       return false;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (core_session_pending())
+      return false;
+#endif
 
    /* Check if supported - same requirements as runahead */
    if (!core_info_current_supports_runahead())

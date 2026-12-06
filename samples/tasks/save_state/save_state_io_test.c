@@ -140,6 +140,7 @@
 #include "../../../core.h"
 #include "../../../msg_hash.h"
 #include "../../../gfx/video_driver.h"
+#include "../../../core_session.h"
 
 /* Must match tasks/task_save.c.  Duplicated rather than exported: the
  * constants are an implementation detail of the handler and a test
@@ -277,6 +278,7 @@ static void ser_dest_reset(void) { ser_dest_calls = 0; }
 static void ser_dest_note(void *p) { (void)p; ser_dest_calls++; }
 
 static unsigned core_ser_calls;
+static unsigned core0_unser;
 
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
@@ -317,6 +319,7 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    if (info->size != core_len)
       return false;
    memcpy(core_mem, src, core_len);
+   core0_unser++;
    return true;
 }
 
@@ -324,6 +327,59 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    if (info) { info->data = NULL; info->size = 0; }
    return false;
+}
+
+bool core_get_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info)
+{
+   (void)console;
+   return core_get_memory(info);
+}
+
+/* Consoles 1 and 2 of a session of session_pending consoles, answered
+ * as core_session.c answers them */
+static unsigned      session_pending;
+static size_t        session_len[3]        = { 0, 16, 24 };
+static const uint8_t session_fill[3]       = { 0, 0xA1, 0xA2 };
+static unsigned      session_ser[3];
+static unsigned      session_unser[3];
+/* Where each console's last accepted state call pointed */
+static uintptr_t     session_ser_at[3];
+static uintptr_t     session_unser_at[3];
+
+unsigned core_session_pending(void) { return session_pending; }
+
+size_t core_session_serialize_size(unsigned console)
+{
+   if (!console || console >= session_pending || console >= 3)
+      return 0;
+   return session_len[console];
+}
+
+bool core_session_serialize(unsigned console, void *data, size_t len)
+{
+   size_t _len = core_session_serialize_size(console);
+   if (!_len || len < _len)
+      return false;
+   memset(data, session_fill[console], _len);
+   session_ser[console]++;
+   session_ser_at[console] = (uintptr_t)data;
+   return true;
+}
+
+bool core_session_unserialize(unsigned console, const void *data,
+      size_t len)
+{
+   const uint8_t *p = (const uint8_t*)data;
+   size_t i;
+   if (!len || len != core_session_serialize_size(console))
+      return false;
+   for (i = 0; i < len; i++)
+      if (p[i] != session_fill[console])
+         return false;
+   session_unser[console]++;
+   session_unser_at[console] = (uintptr_t)data;
+   return true;
 }
 
 bool core_info_current_supports_savestate(void) { return true; }
@@ -340,6 +396,10 @@ runloop_state_t *runloop_state_get_ptr(void) { return &stub_runloop; }
 video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
 void *savefile_ptr_get(void) { return NULL; }
+void *savefile_ptr_get_console(unsigned console)
+{
+   return console ? NULL : savefile_ptr_get();
+}
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
 
@@ -1977,6 +2037,200 @@ static void test_load_waits_for_frames(bool threaded)
    filestream_delete(path);
 }
 
+/* -----------------------------------------------------------------
+ * A session's state: console 0's MEM block first, then a CONS block
+ * per console 1..N-1, every one checked before any console loads.
+ * Each message names a failure, so only a failure prints it.
+ * ----------------------------------------------------------------- */
+static int session_failed;
+
+static void session_check(int cond, const char *msg)
+{
+   if (!cond)
+   {
+      fail(msg);
+      session_failed = 1;
+   }
+}
+
+static uint32_t session_le32(const uint8_t *p)
+{
+   return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
+}
+
+/* The end of console index's block at at, or 0 if it is not there */
+static size_t session_cons_end(const uint8_t *buf, size_t at,
+      unsigned index, size_t len, uint8_t fill)
+{
+   const uint8_t *p = buf + at;
+   size_t i;
+   if (     memcmp(p, "CONS", 4)
+         || session_le32(p + 4) != 8 + len
+         || session_le32(p + 8) != index
+         || session_le32(p + 12) != 0)
+      return 0;
+   for (i = 0; i < len; i++)
+      if (p[16 + i] != fill)
+         return 0;
+   return at + 8 + ((8 + len + 7) & ~(size_t)7);
+}
+
+/* p lies in base's len bytes at a multiple of 8 from base */
+static int session_at_8(uintptr_t p, const uint8_t *base, size_t len)
+{
+   return p >= (uintptr_t)base && p < (uintptr_t)base + len
+         && !((p - (uintptr_t)base) & 7);
+}
+
+static void test_session_blocks(void)
+{
+   const char *path      = "sst_session.state";
+   const char *auto_path = "sst_session_auto.state";
+   size_t   mem          = 36;
+   size_t   cons1        = 8 + 8 + ((mem + 7) & ~(size_t)7);
+   size_t   cons2        = cons1 + 8 + 24;
+   size_t   expect       = cons2 + 8 + 32 + 8;
+   size_t   at           = 0;
+   size_t   size, plain_len, cut_len, dup_len, big_len;
+   void    *file_buf     = NULL;
+   int64_t  written      = 0;
+   uint8_t *buf, *plain, *rw, *cut, *dup, *big, *raw;
+   unsigned ser_at_push;
+   int      ser_aligned;
+
+   frontend_reset();
+   core_fill(mem);
+   filestream_delete(path);
+   filestream_delete(auto_path);
+   memset(session_ser, 0, sizeof(session_ser));
+   memset(session_unser, 0, sizeof(session_unser));
+   core0_unser     = 0;
+   session_failed  = 0;
+   session_pending = 3;
+
+   size = content_get_serialized_size();
+   set_save_state_in_background(true);
+   content_save_state(path, true);
+   ser_at_push = session_ser[1] + session_ser[2];
+   set_save_state_in_background(false);
+   pump(1000);
+   session_check(ser_at_push == 2,
+         "session blocks: a console was not serialized at the push");
+   if (!filestream_read_file(path, &file_buf, &written))
+      written = 0;
+   buf = (uint8_t*)file_buf;
+
+   session_check(buf && (size_t)written == size
+         && !memcmp(buf + 8, "MEM ", 4),
+         "session blocks: MEM is not first");
+   session_check(buf && (size_t)written == expect
+         && session_le32(buf + 12) == mem
+         && (at = session_cons_end(buf, cons1, 1, 16, 0xA1)) == cons2
+         && (at = session_cons_end(buf, at, 2, 24, 0xA2)) != 0
+         && !memcmp(buf + at, "END ", 4) && at + 8 == expect,
+         "session blocks: the console blocks");
+   if (!buf)
+   {
+      session_pending = 0;
+      return;
+   }
+
+   rw = (uint8_t*)malloc((size_t)written);
+   session_check(content_get_serialized_size_rewind() == (size_t)written
+         && content_serialize_state_rewind(rw, (size_t)written)
+         && !memcmp(rw, buf, (size_t)written),
+         "session blocks: rewind's state is not the session's");
+   ser_aligned = session_at_8(session_ser_at[1], rw, (size_t)written)
+         && session_at_8(session_ser_at[2], rw, (size_t)written);
+   free(rw);
+
+   session_check(content_deserialize_state(buf, (size_t)written)
+         && session_unser[1] == 1 && session_unser[2] == 1
+         && core0_unser == 1,
+         "session blocks: a console's state did not load");
+   session_check(ser_aligned
+         && session_at_8(session_unser_at[1], buf, (size_t)written)
+         && session_at_8(session_unser_at[2], buf, (size_t)written),
+         "session blocks: a console's state is not 8-aligned");
+
+   session_pending = 0;
+   session_check(content_deserialize_state(buf, (size_t)written)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: today's reader did not load console 1's part");
+   plain_len = content_get_serialized_size();
+   plain     = (uint8_t*)malloc(plain_len);
+   content_serialize_state_rewind(plain, plain_len);
+
+   session_pending = 3;
+   cut_len = cons2 + 8 + 20;
+   if (cut_len > (size_t)written)
+      cut_len = (size_t)written;
+   cut = (uint8_t*)malloc(cut_len);
+   memcpy(cut, buf, cut_len);
+   session_check(!content_deserialize_state(cut, cut_len)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: a short state unserialized a console");
+   free(cut);
+
+   /* console 1's block in console 2's place: the count and sizes hold */
+   dup_len = (size_t)written;
+   dup     = (uint8_t*)malloc(dup_len);
+   memcpy(dup, buf, dup_len);
+   if (dup_len == expect)
+   {
+      memcpy(dup + cons2, buf + cons1, cons2 - cons1);
+      memcpy(dup + cons2 + (cons2 - cons1), "END \0\0\0\0", 8);
+      dup_len = cons2 + (cons2 - cons1) + 8;
+   }
+   session_check(!content_deserialize_state(dup, dup_len)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: a console's block loaded twice");
+   free(dup);
+
+   /* console 1's block holding 24 bytes where its state has 16 */
+   big_len = (size_t)written;
+   big     = (uint8_t*)malloc(big_len + 8);
+   memcpy(big, buf, big_len);
+   if (big_len == expect)
+   {
+      memcpy(big + cons1 + 16 + 24, buf + cons2, big_len - cons2);
+      memset(big + cons1 + 16, 0xA1, 24);
+      big[cons1 + 4] = 8 + 24;
+      big_len       += 8;
+   }
+   session_check(!content_deserialize_state(big, big_len)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: an oversized console block unserialized a console");
+   free(big);
+
+   raw = (uint8_t*)malloc(mem);
+   memcpy(raw, core_mem, mem);
+   session_check(!content_deserialize_state(plain, plain_len)
+         && !content_deserialize_state(raw, mem)
+         && core0_unser == 2,
+         "session blocks: a state without the console blocks loaded");
+   free(raw);
+   free(plain);
+
+   session_check(!content_auto_save_state(auto_path)
+         && file_size(auto_path) < 0,
+         "session blocks: an auto state was saved in a session");
+
+   session_len[2] = 0;
+   session_check(content_get_serialized_size() == 0,
+         "session blocks: states on with a console that cannot serialize");
+   session_len[2] = 24;
+
+   if (!session_failed)
+      ok("session blocks: consoles 1+ save, load and check as CONS blocks");
+
+   session_pending = 0;
+   free(file_buf);
+   filestream_delete(path);
+   filestream_delete(auto_path);
+}
+
 static int run_default_lane(void)
 {
    printf("== task_save.c I/O regression oracle ==\n");
@@ -2017,6 +2271,7 @@ static int run_default_lane(void)
    test_undo_save_restores_file(false);
 #endif
    test_backup_ownership(false);
+   test_session_blocks();
 
    content_reset_savestate_backups();
    task_queue_deinit();

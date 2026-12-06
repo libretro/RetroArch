@@ -57,7 +57,8 @@ int main(void)
    char path[4096];
    core_file_t *f = (core_file_t*)&test_fd; /* only its descriptor is read */
    void *primary, *second;
-   int_fn bump1, bump2, id2;
+   void *inst[3];
+   int_fn bump1, bump2, id2, bumps[3];
    int_int_fn thread2;
    unsigned i, cycles = 0;
 
@@ -88,6 +89,33 @@ int main(void)
          "a thread of the second instance's own did not work");
    if (second)
       dlclose(second);
+
+   /* three consoles at once, each its own instance and state */
+   for (i = 0; i < 3; i++)
+   {
+      inst[i]  = (void*)core_load_file_instance(f, path);
+      bumps[i] = (int_fn)sym(inst[i], "instance_core_bump");
+   }
+   CHECK(inst[0] && inst[1] && inst[2],
+         "three namespaces beside the base: the default static TLS covers them");
+   CHECK(bumps[0] && bumps[1] && bumps[2] && bumps[0] != bumps[1]
+         && bumps[1] != bumps[2] && bumps[0] != bumps[2] && bumps[0] != bump1,
+         "two of three instances share their code");
+   if (bumps[0] && bumps[1] && bumps[2])
+   {
+      for (i = 0; i < 3; i++)
+      {
+         unsigned n;
+         for (n = 0; n < i; n++)
+            bumps[i]();
+      }
+      CHECK(bumps[0]() == 1 && bumps[1]() == 2 && bumps[2]() == 3,
+            "an instance's state moved with another's");
+      CHECK(bump1 && bump1() == 4, "the primary's state moved with the three");
+   }
+   for (i = 0; i < 3; i++)
+      if (inst[i])
+         dlclose(inst[i]);
 
    /* the descriptor's file, not the path's: another build put in its
     * place after the open */

@@ -36,9 +36,23 @@
  * function keeps the callback's own name. */
 #define CORE_INSTANCE_MAIN_SLOT   0
 #ifdef CORE_INSTANCE_HAVE_SHADOW
+/* Session consoles: console 0 is instance 0, console k (1..7) slot 1+k. */
+#define CORE_INSTANCE_HAVE_CONSOLES
 #define CORE_INSTANCE_SHADOW_SLOT 1
-#define CORE_INSTANCE_SLOTS       2
-#define CORE_INSTANCE_SLOT_TABLE(main_fn, shadow_fn) { main_fn, shadow_fn }
+#define CORE_INSTANCE_SLOTS       (1 + RUNLOOP_CONSOLES)
+#define CORE_INSTANCE_CONSOLE_SLOT(k) \
+   ((k) ? (k) + 1 : CORE_INSTANCE_MAIN_SLOT)
+/* The shadow's is console 0. */
+#define CORE_INSTANCE_SLOT_CONSOLE(slot) \
+   ((slot) > CORE_INSTANCE_SHADOW_SLOT ? (slot) - 1 : 0)
+/* C89 has no variadic macros: m(k) is applied to each console 1..7. */
+#define CORE_INSTANCE_FOR_CONSOLES(m) m(1) m(2) m(3) m(4) m(5) m(6) m(7)
+typedef char core_instance_consoles_checked[RUNLOOP_CONSOLES == 8 ? 1 : -1];
+#define CORE_INSTANCE_CONSOLE_FNS(fn) \
+   fn##_console1, fn##_console2, fn##_console3, fn##_console4, \
+   fn##_console5, fn##_console6, fn##_console7
+#define CORE_INSTANCE_SLOT_TABLE(main_fn, shadow_fn) \
+   { main_fn, shadow_fn, CORE_INSTANCE_CONSOLE_FNS(main_fn) }
 #else
 /* No shadow can be made: run-ahead's code that names one gets slot 0. */
 #define CORE_INSTANCE_SHADOW_SLOT 0
@@ -48,32 +62,36 @@
 
 RETRO_BEGIN_DECLS
 
+struct retro_core_t *core_instance_of_slot(unsigned slot);
+/* k for console k's record, 0 for any other address. */
+unsigned core_instance_console(const struct retro_core_t *inst);
+
 /* The instance a shadow follows; NULL for a full instance. */
 struct retro_core_t *core_instance_parent(const struct retro_core_t *inst);
 
-/* Any address but the shadow's is instance 0. */
+/* A console's record has its own; any other address but the shadow's
+ * is instance 0. */
 #ifdef HAVE_DYNAMIC
 dylib_t *core_instance_lib_handle(struct retro_core_t *inst);
 #endif
 retro_keyboard_event_t *core_instance_key_event(struct retro_core_t *inst);
 struct retro_callbacks *core_instance_callbacks(struct retro_core_t *inst);
 
-/* Instance 0's for every instance: the shadow's environment answers in
- * it. */
-#define core_instance_system(inst) \
-   (&runloop_state_get_ptr()->system)
-#define core_instance_options(inst) \
-   (&runloop_state_get_ptr()->core_options)
-#define core_instance_options_update_display(inst) \
-   (&runloop_state_get_ptr()->core_options_callback)
-#define core_instance_frame_time(inst) \
-   (&runloop_state_get_ptr()->frame_time)
-#define core_instance_audio_buffer_status(inst) \
-   (&runloop_state_get_ptr()->audio_buffer_status)
+/* A console's record has its own; the shadow's environment answers in
+ * instance 0's. */
+rarch_system_info_t *core_instance_system(const struct retro_core_t *inst);
+core_option_manager_t **core_instance_options(
+      const struct retro_core_t *inst);
+core_options_callbacks_t *core_instance_options_update_display(
+      const struct retro_core_t *inst);
+struct retro_frame_time_callback *core_instance_frame_time(
+      const struct retro_core_t *inst);
+struct retro_audio_buffer_status_callback *core_instance_audio_buffer_status(
+      const struct retro_core_t *inst);
 
 #ifdef DEBUG
 /* Told the slot of each callback the core makes, as the instance it
- * belongs to. */
+ * belongs to; a session's re-pack is told as instance 0's. */
 typedef void (*core_instance_probe_t)(const char *body, const void *detail,
       const struct retro_core_t *given);
 void core_instance_set_probe(core_instance_probe_t probe);

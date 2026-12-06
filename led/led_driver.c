@@ -116,6 +116,15 @@ static void led_driver_set_led_shadow(int led, int value)
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define LED_DRIVER_SET_LED_CONSOLE(k) \
+static void led_driver_set_led_console##k(int led, int value) \
+{ \
+   led_driver_set_led_inst(CORE_INSTANCE_CONSOLE_SLOT(k), led, value); \
+}
+CORE_INSTANCE_FOR_CONSOLES(LED_DRIVER_SET_LED_CONSOLE)
+#endif
+
 const retro_set_led_state_t led_driver_set_led_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(led_driver_set_led, led_driver_set_led_shadow);
 

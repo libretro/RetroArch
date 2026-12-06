@@ -15,6 +15,7 @@
 #include <time.h>
 #ifndef _WIN32
 #include <pthread.h>
+#include <sys/mman.h>
 #endif
 #include <libretro.h>
 
@@ -32,7 +33,106 @@ static retro_input_state_t         state_cb;
 static retro_environment_t         environ_cb;
 static uint16_t frame[W * H];
 static int16_t  audio[AUDIO_FRAMES * 2];
-static unsigned runs;
+/* retro_run's count, read through dlsym in each console's image */
+unsigned harness_runs;
+/* HARNESS_CORE_SESSION: retro_run's frame, from this buffer, and its
+ * audio; the frame-time callback's calls and last delta */
+#define SESSION_W 64
+#define SESSION_H 64
+#define SESSION_AUDIO_FRAMES 2
+static int session_mode;
+uint16_t harness_frame[SESSION_W * SESSION_H];
+unsigned harness_frame_time_calls;
+retro_usec_t harness_frame_time_last;
+unsigned harness_buffer_status_calls;
+/* retro_reset's calls, each sending as retro_run does; set by the
+ * harness: the run on which retro_run asks for SHUTDOWN (0: none) */
+unsigned harness_resets;
+unsigned harness_shutdown_at;
+/* set by the harness: retro_run sends its frame from a mapping that
+ * retro_reset replaces and makes unreadable, as a core may free its
+ * frame buffer there, and the run after a reset sends a dupe; the dupes
+ * sent */
+int harness_reset_unmaps;
+unsigned harness_reset_dupes;
+static uint16_t *harness_mapped_frame;
+static uint16_t *harness_retired_frame;
+static int harness_dupe_next;
+/* HARNESS_CORE_SESSION: retro_unserialize's calls. A state holds "HSTA",
+ * the client id and harness_runs; only the console that saved it takes
+ * it back. */
+unsigned harness_unserialized;
+/* The batch callback last set: rewind's audio swap rebinds it */
+retro_audio_sample_batch_t harness_audio_batch;
+/* HARNESS_CORE_SESSION: the path retro_load_game was given, and what
+ * GET_SAVE_DIRECTORY and GET_INPUT_MAX_USERS answered there */
+char harness_game_path[256];
+bool harness_save_dir_ok;
+char harness_save_dir[256];
+unsigned harness_max_users;
+/* HARNESS_CORE_BIG: given b.bin, the max is 400x300, as for a core whose
+ * max depends on its content */
+static int session_big;
+/* HARNESS_CORE_SESSION: what retro_run read of port 0, and the keyboard
+ * callback's calls */
+int16_t harness_last_b;
+int16_t harness_last_a;
+int16_t harness_last_key;
+int16_t harness_last_offscreen;
+unsigned harness_key_calls;
+/* set by the harness: retro_run asks for rumble on port 1, past the
+ * session's one port, and keeps the answer */
+int harness_rumble_past;
+bool harness_rumble_past_answer;
+/* set by the harness: retro_run starts a thread that makes its frame,
+ * a batch, a read of port 0's B, a log line, a rumble and a sensor read,
+ * and joins it */
+int harness_thread_calls;
+uint16_t harness_thread_frame[SESSION_W * SESSION_H];
+int16_t harness_thread_b;
+/* HARNESS_CORE_SESSION: the netpacket link. start's client id and send
+ * function; set by the harness: where retro_run sends (-1: nowhere), a
+ * poll after it, where a thread it starts and joins sends (-1: none), a
+ * reply from receive to the sender, and the size of one packet sent from
+ * the next receive. What receive saw: its calls, the last sender, calls
+ * made inside this image's own send, packets out of sequence or with the
+ * wrong sender or bytes, and the large packets and the last one's size. */
+uint16_t harness_client_id = 0xffff;
+retro_netpacket_send_t harness_send_fn;
+int harness_send_to = -1;
+int harness_poll_in_run;
+int harness_thread_send_to = -1;
+int harness_reply;
+size_t harness_big_send;
+unsigned harness_recv_count;
+uint16_t harness_recv_from = 0xffff;
+unsigned harness_reentered;
+unsigned harness_recv_bad;
+unsigned harness_recv_big;
+size_t harness_recv_big_len;
+static retro_netpacket_poll_receive_t harness_poll_fn;
+static unsigned harness_in_send;
+/* {sender, sequence, broadcast}: a sequence per receiver and one for
+ * broadcasts, so a receiver sees each of a sender's streams gapless */
+#define HARNESS_LINK_IDS 8
+static uint32_t harness_seq_to[HARNESS_LINK_IDS];
+static uint32_t harness_seq_all;
+static uint32_t harness_seq_expect[2][HARNESS_LINK_IDS];
+static uint8_t  harness_big[80 * 1024];
+/* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
+ * base and max at grow, or SET_GEOMETRY with base at geom, and clears
+ * them */
+unsigned harness_grow_w;
+unsigned harness_grow_h;
+unsigned harness_geom_w;
+unsigned harness_geom_h;
+/* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
+static int     sram_mode;
+static uint8_t sram[64];
+/* HARNESS_CORE_SESSION without it: save RAM holding the client id and
+ * harness_runs, zeroed at unload, and what it held before the first run */
+static uint8_t session_sram[8];
+uint8_t harness_sram_loaded[8];
 
 /* Logged first by each entry point in instance mode. */
 #define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
@@ -51,7 +151,8 @@ static void log_entry(enum harness_core_entry entry)
 /* Callbacks the frontend calls outside the core's own entry points. */
 static void RETRO_CALLCONV entry_frame_time(retro_usec_t usec)
 {
-   (void)usec;
+   harness_frame_time_calls++;
+   harness_frame_time_last = usec;
    log_entry(HARNESS_ENTRY_frame_time);
 }
 
@@ -61,6 +162,7 @@ static void RETRO_CALLCONV entry_audio_buffer_status(bool active,
    (void)active;
    (void)occupancy;
    (void)underrun_likely;
+   harness_buffer_status_calls++;
    log_entry(HARNESS_ENTRY_audio_buffer_status);
 }
 
@@ -77,6 +179,7 @@ static void RETRO_CALLCONV entry_keyboard(bool down, unsigned keycode,
    (void)keycode;
    (void)character;
    (void)key_modifiers;
+   harness_key_calls++;
    log_entry(HARNESS_ENTRY_keyboard);
 }
 
@@ -114,6 +217,97 @@ static void RETRO_CALLCONV entry_audio_set_state(bool enabled)
    log_entry(HARNESS_ENTRY_audio_set_state);
    audio_cb_enabled = enabled;
    audio_cb_fresh   = enabled;
+}
+
+static void harness_send(const void *buf, size_t len, uint16_t to)
+{
+   harness_in_send++;
+   harness_send_fn(RETRO_NETPACKET_RELIABLE, buf, len, to);
+   harness_in_send--;
+}
+
+static void harness_send_seq_to(uint16_t to)
+{
+   uint32_t msg[3];
+   msg[0] = harness_client_id;
+   msg[2] = to == RETRO_NETPACKET_BROADCAST;
+   if (msg[2])
+      msg[1] = harness_seq_all++;
+   else
+      msg[1] = to < HARNESS_LINK_IDS ? harness_seq_to[to]++ : 0;
+   harness_send(msg, sizeof(msg), to);
+}
+
+static void RETRO_CALLCONV entry_netpacket_start(uint16_t client_id,
+      retro_netpacket_send_t send_fn,
+      retro_netpacket_poll_receive_t poll_receive_fn)
+{
+   harness_client_id = client_id;
+   harness_send_fn   = send_fn;
+   harness_poll_fn   = poll_receive_fn;
+}
+
+static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
+      size_t len, uint16_t client_id)
+{
+   uint32_t msg[3];
+   log_entry(HARNESS_ENTRY_netpacket_receive);
+   harness_recv_count++;
+   harness_recv_from = client_id;
+   if (harness_in_send)
+      harness_reentered++;
+   if (len == sizeof(msg) && client_id < HARNESS_LINK_IDS)
+   {
+      uint32_t *expect;
+      memcpy(msg, buf, sizeof(msg));
+      expect = &harness_seq_expect[msg[2] ? 1 : 0][client_id];
+      if (msg[0] != client_id || msg[1] != *expect)
+         harness_recv_bad++;
+      *expect = msg[1] + 1;
+   }
+   else if (   len > sizeof(msg) && len <= sizeof(harness_big)
+            && !memcmp(buf, harness_big, len))
+   {
+      harness_recv_big++;
+      harness_recv_big_len = len;
+   }
+   else
+      harness_recv_bad++;
+   if (!harness_send_fn)
+      return;
+   if (harness_big_send)
+   {
+      size_t n = harness_big_send < sizeof(harness_big)
+         ? harness_big_send : sizeof(harness_big);
+      harness_big_send = 0;
+      harness_send(harness_big, n, client_id);
+   }
+   if (harness_reply)
+      harness_send_seq_to(client_id);
+}
+
+static void RETRO_CALLCONV entry_netpacket_stop(void)
+{
+   log_entry(HARNESS_ENTRY_netpacket_stop);
+   harness_send_fn = NULL;
+   harness_poll_fn = NULL;
+}
+
+#ifndef _WIN32
+/* A thread of the core's own sends while retro_run waits for it */
+static void *harness_thread_send(void *arg)
+{
+   (void)arg;
+   harness_send_seq_to((uint16_t)harness_thread_send_to);
+   return NULL;
+}
+#endif
+
+/* HARNESS_SESSION_REFUSE=k: console k is refused */
+static bool RETRO_CALLCONV entry_netpacket_connected(uint16_t client_id)
+{
+   const char *refuse = getenv("HARNESS_SESSION_REFUSE");
+   return !refuse || (unsigned)atoi(refuse) != client_id;
 }
 
 /* The frames this instance has run, kept in its state so that an
@@ -247,7 +441,7 @@ void harness_core_input_measure(unsigned queries, unsigned ports)
 
 /* The runs so far, and the runs in which pad 1's B changed since the
  * last harness_core_input_measure(). */
-long harness_core_runs(void) { return (long)runs; }
+long harness_core_runs(void) { return (long)harness_runs; }
 void harness_core_input_edges(long *press_run, long *release_run)
 {
    *press_run   = in_press_run;
@@ -296,9 +490,23 @@ void retro_set_environment(retro_environment_t cb)
    static const struct retro_controller_info ports[] = {
       { pads, 1 }, { pads, 1 }, { NULL, 0 }
    };
+   /* a session console's port count is its controller info's */
+   static const struct retro_controller_info session_ports[] = {
+      { pads, 1 }, { NULL, 0 }
+   };
    bool no_content = true;
+   bool session    = getenv("HARNESS_CORE_SESSION") != NULL;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
-   environ_cb = cb;
+   environ_cb   = cb;
+   sram_mode    = getenv("HARNESS_CORE_SRAM") != NULL;
+   session_mode = session;
+   if (getenv("HARNESS_CORE_INSTANCE") || session)
+   {
+      struct retro_log_callback log;
+      if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+         entry_log = log.log;
+      log_entry(HARNESS_ENTRY_set_environment);
+   }
    if (getenv("HARNESS_CORE_INSTANCE"))
    {
       /* update-display is called only for a core with options */
@@ -307,18 +515,25 @@ void retro_set_environment(retro_environment_t cb)
          { NULL, NULL }
       };
       struct retro_core_options_update_display_callback update_display;
-      struct retro_log_callback log;
-      if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
-         entry_log = log.log;
-      log_entry(HARNESS_ENTRY_set_environment);
       update_display.callback = entry_options_update_display;
       cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars);
       cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
             &update_display);
    }
+   if (session)
+   {
+      /* "bin" in memory though the core wants paths: each console's
+       * ROM takes it as console 0's does */
+      static const struct retro_system_content_info_override bin[] = {
+         { "bin", false, false },
+         { NULL, false, false }
+      };
+      cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, (void*)bin);
+   }
    cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_content);
-   cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
+   cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,
+         (void*)(session ? session_ports : ports));
 }
 void retro_set_video_refresh(retro_video_refresh_t cb)
 {
@@ -333,7 +548,8 @@ void retro_set_audio_sample(retro_audio_sample_t cb)
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
 {
    log_entry(HARNESS_ENTRY_set_audio_sample_batch);
-   audio_cb = cb;
+   audio_cb            = cb;
+   harness_audio_batch = cb;
 }
 void retro_set_input_poll(retro_input_poll_t cb)
 {
@@ -350,6 +566,19 @@ void retro_init(void)
    log_entry(HARNESS_ENTRY_init);
    if (environ_cb)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
+   if (environ_cb && session_mode)
+   {
+      struct retro_netpacket_callback link;
+      size_t i;
+      for (i = 0; i < sizeof(harness_big); i++)
+         harness_big[i] = (uint8_t)(i * 7 + 1);
+      memset(&link, 0, sizeof(link));
+      link.start     = entry_netpacket_start;
+      link.receive   = entry_netpacket_receive;
+      link.stop      = entry_netpacket_stop;
+      link.connected = entry_netpacket_connected;
+      environ_cb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &link);
+   }
    if (environ_cb && entry_log)
    {
       struct retro_perf_callback perf;
@@ -406,6 +635,7 @@ void retro_get_system_info(struct retro_system_info *info)
    info->library_name     = "frontend_overhead_harness";
    info->library_version  = "1";
    info->valid_extensions = "";
+   info->need_fullpath    = getenv("HARNESS_CORE_SESSION") != NULL;
 }
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
@@ -415,8 +645,8 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
    info->timing.sample_rate    = 44100.0;
    info->geometry.base_width   = W;
    info->geometry.base_height  = H;
-   info->geometry.max_width    = W;
-   info->geometry.max_height   = H;
+   info->geometry.max_width    = session_big ? 400 : W;
+   info->geometry.max_height   = session_big ? 300 : H;
    info->geometry.aspect_ratio = 4.0f / 3.0f;
 }
 /* The device the frontend last gave each port, how often it has given
@@ -442,15 +672,78 @@ void harness_core_port_device(unsigned port, unsigned *device,
    *calls        = port_device_calls;
    *calls_in_run = port_device_calls_in_run;
 }
-void retro_reset(void) { log_entry(HARNESS_ENTRY_reset); }
+#ifndef _WIN32
+/* The old frame made unreadable, as freed, and kept mapped until the
+ * next remap so no console's new frame takes its address */
+static int harness_remap_frame(void)
+{
+   void *next = mmap(NULL, sizeof(harness_frame), PROT_READ | PROT_WRITE,
+         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+   if (next == MAP_FAILED)
+      return 0;
+   if (harness_retired_frame)
+      munmap(harness_retired_frame, sizeof(harness_frame));
+   if (harness_mapped_frame)
+      mprotect(harness_mapped_frame, sizeof(harness_frame), PROT_NONE);
+   harness_retired_frame = harness_mapped_frame;
+   harness_mapped_frame  = (uint16_t*)next;
+   return 1;
+}
+#endif
+
+void retro_reset(void)
+{
+   log_entry(HARNESS_ENTRY_reset);
+   harness_resets++;
+   if (session_mode && harness_send_fn && harness_send_to >= 0)
+      harness_send_seq_to((uint16_t)harness_send_to);
+#ifndef _WIN32
+   if (session_mode && harness_reset_unmaps && harness_remap_frame())
+      harness_dupe_next = 1;
+#endif
+}
+
+#ifndef _WIN32
+/* A thread of the core's own, calling back as its retro_run would */
+static void *harness_thread_call(void *arg)
+{
+   struct retro_log_callback log;
+   (void)arg;
+   video_cb(harness_thread_frame, SESSION_W, SESSION_H, SESSION_W * 2);
+   audio_cb(audio, 4);
+   harness_thread_b = state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+         RETRO_DEVICE_ID_JOYPAD_B);
+   log.log = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) && log.log)
+      log.log(RETRO_LOG_INFO, "harness thread log line\n");
+   if (rumble.set_rumble_state)
+      rumble.set_rumble_state(0, RETRO_RUMBLE_STRONG, 0x4000);
+   if (sensor.get_sensor_input)
+      sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
+   return NULL;
+}
+#endif
 
 void retro_run(void)
 {
    log_entry(HARNESS_ENTRY_run);
    /* One pixel changes per frame so nothing upstream can treat the
     * frame as a duplicate. */
-   frame[runs % (W * H)] ^= 0xffff;
-   runs++;
+   frame[harness_runs % (W * H)] ^= 0xffff;
+   harness_frame[harness_runs % (SESSION_W * SESSION_H)] ^= 0xffff;
+   if (sram_mode)
+      sram[harness_runs % sizeof(sram)]++;
+   harness_runs++;
+   if (session_mode)
+   {
+      uint32_t id = harness_client_id;
+      if (harness_runs == 1)
+         memcpy(harness_sram_loaded, session_sram, sizeof(session_sram));
+      memcpy(session_sram, &id, sizeof(id));
+      memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
+      if (harness_shutdown_at && harness_runs == harness_shutdown_at)
+         environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+   }
    frame_number++;
    in_run = 1;
    if (trace_mode)
@@ -482,7 +775,22 @@ void retro_run(void)
    else if (!in_queries)
    {
       poll_cb();
-      state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A);
+      if (session_mode)
+      {
+         harness_last_b         = state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+               RETRO_DEVICE_ID_JOYPAD_B);
+         harness_last_a         = state_cb(0, RETRO_DEVICE_JOYPAD, 0,
+               RETRO_DEVICE_ID_JOYPAD_A);
+         harness_last_key       = state_cb(0, RETRO_DEVICE_KEYBOARD, 0,
+               RETROK_a);
+         harness_last_offscreen = state_cb(0, RETRO_DEVICE_POINTER, 0,
+               RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN);
+         if (harness_rumble_past && rumble.set_rumble_state)
+            harness_rumble_past_answer = rumble.set_rumble_state(1,
+                  RETRO_RUMBLE_STRONG, 0x4000);
+      }
+      else
+         state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A);
    }
    else
    {
@@ -514,9 +822,9 @@ void retro_run(void)
       }
       /* pad 1's B (the first query): the run its edges arrive in */
       if (acc && !in_b_last && in_press_run < 0)
-         in_press_run = (long)runs;
+         in_press_run = (long)harness_runs;
       if (!acc && in_b_last && in_release_run < 0)
-         in_release_run = (long)runs;
+         in_release_run = (long)harness_runs;
       in_b_last = acc != 0;
       /* the way a core reads a pad: button by button, port by port */
       for (q = 1; q < in_queries; q++)
@@ -565,10 +873,82 @@ void retro_run(void)
       if (led.set_led_state)
          led.set_led_state(0, 0);
    }
-   video_cb(frame, W, H, W * 2);
+   if (session_mode && harness_grow_w)
+   {
+      struct retro_system_av_info grow;
+      memset(&grow, 0, sizeof(grow));
+      grow.timing.fps            = 60.0;
+      grow.timing.sample_rate    = 44100.0;
+      grow.geometry.base_width   = harness_grow_w;
+      grow.geometry.base_height  = harness_grow_h;
+      grow.geometry.max_width    = harness_grow_w;
+      grow.geometry.max_height   = harness_grow_h;
+      grow.geometry.aspect_ratio = 4.0f / 3.0f;
+      harness_grow_w             = 0;
+      harness_grow_h             = 0;
+      environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &grow);
+   }
+   if (session_mode && harness_geom_w)
+   {
+      struct retro_game_geometry geom;
+      memset(&geom, 0, sizeof(geom));
+      geom.base_width   = harness_geom_w;
+      geom.base_height  = harness_geom_h;
+      geom.aspect_ratio = 4.0f / 3.0f;
+      harness_geom_w    = 0;
+      harness_geom_h    = 0;
+      environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geom);
+   }
+   if (session_mode && harness_send_fn)
+   {
+#ifndef _WIN32
+      pthread_t thread;
+#endif
+      if (harness_send_to >= 0)
+         harness_send_seq_to((uint16_t)harness_send_to);
+#ifndef _WIN32
+      if (     harness_thread_send_to >= 0
+            && !pthread_create(&thread, NULL, harness_thread_send, NULL))
+         pthread_join(thread, NULL);
+#endif
+      harness_thread_send_to = -1;
+      if (harness_poll_in_run && harness_poll_fn)
+         harness_poll_fn();
+   }
+#ifndef _WIN32
+   /* the thread's frame is this run's; its batch follows the run's
+    * samples */
+   if (session_mode && harness_thread_calls)
+   {
+      pthread_t thread;
+      audio_cb(audio, SESSION_AUDIO_FRAMES);
+      sample_cb(0, 0);
+      if (!pthread_create(&thread, NULL, harness_thread_call, NULL))
+         pthread_join(thread, NULL);
+      in_run = 0;
+      return;
+   }
+   if (session_mode && harness_reset_unmaps && harness_dupe_next)
+   {
+      harness_dupe_next = 0;
+      harness_reset_dupes++;
+      video_cb(NULL, SESSION_W, SESSION_H, SESSION_W * 2);
+   }
+   else if (   session_mode && harness_reset_unmaps
+            && (harness_mapped_frame || harness_remap_frame()))
+   {
+      memcpy(harness_mapped_frame, harness_frame, sizeof(harness_frame));
+      video_cb(harness_mapped_frame, SESSION_W, SESSION_H, SESSION_W * 2);
+   }
+   else
+#endif
+   if (session_mode)
+      video_cb(harness_frame, SESSION_W, SESSION_H, SESSION_W * 2);
+   else
+      video_cb(frame, W, H, W * 2);
    if (!audio_cb_enabled)
    {
-      audio_cb(audio, AUDIO_FRAMES);
+      audio_cb(audio, session_mode ? SESSION_AUDIO_FRAMES : AUDIO_FRAMES);
       /* for the instance lane's single-sample rows */
       if (entry_log)
          sample_cb(0, 0);
@@ -581,7 +961,34 @@ void   harness_core_describe(void);
 bool   retro_load_game(const struct retro_game_info *game)
 {
    log_entry(HARNESS_ENTRY_load_game);
-   (void)game;
+   if (getenv("HARNESS_CORE_SESSION"))
+   {
+      const char *base;
+      const char *save_dir = NULL;
+      if (!game || !game->path)
+         return false;
+      harness_save_dir_ok = environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
+            &save_dir);
+      if (harness_save_dir_ok && save_dir)
+         strncpy(harness_save_dir, save_dir, sizeof(harness_save_dir) - 1);
+      environ_cb(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &harness_max_users);
+      strncpy(harness_game_path, game->path, sizeof(harness_game_path) - 1);
+      base = game->path + strlen(game->path);
+      while (base > game->path && base[-1] != '/' && base[-1] != '\\')
+         base--;
+      if (!strcmp(base, "fail.bin"))
+         return false;
+      session_big = getenv("HARNESS_CORE_BIG") && !strcmp(base, "b.bin");
+      /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
+      if (getenv("HARNESS_CORE_HW_RENDER"))
+      {
+         struct retro_hw_render_callback hw;
+         memset(&hw, 0, sizeof(hw));
+         hw.context_type = RETRO_HW_CONTEXT_OPENGL;
+         if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw))
+            return false;
+      }
+   }
    harness_core_describe();
    if (entry_log)
    {
@@ -624,6 +1031,7 @@ void   retro_unload_game(void)
    pthread_t thread;
 #endif
    log_entry(HARNESS_ENTRY_unload_game);
+   memset(session_sram, 0, sizeof(session_sram));
 #ifndef _WIN32
    if (     entry_log && getenv("HARNESS_CORE_LOG_THREAD")
          && !pthread_create(&thread, NULL, log_thread, NULL))
@@ -632,7 +1040,12 @@ void   retro_unload_game(void)
 }
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 bool   retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n) { (void)t; (void)i; (void)n; return false; }
-static size_t state_size(void) { return no_states ? 0 : sizeof(frame) + sizeof(frame_number); }
+static size_t state_size(void)
+{
+   if (no_states)
+      return 0;
+   return session_mode ? 16 : sizeof(frame) + sizeof(frame_number);
+}
 size_t retro_serialize_size(void)
 {
    log_entry(HARNESS_ENTRY_serialize_size);
@@ -641,8 +1054,17 @@ size_t retro_serialize_size(void)
 bool   retro_serialize(void *d, size_t n)
 {
    log_entry(HARNESS_ENTRY_serialize);
-   if (no_states || n < state_size() || (must_initialize && !runs))
+   if (no_states || n < state_size() || (must_initialize && !harness_runs))
       return false;
+   if (session_mode)
+   {
+      uint32_t id = harness_client_id;
+      memset(d, 0, 16);
+      memcpy(d, "HSTA", 4);
+      memcpy((uint8_t*)d + 4, &id, sizeof(id));
+      memcpy((uint8_t*)d + 8, &harness_runs, sizeof(harness_runs));
+      return true;
+   }
    memcpy(d, frame, sizeof(frame));
    memcpy((uint8_t*)d + sizeof(frame), &frame_number, sizeof(frame_number));
    return true;
@@ -650,8 +1072,19 @@ bool   retro_serialize(void *d, size_t n)
 bool   retro_unserialize(const void *d, size_t n)
 {
    log_entry(HARNESS_ENTRY_unserialize);
-   if (no_states || n < state_size() || (must_initialize && !runs) || refuse_states)
+   if (session_mode)
+      harness_unserialized++;
+   if (no_states || n < state_size() || (must_initialize && !harness_runs) || refuse_states)
       return false;
+   if (session_mode)
+   {
+      uint32_t id;
+      memcpy(&id, (const uint8_t*)d + 4, sizeof(id));
+      if (memcmp(d, "HSTA", 4) || id != harness_client_id)
+         return false;
+      memcpy(&harness_runs, (const uint8_t*)d + 8, sizeof(harness_runs));
+      return true;
+   }
    memcpy(frame, d, sizeof(frame));
    memcpy(&frame_number, (const uint8_t*)d + sizeof(frame), sizeof(frame_number));
    return true;
@@ -665,14 +1098,20 @@ void   retro_cheat_set(unsigned i, bool e, const char *c)
 void  *retro_get_memory_data(unsigned id)
 {
    log_entry(HARNESS_ENTRY_get_memory_data);
-   (void)id;
-   return NULL;
+   if (id != RETRO_MEMORY_SAVE_RAM)
+      return NULL;
+   if (sram_mode)
+      return sram;
+   return session_mode ? session_sram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
    log_entry(HARNESS_ENTRY_get_memory_size);
-   (void)id;
-   return 0;
+   if (id != RETRO_MEMORY_SAVE_RAM)
+      return 0;
+   if (sram_mode)
+      return sizeof(sram);
+   return session_mode ? sizeof(session_sram) : 0;
 }
 
 #if defined(__GNUC__)
