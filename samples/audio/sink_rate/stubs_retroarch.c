@@ -49,7 +49,10 @@ settings_t *config_get_ptr(void)
 
 static runloop_state_t runloop_st;
 runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
-uint32_t runloop_get_flags(void) { return 0; }
+/* set by the callback-park scenario to play a pause through the real
+ * snapshot publish */
+uint32_t stub_runloop_flags;
+uint32_t runloop_get_flags(void) { return stub_runloop_flags; }
 
 static recording_state_t recording_st;
 recording_state_t *recording_state_get_ptr(void) { return &recording_st; }

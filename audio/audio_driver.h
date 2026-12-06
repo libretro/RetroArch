@@ -1427,6 +1427,20 @@ bool audio_driver_pipeline_transport_step(struct audio_pipeline_stretch *stage,
  **/
 void audio_driver_pipeline_wake(void);
 
+/* The threaded wrapper's park, given while it runs a callback core so
+ * a resume can wake it: the wrapper sets it once its thread is up and
+ * clears it before it frees it, both on the main thread, and only the
+ * main thread notifies it. NULL clears it if @park is the one held. */
+void audio_driver_callback_park_set(retro_eventcount_t *park);
+void audio_driver_callback_park_clear(retro_eventcount_t *park);
+
+/* How long the wrapper parks, in microseconds, after
+ * audio_driver_callback() had nothing: with the core paused or
+ * silenced, a long guard - the resume notifies the park; with the
+ * core's callback having had nothing, a pass of the device's buffer,
+ * which is when a device would ask again. */
+int64_t audio_driver_callback_idle_us(void);
+
 struct record_audio_tap;
 int audio_driver_record_tap_install(struct record_audio_tap *tap);
 bool audio_driver_record_tap_remove(struct record_audio_tap *tap);

@@ -29,6 +29,9 @@
 #include "../../../audio/audio_thread_wrapper.h"
 
 void audio_thread_terminal_ack_test(void);
+void stub_callback_resume(void);
+extern retro_atomic_int_t stub_idle_us;
+extern retro_atomic_int_t stub_park_held;
 
 static unsigned failures = 0;
 
@@ -338,35 +341,64 @@ int main(void)
    printf("audio parked state: 2000 round trips, parked exactly while stopped\n");
 
    /* 5. An idle callback parks the thread instead of spinning it.
-    * The loop asks once per idle interval, so the count over the
-    * window is bounded; a spinning loop asks millions of times. A
-    * stop landing in the park has to come back promptly, and the
-    * loop has to resume real passes once the callback has work. */
+    * A core paused behind the menu: the loop parks on the guard
+    * (250 ms here, as audio_driver.c has it) and the main thread's
+    * resume notify is what brings it back, at once - a flat timer of a
+    * millisecond woke it a thousand times a second for nothing. A stop
+    * landing in the park has to come back promptly too. Then a
+    * callback that pushed nothing: asked again a pass of the device's
+    * buffer on (5 ms here), not every millisecond. */
    STAGE(21);
+   CHECK(retro_atomic_load_acquire_int(&stub_park_held),
+         "the wrapper never gave audio_driver its park");
+   retro_atomic_store_release_int(&stub_idle_us, 250000);
    retro_atomic_store_release_int(&idle_calls, 0);
    retro_atomic_store_release_int(&idle, 1);
    sleep_us(200 * 1000);
    {
       int calls = retro_atomic_load_acquire_int(&idle_calls);
-      CHECK(calls > 0, "idle callback never asked");
-      CHECK(calls < 2000,
-            "idle callback asked %d times in 200 ms: the loop is spinning",
+      CHECK(calls > 0, "paused callback never asked");
+      CHECK(calls <= 3,
+            "paused callback asked %d times in 200 ms: the loop is polling, not parked",
             calls);
    }
    t0 = now_ms();
    CHECK(drv && drv->stop(data), "stop failed against an idle callback");
    t1 = now_ms();
    CHECK(t1 - t0 < 100.0, "stop against an idle callback took %f ms", t1 - t0);
-   retro_atomic_store_release_int(&idle, 0);
    CHECK(drv && drv->start(data, false), "start failed after idle");
+   /* parked again, paused; then the resume */
+   sleep_us(50 * 1000);
    {
       int before = retro_atomic_load_acquire_int(&writes);
-      sleep_us(50 * 1000);
+      double waited;
+      retro_atomic_store_release_int(&idle, 0);
+      t0 = now_ms();
+      stub_callback_resume();
+      while (retro_atomic_load_acquire_int(&writes) == before
+            && now_ms() - t0 < 1000.0)
+         sleep_us(200);
+      waited = now_ms() - t0;
       CHECK(retro_atomic_load_acquire_int(&writes) > before,
-            "no passes after the callback came back from idle");
+            "no passes after the resume");
+      CHECK(waited < 50.0,
+            "the resume took %.1f ms to reach the parked loop: the notify did not wake it",
+            waited);
+      printf("idle callback, paused: %d asks in 200 ms, resumed in %.2f ms\n",
+            retro_atomic_load_acquire_int(&idle_calls), waited);
    }
-   printf("idle callback: parked, %d asks in 200 ms, stop and resume prompt\n",
-         retro_atomic_load_acquire_int(&idle_calls));
+   retro_atomic_store_release_int(&stub_idle_us, 5000);
+   retro_atomic_store_release_int(&idle_calls, 0);
+   retro_atomic_store_release_int(&idle, 1);
+   sleep_us(200 * 1000);
+   {
+      int calls = retro_atomic_load_acquire_int(&idle_calls);
+      CHECK(calls >= 10 && calls <= 80,
+            "an empty callback was asked %d times in 200 ms at a 5 ms pass", calls);
+      printf("idle callback, nothing pushed: %d asks in 200 ms at a 5 ms pass\n", calls);
+   }
+   retro_atomic_store_release_int(&idle, 0);
+   retro_atomic_store_release_int(&stub_idle_us, 1000);
 
    /* 6. The device refuses a write. The wrapper's write() marks the
     *    device gone from the audio thread, and the frontend asks about

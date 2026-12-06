@@ -860,7 +860,63 @@ static void s_pipe_late_frames(audio_driver_state_t *st)
    pipe_publish = 800; pipe_tick = 16667; pipe_rate_hz = 60; pipe_primed = PIPE_PRIMED;
 }
 
+/* The threaded wrapper parks a callback core's loop on the park it
+ * hands audio_driver; a resume has to wake it, from either place a
+ * pause is lifted - pause_fade(), and a snapshot that stops saying
+ * paused - and the bound it parks for has to be the guard while the
+ * core is paused and a pass of the buffer while it is not. */
+extern uint32_t stub_runloop_flags;
+static void s_callback_park(audio_driver_state_t *st)
+{
+   retro_eventcount_t ec;
+   int key;
+   int64_t us;
+   reset(st, false);
+   st->context_audio_data = &scripted;
+   st->out_rate           = 48000;
+   st->buffer_size        = 1024 * 2 * sizeof(int16_t);
+   CHECK(retro_eventcount_init(&ec), "eventcount");
+   audio_driver_callback_park_set(&ec);
+
+   us = audio_driver_callback_idle_us();
+   printf("      playing: parks %.2f ms\n", us / 1000.0);
+   CHECK(us > 5000 && us < 5500, "a 1024-frame buffer's pass is 5.33 ms, not %.2f", us / 1000.0);
+
+   audio_driver_pause_fade(true);
+   us = audio_driver_callback_idle_us();
+   printf("      paused: parks %.0f ms, the resume to wake it\n", us / 1000.0);
+   CHECK(us >= 100000, "paused, the park is a guard, not %.2f ms", us / 1000.0);
+   key = retro_eventcount_prepare_wait(&ec);
+   audio_driver_pause_fade(false);
+   CHECK(retro_eventcount_commit_wait_timeout(&ec, key, 1000),
+         "pause_fade(false) did not wake the park");
+
+   stub_runloop_flags = RUNLOOP_FLAG_PAUSED;
+   audio_driver_publish_runloop();
+   CHECK(audio_driver_callback_idle_us() >= 100000, "a paused snapshot is not a guard park");
+   key = retro_eventcount_prepare_wait(&ec);
+   stub_runloop_flags = 0;
+   audio_driver_publish_runloop();
+   CHECK(retro_eventcount_commit_wait_timeout(&ec, key, 1000),
+         "the snapshot's pause lifted did not wake the park");
+   key = retro_eventcount_prepare_wait(&ec);
+   audio_driver_publish_runloop();
+   CHECK(!retro_eventcount_commit_wait_timeout(&ec, key, 1000),
+         "a snapshot that changed nothing woke the park");
+
+   audio_driver_callback_park_clear(&ec);
+   key = retro_eventcount_prepare_wait(&ec);
+   audio_driver_pause_fade(true);
+   audio_driver_pause_fade(false);
+   CHECK(!retro_eventcount_commit_wait_timeout(&ec, key, 1000),
+         "a cleared park was notified");
+   retro_eventcount_free(&ec);
+   st->buffer_size = 0;
+   st->context_audio_data = NULL;
+}
+
 static const scenario_t scenarios[] = {
+   { "a callback core's park: woken by a resume, a pass when playing", s_callback_park },
    { "a display-paced core late by a refresh now and then",  s_pipe_late_frames },
    { "the write paths' poll reads the clock once a window", s_poll_clock_reads },
    { "a device 120 ppm fast, counting in periods",        s_fast_device },

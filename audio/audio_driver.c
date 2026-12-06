@@ -1139,6 +1139,7 @@ static void audio_binaural_process(audio_binaural_t *b, float *out, const float 
  * than bring it back up on the way out.
  **/
 static bool audio_driver_core_silenced(void);
+static void audio_driver_callback_park_notify(void);
 #ifdef HAVE_THREADS
 /* Main producer thread, without worker locks held. Prepare on an empty source
  * ring with no pending device output; replacement starts a new DSP epoch.
@@ -6921,7 +6922,15 @@ void audio_driver_publish_runloop(void)
       v |= AUDIO_SNAP_MENU_SOURCE;
    }
 #endif
-   retro_atomic_store_release_int(&audio_driver_st.runloop_snapshot, v);
+   {
+      /* The pause the callback loop parks on, lifted: wake it */
+      const int pause_bits = AUDIO_SNAP_PAUSED | AUDIO_SNAP_MENU_PAUSES
+            | AUDIO_SNAP_MENU_ALIVE | AUDIO_SNAP_ALLOW_PAUSE;
+      int old = retro_atomic_load_relaxed_int(&audio_driver_st.runloop_snapshot);
+      retro_atomic_store_release_int(&audio_driver_st.runloop_snapshot, v);
+      if ((old ^ v) & pause_bits)
+         audio_driver_callback_park_notify();
+   }
 }
 
 #ifdef HAVE_THREADS
@@ -7599,6 +7608,8 @@ void audio_driver_pause_fade(bool paused)
    /* Published first, so a core delivering on a thread of its own stops
     * handing audio over at once. See audio_driver_core_silenced(). */
    retro_atomic_store_release_int(&audio_st->core_silenced, paused ? 1 : 0);
+   if (!paused)
+      audio_driver_callback_park_notify();
    /* A pause drains the device itself; its resume refills it */
    if (paused)
       retro_atomic_store_release_int(&audio_st->ff_drain_frames, 0);
@@ -7728,6 +7739,70 @@ static void audio_driver_arm_resume(audio_driver_state_t *audio_st)
 {
    if (audio_driver_fade_take(audio_st))
       audio_st->fade_in_frames  = AUDIO_PAUSE_TAIL_FRAMES;
+}
+
+/* The wrapper's park while a callback core owns audio; main thread
+ * only, set, cleared and notified - see audio_driver.h. */
+static retro_eventcount_t *audio_driver_cb_park;
+
+void audio_driver_callback_park_set(retro_eventcount_t *park)
+{
+   audio_driver_cb_park = park;
+}
+
+void audio_driver_callback_park_clear(retro_eventcount_t *park)
+{
+   if (audio_driver_cb_park == park)
+      audio_driver_cb_park = NULL;
+}
+
+/* A resume, or a snapshot that stopped saying paused: the callback
+ * loop is parked on the guard, waiting for this. */
+static void audio_driver_callback_park_notify(void)
+{
+#ifdef HAVE_THREADS
+   if (audio_driver_cb_park)
+      retro_eventcount_notify(audio_driver_cb_park);
+#endif
+}
+
+/* The guard on a paused callback core's park: the resume notifies, so
+ * this only bounds a wait whose notify never came. */
+#define AUDIO_CALLBACK_PAUSED_WAIT_US 250000
+
+/* Whether the callback core is paused, as audio_driver_callback()
+ * decides it: the silenced word, current when the snapshot is not, or
+ * the snapshot's pause. */
+static INLINE bool audio_driver_callback_paused(int snap)
+{
+   return audio_driver_core_silenced()
+      || (snap & AUDIO_SNAP_PAUSED)
+      || (   (snap & AUDIO_SNAP_MENU_PAUSES)
+          && (snap & AUDIO_SNAP_MENU_ALIVE)
+          && (snap & AUDIO_SNAP_ALLOW_PAUSE));
+}
+
+int64_t audio_driver_callback_idle_us(void)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+   int     snap = retro_atomic_load_acquire_int(&audio_st->runloop_snapshot);
+   size_t  fb;
+   int64_t us;
+   if (audio_driver_callback_paused(snap))
+      return AUDIO_CALLBACK_PAUSED_WAIT_US;
+   /* A quarter of the device's buffer: the chunk a pull device takes
+    * at a time, so the core is asked again when the device would ask.
+    * A millisecond at the least, as the flat interval was, and never
+    * past 20 ms, so a large buffer does not make a core that has just
+    * produced nothing wait long for its next turn. */
+   fb = audio_driver_dev_frame_bytes(audio_st);
+   if (!audio_st->buffer_size || !fb || !audio_st->out_rate)
+      return 1000;
+   us = (int64_t)(audio_st->buffer_size / fb / 4) * 1000000
+      / (int64_t)audio_st->out_rate;
+   if (us < 1000)
+      return 1000;
+   return us > 20000 ? 20000 : us;
 }
 
 void audio_driver_pipeline_wake(void)
@@ -12132,11 +12207,7 @@ bool audio_driver_callback(void)
     * as long as the menu stayed open. */
    int  snap        = retro_atomic_load_acquire_int(
          &audio_driver_st.runloop_snapshot);
-   bool core_paused = audio_driver_core_silenced()
-      || (snap & AUDIO_SNAP_PAUSED)
-      || (   (snap & AUDIO_SNAP_MENU_PAUSES)
-          && (snap & AUDIO_SNAP_MENU_ALIVE)
-          && (snap & AUDIO_SNAP_ALLOW_PAUSE));
+   bool core_paused = audio_driver_callback_paused(snap);
 #ifdef HAVE_PYROWAVE
    record_pyrowave_receiver_audio_control(false);
    if (record_pyrowave_receiver_audio_enabled())

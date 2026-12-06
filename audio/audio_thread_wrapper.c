@@ -40,14 +40,6 @@
  * on without audio rather than never returning from drivers_init(). */
 #define AUDIO_THREAD_HANDSHAKE_GIVEUP_US (30 * 1000 * 1000)
 
-/* How long the loop parks when audio_driver_callback() had nothing to
- * render or consume - a core paused behind the menu, or a callback
- * that pushed no samples. There is no device write to pace on in that
- * case, so this is the poll interval for the core coming back, and
- * the bound on how late the first samples after it come out. A stop
- * request signals the condition and cuts the wait short. */
-#define AUDIO_THREAD_IDLE_WAIT_US 1000
-
 enum audio_thread_init_state
 {
    AUDIO_THREAD_INIT_PENDING = 0,
@@ -274,8 +266,17 @@ static void audio_thread_loop(void *data)
          int key = retro_eventcount_prepare_wait(&thr->ec);
          if (     retro_atomic_load_acquire_int(&thr->alive)
                && !retro_atomic_load_acquire_int(&thr->stopped))
+            /* audio_driver_callback() had nothing to render or
+             * consume, and there is no device write to pace on. A core
+             * paused behind the menu is waited for: the resume notifies
+             * this park (audio_driver_callback_park_set()), so the
+             * bound is only a guard. A callback that pushed no samples
+             * is asked again when a device would ask, a pass of its
+             * buffer on. It was a flat millisecond: a thousand wakes a
+             * second, paused or not. A stop request notifies the park
+             * and cuts the wait short either way. */
             retro_eventcount_commit_wait_timeout(&thr->ec, key,
-                  AUDIO_THREAD_IDLE_WAIT_US);
+                  audio_driver_callback_idle_us());
          else
             retro_eventcount_cancel_wait(&thr->ec);
       }
@@ -394,6 +395,7 @@ static void audio_thread_free(void *data)
        * (It will call the wrapped driver's free() function.) */
    }
 
+   audio_driver_callback_park_clear(&thr->ec);
    retro_eventcount_free(&thr->ec);
    free(thr);
    /* The audio driver is done, clean up the thread itself. */
@@ -797,6 +799,8 @@ bool audio_init_thread(const audio_driver_t **out_driver,
 
    *out_driver         = &audio_thread;
    *out_data           = thr;
+   /* A resume wakes the callback loop's park, not a timer */
+   audio_driver_callback_park_set(&thr->ec);
    return true;
 
 error:
