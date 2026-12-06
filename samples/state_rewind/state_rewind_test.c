@@ -32,7 +32,9 @@ const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "msg"; 
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio, unsigned duration,
       bool flush, char *title, enum message_queue_icon icon, enum message_queue_category category)
 { (void)msg; (void)len; (void)prio; (void)duration; (void)flush; (void)title; (void)icon; (void)category; }
-bool retroarch_ctl(enum rarch_ctl_state state, void *data) { (void)state; (void)data; return false; }
+static bool bsv_movie_inited;
+bool retroarch_ctl(enum rarch_ctl_state state, void *data)
+{ (void)data; return state == RARCH_CTL_BSV_MOVIE_IS_INITED && bsv_movie_inited; }
 bool audio_driver_has_callback(void) { return false; }
 void audio_driver_frame_is_reverse(void) {}
 void audio_driver_setup_rewind(void) {}
@@ -46,6 +48,7 @@ static uint8_t  core_state[8192];
 static size_t   core_state_size = sizeof(core_state);
 static unsigned core_serialize_calls, core_unserialize_calls;
 static bool     core_supports_rewind = true;
+static bool     core_serialize_fails;
 static core_info_t fake_core_info;
 
 bool core_info_get_current_core(core_info_t **core) { *core = &fake_core_info; return true; }
@@ -54,7 +57,7 @@ size_t content_get_serialized_size_rewind(void) { return core_state_size; }
 bool content_serialize_state_rewind(void *buffer, size_t buffer_size)
 {
    core_serialize_calls++;
-   if (buffer_size < core_state_size) return false;
+   if (core_serialize_fails || buffer_size < core_state_size) return false;
    memcpy(buffer, core_state, core_state_size);
    return true;
 }
@@ -318,7 +321,7 @@ static unsigned push_pop(state_manager_t *sm, size_t state_size, unsigned n, uns
       }
       state_manager_push_where(sm, &where);
       memcpy(where, s, state_size);
-      state_manager_push_do(sm);
+      state_manager_push_do(sm, false);
    }
    /* The first pop returns the last pushed state itself; each later pop
     * decompresses the one before it onto the block. N pushes, N pops. */
@@ -681,6 +684,221 @@ static void t_rewind_steps(void)
    state_manager_event_deinit(&rs, NULL);
 }
 
+/* A failed serialize stores nothing: rewinding reaches only states that
+ * were serialized, wherever the push is made. */
+static void t_failed_serialize_push(void)
+{
+   static const uint8_t want[] = { 9, 5, 3, 2, 1 };
+   static uint8_t out[sizeof(core_state) / 2];
+   struct state_manager_rewind_state rs;
+   char s[64];
+   unsigned t = 0, i, entries;
+   uint8_t m;
+   printf("   failed_serialize_push: a failed serialize stores nothing\n");
+   memset(&rs, 0, sizeof(rs));
+   core_state_size    = sizeof(core_state) / 2;
+   core_refuses_state = false;
+   memset(core_state, 0x44, sizeof(core_state));
+   core_state[0]      = 0;
+
+   core_serialize_fails = true;               /* at init */
+   state_manager_event_init(&rs, 1 << 20);
+   core_serialize_fails = false;
+   CHECK(rs.state != NULL, "no rewind buffer");
+   if (!rs.state)
+      return;
+   CHECK(rs.state->entries == 0, "a failed serialize at init stored %u entries",
+         (unsigned)rs.state->entries);
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   for (m = 1; m <= 3; m++)
+      rewind_push_mark(&rs, m);
+
+   entries         = rs.state->entries;       /* at the check: state outgrew the frame */
+   core_state_size = sizeof(core_state);
+   for (i = 0; i < 3; i++)
+      rewind_push_mark(&rs, 4);
+   core_state_size = sizeof(core_state) / 2;
+   CHECK(rs.state->entries == entries, "three failed serializes stored %u entries",
+         (unsigned)(rs.state->entries - entries));
+   rewind_push_mark(&rs, 5);
+
+   entries   = rs.state->entries;             /* at the save point */
+   rs.flags |= STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH;
+   rewind_push_mark(&rs, 6);
+   memset(out, 0xEE, sizeof(out));
+   core_serialize_fails = true;
+   CHECK(!state_manager_push_deferred(&rs, out, sizeof(out)),
+         "a failed serialize was handed to the save point");
+   core_serialize_fails = false;
+   rs.flags &= ~STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH;
+   CHECK(out[0] == 0xEE, "the save point was handed state %u", out[0]);
+   CHECK(rs.state->entries == entries, "the save point's failed serialize stored %u entries",
+         (unsigned)(rs.state->entries - entries));
+   rewind_push_mark(&rs, 7);
+
+   CHECK(state_manager_rewind_steps(&rs, 1) == 1 && core_state[0] == 7,
+         "the step back reached state %u, not 7", core_state[0]);
+   entries = rs.state->entries;               /* after a rewind step */
+   core_serialize_fails = true;
+   rewind_push_mark(&rs, 8);
+   core_serialize_fails = false;
+   CHECK(rs.state->entries == entries, "a failed serialize after a rewind step stored %u entries",
+         (unsigned)(rs.state->entries - entries));
+   rewind_push_mark(&rs, 9);
+
+   for (i = 0; i < sizeof(want); i++)
+      CHECK(state_manager_rewind_steps(&rs, 1) == 1 && core_state[0] == want[i],
+            "step %u back reached state %u, not %u", i + 1, core_state[0], want[i]);
+   CHECK(state_manager_rewind_steps(&rs, 1) == 0,
+         "a step past state 1 reached state %u", core_state[0]);
+   state_manager_event_deinit(&rs, NULL);
+   core_state_size = sizeof(core_state);
+}
+
+/* With a movie, each pop steps the movie back a frame: a failed
+ * serialize stores a record that repeats the newest state, so every
+ * older state still lands on its own frame. */
+static void t_failed_serialize_movie(void)
+{
+   /* frames A 1, B 2, failed 3 and 4, C 5, failed at the save point 6,
+    * D 7 (stepped back over), failed 8, E 9; a failed frame repeats the
+    * newest good state before it */
+   static const uint8_t want[] = { 9, 5, 5, 5, 2, 2, 2, 1 };
+   static uint8_t out[sizeof(core_state)];
+   const size_t empty = sizeof(size_t) * 2 + sizeof(uint16_t) * 3;
+   struct state_manager_rewind_state rs;
+   const uint8_t *head;
+   char s[64];
+   unsigned t = 0, i, entries;
+   int n;
+   printf("   failed_serialize_movie: a failed serialize repeats a state, each frame keeps its own\n");
+   memset(&rs, 0, sizeof(rs));
+   core_state_size    = sizeof(core_state);
+   core_refuses_state = false;
+   memset(core_state, 0x66, sizeof(core_state));
+   core_state[0]      = 1;
+   bsv_movie_inited   = true;
+
+   state_manager_event_init(&rs, 1 << 20);
+   CHECK(rs.state != NULL, "no rewind buffer");
+   if (!rs.state)
+   {
+      bsv_movie_inited = false;
+      return;
+   }
+   /* The first check only notes the hotkey */
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   rewind_push_mark(&rs, 2);
+
+   entries = rs.state->entries;               /* at the check */
+   head    = rs.state->head;
+   core_serialize_fails = true;
+   rewind_push_mark(&rs, 3);
+   rewind_push_mark(&rs, 4);
+   core_serialize_fails = false;
+   CHECK(rs.state->entries == entries + 2 && (size_t)(rs.state->head - head) == 2 * empty,
+         "two failed serializes stored %u entries in %u bytes, not 2 in %u",
+         (unsigned)(rs.state->entries - entries), (unsigned)(rs.state->head - head),
+         (unsigned)(2 * empty));
+   rewind_push_mark(&rs, 5);
+
+   entries   = rs.state->entries;             /* at the save point */
+   head      = rs.state->head;
+   rs.flags |= STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH;
+   rewind_push_mark(&rs, 6);
+   memset(out, 0xEE, sizeof(out));
+   core_serialize_fails = true;
+   CHECK(!state_manager_push_deferred(&rs, out, sizeof(out)),
+         "a failed serialize was handed to the save point");
+   core_serialize_fails = false;
+   rs.flags &= ~STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH;
+   CHECK(out[0] == 0xEE, "the save point was handed state %u", out[0]);
+   CHECK(rs.state->entries == entries + 1 && (size_t)(rs.state->head - head) == empty,
+         "the save point's failed serialize stored %u entries in %u bytes, not 1 in %u",
+         (unsigned)(rs.state->entries - entries), (unsigned)(rs.state->head - head),
+         (unsigned)empty);
+   rewind_push_mark(&rs, 7);
+
+   CHECK(state_manager_rewind_steps(&rs, 1) == 1 && core_state[0] == 7,
+         "the step back reached state %u, not 7", core_state[0]);
+   entries = rs.state->entries;               /* after a rewind step */
+   core_serialize_fails = true;
+   rewind_push_mark(&rs, 8);
+   core_serialize_fails = false;
+   CHECK(rs.state->entries == entries + 1,
+         "a failed serialize after a rewind step stored %u entries, not 1",
+         (unsigned)(rs.state->entries - entries));
+   rewind_push_mark(&rs, 9);
+
+   CHECK(rs.state->entries == sizeof(want), "%u entries for %u frames",
+         (unsigned)rs.state->entries, (unsigned)sizeof(want));
+   for (i = 0; i < sizeof(want); i++)
+   {
+      n = state_manager_rewind_steps(&rs, 1);
+      CHECK(n == 1 && core_state[0] == want[i],
+            "step %u back took %d steps to state %u, not 1 to %u",
+            i + 1, n, core_state[0], want[i]);
+   }
+   CHECK(state_manager_rewind_steps(&rs, 1) == 0,
+         "a step past state 1 reached state %u", core_state[0]);
+   bsv_movie_inited = false;
+   state_manager_event_deinit(&rs, NULL);
+}
+
+/* With a movie and no state held, a failed serialize has nothing to
+ * repeat and stores nothing: no zeroed or stale block becomes the base. */
+static void t_failed_serialize_movie_no_base(void)
+{
+   static const uint8_t want[] = { 2, 1 };
+   struct state_manager_rewind_state rs;
+   char s[64];
+   unsigned t = 0, i;
+   int n;
+   printf("   failed_serialize_movie_no_base: nothing to repeat, nothing stored\n");
+   memset(&rs, 0, sizeof(rs));
+   core_state_size    = sizeof(core_state);
+   core_refuses_state = false;
+   memset(core_state, 0x77, sizeof(core_state));
+   bsv_movie_inited   = true;
+
+   core_serialize_fails = true;               /* at init and the first frame */
+   state_manager_event_init(&rs, 1 << 20);
+   CHECK(rs.state != NULL, "no rewind buffer");
+   if (!rs.state)
+   {
+      core_serialize_fails = false;
+      bsv_movie_inited     = false;
+      return;
+   }
+   /* The first check only notes the hotkey */
+   state_manager_check_rewind(&rs, NULL, false, 1, false, s, sizeof(s), &t);
+   rewind_push_mark(&rs, 3);
+   core_serialize_fails = false;
+   CHECK(rs.state->entries == 0, "a failed init and frame stored %u entries",
+         (unsigned)rs.state->entries);
+   rewind_push_mark(&rs, 1);
+   rewind_push_mark(&rs, 2);
+   CHECK(rs.state->entries == 2, "%u entries for two pushes",
+         (unsigned)rs.state->entries);
+   for (i = 0; i < sizeof(want); i++)
+   {
+      n = state_manager_rewind_steps(&rs, 1);
+      CHECK(n == 1 && core_state[0] == want[i],
+            "step %u back took %d steps to state %u, not 1 to %u",
+            i + 1, n, core_state[0], want[i]);
+   }
+   CHECK(state_manager_rewind_steps(&rs, 1) == 0,
+         "a step past state 1 reached state %u", core_state[0]);
+
+   core_serialize_fails = true;               /* past the oldest */
+   rewind_push_mark(&rs, 4);
+   core_serialize_fails = false;
+   CHECK(rs.state->entries == 0, "a failed frame past the oldest stored %u entries",
+         (unsigned)rs.state->entries);
+   bsv_movie_inited = false;
+   state_manager_event_deinit(&rs, NULL);
+}
+
 int main(void)
 {
    printf("state_rewind:\n");
@@ -697,6 +915,9 @@ int main(void)
    t_init_oom_guard();
    t_deferred_push();
    t_rewind_steps();
+   t_failed_serialize_push();
+   t_failed_serialize_movie();
+   t_failed_serialize_movie_no_base();
    t_pathological_state_size();
    t_decompress_oob();
    t_decompress_atomic();
