@@ -47,6 +47,9 @@ static void *test_realloc(void *p, size_t size)
 
 static unsigned failures;
 
+extern int      test_sensor_readers;
+extern unsigned test_sensor_borrows;
+
 #define CHECK(cond, ...) do { if (!(cond)) { \
    printf("FAIL: " __VA_ARGS__); printf("\n"); failures++; } } while (0)
 
@@ -749,6 +752,10 @@ int main(void)
       test_final_targets(chain);
       slang_chain_free(chain);
    }
+   /* No pass here reads sensors: none counted, none borrowed */
+   CHECK(!test_sensor_readers && !test_sensor_borrows,
+         "sensors: %d readers left, %u borrows", test_sensor_readers,
+         test_sensor_borrows);
 
    if (failures)
    {

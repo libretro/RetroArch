@@ -11,8 +11,14 @@ void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...)  { (void)fmt; }
 
 const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
-void input_driver_set_shader_uses_sensors(int on) { (void)on; }
-int  input_driver_read_sensor_snapshot(void *s) { (void)s; return 0; }
+/* The shader readers of sensors and the borrows of their snapshot */
+int      test_sensor_readers;
+unsigned test_sensor_borrows;
+static const float test_sensor_noughts[9];
+void input_driver_shader_sensors_ref(void)   { test_sensor_readers++; }
+void input_driver_shader_sensors_unref(void) { test_sensor_readers--; }
+const float *input_driver_sensor_snapshot_borrow(void)
+{ test_sensor_borrows++; return test_sensor_noughts; }
 int  video_shader_load_preset_into_shader(const char *p, void *s)
 { (void)p; (void)s; return 0; }
 uint32_t video_driver_get_disp_flags(void) { return 0; }

@@ -15,11 +15,11 @@
 /* The sensor snapshot the shader backends read each frame, from the
  * video thread: gyro, accelerometer and rest, nine floats to a slot.
  *
- * Three slots - the poll writes one, the reader reads one, the newest
+ * Three slots - the poll fills one, the reader reads one, the newest
  * waits in the middle - handed over by an exchange of @middle, so
- * neither side ever waits and a read never mixes two publications. One
- * writer and one reader. A header of its own so that a test can drive
- * the very same code.
+ * neither side ever waits or copies and a read never mixes two
+ * publications. One writer and one reader. A header of its own so that
+ * a test can drive the very same code.
  *
  * The indices are kept so that the zeroed state is a valid one: the
  * middle slot is the stored value ^ 1, the reader's ^ 2. */
@@ -27,12 +27,16 @@
 #ifndef __INPUT_SENSOR_SNAP_H
 #define __INPUT_SENSOR_SNAP_H
 
-#include <string.h>
 #include <stdint.h>
 #include <retro_inline.h>
 #include <retro_atomic.h>
 
 #define INPUT_SENSOR_SNAP_FRESH 4
+
+/* Where each vec3 lies in a slot */
+#define INPUT_SENSOR_SNAP_GYRO  0
+#define INPUT_SENSOR_SNAP_ACCEL 3
+#define INPUT_SENSOR_SNAP_REST  6
 
 typedef struct input_sensor_snap
 {
@@ -43,36 +47,33 @@ typedef struct input_sensor_snap
    unsigned published;   /* the writer's: how many */
 } input_sensor_snap_t;
 
-static INLINE void input_sensor_snap_publish(input_sensor_snap_t *s,
-      const float *gyro3, const float *accel3, const float *rest3)
+/* The writer's slot, lent until input_sensor_snap_commit(). */
+static INLINE float *input_sensor_snap_lend(input_sensor_snap_t *s)
+{
+   return s->slot[s->write];
+}
+
+/* The lent slot becomes the newest. */
+static INLINE void input_sensor_snap_commit(input_sensor_snap_t *s)
 {
    unsigned w = s->write;
-   float *dst = s->slot[w];
-   memcpy(dst,     gyro3,  3 * sizeof(float));
-   memcpy(dst + 3, accel3, 3 * sizeof(float));
-   memcpy(dst + 6, rest3,  3 * sizeof(float));
    s->write   = (uint8_t)(((unsigned)retro_atomic_exchange_int(&s->middle,
                (int)((w ^ 1u) | INPUT_SENSOR_SNAP_FRESH)) & 3u) ^ 1u);
    s->published++;
 }
 
-/* The newest published, taken in exchange for the slot last read and
- * read where it lies. */
-static INLINE void input_sensor_snap_take(input_sensor_snap_t *s,
-      float *gyro3, float *accel3, float *rest3)
+/* The newest published, taken in exchange for the slot last borrowed
+ * and lent to the reader until its next borrow. */
+static INLINE const float *input_sensor_snap_borrow(input_sensor_snap_t *s)
 {
    unsigned r = s->read ^ 2u;
-   const float *v;
    if (retro_atomic_load_acquire_int(&s->middle) & INPUT_SENSOR_SNAP_FRESH)
    {
       r       = ((unsigned)retro_atomic_exchange_int(&s->middle,
                (int)(r ^ 1u)) & 3u) ^ 1u;
       s->read = (uint8_t)(r ^ 2u);
    }
-   v = s->slot[r];
-   memcpy(gyro3,  v,     3 * sizeof(float));
-   memcpy(accel3, v + 3, 3 * sizeof(float));
-   memcpy(rest3,  v + 6, 3 * sizeof(float));
+   return s->slot[r];
 }
 
 #endif

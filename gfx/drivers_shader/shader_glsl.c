@@ -234,7 +234,7 @@ typedef struct glsl_shader_data
 #endif
    /* Compiling something that may fail, with the copy to fall back on */
    bool quiet;
-   /* Counted once in the input driver's sensor readers. */
+   /* Counted once in the input driver's shader sensor readers */
    bool reads_sensors;
 } glsl_shader_data_t;
 
@@ -924,7 +924,7 @@ static void gl_glsl_find_uniforms(glsl_shader_data_t *glsl,
              || uni->accelerometer_rest >= 0))
    {
       glsl->reads_sensors = true;
-      input_driver_set_shader_uses_sensors(true);
+      input_driver_shader_sensors_ref();
    }
 
    for (i = 0; i < glsl->shader->luts; i++)
@@ -992,7 +992,7 @@ static void gl_glsl_destroy_resources(glsl_shader_data_t *glsl)
    if (glsl->reads_sensors)
    {
       glsl->reads_sensors = false;
-      input_driver_set_shader_uses_sensors(false);
+      input_driver_shader_sensors_unref();
    }
 
    glsl->current_idx = 0;
@@ -1668,20 +1668,20 @@ static void gl_glsl_set_params(void *dat, void *shader_data)
             video_shader_param_get(&glsl->shader->parameters[i]));
    }
 
-   /* Sensor uniforms — values are 0.0 if sensors disabled or not available */
    {
       const struct shader_uniforms *uni = gl_glsl_uniforms(glsl, glsl->active_idx);
-      /* One coherent seqlock'd snapshot of the values
-       * input_driver_poll() published on the main thread. */
-      float gyro[3], accel[3], rest[3];
-      input_driver_read_sensor_snapshot(gyro, accel, rest);
-
-      if (uni->gyroscope >= 0)
-         glUniform3fv(uni->gyroscope, 1, gyro);
-      if (uni->accelerometer >= 0)
-         glUniform3fv(uni->accelerometer, 1, accel);
-      if (uni->accelerometer_rest >= 0)
-         glUniform3fv(uni->accelerometer_rest, 1, rest);
+      if (     uni->gyroscope          >= 0
+            || uni->accelerometer      >= 0
+            || uni->accelerometer_rest >= 0)
+      {
+         const float *v = input_driver_sensor_snapshot_borrow();
+         if (uni->gyroscope >= 0)
+            glUniform3fv(uni->gyroscope, 1, v + INPUT_SENSOR_SNAP_GYRO);
+         if (uni->accelerometer >= 0)
+            glUniform3fv(uni->accelerometer, 1, v + INPUT_SENSOR_SNAP_ACCEL);
+         if (uni->accelerometer_rest >= 0)
+            glUniform3fv(uni->accelerometer_rest, 1, v + INPUT_SENSOR_SNAP_REST);
+      }
    }
 }
 

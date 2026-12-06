@@ -70,10 +70,13 @@ static bool test_reflection_init(slang_reflection *r)
 }
 static void test_reflection_free(slang_reflection *r)
 { memset(r, 0, sizeof(*r)); }
+/* With sensor_reflect each pass reads Gyroscope */
+static bool sensor_reflect;
 static bool test_reflect(const struct slang_blob *v,
       const struct slang_blob *f, slang_reflection *r)
 {
    r->semantic_textures[SLANG_TEXTURE_SEMANTIC_SOURCE].data[0].texture = true;
+   r->semantics[SLANG_SEMANTIC_GYROSCOPE].uniform = sensor_reflect;
    if (replay_reflect)
    {
       r->semantic_textures[SLANG_TEXTURE_SEMANTIC_PASS_FEEDBACK].data[0].texture = true;
@@ -549,6 +552,69 @@ static void replay_frame(struct gl3_filter_chain *chain, GLuint in,
    gl3_filter_chain_end_frame(chain);
 }
 
+/* Each pass that reads sensors is one reader from its pipeline to its
+ * free, whichever allocation fails, a swap building the new chain
+ * before freeing the old; only those passes borrow the snapshot. */
+extern int      test_sensor_readers;
+extern unsigned test_sensor_borrows;
+static void test_sensor_readers_counted(void)
+{
+   struct gl3_filter_chain *chain, *next;
+   unsigned allocs, k;
+   uint32_t words[] = { 0x07230203u, 0x00010000u };
+   struct slang_blob *vs = stock_blob(words, sizeof(words));
+   struct slang_blob *fs = stock_blob(words, sizeof(words));
+
+   sensor_reflect = true;
+   alloc_calls    = 0;
+   fail_at        = 0;
+   chain          = chain_of(2, vs, fs);
+   allocs         = alloc_calls;
+   CHECK(chain && test_sensor_readers == 2,
+         "sensors: %d readers in a chain of two passes reading them",
+         test_sensor_readers);
+   next = chain_of(2, vs, fs);
+   gl3_chain_free(chain);
+   CHECK(next && test_sensor_readers == 2,
+         "sensors: %d readers once the chain swapped out was freed",
+         test_sensor_readers);
+   test_sensor_borrows = 0;
+   if (next)
+      replay_frame(next, 0x2001, 1);
+   CHECK(test_sensor_borrows == 2,
+         "sensors: %u borrows in a frame of two passes reading them",
+         test_sensor_borrows);
+   gl3_chain_free(next);
+   CHECK(!test_sensor_readers, "sensors: %d readers with no chain",
+         test_sensor_readers);
+
+   for (k = 1; k <= allocs; k++)
+   {
+      alloc_calls = 0;
+      fail_at     = k;
+      chain       = chain_of(2, vs, fs);
+      fail_at     = 0;
+      gl3_chain_free(chain);
+      CHECK(!test_sensor_readers,
+            "sensors: allocation %u of %u failed and left %d readers",
+            k, allocs, test_sensor_readers);
+      test_sensor_readers = 0;
+   }
+
+   sensor_reflect = false;
+   chain          = chain_of(2, vs, fs);
+   test_sensor_borrows = 0;
+   if (chain)
+      replay_frame(chain, 0x2002, 1);
+   CHECK(chain && !test_sensor_readers && !test_sensor_borrows,
+         "sensors: passes reading none counted %d readers, borrowed %u",
+         test_sensor_readers, test_sensor_borrows);
+   gl3_chain_free(chain);
+   slang_blob_unref(vs);
+   slang_blob_unref(fs);
+   check_gl_objects();
+}
+
 /* A replay of the last frame's final pass, in a later frame and at
  * another size, reads what that pass read: the same textures - the
  * first pass's output, its feedback, the history - with nothing drawn
@@ -779,6 +845,7 @@ int main(void)
    test_unread_luts();
    test_replay();
    test_history_in_place();
+   test_sensor_readers_counted();
 
    if (failures)
    {

@@ -5,16 +5,16 @@
 # thread for every caller.
 @boundary runloop_msg_queue_push
 
-# The shader backends' per-frame sensor uniforms: the read side of a
-# seqlock whose only writer is input_driver_poll() on the main thread
-# (nine floats published as bits behind sensor_snap_seq). The getter
-# call inside the helper is how it reaches the atomics, not a live
-# state read.
-input_driver_read_sensor_snapshot|input_state_get_ptr
-# Atomic add to the count of shader passes reading sensors
-# (shader_uses_sensors), read with acquire by the poll's demand check.
-# A count write, not a state read.
-input_driver_set_shader_uses_sensors|input_state_get_ptr
+# The shader backends' per-frame sensor uniforms: the reader's side of
+# the triple buffer whose only writer is input_driver_poll() on the
+# main thread (input_sensor_snap.h). The getter is how it reaches the
+# atomics, not a live state read.
+input_driver_sensor_snapshot_borrow|input_state_get_ptr
+# Atomic count of the shader readers of sensors (shader_sensor_readers),
+# read with acquire by the poll's demand check. Count writes, not state
+# reads.
+input_driver_shader_sensors_ref|input_state_get_ptr
+input_driver_shader_sensors_unref|input_state_get_ptr
 # video_thread_swap_count: a documented cross-thread accessor. The
 # video thread's own writes to swap_count happen under thr->lock in
 # the wrapper's frame handler; this reader returns the field directly

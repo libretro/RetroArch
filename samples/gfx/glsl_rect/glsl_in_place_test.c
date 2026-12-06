@@ -45,9 +45,11 @@ bool gl_check_capability(enum gl_capability_enum cap)
    return cap == GL_CAPS_GLES3_SUPPORTED;
 #endif
 }
-void input_driver_read_sensor_snapshot(float *g, float *a, float *r)
-{ (void)g; (void)a; (void)r; }
-void input_driver_set_shader_uses_sensors(bool v) { (void)v; }
+static const float test_sensor_noughts[9];
+const float *input_driver_sensor_snapshot_borrow(void)
+{ return test_sensor_noughts; }
+void input_driver_shader_sensors_ref(void) { }
+void input_driver_shader_sensors_unref(void) { }
 const char *path_basename(const char *p) { return p; }
 const char *path_get_extension(const char *p) { (void)p; return ""; }
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,

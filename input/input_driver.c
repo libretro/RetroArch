@@ -17076,18 +17076,20 @@ static INPUT_FORCEINLINE void input_keys_pressed(
    } /* kb_blocked scope */
 }
 
-void input_driver_set_shader_uses_sensors(bool uses)
+void input_driver_shader_sensors_ref(void)
 {
-   (void)retro_atomic_fetch_add_int(
-         &input_driver_st.shader_uses_sensors, uses ? 1 : -1);
+   retro_atomic_inc_int(&input_driver_st.shader_sensor_readers);
+}
+
+void input_driver_shader_sensors_unref(void)
+{
+   retro_atomic_dec_int(&input_driver_st.shader_sensor_readers);
 }
 
 /* The newest the poll has published. Never waits. One reader. */
-void input_driver_read_sensor_snapshot(float *gyro3,
-      float *accel3, float *rest3)
+const float *input_driver_sensor_snapshot_borrow(void)
 {
-   input_sensor_snap_take(&input_driver_st.sensor_snap,
-         gyro3, accel3, rest3);
+   return input_sensor_snap_borrow(&input_driver_st.sensor_snap);
 }
 
 #ifdef HAVE_THREADS
@@ -19000,7 +19002,7 @@ void input_driver_poll(void)
    {
       bool sensors_on  = settings->bools.input_sensors_enable;
       bool shader_uses = sensors_on && retro_atomic_load_acquire_int(
-               &input_st->shader_uses_sensors) > 0;
+               &input_st->shader_sensor_readers) > 0;
       bool want        = shader_uses
          || (sensors_on && (   input_st->core_accel_rate
                             || input_st->core_gyro_rate));
@@ -19031,33 +19033,23 @@ void input_driver_poll(void)
 
       if (shader_uses || !input_st->sensor_snap_quiet)
       {
+         /* Filled where the video thread will read it */
+         float *v = input_sensor_snap_lend(&input_st->sensor_snap);
          if (shader_uses)
          {
-            /* Cache sensor values so shader backends on the video thread
-             * read a consistent per-frame snapshot instead of calling
-             * into the input subsystem directly. */
-            input_st->sensor_gyroscope_cache[0]     = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_GYROSCOPE_X);
-            input_st->sensor_gyroscope_cache[1]     = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_GYROSCOPE_Y);
-            input_st->sensor_gyroscope_cache[2]     = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_GYROSCOPE_Z);
-            input_st->sensor_accelerometer_cache[0] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_ACCELEROMETER_X);
-            input_st->sensor_accelerometer_cache[1] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_ACCELEROMETER_Y);
-            input_st->sensor_accelerometer_cache[2] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_ACCELEROMETER_Z);
+            v[INPUT_SENSOR_SNAP_GYRO]      = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_GYROSCOPE_X);
+            v[INPUT_SENSOR_SNAP_GYRO  + 1] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_GYROSCOPE_Y);
+            v[INPUT_SENSOR_SNAP_GYRO  + 2] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_GYROSCOPE_Z);
+            v[INPUT_SENSOR_SNAP_ACCEL]     = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_ACCELEROMETER_X);
+            v[INPUT_SENSOR_SNAP_ACCEL + 1] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_ACCELEROMETER_Y);
+            v[INPUT_SENSOR_SNAP_ACCEL + 2] = input_get_sensor_state_internal(settings, 0, RETRO_SENSOR_ACCELEROMETER_Z);
          }
          else
-         {
-            memset(input_st->sensor_gyroscope_cache,     0,
-                  sizeof(input_st->sensor_gyroscope_cache));
-            memset(input_st->sensor_accelerometer_cache, 0,
-                  sizeof(input_st->sensor_accelerometer_cache));
-         }
+            memset(v, 0, INPUT_SENSOR_SNAP_REST * sizeof(float));
+         memcpy(v + INPUT_SENSOR_SNAP_REST, input_st->sensor_accelerometer_rest,
+               sizeof(input_st->sensor_accelerometer_rest));
          input_st->sensor_snap_quiet = !shader_uses;
-
-         /* Published as one snapshot for the shader backends' reads
-          * on the video thread (input_driver_read_sensor_snapshot()) */
-         input_sensor_snap_publish(&input_st->sensor_snap,
-               input_st->sensor_gyroscope_cache,
-               input_st->sensor_accelerometer_cache,
-               input_st->sensor_accelerometer_rest);
+         input_sensor_snap_commit(&input_st->sensor_snap);
       }
    }
 

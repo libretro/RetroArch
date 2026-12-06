@@ -1247,7 +1247,7 @@ struct gl3_pass
 {
 
    bool final_pass;
-   /* Counted once in the input driver's sensor readers. */
+   /* Counted once in the input driver's shader sensor readers */
    bool reads_sensors;
 
    GLuint pipeline;                    /* program->id */
@@ -2127,7 +2127,7 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
               r->uniform || r->push_constant))
       {
          pass->reads_sensors = true;
-         input_driver_set_shader_uses_sensors(true);
+         input_driver_shader_sensors_ref();
       }
    }
 
@@ -2610,7 +2610,7 @@ static void gl3_pass_free(struct gl3_pass *pass)
       return;
 
    if (pass->reads_sensors)
-      input_driver_set_shader_uses_sensors(false);
+      input_driver_shader_sensors_unref();
    gl3_program_unref(pass->program);
    /* the unique_ptrs these replaced were released by ~Pass itself */
    gl3_framebuffer_delete(pass->framebuffer);
@@ -2834,17 +2834,15 @@ static void gl3_pass_build_semantics(struct gl3_pass *pass, uint8_t *buffer,
                          + (pass->current_subframe
                             ? pass->current_subframe - 1 : 0)));
 
-   /* Sensor pass->uniforms — one coherent seqlock'd snapshot of the
-    * values input_driver_poll() published on the main thread. */
+   if (pass->reads_sensors)
    {
-      float gyro[3], accel[3], rest[3];
-      input_driver_read_sensor_snapshot(gyro, accel, rest);
+      const float *v = input_driver_sensor_snapshot_borrow();
       gl3_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_GYROSCOPE,
-                        gyro);
+            v + INPUT_SENSOR_SNAP_GYRO);
       gl3_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_ACCELEROMETER,
-                        accel);
-      gl3_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_ACCELEROMETER_REST,
-                        rest);
+            v + INPUT_SENSOR_SNAP_ACCEL);
+      gl3_pass_build_semantic_vec3(pass, buffer,
+            SLANG_SEMANTIC_ACCELEROMETER_REST, v + INPUT_SENSOR_SNAP_REST);
    }
 
    /* Standard inputs */

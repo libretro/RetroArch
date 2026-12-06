@@ -9457,8 +9457,8 @@ static void lane_sensor_snapshot_idle(void)
 {
    input_driver_state_t *input_st = input_state_get_ptr();
    unsigned had                   = failures;
-   float gyro[3], accel[3], rest[3];
-   unsigned n0, n1, n2, n3, n4, n5;
+   const float *v;
+   unsigned n0, n1, n2, n3, n4, n5, i;
 
    run_loop_frames(3);
    n0 = input_st->sensor_snap.published;
@@ -9467,32 +9467,33 @@ static void lane_sensor_snapshot_idle(void)
    CHECK(n1 == n0,
          "sensor snapshot: with no shader reading sensors the poll still publishes one");
 
-   input_driver_set_shader_uses_sensors(true);
+   input_driver_shader_sensors_ref();
    run_loop_frames(10);
    n2 = input_st->sensor_snap.published;
    CHECK(n2 >= n1 + 10,
          "sensor snapshot: with a shader reading sensors it is not published every poll");
 
    /* A shader swap builds the new chain before it frees the old one. */
-   input_driver_set_shader_uses_sensors(true);
-   input_driver_set_shader_uses_sensors(false);
+   input_driver_shader_sensors_ref();
+   input_driver_shader_sensors_unref();
    run_loop_frames(10);
    n3 = input_st->sensor_snap.published;
    CHECK(n3 >= n2 + 10,
          "sensor snapshot: freeing one of two shaders reading sensors stopped the publish");
 
-   input_driver_set_shader_uses_sensors(false);
+   input_driver_shader_sensors_unref();
    run_loop_frames(3);
    n4 = input_st->sensor_snap.published;
    run_loop_frames(20);
    n5 = input_st->sensor_snap.published;
    CHECK(n4 == n3 + 1 && n5 == n4,
          "sensor snapshot: after the shader went, noughts were not published once and then nothing");
-   gyro[0] = accel[0] = 1.0f;
-   input_driver_read_sensor_snapshot(gyro, accel, rest);
-   CHECK(   gyro[0]  == 0.0f && gyro[1]  == 0.0f && gyro[2]  == 0.0f
-         && accel[0] == 0.0f && accel[1] == 0.0f && accel[2] == 0.0f,
+   v = input_driver_sensor_snapshot_borrow();
+   for (i = INPUT_SENSOR_SNAP_GYRO; i < INPUT_SENSOR_SNAP_REST && v[i] == 0.0f; i++);
+   CHECK(i == INPUT_SENSOR_SNAP_REST,
          "sensor snapshot: what is left published is not noughts");
+   CHECK(v == input_driver_sensor_snapshot_borrow(),
+         "sensor snapshot: with nothing new a borrow moved slot");
 
    if (failures == had)
       printf("[pass] sensor snapshot: published every poll while a shader"

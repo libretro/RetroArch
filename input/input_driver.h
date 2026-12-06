@@ -1023,30 +1023,16 @@ typedef struct
    retro_bits_512_t keyboard_mapping_bits;    /* bool alignment */
    input_game_focus_state_t game_focus_state; /* bool alignment */
 
-   /* Cached sensor values — written once per frame in input_driver_poll()
-    * on the main thread, read by shader backends on the video thread.
-    * Not formally synchronized; relies on single-writer/single-reader
-    * float stores being practically atomic on ARM/x86. Worst case is
-    * a single stale frame of sensor data. */
-   float sensor_gyroscope_cache[3];
-   float sensor_accelerometer_cache[3];
-
-   /* Accelerometer rest position capture state.
-    * Same thread-safety model as the caches above:
-    * written on the main thread, read by shader backends
-    * on the video thread. */
+   /* Accelerometer rest position capture, the main thread's own. */
    float sensor_accelerometer_rest[3];
    float rest_accum[3];
    unsigned rest_sample_count;
    bool rest_capturing;
-   /* How many live shader passes read sensors. Counted by the shader
-    * backends (video thread under the threaded wrapper) through
-    * input_driver_set_shader_uses_sensors(), read by the poll's
-    * demand check on the main thread. A count, as a shader swap
-    * builds the new chain before it frees the old one. */
-   retro_atomic_int_t shader_uses_sensors;
-   /* The sensor caches below, as the shader backends read them each
-    * frame from the video thread (input_sensor_snap.h). */
+   /* Live shader readers of sensors: GLSL shaders, slang passes.
+    * Counted on the video thread, read by the poll. */
+   retro_atomic_int_t shader_sensor_readers;
+   /* What the poll publishes for the shader backends, filled and read
+    * where it lies (input_sensor_snap.h). */
    input_sensor_snap_t sensor_snap;
    bool frontend_sensors_enabled;
    /* The snapshot shaders read holds noughts and no shader reads
@@ -1136,6 +1122,14 @@ bool input_driver_set_rumble_gain(
          unsigned gain,
          unsigned input_max_users);
 
+/* A shader reader of sensors comes and goes; from the video thread. */
+void input_driver_shader_sensors_ref(void);
+void input_driver_shader_sensors_unref(void);
+
+/* The newest sensor snapshot, nine floats at the INPUT_SENSOR_SNAP_*
+ * offsets, lent until the next borrow. One reader: the video thread. */
+const float *input_driver_sensor_snapshot_borrow(void);
+
 /**
  * Sets the sensor state.
  *
@@ -1150,17 +1144,6 @@ bool input_driver_set_rumble_gain(
  *
  * @return true if the sensor state has been successfully set
  **/
-/* True adds a shader pass that reads sensors, false drops one;
- * callable from the shader backends on the video thread. */
-void input_driver_set_shader_uses_sensors(bool uses);
-
-/* Seqlock read of the poll-published sensor snapshot: gyroscope,
- * accelerometer and accelerometer-rest vec3s, coherent as a set.
- * For the shader backends' per-frame uniform uploads on the video
- * thread; converges immediately on the main thread. */
-void input_driver_read_sensor_snapshot(float *gyro3,
-      float *accel3, float *rest3);
-
 bool input_driver_set_sensor(
          unsigned port, bool sensors_enable,
          enum retro_sensor_action action, unsigned rate);

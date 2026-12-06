@@ -858,7 +858,7 @@ struct slang_pass
    unsigned num_sync_indices;
    unsigned sync_index;
    bool final_pass;
-   /* Counted once in the input driver's sensor readers. */
+   /* Counted once in the input driver's shader sensor readers */
    bool reads_sensors;
    /* The stages were offered the rewrite to read the frame in place;
     * frame_copy, they read it in a way only an image of its own
@@ -3220,7 +3220,7 @@ static void slang_pass_free(struct slang_pass *pass)
 {
    size_t i;
    if (pass->reads_sensors)
-      input_driver_set_shader_uses_sensors(false);
+      input_driver_shader_sensors_unref();
    slang_pass_clear_vk(pass);
    slang_framebuffer_delete(&pass->framebuffer);
    slang_framebuffer_delete(&pass->fb_feedback);
@@ -4203,7 +4203,7 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
               r->uniform || r->push_constant))
       {
          pass->reads_sensors = true;
-         input_driver_set_shader_uses_sensors(true);
+         input_driver_shader_sensors_ref();
       }
    }
 
@@ -4583,17 +4583,15 @@ static void slang_pass_build_semantics(struct slang_pass *pass,
                       0.0f);
 #endif /* VULKAN_HDR_SWAPCHAIN */
 
-   /* Sensor uniforms — one coherent seqlock'd snapshot of the values
-    * input_driver_poll() published on the main thread. */
+   if (pass->reads_sensors)
    {
-      float gyro[3], accel[3], rest[3];
-      input_driver_read_sensor_snapshot(gyro, accel, rest);
+      const float *v = input_driver_sensor_snapshot_borrow();
       slang_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_GYROSCOPE,
-                        gyro);
+            v + INPUT_SENSOR_SNAP_GYRO);
       slang_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_ACCELEROMETER,
-                        accel);
-      slang_pass_build_semantic_vec3(pass, buffer, SLANG_SEMANTIC_ACCELEROMETER_REST,
-                        rest);
+            v + INPUT_SENSOR_SNAP_ACCEL);
+      slang_pass_build_semantic_vec3(pass, buffer,
+            SLANG_SEMANTIC_ACCELEROMETER_REST, v + INPUT_SENSOR_SNAP_REST);
    }
 
    /* Standard inputs */
