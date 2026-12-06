@@ -76,6 +76,7 @@ SOURCES := gfx_thumbnail_preview_test.c \
            $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c \
            $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4_video.c \
            $(LIBRETRO_COMM_DIR)/formats/vp8/rvp8.c \
+           $(LIBRETRO_COMM_DIR)/formats/vp9/rvp9.c \
            $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c \
            $(LIBRETRO_COMM_DIR)/formats/webm/rwebm.c \
            $(LIBRETRO_COMM_DIR)/formats/webm/rwebm_video.c \
@@ -91,7 +92,7 @@ SOURCES := gfx_thumbnail_preview_test.c \
 
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
            -DHAVE_RMP4 -DHAVE_RWEBM -DHAVE_RAAC -DHAVE_ROPUS -DHAVE_RVORBIS -DHAVE_RFLAC -DHAVE_RH264 -DHAVE_RWEBP \
-           -DHAVE_AUDIOMIXER \
+           -DHAVE_RVP9 -DHAVE_AUDIOMIXER \
            $(MMAP_DEF) -D_GNU_SOURCE -DMEMMAP_TEST_NO_RESERVE \
            -I. -I$(REPO_ROOT) -I$(LIBRETRO_COMM_DIR)/include
 
@@ -449,7 +450,7 @@ fixtures:
 check: $(AV1_HW_TARGET) $(TARGET) $(THREADED_TARGET) $(DECODE_TARGET) $(DECODE_TARGET_NORWEBM) $(PLATFORM_TARGETS) $(BLIT_BANDS_TARGET) $(CATCHUP_TARGET) $(CATCHUP_THREADED_TARGET) $(AUDIO_ORACLE_TARGET) $(AUDIO_FEED_TARGET) fixtures
 check: $(AUDIO_FEED_THREADED_TARGET)
 	./$(AV1_HW_TARGET)
-	./$(TARGET) fixtures/*.mp4 fixtures/anim_lossless.webp
+	./$(TARGET) fixtures/*.mp4 fixtures/vp9_tiles.webm fixtures/anim_lossless.webp
 ifneq ($(OS),Windows_NT)
 	./$(ANIM_WINDOW_TARGET) fixtures
 endif

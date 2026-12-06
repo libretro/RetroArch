@@ -4009,14 +4009,14 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
           UBSAN_OPTIONS=print_stacktrace=1 \
           AUDIO_BYTES_PER_TICK=65536 FRAMES=120 timeout 300 \
-             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
+             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/vp9_tiles.webm fixtures/anim_lossless.webp
           echo "[pass] gfx_thumbnail_preview_test (ASan)"
           # A display smaller than the videos, on this driver that takes
           # no planes: their frames are made into pixels at its size.
           ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
           UBSAN_OPTIONS=print_stacktrace=1 OUTPUT_LONG_SIDE=96 \
           AUDIO_BYTES_PER_TICK=65536 FRAMES=60 timeout 300 \
-             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
+             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/vp9_tiles.webm fixtures/anim_lossless.webp
           echo "[pass] gfx_thumbnail_preview_test capped (ASan)"
           # A driver that converts planes itself: frames go up as planes,
           # made the display's size when they are larger.
@@ -4024,7 +4024,7 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
             UBSAN_OPTIONS=print_stacktrace=1 PLANAR_DRIVER=1 OUTPUT_LONG_SIDE=$side \
             AUDIO_BYTES_PER_TICK=65536 FRAMES=60 timeout 300 \
-               ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
+               ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/vp9_tiles.webm fixtures/anim_lossless.webp
           done
           echo "[pass] gfx_thumbnail_preview_test planar driver (ASan)"
           mkdir -p fixtures/packet_span
@@ -4155,7 +4155,7 @@ jobs:
           # The CPU media player with RGUI's cap: frames larger than the
           # box come made into pixels fitting it, lined up with the
           # whole frame and in its colours; others as they were.
-          cap_fixtures="$(ls fixtures/*.mp4 | grep -v huge) fixtures/video_group.webm fixtures/anim_lossless.webp"
+          cap_fixtures="$(ls fixtures/*.mp4 | grep -v huge) fixtures/video_group.webm fixtures/vp9_tiles.webm fixtures/anim_lossless.webp"
           CPU_CAP=1 ./gfx_thumbnail_preview_test $cap_fixtures
           CPU_CAP=1 ./gfx_thumbnail_preview_test_threaded $cap_fixtures
           for codec in opus vorbis; do
@@ -4259,7 +4259,7 @@ jobs:
           python3 movie_timeline_fixtures.py fixtures/movie-timeline
           TSAN_OPTIONS=halt_on_error=1 timeout 60 ./preview_av1_hw_test
           TSAN_OPTIONS=halt_on_error=1:allocator_may_return_null=1 FRAMES=60 timeout 300 \
-             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
+             ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/vp9_tiles.webm fixtures/anim_lossless.webp
           echo "[pass] gfx_thumbnail_preview_test (TSan)"
           # and threaded under TSan, which is the run that can see a
           # race between the worker, the pool and the poll
