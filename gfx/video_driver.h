@@ -2356,6 +2356,13 @@ typedef struct
    video_windows_routes_t windows_routes;
    /* RetroArch's moves between displays; app thread */
    video_windows_host_t windows_host;
+#ifdef ANDROID
+   /* What the log last showed, hashed, and the refusals it showed, a
+    * bit an ordinal; app thread */
+   unsigned windows_list_logged;
+   unsigned windows_route_logged;
+   unsigned windows_refused_logged;
+#endif
    /* Each UI layer's target as this frame laid it out, and the next */
    video_window_ui_target_t windows_ui[VIDEO_WINDOW_UI_LAYERS];
    /* When a UI layer's window was first wanted and had not shown; 0

@@ -396,6 +396,9 @@ static void test_thor(video_window_display_t *d, unsigned own)
    strcpy(d[0].name, "Built-in Screen");
    strcpy(d[1].name, "Screen-2");
    strcpy(d[2].name, "DP Screen");
+   d[0].id = 0;
+   d[1].id = 4;
+   d[2].id = 9;
 }
 
 static void test_display_key(void)
@@ -536,6 +539,7 @@ static void place_reset(unsigned own, unsigned count)
       (const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])place_screen;
    place_in.menu_display   = place_menu;
    place_in.menu_open      = true;
+   memset(&place_r, 0, sizeof(place_r));
    video_windows_host_reset(&place_host);
 }
 
@@ -573,6 +577,55 @@ static bool placed(unsigned display, unsigned screens,
          place_r.display, place_r.screens, place_r.main_screens,
          place_r.ui, place_r.move);
    return false;
+}
+
+/* Presentations asked on the default display */
+static unsigned place_offered_default;
+
+/* Android's side, @frames frames of 100 ms from @now: the move asked
+ * lands, a Presentation on the default display is refused and any other
+ * shows; returns the time after them */
+static retro_time_t place_android(retro_time_t now, unsigned frames)
+{
+   unsigned f, i;
+   for (f = 0; f < frames; f++)
+   {
+      if (place_r.move)
+         place_own(place_r.move);
+      place_at(now);
+      /* Under a keep the Presentation shown stays */
+      if (!place_r.keep)
+      {
+         place_in.shown = place_r.display;
+         for (i = 0; i < place_in.count; i++)
+            if (     place_r.display && place_d[i].is_default
+                  && place_d[i].ordinal == place_r.display)
+            {
+               place_d[i].refused = true;
+               place_in.shown     = 0;
+               place_offered_default++;
+            }
+      }
+      now += 100000;
+   }
+   return now;
+}
+
+/* A one-panel handheld, RetroArch on @own: "Built-in Screen" and, listed
+ * only with @plugged, "HDMI Screen", a monitor */
+static void place_reset_monitor(unsigned own, bool plugged)
+{
+   place_reset(own, plugged ? 2 : 1);
+   test_display(&place_d[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN, own == 1);
+   test_display(&place_d[1], 2, VIDEO_WINDOW_CONNECTION_DIRECT, own == 2);
+   strcpy(place_d[0].name, "Built-in Screen");
+   strcpy(place_d[1].name, "HDMI Screen");
+   strcpy(place_d[1].model, "LG HDR 4K");
+   place_d[0].id         = 0;
+   place_d[1].id         = 2;
+   place_d[0].type       = VIDEO_WINDOW_TYPE_INTERNAL;
+   place_d[1].type       = VIDEO_WINDOW_TYPE_EXTERNAL;
+   place_d[0].is_default = true;
 }
 
 /* Where the screens, the menu and the notifications go, with RetroArch
@@ -668,19 +721,18 @@ static void test_place_where(void)
    /* place: Auto */
    /* A DIRECT or TRANSITIVE monitor takes Game Screen 1, and Game Screen 2 the
     * default display */
-   place_reset(3, 3);
+   place_reset(1, 3);
    place_d[2].connection = VIDEO_WINDOW_CONNECTION_DIRECT;
    place_game(2, false);
    place_at(0);
-   CHECK(placed(1, 2u, 1u, 0u, 0));
+   CHECK(placed(3, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
    CHECK(place_r.target[0] == 3 && place_r.target[1] == 1);
    CHECK(place_r.menu == 3);
    place_d[2].connection = VIDEO_WINDOW_CONNECTION_TRANSITIVE;
    place_at(0);
-   CHECK(placed(1, 2u, 1u, 0u, 0));
+   CHECK(placed(3, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
    /* not without product info */
    place_d[2].physical = false;
-   place_own(1);
    place_at(0);
    CHECK(placed(2, 2u, 1u, 0u, 0) && place_r.target[0] == 1);
    /* No default display listed: RetroArch's own stands in */
@@ -709,11 +761,10 @@ static void test_place_where(void)
    CHECK(place_r.target[1] == 3);
    place_d[1].valid      = true;
    /* A refused display is still Auto's */
-   place_own(2);
    place_d[1].refused = true;
    place_at(0);
    CHECK(place_r.target[1] == 2);
-   CHECK(placed(1, 5u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(placed(0, 0u, 7u, 0u, 0));
    /* Menu Display Auto is Game Screen 1's Auto choice */
    place_reset(1, 3);
    place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
@@ -797,10 +848,9 @@ static void test_place_where(void)
    place_at(0);
    CHECK(placed(3, 2u, 5u, 0u, 0));
    /* A refused display never has it: the next one does */
-   place_own(3);
    place_d[2].refused = true;
    place_at(0);
-   CHECK(placed(1, 1u, 6u, PLACE_NOTE, 0));
+   CHECK(placed(2, 4u, 3u, PLACE_MENU, 0));
 
    /* place: logo */
    /* The menu on a refusing display, the screens elsewhere: the main
@@ -985,56 +1035,60 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 0u, 0u, 3));
    /* A display this game may use that refuses: RetroArch goes there,
     * once its own display's Presentation shows */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_game(2, false);
    place_at(0);
    CHECK(placed(3, 2u, 1u, 0u, 0));
    place_d[2].refused = true;
    place_at(100000);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   CHECK(place_host.make == 1 && place_host.host == 3);
-   place_in.shown = 1;
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_host.make == 2 && place_host.host == 3);
+   place_in.shown = 2;
    place_at(200000);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 3));
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 3));
    place_own(3);
    place_at(300000);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
    CHECK(!place_host.moving && !place_host.make);
    /* A refusal clearing decides nothing */
    place_d[2].refused = false;
    place_at(400000);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
    /* Nor when it clears as RetroArch arrives */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_game(2, false);
    place_at(0);
    place_d[2].refused = true;
    place_at(100000);
-   place_in.shown = 1;
+   place_in.shown = 2;
    place_at(200000);
    CHECK(place_r.move == 3);
    place_own(3);
    place_d[2].refused = false;
    place_at(300000);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   /* A names change forgets it: back to Game Screen 1's display */
-   strcpy(place_d[1].name, "Screen-3");
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   /* A names change forgets the refusal but moves nothing */
+   strcpy(place_d[0].name, "Screen-3");
    place_at(400000);
-   CHECK(place_r.move == 1);
+   CHECK(!place_r.move && !place_host.moving);
+   CHECK(!(place_host.refused & VIDEO_WINDOWS_ORDINAL_BIT(3)));
    /* RetroArch's window cannot move (the 3DS's top screen): the same
     * refusal moves nothing */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_in.fixed = true;
    place_game(2, false);
    place_at(0);
    place_d[2].refused = true;
    place_at(100000);
-   place_in.shown = 1;
+   place_in.shown = 2;
    place_at(200000);
-   CHECK(!place_r.move && !place_host.moving && place_r.own == 1);
+   CHECK(!place_r.move && !place_host.moving && place_r.own == 2);
    /* and Game Screen 1 sent elsewhere goes there on the Presentation,
     * RetroArch staying put */
    place_reset(1, 3);
@@ -1046,15 +1100,16 @@ static void test_place_moves(void)
    CHECK(place_r.display == 2 && (place_r.screens & 1u)
       && !(place_r.main_screens & 1u));
    /* Two displays that refuse: Game Screen 2's before the menu's */
-   place_reset(1, 3);
-   place_d[1].refused    = true;
+   place_reset(2, 3);
+   place_d[0].refused    = true;
    place_d[2].refused    = true;
    place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
-   strcpy(place_menu, "Screen-2");
+   strcpy(place_menu, "Built-in Screen");
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_game(2, false);
    place_at(0);
-   place_in.shown = 1;
+   place_in.shown = 2;
    place_at(100000);
    CHECK(place_r.move == 3);
    /* Game Screen 1's before Game Screen 2's */
@@ -1070,9 +1125,9 @@ static void test_place_moves(void)
    /* place: one-screen game, menu on a refusing display */
    /* The game wins: the menu opens over it */
    place_reset(2, 3);
-   place_d[0].refused    = true;
+   place_d[2].refused    = true;
    place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
-   strcpy(place_menu, "Built-in Screen");
+   strcpy(place_menu, "DP Screen");
    strcpy(place_screen[0], "Screen-2");
    place_game(1, true);
    place_at(0);
@@ -1082,13 +1137,13 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 1u, 0u, 0) && !place_r.logo);
    /* One that takes a Presentation: the menu there while open, the
     * display free while it is closed */
-   place_d[0].refused = false;
+   place_d[2].refused = false;
    place_in.menu_open = false;
    place_at(200000);
    CHECK(placed(0, 0u, 1u, PLACE_MENU, 0));
    place_in.menu_open = true;
    place_at(300000);
-   CHECK(placed(1, 0u, 1u, PLACE_MENU, 0));
+   CHECK(placed(3, 0u, 1u, PLACE_MENU, 0));
    /* Its map arriving, the screen count the same: the menu's refusing
     * display, once Game Screen 1's Presentation shows */
    place_reset(2, 3);
@@ -1167,33 +1222,48 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 0u, 0u, 0) && !place_r.keep);
    /* A swap: the move comes first, under the Presentation; the display
     * left gets one after the keep */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
+   strcpy(place_screen[1], "DP Screen");
    place_game(2, false);
    place_at(0);
-   CHECK(placed(2, 2u, 1u, 0u, 0));
-   place_in.shown = 2;
-   strcpy(place_screen[0], "Screen-2");
-   strcpy(place_screen[1], "Built-in Screen");
+   CHECK(placed(3, 2u, 1u, 0u, 0));
+   place_in.shown = 3;
+   strcpy(place_screen[0], "DP Screen");
+   strcpy(place_screen[1], "Screen-2");
    place_at(100000);
-   CHECK(placed(2, 0u, 3u, 0u, 2) && place_r.keep == 2);
-   place_own(2);
+   CHECK(placed(3, 0u, 3u, 0u, 3) && place_r.keep == 3);
+   place_own(3);
    place_at(200000);
    place_at(300000);
    place_at(400000);
-   CHECK(place_r.keep == 2);
+   CHECK(place_r.keep == 3);
    place_at(500000);
-   CHECK(placed(1, 2u, 1u, 0u, 0) && !place_r.keep);
-   /* Kept, not drawn: the menu that follows Game Screen 2 is not in it */
+   CHECK(placed(2, 2u, 1u, 0u, 0) && !place_r.keep);
+   /* The same swap on the panels: the top one takes no Presentation, so
+    * RetroArch stays there and the bottom one's Presentation shows Game
+    * Screen 1 */
    place_reset(1, 3);
-   place_in.menu_follows = 1;
    place_game(2, false);
    place_at(0);
-   CHECK(placed(2, 2u, 1u, PLACE_MENU, 0));
    place_in.shown = 2;
    strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "Built-in Screen");
    place_at(100000);
-   CHECK(placed(2, 0u, 3u, 0u, 2) && place_r.keep == 2);
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0) && !place_r.keep);
+   /* Kept, not drawn: the menu that follows Game Screen 2 is not in it */
+   place_reset(2, 3);
+   place_in.menu_follows = 1;
+   strcpy(place_screen[0], "Screen-2");
+   strcpy(place_screen[1], "DP Screen");
+   place_game(2, false);
+   place_at(0);
+   CHECK(placed(3, 2u, 1u, PLACE_MENU, 0));
+   place_in.shown = 3;
+   strcpy(place_screen[0], "DP Screen");
+   strcpy(place_screen[1], "Screen-2");
+   place_at(100000);
+   CHECK(placed(3, 0u, 3u, 0u, 3) && place_r.keep == 3);
    /* A list change ends a keep */
    place_reset(1, 3);
    place_in.menu_follows = 1;
@@ -1266,7 +1336,8 @@ static void test_place_moves(void)
 
    /* place: failures */
    /* A move that does not show in time gives its display up: what it
-    * would show stays in the main window, until the list changes */
+    * would show stays in the main window, until the list changes and
+    * placement runs again */
    place_reset(2, 3);
    place_at(0);
    CHECK(placed(0, 0u, 0u, 0u, 1));
@@ -1281,7 +1352,11 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 0u, 0u, 0));
    place_in.count = 2;
    place_at(VIDEO_WINDOWS_MOVE_USEC + 200000);
-   CHECK(placed(0, 0u, 0u, 0u, 1) && !place_host.unable);
+   CHECK(placed(0, 0u, 0u, 0u, 0) && !place_host.unable);
+   /* A setting change places again */
+   place_screen[2][0] = '\0';
+   place_at(VIDEO_WINDOWS_MOVE_USEC + 250000);
+   CHECK(placed(0, 0u, 0u, 0u, 1));
    /* One the platform could not start: given up at once */
    place_in.failed_move = place_r.move_seq;
    place_at(VIDEO_WINDOWS_MOVE_USEC + 300000);
@@ -1295,7 +1370,7 @@ static void test_place_moves(void)
    CHECK(place_host.unable == 1u);
    place_d[0].id = 5;
    place_at(VIDEO_WINDOWS_MOVE_USEC + 100000);
-   CHECK(placed(0, 0u, 0u, 0u, 1) && !place_host.unable);
+   CHECK(placed(0, 0u, 0u, 0u, 0) && !place_host.unable);
    /* A failure names its move: a late one for a move given up on ends
     * no later move */
    place_reset(1, 3);
@@ -1305,6 +1380,8 @@ static void test_place_moves(void)
    seq = place_r.move_seq;
    CHECK(seq && seq == place_host.move_seq);
    place_in.count = 2;
+   /* A setting change places again */
+   strcpy(place_screen[2], "Screen-2");
    place_at(100000);
    CHECK(placed(0, 0u, 0u, 0u, 2) && place_r.move_seq != seq);
    place_in.failed_move = seq;
@@ -1352,13 +1429,14 @@ static void test_place_moves(void)
    place_own(1);
    place_at(200000);
    CHECK(placed(0, 0u, 0u, 0u, 0) && place_r.menu == 1);
-   /* A list change while a move is under way: asked again at once */
+   /* A list change while a move is under way drops the move and asks
+    * none */
    place_reset(2, 3);
    place_at(0);
    CHECK(placed(0, 0u, 0u, 0u, 1));
    strcpy(place_d[2].name, "HDMI Screen");
    place_at(100000);
-   CHECK(placed(0, 0u, 0u, 0u, 1));
+   CHECK(placed(0, 0u, 0u, 0u, 0) && !place_host.moving);
    /* A move that lands after its time: the display RetroArch is on is
     * not unable, and arriving decides nothing */
    place_reset(1, 3);
@@ -1384,20 +1462,21 @@ static void test_place_moves(void)
    /* Routed again once the start's time is up, RetroArch staying: it
     * moved onto Game Screen 2's refusing display, and the game dropping
     * Game Screen 2 leaves it there with Game Screen 1 on the Presentation */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(2, false);
    place_at(0);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   place_in.shown = 1;
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   place_in.shown = 2;
    place_at(100000);
    CHECK(place_r.move == 3);
    place_own(3);
    place_at(200000);
    place_game(1, false);
    place_at(VIDEO_WINDOWS_MOVE_USEC);
-   CHECK(placed(1, 1u, 0u, PLACE_MENU | PLACE_NOTE, 0) && place_r.logo);
+   CHECK(placed(2, 1u, 0u, PLACE_MENU | PLACE_NOTE, 0) && place_r.logo);
    CHECK(place_host.host == 3 && !place_host.make);
    /* The map cleared: the frame in the main window */
    place_game(1, true);
@@ -1407,9 +1486,10 @@ static void test_place_moves(void)
    place_in.shown = 0;
    place_game(0, false);
    place_at(VIDEO_WINDOWS_MOVE_USEC + 200000);
-   CHECK(placed(0, 0u, 0u, 0u, 1));
+   CHECK(placed(0, 0u, 0u, 0u, 2));
    /* A first map a frame after a start without one is the start's */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(1, true);
@@ -1417,10 +1497,11 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 1u, 0u, 0));
    place_game(2, false);
    place_at(1016667);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   CHECK(place_host.make == 1 && place_host.host == 3);
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_host.make == 2 && place_host.host == 3);
    /* Not one that comes after the move's time */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(1, true);
@@ -1431,7 +1512,8 @@ static void test_place_moves(void)
    /* Any map change soon after a start is the start's: a second screen
     * a few frames in gets a two-screen start's make before break, and
     * dropping it again decides again */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(1, false);
@@ -1439,33 +1521,35 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 1u, 0u, 0));
    place_game(2, false);
    place_at(1050000);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   CHECK(place_host.make == 1 && place_host.host == 3);
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_host.make == 2 && place_host.host == 3);
    place_game(1, false);
    place_at(1100000);
    CHECK(placed(0, 0u, 1u, 0u, 0));
-   CHECK(!place_host.make && place_host.host == 1);
+   CHECK(!place_host.make && place_host.host == 2);
    /* A start's make, Game Screen 2 dropped as its Presentation shows: no
     * move onto a display the game no longer uses */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(2, false);
    place_at(1000000);
-   CHECK(place_host.make == 1 && place_host.host == 3);
-   place_in.shown = 1;
+   CHECK(place_host.make == 2 && place_host.host == 3);
+   place_in.shown = 2;
    place_game(1, false);
    place_at(1050000);
    CHECK(placed(0, 0u, 1u, 0u, 0));
-   CHECK(!place_host.make && place_host.host == 1);
+   CHECK(!place_host.make && place_host.host == 2);
    /* A start's move under way: the change is decided on arrival, and
     * RetroArch may move again */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(2, false);
    place_at(1000000);
-   place_in.shown = 1;
+   place_in.shown = 2;
    place_at(1050000);
    CHECK(place_r.move == 3);
    place_game(1, false);
@@ -1473,21 +1557,22 @@ static void test_place_moves(void)
    CHECK(!place_r.move && place_host.moving == 3);
    place_own(3);
    place_at(1150000);
-   CHECK(place_r.move == 1 && place_r.keep == 1);
+   CHECK(place_r.move == 2 && place_r.keep == 2);
    /* A make asked late in the start, its map gone once the start's time
     * is up: no move, though the Presentation shows or never does */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(1, false);
    place_at(0);
    place_game(2, false);
    place_at(1900000);
-   CHECK(place_host.make == 1 && place_host.host == 3);
+   CHECK(place_host.make == 2 && place_host.host == 3);
    place_game(1, false);
    place_at(2050000);
    CHECK(placed(0, 0u, 1u, 0u, 0) && !place_host.make);
-   place_in.shown = 1;
+   place_in.shown = 2;
    place_at(2100000);
    CHECK(placed(0, 0u, 1u, 0u, 0));
    place_in.shown = 0;
@@ -1495,24 +1580,26 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 1u, 0u, 0) && !place_host.moving);
    /* One a setting asked mid-game survives a map change: the move once
     * the Presentation shows */
-   place_reset(1, 3);
-   strcpy(place_screen[2], "Built-in Screen");
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
+   strcpy(place_screen[2], "Screen-2");
    place_d[2].refused = true;
    place_game(2, false);
    place_at(0);
-   CHECK(placed(2, 2u, 1u, 0u, 0));
+   CHECK(placed(0, 0u, 3u, 0u, 0));
    strcpy(place_screen[1], "DP Screen");
    place_at(3000000);
-   CHECK(place_host.make == 1 && place_host.host == 3);
+   CHECK(place_host.make == 2 && place_host.host == 3);
    place_game(3, false);
    place_at(3050000);
-   CHECK(place_host.make == 1 && !place_r.move);
-   place_in.shown = 1;
+   CHECK(place_host.make == 2 && !place_r.move);
+   place_in.shown = 2;
    place_at(3100000);
    CHECK(place_r.move == 3);
    /* Content replaced is a close and a start, decided once the new one
     * is up: the old one closing and the new map coming move nothing */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(1, false);
@@ -1527,8 +1614,8 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 3u, 0u, 0) && !place_host.make);
    place_in.switching = false;
    place_at(133333);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   CHECK(place_host.make == 1 && place_host.host == 3);
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_host.make == 2 && place_host.host == 3);
    /* One whose load fails ends on the dummy core: a close */
    place_reset(1, 3);
    place_in.menu_follows = 1;
@@ -1544,7 +1631,8 @@ static void test_place_moves(void)
    place_at(116667);
    CHECK(placed(2, 0u, 0u, 0u, 2) && place_r.keep == 2);
    /* A start without a map: its first map soon after is the start's */
-   place_reset(1, 3);
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_d[2].refused = true;
    place_game(1, false);
@@ -1557,8 +1645,8 @@ static void test_place_moves(void)
    CHECK(placed(0, 0u, 1u, 0u, 0));
    place_game(2, false);
    place_at(5033333);
-   CHECK(placed(1, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
-   CHECK(place_host.make == 1);
+   CHECK(placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_host.make == 2);
 }
 
 /* A display listed without an ordinal is never Auto's, even listed
@@ -1702,13 +1790,415 @@ static void test_place_no_ordinal(void)
    CHECK(place_r.menu == 2);
 }
 
+/* Why placement put the main window where it is */
+static void test_place_reason(void)
+{
+   /* No list: nothing decided */
+   place_reset(1, 3);
+   place_in.displays = NULL;
+   place_at(0);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_NONE);
+   /* No game: the menu's display, still the reason while the move runs */
+   place_reset(1, 3);
+   place_in.menu_follows = 1;
+   place_at(0);
+   CHECK(place_r.move == 2 && place_r.reason == VIDEO_WINDOWS_REASON_MENU);
+   place_at(100000);
+   CHECK(!place_r.move && place_r.reason == VIDEO_WINDOWS_REASON_MENU);
+   /* A game without a map: Game Screen 1's display */
+   place_reset(1, 3);
+   strcpy(place_screen[0], "Screen-2");
+   place_game(1, true);
+   place_at(0);
+   CHECK(place_r.move == 2 && place_r.reason == VIDEO_WINDOWS_REASON_MAPLESS);
+   /* The lowest shown screen's display, then a screen's refusing one */
+   place_reset(2, 3);
+   strcpy(place_screen[0], "Screen-2");
+   strcpy(place_screen[1], "DP Screen");
+   place_game(2, false);
+   place_at(0);
+   CHECK(placed(3, 2u, 1u, 0u, 0));
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_SCREEN);
+   place_d[2].refused = true;
+   place_at(100000);
+   CHECK(place_host.make == 2 && place_host.host == 3);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_SCREEN_REFUSED);
+   /* The menu's refusing display */
+   place_reset(1, 3);
+   place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
+   strcpy(place_menu, "Screen-2");
+   place_d[1].refused = true;
+   place_at(0);
+   CHECK(place_r.move == 2);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_MENU_REFUSED);
+   /* A move given up on: RetroArch stays */
+   place_reset(2, 3);
+   place_at(0);
+   place_at(VIDEO_WINDOWS_MOVE_USEC);
+   CHECK(place_host.unable == 1u);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_UNABLE);
+}
+
+/* The Thor, with and without a monitor, from app start to content
+ * close: no Presentation is asked on the default display, and opening
+ * or closing the menu asks no move */
+static void test_place_default_refused(void)
+{
+   static const char *const keys[] =
+   {
+      "", "Built-in Screen", "Screen-2", "DP Screen", VIDEO_WINDOW_DISPLAY_OFF
+   };
+   static const char *const menus[] =
+      { "", "Screen-2", "DP Screen", "Built-in Screen" };
+   unsigned n;
+   unsigned layouts = 0;
+   unsigned offered = 0;
+   unsigned moved   = 0;
+   for (n = 0; n < 2 * 2 * 4 * 5 * 6 * 3; n++)
+   {
+      /* A monitor, RetroArch's display, the screens' and the menu's
+       * settings (Menu Follows 1 or 2, else Separate) and the content */
+      unsigned monitor = n % 2;
+      unsigned own     = n / 2 % 2 + 1;
+      unsigned s0      = n / 4 % 4;
+      unsigned s1      = n / 16 % 5;
+      unsigned menu    = n / 80 % 6;
+      unsigned content = n / 480;
+      unsigned moves   = 0;
+      unsigned i;
+      retro_time_t t;
+      if (!monitor && (s0 == 3 || s1 == 3 || menu == 4))
+         continue;
+      layouts++;
+      place_reset(own, monitor ? 3 : 2);
+      place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
+      place_d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
+      place_d[2].type = VIDEO_WINDOW_TYPE_EXTERNAL;
+      strcpy(place_screen[0], keys[s0]);
+      strcpy(place_screen[1], keys[s1]);
+      if (menu < 2)
+         place_in.menu_follows = menu;
+      else
+      {
+         place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
+         strcpy(place_menu, menus[menu - 2]);
+      }
+      place_offered_default = 0;
+      t = place_android(0, 30);
+      place_game(content == 2 ? 2 : 1, !content);
+      t = place_android(t, 30);
+      /* The menu open, then closed */
+      for (i = 0; i < 20; i++)
+      {
+         place_in.menu_open = i < 10;
+         t = place_android(t, 1);
+         if (place_r.move)
+            moves++;
+      }
+      place_game(0, false);
+      place_android(t, 30);
+      if (place_offered_default)
+         offered++;
+      if (moves)
+         moved++;
+   }
+   if (offered || moved)
+      printf("default display offered in %u of %u layouts, menu moved in %u\n",
+            offered, layouts, moved);
+   CHECK(!offered);
+   CHECK(!moved);
+}
+
+/* One panel and a monitor, a two-screen game, Auto: RetroArch on the
+ * panel with Game Screen 2, Game Screen 1 and the menu in the monitor's
+ * Presentation, and no Presentation asked on the panel */
+static void test_place_monitor_two_screen(void)
+{
+   retro_time_t t;
+   place_reset_monitor(1, true);
+   place_offered_default = 0;
+   t = place_android(0, 30);
+   CHECK(place_r.own == 2);
+   place_game(2, false);
+   t = place_android(t, 30);
+   CHECK(place_r.own == 1 && placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_r.target[0] == 2 && place_r.target[1] == 1
+         && place_r.menu == 2);
+   CHECK(place_offered_default == 0);
+}
+
+/* The screens swapped by hand: Game Screen 1 on the panel with
+ * RetroArch, Game Screen 2 in the monitor's Presentation */
+static void test_place_monitor_swap(void)
+{
+   retro_time_t t;
+   place_reset_monitor(1, true);
+   strcpy(place_screen[0], "Built-in Screen");
+   strcpy(place_screen[1], "HDMI Screen");
+   place_offered_default = 0;
+   t = place_android(0, 30);
+   place_game(2, false);
+   t = place_android(t, 30);
+   CHECK(place_r.own == 1 && placed(2, 2u, 1u, 0u, 0));
+   CHECK(place_offered_default == 0);
+}
+
+/* Below API 31 the monitor has no type or product info: Auto leaves it
+ * alone, and a pick by name uses it */
+static void test_place_monitor_old_android(void)
+{
+   retro_time_t t;
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      place_reset_monitor(1, true);
+      place_d[1].type       = VIDEO_WINDOW_TYPE_UNKNOWN;
+      place_d[1].connection = VIDEO_WINDOW_CONNECTION_UNKNOWN;
+      place_d[1].physical   = false;
+      place_d[1].model[0]   = '\0';
+      if (pass)
+         strcpy(place_screen[0], "HDMI Screen");
+      place_offered_default = 0;
+      t = place_android(0, 30);
+      place_game(2, false);
+      t = place_android(t, 30);
+      if (!pass)
+         CHECK(place_r.target[0] == 1 && place_r.target[1] == 1
+               && placed(0, 0u, 3u, 0u, 0));
+      else
+         CHECK(place_r.own == 1
+               && placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+      CHECK(place_offered_default == 0);
+   }
+}
+
+/* A one-screen game moves RetroArch to the monitor at its start, and so
+ * does app start with the menu following Game Screen 1 */
+static void test_place_monitor_one_screen(void)
+{
+   place_reset_monitor(1, true);
+   place_in.menu_follows = 1;
+   place_at(0);
+   CHECK(placed(0, 0u, 0u, 0u, 0) && place_r.menu == 1);
+   place_game(1, true);
+   place_at(100000);
+   CHECK(place_r.move == 2 && place_r.reason == VIDEO_WINDOWS_REASON_MAPLESS);
+   place_own(2);
+   place_at(200000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.own == 2);
+   place_reset_monitor(1, true);
+   place_at(0);
+   CHECK(place_r.move == 2 && place_r.reason == VIDEO_WINDOWS_REASON_MENU);
+}
+
+/* A monitor plugged in mid-game, a two-screen game: Game Screen 1 in a
+ * Presentation at once, no move; the menu stays on the panel */
+static void test_place_monitor_plug_two_screen(void)
+{
+   retro_time_t t;
+   place_reset_monitor(1, false);
+   place_game(2, false);
+   place_at(0);
+   CHECK(placed(0, 0u, 3u, 0u, 0));
+   place_in.count = 2;
+   place_offered_default = 0;
+   place_at(100000);
+   CHECK(placed(2, 1u, 2u, PLACE_NOTE, 0) && place_r.menu == 1);
+   t = place_android(200000, 30);
+   CHECK(place_r.own == 1 && placed(2, 1u, 2u, PLACE_NOTE, 0));
+   CHECK(place_offered_default == 0);
+   place_in.menu_open = true;
+   place_at(t);
+   CHECK(placed(2, 1u, 2u, PLACE_NOTE, 0) && place_r.menu == 1);
+}
+
+/* A monitor plugged in mid-game, a one-screen game: nothing moves, the
+ * menu opens in the main window, and closing the game moves */
+static void test_place_monitor_plug_one_screen(void)
+{
+   place_reset_monitor(1, false);
+   place_game(1, true);
+   place_at(0);
+   CHECK(placed(0, 0u, 1u, 0u, 0));
+   place_in.count = 2;
+   place_at(100000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.target[0] == 2);
+   CHECK(place_r.reason == VIDEO_WINDOWS_REASON_LISTED);
+   place_in.menu_open = true;
+   place_at(200000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.menu == 1);
+   place_game(0, false);
+   place_at(300000);
+   CHECK(place_r.move == 2);
+}
+
+/* A monitor plugged in at the menu: nothing moves until a game starts */
+static void test_place_monitor_plug_menu(void)
+{
+   retro_time_t t;
+   place_reset_monitor(1, false);
+   place_at(0);
+   place_in.count = 2;
+   place_offered_default = 0;
+   t = place_android(100000, 30);
+   CHECK(place_r.own == 1 && placed(0, 0u, 0u, 0u, 0) && place_r.menu == 1);
+   place_game(2, false);
+   t = place_android(t, 30);
+   CHECK(place_r.own == 1 && placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   CHECK(place_offered_default == 0);
+   place_reset_monitor(1, false);
+   place_at(0);
+   place_in.count = 2;
+   place_at(100000);
+   place_game(1, true);
+   place_at(200000);
+   CHECK(place_r.move == 2);
+}
+
+/* The monitor unplugged with RetroArch on it: Android puts RetroArch on
+ * the panel, placement follows and asks no move */
+static void test_place_monitor_unplug_own(void)
+{
+   place_reset_monitor(1, true);
+   place_game(1, true);
+   place_at(0);
+   CHECK(place_r.move == 2);
+   place_own(2);
+   place_at(100000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.own == 2);
+   place_in.count = 1;
+   place_own(1);
+   place_at(200000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.own == 1 && place_r.target[0] == 1);
+}
+
+/* The monitor unplugged mid-game, a two-screen game: Game Screen 1 back
+ * in the main window */
+static void test_place_monitor_unplug_two_screen(void)
+{
+   retro_time_t t;
+   place_reset_monitor(1, true);
+   t = place_android(0, 30);
+   place_game(2, false);
+   t = place_android(t, 30);
+   CHECK(place_r.own == 1 && placed(2, 1u, 2u, PLACE_MENU | PLACE_NOTE, 0));
+   place_in.count = 1;
+   place_at(t);
+   CHECK(placed(0, 0u, 3u, 0u, 0) && place_r.own == 1);
+}
+
+/* A list change moves nothing and keeps the menu's display until the
+ * next start, close or setting change */
+static void test_place_list_held(void)
+{
+   retro_time_t t;
+   /* during a move: a list change drops it and asks none; Android
+    * landing it anyway is followed */
+   place_reset_monitor(1, true);
+   place_game(1, true);
+   place_at(0);
+   CHECK(place_r.move == 2);
+   place_d[1].id = 7;
+   place_at(100000);
+   CHECK(!place_r.move && !place_host.moving);
+   place_own(2);
+   place_at(200000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.own == 2 && !place_r.move);
+   /* sleep: the Thor's panels off and on mid-game, the menu following
+    * Game Screen 2 into a Presentation on the bottom panel: with
+    * RetroArch while they are off, back on the bottom panel on wake */
+   place_reset(1, 2);
+   place_in.menu_follows = 1;
+   place_game(1, true);
+   place_in.menu_open = true;
+   place_at(0);
+   CHECK(placed(2, 0u, 1u, PLACE_MENU, 0) && place_r.menu == 2);
+   place_d[0].on = place_d[1].on = false;
+   place_at(100000);
+   CHECK(placed(0, 0u, 1u, 0u, 0) && place_r.menu == 1);
+   place_d[0].on = place_d[1].on = true;
+   place_at(200000);
+   CHECK(placed(2, 0u, 1u, PLACE_MENU, 0) && place_r.own == 1);
+   CHECK(place_r.menu == 2);
+   /* panel off: the bottom panel alone off in a two-screen game, the
+    * menu following Game Screen 2 there: it opens with RetroArch and
+    * goes back when the panel is on */
+   place_reset(1, 2);
+   place_in.menu_follows = 1;
+   place_game(2, false);
+   place_at(0);
+   CHECK(placed(2, 2u, 1u, PLACE_MENU, 0) && place_r.menu == 2);
+   place_d[1].on = false;
+   place_at(100000);
+   CHECK(placed(0, 0u, 3u, 0u, 0) && place_r.menu == 1);
+   place_in.menu_open = true;
+   place_at(200000);
+   CHECK(placed(0, 0u, 3u, 0u, 0) && place_r.menu == 1);
+   place_d[1].on = true;
+   place_at(300000);
+   CHECK(placed(2, 2u, 1u, PLACE_MENU, 0) && place_r.menu == 2);
+   /* monitor refuses: its Presentation fails after a mid-game plug-in */
+   place_reset_monitor(1, false);
+   place_game(2, false);
+   place_at(0);
+   place_in.count = 2;
+   place_at(100000);
+   place_d[1].refused = true;
+   place_at(200000);
+   CHECK(placed(0, 0u, 3u, 0u, 0) && place_r.own == 1);
+   /* setting: changed after a plug-in, it acts at once */
+   place_reset_monitor(1, false);
+   place_game(1, true);
+   place_at(0);
+   place_in.count = 2;
+   place_at(100000);
+   CHECK(!place_r.move);
+   strcpy(place_screen[0], "HDMI Screen");
+   place_at(200000);
+   CHECK(place_r.move == 2);
+   /* replaced: Load Content after a plug-in is a start */
+   place_reset_monitor(1, false);
+   place_game(1, true);
+   place_at(0);
+   place_in.count = 2;
+   place_at(100000);
+   place_in.switching = true;
+   place_at(116667);
+   place_in.switching = false;
+   place_at(133333);
+   CHECK(place_r.move == 2);
+   /* unplugged and back at the menu: the menu stays on the panel */
+   place_reset_monitor(1, true);
+   t = place_android(0, 30);
+   CHECK(place_r.own == 2 && place_r.menu == 2);
+   place_in.count = 1;
+   place_own(1);
+   t = place_android(t, 10);
+   CHECK(placed(0, 0u, 0u, 0u, 0) && place_r.own == 1 && place_r.menu == 1);
+   place_in.count = 2;
+   place_own(1);
+   place_android(t, 10);
+   CHECK(placed(0, 0u, 0u, 0u, 0) && place_r.own == 1 && place_r.menu == 1);
+   /* fixed: the 3DS's bottom screen off and back on at the menu takes
+    * the menu back at once; ctr_gfx gives both screens id 0 */
+   place_reset(1, 2);
+   place_in.fixed        = true;
+   place_in.menu_follows = 1;
+   place_d[1].id         = 0;
+   place_at(0);
+   CHECK(placed(2, 0u, 0u, PLACE_MENU | PLACE_NOTE, 0));
+   place_d[1].on = false;
+   place_at(100000);
+   CHECK(placed(0, 0u, 0u, 0u, 0) && place_r.menu == 1);
+   place_d[1].on = true;
+   place_at(200000);
+   CHECK(placed(2, 0u, 0u, PLACE_MENU | PLACE_NOTE, 0) && place_r.menu == 2);
+}
+
 /* The Thor as Android 12 and later types it, with its display ids */
 static void blank_thor(video_window_display_t *d, unsigned own)
 {
    test_thor(d, own);
-   d[0].id   = 0;
-   d[1].id   = 4;
-   d[2].id   = 9;
    d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;
    d[1].type = VIDEO_WINDOW_TYPE_INTERNAL;
    d[2].type = VIDEO_WINDOW_TYPE_EXTERNAL;
@@ -3154,6 +3644,16 @@ static void test_place_both(void)
    place_d[1].refused = true;
    place_at(200000);
    CHECK(!place_r.move && (place_r.main_screens & 1u));
+   /* on the bottom panel with the menu: Both never takes it to the top
+    * one */
+   place_reset(2, 3);
+   strcpy(place_screen[0], VIDEO_WINDOW_DISPLAY_BOTH);
+   place_in.menu_follows = VIDEO_MENU_FOLLOWS_SEPARATE;
+   strcpy(place_menu, "Screen-2");
+   place_game(1, false);
+   place_at(0);
+   CHECK(!place_r.move && !place_host.moving && place_r.own == 2);
+   CHECK(place_r.target[0] == 1 && place_r.main_screens == 1u);
 
    /* The desktop: a window on Auto's monitor and the main window */
 #define BOTH_KEYS ((const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])keys)
@@ -3196,6 +3696,18 @@ int main(void)
    test_place_overlay();
    test_place_kept();
    test_place_no_ordinal();
+   test_place_reason();
+   test_place_default_refused();
+   test_place_monitor_two_screen();
+   test_place_monitor_swap();
+   test_place_monitor_old_android();
+   test_place_monitor_one_screen();
+   test_place_monitor_plug_two_screen();
+   test_place_monitor_plug_one_screen();
+   test_place_monitor_plug_menu();
+   test_place_monitor_unplug_own();
+   test_place_monitor_unplug_two_screen();
+   test_place_list_held();
    test_blank_wanted();
    test_blank_ids();
    test_blank_state();

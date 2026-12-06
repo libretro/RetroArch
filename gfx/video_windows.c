@@ -135,13 +135,14 @@ static unsigned video_windows_named(const video_window_display_t *displays,
    return 0;
 }
 
+/* Android's default display never takes a Presentation */
 static bool video_windows_refused(const video_window_display_t *displays,
       unsigned count, unsigned ordinal)
 {
    unsigned i;
    for (i = 0; i < count; i++)
       if (displays[i].ordinal == ordinal)
-         return displays[i].refused;
+         return displays[i].refused || displays[i].is_default;
    return false;
 }
 
@@ -170,6 +171,7 @@ void video_windows_host_reset(video_windows_host_t *host)
 {
    unsigned move_seq = host->move_seq;
    memset(host, 0, sizeof(*host));
+   host->menu_id     = -1;
    /* A failure still on its way names a move from before */
    host->move_seq    = move_seq;
 }
@@ -494,6 +496,26 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
    return true;
 }
 
+/* A list change moves no menu: it stays on display @id, else goes with
+ * RetroArch, so a display plugged back in does not take it. False while
+ * @id is off: the menu goes back to it once it is on. */
+static bool video_windows_place_hold_menu(const video_windows_place_in_t *in,
+      int id, video_windows_route_t *r)
+{
+   unsigned i;
+   r->menu = r->own;
+   for (i = 0; i < in->count; i++)
+      if (     in->displays[i].id == id
+            && in->displays[i].valid && !in->displays[i].is_private)
+      {
+         if (!in->displays[i].on)
+            return false;
+         r->menu = in->displays[i].ordinal;
+         break;
+      }
+   return true;
+}
+
 /* A display the Presentation may go on, the main window being on @host */
 static bool video_windows_place_free(const video_windows_place_in_t *in,
       unsigned unable, unsigned host, unsigned d)
@@ -627,7 +649,7 @@ static unsigned video_windows_refusals(const video_windows_place_in_t *in)
    unsigned i;
    unsigned bits = 0;
    for (i = 0; i < in->count; i++)
-      if (in->displays[i].refused)
+      if (in->displays[i].refused || in->displays[i].is_default)
          bits |= VIDEO_WINDOWS_ORDINAL_BIT(in->displays[i].ordinal);
    return bits;
 }
@@ -637,23 +659,36 @@ static unsigned video_windows_refusals(const video_windows_place_in_t *in)
  * menu's; else the lowest shown screen's; else the menu's */
 static unsigned video_windows_place_decide(
       const video_windows_place_in_t *in, const video_windows_route_t *r,
-      unsigned refused)
+      unsigned refused, unsigned *reason)
 {
    unsigned s;
    if (in->num_screens && in->mapless)
+   {
+      *reason = VIDEO_WINDOWS_REASON_MAPLESS;
       return (r->both & 1u)
          ? video_windows_place_auto(in, r->own, 0, 0) : r->target[0];
+   }
    /* A Both screen's target is the Presentation's; the main window
     * shows it wherever it is */
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
       if (     !(r->both & (1u << s))
             && (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->target[s])))
+      {
+         *reason = VIDEO_WINDOWS_REASON_SCREEN_REFUSED;
          return r->target[s];
+      }
    if (refused & VIDEO_WINDOWS_ORDINAL_BIT(r->menu))
+   {
+      *reason = VIDEO_WINDOWS_REASON_MENU_REFUSED;
       return r->menu;
+   }
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
       if (r->target[s] && !(r->both & (1u << s)))
+      {
+         *reason = VIDEO_WINDOWS_REASON_SCREEN;
          return r->target[s];
+      }
+   *reason = VIDEO_WINDOWS_REASON_MENU;
    return r->menu;
 }
 
@@ -730,7 +765,7 @@ static void video_windows_placed_keep(video_windows_host_t *host,
 bool video_windows_place(video_windows_host_t *host,
       const video_windows_place_in_t *in, video_windows_route_t *out)
 {
-   unsigned names, settings, refused;
+   unsigned i, names, settings, refused;
    unsigned move = 0;
    bool event    = false;
    if (video_windows_placed_same(host, in))
@@ -743,6 +778,10 @@ bool video_windows_place(video_windows_host_t *host,
    refused  = video_windows_refusals(in);
    if (names != host->names)
    {
+      /* The first list is the app's start; a fixed host cannot move,
+       * so nothing is held */
+      if (host->names && !in->fixed)
+         host->listed   = true;
       host->names       = names;
       host->unable      = 0;
       host->refused     = 0;
@@ -753,6 +792,7 @@ bool video_windows_place(video_windows_host_t *host,
    if (settings != host->settings)
    {
       host->settings    = settings;
+      host->listed      = false;
       event             = true;
    }
    if (     in->num_screens != host->num_screens
@@ -769,6 +809,7 @@ bool video_windows_place(video_windows_host_t *host,
          {
             host->start_ends = in->num_screens
                ? in->now + VIDEO_WINDOWS_MOVE_USEC : 0;
+            host->listed     = false;
             event            = true;
          }
          else if (in->now < host->start_ends)
@@ -780,6 +821,10 @@ bool video_windows_place(video_windows_host_t *host,
       host->mapless     = in->mapless;
       host->switching   = in->switching;
    }
+   if (!host->listed || video_windows_place_hold_menu(in, host->menu_id, out))
+      for (i = 0; i < in->count; i++)
+         if (in->displays[i].ordinal == out->menu)
+            host->menu_id = in->displays[i].id;
    if (refused & ~host->refused)
       event             = true;
    host->refused       |= refused;
@@ -806,9 +851,19 @@ bool video_windows_place(video_windows_host_t *host,
    /* A move under way finishes first */
    if (event && !host->moving)
    {
-      unsigned d = video_windows_place_decide(in, out, host->refused);
-      if (in->fixed || (host->unable & VIDEO_WINDOWS_ORDINAL_BIT(d)))
-         d = out->own;
+      unsigned d = video_windows_place_decide(in, out, host->refused,
+            &host->reason);
+      if (     (in->fixed || (host->unable & VIDEO_WINDOWS_ORDINAL_BIT(d)))
+            && d != out->own)
+      {
+         d            = out->own;
+         host->reason = VIDEO_WINDOWS_REASON_UNABLE;
+      }
+      else if (host->listed && d != out->own)
+      {
+         d            = out->own;
+         host->reason = VIDEO_WINDOWS_REASON_LISTED;
+      }
       host->host = d;
       host->make = 0;
       if (d != out->own)
@@ -875,6 +930,7 @@ bool video_windows_place(video_windows_host_t *host,
    }
    out->move     = move;
    out->move_seq = move ? host->move_seq : 0;
+   out->reason   = host->reason;
    /* Settled: the same inputs place the same route */
    if (!move && !host->moving && !host->make && !host->keep)
       video_windows_placed_keep(host, in);
