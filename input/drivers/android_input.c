@@ -1026,6 +1026,7 @@ static void android_input_poll_main_cmd(void)
 
       case APP_CMD_INIT_WINDOW:
          android_lifecycle_window_set(&android_app->lc, msg.arg);
+         runloop_set_platform_window(true);
 #ifdef HAVE_OPENXR
          /* A headset's own context keeps its session across window
           * recreation, so a new window must not tear it down. Asked of
@@ -1153,6 +1154,7 @@ static void android_input_poll_main_cmd(void)
          retro_atomic_store_release_int(&android_keypress_vibrate_pending, 0);
 
          video_context_surface_destroy();
+         runloop_set_platform_window(false);
 
          /* The window is being hidden or closed: nobody may hold it by
           * the time the UI thread hands it back. */
