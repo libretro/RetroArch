@@ -512,11 +512,12 @@ typedef struct d3d11_chain
 /* A screen's own window: its swapchain, made at @dims, and the
  * render target on its buffer; the canvas, as the main window's, for
  * the views anaglyph and interlaced blend; its last picks, whose chains
- * the frame's settle wants */
+ * the frame's settle wants, and @picked, the screens they were for */
 struct d3d11_window
 {
    video_window_native_t native;
    video_views_picks_t   picks;
+   unsigned              picked;
    d3d11_texture_t       canvas;
    video_views_target_t  canvas_target;
    DXGISwapChain         swap_chain;
@@ -9939,6 +9940,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
             blend || !layout->offscreen,
             blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;
+   win->picked = f->window_screens[w];
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
@@ -10127,6 +10129,33 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
       d3d11->context->lpVtbl->OMSetRenderTargets(d3d11->context, 0, NULL,
             NULL);
 }
+
+/* Whether a screen window draws a view straight from the frame: one of
+ * a screen drawn without a shader, or one its last picks drew stock */
+static bool d3d11_windows_stocked(const d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info)
+{
+   unsigned w;
+   unsigned drawn                 = 0;
+   const video_windows_frame_t *f = video_info->windows;
+   if (!f)
+      return false;
+   /* A kept window keeps its last image; a screen its last picks were
+    * not for (a window made or taken, an inset joining) has none yet */
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      const struct d3d11_window *win = &d3d11->windows.win[w];
+      if (!f->window_screens[w] || (f->window_keep & (1u << w)))
+         continue;
+      if (     (f->window_screens[w] & ~win->picked)
+            || win->picks.stocked)
+         return true;
+      drawn |= f->window_screens[w];
+   }
+   return (video_views_with_insets(&video_info->views,
+            f->plan.separate_mask & drawn)
+         & video_info->views.unshaded) != 0;
+}
 #endif
 
 #ifdef HAVE_DXGI_HDR
@@ -10233,6 +10262,7 @@ static bool d3d11_gfx_frame_body(
    /* A software frame a preset may draw as views: written once the
     * views are decided, straight into each view's texture if they are */
    bool sw_pending                = false;
+   bool sw_upload                 = false;
    /* The lent slot it was rendered into, or -1 */
    int sw_lend_slot               = -1;
    unsigned sw_lend_x             = 0;
@@ -10734,10 +10764,15 @@ static bool d3d11_gfx_frame_body(
 #endif
    /* Views through a preset have theirs written straight in
     * (d3d11_views_chain_frame); otherwise, and beside views drawn
-    * straight from it, a software frame is drawn from where it was
-    * written, by the stock chain, a preset that reads it in place or the
-    * preset views' copies of it. */
-   if (sw_pending && views_copies && !views_direct)
+    * straight from it, here or in a screen window, a software frame is
+    * drawn from where it was written, by the stock chain, a preset that
+    * reads it in place or the preset views' copies of it. */
+   sw_upload = sw_pending && (!views_copies || views_direct
+#ifdef D3D11_WINDOWS
+         || d3d11_windows_stocked(d3d11, video_info)
+#endif
+         );
+   if (sw_pending && !sw_upload)
    {
       d3d11->hw_direct.view = NULL;
       /* Not uploaded: no repeat of it is kept */
@@ -10749,7 +10784,7 @@ static bool d3d11_gfx_frame_body(
                "frame written straight in.\n");
       }
    }
-   if (sw_pending && (!views_copies || views_direct))
+   if (sw_upload)
    {
       /* The cached frame redrawn: already where the last upload put
        * it, and drawn from there again */
@@ -10808,7 +10843,7 @@ static bool d3d11_gfx_frame_body(
          }
       }
    }
-   sw_pending = sw_pending && views_copies && !views_direct;
+   sw_pending = sw_pending && !sw_upload;
    /* d3d11->vp is the whole window while views draw. */
    if (views != d3d11->views.active)
    {
