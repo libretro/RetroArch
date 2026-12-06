@@ -62,6 +62,7 @@
 #include "../../record/record_pyrowave_receiver.h"
 #include "../common/win32_common.h"
 #include "../video_shader_parse.h"
+#include "../gfx_instrument.h"
 #include "../../verbosity.h"
 #include "../../configuration.h"
 #include "../../retroarch.h"
@@ -902,6 +903,20 @@ typedef struct
     * thread read this. */
    unsigned              hdr_mode_latched;
 #endif
+   /* The software frame chain.history[0] - or sw_direct's texture, with
+    * direct set - holds: a redraw of it is drawn from there, not
+    * uploaded again. Without the threaded wrapper only, whose buffers
+    * a frame the driver never drew can refill. src NULL for none. */
+   struct
+   {
+      const void   *src;
+      const void   *preset;
+      unsigned      pitch;
+      unsigned      dims;
+      DXGI_FORMAT   format;
+      bool          direct;
+      bool          shader_active;
+   } upload;
 } d3d11_video_t;
 
 #ifdef D3D11_FRAME_IMPORT
@@ -4784,6 +4799,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
 
    d3d11->context->lpVtbl->Flush(d3d11->context);
    d3d11_free_shader_preset(d3d11);
+   d3d11->upload.src = NULL;
 
    if (!path || !*path)
    {
@@ -9287,6 +9303,7 @@ static bool d3d11_gfx_frame_body(
                for (k = d3d11->chain.shader_preset->history_size; k > 0; k--)
                   d3d11->chain.history[k] = d3d11->chain.history[k - 1];
                d3d11->chain.history[0] = tmp;
+               d3d11->upload.src       = NULL;
             }
          }
       }
@@ -9295,6 +9312,7 @@ static bool d3d11_gfx_frame_body(
       if (     d3d11->chain.history[0].desc.Width  != width
             || d3d11->chain.history[0].desc.Height != height)
       {
+         d3d11->upload.src = NULL;
          d3d11->chain.history[0].desc.Width  = width;
          d3d11->chain.history[0].desc.Height = height;
          d3d11_release_texture(&d3d11->chain.history[0]);
@@ -9395,22 +9413,56 @@ static bool d3d11_gfx_frame_body(
    else if (sw_pending)
    {
       sw_pending = false;
-      /* Rendered into a lent slot: copied on the GPU, drawn from
-       * history[0] like any staged frame */
-      if ((video_info->shader_active && d3d11_frame_mem_push(d3d11,
-                  context, frame, width, height, pitch))
-            || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
-                  sw_lend_x, sw_lend_y, width, height))
-         ;
-      else if ((   !(d3d11->chain.shader_preset && video_info->shader_active)
-                || d3d11_preset_reads_in_place(d3d11, NULL,
-                   width, height))
-            && d3d11_sw_direct_upload(d3d11, context,
-               width, height, pitch, frame))
-         d3d11->hw_direct.view = d3d11->sw_direct.texture.view;
+      /* The cached frame redrawn: already where the last upload put
+       * it, and drawn from there again */
+      if (     video_info->frame_repeat
+            && frame  == d3d11->upload.src
+            && pitch  == d3d11->upload.pitch
+            && VIDEO_SCALE_PACK(width, height) == d3d11->upload.dims
+            && d3d11->format == d3d11->upload.format
+            && (const void*)d3d11->chain.shader_preset == d3d11->upload.preset
+            && video_info->shader_active == d3d11->upload.shader_active)
+      {
+         GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+         if (d3d11->upload.direct)
+            d3d11->hw_direct.view = d3d11->sw_direct.texture.view;
+      }
       else
-         d3d11_update_texture(context, width, height, pitch,
-               d3d11->format, frame, &d3d11->chain.history[0]);
+      {
+         bool direct = false;
+         d3d11->upload.src = NULL;
+         /* Rendered into a lent slot: copied on the GPU, drawn from
+          * history[0] like any staged frame */
+         if ((video_info->shader_active && d3d11_frame_mem_push(d3d11,
+                     context, frame, width, height, pitch))
+               || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
+                     sw_lend_x, sw_lend_y, width, height))
+            ;
+         else if ((   !(d3d11->chain.shader_preset && video_info->shader_active)
+                   || d3d11_preset_reads_in_place(d3d11, NULL,
+                      width, height))
+               && d3d11_sw_direct_upload(d3d11, context,
+                  width, height, pitch, frame))
+         {
+            d3d11->hw_direct.view = d3d11->sw_direct.texture.view;
+            direct           = true;
+         }
+         else
+            d3d11_update_texture(context, width, height, pitch,
+                  d3d11->format, frame, &d3d11->chain.history[0]);
+         if (     !video_driver_thread_wrapper_active()
+               && !(  d3d11->chain.shader_preset
+                   && d3d11->chain.shader_preset->history_size))
+         {
+            d3d11->upload.src           = frame;
+            d3d11->upload.pitch         = pitch;
+            d3d11->upload.dims          = VIDEO_SCALE_PACK(width, height);
+            d3d11->upload.format        = d3d11->format;
+            d3d11->upload.preset        = d3d11->chain.shader_preset;
+            d3d11->upload.shader_active = video_info->shader_active;
+            d3d11->upload.direct        = direct;
+         }
+      }
    }
    /* d3d11->vp is the whole window while views draw. */
    if (views != d3d11->views.active)
