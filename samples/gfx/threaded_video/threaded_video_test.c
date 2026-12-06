@@ -9313,13 +9313,14 @@ static void lane_paused_repeat_mode(int mode, const char *name)
    void (*use_fb)(int) = lib ? (void (*)(int))dylib_proc(lib, "harness_core_use_framebuffer") : NULL;
    unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
    unsigned (*written)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_written") : NULL;
+   unsigned (*lent)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_lent") : NULL;
    thread_video_t *thr;
-   unsigned n, out_w, out_h, crop_x, crop_y;
+   unsigned n, out_w, out_h, crop_x, crop_y, i;
    uint64_t zc;
 
-   CHECK(use_fb && last && written,
+   CHECK(use_fb && last && written && lent,
          "harness core lacks the framebuffer exports");
-   if (!use_fb || !last || !written)
+   if (!use_fb || !last || !written || !lent)
       return;
 
    set_threaded_via_setting(true);
@@ -9337,6 +9338,11 @@ static void lane_paused_repeat_mode(int mode, const char *name)
 
    use_fb(mode);
    run_frames(8);
+   /* The cached frame has to be a loan's: the core's oversize frame,
+    * and one whose loan was declined, are pushed from its own buffer. */
+   for (i = 0; mode && !lent() && i < 64; i++)
+      run_frames(1);
+   CHECK(!mode || lent(), "%s: no frame pushed from a loan", name);
    video_thread_wait_idle();
 
    /* The pattern the core wrote: pixel i of the loan is run + i. Its

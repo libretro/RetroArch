@@ -791,9 +791,12 @@ static unsigned harness_last_pushed;
  * writes it too, so a frame pushed from that buffer earlier now reads
  * this */
 static unsigned harness_last_written;
+/* Whether the last frame pushed was rendered into a loan */
+static unsigned harness_last_lent;
 RETRO_API void harness_core_stamp(unsigned on)      { harness_stamp = on; }
 RETRO_API unsigned harness_core_last_pushed(void)   { return harness_last_pushed; }
 RETRO_API unsigned harness_core_last_written(void)  { return harness_last_written; }
+RETRO_API unsigned harness_core_last_lent(void)     { return harness_last_lent; }
 RETRO_API unsigned harness_core_fb_granted(void)   { return harness_fb_granted; }
 RETRO_API unsigned harness_core_fb_uncached(void)  { return harness_fb_uncached; }
 
@@ -918,6 +921,7 @@ void retro_run(void)
    else
    {
       harness_last_pushed = n;
+      harness_last_lent   = dst != frame;
       video_cb(push, out_w, out_h, pitch);
    }
 }
