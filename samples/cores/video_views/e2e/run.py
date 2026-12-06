@@ -396,6 +396,8 @@ DIRECT_DRIVERS = ('gl1', 'gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 DIRECT_RE = re.compile(r'\] Views drawn straight from the frame\.')
 WINDOW_DIRECT_RE = re.compile(
     r'\] Screen windows draw views straight from the frame\.')
+# The drivers that log it
+WINDOW_DIRECT_DRIVERS = ('vulkan', 'gl')
 PRESET_RE = re.compile(r'\] Views drawn through the preset')
 WHOLE_DRIVERS = ('glcore',)
 WHOLE_RE = re.compile(r'\] Frames drawn straight from the core\'s texture\.')
@@ -1344,16 +1346,18 @@ SCREEN_NONE_CASES = [
     # Bottom in its own window beside the preset's Top: drawn there
     # straight from the frame, in its Filter.
     ('screens-shader-window', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11'),
+      'settings': SCREEN_WINDOWS,
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
     ('screens-shader-window-sharp', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11'),
+      'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'hard': [SCREEN_WINDOW_EDGE]}}),
     ('screens-shader-window-threaded', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'gl'),
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'gl', 'd3d11'),
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
@@ -1423,7 +1427,17 @@ SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
                       'screens-shader-threaded', 'screens-shader-inset',
                       'screens-shader-filter-game',
                       'screens-shader-filter-toggle',
-                      'screens-shader-filter-toggle-back')
+                      'screens-shader-filter-toggle-back',
+                      'screens-shader-window', 'screens-shader-window-sharp',
+                      'screens-shader-window-threaded')
+# Bottom's own preset in its window, on drivers that build a window's
+# own chain once the window has drawn: until it is logged built, the
+# window draws Bottom straight from the frame, so no frame is written
+# straight in. Checked from each driver init on: a window a restarted
+# driver takes has no chain yet.
+SCREEN_OWN_WINDOW_CASES = ('screens-shader-own-window',
+                           'screens-shader-own-window-restart')
+SCREEN_OWN_WINDOW_DRIVERS = ('d3d11',)
 # A screen's Integer Scale, laid out as video_views_test's
 # test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
 # without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
@@ -1966,6 +1980,16 @@ SCREEN_OWN_CASES = [
       'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
+    # The same past noshader_restart's restart: the new driver takes the
+    # window
+    ('screens-shader-own-window-restart', 'noshader_restart',
+     SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': SCREEN_OWN_WINDOW_DRIVERS,
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'hard': [SCREEN_TOP_ALONE_EDGE],
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_RESTARTED_RE, 'logged': 0}),
     ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
       'settings': dict(SCREEN_WINDOWS, video_shader_subframes='2'),
@@ -4644,6 +4668,8 @@ def run_screen_shader_case(retroarch, root, driver, case):
         extra['window_wait'] = lambda d: not window_run_errors(d, window)
     errors = run_screens_show_case(retroarch, root, driver,
                                    (name, mode, points, extra))
+    if direct is WINDOW_DIRECT_RE and driver not in WINDOW_DIRECT_DRIVERS:
+        direct = None
     if direct and not direct_drawn(d, direct):
         errors.append('never logged /%s/' % direct.pattern)
     if unlogged and direct_drawn(d, unlogged):
@@ -4658,6 +4684,15 @@ def run_screen_shader_case(retroarch, root, driver, case):
             and direct_drawn(d, WRITE_SW_RE):
         errors.append('views written straight in beside views drawn '
                       'straight from the frame')
+    if name in SCREEN_OWN_WINDOW_CASES \
+            and driver in SCREEN_OWN_WINDOW_DRIVERS:
+        for text in log_text(d).split('[Video] Set video size to:'):
+            written = WRITE_SW_RE.search(text)
+            built = SCREEN_A_BUILT_RE.search(text)
+            if written and (not built or written.start() < built.start()):
+                errors.append('views written straight in before the '
+                              'window\'s own chain was built')
+                break
     if window is not None and HDR and driver == 'vulkan':
         print('[e2e] %s: window runs not checked under HDR10' % name,
               flush=True)
@@ -4758,6 +4793,15 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     return errors
 
 
+def window_runs(runs, w, h):
+    """runs laid out for W x H, in a w x h window: the same picture
+    scaled to its height and centred."""
+    k = float(h) / H
+    dx = (w - W * k) / 2.0
+    return [(int(dx + x0 * k + 0.5), int(dx + x1 * k + 0.5),
+             int(y * k + 0.5), a, b) for x0, x1, y, a, b in runs]
+
+
 def window_run_errors(d, runs):
     """The errors of the one screen window's shot in d: Bottom alone in
     it, and runs, a SCREEN_NONE_CASES 'window' entry."""
@@ -4771,8 +4815,17 @@ def window_run_errors(d, runs):
               for x, y, want in runs.get('points', SCREEN_WINDOW_POINTS)
               for got in [tuple(rows[y][x * bpp:x * bpp + 3])]
               if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
-    errors += run_errors(rows, bpp, runs.get('hard', ()), False)
-    errors += run_errors(rows, bpp, runs.get('blended', ()), True)
+    # Laid out for W x H, which a Wine window's frame takes from
+    if WINE:
+        errors += run_errors(rows, bpp, window_runs(runs.get('hard', ()), w, h),
+                             False)
+        errors += run_errors(rows, bpp,
+                             window_runs(runs.get('blended', ()), w, h), True)
+    elif (w, h) != (W, H):
+        errors.append('shot %dx%d, want %dx%d' % (w, h, W, H))
+    else:
+        errors += run_errors(rows, bpp, runs.get('hard', ()), False)
+        errors += run_errors(rows, bpp, runs.get('blended', ()), True)
     title = runs.get('title')
     if title:
         with open(os.path.join(d, 'xwininfo.txt')) as f:
