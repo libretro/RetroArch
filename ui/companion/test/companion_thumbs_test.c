@@ -722,6 +722,22 @@ static void test_video_hover(void)
          "0x%08x centre 0x%08x vs 0x%08x", gots[0].corner, gots[0].centre,
          ref[0]);
    companion_thumbs_free(t);
+
+   /* The still into a wide cell, from a fresh engine (nothing cached):
+    * made from the first frame's planes, the background beside it */
+   t = companion_thumbs_new(0, 1);
+   ngot = 0;
+   companion_thumbs_request(t, mp4, VIDEO_SCALE_PACK(32, 16), 5, true,
+         0xff102030u);
+   CHECK(drain_tag(t, 5, 8000), "wide still delivered");
+   CHECK(ngot >= 1 && gots[ngot - 1].tag == 5 && !gots[ngot - 1].null
+         && gots[ngot - 1].edge == 32
+         && gots[ngot - 1].corner == 0xff102030u
+         && gots[ngot - 1].centre == ref[0],
+         "wide still: background beside, frame 0 in the middle: corner "
+         "0x%08x centre 0x%08x vs 0x%08x", gots[ngot - 1].corner,
+         gots[ngot - 1].centre, ref[0]);
+   companion_thumbs_free(t);
 }
 
 /* An APNG hover, same shape as the video one: request() the still and

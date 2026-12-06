@@ -608,6 +608,75 @@ static void ct_parked_free(struct ct_parked *pk)
 }
 #endif
 
+/* The cell's fit of a @sw x @sh frame: the relatively larger side
+ * fills it (as companion_thumbs_scale_into fits) */
+static void ct_fit(unsigned sw, unsigned sh, unsigned dims,
+      unsigned *fw, unsigned *fh)
+{
+   unsigned dw = VIDEO_SCALE_W(dims), dh = VIDEO_SCALE_H(dims);
+   if ((uint64_t)sw * dh >= (uint64_t)sh * dw)
+   {
+      *fw = dw;
+      *fh = (unsigned)((uint64_t)dw * sh / sw);
+   }
+   else
+   {
+      *fh = dh;
+      *fw = (unsigned)((uint64_t)dh * sw / sh);
+   }
+   if (*fw < 1) *fw = 1;
+   if (*fh < 1) *fh = 1;
+}
+
+/* A @src_dims frame's 4:2:0 planes into @bits, a @dims cell: made at
+ * the fit's size where it lies (image_yuv_420_scale_rgb32 through
+ * @scratch, IMAGE_YUV_SCALE_SCRATCH of the fit), the letterbox around
+ * it @bg.  The planes are @planar's, or packed I420 at @packed.  A
+ * frame from planes is opaque, so there is nothing to composite. */
+static void ct_scale_planes_into(uint32_t *bits, unsigned dims, uint32_t bg,
+      const struct texture_planar *planar, const uint8_t *packed,
+      unsigned src_dims, unsigned yuv_flags, uint8_t *scratch)
+{
+   unsigned sw = VIDEO_SCALE_W(src_dims), sh = VIDEO_SCALE_H(src_dims);
+   unsigned dw = VIDEO_SCALE_W(dims), dh = VIDEO_SCALE_H(dims);
+   unsigned fw, fh, ox, oy, x, y;
+   const uint8_t *py, *pu, *pv;
+   unsigned ys, us, vs, step = 1;
+   ct_fit(sw, sh, dims, &fw, &fh);
+   ox = (dw - fw) / 2;
+   oy = (dh - fh) / 2;
+   if (planar)
+   {
+      py = planar->planes[0]; ys = planar->strides[0];
+      pu = planar->planes[1]; us = planar->strides[1];
+      pv = planar->planes[2]; vs = planar->strides[2];
+      step = planar->chroma_step;
+   }
+   else
+   {
+      unsigned cw = (sw + 1) >> 1;
+      py = packed;                             ys = sw;
+      pu = py + (size_t)sw * sh;               us = cw;
+      pv = pu + (size_t)cw * ((sh + 1) >> 1);  vs = cw;
+   }
+   for (y = 0; y < dh; y++)
+   {
+      uint32_t *row = bits + (size_t)y * dw;
+      if (y < oy || y >= oy + fh)
+      {
+         for (x = 0; x < dw; x++)
+            row[x] = bg;
+         continue;
+      }
+      for (x = 0; x < ox; x++)
+         row[x] = bg;
+      for (x = ox + fw; x < dw; x++)
+         row[x] = bg;
+   }
+   image_yuv_420_scale_rgb32(bits + (size_t)oy * dw + ox, dw, fw, fh,
+         py, ys, pu, us, pv, vs, step, sw, sh, yuv_flags, scratch);
+}
+
 /* A video's still is its first frame, taken through the same windowed
  * open the menu uses: image_texture_load would read the whole file
  * (a two-hour recording) to show one frame; this reads the head. */
@@ -619,17 +688,72 @@ static uint32_t *ct_decode_video_still(companion_thumbs_t *t,
    uint32_t *bits = NULL;
    bool native_argb = false;
    int dur = 0;
+   uint8_t *still_yuv = NULL, *still_scratch = NULL;
+   unsigned still_src_dims = 0;
    if (!sess)
       return NULL;
-   if (!gfx_anim_preview_feed(sess)
+   /* A frame the cell shrinks, that can come as its planes: decoded
+    * as those and made straight into the cell, not converted whole
+    * first - on every worker at once as a grid of videos fills */
+   {
+      unsigned sw = 0, sh = 0, fw, fh;
+      int nf = 0, lc = 0;
+      image_transfer_anim_stream_get_info(sess->stream, sess->type,
+            &sw, &sh, &nf, &lc);
+      if (     sw && sh && VIDEO_SCALE_FITS(sw, sh)
+            && image_transfer_anim_stream_can_planar(sess->stream,
+                  sess->type))
+      {
+         ct_fit(sw, sh, dims, &fw, &fh);
+         if (     (fw < sw || fh < sh)
+               && (still_yuv = (uint8_t*)malloc(IMAGE_PIXFMT_FRAME_SIZE(
+                        IMAGE_PIXFMT_I420, sw, sh)))
+               && (still_scratch = (uint8_t*)malloc(
+                        IMAGE_YUV_SCALE_SCRATCH(fw, fh)))
+               && image_transfer_anim_stream_set_planar(sess->stream,
+                        sess->type, true)
+               && image_transfer_anim_stream_set_output_stride(
+                        sess->stream, sess->type, (uint32_t*)still_yuv, sw))
+            still_src_dims = VIDEO_SCALE_PACK(sw, sh);
+         else
+            image_transfer_anim_stream_set_planar(sess->stream,
+                  sess->type, false);
+      }
+   }
+   if (     !gfx_anim_preview_feed(sess)
          || !(frame = gfx_anim_preview_next(sess, &dur, &native_argb))
          || !sess->dims)
+      frame = NULL;
+   else if (still_src_dims)
+   {
+      if ((bits = (uint32_t*)malloc((size_t)VIDEO_SCALE_W(dims)
+                  * VIDEO_SCALE_H(dims) * sizeof(uint32_t))))
+         ct_scale_planes_into(bits, dims, bg,
+               image_transfer_anim_stream_borrowed_planar(sess->stream,
+                  sess->type),
+               still_yuv, still_src_dims,
+               image_transfer_anim_stream_planar_yuv(sess->stream,
+                  sess->type), still_scratch);
+   }
+   else
+      bits = companion_thumbs_scale_ex(frame, sess->dims, dims, bg,
+            !native_argb);
+   /* the stream back on its own canvas, in pixels, for whoever plays
+    * on from here: the buffer is gone */
+   if (still_src_dims)
+   {
+      image_transfer_anim_stream_set_output_stride(sess->stream,
+            sess->type, NULL, 0);
+      image_transfer_anim_stream_set_planar(sess->stream, sess->type,
+            false);
+   }
+   free(still_yuv);
+   free(still_scratch);
+   if (!frame)
    {
       gfx_anim_preview_close(sess);
       return NULL;
    }
-   bits = companion_thumbs_scale_ex(frame, sess->dims, dims, bg,
-         !native_argb);
 #ifdef HAVE_THREADS
    /* The animation for this path continues from this session (its
     * next frame is the second one) instead of opening its own and
@@ -1146,74 +1270,6 @@ struct ct_play
    uint32_t bg;
 };
 
-/* The cell's fit of a @sw x @sh frame: the relatively larger side
- * fills it (as companion_thumbs_scale_into fits) */
-static void ct_fit(unsigned sw, unsigned sh, unsigned dims,
-      unsigned *fw, unsigned *fh)
-{
-   unsigned dw = VIDEO_SCALE_W(dims), dh = VIDEO_SCALE_H(dims);
-   if ((uint64_t)sw * dh >= (uint64_t)sh * dw)
-   {
-      *fw = dw;
-      *fh = (unsigned)((uint64_t)dw * sh / sw);
-   }
-   else
-   {
-      *fh = dh;
-      *fw = (unsigned)((uint64_t)dh * sw / sh);
-   }
-   if (*fw < 1) *fw = 1;
-   if (*fh < 1) *fh = 1;
-}
-
-/* The planes' frame into @bits, the cell: made at the fit's size
- * where it lies, the letterbox around it the background.  A frame
- * from planes is opaque, so there is nothing to composite. */
-static void ct_scale_planes(struct ct_play *pl, uint32_t *bits,
-      const video_player_frame_t *frame)
-{
-   unsigned sw = VIDEO_SCALE_W(pl->ct_downscale_src_dims);
-   unsigned sh = VIDEO_SCALE_H(pl->ct_downscale_src_dims);
-   unsigned dw = VIDEO_SCALE_W(pl->dims), dh = VIDEO_SCALE_H(pl->dims);
-   unsigned fw, fh, ox, oy, x, y;
-   const uint8_t *py, *pu, *pv;
-   unsigned ys, us, vs, step = 1;
-   ct_fit(sw, sh, pl->dims, &fw, &fh);
-   ox = (dw - fw) / 2;
-   oy = (dh - fh) / 2;
-   if (frame->planar)
-   {
-      py = frame->planar->planes[0]; ys = frame->planar->strides[0];
-      pu = frame->planar->planes[1]; us = frame->planar->strides[1];
-      pv = frame->planar->planes[2]; vs = frame->planar->strides[2];
-      step = frame->planar->chroma_step;
-   }
-   else
-   {
-      unsigned cw = (sw + 1) >> 1;
-      py = pl->ct_downscale_yuv;        ys = sw;
-      pu = py + (size_t)sw * sh;        us = cw;
-      pv = pu + (size_t)cw * ((sh + 1) >> 1); vs = cw;
-   }
-   for (y = 0; y < dh; y++)
-   {
-      uint32_t *row = bits + (size_t)y * dw;
-      if (y < oy || y >= oy + fh)
-      {
-         for (x = 0; x < dw; x++)
-            row[x] = pl->bg;
-         continue;
-      }
-      for (x = 0; x < ox; x++)
-         row[x] = pl->bg;
-      for (x = ox + fw; x < dw; x++)
-         row[x] = pl->bg;
-   }
-   image_yuv_420_scale_rgb32(bits + (size_t)oy * dw + ox, dw, fw, fh,
-         py, ys, pu, us, pv, vs, step, sw, sh, frame->yuv,
-         pl->ct_downscale_scratch);
-}
-
 static int ct_play_start(void *user, unsigned width, unsigned height,
       unsigned num_slots)
 {
@@ -1263,7 +1319,9 @@ static enum video_player_present ct_play_present(void *user,
       return VIDEO_PLAYER_PRESENT_FAILED;
    fr->dims = pl->dims;
    if (pl->ct_downscale_src_dims)
-      ct_scale_planes(pl, fr->bits, frame);
+      ct_scale_planes_into(fr->bits, pl->dims, pl->bg, frame->planar,
+            pl->ct_downscale_yuv, pl->ct_downscale_src_dims, frame->yuv,
+            pl->ct_downscale_scratch);
    else if (!companion_thumbs_scale_into(fr->bits, pl->col, frame->pixels,
             pl->sess->dims, pl->dims, pl->bg, !frame->native))
       return VIDEO_PLAYER_PRESENT_FAILED;
