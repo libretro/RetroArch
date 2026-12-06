@@ -1251,6 +1251,9 @@ static void audio_driver_mixer_reap(void);
  * frames is slack for the producer's burst and the consumer's period
  * to slip past each other, not latency. */
 #define AUDIO_PIPE_RING_FRAMES         3
+/* Publishes a pipe without rate control may add to its target after
+ * underruns: see audio_driver_pipe_late_grow() */
+#define AUDIO_PIPE_LATE_SLACK_MAX      2
 
 /* Longest the producer waits for ring space before dropping, in
  * microseconds. With audio_sync on this wait is the frontend's audio
@@ -6124,6 +6127,8 @@ static size_t audio_driver_pipe_ring_frames(double input, bool audio_sync,
       if (latency_frames < per_frame)
          latency_frames = per_frame;
       frames       += latency_frames * 2;
+      /* and the publishes audio_driver_pipe_late_grow() may add */
+      frames       += per_frame * AUDIO_PIPE_LATE_SLACK_MAX;
    }
    if (per_frame > AUDIO_PIPE_SLICE_INT16S / 2)
       per_frame     = AUDIO_PIPE_SLICE_INT16S / 2;
@@ -6349,6 +6354,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       retro_atomic_store_release_int(&audio_driver_st.pipe_ctrl_avail, -1);
       retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_st.pipe_underruns_seen = 0;
+      retro_atomic_int_init(&audio_driver_st.pipe_late_slack_passes, 0);
       audio_driver_st.pipe_priming        = true;
       audio_driver_st.pipe_menu_active    = false;
       audio_driver_st.pipe_menu_reset     = false;
@@ -7886,9 +7892,14 @@ static size_t audio_driver_pipe_target_frames(audio_driver_state_t *audio_st)
     * which is what a late frame costs. */
    if (target < audio_st->pipe_pass_frames)
       target = audio_st->pipe_pass_frames;
-   if (     !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
-         && target < 2 * audio_st->pipe_pass_frames)
-      target = 2 * audio_st->pipe_pass_frames;
+   if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
+   {
+      if (target < 2 * audio_st->pipe_pass_frames)
+         target = 2 * audio_st->pipe_pass_frames;
+      /* What underruns have shown this core needs on top */
+      target   += (size_t)retro_atomic_load_acquire_int(
+            &audio_st->pipe_late_slack_passes) * audio_st->pipe_pass_frames;
+   }
    /* Within the ring less two publishes: one arriving, one of swing
     * in the fill between the core's publish and the consumer's pass. */
    ring_max    = audio_st->pipe_ring.capacity / audio_st->pipe_frame_bytes;
@@ -7948,6 +7959,33 @@ static size_t audio_driver_pipe_cap_frames(audio_driver_state_t *audio_st)
    target = (size_t)((double)audio_driver_pipe_chunk_bytes(audio_st)
          / audio_driver_dev_frame_bytes(audio_st) / audio_st->src_ratio_orig);
    return target < 32 ? 32 : target;
+}
+
+/* The device ran dry. With rate control off, two publishes hold a
+ * frame's worth at the pipe's low point, just before a publish - so a
+ * core late by a whole refresh, a display-paced core that misses a
+ * vblank and catches up on the next, empties it, and does so at every
+ * miss: a frame that nearly fits misses at a steady beat, and the
+ * silences come at regular intervals. Each such underrun adds a
+ * publish to the target, up to AUDIO_PIPE_LATE_SLACK_MAX, so a core
+ * that keeps time pays nothing and one that does not pays a frame or
+ * two of latency instead of a hole at every miss. Kept until the
+ * driver is started again.
+ *
+ * The steering's reference fill is retaken, or it would bleed the new
+ * cushion back off to the fill it first saw. Consumer thread, which
+ * is the one that runs the steering. */
+static void audio_driver_pipe_late_grow(audio_driver_state_t *audio_st)
+{
+   int slack;
+   if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
+      return;
+   slack = retro_atomic_load_acquire_int(&audio_st->pipe_late_slack_passes);
+   if (slack >= AUDIO_PIPE_LATE_SLACK_MAX)
+      return;
+   retro_atomic_store_release_int(&audio_st->pipe_late_slack_passes, slack + 1);
+   audio_st->sink_fill.ref    = 0.0;
+   audio_st->sink_fill.points = 0;
 }
 
 /* What priming fills the pipe to: the target and the device's buffer
@@ -9293,7 +9331,9 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
       size_t seen = audio->underruns(st->context_audio_data);
       if (seen != st->pipe_underruns_seen)
       {
-         size_t target = audio_driver_pipe_prime_frames(st);
+         size_t target;
+         audio_driver_pipe_late_grow(st);
+         target = audio_driver_pipe_prime_frames(st);
          if (!audio_driver_pipeline_transport_discard(held > target ? held - target : 0))
             return;
          st->pipe_underruns_seen = seen;
@@ -9617,9 +9657,11 @@ menu_device_bound:
       size_t seen = audio->underruns(audio_st->context_audio_data);
       if (seen != audio_st->pipe_underruns_seen)
       {
-         size_t target = audio_driver_pipe_prime_frames(audio_st) * audio_st->pipe_frame_bytes;
-         size_t held   = retro_spsc_read_avail(&audio_st->pipe_ring);
+         size_t target, held;
          bool discarded = false;
+         audio_driver_pipe_late_grow(audio_st);
+         target = audio_driver_pipe_prime_frames(audio_st) * audio_st->pipe_frame_bytes;
+         held   = retro_spsc_read_avail(&audio_st->pipe_ring);
          audio_st->pipe_underruns_seen = seen;
          while (held > target)
          {

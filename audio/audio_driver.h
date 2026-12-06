@@ -740,6 +740,11 @@ typedef struct
     * means the device played silence since, and what the pipe holds
     * past its target is late audio, discarded. Consumer thread only. */
    size_t   pipe_underruns_seen;
+   /* Publishes of cushion the pipe holds over its target with rate
+    * control off, grown by one each time the device ran dry from a
+    * late core, up to AUDIO_PIPE_LATE_SLACK_MAX. Set by the consumer,
+    * read by the core's thread through the target. */
+   retro_atomic_int_t pipe_late_slack_passes;
    /* Whether the consumer's next pass is its first: it waits for the
     * pipe's target then, not just a frame. Consumer thread only after
     * init. */
