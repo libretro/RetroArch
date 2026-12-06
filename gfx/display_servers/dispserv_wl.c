@@ -725,17 +725,15 @@ static bool wl_display_server_set_resolution(void *data,
    if (kwin_outputs_ready(&serv->kwin))
    {
       bool ok = kwin_outputs_set_mode(&serv->kwin, connector,
-                                      VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
-      /* The request is only queued; send it now instead of waiting
-       * for whatever next touches this connection */
-      wl_display_server_pump(serv);
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
+      wl_display_flush(serv->dpy);
       return ok;
    }
    if (wlr_outputs_ready(&serv->wlr))
    {
       bool ok = wlr_outputs_set_mode(&serv->wlr, connector,
-                                     VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
-      wl_display_server_pump(serv);
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
+      wl_display_flush(serv->dpy);
       return ok;
    }
    return false;
