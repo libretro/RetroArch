@@ -10066,13 +10066,20 @@ size_t menu_update_fullscreen_thumbnail_label(
          _len += snprintf(s + _len, len - _len, " %s", "Auto");
       else
          _len += snprintf(s + _len, len - _len, " %d", slot);
+
+      runloop_state_slot_append_date(s + _len, len - _len,
+            runloop_state_get_ptr()->name.savestate,
+            slot);
       return _len;
    }
-   else if (string_to_unsigned(selected_entry.label) == MENU_ENUM_LABEL_STATE_SLOT)
+   else if (string_to_unsigned(selected_entry.label) == MENU_ENUM_LABEL_STATE_SLOT
+         || string_is_equal(selected_entry.label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
    {
       size_t _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT),
             len);
       _len += snprintf(s + _len, len - _len, " %s", selected_entry.path);
+      /* Date appended already in 'setting_get_string_representation_state_slot()'
+       * and DISPLAYLIST_STATE_SLOT_RUN respectively */
       return _len;
    }
    /* > Quick Menu playlist label */

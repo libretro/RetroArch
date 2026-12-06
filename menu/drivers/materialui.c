@@ -193,6 +193,7 @@
 
 /* Forward declarations */
 extern int action_switch_thumbnail(const char *path, const char *label, unsigned type, size_t idx);
+extern int action_delete_savestate(const char *path, const char *label, unsigned type, size_t idx);
 
 /* Defines the various types of supported menu
  * list views
@@ -2567,6 +2568,10 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
 
    mui->savestate_thumbnail_file_path[0] = '\0';
 
+   /* Forced current slot refresh defined by unreachable slot size limit */
+   if (i == settings->uints.savestate_slot_size + 1)
+      strlcpy(old_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), sizeof(old_path));
+
    if (savestate_thumbnail)
    {
       menu_entry_t *entry = &scratch->entry;
@@ -2584,7 +2589,7 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
                || string_is_equal(entry->label, MENU_ENUM_LABEL_LOAD_STATE_STR)
                || string_is_equal(entry->label, MENU_ENUM_LABEL_SAVE_STATE_STR))
          {
-            char *path = scratch->path;
+            char *path                  = scratch->path;
             runloop_state_t *runloop_st = runloop_state_get_ptr();
             int state_slot              = settings->ints.state_slot;
 
@@ -11539,12 +11544,10 @@ static enum menu_action materialui_parse_menu_entry_action(
                   audio_driver_mixer_play_scroll_sound(true);
 #endif
             }
+            /* Save state delete */
             else if (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
             {
-               if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
-                  materialui_hide_fullscreen_thumbnails(mui, true);
-               else
-                  materialui_show_fullscreen_thumbnails(mui, menu_st, selection);
+               action_delete_savestate(NULL, NULL, 0, 0);
                new_action = MENU_ACTION_NOOP;
             }
             else if (!materialui_entry_onscreen(mui, selection))
@@ -11577,8 +11580,17 @@ static enum menu_action materialui_parse_menu_entry_action(
          }
          break;
       case MENU_ACTION_SEARCH:
+         /* Save state slot fullscreen toggle */
+         if (mui->flags & MUI_FLAG_IS_SAVESTATE_LIST)
+         {
+            if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+               materialui_hide_fullscreen_thumbnails(mui, true);
+            else
+               materialui_show_fullscreen_thumbnails(mui, menu_st, menu_st->selection_ptr);
+            new_action = MENU_ACTION_NOOP;
+         }
          /* Playlist thumbnail cycle */
-         if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         else if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          {
             action_switch_thumbnail(NULL, NULL, 0, 0);
             new_action = MENU_ACTION_NOOP;

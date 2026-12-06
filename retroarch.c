@@ -4392,6 +4392,10 @@ bool command_event(enum event_command cmd, void *data)
          if (!command_event_main_state(cmd))
             return false;
          break;
+      case CMD_EVENT_DELETE_STATE:
+         /* Do not resume */
+         command_event_main_state(cmd);
+         break;
       case CMD_EVENT_RAM_STATE_TO_FILE:
          if (!content_ram_state_to_file((char *) data))
             return false;

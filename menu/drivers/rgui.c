@@ -1314,6 +1314,20 @@ static const rgui_theme_t rgui_theme_opaque_gray_light = {
    0xE0202020  /* particle_color */
 };
 
+/* Forward declarations */
+extern int action_delete_savestate(
+      const char *path, const char *label, unsigned type, size_t idx);
+static void rgui_reset_savestate_thumbnail(void *data);
+static void rgui_render_messagebox(
+      rgui_t *rgui,
+      const char *message,
+      bool heading,
+      unsigned fb_dims);
+static int rgui_menu_entry_action(
+      void *userdata, menu_entry_t *entry,
+      size_t i, enum menu_action action);
+
+
 /* Particle effect animations update at a base rate
  * of 60Hz (-> 16.666 ms update period) */
 static const float particle_effect_period = (1.0f / 60.0f) * 1000.0f;
@@ -3764,13 +3778,6 @@ RGUI_NOINLINE static void rgui_render_background(
       }
    }
 }
-
-/* Forward declaration */
-static void rgui_render_messagebox(
-      rgui_t *rgui,
-      const char *message,
-      bool heading,
-      unsigned fb_dims);
 
 RGUI_NOINLINE static void rgui_render_fs_thumbnail(
       rgui_t *rgui,
@@ -8904,17 +8911,22 @@ static void rgui_update_savestate_thumbnail_path(void *data, unsigned i)
    struct rgui_savestate_thumb_scratch
    {
       menu_entry_t entry;
+      char old_path[PATH_MAX_LENGTH];
       char path[PATH_MAX_LENGTH];
    } *scratch;
    settings_t *settings     = config_get_ptr();
    rgui_t *rgui             = (rgui_t*)data;
-   bool savestate_thumbnail = settings->bools.savestate_thumbnail_enable;
+   bool savestate_thumbnail;
+   char *old_path;
 
    if (!(scratch = (struct rgui_savestate_thumb_scratch*)malloc(sizeof(*scratch))))
       return;
+   old_path = scratch->old_path;
 
    if (!rgui)
       { free(scratch); return; }
+   savestate_thumbnail        = settings->bools.savestate_thumbnail_enable;
+   strlcpy(old_path, rgui->savestate_thumbnail_file_path, PATH_MAX_LENGTH);
    rgui->savestate_thumbnail_file_path[0] = '\0';
 
    /* Savestate thumbnails are only relevant
@@ -8922,6 +8934,11 @@ static void rgui_update_savestate_thumbnail_path(void *data, unsigned i)
    if (!(   (rgui->flags & RGUI_FLAG_IS_QUICK_MENU && menu_is_running_quick_menu())
          || (rgui->flags & RGUI_FLAG_IS_STATE_SLOT)))
       { free(scratch); return; }
+
+   /* Forced current slot refresh defined by unreachable slot size limit */
+   if (i == settings->uints.savestate_slot_size + 1)
+      strlcpy(old_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), sizeof(old_path));
+
    if (savestate_thumbnail)
    {
       menu_entry_t *entry = &scratch->entry;
@@ -8939,7 +8956,7 @@ static void rgui_update_savestate_thumbnail_path(void *data, unsigned i)
                || string_is_equal(entry->label, MENU_ENUM_LABEL_LOAD_STATE_STR)
                || string_is_equal(entry->label, MENU_ENUM_LABEL_SAVE_STATE_STR))
          {
-            char *path = scratch->path;
+            char *path                  = scratch->path;
             runloop_state_t *runloop_st = runloop_state_get_ptr();
             int state_slot              = settings->ints.state_slot;
 
@@ -8954,9 +8971,11 @@ static void rgui_update_savestate_thumbnail_path(void *data, unsigned i)
             gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
                   runloop_st->name.savestate, state_slot);
 
-            strlcpy(rgui->savestate_thumbnail_file_path,
-                  path,
+            strlcpy(rgui->savestate_thumbnail_file_path, path,
                   sizeof(rgui->savestate_thumbnail_file_path));
+
+            if (!string_is_equal(old_path, rgui->savestate_thumbnail_file_path))
+               rgui_reset_savestate_thumbnail(rgui);
          }
       }
    }
@@ -9731,10 +9750,6 @@ static int rgui_environ(
    return 0;
 }
 
-/* Forward declaration */
-static int rgui_menu_entry_action(
-      void *userdata, menu_entry_t *entry,
-      size_t i, enum menu_action action);
 
 static int rgui_pointer_up(
       void *data,
@@ -10503,17 +10518,24 @@ static enum menu_action rgui_parse_menu_entry_action(
             break;
          }
 
-         /* Save state slot fullscreen toggle */
+         /* Save state delete */
          if (     ((rgui->flags & RGUI_FLAG_IS_STATE_SLOT) || (rgui->flags & RGUI_FLAG_IS_QUICK_MENU))
-               && *rgui->savestate_thumbnail_file_path)
+               && (*rgui->savestate_thumbnail_file_path))
          {
-            rgui_toggle_fs_thumbnail(rgui, true);
+            action_delete_savestate(NULL, NULL, 0, 0);
             new_action = MENU_ACTION_NOOP;
          }
          break;
       case MENU_ACTION_SEARCH:
+         /* Save state slot fullscreen toggle */
+         if (     ((rgui->flags & RGUI_FLAG_IS_STATE_SLOT) || (rgui->flags & RGUI_FLAG_IS_QUICK_MENU))
+               && (*rgui->savestate_thumbnail_file_path))
+         {
+            rgui_toggle_fs_thumbnail(rgui, true);
+            new_action = MENU_ACTION_NOOP;
+         }
          /* Playlist thumbnail cycle */
-         if (     (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         else if ( (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
                || ((rgui->flags & RGUI_FLAG_IS_QUICK_MENU) && !menu_is_running_quick_menu()))
          {
             rgui_action_switch_thumbnail(rgui);

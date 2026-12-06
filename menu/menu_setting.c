@@ -4963,11 +4963,30 @@ static int setting_uint_action_right_video_openxr_refresh_rate(
 static size_t setting_get_string_representation_state_slot(
       rarch_setting_t *setting, char *s, size_t len)
 {
+   menu_entry_t entry;
+
    if (!setting)
       return 0;
+
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, 0, NULL, true);
+   if (!string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR))
+   {
+      size_t _len = 0;
+      if (*setting->value.target.integer == -1)
+         _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      else
+         _len = snprintf(s, len, "#%d", *setting->value.target.integer);
+
+      runloop_state_slot_append_date(s + _len, len - _len,
+            runloop_state_get_ptr()->name.savestate,
+            *setting->value.target.integer);
+      return _len;
+   }
    if (*setting->value.target.integer == -1)
       return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
-   return snprintf(s, len, "%d", *setting->value.target.integer);
+   return snprintf(s, len, "#%d", *setting->value.target.integer);
 }
 
 static size_t setting_get_string_representation_percentage(rarch_setting_t *setting,
@@ -15988,6 +16007,22 @@ static void settings_build_main_menu(
 
             ADD_DESC(mm_desc_0);
 
+      /* Have to keep this setting here in order to use the custom range max value */
+      CONFIG_INT(
+         list, list_info,
+         &settings->ints.state_slot,
+         MENU_ENUM_LABEL_STATE_SLOT,
+         MENU_ENUM_LABEL_VALUE_STATE_SLOT,
+         0,
+         &group_info,
+         &subgroup_info,
+         parent_group,
+         general_write_handler,
+         general_read_handler);
+      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
+      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_state_slot)
+      menu_settings_list_current_add_range(list, list_info, -1, settings->uints.savestate_slot_size - 1, 1, true, true);
+
 #ifndef HAVE_DYNAMIC
       if (frontend_driver_has_fork())
 #endif
@@ -16768,7 +16803,7 @@ static void settings_build_saving(
          bool_entries[listing].target         = &settings->bools.savestate_thumbnail_enable;
          bool_entries[listing].name_enum_idx  = MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE;
          bool_entries[listing].SHORT_enum_idx = MENU_ENUM_LABEL_VALUE_SAVESTATE_THUMBNAIL_ENABLE;
-         bool_entries[listing].flags          = SD_FLAG_ADVANCED;
+         bool_entries[listing].flags          = SD_FLAG_NONE;
          if (DEFAULT_SAVESTATE_THUMBNAIL_ENABLE)
             bool_entries[listing].flags      |= SD_FLAG_DEFAULT_VALUE;
          listing++;
