@@ -42,6 +42,8 @@
 #include "../content.h"
 #include "../core.h"
 #include "../core_info.h"
+#include "../core_session.h"
+#include "../core_session_bus.h"
 #include "../file_path_special.h"
 #include "../configuration.h"
 #include "../audio/audio_driver.h"
@@ -49,6 +51,7 @@
 #include "../msg_hash.h"
 #include "../runloop.h"
 #include "../verbosity.h"
+#include "../autosave.h"
 #include "tasks_internal.h"
 #ifdef HAVE_RUNAHEAD
 #include "../runahead.h"
@@ -108,6 +111,8 @@
 
 #define RASTATE_VERSION 1
 #define RASTATE_MEM_BLOCK "MEM "
+#define RASTATE_CONSOLE_BLOCK "CONS"
+#define RASTATE_LINK_BLOCK "LINK"
 #define RASTATE_CHEEVOS_BLOCK "ACHV"
 #define RASTATE_REPLAY_BLOCK "RPLY"
 #define RASTATE_END_BLOCK "END "
@@ -136,6 +141,7 @@ struct sram_block
    void *data;
    size_t size;
    unsigned type;
+   unsigned console;
 };
 
 enum save_task_state_flags
@@ -443,6 +449,12 @@ typedef struct rastate_size_info
 #ifdef HAVE_BSV_MOVIE
    size_t replay_size;
 #endif
+   /* A session's consoles 1..consoles-1 */
+   unsigned consoles;
+   size_t console_size[CORE_SESSION_MAX];
+#ifdef CORE_SESSION_BUS
+   size_t bus_size;
+#endif
 } rastate_size_info_t;
 
 
@@ -489,15 +501,29 @@ bool content_undo_load_state(void)
          && savefile_list->size
          && config_get_ptr()->bools.block_sram_overwrite)
    {
+      unsigned console;
+      struct string_list *list;
+      size_t count = 0;
+
       RARCH_LOG("[SRAM] %s.\n",
             msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
 
+      /* every console's */
+      for (console = 0; console < RUNLOOP_CONSOLES; console++)
+         if ((list = (struct string_list*)
+               savefile_ptr_get_console(console)))
+            count += list->size;
       if ((blocks = (struct sram_block*)
-         calloc(savefile_list->size, sizeof(*blocks))))
+         calloc(count, sizeof(*blocks))))
       {
-         num_blocks = (unsigned)savefile_list->size;
-         for (i = 0; i < num_blocks; i++)
-            blocks[i].type = savefile_list->elems[i].attr.i;
+         for (console = 0; console < RUNLOOP_CONSOLES; console++)
+            if ((list = (struct string_list*)
+                  savefile_ptr_get_console(console)))
+               for (i = 0; i < list->size; i++, num_blocks++)
+               {
+                  blocks[num_blocks].type    = list->elems[i].attr.i;
+                  blocks[num_blocks].console = console;
+               }
       }
    }
 
@@ -506,7 +532,7 @@ bool content_undo_load_state(void)
       retro_ctx_memory_info_t    mem_info;
 
       mem_info.id = blocks[i].type;
-      core_get_memory(&mem_info);
+      core_get_memory_console(blocks[i].console, &mem_info);
 
       blocks[i].size = mem_info.size;
    }
@@ -525,7 +551,7 @@ bool content_undo_load_state(void)
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(blocks[i].data, ptr, blocks[i].size);
@@ -593,7 +619,7 @@ bool content_undo_load_state(void)
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(ptr, blocks[i].data, blocks[i].size);
@@ -741,14 +767,39 @@ typedef struct rastate_captured
    size_t      cheevos_size;
 } rastate_captured_t;
 
+#ifdef CORE_SESSION_BUS
+/* A session's link alive: no call into the bus without one */
+static bool content_rastate_has_bus(unsigned consoles)
+{
+   return    consoles > 1
+          && (runloop_state_get_ptr()->consoles_wrapped
+             & RUNLOOP_CONSOLES_LINK);
+}
+#endif
+
 static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
 {
+   unsigned k;
    size_t info_size = core_serialize_size();
    if (!info_size)
       return 0;
    size->coremem_size = info_size;
    /* 8-byte identifier, 8-byte block header, content, 8-byte terminator */
    size->total_size   = 8 + 8 + CONTENT_ALIGN_SIZE(info_size) + 8;
+   size->consoles     = core_session_pending();
+   for (k = 1; k < size->consoles; k++)
+   {
+      if (!(size->console_size[k] = core_session_serialize_size(k)))
+         return 0;
+      /* 8-byte block header, 8-byte console index, content */
+      size->total_size += 8 + CONTENT_ALIGN_SIZE(8 + size->console_size[k]);
+   }
+#ifdef CORE_SESSION_BUS
+   size->bus_size = content_rastate_has_bus(size->consoles)
+      ? core_session_bus_state_size(rewind) : 0;
+   if (size->bus_size)
+      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->bus_size);
+#endif
 #ifdef HAVE_CHEEVOS
    /* 8-byte block header + content */
    if ((size->cheevos_size = rcheevos_get_serialize_size()) > 0)
@@ -818,6 +869,7 @@ static bool content_write_serialized_state(void* buffer,
                                            rastate_size_info_t* size,
                                            bool rewind)
 {
+   unsigned k;
    retro_ctx_serialize_info_t serial_info;
    unsigned char* output = (unsigned char*)buffer;
 
@@ -864,6 +916,30 @@ static bool content_write_serialized_state(void* buffer,
 
    CONTENT_ZERO_PADDING(output, size->coremem_size);
    output += CONTENT_ALIGN_SIZE(size->coremem_size);
+
+   for (k = 1; k < size->consoles; k++)
+   {
+      size_t _len = 8 + size->console_size[k];
+      content_write_block_header(output, RASTATE_CONSOLE_BLOCK, _len);
+      /* A 32-bit index padded to 8, so the state is aligned as MEM's */
+      memset(output + 8, 0, 8);
+      output[8] = (unsigned char)k;
+      if (!core_session_serialize(k, output + 16, size->console_size[k]))
+         return false;
+      CONTENT_ZERO_PADDING(output + 8, _len);
+      output += 8 + CONTENT_ALIGN_SIZE(_len);
+   }
+
+#ifdef CORE_SESSION_BUS
+   if (size->bus_size)
+   {
+      content_write_block_header(output, RASTATE_LINK_BLOCK, size->bus_size);
+      if (!core_session_bus_state_save(output + 8, size->bus_size))
+         return false;
+      CONTENT_ZERO_PADDING(output + 8, size->bus_size);
+      output += 8 + CONTENT_ALIGN_SIZE(size->bus_size);
+   }
+#endif
 
 #ifdef HAVE_CHEEVOS
    if (size->cheevos_size)
@@ -1523,10 +1599,77 @@ end:
    task_load_handler_finished(task, state);
 }
 
+static uint32_t content_read_le32(const unsigned char *p)
+{
+   return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
+}
+
+/* Console 0's block and one block for each console 1..consoles-1, at
+ * its console's size, before any console's state is touched. With bus,
+ * at most one LINK block, handed back; with bus NULL, LINK blocks are
+ * skipped. */
+static bool content_rastate_consoles_check(const unsigned char *input,
+      const unsigned char *stop, unsigned consoles,
+      const unsigned char **bus, size_t *bus_len)
+{
+   unsigned seen   = 0;
+   unsigned blocks = 0;
+   bool mem        = false;
+
+   while (input + 8 <= stop)
+   {
+      size_t block_size           = content_read_le32(input + 4);
+      const unsigned char *marker = input;
+      size_t avail;
+      size_t advance;
+
+      input += 8;
+      if (memcmp(marker, RASTATE_END_BLOCK, 4) == 0)
+         break;
+      avail = (size_t)(stop - input);
+      if (block_size > avail)
+         return false;
+      if (memcmp(marker, RASTATE_CONSOLE_BLOCK, 4) == 0)
+      {
+         uint32_t k;
+         size_t _len;
+         if (block_size < 8)
+            return false;
+         k = content_read_le32(input);
+         if (     !k
+               || k >= consoles
+               || (seen & (1u << k))
+               || !(_len = core_session_serialize_size(k))
+               || block_size - 8 != _len)
+            return false;
+         seen |= 1u << k;
+         blocks++;
+      }
+      else if (memcmp(marker, RASTATE_MEM_BLOCK, 4) == 0)
+         mem = true;
+      else if (bus && memcmp(marker, RASTATE_LINK_BLOCK, 4) == 0)
+      {
+         if (*bus)
+            return false;
+         *bus     = input;
+         *bus_len = block_size;
+      }
+      if ((advance = CONTENT_ALIGN_SIZE(block_size)) > avail)
+         advance = avail;
+      input += advance;
+   }
+   return mem && blocks == consoles - 1;
+}
+
 static bool content_load_rastate1(unsigned char* input, size_t len)
 {
    unsigned char *stop = input + len;
+   unsigned consoles   = core_session_pending();
    bool seen_core      = false;
+   const unsigned char *bus = NULL;
+   size_t bus_len           = 0;
+   bool has_bus             = false;
 #ifdef HAVE_CHEEVOS
    bool seen_cheevos   = false;
 #endif
@@ -1540,6 +1683,30 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
       return false;
 
    input += 8;
+
+#ifdef CORE_SESSION_BUS
+   has_bus = content_rastate_has_bus(consoles);
+#endif
+   if (consoles && !content_rastate_consoles_check(input, stop, consoles,
+            has_bus ? &bus : NULL, &bus_len))
+   {
+      RARCH_ERR("[State] The state does not hold this session's consoles.\n");
+      return false;
+   }
+#ifdef CORE_SESSION_BUS
+   /* saved with no link: by a build without one, or a session without */
+   if (has_bus && !bus)
+   {
+      RARCH_ERR("[State] The state holds no link bus.\n");
+      return false;
+   }
+   /* after every check, before any core */
+   if (bus && !core_session_bus_state_load(bus, bus_len))
+   {
+      RARCH_ERR("[State] The state's link bus was refused.\n");
+      return false;
+   }
+#endif
 
    /* input + 8 <= stop, not input < stop.  The old bound let the loop
     * body run with as little as one byte remaining and then read the
@@ -1628,6 +1795,12 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
 
          seen_core = true;
       }
+      else if (consoles && memcmp(marker, RASTATE_CONSOLE_BLOCK, 4) == 0)
+      {
+         if (!core_session_unserialize(content_read_le32(input),
+                  input + 8, block_size - 8))
+            return false;
+      }
 #ifdef HAVE_CHEEVOS
       else if (memcmp(marker, RASTATE_CHEEVOS_BLOCK, 4) == 0)
       {
@@ -1692,6 +1865,8 @@ bool content_deserialize_state(const void *s, size_t len)
    {
       /* old format is just core data, load it directly */
       retro_ctx_serialize_info_t serial_info;
+      if (core_session_pending())
+         return false;
       serial_info.data_const = s;
       serial_info.size       = len;
       if (!core_unserialize(&serial_info))
@@ -1795,15 +1970,29 @@ static void content_load_state_apply(retro_task_t *task,
          && config_get_ptr()->bools.block_sram_overwrite
       )
    {
+      unsigned console;
+      struct string_list *list;
+      size_t count = 0;
+
       RARCH_LOG("[SRAM] %s.\n",
             msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
 
+      /* every console's */
+      for (console = 0; console < RUNLOOP_CONSOLES; console++)
+         if ((list = (struct string_list*)
+               savefile_ptr_get_console(console)))
+            count += list->size;
       if ((blocks = (struct sram_block*)
-         calloc(savefile_list->size, sizeof(*blocks))))
+         calloc(count, sizeof(*blocks))))
       {
-         num_blocks = (unsigned)savefile_list->size;
-         for (i = 0; i < num_blocks; i++)
-            blocks[i].type = savefile_list->elems[i].attr.i;
+         for (console = 0; console < RUNLOOP_CONSOLES; console++)
+            if ((list = (struct string_list*)
+                  savefile_ptr_get_console(console)))
+               for (i = 0; i < list->size; i++, num_blocks++)
+               {
+                  blocks[num_blocks].type    = list->elems[i].attr.i;
+                  blocks[num_blocks].console = console;
+               }
       }
    }
 
@@ -1812,7 +2001,7 @@ static void content_load_state_apply(retro_task_t *task,
       retro_ctx_memory_info_t mem_info;
 
       mem_info.id    = blocks[i].type;
-      core_get_memory(&mem_info);
+      core_get_memory_console(blocks[i].console, &mem_info);
 
       blocks[i].size = mem_info.size;
    }
@@ -1831,7 +2020,7 @@ static void content_load_state_apply(retro_task_t *task,
 
          mem_info.id     = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(blocks[i].data, ptr, blocks[i].size);
@@ -1863,7 +2052,7 @@ static void content_load_state_apply(retro_task_t *task,
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(ptr, blocks[i].data, blocks[i].size);
@@ -2246,6 +2435,9 @@ bool content_auto_save_state(const char *path)
    intfstream_t *file   = NULL;
    char tmp_path[PATH_MAX_LENGTH];
 
+   if (core_session_pending())
+      return false;
+
    if (!core_info_current_supports_savestate())
    {
       RARCH_LOG("[State] %s\n",
@@ -2397,6 +2589,7 @@ bool content_save_state_notify(const char *path, bool save_to_disk,
    /* Managed serialization uses the core thread's context and lifetime.
     * Capture ordinary slot states there too; only file I/O is deferred. */
    if (!save_state_in_background
+         || core_session_pending()
 #ifdef HAVE_RUNAHEAD
          || serialization_lifetime_active()
 #endif

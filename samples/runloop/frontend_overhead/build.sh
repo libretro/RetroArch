@@ -75,4 +75,10 @@ sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
 core_cc=$(awk '{print $1}' "$cc_line")
 $core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -o $out/harness_core.so $out/harness_core.c
 
-echo "built $out/frontend_overhead_test and $out/harness_core.so"
+# The link runs' core, the link test core; its pictures are drawn in
+# software, but it links its GPU parts all the same
+link=samples/link/core
+$core_cc -O1 -g -shared -fPIC -Ilibretro-common/include -Igfx/include -DVK_NO_PROTOTYPES \
+   -o $out/link_test_core.so $link/link_test_core.c $link/link_test_gl.c $link/link_test_vk.c
+
+echo "built $out/frontend_overhead_test, $out/harness_core.so and $out/link_test_core.so"

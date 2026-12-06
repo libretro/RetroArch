@@ -77,6 +77,8 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_setting.h"
 #include "../../../msg_hash_lbl_str.h"
+#include "../../../record/record_driver.h"
+#include "../../../core_instance.h"
 
 static unsigned failures = 0;
 
@@ -635,6 +637,351 @@ static void lane_filter_lent(void)
       fprintf(stderr, "[pass] a filter draws where the driver lends\n");
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* A session's consoles in one frame of 4x4 cells, 2 px apart, presented
+ * once per iteration: drawn where the driver lends (its own lends here,
+ * the wrapper's slots under it), each lend scribbled over as it is
+ * handed out, since a lend is write-only and rotates. */
+#define SESSION_LEND_PITCH (16 * sizeof(uint32_t))
+static uint32_t     session_lend_mem[2][16 * 4];
+static bool       (*session_lend_inner)(void*, struct retro_framebuffer*);
+static unsigned     session_lends;
+static void        *session_lent;
+static bool         session_decline;
+static bool       (*session_frame_inner)(void*, const void*, unsigned,
+      uint64_t, unsigned, const char*, video_frame_info_t*);
+static const void  *session_got;
+static unsigned     session_got_pitch;
+static unsigned     session_frames;
+static const void  *session_drawn;
+static unsigned     session_drawn_pitch;
+static unsigned     session_rec_frames;
+static unsigned     session_rec_dims;
+static uint32_t     session_px[2][4 * 4];
+static uint32_t   (*session_flags_inner)(void*);
+static unsigned     session_views;
+static unsigned     session_view_w;
+
+/* Views on, so each present lays its frame's views out */
+static uint32_t session_flags(void *data)
+{
+   uint32_t flags = session_flags_inner ? session_flags_inner(data) : 0;
+   BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
+   return flags;
+}
+
+static bool session_lend(void *data, struct retro_framebuffer *fb)
+{
+   bool lent;
+   if (session_decline)
+      return false;
+   if (session_lend_inner)
+      lent = session_lend_inner(data, fb);
+   else
+   {
+      fb->data         = session_lend_mem[session_lends & 1];
+      fb->pitch        = SESSION_LEND_PITCH;
+      fb->format       = RETRO_PIXEL_FORMAT_XRGB8888;
+      fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+      lent             = fb->width <= 16 && fb->height <= 4;
+   }
+   if (lent)
+   {
+      memset(fb->data, 0xa5, fb->pitch * fb->height);
+      session_lent = fb->data;
+      session_lends++;
+   }
+   return lent;
+}
+
+static bool session_frame(void *data, const void *frame, unsigned dims,
+      uint64_t frame_count, unsigned pitch, const char *msg,
+      video_frame_info_t *video_info)
+{
+   session_got       = frame;
+   session_got_pitch = pitch;
+   session_views     = video_info->views.num_views;
+   session_view_w    = video_info->views.views[1].width;
+   session_frames++;
+   if (!video_state_get_ptr()->thread_wrapper_active)
+   {
+      session_drawn       = frame;
+      session_drawn_pitch = pitch;
+   }
+   return session_frame_inner(data, frame, dims, frame_count, pitch, msg,
+         video_info);
+}
+
+#ifdef HAVE_THREADS
+/* The driver under the wrapper, on the video thread */
+static bool session_inner_frame(void *data, const void *frame,
+      unsigned dims, uint64_t frame_count, unsigned pitch, const char *msg,
+      video_frame_info_t *video_info)
+{
+   session_drawn       = frame;
+   session_drawn_pitch = pitch;
+   return hold_inner->frame(data, frame, dims, frame_count, pitch, msg,
+         video_info);
+}
+#endif
+
+static bool session_record(void *data, const struct record_video_data *video)
+{
+   (void)data;
+   session_rec_frames++;
+   session_rec_dims = video->dims;
+   return true;
+}
+
+static const record_driver_t session_recorder = {
+   NULL, NULL, session_record, NULL, NULL, "session"
+};
+
+/* Console k hands over a w x h frame of @value */
+static void session_send(unsigned k, uint32_t value, unsigned w,
+      unsigned h)
+{
+   unsigned i;
+   for (i = 0; i < w * h; i++)
+      session_px[k][i] = value;
+   video_driver_frame_slot[CORE_INSTANCE_CONSOLE_SLOT(k)](session_px[k],
+         w, h, w * sizeof(uint32_t));
+}
+
+static void session_dupe(unsigned k)
+{
+   video_driver_frame_slot[CORE_INSTANCE_CONSOLE_SLOT(k)](NULL, 4, 2,
+         4 * sizeof(uint32_t));
+}
+
+static void session_present(void)
+{
+   session_got = &session_got;
+   video_driver_session_present();
+#ifdef HAVE_THREADS
+   if (video_state_get_ptr()->thread_wrapper_active)
+      video_thread_wait_idle();
+#endif
+}
+
+static uint32_t session_at(const void *frame, unsigned pitch, unsigned x,
+      unsigned y)
+{
+   return ((const uint32_t*)((const uint8_t*)frame + y * pitch))[x];
+}
+
+/* A 4x2 frame of @value at column x0, the rest of its cell zero */
+static bool cell_is(const void *frame, unsigned pitch, unsigned x0,
+      uint32_t value)
+{
+   unsigned x, y;
+   if (!frame)
+      return false;
+   for (y = 0; y < 4; y++)
+      for (x = x0; x < x0 + 4; x++)
+         if (session_at(frame, pitch, x, y) != (y < 2 ? value : 0))
+            return false;
+   return true;
+}
+
+static bool cols_zero(const void *frame, unsigned pitch, unsigned x0,
+      unsigned n)
+{
+   unsigned x, y;
+   if (!frame)
+      return false;
+   for (y = 0; y < 4; y++)
+      for (x = x0; x < x0 + n; x++)
+         if (session_at(frame, pitch, x, y))
+            return false;
+   return true;
+}
+
+/* Pixel @p of @size as a pointer reads it */
+static int16_t session_norm(unsigned p, unsigned size)
+{
+   return (int16_t)((int)(p * 0xfffeu / size) - 0x7fff);
+}
+#endif
+
+static void lane_session_present(void)
+{
+#ifndef CORE_INSTANCE_HAVE_CONSOLES
+   fprintf(stderr, "[skip] session present: no sessions in this build\n");
+#else
+   video_driver_state_t *video_st     = video_state_get_ptr();
+   recording_state_t *rec_st          = recording_state_get_ptr();
+   const video_views_map_t *views     = &video_st->views;
+   bool threaded                      = false;
+   struct retro_video_view screens[5];
+   struct retro_video_views four;
+   struct retro_video_views five;
+   const void *lent_before;
+   const void *last_got;
+   unsigned frames_before;
+   unsigned prev;
+   unsigned i;
+   int16_t x, y, x0, y0;
+   unsigned had                       = failures;
+
+   /* Frames are sent by hand: the core's own would be console 0's */
+   if (video_st->state_filter)
+      remove_filter();
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+   command_event(CMD_EVENT_REINIT, NULL);
+
+   hook_install();
+   session_frame_inner = hooked_video.frame;
+   hooked_video.frame  = session_frame;
+   if (video_st->poke)
+      fake_poke = *video_st->poke;
+   else
+      memset(&fake_poke, 0, sizeof(fake_poke));
+   session_lend_inner  = NULL;
+#ifdef HAVE_THREADS
+   if (video_st->thread_wrapper_active)
+   {
+      thread_video_t *thr = (thread_video_t*)video_st->data;
+      threaded            = true;
+      session_lend_inner  = fake_poke.get_current_software_framebuffer;
+      video_thread_wait_idle();
+      hold_inner          = thr->driver;
+      hold_driver         = *thr->driver;
+      hold_driver.frame   = session_inner_frame;
+      video_thread_run_blocking(hold_install, &hold_driver);
+   }
+#endif
+   fake_poke.get_current_software_framebuffer = session_lend;
+   session_flags_inner                        = fake_poke.get_flags;
+   fake_poke.get_flags                        = session_flags;
+   video_st->poke                             = &fake_poke;
+
+   video_driver_session_size(2, VIDEO_SCALE_PACK(4, 4));
+   CHECK(   video_st->session_frame_dims == VIDEO_SCALE_PACK(10, 4)
+         && video_st->session_origins[1] == VIDEO_POS_PACK(6, 0),
+         "session present: the cells are not side by side");
+   video_driver_session_begin(2);
+
+   /* 1 */
+   rec_st->data   = &session_rec_frames;
+   rec_st->driver = &session_recorder;
+   session_send(0, 0x11, 4, 2);
+   session_send(1, 0x22, 4, 2);
+   session_present();
+   rec_st->data   = NULL;
+   rec_st->driver = NULL;
+   CHECK(session_lends == 1 && session_got == session_lent
+         && (!threaded || session_drawn == session_got),
+         "session present: the lend was not presented in place");
+   CHECK(   cell_is(session_drawn, session_drawn_pitch, 0, 0x11)
+         && cell_is(session_drawn, session_drawn_pitch, 6, 0x22)
+         && cols_zero(session_drawn, session_drawn_pitch, 4, 2),
+         "session present: a borrow missed its cell");
+   CHECK(   session_rec_frames == 1
+         && session_rec_dims == VIDEO_SCALE_PACK(10, 4),
+         "session present: the session frame was not recorded once");
+   CHECK(   views->num_views == 2 && views->views[1].x == 6
+         && views->unit[1] == 1,
+         "session present: the merged map is wrong");
+   CHECK(session_views == 2 && session_view_w == 4,
+         "session present: the frame's views are not the merged map");
+
+   /* console 2 sends a 2x2 frame */
+   session_dupe(0);
+   session_send(1, 0x22, 2, 2);
+   session_present();
+   CHECK(views->views[1].width == 2 && views->views[1].height == 2,
+         "session present: a smaller frame kept its old rectangle");
+   CHECK(session_view_w == 2,
+         "session present: the frame's views kept a smaller frame's old "
+         "rectangle");
+   session_dupe(0);
+   session_send(1, 0x22, 4, 2);
+   session_present();
+
+   /* 2: console 1 sends 0x33, console 2 a duplicate */
+   lent_before = session_lent;
+   session_send(0, 0x33, 4, 2);
+   session_dupe(1);
+   session_present();
+   CHECK(   session_lent != lent_before && session_got == session_lent
+         && cell_is(session_drawn, session_drawn_pitch, 0, 0x33)
+         && cell_is(session_drawn, session_drawn_pitch, 6, 0x22),
+         "session present: a NULL console was not copied into the fresh "
+         "lend");
+
+   /* 3: both duplicates */
+   session_dupe(0);
+   session_dupe(1);
+   session_present();
+   CHECK(session_got == NULL,
+         "session present: no fresh frame did not present a dupe");
+
+   /* 4: lends declined */
+   session_decline = true;
+   session_send(0, 0x33, 4, 2);
+   session_present();
+   session_decline = false;
+   CHECK(   session_got && session_got == video_st->session_fallback
+         && cell_is(session_got, session_got_pitch, 0, 0x33),
+         "session present: a declined lend did not fall back");
+
+   /* 5: pause and the menu redraw the session frame */
+   frames_before = session_frames;
+   last_got      = session_got;
+   video_driver_cached_frame();
+   CHECK(session_frames == frames_before + 1 && session_got == last_got,
+         "session present: the cached frame was not the session frame");
+
+   x  = x0 = session_norm(8, 10);
+   y  = y0 = session_norm(1, 4);
+   CHECK(video_driver_session_point(1, &x, &y) && x >= -1 && x <= 1,
+         "session present: a point on console 2 was not routed");
+   CHECK(!video_driver_session_point(0, &x0, &y0),
+         "session present: a point on console 2 answered console 1");
+
+   for (i = 0; i < 5; i++)
+   {
+      screens[i].x            = 0;
+      screens[i].y            = 0;
+      screens[i].width        = 1;
+      screens[i].height       = 1;
+      screens[i].screen       = i;
+      screens[i].eye          = RETRO_VIDEO_VIEW_EYE_NONE;
+      screens[i].aspect_ratio = 0.0f;
+   }
+   memset(&four, 0, sizeof(four));
+   four.views     = screens;
+   four.num_views = 4;
+   five           = four;
+   five.num_views = 5;
+   prev           = video_st->session_maps[1].num_views;
+   CHECK(video_driver_session_set_views(0, &four),
+         "session present: console 1's four screens were refused");
+   CHECK(   !video_driver_session_set_views(1, &five)
+         && video_st->session_maps[1].num_views == prev,
+         "session present: a ninth screen was taken");
+
+   video_driver_session_end();
+   CHECK(!video_st->session_fallback && !video_st->session_consoles,
+         "session present: the session's end kept its frame");
+#ifdef HAVE_THREADS
+   if (threaded)
+   {
+      video_thread_wait_idle();
+      video_thread_run_blocking(hold_install, (void*)hold_inner);
+   }
+#endif
+   video_st->pix_fmt = RETRO_PIXEL_FORMAT_RGB565;
+   command_event(CMD_EVENT_REINIT, NULL);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] session present: two consoles' frames in "
+            "their cells of one %s frame, once per iteration\n",
+            threaded ? "wrapper-lent" : "lent");
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char *argv[])
@@ -779,6 +1126,7 @@ int main(int argc, char *argv[])
    {
       lane_told_in_place();
       lane_filter_lent();
+      lane_session_present();
    }
 
 #ifdef __APPLE__

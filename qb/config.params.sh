@@ -31,6 +31,7 @@ HAVE_XDELTA=auto           # .xdelta (VCDIFF) softpatching support (requires sof
 HAVE_CHEATS=yes            # Cheat support
 HAVE_REWIND=yes            # Rewind support
 HAVE_RUNAHEAD=yes          # Runahead support
+HAVE_LINK=yes              # Link cables between session consoles (needs HAVE_DYNAMIC, HAVE_RUNAHEAD and a working libco backend)
 HAVE_BSV_MOVIE=yes         # BSV movie support
 HAVE_SCREENSHOTS=yes       # Screenshot support
 HAVE_OVERLAY=yes           # Overlay support

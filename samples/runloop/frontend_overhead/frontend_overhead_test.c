@@ -84,6 +84,7 @@
 #include <unistd.h>
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <dirent.h>
 #endif
 #include <queues/task_queue.h>
 #include "../../../core.h"
@@ -103,11 +104,13 @@
 #include "../../../network/netplay/netplay.h"
 #endif
 #include "../../../retroarch.h"
+#include "../../../paths.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
 #include "../../../content.h"
 #include "../../../tasks/task_content.h"
 #include "../../../verbosity.h"
+#include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../audio/audio_driver.h"
@@ -118,9 +121,24 @@
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../core_instance.h"
+#include "../../../core_session.h"
+#include "../../../core_session_bus.h"
+#include "../../../led/led_driver.h"
 #include <retro_atomic.h>
 
 #include "harness_core_entries.h"
+
+/* ASan's leak check, which the session runs leave on for their lanes */
+#if defined(__SANITIZE_ADDRESS__)
+#define HARNESS_LEAK_CHECK 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HARNESS_LEAK_CHECK 1
+#endif
+#endif
+#ifdef HARNESS_LEAK_CHECK
+#include <sanitizer/lsan_interface.h>
+#endif
 
 #define FRAME_US_LIMIT   1000.0
 #define HEAP_FRAMES      300
@@ -139,6 +157,13 @@
 #define POLL_EDGE_SPAN   100
 /* the eighth pad is pulled at this frame and plugged back in 60 later */
 #define REGISTRY_FRAME   56000
+/* The session run's pad 2 B is pressed here, after its other lanes,
+ * and released 30 frames later */
+#define SESSION_PAD_FRAME 1000
+/* The run and nosave sessions' saves/b.srm, which console 1 loads: the
+ * harness core's client id 0x77 and runs 0x12345 */
+static const uint8_t session_sram_seed[8] = {
+   0x77, 0, 0, 0, 0x45, 0x23, 0x01, 0 };
 #define INPUT_FRAMES     4000
 /* Tripwires, not targets: CI runners vary. They catch a blocking call,
  * a sleep or a device open landing in poll or state. */
@@ -11205,7 +11230,10 @@ static const char *const instance_who_name[] = { "none", "MAIN", "COPY", "other"
 enum instance_phase
 {
    INSTANCE_PHASE_ANY = 0,
-   INSTANCE_PHASE_PAUSED
+   INSTANCE_PHASE_PAUSED,
+   INSTANCE_PHASE_SESSION_ENV,
+   /* one a session iteration, from here up */
+   INSTANCE_PHASE_SESSION_ITERATION
 };
 
 #define HARNESS_ENTRY_NAME(name) #name,
@@ -11596,6 +11624,124 @@ static void instance_hw_context_restarts(void)
 #endif
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* The instance of @body's newest record. */
+static const struct retro_core_t *instance_last_given(const char *body)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   while (n-- > 0)
+   {
+      struct instance_record *rec = &instance_records[n];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && !strcmp(rec->body, body))
+         return rec->given;
+   }
+   return NULL;
+}
+
+static void instance_console_landed(const char *body, unsigned k)
+{
+   if (instance_last_given(body) != &runloop_state_get_ptr()->consoles[k].core)
+   {
+      fprintf(stderr, "FAIL: core instances: %s for console %u landed"
+            " elsewhere\n", body, k);
+      failures++;
+   }
+}
+
+/* Console k's entry in every table, called as its core would. Input
+ * runs under the instance run's late polling, where a console's poll
+ * calls no input_driver_poll. */
+static void instance_console_calls(unsigned k)
+{
+   static struct retro_perf_counter ctr;
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned slot                  = CORE_INSTANCE_CONSOLE_SLOT(k);
+   int16_t samples[2]             = {0};
+   float fsamples[2]              = {0};
+   struct retro_log_callback log_cb;
+   struct retro_perf_callback perf;
+
+   video_driver_frame_slot[slot](NULL,
+         video_st->av_info.geometry.base_width,
+         video_st->av_info.geometry.base_height, 0);
+   instance_console_landed("video", k);
+   video_driver_get_current_framebuffer_slot[slot]();
+   instance_console_landed("framebuffer", k);
+   audio_driver_sample_slot[slot](0, 0);
+   instance_console_landed("audio_sample", k);
+   audio_driver_sample_batch_slot[slot](samples, 0);
+   instance_console_landed("audio_batch", k);
+   audio_driver_sample_batch_float_slot[slot](fsamples, 0);
+   instance_console_landed("audio_float", k);
+   /* layout 0 is refused before anything is set */
+   audio_driver_sample_batch_multi_int16_slot[slot](samples, 0, 0, 0);
+   instance_console_landed("audio_multi_int16", k);
+   audio_driver_sample_batch_multi_float_slot[slot](fsamples, 0, 0, 0);
+   instance_console_landed("audio_multi_float", k);
+
+   log_cb.log = NULL;
+   CHECK(runloop_environment_inst(slot, RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+            &log_cb) && log_cb.log,
+         "core instances: a console was not given a log callback");
+   if (log_cb.log)
+   {
+      log_cb.log(RETRO_LOG_DEBUG, "console\n");
+      instance_console_landed("log", k);
+   }
+
+   memset(&ctr, 0, sizeof(ctr));
+   ctr.ident = "console";
+   memset(&perf, 0, sizeof(perf));
+   CHECK(runloop_environment_inst(slot, RETRO_ENVIRONMENT_GET_PERF_INTERFACE,
+            &perf) && perf.perf_register,
+         "core instances: a console was not given a perf callback");
+   if (perf.perf_register)
+   {
+      perf.perf_register(&ctr);
+      instance_console_landed("perf_register", k);
+      runloop_instance_release(slot);
+   }
+
+   input_set_rumble_state_slot[slot](0, RETRO_RUMBLE_WEAK, 0);
+   instance_console_landed("rumble", k);
+   input_core_set_sensor_state_slot[slot](0,
+         RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+   instance_console_landed("sensor_set", k);
+   input_core_get_sensor_state_slot[slot](0, RETRO_SENSOR_ACCELEROMETER_X);
+   instance_console_landed("sensor_get", k);
+   led_driver_set_led_slot[slot](0, 0);
+   instance_console_landed("led", k);
+
+   core_input_poll_console[k]();
+   instance_console_landed("input_poll", k);
+   core_input_state_console[k](0, RETRO_DEVICE_JOYPAD, 0,
+         RETRO_DEVICE_ID_JOYPAD_B);
+   instance_console_landed("input_state", k);
+   /* the record as it was: unloaded */
+   runloop_st->consoles[k].core.flags = 0;
+}
+
+static bool instance_saw(const char *body, const struct retro_core_t *given)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   while (n-- > 0)
+   {
+      struct instance_record *rec = &instance_records[n];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && rec->given == given
+            && !strcmp(rec->body, body))
+         return true;
+   }
+   return false;
+}
+#endif
+
 #ifdef HAVE_THREADS
 /* a watchdog on the wait below, which ends on the record's event */
 #define INSTANCE_WAIT_USEC 10000000
@@ -11646,7 +11792,7 @@ static bool instance_wait_entry(int entry)
 #endif
 
 /* Before any other thread starts: the probe is a plain static. */
-static void instance_mode_start(void)
+static void instance_probe_start(void)
 {
 #ifdef HARNESS_INSTANCE_LANE
 #ifdef HAVE_THREADS
@@ -11655,6 +11801,11 @@ static void instance_mode_start(void)
 #endif
    core_instance_set_probe(instance_probe);
 #endif
+}
+
+static void instance_mode_start(void)
+{
+   instance_probe_start();
 #ifndef _WIN32
    setenv("HARNESS_CORE_INSTANCE", "1", 1);
 #ifdef HAVE_THREADS
@@ -11967,6 +12118,11 @@ static void lane_core_instances(void)
          "core instances: the entry the release left is not NULL");
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   instance_console_calls(1);
+   instance_console_calls(RUNLOOP_CONSOLES - 1);
+#endif
+
    /* the core closes a frame or more later, as a staged load does */
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    for (i = 0; i < 60 && runloop_st->lib_handle; i++)
@@ -11980,14 +12136,3960 @@ static void lane_core_instances(void)
 #endif
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static void RETRO_CALLCONV lane_session_key(bool down, unsigned keycode,
+      uint32_t character, uint16_t key_modifiers)
+{
+   (void)down;
+   (void)keycode;
+   (void)character;
+   (void)key_modifiers;
+}
+
+static void RETRO_CALLCONV lane_session_receive(const void *buf, size_t len,
+      uint16_t client_id)
+{
+   (void)buf;
+   (void)len;
+   (void)client_id;
+}
+
+#define LANE_SESSION_REFUSED(cmd) { RETRO_ENVIRONMENT_##cmd, #cmd }
+#endif
+
+/* Console 2's environment on its record, no session up: what it answers
+ * itself, what it refuses, and whose callbacks the body hands it. Runs
+ * in the instance run, while the core is loaded. */
+static void lane_session_env(void)
+{
+#ifndef CORE_INSTANCE_HAVE_CONSOLES
+   printf("[skip] session env: no consoles in this build\n");
+#else
+   static const struct
+   {
+      unsigned cmd;
+      const char *name;
+   } refused[] = {
+      LANE_SESSION_REFUSED(SET_HW_RENDER),
+      LANE_SESSION_REFUSED(SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE),
+      LANE_SESSION_REFUSED(SET_HW_SHARED_CONTEXT),
+      LANE_SESSION_REFUSED(SET_AUDIO_CALLBACK),
+      LANE_SESSION_REFUSED(SET_FASTFORWARDING_OVERRIDE),
+      LANE_SESSION_REFUSED(SET_DISK_CONTROL_INTERFACE),
+      LANE_SESSION_REFUSED(SET_DISK_CONTROL_EXT_INTERFACE),
+      LANE_SESSION_REFUSED(GET_CAMERA_INTERFACE),
+      LANE_SESSION_REFUSED(GET_LOCATION_INTERFACE),
+      LANE_SESSION_REFUSED(GET_MIDI_INTERFACE),
+      LANE_SESSION_REFUSED(GET_LED_INTERFACE),
+      LANE_SESSION_REFUSED(EXEC_MEM_ALLOC),
+      LANE_SESSION_REFUSED(EXEC_MEM_FREE),
+      LANE_SESSION_REFUSED(SET_SAVESTATE_LIFETIME),
+      LANE_SESSION_REFUSED(GET_CURRENT_SOFTWARE_FRAMEBUFFER)
+   };
+   static const struct retro_controller_description lane_pad[1] = {
+      { "pad", RETRO_DEVICE_JOYPAD }
+   };
+   static char lane_dir[]  = "session-env-saves";
+   static uint8_t lane_mem[16];
+   runloop_state_t *runloop_st     = runloop_state_get_ptr();
+   settings_t *settings            = config_get_ptr();
+   runloop_console_t *rec          = &runloop_st->consoles[1];
+   retro_environment_t env1        = core_session_environment[1];
+   unsigned ports_before           = runloop_st->system.ports.size;
+   unsigned mmaps_before           = runloop_st->system.mmaps.num_descriptors;
+   uint64_t quirks_before          = runloop_st->current_core.serialization_quirks_v;
+   retro_keyboard_event_t key_before = runloop_st->frontend_key_event;
+   bool sensors_before             = settings->bools.input_sensors_enable;
+   unsigned had                    = failures;
+   const char *dir                 = NULL;
+   unsigned n                      = 0;
+   uint64_t quirks;
+   uint64_t zeroed[64];
+   char msg[128];
+   size_t i;
+   enum retro_pixel_format fmt;
+   enum retro_pixel_format other;
+   struct retro_controller_info ports[3];
+   struct retro_keyboard_callback kb;
+   struct retro_netpacket_callback np;
+   struct retro_memory_descriptor desc;
+   struct retro_memory_map maps;
+   struct retro_game_geometry geom;
+   struct retro_log_callback log_cb;
+#ifdef HARNESS_INSTANCE_LANE
+   struct retro_rumble_interface rumble;
+   struct retro_sensor_interface sensor;
+#endif
+
+   memset(rec, 0, sizeof(*rec));
+
+   rec->savefile_dir = lane_dir;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) && dir == lane_dir,
+         "session env: GET_SAVE_DIRECTORY is not the console's");
+   rec->savefile_dir = NULL;
+   CHECK(!env1(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir),
+         "session env: a console without a save folder got one");
+
+   for (i = 0; i < ARRAY_SIZE(refused); i++)
+   {
+      memset(zeroed, 0, sizeof(zeroed));
+      snprintf(msg, sizeof(msg), "session env: %s was not refused",
+            refused[i].name);
+      CHECK(!env1(refused[i].cmd, zeroed), msg);
+   }
+
+   /* a console's map is its own, merged at the session's present */
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      video_views_map_t views_before = video_st->views;
+      struct retro_video_view view;
+      struct retro_video_views map;
+
+      view.x            = 0;
+      view.y            = 0;
+      view.width        = 8;
+      view.height       = 8;
+      view.screen       = 0;
+      view.eye          = RETRO_VIDEO_VIEW_EYE_NONE;
+      view.aspect_ratio = 0.0f;
+      memset(&map, 0, sizeof(map));
+      map.views         = &view;
+      map.num_views     = 1;
+      CHECK(   env1(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map)
+            && video_st->session_maps[1].num_views == 1
+            && !memcmp(&views_before, &video_st->views,
+               sizeof(views_before)),
+            "session env: SET_VIDEO_VIEWS is not console 2's own map");
+      map.flags         = RETRO_VIDEO_VIEWS_FLAG_TRACKED;
+      CHECK(!env1(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map),
+            "session env: a tracked map was taken");
+      video_driver_session_drop(1);
+   }
+
+   fmt = video_state_get_ptr()->pix_fmt;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt) && !rec->failed,
+         "session env: console 0's pixel format refused");
+   other = (fmt == RETRO_PIXEL_FORMAT_RGB565)
+      ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
+   CHECK(!env1(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &other) && rec->failed,
+         "session env: another pixel format accepted");
+
+   CHECK(env1(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &n) && n == 1,
+         "session env: max users is not 1 without controller info");
+   ports[0].types     = lane_pad;
+   ports[0].num_types = 1;
+   ports[1]           = ports[0];
+   ports[2].types     = NULL;
+   ports[2].num_types = 0;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports),
+         "session env: controller info refused");
+   CHECK(env1(RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS, &n) && n == 2
+         && runloop_st->system.ports.size == ports_before,
+         "session env: controller info");
+
+   kb.callback = lane_session_key;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &kb)
+         && rec->key_event == kb.callback
+         && runloop_st->frontend_key_event == key_before,
+         "session env: the keyboard callback");
+
+   memset(&np, 0, sizeof(np));
+   np.receive = lane_session_receive;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &np)
+         && rec->has_netpacket
+         && rec->netpacket.receive == np.receive,
+         "session env: the netpacket interface");
+
+   memset(&desc, 0, sizeof(desc));
+   desc.ptr             = lane_mem;
+   desc.len             = sizeof(lane_mem);
+   maps.descriptors     = &desc;
+   maps.num_descriptors = 1;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &maps)
+         && runloop_st->system.mmaps.num_descriptors == mmaps_before,
+         "session env: memory maps reached console 0");
+
+   /* 44 is also SET_HW_SHARED_CONTEXT's number, under the experimental
+    * bit */
+   quirks = RETRO_SERIALIZATION_QUIRK_INCOMPLETE;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS, &quirks)
+         && rec->serialization_quirks == quirks
+         && runloop_st->current_core.serialization_quirks_v == quirks_before,
+         "session env: serialization quirks");
+
+   /* the max is SET_SYSTEM_AV_INFO's */
+   rec->av_info.geometry.max_width  = 320;
+   rec->av_info.geometry.max_height = 240;
+   geom.base_width   = 256;
+   geom.base_height  = 224;
+   geom.max_width    = 640;
+   geom.max_height   = 480;
+   geom.aspect_ratio = 4.0f / 3.0f;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_GEOMETRY, &geom)
+         && rec->av_info.geometry.base_width   == 256
+         && rec->av_info.geometry.base_height  == 224
+         && rec->av_info.geometry.aspect_ratio == geom.aspect_ratio
+         && rec->av_info.geometry.max_width    == 320
+         && rec->av_info.geometry.max_height   == 240,
+         "session env: SET_GEOMETRY took more than the base size and aspect");
+
+   log_cb.log = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log_cb) && log_cb.log,
+         "session env: no log interface");
+
+#ifdef HARNESS_INSTANCE_LANE
+   /* records of their own, apart from the core-instance lane's */
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_SESSION_ENV);
+   if (log_cb.log)
+   {
+      log_cb.log(RETRO_LOG_DEBUG, "session env\n");
+      CHECK(instance_last_given("log") == &rec->core,
+            "session env: the log callback is not console 2's");
+   }
+   rumble.set_rumble_state = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)
+         && rumble.set_rumble_state,
+         "session env: no rumble interface");
+   if (rumble.set_rumble_state)
+   {
+      rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 0);
+      CHECK(instance_last_given("rumble") == &rec->core,
+            "session env: the rumble callback is not console 2's");
+   }
+   settings->bools.input_sensors_enable = true;
+   memset(&sensor, 0, sizeof(sensor));
+   CHECK(env1(RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE, &sensor)
+         && sensor.set_sensor_state && sensor.get_sensor_input,
+         "session env: no sensor interface");
+   settings->bools.input_sensors_enable = sensors_before;
+   if (sensor.set_sensor_state)
+   {
+      sensor.set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+      CHECK(instance_last_given("sensor_set") == &rec->core,
+            "session env: the sensor set callback is not console 2's");
+   }
+   if (sensor.get_sensor_input)
+   {
+      sensor.get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X);
+      CHECK(instance_last_given("sensor_get") == &rec->core,
+            "session env: the sensor get callback is not console 2's");
+   }
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#else
+   (void)sensors_before;
+   printf("[skip] session env: whose callbacks needs DEBUG\n");
+#endif
+
+#ifdef HAVE_MCP
+   if (log_cb.log)
+   {
+      unsigned level_before = settings->uints.libretro_log_level;
+      unsigned rarch_before = verbosity_get_log_level();
+      bool verbose_before   = verbosity_is_enabled();
+      bool tagged_log       = false;
+      bool tagged_msg       = false;
+      bool tagged_msg_ext   = false;
+      size_t first;
+      size_t since;
+      size_t next;
+      char lines[1024];
+      struct retro_message message;
+      struct retro_message_ext message_ext;
+
+      verbosity_ring_arm();
+      verbosity_ring_read((size_t)-1, NULL, 0, &first, &since);
+      verbosity_enable();
+      verbosity_set_log_level(0);
+      settings->uints.libretro_log_level = 0;
+
+      log_cb.log(RETRO_LOG_INFO, "session env log line\n");
+      message.msg    = "session env message";
+      message.frames = 1;
+      env1(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+      memset(&message_ext, 0, sizeof(message_ext));
+      message_ext.msg    = "session env message ext";
+      message_ext.level  = RETRO_LOG_INFO;
+      message_ext.target = RETRO_MESSAGE_TARGET_LOG;
+      env1(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message_ext);
+
+      settings->uints.libretro_log_level = level_before;
+      verbosity_set_log_level(rarch_before);
+      if (!verbose_before)
+         verbosity_disable();
+
+      /* other threads may log meanwhile: read on to the head */
+      while (verbosity_ring_read(since, lines, sizeof(lines), &first, &next)
+            && next > since)
+      {
+         if (strstr(lines, "(P2) session env log line"))
+            tagged_log = true;
+         if (strstr(lines, "(P2) session env message\n"))
+            tagged_msg = true;
+         if (strstr(lines, "(P2) session env message ext"))
+            tagged_msg_ext = true;
+         since = next;
+      }
+      CHECK(tagged_log, "session env: console 2's log line has no (P2) tag");
+      CHECK(tagged_msg, "session env: console 2's SET_MESSAGE has no (P2) tag");
+      CHECK(tagged_msg_ext,
+            "session env: console 2's SET_MESSAGE_EXT has no (P2) tag");
+   }
+#else
+   printf("[skip] session env: the (P2) tag needs HAVE_MCP\n");
+#endif
+
+   memset(rec, 0, sizeof(*rec));
+   if (failures == had)
+      printf("[pass] session env: console 2 answers from its record,"
+            " refuses what it may not have and is handed its own"
+            " callbacks\n");
+#endif
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* -1: no file */
+static long lane_session_read(const char *path, char *s, size_t len)
+{
+   long n;
+   FILE *f = fopen(path, "rb");
+   if (!f)
+      return -1;
+   n = (long)fread(s, 1, len, f);
+   fclose(f);
+   return n;
+}
+#endif
+
+/* Console 1's options beside console 0's harness_option: a manager of
+ * its own, read from console 0's option file and never written, that a
+ * menu change reaches. Runs in the instance run, where the core set its
+ * variables. */
+static void lane_session_options(void)
+{
+#ifndef CORE_INSTANCE_HAVE_CONSOLES
+   printf("[skip] session options: no consoles in this build\n");
+#else
+   static struct retro_core_option_v2_definition lane_defs[2] = {
+      { "harness_option", "Harness option", NULL, NULL, NULL, NULL,
+         { { "on", NULL }, { "off", NULL }, { NULL, NULL } }, "on" }
+   };
+   static struct retro_core_options_v2 lane_options = { NULL, lane_defs };
+   runloop_state_t *runloop_st  = runloop_state_get_ptr();
+   runloop_console_t *rec       = &runloop_st->consoles[1];
+   retro_environment_t env1     = core_session_environment[1];
+   core_option_manager_t *opts0 = runloop_st->core_options;
+   unsigned had                 = failures;
+   bool updated                 = false;
+   bool updated_again           = true;
+   unsigned version0            = 0;
+   unsigned version1            = 1;
+   bool updated0_before;
+   bool log0_before;
+   size_t idx0, on0, off0, idx1, on1;
+   size_t index0_before;
+   long before_len;
+   long after_len;
+   const char *val0;
+   char val0_copy[8];
+   char path[PATH_MAX_LENGTH];
+   char path0_before[PATH_MAX_LENGTH];
+   uint32_t flags0_before;
+   char before[1024];
+   char after[1024];
+   struct retro_variable var;
+   struct retro_variable set;
+
+   memset(rec, 0, sizeof(*rec));
+   if (     !opts0
+         || !core_option_manager_get_idx(opts0, "harness_option", &idx0)
+         || !core_option_manager_get_val_idx(opts0, idx0, "on", &on0)
+         || !core_option_manager_get_val_idx(opts0, idx0, "off", &off0))
+   {
+      CHECK(false, "session options: console 0 has no harness_option");
+      return;
+   }
+   index0_before   = opts0->opts[idx0].index;
+   updated0_before = opts0->updated;
+   log0_before     = opts0->log;
+   strlcpy(path, opts0->conf_path, sizeof(path));
+
+   /* console 0 at "off", written as its deinit writes it: not the
+    * default, so console 1 has it only from the file */
+   core_option_manager_set_val(opts0, idx0, off0, false);
+   core_option_manager_flush(opts0, opts0->conf);
+   config_file_write(opts0->conf, path, true);
+   var.key    = "harness_option";
+   var.value  = NULL;
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   val0       = var.value;
+   strlcpy(val0_copy, val0 ? val0 : "", sizeof(val0_copy));
+   before_len = lane_session_read(path, before, sizeof(before));
+   CHECK(before_len > 0,
+         "session options: console 0's option file was not written");
+
+   /* console 0's options path and game/folder flags at a sentinel:
+    * console 1's path search must leave them */
+   strlcpy(path0_before, path_get(RARCH_PATH_CORE_OPTIONS)
+         ? path_get(RARCH_PATH_CORE_OPTIONS) : "", sizeof(path0_before));
+   flags0_before      = runloop_st->flags;
+   path_set(RARCH_PATH_CORE_OPTIONS, "session-options-sentinel.opt");
+   runloop_st->flags |=  RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE;
+   runloop_st->flags &= ~RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE;
+
+   CHECK(env1(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &lane_options)
+         && rec->core_options
+         && runloop_st->core_options == opts0,
+         "session options: console 1 replaced console 0's manager");
+   CHECK(string_is_equal(path_get(RARCH_PATH_CORE_OPTIONS),
+            "session-options-sentinel.opt")
+         && (runloop_st->flags & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+               | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE))
+            == RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE,
+         "session options: console 1 changed console 0's options path"
+         " or flags");
+   path_set(RARCH_PATH_CORE_OPTIONS, path0_before);
+   runloop_st->flags  = (runloop_st->flags
+         & ~(RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+            | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE))
+      | (flags0_before & (RUNLOOP_FLAG_GAME_OPTIONS_ACTIVE
+            | RUNLOOP_FLAG_FOLDER_OPTIONS_ACTIVE));
+   var.value = NULL;
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   CHECK(val0 && var.value == val0 && !strcmp(var.value, val0_copy),
+         "session options: console 0's string was freed");
+   if (runloop_st->core_options != opts0)
+   {
+      memset(rec, 0, sizeof(*rec));
+      return;
+   }
+
+   var.value = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
+         && var.value && !strcmp(var.value, "off"),
+         "session options: console 1 did not start from console 0's value");
+   runloop_environment_cb(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION,
+         &version0);
+   CHECK(env1(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION, &version1)
+         && version1 == version0,
+         "session options: console 1's options version is not console 0's");
+
+   /* a second set frees the first, which must not write its "on" */
+   if (     rec->core_options
+         && core_option_manager_get_idx(rec->core_options,
+            "harness_option", &idx1)
+         && core_option_manager_get_val_idx(rec->core_options, idx1,
+            "on", &on1))
+      rec->core_options->opts[idx1].index = on1;
+   env1(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &lane_options);
+   after_len = lane_session_read(path, after, sizeof(after));
+   CHECK(after_len == before_len
+         && (before_len <= 0 || !memcmp(before, after, (size_t)before_len)),
+         "session options: console 1 wrote the option file");
+
+   /* a menu change: console 0's manager, then the sync */
+   core_option_manager_set_val(opts0, idx0, on0, false);
+   core_session_options_sync();
+   var.value = NULL;
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated);
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated_again);
+   CHECK(updated && var.value && !strcmp(var.value, "on") && !updated_again,
+         "session options: a menu change did not reach console 1");
+   CHECK(opts0->updated,
+         "session options: the sync took console 0's update");
+   /* console 0's core has not taken its flag: nothing new to copy */
+   core_session_options_sync();
+   updated_again = true;
+   env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated_again);
+   CHECK(!updated_again,
+         "session options: an unchanged sync flagged console 1 again");
+
+   /* the core's own set: console 1's value, never console 0's */
+   set.key   = "harness_option";
+   set.value = "off";
+   updated   = false;
+   var.value = NULL;
+   CHECK(env1(RETRO_ENVIRONMENT_SET_VARIABLE, &set)
+         && env1(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated
+         && env1(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
+         && var.value && !strcmp(var.value, "off"),
+         "session options: console 1's SET_VARIABLE did not set its value");
+   CHECK(!strcmp(core_option_manager_get_val(opts0, idx0), "on"),
+         "session options: console 1's SET_VARIABLE reached console 0");
+
+   opts0->opts[idx0].index = index0_before;
+   opts0->updated          = updated0_before;
+   opts0->log              = log0_before;
+   if (rec->core_options)
+      core_option_manager_free(rec->core_options);
+   memset(rec, 0, sizeof(*rec));
+   if (failures == had)
+      printf("[pass] session options: console 1 reads console 0's option"
+            " file into a manager of its own, never writes it, and takes"
+            " a menu change\n");
+#endif
+}
+
+/* A launch without --session runs no session code. */
+static void lane_session_none(void)
+{
+   bool no_content = true;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   unsigned k;
+   for (k = 0; k < RUNLOOP_CONSOLES; k++)
+      if (runloop_state_get_ptr()->consoles[k].content)
+         no_content = false;
+#endif
+   CHECK(core_session_pending() == 0 && !core_session_rom(0),
+         "session none: a launch without --session has a session");
+   CHECK(no_content,
+         "session none: a console has content without --session");
+   if (core_session_pending() == 0 && no_content)
+      printf("[pass] session none: no ROMs kept, no console content\n");
+}
+
+#ifdef HAVE_NETWORKING
+/* Drains the queue: how many of its messages were the netplay refusal. */
+static unsigned lane_session_netplay_toasts(msg_queue_t *queue)
+{
+   unsigned seen = 0;
+   msg_queue_entry_t entry;
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, msg_hash_to_str(MSG_SESSION_NETPLAY)))
+         seen++;
+   return seen;
+}
+#endif
+
+/* Consoles 1 and 2 come up on the iterations after console 0's game
+ * loads; nothing runs and rewind waits until all are up. */
+static void lane_session_lifecycle(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session lifecycle: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st  = runloop_state_get_ptr();
+   const unsigned *runs0        = (const unsigned*)dlsym(
+         runloop_st->lib_handle, "harness_runs");
+   unsigned runs0_before_up     = 0;
+   bool rewind_pending_until_up = true;
+   unsigned had                 = failures;
+   unsigned i;
+   void *lib1;
+   void *lib2;
+   const char *game_path1;
+   const char *game_path2;
+   const bool *save_dir_ok1;
+   const char *save_dir1;
+   const char *save_dir2;
+   const unsigned *max_users1;
+   const uint8_t *sram_loaded1;
+
+   if (!runs0)
+   {
+      CHECK(0, "session lifecycle: console 0's harness_runs not found");
+      return;
+   }
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runs0_before_up = *runs0;
+#ifdef HAVE_REWIND
+      if (!(runloop_st->rewind_st.flags
+               & STATE_MGR_REWIND_ST_FLAG_INIT_PENDING))
+         rewind_pending_until_up = false;
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session lifecycle: three consoles did not come up");
+   if (!core_session_up())
+      return;
+   CHECK(runs0_before_up == 0,
+         "session lifecycle: console 0 ran before every console was up");
+   CHECK(rewind_pending_until_up,
+         "session lifecycle: rewind was set up before every console was up");
+
+   lib1 = runloop_st->consoles[1].lib_handle;
+   lib2 = runloop_st->consoles[2].lib_handle;
+   CHECK(lib1 && lib2 && lib1 != lib2 && lib1 != runloop_st->lib_handle,
+         "session lifecycle: two consoles share a library");
+   if (!lib1 || !lib2)
+      return;
+   game_path1   = (const char*)dlsym(lib1, "harness_game_path");
+   game_path2   = (const char*)dlsym(lib2, "harness_game_path");
+   save_dir_ok1 = (const bool*)dlsym(lib1, "harness_save_dir_ok");
+   save_dir1    = (const char*)dlsym(lib1, "harness_save_dir");
+   save_dir2    = (const char*)dlsym(lib2, "harness_save_dir");
+   max_users1   = (const unsigned*)dlsym(lib1, "harness_max_users");
+   sram_loaded1 = (const uint8_t*)dlsym(lib1, "harness_sram_loaded");
+   CHECK(   game_path1 && game_path2
+         && !strcmp(path_basename(game_path1), "b.bin")
+         && !strcmp(path_basename(game_path2), "a.bin"),
+         "session lifecycle: a console loaded another console's ROM");
+   CHECK(max_users1 && *max_users1 == 1,
+         "session lifecycle: console 1's environment answered as console 0");
+   CHECK(   save_dir_ok1 && *save_dir_ok1
+         && string_ends_with(save_dir1, "player2")
+         && string_ends_with(save_dir2, "player3"),
+         "session lifecycle: a console's save folder is not its player folder");
+   CHECK(   sram_loaded1
+         && !memcmp(sram_loaded1, session_sram_seed, sizeof(session_sram_seed)),
+         "session lifecycle: a console's save was not loaded at bring-up");
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(instance_saw("env", &runloop_st->consoles[2].core),
+         "session lifecycle: console 2's env calls were not its own");
+#else
+   printf("[skip] session lifecycle: the probe part needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session lifecycle: consoles 1 and 2 came up after %u"
+            " iterations, each its own library and ROM, console 0 held and"
+            " rewind waiting until then\n", i);
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+/* Console k's harness-core global @name: each console is its own image */
+static void *lane_session_sym(unsigned k, const char *name)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   void *lib = k ? *core_instance_lib_handle(&runloop_st->consoles[k].core)
+         : runloop_st->lib_handle;
+   return lib ? dlsym(lib, name) : NULL;
+}
+#endif
+
+#if defined(HARNESS_INSTANCE_LANE) && defined(CORE_INSTANCE_HAVE_CONSOLES)
+/* The "video" records of @phase: consoles 0 to count - 1, in that order */
+static bool lane_session_video_order(int phase, unsigned count)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   unsigned seen = 0;
+
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+      return false;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     !retro_atomic_load_acquire_int(&rec->written)
+            || rec->phase != phase
+            || strcmp(rec->body, "video"))
+         continue;
+      if (     seen >= count
+            || rec->given != (seen ? &runloop_st->consoles[seen].core
+               : &runloop_st->current_core))
+         return false;
+      seen++;
+   }
+   return seen == count;
+}
+#endif
+
+/* Ten iterations once up: each console runs once, in console order, and
+ * hands its frame to the one present; consoles 1+ get console 0's frame
+ * time. */
+static void lane_session_iteration(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session iteration: no sessions in this build\n");
+#else
+   const unsigned *runs[3];
+   const unsigned *ft_calls[3];
+   const retro_usec_t *ft_last[3];
+   const unsigned *status_calls[3];
+   const void *harness_frame1  = lane_session_sym(1, "harness_frame");
+   uint64_t frames0            = video_state_get_ptr()->frame_count;
+   unsigned had                = failures;
+   unsigned r[3];
+   unsigned s[3];
+   unsigned f1;
+   unsigned i;
+   unsigned k;
+#ifdef HARNESS_INSTANCE_LANE
+   bool in_order               = true;
+#endif
+
+   CHECK(core_session_up(), "session iteration: the consoles are not up");
+   if (!core_session_up())
+      return;
+   for (k = 0; k < 3; k++)
+   {
+      runs[k]     = (const unsigned*)lane_session_sym(k, "harness_runs");
+      ft_calls[k] = (const unsigned*)lane_session_sym(k,
+            "harness_frame_time_calls");
+      ft_last[k]  = (const retro_usec_t*)lane_session_sym(k,
+            "harness_frame_time_last");
+      status_calls[k] = (const unsigned*)lane_session_sym(k,
+            "harness_buffer_status_calls");
+      if (     !runs[k] || !ft_calls[k] || !ft_last[k] || !status_calls[k]
+            || !harness_frame1)
+      {
+         CHECK(0, "session iteration: a console's harness globals not found");
+         return;
+      }
+      r[k] = *runs[k];
+      s[k] = *status_calls[k];
+   }
+   f1 = *ft_calls[1];
+
+   for (i = 0; i < 10; i++)
+   {
+#ifdef HARNESS_INSTANCE_LANE
+      retro_atomic_store_release_int(&instance_phase,
+            INSTANCE_PHASE_SESSION_ITERATION + (int)i);
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#endif
+
+   CHECK(video_state_get_ptr()->frame_count - frames0 == 10,
+         "session iteration: not one present per iteration");
+   CHECK(   *runs[0] - r[0] == 10 && *runs[1] - r[1] == 10
+         && *runs[2] - r[2] == 10,
+         "session iteration: a console did not run once per iteration");
+   CHECK(*ft_calls[1] - f1 == 10 && *ft_last[1] == *ft_last[0],
+         "session iteration: console 1's frame time");
+   CHECK(   *status_calls[1] - s[1] == 10 && *status_calls[2] - s[2] == 10,
+         "session iteration: a console's buffer status was not called");
+   CHECK(video_state_get_ptr()->session_frames[1].data == harness_frame1,
+         "session iteration: console 1's frame not staged");
+#ifdef HARNESS_INSTANCE_LANE
+   for (i = 0; i < 10; i++)
+      if (!lane_session_video_order(INSTANCE_PHASE_SESSION_ITERATION + (int)i,
+               3))
+         in_order = false;
+   CHECK(in_order, "session iteration: console order");
+#else
+   printf("[skip] session iteration: the order check needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session iteration: ten iterations, each console run"
+            " once in console order and one present in each, console 1's"
+            " frame staged, its frame time console 0's and consoles 1 and"
+            " 2's buffer status called in each\n");
+#endif
+}
+
+/* The session run, --session a.bin b.bin a.bin: the ROMs are kept,
+ * consoles 1 and 2 have their content lists, and a session refuses
+ * another request, netplay, run-ahead, preemptive frames and a new pixel
+ * format. */
+static void lane_session_start(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session start: no sessions in this build\n");
+#else
+   static const char *const two[2]  = { "a.bin", "b.bin" };
+   static const char *const five[5] = {
+      "a.bin", "b.bin", "c.bin", "a.bin", "b.bin" };
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   bool     saved_on           = settings->bools.run_ahead_enabled;
+   bool     saved_second       = settings->bools.run_ahead_secondary_instance;
+   bool     saved_hide         = settings->bools.run_ahead_hide_warnings;
+   bool     saved_preempt      = settings->bools.preemptive_frames_enable;
+   unsigned saved_frames       = settings->uints.run_ahead_frames;
+   unsigned had                = failures;
+   unsigned i;
+   enum msg_hash_enums why;
+
+   CHECK(core_session_pending() == 3,
+         "session start: the three ROMs were not kept");
+   if (core_session_pending() != 3)
+      return;
+   CHECK(!strcmp(path_basename(core_session_rom(1)), "b.bin")
+         && !strcmp(path_basename(core_session_rom(2)), "a.bin"),
+         "session start: ROM order");
+   CHECK(!strcmp(path_basename(path_get(RARCH_PATH_CONTENT)), "a.bin"),
+         "session start: console 0's content is not ROM 0");
+   CHECK(runloop_st->consoles[1].content && runloop_st->consoles[2].content,
+         "session start: no content list for consoles 1 and 2");
+   CHECK(   runloop_st->consoles[1].content
+         && !strcmp(path_basename(
+               runloop_st->consoles[1].content->game_info[0].path), "b.bin"),
+         "session start: console 1's list is not its ROM");
+   CHECK(   runloop_st->consoles[1].content
+         && runloop_st->consoles[1].content->game_info[0].data
+         && runloop_st->consoles[1].content->game_info[0].size == 16
+         && ((const unsigned char*)
+               runloop_st->consoles[1].content->game_info[0].data)[15] == 'b',
+         "session start: console 1's ROM did not take the core's content"
+         " override");
+
+   CHECK(!core_session_request(two, 1, false, &why)
+         && why == MSG_SESSION_ROM_COUNT, "session start: one ROM accepted");
+   CHECK(!core_session_request(five, 5, false, &why)
+         && why == MSG_SESSION_ROM_COUNT, "session start: five ROMs accepted");
+   CHECK(!core_session_request(two, 2, true, &why)
+         && why == MSG_SESSION_SUBSYSTEM,
+         "session start: a subsystem accepted");
+#ifdef HAVE_NETWORKING
+   /* as --host leaves it before the request */
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+   CHECK(!core_session_request(two, 2, false, &why)
+         && why == MSG_SESSION_NETPLAY,
+         "session start: --session beside --host accepted");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+   CHECK(core_session_pending() == 3
+         && !strcmp(path_basename(core_session_rom(1)), "b.bin"),
+         "session start: a refused request changed the session");
+
+   {
+      struct retro_audio_callback audio_cb;
+      struct retro_fastforwarding_override ff;
+      struct retro_framebuffer fb;
+      enum retro_pixel_format before = video_state_get_ptr()->pix_fmt;
+      enum retro_pixel_format wider  = RETRO_PIXEL_FORMAT_XRGB8888;
+      /* the session frame was sized at begin in the harness core's
+       * RGB565 */
+      CHECK(   before == RETRO_PIXEL_FORMAT_RGB565
+            && !runloop_environment_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
+                  &wider)
+            && video_state_get_ptr()->pix_fmt == before,
+            "session start: console 0 changed the pixel format of a begun"
+            " session");
+      memset(&audio_cb, 0, sizeof(audio_cb));
+      memset(&ff, 0, sizeof(ff));
+      memset(&fb, 0, sizeof(fb));
+      CHECK(   !runloop_environment_cb(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK,
+                  &audio_cb)
+            && !runloop_environment_cb(
+                  RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &ff)
+            && !runloop_environment_cb(
+                  RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb),
+            "session start: console 0 was given the audio callback, the"
+            " fast-forward override or the frame lend");
+   }
+#ifdef CORE_SESSION_BUS
+   {
+      struct retro_link_interface li;
+      memset(&li, 0, sizeof(li));
+      li.interface_version = RETRO_LINK_INTERFACE_VERSION;
+      CHECK(!core_session_bus_get(),
+            "link env: a session whose cores never asked made a bus");
+      core_session_console_enter(1);
+      CHECK(   !core_session_environment[1](
+                  RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li)
+            && !core_session_bus_get(),
+            "link env: an ask after up made a bus");
+      core_session_console_leave(1);
+   }
+#endif
+
+#ifdef HAVE_NETWORKING
+   /* each way netplay starts: refused, with the message only when it
+    * was asked for, and no request left behind */
+   {
+      msg_queue_t *queue = &runloop_st->msg_queue;
+      bool started       = !queue->size && msg_queue_initialize(queue, 8);
+      bool refused;
+
+      /* what every content load sends */
+      msg_queue_clear(queue);
+      refused = !command_event(CMD_EVENT_NETPLAY_INIT, NULL);
+      CHECK(refused && !lane_session_netplay_toasts(queue),
+            "session start: a load that asked for no netplay showed the"
+            " netplay refusal");
+      /* as --host or Start When Loaded leaves it */
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+      refused = !command_event(CMD_EVENT_NETPLAY_INIT, NULL);
+      CHECK(refused && lane_session_netplay_toasts(queue) == 1,
+            "session start: netplay started beside a session");
+      CHECK(!netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "session start: a refused netplay start left netplay enabled");
+      /* as a lobby join leaves it */
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+      refused = !command_event(CMD_EVENT_NETPLAY_INIT_DIRECT,
+            (void*)"127.0.0.1|55435");
+      CHECK(refused && lane_session_netplay_toasts(queue) == 1
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "session start: a refused lobby join left netplay enabled");
+      CHECK(!command_event(CMD_EVENT_NETPLAY_ENABLE_HOST, NULL)
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "session start: hosting began beside a session");
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      msg_queue_clear(queue);
+      if (started)
+      {
+         msg_queue_deinitialize(queue);
+         runloop_st->msg_queue_size = 0;
+      }
+   }
+#else
+   CHECK(!command_event(CMD_EVENT_NETPLAY_INIT, NULL),
+         "session start: netplay started beside a session");
+#endif
+
+   /* available, as the second-instance lane makes it: only the session
+    * keeps it off */
+   runahead_clear_variables(runloop_st);
+   settings->bools.run_ahead_enabled            = true;
+   settings->bools.run_ahead_secondary_instance = true;
+   settings->bools.run_ahead_hide_warnings      = true;
+   settings->uints.run_ahead_frames             = 1;
+   for (i = 0; i < 30; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   /* as the menu's run-ahead toggle asks for one, and again once a copy
+    * it pushed has landed */
+   command_event(CMD_EVENT_LOAD_SECOND_CORE, NULL);
+   runahead_wait_tasks();
+   command_event(CMD_EVENT_LOAD_SECOND_CORE, NULL);
+   run_loop_frames(5);
+   settings->bools.preemptive_frames_enable     = true;
+   command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+   run_loop_frames(5);
+   CHECK(!runloop_st->secondary_lib_handle && !runloop_st->preempt_data,
+         "session start: run-ahead or preemptive frames ran");
+
+   settings->bools.run_ahead_enabled            = saved_on;
+   settings->bools.run_ahead_secondary_instance = saved_second;
+   settings->bools.run_ahead_hide_warnings      = saved_hide;
+   settings->bools.preemptive_frames_enable     = saved_preempt;
+   settings->uints.run_ahead_frames             = saved_frames;
+   preempt_deinit(runloop_st);
+   runahead_secondary_core_destroy(runloop_st);
+   run_loop_frames(5);
+   if (failures == had)
+      printf("[pass] session start: three ROMs kept in order, consoles 1"
+            " and 2 have their lists, requests, netplay, run-ahead,"
+            " preemptive frames and a new pixel format refused\n");
+#endif
+}
+
+#if     defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) \
+     && !defined(_WIN32) && defined(HAVE_TEST_DRIVERS)
+/* RETROK_a held, at every port */
+static int16_t lane_session_key_state(void *data,
+      const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info,
+      const retro_keybind_set *binds,
+      unsigned port, unsigned device, unsigned idx, unsigned id)
+{
+   (void)data; (void)joypad; (void)joypad_info;
+   (void)binds; (void)port; (void)idx;
+   return (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_KEYBOARD
+      && id == RETROK_a;
+}
+
+/* The pads a strong rumble reached */
+static unsigned lane_session_rumbled;
+static bool lane_session_rumble(unsigned pad,
+      enum retro_rumble_effect effect, uint16_t strength)
+{
+   if (effect == RETRO_RUMBLE_STRONG && strength && pad < 32)
+      lane_session_rumbled |= 1u << pad;
+   return true;
+}
+#endif
+
+/* One port each: pad 2 plays console 1 at global port 1, the user's
+ * remap on that port reaches it, the devices are polled once an
+ * iteration, and the keyboard and pointer stay console 0's. */
+static void lane_session_ports(void)
+{
+#if    !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) \
+     || defined(_WIN32) || !defined(HAVE_TEST_DRIVERS)
+   printf("[skip] session ports: no sessions or no test joypad in this"
+         " build\n");
+#else
+   static input_driver_t key_input;
+   static input_device_driver_t rumble_joypad;
+   runloop_state_t *runloop_st              = runloop_state_get_ptr();
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   settings_t *settings                     = config_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   input_driver_t *saved_input              = input_st->current_driver;
+   void (*port_device)(unsigned, unsigned*, long*, long*);
+   const int16_t *b[3];
+   const int16_t *a[3];
+   const int16_t *key[3];
+   const int16_t *offscreen[3];
+   const unsigned *key_calls[3];
+   int *rumble_past[3];
+   const bool *rumble_answer[3];
+   const unsigned *max_users0;
+   unsigned device1   = RETRO_DEVICE_NONE;
+   long device_calls  = 0;
+   long device_in_run = 0;
+   unsigned had       = failures;
+   unsigned saved_remap;
+   unsigned calls0;
+   unsigned calls1;
+   unsigned long polls;
+   unsigned i;
+   unsigned k;
+
+   if (!core_session_up() || !joypad_real || !saved_input)
+   {
+      CHECK(0, "session ports: the consoles are not up, or no input or"
+            " joypad driver");
+      return;
+   }
+   for (k = 0; k < 3; k++)
+   {
+      b[k]         = (const int16_t*)lane_session_sym(k, "harness_last_b");
+      a[k]         = (const int16_t*)lane_session_sym(k, "harness_last_a");
+      key[k]       = (const int16_t*)lane_session_sym(k, "harness_last_key");
+      offscreen[k] = (const int16_t*)lane_session_sym(k,
+            "harness_last_offscreen");
+      key_calls[k] = (const unsigned*)lane_session_sym(k,
+            "harness_key_calls");
+      rumble_past[k]   = (int*)lane_session_sym(k, "harness_rumble_past");
+      rumble_answer[k] = (const bool*)lane_session_sym(k,
+            "harness_rumble_past_answer");
+      if (     !b[k] || !a[k] || !key[k] || !offscreen[k] || !key_calls[k]
+            || !rumble_past[k] || !rumble_answer[k])
+      {
+         CHECK(0, "session ports: a console's harness globals not found");
+         return;
+      }
+   }
+   max_users0  = (const unsigned*)lane_session_sym(0, "harness_max_users");
+   port_device = (void (*)(unsigned, unsigned*, long*, long*))
+      lane_session_sym(1, "harness_core_port_device");
+   if (!max_users0 || !port_device)
+   {
+      CHECK(0, "session ports: a console's harness globals not found");
+      return;
+   }
+
+   CHECK(   runloop_st->consoles[1].port_base == 1
+         && runloop_st->consoles[2].port_base == 2,
+         "session ports: bases");
+   CHECK(*max_users0 == 1,
+         "session ports: console 0's max users is not its port count");
+   port_device(0, &device1, &device_calls, &device_in_run);
+   CHECK(device1 == RETRO_DEVICE_JOYPAD && device_calls > 0,
+         "session ports: console 1's port 0 was given no device");
+
+   CHECK(video_state_get_ptr()->frame_count < SESSION_PAD_FRAME,
+         "session ports: pad 2's B came before the lane");
+   for (i = 0; i < 2 * SESSION_PAD_FRAME
+         && video_state_get_ptr()->frame_count <= SESSION_PAD_FRAME + 2; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(*b[1] == 1 && *b[0] == 0 && *b[2] == 0,
+         "session ports: console 1's port 0 does not read pad 2");
+
+   /* counted as lane_input_poll_sites counts them */
+   counting_joypad          = *joypad_real;
+   joypad_poll_real         = counting_joypad.poll;
+   counting_joypad.poll     = counting_joypad_poll;
+   input_st->primary_joypad = &counting_joypad;
+   polls                    = poll_calls;
+   for (i = 0; i < 5; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   polls                    = poll_calls - polls;
+   input_st->primary_joypad = joypad_real;
+   CHECK(polls == i,
+         "session ports: devices polled more than once an iteration");
+
+   /* as the menu sets a remap; B still held */
+   saved_remap = settings->uints.input_remap_ids[1][RETRO_DEVICE_ID_JOYPAD_B];
+   input_config_set_remap_id(1, RETRO_DEVICE_ID_JOYPAD_B,
+         RETRO_DEVICE_ID_JOYPAD_A);
+   runloop_iterate();
+   task_queue_check();
+   CHECK(*a[1] == 1 && *b[1] == 0,
+         "session ports: a remap on port 1 did not reach console 1");
+   input_config_set_remap_id(1, RETRO_DEVICE_ID_JOYPAD_B, saved_remap);
+
+   /* RETROK_a held over one iteration */
+   key_input                = *saved_input;
+   key_input.input_state    = lane_session_key_state;
+   input_st->current_driver = &key_input;
+   calls0                   = *key_calls[0];
+   calls1                   = *key_calls[1];
+   input_keyboard_event_core(true, RETROK_a, 'a', 0, false);
+   runloop_iterate();
+   task_queue_check();
+   CHECK(*key[0] == 1, "session ports: console 0 did not read the key");
+   CHECK(   *key_calls[0] - calls0 == 1 && *key_calls[1] == calls1
+         && *key[1] == 0,
+         "session ports: the keyboard reached console 1");
+   input_keyboard_event_core(false, RETROK_a, 'a', 0, false);
+   input_st->current_driver = saved_input;
+   /* the pointer is off console 1's screens */
+   CHECK(*offscreen[1] == 1, "session ports: console 1 read the pointer");
+
+   /* each console asks for rumble on port 1, past its one port */
+   rumble_joypad            = *joypad_real;
+   rumble_joypad.set_rumble = lane_session_rumble;
+   input_st->primary_joypad = &rumble_joypad;
+   lane_session_rumbled     = 0;
+   for (k = 0; k < 3; k++)
+      *rumble_past[k] = 1;
+   for (i = 0; i < 2; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   for (k = 0; k < 3; k++)
+      *rumble_past[k] = 0;
+   input_st->primary_joypad = joypad_real;
+   CHECK(   !lane_session_rumbled && !*rumble_answer[0]
+         && !*rumble_answer[1] && !*rumble_answer[2],
+         "session ports: a rumble past a console's ports reached another"
+         " player's pad");
+
+   if (failures == had)
+      printf("[pass] session ports: bases 0, 1 and 2, pad 2 and its remap"
+            " on console 1's port 0, one device poll an iteration, the"
+            " keyboard and pointer console 0's, rumble past a console's"
+            " ports refused\n");
+#endif
+}
+
+/* Console 1's own thread, started and joined inside its run, calls the
+ * frame, a batch, input state, the environment, the log, rumble and a
+ * sensor: each lands in console 1, its input is global port 1's, its log
+ * line is tagged (P2) and its rumble reaches pad index 1. */
+static void lane_session_threads(void)
+{
+#if    !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) \
+     || defined(_WIN32) || !defined(HAVE_TEST_DRIVERS)
+   printf("[skip] session threads: no sessions or no test joypad in this"
+         " build\n");
+#else
+   static input_device_driver_t rumble_joypad;
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   int *thread_calls1         = (int*)lane_session_sym(1,
+         "harness_thread_calls");
+   uint16_t *thread_frame1    = (uint16_t*)lane_session_sym(1,
+         "harness_thread_frame");
+   const int16_t *thread_b1   = (const int16_t*)lane_session_sym(1,
+         "harness_thread_b");
+   const video_driver_state_t *video_st = video_state_get_ptr();
+   bool in_cell;
+   unsigned i;
+   unsigned had               = failures;
+#if defined(HARNESS_INSTANCE_LANE) && defined(HAVE_THREADS)
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#endif
+#ifdef HAVE_MCP
+   settings_t *settings       = config_get_ptr();
+   unsigned level_before      = settings->uints.libretro_log_level;
+   unsigned rarch_before      = verbosity_get_log_level();
+   bool verbose_before        = verbosity_is_enabled();
+   bool tagged                = false;
+   size_t first;
+   size_t since;
+   size_t next;
+   char lines[1024];
+#endif
+
+   if (     !core_session_up() || !joypad_real
+         || !thread_calls1 || !thread_frame1 || !thread_b1)
+   {
+      CHECK(0, "session threads: the consoles are not up, no joypad driver"
+            " or console 1's harness globals not found");
+      return;
+   }
+   CHECK(video_state_get_ptr()->frame_count < SESSION_PAD_FRAME + 30,
+         "session threads: pad 2's B was let go before the lane");
+
+   rumble_joypad            = *joypad_real;
+   rumble_joypad.set_rumble = lane_session_rumble;
+   input_st->primary_joypad = &rumble_joypad;
+   lane_session_rumbled     = 0;
+#ifdef HAVE_MCP
+   verbosity_ring_arm();
+   verbosity_ring_read((size_t)-1, NULL, 0, &first, &since);
+   verbosity_enable();
+   verbosity_set_log_level(0);
+   settings->uints.libretro_log_level = 0;
+#endif
+   /* harness_core.c's 64x64 */
+   for (i = 0; i < 64 * 64; i++)
+      thread_frame1[i] = (uint16_t)(i * 7 + 1);
+   *thread_calls1 = 1;
+   runloop_iterate();
+   task_queue_check();
+   *thread_calls1 = 0;
+#ifdef HAVE_MCP
+   settings->uints.libretro_log_level = level_before;
+   verbosity_set_log_level(rarch_before);
+   if (!verbose_before)
+      verbosity_disable();
+#endif
+   input_st->primary_joypad = joypad_real;
+
+#if defined(HARNESS_INSTANCE_LANE) && defined(HAVE_THREADS)
+   /* the main thread's records repeat earlier ones: the thread's are the
+    * newest */
+   CHECK(   instance_last_given("video") == &runloop_st->consoles[1].core
+         && instance_last_given("audio_batch")
+               == &runloop_st->consoles[1].core
+         && instance_last_given("input_state")
+               == &runloop_st->consoles[1].core
+         && instance_last_given("env") == &runloop_st->consoles[1].core
+         && instance_last_given("log") == &runloop_st->consoles[1].core
+         && instance_last_given("rumble") == &runloop_st->consoles[1].core
+         && instance_last_given("sensor_get")
+               == &runloop_st->consoles[1].core,
+         "session threads: a call from console 1's thread landed elsewhere");
+#else
+   printf("[skip] session threads: the probe part needs DEBUG and"
+         " threads\n");
+#endif
+   CHECK(video_state_get_ptr()->session_frames[1].data == thread_frame1,
+         "session threads: the frame is not console 1's");
+   /* the null driver lends nothing: the session frame is the fallback */
+   in_cell = video_st->session_fallback
+      && video_st->session_origins[1] == VIDEO_POS_PACK(322, 0);
+   for (i = 0; in_cell && i < 64; i++)
+      in_cell = !memcmp((const uint8_t*)video_st->session_fallback
+            + i * video_st->session_fallback_pitch + 322 * sizeof(uint16_t),
+            thread_frame1 + i * 64, 64 * sizeof(uint16_t));
+   CHECK(in_cell,
+         "session threads: console 2's thread frame is not in its cell");
+   /* the run's samples, as console 0's, and its thread's 4 */
+   CHECK(audio_state_get_ptr()->session_cursor[1] == 4,
+         "session threads: console 2's thread audio is not at its cursor");
+   CHECK(*thread_b1 == 1,
+         "session threads: input not read from global port 1");
+#ifdef HAVE_MCP
+   /* other threads may log meanwhile: read on to the head */
+   while (verbosity_ring_read(since, lines, sizeof(lines), &first, &next)
+         && next > since)
+   {
+      if (strstr(lines, "(P2) harness thread log line"))
+         tagged = true;
+      since = next;
+   }
+   CHECK(tagged, "session threads: console 1's log line has no (P2) tag");
+#else
+   printf("[skip] session threads: the (P2) tag needs HAVE_MCP\n");
+#endif
+   CHECK(lane_session_rumbled == 1u << 1,
+         "session threads: the rumble did not reach pad index 1 alone");
+   if (failures == had)
+      printf("[pass] session threads: calls from console 1's own thread"
+            " landed in console 1: its frame, in its cell, its audio at its"
+            " cursor, global port 1's input, a (P2) log line and pad"
+            " index 1's rumble\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+/* A command interface for the checkpoint commands; replies dropped */
+static command_t lane_session_cmd;
+/* the run's auto state queued to load at startup */
+static bool lane_session_auto_state_queued;
+
+static void lane_session_replier(command_t *cmd, const char *data,
+      size_t len)
+{
+   (void)cmd;
+   (void)data;
+   (void)len;
+}
+
+/* @path's bytes into @to */
+static bool lane_session_copy_file(const char *path, const char *to)
+{
+   char chunk[256];
+   size_t n;
+   bool ok  = false;
+   FILE *in = fopen(path, "rb");
+   FILE *out;
+   if (!in)
+      return false;
+   if ((out = fopen(to, "wb")))
+   {
+      ok = true;
+      while (ok && (n = fread(chunk, 1, sizeof(chunk), in)) > 0)
+         ok = fwrite(chunk, 1, n, out) == n;
+      fclose(out);
+   }
+   fclose(in);
+   return ok;
+}
+
+/* A deferred auto state found by the iteration, as one a core that
+ * must run first leaves: true if it loaded */
+static bool lane_session_deferred_auto_loads(const char *state_path,
+      const unsigned *unserialized1)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   bool saved_load             = settings->bools.savestate_auto_load;
+   char auto_path[PATH_MAX_LENGTH + 8];
+   unsigned u1                 = *unserialized1;
+
+   snprintf(auto_path, sizeof(auto_path), "%s.auto",
+         runloop_st->name.savestate);
+   if (!lane_session_copy_file(state_path, auto_path))
+      return true;
+   settings->bools.savestate_auto_load  = true;
+   runloop_st->auto_state_load_pending  = true;
+   runloop_st->auto_state_load_core_ran = true;
+   run_loop_frames(1);
+   content_wait_for_load_state_task();
+   settings->bools.savestate_auto_load  = saved_load;
+   remove(auto_path);
+   return runloop_st->auto_state_load_pending || *unserialized1 != u1;
+}
+#endif
+
+/* Consoles 1+ serialize on the main thread, each through its own core;
+ * a length other than the size never reaches the core. Before the link
+ * lane's first packet: whole-session states, sized over every console
+ * and named after every ROM, and rewind, whose step keeps console 0's
+ * sound in the mix; no auto state, replay or checkpoint. */
+static void lane_session_states(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session states: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   settings_t *settings          = config_get_ptr();
+   const unsigned *unserialized1 = (const unsigned*)lane_session_sym(1,
+         "harness_unserialized");
+   const unsigned *unserialized2 = (const unsigned*)lane_session_sym(2,
+         "harness_unserialized");
+   const retro_audio_sample_batch_t *batch0 =
+      (const retro_audio_sample_batch_t*)lane_session_sym(0,
+            "harness_audio_batch");
+   /* the identifier, MEM, a CONS block for consoles 2 and 3, END */
+   size_t expected_size          = 8 + (8 + 16) + 2 * (8 + 8 + 16) + 8;
+   char state_path[PATH_MAX_LENGTH];
+   char rewind_msg[64];
+   unsigned rewind_time          = 0;
+   unsigned char buf[16];
+   unsigned had = failures;
+   unsigned u1;
+   unsigned u2;
+   bool ok;
+
+   if (     !core_session_up() || !unserialized1 || !unserialized2
+         || !batch0)
+   {
+      CHECK(0, "session states: the consoles are not up or a console's"
+            " harness globals not found");
+      return;
+   }
+   CHECK(   core_session_serialize_size(1) == 16
+         && core_session_serialize_size(2) == 16,
+         "session states: a console's state size");
+   CHECK(   core_session_serialize(2, buf, 16)
+         && core_session_unserialize(2, buf, 16) && *unserialized2 == 1,
+         "session states: console 3's state did not round-trip");
+   CHECK(   !core_session_unserialize(2, buf, 8) && *unserialized2 == 1
+         && core_session_serialize_size(7) == 0,
+         "session states: a bad size was taken");
+
+   CHECK(!core_session_linked(), "session states: linked before any packet");
+   CHECK(runloop_st->rewind_st.state != NULL,
+         "session states: no rewind in an unlinked session");
+   CHECK(   content_get_serialized_size() == expected_size
+         && runloop_st->rewind_st.size  == expected_size,
+         "session states: rewind is not sized over every console");
+   CHECK(!strcmp(path_basename(runloop_st->name.savestate),
+            "a + b + a.state"),
+         "session states: the session state is not named after every ROM");
+
+   runloop_get_savestate_path(state_path, sizeof(state_path),
+         settings->ints.state_slot);
+   remove(state_path);
+   ok = command_event(CMD_EVENT_SAVE_STATE, NULL);
+   content_wait_for_save_state_task();
+   CHECK(ok && path_is_valid(state_path),
+         "session states: an unlinked session could not save");
+   u1 = *unserialized1;
+   u2 = *unserialized2;
+   ok = command_event(CMD_EVENT_LOAD_STATE, NULL);
+   content_wait_for_load_state_task();
+   CHECK(ok && *unserialized1 == u1 + 1 && *unserialized2 == u2 + 1,
+         "session states: an unlinked session could not load");
+
+   /* one rewind step as the rewind hotkey takes it */
+   u2 = *unserialized2;
+   ok = state_manager_check_rewind(&runloop_st->rewind_st,
+         &runloop_st->current_core, true,
+         settings->uints.rewind_granularity, false,
+         rewind_msg, sizeof(rewind_msg), &rewind_time);
+   CHECK(ok && *unserialized2 == u2 + 1,
+         "session states: an unlinked session could not rewind");
+   /* the mix plays the step backwards, console 0's sound with the rest */
+   CHECK(*batch0 != audio_driver_sample_batch_rewind,
+         "session states: rewind swapped console 0's sound out of the mix");
+   run_loop_frames(1);
+
+   CHECK(   !content_auto_save_state(state_path)
+         && !command_event(CMD_EVENT_RECORD_REPLAY, NULL),
+         "session states: an auto state or a replay in a session");
+   CHECK(!lane_session_deferred_auto_loads(state_path, unserialized1),
+         "session states: a deferred auto state loaded in a session");
+   CHECK(!lane_session_auto_state_queued,
+         "session states: the auto state there at startup was loaded");
+#ifdef HAVE_BSV_MOVIE
+   /* the run starts with -R */
+   CHECK(   !retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL)
+         && !(input_state_get_ptr()->bsv_movie_state.flags
+            & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_RECORDING))
+         && settings->uints.rewind_granularity == 2,
+         "session states: -R recorded a session or set rewind's granularity");
+#endif
+   lane_session_cmd.replier = lane_session_replier;
+   CHECK(   !command_checkpoint_save(&lane_session_cmd, "")
+         && !command_checkpoint_rollback(&lane_session_cmd, ""),
+         "session states: a checkpoint of console 1 alone in a session");
+   if (failures == had)
+      printf("[pass] session states: consoles 2 and 3 have 16-byte states,"
+            " console 3's round-trips on the main thread, 8 bytes and"
+            " console 8 are refused; unlinked, a state over every console"
+            " named \"a + b + a.state\" saves and loads, rewind steps with"
+            " console 0's sound in the mix, and no auto state, replay or"
+            " checkpoint is taken, at startup (-R, the auto state) or"
+            " after\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+static void run_session_iterations(unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+}
+
+/* One iteration with rewind's hotkey held, if the test pad can hold it */
+static bool run_session_iteration_rewinding(void)
+{
+#ifdef HAVE_TEST_DRIVERS
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   struct retro_keybind saved               =
+      input_config_binds[0][RARCH_REWIND];
+   struct retro_keybind *rw                 =
+      &input_config_binds[0][RARCH_REWIND];
+
+   syn_joypad               = *joypad_real;
+   syn_joypad.view          = NULL; /* its reads are the harness's */
+   syn_joypad.button        = syn_button;
+   syn_joypad.axis          = syn_axis;
+   syn_joypad.state         = syn_state;
+   syn_joypad.get_buttons   = syn_get_buttons;
+   input_st->primary_joypad = &syn_joypad;
+   rw->joykey               = 20;
+   rw->joyaxis              = AXIS_NONE;
+   RETRO_KEYBIND_SET_KEY(rw, RETROK_UNKNOWN);
+   RETRO_KEYBIND_SET_MBUTTON(rw, NO_BTN);
+   binds_written_by_a_lane();
+   syn_buttons = 1u << 20;
+   run_session_iterations(1);
+   syn_buttons = 0;
+   input_config_binds[0][RARCH_REWIND] = saved;
+   binds_written_by_a_lane();
+   input_st->primary_joypad = joypad_real;
+   return true;
+#else
+   run_session_iterations(1);
+   return false;
+#endif
+}
+
+/* Consoles 1-3's retro_unserialize calls, together */
+static unsigned lane_session_unserialized(void)
+{
+   unsigned total = 0;
+   unsigned k;
+   for (k = 0; k < 3; k++)
+   {
+      const unsigned *n = (const unsigned*)lane_session_sym(k,
+            "harness_unserialized");
+      if (n)
+         total += *n;
+   }
+   return total;
+}
+
+/* Console k's link globals, in its own image */
+struct lane_link
+{
+   const uint16_t *client_id;
+   const unsigned *recv_count;
+   const uint16_t *recv_from;
+   const unsigned *reentered;
+   const unsigned *recv_bad;
+   const unsigned *recv_big;
+   const size_t *recv_big_len;
+   int *send_to;
+   int *reply;
+   int *poll_in_run;
+   size_t *big_send;
+};
+
+static bool lane_link_find(struct lane_link *l, unsigned k)
+{
+   l->client_id   = (const uint16_t*)lane_session_sym(k, "harness_client_id");
+   l->recv_count  = (const unsigned*)lane_session_sym(k,
+         "harness_recv_count");
+   l->recv_from   = (const uint16_t*)lane_session_sym(k, "harness_recv_from");
+   l->reentered   = (const unsigned*)lane_session_sym(k, "harness_reentered");
+   l->recv_bad    = (const unsigned*)lane_session_sym(k, "harness_recv_bad");
+   l->recv_big    = (const unsigned*)lane_session_sym(k, "harness_recv_big");
+   l->recv_big_len = (const size_t*)lane_session_sym(k,
+         "harness_recv_big_len");
+   l->send_to     = (int*)lane_session_sym(k, "harness_send_to");
+   l->reply       = (int*)lane_session_sym(k, "harness_reply");
+   l->poll_in_run = (int*)lane_session_sym(k, "harness_poll_in_run");
+   l->big_send    = (size_t*)lane_session_sym(k, "harness_big_send");
+   return l->client_id && l->recv_count && l->recv_from && l->reentered
+      && l->recv_bad && l->recv_big && l->recv_big_len
+      && l->send_to && l->reply && l->poll_in_run && l->big_send;
+}
+
+#ifdef HARNESS_INSTANCE_LANE
+/* fmt of the harness core's entry in lib's image */
+static const void *lane_session_entry_fmt(void *lib, int entry)
+{
+   const char *const *fmt = lib ? (const char *const*)dlsym(lib,
+         "harness_core_entry_fmt") : NULL;
+   return fmt ? fmt[entry] : NULL;
+}
+
+/* fmt was logged, each time through want's callbacks */
+static bool lane_session_logged_by(const void *fmt,
+      const struct retro_core_t *want)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   bool seen = false;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; fmt && i < n; i++)
+      if (     retro_atomic_load_acquire_int(&instance_records[i].written)
+            && !strcmp(instance_records[i].body, "log")
+            && instance_records[i].detail == fmt)
+      {
+         if (instance_records[i].given != want)
+            return false;
+         seen = true;
+      }
+   return seen;
+}
+#endif
+#endif
+
+/* The session run, after ports: each console started with its index, a
+ * packet to a console outside any call received at once and the reply
+ * to one inside queued for its next run, never passed by a later packet
+ * from the same sender; broadcast, a poll inside the run, none to the
+ * sender itself, 64 KiB queued and a packet larger than the ring
+ * dropped. Linked from the first packet, not from start(). */
+static void lane_session_link(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session link: no sessions in this build\n");
+#else
+   struct lane_link l[3];
+   unsigned had = failures;
+   unsigned c0;
+   unsigned c1;
+   unsigned c2;
+   unsigned b0;
+   unsigned k;
+   unsigned unserialized;
+   bool rewinding;
+#ifdef HARNESS_INSTANCE_LANE
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#endif
+
+   CHECK(core_session_up(), "session link: the consoles are not up");
+   for (k = 0; k < 3; k++)
+      if (!lane_link_find(&l[k], k))
+      {
+         CHECK(0, "session link: a console's link globals not found");
+         return;
+      }
+
+   CHECK(!core_session_linked(), "session link: linked by start() alone");
+   CHECK(*l[0].client_id == 0 && *l[1].client_id == 1
+         && *l[2].client_id == 2, "session link: client ids");
+
+   *l[0].send_to = 2;
+   *l[2].reply   = 1;
+   run_session_iterations(1);
+   CHECK(*l[2].recv_count == 1 && *l[2].recv_from == 0,
+         "session link: console 2 missed console 0's packet that iteration");
+   CHECK(core_session_linked(),
+         "session link: not linked after the first packet");
+   CHECK(*l[0].reentered == 0, "session link: a reply re-entered console 0");
+   /* rewind's buffer goes only at this iteration's poll, after its
+    * hotkey is read */
+   unserialized = lane_session_unserialized();
+   rewinding    = run_session_iteration_rewinding();
+   if (rewinding)
+      CHECK(lane_session_unserialized() == unserialized,
+            "session link: a rewind held after the first packet stepped a"
+            " console back");
+   else
+      printf("[skip] session link: the held rewind needs the test pad\n");
+   CHECK(*l[0].recv_count == 1 && *l[0].recv_from == 2,
+         "session link: the queued reply was not delivered before console 0"
+         " ran");
+   *l[0].send_to = -1;
+   *l[2].reply   = 0;
+   run_session_iterations(1);
+
+   /* console 1's broadcast: consoles 0 and 2, not 1 */
+   c0 = *l[0].recv_count;
+   c1 = *l[1].recv_count;
+   c2 = *l[2].recv_count;
+   *l[1].send_to = RETRO_NETPACKET_BROADCAST;
+   run_session_iterations(1);
+   *l[1].send_to = -1;
+   CHECK(   *l[0].recv_count == c0 + 1 && *l[0].recv_from == 1
+         && *l[2].recv_count == c2 + 1 && *l[2].recv_from == 1
+         && *l[1].recv_count == c1,
+         "session link: console 1's broadcast did not reach consoles 0 and"
+         " 2 alone");
+
+   /* console 0 polls after its send: the reply in the same iteration */
+   c0 = *l[0].recv_count;
+   *l[0].send_to     = 2;
+   *l[2].reply       = 1;
+   *l[0].poll_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to     = -1;
+   *l[2].reply       = 0;
+   *l[0].poll_in_run = 0;
+   CHECK(*l[0].recv_count == c0 + 1,
+         "session link: console 0's poll did not take the reply in its run");
+
+   /* console 2's reply waits in console 0's ring; its own send to
+    * console 0 later in that iteration must not pass it */
+   c0 = *l[0].recv_count;
+   *l[0].send_to = 2;
+   *l[2].reply   = 1;
+   *l[2].send_to = 0;
+   run_session_iterations(1);
+   *l[0].send_to = -1;
+   *l[2].reply   = 0;
+   *l[2].send_to = -1;
+   CHECK(*l[0].recv_count == c0 + 2 && *l[0].recv_bad == 0,
+         "session link: console 2's send passed its reply queued for"
+         " console 0");
+
+   /* a send to the sender itself goes nowhere */
+   c1 = *l[1].recv_count;
+   *l[1].send_to = 1;
+   run_session_iterations(2);
+   *l[1].send_to = -1;
+   CHECK(*l[1].recv_count == c1,
+         "session link: console 1 received its own packet");
+
+   /* console 2 answers 64 KiB, the most a packet holds, while console 0
+    * is inside: queued, not dropped */
+   b0 = *l[0].recv_big;
+   *l[0].send_to  = 2;
+   *l[2].big_send = 64 * 1024;
+   run_session_iterations(1);
+   *l[0].send_to  = -1;
+   run_session_iterations(1);
+   CHECK(*l[0].recv_big == b0 + 1 && *l[0].recv_big_len == 64 * 1024,
+         "session link: a 64 KiB packet for a console inside a call was"
+         " not delivered");
+
+   /* console 2 answers 80 KiB then its reply while console 0 is inside */
+   c0 = *l[0].recv_count;
+   b0 = *l[0].recv_big;
+   *l[0].send_to  = 2;
+   *l[2].reply    = 1;
+   *l[2].big_send = 80 * 1024;
+   run_session_iterations(1);
+   *l[0].send_to  = -1;
+   *l[2].reply    = 0;
+   run_session_iterations(1);
+   CHECK(   core_session_up() && !*l[2].big_send
+         && *l[0].recv_count == c0 + 1 && *l[0].recv_from == 2
+         && *l[0].recv_big == b0,
+         "session link: a packet larger than the ring was not dropped"
+         " alone");
+   CHECK(   *l[0].recv_bad == 0 && *l[1].recv_bad == 0
+         && *l[2].recv_bad == 0,
+         "session link: a packet out of sequence, or with the wrong sender"
+         " or bytes");
+
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(lane_session_logged_by(lane_session_entry_fmt(
+            runloop_st->consoles[2].lib_handle,
+            HARNESS_ENTRY_netpacket_receive),
+         &runloop_st->consoles[2].core),
+         "session link: console 2's log inside receive was not its own");
+#else
+   printf("[skip] session link: the probe part needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session link: client ids 0-2, a packet received at"
+            " once and its reply queued for console 0's next run and never"
+            " passed, broadcast, a poll in the run, none to the sender, 64 KiB"
+            " queued, 80 KiB dropped alone, every stream in sequence, linked"
+            " from the first packet\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+static bool lane_session_paused_after(enum event_command cmd)
+{
+   command_event(cmd, NULL);
+   return (runloop_get_flags() & RUNLOOP_FLAG_PAUSED) != 0;
+}
+
+/* Fast-forward's hotkey pressed twice: on, then off */
+static bool lane_session_fastforward_toggles(void)
+{
+#ifdef HAVE_TEST_DRIVERS
+   input_driver_state_t *input_st           = input_state_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   struct retro_keybind saved               =
+      input_config_binds[0][RARCH_FAST_FORWARD_KEY];
+   struct retro_keybind *ff                 =
+      &input_config_binds[0][RARCH_FAST_FORWARD_KEY];
+   bool on;
+   bool off;
+
+   syn_joypad               = *joypad_real;
+   syn_joypad.view          = NULL; /* its reads are the harness's */
+   syn_joypad.button        = syn_button;
+   syn_joypad.axis          = syn_axis;
+   syn_joypad.state         = syn_state;
+   syn_joypad.get_buttons   = syn_get_buttons;
+   input_st->primary_joypad = &syn_joypad;
+   ff->joykey               = 21;
+   ff->joyaxis              = AXIS_NONE;
+   RETRO_KEYBIND_SET_KEY(ff, RETROK_UNKNOWN);
+   RETRO_KEYBIND_SET_MBUTTON(ff, NO_BTN);
+   binds_written_by_a_lane();
+   syn_buttons = 1u << 21;
+   run_session_iterations(1);
+   syn_buttons = 0;
+   run_session_iterations(1);
+   on          = (runloop_get_flags() & RUNLOOP_FLAG_FASTMOTION) != 0;
+   syn_buttons = 1u << 21;
+   run_session_iterations(1);
+   syn_buttons = 0;
+   run_session_iterations(1);
+   off         = !(runloop_get_flags() & RUNLOOP_FLAG_FASTMOTION);
+   input_config_binds[0][RARCH_FAST_FORWARD_KEY] = saved;
+   binds_written_by_a_lane();
+   input_st->primary_joypad = joypad_real;
+   return on && off;
+#else
+   return true;
+#endif
+}
+#endif
+
+/* After the link lane's packets: rewind dropped its buffer, states,
+ * undo and rewind are refused, a state saved before linking too;
+ * pause and fast-forward still work. */
+static void lane_session_states_linked(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session states linked: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   const unsigned *unserialized2 = (const unsigned*)lane_session_sym(2,
+         "harness_unserialized");
+   unsigned had = failures;
+   unsigned u2;
+   bool ok;
+
+   if (!core_session_up() || !unserialized2)
+   {
+      CHECK(0, "session states: the consoles are not up or console 3's"
+            " harness globals not found");
+      return;
+   }
+   CHECK(core_session_linked(),
+         "session states: the first packet did not link the session");
+   CHECK(!runloop_st->rewind_st.state,
+         "session states: rewind kept its buffer after linking");
+   CHECK(!command_event(CMD_EVENT_SAVE_STATE, NULL),
+         "session states: saved while linked");
+   lane_session_cmd.replier = lane_session_replier;
+   CHECK(   !command_load_state_slot(&lane_session_cmd, "0")
+         && !command_save_state_slot(&lane_session_cmd, "0"),
+         "session states: a network state command while linked");
+   content_wait_for_save_state_task();
+   u2 = *unserialized2;
+   ok = command_event(CMD_EVENT_LOAD_STATE, NULL);
+   content_wait_for_load_state_task();
+   CHECK(!ok && *unserialized2 == u2,
+         "session states: loaded a state saved before linking");
+   CHECK(   !command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL)
+         && !command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL)
+         && !command_event(CMD_EVENT_REWIND_INIT, NULL)
+         && !runloop_st->rewind_st.state && *unserialized2 == u2,
+         "session states: an undo, a state in RAM or rewind while linked");
+   CHECK(   lane_session_paused_after(CMD_EVENT_PAUSE)
+         && !lane_session_paused_after(CMD_EVENT_UNPAUSE)
+         && lane_session_fastforward_toggles(),
+         "session states: pause or fast-forward refused while linked");
+   if (failures == had)
+      printf("[pass] session states linked: rewind dropped its buffer;"
+            " save, load, undo, a state in RAM and rewind refused, the state"
+            " saved before linking too; pause and fast-forward work\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+#ifdef HARNESS_INSTANCE_LANE
+/* past the iteration lane's ten */
+#define LANE_SESSION_GEOMETRY_PHASE (INSTANCE_PHASE_SESSION_ITERATION + 10)
+
+/* The re-packs in the geometry lane's steps @first to @last; with the
+ * records full, never 0 or 1 */
+static unsigned lane_session_resizes(unsigned first, unsigned last)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   unsigned seen = 0;
+
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+      return (unsigned)-1;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     retro_atomic_load_acquire_int(&rec->written)
+            && rec->phase >= LANE_SESSION_GEOMETRY_PHASE + (int)first
+            && rec->phase <= LANE_SESSION_GEOMETRY_PHASE + (int)last
+            && !strcmp(rec->body, "session_resize"))
+         seen++;
+   }
+   return seen;
+}
+#endif
+
+/* Step @step of the geometry lane, an iteration in a phase of its own,
+ * so that each re-pack is a record */
+static void lane_session_geometry_step(unsigned step)
+{
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase,
+         LANE_SESSION_GEOMETRY_PHASE + (int)step);
+#else
+   (void)step;
+#endif
+   runloop_iterate();
+   task_queue_check();
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#endif
+}
+#endif
+
+/* Three consoles of 320x240 pack two by two: a size within the cell
+ * keeps the frame, outgrowing it re-packs once, at the next poll. */
+static void lane_session_geometry(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session geometry: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st            = runloop_state_get_ptr();
+   video_driver_state_t *video_st         = video_state_get_ptr();
+   const struct retro_game_geometry *geom = &video_st->av_info.geometry;
+   unsigned *geom_w = (unsigned*)lane_session_sym(1, "harness_geom_w");
+   unsigned *geom_h = (unsigned*)lane_session_sym(1, "harness_geom_h");
+   unsigned *grow_w = (unsigned*)lane_session_sym(2, "harness_grow_w");
+   unsigned *grow_h = (unsigned*)lane_session_sym(2, "harness_grow_h");
+   unsigned had     = failures;
+   unsigned i;
+
+   if (!core_session_up() || !geom_w || !geom_h || !grow_w || !grow_h)
+   {
+      CHECK(0, "session geometry: the consoles are not up or a console's"
+            " harness globals not found");
+      return;
+   }
+   CHECK(   geom->base_width == 642 && geom->base_height == 482
+         && geom->max_width == 642 && geom->max_height == 482,
+         "session geometry: the driver was not sized for the session frame");
+   CHECK(runloop_st->consoles[0].av_info.geometry.max_width == 320,
+         "session geometry: console 0's own geometry was lost");
+
+   /* console 2 sets 200x150 through SET_GEOMETRY */
+   *geom_w = 200;
+   *geom_h = 150;
+   for (i = 0; i < 2; i++)
+      lane_session_geometry_step(i);
+   CHECK(runloop_st->consoles[1].av_info.geometry.base_width == 200,
+         "session geometry: console 2's SET_GEOMETRY was not kept");
+   CHECK(video_st->session_frame_dims == VIDEO_SCALE_PACK(642, 482),
+         "session geometry: a size within the cell re-packed");
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(lane_session_resizes(0, 1) == 0,
+         "session geometry: a size within the cell ran the re-pack");
+#endif
+
+   /* console 3 grows to 400x300 through SET_SYSTEM_AV_INFO */
+   *grow_w = 400;
+   *grow_h = 300;
+   for (i = 2; i < 4; i++)
+      lane_session_geometry_step(i);
+   CHECK(   video_st->session_frame_dims == VIDEO_SCALE_PACK(802, 602)
+         && video_st->session_origins[2] == VIDEO_POS_PACK(0, 302)
+         && geom->max_width == 802,
+         "session geometry: outgrowing the cell did not re-pack");
+
+   for (i = 4; i < 9; i++)
+      lane_session_geometry_step(i);
+   CHECK(video_st->session_frame_dims == VIDEO_SCALE_PACK(802, 602),
+         "session geometry: re-packed more than once");
+#ifdef HARNESS_INSTANCE_LANE
+   CHECK(lane_session_resizes(2, 8) == 1,
+         "session geometry: outgrowing the cell ran the re-pack other than"
+         " once");
+#else
+   printf("[skip] session geometry: the re-pack count needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] session geometry: three 320x240 consoles in a 642x482"
+            " frame, 200x150 kept it, 400x300 re-packed it once to"
+            " 802x602\n");
+#endif
+}
+
+/* The guard run's console 1 reports a 400x300 max at load, past console
+ * 0's: its cell fits it from the first session iteration. */
+static void lane_session_geometry_load(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session geometry at load: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st            = runloop_state_get_ptr();
+   video_driver_state_t *video_st         = video_state_get_ptr();
+   const struct retro_game_geometry *geom = &video_st->av_info.geometry;
+   unsigned had                           = failures;
+   unsigned i;
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+      run_session_iterations(1);
+   if (!core_session_up())
+   {
+      CHECK(0, "session geometry at load: the consoles did not come up");
+      return;
+   }
+   CHECK(runloop_st->consoles[1].av_info.geometry.max_width == 400,
+         "session geometry at load: console 1's max was not its own");
+   CHECK(   video_st->session_frame_dims == VIDEO_SCALE_PACK(802, 602)
+         && video_st->session_origins[1] == VIDEO_POS_PACK(402, 0)
+         && geom->max_width == 802 && geom->max_height == 602,
+         "session geometry at load: a console larger than console 0 was"
+         " not packed before the first session iteration");
+   if (failures == had)
+      printf("[pass] session geometry at load: a 400x300 max on console 1"
+            " packed the frame to 802x602 before the first session"
+            " iteration\n");
+#endif
+}
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+static bool lane_session_record_zero(const runloop_console_t *rec)
+{
+   const unsigned char *p = (const unsigned char*)rec;
+   size_t i;
+   for (i = 0; i < sizeof(*rec); i++)
+      if (p[i])
+         return false;
+   return true;
+}
+
+/* Up to @len bytes of the run's save folder's @name: how many */
+static size_t lane_session_read_save(const char *name, uint8_t *buf,
+      size_t len)
+{
+   char path[600];
+   size_t n = 0;
+   FILE *f;
+   snprintf(path, sizeof(path), "%s/saves/%s", harness_dir_g, name);
+   if ((f = fopen(path, "rb")))
+   {
+      n = fread(buf, 1, len, f);
+      fclose(f);
+   }
+   return n;
+}
+
+/* The run's save folder's @name holds the harness core's session save
+ * RAM: client id @id, then @runs */
+static bool file_holds(const char *name, unsigned id, unsigned runs)
+{
+   uint8_t want[8];
+   uint8_t got[9];
+   uint32_t id32   = id;
+   uint32_t runs32 = runs;
+   memcpy(want, &id32, sizeof(id32));
+   memcpy(want + 4, &runs32, sizeof(runs32));
+   return lane_session_read_save(name, got, sizeof(got)) == sizeof(want)
+      && !memcmp(got, want, sizeof(want));
+}
+
+static bool lane_session_seeded(const char *name)
+{
+   uint8_t got[sizeof(session_sram_seed) + 1];
+   return lane_session_read_save(name, got, sizeof(got))
+         == sizeof(session_sram_seed)
+      && !memcmp(got, session_sram_seed, sizeof(session_sram_seed));
+}
+
+/* b.srm no longer its seed, and "a (P3).srm" made */
+static bool lane_session_autosaved(void)
+{
+   uint8_t got[1];
+   return    lane_session_read_save("b.srm", got, sizeof(got))
+          && !lane_session_seeded("b.srm")
+          && lane_session_read_save("a (P3).srm", got, sizeof(got));
+}
+
+/* Files in the copy folder, which session runs keep in the run's dir */
+static unsigned lane_session_copies_left(void)
+{
+   char path[512];
+   unsigned left = 0;
+   struct dirent *ent;
+   DIR *d;
+   snprintf(path, sizeof(path), "%s/retroarch_temp", harness_dir_g);
+   if (!(d = opendir(path)))
+      return 0;
+   while ((ent = readdir(d)))
+      if (strcmp(ent->d_name, ".") && strcmp(ent->d_name, ".."))
+         left++;
+   closedir(d);
+   return left;
+}
+
+/* A copy's image still open under its slot's name would be handed back
+ * to the next session's copy of that name. */
+static bool lane_session_copy_loaded(void)
+{
+   unsigned slot;
+   for (slot = CORE_INSTANCE_CONSOLE_SLOT(1); slot < CORE_INSTANCE_SLOTS;
+         slot++)
+   {
+      char path[600];
+      void *lib;
+      snprintf(path, sizeof(path), "%s/retroarch_temp/harness_core_p%u.so",
+            harness_dir_g, slot);
+      if ((lib = dlopen(path, RTLD_NOW | RTLD_NOLOAD)))
+      {
+         dlclose(lib);
+         return true;
+      }
+   }
+   return false;
+}
+
+/* Iterates until the session is unloaded, then until every load task
+ * has called back. */
+static void lane_session_close_out(void)
+{
+   unsigned i;
+   for (i = 0; i < 600 && core_session_pending(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   runahead_wait_tasks();
+   task_queue_check();
+}
+
+#ifdef HARNESS_INSTANCE_LANE
+/* An image's unload_game and deinit strings, read while it is open */
+static void lane_session_entry_fmts(void *lib, const void **unload,
+      const void **deinit)
+{
+   const char *const *fmt = lib ? (const char *const*)dlsym(lib,
+         "harness_core_entry_fmt") : NULL;
+   *unload = fmt ? fmt[HARNESS_ENTRY_unload_game] : NULL;
+   if (deinit)
+      *deinit = fmt ? fmt[HARNESS_ENTRY_deinit] : NULL;
+}
+
+/* The index of the record of fmt's log, -1 if none */
+static int lane_session_entry_at(const void *fmt)
+{
+   int n = retro_atomic_load_acquire_int(&instance_records_next);
+   int i;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; fmt && i < n; i++)
+      if (     retro_atomic_load_acquire_int(&instance_records[i].written)
+            && !strcmp(instance_records[i].body, "log")
+            && instance_records[i].detail == fmt)
+         return i;
+   return -1;
+}
+#endif
+
+#ifdef HAVE_THREADS
+/* The next game, c.bin without a session: its save RAM is autosaved on
+ * its interval. */
+static bool lane_session_autosave_after(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   content_ctx_info_t info     = {0};
+   char rom[600];
+   char srm[600];
+   retro_time_t until;
+   bool written                = false;
+
+   snprintf(rom, sizeof(rom), "%s/c.bin", harness_dir_g);
+   snprintf(srm, sizeof(srm), "%s/saves/c.srm", harness_dir_g);
+   task_push_load_content_with_new_core_from_companion_ui(core_path_g, rom,
+         NULL, NULL, NULL, &info, NULL, NULL);
+   /* a watchdog on the frames: the first save follows the interval */
+   until = cpu_features_get_time_usec() + 15000000;
+   while (   !(written = path_is_valid(srm))
+          && cpu_features_get_time_usec() < until)
+   {
+      run_loop_frames(1);
+      retro_sleep(1);
+   }
+   CHECK(runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE,
+         "session fail: the next game did not load with autosave");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_loop_frames(5);
+   return written;
+}
+#endif
+#endif
+
+/* After the link: a reset reaches console 0, then consoles 1 and 2, each
+ * inside its own call, so the packet console 1 sends from its reset is
+ * delivered rather than dropped by the guard. */
+static void lane_session_features(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session features: no sessions in this build\n");
+#else
+   const unsigned *resets0 = (const unsigned*)lane_session_sym(0,
+         "harness_resets");
+   const unsigned *resets1 = (const unsigned*)lane_session_sym(1,
+         "harness_resets");
+   const unsigned *resets2 = (const unsigned*)lane_session_sym(2,
+         "harness_resets");
+   const unsigned *recv0   = (const unsigned*)lane_session_sym(0,
+         "harness_recv_count");
+   int *send_to1           = (int*)lane_session_sym(1, "harness_send_to");
+   int *unmaps0            = (int*)lane_session_sym(0,
+         "harness_reset_unmaps");
+   int *unmaps1            = (int*)lane_session_sym(1,
+         "harness_reset_unmaps");
+   const unsigned *dupes0  = (const unsigned*)lane_session_sym(0,
+         "harness_reset_dupes");
+   const unsigned *dupes1  = (const unsigned*)lane_session_sym(1,
+         "harness_reset_dupes");
+   unsigned had            = failures;
+   unsigned received;
+   unsigned i;
+#ifdef HARNESS_INSTANCE_LANE
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   const void *fmt[3];
+   int at[3];
+   unsigned k;
+   bool ordered                = true;
+   fmt[0] = lane_session_entry_fmt(runloop_st->lib_handle,
+         HARNESS_ENTRY_reset);
+   fmt[1] = lane_session_entry_fmt(runloop_st->consoles[1].lib_handle,
+         HARNESS_ENTRY_reset);
+   fmt[2] = lane_session_entry_fmt(runloop_st->consoles[2].lib_handle,
+         HARNESS_ENTRY_reset);
+#endif
+
+   if (     !resets0 || !resets1 || !resets2 || !recv0 || !send_to1
+         || !unmaps0 || !unmaps1 || !dupes0 || !dupes1)
+   {
+      CHECK(0, "session features: a console's harness globals not found");
+      return;
+   }
+   received  = *recv0;
+   *send_to1 = 0;
+   command_event(CMD_EVENT_RESET, NULL);
+   *send_to1 = -1;
+   CHECK(*resets0 == 1 && *resets1 == 1 && *resets2 == 1,
+         "session features: reset reached console 1 only");
+   CHECK(*recv0 == received + 1,
+         "session features: a console's reset ran outside its own call");
+#ifdef HARNESS_INSTANCE_LANE
+   for (k = 0; k < 3; k++)
+   {
+      at[k] = lane_session_entry_at(fmt[k]);
+      if (at[k] < 0 || (k && at[k] < at[k - 1]))
+         ordered = false;
+   }
+   CHECK(ordered, "session features: reset not in console order");
+#else
+   printf("[skip] session features: the order part needs DEBUG\n");
+#endif
+
+   /* consoles 0 and 1 make their last frame unreadable in a reset and
+    * dupe after it while console 2 draws: the present must not read the
+    * old frames */
+   *unmaps0 = 1;
+   *unmaps1 = 1;
+   runloop_iterate();
+   task_queue_check();
+   command_event(CMD_EVENT_RESET, NULL);
+   for (i = 0; i < 3; i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   *unmaps0 = 0;
+   *unmaps1 = 0;
+   CHECK(*dupes0 == 1 && *dupes1 == 1 && core_session_up(),
+         "session features: a console did not dupe after its reset");
+   if (failures == had)
+      printf("[pass] session features: one reset reached console 0, then"
+            " consoles 1 and 2, each inside its own call; a dupe after it"
+            " read no freed frame\n");
+#endif
+}
+
+/* An override loaded and unloaded from the Quick Menu reloads the
+ * config, which names the state after ROM 0: the session's names stay. */
+static void lane_session_override_names(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session override names: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+   char state[256];
+   char replay[256];
+   char path[600];
+   FILE *f;
+
+   strlcpy(state, path_basename(runloop_st->name.savestate), sizeof(state));
+   strlcpy(replay, path_basename(runloop_st->name.replay), sizeof(replay));
+   CHECK(!strcmp(state, "a + b + a.state"),
+         "session override names: the state was not named after the session");
+   snprintf(path, sizeof(path), "%s/session_override.cfg", harness_dir_g);
+   if ((f = fopen(path, "wb")))
+   {
+      fprintf(f, "savestate_directory = \"%s\"\n", harness_dir_g);
+      fclose(f);
+   }
+   CHECK(config_load_override_file(path),
+         "session override names: the override did not load");
+   CHECK(   !strcmp(path_basename(runloop_st->name.savestate), state)
+         && !strcmp(path_basename(runloop_st->name.replay), replay),
+         "session override names: loading an override renamed the state");
+   CHECK(config_unload_override(),
+         "session override names: the override did not unload");
+   CHECK(   !strcmp(path_basename(runloop_st->name.savestate), state)
+         && !strcmp(path_basename(runloop_st->name.replay), replay),
+         "session override names: unloading an override renamed the state");
+   if (failures == had)
+      printf("[pass] session override names: \"%s\" kept through an"
+            " override's load and unload\n", state);
+#endif
+}
+
+/* The end of the session run: the link stops consoles 2, 1 and 0, then
+ * consoles 2 and 1 unload and deinit, in that order, before console 0;
+ * the session and their records are cleared and their copies deleted. */
+static void lane_session_close(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session unload: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+   const unsigned *runs_at[3];
+   unsigned runs[3];
+   retro_time_t until;
+   unsigned k;
+#ifdef HARNESS_INSTANCE_LANE
+   /* the link's stop to consoles 2, 1 and 0, then slot order 3, 2, 0:
+    * unload_game then deinit of each */
+   const void *fmt[9];
+   int at[9];
+   unsigned e;
+   bool stopped                = true;
+   bool ordered                = true;
+   fmt[0] = lane_session_entry_fmt(runloop_st->consoles[2].lib_handle,
+         HARNESS_ENTRY_netpacket_stop);
+   fmt[1] = lane_session_entry_fmt(runloop_st->consoles[1].lib_handle,
+         HARNESS_ENTRY_netpacket_stop);
+   fmt[2] = lane_session_entry_fmt(runloop_st->lib_handle,
+         HARNESS_ENTRY_netpacket_stop);
+   lane_session_entry_fmts(runloop_st->consoles[2].lib_handle,
+         &fmt[3], &fmt[4]);
+   lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
+         &fmt[5], &fmt[6]);
+   lane_session_entry_fmts(runloop_st->lib_handle, &fmt[7], &fmt[8]);
+#endif
+
+   /* a watchdog: autosave's first write follows the first runs */
+   until = cpu_features_get_time_usec() + 15000000;
+   while (   !lane_session_autosaved()
+          && cpu_features_get_time_usec() < until)
+   {
+      runloop_iterate();
+      task_queue_check();
+      retro_sleep(1);
+   }
+   CHECK(lane_session_autosaved(),
+         "session unload: autosave did not write every console's SRAM");
+   for (k = 0; k < 3; k++)
+   {
+      runs_at[k] = (const unsigned*)lane_session_sym(k, "harness_runs");
+      runs[k]    = runs_at[k] ? *runs_at[k] : 0;
+   }
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+
+   CHECK(   file_holds("b.srm", 1, runs[1])
+         && file_holds("a (P3).srm", 2, runs[2])
+         && file_holds("a.srm", 0, runs[0]),
+         "session lifecycle: a console's SRAM was not written before its unload");
+
+#ifdef HARNESS_INSTANCE_LANE
+   for (e = 0; e < 9; e++)
+   {
+      at[e] = lane_session_entry_at(fmt[e]);
+      if (at[e] < 0 || (e && at[e] < at[e - 1]))
+      {
+         if (e < 4)
+            stopped = false;
+         else
+            ordered = false;
+      }
+   }
+   CHECK(stopped, "session unload: link stops not highest first, before"
+         " every unload");
+   CHECK(ordered, "session unload: not highest first");
+#else
+   printf("[skip] session unload: the order part needs DEBUG\n");
+#endif
+   CHECK(   core_session_pending() == 0
+         && lane_session_record_zero(&runloop_st->consoles[1])
+         && lane_session_record_zero(&runloop_st->consoles[2]),
+         "session unload: the session or a console's record was left");
+   CHECK(!core_session_linked(), "session unload: still linked after it");
+   CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session unload: a console's copy was left behind");
+   if (failures == had)
+      printf("[pass] session unload: autosave and the close wrote each"
+            " console's SRAM, the link stopped 2, 1, 0, then consoles 2 and"
+            " 1 unloaded before console 0, records cleared, no copy left\n");
+#endif
+}
+
+/* The fail run, --session a.bin b.bin fail.bin: the core refuses
+ * console 2's ROM. One message names it, console 1 unloads before
+ * console 0 and nothing of the session is left. */
+static void lane_session_fail(unsigned shown)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session fail: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   bool started                = !queue->size
+         && msg_queue_initialize(queue, 8);
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   unsigned i;
+   char want[128];
+   msg_queue_entry_t entry;
+#ifdef HAVE_THREADS
+   bool autosave_on            = (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
+         != 0;
+#endif
+#ifdef HARNESS_INSTANCE_LANE
+   const void *unload0;
+   const void *unload1         = NULL;
+   int at0;
+   int at1;
+   lane_session_entry_fmts(runloop_st->lib_handle, &unload0, NULL);
+#endif
+
+   msg_queue_clear(queue);
+   for (i = 0; i < 600 && core_session_pending(); i++)
+   {
+#ifdef HARNESS_INSTANCE_LANE
+      if (!unload1 && runloop_st->consoles[1].lib_handle)
+         lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
+               &unload1, NULL);
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+   runahead_wait_tasks();
+   task_queue_check();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(), "session fail: the close leaked");
+#else
+   printf("[skip] session fail: the leak part needs ASan\n");
+#endif
+
+   CHECK(core_session_pending() == 0,
+         "session fail: a console that did not start left the session up");
+   CHECK(!(runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED),
+         "session fail: console 0's game stayed loaded");
+   snprintf(want, sizeof(want),
+         msg_hash_to_str(MSG_SESSION_CONSOLE_FAILED), shown);
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1, "session fail: the failed console was not shown once");
+   CHECK(   lane_session_record_zero(&runloop_st->consoles[1])
+         && lane_session_record_zero(&runloop_st->consoles[2])
+         && !lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session fail: a console's record or copy was left behind");
+#ifdef HARNESS_INSTANCE_LANE
+   at0 = lane_session_entry_at(unload0);
+   at1 = lane_session_entry_at(unload1);
+   /* console 2 comes up only before console 3 */
+   CHECK(shown < 3 || (at1 >= 0 && at0 > at1),
+         "session fail: console 1 was not unloaded before console 0");
+#else
+   printf("[skip] session fail: the order part needs DEBUG\n");
+#endif
+   msg_queue_clear(queue);
+   if (started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+#ifdef HAVE_THREADS
+   /* a close inside core_run's autosave lock left it held */
+   CHECK(autosave_on, "session fail: console 0 had no autosave");
+   CHECK(lane_session_autosave_after(), "session fail: autosave stopped"
+         " for the next game after the close");
+#endif
+   if (failures == had)
+      printf("[pass] session fail: one message named console %u, the"
+            " session closed after %u iterations,%s autosave still runs\n",
+            shown, i, shown > 2 ? " console 1 before console 0," : "");
+#endif
+}
+
+/* The early run, --session a.bin b.bin: a close on the first iteration
+ * after the push, with console 1's load in flight. The late result is
+ * discarded and its copy deleted (copies are made under TSan). */
+static void lane_session_early(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session close: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+
+   runloop_iterate();
+   CHECK(!core_session_up(),
+         "session close: console 1 was up before the close");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(), "session close: the close leaked");
+#else
+   printf("[skip] session close: the leak part needs ASan\n");
+#endif
+
+   CHECK(   core_session_pending() == 0
+         && lane_session_record_zero(&runloop_st->consoles[1]),
+         "session close: the session or console 1's record was left");
+   CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session close: a console's copy was left behind");
+   if (failures == had)
+      printf("[pass] session close: closed while console 1 loaded, its"
+            " late result discarded, no copy left\n");
+#endif
+}
+
+/* The shutdown run, --session a.bin b.bin a.bin: console 2 asks for
+ * SHUTDOWN on its fifth run. The run ends and exits as rarch_main's does
+ * for console 0's, consoles 2 and 1 unloading before console 0. */
+static void lane_session_shutdown(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session shutdown: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+   bool ordered                = true;
+   int asked                   = -1;
+   int rc                      = 1;
+   int i;
+   unsigned *shutdown_at;
+#ifdef HARNESS_INSTANCE_LANE
+   const void *unload[3];
+   int at[3];
+   unsigned e;
+#endif
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   shutdown_at = (unsigned*)lane_session_sym(2, "harness_shutdown_at");
+   CHECK(core_session_up() && shutdown_at,
+         "session shutdown: three consoles did not come up");
+   if (!core_session_up() || !shutdown_at)
+      return;
+#ifdef HARNESS_INSTANCE_LANE
+   lane_session_entry_fmts(runloop_st->consoles[2].lib_handle,
+         &unload[0], NULL);
+   lane_session_entry_fmts(runloop_st->consoles[1].lib_handle,
+         &unload[1], NULL);
+   lane_session_entry_fmts(runloop_st->lib_handle, &unload[2], NULL);
+#endif
+
+   *shutdown_at = 5;
+   for (i = 0; i < 600 && rc != -1; i++)
+   {
+      rc = runloop_iterate();
+      task_queue_check();
+      if (     asked < 0
+            && (runloop_st->flags & RUNLOOP_FLAG_CORE_SHUTDOWN_INITIATED))
+         asked = i;
+   }
+   /* the game unloads on the way out, as rarch_main's loop ends */
+   if (rc == -1)
+      main_exit(NULL);
+
+#ifdef HARNESS_INSTANCE_LANE
+   for (e = 0; e < 3; e++)
+   {
+      at[e] = lane_session_entry_at(unload[e]);
+      if (at[e] < 0 || (e && at[e] < at[e - 1]))
+         ordered = false;
+   }
+#else
+   printf("[skip] session shutdown: the order part needs DEBUG\n");
+#endif
+   CHECK(   rc == -1 && asked >= 0 && i - 1 - asked <= 3 && ordered
+         && core_session_pending() == 0
+         && !lane_session_copies_left() && !lane_session_copy_loaded(),
+         "session shutdown: a console's SHUTDOWN did not close the session"
+         " in order");
+   if (failures == had)
+      printf("[pass] session shutdown: console 2's SHUTDOWN ended the run"
+            " %d iteration(s) later, consoles 2 and 1 unloaded before"
+            " console 0 on the way out\n", i - 1 - asked);
+#endif
+}
+
+/* The nosave run's first lane: rewind turned on while console 1 loads,
+ * as the menu does, holds every console once they are up. */
+static void lane_session_rewind_early(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32) || !defined(HAVE_REWIND)
+   printf("[skip] session rewind early: no sessions or rewind in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned had                = failures;
+   unsigned i;
+   void *state;
+   bool saved;
+
+   CHECK(!core_session_up(), "session rewind early: the consoles were up"
+         " before the first iteration");
+   command_event(CMD_EVENT_REWIND_INIT, NULL);
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session rewind early: console 1 did not come up");
+   if (!core_session_up())
+      return;
+   run_frames(2);
+   /* the save each rewind push makes */
+   state = malloc(runloop_st->rewind_st.size ? runloop_st->rewind_st.size : 1);
+   saved = state && runloop_st->rewind_st.state
+      && content_serialize_state_rewind(state, runloop_st->rewind_st.size);
+   free(state);
+   CHECK(saved, "session rewind early: a rewind save failed once the"
+         " consoles were up");
+   if (failures == had)
+      printf("[pass] session rewind early: rewind set up while console 1"
+            " loaded saves both consoles once they are up\n");
+#endif
+}
+
+/* The nosave run, --sram-mode load-nosave --session a.bin b.bin: console
+ * 1 loads its save as console 0 would, and the close writes none. */
+static void lane_session_nosave(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session nosave: no sessions in this build\n");
+#else
+   unsigned had = failures;
+   unsigned i;
+   const uint8_t *loaded1;
+   char path[600];
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up(), "session nosave: console 1 did not come up");
+   if (!core_session_up())
+      return;
+   loaded1 = (const uint8_t*)lane_session_sym(1, "harness_sram_loaded");
+   CHECK(   loaded1
+         && !memcmp(loaded1, session_sram_seed, sizeof(session_sram_seed)),
+         "session nosave: console 1's save was not loaded with load-nosave");
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+   snprintf(path, sizeof(path), "%s/saves/a.srm", harness_dir_g);
+   CHECK(lane_session_seeded("b.srm") && !path_is_valid(path),
+         "session nosave: the close wrote a save with load-nosave");
+   if (failures == had)
+      printf("[pass] session nosave: console 1 loaded its save, the close"
+            " wrote none\n");
+#endif
+}
+
+/* The gpu run, --session a.bin b.bin from a core that draws with the
+ * GPU only: its game does not load once SET_HW_RENDER is refused, and
+ * the one message still names the core. */
+static void lane_session_gpu(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session gpu: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   char want[256];
+   msg_queue_entry_t entry;
+
+   snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_HW_RENDER),
+         "frontend_overhead_harness");
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1,
+         "session gpu: the refusal naming the core was not shown once");
+   CHECK(   core_session_pending() == 0
+         && lane_session_record_zero(&runloop_st->consoles[1])
+         && !lane_session_copies_left(),
+         "session gpu: the session or console 1 was left");
+   if (failures == had)
+      printf("[pass] session gpu: the game a refused SET_HW_RENDER failed"
+            " closed the session with one message naming the core\n");
+#endif
+}
+
+/* The guard run, --session a.bin b.bin a.bin: once up, console 1's run
+ * starts a thread that sends to console 0 and joins it, so only the
+ * thread test catches it (without threads, console 1's send is called
+ * between iterations). The packet is dropped and the session closes
+ * with one message naming the core. */
+static void lane_session_guard(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session guard: no sessions in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   bool started                = !queue->size
+         && msg_queue_initialize(queue, 8);
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   const unsigned *recv0;
+   retro_netpacket_send_t *send1;
+   unsigned before;
+   unsigned i;
+   char want[256];
+   msg_queue_entry_t entry;
+#ifdef HAVE_THREADS
+   int *thread_send_to1;
+#else
+   static const uint32_t msg[3] = { 1, 0, 0 };
+#endif
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+      run_session_iterations(1);
+   recv0 = (const unsigned*)dlsym(runloop_st->lib_handle,
+         "harness_recv_count");
+   send1 = (retro_netpacket_send_t*)lane_session_sym(1, "harness_send_fn");
+#ifdef HAVE_THREADS
+   thread_send_to1 = (int*)lane_session_sym(1, "harness_thread_send_to");
+   if (!thread_send_to1)
+      send1 = NULL;
+#endif
+   if (!core_session_up() || !recv0 || !send1 || !*send1)
+   {
+      CHECK(0, "session guard: the consoles did not come up linked");
+      return;
+   }
+   before = *recv0;
+   msg_queue_clear(queue);
+
+#ifdef HAVE_THREADS
+   /* console 1 is inside its run: only the thread test drops it */
+   *thread_send_to1 = 0;
+   run_session_iterations(1);
+#else
+   (*send1)(RETRO_NETPACKET_RELIABLE, msg, sizeof(msg), 0);
+#endif
+   CHECK(*recv0 == before,
+         "session guard: console 0 received a packet sent outside console"
+         " 1's own call");
+   run_session_iterations(1);
+   CHECK(core_session_pending() == 0 || *recv0 == before,
+         "session guard: console 0 received the dropped packet later");
+
+   for (i = 1; i < 600 && core_session_pending(); i++)
+      run_session_iterations(1);
+   runahead_wait_tasks();
+   task_queue_check();
+   CHECK(core_session_pending() == 0,
+         "session guard: a send outside console 1's own call left the"
+         " session up");
+   /* the next poll marks it, the iteration after closes */
+   CHECK(i <= 2, "session guard: the close waited past the next iteration");
+   snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_LINK_THREAD),
+         "frontend_overhead_harness");
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1,
+         "session guard: the message naming the core was not shown once");
+   msg_queue_clear(queue);
+   if (started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+   if (failures == had)
+      printf("[pass] session guard: a send outside console 1's own call"
+            " dropped, the session closed after %u iterations with one"
+            " message naming the core\n", i);
+#endif
+}
+
+#if defined(CORE_SESSION_BUS) && !defined(_WIN32)
+#define HARNESS_LINK_RUNS 1
+#endif
+
+#ifdef HARNESS_LINK_RUNS
+/* The link test core's system RAM (link_test_core.c, LT_RAM_*) */
+#define LANE_LINK_RAM_HASH     0x00
+#define LANE_LINK_RAM_ATTACHED 0x08
+#define LANE_LINK_RAM_PEERS    0x09
+#define LANE_LINK_RAM_INDEX    0x0C
+#define LANE_LINK_RAM_ERRORS   0x0F
+#define LANE_LINK_RAM_RECEIVED 0x10
+#define LANE_LINK_RAM_SENT     0x14
+
+#define LANE_LINK_FNV_BASIS ((((uint64_t)0xCBF29CE4UL) << 32) | 0x84222325UL)
+#define LANE_LINK_FNV_PRIME ((((uint64_t)0x100UL) << 32) | 0x1B3UL)
+
+/* Console k's system RAM */
+static const uint8_t *lane_link_ram(unsigned k)
+{
+   runloop_state_t *runloop_st     = runloop_state_get_ptr();
+   const struct retro_core_t *core = k
+         ? &runloop_st->consoles[k].core : &runloop_st->current_core;
+   if (!core->retro_get_memory_data)
+      return NULL;
+   return (const uint8_t*)core->retro_get_memory_data(
+         RETRO_MEMORY_SYSTEM_RAM);
+}
+
+/* The one run's four consoles come up, and no test core finds an error */
+static void lane_link_up(void)
+{
+   unsigned had = failures;
+   unsigned k;
+
+   run_session_iterations(10);
+   CHECK(core_session_up() && core_session_pending() == 4,
+         "link up: four consoles not up");
+   for (k = 0; k < 4; k++)
+      CHECK(lane_link_ram(k) && lane_link_ram(k)[LANE_LINK_RAM_ERRORS] == 0,
+            "link up: the test core reported an error");
+   if (failures == had)
+      printf("[pass] link up: four consoles up, no test core error\n");
+}
+
+/* The test core's frame, which every console of a link run is at: a
+ * load sets it back to the frame saved */
+static unsigned lane_link_frame;
+
+static bool lane_link_wait_up(void)
+{
+   unsigned i;
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   return core_session_up();
+}
+
+/* Iterations until lane_link_frame reaches frame */
+static void lane_link_run_to(unsigned frame)
+{
+   link_sched_t *sched = core_session_bus_sched();
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+   {
+      uint64_t was = link_sched_frames(sched, 0);
+      runloop_iterate();
+      task_queue_check();
+      lane_link_frame += (unsigned)(link_sched_frames(sched, 0) - was);
+   }
+}
+
+/* Port 0 attached on every console, or on none */
+static bool lane_link_attached(bool attached)
+{
+   unsigned k;
+   for (k = 0; k < core_session_pending(); k++)
+   {
+      const uint8_t *ram = lane_link_ram(k);
+      if (!ram || (bool)(ram[LANE_LINK_RAM_ATTACHED] & 1) != attached)
+         return false;
+   }
+   return true;
+}
+
+static bool lane_link_clean(void)
+{
+   struct link_bus_counts c;
+   memset(&c, 0, sizeof(c));
+   link_bus_get_counts(core_session_bus_get(), &c);
+   return    core_session_bus_get() && !c.skipped_publish && !c.left_out
+          && !c.misplaced_call;
+}
+
+/* Takes every message off the queue, adding one to seen[i] for each
+ * equal to want[i]: one pass, as taking a message off loses it */
+static void lane_link_queued(const char *const *want, unsigned n,
+      unsigned *seen)
+{
+   msg_queue_t *queue = &runloop_state_get_ptr()->msg_queue;
+   msg_queue_entry_t entry;
+   unsigned i;
+   while (msg_queue_extract(queue, &entry))
+      for (i = 0; i < n; i++)
+         if (!strcmp(entry.msg, want[i]))
+            seen[i]++;
+}
+
+static struct link_bus_sent lane_link_journal[64];
+
+/* Console from sent to console to in the last iteration: the session
+ * starts the journal over each iteration */
+static bool lane_link_sent(unsigned from, unsigned to)
+{
+   size_t n = link_bus_journal(core_session_bus_get(), lane_link_journal,
+         sizeof(lane_link_journal) / sizeof(lane_link_journal[0]));
+   size_t i;
+   for (i = 0; i < n && i < sizeof(lane_link_journal)
+         / sizeof(lane_link_journal[0]); i++)
+      if (     lane_link_journal[i].from_console == from
+            && lane_link_journal[i].to_console == to)
+         return true;
+   return false;
+}
+
+/* FNV-1a over the bus's hash and each console's running hash */
+static uint64_t lane_link_hash(void)
+{
+   uint64_t h   = LANE_LINK_FNV_BASIS;
+   uint64_t bus = link_bus_hash(core_session_bus_get());
+   unsigned i;
+   unsigned k;
+
+   for (i = 0; i < 8; i++)
+      h = (h ^ (uint8_t)(bus >> (8 * i))) * LANE_LINK_FNV_PRIME;
+   for (k = 0; k < core_session_pending(); k++)
+   {
+      const uint8_t *ram = lane_link_ram(k);
+      for (i = 0; i < 8; i++)
+         h = (h ^ (ram ? ram[LANE_LINK_RAM_HASH + i] : 0))
+            * LANE_LINK_FNV_PRIME;
+   }
+   return h;
+}
+
+/* Env 109: every console of a session answered, the shadow slot refused
+ * inside console 0's own call, and a normal launch refused. A call
+ * inside a call gives the outer call's console back to the link. */
+static void lane_link_env(void)
+{
+   struct retro_link_interface li;
+   link_sched_t *sched;
+   unsigned had = failures;
+   unsigned k;
+   int inner;
+   int outer;
+
+   if (!core_session_pending())
+   {
+      const uint8_t *ram = lane_link_ram(0);
+      CHECK(   !core_session_bus_get() && ram
+            && !(ram[LANE_LINK_RAM_ATTACHED] & 1),
+            "link env: a normal launch got the link");
+      if (failures == had)
+         printf("[pass] link env: a normal launch got no link\n");
+      return;
+   }
+   CHECK(lane_link_wait_up(), "link env: the consoles did not come up");
+   CHECK(core_session_bus_get() && core_session_bus_sched(),
+         "link env: no bus after the asks");
+   for (k = 0; k < core_session_pending(); k++)
+      CHECK(   lane_link_ram(k)
+            && (lane_link_ram(k)[LANE_LINK_RAM_ATTACHED] & 1),
+            "link env: a console got no link interface");
+   memset(&li, 0, sizeof(li));
+   li.interface_version = RETRO_LINK_INTERFACE_VERSION;
+   /* inside console 0's call, so only the slot can refuse it */
+   core_session_console_enter(0);
+   CHECK(!runloop_environment_inst(CORE_INSTANCE_SHADOW_SLOT,
+            RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li),
+         "link env: the shadow slot got the link");
+   core_session_console_leave(0);
+   /* as a SET_MEMORY_MAPS reads memory inside console 0's reset */
+   sched = core_session_bus_sched();
+   core_session_console_enter(0);
+   core_session_console_enter(0);
+   core_session_console_leave(0);
+   inner = link_sched_console(sched);
+   core_session_console_enter(1);
+   core_session_console_leave(1);
+   outer = link_sched_console(sched);
+   core_session_console_leave(0);
+   CHECK(inner == 0 && outer == 0 && link_sched_console(sched) == -1,
+         "link env: a call inside console 0's lost console 0's link");
+   if (failures == had)
+      printf("[pass] link env: each of %u consoles got the link, the shadow"
+            " slot none, a nested call kept its console\n",
+            core_session_pending());
+}
+
+#ifdef HARNESS_INSTANCE_LANE
+/* The "video" records of @phase: consoles 0 to count - 1, each once, in
+ * the order the scheduler finished their frames */
+static bool lane_link_video_slots(int phase, unsigned count)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   int n                       = retro_atomic_load_acquire_int(
+         &instance_records_next);
+   unsigned seen               = 0;
+   unsigned k;
+   int i;
+
+   if (retro_atomic_load_acquire_int(&instance_records_full))
+      return false;
+   if (n > INSTANCE_RECORDS)
+      n = INSTANCE_RECORDS;
+   for (i = 0; i < n; i++)
+   {
+      struct instance_record *rec = &instance_records[i];
+      if (     !retro_atomic_load_acquire_int(&rec->written)
+            || rec->phase != phase
+            || strcmp(rec->body, "video"))
+         continue;
+      for (k = 0; k < count; k++)
+         if (rec->given == (k ? &runloop_st->consoles[k].core
+                  : &runloop_st->current_core))
+            break;
+      if (k == count || (seen & (1u << k)))
+         return false;
+      seen |= 1u << k;
+   }
+   return seen == (1u << count) - 1;
+}
+#endif
+
+/* Ten iterations: each console runs one frame on the link scheduler, its
+ * frame landing in its own slot, and one present each */
+static void lane_link_iteration(void)
+{
+   link_sched_t *sched = core_session_bus_sched();
+   uint64_t presents   = video_state_get_ptr()->frame_count;
+   uint64_t f0[CORE_SESSION_MAX];
+   unsigned count      = core_session_pending();
+   unsigned had        = failures;
+   bool every          = true;
+   bool clean          = true;
+   unsigned i;
+   unsigned k;
+#ifdef HARNESS_INSTANCE_LANE
+   bool in_slot        = true;
+#endif
+
+   for (k = 0; k < count; k++)
+      f0[k] = link_sched_frames(sched, k);
+   for (i = 0; i < 10; i++)
+   {
+#ifdef HARNESS_INSTANCE_LANE
+      retro_atomic_store_release_int(&instance_phase,
+            INSTANCE_PHASE_SESSION_ITERATION + (int)i);
+#endif
+      runloop_iterate();
+      task_queue_check();
+   }
+#ifdef HARNESS_INSTANCE_LANE
+   retro_atomic_store_release_int(&instance_phase, INSTANCE_PHASE_ANY);
+#endif
+
+   for (k = 0; k < count; k++)
+   {
+      if (link_sched_frames(sched, k) - f0[k] != 10)
+         every = false;
+      if (!lane_link_ram(k) || lane_link_ram(k)[LANE_LINK_RAM_ERRORS])
+         clean = false;
+   }
+   CHECK(every,
+         "link iteration: a console did not run one frame per iteration");
+   CHECK(video_state_get_ptr()->frame_count - presents == 10,
+         "link iteration: not one present per iteration");
+   CHECK(clean, "link iteration: the test core reported an error");
+   CHECK(lane_link_clean(), "link iteration: a breach");
+#ifdef HARNESS_INSTANCE_LANE
+   for (i = 0; i < 10; i++)
+      if (!lane_link_video_slots(INSTANCE_PHASE_SESSION_ITERATION + (int)i,
+               count))
+         in_slot = false;
+   CHECK(in_slot,
+         "link iteration: a console's frame landed in another slot");
+#else
+   printf("[skip] link iteration: the slot check needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] link iteration: ten iterations, each of %u consoles one"
+            " frame on the scheduler in its own slot, one present each, no"
+            " breach\n", count);
+}
+
+/* Link calls made in retro_unserialize and retro_reset are credited to
+ * their console: port 0 detaches at frame 20 and attaches again at 40,
+ * and a state saved at 30 detaches it at the load; the exchange goes on
+ * after the load and after the reset */
+static void lane_link_marks(void)
+{
+   link_sched_t *sched = core_session_bus_sched();
+   unsigned had        = failures;
+   unsigned saved;
+
+   if (!lane_link_wait_up() || !sched)
+   {
+      CHECK(0, "link marks: no bus once the consoles were up");
+      return;
+   }
+   lane_link_frame = (unsigned)link_sched_frames(sched, 0);
+   CHECK(lane_link_frame < 20,
+         "link marks: the consoles came up past frame 20");
+   lane_link_run_to(30);
+   saved = lane_link_frame;
+   CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link marks: the state was not saved");
+   task_queue_check();
+   CHECK(saved == 30 && lane_link_attached(false),
+         "link marks: port 0 not detached at frame 30");
+   lane_link_run_to(50);
+   CHECK(lane_link_frame == 50 && lane_link_attached(true),
+         "link marks: port 0 not attached again at frame 50");
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link marks: the state was not loaded");
+   task_queue_check();
+   CHECK(lane_link_attached(false), "link marks: the load did not detach");
+   lane_link_frame = saved;
+   lane_link_run_to(50);
+   CHECK(lane_link_clean(),
+         "link marks: a call in retro_unserialize was not credited");
+
+   CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+         "link marks: no exchange after the load or the reset");
+
+   command_event(CMD_EVENT_RESET, NULL);
+   run_session_iterations(10);
+   CHECK(lane_link_clean() && core_session_up(),
+         "link marks: reset broke the link");
+   CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+         "link marks: no exchange after the load or the reset");
+   if (failures == had)
+      printf("[pass] link marks: a load's detach and a reset credited to"
+            " their consoles, the exchange going on after each, no"
+            " breach\n");
+}
+
+enum lane_link_exchange_case
+{
+   LANE_LINK_EXCHANGE_ONE = 0,
+   LANE_LINK_EXCHANGE_THREE,
+   LANE_LINK_EXCHANGE_PAIRS,
+   LANE_LINK_EXCHANGE_LATE,
+   LANE_LINK_EXCHANGE_SPLIT,
+   LANE_LINK_EXCHANGE_UNATTACHED
+};
+
+/* Iterations to frame, the not-linked messages counted after each */
+static void lane_link_told_to(unsigned frame, const char *const *want,
+      unsigned n, unsigned *told)
+{
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      lane_link_queued(want, n, told);
+   }
+}
+
+/* The cables, pairs in console order: max_ports 4 joins four consoles
+ * in one group; 2 joins 1+2 and 3+4 of four, with nobody told for a
+ * port of max_ports 1 beside them, and 1+2 of three with console 3 told
+ * once that it is not linked; a port attached late is cabled then, and
+ * not told; a console alone on one port and linked on another is not
+ * told, one alone on one port and never attached on another is */
+static void lane_link_exchange(enum lane_link_exchange_case c)
+{
+   static const char *const passed[] = {
+      "four consoles in one group",
+      "1+2 cabled, console 3 alone and told once",
+      "1+2 and 3+4 cabled, nothing between the pairs, none told, nor for"
+      " a port of max_ports 1",
+      "a port attached at frame 30 cabled then, not told",
+      "console 3 alone on port 0 and linked on port 1, not told",
+      "console 3 alone on port 0, its port 1 never attached, told once"
+   };
+   char text[CORE_SESSION_MAX][128];
+   const char *want[CORE_SESSION_MAX];
+   unsigned told[CORE_SESSION_MAX];
+   link_sched_t *sched = NULL;
+   const uint8_t *ram;
+   unsigned had        = failures;
+   unsigned n;
+   unsigned j;
+   unsigned k;
+   bool every          = true;
+   bool four           = true;
+   bool apart          = true;
+   bool none_told      = true;
+
+   if (!lane_link_wait_up() || !(sched = core_session_bus_sched()))
+   {
+      CHECK(0, "link exchange: no bus once the consoles were up");
+      return;
+   }
+   n = core_session_pending();
+   for (k = 0; k < n; k++)
+   {
+      snprintf(text[k], sizeof(text[k]),
+            msg_hash_to_str(MSG_SESSION_NOT_LINKED), k + 1);
+      want[k] = text[k];
+      told[k] = 0;
+   }
+   /* anything told before this lane is still queued */
+   lane_link_queued(want, n, told);
+   lane_link_frame = (unsigned)link_sched_frames(sched, 0);
+   if (c == LANE_LINK_EXCHANGE_LATE)
+   {
+      CHECK(lane_link_frame < 30,
+            "link exchange: the consoles came up past frame 30");
+      lane_link_told_to(30, want, n, told);
+      CHECK(told[0] == 0 && told[1] == 0 && !lane_link_sent(0, 1),
+            "link exchange: a port not attached yet was told or cabled");
+      /* attached, not cabled yet: lane_link_recable loads it */
+      CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+            "link exchange: the state at frame 30 was not saved");
+      task_queue_check();
+      lane_link_told_to(32, want, n, told);
+      CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+            && told[0] == 0 && told[1] == 0,
+            "link exchange: a late port was not cabled, or was told");
+   }
+   else
+      /* past the poll that cables, and one iteration more */
+      lane_link_told_to(lane_link_frame
+            + (     c == LANE_LINK_EXCHANGE_THREE
+                 || c == LANE_LINK_EXCHANGE_SPLIT
+                 || c == LANE_LINK_EXCHANGE_UNATTACHED ? 30 : 2), want, n,
+            told);
+   CHECK(lane_link_clean(), "link exchange: a breach");
+   CHECK(!core_session_linked(),
+         "link exchange: a bus session tripped the netpacket gates");
+
+   switch (c)
+   {
+      case LANE_LINK_EXCHANGE_ONE:
+         for (j = 0; j < n; j++)
+            for (k = 0; k < n; k++)
+               if (j != k && !lane_link_sent(j, k))
+                  every = false;
+         CHECK(every, "link exchange: four are not one group");
+         for (k = 0; k < n; k++)
+            if (!(ram = lane_link_ram(k)) || ram[LANE_LINK_RAM_PEERS] != 4)
+               four = false;
+         CHECK(four, "link exchange: a bus of four is not four");
+         break;
+      case LANE_LINK_EXCHANGE_PAIRS:
+         CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+               && lane_link_sent(2, 3) && lane_link_sent(3, 2),
+               "link exchange: a pair is not cabled");
+         for (j = 0; j < 2; j++)
+            for (k = 2; k < 4; k++)
+               if (lane_link_sent(j, k) || lane_link_sent(k, j))
+                  apart = false;
+         CHECK(apart, "link exchange: something passed between the pairs");
+         for (k = 0; k < n; k++)
+            if (told[k])
+               none_told = false;
+         CHECK(none_told,
+               "link exchange: a paired console was told it is not linked");
+         break;
+      case LANE_LINK_EXCHANGE_THREE:
+         CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+               "link exchange: 1+2 not cabled");
+         for (k = 0; k < n; k++)
+            if (lane_link_sent(2, k) || lane_link_sent(k, 2))
+               apart = false;
+         CHECK(apart, "link exchange: console 3 linked past max_ports");
+         ram = lane_link_ram(2);
+         CHECK(   ram && !(ram[LANE_LINK_RAM_RECEIVED]
+                  | ram[LANE_LINK_RAM_RECEIVED + 1]
+                  | ram[LANE_LINK_RAM_RECEIVED + 2]
+                  | ram[LANE_LINK_RAM_RECEIVED + 3]),
+               "link exchange: console 3 received");
+         CHECK(told[2] == 1 && told[0] == 0 && told[1] == 0,
+               "link exchange: console 3 not told once");
+         break;
+      case LANE_LINK_EXCHANGE_SPLIT:
+         CHECK(lane_link_sent(2, 0) && lane_link_sent(0, 2),
+               "link exchange: console 3 not linked on port 1");
+         CHECK(told[0] == 0 && told[1] == 0 && told[2] == 0,
+               "link exchange: a console linked on port 1 was told");
+         break;
+      case LANE_LINK_EXCHANGE_UNATTACHED:
+         ram = lane_link_ram(2);
+         CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+               && ram && ram[LANE_LINK_RAM_ATTACHED] == 1,
+               "link exchange: 1+2 not cabled, or console 3's port 1"
+               " attached");
+         CHECK(told[2] == 1 && told[0] == 0 && told[1] == 0,
+               "link exchange: console 3, its port 1 never attached, not"
+               " told once");
+         break;
+      case LANE_LINK_EXCHANGE_LATE:
+         break;
+   }
+   if (failures == had)
+      printf("[pass] link exchange: %s, no breach, no netpacket gate\n",
+            passed[c]);
+}
+
+/* A core offering netpacket and the link: the bus links its consoles,
+ * no netpacket session starts beside it and no netpacket gate trips */
+static void lane_link_both(void)
+{
+   unsigned had = failures;
+   unsigned k;
+   bool none    = true;
+
+   if (!lane_link_wait_up())
+   {
+      CHECK(0, "link both: the consoles did not come up");
+      return;
+   }
+   for (k = 0; k < 2; k++)
+   {
+      int *send_to = (int*)lane_session_sym(k, "harness_send_to");
+      if (send_to)
+         *send_to = 1 - (int)k;
+   }
+   run_session_iterations(10);
+   CHECK(core_session_bus_get() != NULL, "link both: no bus");
+   for (k = 0; k < 2; k++)
+   {
+      const uint16_t *id = (const uint16_t*)lane_session_sym(k,
+            "harness_client_id");
+      if (!id || *id != 0xffff)
+         none = false;
+   }
+   CHECK(none, "link both: a netpacket session started beside the bus");
+   CHECK(   !core_session_linked()
+         && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link both: a netpacket gate tripped");
+   task_queue_check();
+   if (failures == had)
+      printf("[pass] link both: a core offering netpacket and the link got"
+            " the bus, no netpacket session, a state saved\n");
+}
+
+/* A core asking for the link with no interface, then with version 0:
+ * both refused, no bus made, and its netpacket session starts */
+static void lane_link_probe(void)
+{
+   unsigned had = failures;
+   unsigned k;
+   bool started = true;
+
+   if (!lane_link_wait_up())
+   {
+      CHECK(0, "link probe: the consoles did not come up");
+      return;
+   }
+   run_session_iterations(10);
+   CHECK(!core_session_bus_get(),
+         "link probe: an ask with no interface or version 0 made a bus");
+   for (k = 0; k < 2; k++)
+   {
+      const uint16_t *id = (const uint16_t*)lane_session_sym(k,
+            "harness_client_id");
+      if (!id || *id == 0xffff)
+         started = false;
+   }
+   CHECK(started, "link probe: the netpacket session did not start");
+   if (failures == had)
+      printf("[pass] link probe: asks with no interface and version 0"
+            " refused, no bus, the netpacket session started\n");
+}
+
+/* A state's block of this tag: where it starts and its bytes, header
+ * and padding included */
+static bool lane_link_block(const unsigned char *s, size_t len,
+      const char *tag, size_t *at, size_t *bytes)
+{
+   size_t p = 8;
+   while (p + 8 <= len && memcmp(s + p, "END ", 4))
+   {
+      size_t size = (size_t)s[p + 4] | ((size_t)s[p + 5] << 8)
+         | ((size_t)s[p + 6] << 16) | ((size_t)s[p + 7] << 24);
+      size_t whole = 8 + ((size + 7) & ~(size_t)7);
+      if (!memcmp(s + p, tag, 4))
+      {
+         *at    = p;
+         *bytes = whole;
+         return true;
+      }
+      p += whole;
+   }
+   return false;
+}
+
+/* A state saved at the first frame from 300 with messages in flight:
+ * the 60 frames after its load are the 60 after its save. A state whose
+ * bus block is removed, doubled, cut short or corrupt, or which lacks
+ * console 0's block, is refused with nothing applied, and play goes on.
+ * HARNESS_LINK_HASHES names a file for the frames' hashes, which two
+ * runs must agree on. */
+static void lane_link_states(void)
+{
+   link_bus_t *bus      = core_session_bus_get();
+   link_sched_t *sched  = core_session_bus_sched();
+   const char *hashes   = getenv("HARNESS_LINK_HASHES");
+   unsigned char *state = NULL;
+   unsigned char *bad   = NULL;
+   uint64_t h[60];
+   size_t len           = 0;
+   size_t at            = 0;
+   size_t bytes         = 0;
+   size_t mem_at        = 0;
+   size_t mem_bytes     = 0;
+   unsigned had         = failures;
+   unsigned saved;
+   unsigned i;
+   bool same            = true;
+   bool found;
+
+   if (!lane_link_wait_up() || !bus || !sched)
+   {
+      CHECK(0, "link states: no bus once the consoles were up");
+      return;
+   }
+   lane_link_frame = (unsigned)link_sched_frames(sched, 0);
+   lane_link_run_to(300);
+   /* not every frame ends with a message in flight */
+   for (i = 0; i < 20 && link_bus_save_size(bus) <= 1514; i++)
+      lane_link_run_to(lane_link_frame + 1);
+   saved = lane_link_frame;
+   CHECK(link_bus_save_size(bus) > 1514,
+         "link states: nothing in flight at the save");
+   CHECK(command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link states: save refused while linked");
+   task_queue_check();
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      h[i] = lane_link_hash();
+   }
+   if (hashes)
+   {
+      FILE *f = fopen(hashes, "w");
+      CHECK(f, "link states: the hash file was not written");
+      if (f)
+      {
+         for (i = 0; i < 60; i++)
+            fprintf(f, "%u %08lx%08lx\n", saved + 1 + i,
+                  (unsigned long)(h[i] >> 32),
+                  (unsigned long)(h[i] & 0xFFFFFFFFUL));
+         fclose(f);
+      }
+   }
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link states: load refused");
+   task_queue_check();
+   lane_link_frame = saved;
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      if (lane_link_hash() != h[i])
+         same = false;
+   }
+   CHECK(same, "link states: a frame after the load differs");
+
+   len   = content_get_serialized_size_rewind();
+   state = (unsigned char*)malloc(len);
+   bad   = (unsigned char*)malloc(2 * len);
+   found =    state && bad
+           && content_serialize_state_rewind(state, len)
+           && lane_link_block(state, len, "MEM ", &mem_at, &mem_bytes)
+           && lane_link_block(state, len, "LINK", &at, &bytes);
+   CHECK(found, "link states: no MEM or no LINK block in a rewind state");
+   for (i = 0; found && i < 5; i++)
+   {
+      size_t bad_len = len;
+      uint64_t before;
+      bool sent;
+      switch (i)
+      {
+         case 0: /* removed */
+            memcpy(bad, state, at);
+            memcpy(bad + at, state + at + bytes, len - at - bytes);
+            bad_len = len - bytes;
+            break;
+         case 1: /* doubled */
+            memcpy(bad, state, at + bytes);
+            memcpy(bad + at + bytes, state + at, len - at);
+            bad_len = len + bytes;
+            break;
+         case 2: /* the blob's length one past the block */
+            {
+               size_t past = (size_t)state[at + 4]
+                  | ((size_t)state[at + 5] << 8)
+                  | ((size_t)state[at + 6] << 16)
+                  | ((size_t)state[at + 7] << 24);
+               unsigned b;
+               memcpy(bad, state, len);
+               past -= 7;
+               for (b = 0; b < 8; b++)
+                  bad[at + 8 + b] =
+                     (unsigned char)((uint64_t)past >> (8 * b));
+            }
+            break;
+         case 3: /* the blob's first byte */
+            memcpy(bad, state, len);
+            bad[at + 16] ^= 0xFF;
+            break;
+         default: /* console 0's block removed */
+            memcpy(bad, state, mem_at);
+            memcpy(bad + mem_at, state + mem_at + mem_bytes,
+                  len - mem_at - mem_bytes);
+            bad_len = len - mem_bytes;
+            break;
+      }
+      before = lane_link_hash();
+      CHECK(!content_deserialize_state(bad, bad_len),
+            "link states: a bad bus block loaded");
+      CHECK(lane_link_hash() == before,
+            "link states: a refused load applied something");
+      /* a frame can pass with nothing sent */
+      lane_link_run_to(lane_link_frame + 1);
+      sent = lane_link_sent(0, 1);
+      lane_link_run_to(lane_link_frame + 1);
+      CHECK((sent || lane_link_sent(0, 1)) && core_session_up(),
+            "link states: play stopped after a refused load");
+   }
+   free(state);
+   free(bad);
+   if (failures == had)
+      printf("[pass] link states: a state saved at frame %u with messages"
+            " in flight loads back to the same 60 frames; a bus block"
+            " removed, doubled, cut short or corrupt, or console 0's"
+            " block missing, refused with nothing applied, play going"
+            " on\n", saved);
+}
+
+/* Rewind holds every frame of the run at K = 4: 30 frames rewound are
+ * the frames recorded, and the 30 played on after them the same again.
+ * Under DEBUG, with the ceiling shrunk to the largest blob of the quiet
+ * frames (the case sends nothing in 500-519), rewind steps back over
+ * the frames within it alone, newest first. */
+static void lane_link_rewind(void)
+{
+   link_bus_t *bus     = core_session_bus_get();
+   link_sched_t *sched = core_session_bus_sched();
+   /* 60 frames on from here, then frames 470-540 */
+   uint64_t h[71];
+   const char *shrunk  = "";
+   unsigned had        = failures;
+   unsigned base       = lane_link_frame;
+   unsigned top        = 58;
+   unsigned i;
+   unsigned j;
+   bool within         = true;
+   bool same           = true;
+   bool after          = true;
+
+   if (!bus || !sched || !core_session_up())
+   {
+      CHECK(0, "link rewind: no bus");
+      return;
+   }
+   for (i = 0; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      h[i] = lane_link_hash();
+      if (link_bus_save_size(bus) > core_session_bus_ceiling())
+         within = false;
+   }
+   CHECK(within, "link rewind: a frame passed the ceiling at K = 4");
+   /* the first step shows the last frame or the one before, as a step
+    * runs a frame after its load; each after it one frame back */
+   for (j = 0; j < 30; j++)
+   {
+      if (!run_session_iteration_rewinding())
+      {
+         printf("[skip] link rewind: stepping back needs the test pad\n");
+         return;
+      }
+      if (!j && lane_link_hash() == h[59])
+         top = 59;
+      if (lane_link_hash() != h[top - j])
+         same = false;
+   }
+   CHECK(same, "link rewind: a rewound frame differs");
+   lane_link_frame = base + 1 + top - 29;
+   for (i = top - 28; i < 60; i++)
+   {
+      lane_link_run_to(lane_link_frame + 1);
+      if (lane_link_hash() != h[i])
+         after = false;
+   }
+   CHECK(after, "link rewind: a frame after rewinding differs");
+
+#ifdef DEBUG
+   {
+      bool fit[71];
+      size_t ceiling = 0;
+      /* a step shows the frame after the one it loads, or that one */
+      unsigned ahead = top - 58;
+      unsigned last  = 71;
+      unsigned fits  = 0;
+      bool over      = false;
+      bool stale     = false;
+      bool end       = false;
+
+      lane_link_run_to(470);
+      CHECK(   lane_link_frame == 470
+            && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+            "link rewind: no state at frame 470");
+      task_queue_check();
+      while (lane_link_frame < 519)
+      {
+         lane_link_run_to(lane_link_frame + 1);
+         if (     lane_link_frame >= 505
+               && link_bus_save_size(bus) > ceiling)
+            ceiling = link_bus_save_size(bus);
+      }
+      CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+            "link rewind: the state at frame 470 was not loaded");
+      task_queue_check();
+      lane_link_frame = 470;
+      core_session_bus_set_ceiling(ceiling);
+      command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+      command_event(CMD_EVENT_REWIND_INIT, NULL);
+      for (i = 0; i <= 70; i++)
+      {
+         if (i)
+            lane_link_run_to(470 + i);
+         h[i]   = lane_link_hash();
+         fit[i] = link_bus_save_size(bus) <= ceiling;
+         if (fit[i])
+            fits++;
+      }
+      CHECK(fits && fits < 71,
+            "link rewind: the shrunk ceiling left out no frame or every one");
+      /* past the oldest frame stored, each step loads it again */
+      for (j = 0; j < 70; j++)
+      {
+         uint64_t now;
+         unsigned f;
+         run_session_iteration_rewinding();
+         now = lane_link_hash();
+         f   = 0;
+         while (f <= 70 && h[f] != now)
+            f++;
+         if (f > 70 || f < ahead || !fit[f - ahead])
+         {
+            over = true;
+            continue;
+         }
+         f -= ahead;
+         if (f == last)
+            end = true;
+         else if (end || f > last)
+            stale = true;
+         last = f;
+      }
+      CHECK(!over, "link rewind: a frame over the ceiling was stored");
+      CHECK(!stale, "link rewind: a stale state was stored");
+      shrunk = "; shrunk to the quiet frames' largest blob, rewind stepped"
+         " back over the frames within it alone, newest first";
+   }
+#else
+   printf("[skip] link rewind: shrunk ceiling needs DEBUG\n");
+#endif
+   if (failures == had)
+      printf("[pass] link rewind: 60 frames within the ceiling at K = 4,"
+            " 30 rewound and played on again, each the frame recorded%s\n",
+            shrunk);
+}
+
+static void lane_link_one(void)
+{
+   lane_link_up();
+   lane_link_env();
+   lane_link_iteration();
+   lane_link_exchange(LANE_LINK_EXCHANGE_ONE);
+   lane_link_states();
+   lane_link_rewind();
+}
+
+static void lane_link_three(void)
+{
+   lane_link_env();
+   lane_link_exchange(LANE_LINK_EXCHANGE_THREE);
+}
+
+static void lane_link_pairs(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_PAIRS);
+}
+
+static void lane_link_split(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_SPLIT);
+}
+
+static void lane_link_unattached(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_UNATTACHED);
+}
+
+/* The late case's state from frame 30, saved before the session cabled
+ * its ports: after its load they are cabled again */
+static void lane_link_recable(void)
+{
+   unsigned had = failures;
+
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link recable: the state at frame 30 was not loaded");
+   task_queue_check();
+   lane_link_frame = 30;
+   lane_link_run_to(32);
+   CHECK(   lane_link_clean() && lane_link_sent(0, 1)
+         && lane_link_sent(1, 0),
+         "link recable: a cable the loaded state lacked was not made again");
+   if (failures == had)
+      printf("[pass] link recable: a state saved before the cabling"
+            " loaded, its ports cabled again, no breach\n");
+}
+
+static void lane_link_late(void)
+{
+   lane_link_exchange(LANE_LINK_EXCHANGE_LATE);
+   lane_link_recable();
+}
+
+/* The release case's message once the bus has released: it names the
+ * first console the scheduler found stuck */
+static char lane_link_release_text[256];
+
+/* One iteration, then the release messages counted */
+static void lane_link_release_step(unsigned *seen)
+{
+   const char *want    = lane_link_release_text;
+   link_sched_t *sched = core_session_bus_sched();
+   uint64_t was        = link_sched_frames(sched, 0);
+   struct link_sched_stuck stuck;
+
+   runloop_iterate();
+   task_queue_check();
+   /* a session closed in the iteration took its scheduler with it */
+   if ((sched = core_session_bus_sched()))
+      lane_link_frame += (unsigned)(link_sched_frames(sched, 0) - was);
+   if (     !lane_link_release_text[0]
+         && link_bus_released(core_session_bus_get())
+         && link_sched_stuck_report(sched, &stuck, 1))
+      snprintf(lane_link_release_text, sizeof(lane_link_release_text),
+            msg_hash_to_str(MSG_SESSION_LINK_RELEASED), stuck.console + 1,
+            "link test");
+   lane_link_queued(&want, 1, seen);
+}
+
+static void lane_link_release_to(unsigned frame, unsigned *seen)
+{
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+      lane_link_release_step(seen);
+}
+
+/* The release case, a b, both consoles making no progress in frame 20:
+ * the bus releases there with one message naming the console and the
+ * core, and play goes on unlinked. A state saved before the release
+ * links them again and arms the message for the next release; so does
+ * rewinding to before it. The session closes with the link released. */
+static void lane_link_release(void)
+{
+#ifdef HAVE_TEST_DRIVERS
+   const char *want = lane_link_release_text;
+   unsigned told;
+   bool below       = false;
+#endif
+   /* the frames after the load, by frame */
+   uint64_t h[20];
+   uint64_t f0[2];
+   unsigned had     = failures;
+   unsigned seen    = 0;
+   unsigned i;
+   unsigned k;
+   bool every       = true;
+
+   if (!lane_link_wait_up() || !core_session_bus_sched())
+   {
+      CHECK(0, "link release: no bus once the consoles were up");
+      return;
+   }
+   lane_link_release_text[0] = '\0';
+   lane_link_frame = (unsigned)link_sched_frames(core_session_bus_sched(), 0);
+   CHECK(lane_link_frame < 10,
+         "link release: the consoles came up past frame 10");
+   lane_link_release_to(10, &seen);
+   CHECK(   lane_link_frame == 10
+         && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link release: no state at frame 10");
+   task_queue_check();
+   lane_link_release_to(25, &seen);
+   CHECK(link_bus_released(core_session_bus_get()),
+         "link release: no release at frame 20");
+   CHECK(seen == 1, "link release: not one message");
+
+   for (k = 0; k < 2; k++)
+      f0[k] = link_sched_frames(core_session_bus_sched(), k);
+   for (i = 0; i < 30; i++)
+      lane_link_release_step(&seen);
+   for (k = 0; k < 2; k++)
+      if (link_sched_frames(core_session_bus_sched(), k) - f0[k] != 30)
+         every = false;
+   CHECK(seen == 1 && core_session_up() && every,
+         "link release: a message each frame, or play stopped");
+   if (!core_session_up())
+      return;
+
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link release: the state at frame 10 was not loaded");
+   task_queue_check();
+   lane_link_frame = 10;
+   CHECK(!link_bus_released(core_session_bus_get()),
+         "link release: a load did not end the release");
+   memset(h, 0, sizeof(h));
+   for (i = 0; i < 9 && lane_link_frame < 19; i++)
+   {
+      lane_link_release_to(lane_link_frame + 1, &seen);
+      if (lane_link_frame < 20)
+         h[lane_link_frame] = lane_link_hash();
+   }
+   CHECK(lane_link_sent(0, 1) && lane_link_sent(1, 0),
+         "link release: the exchange did not resume");
+   lane_link_release_to(25, &seen);
+   CHECK(link_bus_released(core_session_bus_get()) && seen == 2,
+         "link release: the message was not armed again");
+
+#ifdef HAVE_TEST_DRIVERS
+   /* a step runs a frame after its load: held until the frame shown is
+    * one recorded before 20, the release re-run on the way */
+   lane_link_release_to(40, &seen);
+   told = seen;
+   for (i = 0; i < 60 && !below; i++)
+   {
+      uint64_t now;
+      unsigned f;
+      run_session_iteration_rewinding();
+      lane_link_queued(&want, 1, &seen);
+      now = lane_link_hash();
+      for (f = 11; f < 20 && !below; f++)
+         if (h[f] == now)
+         {
+            lane_link_frame = f;
+            below           = true;
+         }
+   }
+   CHECK(below, "link release: rewind did not step back below frame 20");
+   CHECK(!link_bus_released(core_session_bus_get()),
+         "link release: rewinding before the release did not end it");
+   CHECK(seen == told,
+         "link release: a release the next rewind step ended was told");
+   lane_link_release_to(25, &seen);
+   CHECK(seen == 3,
+         "link release: no message for the release after rewinding");
+#else
+   printf("[skip] link release: the rewind part needs the test pad\n");
+#endif
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(),
+         "link release: the close leaked");
+#else
+   printf("[skip] link release: the leak part needs ASan\n");
+#endif
+   CHECK(!core_session_bus_get() && !core_session_bus_sched(),
+         "link release: the link outlived the close");
+   if (failures == had)
+#ifdef HAVE_TEST_DRIVERS
+      printf("[pass] link release: \"%s\" once at frame 20, play going on"
+            " unlinked; a load and a rewind to before it each linked the"
+            " consoles again and armed one more message; closed released,"
+            " the link freed\n", lane_link_release_text);
+#else
+      printf("[pass] link release: \"%s\" once at frame 20, play going on"
+            " unlinked; a load to before it linked the consoles again and"
+            " armed one more message; closed released, the link freed\n",
+            lane_link_release_text);
+#endif
+}
+
+/* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
+ * ROMs, a letter each, the test core's options as key and value
+ * without "link_test_", and its lanes */
+struct lane_link_case
+{
+   const char *name;
+   const char *roms;
+   const char *options[9];
+   void (*lanes)(void);
+   /* the harness core with this HARNESS_CORE_LINK, asking for
+    * netpacket and the link; NULL: the link test core */
+   const char *harness_link;
+};
+
+static const struct lane_link_case lane_link_cases[] = {
+   /* One ROM: a normal launch, no --session */
+   { "normal", "a", { "send_0", "broadcast", NULL }, lane_link_env },
+   { "one", "abca",
+      { "max_ports_0", "4", "send_0", "broadcast", "payload_len", "1514",
+        "send_frames", "0-499,520-999999", NULL },
+      lane_link_one },
+   { "three", "abc", { "max_ports_0", "2", "send_0", "broadcast", NULL },
+      lane_link_three },
+   { "marks", "ab",
+      { "detach_0", "20", "reattach_0", "40", "send_0", "broadcast", NULL },
+      lane_link_marks },
+   /* port 1 joins no bus: never cabled, nobody told */
+   { "pairs", "abca",
+      { "max_ports_0", "2", "send_0", "broadcast", "ports", "2",
+        "max_ports_1", "1", NULL },
+      lane_link_pairs },
+   /* console 3 alone on port 0, linked on port 1 */
+   { "split", "abc",
+      { "ports", "2", "max_ports_0", "2", "max_ports_1", "4", "send_1",
+        "broadcast", NULL },
+      lane_link_split },
+   /* console 3 alone on port 0, port 1 never attached */
+   { "unattached", "abc",
+      { "ports", "2", "max_ports_0", "2", "late_1", "on", "send_0",
+        "broadcast", NULL },
+      lane_link_unattached },
+   { "late", "ab",
+      { "late_0", "on", "reattach_0", "30", "send_0", "broadcast", NULL },
+      lane_link_late },
+   { "both", "ab", { NULL }, lane_link_both, "1" },
+   { "probe", "ab", { NULL }, lane_link_probe, "probe" },
+   { "release", "ab",
+      { "mode", "no_progress", "bad_frame", "20", "send_0", "broadcast",
+        NULL },
+      lane_link_release }
+};
+#endif
+
 int main(int argc, char *argv[])
 {
    char cfg_path[512];
    char dir[400];
    char core_path[512];
-   char *rarch_argv[8] = {0};
+   char rom_path[4][512];
+   char *rarch_argv[16] = {0};
    int rarch_argc = 0;
    FILE *cfg;
+   /* HARNESS_SESSION=run: --session a.bin b.bin a.bin, the session
+    * lanes alone; fail: a.bin b.bin fail.bin, which the core refuses;
+    * early: a.bin b.bin, closed while console 1 loads; gpu: a.bin b.bin
+    * from a core that draws with the GPU only; guard: a.bin b.bin a.bin,
+    * b.bin's max past a.bin's, a link packet sent from another thread;
+    * nosave: a.bin b.bin with --sram-mode load-nosave; shutdown: a.bin
+    * b.bin a.bin, console 2 asks for SHUTDOWN; savedir: a.bin b.bin,
+    * console 2's save folder cannot be made; link: the link test core,
+    * the case HARNESS_LINK names (lane_link_cases) */
+   static const char *const rom_name[4] = {
+      "a.bin", "b.bin", "c.bin", "fail.bin" };
+   const char *session_env   = getenv("HARNESS_SESSION");
+   bool        session_mode  = session_env != NULL;
+   bool        session_fail  = session_mode
+         && !strcmp(session_env, "fail");
+   bool        session_early = session_mode
+         && !strcmp(session_env, "early");
+   bool        session_gpu   = session_mode
+         && !strcmp(session_env, "gpu");
+   bool        session_run   = session_mode
+         && !strcmp(session_env, "run");
+   bool        session_guard = session_mode
+         && !strcmp(session_env, "guard");
+   bool        session_nosave = session_mode
+         && !strcmp(session_env, "nosave");
+   bool        session_shutdown = session_mode
+         && !strcmp(session_env, "shutdown");
+   bool        session_savedir = session_mode
+         && !strcmp(session_env, "savedir");
+   bool        session_link  = session_mode
+         && !strcmp(session_env, "link");
+   const char *core_name     = "harness_core.so";
+#ifdef HARNESS_LINK_RUNS
+   const struct lane_link_case *link_case = NULL;
+#endif
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -12001,6 +16103,66 @@ int main(int argc, char *argv[])
       instance_mode_start();
 
    setvbuf(stdout, NULL, _IOLBF, 0);
+
+   if (session_mode)
+   {
+      if (     !session_run && !session_fail && !session_early
+            && !session_gpu && !session_guard && !session_nosave
+            && !session_shutdown && !session_savedir && !session_link)
+      {
+         fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
+               " nosave, shutdown, savedir or link\n");
+         return 1;
+      }
+#ifndef HARNESS_LINK_RUNS
+      if (session_link)
+      {
+         printf("[skip] link: no sessions in this build\n");
+         return 0;
+      }
+#endif
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+      printf("[skip] session: no sessions in this build\n");
+      return 0;
+#else
+      instance_probe_start();
+#ifdef HARNESS_LINK_RUNS
+      if (session_link)
+      {
+         const char *name = getenv("HARNESS_LINK");
+         unsigned c;
+         for (c = 0; c < sizeof(lane_link_cases)
+               / sizeof(lane_link_cases[0]); c++)
+            if (name && !strcmp(name, lane_link_cases[c].name))
+               link_case = &lane_link_cases[c];
+         if (!link_case)
+         {
+            fprintf(stderr, "HARNESS_LINK:");
+            for (c = 0; c < sizeof(lane_link_cases)
+                  / sizeof(lane_link_cases[0]); c++)
+               fprintf(stderr, " %s", lane_link_cases[c].name);
+            fprintf(stderr, "\n");
+            return 1;
+         }
+         if (link_case->harness_link)
+         {
+            setenv("HARNESS_CORE_SESSION", "1", 1);
+            setenv("HARNESS_CORE_LINK", link_case->harness_link, 1);
+         }
+         else
+            core_name = "link_test_core.so";
+      }
+      else
+#endif
+      setenv("HARNESS_CORE_SESSION", "1", 1);
+      if (session_fail || session_savedir)
+         setenv("HARNESS_CORE_SRAM", "1", 1);
+      if (session_gpu)
+         setenv("HARNESS_CORE_HW_RENDER", "1", 1);
+      if (session_guard)
+         setenv("HARNESS_CORE_BIG", "1", 1);
+#endif
+   }
 
    if (load_poll_env)
    {
@@ -12025,6 +16187,74 @@ int main(int argc, char *argv[])
    }
    if (!path_mkdir(dir))
       return 1;
+
+   if (session_mode)
+   {
+      unsigned r;
+      for (r = 0; r < 4; r++)
+      {
+         unsigned char bytes[16];
+         FILE *f;
+         snprintf(rom_path[r], sizeof(rom_path[r]), "%s/%s", dir,
+               rom_name[r]);
+         memset(bytes, 'a' + r, sizeof(bytes));
+         if ((f = fopen(rom_path[r], "wb")))
+         {
+            fwrite(bytes, 1, sizeof(bytes), f);
+            fclose(f);
+         }
+      }
+#ifndef _WIN32
+      /* the consoles' copies go in the run's own folder */
+      setenv("TMPDIR", dir, 1);
+#endif
+      if (session_run)
+      {
+         /* the session's auto state, there before it starts */
+         char auto_state[512];
+         FILE *f;
+         snprintf(auto_state, sizeof(auto_state), "%s/a + b + a.state.auto",
+               dir);
+         if ((f = fopen(auto_state, "wb")))
+         {
+            fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
+            fclose(f);
+         }
+      }
+#ifdef HARNESS_LINK_RUNS
+      if (link_case)
+      {
+         char path[512];
+         FILE *f;
+         unsigned i;
+         snprintf(path, sizeof(path), "%s/link-options.cfg", dir);
+         if ((f = fopen(path, "wb")))
+         {
+            for (i = 0; link_case->options[i]; i += 2)
+               fprintf(f, "link_test_%s = \"%s\"\n", link_case->options[i],
+                     link_case->options[i + 1]);
+            fclose(f);
+         }
+      }
+#endif
+      if (session_fail || session_run || session_nosave || session_savedir)
+      {
+         char saves[512];
+         FILE *f;
+         snprintf(saves, sizeof(saves), "%s/saves", dir);
+         path_mkdir(saves);
+         /* a file where console 2's save folder would be made */
+         snprintf(saves, sizeof(saves), "%s/saves/player2", dir);
+         if (session_savedir && (f = fopen(saves, "wb")))
+            fclose(f);
+         snprintf(saves, sizeof(saves), "%s/saves/b.srm", dir);
+         if (!session_fail && (f = fopen(saves, "wb")))
+         {
+            fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
+            fclose(f);
+         }
+      }
+   }
 
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", dir);
    if ((cfg = fopen(cfg_path, "wb")))
@@ -12052,8 +16282,39 @@ int main(int argc, char *argv[])
       fprintf(cfg, "menu_pause_libretro = \"true\"\n");
       fprintf(cfg, "config_save_on_exit = \"false\"\n");
       fprintf(cfg, "threaded_data_runloop_enable = \"%s\"\n",
-            (getenv("HARNESS_THREADED_TASKS") || instance_mode)
-            ? "true" : "false");
+            (getenv("HARNESS_THREADED_TASKS") || instance_mode
+             || session_mode) ? "true" : "false");
+      if (session_mode)
+         fprintf(cfg, "rewind_enable = \"true\"\n");
+      if (session_run)
+      {
+         /* the states lane's: an auto state there at startup, and the
+          * granularity -R would set to 1 */
+         fprintf(cfg, "savestate_auto_load = \"true\"\n");
+         fprintf(cfg, "savestate_directory = \"%s\"\n", dir);
+         fprintf(cfg, "sort_savestates_enable = \"false\"\n");
+         fprintf(cfg, "sort_savestates_by_content_enable = \"false\"\n");
+         fprintf(cfg, "rewind_granularity = \"2\"\n");
+      }
+      if (session_fail || session_run || session_nosave || session_savedir)
+      {
+         /* autosave on, its files where the lanes look */
+         fprintf(cfg, "autosave_interval = \"1\"\n");
+         fprintf(cfg, "savefile_directory = \"%s/saves\"\n", dir);
+         fprintf(cfg, "sort_savefiles_enable = \"false\"\n");
+         fprintf(cfg, "sort_savefiles_by_content_enable = \"false\"\n");
+      }
+      /* a SHUTDOWN ends the run rather than loading the dummy core */
+      if (session_shutdown)
+         fprintf(cfg, "load_dummy_on_core_shutdown = \"false\"\n");
+#ifdef HARNESS_LINK_RUNS
+      if (link_case)
+      {
+         /* consoles 1+ read console 0's */
+         fprintf(cfg, "core_options_path = \"%s/link-options.cfg\"\n", dir);
+         fprintf(cfg, "global_core_options = \"true\"\n");
+      }
+#endif
       fprintf(cfg, "input_poll_type_behavior = \"%u\"\n", load_poll);
       fclose(cfg);
    }
@@ -12067,22 +16328,37 @@ int main(int argc, char *argv[])
       if ((f = fopen(path, "wb")))
       {
          fprintf(f, "[\n");
-         for (port = 0; port < 8; port++)
-            fprintf(f, "%s{ \"action\": 1, \"param_num\": %u, "
+         if (session_mode)
+         {
+            /* a pad for each console's port; pad index 1's B (mask 1)
+             * pressed as action 17, released as 33 */
+            for (port = 0; port < 3; port++)
+               fprintf(f, "%s{ \"action\": 1, \"param_num\": %u, "
+                     "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": 0 }\n",
+                     port ? "," : "", port);
+            fprintf(f, ",{ \"action\": 17, \"param_num\": 1, \"frame\": %u }\n"
+                  ",{ \"action\": 33, \"param_num\": 1, \"frame\": %u }\n",
+                  SESSION_PAD_FRAME, SESSION_PAD_FRAME + 30);
+         }
+         else
+         {
+            for (port = 0; port < 8; port++)
+               fprintf(f, "%s{ \"action\": 1, \"param_num\": %u, "
+                     "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": %u }\n",
+                     port ? "," : "", port, port ? PADS8_FRAME : PAD1_FRAME);
+            /* pad 1's B (button 0, mask 1) pressed and released once per
+             * poll mode: action 16 + pad presses, 32 + pad releases */
+            for (b = 0; b < 3; b++)
+               fprintf(f, ",{ \"action\": 16, \"param_num\": 1, \"frame\": %u }\n"
+                     ",{ \"action\": 32, \"param_num\": 1, \"frame\": %u }\n",
+                     POLL_MODE_FRAME + 1000 * b,
+                     POLL_MODE_FRAME + 1000 * b + POLL_EDGE_SPAN);
+            /* pad 8 leaves and comes back: action 2 removes */
+            fprintf(f, ",{ \"action\": 2, \"param_num\": 7, \"frame\": %u }\n"
+                  ",{ \"action\": 1, \"param_num\": 7, "
                   "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": %u }\n",
-                  port ? "," : "", port, port ? PADS8_FRAME : PAD1_FRAME);
-         /* pad 1's B (button 0, mask 1) pressed and released once per
-          * poll mode: action 16 + pad presses, 32 + pad releases */
-         for (b = 0; b < 3; b++)
-            fprintf(f, ",{ \"action\": 16, \"param_num\": 1, \"frame\": %u }\n"
-                  ",{ \"action\": 32, \"param_num\": 1, \"frame\": %u }\n",
-                  POLL_MODE_FRAME + 1000 * b,
-                  POLL_MODE_FRAME + 1000 * b + POLL_EDGE_SPAN);
-         /* pad 8 leaves and comes back: action 2 removes */
-         fprintf(f, ",{ \"action\": 2, \"param_num\": 7, \"frame\": %u }\n"
-               ",{ \"action\": 1, \"param_num\": 7, "
-               "\"param_str\": \"(045e:028e) Harness pad\", \"frame\": %u }\n",
-               REGISTRY_FRAME, REGISTRY_FRAME + 60);
+                  REGISTRY_FRAME, REGISTRY_FRAME + 60);
+         }
          fprintf(f, "]\n");
          fclose(f);
       }
@@ -12125,8 +16401,8 @@ int main(int argc, char *argv[])
 #endif
       {
          int dirlen = slash ? (int)(slash - argv[0]) : 1;
-         snprintf(core_path, sizeof(core_path), "%.*s/harness_core.so",
-               dirlen, slash ? argv[0] : ".");
+         snprintf(core_path, sizeof(core_path), "%.*s/%s",
+               dirlen, slash ? argv[0] : ".", core_name);
       }
    }
    rarch_argv[rarch_argc++] = (char*)"-L";
@@ -12135,19 +16411,85 @@ int main(int argc, char *argv[])
    snprintf(harness_dir_g, sizeof(harness_dir_g), "%s", dir);
    if (getenv("HARNESS_VERBOSE"))
       rarch_argv[rarch_argc++] = (char*)"-v";
+   if (session_nosave)
+   {
+      /* --sram-mode's parser compares 13 bytes, whatever the value */
+      static char sram_mode[16] = "load-nosave";
+      rarch_argv[rarch_argc++] = (char*)"--sram-mode";
+      rarch_argv[rarch_argc++] = sram_mode;
+   }
+#ifdef HARNESS_LINK_RUNS
+   if (link_case)
+   {
+      const char *r;
+      if (link_case->roms[1])
+         rarch_argv[rarch_argc++] = (char*)"--session";
+      for (r = link_case->roms; *r; r++)
+         rarch_argv[rarch_argc++] = rom_path[*r - 'a'];
+   }
+   else
+#endif
+   if (session_mode)
+   {
+      if (session_run)
+      {
+         static char replay[512];
+         snprintf(replay, sizeof(replay), "%s/session.replay", dir);
+         rarch_argv[rarch_argc++] = (char*)"-R";
+         rarch_argv[rarch_argc++] = replay;
+      }
+      rarch_argv[rarch_argc++] = (char*)"--session";
+      rarch_argv[rarch_argc++] = rom_path[0];
+      rarch_argv[rarch_argc++] = rom_path[1];
+      if (session_fail)
+         rarch_argv[rarch_argc++] = rom_path[3];
+      else if (session_run || session_guard || session_shutdown)
+         rarch_argv[rarch_argc++] = rom_path[0];
+      /* the gpu run's load fails: to the dummy core, not out */
+      if (session_gpu)
+         rarch_argv[rarch_argc++] = (char*)"--load-menu-on-error";
+   }
+
+   /* as rarch_main does: the gpu run's message is queued inside the init */
+   if (session_gpu)
+      runloop_msg_queue_init();
+#ifdef HARNESS_LINK_RUNS
+   /* a link run's messages, from its start */
+   if (link_case)
+      runloop_msg_queue_init();
+#endif
 
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {
       fprintf(stderr, "FAIL: retroarch_main_init failed\n");
       return 1;
    }
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+   if (session_run)
+      lane_session_auto_state_queued = content_load_state_in_progress(NULL);
+#endif
 
-   run_frames(5);
-   CHECK(runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
-         "harness core did not start (dummy core running)");
-   CHECK(!menu_is_up(), "menu up after starting a core");
-   if (failures)
-      return 1;
+   /* each watches the first iterations after console 0's game loaded,
+    * or after its load failed */
+   if (session_early)
+      lane_session_early();
+   else if (session_fail)
+      lane_session_fail(3);
+   else if (session_savedir)
+      lane_session_fail(2);
+   else if (session_gpu)
+      lane_session_gpu();
+   else if (session_shutdown)
+      lane_session_shutdown();
+   else
+   {
+      run_frames(5);
+      CHECK(runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+            "harness core did not start (dummy core running)");
+      CHECK(!menu_is_up(), "menu up after starting a core");
+      if (failures)
+         return 1;
+   }
 
    /* HARNESS_SNAPSHOT=1 runs every lane through the snapshot bridge,
     * to see what it costs; the core-view lane does both regardless. */
@@ -12158,11 +16500,56 @@ int main(int argc, char *argv[])
     * that depends on it runs: the rest was measured in the default
     * run. */
    if (instance_mode)
+   {
+      lane_session_env();
+      lane_session_options();
       lane_core_instances();
+   }
+   else if (session_mode)
+   {
+#ifdef HARNESS_LINK_RUNS
+      if (link_case)
+         link_case->lanes();
+#endif
+      /* the other session runs' lanes have run */
+      if (session_run)
+      {
+         /* first: it watches the iterations before the consoles are up */
+         lane_session_lifecycle();
+         lane_session_iteration();
+         lane_session_start();
+         lane_session_ports();
+         /* while pad 2's B is held */
+         lane_session_threads();
+         lane_session_states();
+         lane_session_link();
+         lane_session_states_linked();
+         lane_session_features();
+         /* after the lanes that read the first cells: it re-packs */
+         lane_session_geometry();
+         /* it reloads the config */
+         lane_session_override_names();
+         /* last: it closes the session */
+         lane_session_close();
+      }
+      else if (session_guard)
+      {
+         /* first: it watches the consoles come up */
+         lane_session_geometry_load();
+         lane_session_guard();
+      }
+      else if (session_nosave)
+      {
+         /* first: it turns rewind on before the consoles are up */
+         lane_session_rewind_early();
+         lane_session_nosave();
+      }
+   }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);
    else
    {
+      lane_session_none();
       lane_frame_path_heap();
       lane_frame_cost();
       lane_play_time();
@@ -12242,7 +16629,7 @@ int main(int argc, char *argv[])
    }
 
    /* the instance lane has unloaded the core */
-   if (!instance_mode)
+   if (!instance_mode && !session_mode)
    {
       lane_sensor_snapshot_idle();
       lane_hw_context_restart();

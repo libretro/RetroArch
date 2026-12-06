@@ -17,12 +17,11 @@
 #
 # The functions, and why each is here:
 #   runloop_iterate            the frame's orchestration
-#   video_driver_frame_inst    video_driver_frame's body: the
+#   video_driver_frame_present video_driver_frame's body: the
 #                              frontend's hottest function by its own
 #                              comment; also the largest frame
 #   video_thread_frame         the handover, on the paced path
-#   audio_driver_sample_batch_inst
-#                              audio_driver_sample_batch's body: called
+#   audio_driver_batch_submit  audio_driver_sample_batch's body: called
 #                              once per core frame, more with per-sample
 #                              cores
 #
@@ -75,9 +74,9 @@ measure() {
 
 echo "== hot function budget =="
 measure "$obj/runloop.o"                      runloop_iterate
-measure "$obj/gfx/video_driver.o"             video_driver_frame_inst
+measure "$obj/gfx/video_driver.o"             video_driver_frame_present
 measure "$obj/gfx/video_thread_wrapper.o"     video_thread_frame
-measure "$obj/audio/audio_driver.o"           audio_driver_sample_batch_inst
+measure "$obj/audio/audio_driver.o"           audio_driver_batch_submit
 
 if [ "$fail" = 1 ]; then
    echo

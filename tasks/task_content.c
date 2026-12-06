@@ -129,6 +129,7 @@ void win32_window_release_kept(void);
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../core_session.h"
 #include "../verbosity.h"
 
 #ifdef HAVE_PRESENCE
@@ -453,6 +454,11 @@ static void content_file_list_free(
       free(file_list->game_info_ext);
 
    free(file_list);
+}
+
+void content_console_list_free(content_file_list_t *list)
+{
+   content_file_list_free(list);
 }
 
 static content_file_list_t *content_file_list_init(size_t len)
@@ -1235,7 +1241,7 @@ static size_t content_file_load_into_memory(
 #ifdef HAVE_COMPRESSION
 static bool content_file_extract_from_archive(
       content_information_ctx_t *content_ctx,
-      content_state_t *p_content,
+      content_file_list_t *file_list,
       const char *valid_exts,
       const char **content_path,
       char **err_string)
@@ -1304,12 +1310,12 @@ static bool content_file_extract_from_archive(
     * list (so it can be deleted when deinitialising
     * the core) */
    if (!(tmp_path_ptr = content_file_list_append_temporary(
-         p_content->content_list, tmp_path)))
+         file_list, tmp_path)))
       return false;
 
    /* The directory follows its own file in the list, so teardown
     * empties it before removing it. */
-   content_file_list_append_temporary(p_content->content_list, tmp_dir);
+   content_file_list_append_temporary(file_list, tmp_dir);
 
    /* Update content path pointer */
    *content_path = tmp_path_ptr;
@@ -1485,21 +1491,33 @@ static bool content_path_is_network(const char *path)
 }
 #endif
 
-static bool content_file_load(
+/* patch false: a session console's list, read without soft patches */
+static bool content_file_list_build(
       content_state_t *p_content,
+      content_file_list_t *file_list,
       struct string_list *content,
       content_information_ctx_t *content_ctx,
       enum msg_hash_enums *error_enum,
       char **err_string,
-      const struct retro_subsystem_info *special)
+      const struct retro_subsystem_info *special,
+      enum rarch_content_type *first_type,
+      bool patch,
+      bool *vfs_copy)
 {
    size_t i;
-   retro_ctx_load_content_info_t load_info;
-   bool used_vfs_fallback_copy                = false;
+   content_information_ctx_t unpatched;
 #if defined(__WINRT__) || defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
    rarch_system_info_t *sys_info              = &runloop_state_get_ptr()->system;
 #endif
-   enum rarch_content_type first_content_type = RARCH_CONTENT_NONE;
+
+   *first_type = RARCH_CONTENT_NONE;
+   *vfs_copy   = false;
+   if (!patch)
+   {
+      unpatched        = *content_ctx;
+      unpatched.flags |= CONTENT_INFO_FLAG_PATCH_IS_BLOCKED;
+      content_ctx      = &unpatched;
+   }
 
    for (i = 0; i < content->size; i++)
    {
@@ -1530,7 +1548,7 @@ static bool content_file_load(
          /* If this is the first item of content,
           * get content type */
          if (i == 0)
-            first_content_type = path_is_media_type(content_path);
+            *first_type = path_is_media_type(content_path);
 
          /* Apply any file-type-specific content
           * handling overrides */
@@ -1546,7 +1564,7 @@ static bool content_file_load(
             content_data = NULL;
             if ((content_size = content_file_load_into_memory(
                   content_ctx, p_content, content_path,
-                  content_compressed, i, first_content_type,
+                  content_compressed, i, *first_type,
                   &content_data)) == 0)
             {
                char msg[PATH_MAX_LENGTH];
@@ -1564,7 +1582,7 @@ static bool content_file_load(
              * is true, extract it to a temporary file */
             if (    content_compressed
                 && !((content->elems[i].attr.i & BLCK_BLOCK_EXTRACT) != 0)
-                && !content_file_extract_from_archive(content_ctx, p_content,
+                && !content_file_extract_from_archive(content_ctx, file_list,
                      valid_exts, &content_path, err_string))
                return false;
 #endif
@@ -1650,10 +1668,10 @@ static bool content_file_load(
                   }
                   /* file first, then the directory that held it */
                   content_path = content_file_list_append_temporary(
-                        p_content->content_list, new_path);
+                        file_list, new_path);
                   content_file_list_append_temporary_kind(
-                        p_content->content_list, stage_dir, 1);
-                  used_vfs_fallback_copy = true;
+                        file_list, stage_dir, 1);
+                  *vfs_copy = true;
                }
             }
 #endif
@@ -1725,9 +1743,9 @@ static bool content_file_load(
                   }
 
                   content_path = content_file_list_append_temporary(
-                     p_content->content_list, new_path);
+                     file_list, new_path);
 
-                  used_vfs_fallback_copy = true;
+                  *vfs_copy = true;
                }
             }
 #endif
@@ -1745,7 +1763,7 @@ static bool content_file_load(
 
       /* Add current entry to content file list */
       if (!content_file_list_set_info(
-            p_content->content_list,
+            file_list,
             content_path, content_data, content_size,
             ((content->elems[i].attr.i & BLCK_PERSISTENT) != 0), i))
       {
@@ -1757,6 +1775,26 @@ static bool content_file_load(
       }
    }
 
+   return true;
+}
+
+static bool content_file_load(
+      content_state_t *p_content,
+      struct string_list *content,
+      content_information_ctx_t *content_ctx,
+      enum msg_hash_enums *error_enum,
+      char **err_string,
+      const struct retro_subsystem_info *special)
+{
+   retro_ctx_load_content_info_t load_info;
+   bool vfs_copy;
+   enum rarch_content_type first_type;
+
+   if (!content_file_list_build(p_content, p_content->content_list, content,
+            content_ctx, error_enum, err_string, special, &first_type, true,
+            &vfs_copy))
+      return false;
+
    /* Load content into core */
    load_info.content = content;
    load_info.special = special;
@@ -1766,7 +1804,7 @@ static bool content_file_load(
    {
       /* This is probably going to fail on multifile ROMs etc.
        * so give a visible explanation of what is likely wrong */
-      if (used_vfs_fallback_copy)
+      if (vfs_copy)
          *error_enum = MSG_ERROR_LIBRETRO_CORE_REQUIRES_VFS;
       else
          *error_enum = MSG_FAILED_TO_LOAD_CONTENT;
@@ -1775,13 +1813,13 @@ static bool content_file_load(
    }
 
 #ifdef HAVE_CHEEVOS
-   if (!special)
+   if (!special && !core_session_pending())
    {
       const char *first_content_path =
             p_content->content_list->entries[0].full_path;
       if (first_content_path && *first_content_path)
       {
-         if (first_content_type == RARCH_CONTENT_NONE)
+         if (first_type == RARCH_CONTENT_NONE)
          {
             rcheevos_load(p_content->content_list->game_info);
             return true;
@@ -1957,6 +1995,55 @@ static bool content_file_init(
                error_enum, err_string, special);
 
          content_file_list_free_transient_data(p_content->content_list);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* consoles 1+ read their ROMs as console 0 did, with the core's
+          * content overrides but unpatched, and keep the data for the
+          * session as console 0 does */
+         if (ret && core_session_pending() >= 2)
+         {
+            runloop_state_t *runloop_st = runloop_state_get_ptr();
+            unsigned k;
+            for (k = 1; k < core_session_pending(); k++)
+            {
+               runloop_console_t *rec     = &runloop_st->consoles[k];
+               struct string_list *list   = string_list_new();
+               content_file_list_t *files = content_file_list_init(1);
+               enum msg_hash_enums why    = MSG_FAILED_TO_LOAD_CONTENT;
+               char *why_string           = NULL;
+               enum rarch_content_type first_type;
+               bool vfs_copy;
+               union string_list_elem_attr attr;
+
+               attr.i = BLCK_REQUIRED | BLCK_PERSISTENT;
+               if (content_ctx->flags & CONTENT_INFO_FLAG_BLOCK_EXTRACT)
+                  attr.i |= BLCK_BLOCK_EXTRACT;
+               if (content_ctx->flags & CONTENT_INFO_FLAG_NEED_FULLPATH)
+                  attr.i |= BLCK_NEED_FULLPATH;
+
+               content_file_list_free(rec->content);
+               rec->content = NULL;
+               if (     list && files
+                     && string_list_append(list, core_session_rom(k), attr)
+                     && content_file_list_build(p_content, files, list,
+                        content_ctx, &why, &why_string, NULL, &first_type,
+                        false, &vfs_copy))
+               {
+                  rec->content = files;
+                  files        = NULL;
+               }
+               else
+               {
+                  RARCH_ERR("[Content] Console %u: %s%s", k + 1,
+                        why_string ? why_string : msg_hash_to_str(why),
+                        why_string ? "" : "\n");
+                  rec->failed = true;
+               }
+               content_file_list_free(files);
+               string_list_free(list);
+               free(why_string);
+            }
+         }
+#endif
          return ret;
       }
    }

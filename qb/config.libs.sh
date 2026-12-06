@@ -224,6 +224,55 @@ fi
 check_enabled RWEBM WEBMPLAYER 'the WebM player' 'RWEBM is' false
 check_enabled RVP9 WEBMPLAYER 'the WebM player' 'RVP9 is' false
 
+check_enabled DYNAMIC LINK 'link sessions' 'Dynamic cores are' false
+check_enabled RUNAHEAD LINK 'link sessions' 'Run-ahead is' false
+
+# libco's mingw backends are x86 and x86-64 alone
+if [ "$OS" = 'Win32' ] && [ "$HAVE_LINK" != 'no' ]; then
+   case "$($CC -dumpmachine 2>/dev/null)" in
+      i?86-*|x86_64-*) ;;
+      *)
+         [ "${USER_LINK:-}" = 'yes' ] && \
+            die 1 'Error: link sessions on Windows need x86 or x86-64.'
+         HAVE_LINK=no
+         die : 'Notice: link sessions on Windows need x86 or x86-64, disabling them.'
+         ;;
+   esac
+fi
+
+# Link sessions need a libco backend that builds and runs here
+link_backend='#if defined(__amd64__)
+#elif defined(__i386__) || defined(_ARCH_PPC)
+#if defined(__OpenBSD__) || defined(__NetBSD__)
+#error x86.c and ppc.c make their code writable and executable, which W^X refuses
+#elif defined(_CALL_ELF) && _CALL_ELF == 2
+#error ppc.c calls through function descriptors, which ELFv2 has none of
+#endif
+#elif defined(__arm__) && defined(__ARM_FP)
+#error armeabi.c keeps no VFP registers
+#elif defined(__aarch64__) || defined(__mips__) || defined(__arm__)
+#ifndef __APPLE__
+#include <malloc.h>
+#endif
+#else
+#error only sjlj.c, which longjmps into a signal handler that has returned
+#endif
+int main(void) { return 0; }
+'
+if [ "$HAVE_LINK" != 'no' ]; then
+   printf %s 'Checking for a libco backend ... '
+   if qb_compile "$TEMP_C" "$link_backend" $CC -c -o "$TEMP_EXE" "$TEMP_C" \
+         $BUILD_DIRS $CFLAGS; then
+      printf %s\\n 'yes'
+   else
+      printf %s\\n 'no'
+      [ "${USER_LINK:-}" = 'yes' ] && \
+         die 1 'Error: link sessions need a libco backend that works on this platform.'
+      HAVE_LINK=no
+      die : 'Notice: link sessions need a libco backend that works on this platform, disabling them.'
+   fi
+fi
+
 check_enabled NETWORKING CHEEVOS cheevos 'Networking is' false
 check_enabled NETWORKING PYROWAVE 'PyroWave streaming' 'Networking is' false
 check_enabled NETWORKING DISCORD discord 'Networking is' false

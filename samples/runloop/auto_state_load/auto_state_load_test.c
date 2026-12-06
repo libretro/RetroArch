@@ -240,6 +240,78 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    return "test";
 }
 
+/* A session of three, and a save dir configured elsewhere */
+#define T "console_save_paths_tmp"
+static unsigned session_pending;
+static const char *session_roms[] = {
+   T "/roms/FireRed.gba", T "/roms/pack.zip#LeafGreen.gba", T "/other/b.gba"
+};
+static char configured_save_dir[] = T "/other";
+static char other_dir[1];
+static unsigned console_failures;
+
+#define CHECK_CONSOLE(condition, msg) do { \
+   if (!(condition)) { \
+      fprintf(stderr, "console paths line %d: %s\n", __LINE__, msg); \
+      console_failures++; \
+   } \
+} while (0)
+
+unsigned core_session_pending(void) { return session_pending; }
+const char *core_session_rom(unsigned console)
+{
+   return console < session_pending ? session_roms[console] : NULL;
+}
+/* no console comes up here */
+bool core_session_poll(void) { return false; }
+void core_session_run(void) {}
+/* a build without HAVE_LINK: the marks no lane reads, no link */
+void core_session_console_enter(unsigned console) { (void)console; }
+void core_session_console_leave(unsigned console) { (void)console; }
+void core_session_console_moved(unsigned console) { (void)console; }
+void core_session_console_gone(unsigned console) { (void)console; }
+bool core_session_link_interface(unsigned console, void *data)
+{
+   (void)console;
+   (void)data;
+   return false;
+}
+void video_driver_session_present(void) {}
+
+char *dir_get_ptr(enum rarch_dir_type type)
+{
+   return type == RARCH_DIR_SAVEFILE ? configured_save_dir : other_dir;
+}
+void dir_set(enum rarch_dir_type type, const char *path)
+{
+   (void)type;
+   (void)path;
+}
+
+/* file_path_io.c's, which would bring a second path_is_valid */
+bool path_is_directory(const char *path)
+{
+   return (retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0;
+}
+
+bool path_mkdir(const char *dir)
+{
+   char parent[PATH_MAX_LENGTH];
+   if (!*dir || path_is_directory(dir))
+      return *dir != '\0';
+   strlcpy(parent, dir, sizeof(parent));
+   path_parent_dir(parent, strlen(parent));
+   if (*parent && !path_mkdir(parent))
+      return false;
+   return retro_vfs_mkdir_impl(dir) == 0 || path_is_directory(dir);
+}
+
+/* file_path_io.c's too */
+char *path_resolve_realpath_weak(char *s, size_t len)
+{
+   return (s && retro_vfs_resolve_path_impl(s, len) == 0) ? s : NULL;
+}
+
 static void reset(unsigned frames, bool quirk)
 {
    rolling = false;
@@ -536,6 +608,95 @@ static void test_rolling_states(void)
    rolling = false;
 }
 
+static void console_paths_clean(void)
+{
+   static const char *const dirs[] = {
+      T "/saves/player2", T "/saves/player3",
+      T "/saves/roms/Harness/player2", T "/saves/roms/Harness",
+      T "/saves/roms", T "/saves", T "/roms/player2", T "/roms/player3",
+      T "/roms", T "/other/player2", T "/other/player3", T "/other", T
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+      retro_vfs_file_remove_impl(dirs[i]);
+}
+
+static void test_console_save_paths(void)
+{
+   static char abs_saves[PATH_MAX_LENGTH];
+   static runloop_console_save_t out_storage;
+   static content_file_info_t extracted_entry;
+   static struct retro_game_info extracted_info;
+   static content_file_list_t extracted;
+   runloop_console_save_t *out = &out_storage;
+   unsigned k;
+
+   console_paths_clean();
+   reset(0, false);
+   runloop_state.system.info.library_name = "Harness";
+   session_pending = 3;
+
+   CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/LeafGreen.gba",
+            T "/saves", false, false, out)
+         && !strcmp(out->savefile, T "/saves/LeafGreen.srm")
+         && !strcmp(out->savefile_dir, T "/saves/player2")
+         && path_is_directory(T "/saves/player2")
+         && !strcmp(out->save_root, T "/saves"),
+         "console paths: a single game's names");
+   strcpy(runloop_state.name.savefile, T "/saves/FireRed.srm");
+   CHECK_CONSOLE(runloop_path_console_save(2, T "/roms/firered.gba",
+            T "/saves", false, false, out)
+         && !strcmp(out->savefile, T "/saves/firered (P3).srm"),
+         "console paths: a clash got no suffix");
+   /* dir_get_ptr(RARCH_DIR_SAVEFILE) is T "/other" throughout */
+   CHECK_CONSOLE(!strncmp(out->savefile, T "/saves/", strlen(T "/saves/")),
+         "console paths: the configured save dir was read");
+   CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/LeafGreen.gba",
+            T "/saves", true, true, out)
+         && !strcmp(out->savefile, T "/saves/roms/Harness/LeafGreen.srm"),
+         "console paths: sorting");
+   /* One file given relative and absolute, or through "./" */
+   strcpy(abs_saves, T "/saves");
+   CHECK_CONSOLE(path_resolve_realpath_weak(abs_saves, sizeof(abs_saves))
+         && path_is_absolute(abs_saves),
+         "console paths: the save folder has no absolute form");
+   strcpy(runloop_state.name.savefile, T "/saves/Emerald.srm");
+   CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/Emerald.gba",
+            abs_saves, false, false, out)
+         && string_ends_with(out->savefile, "/saves/Emerald (P2).srm"),
+         "console paths: one ROM given relative and absolute got no suffix");
+   strcpy(runloop_state.name.savefile, "./" T "/saves/Emerald.srm");
+   CHECK_CONSOLE(runloop_path_console_save(1, T "/roms/Emerald.gba",
+            T "/saves", false, false, out)
+         && !strcmp(out->savefile, T "/saves/Emerald (P2).srm"),
+         "console paths: one ROM given with and without ./ got no suffix");
+
+   /* Console 1's member as the load extracted it */
+   extracted_entry.full_path    = (char*)T "/tmp/extract/LeafGreen.gba";
+   extracted_info.path          = T "/tmp/extract/LeafGreen.gba";
+   extracted.entries            = &extracted_entry;
+   extracted.game_info          = &extracted_info;
+   extracted.size               = 1;
+   runloop_state.consoles[1].content = &extracted;
+   strcpy(runloop_state.runtime_content_path_basename, T "/roms/FireRed");
+   test_settings.bools.savefiles_in_content_dir = true;
+   runloop_path_set_redirect(&test_settings, T "/other", T "/states");
+   CHECK_CONSOLE(   runloop_state.consoles[1].savefile
+         && runloop_state.consoles[2].savefile
+         && !strcmp(runloop_state.consoles[1].savefile, T "/roms/LeafGreen.srm")
+         && !strcmp(runloop_state.consoles[2].savefile, T "/other/b.srm"),
+         "console paths: not beside each console's own ROM, the archive's folder for a member");
+
+   for (k = 1; k < 3; k++)
+   {
+      free(runloop_state.consoles[k].savefile);
+      free(runloop_state.consoles[k].savefile_dir);
+   }
+   reset(0, false);
+   session_pending = 0;
+   console_paths_clean();
+}
+
 int main(void)
 {
    unsigned i;
@@ -627,6 +788,12 @@ int main(void)
    hardcore = false;
 #endif
    test_rolling_states();
+   test_console_save_paths();
+   if (console_failures)
+   {
+      puts("console-path failures");
+      return 1;
+   }
    puts(rolling_failures ? "rolling-state failures" : "auto-state and rolling-state tests passed");
    return rolling_failures ? 1 : 0;
 }

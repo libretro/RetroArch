@@ -218,6 +218,7 @@
 #include "config.features.h"
 #include "content.h"
 #include "core_info.h"
+#include "core_session.h"
 #include "dynamic.h"
 #include "defaults.h"
 #include "driver.h"
@@ -404,6 +405,7 @@ enum
    RA_OPT_RECORDCONFIG,
    RA_OPT_PYROWAVE_RECEIVE,
    RA_OPT_SUBSYSTEM,
+   RA_OPT_SESSION,
    RA_OPT_SIZE,
    RA_OPT_FEATURES,
    RA_OPT_VERSION,
@@ -3956,6 +3958,44 @@ static void replay_record_prune_cb(retro_task_t *task, void *task_data,
 }
 #endif
 
+#ifdef HAVE_NETWORKING
+/* A session refuses netplay before it starts anything and drops the
+ * request (--host, a lobby join) that asked for it. asked: the command
+ * itself is a request; every content load sends a plain INIT. */
+static bool core_session_netplay_refused(bool asked)
+{
+   const char *_msg;
+   if (!core_session_pending())
+      return false;
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+   {
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      asked = true;
+   }
+   if (asked)
+   {
+      _msg = msg_hash_to_str(MSG_SESSION_NETPLAY);
+      RARCH_WARN("[Netplay] %s\n", _msg);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   }
+   return true;
+}
+#endif
+
+/* From the first packet: a state would move the consoles back without
+ * the link's own state */
+static bool core_session_states_refused(void)
+{
+   const char *_msg;
+   if (!core_session_linked())
+      return false;
+   _msg = msg_hash_to_str(MSG_SESSION_LINKED);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   return true;
+}
+
 bool command_event(enum event_command cmd, void *data)
 {
    struct rarch_state *p_rarch     = &rarch_st;
@@ -4336,7 +4376,8 @@ bool command_event(enum event_command cmd, void *data)
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
       case CMD_EVENT_LOAD_SECOND_CORE:
          if (   !(runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
-             || !(runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE))
+             || !(runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE)
+             ||   core_session_pending())
             return false;
 
          if (!runloop_st->secondary_lib_handle)
@@ -4368,6 +4409,8 @@ bool command_event(enum event_command cmd, void *data)
                return false;
             }
 #endif
+            if (core_session_states_refused())
+               return false;
 #ifdef HAVE_NETWORKING
             if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
                return false;
@@ -4389,6 +4432,8 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_UNDO_LOAD_STATE:
       case CMD_EVENT_UNDO_SAVE_STATE:
       case CMD_EVENT_LOAD_STATE_FROM_RAM:
+         if (core_session_states_refused())
+            return false;
          if (!command_event_main_state(cmd))
             return false;
          break;
@@ -4461,7 +4506,9 @@ bool command_event(enum event_command cmd, void *data)
              * on the way. See audio_driver_jump_fade_begin(). */
             {
                bool ramped = audio_driver_jump_fade_begin();
+               video_driver_session_retire(0);
                core_reset();
+               core_session_reset();
                audio_driver_jump_fade_end(ramped);
             }
 #ifdef HAVE_CHEEVOS
@@ -4496,6 +4543,9 @@ bool command_event(enum event_command cmd, void *data)
          input_driver_state_t *input_st = input_state_get_ptr();
          char replay_path[PATH_MAX_LENGTH];
          bool res = true;
+         /* a replay holds console 0's input alone */
+         if (core_session_pending())
+            return false;
          /* TODO: Consider extending the current replay if we start recording during a playback */
          if (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
             res = false;
@@ -4525,6 +4575,8 @@ bool command_event(enum event_command cmd, void *data)
          bool res                       = true;
          input_driver_state_t *input_st = input_state_get_ptr();
          int replay_slot                = settings->ints.replay_slot;
+         if (core_session_pending())
+            return false;
          if (settings->bools.replay_auto_index)
             replay_slot += 1;
          /* TODO: Consider cloning and extending the current replay if we start recording during a recording */
@@ -4582,6 +4634,8 @@ bool command_event(enum event_command cmd, void *data)
          {
             int  prev_slot = settings->ints.state_slot;
             bool advanced  = false;
+            if (core_session_states_refused())
+               return false;
             if (settings->bools.savestate_auto_index)
             {
                int next_slot = command_event_get_next_savestate_auto_index(
@@ -4990,6 +5044,15 @@ bool command_event(enum event_command cmd, void *data)
             if (rcheevos_hardcore_active())
                return false;
 #endif
+            if (core_session_states_refused())
+               return false;
+            /* a session's buffer waits for every console */
+            if (core_session_pending() && !core_session_up())
+            {
+               runloop_st->rewind_st.flags |=
+                  STATE_MGR_REWIND_ST_FLAG_INIT_PENDING;
+               return false;
+            }
 #ifdef HAVE_NETWORKING
             if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
                return false;
@@ -5025,6 +5088,8 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_REWIND
          {
             bool rewind_enable        = settings->bools.rewind_enable;
+            if (core_session_states_refused())
+               return false;
             if (rewind_enable)
                command_event(CMD_EVENT_REWIND_INIT, NULL);
             else
@@ -6002,6 +6067,8 @@ bool command_event(enum event_command cmd, void *data)
          break;
          /* init netplay manually */
       case CMD_EVENT_NETPLAY_INIT:
+         if (core_session_netplay_refused(false))
+            return false;
          {
             bool ret;
             char tmp_netplay_server[256];
@@ -6080,6 +6147,8 @@ bool command_event(enum event_command cmd, void *data)
          break;
          /* Initialize netplay via lobby when content is loaded */
       case CMD_EVENT_NETPLAY_INIT_DIRECT:
+         if (core_session_netplay_refused(true))
+            return false;
          {
             char netplay_server[256];
             char netplay_session[256];
@@ -6117,6 +6186,8 @@ bool command_event(enum event_command cmd, void *data)
          break;
          /* init netplay via lobby when content is not loaded */
       case CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED:
+         if (core_session_netplay_refused(true))
+            return false;
          {
             char netplay_server[256];
             char netplay_session[256];
@@ -6153,6 +6224,8 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_NETPLAY_ENABLE_HOST:
+         if (core_session_netplay_refused(true))
+            return false;
          {
             /* Ask the lobby server for the tunnel address now.
              *
@@ -8133,7 +8206,8 @@ static void retroarch_print_help(const char *arg0)
          "                                 "
          "  files are loaded as multiple arguments. If a content\n"
          "                                 "
-         "  file is skipped, use a blank (\"\") command line argument.\n");
+         "  file is skipped, use a blank (\"\") command line argument.\n"
+         "      --session                  Runs one console per ROM given (2 to 4).\n");
 
 #ifdef HAVE_DYNAMIC
    strlcpy_append(buf, sizeof(buf), &_len,
@@ -8845,6 +8919,7 @@ static bool retroarch_parse_input_and_config(
    bool                 cli_active = false;
    bool               cli_core_set = false;
    bool            cli_content_set = false;
+   bool                    session = false;
    recording_state_t *rec_st       = recording_state_get_ptr();
    runloop_state_t     *runloop_st = runloop_state_get_ptr();
    settings_t          *settings   = config_get_ptr();
@@ -8909,6 +8984,7 @@ static bool retroarch_parse_input_and_config(
       { "detach",             0, NULL, 'D' },
       { "features",           0, NULL, RA_OPT_FEATURES },
       { "subsystem",          1, NULL, RA_OPT_SUBSYSTEM },
+      { "session",            0, NULL, RA_OPT_SESSION },
       { "max-frames",         1, NULL, RA_OPT_MAX_FRAMES },
       { "max-frames-ss",      0, NULL, RA_OPT_MAX_FRAMES_SCREENSHOT },
       { "max-frames-ss-path", 1, NULL, RA_OPT_MAX_FRAMES_SCREENSHOT_PATH },
@@ -9628,6 +9704,10 @@ static bool retroarch_parse_input_and_config(
                      sizeof(runloop_st->subsystem_path));
                break;
 
+            case RA_OPT_SESSION:
+               session = true;
+               break;
+
             case RA_OPT_EOF_EXIT:
 #ifdef HAVE_BSV_MOVIE
                {
@@ -9779,6 +9859,19 @@ static bool retroarch_parse_input_and_config(
 #endif
    }
 
+   /* after the options: --host and --connect are known */
+   if (session)
+   {
+      enum msg_hash_enums why = MSG_UNKNOWN;
+      if (!core_session_request((const char *const*)(argv + optind),
+               (unsigned)(argc - optind),
+               !path_is_empty(RARCH_PATH_SUBSYSTEM), &why))
+      {
+         RARCH_ERR("%s\n", msg_hash_to_str(why));
+         retroarch_fail(1, "retroarch_parse_input()");
+      }
+   }
+
    if (optind < argc)
    {
       bool subsystem_path_is_empty = path_is_empty(RARCH_PATH_SUBSYSTEM);
@@ -9792,6 +9885,10 @@ static bool retroarch_parse_input_and_config(
          runloop_path_set_names();
          runloop_path_set_redirect(settings, p_rarch->dir_savefile,
                p_rarch->dir_savestate);
+         if (core_session_pending())
+            runloop_path_set_session_names(
+                  (const char *const*)(argv + optind),
+                  (unsigned)(argc - optind));
       }
       else
          runloop_path_set_special(argv + optind, argc - optind);

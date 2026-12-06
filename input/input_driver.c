@@ -8824,6 +8824,21 @@ bool input_set_sensor_state(unsigned port,
       joy_idx, input_sensors_enable, action, rate);
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Once a session lays out its ports: false past console k's block,
+ * else its port moved to the global one */
+static bool runloop_console_port(unsigned k, unsigned *port)
+{
+   const runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (!runloop_st->consoles[0].port_count)
+      return true;
+   if (*port >= runloop_st->consoles[k].port_count)
+      return false;
+   *port += runloop_st->consoles[k].port_base;
+   return true;
+}
+#endif
+
 /* ===== BEGIN input core sensor wrappers ===== */
 /* Core-facing wrappers that track which sensors the core has enabled.
  * Used as the retro_sensor_interface callbacks so the frontend knows
@@ -8893,6 +8908,10 @@ static bool input_core_set_sensor_state_inst(unsigned slot,
 bool input_core_set_sensor_state(unsigned port,
       enum retro_sensor_action action, unsigned rate)
 {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (!runloop_console_port(0, &port))
+      return false;
+#endif
    return input_core_set_sensor_state_inst(CORE_INSTANCE_MAIN_SLOT, port,
          action, rate);
 }
@@ -8904,6 +8923,19 @@ static bool input_core_set_sensor_state_shadow(unsigned port,
    return input_core_set_sensor_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          action, rate);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define INPUT_CORE_SET_SENSOR_STATE_CONSOLE(k) \
+static bool input_core_set_sensor_state_console##k(unsigned port, \
+      enum retro_sensor_action action, unsigned rate) \
+{ \
+   if (!runloop_console_port(k, &port)) \
+      return false; \
+   return input_core_set_sensor_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), \
+         port, action, rate); \
+}
+CORE_INSTANCE_FOR_CONSOLES(INPUT_CORE_SET_SENSOR_STATE_CONSOLE)
 #endif
 
 const retro_set_sensor_state_t
@@ -8949,6 +8981,10 @@ static float input_core_get_sensor_state_inst(unsigned slot,
 
 float input_core_get_sensor_state(unsigned port, unsigned id)
 {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (!runloop_console_port(0, &port))
+      return 0.0f;
+#endif
    return input_core_get_sensor_state_inst(CORE_INSTANCE_MAIN_SLOT, port,
          id);
 }
@@ -8959,6 +8995,19 @@ static float input_core_get_sensor_state_shadow(unsigned port, unsigned id)
    return input_core_get_sensor_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          id);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define INPUT_CORE_GET_SENSOR_STATE_CONSOLE(k) \
+static float input_core_get_sensor_state_console##k(unsigned port, \
+      unsigned id) \
+{ \
+   if (!runloop_console_port(k, &port)) \
+      return 0.0f; \
+   return input_core_get_sensor_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), \
+         port, id); \
+}
+CORE_INSTANCE_FOR_CONSOLES(INPUT_CORE_GET_SENSOR_STATE_CONSOLE)
 #endif
 
 const retro_sensor_get_input_t
@@ -10001,6 +10050,10 @@ static bool input_set_rumble_state_inst(unsigned inst_slot,
 bool input_set_rumble_state(unsigned port,
       enum retro_rumble_effect effect, uint16_t strength)
 {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (!runloop_console_port(0, &port))
+      return false;
+#endif
    return input_set_rumble_state_inst(CORE_INSTANCE_MAIN_SLOT, port, effect,
          strength);
 }
@@ -10012,6 +10065,19 @@ static bool input_set_rumble_state_shadow(unsigned port,
    return input_set_rumble_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          effect, strength);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define INPUT_SET_RUMBLE_STATE_CONSOLE(k) \
+static bool input_set_rumble_state_console##k(unsigned port, \
+      enum retro_rumble_effect effect, uint16_t strength) \
+{ \
+   if (!runloop_console_port(k, &port)) \
+      return false; \
+   return input_set_rumble_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), port, \
+         effect, strength); \
+}
+CORE_INSTANCE_FOR_CONSOLES(INPUT_SET_RUMBLE_STATE_CONSOLE)
 #endif
 
 const retro_set_rumble_state_t input_set_rumble_state_slot[CORE_INSTANCE_SLOTS] =

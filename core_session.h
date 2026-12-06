@@ -1,0 +1,147 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#ifndef __CORE_SESSION_H
+#define __CORE_SESSION_H
+
+#include <boolean.h>
+#include <retro_common_api.h>
+#include <libretro.h>
+
+#include "core_instance.h"
+#include "msg_hash.h"
+
+RETRO_BEGIN_DECLS
+
+#define CORE_SESSION_MAX 4
+
+/* Keeps one ROM per console for the content load; false with the
+ * reason in *refusal. Builds without sessions refuse every request. */
+bool core_session_request(const char *const *roms, unsigned count,
+      bool subsystem, enum msg_hash_enums *refusal);
+
+/* The ROM count from the request until the session is unloaded. */
+unsigned core_session_pending(void);
+
+const char *core_session_rom(unsigned console);
+
+/* A pending session's state and replay names again, after a config
+ * reload named them after ROM 0. */
+void core_session_names(void);
+
+/* Console 0 asked for SET_HW_RENDER: the session closes. */
+void core_session_refuse_hw_render(void);
+
+/* Console 0's game loaded: consoles 1+ start loading side by side. */
+void core_session_game_loaded(void);
+
+/* From core_run while a session is pending: brings up the consoles that
+ * have landed. True once every console is up; false while one is loading
+ * or once the session has failed. */
+bool core_session_poll(void);
+
+/* After a console's SET_GEOMETRY or SET_SYSTEM_AV_INFO: a max past the
+ * cell re-packs the session frame at the next poll. */
+void core_session_av_changed(unsigned console);
+
+bool core_session_up(void);
+
+/* From the first packet any console sends until the session unloads:
+ * rewind drops its buffer at the next poll and states are refused. */
+bool core_session_linked(void);
+
+/* Each iteration, outside every core call and core_run's autosave lock,
+ * with the menu up or not: a failed session shows its one message and
+ * closes. */
+void core_session_close_failed(void);
+
+/* Before console 0's game unloads: consoles N-1..1 unload, their loads
+ * in flight are discarded and their copies deleted. */
+void core_session_unload(void);
+
+/* Console 1..N-1's state calls, main thread only: size 0 and false while
+ * the console is not up, and unserialize takes only the size's length. */
+size_t core_session_serialize_size(unsigned console);
+bool core_session_serialize(unsigned console, void *data, size_t len);
+bool core_session_unserialize(unsigned console, const void *data,
+      size_t len);
+
+/* After console 0's retro_reset: consoles 1..N-1's, in order. */
+void core_session_reset(void);
+
+/* Around each call into a console but retro_run, the callback setters,
+ * retro_get_system_info and retro_api_version, console 0's unload and
+ * deinit included: its mark, and its entry on the link. */
+void core_session_console_enter(unsigned console);
+void core_session_console_leave(unsigned console);
+/* After the console's retro_unserialize or retro_reset */
+void core_session_console_moved(unsigned console);
+/* After the console's retro_unload_game */
+void core_session_console_gone(unsigned console);
+
+/* The same, given the runloop state: a normal launch tests it once and
+ * calls nothing. */
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define CORE_SESSION_CONSOLE_ENTER(st, k) do { \
+   if ((st)->consoles_wrapped) \
+      core_session_console_enter(k); \
+} while (0)
+#define CORE_SESSION_CONSOLE_LEAVE(st, k) do { \
+   if ((st)->consoles_wrapped) \
+      core_session_console_leave(k); \
+} while (0)
+#define CORE_SESSION_CONSOLE_MOVED(st, k) do { \
+   if ((st)->consoles_wrapped & RUNLOOP_CONSOLES_LINK) \
+      core_session_console_moved(k); \
+} while (0)
+#define CORE_SESSION_CONSOLE_GONE(st, k) do { \
+   if ((st)->consoles_wrapped & RUNLOOP_CONSOLES_LINK) \
+      core_session_console_gone(k); \
+} while (0)
+#else
+#define CORE_SESSION_CONSOLE_ENTER(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_LEAVE(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_MOVED(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_GONE(st, k)  ((void)0)
+#endif
+
+/* RETRO_ENVIRONMENT_GET_LINK_INTERFACE from a console of a session of
+ * 2+, inside its own call. The first ask makes the link, before the
+ * session is up; with no link by then, every ask is refused. */
+bool core_session_link_interface(unsigned console, void *data);
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* By console; console 0 keeps runloop_environment_cb. */
+extern const retro_environment_t core_session_environment[RUNLOOP_CONSOLES];
+
+/* Copies a change to console 0's options into every console's. */
+void core_session_options_sync(void);
+
+/* From core_run once every console is up: each console runs once, in
+ * console order. */
+void core_session_run(void);
+
+/* A console 1+ has a buffer status callback. */
+bool core_session_buffer_status_wanted(void);
+
+/* The iteration's buffer status, which consoles 1+ are given as console
+ * 0 is: every console sees the session's one buffer. */
+void core_session_buffer_status(bool active, unsigned occupancy,
+      bool underrun_likely);
+#endif
+
+RETRO_END_DECLS
+
+#endif

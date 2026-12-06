@@ -4309,6 +4309,16 @@ static uintptr_t video_driver_get_current_framebuffer_shadow(void)
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define VIDEO_DRIVER_GET_CURRENT_FRAMEBUFFER_CONSOLE(k) \
+static uintptr_t video_driver_get_current_framebuffer_console##k(void) \
+{ \
+   return video_driver_get_current_framebuffer_inst( \
+         CORE_INSTANCE_CONSOLE_SLOT(k)); \
+}
+CORE_INSTANCE_FOR_CONSOLES(VIDEO_DRIVER_GET_CURRENT_FRAMEBUFFER_CONSOLE)
+#endif
+
 const retro_hw_get_current_framebuffer_t
 video_driver_get_current_framebuffer_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(video_driver_get_current_framebuffer,
@@ -8130,6 +8140,11 @@ bool video_driver_texture_unload(uintptr_t *id)
    return true;
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static void video_driver_frame_present(const void *data, unsigned width,
+      unsigned height, size_t pitch);
+#endif
+
 /**
  * video_driver_cached_frame:
  *
@@ -8166,9 +8181,17 @@ void video_driver_cached_frame(void)
       frame_cache_snapshot(&data, &dims, &pitch);
 
       video_driver_st.frame_repeat = true;
-      cbs->frame_cb(
-            (data != RETRO_HW_FRAME_BUFFER_VALID) ? data : NULL,
-            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      /* frame_cb would stage it */
+      if (video_driver_st.session_consoles >= 2)
+         video_driver_frame_present(
+               (data != RETRO_HW_FRAME_BUFFER_VALID) ? data : NULL,
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
+      else
+#endif
+         cbs->frame_cb(
+               (data != RETRO_HW_FRAME_BUFFER_VALID) ? data : NULL,
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), pitch);
       video_driver_st.frame_repeat = false;
    }
 
@@ -11480,7 +11503,8 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 }
 
-static void video_driver_frame_inst(unsigned slot, const void *data, unsigned width, unsigned height, size_t pitch)
+static void video_driver_frame_present(const void *data, unsigned width,
+      unsigned height, size_t pitch)
 {
    char status_text[256];
    unsigned dims        = VIDEO_SCALE_PACK(width, height);
@@ -11529,8 +11553,6 @@ static void video_driver_frame_inst(unsigned slot, const void *data, unsigned wi
    bool widgets_active            = p_dispwidget->active;
 #endif
    recording_state_t *recording_st= recording_state_get_ptr();
-
-   CORE_INSTANCE_PROBE("video", NULL, slot);
 
    /* Per-frame catch-all publish of the viewport-parameter snapshot
     * (main thread; plain settings toggles land within a frame, the
@@ -12450,6 +12472,401 @@ static void video_driver_frame_inst(unsigned slot, const void *data, unsigned wi
             video_info.frame_time_target, runloop_st->core_run_time);
 }
 
+static void video_driver_frame_inst(unsigned slot, const void *data,
+      unsigned width, unsigned height, size_t pitch)
+{
+   CORE_INSTANCE_PROBE("video", NULL, slot);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (video_driver_st.session_consoles >= 2)
+   {
+      unsigned k                   = CORE_INSTANCE_SLOT_CONSOLE(slot);
+      video_session_frame_t *frame = &video_driver_st.session_frames[k];
+      /* a duplicate keeps the previous borrow */
+      if (data)
+      {
+         /* its rectangles move at the next present */
+         if (frame->width != width || frame->height != height)
+            video_driver_st.session_map_dirty = true;
+         frame->data   = data;
+         frame->pitch  = pitch;
+         frame->width  = width;
+         frame->height = height;
+         video_driver_st.session_fresh |= 1u << k;
+      }
+      return;
+   }
+#endif
+   video_driver_frame_present(data, width, height, pitch);
+}
+
+static unsigned video_driver_session_bpp(enum retro_pixel_format format)
+{
+   switch (format)
+   {
+      case RETRO_PIXEL_FORMAT_0RGB1555:
+      case RETRO_PIXEL_FORMAT_RGB565:
+         return sizeof(uint16_t);
+      case RETRO_PIXEL_FORMAT_SCRGB_RGBA16F:
+         return 4 * sizeof(uint16_t);
+      default:
+         break;
+   }
+   return sizeof(uint32_t);
+}
+
+static void video_driver_session_free_fallback(
+      video_driver_state_t *video_st)
+{
+   if (!video_st->session_fallback)
+      return;
+   /* the cached frame may name it */
+   video_driver_cached_frame_retire();
+   free(video_st->session_fallback);
+   video_st->session_fallback = NULL;
+}
+
+/* At the session frame's size, zeroed */
+static void video_driver_session_alloc_fallback(
+      video_driver_state_t *video_st)
+{
+   unsigned dims = video_st->session_frame_dims;
+
+   video_driver_session_free_fallback(video_st);
+   video_st->session_fallback_pitch = VIDEO_SCALE_W(dims)
+         * video_driver_session_bpp(video_st->pix_fmt);
+   if (dims)
+      video_st->session_fallback = calloc(VIDEO_SCALE_H(dims),
+            video_st->session_fallback_pitch);
+}
+
+/* Leaves the consoles' maps: each sets its own as it loads */
+void video_driver_session_begin(unsigned consoles)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+
+   memset(video_st->session_frames, 0, sizeof(video_st->session_frames));
+   video_st->session_fresh     = 0;
+   video_st->session_map_dirty = true;
+   video_driver_session_alloc_fallback(video_st);
+   video_st->session_consoles  = consoles;
+}
+
+void video_driver_session_end(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+
+   video_driver_session_free_fallback(video_st);
+   video_st->session_fallback_pitch = 0;
+   video_st->session_consoles       = 0;
+   video_st->session_cell_dims      = 0;
+   video_st->session_frame_dims     = 0;
+   video_st->session_fresh          = 0;
+   video_st->session_map_dirty      = false;
+   memset(video_st->session_frames, 0, sizeof(video_st->session_frames));
+   memset(video_st->session_origins, 0, sizeof(video_st->session_origins));
+   memset(video_st->session_maps, 0, sizeof(video_st->session_maps));
+   memset(video_st->session_aspects, 0, sizeof(video_st->session_aspects));
+}
+
+void video_driver_session_size(unsigned consoles, unsigned cell_dims)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+
+   video_st->session_cell_dims = cell_dims;
+   video_views_session_cells(consoles, cell_dims,
+         &video_st->session_frame_dims, video_st->session_origins);
+   video_st->session_map_dirty = true;
+   /* a re-pack, between iterations */
+   if (video_st->session_consoles >= 2)
+      video_driver_session_alloc_fallback(video_st);
+}
+
+bool video_driver_session_geometry(struct retro_game_geometry *geom)
+{
+   unsigned dims = video_driver_st.session_frame_dims;
+
+   if (!dims)
+      return false;
+   geom->base_width   = VIDEO_SCALE_W(dims);
+   geom->base_height  = VIDEO_SCALE_H(dims);
+   geom->max_width    = geom->base_width;
+   geom->max_height   = geom->base_height;
+   geom->aspect_ratio = 0.0f;
+   return true;
+}
+
+void video_driver_session_aspect(unsigned console,
+      const struct retro_game_geometry *geom)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   float aspect                   = geom->aspect_ratio;
+
+   if (console >= VIDEO_SESSION_CONSOLES)
+      return;
+   /* 1:1 pixels when the core gives none, as a single game */
+   if (aspect <= 0.0f && geom->base_height)
+      aspect = (float)geom->base_width / (float)geom->base_height;
+   video_st->session_aspects[console] = aspect;
+   video_st->session_map_dirty        = true;
+}
+
+/* The session frame's target in memory the driver lends, asked and
+ * checked as video_driver_convert_lend does; NULL when declined. No
+ * keeper is held: the cached frame will lie in the lend, and the
+ * driver's retire as it remakes or copies out that memory has to drop
+ * it. */
+static void *video_driver_session_lend(video_driver_state_t *video_st,
+      unsigned dims, unsigned bpp, unsigned *pitch)
+{
+   struct retro_framebuffer fb;
+   const video_poke_interface_t *poke = video_st->poke;
+   recording_state_t *recording_st    = recording_state_get_ptr();
+   /* a recording reads it back on this thread */
+   bool read_back                     = recording_st->data
+      && recording_st->driver && recording_st->driver->push_video;
+   uintptr_t dst;
+   size_t dst_size;
+   unsigned k;
+
+   if (     !poke || !poke->get_current_software_framebuffer
+         || !video_st->data || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || (     video_st->pix_fmt != RETRO_PIXEL_FORMAT_XRGB8888
+               && video_st->pix_fmt != RETRO_PIXEL_FORMAT_RGB565)
+#ifdef HAVE_VIDEO_FILTER
+         || (     video_st->state_filter
+               && config_get_ptr()->bools.video_filter_enable)
+#endif
+      )
+      return NULL;
+   fb.data         = NULL;
+   fb.width        = VIDEO_SCALE_W(dims);
+   fb.height       = VIDEO_SCALE_H(dims);
+   fb.pitch        = 0;
+   fb.format       = RETRO_PIXEL_FORMAT_UNKNOWN;
+   fb.access_flags = RETRO_MEMORY_ACCESS_WRITE
+      | (read_back ? RETRO_MEMORY_ACCESS_READ : 0);
+   fb.memory_flags = 0;
+   if (     !poke->get_current_software_framebuffer(video_st->data, &fb)
+         || !fb.data || fb.width != VIDEO_SCALE_W(dims)
+         || fb.height != VIDEO_SCALE_H(dims)
+         || fb.format != video_st->pix_fmt
+         || fb.pitch < (size_t)VIDEO_SCALE_W(dims) * bpp
+         || fb.pitch > INT_MAX || (fb.pitch & (bpp - 1))
+         || ((uintptr_t)fb.data & (bpp - 1))
+         || (read_back && !(fb.memory_flags & RETRO_MEMORY_TYPE_CACHED)))
+      return NULL;
+   dst      = (uintptr_t)fb.data;
+   dst_size = fb.pitch * VIDEO_SCALE_H(dims);
+   if (dst_size / VIDEO_SCALE_H(dims) != fb.pitch)
+      return NULL;
+   for (k = 0; k < video_st->session_consoles; k++)
+   {
+      const video_session_frame_t *frame = &video_st->session_frames[k];
+      uintptr_t src   = (uintptr_t)frame->data;
+      size_t src_size = frame->pitch * frame->height;
+      if (     frame->data
+            && (dst >= src ? dst - src < src_size : src - dst < dst_size))
+         return NULL;
+   }
+   *pitch = (unsigned)fb.pitch;
+   return fb.data;
+}
+
+/* Each console's last frame into its cell, clipped to it; the rest of
+ * the frame zeroed, as a lend holds anything */
+static void video_driver_session_pack(const video_driver_state_t *video_st,
+      uint8_t *dst, size_t pitch, unsigned bpp)
+{
+   unsigned frame_w = VIDEO_SCALE_W(video_st->session_frame_dims);
+   unsigned frame_h = VIDEO_SCALE_H(video_st->session_frame_dims);
+   unsigned cell_w  = VIDEO_SCALE_W(video_st->session_cell_dims);
+   unsigned cell_h  = VIDEO_SCALE_H(video_st->session_cell_dims);
+   unsigned y, k;
+
+   for (y = 0; y < frame_h; y++, dst += pitch)
+   {
+      unsigned x = 0;
+      for (k = 0; k < video_st->session_consoles; k++)
+      {
+         const video_session_frame_t *frame = &video_st->session_frames[k];
+         unsigned ox  = (unsigned)VIDEO_POS_X(video_st->session_origins[k]);
+         /* wraps above the cell */
+         unsigned row = y
+            - (unsigned)VIDEO_POS_Y(video_st->session_origins[k]);
+         unsigned w   = 0;
+         if (row >= cell_h)
+            continue;
+         memset(dst + x * bpp, 0, (ox - x) * bpp);
+         if (frame->data && row < frame->height)
+         {
+            w = MIN(frame->width, cell_w);
+            memcpy(dst + ox * bpp,
+                  (const uint8_t*)frame->data + row * frame->pitch,
+                  w * bpp);
+         }
+         memset(dst + (ox + w) * bpp, 0, (cell_w - w) * bpp);
+         x = ox + cell_w;
+      }
+      memset(dst + x * bpp, 0, (frame_w - x) * bpp);
+   }
+}
+
+/* Each console's rectangles at its frame's size, clipped to its cell;
+ * a console with no frame yet fills it */
+static void video_driver_session_merge(video_driver_state_t *video_st)
+{
+   unsigned cell_w = VIDEO_SCALE_W(video_st->session_cell_dims);
+   unsigned cell_h = VIDEO_SCALE_H(video_st->session_cell_dims);
+   unsigned sizes[VIDEO_SESSION_CONSOLES];
+   unsigned k;
+
+   for (k = 0; k < video_st->session_consoles; k++)
+   {
+      const video_session_frame_t *frame = &video_st->session_frames[k];
+      sizes[k] = frame->data
+         ? VIDEO_SCALE_PACK(MIN(frame->width, cell_w),
+               MIN(frame->height, cell_h))
+         : video_st->session_cell_dims;
+   }
+   video_views_merge(&video_st->views, video_st->session_maps, sizes,
+         video_st->session_aspects, video_st->session_origins,
+         video_st->session_consoles);
+   video_st->views_gen++;
+   video_st->session_map_dirty = false;
+}
+
+/* One present of every console's frame in its cell: into memory the
+ * driver lends, else into the fallback, which the present body converts
+ * or filters once. A duplicate when no console sent a frame. */
+void video_driver_session_present(void)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   unsigned dims                  = video_st->session_frame_dims;
+   unsigned bpp                   = video_driver_session_bpp(
+         video_st->pix_fmt);
+   unsigned pitch                 = video_st->session_fallback_pitch;
+   uint8_t *target                = NULL;
+
+   if (video_st->session_fresh)
+   {
+      if (!(target = (uint8_t*)video_driver_session_lend(video_st, dims,
+                  bpp, &pitch)))
+      {
+         target = (uint8_t*)video_st->session_fallback;
+         pitch  = video_st->session_fallback_pitch;
+      }
+   }
+   if (!target)
+   {
+      const void *cached;
+      unsigned cached_dims;
+      size_t cached_pitch;
+      /* at the cached frame's pitch, which the cache then keeps */
+      frame_cache_peek(&cached, &cached_dims, &cached_pitch);
+      video_driver_frame_present(NULL, VIDEO_SCALE_W(dims),
+            VIDEO_SCALE_H(dims),
+            cached_dims == dims ? cached_pitch : pitch);
+      return;
+   }
+   video_driver_session_pack(video_st, target, pitch, bpp);
+   if (video_st->session_map_dirty)
+      video_driver_session_merge(video_st);
+   video_driver_frame_present(target, VIDEO_SCALE_W(dims),
+         VIDEO_SCALE_H(dims), pitch);
+   video_st->session_fresh = 0;
+}
+
+bool video_driver_session_point(unsigned console, int16_t *x, int16_t *y)
+{
+   const video_driver_state_t *video_st = &video_driver_st;
+   const video_session_frame_t *frame;
+
+   /* console 0's screens are the whole output */
+   if (video_st->session_consoles < 2)
+      return console == 0;
+   if (console >= video_st->session_consoles)
+      return false;
+   frame = &video_st->session_frames[console];
+   return video_views_unit_point(&video_st->views, console,
+         video_st->session_origins[console],
+         VIDEO_SCALE_PACK(frame->width, frame->height),
+         video_st->session_frame_dims, x, y);
+}
+
+/* The views and screens the maps merge into, @map in @console's place;
+ * a console without a map shows its whole frame */
+static bool video_driver_session_fits(const video_driver_state_t *video_st,
+      unsigned units, unsigned console, const video_views_map_t *map)
+{
+   unsigned views   = 0;
+   unsigned screens = 0;
+   unsigned k;
+
+   for (k = 0; k < units; k++)
+   {
+      const video_views_map_t *m = (k == console)
+         ? map : &video_st->session_maps[k];
+      views   += m->num_views ? m->num_views   : 1;
+      screens += m->num_views ? m->num_screens : 1;
+   }
+   return views <= RETRO_VIDEO_VIEWS_MAX && screens <= RETRO_VIDEO_VIEWS_MAX;
+}
+
+bool video_driver_session_set_views(unsigned console,
+      const struct retro_video_views *views)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+   video_views_map_t map;
+   /* before the session begins, the consoles up so far */
+   unsigned units = video_st->session_consoles
+      ? video_st->session_consoles : console + 1;
+
+   if (     !views || console >= VIDEO_SESSION_CONSOLES
+         /* a headset follows one pair of eyes */
+         || (views->num_views
+            && (views->flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED))
+         || !video_views_validate(views->views, views->num_views, &map)
+         || !video_driver_session_fits(video_st, units, console, &map))
+      return false;
+   video_st->session_maps[console] = map;
+   video_st->session_map_dirty     = true;
+   return true;
+}
+
+bool video_driver_session_maps_fit(void)
+{
+   const video_driver_state_t *video_st = &video_driver_st;
+   return video_driver_session_fits(video_st, video_st->session_consoles,
+         VIDEO_SESSION_CONSOLES, NULL);
+}
+
+void video_driver_session_drop(unsigned console)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+
+   if (console >= VIDEO_SESSION_CONSOLES)
+      return;
+   memset(&video_st->session_frames[console], 0,
+         sizeof(video_st->session_frames[console]));
+   memset(&video_st->session_maps[console], 0,
+         sizeof(video_st->session_maps[console]));
+   video_st->session_fresh    &= ~(1u << console);
+   video_st->session_map_dirty = true;
+}
+
+void video_driver_session_retire(unsigned console)
+{
+   video_driver_state_t *video_st = &video_driver_st;
+
+   if (     console >= VIDEO_SESSION_CONSOLES
+         || !video_st->session_frames[console].data)
+      return;
+   memset(&video_st->session_frames[console], 0,
+         sizeof(video_st->session_frames[console]));
+   video_st->session_fresh    &= ~(1u << console);
+   video_st->session_map_dirty = true;
+}
+
 void video_driver_frame(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
@@ -12464,6 +12881,17 @@ static void video_driver_frame_shadow(const void *data, unsigned width,
    video_driver_frame_inst(CORE_INSTANCE_SHADOW_SLOT, data, width, height,
          pitch);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define VIDEO_DRIVER_FRAME_CONSOLE(k) \
+static void video_driver_frame_console##k(const void *data, unsigned width, \
+      unsigned height, size_t pitch) \
+{ \
+   video_driver_frame_inst(CORE_INSTANCE_CONSOLE_SLOT(k), data, width, \
+         height, pitch); \
+}
+CORE_INSTANCE_FOR_CONSOLES(VIDEO_DRIVER_FRAME_CONSOLE)
 #endif
 
 const retro_video_refresh_t video_driver_frame_slot[CORE_INSTANCE_SLOTS] =
