@@ -801,11 +801,22 @@ static void s_pipe_steered(audio_driver_state_t *st)
          "twenty seconds at +300 ppm and the bias is %+.0f ppm, set %u times", bias_ppm(st), st->sink_applied);
    pipe_down(st);
 
-   /* Not a crystal's: refused and said, as from the sums. */
+   /* Past a crystal, within the steering's bound: the pipe's slope is
+    * real whichever clock moved, and nothing else holds the fill. The
+    * crystal bound refused it and the pipe ran down for good. */
    pipe_up(st, false, 900.0);
+   pipe_run(st, 300);
+   printf("      device +900 ppm: bias %+.0f ppm, %u underruns\n",
+         bias_ppm(st), (unsigned)pipe_underruns);
+   CHECK(fabs(bias_ppm(st) - 900.0) < 80.0, "+900 ppm: bias %+.0f ppm", bias_ppm(st));
+   CHECK(pipe_underruns == 0, "+900 ppm: the pipe ran dry %u times", (unsigned)pipe_underruns);
+   pipe_down(st);
+
+   /* Past the steering's bound: refused and said. */
+   pipe_up(st, false, 6000.0);
    pipe_run(st, 120);
-   CHECK(st->sink_bias == 1.0, "+900 ppm: bias %+.0f ppm, expected refused", bias_ppm(st));
-   CHECK(st->sink_warned & AUDIO_SINK_WARNED_IMPLAUSIBLE, "+900 ppm: no refusal was logged");
+   CHECK(st->sink_bias == 1.0, "+6000 ppm: bias %+.0f ppm, expected refused", bias_ppm(st));
+   CHECK(st->sink_warned & AUDIO_SINK_WARNED_IMPLAUSIBLE, "+6000 ppm: no refusal was logged");
    pipe_down(st);
 
    /* With rate control on the fill is rate control's: the bias is the
@@ -915,7 +926,48 @@ static void s_callback_park(audio_driver_state_t *st)
    st->context_audio_data = NULL;
 }
 
+/* The second field report: parallel-xbox with a game's 120 fps mode,
+ * rate control off, a sample dropped every eight to sixteen seconds. A
+ * source a few hundred to a thousand parts per million off the device
+ * - an NTSC game's own 59.94 Hz timing in a 120 fps mode is a thousand
+ * - was past the crystal bound, so the steering found the slope and
+ * refused it: the pipe ran dry every nine to thirty-eight seconds for
+ * good, or, a source fast, filled the ring. Two silences while the line
+ * is first drawn, then none; both ways. */
+static void s_pipe_source_off(audio_driver_state_t *st)
+{
+   static const double sp[] = { -1000.0, -700.0, 1000.0 };
+   size_t i;
+   pipe_publish = 400; pipe_tick = 8333; pipe_rate_hz = 120;
+   pipe_prime_from_driver = true;
+   for (i = 0; i < sizeof(sp) / sizeof(sp[0]); i++)
+   {
+      size_t early;
+      pipe_up(st, false, 0.0);
+      src_ppm = sp[i];
+      pipe_run(st, 60);
+      early = pipe_underruns;
+      pipe_run(st, 240);
+      printf("      source %+5.0f ppm: %u underruns in the first minute, %u in the four after; bias %+.0f ppm, pipe %.0f..%.0f\n",
+            sp[i], (unsigned)early, (unsigned)(pipe_underruns - early),
+            bias_ppm(st), pipe_fill_min, pipe_fill_max);
+      CHECK(early <= AUDIO_PIPE_LATE_SLACK_MAX,
+            "source %+.0f ppm: %u underruns while the line was drawn", sp[i], (unsigned)early);
+      CHECK(pipe_underruns == early,
+            "source %+.0f ppm: %u more underruns once steered", sp[i], (unsigned)(pipe_underruns - early));
+      CHECK(fabs(bias_ppm(st) + sp[i]) < 100.0,
+            "source %+.0f ppm: bias %+.0f ppm", sp[i], bias_ppm(st));
+      CHECK(pipe_fill_max < 3000.0,
+            "source %+.0f ppm: the pipe filled to %.0f", sp[i], pipe_fill_max);
+      pipe_down(st);
+      src_ppm = 0.0;
+   }
+   pipe_prime_from_driver = false;
+   pipe_publish = 800; pipe_tick = 16667; pipe_rate_hz = 60; pipe_primed = PIPE_PRIMED;
+}
+
 static const scenario_t scenarios[] = {
+   { "a source a thousand parts per million off, rate control off", s_pipe_source_off },
    { "a callback core's park: woken by a resume, a pass when playing", s_callback_park },
    { "a display-paced core late by a refresh now and then",  s_pipe_late_frames },
    { "the write paths' poll reads the clock once a window", s_poll_clock_reads },

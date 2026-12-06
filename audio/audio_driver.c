@@ -2655,6 +2655,16 @@ static double audio_driver_compute_rate_adjust(audio_driver_state_t *audio_st,
  * held a fraction of a burst either way, thousands of parts per
  * million of phase noise against a band of five hundred. */
 #define AUDIO_SINK_BIAS_PLAUSIBLE   0.0005
+
+/* How far the bias may go where the pipe steers it - the threaded
+ * pipeline with rate control off - and nothing else can hold the fill.
+ * There the difference is not only two crystals: a core whose audio
+ * keeps its own clock, such as an NTSC game's 59.94 Hz timing in a
+ * 60 or 120 fps mode, is a thousand parts per million off the device,
+ * and refused at the crystal bound the pipe ran dry every eight
+ * seconds for good. Rate control's default delta: half a percent,
+ * under nine cents of pitch at the most, under two at a thousand. */
+#define AUDIO_SINK_STEER_MAX        0.005
 #define AUDIO_SINK_DEVICE_BAND      0.02
 /* A window's own source band - a few milliseconds of the closing
  * publish's lateness in a window of seconds - and the windows before
@@ -2970,8 +2980,8 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
  * as the present bias leaves it, and by half of what the newest fill
  * is off the fill the pipe started with, over a baseline, so that what
  * ran down before the slope was known is put back. A difference past
- * AUDIO_SINK_BIAS_PLAUSIBLE is not a crystal's and is refused, as the
- * sums' is; the pull on top stays inside it.
+ * AUDIO_SINK_STEER_MAX is not one a bias should take up, and is
+ * refused; the pull on top stays inside it.
  *
  * False for too short a line: three windows at least. */
 static bool audio_driver_sink_steer(audio_driver_state_t *audio_st,
@@ -2988,17 +2998,17 @@ static bool audio_driver_sink_steer(audio_driver_state_t *audio_st,
       return false;
    slope = (n * fill->sty - fill->st * fill->sy) / d;
    r     = audio_st->sink_bias * (1.0 - slope / (double)rate);
-   if (fabs(r - 1.0) > AUDIO_SINK_BIAS_PLAUSIBLE)
+   if (fabs(r - 1.0) > AUDIO_SINK_STEER_MAX)
    {
       *bias = r;
       return true;
    }
    r    *= 1.0 - 0.5 * (fill->last - fill->ref)
          / ((double)rate * (double)AUDIO_SINK_BASELINE_USEC / 1e6);
-   if (r > 1.0 + AUDIO_SINK_BIAS_PLAUSIBLE)
-      r  = 1.0 + AUDIO_SINK_BIAS_PLAUSIBLE;
-   else if (r < 1.0 - AUDIO_SINK_BIAS_PLAUSIBLE)
-      r  = 1.0 - AUDIO_SINK_BIAS_PLAUSIBLE;
+   if (r > 1.0 + AUDIO_SINK_STEER_MAX)
+      r  = 1.0 + AUDIO_SINK_STEER_MAX;
+   else if (r < 1.0 - AUDIO_SINK_STEER_MAX)
+      r  = 1.0 - AUDIO_SINK_STEER_MAX;
    *bias = r;
    return true;
 }
@@ -3052,7 +3062,9 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
       audio_st->sink_fill.points = 0;
    }
 #endif
-   if (fabs(r - 1.0) > AUDIO_SINK_BIAS_PLAUSIBLE)
+   /* Steered by the pipe, to the steering's bound; from the sums,
+    * the crystals' */
+   if (fabs(r - 1.0) > (steered ? AUDIO_SINK_STEER_MAX : AUDIO_SINK_BIAS_PLAUSIBLE))
    {
       audio_driver_sink_log_refused(audio_st, rate,
             audio_driver_sink_ppm(audio_st->sink_rate_hz, (double)rate),
