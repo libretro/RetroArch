@@ -2671,6 +2671,13 @@ static double audio_driver_compute_rate_adjust(audio_driver_state_t *audio_st,
  * leaves the fill level until the frame that is late, and two crystals
  * are a few tens of parts per million at the most. */
 #define AUDIO_SINK_DRIFT_MIN        0.0001
+
+/* A drift no crystal makes: with the steered pipe's first bias not yet
+ * set, the core's thread sets it from the line as soon as it reads
+ * this much, rather than waiting for the cushion to run out first. At
+ * a thousand parts per million that was one silence, eight seconds in,
+ * every session. */
+#define AUDIO_SINK_DRIFT_EARLY      0.0002
 #define AUDIO_SINK_DEVICE_BAND      0.02
 /* A window's own source band - a few milliseconds of the closing
  * publish's lateness in a window of seconds - and the windows before
@@ -3262,10 +3269,29 @@ static void audio_driver_sink_drift(audio_driver_state_t *audio_st,
    retro_atomic_store_release_int(&audio_st->sink_drift_q, q);
 
    /* The consumer found the pipe dry with the line moving: the clocks.
-    * The bias from the drift it read, now, and a new line from here. */
-   if (     retro_atomic_load_acquire_int(&audio_st->sink_drift_take)
-         && retro_atomic_fetch_and_int(&audio_st->sink_drift_take, 0)
-         && q)
+    * Or, before the first bias, the line already reads a drift no
+    * crystal makes. The bias from the drift, now, and a new line from
+    * here; the steering refines it from the next one. */
+   /* Past the steering's bound it is refused here too, as
+    * audio_driver_sink_apply() refuses it - not clamped to the bound
+    * and set. */
+   if (fabs(drift) > AUDIO_SINK_STEER_MAX)
+      q = 0;
+   if (    (   retro_atomic_load_acquire_int(&audio_st->sink_drift_take)
+            && retro_atomic_fetch_and_int(&audio_st->sink_drift_take, 0)
+            && q)
+        || (   !audio_st->sink_applied
+            && (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
+            /* before any underrun: a pipe primed again after one jumps,
+             * and a line across the jumps reads the drift low */
+            && !retro_atomic_load_acquire_int(&audio_st->sink_drift_underruns)
+            && (q >= (int)(AUDIO_SINK_DRIFT_EARLY * 1e8)
+             || q <= -(int)(AUDIO_SINK_DRIFT_EARLY * 1e8))
+            /* A short line reads a steep slope a little low: well inside
+             * the bound only, so a drift past it is not taken early at
+             * the low reading. The steering takes the rest, or refuses
+             * it. */
+            && fabs(drift) <= AUDIO_SINK_STEER_MAX * 0.8))
    {
       double r = audio_st->sink_bias * (1.0 - drift);
       if (r > 1.0 + AUDIO_SINK_STEER_MAX)
@@ -6435,6 +6461,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       retro_atomic_int_init(&audio_driver_st.pipe_late_slack_passes, 0);
       retro_atomic_int_init(&audio_driver_st.sink_drift_q, 0);
       retro_atomic_int_init(&audio_driver_st.sink_drift_take, 0);
+      retro_atomic_int_init(&audio_driver_st.sink_drift_underruns, 0);
       audio_driver_st.pipe_priming        = true;
       audio_driver_st.pipe_menu_active    = false;
       audio_driver_st.pipe_menu_reset     = false;
@@ -8132,6 +8159,7 @@ static void audio_driver_pipe_late_grow(audio_driver_state_t *audio_st)
    int slack;
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
       return;
+   retro_atomic_fetch_add_int(&audio_st->sink_drift_underruns, 1);
    /* The clocks, not a late core: the line through the fill was
     * falling or rising when it ran dry. The core's thread, which owns
     * the estimate, sets the bias from it at its next publish, and no

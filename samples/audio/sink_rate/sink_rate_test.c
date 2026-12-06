@@ -705,9 +705,10 @@ static void pipe_run(audio_driver_state_t *st, int seconds)
          }
          pipe_last_underrun_sec = pipe_t_sec;
          pipe_underruns++;
+         /* as the consumer does at every underrun with sync off */
+         audio_driver_pipe_late_grow(st);
          if (pipe_prime_from_driver)
          {
-            audio_driver_pipe_late_grow(st);
             /* the model drains a tick right after each publish, so its
              * low point is a publish over the real pipe's: one publish
              * under the driver's target puts the two at the same phase */
@@ -932,10 +933,10 @@ static void s_callback_park(audio_driver_state_t *st)
  * - an NTSC game's own 59.94 Hz timing in a 120 fps mode is a thousand
  * - was past the crystal bound, so the steering found the slope and
  * refused it: the pipe ran dry every nine to thirty-eight seconds for
- * good, or, a source fast, filled the ring. One silence at most, where
- * the cushion ran out before the first line was drawn - and that one
- * sets the bias from the line it ends and grows no cushion, the frames
- * not being late - then none; both ways. */
+ * good, or, a source fast, filled the ring. Now a drift no crystal
+ * makes is taken from the first line it reads, before the cushion runs
+ * out; an underrun that comes first sets the bias from the line it
+ * ends and grows no cushion, the frames not being late. */
 static void s_pipe_source_off(audio_driver_state_t *st)
 {
    static const double sp[] = { -1000.0, -700.0, 1000.0 };
@@ -954,7 +955,7 @@ static void s_pipe_source_off(audio_driver_state_t *st)
             sp[i], (unsigned)early, (unsigned)(pipe_underruns - early),
             bias_ppm(st), retro_atomic_load_acquire_int(&st->pipe_late_slack_passes),
             pipe_fill_min, pipe_fill_max);
-      CHECK(early <= 1,
+      CHECK(early == 0,
             "source %+.0f ppm: %u underruns while the line was drawn", sp[i], (unsigned)early);
       CHECK(!retro_atomic_load_acquire_int(&st->pipe_late_slack_passes),
             "source %+.0f ppm: a cushion of %d publishes grown for frames that were not late",

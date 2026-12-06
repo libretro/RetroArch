@@ -1082,6 +1082,9 @@ typedef struct
     * thread takes it at its next publish and sets the bias from the
     * drift. The consumer touches nothing else of the estimate. */
    retro_atomic_int_t sink_drift_take;
+   /* Underruns the consumer has met since the pipe started; the core's
+    * thread reads it to know a line is from before any of them. */
+   retro_atomic_int_t sink_drift_underruns;
    double   sink_rate_hz;              /* the device's rate as measured; 0 = unknown */
    double   sink_source_hz;            /* the source's rate at the nominal ratio, as measured */
    size_t   samples_since_drc;         /* int16 samples submitted since last update */
