@@ -583,6 +583,7 @@ typedef struct
    size_t   underruns;                 /* the driver's count, last window */
    unsigned n;                         /* fills in this window */
    unsigned points;                    /* windows in the fit */
+   int      slack_seen;                /* pipe_late_slack_passes the fit began under */
 } audio_sink_fill_t;
 
 typedef struct
@@ -1071,6 +1072,16 @@ typedef struct
     * core's thread and the resampler on the audio thread, and a double
     * is not a single word. */
    retro_atomic_int_t sink_bias_q;
+   /* The pipe's drift as the line through its fill reads it after the
+    * latest publish, the windows so far and the one under way, as a
+    * fraction of the rate x 1e8; 0 with no line. Stored by the core's
+    * thread, which owns the estimate; read by the consumer at an
+    * underrun, to tell the clocks from a late core. */
+   retro_atomic_int_t sink_drift_q;
+   /* Set by the consumer at an underrun the clocks caused: the core's
+    * thread takes it at its next publish and sets the bias from the
+    * drift. The consumer touches nothing else of the estimate. */
+   retro_atomic_int_t sink_drift_take;
    double   sink_rate_hz;              /* the device's rate as measured; 0 = unknown */
    double   sink_source_hz;            /* the source's rate at the nominal ratio, as measured */
    size_t   samples_since_drc;         /* int16 samples submitted since last update */

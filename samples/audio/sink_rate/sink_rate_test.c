@@ -932,8 +932,10 @@ static void s_callback_park(audio_driver_state_t *st)
  * - an NTSC game's own 59.94 Hz timing in a 120 fps mode is a thousand
  * - was past the crystal bound, so the steering found the slope and
  * refused it: the pipe ran dry every nine to thirty-eight seconds for
- * good, or, a source fast, filled the ring. Two silences while the line
- * is first drawn, then none; both ways. */
+ * good, or, a source fast, filled the ring. One silence at most, where
+ * the cushion ran out before the first line was drawn - and that one
+ * sets the bias from the line it ends and grows no cushion, the frames
+ * not being late - then none; both ways. */
 static void s_pipe_source_off(audio_driver_state_t *st)
 {
    static const double sp[] = { -1000.0, -700.0, 1000.0 };
@@ -948,11 +950,15 @@ static void s_pipe_source_off(audio_driver_state_t *st)
       pipe_run(st, 60);
       early = pipe_underruns;
       pipe_run(st, 240);
-      printf("      source %+5.0f ppm: %u underruns in the first minute, %u in the four after; bias %+.0f ppm, pipe %.0f..%.0f\n",
+      printf("      source %+5.0f ppm: %u underruns in the first minute, %u in the four after; bias %+.0f ppm, cushion +%d, pipe %.0f..%.0f\n",
             sp[i], (unsigned)early, (unsigned)(pipe_underruns - early),
-            bias_ppm(st), pipe_fill_min, pipe_fill_max);
-      CHECK(early <= AUDIO_PIPE_LATE_SLACK_MAX,
+            bias_ppm(st), retro_atomic_load_acquire_int(&st->pipe_late_slack_passes),
+            pipe_fill_min, pipe_fill_max);
+      CHECK(early <= 1,
             "source %+.0f ppm: %u underruns while the line was drawn", sp[i], (unsigned)early);
+      CHECK(!retro_atomic_load_acquire_int(&st->pipe_late_slack_passes),
+            "source %+.0f ppm: a cushion of %d publishes grown for frames that were not late",
+            sp[i], retro_atomic_load_acquire_int(&st->pipe_late_slack_passes));
       CHECK(pipe_underruns == early,
             "source %+.0f ppm: %u more underruns once steered", sp[i], (unsigned)(pipe_underruns - early));
       CHECK(fabs(bias_ppm(st) + sp[i]) < 100.0,

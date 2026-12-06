@@ -2665,6 +2665,12 @@ static double audio_driver_compute_rate_adjust(audio_driver_state_t *audio_st,
  * seconds for good. Rate control's default delta: half a percent,
  * under nine cents of pitch at the most, under two at a thousand. */
 #define AUDIO_SINK_STEER_MAX        0.005
+
+/* The least drift, as a fraction of the rate, that says an underrun on
+ * the steered pipe was the clocks and not a late core: a late core
+ * leaves the fill level until the frame that is late, and two crystals
+ * are a few tens of parts per million at the most. */
+#define AUDIO_SINK_DRIFT_MIN        0.0001
 #define AUDIO_SINK_DEVICE_BAND      0.02
 /* A window's own source band - a few milliseconds of the closing
  * publish's lateness in a window of seconds - and the windows before
@@ -2910,6 +2916,16 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
       size_t underruns = (audio && audio->underruns && audio_st->context_audio_data)
             ? audio->underruns(audio_st->context_audio_data) : 0;
       double held      = fill->sum / (double)fill->n;
+#ifdef HAVE_THREADS
+      int    slack     = retro_atomic_load_acquire_int(&audio_st->pipe_late_slack_passes);
+      if (slack != fill->slack_seen)
+      {
+         /* A cushion grown since: a new fill to hold, and a new line */
+         fill->slack_seen = slack;
+         fill->ref        = 0.0;
+         fill->points     = 0;
+      }
+#endif
       if (!window_ok || underruns != fill->underruns)
          fill->points  = 0;
       else
@@ -3203,6 +3219,69 @@ static void audio_driver_sink_update(audio_driver_state_t *audio_st,
  * read while the open window has time left: that is told from a mark,
  * and the clock is read for the update that closes the window. With
  * the estimate off there is no window and no reading. */
+#ifdef HAVE_THREADS
+/* The steered pipe's drift after this publish, for the consumer to read
+ * at an underrun, and the bias set from it where the consumer asked.
+ * The line through the windows so far, with the window under way as one
+ * more point once it holds a quarter of a second of fills: at a
+ * thousand parts per million the cushion runs out a little past two
+ * windows in, and the first is priming, so the finished windows alone
+ * hold one point when it does. Fills are taken at the same point of
+ * every frame, so a partial window's mean is no noisier than a whole
+ * one's, only shorter. A finished window stands at its close and its
+ * mean half a window before it; the partial one is put where its mean
+ * is, plus that half, so the line sees the two alike. Core's thread,
+ * which owns the estimate. */
+static void audio_driver_sink_drift(audio_driver_state_t *audio_st,
+      int64_t since)
+{
+   audio_sink_fill_t *fill = &audio_st->sink_fill;
+   int64_t start     = audio_st->sink_window_at - AUDIO_SINK_WINDOW_USEC;
+   double  drift     = 0.0;
+   int     q         = 0;
+   if (     (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
+         || !audio_st->out_rate)
+      return;
+   if (fill->points >= 1 && since >= 250000 && fill->n)
+   {
+      double t  = (double)(start + since / 2 + AUDIO_SINK_WINDOW_USEC / 2
+            - fill->t0) / 1e6;
+      double y  = fill->sum / (double)fill->n;
+      double n  = (double)fill->points + 1.0;
+      double st = fill->st + t, sy = fill->sy + y;
+      double d  = n * (fill->stt + t * t) - st * st;
+      if (d > 0.0)
+      {
+         drift = ((n * (fill->sty + t * y) - st * sy) / d)
+               / (double)audio_st->out_rate;
+         if (drift >  0.05) drift =  0.05;
+         if (drift < -0.05) drift = -0.05;
+         q     = (int)(drift * 1e8);
+      }
+   }
+   retro_atomic_store_release_int(&audio_st->sink_drift_q, q);
+
+   /* The consumer found the pipe dry with the line moving: the clocks.
+    * The bias from the drift it read, now, and a new line from here. */
+   if (     retro_atomic_load_acquire_int(&audio_st->sink_drift_take)
+         && retro_atomic_fetch_and_int(&audio_st->sink_drift_take, 0)
+         && q)
+   {
+      double r = audio_st->sink_bias * (1.0 - drift);
+      if (r > 1.0 + AUDIO_SINK_STEER_MAX)
+         r = 1.0 + AUDIO_SINK_STEER_MAX;
+      else if (r < 1.0 - AUDIO_SINK_STEER_MAX)
+         r = 1.0 - AUDIO_SINK_STEER_MAX;
+      audio_st->sink_bias = r;
+      retro_atomic_store_release_int(&audio_st->sink_bias_q, (int)((r - 1.0) * 1e8));
+      audio_st->sink_applied++;
+      audio_st->sink_apply_at = 0;
+      fill->points = 0;
+      retro_atomic_store_release_int(&audio_st->sink_drift_q, 0);
+   }
+}
+#endif
+
 static void audio_driver_sink_poll(audio_driver_state_t *audio_st)
 {
    int64_t now_usec;
@@ -3226,6 +3305,7 @@ static void audio_driver_sink_poll(audio_driver_state_t *audio_st)
       {
          audio_st->sink_fill.sum += audio_driver_sink_pipe_frames(audio_st);
          audio_st->sink_fill.n++;
+         audio_driver_sink_drift(audio_st, since);
       }
 #endif
       if (since > 0 && since < audio_st->sink_poll_span)
@@ -6353,6 +6433,8 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       audio_driver_st.pipe_dev_pass_bytes = 0;
       audio_driver_st.pipe_dev_pass_asked = false;
       retro_atomic_int_init(&audio_driver_st.pipe_late_slack_passes, 0);
+      retro_atomic_int_init(&audio_driver_st.sink_drift_q, 0);
+      retro_atomic_int_init(&audio_driver_st.sink_drift_take, 0);
       audio_driver_st.pipe_priming        = true;
       audio_driver_st.pipe_menu_active    = false;
       audio_driver_st.pipe_menu_reset     = false;
@@ -8041,20 +8123,34 @@ static size_t audio_driver_pipe_cap_frames(audio_driver_state_t *audio_st)
  * two of latency instead of a hole at every miss. Kept until the
  * driver is started again.
  *
- * The steering's reference fill is retaken, or it would bleed the new
- * cushion back off to the fill it first saw. Consumer thread, which
- * is the one that runs the steering. */
+ * An underrun the clocks made is not that, and is not paid for so:
+ * see sink_drift_q. Consumer thread. The estimate is the core's
+ * thread's: it retakes the steering's reference fill when it sees the
+ * cushion change, or the bias would bleed the new cushion back off. */
 static void audio_driver_pipe_late_grow(audio_driver_state_t *audio_st)
 {
    int slack;
    if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
       return;
+   /* The clocks, not a late core: the line through the fill was
+    * falling or rising when it ran dry. The core's thread, which owns
+    * the estimate, sets the bias from it at its next publish, and no
+    * cushion is owed - the frames were not late. */
+   {
+      int q = retro_atomic_load_acquire_int(&audio_st->sink_drift_q);
+      if (     q >=  (int)(AUDIO_SINK_DRIFT_MIN * 1e8)
+            || q <= -(int)(AUDIO_SINK_DRIFT_MIN * 1e8))
+      {
+         retro_atomic_store_release_int(&audio_st->sink_drift_take, 1);
+         return;
+      }
+   }
    slack = retro_atomic_load_acquire_int(&audio_st->pipe_late_slack_passes);
    if (slack >= AUDIO_PIPE_LATE_SLACK_MAX)
       return;
+   /* The core's thread sees the change and draws the line again from
+    * the new fill (audio_driver_sink_window()). */
    retro_atomic_store_release_int(&audio_st->pipe_late_slack_passes, slack + 1);
-   audio_st->sink_fill.ref    = 0.0;
-   audio_st->sink_fill.points = 0;
 }
 
 /* What priming fills the pipe to: the target and the device's buffer
