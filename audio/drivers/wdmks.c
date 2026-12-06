@@ -1640,6 +1640,9 @@ static void wdmks_pin_close(wdmks_stream_t *s)
  * gives up and returns what it has: a device that has stopped frees no
  * room however long it is waited on. */
 #define WDMKS_WAIT_LAPS 4
+/* The ring room set aside for the frontend's whole-pass handover
+ * (wdmks_set_pass_bytes): a core frame of audio at 30 Hz, 48 kHz */
+#define WDMKS_RT_PASS_FRAMES 1600
 
 typedef struct
 {
@@ -1716,6 +1719,15 @@ typedef struct
    retro_spsc_t        rt_ring;
    unsigned char      *rt_lend;   /* the span write_begin lent */
    size_t              rt_ring_size;
+   /* Room the frontend may use past rt_ring_size, for a whole pass at
+    * once (wdmks_set_pass_bytes); set and read by the frontend's
+    * thread only, the ring's producer. */
+   size_t              rt_pass_room;
+   /* The raw ring room a parked wait_writable() needs, 0 for any: the
+    * refill thread notifies only once it is there, so a frontend
+    * waiting for a pass is not woken at every fragment to find too
+    * little. */
+   retro_atomic_size_t rt_want;
    retro_eventcount_t  rt_park;
    sthread_t          *rt_thread;
    retro_atomic_int_t  rt_run;
@@ -2003,7 +2015,11 @@ static bool wdmks_rt_get_buffer(wdmks_t *w, size_t wanted)
     * a deficit nothing repays - every fourth pass short, for good.
     * With two, a pass can move the fragment and the deficit. */
    w->rt_ring_size = wdmks_rt_ring_bytes(w->rt_ahead);
-   if (!retro_spsc_init_mirrored(&w->rt_ring, w->rt_ring_size))
+   w->rt_pass_room = 0;
+   retro_atomic_size_init(&w->rt_want, 0);
+   /* and a pass's worth on top, for set_pass_bytes() to allow */
+   if (!retro_spsc_init_mirrored(&w->rt_ring, w->rt_ring_size
+            + (size_t)WDMKS_RT_PASS_FRAMES * w->frame_bytes))
       return false;
    if (!retro_eventcount_init(&w->rt_park))
    {
@@ -2602,7 +2618,17 @@ static size_t wdmks_rt_pump_once(wdmks_t *w)
       have                -= first;
    }
    if (moved)
-      retro_eventcount_notify(&w->rt_park);
+   {
+      /* Against a parked wait_writable(): its store of what it needs
+       * and its look at the ring, here the ring moved and then the
+       * look at what it needs - each pair ordered, so one of the two
+       * sees the other. */
+      size_t want;
+      retro_atomic_thread_fence_seq_cst();
+      want = retro_atomic_load_acquire_size(&w->rt_want);
+      if (!want || retro_spsc_write_avail(&w->rt_ring) >= want)
+         retro_eventcount_notify(&w->rt_park);
+   }
    return moved;
 }
 
@@ -2734,7 +2760,7 @@ static void wdmks_rt_refill_thread(void *data)
  * (retro_spsc rounds capacity up to a power of two). */
 static size_t wdmks_rt_ring_room(wdmks_t *w)
 {
-   size_t excess = w->rt_ring.capacity - w->rt_ring_size;
+   size_t excess = w->rt_ring.capacity - w->rt_ring_size - w->rt_pass_room;
    size_t room   = retro_spsc_write_avail(&w->rt_ring);
    return room > excess ? room - excess : 0;
 }
@@ -3238,6 +3264,32 @@ static size_t wdmks_caller_bytes(wdmks_t *w, size_t carrier_bytes)
    return carrier_bytes / w->frame_bytes * w->ac3_frame_size;
 }
 
+/* Lets the ring take a whole pass of the frontend's more than the two
+ * fragments it holds otherwise: see set_pass_bytes in audio_driver.h.
+ * The refill thread feeds the loop a fragment at a time whatever the
+ * ring holds, so this moves where the audio in flight waits, not how
+ * much there is. write_avail() leaves it out. The frontend's thread,
+ * the ring's producer, is the only caller. AC-3 passthrough, whose
+ * bytes are not the caller's, keeps the fragments. */
+static size_t wdmks_set_pass_bytes(void *data, size_t bytes)
+{
+#ifdef HAVE_THREADS
+   wdmks_t *w = (wdmks_t*)data;
+   size_t   max;
+   if (!w || !w->stream.looped || !w->rt_thread || w->ac3 || !w->frame_bytes)
+      return 0;
+   max      = (size_t)WDMKS_RT_PASS_FRAMES * w->frame_bytes;
+   if (bytes > max)
+      bytes = max;
+   bytes   -= bytes % w->frame_bytes;
+   w->rt_pass_room = bytes;
+   return bytes;
+#else
+   (void)data; (void)bytes;
+   return 0;
+#endif
+}
+
 static size_t wdmks_write_avail(void *data)
 {
    wdmks_t *w = (wdmks_t*)data;
@@ -3245,7 +3297,12 @@ static size_t wdmks_write_avail(void *data)
       return 0;
 #ifdef HAVE_THREADS
    if (w->stream.looped && w->rt_thread)
-      return wdmks_caller_bytes(w, wdmks_rt_ring_room(w));
+   {
+      /* the ring as rate control knows it: without the pass room */
+      size_t room = wdmks_rt_ring_room(w);
+      return wdmks_caller_bytes(w,
+            room > w->rt_pass_room ? room - w->rt_pass_room : 0);
+   }
 #endif
    return wdmks_caller_bytes(w, w->stream.looped
          ? wdmks_rt_free(w) : wdmks_free_bytes(w));
@@ -3275,6 +3332,11 @@ static size_t wdmks_wait_writable(void *data, size_t len)
       return 0;
 
    cap = (w->stream.looped ? w->rt_ahead : w->packet_bytes * WDMKS_PACKETS) / 2;
+#ifdef HAVE_THREADS
+   /* a whole pass, where the frontend was allowed one */
+   if (w->stream.looped && w->rt_thread && w->rt_pass_room > cap)
+      cap = w->rt_pass_room;
+#endif
    if (len > cap)
       len = cap;
 
@@ -3294,15 +3356,24 @@ static size_t wdmks_wait_writable(void *data, size_t len)
             return avail;
          if (!laps-- || !retro_atomic_load_acquire_int(&w->rt_run))
             return 0;
+         /* What the ring must have free, raw, for this to return:
+          * published before the look below, so the refill thread's
+          * notify, gated on it, cannot be missed. */
+         retro_atomic_store_release_size(&w->rt_want,
+               len + (w->rt_ring.capacity - w->rt_ring_size - w->rt_pass_room));
          key = retro_eventcount_prepare_wait(&w->rt_park);
          if (   wdmks_rt_ring_room(w) >= len
              || !retro_atomic_load_acquire_int(&w->rt_run))
          {
             retro_eventcount_cancel_wait(&w->rt_park);
+            retro_atomic_store_release_size(&w->rt_want, 0);
             continue;
          }
+         /* a pass's room takes a pass to come, not a fragment */
          retro_eventcount_commit_wait_timeout(&w->rt_park, key,
-               (int64_t)wdmks_watchdog_ms(w, w->rt_ahead) * 1000);
+               (int64_t)wdmks_watchdog_ms(w,
+                  len > w->rt_ahead ? len : w->rt_ahead) * 1000);
+         retro_atomic_store_release_size(&w->rt_want, 0);
          continue;
       }
 #endif
@@ -3956,7 +4027,9 @@ audio_driver_t audio_wdmks = {
    wdmks_device_clock_ppm,
    wdmks_thread_grant,
    wdmks_write_begin,
-   wdmks_write_end
+   wdmks_write_end,
+   NULL, /* presentation_position */
+   wdmks_set_pass_bytes
 };
 
 /* ---- capture ------------------------------------------------------ */

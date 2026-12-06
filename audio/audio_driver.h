@@ -524,6 +524,17 @@ typedef struct audio_driver
     * A discarded device queue changes epoch before any new valid position.
     * False means unsupported, rather than a guessed playback position. */
    bool (*presentation_position)(void *data, audio_presentation_position_t *position);
+   /* Optional, called only by the device's write owner. For a driver
+    * that feeds the device from a queue of its own, on a thread of its
+    * own at the device's pace: let that queue take @bytes more than
+    * buffer_size() says, so the frontend hands over a whole pass at
+    * once instead of a fraction of the device's buffer at a time.
+    * Returns the bytes allowed, 0 for none; called with 0 to go back.
+    * The frontend asks only where nothing reads the device's fill -
+    * no Audio Sync, no rate control - so the audio in flight is what
+    * priming put there and the queue moves it, not adds to it; and
+    * write_avail() keeps meaning what it did. */
+   size_t (*set_pass_bytes)(void *data, size_t bytes);
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.
@@ -740,6 +751,10 @@ typedef struct
     * means the device played silence since, and what the pipe holds
     * past its target is late audio, discarded. Consumer thread only. */
    size_t   pipe_underruns_seen;
+   /* What the driver's set_pass_bytes() last allowed, and whether it
+    * was asked for any. Consumer thread only. */
+   size_t   pipe_dev_pass_bytes;
+   bool     pipe_dev_pass_asked;
    /* Publishes of cushion the pipe holds over its target with rate
     * control off, grown by one each time the device ran dry from a
     * late core, up to AUDIO_PIPE_LATE_SLACK_MAX. Set by the consumer,

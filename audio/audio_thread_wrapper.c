@@ -548,6 +548,14 @@ static bool audio_thread_presentation_position(void *data,
       && thr->driver->presentation_position(thr->driver_data, position);
 }
 
+static size_t audio_thread_set_pass_bytes(void *data, size_t bytes)
+{
+   audio_thread_t *thr = (audio_thread_t*)data;
+   if (!thr || !thr->driver_data || !thr->driver->set_pass_bytes)
+      return 0;
+   return thr->driver->set_pass_bytes(thr->driver_data, bytes);
+}
+
 static size_t audio_thread_frames_consumed(void *data)
 {
    audio_thread_t *thr = (audio_thread_t*)data;
@@ -677,7 +685,8 @@ static const audio_driver_t audio_thread = {
    audio_thread_thread_grant,
    audio_thread_write_begin,
    audio_thread_write_end,
-   audio_thread_presentation_position
+   audio_thread_presentation_position,
+   audio_thread_set_pass_bytes
 };
 
 /**

@@ -6337,6 +6337,8 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       retro_atomic_store_release_int(&audio_driver_st.pipe_ctrl_avail, -1);
       retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_st.pipe_underruns_seen = 0;
+      audio_driver_st.pipe_dev_pass_bytes = 0;
+      audio_driver_st.pipe_dev_pass_asked = false;
       retro_atomic_int_init(&audio_driver_st.pipe_late_slack_passes, 0);
       audio_driver_st.pipe_priming        = true;
       audio_driver_st.pipe_menu_active    = false;
@@ -9573,8 +9575,29 @@ menu_device_bound:
        * on a small buffer left have at a whole publish and asked the
        * driver to wait for a chunk larger than its ring - a wait that
        * can only end with the device empty. */
-      size_t cap = audio_driver_input_bound(out_ratio,
-            audio_driver_pipe_chunk_bytes(audio_st) / frame_bytes);
+      size_t chunk = audio_driver_pipe_chunk_bytes(audio_st);
+      size_t cap;
+      /* A driver with a queue and a thread of its own takes a whole
+       * pass where nothing reads the device's fill: the passes, and
+       * this thread's wakes, then come at the core's rate rather than
+       * at a fraction of a small device buffer's. */
+      if (audio->set_pass_bytes)
+      {
+         bool ask = !(snap & AUDIO_SNAP_SYNC)
+               && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL);
+         if (ask != audio_st->pipe_dev_pass_asked)
+         {
+            audio_st->pipe_dev_pass_asked = ask;
+            audio_st->pipe_dev_pass_bytes = audio->set_pass_bytes(
+                  audio_st->context_audio_data, ask
+                  ? audio_driver_output_bound(audio_st->src_ratio_orig,
+                     audio_st->pipe_pass_frames) * frame_bytes
+                  : 0);
+         }
+         if (ask && audio_st->pipe_dev_pass_bytes > chunk)
+            chunk = audio_st->pipe_dev_pass_bytes;
+      }
+      cap = audio_driver_input_bound(out_ratio, chunk / frame_bytes);
       if (cap < 32)
          cap = 32;
       if (have > cap)

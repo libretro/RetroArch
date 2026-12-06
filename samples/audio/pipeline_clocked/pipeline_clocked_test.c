@@ -73,10 +73,19 @@ static pthread_cond_t      dev_wake_cond  = PTHREAD_COND_INITIALIZER;
 static retro_atomic_int_t  dev_waiters    = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t  dev_running    = RETRO_ATOMIC_INT_INITIALIZER(1);
 
+/* Samples the ring may hold past dev_usable, as allowed through
+ * set_pass_bytes(): the consumer's thread sets it, the consumer's
+ * thread reads it (the render side only takes what is there). And
+ * what the capacity is sized to hold for it, set before pipeline_up. */
+static size_t              dev_pass_room;
+static size_t              dev_pass_reserve;
+static retro_atomic_size_t dev_writes;
+
 static size_t dev_rb_write_avail(void)
 {
    size_t filled = retro_atomic_load_acquire_size(&dev_filled);
-   return (filled < dev_usable) ? dev_usable - filled : 0;
+   size_t limit  = dev_usable + dev_pass_room;
+   return (filled < limit) ? limit - filled : 0;
 }
 
 static void dev_signal(void)
@@ -212,6 +221,7 @@ static ssize_t cdev_write(void *data, const void *buf, size_t len)
    int    laps    = 8;
    (void)data; (void)buf;
 
+   retro_atomic_fetch_add_size(&dev_writes, 1);
    if (retro_atomic_load_acquire_int(&dev_measure))
    {
       int at = retro_atomic_exchange_int(&signal_at_us, 0);
@@ -252,8 +262,8 @@ static size_t cdev_wait_writable(void *data, size_t len)
    (void)data;
    if (want % CHANNELS)
       want += CHANNELS - want % CHANNELS;
-   if (want > dev_usable)
-      want = dev_usable;
+   if (want > dev_usable + dev_pass_room)
+      want = dev_usable + dev_pass_room;
    for (;;)
    {
       size_t avail = dev_rb_write_avail();
@@ -279,6 +289,18 @@ static size_t cdev_frames_consumed(void *d)
 {
    (void)d;
    return retro_atomic_load_acquire_size(&dev_pulls) * dev_period;
+}
+
+/* A driver with a queue of its own, as wdmks's WaveRT ring is */
+static size_t cdev_set_pass_bytes(void *d, size_t bytes)
+{
+   size_t samples = bytes / sizeof(float);
+   (void)d;
+   if (samples > dev_pass_reserve)
+      samples = dev_pass_reserve;
+   samples       -= samples % CHANNELS;
+   dev_pass_room  = samples;
+   return samples * sizeof(float);
 }
 
 static audio_driver_t clocked_driver = {
@@ -330,10 +352,12 @@ static bool pipeline_up(unsigned latency_ms)
    dev_usable   = (size_t)((latency_ms * OUT_RATE) / 1000) * CHANNELS;
    dev_period   = (size_t)((latency_ms * OUT_RATE) / 1000 / 4);
    dev_capacity = 1;
-   while (dev_capacity < dev_usable)
+   while (dev_capacity < dev_usable + dev_pass_reserve)
       dev_capacity <<= 1;
    dev_ring      = (float*)calloc(dev_capacity, sizeof(float));
    dev_write_ptr = dev_read_ptr = 0;
+   dev_pass_room = 0;
+   retro_atomic_size_init(&dev_writes, 0);
    retro_atomic_size_init(&dev_filled, 0);
    retro_atomic_size_init(&dev_underruns, 0);
    retro_atomic_size_init(&dev_pulls, 0);
@@ -947,6 +971,124 @@ static void sync_off_case(double seconds)
    }
 }
 
+/* --- a driver that takes a whole pass -------------------------------- */
+/* A small device - 2 ms, as wdmks at its floor - with Audio Sync and
+ * rate control off. Fed a fraction of its buffer a pass, the consumer
+ * runs a pass every few hundred microseconds; a driver with a queue of
+ * its own (set_pass_bytes) takes a core frame's worth at once, and the
+ * passes come at the core's rate. Neither run may play more silence or
+ * hold more audio in flight than the other: priming fixes what is in
+ * flight, and the queue only moves where it waits. */
+static void pass_once(bool with_pass, double seconds, size_t *writes,
+      size_t *under, double *inflight_ms)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   pthread_t cons, dev;
+   size_t    per_frame = (size_t)(CORE_RATE / FPS);
+   long      step_ns   = (long)(1e9 / FPS);
+   struct timespec next;
+   size_t    i, n = (size_t)(FPS * seconds), u0 = 0, w0 = 0;
+   double    sum = 0.0;
+   long      samples = 0;
+
+   dev_pass_reserve = with_pass ? 2048 * CHANNELS : 0;
+   clocked_driver.set_pass_bytes = with_pass ? cdev_set_pass_bytes : NULL;
+   *writes = *under = 0; *inflight_ms = 0.0;
+   if (!pipeline_up(2))
+   {
+      printf("pass: fixture failed\n");
+      paced_failures++;
+      return;
+   }
+   config_get_ptr()->bools.audio_sync = false;
+   AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_CONTROL);
+   audio_driver_publish_runloop();
+   retro_atomic_store_release_int(&dev_running, 1);
+   retro_atomic_store_release_int(&consumer_run, 1);
+   pthread_create(&dev,  NULL, dev_thread, NULL);
+   pthread_create(&cons, NULL, consumer,   NULL);
+   clock_gettime(CLOCK_MONOTONIC, &next);
+   for (i = 0; i < n + (size_t)FPS; i++)
+   {
+      next.tv_nsec += step_ns;
+      next.tv_sec  += next.tv_nsec / 1000000000L;
+      next.tv_nsec %= 1000000000L;
+      clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+      audio_driver_submit(st, 1.0f, frame_audio, per_frame * 2,
+            false, false, false, true);
+      audio_driver_pipeline_signal(st);
+      /* a second to settle, then measured */
+      if (i == (size_t)FPS)
+      {
+         u0 = retro_atomic_load_acquire_size(&dev_underruns);
+         w0 = retro_atomic_load_acquire_size(&dev_writes);
+      }
+      if (i >= (size_t)FPS)
+      {
+         /* in flight just before the next publish: the pipe and the
+          * device's queue together */
+         size_t pipe = retro_spsc_read_avail(&st->pipe_ring) / st->pipe_frame_bytes;
+         size_t devq = retro_atomic_load_acquire_size(&dev_filled) / CHANNELS;
+         sum += (double)(pipe + devq);
+         samples++;
+      }
+   }
+   *writes = retro_atomic_load_acquire_size(&dev_writes) - w0;
+   *under  = retro_atomic_load_acquire_size(&dev_underruns) - u0;
+   *inflight_ms = samples ? sum / samples * 1000.0 / OUT_RATE : 0.0;
+   retro_atomic_store_release_int(&consumer_run, 0);
+   retro_atomic_store_release_int(&dev_running, 0);
+   audio_driver_pipeline_wake();
+   dev_signal();
+   pthread_join(cons, NULL);
+   pthread_join(dev,  NULL);
+   pipeline_down();
+   clocked_driver.set_pass_bytes = NULL;
+   dev_pass_reserve = 0;
+}
+
+static void pass_case(double seconds)
+{
+   size_t w[2], u[2];
+   double f[2];
+   int    k;
+   printf("Audio Sync and rate control off, a 2 ms device, with and without set_pass_bytes:\n");
+   for (k = 0; k < 2; k++)
+   {
+      int attempt;
+      /* a host that takes the consumer off its core shows as short
+       * pulls whatever the pass size: the whole-pass run is retried,
+       * and only one that never runs as clean as the chunks fails */
+      for (attempt = 0; attempt < 3; attempt++)
+      {
+         pass_once(k != 0, seconds, &w[k], &u[k], &f[k]);
+         if (!k || u[1] <= u[0])
+            break;
+      }
+      printf("  %-14s | %6.0f writes/s, %u short pulls, %.2f ms in flight\n",
+            k ? "whole pass" : "buffer chunks", w[k] / seconds,
+            (unsigned)u[k], f[k]);
+   }
+   if (!(w[1] * 4 < w[0]))
+   {
+      printf("FAIL: whole passes took %u writes against %u in chunks\n",
+            (unsigned)w[1], (unsigned)w[0]);
+      paced_failures++;
+   }
+   if (u[1] > u[0])
+   {
+      printf("FAIL: whole passes ran the device short %u times against %u\n",
+            (unsigned)u[1], (unsigned)u[0]);
+      paced_failures++;
+   }
+   if (f[1] > f[0] * 1.05 + 0.5)
+   {
+      printf("FAIL: whole passes held %.2f ms in flight against %.2f ms\n",
+            f[1], f[0]);
+      paced_failures++;
+   }
+}
+
 /* --- fast-forward, then back to speed -------------------------------- */
 /* Fast-forward runs the writer non-blocking at five times the content's
  * rate, which leaves the ring and the device full. Back at speed the
@@ -1372,6 +1514,11 @@ int main(int argc, char **argv)
          sync_off_case(seconds);
          paced_settings_run++;
       }
+      if (all || !strcmp(only, "pass"))
+      {
+         pass_case(seconds);
+         paced_settings_run++;
+      }
       if (all || !strcmp(only, "ff_exit"))
          ff_exit_case(0);
       else if (!strncmp(only, "ff_exit_", 8))
@@ -1394,6 +1541,7 @@ int main(int argc, char **argv)
    setpoint_case(seconds, 0);
    rate_control_case(seconds, 0);
    sync_off_case(seconds);
+   pass_case(seconds);
    ff_exit_case(0);
    stall_case();
    return (stall_failures || paced_failures || ff_exit_failures) ? 1 : 0;
