@@ -5,7 +5,8 @@
  * it back through a buffered stream with a window smaller than some of
  * them, a file stream, and a memory stream, which lends nothing. Every
  * value must come back as written, and after each the stream must
- * stand where the value ends. */
+ * stand where the value ends. The binaries are then read once more
+ * straight into a buffer (rmsgpack_read_bin_into). */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +163,39 @@ static void read_back(intfstream_t *fd, const int64_t *ends, const char *how)
       {
          fprintf(stderr, "FAIL: %s: after value %u at %lld, not %lld\n", how, i,
                (long long)intfstream_tell(fd), (long long)ends[i]);
+         failures++;
+         break;
+      }
+   }
+   /* rmsgpack_read_bin_into(): a binary comes back whole in a buffer
+    * of exactly its length, is refused by one an octet short, and
+    * anything else is refused. */
+   for (i = 0; i < N_VALUES; i++)
+   {
+      uint32_t len  = (uint32_t)(i * 131 % 70000), got = 0;
+      int64_t start = i ? ends[i - 1] : 0;
+      uint8_t *dst  = (uint8_t*)malloc(len ? len : 1);
+      bool ok;
+      intfstream_seek(fd, start, RETRO_VFS_SEEK_POSITION_START);
+      if (i % 7 != 5)
+         ok = rmsgpack_read_bin_into(fd, dst, len, &got) < 0;
+      else
+      {
+         ok =     rmsgpack_read_bin_into(fd, dst, len, &got) == 0
+               && got == len && !memcmp(dst, big, len)
+               && intfstream_tell(fd) == ends[i];
+         if (ok && len)
+         {
+            uint8_t *less = (uint8_t*)malloc(len - 1 ? len - 1 : 1);
+            intfstream_seek(fd, start, RETRO_VFS_SEEK_POSITION_START);
+            ok = rmsgpack_read_bin_into(fd, less, len - 1, &got) < 0;
+            free(less);
+         }
+      }
+      free(dst);
+      if (!ok)
+      {
+         fprintf(stderr, "FAIL: %s: value %u read into a buffer\n", how, i);
          failures++;
          break;
       }

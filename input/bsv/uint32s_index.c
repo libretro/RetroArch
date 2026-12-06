@@ -26,6 +26,9 @@
 #include <encodings/xxh3.h>
 
 #define HASHMAP_CAP 65536
+/* A slab's size, and the fewest slots one holds */
+#define UINT32S_SLAB_BYTES     65536
+#define UINT32S_SLAB_MIN_SLOTS 16
 /* A test build can define its own hash to force collisions. */
 #ifndef uint32s_hash_bytes
 #define uint32s_hash_bytes(bytes, len) ((uint32_t)xxh3_64(bytes, len, 0))
@@ -41,18 +44,67 @@ static bool uint32s_index_reserve(uint32s_index_t *index)
        && RBUF_TRYFIT(index->additions, RBUF_LEN(index->additions) + 1);
 }
 
+/* A slot for one object: a released one, else the next of the newest
+ * slab, else the first of a new slab. */
+static uint32_t *uint32s_slot_take(uint32s_index_t *index)
+{
+   uint32_t *slot = index->free_slots;
+   if (slot)
+   {
+      memcpy(&index->free_slots, slot, sizeof(slot));
+      return slot;
+   }
+   if (!index->slab_left)
+   {
+      size_t n = UINT32S_SLAB_BYTES / index->slot_bytes;
+      if (n < UINT32S_SLAB_MIN_SLOTS)
+         n = UINT32S_SLAB_MIN_SLOTS;
+      if (     !RBUF_TRYFIT(index->slabs, RBUF_LEN(index->slabs) + 1)
+            || !(slot = (uint32_t*)malloc(n * index->slot_bytes)))
+         return NULL;
+      RBUF_PUSH(index->slabs, slot);
+      index->slab_next = slot;
+      index->slab_left = n;
+   }
+   slot             = index->slab_next;
+   index->slab_next = (uint32_t*)((uint8_t*)slot + index->slot_bytes);
+   index->slab_left--;
+   return slot;
+}
+
+static void uint32s_slot_release(uint32s_index_t *index, uint32_t *slot)
+{
+   if (!slot)
+      return;
+   memcpy(slot, &index->free_slots, sizeof(slot));
+   index->free_slots = slot;
+}
+
+uint32_t *uint32s_index_slot(uint32s_index_t *index)
+{
+   if (!index->spare)
+      index->spare = uint32s_slot_take(index);
+   return index->spare;
+}
+
 uint32s_index_t *uint32s_index_new(size_t object_size,
       uint8_t commit_interval, uint8_t commit_threshold)
 {
-   uint32_t *zeros         = (uint32_t*)calloc(object_size ? object_size : 1, sizeof(uint32_t));
+   uint32_t *zeros;
    uint32s_index_t *index  = (uint32s_index_t *)malloc(sizeof(uint32s_index_t));
-   if (!zeros || !index)
-   {
-      free(zeros);
-      free(index);
+   if (!index)
       return NULL;
-   }
    index->object_size      = object_size;
+   index->slabs            = NULL;
+   index->slab_next        = NULL;
+   index->free_slots       = NULL;
+   index->spare            = NULL;
+   index->slab_left        = 0;
+   /* a released slot holds an address */
+   index->slot_bytes       = (object_size * sizeof(uint32_t)
+         + sizeof(uint32_t*) - 1) & ~(sizeof(uint32_t*) - 1);
+   if (!index->slot_bytes)
+      index->slot_bytes    = sizeof(uint32_t*);
    index->index            = NULL;
    RHMAP_FIT(index->index, HASHMAP_CAP);
    index->objects          = NULL;
@@ -61,10 +113,11 @@ uint32s_index_t *uint32s_index_new(size_t object_size,
    index->additions        = NULL;
    index->commit_interval  = commit_interval;
    index->commit_threshold = commit_threshold;
-   /* transfers ownership of zero buffer */
-   if (!index->index || !uint32s_index_insert_exact(index, 0, zeros, 0))
+   zeros = index->index ? uint32s_index_slot(index) : NULL;
+   if (zeros)
+      memset(zeros, 0, object_size * sizeof(uint32_t));
+   if (!zeros || !uint32s_index_insert_exact(index, 0, zeros, 0))
    {
-      free(zeros);
       uint32s_index_free(index);
       return NULL;
    }
@@ -189,7 +242,7 @@ uint32s_insert_result_t uint32s_index_insert(uint32s_index_t *index, uint32_t *o
       }
       idx  = (uint32_t)RBUF_LEN(index->objects);
       if (     !uint32s_index_reserve(index)
-            || !(copy = (uint32_t*)malloc(size_bytes)))
+            || !(copy = uint32s_slot_take(index)))
       {
          result.index = UINT32S_INDEX_NONE;
          return result;
@@ -199,7 +252,7 @@ uint32s_insert_result_t uint32s_index_insert(uint32s_index_t *index, uint32_t *o
        * where a lookup cannot find it. */
       if (!uint32s_bucket_expand(bucket, idx))
       {
-         free(copy);
+         uint32s_slot_release(index, copy);
          result.index = UINT32S_INDEX_NONE;
          return result;
       }
@@ -214,7 +267,7 @@ uint32s_insert_result_t uint32s_index_insert(uint32s_index_t *index, uint32_t *o
       struct uint32s_bucket new_bucket;
       idx  = (uint32_t)RBUF_LEN(index->objects);
       if (     !uint32s_index_reserve(index)
-            || !(copy = (uint32_t*)malloc(size_bytes)))
+            || !(copy = uint32s_slot_take(index)))
       {
          result.index = UINT32S_INDEX_NONE;
          return result;
@@ -247,7 +300,8 @@ bool uint32s_index_insert_exact(uint32s_index_t *index, uint32_t idx, uint32_t *
    uint32_t hash;
    size_t size_bytes;
    uint32_t additions_len;
-   if (idx != RBUF_LEN(index->objects) || !uint32s_index_reserve(index))
+   if (     !object || object != index->spare
+         || idx != RBUF_LEN(index->objects) || !uint32s_index_reserve(index))
       return false;
    size_bytes = index->object_size * sizeof(uint32_t);
    hash = uint32s_hash_bytes((uint8_t *)object, size_bytes);
@@ -268,6 +322,7 @@ bool uint32s_index_insert_exact(uint32s_index_t *index, uint32_t idx, uint32_t *
       RHMAP_SET(index->index, hash, new_bucket);
    }
    /* RARCH_LOG("[STATESTREAM] insert index %d\n",idx); */
+   index->spare = NULL;
    RBUF_PUSH(index->objects, object);
    RBUF_PUSH(index->counts, 1);
    RBUF_PUSH(index->hashes, hash);
@@ -302,7 +357,7 @@ void uint32s_index_commit(uint32s_index_t *index)
       struct uint32s_bucket *bucket;
       if (index->counts[i] >= threshold || index->objects[i] == NULL)
          continue;
-      free(index->objects[i]);
+      uint32s_slot_release(index, index->objects[i]);
       index->objects[i] = NULL;
       /* RHMAP_PTR adds on a miss; see uint32s_index_pop. */
       if (!RHMAP_HAS(index->index, index->hashes[i]))
@@ -385,7 +440,7 @@ void uint32s_index_pop(uint32s_index_t *index)
    }
    /* else: already garbage collected, just adjust counts */
    /* The resize below drops the last reference to the object. */
-   free(index->objects[idx]);
+   uint32s_slot_release(index, index->objects[idx]);
    RBUF_RESIZE(index->objects, idx);
    RBUF_RESIZE(index->counts, idx);
    RBUF_RESIZE(index->hashes, idx);
@@ -415,12 +470,14 @@ void uint32s_index_clear(uint32s_index_t *index)
       if (RHMAP_KEY(index->index, i))
          uint32s_bucket_free(&index->index[i]);
    RHMAP_CLEAR(index->index);
-   /* don't dealloc all-zeros pattern */
+   /* the all-zeros pattern keeps its slot */
    for(i = 1; i < RBUF_LEN(index->objects); i++)
-      free(index->objects[i]);
+      uint32s_slot_release(index, index->objects[i]);
    RBUF_CLEAR(index->objects);
    RBUF_CLEAR(index->counts);
    RBUF_CLEAR(index->hashes);
+   uint32s_slot_release(index, index->spare);
+   index->spare = zeros;
    uint32s_index_insert_exact(index, 0, zeros, 0);
    /* wipe additions */
    RBUF_CLEAR(index->additions);
@@ -435,8 +492,9 @@ void uint32s_index_free(uint32s_index_t *index)
       if (RHMAP_KEY(index->index, i))
          uint32s_bucket_free(&index->index[i]);
    RHMAP_FREE(index->index);
-   for(i = 0; i < RBUF_LEN(index->objects); i++)
-      free(index->objects[i]);
+   for(i = 0; i < RBUF_LEN(index->slabs); i++)
+      free(index->slabs[i]);
+   RBUF_FREE(index->slabs);
    RBUF_FREE(index->objects);
    RBUF_FREE(index->counts);
    RBUF_FREE(index->hashes);

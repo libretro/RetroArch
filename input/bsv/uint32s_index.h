@@ -49,6 +49,14 @@ struct uint32s_index
    size_t object_size; /* measured in ints */
    struct uint32s_bucket *index; /* an rhmap of buckets for value->index lookup */
    uint32_t **objects;   /* an rbuf of the actual buffers */
+   /* The objects lie in slabs of equal slots, so a new one costs no
+    * allocation and a collected one's slot goes to the next */
+   uint32_t **slabs;      /* an rbuf of the slabs */
+   uint32_t *slab_next;   /* the newest slab's first unused slot */
+   uint32_t *free_slots;  /* released slots, each holding the next's address */
+   uint32_t *spare;       /* the slot uint32s_index_slot() lent */
+   size_t slab_left;      /* unused slots in the newest slab */
+   size_t slot_bytes;
    uint32_t *counts;   /* an rbuf of the times each object was used */
    uint32_t *hashes;   /* an rbuf of each object's hash code */
    struct uint32s_frame_addition *additions; /* an rbuf of addition info */
@@ -73,7 +81,12 @@ RETRO_BEGIN_DECLS
 uint32s_index_t *uint32s_index_new(size_t object_size, uint8_t commit_interval, uint8_t commit_threshold);
 /* Does not take ownership of object */
 uint32s_insert_result_t uint32s_index_insert(uint32s_index_t *index, uint32_t *object, uint64_t frame);
-/* Does take ownership, requires idx is the exact next index and object not in index */
+/* A slot of the index's own to write an object into, for
+ * uint32s_index_insert_exact(); NULL when there is no memory. It stays
+ * the index's, and the same one is lent until an insert takes it. */
+uint32_t *uint32s_index_slot(uint32s_index_t *index);
+/* Requires idx is the exact next index, object not in index and
+ * object the slot uint32s_index_slot() lent */
 bool uint32s_index_insert_exact(uint32s_index_t *index, uint32_t idx, uint32_t *object, uint64_t frame);
 /* Does not grant ownership of return value */
 uint32_t *uint32s_index_get(uint32s_index_t *index, uint32_t which);

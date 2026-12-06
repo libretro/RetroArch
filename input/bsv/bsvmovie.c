@@ -2054,13 +2054,12 @@ fail:
 }
 
 /* One value of a statestream checkpoint, as rmsgpack_read() reports
- * it: a number, a binary payload (the reader's allocation, the
- * caller's from here), or an array of numbers read into @dst. */
+ * it: a number, or an array of numbers read into @dst. A block's
+ * payload is read by rmsgpack_read_bin_into() instead. */
 enum
 {
    BSV_DEC_NONE = 0,
    BSV_DEC_NUM,
-   BSV_DEC_BIN,
    BSV_DEC_ARRAY,
    BSV_DEC_OTHER
 };
@@ -2070,9 +2069,8 @@ struct bsv_dec_value
    uint64_t num;
    uint32_t *dst;       /* an array's numbers land here */
    bsv_movie_t *grow;   /* when set, @dst is its scratch, grown to fit */
-   void *bin;
    size_t dst_len, n;
-   uint32_t len;        /* a payload's or an array's length */
+   uint32_t len;        /* an array's length */
    uint8_t type;
 };
 
@@ -2095,20 +2093,6 @@ static int bsv_dec_num(uint64_t num, void *data)
 static int bsv_dec_int(int64_t num, void *data)
 {
    return bsv_dec_num((uint64_t)num, data);
-}
-
-static int bsv_dec_bin(void *buf, uint32_t len, void *data)
-{
-   struct bsv_dec_value *v = (struct bsv_dec_value*)data;
-   if (v->type != BSV_DEC_NONE)
-   {
-      free(buf);
-      return -1;
-   }
-   v->type = BSV_DEC_BIN;
-   v->bin  = buf;
-   v->len  = len;
-   return 0;
 }
 
 static int bsv_dec_array_start(uint32_t len, void *data)
@@ -2152,6 +2136,13 @@ static int bsv_dec_string(char *s, uint32_t len, void *data)
    return bsv_dec_other(data);
 }
 
+static int bsv_dec_bin(void *buf, uint32_t len, void *data)
+{
+   (void)len;
+   free(buf);
+   return bsv_dec_other(data);
+}
+
 static int bsv_dec_map_start(uint32_t len, void *data)
 {
    (void)len;
@@ -2171,23 +2162,18 @@ static struct rmsgpack_read_callbacks bsv_dec_callbacks = {
 };
 
 /* The next value, an array's numbers into @dst_len at @dst (or into
- * @grow's scratch). A payload a failed read was given is freed. */
+ * @grow's scratch). */
 static int bsv_dec_read(intfstream_t *stream, struct bsv_dec_value *v,
       uint32_t *dst, size_t dst_len, bsv_movie_t *grow)
 {
    int rv;
    v->type    = BSV_DEC_NONE;
-   v->bin     = NULL;
    v->dst     = dst;
    v->dst_len = dst_len;
    v->grow    = grow;
    v->n       = 0;
    v->len     = 0;
-   if ((rv = rmsgpack_read(stream, &bsv_dec_callbacks, v)) < 0)
-   {
-      free(v->bin);
-      v->bin = NULL;
-   }
+   rv = rmsgpack_read(stream, &bsv_dec_callbacks, v);
    return rv;
 }
 
@@ -2200,9 +2186,9 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
    size_t state_size           = movie->cur_save_size;
    size_t block_byte_size      = movie->blocks->object_size*4;
    size_t superblock_byte_size = movie->superblocks->object_size*block_byte_size;
-   uint32_t *superblock        = NULL;
+   uint32_t *slot;
+   uint32_t bin_len            = 0;
    intfstream_t *read_mem      = NULL;
-   v.bin = NULL;
    if (!movie->cur_save) {
       RARCH_ERR("[STATESTREAM] movie has no current serialized save\n");
       goto exit;
@@ -2255,26 +2241,26 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
             }
             /* Block indexes must be 32bit */
             index = (uint32_t)v.num;
-            if (bsv_dec_read(read_mem, &v, NULL, 0, NULL) < 0
-                  || v.type != BSV_DEC_BIN)
+            /* The block is read into the slot the index keeps it in */
+            if (     !(slot = uint32s_index_slot(movie->blocks))
+                  || rmsgpack_read_bin_into(read_mem, slot,
+                     (uint32_t)block_byte_size, &bin_len) < 0)
             {
                RARCH_ERR("[STATESTREAM] new block value type is wrong\n");
                goto exit;
             }
-            if (v.len != block_byte_size)
+            if (bin_len != block_byte_size)
             {
                RARCH_ERR("[STATESTREAM] new block binary length is wrong: %d vs %d\n",
-                     v.len, block_byte_size);
+                     bin_len, block_byte_size);
                goto exit;
             }
             if (!uint32s_index_insert_exact(movie->blocks, index,
-                     (uint32_t *)v.bin, movie->frame_counter))
+                     slot, movie->frame_counter))
             {
                RARCH_ERR("[STATESTREAM] couldn't insert new block at right index %d\n", index);
                goto exit;
             }
-            /* the index has the payload */
-            v.bin = NULL;
             break;
          case BSV_IFRAME_NEW_SUPERBLOCK_TOKEN:
             if (bsv_dec_read(read_mem, &v, NULL, 0, NULL) < 0
@@ -2286,14 +2272,14 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
             /* Block indices are 32-bit */
             index = (uint32_t)v.num;
             len   = movie->superblocks->object_size;
-            /* The numbers go straight into the superblock the index
-             * takes over. */
-            if (!(superblock = (uint32_t*)malloc(len * sizeof(uint32_t))))
+            /* The numbers go straight into the slot the index keeps
+             * the superblock in. */
+            if (!(slot = uint32s_index_slot(movie->superblocks)))
             {
                RARCH_ERR("[STATESTREAM] out of memory for superblock\n");
                goto exit;
             }
-            rv = bsv_dec_read(read_mem, &v, superblock, len, NULL);
+            rv = bsv_dec_read(read_mem, &v, slot, len, NULL);
             if (v.type != BSV_DEC_ARRAY)
             {
                if (rv < 0)
@@ -2312,13 +2298,11 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
                RARCH_ERR("[STATESTREAM] array read failed\n");
                goto exit;
             }
-            if (!uint32s_index_insert_exact(movie->superblocks, index, superblock, movie->frame_counter))
+            if (!uint32s_index_insert_exact(movie->superblocks, index, slot, movie->frame_counter))
             {
                RARCH_ERR("[STATESTREAM] new superblock couldn't be inserted at right index\n");
                goto exit;
             }
-            /* the index has the superblock */
-            superblock = NULL;
             break;
          case BSV_IFRAME_SUPERBLOCK_SEQ_TOKEN:
             /* The sequence is read into the movie's scratch: the list
@@ -2411,8 +2395,6 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
       }
    }
 exit:
-   free(v.bin);
-   free(superblock);
    uint32s_index_commit(movie->blocks);
    /* Superblocks are small enough that there's no real benefit to garbage collecting them */
    /* uint32s_index_commit(movie->superblocks); */

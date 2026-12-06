@@ -703,6 +703,28 @@ int rmsgpack_read(intfstream_t *fd,
    return rv;
 }
 
+int rmsgpack_read_bin_into(intfstream_t *fd, void *dst, uint32_t cap,
+      uint32_t *len)
+{
+   struct rmsgpack_src s;
+   uint64_t            n    = 0;
+   uint8_t             type = 0;
+   int                 rv   = -1;
+   rmsgpack_src_init(&s, fd);
+   if (     rmsgpack_src_read(&s, &type, 1) == 0
+         && type >= _MPF_BIN8 && type <= _MPF_BIN32
+         && rmsgpack_src_uint(&s, &n,
+            (size_t)1 << (type - _MPF_BIN8)) == 0
+         && n <= cap && n <= rmsgpack_src_left(&s)
+         && rmsgpack_src_read(&s, dst, (size_t)n) == 0)
+   {
+      *len = (uint32_t)n;
+      rv   = 0;
+   }
+   rmsgpack_src_done(&s);
+   return rv;
+}
+
 /**
  * rmsgpack_skip_bytes:
  *
