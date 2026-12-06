@@ -1346,18 +1346,19 @@ SCREEN_NONE_CASES = [
     # Bottom in its own window beside the preset's Top: drawn there
     # straight from the frame, in its Filter.
     ('screens-shader-window', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11', 'd3d12'),
       'settings': SCREEN_WINDOWS,
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
     ('screens-shader-window-sharp', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11', 'd3d12'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'hard': [SCREEN_WINDOW_EDGE]}}),
     ('screens-shader-window-threaded', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'gl', 'd3d11'),
+     {'preset': HISTORY_PRESET,
+      'drivers': ('vulkan', 'gl', 'd3d11', 'd3d12'),
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
@@ -1437,7 +1438,7 @@ SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
 # driver takes has no chain yet.
 SCREEN_OWN_WINDOW_CASES = ('screens-shader-own-window',
                            'screens-shader-own-window-restart')
-SCREEN_OWN_WINDOW_DRIVERS = ('d3d11',)
+SCREEN_OWN_WINDOW_DRIVERS = ('d3d11', 'd3d12')
 # A screen's Integer Scale, laid out as video_views_test's
 # test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
 # without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
