@@ -169,7 +169,11 @@ static void imageviewer_free_image(void)
  * and decoder steps until about IV_PX_PER_FRAME pixels have been
  * decoded (the rows the downscale sink is shown, plus IV_ITER_PX for
  * every step, which is all a decode that makes no rows - an image no
- * larger than the display - is charged). */
+ * larger than the display - is charged).  A lossy WebP's pixel costs
+ * about twice a JPEG's or a PNG's to make (a VP8 macroblock decode,
+ * loop filter and upsample against an inverse DCT or an inflate and
+ * unfilter), so its rows count double: the frame's share of work is
+ * the same whatever the format. */
 #define IV_READ_PER_FRAME (1u << 20)
 #define IV_PX_PER_FRAME   ((int64_t)1 << 20)
 #define IV_ITER_PX        ((int64_t)1 << 10)
@@ -191,6 +195,7 @@ static imageviewer_pending_t iv_pend;
 static int64_t  iv_work;    /* the work clock: pixels decoded */
 static int64_t  iv_steps;
 static unsigned iv_row_w;
+static unsigned iv_row_cost;   /* work a row's pixel is charged */
 
 static int64_t imageviewer_work_now(void)
 {
@@ -207,7 +212,7 @@ static void *iv_sink_begin(unsigned w, unsigned h, unsigned cap)
 static void iv_sink_put(void *st, unsigned y, const uint8_t *px)
 {
    image_texture_downscale_sink.put(st, y, px);
-   iv_work += iv_row_w;
+   iv_work += (int64_t)iv_row_w * iv_row_cost;
 }
 
 static bool iv_sink_finish(void *st, uint32_t **pixels, unsigned *w,
@@ -363,6 +368,7 @@ static bool imageviewer_begin(const char *path)
    }
    iv_pend.len  = (size_t)size;
    iv_pend.type = image_texture_get_type(path);
+   iv_row_cost  = (iv_pend.type == IMAGE_TYPE_WEBP) ? 2 : 1;
    if (iv_pend.cap)
       image_loader_set_row_sink(iv_pend.l, iv_pend.cap, &iv_sink);
    return true;
