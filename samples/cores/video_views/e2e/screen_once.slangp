@@ -1,0 +1,5 @@
+shaders = 2
+shader0 = screen_once.slang
+filter_linear0 = false
+shader1 = screen_once_show.slang
+filter_linear1 = false

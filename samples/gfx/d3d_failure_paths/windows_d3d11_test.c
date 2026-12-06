@@ -5,9 +5,9 @@
  * image while a failed present puts the screens back in the main
  * window, a resize unbinds and remakes its target, a window whose
  * swapchain can't be made goes again, a view whose preset chain the
- * main window ran is not run again, and the layout drawn is the slot it
- * is published from; a window is titled with its screen's name and asks
- * for no inset over it. */
+ * main window ran is not run again, nor an image screen's chain, and
+ * the layout drawn is the slot it is published from; a window is titled
+ * with its screen's name and asks for no inset over it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,6 +99,10 @@ typedef fake_obj *D3D11Resource;
 static int live_objects;
 static int warnings;
 #define RARCH_WARN(...) (warnings++)
+
+/* A frame through d3d11_windows_draw: window 1 wanted; @main_imaged,
+ * the image screens the main window ran */
+static unsigned main_imaged;
 
 static ULONG Release(void *object)
 {
@@ -286,6 +290,7 @@ static struct
    d3d11_chain_t *rendered[RETRO_VIDEO_VIEWS_MAX];
    D3D11RenderTargetView rendered_rtv;
    const video_views_layout_t *rendered_layout;
+   unsigned rendered_imaged;
    unsigned renders;
    unsigned generation;
 } fe;
@@ -442,7 +447,7 @@ static void d3d11_render_overlay(d3d11_video_t *d3d11,
    mark('o');
 }
 
-static void d3d11_views_render(d3d11_video_t *d3d11,
+static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d11_texture_t *canvas, d3d11_chain_t **chains,
@@ -453,7 +458,9 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    fe.renders++;
    fe.rendered_rtv    = rtv;
    fe.rendered_layout = layout;
+   fe.rendered_imaged = src->imaged;
    memcpy(fe.rendered, chains, sizeof(fe.rendered));
+   return 0;
 }
 
 /* The core's names, and the screen a title names as video_windows.c
@@ -517,7 +524,6 @@ static void reset(unsigned flags)
    info.windows           = &frame;
 }
 
-/* A frame through d3d11_windows_draw: window 1 wanted */
 static void run_frame(bool views, d3d11_chain_t *const *main_chains,
       bool direct)
 {
@@ -525,6 +531,7 @@ static void run_frame(bool views, d3d11_chain_t *const *main_chains,
    memset(&src, 0, sizeof(src));
    src.direct = direct ? ~0u : 0;
    src.stock  = direct;
+   src.imaged = main_imaged;
    fe.create  = 1u << 1;
    d3d11_windows_draw(&d3d11, &info, views, main_chains, &src);
 }
@@ -642,6 +649,12 @@ int main(void)
    run_frame(true, main_chains, true);
    CHECK(fe.rendered[0] == &a && fe.rendered[1] == &b);
    main_chains[0] = NULL;
+   /* An image screen's chain the main window ran is drawn from what it
+    * drew */
+   main_imaged = 1u << 2;
+   run_frame(true, main_chains, true);
+   CHECK(fe.rendered_imaged == (1u << 2));
+   main_imaged = 0;
 
    /* Titled with its screen's name; an inset over that screen goes with
     * the window, but neither names it nor is asked for */
