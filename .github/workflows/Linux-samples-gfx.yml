@@ -1420,7 +1420,8 @@ jobs:
           set -eu
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 \
           CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+          ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.github/workflows/scripts/lsan-system.supp:print_suppressions=0 \
+          UBSAN_OPTIONS=halt_on_error=1 \
             python3 samples/gfx/gles_texture_lend/menu_memory.py
 
       - name: GLSL presets reading a view in place, pixel oracle (Mesa EGL, ASan + UBSan)
@@ -1434,7 +1435,8 @@ jobs:
           # from a copy of the view, every filter and wrap taken, both
           # row orders, GLES 3 and 2; what can't be read keeps the copy.
           make clean
-          LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=0 \
+          LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=1 \
+             LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.github/workflows/scripts/lsan-system.supp:print_suppressions=0 \
              UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 120 make check SANITIZER=address,undefined
           echo "[pass] glsl_rect_test, glsl_in_place_test, glsl_colour_test"
@@ -1450,7 +1452,8 @@ jobs:
           # gl2 makes it (GL legacy and core profile, GLES 3 and 2) and
           # drawn once; the SPIR-V passes spirv-val.
           make clean
-          LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=0 \
+          LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=1 \
+             LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.github/workflows/scripts/lsan-system.supp:print_suppressions=0 \
              UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 120 make check SANITIZER=address,undefined
           make clean
@@ -1465,7 +1468,8 @@ jobs:
           # same after the backend's own program as before it, and the
           # ribbon's glow leaves no GLSL program bound over the Cg ones.
           make clean
-          LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=0 \
+          LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=1 \
+             LSAN_OPTIONS=suppressions=$GITHUB_WORKSPACE/.github/workflows/scripts/lsan-system.supp:print_suppressions=0 \
              UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 120 make check-cg SANITIZER=address,undefined
           make clean

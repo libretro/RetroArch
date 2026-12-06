@@ -423,33 +423,14 @@ jobs:
         # captured frame on every call went unnoticed: --max-frames-ss
         # and save-state thumbnails both take that path.  This run
         # takes one and checks for leaks with only the system libraries
-        # suppressed - Mesa, X11, SDL, D-Bus and friends keep caches
-        # alive to exit that are not RetroArch's - so anything left is
-        # ours and fails the job.
+        # suppressed (scripts/lsan-system.supp), so anything left is ours
+        # and fails the job.
         env:
           ASAN_OPTIONS: abort_on_error=1:detect_leaks=1:print_stacktrace=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-          LSAN_OPTIONS: suppressions=/tmp/lsan-system.supp:print_suppressions=0
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/workflows/scripts/lsan-system.supp:print_suppressions=0
         run: |
           set -eu
-          cat > /tmp/lsan-system.supp <<EOF
-          leak:libGL
-          leak:libGLX
-          leak:libGLdispatch
-          leak:libgallium
-          leak:libLLVM
-          leak:_dri.so
-          leak:libEGL
-          leak:libgbm
-          leak:libX11
-          leak:libxcb
-          leak:libSDL2
-          leak:libdbus-1
-          leak:libfontconfig
-          leak:libfreetype
-          leak:libasound
-          leak:libpulse
-          EOF
           mkdir -p /tmp/lsan-cfg /tmp/lsan-shots
           cat > /tmp/lsan-cfg/retroarch.cfg <<EOF
           video_driver = "sdl2"

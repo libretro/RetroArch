@@ -1,0 +1,20 @@
+# LeakSanitizer: leaks inside the system libraries only - Mesa, X11,
+# SDL, D-Bus and friends keep caches alive to exit that are not
+# RetroArch's. Anything left is ours.
+leak:libGL
+leak:libGLX
+leak:libGLdispatch
+leak:libgallium
+leak:libLLVM
+leak:_dri.so
+leak:libEGL
+leak:libgbm
+leak:libX11
+leak:libxcb
+leak:libSDL2
+leak:libdbus-1
+leak:libfontconfig
+leak:libfreetype
+leak:libasound
+leak:libpulse
+leak:libCg
