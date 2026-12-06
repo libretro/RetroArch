@@ -2189,7 +2189,7 @@ SCREEN_IMAGE_SHADER_CASES = [
     ('screens-shader-image-both', 'image',
      [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
      {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
-      'drivers': ('glcore', 'd3d11'),
+      'drivers': ('glcore', 'vulkan', 'd3d11'),
       'settings': {'video_windows_enable': 'true'},
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_once}"\n'
                            'video_screen3_display = "both"\n'},
@@ -2199,7 +2199,7 @@ SCREEN_IMAGE_SHADER_CASES = [
     ('screens-shader-image-both-size', 'image',
      [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
      {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
-      'drivers': ('glcore', 'd3d11'),
+      'drivers': ('glcore', 'vulkan', 'd3d11'),
       'settings': {'video_windows_enable': 'true'},
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_size}"\n'
                            'video_screen3_display = "both"\n'},
