@@ -787,8 +787,13 @@ RETRO_API void harness_core_fb_access(unsigned a) { harness_fb_access = a; }
 static unsigned harness_stamp;
 /* The number the last frame pushed, not a dupe, carried */
 static unsigned harness_last_pushed;
+/* The number last written to the core's own buffer: a dupe frame
+ * writes it too, so a frame pushed from that buffer earlier now reads
+ * this */
+static unsigned harness_last_written;
 RETRO_API void harness_core_stamp(unsigned on)      { harness_stamp = on; }
 RETRO_API unsigned harness_core_last_pushed(void)   { return harness_last_pushed; }
+RETRO_API unsigned harness_core_last_written(void)  { return harness_last_written; }
 RETRO_API unsigned harness_core_fb_granted(void)   { return harness_fb_granted; }
 RETRO_API unsigned harness_core_fb_uncached(void)  { return harness_fb_uncached; }
 
@@ -898,6 +903,8 @@ void retro_run(void)
          *(uint16_t*)px = (uint16_t)v;
    }
    push = dst;
+   if (dst == frame)
+      harness_last_written = n;
    if (harness_use_fb == 2 && h == H)
    {
       /* Cropped window: CROP_Y rows down and CROP_X pixels in, at the

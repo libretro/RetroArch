@@ -9312,12 +9312,14 @@ static void lane_paused_repeat_mode(int mode, const char *name)
    dylib_t lib = runloop_state_get_ptr()->lib_handle;
    void (*use_fb)(int) = lib ? (void (*)(int))dylib_proc(lib, "harness_core_use_framebuffer") : NULL;
    unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
+   unsigned (*written)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_written") : NULL;
    thread_video_t *thr;
    unsigned n, out_w, out_h, crop_x, crop_y;
    uint64_t zc;
 
-   CHECK(use_fb && last, "harness core lacks the framebuffer exports");
-   if (!use_fb || !last)
+   CHECK(use_fb && last && written,
+         "harness core lacks the framebuffer exports");
+   if (!use_fb || !last || !written)
       return;
 
    set_threaded_via_setting(true);
@@ -9337,9 +9339,11 @@ static void lane_paused_repeat_mode(int mode, const char *name)
    run_frames(8);
    video_thread_wait_idle();
 
-   /* The pattern the core wrote: pixel i of the loan is run + i */
+   /* The pattern the core wrote: pixel i of the loan is run + i. Its
+    * own buffer holds the last run's, a dupe's too: the cached frame
+    * points there. */
    plrep_rgb32      = thr->info.rgb32;
-   n                = last();
+   n                = mode == 0 ? written() : last();
    crop_x           = mode == 2 ? PLREP_CROP_X : 0;
    crop_y           = mode == 2 ? PLREP_CROP_Y : 0;
    out_w            = PLREP_W - 2 * crop_x;
