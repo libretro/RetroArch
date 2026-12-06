@@ -3909,7 +3909,11 @@ static bool rarch_menu_init(
       )
 {
 #ifdef HAVE_CONFIGFILE
-   bool menu_show_start_screen = settings->bools.menu_show_start_screen;
+   /* A media launch covers the menu, which would hide the first start's
+    * dialogs and the prompt it waits on: they keep for a start that
+    * shows the menu */
+   bool menu_show_start_screen = settings->bools.menu_show_start_screen
+      && !menu_driver_media_startup_token();
    bool config_save_on_exit    = settings->bools.config_save_on_exit;
 #endif
 
