@@ -107,9 +107,10 @@
  *                                   Undefined: never
  *   VV_WINDOWS                      defined, with VV_OWN_RETIRE, where
  *                                   screen windows draw views: the
- *                                   views_placed, windows_wanted,
- *                                   images_placed and
- *                                   windows_images_wanted calls below
+ *                                   views_placed and windows_wanted
+ *                                   calls below, and with
+ *                                   VV_IMAGE_CREATE images_placed and
+ *                                   windows_images_wanted
  *   VV_IMAGE_CREATE(drv, screen, xr)
  *                                   image screen @screen's chain from
  *                                   the main preset, the headset's with
@@ -530,6 +531,7 @@ static unsigned VV_FN(windows_wanted)(const video_views_map_t *map,
    return found;
 }
 
+#ifdef VV_IMAGE_CREATE
 /* The image screens with a place: in @layout, blank too, or in a screen
  * window, @window_screens as views_placed has it */
 static unsigned VV_FN(images_placed)(const video_views_map_t *map,
@@ -558,6 +560,7 @@ static unsigned VV_FN(windows_images_wanted)(const video_views_map_t *map,
       found |= wanted[w] & window_screens[w];
    return found & map->image & ~map->unshaded;
 }
+#endif
 #endif
 
 /* The first of @own's pending chains for @slot, @gen and @nearest, of

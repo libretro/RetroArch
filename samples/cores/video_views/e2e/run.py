@@ -1968,7 +1968,8 @@ SCREEN_OWN_CASES = [
     # main preset in the main window, also threaded; then kept through the
     # sub-frame calls that leave the window's image as it was
     ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11'),
+     {'preset': True,
+      'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE],
@@ -1976,7 +1977,8 @@ SCREEN_OWN_CASES = [
                  'title': 'RetroArch - Bottom'},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-threaded', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11'),
+     {'preset': True,
+      'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
@@ -2275,7 +2277,8 @@ SCREEN_OWN_FILTER_CASES = [
     # Bottom Sharp in its own window beside Top's Smooth: the window asks
     # for the second chain, and is shot once it draws it
     ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11'),
+     {'preset': True,
+      'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
                            'video_screen2_shader = "{screen_b}"\n'
