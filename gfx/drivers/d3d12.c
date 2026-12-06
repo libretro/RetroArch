@@ -602,11 +602,13 @@ enum d3d12_window_fit
  * a heap of its own, whose last is the canvas's, as the main window's,
  * for the views anaglyph and interlaced blend. @drawn: recorded into
  * the frame's list into buffer @index, presented once it executes.
- * @picks: its last, whose chains the frame's settle wants. */
+ * @picks: its last, whose chains the frame's settle wants; @picked, the
+ * screens they were for. */
 struct d3d12_window
 {
    video_window_native_t   native;
    video_views_picks_t     picks;
+   unsigned                picked;
    d3d12_texture_t         canvas;
    video_views_target_t    canvas_target;
    d3d12_descriptor_heap_t rtv_heap;
@@ -12580,6 +12582,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
             blend || !layout->offscreen,
             blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;
+   win->picked = f->window_screens[w];
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
@@ -12807,6 +12810,33 @@ static VIDEO_NOINLINE void d3d12_windows_record(d3d12_video_t *d3d12,
             D3D12_RESOURCE_STATE_COPY_SOURCE);
 }
 
+/* Whether a screen window draws a view straight from the frame: one of
+ * a screen drawn without a shader, or one its last picks drew stock */
+static bool d3d12_windows_stocked(const d3d12_video_t *d3d12,
+      const video_frame_info_t *video_info)
+{
+   unsigned w;
+   unsigned drawn                 = 0;
+   const video_windows_frame_t *f = video_info->windows;
+   if (!f)
+      return false;
+   /* A kept window keeps its last image; a screen its last picks were
+    * not for (a window made or taken, an inset joining) has none yet */
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      const struct d3d12_window *win = &d3d12->windows.win[w];
+      if (!f->window_screens[w] || (f->window_keep & (1u << w)))
+         continue;
+      if (     (f->window_screens[w] & ~win->picked)
+            || win->picks.stocked)
+         return true;
+      drawn |= f->window_screens[w];
+   }
+   return (video_views_with_insets(&video_info->views,
+            f->plan.separate_mask & drawn)
+         & video_info->views.unshaded) != 0;
+}
+
 /* The windows recorded into the list just executed, shown at interval
  * 0 without waiting: a full queue keeps the last image, a failure puts
  * the screens back in the main window */
@@ -12923,6 +12953,7 @@ static bool d3d12_gfx_frame_body(
    struct d3d12_sw_src sw_src;
    bool sw_pending                = false;
    bool sw_kept                   = false;
+   bool sw_upload                 = false;
    bool views_per_eye             = false;
 #ifdef HAVE_OVERLAY
    /* Across a screen's own window (VIDEO_WINDOW_UI_OVERLAY), not here */
@@ -13600,16 +13631,21 @@ recording_resize_deferred:;
          0, 0);
    d3d12_own_luts_record(d3d12);
 #endif
-   if (     sw_pending && views_copies && !views_direct
-         && !d3d12->views.written_seen)
+   /* Also uploaded as the stock path does for views drawn straight from
+    * it beside them, here or in a screen window; the preset views copy
+    * theirs out of it */
+   sw_upload = sw_pending && (!views_copies || views_direct
+#ifdef D3D12_WINDOWS
+         || d3d12_windows_stocked(d3d12, video_info)
+#endif
+         );
+   if (sw_pending && !sw_upload && !d3d12->views.written_seen)
    {
       d3d12->views.written_seen = true;
       RARCH_LOG("[D3D12] Views' presets have each view of a software "
             "frame written straight in.\n");
    }
-   /* Also uploaded as the stock path does for views drawn straight from
-    * it beside them; the preset views copy theirs out of it */
-   if (sw_pending && (!views_copies || views_direct))
+   if (sw_upload)
    {
       d3d12_sw_upload(d3d12, &d3d12->filter.history[0], &sw_src, 0, 0,
             width, height);
@@ -13623,7 +13659,7 @@ recording_resize_deferred:;
          d3d12->upload.format = d3d12->format;
       }
    }
-   sw_pending = sw_pending && views_copies && !views_direct;
+   sw_pending = sw_pending && !sw_upload;
    /* d3d12->vp is the whole window while views draw. */
    if (views != d3d12->views.active)
    {
