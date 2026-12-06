@@ -121,6 +121,10 @@ bool command_event(enum event_command cmd, void *data)
 static bool fill_pending;
 static unsigned fills, loads_unfilled;
 bool event_save_items_fill_pending(void) { return fill_pending; }
+/* The frame start's fill wrote into the core */
+static bool fill_wrote;
+bool event_save_items_fill(bool is_sram_load_disabled)
+{ (void)is_sram_load_disabled; return fill_wrote; }
 
 /* The runs inside which the core registers a save item */
 static unsigned register_first, register_last;
@@ -444,6 +448,8 @@ bool core_session_link_interface(unsigned console, void *data)
    return false;
 }
 void video_driver_session_present(void) {}
+static unsigned history_drops;
+void runahead_drop_history(void) { history_drops++; }
 
 char *dir_get_ptr(enum rarch_dir_type type)
 {
@@ -1476,6 +1482,21 @@ static void sync_done(void)
    hold_done(SAVE_LOAD_HOLD_CLOUD_SYNC);
 }
 
+/* A fill that wrote into the core drops the run-ahead history: a
+ * rollback to it would undo the fill */
+static void test_fill_history(void)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      fill_wrote    = i != 0;
+      history_drops = 0;
+      runloop_save_items_fill(&runloop_state);
+      assert(history_drops == i);
+   }
+   fill_wrote = false;
+}
+
 /* slots_after_hold: the state and replay slots follow the folders as
  * the startup sync left them, and the remembered slot is checked there */
 static void test_slots_after_hold(void)
@@ -2014,6 +2035,7 @@ int main(void)
    test_content_load_sweep();
    test_suspend_slot();
    test_slots_after_hold();
+   test_fill_history();
    reset(3, true);
    assert(command_event_load_auto_state());
    runloop_load_deferred_auto_state();

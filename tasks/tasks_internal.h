@@ -687,8 +687,9 @@ bool event_save_files_in_memory(void);
  * the set before */
 void event_save_items_registered(void);
 
-/* At each frame start: items added or grown since are filled */
-void event_save_items_fill(bool is_sram_load_disabled);
+/* At each frame start: items added or grown since are filled. True
+ * when a fill wrote into an item. */
+bool event_save_items_fill(bool is_sram_load_disabled);
 
 /* An item waits for that fill */
 bool event_save_items_fill_pending(void);

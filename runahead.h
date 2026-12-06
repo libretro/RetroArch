@@ -69,6 +69,9 @@ bool serialization_register(const struct retro_savestate_lifetime *iface);
 bool serialization_owned_context(void);
 bool serialization_lifetime_active(void);
 void serialization_clear_history(void);
+/* After the frontend writes into the core between frames (a save
+ * item's fill): no rollback goes back past the write. Main thread. */
+void runahead_drop_history(void);
 void serialization_close(void);
 
 typedef bool(*runahead_load_state_function)(const void*, size_t);

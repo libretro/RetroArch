@@ -1688,6 +1688,172 @@ static void lane_steep_ahead(void)
    printf("[%s] steep_ahead\n", failures == before ? "ok" : "FAIL");
 }
 
+#if defined(HAVE_REWIND) && defined(HAVE_COMMAND)
+static bool rewind_key;
+
+static void rewind_poll(command_t *cmd)
+{
+   cmd->state[RARCH_REWIND] = rewind_key;
+}
+
+static void rewind_reply(command_t *cmd, const char *data, size_t len) { }
+
+/* Card A gives way to B mid-game: none of A's bytes come back into B's
+ * memory or file by a rewind past the change (@way 0), the hotkey (1) or
+ * REWIND_SECONDS (2) before B's fill, or preemptive frames (3). B has no
+ * file, or with @found its own. */
+static void card_change(unsigned way, bool found)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char a[PATH_MAX_LENGTH];
+   static char b[PATH_MAX_LENGTH];
+   static command_t cmd;
+   unsigned char want[CARD_SIZE];
+   unsigned char was[CARD_SIZE];
+   unsigned loads;
+   settings_t *settings           = config_get_ptr();
+   runloop_state_t *rl            = runloop_state_get_ptr();
+   input_driver_state_t *input_st = input_state_get_ptr();
+   command_t *had                 = input_st->command[1];
+   bool rewind_enable             = settings->bools.rewind_enable;
+   bool preempt_enable            = settings->bools.preemptive_frames_enable;
+   unsigned frames                = settings->uints.run_ahead_frames;
+
+   memset(&cmd, 0, sizeof(cmd));
+   cmd.poll    = rewind_poll;
+   cmd.replier = rewind_reply;
+   lane_file(a, "cardswap-a", "mcr");
+   lane_file(b, "cardswap-b", "mcr");
+   memset(want, 7, sizeof(want));
+   memset(was, 0x5a, sizeof(was));
+   filestream_write_file(a, want, sizeof(want));
+   filestream_delete(b);
+   mode_start("cardswap", bin);
+   log_mark = strlen(core_log());
+   core_late(1, a, 0);
+   run_until(registered);
+   CHECK(!memcmp(core_card(), want, sizeof(want)),
+         "card change %u %d: A was not loaded", way, found);
+   memset(want, found ? 9 : 0, sizeof(want));
+   if (found)
+      filestream_write_file(b, want, sizeof(want));
+   memcpy(core_card(), was, sizeof(was));
+   if (way < 3)
+   {
+      settings->bools.rewind_enable = true;
+      command_event(CMD_EVENT_REWIND_INIT, NULL);
+   }
+#ifdef HAVE_RUNAHEAD
+   else
+   {
+      settings->bools.preemptive_frames_enable = true;
+      settings->uints.run_ahead_frames         = 4;
+      command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+      CHECK(rl->preempt_data, "card change %u %d: no preemptive frames",
+            way, found);
+   }
+#endif
+   passes(10);
+   CHECK(way == 3 || rl->rewind_st.state, "card change %u %d: no rewind",
+         way, found);
+
+   core_late(1, b, 0);
+   passes(1);
+   CHECK(event_save_items_fill_pending() && !core_card()[0],
+         "card change %u %d: B is not waiting for its fill", way, found);
+   loads = core_unserializes();
+   if (way == 1)
+   {
+      rewind_key              = true;
+      cmd.state[RARCH_REWIND] = true;
+      input_st->command[1]    = &cmd;
+   }
+   else if (way == 2)
+      CHECK(!command_rewind_seconds(&cmd, "1"),
+            "card change %u %d: the command is taken before the fill", way,
+            found);
+   /* The frame that fills B */
+   passes(1);
+   rewind_key           = false;
+   input_st->command[1] = had;
+   CHECK(core_unserializes() == loads,
+         "card change %u %d: a state loaded before the fill", way, found);
+   passes(2);
+   CHECK(!memcmp(core_card(), want, sizeof(want)),
+         "card change %u %d: B does not hold its own save (%02x)", way,
+         found, core_card()[0]);
+   if (!way)
+      state_manager_rewind_steps(&rl->rewind_st, 1000);
+   else if (way == 3)
+   {
+      rl->flags |= RUNLOOP_FLAG_INPUT_IS_DIRTY;
+      passes(1);
+   }
+   CHECK(!memcmp(core_card(), want, sizeof(want)),
+         "card change %u %d: A's bytes are back (%02x)", way, found,
+         core_card()[0]);
+
+   /* B rewinds as A did */
+   if (way == 1 || way == 2)
+   {
+      passes(10);
+      loads = core_unserializes();
+      if (way == 1)
+      {
+         rewind_key              = true;
+         cmd.state[RARCH_REWIND] = true;
+         input_st->command[1]    = &cmd;
+      }
+      else
+         CHECK(command_rewind_seconds(&cmd, "1"),
+               "card change %u %d: the command is refused after the fill",
+               way, found);
+      passes(3);
+      rewind_key           = false;
+      input_st->command[1] = had;
+      CHECK(core_unserializes() > loads,
+            "card change %u %d: no rewind after the fill", way, found);
+   }
+   command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+   settings->bools.rewind_enable            = rewind_enable;
+   settings->bools.preemptive_frames_enable = preempt_enable;
+   settings->uints.run_ahead_frames         = frames;
+#ifdef HAVE_RUNAHEAD
+   command_event(CMD_EVENT_PREEMPT_UPDATE, NULL);
+#endif
+   core_card()[1] = 0x42;
+   memcpy(want, core_card(), sizeof(want));
+   switch_to(idle_bin);
+   CHECK(file_holds(a, was, sizeof(was)),
+         "card change %u %d: A's file does not hold its last bytes", way,
+         found);
+   CHECK(!want[0] == !found && file_holds(b, want, sizeof(want)),
+         "card change %u %d: B's file does not hold its own bytes", way,
+         found);
+   filestream_delete(a);
+   filestream_delete(b);
+   lane_file(a, "cardswap", "srm");
+   filestream_delete(a);
+   filestream_delete(bin);
+}
+
+static void lane_card_change(void)
+{
+   unsigned way;
+   unsigned before = failures;
+   for (way = 0; way < 4; way++)
+   {
+#ifndef HAVE_RUNAHEAD
+      if (way == 3)
+         break;
+#endif
+      card_change(way, false);
+      card_change(way, true);
+   }
+   printf("[%s] card change\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
 static bool replay_on(void)
 {
    return input_state_get_ptr()->bsv_movie_state_handle != NULL;
@@ -2694,6 +2860,9 @@ int main(int argc, char *argv[])
    lane_steep_rolled();
    lane_steep_reregister();
    lane_steep_ahead();
+#if defined(HAVE_REWIND) && defined(HAVE_COMMAND)
+   lane_card_change();
+#endif
    lane_replay();
    lane_replay_seek();
    lane_roots();

@@ -2087,26 +2087,37 @@ static void test_cut_before_fill(void)
    }
 }
 
-/* A grow over a kept tail is filled at the frame start, then told. */
+/* A grow over a kept tail is filled at the frame start, or by a save
+ * (pass 1) or a flush (2) before it, then told there. */
 static void test_grow_told(void)
 {
    unsigned char file[16];
    struct retro_save_item items[1];
+   unsigned pass;
 
-   start();
-   fill_bytes(file, sizeof(file), 0x60);
-   put(srm_path, file, sizeof(file));
-   items[0]              = buffer_item("srm", srm_path);
-   items[0].num_segments = 1;
-   register_items(items, 1);
-   CHECK(event_load_save_files(false) && loaded_calls == 1,
-         "grow_told: load not told");
-   items[0].num_segments = 2;
-   register_items(items, 1);
-   CHECK(loaded_calls == 1, "grow_told: told inside the call");
-   event_save_items_fill(false);
-   CHECK(loaded_calls == 2 && !memcmp(iram, file + 8, 4),
-         "grow_told: grow not filled and told");
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      fill_bytes(file, sizeof(file), 0x60);
+      put(srm_path, file, sizeof(file));
+      items[0]              = buffer_item("srm", srm_path);
+      items[0].num_segments = 1;
+      register_items(items, 1);
+      CHECK(event_load_save_files(false) && loaded_calls == 1,
+            "grow_told: load not told");
+      items[0].num_segments = 2;
+      register_items(items, 1);
+      CHECK(loaded_calls == 1, "grow_told: told inside the call");
+      if (pass == 1)
+         save_files();
+      else if (pass == 2)
+         event_flush_save_items(true, false, 0);
+      /* The core's memory changed: run-ahead drops its history */
+      CHECK(event_save_items_fill(false), "grow_told: fill not reported");
+      CHECK(loaded_calls == 2 && !memcmp(iram, file + 8, 4),
+            "grow_told: grow not filled and told");
+      CHECK(!event_save_items_fill(false), "grow_told: reported twice");
+   }
 }
 
 /* loaded() once per frontend item, after its bytes are in, also when
