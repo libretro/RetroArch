@@ -222,6 +222,14 @@ struct rpng_process
    uint32_t *half;
    uint32_t *rows_out;
    void    (*p7_flush)(void *user);
+   /* Passes 1-6 go into half a line at a time as they unfilter, with
+    * no pass buffer: half_line is the pass's next line.  half_bpp,
+    * when not 0, is the bytes a pixel half keeps: an 8- or 16-bit
+    * image of under four bytes a pixel (grey, grey+alpha, RGB8, an
+    * 8-bit palette) keeps its even rows as their PNG samples, made
+    * into pixels as each goes out */
+   unsigned  half_bpp;
+   unsigned  half_line;
    void     *p7_user;
    uint32_t *palette;
    /* tRNS colour key of a greyscale or truecolour image, resolved
@@ -381,7 +389,8 @@ struct rpng
    size_t    rows_buf_w;
    unsigned  rows_next;
    unsigned  rows_half;
-   uint32_t *rows_even;   /* an Adam7 image's even rows (process->half) */
+   uint32_t *rows_even;   /* an Adam7 image's even rows (process->half);
+                           * process->half_bpp bytes a pixel when not 0 */
 };
 
 static const struct adam7_pass rpng_passes[] = {
@@ -2582,6 +2591,14 @@ static int rpng_reverse_filter_init(const struct png_ihdr *ihdr,
        * share one buffer, sized once for the largest of them. */
       if (pngp->pass_pos == ARRAY_SIZE(rpng_passes) - 1)
          pngp->data = NULL;
+      else if (pngp->half)
+      {
+         /* Going out in rows: each line straight into the even rows
+          * (rpng_half_scatter), with no pass buffer.  data only marks
+          * a pass 1-6 as begun; nothing is written through it. */
+         pngp->data      = pngp->half;
+         pngp->half_line = 0;
+      }
       else
       {
          if ((size_t)pngp->pass_width * pngp->pass_height > pngp->pass_cap)
@@ -2811,7 +2828,7 @@ static void rpng_apply_trns_key(uint32_t *data,
 /* Pixel-format conversion of one unfiltered scanline into the 32-bit
  * output row, factored out of the per-line path so the wavefront pair
  * path below can convert two rows from two buffers. */
-static void rpng_reverse_filter_convert(uint32_t *data,
+static void rpng_reverse_filter_convert_line(uint32_t *data,
       const struct png_ihdr *ihdr,
       struct rpng_process *pngp, const uint8_t *decoded)
 {
@@ -2857,6 +2874,68 @@ static void rpng_reverse_filter_convert(uint32_t *data,
 
    if (pngp->flags & RPNG_PROCESS_FLAG_TRNS_KEY)
       rpng_apply_trns_key(data, ihdr, pngp, decoded);
+}
+
+/* Adam7 pass 1-6 line @decoded straight to its place in the even rows
+ * (rpng_set_rows): every pass but 7 starts on an even row and steps by
+ * an even number of them, so in the even rows alone it is half of
+ * each.  As its samples where half keeps those, else made into pixels
+ * in rows_out (free until pass 7) and spread from there. */
+static void rpng_half_scatter(const struct png_ihdr *ihdr,
+      struct rpng_process *pngp, const uint8_t *decoded)
+{
+   const struct adam7_pass *ps = &rpng_passes[pngp->pass_pos];
+   size_t   w  = pngp->image_stride;
+   size_t   y  = ps->y / 2 + (size_t)pngp->half_line++ * (ps->stride_y / 2);
+   unsigned n  = pngp->pass_width;
+   unsigned x;
+   if (pngp->half_bpp)
+   {
+      unsigned b    = pngp->half_bpp;
+      size_t   step = (size_t)ps->stride_x * b;
+      uint8_t *out  = (uint8_t*)pngp->half + (y * w + ps->x) * b;
+      switch (b)
+      {
+         case 1:
+            for (x = 0; x < n; x++, out += step)
+               out[0] = decoded[x];
+            break;
+         case 2:
+            for (x = 0; x < n; x++, out += step, decoded += 2)
+            {
+               out[0] = decoded[0];
+               out[1] = decoded[1];
+            }
+            break;
+         default:
+            for (x = 0; x < n; x++, out += step, decoded += 3)
+            {
+               out[0] = decoded[0];
+               out[1] = decoded[1];
+               out[2] = decoded[2];
+            }
+            break;
+      }
+   }
+   else
+   {
+      const uint32_t *in  = pngp->rows_out;
+      uint32_t       *out = pngp->half + y * w + ps->x;
+      rpng_reverse_filter_convert_line(pngp->rows_out, ihdr, pngp, decoded);
+      for (x = 0; x < n; x++, out += ps->stride_x)
+         *out = in[x];
+   }
+}
+
+static INLINE void rpng_reverse_filter_convert(uint32_t *data,
+      const struct png_ihdr *ihdr,
+      struct rpng_process *pngp, const uint8_t *decoded)
+{
+   /* pass 1-6 of an Adam7 image going out in rows: into the even rows */
+   if (pngp->half && pngp->data)
+      rpng_half_scatter(ihdr, pngp, decoded);
+   else
+      rpng_reverse_filter_convert_line(data, ihdr, pngp, decoded);
 }
 
 /* Whether rows unfilter straight into the output: 8-bit RGBA wanted as
@@ -3160,7 +3239,8 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
    if (pngp->data)
    {
       pngp->out_cursor = pngp->data;
-      pngp->out_stride = pngp->pass_width;
+      /* into the even rows by rpng_half_scatter, not the cursor */
+      pngp->out_stride = pngp->half ? 0 : pngp->pass_width;
    }
    else if (!(pngp->flags & RPNG_PROCESS_FLAG_P7_STARTED))
    {
@@ -3235,18 +3315,8 @@ static int rpng_reverse_filter_adam7_iterate(uint32_t **data_,
       pngp->adam7_restore_buf_size  = 0;
    }
 
-   if (pngp->data && pngp->half)
-   {
-      /* Every pass but 7 starts on an even row and steps by an even
-       * number of them: in the even rows alone, half of each */
-      struct adam7_pass even = rpng_passes[pngp->pass_pos];
-      even.y        /= 2;
-      even.stride_y /= 2;
-      rpng_reverse_filter_adam7_deinterlace_pass(pngp->half,
-            pngp->image_stride, pngp->data, pngp->pass_width,
-            pngp->pass_height, &even);
-   }
-   else if (pngp->data)
+   /* (going out in rows, the lines are in the even rows already) */
+   if (pngp->data && !pngp->half)
       rpng_reverse_filter_adam7_deinterlace_pass(data,
             pngp->image_stride, pngp->data, pngp->pass_width,
             pngp->pass_height,
@@ -3485,8 +3555,18 @@ error:
  * caller in byte order */
 static void rpng_rows_even_out(rpng_t *rpng, unsigned r)
 {
+   struct rpng_process *p = rpng->process;
    size_t    w   = rpng->ihdr.width;
    uint32_t *row = rpng->rows_even + (size_t)r * w;
+   if (p->half_bpp)
+   {
+      /* Its samples, made into pixels in the half of rpng_set_rows's
+       * four rows pass 7 is not writing: the one whose rows went out
+       * at the last flush */
+      row = rpng->rows_buf + (size_t)(rpng->rows_half ^ 1) * 2 * w;
+      rpng_reverse_filter_convert_line(row, &rpng->ihdr, p,
+            (const uint8_t*)rpng->rows_even + (size_t)r * w * p->half_bpp);
+   }
 #ifdef MSB_FIRST
    size_t x;
    for (x = 0; x < w; x++)
@@ -3568,8 +3648,21 @@ static int rpng_load_image_argb_process_output_init(
    {
       size_t n = (size_t)rpng->ihdr.width
                * (((size_t)rpng->ihdr.height + 1) / 2);
+      /* Under four bytes a pixel the even rows are kept as samples:
+       * an RGB8 image's in three quarters of the pixels' room, a grey
+       * or palette one's in a quarter */
+      unsigned ch = rpng->ihdr.color_type == PNG_IHDR_COLOR_RGB  ? 3
+                  : rpng->ihdr.color_type == PNG_IHDR_COLOR_RGBA ? 4
+                  : rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA ? 2
+                  : 1;
+      unsigned b  = rpng->ihdr.depth >= 8 ? ch * (rpng->ihdr.depth / 8) : 0;
+      process->half_bpp = b && b < 4 ? b : 0;
       free(rpng->rows_even);
-      if (!(rpng->rows_even = (uint32_t*)malloc(n * sizeof(uint32_t))))
+      /* (the slack: a SIMD line conversion reads a little past a
+       * row's samples) */
+      if (!(rpng->rows_even = (uint32_t*)malloc(process->half_bpp
+                  ? n * process->half_bpp + 64
+                  : n * sizeof(uint32_t))))
          return -1;
       process->half     = rpng->rows_even;
       process->rows_out = rpng->rows_buf;
