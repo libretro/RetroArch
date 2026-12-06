@@ -9153,6 +9153,121 @@ static void lane_zero_copy_mode(int mode, const char *name)
             name, g1 - g0, zc1 - zc0);
 }
 
+/* ------------------------------------------------------------------ */
+/* Lane: a cropped loan redrawn while paused                           */
+/*   The cached frame of a core that pushed a window into a lent slot  */
+/*   points into the wrapper's own buffer. Each paused redraw pushes   */
+/*   it again; every one has to reach the driver as the frame pushed.  */
+/* ------------------------------------------------------------------ */
+
+#define PLREP_W      320
+#define PLREP_CROP_X 8
+#define PLREP_CROP_Y 4
+
+static video_driver_t        plrep_driver;
+static const video_driver_t *plrep_inner;
+static uint32_t              plrep_want_first;
+static uint32_t              plrep_want_last;
+static unsigned              plrep_frames;
+static unsigned              plrep_bad;
+static bool                  plrep_rgb32;
+
+static uint32_t plrep_px(const uint8_t *p)
+{
+   return plrep_rgb32 ? *(const uint32_t*)p : *(const uint16_t*)p;
+}
+
+static bool plrep_frame(void *data, const void *frame,
+      unsigned dims, uint64_t frame_count,
+      unsigned pitch, const char *msg, video_frame_info_t *video_info)
+{
+   if (     frame && frame != RETRO_HW_FRAME_BUFFER_VALID
+         && video_info && video_info->frame_repeat)
+   {
+      const uint8_t *f = (const uint8_t*)frame;
+      unsigned w       = VIDEO_SCALE_W(dims);
+      unsigned h       = VIDEO_SCALE_H(dims);
+      plrep_frames++;
+      if (     !w || !h
+            || plrep_px(f) != plrep_want_first
+            || plrep_px(f + (size_t)(h - 1) * pitch
+               + (size_t)(w - 1) * (plrep_rgb32 ? 4 : 2)) != plrep_want_last)
+         plrep_bad++;
+   }
+   return plrep_inner->frame(data, frame, dims, frame_count, pitch,
+         msg, video_info);
+}
+
+static void lane_paused_lent_repeat(void)
+{
+   unsigned had = failures;
+   dylib_t lib = runloop_state_get_ptr()->lib_handle;
+   void (*use_fb)(int) = lib ? (void (*)(int))dylib_proc(lib, "harness_core_use_framebuffer") : NULL;
+   unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
+   thread_video_t *thr;
+   unsigned n, out_w, out_h;
+
+   CHECK(use_fb && last, "harness core lacks the framebuffer exports");
+   if (!use_fb || !last)
+      return;
+
+   set_threaded_via_setting(true);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   run_frames(10);
+   expect_wrapper(true, "paused lent repeat lane");
+   thr = (thread_video_t*)video_state_get_ptr()->data;
+
+   video_thread_wait_idle();
+   plrep_inner        = thr->driver;
+   plrep_driver       = *thr->driver;
+   plrep_driver.frame = plrep_frame;
+   set_driver(thr, &plrep_driver);
+
+   use_fb(2);
+   run_frames(8);
+   use_fb(0);
+   video_thread_wait_idle();
+
+   /* The pattern the core wrote: pixel i of the loan is run + i */
+   plrep_rgb32      = thr->info.rgb32;
+   n                = last();
+   out_w            = PLREP_W - 2 * PLREP_CROP_X;
+   out_h            = 240 - 2 * PLREP_CROP_Y;
+   plrep_want_first = n + PLREP_CROP_Y * PLREP_W + PLREP_CROP_X;
+   plrep_want_last  = n + (PLREP_CROP_Y + out_h - 1) * PLREP_W
+      + PLREP_CROP_X + out_w - 1;
+   if (!plrep_rgb32)
+   {
+      plrep_want_first &= 0xffff;
+      plrep_want_last  &= 0xffff;
+   }
+   plrep_frames     = 0;
+   plrep_bad        = 0;
+
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   CHECK(menu_is_up(), "paused lent repeat lane: menu did not open");
+   run_frames(24);
+   video_thread_wait_idle();
+
+   CHECK(plrep_frames >= 8,
+         "paused lent repeat lane: only %u redraws reached the driver",
+         plrep_frames);
+   CHECK(plrep_bad == 0,
+         "paused lent repeat lane: %u of %u redraws differ from the frame "
+         "pushed", plrep_bad, plrep_frames);
+
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   set_driver(thr, plrep_inner);
+   set_threaded_via_setting(false);
+   if (!menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] paused lent repeat lane (%u redraws)\n",
+            plrep_frames);
+}
+
 static bool capacity_accept_format;
 
 static bool capacity_set_format(void *data, bool rgb32, unsigned scale)
@@ -16012,6 +16127,7 @@ int main(int argc, char *argv[])
       lane_cached_framebuffer();
    lane_zero_copy();
    lane_zero_copy_ring_full();
+   lane_paused_lent_repeat();
    if (real_driver())
       lane_lent_window_paused();
    if (     real_driver()

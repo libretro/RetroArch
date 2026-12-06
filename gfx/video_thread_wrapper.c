@@ -4706,6 +4706,19 @@ static bool video_thread_frame(void *data, const void *frame_,
       thr->frame.spare_mem           = displaced;
       thr->frame.spare               = thr->frame.mem[displaced].ptr;
    }
+   /* Already in the picked slot: the cached frame of a core that
+    * rendered into the loan, pushed again. Copied, it would be copied
+    * over itself. */
+   else if (!zero_copy && frame_ && !dupe_dropped)
+   {
+      uintptr_t f = (uintptr_t)frame_;
+      uintptr_t b = (uintptr_t)thr->frame.slot[slot].buffer;
+      if (f >= b && f - b < thr->frame.buffer_size)
+      {
+         zero_copy = true;
+         lent_off  = (size_t)(f - b);
+      }
+   }
 
    /* Recording buffers stopped earlier that no slot in flight names */
    if (((video_thread_private_t*)thr)->rec_retired)
