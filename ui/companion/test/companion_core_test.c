@@ -2566,7 +2566,8 @@ static playlist_t *bulk_open(const char *rel)
 static void test_bulk_add_matches_pushes(void)
 {
    companion_core_t *c = make_core();
-   char many[512], p[512], f03[512], f10[512], f20[512], pa[512];
+   /* Room for a fixture directory of up to 511 bytes plus a name */
+   char many[512], p[640], f03[640], f10[640], f20[640], pa[640];
    const char *paths[6];
    size_t i, na, nb = 0;
    playlist_t *a, *b;
@@ -2698,7 +2699,8 @@ static bool browse_has(companion_core_t *c, const char *name)
 static void test_browser_search(void)
 {
    companion_core_t *c = make_core();
-   char base[512], p[512];
+   /* Room for a fixture directory of up to 511 bytes plus a name */
+   char base[512], p[640];
    size_t i, n;
    fixture(base, sizeof(base), "search");
    mkdirp(base);
@@ -2778,7 +2780,8 @@ static void test_browser_search(void)
 static void test_browser_delete(void)
 {
    companion_core_t *c = make_core_delete();
-   char base[512], out[512], p[512], q[512];
+   /* Room for a fixture directory of up to 511 bytes plus a name */
+   char base[512], out[512], p[640], q[640];
    int before;
    fixture(base, sizeof(base), "del");
    fixture(out,  sizeof(out),  "del_out");

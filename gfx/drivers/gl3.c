@@ -1103,6 +1103,7 @@ static int gl3_mesh_slot(gl3_t *gl, const gfx_display_mesh_t *mesh)
 }
 #endif
 
+#if defined(HAVE_SLANG) || defined(HAVE_OVERLAY)
 static void gl3_bind_scratch_vbo(gl3_t *gl, const void *data, size_t len)
 {
    if (!gl->scratch_vbos[gl->scratch_vbo_index])
@@ -1113,6 +1114,7 @@ static void gl3_bind_scratch_vbo(gl3_t *gl, const void *data, size_t len)
    if (gl->scratch_vbo_index >= GL_CORE_NUM_VBOS)
       gl->scratch_vbo_index = 0;
 }
+#endif
 
 
 /**
@@ -8101,7 +8103,9 @@ static bool gl3_frame(void *data, const void *frame,
    unsigned xr_frame_dims                  = 0;
    unsigned xr_ui_dims                     = 0;
 #endif
+#if defined(HAVE_SLANG) || defined(HAVE_OVERLAY)
    bool views_per_eye                      = false;
+#endif
    /* UI layers drawn in another window, VIDEO_WINDOW_UI_BIT()s */
    unsigned window_ui_away                 = 0;
 #ifdef GL3_WINDOWS
@@ -8134,7 +8138,9 @@ static bool gl3_frame(void *data, const void *frame,
    bool widgets_active                     = video_info->widgets_active;
 #endif
    bool hard_sync                          = video_info->hard_sync;
+#ifdef HAVE_OVERLAY
    bool overlay_behind_menu                = video_info->overlay_behind_menu;
+#endif
    bool movie_frame                        = false;
 
    if (!gl)

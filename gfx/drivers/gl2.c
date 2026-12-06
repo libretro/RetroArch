@@ -7779,7 +7779,9 @@ static bool gl2_frame(void *data, const void *frame,
 #ifdef HAVE_GFX_WIDGETS
    bool widgets_active                 = video_info->widgets_active;
 #endif
+#ifdef HAVE_OVERLAY
    bool overlay_behind_menu            = video_info->overlay_behind_menu;
+#endif
    bool video_scale_integer            = video_info->scale_integer;
    bool views_per_eye                  = false;
    /* The menu and the notifications are drawn in the main window */

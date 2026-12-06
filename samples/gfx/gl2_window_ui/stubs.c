@@ -162,6 +162,9 @@ const shader_backend_t gl_glsl_backend = {
 bool gl_glsl_draw_mesh(void *shader_data, unsigned vbo, unsigned ibo,
       unsigned count, bool strip, const float *mvp, const float *tint)
 { (void)shader_data; (void)vbo; (void)ibo; (void)count; (void)strip; (void)mvp; (void)tint; return false; }
+bool gl_glsl_draw_music_mesh(void *data, unsigned vbo, unsigned count,
+      const float *mvp, const float *tint, const float *music)
+{ (void)data; (void)vbo; (void)count; (void)mvp; (void)tint; (void)music; return false; }
 void gl_glsl_set_context_type(bool core_profile, unsigned major, unsigned minor)
 { (void)core_profile; (void)major; (void)minor; }
 /* The first pass reading in place: whether it may, and what each view

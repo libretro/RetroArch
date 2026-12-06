@@ -199,6 +199,8 @@ static inline MTLRegion MTLRegionMake2D(NSUInteger x, NSUInteger y, NSUInteger w
 - (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i;
 - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i;
 - (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i;
+- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i;
+- (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i;
 - (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i;
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i;
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> *)s withRange:(NSRange)r;
