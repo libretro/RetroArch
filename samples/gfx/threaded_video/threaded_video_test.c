@@ -9808,6 +9808,93 @@ static uint8_t *frame_mem_lane_read(unsigned *dims)
    return buf;
 }
 
+/* ------------------------------------------------------------------ */
+/* Lane: a paused redraw is drawn from the texture that holds it        */
+/*   Without the wrapper, each paused pass hands the driver the cached  */
+/*   frame again, out of the core's own buffer. The texture the frame   */
+/*   went to still holds it: Vulkan draws the redraws from there, no    */
+/*   copy, no upload, and they look as the frame did while it ran. The  */
+/*   other textures hold earlier frames, so drawn from the wrong one    */
+/*   they would not.                                                    */
+/* ------------------------------------------------------------------ */
+
+static void lane_paused_kept_frame(void)
+{
+   unsigned had = failures;
+   dylib_t lib = runloop_state_get_ptr()->lib_handle;
+   void (*freeze)(unsigned) = lib ? (void (*)(unsigned))dylib_proc(lib, "harness_core_freeze") : NULL;
+   void (*use_fb)(int) = lib ? (void (*)(int))dylib_proc(lib, "harness_core_use_framebuffer") : NULL;
+   unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
+   unsigned ref_dims = 0, got_dims = 0, i;
+   uint8_t *ref, *got;
+
+   CHECK(freeze && use_fb && last, "kept frame lane: harness core lacks its exports");
+   if (!freeze || !use_fb || !last)
+      return;
+
+   set_threaded_via_setting(false);
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   use_fb(0);
+   freeze(0);
+   run_frames(8);
+   expect_wrapper(false, "kept frame lane");
+
+   /* One frame of its own, the last pushed: only its texture holds it */
+   freeze(77777);
+   for (i = 0; i < 3 && last() != 77777; i++)
+      run_frames(1);
+   CHECK(last() == 77777, "kept frame lane: the core pushed no frame");
+
+   command_event(CMD_EVENT_PAUSE, NULL);
+   CHECK(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_PAUSED,
+         "kept frame lane: did not pause");
+#ifdef HAVE_GFX_INSTRUMENT
+   gfx_instrument_reset();
+#endif
+   run_frames(30);
+#ifdef HAVE_GFX_INSTRUMENT
+   {
+      int kept   = gfx_instrument_get(GFX_INSTR_FRAME_KEPT);
+      int copies = gfx_instrument_get(GFX_INSTR_FRAME_COPY_HOST);
+      CHECK(copies == 0,
+            "kept frame lane: %d of 30 paused redraws copied the frame", copies);
+      CHECK(kept >= 25,
+            "kept frame lane: only %d of 30 paused redraws kept the texture", kept);
+      fprintf(stderr, "[baseline] kept frame lane: %d kept, %d copied\n",
+            kept, copies);
+   }
+#endif
+
+   got = frame_mem_lane_read(&got_dims);
+   CHECK(got != NULL, "kept frame lane: no read while paused");
+
+   /* The same frame as drawn while the core runs, in every texture */
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+   run_frames(8);
+   ref = frame_mem_lane_read(&ref_dims);
+   CHECK(ref != NULL, "kept frame lane: no reference read");
+   if (ref && got)
+   {
+      /* Bottom-up rows; the top quarter, where the paused indicator
+       * draws, is left out */
+      size_t len = (size_t)VIDEO_SCALE_W(ref_dims)
+         * (VIDEO_SCALE_H(ref_dims) * 3 / 4) * 3;
+      CHECK(got_dims == ref_dims && len && !memcmp(ref, got, len),
+            "kept frame lane: the paused redraws do not look like the frame");
+   }
+   free(ref);
+   free(got);
+
+   freeze(0);
+   run_frames(2);
+   if (!menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] kept frame lane\n");
+}
+
 static const char *const frame_mem_lane_names[3] = {
    "frame memory lane, copied frames",
    "frame memory lane, lent frames",
@@ -16258,6 +16345,8 @@ int main(int argc, char *argv[])
    lane_paused_lent_repeat();
    if (real_driver())
       lane_lent_window_paused();
+   if (real_driver() && !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan"))
+      lane_paused_kept_frame();
    if (     real_driver()
          && (  !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "vulkan")
             || !strcmp(getenv("HARNESS_VIDEO_DRIVER"), "d3d12")
