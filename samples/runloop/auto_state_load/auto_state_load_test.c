@@ -70,12 +70,17 @@ static unsigned rolling_failures;
 } while (0)
 #ifdef HAVE_NETWORKING
 static bool allow_frame = true;
-static bool netplay_on;
+static bool netplay_on, netplay_host;
+static unsigned netplay_state_loads;
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
 {
    (void)data;
    if (state == RARCH_NETPLAY_CTL_IS_ENABLED)
       return netplay_on;
+   if (state == RARCH_NETPLAY_CTL_IS_SERVER)
+      return netplay_on && netplay_host;
+   if (state == RARCH_NETPLAY_CTL_LOAD_SAVESTATE)
+      netplay_state_loads++;
    return state == RARCH_NETPLAY_CTL_PRE_FRAME ? allow_frame : false;
 }
 #endif
@@ -1497,6 +1502,25 @@ static void test_fill_history(void)
    fill_wrote = false;
 }
 
+#ifdef HAVE_NETWORKING
+/* A fill that wrote into the core goes to netplay as a state load, so
+ * a rollback keeps it and the clients get it: from the host only */
+static void test_fill_netplay(void)
+{
+   unsigned i;
+   for (i = 0; i < 4; i++)
+   {
+      netplay_on          = i != 3;
+      netplay_host        = i != 2;
+      fill_wrote          = i != 1;
+      netplay_state_loads = 0;
+      runloop_save_items_fill(&runloop_state);
+      assert(netplay_state_loads == (i == 0 ? 1U : 0U));
+   }
+   netplay_on = netplay_host = fill_wrote = false;
+}
+#endif
+
 /* slots_after_hold: the state and replay slots follow the folders as
  * the startup sync left them, and the remembered slot is checked there */
 static void test_slots_after_hold(void)
@@ -2036,6 +2060,9 @@ int main(void)
    test_suspend_slot();
    test_slots_after_hold();
    test_fill_history();
+#ifdef HAVE_NETWORKING
+   test_fill_netplay();
+#endif
    reset(3, true);
    assert(command_event_load_auto_state());
    runloop_load_deferred_auto_state();

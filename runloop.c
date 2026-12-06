@@ -9477,6 +9477,11 @@ static void runloop_save_items_fill(runloop_state_t *runloop_st)
 #ifdef HAVE_REWIND
    command_event(CMD_EVENT_REWIND_REINIT, NULL);
 #endif
+#ifdef HAVE_NETWORKING
+   /* As after a state load; the clients get the filled bytes */
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, NULL);
+#endif
 }
 
 #ifdef HAVE_MENU
