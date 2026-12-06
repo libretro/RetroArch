@@ -1,0 +1,49 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Foundation,
+ *  either version 3 of the License, or (at your option) any later version.
+ */
+
+#ifndef RARCH_MENU_VALUE_COLOR_H
+#define RARCH_MENU_VALUE_COLOR_H
+
+#include <stdint.h>
+#include <retro_inline.h>
+
+/* Input and output use the menu font's RGBA byte order. */
+static INLINE uint32_t menu_value_changed_color(uint32_t normal)
+{
+   static const uint32_t light[] = {
+      0xffc44d00, 0x55dfffff, 0xff78d800
+   };
+   static const uint32_t dark[] = {
+      0x164fbb00, 0x8c225d00, 0x08694f00
+   };
+   const uint32_t *palette;
+   unsigned r = (normal >> 24) & 0xff;
+   unsigned g = (normal >> 16) & 0xff;
+   unsigned b = (normal >> 8) & 0xff;
+   unsigned luminance = 299 * r + 587 * g + 114 * b;
+   unsigned best_distance = 0;
+   unsigned best = 0;
+   unsigned i;
+
+   palette = luminance >= 128000 ? light : dark;
+   for (i = 0; i < 3; i++)
+   {
+      int dr = (int)r - (int)((palette[i] >> 24) & 0xff);
+      int dg = (int)g - (int)((palette[i] >> 16) & 0xff);
+      int db = (int)b - (int)((palette[i] >> 8) & 0xff);
+      unsigned distance = (unsigned)(dr * dr + dg * dg + db * db);
+      if (distance > best_distance)
+      {
+         best_distance = distance;
+         best = i;
+      }
+   }
+   return (palette[best] & 0xffffff00) | (normal & 0xff);
+}
+
+#endif

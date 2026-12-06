@@ -82,7 +82,9 @@ enum menu_entry_flags
    MENU_ENTRY_FLAG_RICH_LABEL_ENABLED = (1 << 2),
    MENU_ENTRY_FLAG_VALUE_ENABLED      = (1 << 3),
    MENU_ENTRY_FLAG_SUBLABEL_ENABLED   = (1 << 4),
-   MENU_ENTRY_FLAG_CHECKED            = (1 << 5)
+   MENU_ENTRY_FLAG_CHECKED            = (1 << 5),
+   MENU_ENTRY_FLAG_BASELINE_ENABLED   = (1 << 6),
+   MENU_ENTRY_FLAG_BASELINE_DIFFERS   = (1 << 7)
 };
 
 typedef struct menu_ctx_list
