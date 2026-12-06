@@ -63,6 +63,9 @@
 #endif
 
 #define WASAPI_TIMEOUT 256
+/* The ring room set aside for the frontend's whole-pass handover
+ * (wasapi_set_pass_bytes): a core frame of audio at 30 Hz, 48 kHz */
+#define WASAPI_PASS_FRAMES 1600
 
 #ifndef AUDCLNT_E_ENGINE_PERIODICITY_LOCKED
 #define AUDCLNT_E_ENGINE_PERIODICITY_LOCKED AUDCLNT_ERR(0x028)
@@ -111,6 +114,10 @@ typedef struct
     * latency it computed. */
    retro_spsc_t        ring;
    size_t              fifo_size;
+   /* Room the writer may use past fifo_size, for the frontend's whole
+    * pass at once (wasapi_set_pass_bytes); set and read by the writer,
+    * the ring's producer, only. Left out of write_avail(). */
+   size_t              fifo_pass_room;
    size_t engine_buffer_size;
 #ifdef WASAPI_PRESENTATION
    record_pyrowave_clock_t *presentation;
@@ -125,6 +132,10 @@ typedef struct
     * ring is full; the pump notifies each time it frees a period. See
     * wasapi_pump_thread(). */
    sthread_t          *pump;
+   /* The raw ring room a parked wait_writable() needs, 0 for any: the
+    * pump notifies only once it is there, so a writer waiting for a
+    * pass is not woken at every period to find too little. */
+   retro_atomic_size_t park_want;
    retro_eventcount_t  park;
    bool                park_inited;
    retro_atomic_int_t  pump_run;
@@ -1960,7 +1971,8 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       if (w->ac3 && fifo_bytes < (size_t)IEC61937_AC3_BURST_BYTES * 4 + 1)
          fifo_bytes     = (size_t)IEC61937_AC3_BURST_BYTES * 4 + 1;
       w->fifo_size = fifo_bytes;
-      if (!retro_spsc_init_mirrored(&w->ring, fifo_bytes))
+      if (!retro_spsc_init_mirrored(&w->ring, fifo_bytes
+               + (size_t)WASAPI_PASS_FRAMES * w->frame_size))
          goto error;
       RARCH_LOG("[WASAPI] Exclusive: %u ms setting as a %u-frame fifo (%u ms, rate control holds it about half full) in front of a %u-frame device period (%.1f ms); about %u ms from write to the device.\n",
             latency,
@@ -2068,7 +2080,8 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
       }
 
       w->fifo_size = sh_buffer_length * w->frame_size;
-      if (!retro_spsc_init_mirrored(&w->ring, w->fifo_size))
+      if (!retro_spsc_init_mirrored(&w->ring, w->fifo_size
+               + (size_t)WASAPI_PASS_FRAMES * w->frame_size))
          goto error;
       RARCH_LOG("[WASAPI] Shared: %u ms setting as a %u-frame fifo (%u ms) in front of a %u-frame engine buffer (%u ms) fed a %s-frame period at a time; %u ms in all, rate control holds the fifo about half full.\n",
             latency, sh_buffer_length, (unsigned)((uint64_t)sh_buffer_length * 1000 / rate),
@@ -2084,6 +2097,7 @@ static void *wasapi_init(const char *dev_id, unsigned rate, unsigned latency,
    retro_atomic_64_init(&w->released, 0);
    retro_atomic_int_init(&w->ac3_inflight, 0);
    retro_atomic_int_init(&w->fed, 0);
+   retro_atomic_size_init(&w->park_want, 0);
    w->park_inited = retro_eventcount_init(&w->park);
    if (!w->park_inited)
       goto error;
@@ -2259,10 +2273,51 @@ error:
  * control's latency figures assume the requested size. */
 static INLINE size_t wasapi_ring_room(wasapi_t *w)
 {
-   size_t excess = w->ring.capacity - w->fifo_size;
+   size_t excess = w->ring.capacity - w->fifo_size - w->fifo_pass_room;
    size_t room   = retro_spsc_write_avail(&w->ring);
    return room > excess ? room - excess : 0;
 }
+
+#ifdef HAVE_THREADS
+/* How long one wait on the pump may last, in microseconds: twice what
+ * it takes the device to free @bytes, or a period where that is less,
+ * never under a millisecond. The pump notifies as it frees room, so
+ * the bound only ends a wait whose notify never came. It was a flat
+ * millisecond, which on a 3 to 10 ms period woke the writer a thousand
+ * times a second to look at a fifo that had not moved. */
+static INLINE int64_t wasapi_wait_bound_us(const wasapi_t *w, size_t bytes)
+{
+   int64_t us;
+   if (bytes < (size_t)w->engine_buffer_size)
+      bytes = (size_t)w->engine_buffer_size;
+   if (!w->frame_size || !w->rate)
+      return 1000;
+   us = (int64_t)(bytes / w->frame_size) * 2000000 / (int64_t)w->rate;
+   return us < 1000 ? 1000 : us;
+}
+
+/* The waits' lap count for that bound: the WASAPI_TIMEOUT milliseconds
+ * in all that a flat millisecond a lap gave, which is what a device
+ * that stopped answering holds the writer for. */
+static INLINE int wasapi_wait_laps(int64_t bound_us)
+{
+   int64_t laps = (int64_t)WASAPI_TIMEOUT * 1000 / bound_us;
+   return laps < 1 ? 1 : (int)laps;
+}
+
+/* The pump's notify, once a period is freed: only where a parked
+ * wait_writable() has the room it published, or where none published
+ * any. Fenced against the writer's store of what it needs and its look
+ * at the ring, so one of the two sees the other. */
+static INLINE void wasapi_park_notify(wasapi_t *w)
+{
+   size_t want;
+   retro_atomic_thread_fence_seq_cst();
+   want = retro_atomic_load_acquire_size(&w->park_want);
+   if (!want || retro_spsc_write_avail(&w->ring) >= want)
+      retro_eventcount_notify(&w->park);
+}
+#endif
 
 #ifdef HAVE_THREADS
 /* Exclusive mode, event-driven: the endpoint buffer is one period, the
@@ -2526,7 +2581,7 @@ static void wasapi_pump_thread(void *data)
          retro_atomic_store_release_64(&w->consumed,
                retro_atomic_load_acquire_64(&w->consumed)
                      + (int64_t)frame_count);
-         retro_eventcount_notify(&w->park);
+         wasapi_park_notify(w);
          {
             HRESULT released = _IAudioRenderClient_ReleaseBuffer(w->renderer, frame_count, flags);
 #ifdef WASAPI_PRESENTATION
@@ -2556,7 +2611,7 @@ static void wasapi_pump_thread(void *data)
          retro_atomic_store_release_64(&w->consumed,
                retro_atomic_load_acquire_64(&w->consumed)
                      + (int64_t)w->sh_period_frames);
-         retro_eventcount_notify(&w->park);
+         wasapi_park_notify(w);
       }
    }
 
@@ -2742,7 +2797,9 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
       /* Both modes: the fifo only; the pump feeds the device.
        * Non-blocking: what fits. Blocking: wait for the pump to free
        * room, bounded as every wait here is. */
-      int laps = 0;
+      int     laps     = 0;
+      int64_t bound_us = wasapi_wait_bound_us(w, 0);
+      int     laps_max = wasapi_wait_laps(bound_us);
       while (_len < len)
       {
          size_t room = wasapi_ring_room(w);
@@ -2752,7 +2809,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
             int key;
             if (flg & WASAPI_FLG_NONBLOCK)
                break;
-            if (!retro_atomic_load_acquire_int(&w->pump_run) || ++laps > WASAPI_TIMEOUT)
+            if (!retro_atomic_load_acquire_int(&w->pump_run) || ++laps > laps_max)
                break;
             /* The eventcount's window replaces the lock the wait
              * lived under: a period freed between the room check and
@@ -2764,7 +2821,7 @@ static ssize_t wasapi_write_raw(wasapi_t *w, const void *data, size_t len)
                retro_eventcount_cancel_wait(&w->park);
                continue;
             }
-            retro_eventcount_commit_wait_timeout(&w->park, key, 1000);
+            retro_eventcount_commit_wait_timeout(&w->park, key, bound_us);
             continue;
          }
          if (ir > room)
@@ -3089,7 +3146,8 @@ static size_t wasapi_write_avail(void *wh)
                (size_t)retro_atomic_load_acquire_int(&w->ac3_inflight);
          return (cap > inflight ? cap - inflight : 0) * w->ac3_frame_size;
       }
-      return room;
+      /* the fifo as rate control knows it: without the pass room */
+      return room > w->fifo_pass_room ? room - w->fifo_pass_room : 0;
    }
 #ifdef HAVE_THREADS
    {
@@ -3097,6 +3155,7 @@ static size_t wasapi_write_avail(void *wh)
        * producer-side read - plus the engine's, which only the pump
        * fills. */
       size_t room = wasapi_ring_room(w);
+      room = room > w->fifo_pass_room ? room - w->fifo_pass_room : 0;
       if (FAILED(_IAudioClient_GetCurrentPadding(w->client, &padding)))
          return room;
       return room + (w->engine_buffer_size - padding * w->frame_size);
@@ -3114,6 +3173,31 @@ static size_t wasapi_write_avail(void *wh)
     * measurement. */
    return wasapi_ring_room(w)
          + (w->engine_buffer_size - padding * w->frame_size);
+}
+
+/* Lets the fifo take a whole pass of the frontend's past fifo_size:
+ * see set_pass_bytes in audio_driver.h. The pump feeds the device a
+ * period at a time whatever the fifo holds, so this moves where the
+ * audio in flight waits, not how much there is. Only with the pump,
+ * and not for AC-3, whose fifo counts bursts. The writer, the ring's
+ * producer, is the only caller. */
+static size_t wasapi_set_pass_bytes(void *wh, size_t bytes)
+{
+#ifdef HAVE_THREADS
+   wasapi_t *w = (wasapi_t*)wh;
+   size_t    max;
+   if (!w || !w->pump || w->ac3 || !w->frame_size)
+      return 0;
+   max      = (size_t)WASAPI_PASS_FRAMES * w->frame_size;
+   if (bytes > max)
+      bytes = max;
+   bytes   -= bytes % w->frame_size;
+   w->fifo_pass_room = bytes;
+   return bytes;
+#else
+   (void)wh; (void)bytes;
+   return 0;
+#endif
 }
 
 static size_t wasapi_buffer_size(void *wh)
@@ -3158,20 +3242,36 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
       /* Room comes from the pump, in either mode; wait for it, capped
        * at half the fifo so the wait always ends, bounded in time as
        * every wait here. */
-      size_t room;
-      int laps = 0;
-      if (len > w->fifo_size / 2)
-         len = w->fifo_size / 2;
+      size_t  room;
+      size_t  cap = w->fifo_size / 2;
+      int     laps = 0;
+      int64_t bound_us;
+      int     laps_max;
+      /* a whole pass, where the frontend was allowed one */
+      if (w->fifo_pass_room > cap)
+         cap = w->fifo_pass_room;
+      if (len > cap)
+         len = cap;
+      bound_us = wasapi_wait_bound_us(w, len);
+      laps_max = wasapi_wait_laps(bound_us);
       while ((room = wasapi_ring_room(w)) < len
-            && retro_atomic_load_acquire_int(&w->pump_run) && ++laps <= WASAPI_TIMEOUT)
+            && retro_atomic_load_acquire_int(&w->pump_run) && ++laps <= laps_max)
       {
-         int key = retro_eventcount_prepare_wait(&w->park);
+         int key;
+         /* What the ring must have free, raw, for this to return:
+          * published before the look below, so the pump's notify,
+          * gated on it, cannot be missed. */
+         retro_atomic_store_release_size(&w->park_want, len
+               + (w->ring.capacity - w->fifo_size - w->fifo_pass_room));
+         key = retro_eventcount_prepare_wait(&w->park);
          if (wasapi_ring_room(w) >= len)
          {
             retro_eventcount_cancel_wait(&w->park);
+            retro_atomic_store_release_size(&w->park_want, 0);
             break;
          }
-         retro_eventcount_commit_wait_timeout(&w->park, key, 1000);
+         retro_eventcount_commit_wait_timeout(&w->park, key, bound_us);
+         retro_atomic_store_release_size(&w->park_want, 0);
       }
       return room;
    }
@@ -3410,5 +3510,6 @@ audio_driver_t audio_wasapi = {
    wasapi_thread_grant,
    wasapi_write_begin,
    wasapi_write_end,
-   wasapi_presentation_position
+   wasapi_presentation_position,
+   wasapi_set_pass_bytes
 };
