@@ -166,9 +166,10 @@ bytes the file holds, fewer than asked where memory ended:
 `{"address": "0", "file": "/.../maze.bin", "wrote": 65536}`. The file
 goes in the screenshot directory, so the name is only a name - letters,
 digits, `_`, `-` and `.`, not starting with `.`, 128 at most. It
-always ends `.bin`, added where the name leaves it off, and a dump
-replaces an earlier one of the same name: one name can be used again
-and again, and nothing but a dump is ever written over.
+always ends `.bin`, added where the name leaves it off, and replaces
+any `.bin` file already there of the same name, a dump or not: one
+name can be used again and again, and a screenshot is never written
+over.
 
 ## Results that are rows
 
@@ -745,8 +746,10 @@ the reason:
   state. A name is a letter, then letters, digits, `_`, `-` or `.`, 16
   at most. A rollback to a name not kept is refused with the names that
   are, and `STATE checkpoints` lists them, oldest first, with
-  `, unnamed` after them where the unnamed one is kept too:
-  `STATE checkpoints entry try, unnamed`. `STATE forget entry` frees
+  `, unnamed` after them where the unnamed one is kept too -
+  `STATE checkpoints entry try, unnamed` - or `unnamed` alone where it
+  is the only one. Each answers in order after the checkpoints asked
+  before it, as `forget` does. `STATE forget entry` frees
   one before then, and `STATE forget` the unnamed one: each is a whole
   state in memory, which for a core whose states are large is worth
   giving back. All of them go when the content closes, and none
@@ -823,7 +826,7 @@ nothing there. `openWorldHint` is left at its default.
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
 Nor is `DUMP_CORE_MEMORY`, which writes a file, only in the
-screenshot directory and only over an earlier dump.
+screenshot directory and only over a `.bin` file there.
 
 Most clients ask before running a destructive tool. Keep that on.
 
