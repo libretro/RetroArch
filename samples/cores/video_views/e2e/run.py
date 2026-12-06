@@ -1952,7 +1952,7 @@ SCREEN_OWN_CASES = [
     # main preset in the main window, also threaded; then kept through the
     # sub-frame calls that leave the window's image as it was
     ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE],
@@ -1960,7 +1960,7 @@ SCREEN_OWN_CASES = [
                  'title': 'RetroArch - Bottom'},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
     ('screens-shader-own-window-threaded', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11'),
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'files': {CORE_FILE: SCREEN_A_FILE % 2},
       'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
@@ -2148,11 +2148,11 @@ SCREEN_IMAGE_SHADER_CASES = [
     ('screens-shader-image-window', 'image',
      [(800, 480, MAGENTA), (1200, 480, MAGENTA), (100, 480, BLACK)],
      {'preset': '{screen_a}', 'window': IMAGE_SCREEN_A, 'window_wait': True,
-      'drivers': ('gl', 'glcore', 'vulkan'),
+      'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
       'settings': {'video_windows_enable': 'true'}}),
     ('screens-shader-image-own-window', 'image', SCREENS_TOP_ALONE,
      {'preset': True, 'window': IMAGE_SCREEN_A, 'window_wait': True,
-      'drivers': ('gl', 'glcore', 'vulkan'),
+      'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
       'settings': {'video_windows_enable': 'true'},
       'files': {CORE_FILE: SCREEN_A_FILE % 3}, 'until': SCREEN_A_BUILT_RE}),
 ]
@@ -2229,7 +2229,7 @@ SCREEN_OWN_FILTER_CASES = [
     # Bottom Sharp in its own window beside Top's Smooth: the window asks
     # for the second chain, and is shot once it draws it
     ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore', 'd3d11'),
       'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
                            'video_screen2_shader = "{screen_b}"\n'
@@ -5334,7 +5334,7 @@ def driver_jobs(retroarch, root, driver):
              + (SCREEN_INTEGER_CASES
                 if driver in SCREEN_INTEGER_DRIVERS else [])
              if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
-             and (XVFB and not WINE or 'window' not in c[3])
+             and (XVFB or 'window' not in c[3])
              and not (driver in SCREEN_NO_TOGGLE_DRIVERS
                       and c[3].get('toggle', 0) % 2)]
     jobs += [lambda c=c: screen_own(c)
@@ -5347,17 +5347,17 @@ def driver_jobs(retroarch, root, driver):
              if wanted(c[0]) and not (driver in SCREEN_OWN_SLANG_DRIVERS
                                       and c[0] in SCREEN_UNRUN_CASES)
              and driver in c[3].get('drivers', (driver,))
-             and (XVFB and not WINE or 'window' not in c[3])]
+             and (XVFB or 'window' not in c[3])]
     jobs += [lambda c=c: screen_own(c, True)
              for c in (SCREEN_IMAGE_SHADER_CASES
                        if driver in SCREEN_IMAGE_SHADER_DRIVERS else [])
              if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
-             and (XVFB and not WINE or 'window' not in c[3])]
+             and (XVFB or 'window' not in c[3])]
     jobs += [lambda c=c, hw=hw: screens_image(c, hw)
              for c in SCREENS_IMAGE_CASES
              if driver in c[3].get('drivers', IMAGES_DRIVERS)
              and wanted(c[0])
-             and (XVFB and not WINE or 'window' not in c[3])
+             and (XVFB or 'window' not in c[3])
              for hw in ([h for h in EXACT_HW[driver] if h != 'off']
                         if c[3].get('hw') else ['off'])]
     jobs += [lambda c=c: screens_status(c)

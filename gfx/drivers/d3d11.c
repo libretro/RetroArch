@@ -511,10 +511,12 @@ typedef struct d3d11_chain
 
 /* A screen's own window: its swapchain, made at @dims, and the
  * render target on its buffer; the canvas, as the main window's, for
- * the views anaglyph and interlaced blend */
+ * the views anaglyph and interlaced blend; its last picks, whose chains
+ * the frame's settle wants */
 struct d3d11_window
 {
    video_window_native_t native;
+   video_views_picks_t   picks;
    d3d11_texture_t       canvas;
    video_views_target_t  canvas_target;
    DXGISwapChain         swap_chain;
@@ -8031,8 +8033,78 @@ static d3d11_chain_t *d3d11_views_image_create(d3d11_video_t *d3d11,
 #define VV_OWN_FREE(p, c)               d3d11_own_unref(c)
 #define VV_OWN_CLONE(p, t)              d3d11_chain_clone(p, t, false)
 #define VV_IMAGE_CREATE(p, s, xr)       d3d11_views_image_create(p, s)
+#ifdef D3D11_WINDOWS
+#define VV_WINDOWS
+#endif
 #endif
 #include "../video_views_draw.h"
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* The image screens with a place this frame: in the main window's
+ * layout, blank too, or in a screen window */
+static unsigned d3d11_views_images_placed(
+      const video_frame_info_t *video_info)
+{
+#ifdef D3D11_WINDOWS
+   return d3d11_vv_images_placed(&video_info->views,
+         &video_info->views_layout,
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return d3d11_vv_own_placed(&video_info->views_layout, true);
+#endif
+}
+
+/* The views of @video_info's map whose screens have a place this frame,
+ * as views_placed (video_views_draw.h) has it */
+static unsigned d3d11_views_placed(const video_frame_info_t *video_info)
+{
+#ifdef D3D11_WINDOWS
+   return d3d11_vv_views_placed(&video_info->views,
+         &video_info->views_layout,
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return d3d11_vv_own_placed(&video_info->views_layout, false);
+#endif
+}
+
+/* The views the screen windows' last picks wanted own chains for, as
+ * windows_wanted (video_views_draw.h) has it */
+static unsigned d3d11_views_windows_wanted(const d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info)
+{
+#ifdef D3D11_WINDOWS
+   unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
+   if (!video_info->windows)
+      return 0;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = d3d11->windows.win[w].picks.wanted;
+   return d3d11_vv_windows_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
+#endif
+}
+
+/* The image screens the screen windows' last picks wanted chains for,
+ * of the screens each still holds that still want one */
+static unsigned d3d11_views_windows_images_wanted(const d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info)
+{
+#ifdef D3D11_WINDOWS
+   unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
+   if (!video_info->windows)
+      return 0;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = d3d11->windows.win[w].picks.images_wanted;
+   return d3d11_vv_windows_images_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
+#endif
+}
+#endif
 
 /* Views: not without their shaders. Under HDR output they draw into
  * the back buffer, which the HDR pass encodes into the swapchain. */
@@ -9831,7 +9903,6 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    HRESULT hr;
    d3d11_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
-   video_views_picks_t picks;
    struct d3d11_views_src wsrc;
    bool blend                     = false;
    const video_windows_frame_t *f = video_info->windows;
@@ -9866,14 +9937,14 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    if (!d3d11_vv_pick_chains(d3d11, &d3d11->views.chains,
             &video_info->views, layout, src->stock,
             blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects, &picks))
+            blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (!(picks.stocked & (1u << i)) && main_chains[i] == chains[i])
+      if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
    /* Its stock views straight from the frame, as the main window's */
    wsrc        = *src;
-   wsrc.direct = picks.stocked;
+   wsrc.direct = win->picks.stocked;
 #ifdef HAVE_DXGI_HDR
    d3d11_window_hdr_send(d3d11, video_info, win);
    if (win->hdr_flags & D3D11_WINDOW_HDR_ENCODED)
@@ -9892,7 +9963,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
       d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context,
             win->hdr_source.rt_view, black);
       d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
-            chains, &picks, rects, win->hdr_source.rt_view, blend, &wsrc);
+            chains, &win->picks, rects, win->hdr_source.rt_view, blend, &wsrc);
       d3d11_window_hdr_encode(d3d11, win, dims, content,
             video_windows_held_hdr_values(f, &d3d11->windows.held, w));
 #ifdef HAVE_OVERLAY
@@ -9910,7 +9981,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context, win->rtv,
          black);
    d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
-         chains, &picks, rects, win->rtv, blend, &wsrc);
+         chains, &win->picks, rects, win->rtv, blend, &wsrc);
 #ifdef HAVE_OVERLAY
    /* The overlay across the whole window, as its touches are read;
     * encoded for an HDR window's own mode */
@@ -10145,6 +10216,7 @@ static bool d3d11_gfx_frame_body(
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    unsigned views_placed;
    unsigned views_images_placed;
+   unsigned views_images_wanted;
 #endif
    bool views                     = false;
    bool views_blend               = false;
@@ -10632,8 +10704,8 @@ static bool d3d11_gfx_frame_body(
    }
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   views_placed        = d3d11_vv_own_placed(&video_info->views_layout, false);
-   views_images_placed = d3d11_vv_own_placed(&video_info->views_layout, true);
+   views_placed        = d3d11_views_placed(video_info);
+   views_images_placed = d3d11_views_images_placed(video_info);
    /* Retires are never refused here: no failed image chain is held */
    d3d11_vv_own_take(d3d11, &d3d11->views.own, &d3d11->views.chains,
          &video_info->views, views_placed, views_images_placed);
@@ -10649,13 +10721,16 @@ static bool d3d11_gfx_frame_body(
          &views_direct, &views_in_place, &views_copies, view_chains,
          view_rects, &view_picks);
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   views_images_wanted = (views ? view_picks.images_wanted : 0)
+      | d3d11_views_windows_images_wanted(d3d11, video_info);
    d3d11_vv_own_settle_templates(d3d11, &d3d11->views.own,
          &d3d11->views.chains, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed,
-         views ? view_picks.images_wanted : 0, views_images_placed);
+         (views ? view_picks.wanted : 0)
+         | d3d11_views_windows_wanted(d3d11, video_info), views_placed,
+         views_images_wanted, views_images_placed);
    if (views)
       d3d11_vv_image_build(d3d11, &d3d11->views.own, &d3d11->views.chains,
-            &video_info->views, view_picks.images_wanted, false);
+            &video_info->views, views_images_wanted, false);
 #endif
    /* Views through a preset have theirs written straight in
     * (d3d11_views_chain_frame); otherwise, and beside views drawn
