@@ -219,6 +219,9 @@ static char gt_dir_savestate[1];
 char *dir_get_ptr(int t) { (void)t; return gt_dir_savestate; }
 void runloop_path_set_redirect(void *a, const char *b, const char *c)
 { (void)a; (void)b; (void)c; }
+void runloop_save_sort_dir(void *a, char *s, size_t len, const char *c,
+      const char *l, bool f, bool sub)
+{ (void)a; (void)s; (void)len; (void)c; (void)l; (void)f; (void)sub; }
 const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
 bool gfx_animation_push(void *e) { (void)e; return true; }
 bool gfx_animation_kill_by_tag(uintptr_t *t) { (void)t; return true; }
