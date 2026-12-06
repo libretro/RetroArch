@@ -9670,16 +9670,17 @@ static void lane_lent_window_paused(void)
    unsigned (*granted)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_fb_granted") : NULL;
    unsigned (*uncached)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_fb_uncached") : NULL;
    void (*fb_access)(unsigned) = lib ? (void (*)(unsigned))dylib_proc(lib, "harness_core_fb_access") : NULL;
+   unsigned (*declined)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_fb_declined_pushes") : NULL;
    const char *drv = getenv("HARNESS_VIDEO_DRIVER");
    /* GL's loan is a persistent mapping the GL may keep write-combined:
     * lent only to a core that does not read its frame */
    bool write_only = drv && (!strcmp(drv, "gl") || !strcmp(drv, "glcore"));
-   unsigned g0, g1, u0 = 0;
+   unsigned g0, g1, d0, d1, u0 = 0;
    uint64_t f0, f1;
 
-   CHECK(use_fb && granted && fb_access,
+   CHECK(use_fb && granted && fb_access && declined,
          "harness core lacks the framebuffer exports");
-   if (!use_fb || !granted || !fb_access)
+   if (!use_fb || !granted || !fb_access || !declined)
       return;
 
    set_threaded_via_setting(false);
@@ -9705,11 +9706,13 @@ static void lane_lent_window_paused(void)
    gfx_instrument_reset();
 #endif
    g0 = granted();
+   d0 = declined();
    if (uncached)
       u0 = uncached();
    f0 = core_frames();
    run_frames(60);
    g1 = granted();
+   d1 = declined();
    f1 = core_frames();
    /* Uncached loans are a device's own choice where it has no cached
     * host memory, so this is reported, not judged; check-vulkan-rebar
@@ -9717,10 +9720,9 @@ static void lane_lent_window_paused(void)
    if (uncached && g1 != g0)
       fprintf(stderr, "[info] lent-window lane: %u of %u grants in uncached memory\n",
             uncached() - u0, g1 - g0);
-   /* A driver that has no framebuffer to lend (d3d11), or declines
-    * this one (d3d12 lends only a row pitch on a 256-byte boundary,
-    * which RGB565 at 320 wide is not), has no loan to push a window
-    * into: nothing here to test. */
+   /* A driver that declines this loan (d3d12 lends only a row pitch
+    * on a 256-byte boundary, which RGB565 at 320 wide is not) has no
+    * loan to push a window into: nothing here to test. */
    if (g1 == g0)
    {
       CHECK(!driver_must_have_frame_mem(drv),
@@ -9749,18 +9751,23 @@ static void lane_lent_window_paused(void)
       CHECK(windows >= (int)((g1 - g0) * 2 / 3) - 4,
             "lent-window lane: %u grants but only %d frames read out of the loan",
             g1 - g0, windows);
-      CHECK(copies <= 2,
-            "lent-window lane: %d frames copied by the host out of a loan", copies);
+      /* A loan declined because the GPU still reads every slot (d3d11
+       * maps without waiting) leaves the core its own buffer, copied
+       * as the oversize frame is. */
+      CHECK(copies <= 2 + (int)(d1 - d0),
+            "lent-window lane: %d frames copied by the host out of a loan (%u pushed after a declined loan)",
+            copies, d1 - d0);
       /* One loan-sized texture and one window-sized target per
        * swapchain image, once; not one per frame. */
       CHECK(creates <= 2 * LENT_LANE_MAX_IMAGES,
             "lent-window lane: %d frame textures created over %llu frames",
             creates, (unsigned long long)(f1 - f0));
-      fprintf(stderr, "[baseline] lent-window lane: %u grants, %d windows, %d host copies, %d textures created over %llu frames\n",
-            g1 - g0, windows, copies, creates, (unsigned long long)(f1 - f0));
+      fprintf(stderr, "[baseline] lent-window lane: %u grants, %u pushed after a decline, %d windows, %d host copies, %d textures created over %llu frames\n",
+            g1 - g0, d1 - d0, windows, copies, creates,
+            (unsigned long long)(f1 - f0));
    }
 #else
-   (void)f0; (void)f1;
+   (void)f0; (void)f1; (void)d0; (void)d1;
 #endif
 
    /* Pause: the menu over a paused core redraws the cached frame,
