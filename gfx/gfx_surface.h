@@ -590,13 +590,13 @@ typedef struct gfx_surface_player
    bool hw_resent;            /* the frame in flight was sent again */
    /* gfx_surface_player_set_cap: the longest side the frames are
     * drawn at, 0 none.  With it, a larger 8-bit 4:2:0 frame is decoded
-    * as its planes into yuv[] and made the drawn size - into pixels
-    * through yuv_small, or into planes for a driver that takes them
-    * (src_dims the frame's size, 0 otherwise). */
-   unsigned cap;
-   unsigned src_dims;
-   uint8_t *yuv[2];
-   uint8_t *yuv_small;        /* the planes at the drawn size */
+    * as its planes into downscale_yuv[] and made the drawn size - into
+    * pixels through downscale_out_planes, or into planes for a driver
+    * that takes them (downscale_src_dims the frame's size, 0 otherwise). */
+   unsigned downscale_cap;
+   unsigned downscale_src_dims;
+   uint8_t *downscale_yuv[2];
+   uint8_t *downscale_out_planes; /* the planes at the drawn size */
 } gfx_surface_player_t;
 
 /* Plays @stream (borrowed) into the surface *@surface names. Main thread;

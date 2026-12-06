@@ -551,7 +551,7 @@ static void capped_start(void)
       memset(&gsp, 0, sizeof(gsp));
       gsp.cb.surface = make_surface; gsp.cb.shown = saw;
       gsp.surface    = &current;
-      gsp.cap        = 64;
+      gsp.downscale_cap        = 64;
       gsp.hold_canvas = true;
       /* 256 x 96 to 64 across: 64 x 24 */
       flags = gfx_surface_player_start(&gsp, 256, 96, slots);
@@ -565,12 +565,12 @@ static void capped_start(void)
       CHECK(surface.pixfmt == IMAGE_PIXFMT_8888
             && surface.dims == VIDEO_SCALE_PACK(64, 24)
             && surface.num_slots == slots);
-      CHECK(gsp.src_dims == VIDEO_SCALE_PACK(256, 96) && gsp.yuv[0]
-            && (slots == 1 || gsp.yuv[1]));
+      CHECK(gsp.downscale_src_dims == VIDEO_SCALE_PACK(256, 96) && gsp.downscale_yuv[0]
+            && (slots == 1 || gsp.downscale_yuv[1]));
       current = &surface;
       /* the planes go to the player's buffer, tight */
       CHECK(gfx_surface_player_slot_begin(&gsp, slots - 1)
-            == (uint32_t*)gsp.yuv[slots - 1]);
+            == (uint32_t*)gsp.downscale_yuv[slots - 1]);
       CHECK(gfx_surface_player_slot_stride(&gsp, slots - 1) == 256);
       slot_ends = 0;
       gfx_surface_player_slot_end(&gsp, slots - 1);
@@ -583,7 +583,7 @@ static void capped_start(void)
       scales = submits = slot_begins = slot_ends = 0;
       CHECK(gfx_surface_player_present(&gsp, &frame)
             == VIDEO_PLAYER_PRESENT_DONE);
-      y = gsp.yuv[slots - 1];
+      y = gsp.downscale_yuv[slots - 1];
       CHECK(scales == 1 && submits == 1 && submit_slot == slots - 1);
       CHECK(slot_begins == 1 && slot_ends == 1);
       CHECK(scaled.dst == slot_mem[slots - 1]
@@ -594,7 +594,7 @@ static void capped_start(void)
             && scaled.cb == y + 256 * 96 && scaled.cbs == 128
             && scaled.cr == y + 256 * 96 + 128 * 48 && scaled.crs == 128
             && scaled.flags == IMAGE_YUV_FLAG_BT709
-            && gsp.yuv_small && scaled.scratch == gsp.yuv_small);
+            && gsp.downscale_out_planes && scaled.scratch == gsp.downscale_out_planes);
       /* a slot not to be written yet: offered again, nothing written */
       slot_locked = true;
       CHECK(gfx_surface_player_present(&gsp, &frame)
@@ -624,35 +624,35 @@ static void capped_start(void)
          frame.planar = NULL;
       }
       current = NULL;
-      free(gsp.yuv[0]);
-      free(gsp.yuv[1]);
-      free(gsp.yuv_small);
+      free(gsp.downscale_yuv[0]);
+      free(gsp.downscale_yuv[1]);
+      free(gsp.downscale_out_planes);
    }
    /* tall: 96 x 256 to 64 high: 24 x 64 */
    memset(&gsp, 0, sizeof(gsp));
    gsp.cb.surface = make_surface; gsp.cb.shown = saw;
    gsp.surface    = &current;
-   gsp.cap        = 64;
+   gsp.downscale_cap        = 64;
    CHECK(gfx_surface_player_start(&gsp, 96, 256, 2) & VIDEO_PLAYER_I420);
    CHECK(surface.dims == VIDEO_SCALE_PACK(24, 64));
-   free(gsp.yuv[0]); free(gsp.yuv[1]); free(gsp.yuv_small);
+   free(gsp.downscale_yuv[0]); free(gsp.downscale_yuv[1]); free(gsp.downscale_out_planes);
    /* A driver that converts planes: the planes made the capped size,
     * into the I420 surface's packed slot, with the frame's colours */
    {
       memset(&gsp, 0, sizeof(gsp));
       gsp.cb.surface = make_surface; gsp.cb.shown = saw;
       gsp.surface    = &current;
-      gsp.cap        = 64;
+      gsp.downscale_cap        = 64;
       planar_source  = true;
       formats        = IMAGE_PIXFMT_8888 | IMAGE_PIXFMT_I420
          | IMAGE_PIXFMT_NV12;
       CHECK(gfx_surface_player_start(&gsp, 256, 96, 2) == VIDEO_PLAYER_I420);
       CHECK(surface.pixfmt == IMAGE_PIXFMT_I420
             && surface.dims == VIDEO_SCALE_PACK(64, 24)
-            && gsp.src_dims == VIDEO_SCALE_PACK(256, 96)
-            && gsp.yuv[0] && gsp.yuv[1] && !gsp.yuv_small);
+            && gsp.downscale_src_dims == VIDEO_SCALE_PACK(256, 96)
+            && gsp.downscale_yuv[0] && gsp.downscale_yuv[1] && !gsp.downscale_out_planes);
       current = &surface;
-      CHECK(gfx_surface_player_slot_begin(&gsp, 1) == (uint32_t*)gsp.yuv[1]);
+      CHECK(gfx_surface_player_slot_begin(&gsp, 1) == (uint32_t*)gsp.downscale_yuv[1]);
       memset(&frame, 0, sizeof(frame));
       frame.slot = 1; frame.yuv = 6; frame.how = VIDEO_PLAYER_DIRECT;
       i420_scales = scales = submits = yuv_sets = 0;
@@ -663,8 +663,8 @@ static void capped_start(void)
       CHECK(scaled_i420.dst == (uint8_t*)slot_mem[1]
             && scaled_i420.dw == 64 && scaled_i420.dh == 24
             && scaled_i420.w == 256 && scaled_i420.h == 96
-            && scaled_i420.y == gsp.yuv[1] && scaled_i420.ys == 256
-            && scaled_i420.cb == gsp.yuv[1] + 256 * 96
+            && scaled_i420.y == gsp.downscale_yuv[1] && scaled_i420.ys == 256
+            && scaled_i420.cb == gsp.downscale_yuv[1] + 256 * 96
             && scaled_i420.cbs == 128 && scaled_i420.step == 1);
       /* one in flight keeps its colours: offered again, nothing made */
       surface.inflight = 1;
@@ -673,7 +673,7 @@ static void capped_start(void)
       CHECK(i420_scales == 1 && yuv_sets == 1);
       surface.inflight = 0;
       current = NULL;
-      free(gsp.yuv[0]); free(gsp.yuv[1]);
+      free(gsp.downscale_yuv[0]); free(gsp.downscale_yuv[1]);
    }
    /* none of it: at the cap, or a source that gives no planes */
    {
@@ -684,11 +684,11 @@ static void capped_start(void)
          memset(&gsp, 0, sizeof(gsp));
          gsp.cb.surface = make_surface; gsp.cb.shown = saw;
          gsp.surface    = &current;
-         gsp.cap        = k == 0 ? 256 : 64;
+         gsp.downscale_cap        = k == 0 ? 256 : 64;
          planar_source  = k == 0;
          formats        = IMAGE_PIXFMT_8888;
          flags = gfx_surface_player_start(&gsp, 256, 96, 2);
-         CHECK(flags >= 0 && !gsp.src_dims && !gsp.yuv[0] && !gsp.yuv_small
+         CHECK(flags >= 0 && !gsp.downscale_src_dims && !gsp.downscale_yuv[0] && !gsp.downscale_out_planes
                && surface.dims == VIDEO_SCALE_PACK(256, 96));
          CHECK(!(flags & VIDEO_PLAYER_I420));
       }

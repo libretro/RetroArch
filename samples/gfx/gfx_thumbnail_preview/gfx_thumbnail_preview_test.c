@@ -240,17 +240,17 @@ static void run(const char *path, const char *label, int expect_video)
          if (pl > 4 && !strcmp(path + pl - 4, ".mp4"))
             check(label, "C1 a video is capped when, and only when, "
                   "it is larger than the display",
-                  gp->src_dims
-                  ? (VIDEO_SCALE_W(gp->src_dims) > cap
-                        || VIDEO_SCALE_H(gp->src_dims) > cap)
+                  gp->downscale_src_dims
+                  ? (VIDEO_SCALE_W(gp->downscale_src_dims) > cap
+                        || VIDEO_SCALE_H(gp->downscale_src_dims) > cap)
                   : (hp.last_tex_w <= cap && hp.last_tex_h <= cap));
-         if (gp->src_dims)
+         if (gp->downscale_src_dims)
          {
             check(label, "C2 its frames are uploaded at the display's size",
                   hp.last_tex_w <= cap && hp.last_tex_h <= cap
                   && (hp.last_tex_w == cap || hp.last_tex_h == cap));
             printf("      [capped] %ux%u frames made %ux%u\n",
-                  VIDEO_SCALE_W(gp->src_dims), VIDEO_SCALE_H(gp->src_dims),
+                  VIDEO_SCALE_W(gp->downscale_src_dims), VIDEO_SCALE_H(gp->downscale_src_dims),
                   hp.last_tex_w, hp.last_tex_h);
          }
       }

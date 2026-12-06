@@ -196,6 +196,16 @@ jobs:
           tools/check.sh tools/surface_image_ownership_check.c --selftest
           tools/check.sh tools/surface_image_ownership_check.c
 
+      - name: Check no identifier is a name Windows defines as a macro
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -eu
+          # small, hyper (rpcndr.h), interface (objbase.h), far, near:
+          # a field of one of those names breaks the MSVC unity build
+          # (griffin.c), which no Linux build would notice.
+          tools/windows_macro_names_check.sh
+
       - name: Check the GL drivers take the hardware ring's fence ahead of the swap
         shell: bash
         working-directory: ${{ github.workspace }}

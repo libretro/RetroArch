@@ -2786,9 +2786,9 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
       if (info->bit_depth)
          _len += snprintf(value + _len, sizeof(value) - _len, ", %u bpc",
                info->bit_depth);
-      if (info->interface > 0 && info->interface < 6)
+      if (info->edid_interface > 0 && info->edid_interface < 6)
          _len += snprintf(value + _len, sizeof(value) - _len, ", %s",
-               ifaces[info->interface]);
+               ifaces[info->edid_interface]);
       if (info->dfp1x)
          strlcpy_lit(value + _len, ", DFP 1.x", sizeof(value) - _len);
    }

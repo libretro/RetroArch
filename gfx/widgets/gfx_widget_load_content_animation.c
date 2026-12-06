@@ -21,6 +21,8 @@
 
 #include <string/stdstring.h>
 #include <file/file_path.h>
+#include <formats/image.h>
+#include <streams/image_texture_file.h>
 
 #include "../gfx_widgets.h"
 #include "../gfx_animation.h"
@@ -33,8 +35,6 @@
 #include "../../menu/menu_driver.h"
 #include <compat/strl.h>
 #include <queues/mpsc_stack.h>
-#include <formats/image.h>
-#include <streams/image_texture_file.h>
 #endif
 
 #define LOAD_CONTENT_ANIMATION_FADE_IN_DURATION   466.0f

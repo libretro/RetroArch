@@ -1278,7 +1278,7 @@ static int apple_dcp_synthesize_edid(CGDirectDisplayID display,
    in.height_mm = (unsigned)(size_mm.height + 0.5);
    if (!in.bit_depth)
       in.bit_depth = 8;   /* the DCP's ColorModes usually say; 8 if not */
-   in.interface = 5;   /* DisplayPort, which is what the DCP drives */
+   in.edid_interface = 5;   /* DisplayPort, which is what the DCP drives */
    {
       unsigned c[8];
       if (apple_display_chromaticity(display, c))

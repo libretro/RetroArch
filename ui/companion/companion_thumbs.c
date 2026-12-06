@@ -1134,12 +1134,13 @@ struct ct_play
    uintptr_t tag;
    unsigned *col;         /* the scale's column taps, made once a clip */
    /* A clip larger than the cell, from a stream that gives its 8-bit
-    * 4:2:0 planes: decoded as those into yuv (src_dims the frame's
-    * size), made into the cell's pixels through small - never
+    * 4:2:0 planes: decoded as those into ct_downscale_yuv
+    * (ct_downscale_src_dims the frame's size), made into the cell's
+    * pixels through ct_downscale_scratch - never
     * converted whole.  Made once a clip; src_dims 0 otherwise. */
-   uint8_t *yuv;
-   uint8_t *small;
-   unsigned src_dims;
+   uint8_t *ct_downscale_yuv;
+   uint8_t *ct_downscale_scratch;
+   unsigned ct_downscale_src_dims;
    unsigned dims;
    unsigned gen;
    uint32_t bg;
@@ -1171,8 +1172,8 @@ static void ct_fit(unsigned sw, unsigned sh, unsigned dims,
 static void ct_scale_planes(struct ct_play *pl, uint32_t *bits,
       const video_player_frame_t *frame)
 {
-   unsigned sw = VIDEO_SCALE_W(pl->src_dims);
-   unsigned sh = VIDEO_SCALE_H(pl->src_dims);
+   unsigned sw = VIDEO_SCALE_W(pl->ct_downscale_src_dims);
+   unsigned sh = VIDEO_SCALE_H(pl->ct_downscale_src_dims);
    unsigned dw = VIDEO_SCALE_W(pl->dims), dh = VIDEO_SCALE_H(pl->dims);
    unsigned fw, fh, ox, oy, x, y;
    const uint8_t *py, *pu, *pv;
@@ -1190,7 +1191,7 @@ static void ct_scale_planes(struct ct_play *pl, uint32_t *bits,
    else
    {
       unsigned cw = (sw + 1) >> 1;
-      py = pl->yuv;                     ys = sw;
+      py = pl->ct_downscale_yuv;        ys = sw;
       pu = py + (size_t)sw * sh;        us = cw;
       pv = pu + (size_t)cw * ((sh + 1) >> 1); vs = cw;
    }
@@ -1209,7 +1210,8 @@ static void ct_scale_planes(struct ct_play *pl, uint32_t *bits,
          row[x] = pl->bg;
    }
    image_yuv_420_scale_rgb32(bits + (size_t)oy * dw + ox, dw, fw, fh,
-         py, ys, pu, us, pv, vs, step, sw, sh, frame->yuv, pl->small);
+         py, ys, pu, us, pv, vs, step, sw, sh, frame->yuv,
+         pl->ct_downscale_scratch);
 }
 
 static int ct_play_start(void *user, unsigned width, unsigned height,
@@ -1218,8 +1220,8 @@ static int ct_play_start(void *user, unsigned width, unsigned height,
    struct ct_play *pl = (struct ct_play*)user;
    (void)num_slots;
    /* the planes, of the size they were made for; ARGB words else */
-   if (pl->src_dims)
-      return pl->src_dims == VIDEO_SCALE_PACK(width, height)
+   if (pl->ct_downscale_src_dims)
+      return pl->ct_downscale_src_dims == VIDEO_SCALE_PACK(width, height)
          ? VIDEO_PLAYER_I420 : -1;
    return 0;
 }
@@ -1227,7 +1229,7 @@ static int ct_play_start(void *user, unsigned width, unsigned height,
 static uint32_t *ct_play_slot(void *user, unsigned slot)
 {
    struct ct_play *pl = (struct ct_play*)user;
-   return slot ? NULL : (uint32_t*)pl->yuv;
+   return slot ? NULL : (uint32_t*)pl->ct_downscale_yuv;
 }
 
 static bool ct_play_feed(void *user)
@@ -1245,7 +1247,7 @@ static enum video_player_present ct_play_present(void *user,
       retro_triple_buffer_back(&pl->t->anim_tb);
 
    if (     !pl->col
-         || (!pl->src_dims && (!pl->sess->dims || !frame->pixels)))
+         || (!pl->ct_downscale_src_dims && (!pl->sess->dims || !frame->pixels)))
       return VIDEO_PLAYER_PRESENT_FAILED;
    /* Scaled into the slot's own buffer: a slot keeps its buffer from
     * frame to frame and clip to clip, and gets a new one only when the
@@ -1260,7 +1262,7 @@ static enum video_player_present ct_play_present(void *user,
                * VIDEO_SCALE_H(pl->dims) * sizeof(uint32_t))))
       return VIDEO_PLAYER_PRESENT_FAILED;
    fr->dims = pl->dims;
-   if (pl->src_dims)
+   if (pl->ct_downscale_src_dims)
       ct_scale_planes(pl, fr->bits, frame);
    else if (!companion_thumbs_scale_into(fr->bits, pl->col, frame->pixels,
             pl->sess->dims, pl->dims, pl->bg, !frame->native))
@@ -1415,9 +1417,9 @@ static void ct_anim_thread(void *ud)
       pl.bg           = bg;
       pl.col          = (unsigned*)malloc((size_t)VIDEO_SCALE_W(dims)
             * 3 * sizeof(unsigned));
-      pl.yuv          = NULL;
-      pl.small        = NULL;
-      pl.src_dims     = 0;
+      pl.ct_downscale_yuv      = NULL;
+      pl.ct_downscale_scratch  = NULL;
+      pl.ct_downscale_src_dims = 0;
       /* A clip the cell shrinks, that can come as its planes: decoded
        * as those, the cell's pixels made from them, so a 4K clip is
        * not converted whole every frame for a cell a few hundred
@@ -1433,23 +1435,23 @@ static void ct_anim_thread(void *ud)
          {
             ct_fit(sw, sh, dims, &fw, &fh);
             if (     (fw < sw || fh < sh)
-                  && (pl.yuv = (uint8_t*)malloc(IMAGE_PIXFMT_FRAME_SIZE(
+                  && (pl.ct_downscale_yuv = (uint8_t*)malloc(IMAGE_PIXFMT_FRAME_SIZE(
                            IMAGE_PIXFMT_I420, sw, sh)))
-                  && (pl.small = (uint8_t*)malloc(
+                  && (pl.ct_downscale_scratch = (uint8_t*)malloc(
                            IMAGE_YUV_SCALE_SCRATCH(fw, fh))))
-               pl.src_dims = VIDEO_SCALE_PACK(sw, sh);
+               pl.ct_downscale_src_dims = VIDEO_SCALE_PACK(sw, sh);
             else
             {
-               free(pl.yuv);
-               free(pl.small);
-               pl.yuv   = NULL;
-               pl.small = NULL;
+               free(pl.ct_downscale_yuv);
+               free(pl.ct_downscale_scratch);
+               pl.ct_downscale_yuv     = NULL;
+               pl.ct_downscale_scratch = NULL;
             }
          }
       }
       sink.user       = &pl;
       sink.start      = ct_play_start;
-      sink.slot_begin = pl.src_dims ? ct_play_slot : NULL;
+      sink.slot_begin = pl.ct_downscale_src_dims ? ct_play_slot : NULL;
       sink.slot_end   = NULL;
       sink.present    = ct_play_present;
       sink.feed       = ct_play_feed;
@@ -1486,8 +1488,8 @@ static void ct_anim_thread(void *ud)
       }
       video_player_free(vp);
       free(pl.col);
-      free(pl.yuv);
-      free(pl.small);
+      free(pl.ct_downscale_yuv);
+      free(pl.ct_downscale_scratch);
 
       /* Unpublish, and wait out a UI-thread call inside it, before
        * closing. */

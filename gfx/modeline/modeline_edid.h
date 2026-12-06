@@ -170,7 +170,7 @@ typedef struct video_edid_info
 
    bool     digital;
    uint8_t  bit_depth;      /* 1.4 digital: bits per colour, 0 = undefined */
-   uint8_t  interface;      /* 1.4 digital: 1 DVI 2 HDMI-a 3 HDMI-b 4 MDDI 5 DP */
+   uint8_t  edid_interface; /* 1.4 digital: 1 DVI 2 HDMI-a 3 HDMI-b 4 MDDI 5 DP */
    uint8_t  analog_level;   /* analog: video level code 0-3 */
    uint8_t  analog_sync;    /* analog: bits 4-0 of byte 20 */
    bool     dfp1x;          /* pre-1.4 digital: DFP 1.x compatible */
@@ -233,7 +233,7 @@ typedef struct video_edid_synth
    unsigned hfreq_min, hfreq_max;  /* Hz, 0 when unknown */
    unsigned pclock_max;            /* Hz, 0 when unknown */
    uint8_t  bit_depth;      /* bits per colour, 0 when unknown */
-   uint8_t  interface;      /* 1 DVI 2 HDMI-a 3 HDMI-b 4 MDDI 5 DP */
+   uint8_t  edid_interface; /* 1 DVI 2 HDMI-a 3 HDMI-b 4 MDDI 5 DP */
    /* Chromaticity in thousandths, from the display's colour profile;
     * all zero leaves the chromaticity bytes at "not stated" */
    unsigned red_x, red_y, green_x, green_y, blue_x, blue_y;

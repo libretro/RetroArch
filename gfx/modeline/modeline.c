@@ -2909,7 +2909,7 @@ bool modeline_edid_parse(const uint8_t *data, size_t len,
       {
          unsigned bpc = (data[20] >> 4) & 0x07;
          info->bit_depth = (bpc >= 1 && bpc <= 6) ? (uint8_t)(4 + bpc * 2) : 0;
-         info->interface = data[20] & 0x0f;
+         info->edid_interface = data[20] & 0x0f;
       }
       else
          info->dfp1x = (data[20] & 0x01) != 0;
@@ -3431,7 +3431,7 @@ size_t modeline_edid_synthesize(const video_edid_synth_t *in,
    out[20] = 0x80;
    if (in->bit_depth >= 6 && in->bit_depth <= 16)
       out[20] |= (uint8_t)((((in->bit_depth - 4) / 2) & 0x07) << 4);
-   out[20] |= (uint8_t)(in->interface & 0x0f);
+   out[20] |= (uint8_t)(in->edid_interface & 0x0f);
 
    /* Physical size, in whole centimetres as the block stores it */
    out[21] = (uint8_t)((in->width_mm  + 5) / 10);
