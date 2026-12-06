@@ -589,9 +589,10 @@ typedef struct gfx_surface_player
    bool hw_confirmed;         /* renderer accepted at least one GPU picture */
    bool hw_resent;            /* the frame in flight was sent again */
    /* gfx_surface_player_set_cap: the longest side the frames are
-    * drawn at, 0 none.  With it, a frame larger on a driver that takes
-    * no planes is decoded as its planes into yuv[] and made into
-    * pixels at the drawn size (src_dims the frame's, 0 otherwise). */
+    * drawn at, 0 none.  With it, a larger 8-bit 4:2:0 frame is decoded
+    * as its planes into yuv[] and made the drawn size - into pixels
+    * through yuv_small, or into planes for a driver that takes them
+    * (src_dims the frame's size, 0 otherwise). */
    unsigned cap;
    unsigned src_dims;
    uint8_t *yuv[2];
@@ -606,11 +607,11 @@ gfx_surface_player_t *gfx_surface_player_new(void *stream,
 void gfx_surface_player_free(gfx_surface_player_t *gsp);
 
 /* Before the first poll: the frames are never drawn larger than @cap
- * on their longest side.  Where the driver converts no planes itself,
- * an 8-bit 4:2:0 frame larger than that is made into pixels at that
- * size - converted, written and uploaded there - not at its own; the
- * surface the frames go to is that size.  0 (the default): each
- * frame at its own size.  Main thread. */
+ * on their longest side.  An 8-bit 4:2:0 frame larger than that is
+ * made that size before it goes up - into pixels where the driver
+ * converts no planes itself, into planes that size where it does -
+ * not uploaded at its own; the surface the frames go to is that size.
+ * 0 (the default): each frame at its own size.  Main thread. */
 void gfx_surface_player_set_cap(gfx_surface_player_t *gsp, unsigned cap);
 
 /* The surface's release hook forwards here (@gsp NULL once the player

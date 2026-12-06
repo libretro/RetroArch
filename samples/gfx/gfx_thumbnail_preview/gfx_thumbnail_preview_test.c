@@ -635,8 +635,11 @@ static void lane_retire(const char *path)
       check("retire", "producer surface remains available", surface != NULL);
       if (surface && surface->num_slots > 1)
       {
-         memset(surface->slots[1], 0, (size_t)VIDEO_SCALE_W(surface->dims)
-               * VIDEO_SCALE_H(surface->dims) * sizeof(uint32_t));
+         /* the slot's frame in the surface's own format (a planar
+          * driver's is packed I420, not four bytes a pixel) */
+         memset(surface->slots[1], 0, IMAGE_PIXFMT_FRAME_SIZE(
+               surface->pixfmt, VIDEO_SCALE_W(surface->dims),
+               VIDEO_SCALE_H(surface->dims)));
          check("retire", "texture created beside the held producer",
                gfx_surface_submit(surface, 1, player->rgba)
                   == GFX_SURFACE_SUBMIT_DONE);

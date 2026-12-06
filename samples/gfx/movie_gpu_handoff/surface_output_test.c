@@ -129,6 +129,25 @@ static struct
    uint8_t *scratch;
 } scaled;
 static uint32_t slot_mem[2][64 * 32];
+static unsigned i420_scales;
+static struct
+{
+   uint8_t *dst;
+   unsigned dw, dh, ys, cbs, crs, step, w, h;
+   const uint8_t *y, *cb, *cr;
+} scaled_i420;
+void image_yuv_420_scale_i420(uint8_t *dst, unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned y_stride, const uint8_t *cb,
+      unsigned cb_stride, const uint8_t *cr, unsigned cr_stride,
+      unsigned chroma_step, unsigned w, unsigned h)
+{
+   i420_scales++;
+   scaled_i420.dst = dst; scaled_i420.dw = dw; scaled_i420.dh = dh;
+   scaled_i420.y = y; scaled_i420.ys = y_stride; scaled_i420.cb = cb;
+   scaled_i420.cbs = cb_stride; scaled_i420.cr = cr;
+   scaled_i420.crs = cr_stride; scaled_i420.step = chroma_step;
+   scaled_i420.w = w; scaled_i420.h = h;
+}
 uint32_t *gfx_surface_slot_begin(gfx_surface_t *s, unsigned slot)
 {
    CHECK(s == &surface && slot < 2);
@@ -510,12 +529,12 @@ static void planar_start(void)
    memset(&surface, 0, sizeof(surface));
 }
 
-/* A cap on the frames' size: on a driver that takes no planes, a
- * planar source's frame larger than the cap has its planes decoded
- * into the player's own buffers and made into pixels in the slot at
- * the capped size, keeping the frame's shape, and the surface is that
- * size; at or under the cap, on a driver that takes planes, or from a
- * source that gives none, nothing changes. */
+/* A cap on the frames' size: a planar source's frame larger than the
+ * cap has its planes decoded into the player's own buffers and made
+ * the capped size in the slot, keeping the frame's shape - into pixels
+ * on a driver that takes no planes, into planes on one that does - and
+ * the surface is that size; at or under the cap, or from a source that
+ * gives none, nothing changes. */
 static void capped_start(void)
 {
    gfx_surface_player_t gsp;
@@ -537,8 +556,12 @@ static void capped_start(void)
       /* 256 x 96 to 64 across: 64 x 24 */
       flags = gfx_surface_player_start(&gsp, 256, 96, slots);
       CHECK(flags >= 0 && (flags & VIDEO_PLAYER_I420));
-      CHECK(!(flags & (VIDEO_PLAYER_BORROW_PLANES | VIDEO_PLAYER_HOLD_CANVAS
-                  | VIDEO_PLAYER_BORROW_PIXELS | VIDEO_PLAYER_FP16)));
+      CHECK(!(flags & (VIDEO_PLAYER_HOLD_CANVAS | VIDEO_PLAYER_BORROW_PIXELS
+                  | VIDEO_PLAYER_FP16)));
+      /* in line, the decoder's planes are read in place, strided or
+       * not; from the worker, packed into the player's buffers */
+      CHECK(((flags & VIDEO_PLAYER_BORROW_PLANES) != 0) == (slots == 1)
+            && ((flags & VIDEO_PLAYER_BORROW_STRIDED) != 0) == (slots == 1));
       CHECK(surface.pixfmt == IMAGE_PIXFMT_8888
             && surface.dims == VIDEO_SCALE_PACK(64, 24)
             && surface.num_slots == slots);
@@ -580,11 +603,25 @@ static void capped_start(void)
       CHECK(scales == 1 && submits == 1);
       if (slots == 1)
       {
+         struct texture_planar view;
+         static uint8_t py[1], pu[1], pv[1];
          /* in line, the one slot is not written while it is in flight */
          surface.inflight = 1;
          CHECK(gfx_surface_player_present(&gsp, &frame)
                == VIDEO_PLAYER_PRESENT_BUSY && scales == 1);
          surface.inflight = 0;
+         /* lent planes are read where they lie, with their strides */
+         memset(&view, 0, sizeof(view));
+         view.planes[0] = py; view.planes[1] = pu; view.planes[2] = pv;
+         view.strides[0] = 320; view.strides[1] = 176;
+         view.strides[2] = 160; view.chroma_step = 1;
+         frame.planar = &view;
+         CHECK(gfx_surface_player_present(&gsp, &frame)
+               == VIDEO_PLAYER_PRESENT_DONE && scales == 2);
+         CHECK(scaled.y == py && scaled.ys == 320 && scaled.cb == pu
+               && scaled.cbs == 176 && scaled.cr == pv && scaled.crs == 160
+               && scaled.w == 256 && scaled.h == 96);
+         frame.planar = NULL;
       }
       current = NULL;
       free(gsp.yuv[0]);
@@ -599,24 +636,61 @@ static void capped_start(void)
    CHECK(gfx_surface_player_start(&gsp, 96, 256, 2) & VIDEO_PLAYER_I420);
    CHECK(surface.dims == VIDEO_SCALE_PACK(24, 64));
    free(gsp.yuv[0]); free(gsp.yuv[1]); free(gsp.yuv_small);
-   /* none of it: at the cap, a driver that takes planes, or a source
-    * that gives none */
+   /* A driver that converts planes: the planes made the capped size,
+    * into the I420 surface's packed slot, with the frame's colours */
+   {
+      memset(&gsp, 0, sizeof(gsp));
+      gsp.cb.surface = make_surface; gsp.cb.shown = saw;
+      gsp.surface    = &current;
+      gsp.cap        = 64;
+      planar_source  = true;
+      formats        = IMAGE_PIXFMT_8888 | IMAGE_PIXFMT_I420
+         | IMAGE_PIXFMT_NV12;
+      CHECK(gfx_surface_player_start(&gsp, 256, 96, 2) == VIDEO_PLAYER_I420);
+      CHECK(surface.pixfmt == IMAGE_PIXFMT_I420
+            && surface.dims == VIDEO_SCALE_PACK(64, 24)
+            && gsp.src_dims == VIDEO_SCALE_PACK(256, 96)
+            && gsp.yuv[0] && gsp.yuv[1] && !gsp.yuv_small);
+      current = &surface;
+      CHECK(gfx_surface_player_slot_begin(&gsp, 1) == (uint32_t*)gsp.yuv[1]);
+      memset(&frame, 0, sizeof(frame));
+      frame.slot = 1; frame.yuv = 6; frame.how = VIDEO_PLAYER_DIRECT;
+      i420_scales = scales = submits = yuv_sets = 0;
+      CHECK(gfx_surface_player_present(&gsp, &frame)
+            == VIDEO_PLAYER_PRESENT_DONE);
+      CHECK(i420_scales == 1 && scales == 0 && submits == 1
+            && submit_slot == 1 && yuv_sets == 1 && yuv_set == 6);
+      CHECK(scaled_i420.dst == (uint8_t*)slot_mem[1]
+            && scaled_i420.dw == 64 && scaled_i420.dh == 24
+            && scaled_i420.w == 256 && scaled_i420.h == 96
+            && scaled_i420.y == gsp.yuv[1] && scaled_i420.ys == 256
+            && scaled_i420.cb == gsp.yuv[1] + 256 * 96
+            && scaled_i420.cbs == 128 && scaled_i420.step == 1);
+      /* one in flight keeps its colours: offered again, nothing made */
+      surface.inflight = 1;
+      CHECK(gfx_surface_player_present(&gsp, &frame)
+            == VIDEO_PLAYER_PRESENT_BUSY);
+      CHECK(i420_scales == 1 && yuv_sets == 1);
+      surface.inflight = 0;
+      current = NULL;
+      free(gsp.yuv[0]); free(gsp.yuv[1]);
+   }
+   /* none of it: at the cap, or a source that gives no planes */
    {
       unsigned k;
-      for (k = 0; k < 3; k++)
+      for (k = 0; k < 2; k++)
       {
          int flags;
          memset(&gsp, 0, sizeof(gsp));
          gsp.cb.surface = make_surface; gsp.cb.shown = saw;
          gsp.surface    = &current;
          gsp.cap        = k == 0 ? 256 : 64;
-         planar_source  = k != 2;
-         formats        = IMAGE_PIXFMT_8888
-            | (k == 1 ? (IMAGE_PIXFMT_I420 | IMAGE_PIXFMT_NV12) : 0);
+         planar_source  = k == 0;
+         formats        = IMAGE_PIXFMT_8888;
          flags = gfx_surface_player_start(&gsp, 256, 96, 2);
          CHECK(flags >= 0 && !gsp.src_dims && !gsp.yuv[0] && !gsp.yuv_small
                && surface.dims == VIDEO_SCALE_PACK(256, 96));
-         CHECK(((flags & VIDEO_PLAYER_I420) != 0) == (k == 1));
+         CHECK(!(flags & VIDEO_PLAYER_I420));
       }
    }
    planar_source = false;

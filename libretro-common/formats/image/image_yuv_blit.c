@@ -530,6 +530,24 @@ static void image_yuv_scale_plane(uint8_t *d, unsigned dw, unsigned dh,
    }
 }
 
+void image_yuv_420_scale_i420(uint8_t *dst, unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned y_stride,
+      const uint8_t *cb, unsigned cb_stride,
+      const uint8_t *cr, unsigned cr_stride,
+      unsigned chroma_step, unsigned w, unsigned h)
+{
+   unsigned cw  = (w + 1) >> 1,  ch  = (h + 1) >> 1;
+   unsigned dcw = (dw + 1) >> 1, dch = (dh + 1) >> 1;
+   uint8_t *su, *sv;
+   if (!dst || !dw || !dh || dw > w || dh > h)
+      return;
+   su = dst + (size_t)dw * dh;
+   sv = su + (size_t)dcw * dch;
+   image_yuv_scale_plane(dst, dw, dh, y, y_stride, 1, w, h);
+   image_yuv_scale_plane(su, dcw, dch, cb, cb_stride, chroma_step, cw, ch);
+   image_yuv_scale_plane(sv, dcw, dch, cr, cr_stride, chroma_step, cw, ch);
+}
+
 void image_yuv_420_scale_rgb32(uint32_t *dst, unsigned dst_stride,
       unsigned dw, unsigned dh,
       const uint8_t *y, unsigned y_stride,
@@ -538,20 +556,16 @@ void image_yuv_420_scale_rgb32(uint32_t *dst, unsigned dst_stride,
       unsigned chroma_step, unsigned w, unsigned h, unsigned flags,
       uint8_t *scratch)
 {
-   unsigned cw  = (w + 1) >> 1,  ch  = (h + 1) >> 1;
    unsigned dcw = (dw + 1) >> 1, dch = (dh + 1) >> 1;
-   uint8_t *sy, *su, *sv;
    if (!dw || !dh || dw > w || dh > h || !scratch)
       return;
    /* the planes made the drawn size, then the frame's own SIMD
     * conversion over them: the conversion runs on the pixels shown */
-   sy = scratch;
-   su = sy + (size_t)dw * dh;
-   sv = su + (size_t)dcw * dch;
-   image_yuv_scale_plane(sy, dw, dh, y, y_stride, 1, w, h);
-   image_yuv_scale_plane(su, dcw, dch, cb, cb_stride, chroma_step, cw, ch);
-   image_yuv_scale_plane(sv, dcw, dch, cr, cr_stride, chroma_step, cw, ch);
-   image_yuv_frame(dst, dst_stride, sy, dw, su, dcw, 1, sv, dcw, 1,
+   image_yuv_420_scale_i420(scratch, dw, dh, y, y_stride, cb, cb_stride,
+         cr, cr_stride, chroma_step, w, h);
+   image_yuv_frame(dst, dst_stride, scratch, dw,
+         scratch + (size_t)dw * dh, dcw, 1,
+         scratch + (size_t)dw * dh + (size_t)dcw * dch, dcw, 1,
          dw, dh, flags);
 }
 

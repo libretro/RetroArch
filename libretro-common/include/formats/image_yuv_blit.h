@@ -76,6 +76,16 @@ void image_yuv_420_row_sample_rgb32(uint32_t *dst, unsigned n,
  * @scratch holds the scaled planes: IMAGE_YUV_SCALE_SCRATCH(dw, dh)
  * bytes, the caller's.  At @dw == @w and @dh == @h, the same pixels as
  * image_yuv_420_to_rgb32. */
+/* The planes alone, made @dw x @dh as above, into @dst as one packed
+ * I420 frame (image_yuv_420_pack's layout: luma rows @dw apart, then
+ * Cb, then Cr, rows (@dw + 1) / 2 apart) - for a consumer that
+ * converts planes itself, and would otherwise be handed them whole.
+ * IMAGE_YUV_SCALE_SCRATCH(dw, dh) bytes. */
+void image_yuv_420_scale_i420(uint8_t *dst, unsigned dw, unsigned dh,
+      const uint8_t *y, unsigned y_stride,
+      const uint8_t *cb, unsigned cb_stride,
+      const uint8_t *cr, unsigned cr_stride,
+      unsigned chroma_step, unsigned w, unsigned h);
 #define IMAGE_YUV_SCALE_SCRATCH(dw, dh) \
    ((size_t)(dw) * (dh) + 2 * (((size_t)(dw) + 1) >> 1) \
     * (((size_t)(dh) + 1) >> 1))

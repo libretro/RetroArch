@@ -748,9 +748,9 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
          return false;
       }
       /* Drawn no larger than the display, as a still is capped: a
-       * frame larger than that, on a driver that converts no planes,
-       * is made into pixels at that size, not converted and uploaded
-       * whole every frame to be minified */
+       * frame larger than that is made that size before it goes up -
+       * into pixels, or planes where the driver converts them - not
+       * converted or uploaded whole every frame to be minified */
       gfx_surface_player_set_cap(
             (gfx_surface_player_t*)thumbnail->anim_player,
             gfx_thumbnail_downscale_cap());

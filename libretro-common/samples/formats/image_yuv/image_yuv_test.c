@@ -684,6 +684,21 @@ static void test_scale(unsigned w, unsigned h, unsigned step, unsigned flags)
          ref_scale_plane(ry, dw, dh, yp, w, 1, w, h);
          ref_scale_plane(ru, dcw, dch, cb, cs, step, cw, ch);
          ref_scale_plane(rv, dcw, dch, cr, cs, step, cw, ch);
+         if (!rgba)
+         {
+            /* the planes alone: packed I420, the same planes */
+            int pl;
+            memset(scr, 0xa5, IMAGE_YUV_SCALE_SCRATCH(dw, dh));
+            image_yuv_420_scale_i420(scr, dw, dh, yp, w, cb, (unsigned)cs,
+                  cr, (unsigned)cs, step, w, h);
+            pl = !memcmp(scr, ry, (size_t)dw * dh)
+               && !memcmp(scr + (size_t)dw * dh, ru, (size_t)dcw * dch)
+               && !memcmp(scr + (size_t)dw * dh + (size_t)dcw * dch, rv,
+                     (size_t)dcw * dch);
+            sprintf(what, "scale %ux%u to %ux%u step %u: the planes alone, "
+                  "packed I420", w, h, dw, dh, step);
+            CHECK(pl, what);
+         }
          image_yuv_420_to_rgb32(full, dw, ry, dw, ru, dcw, rv, dcw, 1,
                dw, dh, f);
          memset(out, 0x5a, (size_t)stride * (dh + 1) * 4);

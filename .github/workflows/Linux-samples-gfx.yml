@@ -4018,6 +4018,15 @@ jobs:
           AUDIO_BYTES_PER_TICK=65536 FRAMES=60 timeout 300 \
              ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
           echo "[pass] gfx_thumbnail_preview_test capped (ASan)"
+          # A driver that converts planes itself: frames go up as planes,
+          # made the display's size when they are larger.
+          for side in 96 1920; do
+            ASAN_OPTIONS=detect_leaks=1:allocator_may_return_null=1 \
+            UBSAN_OPTIONS=print_stacktrace=1 PLANAR_DRIVER=1 OUTPUT_LONG_SIDE=$side \
+            AUDIO_BYTES_PER_TICK=65536 FRAMES=60 timeout 300 \
+               ./gfx_thumbnail_preview_test fixtures/*.mp4 fixtures/anim_lossless.webp
+          done
+          echo "[pass] gfx_thumbnail_preview_test planar driver (ASan)"
           mkdir -p fixtures/packet_span
           ffmpeg -v error -y -f lavfi \
              -i 'testsrc2=size=1280x720:rate=1,noise=alls=100:allf=t+u:all_seed=10' \
