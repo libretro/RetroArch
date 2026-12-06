@@ -810,25 +810,26 @@ check('so there is none to roll back to: ' + (t or '').strip(),
 # DUMP_CORE_MEMORY: the bytes raw in the screenshot directory as a
 # .bin file, the answer where and how many, and a name used again
 # replacing the dump before it.
-msg, t, _ = call(1022, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 32,
+before = set(os.listdir(shotdir))
+msg, t, _ = call(1047, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 32,
                                              'file': 'ram'})
 sc = msg and msg['result'].get('structuredContent') or {}
 dump = os.path.join(shotdir, 'ram.bin')
 check('DUMP_CORE_MEMORY writes a .bin file: %s' % sc,
       sc == {'address': '1000', 'file': dump, 'wrote': 32}
       and os.path.exists(dump))
-msg, t, _ = call(1023, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32})
+msg, t, _ = call(1048, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 32})
 sc = msg and msg['result'].get('structuredContent') or {}
 whole = bytes.fromhex(sc.get('bytes', ''))
 with open(dump, 'rb') as f:
     check('and the file holds what is read inline', f.read() == whole)
-msg, t, _ = call(1024, 'DUMP_CORE_MEMORY', {'address': '1010', 'bytes': 2,
+msg, t, _ = call(1049, 'DUMP_CORE_MEMORY', {'address': '1010', 'bytes': 2,
                                              'file': 'ram.bin'})
 sc = msg and msg['result'].get('structuredContent') or {}
 with open(dump, 'rb') as f:
     check('the same name replaces it, .bin given or not: %s' % sc,
           sc.get('file') == dump and f.read() == whole[16:18])
-msg, t, _ = call(1027, 'DUMP_CORE_MEMORY', {'address': '101e', 'bytes': 4,
+msg, t, _ = call(1050, 'DUMP_CORE_MEMORY', {'address': '101e', 'bytes': 4,
                                              'file': 'short.bin'})
 sc = msg and msg['result'].get('structuredContent') or {}
 short = os.path.join(shotdir, 'short.bin')
@@ -836,13 +837,13 @@ check('a range memory ends in is written short: %s' % sc,
       sc.get('wrote') == 2 and os.path.getsize(short) == 2)
 os.remove(short)
 for i, bad in enumerate(('../ram', '.ram', 'a/b', 'a b')):
-    msg, t, _ = call(1050 + i, 'DUMP_CORE_MEMORY',
+    msg, t, _ = call(1051 + i, 'DUMP_CORE_MEMORY',
                      {'address': '1000', 'bytes': 2, 'file': bad})
     check('the name %s is refused: %s' % (bad, (t or '').strip()),
           msg and msg['result']['isError'])
 check('and nothing was written beside or outside the directory: %s'
       % os.listdir(shotdir),
-      os.listdir(shotdir) == ['ram.bin']
+      set(os.listdir(shotdir)) - before == {'ram.bin'}
       and not os.path.exists(os.path.join(cfgdir, 'ram.bin')))
 os.remove(dump)
 
