@@ -466,6 +466,16 @@ typedef struct gl3
    unsigned rotation;
    unsigned rotation_raw;
    unsigned textures_index;
+   /* The software frame textures[textures_index] holds: a redraw of it
+    * is drawn from there, not uploaded again. Without the threaded
+    * wrapper only, whose buffers a frame the driver never drew can
+    * refill. src NULL for none. */
+   struct
+   {
+      const void *src;
+      unsigned    pitch;
+      unsigned    dims;
+   } upload;
    unsigned scratch_vbo_index;
    unsigned fence_count;
    unsigned pbo_readback_index;
@@ -8074,6 +8084,7 @@ static bool gl3_frame(void *data, const void *frame,
    unsigned frame_height = VIDEO_SCALE_H(dims);
    struct gl3_filter_chain_texture texture;
    struct gl3_streamed_texture *streamed   = NULL;
+   bool kept                               = false;
 #ifdef HAVE_SLANG
    gl3_filter_chain_t *filter_chain        = NULL;
    gl3_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
@@ -8231,7 +8242,19 @@ static bool gl3_frame(void *data, const void *frame,
    gl3_set_viewport(gl, VIDEO_SCALE_PACK(width, height), false, true);
 #endif
 
-   if (frame)
+   /* The cached frame redrawn: already in the streamed texture it was
+    * uploaded to. Not under the GLSL chain, whose history is the ring
+    * of streamed textures itself. */
+   kept = frame && video_info->frame_repeat
+      && frame == gl->upload.src
+      && dims  == gl->upload.dims
+      && pitch == gl->upload.pitch
+      && !gl->chain.active
+      && !video_info->views.num_views
+      && !(gl->flags & GL3_FLAG_HW_RENDER_ENABLE);
+   if (kept)
+      GFX_INSTR_INC(GFX_INSTR_FRAME_KEPT);
+   else if (frame)
       gl->textures_index = (gl->textures_index + 1)
          & (GL_CORE_NUM_TEXTURES - 1);
 
@@ -8246,8 +8269,9 @@ static bool gl3_frame(void *data, const void *frame,
    }
 
    streamed = &gl->textures[gl->textures_index];
-   if (frame)
+   if (frame && !kept)
    {
+      gl->upload.src = NULL;
       if (gl->flags & GL3_FLAG_HW_RENDER_ENABLE)
       {
          streamed->dims     = dims;
@@ -8266,6 +8290,13 @@ static bool gl3_frame(void *data, const void *frame,
          }
 #endif
          gl3_update_cpu_texture(gl, streamed, frame, dims, pitch, write);
+         if (     write && !gl->chain.active
+               && !video_driver_thread_wrapper_active())
+         {
+            gl->upload.src   = frame;
+            gl->upload.pitch = pitch;
+            gl->upload.dims  = dims;
+         }
       }
    }
 
@@ -10381,6 +10412,7 @@ static bool gl3_set_frame_format(void *data, bool rgb32,
       gl->video_info.rgb32 = rgb32;
       for (i = 0; i < GL_CORE_NUM_TEXTURES; i++)
          gl->textures[i].dims = 0;
+      gl->upload.src = NULL;
    }
    return true;
 }

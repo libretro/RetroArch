@@ -855,11 +855,13 @@ jobs:
       - name: Build
         run: |
           # The sanitizer builds are DEBUG=1: -g1, as in the other jobs.
+          # The plain build counts what the frame paths do
+          # (GFX_INSTRUMENT), so the lanes hold their budgets on GL too.
           [ "${{ matrix.san }}" = none ] || export CFLAGS="-O0 -g1" CXXFLAGS="-O0 -g1"
           case "${{ matrix.san }}" in
             thread)  make -j$(getconf _NPROCESSORS_ONLN) SANITIZER=thread DEBUG=1 ;;
             address) make -j$(getconf _NPROCESSORS_ONLN) SANITIZER=address,undefined DEBUG=1 ;;
-            *)       make -j$(getconf _NPROCESSORS_ONLN) ;;
+            *)       make -j$(getconf _NPROCESSORS_ONLN) GFX_INSTRUMENT=1 ;;
           esac
           test -x retroarch
 
@@ -883,6 +885,7 @@ jobs:
           for driver in ${{ matrix.drivers }}; do
             echo "::group::$driver"
             SAN=${{ matrix.san }} DRIVER=$driver CYCLES=1 \
+              GFX_INSTRUMENT=$([ "${{ matrix.san }}" = none ] && echo 1 || echo 0) \
               make -C samples/gfx/threaded_video check-driver ||
               { echo "::error::the harness failed on $driver"; fail=1; }
             make -C samples/gfx/threaded_video clean
