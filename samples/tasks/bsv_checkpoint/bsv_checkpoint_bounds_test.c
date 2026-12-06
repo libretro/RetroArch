@@ -31,13 +31,14 @@
  * whose sizes disagree, truncated checkpoints and skipped ones, with
  * buffers at their exact sizes so AddressSanitizer reports any
  * overflow, double free or leak, and checks that cur_save_size never
- * claims more than cur_save holds.
+ * claims more than cur_save holds and that a buffer large enough for a
+ * checkpoint is kept, whatever size the one before it had.
  *
  * The function below is a verbatim copy, built against the stand-ins
  * that follow; only the uncompressed path is compiled (no zlib, no
  * zstd, no statestream).  If bsv_movie_load_checkpoint,
- * bsv_movie_scratch or bsv_movie_skip_forward changes, the copy must
- * follow. */
+ * bsv_movie_cur_save_fit, bsv_movie_scratch or bsv_movie_skip_forward
+ * changes, the copy must follow. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,6 +115,7 @@ typedef struct
 {
    intfstream_t *file;
    uint8_t *cur_save;
+   size_t cur_save_cap;
    size_t cur_save_size;
    uint8_t *ckpt_scratch[2];
    size_t ckpt_scratch_cap[2];
@@ -132,9 +134,11 @@ static input_driver_state_t g_input_st;
 
 /* Set to make the copy's next malloc fail. */
 static bool fail_next_malloc = false;
+static unsigned n_mallocs    = 0;
 
 static void *test_malloc(size_t n)
 {
+   n_mallocs++;
    if (fail_next_malloc)
    {
       fail_next_malloc = false;
@@ -156,6 +160,20 @@ static bool bsv_movie_skip_forward(intfstream_t *file, uint64_t n)
    if (pos < 0 || size < pos || n > (uint64_t)(size - pos))
       return false;
    return intfstream_seek(file, (int64_t)n, SEEK_CUR) >= 0;
+}
+
+/* cur_save with room for @need bytes. Grown, it is replaced rather
+ * than copied, and then holds no state. */
+static bool bsv_movie_cur_save_fit(bsv_movie_t *handle, size_t need)
+{
+   if (handle->cur_save && handle->cur_save_cap >= need)
+      return true;
+   free(handle->cur_save);
+   handle->cur_save       = (uint8_t*)malloc(need ? need : 1);
+   handle->cur_save_cap   = handle->cur_save ? need : 0;
+   handle->cur_save_size  = 0;
+   handle->cur_save_valid = false;
+   return handle->cur_save != NULL;
 }
 
 /* A checkpoint's scratch buffer @i of at least @need bytes, kept for
@@ -226,24 +244,16 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       goto exit;
    }
 
-   if (handle->cur_save_size < size)
-   {
-      free(handle->cur_save);
-      handle->cur_save = NULL;
-   }
-   if (!handle->cur_save)
-   {
-      handle->cur_save       = (uint8_t*)malloc(size);
-      handle->cur_save_size  = handle->cur_save ? size : 0;
-      handle->cur_save_valid = false;
-   }
-
-   if (!handle->cur_save)
+   if (!bsv_movie_cur_save_fit(handle, size))
    {
       RARCH_ERR("[Replay] Out of memory for checkpoint\n");
       ret = false;
       goto exit;
    }
+   /* Bytes past the state cur_save held are not that state's */
+   if (size > handle->cur_save_size)
+      handle->cur_save_valid = false;
+   handle->cur_save_size = size;
    if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
          && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
       compressed_data = handle->cur_save;
@@ -340,13 +350,12 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    switch (encoding)
    {
       case REPLAY_CHECKPOINT2_ENCODING_RAW:
-         size = encoded_size;
-         /* If decompression wasn't zerocopy, need to copy here;
-            otherwise decoding is also free */
-         if (handle->cur_save != encoded_data)
-            memcpy(handle->cur_save, encoded_data, size);
-         else
-            encoded_data = NULL;
+         /* Read or decompressed straight into cur_save */
+         if (encoded_data != handle->cur_save)
+         {
+            ret = false;
+            goto exit;
+         }
          break;
 #ifdef HAVE_STATESTREAM
       case REPLAY_CHECKPOINT2_ENCODING_STATESTREAM:
@@ -369,7 +378,6 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    /* cur_save now holds this checkpoint's state.  last_save_size stays:
     * it describes last_save, which loading does not touch and the
     * recorder later swaps back in. */
-   handle->cur_save_size  = size;
    if (checkpoint_behavior != REPLAY_CPBEHAVIOR_DESERIALIZE)
       goto exit;
    handle->checkpoint_ready = true;
@@ -501,6 +509,14 @@ int main(void)
    data = make_checkpoint(32, 32, 32, 32, &len);
    CHECK(load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "smaller");
    CHECK(h.cur_save_size == 32, "smaller");
+   free(data);
+
+   /* A larger one the buffer still holds reuses it too. */
+   data = make_checkpoint(200, 200, 200, 200, &len);
+   n_mallocs = 0;
+   CHECK(load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "regrown");
+   CHECK(!n_mallocs && h.cur_save_cap == 256 && h.cur_save_size == 200
+         && h.cur_save[199] == 0x5A, "regrown");
    free(data);
    reset(&h);
 

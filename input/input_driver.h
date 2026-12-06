@@ -293,7 +293,10 @@ struct bsv_movie
 
    uint8_t checkpoint_compression, checkpoint_encoding;
 
+   /* The two newest checkpoint states: each buffer's capacity and the
+    * size of the state it holds */
    uint8_t *last_save, *cur_save;
+   size_t last_save_cap, cur_save_cap;
    size_t last_save_size, cur_save_size;
    /* How far the file is known to reach while recording; UINT64_MAX
     * when it is not known, after a write from somewhere else */

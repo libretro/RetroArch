@@ -36,6 +36,8 @@
  *                defined, are refused.
  *  longer seq    a sequence longer than any before it decodes without
  *                writing past the superblock list.
+ *  short seq     what a sequence shorter than the state leaves out
+ *                decodes as zeros, not as what the buffer held.
  *  record after  recording a checkpoint on a handle whose superblock
  *                list a short sequence sized does not write past it.
  *  no layout     a replay whose header gives no block size is refused.
@@ -374,6 +376,27 @@ static void lane_longer_seq(void)
    puts("[ok] longer seq");
 }
 
+static void lane_short_seq(void)
+{
+   bsv_movie_t *r = movie_new(BLOCK_BYTES, SUPERBLOCK_LEN);
+   size_t n, i, covered = 2 * BLOCK_BYTES * SUPERBLOCK_LEN;
+   bool zeros = true;
+
+   r->cur_save      = (uint8_t*)malloc(STATE_SIZE);
+   r->cur_save_cap  = STATE_SIZE;
+   r->cur_save_size = STATE_SIZE;
+   memset(r->cur_save, 0xA5, STATE_SIZE);
+   n = make_payload(payload, false, 0, 0, 0, 2);
+   n = wrap_checkpoint(ckpt, payload, (uint32_t)n);
+   CHECK(load(r, ckpt, n), "short seq: loads");
+   for (i = covered; i < STATE_SIZE; i++)
+      zeros = zeros && !r->cur_save[i];
+   CHECK(zeros, "short seq: the rest of the state is zeros");
+
+   movie_free(r);
+   puts("[ok] short seq");
+}
+
 static void lane_record_after(void)
 {
    bsv_movie_t *m = movie_new(BLOCK_BYTES, SUPERBLOCK_LEN);
@@ -445,6 +468,7 @@ static void lane_wrong_type(void)
       size_t n = make_wrong_type(payload, pos);
       fill_state(1);
       r->cur_save      = (uint8_t*)calloc(1, STATE_SIZE);
+      r->cur_save_cap  = STATE_SIZE;
       r->cur_save_size = STATE_SIZE;
       n = wrap_checkpoint(ckpt, payload, (uint32_t)n);
       CHECK(!load(r, ckpt, n), "wrong type at position %u is refused", pos);
@@ -689,6 +713,8 @@ int main(int argc, char **argv)
       lane_undefined();
    if (!only || !strcmp(only, "longer"))
       lane_longer_seq();
+   if (!only || !strcmp(only, "shortseq"))
+      lane_short_seq();
    if (!only || !strcmp(only, "record"))
       lane_record_after();
    if (!only || !strcmp(only, "layout"))

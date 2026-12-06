@@ -269,6 +269,20 @@ static bool movie_find_checkpoint_before(bsv_movie_t *movie, int64_t frame,
 }
 
 
+/* cur_save with room for @need bytes. Grown, it is replaced rather
+ * than copied, and then holds no state. */
+static bool bsv_movie_cur_save_fit(bsv_movie_t *handle, size_t need)
+{
+   if (handle->cur_save && handle->cur_save_cap >= need)
+      return true;
+   free(handle->cur_save);
+   handle->cur_save       = (uint8_t*)malloc(need ? need : 1);
+   handle->cur_save_cap   = handle->cur_save ? need : 0;
+   handle->cur_save_size  = 0;
+   handle->cur_save_valid = false;
+   return handle->cur_save != NULL;
+}
+
 static bool bsv_movie_skip_to_prev_checkpoint_impl(bsv_movie_t *movie)
 {
    int64_t cp_pos;
@@ -301,18 +315,7 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
 
       /* The initial state is read into the checkpoint buffer, kept
        * from one restart to the next. */
-      if (handle->cur_save_size < state_size)
-      {
-         free(handle->cur_save);
-         handle->cur_save      = NULL;
-         handle->cur_save_size = 0;
-      }
-      if (!handle->cur_save)
-      {
-         handle->cur_save      = (uint8_t*)malloc(state_size);
-         handle->cur_save_size = handle->cur_save ? state_size : 0;
-      }
-      if (!handle->cur_save)
+      if (!bsv_movie_cur_save_fit(handle, state_size))
          return false;
 
       /* The header used to be six ints long */
@@ -679,24 +682,16 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       goto exit;
    }
 
-   if (handle->cur_save_size < size)
-   {
-      free(handle->cur_save);
-      handle->cur_save = NULL;
-   }
-   if (!handle->cur_save)
-   {
-      handle->cur_save       = (uint8_t*)malloc(size);
-      handle->cur_save_size  = handle->cur_save ? size : 0;
-      handle->cur_save_valid = false;
-   }
-
-   if (!handle->cur_save)
+   if (!bsv_movie_cur_save_fit(handle, size))
    {
       RARCH_ERR("[Replay] Out of memory for checkpoint\n");
       ret = false;
       goto exit;
    }
+   /* Bytes past the state cur_save held are not that state's */
+   if (size > handle->cur_save_size)
+      handle->cur_save_valid = false;
+   handle->cur_save_size = size;
    if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
          && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
       compressed_data = handle->cur_save;
@@ -793,13 +788,12 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    switch (encoding)
    {
       case REPLAY_CHECKPOINT2_ENCODING_RAW:
-         size = encoded_size;
-         /* If decompression wasn't zerocopy, need to copy here;
-            otherwise decoding is also free */
-         if (handle->cur_save != encoded_data)
-            memcpy(handle->cur_save, encoded_data, size);
-         else
-            encoded_data = NULL;
+         /* Read or decompressed straight into cur_save */
+         if (encoded_data != handle->cur_save)
+         {
+            ret = false;
+            goto exit;
+         }
          break;
 #ifdef HAVE_STATESTREAM
       case REPLAY_CHECKPOINT2_ENCODING_STATESTREAM:
@@ -822,7 +816,6 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    /* cur_save now holds this checkpoint's state.  last_save_size stays:
     * it describes last_save, which loading does not touch and the
     * recorder later swaps back in. */
-   handle->cur_save_size  = size;
    if (checkpoint_behavior != REPLAY_CPBEHAVIOR_DESERIALIZE)
       goto exit;
    handle->checkpoint_ready = true;
@@ -862,8 +855,9 @@ static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
       if (!handle->cur_save || handle->cur_save_size < lent_size)
          handle->cur_save_valid = false;
       *state                = handle->cur_save;
-      *size                 = handle->cur_save ? handle->cur_save_size : 0;
+      *size                 = handle->cur_save ? handle->cur_save_cap : 0;
       handle->cur_save      = lent;
+      handle->cur_save_cap  = lent_size;
       handle->cur_save_size = lent_size;
       serial_info.data      = lent;
       serial_info.size      = lent_size;
@@ -871,24 +865,12 @@ static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
    else
    {
       serial_info.size = core_serialize_size();
-      if (handle->cur_save_size < serial_info.size)
-      {
-         free(handle->cur_save);
-         handle->cur_save = NULL;
-      }
-      if (!handle->cur_save)
-      {
-         /* Record the size only once a buffer backs it, as
-          * bsv_movie_load_checkpoint does. */
-         handle->cur_save       = (uint8_t*)malloc(serial_info.size);
-         handle->cur_save_size  = handle->cur_save ? serial_info.size : 0;
-         handle->cur_save_valid = false;
-      }
-      if (!handle->cur_save)
+      if (!bsv_movie_cur_save_fit(handle, serial_info.size))
          goto exit;
       serial_info.data = handle->cur_save;
       if (!core_serialize(&serial_info))
          goto exit;
+      handle->cur_save_size = serial_info.size;
    }
    switch (encoding)
    {
@@ -1011,6 +993,9 @@ exit:
    size_swap              = handle->cur_save_size;
    handle->cur_save_size  = handle->last_save_size;
    handle->last_save_size = size_swap;
+   size_swap              = handle->cur_save_cap;
+   handle->cur_save_cap   = handle->last_save_cap;
+   handle->last_save_cap  = size_swap;
    swap                   = handle->cur_save;
    handle->cur_save       = handle->last_save;
    handle->last_save      = swap;
@@ -1172,22 +1157,15 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
          }
          else
          {
-            if (!handle->cur_save || handle->cur_save_size < size)
+            /* The size is the file's; it may not fit a size_t, or
+             * memory. */
+            if (     (uint64_t)(size_t)size != size
+                  || !bsv_movie_cur_save_fit(handle, (size_t)size))
             {
-               if (handle->cur_save)
-                  free(handle->cur_save);
-               /* The size is the file's; it may not fit a size_t, or
-                * memory. */
-               handle->cur_save      = ((uint64_t)(size_t)size == size)
-                  ? (uint8_t*)malloc((size_t)size) : NULL;
-               handle->cur_save_size = handle->cur_save ? size : 0;
-               if (!handle->cur_save)
-               {
-                  RARCH_ERR("[Replay] Failed to allocate checkpoint\n");
-                  if (end_movie)
-                     bsv_movie_set_end();
-                  return false;
-               }
+               RARCH_ERR("[Replay] Failed to allocate checkpoint\n");
+               if (end_movie)
+                  bsv_movie_set_end();
+               return false;
             }
             if (intfstream_read(handle->file, handle->cur_save, size) != (int64_t)size)
             {
@@ -1196,6 +1174,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
                   bsv_movie_set_end();
                free(handle->cur_save);
                handle->cur_save      = NULL;
+               handle->cur_save_cap  = 0;
                handle->cur_save_size = 0;
                return false;
             }
@@ -2414,6 +2393,15 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
                   uint32s_index_bump_count(movie->blocks, block_idx);
                   memcpy(movie->cur_save+block_start, (uint8_t*)block, block_end-block_start);
                }
+            }
+            /* Superblocks a short sequence leaves out are the zero one */
+            if (len < state_size / superblock_byte_size
+                  + (state_size % superblock_byte_size != 0))
+            {
+               memset(movie->cur_save + len * superblock_byte_size, 0,
+                     state_size - len * superblock_byte_size);
+               for (i = len; i < movie->superblock_seq_len; i++)
+                  movie->superblock_seq[i] = 0;
             }
             ret = true;
             goto exit;
