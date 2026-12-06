@@ -846,6 +846,18 @@ typedef struct thread_video
          bool cached;
       } mem[VIDEO_THREAD_FRAME_MEM];
       int spare_mem;    /* the spare's mem[] index, -1 for none */
+      /* The repeated frame the push last copied, and the buffer it went
+       * to: a repeat of it shares that buffer instead. mem -1 for none.
+       * Main thread. */
+      struct
+      {
+         const void *src;
+         const uint8_t *ptr;
+         size_t pitch;
+         unsigned dims;
+         unsigned stride;
+         int mem;
+      } rep;
       /* The driver's poke table, for its frame memory: video thread */
       const struct video_poke_interface *mem_poke;
       unsigned mem_busy; /* video thread: the entries it set busy */

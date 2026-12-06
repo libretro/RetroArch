@@ -293,16 +293,19 @@ static void video_thread_host_free(uint8_t *p)
 #endif
 }
 
-/* Main thread: whether frame buffer @i may be written now */
-static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
-{
-   return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy);
-}
-
 static INLINE bool video_thread_mem_held(thread_video_t *thr, int i)
 {
    return i == thr->frame.slot[0].mem || i == thr->frame.slot[1].mem
        || i == thr->frame.spare_mem;
+}
+
+/* Main thread: whether frame buffer @i may be written now. One held
+ * twice is read through each holder: never written. */
+static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
+{
+   return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
+      && (i == thr->frame.slot[0].mem) + (i == thr->frame.slot[1].mem)
+         + (i == thr->frame.spare_mem) < 2;
 }
 
 /* Which frame buffers video_thread_mem_take_from() takes */
@@ -648,6 +651,7 @@ static void video_thread_mem_provision(thread_video_t *thr)
       return;
    if (poke->frame_mem_map)
       video_thread_mapping_pending_free(thr);
+   thr->frame.rep.mem = -1;
 
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
    {
@@ -706,6 +710,7 @@ static void video_thread_mem_unprovision(thread_video_t *thr)
 {
    int i, s;
    video_thread_mapping_pending_free(thr);
+   thr->frame.rep.mem = -1;
    /* Two host buffers always remain (init, slots_fit), and with the
     * spare let go neither is held unless a slot holds it */
    thr->frame.spare_mem = -1;
@@ -4473,6 +4478,42 @@ static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
 }
 #endif
 
+/* Main thread: the buffer a slot holds that has @src's pixels already
+ * - a window into it, or this repeat's earlier copy - with where they
+ * start and their pitch; -1 for none */
+static int video_thread_frame_held(thread_video_t *thr, const void *src,
+      unsigned dims, unsigned pitch, bool repeat, size_t *off,
+      unsigned *stride)
+{
+   unsigned s;
+   for (s = 0; s < 2; s++)
+   {
+      int       m = thr->frame.slot[s].mem;
+      uintptr_t f = (uintptr_t)src;
+      uintptr_t b = (uintptr_t)thr->frame.slot[s].buffer;
+      if (m < 0)
+         continue;
+      if (f >= b && f - b < thr->frame.buffer_size)
+      {
+         *off    = (size_t)(f - b);
+         *stride = pitch;
+         return m;
+      }
+      if (     repeat
+            && m     == thr->frame.rep.mem
+            && src   == thr->frame.rep.src
+            && dims  == thr->frame.rep.dims
+            && pitch == thr->frame.rep.pitch
+            && thr->frame.slot[s].buffer == thr->frame.rep.ptr)
+      {
+         *off    = 0;
+         *stride = thr->frame.rep.stride;
+         return m;
+      }
+   }
+   return -1;
+}
+
 static bool video_thread_frame(void *data, const void *frame_,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
@@ -4489,8 +4530,10 @@ static bool video_thread_frame(void *data, const void *frame_,
    bool spare_in       = false;
    bool waited         = false;
    size_t lent_off     = 0;
+   unsigned held_pitch = 0;
    unsigned filter_bpp = 0;
    unsigned convert;
+   bool repeat;
    retro_time_t now;
    /* Handoff statistics, in cycles, only while the overlay shows them */
    bool         timed  = video_info && video_info->statistics_show;
@@ -4513,6 +4556,9 @@ static bool video_thread_frame(void *data, const void *frame_,
 #endif
    convert             = thr->convert_next;
    thr->convert_next   = 0;
+   /* Only a redraw of the cached frame repeats one the core made */
+   repeat              = video_info && video_info->frame_repeat
+      && !filter_bpp && !convert;
 
    /* Already on the video thread: render straight through rather than
     * hand off to a thread that is here.  Two callers arrive this way --
@@ -4706,19 +4752,22 @@ static bool video_thread_frame(void *data, const void *frame_,
       thr->frame.spare_mem           = displaced;
       thr->frame.spare               = thr->frame.mem[displaced].ptr;
    }
-   /* Already in the picked slot: the cached frame of a core that
-    * rendered into the loan, pushed again. Copied, it would be copied
-    * over itself. */
+   /* Already in a slot: the cached frame redrawn, out of the loan the
+    * core rendered into or this push's earlier copy. The picked slot
+    * reads it there; copied, it could be copied over itself. */
    else if (!zero_copy && frame_ && !dupe_dropped)
    {
-      uintptr_t f = (uintptr_t)frame_;
-      uintptr_t b = (uintptr_t)thr->frame.slot[slot].buffer;
-      if (f >= b && f - b < thr->frame.buffer_size)
+      int m = video_thread_frame_held(thr, frame_, dims, pitch, repeat,
+            &lent_off, &held_pitch);
+      if (m >= 0)
       {
-         zero_copy = true;
-         lent_off  = (size_t)(f - b);
+         zero_copy                    = true;
+         thr->frame.slot[slot].mem    = m;
+         thr->frame.slot[slot].buffer = thr->frame.mem[m].ptr;
       }
    }
+   if (!repeat)
+      thr->frame.rep.mem = -1;
 
    /* Recording buffers stopped earlier that no slot in flight names */
    if (((video_thread_private_t*)thr)->rec_retired)
@@ -4786,7 +4835,9 @@ static bool video_thread_frame(void *data, const void *frame_,
           * pitch the core pushed (the one it was given, or its own).
           * Rows past the slot are cropped as for a copied frame. */
          thr->frame.zero_copy_count++;
-         if (pitch)
+         if (held_pitch)
+            copy_stride = held_pitch;
+         else if (pitch)
             copy_stride = (unsigned)pitch;
          /* Rows that fit between the offset and the end of the slot,
           * without forming height * stride, which can wrap. */
@@ -4813,6 +4864,16 @@ static bool video_thread_frame(void *data, const void *frame_,
          if (timed)
             c_copy = (uint64_t)cpu_features_get_perf_counter() - c0;
          copied = (size_t)height * copy_stride;
+         thr->frame.rep.mem = -1;
+         if (repeat && hw_slot < 0)
+         {
+            thr->frame.rep.src    = frame_;
+            thr->frame.rep.ptr    = thr->frame.slot[slot].buffer;
+            thr->frame.rep.pitch  = pitch;
+            thr->frame.rep.dims   = dims;
+            thr->frame.rep.stride = copy_stride;
+            thr->frame.rep.mem    = thr->frame.slot[slot].mem;
+         }
       }
 
       video_thread_slot_movie(thr, slot);
@@ -5062,6 +5123,7 @@ static bool video_thread_init(thread_video_t *thr,
       thr->frame.pixel_capacity = max_size
          >> (info.source_fp16 ? 3 : (info.rgb32 ? 2 : 1));
       thr->frame.lent        = -1;
+      thr->frame.rep.mem     = -1;
       retro_atomic_int_init(&thr->frame.state, VIDEO_THREAD_RING_MAKE(0, 0, false));
    }
 
@@ -5882,6 +5944,7 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
    }
    /* The cached frame may name a buffer about to go */
    video_driver_cached_frame_retire();
+   thr->frame.rep.mem = -1;
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
       if (thr->frame.mem[i].ptr && !thr->frame.mem[i].id)
       {
@@ -6157,6 +6220,7 @@ static bool thread_get_current_software_framebuffer(void *data,
       return false;
    }
    thr->frame.lent        = (int)slot;
+   thr->frame.rep.mem     = -1;
    thr->handoff.lent++;
 
    mem              = (slot == VIDEO_THREAD_LEND_SPARE)
@@ -6274,6 +6338,7 @@ static bool thread_get_mapped_framebuffer(void *data,
          && priv->mapping[chosen].map.cache_exposed)
       retro_atomic_store_release_int(priv->mapping[chosen].map.cache_exposed, 1);
    thr->frame.lent = (int)slot;
+   thr->frame.rep.mem = -1;
    thr->handoff.lent++;
    fb->data = thr->frame.mem[chosen].ptr;
    fb->pitch = tight;

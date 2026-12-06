@@ -9154,10 +9154,12 @@ static void lane_zero_copy_mode(int mode, const char *name)
 }
 
 /* ------------------------------------------------------------------ */
-/* Lane: a cropped loan redrawn while paused                           */
-/*   The cached frame of a core that pushed a window into a lent slot  */
-/*   points into the wrapper's own buffer. Each paused redraw pushes   */
-/*   it again; every one has to reach the driver as the frame pushed.  */
+/* Lane: the cached frame redrawn while paused                         */
+/*   Each paused redraw pushes the cached frame again; every one has   */
+/*   to reach the driver as the frame pushed, and none is copied once  */
+/*   the wrapper has it. A cropped window into a lent slot is already  */
+/*   in the wrapper's memory: copied, it was copied over itself. The   */
+/*   core's own buffer is copied by the first redraw only.             */
 /* ------------------------------------------------------------------ */
 
 #define PLREP_W      320
@@ -9198,14 +9200,15 @@ static bool plrep_frame(void *data, const void *frame,
          msg, video_info);
 }
 
-static void lane_paused_lent_repeat(void)
+static void lane_paused_repeat_mode(int mode, const char *name)
 {
    unsigned had = failures;
    dylib_t lib = runloop_state_get_ptr()->lib_handle;
    void (*use_fb)(int) = lib ? (void (*)(int))dylib_proc(lib, "harness_core_use_framebuffer") : NULL;
    unsigned (*last)(void) = lib ? (unsigned (*)(void))dylib_proc(lib, "harness_core_last_pushed") : NULL;
    thread_video_t *thr;
-   unsigned n, out_w, out_h;
+   unsigned n, out_w, out_h, crop_x, crop_y;
+   uint64_t zc;
 
    CHECK(use_fb && last, "harness core lacks the framebuffer exports");
    if (!use_fb || !last)
@@ -9215,7 +9218,7 @@ static void lane_paused_lent_repeat(void)
    if (menu_is_up())
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    run_frames(10);
-   expect_wrapper(true, "paused lent repeat lane");
+   expect_wrapper(true, name);
    thr = (thread_video_t*)video_state_get_ptr()->data;
 
    video_thread_wait_idle();
@@ -9224,19 +9227,20 @@ static void lane_paused_lent_repeat(void)
    plrep_driver.frame = plrep_frame;
    set_driver(thr, &plrep_driver);
 
-   use_fb(2);
+   use_fb(mode);
    run_frames(8);
-   use_fb(0);
    video_thread_wait_idle();
 
    /* The pattern the core wrote: pixel i of the loan is run + i */
    plrep_rgb32      = thr->info.rgb32;
    n                = last();
-   out_w            = PLREP_W - 2 * PLREP_CROP_X;
-   out_h            = 240 - 2 * PLREP_CROP_Y;
-   plrep_want_first = n + PLREP_CROP_Y * PLREP_W + PLREP_CROP_X;
-   plrep_want_last  = n + (PLREP_CROP_Y + out_h - 1) * PLREP_W
-      + PLREP_CROP_X + out_w - 1;
+   crop_x           = mode == 2 ? PLREP_CROP_X : 0;
+   crop_y           = mode == 2 ? PLREP_CROP_Y : 0;
+   out_w            = PLREP_W - 2 * crop_x;
+   out_h            = 240 - 2 * crop_y;
+   plrep_want_first = n + crop_y * PLREP_W + crop_x;
+   plrep_want_last  = n + (crop_y + out_h - 1) * PLREP_W
+      + crop_x + out_w - 1;
    if (!plrep_rgb32)
    {
       plrep_want_first &= 0xffff;
@@ -9244,19 +9248,23 @@ static void lane_paused_lent_repeat(void)
    }
    plrep_frames     = 0;
    plrep_bad        = 0;
+   zc               = thr->frame.zero_copy_count;
 
    command_event(CMD_EVENT_MENU_TOGGLE, NULL);
-   CHECK(menu_is_up(), "paused lent repeat lane: menu did not open");
+   CHECK(menu_is_up(), "%s: menu did not open", name);
    run_frames(24);
    video_thread_wait_idle();
+   zc               = thr->frame.zero_copy_count - zc;
 
-   CHECK(plrep_frames >= 8,
-         "paused lent repeat lane: only %u redraws reached the driver",
-         plrep_frames);
-   CHECK(plrep_bad == 0,
-         "paused lent repeat lane: %u of %u redraws differ from the frame "
-         "pushed", plrep_bad, plrep_frames);
+   CHECK(plrep_frames >= 8, "%s: only %u redraws reached the driver",
+         name, plrep_frames);
+   CHECK(plrep_bad == 0, "%s: %u of %u redraws differ from the frame "
+         "pushed", name, plrep_bad, plrep_frames);
+   CHECK(zc + (mode == 2 ? 0 : 1) >= plrep_frames,
+         "%s: %u of %u redraws copied the frame", name,
+         plrep_frames - (unsigned)zc, plrep_frames);
 
+   use_fb(0);
    command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    set_driver(thr, plrep_inner);
    set_threaded_via_setting(false);
@@ -9264,8 +9272,14 @@ static void lane_paused_lent_repeat(void)
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
 
    if (failures == had)
-      fprintf(stderr, "[pass] paused lent repeat lane (%u redraws)\n",
-            plrep_frames);
+      fprintf(stderr, "[pass] %s (%u redraws, %u in place)\n",
+            name, plrep_frames, (unsigned)zc);
+}
+
+static void lane_paused_lent_repeat(void)
+{
+   lane_paused_repeat_mode(2, "paused repeat lane, cropped loan");
+   lane_paused_repeat_mode(0, "paused repeat lane, core's own buffer");
 }
 
 static bool capacity_accept_format;
@@ -9365,6 +9379,26 @@ static void framebuffer_capacity_cases(video_driver_state_t *video_st,
    thr->frame.pixel_capacity = saved_capacity;
 }
 
+
+/* The slot a loan goes to holds mem[@m]; the other one a buffer of its
+ * own, busy, so it is never a candidate. Both on one buffer would be a
+ * buffer they share, which is never lent. */
+static void pool_slots(thread_video_t *thr, int m, void *buffer)
+{
+   /* Where the loan goes, as thread_get_current_software_framebuffer()
+    * picks it: the ring is idle here */
+   int st        = retro_atomic_load_acquire_int(&thr->frame.state);
+   unsigned tail = VIDEO_THREAD_RING_TAIL_OF(st);
+   int other     = VIDEO_THREAD_FRAME_MEM - 1;
+   if (VIDEO_THREAD_RING_PENDING_OF(st) == 1 && !VIDEO_THREAD_RING_BUSY_OF(st))
+      tail ^= 1;
+   thr->frame.slot[tail].mem        = m;
+   thr->frame.slot[tail].buffer     = (uint8_t*)buffer;
+   thr->frame.slot[tail ^ 1].mem    = other;
+   thr->frame.slot[tail ^ 1].buffer = thr->frame.mem[other].ptr;
+   retro_atomic_store_release_int(&thr->frame.mem[other].busy, 1);
+}
+
 static void lane_cached_framebuffer(void)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -9395,9 +9429,8 @@ static void lane_cached_framebuffer(void)
    {
       saved_buffer[i] = thr->frame.slot[i].buffer;
       saved_index[i] = thr->frame.slot[i].mem;
-      thr->frame.slot[i].mem = 0;
-      thr->frame.slot[i].buffer = &uncached;
    }
+   pool_slots(thr, 0, &uncached);
    thr->frame.spare_mem = -1;
    thr->frame.spare = NULL;
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
@@ -9425,11 +9458,7 @@ static void lane_cached_framebuffer(void)
    CHECK(fb.data == &cached && (fb.memory_flags & RETRO_MEMORY_TYPE_CACHED),
          "read/write loan ignored available cached driver memory");
 
-   for (i = 0; i < 2; i++)
-   {
-      thr->frame.slot[i].mem = 2;
-      thr->frame.slot[i].buffer = &host;
-   }
+   pool_slots(thr, 2, &host);
    retro_atomic_store_release_int(&thr->frame.mem[2].busy, 0);
    retro_atomic_store_release_int(&thr->frame.mem[3].busy, 1);
    thr->frame.mem[1].cached = false;
@@ -9442,20 +9471,12 @@ static void lane_cached_framebuffer(void)
    CHECK(video_st->poke->get_current_software_framebuffer(video_st->data, &fb),
          "cached driver upgrade was declined");
    CHECK(fb.data == &cached, "cached driver memory lost its zero-copy preference");
-   for (i = 0; i < 2; i++)
-   {
-      thr->frame.slot[i].mem = 2;
-      thr->frame.slot[i].buffer = &host;
-   }
+   pool_slots(thr, 2, &host);
    fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
    CHECK(video_st->poke->get_current_software_framebuffer(video_st->data, &fb),
          "write-only framebuffer was declined");
    CHECK(fb.data == &uncached, "write-only loan lost driver-memory preference");
-   for (i = 0; i < 2; i++)
-   {
-      thr->frame.slot[i].mem = 0;
-      thr->frame.slot[i].buffer = &uncached;
-   }
+   pool_slots(thr, 0, &uncached);
    thr->frame.mem[1].cached = false;
    retro_atomic_store_release_int(&thr->frame.mem[2].busy, 1);
    fb.access_flags |= RETRO_MEMORY_ACCESS_READ;
