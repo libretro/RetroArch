@@ -686,8 +686,8 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    }
    if (!handle->cur_save)
    {
-      handle->cur_save_size  = size;
       handle->cur_save       = (uint8_t*)malloc(size);
+      handle->cur_save_size  = handle->cur_save ? size : 0;
       handle->cur_save_valid = false;
    }
 
