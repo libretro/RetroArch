@@ -17,6 +17,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include <string/stdstring.h>
 #include <file/file_path.h>
@@ -32,6 +33,8 @@
 #include "../../menu/menu_driver.h"
 #include <compat/strl.h>
 #include <queues/mpsc_stack.h>
+#include <formats/image.h>
+#include <streams/image_texture_file.h>
 #endif
 
 #define LOAD_CONTENT_ANIMATION_FADE_IN_DURATION   466.0f
@@ -56,6 +59,7 @@ struct gfx_widget_load_content_animation_state
    /* Hot fields - accessed every frame in _frame() */
    gfx_display_t *p_disp;
    gfx_surface_t *icon_texture;
+   unsigned icon_loaded_size;   /* the icon_size its texture was made for */
    unsigned bg_shadow_height;
    unsigned margin_shadow_width;
    unsigned icon_size;
@@ -127,6 +131,7 @@ typedef struct gfx_widget_load_content_animation_state gfx_widget_load_content_a
 static gfx_widget_load_content_animation_state_t p_w_load_content_animation_st = {
    NULL,                               /* p_disp */
    NULL,                               /* icon_texture */
+   0,                                  /* icon_loaded_size */
    0,                                  /* bg_shadow_height */
    0,                                  /* margin_shadow_width */
    0,                                  /* icon_size */
@@ -232,8 +237,34 @@ static void gfx_widget_load_content_animation_load_icon(void)
             state->icon_file, sizeof(path));
       state->icon_texture = gfx_surface_new_still(
             gfx_display_texture_filter());
-      gfx_surface_submit_file(state->icon_texture, path,
-            gfx_surface_wants_rgba());
+      /* At the size it is drawn: a theme's system icon is a few
+       * hundred pixels square for a box some seventy across, so the
+       * rest was only decoded, uploaded and minified away.  The rows
+       * go through the downscale sink straight to that size, on the
+       * main thread as before - the animation plays while the content
+       * loads, when a task could not be relied on to land in time.
+       * No size yet (layout has not run): the icon whole. */
+      if (state->icon_size)
+      {
+         image_texture_request_t req;
+         struct texture_image img;
+         req.rgba            = gfx_surface_wants_rgba();
+         req.want_10bit      = false;
+         req.want_fp16       = false;
+         req.want_compressed = false;
+         memset(&img, 0, sizeof(img));
+         img.supports_rgba   = req.rgba;
+         if (image_texture_load_request_sink(&img, path, &req,
+                  state->icon_size, &image_texture_downscale_sink))
+         {
+            image_texture_scale(&img, 0, state->icon_size);
+            gfx_surface_submit_image(state->icon_texture, &img);
+         }
+      }
+      else
+         gfx_surface_submit_file(state->icon_texture, path,
+               gfx_surface_wants_rgba());
+      state->icon_loaded_size = state->icon_size;
    }
 }
 
@@ -721,6 +752,10 @@ static void gfx_widget_load_content_animation_layout(
    /* Icon layout */
    state->icon_size = (unsigned)((((float)font_regular->line_height +
          (float)font_bold->line_height) * 1.6f) + 0.5f);
+   /* The icon is made at the size it is drawn: made for another, it
+    * is made again */
+   if (state->icon_texture && state->icon_loaded_size != state->icon_size)
+      gfx_widget_load_content_animation_load_icon();
    state->icon_x_start = (float)(last_video_width  - state->icon_size) * 0.5f;
    state->icon_y       = (float)(last_video_height - state->icon_size) * 0.5f;
    /* > Note: cannot determine state->icon_x_end

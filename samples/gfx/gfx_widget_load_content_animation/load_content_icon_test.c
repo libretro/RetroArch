@@ -87,6 +87,25 @@ bool gfx_surface_submit_file(gfx_surface_t *s, const char *path, bool rgba)
    return true;
 }
 void gfx_surface_free(gfx_surface_t *s) { (void)s; }
+
+/* The capped load: the size asked for, and the image handed over */
+static unsigned           capped_at;
+static int                capped_submits;
+const struct image_row_sink image_texture_downscale_sink = { 0 };
+bool image_texture_load_request_sink(struct texture_image *img,
+      const char *path, const image_texture_request_t *req,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   (void)img; (void)req;
+   strlcpy(submitted, path, sizeof(submitted));
+   capped_at = (sink == &image_texture_downscale_sink) ? cap : 0;
+   return true;
+}
+bool image_texture_scale(struct texture_image *img,
+      unsigned upscale_threshold, unsigned downscale_cap)
+{ (void)img; (void)upscale_threshold; (void)downscale_cap; return true; }
+bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
+{ (void)s; (void)img; capped_submits++; return true; }
 bool gfx_surface_wants_rgba(void) { return true; }
 enum texture_filter_type gfx_display_texture_filter(void)
 { return (enum texture_filter_type)0; }
@@ -194,7 +213,32 @@ int main(void)
          "the owner loads the fallback icon");
    gfx_widget_load_content_animation_reset();
 
-   /* 3. No icons at all: none is loaded */
+   /* 3. Laid out: the icon is made at the size it is drawn, and made
+    *    again when a new layout changes that size */
+   test_dispwidget.gfx_widget_fonts.regular.line_height = 20;
+   test_dispwidget.gfx_widget_fonts.bold.line_height    = 25;
+   gfx_widget_load_content_animation.layout(&test_dispwidget, false,
+         "", NULL);
+   capped_at      = 0;
+   capped_submits = 0;
+   start_and_apply();
+   CHECK(state->icon_size == 72 && capped_at == 72 && capped_submits == 1
+         && string_is_equal(submitted, want),
+         "the icon is loaded at the size it is drawn");
+   test_dispwidget.gfx_widget_fonts.regular.line_height = 30;
+   capped_at = 0;
+   gfx_widget_load_content_animation.layout(&test_dispwidget, false,
+         "", NULL);
+   CHECK(state->icon_size == 88 && capped_at == 88 && capped_submits == 2,
+         "a new size makes the icon again");
+   capped_at = 0;
+   gfx_widget_load_content_animation.layout(&test_dispwidget, false,
+         "", NULL);
+   CHECK(capped_at == 0 && capped_submits == 2,
+         "the same size keeps the icon");
+   gfx_widget_load_content_animation_reset();
+
+   /* 4. No icons at all: none is loaded */
    remove(want);
    start_and_apply();
    CHECK(started && !state->has_icon && stills == 0,
