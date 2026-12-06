@@ -19,7 +19,8 @@ draw = function("static void gfx_display_vk_draw(")
 assert draw.count("vulkan_display_draw_triangles(vk, &call)") == 3
 assert "vulkan_draw_triangles(vk, &call)" not in draw
 functions = "\n".join(function(name) for name in (
-    "static bool vulkan_draw_bind(", "static void vulkan_draw_triangles(",
+    "static bool vulkan_draw_bind_lent(", "static bool vulkan_draw_bind(",
+    "static void vulkan_draw_triangles(",
     "static void vulkan_display_draw_triangles("))
 fixture = r'''
 #include <assert.h>
