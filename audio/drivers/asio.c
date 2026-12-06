@@ -621,6 +621,9 @@ static INLINE void asio_thiscall_release(void *iface)
  *  Registry-based driver enumeration
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* The ring room set aside for the frontend's whole-pass handover
+ * (ra_asio_set_pass_bytes): a core frame of audio at 30 Hz, 48 kHz */
+#define ASIO_PASS_FRAMES 1600
 #define ASIO_MAX_DRIVERS     32
 #define ASIO_REG_PATH        "SOFTWARE\\ASIO"
 
@@ -737,6 +740,10 @@ typedef struct ra_asio
     * prepare_wait registers before the re-check, so a callback that
     * drains from that point on cannot be slept through. */
    retro_eventcount_t park;
+   /* The raw ring room a parked wait_writable() needs, 0 for any: the
+    * buffer switch notifies only once it is there, so a writer waiting
+    * for a pass is not woken at every period to find too little. */
+   retro_atomic_size_t park_want;
    ASIOBufferInfo     buf_info[8];  /* one per output channel played */
    unsigned           channels;     /* how many of them: the layout's */
    uint32_t           layout;       /* the frontend's mask across them */
@@ -827,6 +834,10 @@ typedef struct ra_asio
    long               out_channels;
    long               out_left;
    size_t             ring_size;
+   /* Room the writer may use past ring_size, for the frontend's whole
+    * pass at once (ra_asio_set_pass_bytes); set and read by the writer,
+    * the ring's producer, only. Left out of write_avail(). */
+   size_t             ring_pass_room;
    unsigned           sample_rate;
    /* Read by asio_cb_buffer_switch() on the driver's realtime thread
     * and written from the main thread; shutdown is also written from
@@ -869,6 +880,8 @@ static size_t asio_ring_frames(const ra_asio_t *ad, unsigned latency)
 static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
 {
    size_t want = asio_ring_frames(ad, latency) * ad->channels * sizeof(float);
+   /* and a pass's worth on top, for set_pass_bytes() to allow */
+   size_t room = want + (size_t)ASIO_PASS_FRAMES * ad->channels * sizeof(float);
 
    /* retro_spsc rounds its capacity up to a power of two. The ring's
     * size for every purpose here - what is reported, what is written
@@ -879,8 +892,8 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
     * physical ring is remade only when the request no longer fits it
     * or would leave more than half of it idle. */
    if (ad->ring_initialized
-         && want <= ad->ring.capacity
-         && want * 2 > ad->ring.capacity)
+         && room <= ad->ring.capacity
+         && room * 2 > ad->ring.capacity)
    {
       retro_spsc_clear(&ad->ring);
       ad->ring_size = want;
@@ -889,7 +902,7 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
    if (ad->ring_initialized)
       retro_spsc_free(&ad->ring);
    ad->ring_initialized = false;
-   if (!retro_spsc_init(&ad->ring, want))
+   if (!retro_spsc_init(&ad->ring, room))
       return false;
    ad->ring_initialized = true;
    ad->ring_size        = want;
@@ -901,7 +914,7 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
 static size_t asio_ring_room(const ra_asio_t *ad)
 {
    size_t room   = retro_spsc_write_avail(&ad->ring);
-   size_t excess = ad->ring.capacity - ad->ring_size;
+   size_t excess = ad->ring.capacity - ad->ring_size - ad->ring_pass_room;
    return room > excess ? room - excess : 0;
 }
 
@@ -1035,7 +1048,17 @@ static void asio_cb_buffer_switch(long index,
 
    asio_deinterleave_to_buffers(ad, index, ad->buffer_frames);
 
-   retro_eventcount_notify(&ad->park);
+   /* Only where a parked wait_writable() has the room it published, or
+    * where none published any. Fenced against the writer's store of
+    * what it needs and its look at the ring, so one of the two sees
+    * the other. */
+   {
+      size_t want;
+      retro_atomic_thread_fence_seq_cst();
+      want = retro_atomic_load_acquire_size(&ad->park_want);
+      if (!want || retro_spsc_write_avail(&ad->ring) >= want)
+         retro_eventcount_notify(&ad->park);
+   }
 
    /* After the last store to this half, and only on a driver that
     * said it wants it: a driver that copies its buffers to the device
@@ -1850,6 +1873,8 @@ static void *ra_asio_init(const char *device, unsigned rate,
       *new_rate = ad->sample_rate;
 
    /* Query buffer size */
+   ad->ring_pass_room = 0;
+   retro_atomic_size_init(&ad->park_want, 0);
    if (!retro_eventcount_init(&ad->park))
    {
       RARCH_ERR("[ASIO] Failed to create sync primitives.\n");
@@ -2175,7 +2200,23 @@ static size_t ra_asio_wait_writable(void *data, size_t len)
          wait_us = 1000;
    }
    if (len > ad->ring_size / 2)
-      len = ad->ring_size / 2;
+   {
+      size_t cap = ad->ring_size / 2;
+      /* a whole pass, where the frontend was allowed one */
+      if (ad->ring_pass_room > cap)
+         cap = ad->ring_pass_room;
+      if (len > cap)
+         len = cap;
+   }
+   /* A pass's room takes a pass to come, not a period: the bound is
+    * twice the time to free what is waited for, a period at the least */
+   if (ad->sample_rate && ad->channels)
+   {
+      int64_t need = (int64_t)(len / (ad->channels * sizeof(float)))
+            * 2000000 / ad->sample_rate;
+      if (need > wait_us)
+         wait_us = need;
+   }
 
    for (;;)
    {
@@ -2197,13 +2238,20 @@ static size_t ra_asio_wait_writable(void *data, size_t len)
           * through. The two returns above are the reasons this stays
           * bounded: nothing notifies once shutdown or is_paused is
           * set. */
-         int key = retro_eventcount_prepare_wait(&ad->park);
+         int key;
+         /* What the ring must have free, raw, for this to return:
+          * published before the look below, so the gated notify in
+          * the buffer switch cannot be missed. */
+         retro_atomic_store_release_size(&ad->park_want, len
+               + (ad->ring.capacity - ad->ring_size - ad->ring_pass_room));
+         key = retro_eventcount_prepare_wait(&ad->park);
          if (     asio_ring_room(ad) >= len
                || retro_atomic_load_acquire_int(&ad->shutdown)
                || retro_atomic_load_acquire_int(&ad->is_paused))
             retro_eventcount_cancel_wait(&ad->park);
          else
             retro_eventcount_commit_wait_timeout(&ad->park, key, wait_us);
+         retro_atomic_store_release_size(&ad->park_want, 0);
       }
    }
 }
@@ -2237,9 +2285,32 @@ static size_t ra_asio_frames_consumed(void *data)
 static size_t ra_asio_write_avail(void *data)
 {
    ra_asio_t *ad = (ra_asio_t *)data;
+   size_t room;
    if (!ad || !ad->ring_initialized)
       return 0;
-   return asio_ring_room(ad);
+   /* the ring as rate control knows it: without the pass room */
+   room = asio_ring_room(ad);
+   return room > ad->ring_pass_room ? room - ad->ring_pass_room : 0;
+}
+
+/* Lets the ring take a whole pass of the frontend's past ring_size: see
+ * set_pass_bytes in audio_driver.h. The buffer switch takes a period at
+ * a time whatever the ring holds, so this moves where the audio in
+ * flight waits, not how much there is. The writer, the ring's producer,
+ * is the only caller. */
+static size_t ra_asio_set_pass_bytes(void *data, size_t bytes)
+{
+   ra_asio_t *ad = (ra_asio_t *)data;
+   size_t frame, max;
+   if (!ad || !ad->ring_initialized || !ad->channels)
+      return 0;
+   frame = ad->channels * sizeof(float);
+   max   = (size_t)ASIO_PASS_FRAMES * frame;
+   if (bytes > max)
+      bytes = max;
+   bytes -= bytes % frame;
+   ad->ring_pass_room = bytes;
+   return bytes;
 }
 
 static size_t ra_asio_buffer_size(void *data)
@@ -2313,7 +2384,9 @@ audio_driver_t audio_asio = {
    ra_asio_device_clock_ppm,
    NULL, /* thread_grant */
    ra_asio_write_begin,
-   ra_asio_write_end
+   ra_asio_write_end,
+   NULL, /* presentation_position */
+   ra_asio_set_pass_bytes
 };
 
 /* Called from the menu to open the ASIO driver's control panel.
