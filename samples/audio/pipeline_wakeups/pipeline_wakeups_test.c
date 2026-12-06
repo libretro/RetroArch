@@ -2039,9 +2039,7 @@ static unsigned pipe_line_separation(void)
       offsetof(audio_driver_state_t, pipe_stalled),
       offsetof(audio_driver_state_t, pipe_underruns_seen),
       offsetof(audio_driver_state_t, pipe_priming),
-      offsetof(audio_driver_state_t, pipe_menu_active),
-      offsetof(audio_driver_state_t, pipe_source_waits),
-      offsetof(audio_driver_state_t, pipe_held_min1) };
+      offsetof(audio_driver_state_t, pipe_menu_active) };
    static const size_t prod[] = {
       offsetof(audio_driver_state_t, pipe_data_gen),
       offsetof(audio_driver_state_t, pipe_data),

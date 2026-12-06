@@ -751,15 +751,6 @@ typedef struct
    bool     pipe_priming;
    bool     pipe_menu_active;
    bool     pipe_menu_reset;
-   /* How the consumer fared against the core after priming, said once
-    * at teardown beside the driver's silence count: the passes that
-    * found the pipe short and had to wait for the core, the longest
-    * such wait, and the least the pipe held at the start of a pass
-    * (kept as frames + 1, so zero is no pass yet).  Consumer writes,
-    * the main thread reads at teardown. */
-   retro_atomic_size_t pipe_source_waits;
-   retro_atomic_size_t pipe_source_wait_max_us;
-   retro_atomic_size_t pipe_held_min1;
    unsigned char pad_pipe_producer[AUDIO_PIPE_LINE];
    /* Data channel the other way: the producer bumps pipe_data_gen and
     * notifies pipe_data, and the consumer sleeps on it while the ring
