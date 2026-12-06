@@ -703,10 +703,78 @@ static gl3_filter_chain_t *gl3_views_image_create(gl3_t *gl, unsigned s);
 #define VV_OWN_RETIRE(p, c, s, g)       gl3_views_retire_chain(p, c)
 #define VV_OWN_FREE(p, c)               gl3_filter_chain_free_retired(c)
 #define VV_IMAGE_CREATE(p, s, xr)       gl3_views_image_create(p, s)
+#ifdef GL3_WINDOWS
+#define VV_WINDOWS
+#endif
 #ifdef HAVE_GL3_XR
 #define VV_XR
 #endif
 #include "../video_views_draw.h"
+
+/* The image screens with a place this frame: in the main window's
+ * layout, blank too, or in a screen window */
+static unsigned gl3_views_images_placed(
+      const video_frame_info_t *video_info)
+{
+#ifdef GL3_WINDOWS
+   return gl3_vv_images_placed(&video_info->views,
+         &video_info->views_layout,
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return gl3_vv_own_placed(&video_info->views_layout, true);
+#endif
+}
+
+/* The views of @video_info's map whose screens have a place this frame,
+ * as views_placed (video_views_draw.h) has it */
+static unsigned gl3_views_placed(const video_frame_info_t *video_info)
+{
+#ifdef GL3_WINDOWS
+   return gl3_vv_views_placed(&video_info->views,
+         &video_info->views_layout,
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return gl3_vv_own_placed(&video_info->views_layout, false);
+#endif
+}
+
+/* The views the screen windows' last picks wanted own chains for, as
+ * windows_wanted (video_views_draw.h) has it */
+static unsigned gl3_views_windows_wanted(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+#ifdef GL3_WINDOWS
+   unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
+   if (!video_info->windows)
+      return 0;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = gl->windows.win[w].picks.wanted;
+   return gl3_vv_windows_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
+#endif
+}
+
+/* The image screens the screen windows' last picks wanted chains for,
+ * of the screens each still holds that still want one */
+static unsigned gl3_views_windows_images_wanted(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+#ifdef GL3_WINDOWS
+   unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
+   if (!video_info->windows)
+      return 0;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = gl->windows.win[w].picks.images_wanted;
+   return gl3_vv_windows_images_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
+#endif
+}
 #endif
 #ifdef HAVE_GL3_XR
 static void gl3_xr_start(gl3_t *gl);
@@ -6727,6 +6795,39 @@ static void gl3_windows_pick(gl3_t *gl, const video_frame_info_t *video_info,
    }
 }
 
+/* The image screens the windows prepared this frame draw through their
+ * chains and @taken does not, their chains and first drawn placements
+ * put in @chains and @rects beside the main window's, as gl3_vv_imaged()
+ * gives them, so each chain's passes run once a frame */
+static unsigned gl3_windows_imaged(gl3_t *gl,
+      const video_frame_info_t *video_info, unsigned taken,
+      gl3_filter_chain_t **chains, video_views_rect_t *rects)
+{
+   unsigned w, s;
+   unsigned imaged = 0;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+   {
+      unsigned found;
+      gl3_filter_chain_t *win_chains[RETRO_VIDEO_SCREENS_MAX];
+      video_views_rect_t win_rects[RETRO_VIDEO_SCREENS_MAX];
+      const struct gl3_window *win = &gl->windows.win[w];
+      if (!win->prepared)
+         continue;
+      found = gl3_vv_imaged(win->layout, &video_info->views,
+            win->blend || !win->layout->offscreen,
+            win->blend ? win->layout->canvas_dims : win->native.dims,
+            &win->picks, win_chains, win_rects) & ~(taken | imaged);
+      for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+         if (found & (1u << s))
+         {
+            chains[s] = win_chains[s];
+            rects[s]  = win_rects[s];
+         }
+      imaged |= found;
+   }
+   return imaged;
+}
+
 /* This frame's UI layers that go to another window, as
  * VIDEO_WINDOW_UI_BIT()s, which the main window leaves out; 0 when every
  * layer stays there. Those with something to draw go to their window,
@@ -8786,6 +8887,7 @@ static bool gl3_frame(void *data, const void *frame,
    bool views_held                         = false;
    unsigned views_placed                   = 0;
    unsigned views_images_placed            = 0;
+   unsigned views_images_wanted            = 0;
    unsigned views_imaged                   = 0;
    gl3_filter_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
    video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
@@ -9207,8 +9309,8 @@ static bool gl3_frame(void *data, const void *frame,
          & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)) ? true : false;
 #endif
 #ifdef HAVE_SLANG
-   views_placed        = gl3_vv_own_placed(&video_info->views_layout, false);
-   views_images_placed = gl3_vv_own_placed(&video_info->views_layout, true);
+   views_placed        = gl3_views_placed(video_info);
+   views_images_placed = gl3_views_images_placed(video_info);
    /* Retires are never refused here: no failed image chain is held */
    gl3_vv_own_take(gl, &gl->views.own, &gl->views.chains, &video_info->views,
          views_placed, views_images_placed);
@@ -9222,18 +9324,27 @@ static bool gl3_frame(void *data, const void *frame,
 #endif
          &views_sw, pitch, &views_held);
    if (views)
+   {
       views_imaged = gl3_vv_imaged(&video_info->views_layout,
             &video_info->views,
             views_blend || !video_info->views_layout.offscreen,
             views_blend ? video_info->views_layout.canvas_dims
                         : video_info->dims,
             &view_picks, image_chains, image_rects);
+#ifdef GL3_WINDOWS
+      views_imaged |= gl3_windows_imaged(gl, video_info, views_imaged,
+            image_chains, image_rects);
+#endif
+   }
+   views_images_wanted = (views ? view_picks.images_wanted : 0)
+      | gl3_views_windows_images_wanted(gl, video_info);
    gl3_views_own_settle(gl, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed,
-         views ? view_picks.images_wanted : 0, views_images_placed);
+         (views ? view_picks.wanted : 0)
+         | gl3_views_windows_wanted(gl, video_info), views_placed,
+         views_images_wanted, views_images_placed);
    {
       bool image_built = views && gl3_vv_image_build(gl, &gl->views.own,
-            &gl->views.chains, &video_info->views, view_picks.images_wanted,
+            &gl->views.chains, &video_info->views, views_images_wanted,
             false);
 #ifdef HAVE_GL3_XR
       /* One a frame, the window's first */
