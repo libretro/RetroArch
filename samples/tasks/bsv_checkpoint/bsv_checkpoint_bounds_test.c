@@ -37,8 +37,9 @@
  * The function below is a verbatim copy, built against the stand-ins
  * that follow; only the uncompressed path is compiled (no zlib, no
  * zstd, no statestream).  If bsv_movie_load_checkpoint,
- * bsv_movie_cur_save_fit, bsv_movie_scratch or bsv_movie_skip_forward
- * changes, the copy must follow. */
+ * bsv_movie_cur_save_fit, bsv_movie_view, bsv_movie_lend_checkpoint,
+ * bsv_movie_scratch or bsv_movie_skip_forward changes, the copy must
+ * follow. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,11 +99,16 @@ static int64_t intfstream_seek(intfstream_t *f, int64_t off, int whence)
 
 static int64_t intfstream_tell(intfstream_t *f) { return (int64_t)f->pos; }
 
-/* Lends in place what it holds at the position, as a memory stream does. */
+/* While set, lends in place what it holds at the position, as a mapped
+ * file does; otherwise it lends nothing, as a file read through its
+ * descriptor. */
+static bool stream_lends = false;
 static int64_t intfstream_view(intfstream_t *f, uint64_t len,
       const uint8_t **ptr)
 {
    size_t left = f->pos < f->len ? f->len - f->pos : 0;
+   if (!stream_lends)
+      return -1;
    if ((uint64_t)left > len)
       left = (size_t)len;
    *ptr    = f->data + f->pos;
@@ -117,6 +123,9 @@ typedef struct
    uint8_t *cur_save;
    size_t cur_save_cap;
    size_t cur_save_size;
+   int64_t ckpt_lent_pos;
+   size_t ckpt_lent_size;
+   bool ckpt_lent;
    uint8_t *ckpt_scratch[2];
    size_t ckpt_scratch_cap[2];
    bool cur_save_valid;
@@ -174,6 +183,38 @@ static bool bsv_movie_cur_save_fit(bsv_movie_t *handle, size_t need)
    handle->cur_save_size  = 0;
    handle->cur_save_valid = false;
    return handle->cur_save != NULL;
+}
+
+/* Whether the stream lends the @size bytes at its position, and moves
+ * past them; it is left there when it does not. */
+static bool bsv_movie_view(intfstream_t *file, uint64_t size,
+      const uint8_t **lent)
+{
+   int64_t got = intfstream_view(file, size, lent);
+   if (got == (int64_t)size && *lent)
+      return true;
+   if (got > 0)
+      intfstream_seek(file, -got, SEEK_CUR);
+   *lent = NULL;
+   return false;
+}
+
+/* The raw state of @size bytes at the stream position is the one the
+ * core takes next. Where the stream lends it, its place is noted and
+ * the core is given it from there (bsv_movie_checkpoint_to_core), with
+ * no copy in cur_save; otherwise the caller reads it. */
+static bool bsv_movie_lend_checkpoint(bsv_movie_t *handle, uint64_t size)
+{
+   const uint8_t *lent = NULL;
+   int64_t pos         = intfstream_tell(handle->file);
+   if (     pos < 0
+         || (uint64_t)(size_t)size != size
+         || !bsv_movie_view(handle->file, size, &lent))
+      return false;
+   handle->ckpt_lent_pos  = pos;
+   handle->ckpt_lent_size = (size_t)size;
+   handle->ckpt_lent      = true;
+   return true;
 }
 
 /* A checkpoint's scratch buffer @i of at least @need bytes, kept for
@@ -244,6 +285,16 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       goto exit;
    }
 
+   handle->ckpt_lent = false;
+   if (     compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
+         && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW
+         && checkpoint_behavior == REPLAY_CPBEHAVIOR_DESERIALIZE
+         && bsv_movie_lend_checkpoint(handle, size))
+   {
+      handle->checkpoint_ready = true;
+      goto exit;
+   }
+
    if (!bsv_movie_cur_save_fit(handle, size))
    {
       RARCH_ERR("[Replay] Out of memory for checkpoint\n");
@@ -263,13 +314,8 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
        * the stream holds all of it (a mapped file, a memory stream,
        * a read-ahead window) it is lent in place, not copied first.
        * Nothing below calls on the stream before it is decoded. */
-      const uint8_t *lent = NULL;
-      int64_t        got  = intfstream_view(handle->file,
-            compressed_encoded_size, &lent);
-      if (got == (int64_t)compressed_encoded_size && lent)
-         compressed_lent = lent;
-      else if (got > 0)
-         intfstream_seek(handle->file, -got, SEEK_CUR);
+      bsv_movie_view(handle->file, compressed_encoded_size,
+            &compressed_lent);
    }
    if (compressed_lent)
       compressed_data = (uint8_t*)compressed_lent;
@@ -510,6 +556,22 @@ int main(void)
    CHECK(load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "smaller");
    CHECK(h.cur_save_size == 32, "smaller");
    free(data);
+
+   /* Where the stream lends, the state is noted where it lies and
+    * cur_save is left alone; cut short, it is not lent and the read
+    * refuses it. */
+   stream_lends = true;
+   data = make_checkpoint(64, 64, 64, 64, &len);
+   CHECK(load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE), "lent");
+   CHECK(h.ckpt_lent && h.ckpt_lent_pos == 12 && h.ckpt_lent_size == 64
+         && f.pos == len && h.checkpoint_ready && h.cur_save_size == 32,
+         "lent");
+   free(data);
+   data = make_checkpoint(64, 64, 64, 10, &len);
+   CHECK(!load(&h, &f, data, len, REPLAY_CPBEHAVIOR_DESERIALIZE)
+         && !h.ckpt_lent, "lent, cut short");
+   free(data);
+   stream_lends = false;
 
    /* A larger one the buffer still holds reuses it too. */
    data = make_checkpoint(200, 200, 200, 200, &len);

@@ -586,6 +586,7 @@ static void lane_steady(void)
                                      REPLAY_CHECKPOINT2_COMPRESSION_ZSTD };
    static const uint8_t encs[2]  = { REPLAY_CHECKPOINT2_ENCODING_RAW,
                                      REPLAY_CHECKPOINT2_ENCODING_STATESTREAM };
+   static uint8_t want[STATE_SIZE];
    unsigned c, e;
    for (c = 0; c < 2; c++)
       for (e = 0; e < 2; e++)
@@ -611,8 +612,14 @@ static void lane_steady(void)
             ok = n > 12 && bsv_movie_load_checkpoint(r, comps[c], encs[e],
                   REPLAY_CPBEHAVIOR_DESERIALIZE);
             big_alloc    = 0;
-            CHECK(ok && r->cur_save
-                  && !memcmp(r->cur_save, core_state, STATE_SIZE),
+            /* through the core: a raw uncompressed state is lent to
+             * it, not held in cur_save */
+            memcpy(want, core_state, STATE_SIZE);
+            memset(core_state, 0xEE, STATE_SIZE);
+            if (ok)
+               bsv_movie_read_next_events(r,
+                     REPLAY_CPBEHAVIOR_DESERIALIZE, false);
+            CHECK(ok && !memcmp(want, core_state, STATE_SIZE),
                   "steady %u/%u: checkpoint %u decodes", c, e, seed);
             /* A raw state: whatever is state-sized beyond the codec's
              * own is the replay's. A statestream one: its encoding

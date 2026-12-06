@@ -108,6 +108,11 @@
  *             header is refused before the header is read.
  *  write_oom  a checkpoint the core asks too much memory for records no
  *             size for the buffer it could not get.
+ *  lend       a raw uncompressed state - a checkpoint, a legacy
+ *             checkpoint frame, a version-1 replay's initial state -
+ *             reaches the core from where the stream lends it, with no
+ *             copy in cur_save; a stream that declines, when the
+ *             checkpoint is read or when the core takes it, is read.
  *  decode_fail_invalid  (STATESTREAM) a recorder's handle whose decode
  *             fails no longer claims cur_save matches its sequence.
  *  index_hash_missing   (STATESTREAM) collecting an object whose hash
@@ -217,6 +222,20 @@ int64_t __wrap_intfstream_truncate(intfstream_internal_t *intf, uint64_t len)
 {
    n_truncate++;
    return __real_intfstream_truncate(intf, len);
+}
+
+/* While set, the replay's streams lend nothing. */
+static bool view_declines = false;
+int64_t __real_intfstream_view(intfstream_internal_t *intf, uint64_t len,
+      const uint8_t **ptr);
+int64_t __wrap_intfstream_view(intfstream_internal_t *intf, uint64_t len,
+      const uint8_t **ptr);
+int64_t __wrap_intfstream_view(intfstream_internal_t *intf, uint64_t len,
+      const uint8_t **ptr)
+{
+   if (view_declines)
+      return -1;
+   return __real_intfstream_view(intf, len, ptr);
 }
 
 /* the core's key path, the shipping one */
@@ -726,6 +745,7 @@ static void lane_checkpoint(void)
    input_st.bsv_movie_state.flags = 0;
    h   = checkpoint_handle(buf, 4096, 4096, 4, 4);
    h->cur_save      = (uint8_t*)calloc(16, 1);
+   h->cur_save_cap  = 16;
    h->cur_save_size = 16;
    bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
          REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_SKIP);
@@ -736,8 +756,10 @@ static void lane_checkpoint(void)
    /* And an intact one still loads, in place. */
    input_st.bsv_movie_state.flags = 0;
    h   = checkpoint_handle(buf, 64, 64, 64, 64);
+   view_declines = true;
    ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
          REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
+   view_declines = false;
    CHECK(ret, "intact checkpoint failed to load");
    CHECK(h->checkpoint_ready, "intact checkpoint not ready");
    CHECK(h->cur_save && h->cur_save_size == 64
@@ -754,6 +776,7 @@ static void lane_checkpoint(void)
    h->file = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE, 2);
    h->cur_save      = (uint8_t*)calloc(16, 1);
+   h->cur_save_cap  = 16;
    h->cur_save_size = 16;
    ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
          REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
@@ -1665,6 +1688,99 @@ static void lane_legacy_short(void)
    lane_done("legacy_short", NULL);
 }
 
+/* A raw uncompressed state is not copied on its way to the core where
+ * the stream lends it.  @mode: 0 lent, 1 declined when the checkpoint
+ * is read, 2 declined when the core takes it. */
+static void lend_check(bsv_movie_t *h, const uint8_t *want, unsigned mode,
+      const char *what)
+{
+   CHECK(!memcmp(core_state, want, STATE_SIZE),
+         "%s %u: the core did not get the state", what, mode);
+   if (mode == 0)
+      CHECK(!h->cur_save, "%s: a lent state was copied", what);
+   else
+      CHECK(h->cur_save && h->cur_save_size == STATE_SIZE
+            && !memcmp(h->cur_save, want, STATE_SIZE),
+            "%s %u: a state not lent is not in cur_save", what, mode);
+   CHECK(!h->ckpt_lent, "%s %u: still lent once taken", what, mode);
+}
+
+static void lane_lend(void)
+{
+   static uint8_t buf[REPLAY_HEADER_LEN_BYTES + 16 + STATE_SIZE];
+   uint32_t words[REPLAY_HEADER_LEN];
+   uint64_t size = swap_if_big64(STATE_SIZE);
+   const uint8_t *want;
+   bsv_movie_t *h;
+   unsigned mode;
+
+   reset_counters();
+   for (mode = 0; mode < 3; mode++)
+   {
+      /* a checkpoint */
+      input_st.bsv_movie_state.flags = 0;
+      h    = checkpoint_handle(buf, STATE_SIZE, STATE_SIZE, STATE_SIZE,
+            STATE_SIZE);
+      want = buf + 12;
+      memset(core_state, 0xEE, STATE_SIZE);
+      view_declines = mode == 1;
+      CHECK(bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_NONE,
+               REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE)
+            && h->checkpoint_ready, "lend %u: checkpoint not ready", mode);
+      CHECK(h->ckpt_lent == (mode != 1) && !h->cur_save == (mode != 1),
+            "lend %u: checkpoint lent %d, cur_save %p", mode,
+            (int)h->ckpt_lent, (void*)h->cur_save);
+      view_declines = mode == 2;
+      bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE, false);
+      view_declines = false;
+      lend_check(h, want, mode, "checkpoint");
+      CHECK(intfstream_tell(h->file) == 12 + STATE_SIZE,
+            "lend %u: stream left at %d", mode, (int)intfstream_tell(h->file));
+      bsv_movie_free(h);
+
+      /* a legacy checkpoint frame */
+      buf[0] = 0;                              /* no key events */
+      buf[1] = REPLAY_TOKEN_CHECKPOINT_FRAME;
+      memcpy(buf + 2, &size, sizeof(size));
+      want    = buf + 10;
+      h       = (bsv_movie_t*)calloc(1, sizeof(*h));
+      h->file = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE, 10 + STATE_SIZE);
+      memset(core_state, 0xEE, STATE_SIZE);
+      view_declines = mode == 1;
+      CHECK(bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE, false)
+            && h->checkpoint_ready, "lend %u: legacy frame not ready", mode);
+      CHECK(h->ckpt_lent == (mode != 1), "lend %u: legacy frame lent %d",
+            mode, (int)h->ckpt_lent);
+      view_declines = mode == 2;
+      bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE, false);
+      view_declines = false;
+      lend_check(h, want, mode, "legacy frame");
+      bsv_movie_free(h);
+
+      /* a version-1 replay's initial state: the core takes it at once */
+      if (mode == 2)
+         continue;
+      memset(words, 0, sizeof(words));
+      words[REPLAY_HEADER_STATE_SIZE_INDEX] = swap_if_big32(STATE_SIZE);
+      memcpy(buf, words, sizeof(words));
+      want       = buf + REPLAY_HEADER_V0V1_LEN_BYTES;
+      h          = (bsv_movie_t*)calloc(1, sizeof(*h));
+      h->version = 1;
+      h->file    = intfstream_open_memory(buf, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE,
+            REPLAY_HEADER_V0V1_LEN_BYTES + STATE_SIZE);
+      memset(core_state, 0xEE, STATE_SIZE);
+      view_declines = mode == 1;
+      CHECK(bsv_movie_reset_playback(h), "lend %u: version-1 replay", mode);
+      view_declines = false;
+      lend_check(h, want, mode, "initial state");
+      bsv_movie_free(h);
+   }
+   input_st.bsv_movie_state.flags = 0;
+   lane_done("lend", NULL);
+}
+
 /* A savestate's replay block shorter than a replay header: refused
  * before the header is read past the block's end (ASan reports the
  * read). */
@@ -1757,6 +1873,7 @@ int main(int argc, char **argv)
    lane_checkpoint_seek();
    lane_skips();
    lane_legacy_short();
+   lane_lend();
    lane_v1_short_state();
    lane_short_block();
    lane_write_oom();

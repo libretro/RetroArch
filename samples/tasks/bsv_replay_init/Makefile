@@ -46,7 +46,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
 LDFLAGS += -lpthread -lm
 # The recorder's truncations are counted (bsv_replay_init_test.c); kept
 # out of LDFLAGS so a command-line LDFLAGS does not drop it.
-WRAP_LDFLAGS := -Wl,--wrap=intfstream_truncate
+WRAP_LDFLAGS := -Wl,--wrap=intfstream_truncate -Wl,--wrap=intfstream_view
 
 # STATESTREAM=1 adds the deduplicating checkpoint encoding, the default
 # on desktop builds.

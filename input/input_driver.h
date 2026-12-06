@@ -301,6 +301,10 @@ struct bsv_movie
    /* How far the file is known to reach while recording; UINT64_MAX
     * when it is not known, after a write from somewhere else */
    uint64_t write_end;
+   /* Where the stream lends the raw state of the checkpoint that is
+    * ready, while ckpt_lent: the core takes it from there */
+   int64_t ckpt_lent_pos;
+   size_t ckpt_lent_size;
 
    /* A checkpoint's encoding [0] and compression [1] buffers, and the
     * statestream encoder's superblock list and padded tail block [2],
@@ -309,6 +313,7 @@ struct bsv_movie
    size_t ckpt_scratch_cap[3];
 
    bool cur_save_valid;
+   bool ckpt_lent;
 };
 
 typedef struct bsv_movie bsv_movie_t;

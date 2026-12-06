@@ -283,6 +283,82 @@ static bool bsv_movie_cur_save_fit(bsv_movie_t *handle, size_t need)
    return handle->cur_save != NULL;
 }
 
+/* Whether the stream lends the @size bytes at its position, and moves
+ * past them; it is left there when it does not. */
+static bool bsv_movie_view(intfstream_t *file, uint64_t size,
+      const uint8_t **lent)
+{
+   int64_t got = intfstream_view(file, size, lent);
+   if (got == (int64_t)size && *lent)
+      return true;
+   if (got > 0)
+      intfstream_seek(file, -got, SEEK_CUR);
+   *lent = NULL;
+   return false;
+}
+
+/* The raw state of @size bytes at the stream position is the one the
+ * core takes next. Where the stream lends it, its place is noted and
+ * the core is given it from there (bsv_movie_checkpoint_to_core), with
+ * no copy in cur_save; otherwise the caller reads it. */
+static bool bsv_movie_lend_checkpoint(bsv_movie_t *handle, uint64_t size)
+{
+   const uint8_t *lent = NULL;
+   int64_t pos         = intfstream_tell(handle->file);
+   if (     pos < 0
+         || (uint64_t)(size_t)size != size
+         || !bsv_movie_view(handle->file, size, &lent))
+      return false;
+   handle->ckpt_lent_pos  = pos;
+   handle->ckpt_lent_size = (size_t)size;
+   handle->ckpt_lent      = true;
+   return true;
+}
+
+/* Hands the core the checkpoint that is ready. A lent one is viewed
+ * again where it lies: lent bytes last only until the next call on the
+ * stream, so nothing is asked of it until the core has them. */
+static bool bsv_movie_checkpoint_to_core(bsv_movie_t *handle)
+{
+   retro_ctx_serialize_info_t serial_info;
+   serial_info.data_const = handle->cur_save;
+   serial_info.size       = handle->cur_save_size;
+   if (handle->ckpt_lent)
+   {
+      bool ret;
+      const uint8_t *lent = NULL;
+      size_t size         = handle->ckpt_lent_size;
+      int64_t pos         = intfstream_tell(handle->file);
+      handle->ckpt_lent   = false;
+      if (     pos < 0
+            || intfstream_seek(handle->file, handle->ckpt_lent_pos,
+               SEEK_SET) < 0)
+         return false;
+      serial_info.size = size;
+      if (bsv_movie_view(handle->file, size, &lent))
+      {
+         serial_info.data_const = lent;
+         ret = core_unserialize(&serial_info);
+      }
+      else
+      {
+         handle->cur_save_valid = false;
+         ret =    bsv_movie_cur_save_fit(handle, size)
+               && intfstream_read(handle->file, handle->cur_save, size)
+                  == (int64_t)size;
+         if (ret)
+         {
+            handle->cur_save_size  = size;
+            serial_info.data_const = handle->cur_save;
+            ret = core_unserialize(&serial_info);
+         }
+      }
+      intfstream_seek(handle->file, pos, SEEK_SET);
+      return ret;
+   }
+   return core_unserialize(&serial_info);
+}
+
 static bool bsv_movie_skip_to_prev_checkpoint_impl(bsv_movie_t *movie)
 {
    int64_t cp_pos;
@@ -310,27 +386,31 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
    state_size = swap_if_big32(header[REPLAY_HEADER_STATE_SIZE_INDEX]);
    if (state_size && vsn <= 1)
    {
-      size_t info_size;
       retro_ctx_serialize_info_t serial_info;
-
-      /* The initial state is read into the checkpoint buffer, kept
-       * from one restart to the next. */
-      if (!bsv_movie_cur_save_fit(handle, state_size))
-         return false;
+      const uint8_t *lent = NULL;
+      size_t info_size    = core_serialize_size();
 
       /* The header used to be six ints long */
       intfstream_seek(handle->file, REPLAY_HEADER_V0V1_LEN_BYTES, SEEK_SET);
 
-      if (intfstream_read(handle->file, handle->cur_save, state_size) != state_size)
+      /* The core takes the initial state from where the stream lends
+       * it; one that is not lent is read into the checkpoint buffer,
+       * kept from one restart to the next. */
+      if (!bsv_movie_view(handle->file, state_size, &lent))
       {
-         RARCH_ERR("[Replay] %s\n", msg_hash_to_str(MSG_COULD_NOT_READ_STATE_FROM_MOVIE));
-         return false;
+         if (!bsv_movie_cur_save_fit(handle, state_size))
+            return false;
+         if (intfstream_read(handle->file, handle->cur_save, state_size) != state_size)
+         {
+            RARCH_ERR("[Replay] %s\n", msg_hash_to_str(MSG_COULD_NOT_READ_STATE_FROM_MOVIE));
+            return false;
+         }
+         handle->cur_save_size = state_size;
+         lent                  = handle->cur_save;
       }
-      handle->cur_save_size  = state_size;
-      info_size              = core_serialize_size();
       /* For cores like dosbox, the reported size is not always
          correct. So we just give a warning if they don't match up. */
-      serial_info.data_const = handle->cur_save;
+      serial_info.data_const = lent;
       serial_info.size       = state_size;
       core_unserialize(&serial_info);
       if (info_size != state_size)
@@ -682,6 +762,16 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       goto exit;
    }
 
+   handle->ckpt_lent = false;
+   if (     compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
+         && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW
+         && checkpoint_behavior == REPLAY_CPBEHAVIOR_DESERIALIZE
+         && bsv_movie_lend_checkpoint(handle, size))
+   {
+      handle->checkpoint_ready = true;
+      goto exit;
+   }
+
    if (!bsv_movie_cur_save_fit(handle, size))
    {
       RARCH_ERR("[Replay] Out of memory for checkpoint\n");
@@ -701,13 +791,8 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
        * the stream holds all of it (a mapped file, a memory stream,
        * a read-ahead window) it is lent in place, not copied first.
        * Nothing below calls on the stream before it is decoded. */
-      const uint8_t *lent = NULL;
-      int64_t        got  = intfstream_view(handle->file,
-            compressed_encoded_size, &lent);
-      if (got == (int64_t)compressed_encoded_size && lent)
-         compressed_lent = lent;
-      else if (got > 0)
-         intfstream_seek(handle->file, -got, SEEK_CUR);
+      bsv_movie_view(handle->file, compressed_encoded_size,
+            &compressed_lent);
    }
    if (compressed_lent)
       compressed_data = (uint8_t*)compressed_lent;
@@ -1015,11 +1100,8 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
 {
    if (handle->checkpoint_ready)
    {
-      retro_ctx_serialize_info_t serial_info;
       handle->checkpoint_ready = false;
-      serial_info.data_const = handle->cur_save;
-      serial_info.size       = handle->cur_save_size;
-      if (!core_unserialize(&serial_info))
+      if (!bsv_movie_checkpoint_to_core(handle))
       {
          RARCH_ERR("[Replay] Failed to deserialize checkpoint\n");
          if (end_movie)
@@ -1157,28 +1239,32 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
          }
          else
          {
-            /* The size is the file's; it may not fit a size_t, or
-             * memory. */
-            if (     (uint64_t)(size_t)size != size
-                  || !bsv_movie_cur_save_fit(handle, (size_t)size))
+            handle->ckpt_lent = false;
+            if (!bsv_movie_lend_checkpoint(handle, size))
             {
-               RARCH_ERR("[Replay] Failed to allocate checkpoint\n");
-               if (end_movie)
-                  bsv_movie_set_end();
-               return false;
+               /* The size is the file's; it may not fit a size_t, or
+                * memory. */
+               if (     (uint64_t)(size_t)size != size
+                     || !bsv_movie_cur_save_fit(handle, (size_t)size))
+               {
+                  RARCH_ERR("[Replay] Failed to allocate checkpoint\n");
+                  if (end_movie)
+                     bsv_movie_set_end();
+                  return false;
+               }
+               if (intfstream_read(handle->file, handle->cur_save, size) != (int64_t)size)
+               {
+                  RARCH_ERR("[Replay] Replay checkpoint truncated\n");
+                  if (end_movie)
+                     bsv_movie_set_end();
+                  free(handle->cur_save);
+                  handle->cur_save      = NULL;
+                  handle->cur_save_cap  = 0;
+                  handle->cur_save_size = 0;
+                  return false;
+               }
+               handle->cur_save_size = size;
             }
-            if (intfstream_read(handle->file, handle->cur_save, size) != (int64_t)size)
-            {
-               RARCH_ERR("[Replay] Replay checkpoint truncated\n");
-               if (end_movie)
-                  bsv_movie_set_end();
-               free(handle->cur_save);
-               handle->cur_save      = NULL;
-               handle->cur_save_cap  = 0;
-               handle->cur_save_size = 0;
-               return false;
-            }
-            handle->cur_save_size = size;
             handle->checkpoint_ready = true;
          }
       }
